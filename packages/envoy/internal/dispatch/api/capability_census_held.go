@@ -21,6 +21,7 @@ atcall api.issueWriteFence.refuseForeignEvents	api.issueWriteFence.refuseForeign
 atcall api.issuesOpenForResult	api.issuesOpenForResult 404 NOT_FOUND	2
 atcall api.nearCopyRefusal	api.nearCopyRefusal 409 POSSIBLE_DUPLICATE	1
 atcall api.parentStatusConflictOf	api.parentStatusConflictOf 409 PARENT_STATUS_CONFLICT	1
+atcall api.readApprovalRenewal	api.readApprovalRenewal 409 APPROVAL_WAITS_ON_HUMAN	1
 atcall api.refuseBoardRank	api.refuseBoardRank 400 RANK_INPUT	3
 atcall api.refuseBoardRank	api.refuseBoardRank 409 RANK_CONTENDED	1
 atcall api.refuseCheckProvedByCI	api.refuseCheckProvedByCI 409 CHECK_PROVED_BY_CI	1
@@ -127,6 +128,7 @@ atcall docs.Service.AcceptSuggestion	docs.Service.rejectLiveTableAnchors 400 INV
 atcall docs.Service.AcceptSuggestion	docs.Service.rejectUnindexedTableMarks 400 INVALID_OP	1
 atcall docs.Service.AcceptSuggestion	docs.Service.retiredWriteRefusal 409 DECISIONS_ARE_NODES	1
 atcall docs.Service.AcceptSuggestion	docs.Service.retiredWriteRefusal 409 DOCUMENT_RETIRED	1
+atcall docs.Service.AcceptSuggestion	docs.ValidateEditPrecondition 400 INVALID_PRECONDITION	3
 atcall docs.Service.AcceptSuggestion	docs.acceptSpliceRefusal 400 INVALID_OP	4
 atcall docs.Service.AcceptSuggestion	docs.acceptedSuggestionTree 400 INVALID_MARKDOWN	1
 atcall docs.Service.AcceptSuggestion	docs.acceptedSuggestionTree 400 INVALID_OP	1
@@ -198,7 +200,6 @@ atcall docs.Service.AcceptSuggestion	docs.requirePreconditionCoverage 400 INVALI
 atcall docs.Service.AcceptSuggestion	docs.requirePreconditionCoverage 409 PRECONDITION_FAILED	1
 atcall docs.Service.AcceptSuggestion	docs.suggestionKind 409 DOC_SCHEMA	3
 atcall docs.Service.AcceptSuggestion	docs.uploadedInput 400 INVALID_MARKDOWN	1
-atcall docs.Service.AcceptSuggestion	docs.validateEditPrecondition 400 INVALID_PRECONDITION	3
 atcall docs.Service.AcceptSuggestion	docs.weigh 413 REQUEST_TOO_LARGE	2
 atcall docs.Service.AcceptSuggestion	docs.writeInsert 400 INVALID_OP	1
 atcall docs.Service.AcceptSuggestion	pmdoc.BlockIDForRange 404 TARGET_NOT_FOUND	1
@@ -239,6 +240,7 @@ atcall docs.Service.ApplyOps	docs.Service.rejectLiveTableAnchors 400 INVALID_OP	
 atcall docs.Service.ApplyOps	docs.Service.rejectUnindexedTableMarks 400 INVALID_OP	1
 atcall docs.Service.ApplyOps	docs.Service.retiredWriteRefusal 409 DECISIONS_ARE_NODES	1
 atcall docs.Service.ApplyOps	docs.Service.retiredWriteRefusal 409 DOCUMENT_RETIRED	1
+atcall docs.Service.ApplyOps	docs.ValidateEditPrecondition 400 INVALID_PRECONDITION	3
 atcall docs.Service.ApplyOps	docs.anchorOf 400 INVALID_OP	1
 atcall docs.Service.ApplyOps	docs.anchorWatch.refusal 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.ApplyOps	docs.anchoredPreconditionBlocks 400 INVALID_PRECONDITION	1
@@ -304,7 +306,6 @@ atcall docs.Service.ApplyOps	docs.requirePreconditionCoverage 409 PRECONDITION_F
 atcall docs.Service.ApplyOps	docs.reviewedDocumentChanged 409 PRECONDITION_FAILED	1
 atcall docs.Service.ApplyOps	docs.settleBatchTree 400 INVALID_ASK_BLOCK	1
 atcall docs.Service.ApplyOps	docs.uploadedInput 400 INVALID_MARKDOWN	1
-atcall docs.Service.ApplyOps	docs.validateEditPrecondition 400 INVALID_PRECONDITION	3
 atcall docs.Service.ApplyOps	docs.verifyTableAnchorSnapshots 400 INVALID_OP	1
 atcall docs.Service.ApplyOps	docs.weigh 413 REQUEST_TOO_LARGE	2
 atcall docs.Service.ApplyOps	docs.writeInsert 400 INVALID_OP	1
@@ -345,6 +346,7 @@ atcall docs.Service.KeepAskBlockInStep	docs.Service.rejectLiveTableAnchors 400 I
 atcall docs.Service.KeepAskBlockInStep	docs.Service.rejectUnindexedTableMarks 400 INVALID_OP	1
 atcall docs.Service.KeepAskBlockInStep	docs.Service.retiredWriteRefusal 409 DECISIONS_ARE_NODES	1
 atcall docs.Service.KeepAskBlockInStep	docs.Service.retiredWriteRefusal 409 DOCUMENT_RETIRED	1
+atcall docs.Service.KeepAskBlockInStep	docs.ValidateEditPrecondition 400 INVALID_PRECONDITION	3
 atcall docs.Service.KeepAskBlockInStep	docs.anchorOf 400 INVALID_OP	1
 atcall docs.Service.KeepAskBlockInStep	docs.anchorWatch.refusal 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.KeepAskBlockInStep	docs.anchoredPreconditionBlocks 400 INVALID_PRECONDITION	1
@@ -407,7 +409,6 @@ atcall docs.Service.KeepAskBlockInStep	docs.replacementMarkdown 400 INVALID_OP	2
 atcall docs.Service.KeepAskBlockInStep	docs.requirePreconditionCoverage 400 INVALID_PRECONDITION	1
 atcall docs.Service.KeepAskBlockInStep	docs.requirePreconditionCoverage 409 PRECONDITION_FAILED	1
 atcall docs.Service.KeepAskBlockInStep	docs.uploadedInput 400 INVALID_MARKDOWN	1
-atcall docs.Service.KeepAskBlockInStep	docs.validateEditPrecondition 400 INVALID_PRECONDITION	3
 atcall docs.Service.KeepAskBlockInStep	docs.weigh 413 REQUEST_TOO_LARGE	2
 atcall docs.Service.KeepAskBlockInStep	docs.writeInsert 400 INVALID_OP	1
 atcall docs.Service.KeepAskBlockInStep	pmdoc.BlockIDForRange 404 TARGET_NOT_FOUND	1
@@ -446,6 +447,7 @@ atcall docs.Service.MarkQuote	docs.Service.rejectLiveTableAnchors 400 INVALID_OP
 atcall docs.Service.MarkQuote	docs.Service.rejectUnindexedTableMarks 400 INVALID_OP	1
 atcall docs.Service.MarkQuote	docs.Service.retiredWriteRefusal 409 DECISIONS_ARE_NODES	1
 atcall docs.Service.MarkQuote	docs.Service.retiredWriteRefusal 409 DOCUMENT_RETIRED	1
+atcall docs.Service.MarkQuote	docs.ValidateEditPrecondition 400 INVALID_PRECONDITION	3
 atcall docs.Service.MarkQuote	docs.anchorOf 400 INVALID_OP	1
 atcall docs.Service.MarkQuote	docs.anchorWatch.refusal 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.MarkQuote	docs.anchoredPreconditionBlocks 400 INVALID_PRECONDITION	1
@@ -509,7 +511,6 @@ atcall docs.Service.MarkQuote	docs.requirePreconditionCoverage 400 INVALID_PRECO
 atcall docs.Service.MarkQuote	docs.requirePreconditionCoverage 409 PRECONDITION_FAILED	1
 atcall docs.Service.MarkQuote	docs.reviewedDocumentChanged 409 PRECONDITION_FAILED	1
 atcall docs.Service.MarkQuote	docs.uploadedInput 400 INVALID_MARKDOWN	1
-atcall docs.Service.MarkQuote	docs.validateEditPrecondition 400 INVALID_PRECONDITION	3
 atcall docs.Service.MarkQuote	docs.weigh 413 REQUEST_TOO_LARGE	2
 atcall docs.Service.MarkQuote	docs.writeInsert 400 INVALID_OP	1
 atcall docs.Service.MarkQuote	pmdoc.BlockIDForRange 404 TARGET_NOT_FOUND	1
@@ -597,6 +598,7 @@ atcall docs.Service.RejectDeletedCommentSuggestion	docs.Service.rejectLiveTableA
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.Service.rejectUnindexedTableMarks 400 INVALID_OP	1
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.Service.retiredWriteRefusal 409 DECISIONS_ARE_NODES	1
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.Service.retiredWriteRefusal 409 DOCUMENT_RETIRED	1
+atcall docs.Service.RejectDeletedCommentSuggestion	docs.ValidateEditPrecondition 400 INVALID_PRECONDITION	3
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.acceptSpliceRefusal 400 INVALID_OP	4
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.acceptedSuggestionTree 400 INVALID_MARKDOWN	1
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.acceptedSuggestionTree 400 INVALID_OP	1
@@ -668,7 +670,6 @@ atcall docs.Service.RejectDeletedCommentSuggestion	docs.requirePreconditionCover
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.requirePreconditionCoverage 409 PRECONDITION_FAILED	1
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.suggestionKind 409 DOC_SCHEMA	3
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.uploadedInput 400 INVALID_MARKDOWN	1
-atcall docs.Service.RejectDeletedCommentSuggestion	docs.validateEditPrecondition 400 INVALID_PRECONDITION	3
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.weigh 413 REQUEST_TOO_LARGE	2
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.writeInsert 400 INVALID_OP	1
 atcall docs.Service.RejectDeletedCommentSuggestion	pmdoc.BlockIDForRange 404 TARGET_NOT_FOUND	1
@@ -709,6 +710,7 @@ atcall docs.Service.RejectSuggestion	docs.Service.rejectLiveTableAnchors 400 INV
 atcall docs.Service.RejectSuggestion	docs.Service.rejectUnindexedTableMarks 400 INVALID_OP	1
 atcall docs.Service.RejectSuggestion	docs.Service.retiredWriteRefusal 409 DECISIONS_ARE_NODES	1
 atcall docs.Service.RejectSuggestion	docs.Service.retiredWriteRefusal 409 DOCUMENT_RETIRED	1
+atcall docs.Service.RejectSuggestion	docs.ValidateEditPrecondition 400 INVALID_PRECONDITION	3
 atcall docs.Service.RejectSuggestion	docs.acceptSpliceRefusal 400 INVALID_OP	4
 atcall docs.Service.RejectSuggestion	docs.acceptedSuggestionTree 400 INVALID_MARKDOWN	1
 atcall docs.Service.RejectSuggestion	docs.acceptedSuggestionTree 400 INVALID_OP	1
@@ -780,7 +782,6 @@ atcall docs.Service.RejectSuggestion	docs.requirePreconditionCoverage 400 INVALI
 atcall docs.Service.RejectSuggestion	docs.requirePreconditionCoverage 409 PRECONDITION_FAILED	1
 atcall docs.Service.RejectSuggestion	docs.suggestionKind 409 DOC_SCHEMA	3
 atcall docs.Service.RejectSuggestion	docs.uploadedInput 400 INVALID_MARKDOWN	1
-atcall docs.Service.RejectSuggestion	docs.validateEditPrecondition 400 INVALID_PRECONDITION	3
 atcall docs.Service.RejectSuggestion	docs.weigh 413 REQUEST_TOO_LARGE	2
 atcall docs.Service.RejectSuggestion	docs.writeInsert 400 INVALID_OP	1
 atcall docs.Service.RejectSuggestion	pmdoc.BlockIDForRange 404 TARGET_NOT_FOUND	1
@@ -821,6 +822,7 @@ atcall docs.Service.SetAskBlockText	docs.Service.rejectLiveTableAnchors 400 INVA
 atcall docs.Service.SetAskBlockText	docs.Service.rejectUnindexedTableMarks 400 INVALID_OP	1
 atcall docs.Service.SetAskBlockText	docs.Service.retiredWriteRefusal 409 DECISIONS_ARE_NODES	1
 atcall docs.Service.SetAskBlockText	docs.Service.retiredWriteRefusal 409 DOCUMENT_RETIRED	1
+atcall docs.Service.SetAskBlockText	docs.ValidateEditPrecondition 400 INVALID_PRECONDITION	3
 atcall docs.Service.SetAskBlockText	docs.anchorOf 400 INVALID_OP	1
 atcall docs.Service.SetAskBlockText	docs.anchorWatch.refusal 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.SetAskBlockText	docs.anchoredPreconditionBlocks 400 INVALID_PRECONDITION	1
@@ -898,7 +900,6 @@ atcall docs.Service.SetAskBlockText	docs.requirePreconditionCoverage 400 INVALID
 atcall docs.Service.SetAskBlockText	docs.requirePreconditionCoverage 409 PRECONDITION_FAILED	1
 atcall docs.Service.SetAskBlockText	docs.restoreOptionItems 400 ASK_BLOCK_TEXT	2
 atcall docs.Service.SetAskBlockText	docs.uploadedInput 400 INVALID_MARKDOWN	1
-atcall docs.Service.SetAskBlockText	docs.validateEditPrecondition 400 INVALID_PRECONDITION	3
 atcall docs.Service.SetAskBlockText	docs.verifyAskBlockRoundTrip 400 ASK_BLOCK_TEXT	3
 atcall docs.Service.SetAskBlockText	docs.weigh 413 REQUEST_TOO_LARGE	2
 atcall docs.Service.SetAskBlockText	docs.writeInsert 400 INVALID_OP	1
@@ -1046,6 +1047,7 @@ atcall docs.Service.WriteIssueAskStates	docs.Service.rejectLiveTableAnchors 400 
 atcall docs.Service.WriteIssueAskStates	docs.Service.rejectUnindexedTableMarks 400 INVALID_OP	1
 atcall docs.Service.WriteIssueAskStates	docs.Service.retiredWriteRefusal 409 DECISIONS_ARE_NODES	1
 atcall docs.Service.WriteIssueAskStates	docs.Service.retiredWriteRefusal 409 DOCUMENT_RETIRED	1
+atcall docs.Service.WriteIssueAskStates	docs.ValidateEditPrecondition 400 INVALID_PRECONDITION	3
 atcall docs.Service.WriteIssueAskStates	docs.anchorOf 400 INVALID_OP	1
 atcall docs.Service.WriteIssueAskStates	docs.anchorWatch.refusal 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.WriteIssueAskStates	docs.anchoredPreconditionBlocks 400 INVALID_PRECONDITION	1
@@ -1114,7 +1116,6 @@ atcall docs.Service.WriteIssueAskStates	docs.requirePreconditionCoverage 400 INV
 atcall docs.Service.WriteIssueAskStates	docs.requirePreconditionCoverage 409 PRECONDITION_FAILED	1
 atcall docs.Service.WriteIssueAskStates	docs.restoreOptionItems 400 ASK_BLOCK_TEXT	2
 atcall docs.Service.WriteIssueAskStates	docs.uploadedInput 400 INVALID_MARKDOWN	1
-atcall docs.Service.WriteIssueAskStates	docs.validateEditPrecondition 400 INVALID_PRECONDITION	3
 atcall docs.Service.WriteIssueAskStates	docs.weigh 413 REQUEST_TOO_LARGE	2
 atcall docs.Service.WriteIssueAskStates	docs.writeInsert 400 INVALID_OP	1
 atcall docs.Service.WriteIssueAskStates	pmdoc.BlockIDForRange 404 TARGET_NOT_FOUND	1
@@ -1153,6 +1154,7 @@ atcall docs.WriteDocumentText	docs.Service.rejectLiveTableAnchors 400 INVALID_OP
 atcall docs.WriteDocumentText	docs.Service.rejectUnindexedTableMarks 400 INVALID_OP	1
 atcall docs.WriteDocumentText	docs.Service.retiredWriteRefusal 409 DECISIONS_ARE_NODES	1
 atcall docs.WriteDocumentText	docs.Service.retiredWriteRefusal 409 DOCUMENT_RETIRED	1
+atcall docs.WriteDocumentText	docs.ValidateEditPrecondition 400 INVALID_PRECONDITION	3
 atcall docs.WriteDocumentText	docs.anchorOf 400 INVALID_OP	1
 atcall docs.WriteDocumentText	docs.anchorWatch.refusal 413 REQUEST_TOO_LARGE	1
 atcall docs.WriteDocumentText	docs.anchoredPreconditionBlocks 400 INVALID_PRECONDITION	1
@@ -1218,7 +1220,6 @@ atcall docs.WriteDocumentText	docs.requirePreconditionCoverage 400 INVALID_PRECO
 atcall docs.WriteDocumentText	docs.requirePreconditionCoverage 409 PRECONDITION_FAILED	1
 atcall docs.WriteDocumentText	docs.seedRendering 400 INVALID_ASK_BLOCK	1
 atcall docs.WriteDocumentText	docs.uploadedInput 400 INVALID_MARKDOWN	1
-atcall docs.WriteDocumentText	docs.validateEditPrecondition 400 INVALID_PRECONDITION	3
 atcall docs.WriteDocumentText	docs.weigh 413 REQUEST_TOO_LARGE	2
 atcall docs.WriteDocumentText	docs.writeInsert 400 INVALID_OP	1
 atcall docs.WriteDocumentText	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
@@ -1285,6 +1286,7 @@ notfound api.insertCheckResult	api.insertCheckResult 404 NOT_FOUND	1
 notfound api.lockIssueOwner	api.lockIssueOwner 404 NOT_FOUND	1
 notfound api.outageEndWrite.prepare	api.outageEndWrite.prepare 404 NOT_FOUND	1
 notfound api.prepareFreshResult	api.storedCheckVersionTree 404 NOT_FOUND	1
+notfound api.readApprovalRenewal	api.askWaitingOn 404 NOT_FOUND	1
 notfound api.readCommentBody	api.readItemBlockRows 404 NOT_FOUND	1
 notfound api.refuseCheckProvedByCI	api.storedCheckVersionTree 404 NOT_FOUND	1
 notfound api.refuseSupersededCIResult	api.storedCheckVersionTree 404 NOT_FOUND	1
@@ -1293,11 +1295,12 @@ notfound api.server.answerDefinitionFrame	api.server.answerDefinitionFrame 404 N
 notfound api.server.confirmCloseCheckRead	api.server.readCloseCheckInputs 404 NOT_FOUND	1
 notfound api.server.confirmCloseCheckRead	refs.IssueRepositoryAfter 404 NOT_FOUND	1
 notfound api.server.loadIssue	api.scanIssueRow 404 NOT_FOUND	1
+notfound api.server.outageJoin	api.externalIssueForImport 404 NOT_FOUND	1
+notfound api.server.outageJoin	api.oneIssueRefKey 404 NOT_FOUND	1
 notfound api.server.outageJoin	api.refuseParentTooDeep 404 NOT_FOUND	1
-notfound api.server.outageJoin	api.resolveIssueRef 404 NOT_FOUND	1
 notfound api.server.outageJoin	api.scanIssueRow 404 NOT_FOUND	1
 notfound api.server.outageJoin	api.server.joinExistingOutage 404 NOT_FOUND	1
-notfound api.server.outageJoin	api.server.readIssueCreate 404 NOT_FOUND	3
+notfound api.server.outageJoin	api.server.readIssueCreate 404 NOT_FOUND	2
 notfound api.server.outageJoin	api.socketProjectCredential.canReadRoom 404 NOT_FOUND	1
 notfound api.server.outageJoin	docs.PgVersioned.headAfterPrune 404 NOT_FOUND	1
 notfound api.server.outageJoin	docs.Service.issueOpen 404 NOT_FOUND	1
@@ -2285,12 +2288,14 @@ route POST /api/v2/issues api.server.outageJoin	api.bindRequestKeyRecovery 409 K
 route POST /api/v2/issues api.server.outageJoin	api.boundedIssueKeys a code it cannot read	1
 route POST /api/v2/issues api.server.outageJoin	api.componentsInputRefusal 400 COMPONENTS_INPUT	2
 route POST /api/v2/issues api.server.outageJoin	api.createParentConflict 409 PARENT_STATUS_CONFLICT	1
+route POST /api/v2/issues api.server.outageJoin	api.externalIssueForImport 400 EXTERNAL_PROJECT_MISMATCH	1
 route POST /api/v2/issues api.server.outageJoin	api.externalRef 400 INVALID_ISSUE_REF	1
 route POST /api/v2/issues api.server.outageJoin	api.foreignDependencyTargets 400 PARENT_INPUT	1
 route POST /api/v2/issues api.server.outageJoin	api.foreignDependencyTargets a code it cannot read	1
 route POST /api/v2/issues api.server.outageJoin	api.nearCopyRefusal 409 POSSIBLE_DUPLICATE	1
 route POST /api/v2/issues api.server.outageJoin	api.normalizeIssueAdvances 400 ADVANCES_INPUT	1
 route POST /api/v2/issues api.server.outageJoin	api.normalizeLabels 400 LABELS_INPUT	2
+route POST /api/v2/issues api.server.outageJoin	api.oneIssueRefKey 400 AMBIGUOUS_ISSUE_REF	1
 route POST /api/v2/issues api.server.outageJoin	api.parseIssueComponentsValue 400 COMPONENTS_INPUT	6
 route POST /api/v2/issues api.server.outageJoin	api.parseIssueRepo 400 INVALID_ISSUE	2
 route POST /api/v2/issues api.server.outageJoin	api.readCreateParent 400 PARENT_INPUT	2
@@ -2304,10 +2309,8 @@ route POST /api/v2/issues api.server.outageJoin	api.refuseNewChildP0WithoutScope
 route POST /api/v2/issues api.server.outageJoin	api.refuseP0WithoutScope 403 OAUTH_SCOPE_REQUIRED	1
 route POST /api/v2/issues api.server.outageJoin	api.refuseParentTooDeep 409 PARENT_TOO_DEEP	2
 route POST /api/v2/issues api.server.outageJoin	api.requireLivePriority 400 ADVANCES_INPUT	2
-route POST /api/v2/issues api.server.outageJoin	api.resolveIssueRef 400 AMBIGUOUS_ISSUE_REF	1
 route POST /api/v2/issues api.server.outageJoin	api.server.joinExistingOutage a code it cannot read	4
 route POST /api/v2/issues api.server.outageJoin	api.server.readIssueCreate 400 CAP_EXCEEDED	1
-route POST /api/v2/issues api.server.outageJoin	api.server.readIssueCreate 400 EXTERNAL_PROJECT_MISMATCH	1
 route POST /api/v2/issues api.server.outageJoin	api.server.readIssueCreate 400 INVALID_ISSUE	4
 route POST /api/v2/issues api.server.outageJoin	api.sessionActorOf 400 ACTOR_KIND	1
 route POST /api/v2/issues api.server.outageJoin	api.sessionActorOf 403 ACTOR_SESSION_MISMATCH	1
@@ -2321,6 +2324,7 @@ route POST /api/v2/issues api.server.outageJoin	docs.Service.rejectLiveTableAnch
 route POST /api/v2/issues api.server.outageJoin	docs.Service.rejectUnindexedTableMarks 400 INVALID_OP	1
 route POST /api/v2/issues api.server.outageJoin	docs.Service.retiredWriteRefusal 409 DECISIONS_ARE_NODES	1
 route POST /api/v2/issues api.server.outageJoin	docs.Service.retiredWriteRefusal 409 DOCUMENT_RETIRED	1
+route POST /api/v2/issues api.server.outageJoin	docs.ValidateEditPrecondition 400 INVALID_PRECONDITION	3
 route POST /api/v2/issues api.server.outageJoin	docs.anchorOf 400 INVALID_OP	1
 route POST /api/v2/issues api.server.outageJoin	docs.anchorWatch.refusal 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/issues api.server.outageJoin	docs.anchoredPreconditionBlocks 400 INVALID_PRECONDITION	1
@@ -2386,7 +2390,6 @@ route POST /api/v2/issues api.server.outageJoin	docs.requirePreconditionCoverage
 route POST /api/v2/issues api.server.outageJoin	docs.requirePreconditionCoverage 409 PRECONDITION_FAILED	1
 route POST /api/v2/issues api.server.outageJoin	docs.seedRendering 400 INVALID_ASK_BLOCK	1
 route POST /api/v2/issues api.server.outageJoin	docs.uploadedInput 400 INVALID_MARKDOWN	1
-route POST /api/v2/issues api.server.outageJoin	docs.validateEditPrecondition 400 INVALID_PRECONDITION	3
 route POST /api/v2/issues api.server.outageJoin	docs.weigh 413 REQUEST_TOO_LARGE	2
 route POST /api/v2/issues api.server.outageJoin	docs.writeInsert 400 INVALID_OP	1
 route POST /api/v2/issues api.server.outageJoin	pmdoc.BlockIDForRange 404 TARGET_NOT_FOUND	1
@@ -3094,7 +3097,7 @@ walk api.displayTreeReader.storeOf	the function literal #1 in store.ensureTextTr
 walk api.displayTreeReader.storeOf	the function literal #1 in store.guardedDropTextTreePartition writes unread	3
 walk api.displayTreeReader.storeOf	the function literal #1 in store.withTextTreePartitionKey writes unread	1
 walk api.drainingWriter.begin	api.drainingWriter.begin a code it cannot read	1
-walk api.drainingWriter.begin	caller api.drainingWriter.Flush	1
+walk api.drainingWriter.begin	caller api.drainingWriter.FlushError	1
 walk api.drainingWriter.begin	caller api.drainingWriter.Write	1
 walk api.drainingWriter.begin	caller api.drainingWriter.WriteHeader	1
 walk api.goingRouteMutation.checkFollower	api.goingRouteMutation.checkFollower 409 ISSUE_CHANGED	1
@@ -3312,8 +3315,10 @@ walk api.server.optionalActor	caller api.server.isAccessAccount	1
 walk api.server.optionalActor	caller api.server.isIssueDaemon	1
 walk api.server.optionalActor	caller api.server.listAsksV2	1
 walk api.server.optionalActor	caller api.server.listCoveredRepositories	1
+walk api.server.optionalActor	caller api.server.listIssuesV2	1
 walk api.server.optionalActor	caller api.server.listPersonNodes	1
 walk api.server.optionalActor	caller api.server.listPersonNodesV2	1
+walk api.server.optionalActor	caller api.server.listProjectIssuesV2	1
 walk api.server.optionalActor	caller api.server.listReferenceReads	1
 walk api.server.optionalActor	caller api.server.listReferenceTargetsV2	1
 walk api.server.optionalActor	caller api.server.listReferencesV2	1

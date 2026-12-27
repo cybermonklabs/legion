@@ -133,7 +133,7 @@ var siteStops = map[string]map[string]SiteStop{
 		"access.CredentialCovers": {Count: 1, Reason: "the read of the body-named project, a target readStepTargets judges, which answers at-call TARGET_NOT_READABLE where it is missing or unreadable"},
 	},
 	"api.server.createIssueFrom": {
-		"":                      {Count: 19, Reason: unreadOriginsReason},
+		"":                      {Count: 16, Reason: unreadOriginsReason},
 		"ROLE_HOLDER_FORBIDDEN": {Count: 1, Reason: "the refusal of an outage create (outage set) whose caller is not the project's proven daemon: only the outage route sets one, and POST /api/v2/issues passes none, so no step meets it"},
 	},
 	"api.FindNodeUnderIssue": {

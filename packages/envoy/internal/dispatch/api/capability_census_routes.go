@@ -291,7 +291,7 @@ var issuePatchStops = map[string]RouteStop{
 		"of WriteSeed); and no statement deletes an issue (Census.Undeleted), so each listed document has both until the write ends",
 		Facts: Facts{
 			Code: map[string]string{
-				"api.server.writeIssueAttempt":     "142194bc6c98a856",
+				"api.server.writeIssueAttempt":     "40be696b374ad77c",
 				"api.server.prepareRestoration":    "761b652900b187d0",
 				"api.server.planReopenAbove":       "66bd6a44d974a6ed",
 				"api.lockPatchOwnersAndParent":     "45fca9dfdd9d3c14",
@@ -302,7 +302,7 @@ var issuePatchStops = map[string]RouteStop{
 				"api.server.openArtifactWrite":     "e4c6af8ffefa18b9",
 				"api.artifactRemovalClears":        "57b4d8d22edc77c4",
 				"versions.DeleteVersionsOf":        "3003f11fa9f8d0c7",
-				"api.server.createIssueFrom":       "3ade6dbdd9307dec",
+				"api.server.createIssueFrom":       "66012dae94fb1e4e",
 				"docs.CreateDocument":              "2c6aa82d5283a955",
 				"api.server.storeArtifact":         "ffda4d7e17489f95",
 			},
