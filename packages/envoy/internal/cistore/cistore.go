@@ -1240,21 +1240,21 @@ func newCICopy(s *Store) kvwatch.Copy[cachedRecord] {
 // under any other key could never be claimed, and it waits out its TTL uncached. It is exported
 // for a reader of the bucket's watch in another package, which reads each put as the listener's
 // own copy reads it.
-func DecodeState(entry kvwatch.Entry) (State, bool, error) {
+func DecodeState(key string, value []byte) (State, bool, error) {
 	var st State
-	hasKind, err := st.decodeJSON(entry.Value)
+	hasKind, err := st.decodeJSON(value)
 	if hasKind || err != nil {
 		var marker struct {
 			Kind string `json:"kind"`
 		}
-		if json.Unmarshal(entry.Value, &marker) == nil && (marker.Kind == retiredHeadKind || marker.Kind == pendingJobsKind) {
+		if json.Unmarshal(value, &marker) == nil && (marker.Kind == retiredHeadKind || marker.Kind == pendingJobsKind) {
 			return State{}, false, nil
 		}
 	}
 	if err != nil {
 		return State{}, false, err
 	}
-	if entry.Key != Key(st.Owner, st.Repo, st.Number, st.SHA) {
+	if key != Key(st.Owner, st.Repo, st.Number, st.SHA) {
 		return State{}, false, nil
 	}
 	return st, true, nil

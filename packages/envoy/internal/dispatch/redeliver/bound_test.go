@@ -166,7 +166,7 @@ func (h *harness) requireNoneWhole(texts ...string) {
 func (h *harness) sweeperOver(legacy natsgo.KeyValue) (*redeliver.Sweeper, bus.KeyValue) {
 	kv := bus.NewKeyValue(legacy, h.state.WatchHandle(), h.state.Streams())
 	sweeper := h.sweeper()
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) { return kv, nil }
+	sweeper.Open = func(context.Context) (redeliver.State, error) { return wrapKV(kv), nil }
 	return sweeper, kv
 }
 

@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/contractshape"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -38,29 +39,35 @@ import (
 
 var rfc3339UTC = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$`)
 
-func githubRateHub(t *testing.T, duplicates time.Duration) (*bus.Client, natsgo.JetStreamContext) {
+func githubRateHub(t *testing.T, duplicates time.Duration) (*envoybus.Publisher, natsgo.JetStreamContext) {
 	t.Helper()
 	_, url := testnats.Start(t)
 	return githubRateHubAt(t, url, duplicates)
 }
 
-func githubRateHubAt(t *testing.T, url string, duplicates time.Duration) (*bus.Client, natsgo.JetStreamContext) {
+func githubRateHubAt(t *testing.T, url string, duplicates time.Duration) (*envoybus.Publisher, natsgo.JetStreamContext) {
 	t.Helper()
-	client, err := bus.Connect([]string{url})
+	admin := testnats.Connect(t, url)
+	t.Cleanup(admin.Close)
+	js, err := admin.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	config := natsgo.StreamConfig{Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Duplicates: cmp.Or(duplicates, time.Hour),
+		Replicas: 1, MaxBytes: 64 << 20}
+	if _, err := js.AddStream(&config); err != nil {
+		t.Fatalf("make %s: %v", bus.Stream, err)
+	}
+	durable := bus.ClickHouseDurableConfig()
+	if _, err := js.AddConsumer(bus.Stream, &durable); err != nil {
+		t.Fatalf("declare ClickHouse's durable: %v", err)
+	}
+	client, err := envoybus.ConnectCommand(t.Name(), []string{url}, bootEnvironment(nil).lookup, "")
 	if err != nil {
 		t.Fatalf("connect Dispatch's publisher: %v", err)
 	}
 	t.Cleanup(client.Close)
-	config := natsgo.StreamConfig{Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Duplicates: cmp.Or(duplicates, time.Hour),
-		Replicas: 1, MaxBytes: 64 << 20}
-	if _, err := client.JS().AddStream(&config); err != nil {
-		t.Fatalf("make %s: %v", bus.Stream, err)
-	}
-	durable := bus.ClickHouseDurableConfig()
-	if _, err := client.JS().AddConsumer(bus.Stream, &durable); err != nil {
-		t.Fatalf("declare ClickHouse's durable: %v", err)
-	}
-	return client, client.JS()
+	return client, js
 }
 
 type storedGitHubRate struct {

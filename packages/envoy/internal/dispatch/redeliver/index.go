@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/kvwatch dispatch://INFRA-7179
 package redeliver
 
 import (
@@ -9,8 +8,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
 const pendingPrefix = "pending."
@@ -93,10 +92,10 @@ const strayMargin = cursorOverlap + time.Minute
 func (s *Sweeper) openDue(floor, now time.Time, dryRun bool) ([]openRecord, int, error) {
 	var keys []string
 	prefix := s.pendingPrefix()
-	scan, err := kvwatch.ScanFilteredKeys(s.state, pendingFilters(prefix, floor, now), "webhook redelivery index", kvwatch.ScanIdleTimeout, s.Logger, func(entry kvwatch.Entry) error {
+	visited, err := s.state.ScanPending(pendingFilters(prefix, floor, now), s.Logger, func(entry envoybus.RedeliveryEntry) error {
 		keys = append(keys, entry.Key)
 		return nil
-	}, kvwatch.ScanMetaOnly())
+	})
 	if err != nil {
 		return nil, 0, fmt.Errorf("list the due redelivery index entries: %w", err)
 	}
@@ -110,7 +109,7 @@ func (s *Sweeper) openDue(floor, now time.Time, dryRun bool) ([]openRecord, int,
 		}
 		current, revision, err := s.readRecord(guid)
 		if err != nil {
-			return nil, scan.Puts, err
+			return nil, visited, err
 		}
 		if revision == 0 || !current.open() || (current.Pending != "" && current.Pending != key) {
 			if !dryRun && at.Before(repairable) {
@@ -124,7 +123,7 @@ func (s *Sweeper) openDue(floor, now time.Time, dryRun bool) ([]openRecord, int,
 		seen[guid] = true
 		open = append(open, openRecord{guid: guid, record: current, revision: revision})
 	}
-	return open, scan.Puts, nil
+	return open, visited, nil
 }
 
 const indexKey = "index"
@@ -192,7 +191,7 @@ func (s *Sweeper) indexFresh(now time.Time) (bool, error) {
 		return false, fmt.Errorf("read the redelivery index marker: %w", bucketErr(err))
 	}
 	var marker indexMarker
-	if err := json.Unmarshal(entry.Value(), &marker); err != nil {
+	if err := json.Unmarshal(entry.Value, &marker); err != nil {
 		return false, nil
 	}
 	return !marker.At.Before(now.Add(-Lookback)), nil

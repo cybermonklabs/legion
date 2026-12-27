@@ -234,7 +234,11 @@ func (state *startupState) serve() {
 	if !boot.MigrateStep {
 		release = &state.release
 	}
-	handler := dispatchHandler(routesHandler, met, database, release, clock.Deadline{}, natsHealth{client: natsClient, presence: state.presence, inboxPrefix: boot.NATSInboxPrefix}, outboxPublisher, fileStore, buildCommit, announcer,
+	health := natsHealth{presence: state.presence, inboxPrefix: boot.NATSInboxPrefix}
+	if natsClient != nil {
+		health.client = natsClient
+	}
+	handler := dispatchHandler(routesHandler, met, database, release, clock.Deadline{}, health, outboxPublisher, fileStore, buildCommit, announcer,
 		// kept for one release: decisions-step
 		decisionStep,
 		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads, state.latch)

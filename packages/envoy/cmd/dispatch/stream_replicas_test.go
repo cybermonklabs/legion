@@ -9,8 +9,7 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
@@ -27,18 +26,13 @@ const replicasTestClientID = "Iv1.replicas"
 func TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	client, err := bus.Connect(cluster.URLs(), bus.WithEnvironment(bootEnvironment(nil).lookup))
+	client, err := envoybus.ConnectCommand(t.Name(), cluster.URLs(), bootEnvironment(nil).lookup, "")
 	if err != nil {
 		t.Fatalf("connect for the earlier sweep: %v", err)
 	}
 	t.Cleanup(client.Close)
-	conn := client.Connection()
-	buckets, err := conn.JetStream(natsgo.MaxWait(bus.RequestTimeout))
-	if err != nil {
-		t.Fatalf("open the JetStream context the earlier sweep's start uses: %v", err)
-	}
 	start := time.Now()
-	_, err = redeliver.OpenState(t.Context(), conn, buckets, 1)
+	_, err = client.OpenRedeliveryState(t.Context(), 1, redeliver.Retention)
 	elapsed := time.Since(start)
 	if err != nil {
 		for i, server := range cluster.Servers {

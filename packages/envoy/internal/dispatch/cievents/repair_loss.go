@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package cievents
 
 import (
@@ -12,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 )
@@ -30,25 +29,25 @@ const CIReceiptWindowIncomplete = "receipt_window_incomplete"
 // LogCIReceiptWindowIncomplete reports a proven prefix whose receipt coverage
 // is unknown. Call only after the durable cursor first records that outcome.
 func LogCIReceiptWindowIncomplete(log *slog.Logger, epoch int64, first, last uint64) {
-	log.Error(CIIntakeGapAlertMessage, "durable", bus.DispatchCIDurable, "reason", CIReceiptWindowIncomplete,
+	log.Error(CIIntakeGapAlertMessage, "durable", envoybus.DispatchCIDurable, "reason", CIReceiptWindowIncomplete,
 		"stream_epoch", epoch, "first_seq", first, "last_seq", last)
 }
 
 // The two copy consumers use the same broker durable name on different streams,
 // but their database positions must not share a row during the cutover.
 func copyPositionKey(stream string) string {
-	if stream == bus.Stream {
-		return bus.DispatchCIDurable
+	if stream == envoybus.Stream {
+		return envoybus.DispatchCIDurable
 	}
-	return bus.DispatchCICopiesPosition
+	return envoybus.DispatchCICopiesPosition
 }
 
 // CaptureCILoss runs under the intake's position lock, before the intake can
 // advance that checkpoint. Only retained, unapplied receipts can name recovery
 // work in the lost raw sequence range.
 func CaptureCILoss(ctx context.Context, tx pgx.Tx, durable string, epoch int64, applied uint64, appliedAt time.Time,
-	stream bus.NotificationStreamState) (unknown string, err error) {
-	if durable != bus.DispatchCIDurable || epoch == 0 {
+	stream envoybus.NotificationStreamState) (unknown string, err error) {
+	if durable != envoybus.DispatchCIDurable || epoch == 0 {
 		return "", nil
 	}
 	if stream.Epoch != epoch {
@@ -132,7 +131,7 @@ const uncapturedPurgeGaps = `from ci_event_gaps g
 	and not exists (select 1 from ci_loss_recovery l where
 		(l.stream_epoch,l.first_seq,l.last_seq) = (g.stream_epoch,g.first_seq,g.last_seq))`
 
-func (s *RepairStep) captureRecordedPurges(ctx context.Context, stream bus.NotificationStreamState) error {
+func (s *RepairStep) captureRecordedPurges(ctx context.Context, stream envoybus.NotificationStreamState) error {
 	if stream.FirstSeq <= 1 || stream.FirstSeq > math.MaxInt64 || stream.LastSeq > math.MaxInt64 ||
 		stream.LastSeq < stream.FirstSeq-1 || stream.Now.IsZero() {
 		return nil
@@ -174,8 +173,8 @@ func (s *RepairStep) receiptPage(ctx context.Context, epoch, first, last int64, 
 
 func (s *RepairStep) recoverLoss(ctx context.Context) error {
 	copyStream := s.Publisher.CopyStream()
-	legacy := copyStream == bus.Stream
-	var stream bus.NotificationStreamState
+	legacy := copyStream == envoybus.Stream
+	var stream envoybus.NotificationStreamState
 	if !legacy {
 		var purge bool
 		if err := s.Pool.QueryRow(ctx, `select exists (select 1 `+uncapturedPurgeGaps+`
@@ -205,7 +204,7 @@ func (s *RepairStep) recoverLoss(ctx context.Context) error {
 	if legacy {
 		interior, err = collect(ctx, s.Pool, pendingInterior, func(c *interiorCursor) []any {
 			return []any{&c.epoch, &c.through, &c.after.raw, &c.after.receipt, &c.after.guid}
-		}, copyPositionKey(copyStream), bus.Stream)
+		}, copyPositionKey(copyStream), envoybus.Stream)
 	}
 	if err != nil || len(cursors) == 0 && len(interior) == 0 {
 		return err
@@ -232,7 +231,7 @@ func (s *RepairStep) recoverLoss(ctx context.Context) error {
 	return errors.Join(probeErr, s.recoverPrefixes(ctx, cursors, stream, scanLeft, requestsLeft, seen, legacy))
 }
 
-func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, stream bus.NotificationStreamState,
+func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, stream envoybus.NotificationStreamState,
 	scanLeft, requestsLeft int, seen map[lanerepair.Object]bool, legacy bool) error {
 	var receipts receiptCoverage
 	var readCoverage bool
@@ -311,7 +310,7 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 	return ctx.Err()
 }
 
-func (s *RepairStep) recoverInterior(ctx context.Context, c interiorCursor, stream bus.NotificationStreamState,
+func (s *RepairStep) recoverInterior(ctx context.Context, c interiorCursor, stream envoybus.NotificationStreamState,
 	scan, requests int, seen map[lanerepair.Object]bool) (scanned, started int, err error) {
 	through := c.through
 	if through == 0 {
@@ -394,12 +393,12 @@ func (s *RepairStep) proveInteriorReceipt(ctx context.Context, d receiptDebt, th
 	return true, nil
 }
 
-func (s *RepairStep) legacyReceiptsReady(ctx context.Context, c lossCursor, stream bus.NotificationStreamState) (bool, error) {
+func (s *RepairStep) legacyReceiptsReady(ctx context.Context, c lossCursor, stream envoybus.NotificationStreamState) (bool, error) {
 	if stream.Now.IsZero() || !c.earliest.After(stream.Now.Add(-contracts.GitHubCIReceiptTTL)) ||
 		stream.FirstSeq > uint64(c.last)+1 || stream.LastSeq < uint64(c.watermark) {
 		return false, s.unknownLoss(ctx, c, CIReceiptWindowIncomplete)
 	}
-	consumer, err := s.Publisher.Bus.CIConsumerInfo(ctx, bus.DispatchCIDurable)
+	consumer, err := s.Publisher.Bus.CIConsumerInfo(ctx, envoybus.DispatchCIDurable)
 	if err != nil {
 		return false, err
 	}
@@ -421,7 +420,7 @@ func (s *RepairStep) legacyReceiptsReady(ctx context.Context, c lossCursor, stre
 }
 
 type receiptCoverage struct {
-	stream       bus.NotificationStreamState
+	stream       envoybus.NotificationStreamState
 	epochChanged bool
 	caughtUp     bool
 	coveredAt    time.Time
@@ -443,8 +442,8 @@ func (s *RepairStep) readReceiptCoverage(ctx context.Context) (receiptCoverage, 
 	}
 	r := receiptCoverage{stream: after, epochChanged: before.Epoch != after.Epoch}
 	if r.epochChanged || after.Epoch <= 0 || before.LastSeq > math.MaxInt64 || after.LastSeq < before.LastSeq || !consumer.Exists ||
-		consumer.Created <= 0 || consumer.Config.FilterSubject != cievidence.ReceiptsSubjects ||
-		len(consumer.Config.FilterSubjects) != 0 || consumer.AckFloorStreamSeq < before.LastSeq {
+		consumer.Created <= 0 || consumer.FilterSubject != cievidence.ReceiptsSubjects ||
+		len(consumer.FilterSubjects) != 0 || consumer.AckFloorStreamSeq < before.LastSeq {
 		return r, nil
 	}
 	err = s.Pool.QueryRow(ctx, `select exists (select 1 from ci_event_positions

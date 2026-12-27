@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -120,7 +119,7 @@ func TestAPendingEntryIsNoRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, kept, err := DecodeState(kvwatch.Entry{Key: pendingJobsKey("o", "r", "s"), Value: value}); kept || err != nil {
+	if _, kept, err := DecodeState(pendingJobsKey("o", "r", "s"), value); kept || err != nil {
 		t.Fatalf("DecodeState of a pending entry kept %t, %v; want nothing kept and no error", kept, err)
 	}
 }

@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7179
 package redeliver
 
 import (
@@ -10,10 +9,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -32,6 +29,7 @@ const (
 	// sweep in a little over an hour for as long as the back-fills land (indexKey).
 	Lookback = maxBackoff + 3*Interval
 
+	Retention       = retention
 	retention       = 72 * time.Hour
 	cursorOverlap   = 2 * time.Minute
 	firstBackoff    = 2 * time.Minute
@@ -46,17 +44,6 @@ const (
 type GitHub interface {
 	DeliveryPage(ctx context.Context, link string) (githubapp.DeliveryPage, error)
 	Redeliver(ctx context.Context, deliveryID int64) error
-}
-
-// OpenState opens the sweep's KV bucket on conn, through js, creating it on first use with
-// replicas copies, the deployment's ENVOY_NATS_REPLICAS, and raising a bucket found with fewer
-// (bus.EnsureKeyValue), for as long as ctx, the sweep's, lasts.
-func OpenState(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, replicas int) (bus.KeyValue, error) {
-	kv, err := bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: bus.WebhookRedeliveryBucket, TTL: retention, Storage: nats.FileStorage, Replicas: replicas})
-	if err != nil {
-		return bus.KeyValue{}, fmt.Errorf("open %s KV bucket: %w", bus.WebhookRedeliveryBucket, err)
-	}
-	return kv, nil
 }
 
 type Outcome string
@@ -159,7 +146,7 @@ type Options struct {
 type Sweeper struct {
 	GitHub       GitHub
 	Hook         string
-	Open         func(ctx context.Context) (bus.KeyValue, error)
+	Open         func(ctx context.Context) (State, error)
 	Limits       *ratelimit.Store
 	ReportHold   func(limit ratelimit.Limit, struck int)
 	AppScope     string
@@ -170,7 +157,7 @@ type Sweeper struct {
 	MaxDecisions int
 	GitHubReads  githubreads.Recorder
 
-	state             bus.KeyValue
+	state             State
 	budgetUnknownSaid atomic.Bool
 }
 

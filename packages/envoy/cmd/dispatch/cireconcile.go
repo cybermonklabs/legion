@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -35,6 +34,13 @@ func (r *registeredInstance) get() string {
 		return *id
 	}
 	return ""
+}
+
+func (s *startupState) connectLegacyCI() (*bus.Client, error) {
+	if s.envoyConfig == nil {
+		return nil, errors.New("NATS is not configured")
+	}
+	return bus.Connect(s.envoyConfig.Envoy.NatsURLs, s.boot.serverClient(bus.WithEnvironment(s.env.lookup), bus.WithName("dispatch-legacy-ci"))...)
 }
 
 func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
@@ -78,20 +84,6 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		PassTimeout:  interval,
 		Instance:     instance.get,
 	}, nil
-}
-
-func ciRecordReaders(client *bus.Client, settlerOpts ...cistore.ReaderOption) (window, settler *cistore.ClientReader) {
-	return cistore.NewClientReader(client), cistore.NewClientReader(client, append([]cistore.ReaderOption{cistore.WithSettlerLookup()}, settlerOpts...)...)
-}
-
-type ciRecordStamps struct{ records *cistore.ClientReader }
-
-func (s ciRecordStamps) Stamp(ctx context.Context, owner, repo, number, sha string) (api.CIStamp, bool, error) {
-	state, found, err := s.records.Head(ctx, owner, repo, number, sha)
-	if err != nil || !found {
-		return api.CIStamp{}, false, err
-	}
-	return api.CIStamp{VerifiedRev: state.VerifiedRev, VerifiedStream: state.VerifiedStream}, true, nil
 }
 
 const ciVerifyWatchEnd = 5 * time.Second

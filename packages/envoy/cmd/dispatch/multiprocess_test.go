@@ -43,6 +43,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -6600,16 +6601,12 @@ func startRedeliverWebhooks(t *testing.T, binary string, env map[string]string) 
 
 func backDateRedeliveryClaim(t *testing.T, natsURL, guid string, by time.Duration) {
 	t.Helper()
-	nc, err := natsgo.Connect(natsURL)
+	pub, err := envoybus.ConnectCommand(t.Name(), []string{natsURL}, func(string) (string, bool) { return "", false }, "")
 	if err != nil {
 		t.Fatalf("connect NATS: %v", err)
 	}
-	defer nc.Close()
-	js, err := nc.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("JetStream: %v", err)
-	}
-	state, err := redeliver.OpenState(t.Context(), nc, js, 1)
+	defer pub.Close()
+	state, err := pub.OpenRedeliveryState(t.Context(), 1, redeliver.Retention)
 	if err != nil {
 		t.Fatalf("open the redelivery bucket: %v", err)
 	}
@@ -6619,7 +6616,7 @@ func backDateRedeliveryClaim(t *testing.T, natsURL, guid string, by time.Duratio
 		t.Fatalf("read the redelivery record of %s: %v", guid, err)
 	}
 	var stored map[string]any
-	if err := json.Unmarshal(entry.Value(), &stored); err != nil {
+	if err := json.Unmarshal(entry.Value, &stored); err != nil {
 		t.Fatalf("decode the redelivery record of %s: %v", guid, err)
 	}
 	stored["claimed_at"] = time.Now().Add(-by).UTC().Format(time.RFC3339Nano)
@@ -6627,7 +6624,7 @@ func backDateRedeliveryClaim(t *testing.T, natsURL, guid string, by time.Duratio
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := state.Update(key, data, entry.Revision()); err != nil {
+	if _, err := state.Update(key, data, entry.Revision); err != nil {
 		t.Fatalf("back-date the redelivery claim of %s: %v", guid, err)
 	}
 }

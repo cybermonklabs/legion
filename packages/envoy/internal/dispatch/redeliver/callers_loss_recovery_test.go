@@ -38,7 +38,7 @@ func newHeldState(t *testing.T, h *harness) *heldState {
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}
-	state, err := redeliver.OpenState(t.Context(), conn, js, 1)
+	state, err := openLegacyState(t.Context(), conn, js, 1)
 	if err != nil {
 		t.Fatalf("open the redelivery state through the hold: %v", err)
 	}
@@ -47,7 +47,7 @@ func newHeldState(t *testing.T, h *harness) *heldState {
 
 func (s *heldState) sweep() (redeliver.Report, error) {
 	sweeper := s.h.sweeper()
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) { return s.state, nil }
+	sweeper.Open = func(context.Context) (redeliver.State, error) { return wrapKV(s.state), nil }
 	return sweeper.Sweep(context.Background(), redeliver.Options{})
 }
 

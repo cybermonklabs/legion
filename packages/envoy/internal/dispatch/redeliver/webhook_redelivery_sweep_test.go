@@ -104,7 +104,7 @@ func TestWebhookRedelivery_TheSweepRecoversFailedDeliveriesThroughTheListener(t 
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}
-	state, err := redeliver.OpenState(t.Context(), stateConn, js, 1)
+	state, err := openLegacyState(t.Context(), stateConn, js, 1)
 	if err != nil {
 		t.Fatalf("open redelivery state: %v", err)
 	}
@@ -113,7 +113,7 @@ func TestWebhookRedelivery_TheSweepRecoversFailedDeliveriesThroughTheListener(t 
 		t.Fatalf("App client: %v", err)
 	}
 	var logs logtest.Buffer
-	sweeper := &redeliver.Sweeper{GitHub: client, Open: opened(state), Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+	sweeper := &redeliver.Sweeper{GitHub: client, Open: func(context.Context) (redeliver.State, error) { return wrapKV(state), nil }, Logger: slog.New(slog.NewTextHandler(&logs, nil))}
 	if _, err := sweeper.Sweep(context.Background(), redeliver.Options{}); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -171,7 +172,7 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 	}
 	if watchLoss && stored.stored {
 		finding.recoveryUnknown, err = cievents.CaptureCILoss(ctx, tx, bus.DispatchCIDurable, stored.epoch,
-			stored.lastAppliedSeq, stored.lastAppliedPublishedAt, bus.NotificationStreamState{
+			stored.lastAppliedSeq, stored.lastAppliedPublishedAt, envoybus.NotificationStreamState{
 				Epoch: reading.epoch, FirstSeq: reading.firstSeq, LastSeq: reading.lastSeq, Now: reading.now,
 			})
 		if err != nil {

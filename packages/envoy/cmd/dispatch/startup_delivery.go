@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (
@@ -6,8 +5,8 @@ import (
 	"log/slog"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -122,7 +121,7 @@ func stopIntakesOnExit(cancel context.CancelFunc, waitIntakes func()) {
 
 const ciRepairUserAgent = "envoy-dispatch-ci-repair"
 
-func ciRepairStep(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string,
+func ciRepairStep(natsClient *envoybus.Publisher, database *store.Store, app *auth.AppConfig, apiBase string,
 	counted *githubrate.Counter, rawStream string) (*cievents.RepairStep, error) {
 	if natsClient == nil {
 		return nil, nil
