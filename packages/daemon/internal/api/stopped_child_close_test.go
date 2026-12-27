@@ -20,12 +20,8 @@ import (
 
 const stopMarksVersion = 20261225183748
 
-// A person stops a child, and Dispatch then shows it closed, reopened or in icebox. The daemon's
-// own status of a stopped child does not follow a reopen without its own todo, so after a close
-// and a reopen it stays done while Dispatch shows the child open. Its parent's close_root and the
-// way back of the stop marks each judge the child by the status Dispatch shows, so each refuses
-// while Dispatch shows it open and neither refuses once Dispatch shows it done. The record speaks
-// for Dispatch where it took a newer event than the mirror holds.
+// The daemon's own status of a stopped child does not follow a reopen without its own todo, so
+// after a close and a reopen it stays done while Dispatch shows the child open.
 func TestAStoppedChildDispatchShowsOpenHoldsItsParentsCloseAndTheWayBack(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

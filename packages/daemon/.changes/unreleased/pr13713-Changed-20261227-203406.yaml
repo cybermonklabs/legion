@@ -1,19 +1,23 @@
 kind: Changed
 body: |-
-  A person's move of a running issue to `backlog`, `icebox` or `triage`, or the removal of its
-  `legion` label, now stops that issue and every open issue beneath it, at every depth, also in
-  trees of their own and also an open child its architect parked. Each stopped agent's process is
-  released, not left running; a close still stops it. A stopped issue carries the key of the stop
-  that holds it, and nothing starts it again until its own authorized move to `todo`: a person's
-  `todo`, the project controller's `todo` of a stopped child that is not a tree root, or the `todo`
-  the daemon writes when a person approves a stopped root's current primary spec. A controller's
-  `set_status` of `todo` on a stopped root is refused with `409 ROOT_STOPPED`. A start that was
-  queued before a stop, or a relaunch from a start before it, does not start the stopped work after
-  the resume. A listing that reads past a lost event updates the Dispatch status the daemon shows,
-  but does not resume a stopped issue, and does not spend a person's `todo`: its event still
-  resumes the issue. A stopped root keeps its place in the waiting line and its blockers, with a
-  reason that names the stop, but takes no slot. A park that the release before wrote, with no stop
-  recorded, resumes as before.
+  A person's move of a running issue to `backlog`, `icebox` or `triage`, the project controller's
+  own move of it there in Dispatch, or the removal of its `legion` label, now stops that issue and
+  every issue beneath it that Dispatch shows open, at every depth, also in trees of their own and
+  also a child its architect parked. A stop passes through an issue Dispatch shows `done` without
+  marking it; where the daemon holds no Dispatch status for an issue, its own status decides. Each
+  stopped agent's process is released, not left running. A stopped issue carries the key of the
+  stop that holds it, and nothing starts it again until its own authorized move to `todo`: a
+  person's `todo`, the project controller's `todo` of a stopped child that is not a tree root, or
+  the `todo` the daemon writes when a person approves a stopped root's current primary spec. A
+  controller's `set_status` of `todo` on a stopped root is refused with `409 ROOT_STOPPED`, and a
+  rerun of a stopped child with `409 CHILD_STOPPED`. A start that was queued before a stop, or a
+  relaunch from a start before it, does not start the stopped work after the resume. A listing that
+  reads past a lost event updates the Dispatch status the daemon shows and resumes nothing by
+  itself. Where Dispatch's event log holds a stopped issue's own authorized `todo` that never
+  applied, as when its delivery was given up, the listing applies that event once, as its delivery
+  would; a later delivery or replay of it applies nothing. A stopped root keeps its place in the
+  waiting line and its blockers, with a reason that names the stop, but takes no slot. A park that
+  the release before wrote, with no stop recorded, resumes as before.
   A stopped child does not hold its parent's other work. A parent's close waits for every child
   that Dispatch shows at a status other than `done`, as Dispatch's own parent rule counts it: a
   stopped child, and a child in `icebox`, `triage` or `backlog`, released or not, hold the close
@@ -21,7 +25,9 @@ body: |-
   refusal says that a cancel closes a child as `done` with a reason. The sign-off and the
   children-first holds count a child in `icebox` closed, as before. Dispatch's refusal of
   `close_root` over a child of another project in `icebox` is relayed with "once each one is done";
-  the sign-off's keeps "done or in icebox".
+  the sign-off's keeps "done or in icebox". Daemon API contract entry `20261227223255`
+  (`stopped-issue-refusals`) records `ROOT_STOPPED`, `CHILD_STOPPED` and the open children
+  `close_root` waits for.
   The way back of `20261225183748_issue_stopped_by` refuses, and changes nothing, while a stop holds
   an issue that Dispatch shows open, while the release before could still launch a stopped claim
   from a start before its stop, or while an outbox row carries `approvalSeq`, which the release

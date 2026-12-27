@@ -151,8 +151,6 @@ func (r *replayRig) applied(when string, stopped bool, applications int, seen in
 	r.stands(when, by, map[string]int{replaySource: applications}, rows)
 }
 
-// stands checks the member's stop against each source: which source's stop holds it, how many
-// times each source's stop applied, and the fence's row of each.
 func (r *replayRig) stands(when, stoppedBy string, applications map[string]int, seen map[string]int64) {
 	r.t.Helper()
 	got := issueRecord(r.t, r.pool, replayMember)
@@ -261,8 +259,6 @@ const (
 	beneathRoot      = "LEGION-302"
 )
 
-// newBeneathRig seeds a running root of its own tree beneath the recipient, under a root Dispatch
-// shows closed, and the recipient as a running root of this project only when recorded is true.
 func newBeneathRig(t *testing.T, recorded bool) *replayRig {
 	t.Helper()
 	pool := migratedPool(t)
@@ -317,8 +313,6 @@ func (r *replayRig) releases(key string) int {
 	return n
 }
 
-// holds checks which stop holds the issue, that a stopped root left its run, and that the issue's
-// ends that release its process changed by released since before.
 func (r *replayRig) holds(when, key, by string, before int, released bool) int {
 	r.t.Helper()
 	got, n := issueRecord(r.t, r.pool, key), r.releases(key)

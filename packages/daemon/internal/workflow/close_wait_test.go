@@ -128,9 +128,7 @@ func TestTheCloseJudgeWaitsForAnOpenChildAfterItsOwnStop(t *testing.T) {
 	}
 }
 
-// close_root is the other close of a parent, so it waits as the close judge above does. A stop
-// leaves the child at done; Dispatch's status, not that phase, says whether the child is open, and
-// Dispatch counts each status but done open, icebox too.
+// A stop leaves the child at done; Dispatch's status, not that phase, says whether the child is open.
 func TestCloseRootWaitsForAStoppedChildWhileDispatchShowsItOpen(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -611,7 +609,7 @@ func TestAChildThatIsATreeOfItsOwnHoldsTheClose(t *testing.T) {
 		holds        bool
 	}{
 		{name: "its own tree at work", status: "in_progress", stands: phase.Implementing, holds: true},
-		{name: "its own tree merged, waiting for its checks", status: "testing", stands: phase.Verifying},
+		{name: "its own tree merged, waiting for its checks", status: "testing", stands: phase.Verifying, holds: true},
 		{name: "control: its own tree done", status: "done", stands: phase.Done},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -714,22 +712,42 @@ func TestTheLastChildsLeaveQueuesARead(t *testing.T) {
 		closedOnChecks(t, rig, waitRoot)
 	})
 
-	t.Run("the child moves to icebox", func(t *testing.T) {
-		rig := newWaitRig(t, "")
-		rig.seedRoot(phase.Merging, "retro")
-		rig.seedChild(waitChild, phase.Implementing, "in_progress")
-		rig.mergeRoot()
-		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "in_progress"}}, passing("c-after", waitRootMerge)))
-		rig.ranOut(waitRoot, "close_read")
+	for _, tc := range []struct {
+		name, status string
+		closes       bool
+	}{
+		{name: "the child is cancelled, done with its reason", status: record.DoneStatus, closes: true},
+		{name: "the child moves to icebox", status: "icebox"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newWaitRig(t, "")
+			rig.seedRoot(phase.Merging, "retro")
+			rig.seedChild(waitChild, phase.Implementing, "in_progress")
+			rig.mergeRoot()
+			rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "in_progress"}}, passing("c-after", waitRootMerge)))
+			rig.ranOut(waitRoot, "close_read")
 
-		rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.updated", Status: "icebox", Title: waitChild, Parent: waitRoot, Rank: "V"})
-		if got := rig.rows(waitRoot, "close_read"); got != 1 {
-			t.Fatalf("the root's close_read rows = %d, want one", got)
-		}
-		rig.stands(waitRoot, phase.Verifying, "testing")
-		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "icebox"}}, passing("c-after", waitRootMerge)))
-		closedOnChecks(t, rig, waitRoot)
-	})
+			kind := "issue.updated"
+			if tc.closes {
+				kind = "issue.closed"
+			}
+			rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: kind, Status: tc.status, Title: waitChild, Parent: waitRoot, Rank: "V"})
+			if got := rig.rows(waitRoot, "close_read"); got != 1 {
+				t.Fatalf("the root's close_read rows = %d, want one", got)
+			}
+			rig.stands(waitRoot, phase.Verifying, "testing")
+			rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: tc.status}}, passing("c-after", waitRootMerge)))
+			if tc.closes {
+				closedOnChecks(t, rig, waitRoot)
+				return
+			}
+			rig.stands(waitRoot, phase.Verifying, "testing")
+			if stored := rig.stored(waitRoot); len(stored.OpenChildren) != 1 || stored.OpenChildren[0].Key != waitChild || rig.statusWrites(waitRoot, "done") != 0 {
+				t.Fatalf("after the read of the child in icebox: wait %+v, done writes %d; want the close held on %s",
+					stored, rig.statusWrites(waitRoot, "done"), waitChild)
+			}
+		})
+	}
 }
 
 func TestAMemberOfALingeringTreeClosesOnItsChecks(t *testing.T) {

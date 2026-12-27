@@ -419,8 +419,6 @@ func (e openForeignChildrenError) body(code string) foreignChildOpenError {
 
 // refuseOpenForeignChildren refuses an acceptance write - a status of retro or done that carries
 func refuseOpenForeignChildren(ctx context.Context, tx pgx.Tx, key, project, caller, status string) error {
-	// A close (done) waits for every open child, icebox included; a sign-off (retro) counts a child
-	// in icebox closed.
 	closed := []string{"done"}
 	if status != "done" {
 		closed = append(closed, "icebox")

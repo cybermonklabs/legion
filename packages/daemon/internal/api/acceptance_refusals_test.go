@@ -22,8 +22,6 @@ type acceptanceRoute struct {
 	body                           map[string]any
 }
 
-// ends is what ends Dispatch's refusal over a child of another project: the sign-off counts a
-// child in icebox closed, and the final close counts it open.
 var acceptanceRoutes = []acceptanceRoute{
 	{act: "sign_off", path: "/legion/v1/signoff", writes: "retro", again: "Sign off again", ends: "done or in icebox"},
 	{act: "close_root", path: "/legion/v1/roots/close", writes: "done", again: "Close the tree again", ends: "done",

@@ -14,6 +14,25 @@ import (
 
 const issueStoppedByRelease = "the release before the stop marks"
 
+const issueStopsSeenVersion = 20261226203747
+
+// releaseBeforeWayBack is the one transaction a rollback to the release before runs: the ways back
+// of the two migrations it does not hold, newest applied first. That release holds
+// 20261225235304_claims_over, whose version is above theirs, so its way back does not run and its
+// triggers stay.
+func releaseBeforeWayBack(t *testing.T) string {
+	t.Helper()
+	group := []string{"begin;"}
+	for _, version := range []int{issueStopsSeenVersion, IssueStoppedByVersion} {
+		for line := range strings.SplitSeq(wayBackOf(t, version, fmt.Sprint(version)), "\n") {
+			if line != "begin;" && line != "commit;" {
+				group = append(group, line)
+			}
+		}
+	}
+	return strings.Join(append(group, "commit;"), "\n")
+}
+
 const (
 	stoppedClaim   = "legion-legion-legion-3-implementer"
 	stoppedChecker = "legion-legion-legion-3-tester"
@@ -47,8 +66,6 @@ func stopMarkOutbox(id int, kind, issue, payload string) string {
 		values (%d, '%s', '%s', '%s', 0, now(), '', '')`, id, kind, issue, payload)
 }
 
-// stopMarkHandover encodes the person's handover through record, so the row carries the field name
-// the gate writes for a stopped root's approval and the guard reads.
 func stopMarkHandover(t *testing.T, approvalSeq int64) string {
 	t.Helper()
 	write := record.PersonHandoverStatusWrite("todo", "backlog")
@@ -60,8 +77,6 @@ func stopMarkHandover(t *testing.T, approvalSeq int64) string {
 	return string(row.Payload)
 }
 
-// stopMarkSnapshot reads what the stop marks' way back and the ways back before it change, the
-// replay table of 20261226203747_issue_stops_seen included where the store holds it.
 func stopMarkSnapshot(t *testing.T, st *Store) []string {
 	t.Helper()
 	snapshot := rowsAsText(t, st, stopMarkRows)
@@ -81,9 +96,10 @@ func stopMarkSnapshot(t *testing.T, st *Store) []string {
 func TestTheStopMarksWayBackRefusesWhileAStopIsHeld(t *testing.T) {
 	t.Parallel()
 	const (
-		ownVersion = "at its own version"
-		grouped    = "grouped with every newer way back"
-		separately = "control: after every newer way back, each run on its own"
+		ownVersion    = "at its own version"
+		grouped       = "grouped with every newer way back"
+		releaseBefore = "grouped with the ways back the release before lacks, claims_over kept"
+		separately    = "control: after every newer way back, each run on its own"
 	)
 	for _, tc := range []struct {
 		name    string
@@ -126,7 +142,7 @@ func TestTheStopMarksWayBackRefusesWhileAStopIsHeld(t *testing.T) {
 		{name: "a person's handover queued while no stop held its root, which carries no approvalSeq",
 			seed: []string{stopMarkIssue("LEGION-1", "todo", "todo", ""), stopMarkOutbox(50, "dispatch_status", "LEGION-1", stopMarkHandover(t, 0))}},
 	} {
-		for _, at := range []string{ownVersion, grouped, separately} {
+		for _, at := range []string{ownVersion, grouped, releaseBefore, separately} {
 			if at == separately && tc.refused == "" {
 				continue
 			}
@@ -150,12 +166,19 @@ func TestTheStopMarksWayBackRefusesWhileAStopIsHeld(t *testing.T) {
 					_, err = conn.run(t, wayBackOf(t, IssueStoppedByVersion, issueStoppedByRelease), "")
 				case grouped:
 					_, err = conn.run(t, testrollback.Grouped(t, IssueStoppedByVersion-1, 0, []string{"LEGION"}), "")
+				case releaseBefore:
+					_, err = conn.run(t, releaseBeforeWayBack(t), "")
 				case separately:
 					runTheWaysBack(t, conn, IssueStoppedByVersion, 0, "LEGION")
 					_, err = conn.run(t, wayBackOf(t, IssueStoppedByVersion, issueStoppedByRelease), "")
 				}
 				columns := rowsAsText(t, st, `select table_name || '.' || column_name from information_schema.columns
 					where table_schema = current_schema() and column_name in ('stopped_by', 'stopped_start_row') order by 1`)
+				if at == releaseBefore {
+					if kept := rowsAsText(t, st, `select tgname from pg_trigger where tgname = 'claims_over_follows_state'`); len(kept) != 1 {
+						t.Fatalf("the trigger claims_over_follows_state after the way back to the release before = %q, want it kept: that release holds 20261225235304_claims_over", kept)
+					}
+				}
 				if tc.refused == "" {
 					if err != nil || len(columns) != 0 {
 						t.Fatalf("the way back = %v, leaving %v; want it run and both columns gone", err, columns)

@@ -16,9 +16,10 @@ import (
 // A stop reaches what runs beneath the issue it stops: the members of its own tree beneath it, at
 // any depth, and each descendant that runs as a tree of its own. The suspend an issue queues for
 // itself reaches neither: a child's names only that child, and a root's names only the root's own
-// tree. So delete leaveSteps' call of stopBeneath and stopTreesBeneath and each row fails on its
-// first reached issue. The issues each row names as kept are the controls: a stop that reached
-// the whole project, or the stopped issue's parent, fails there instead.
+// tree. So make stopLeaving leave the issue without its ApplyStop, whose walk reads RootsBeneath
+// and marks with MarkStopped, and each row fails on its first reached issue. The issues each row
+// names as kept are the controls: a stop that reached the whole project, or the stopped issue's
+// parent, fails there instead.
 func TestAStopReachesTheMembersAndTheTreesBeneathTheIssueItStops(t *testing.T) {
 	t.Parallel()
 	const root, child, grandchild, ownTree, sibling, outside = "LEGION-208", "LEGION-209", "LEGION-210", "LEGION-300", "LEGION-211", "LEGION-400"

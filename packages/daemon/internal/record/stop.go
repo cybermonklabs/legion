@@ -5,7 +5,8 @@ package record
 type StopCause string
 
 const (
-	// StopBacklog is a person's move of the issue to backlog, icebox or triage.
+	// StopBacklog is a move of the issue to backlog, icebox or triage by a person or the
+	// project's controller, its verification park included.
 	StopBacklog StopCause = "backlog"
 	// StopLabelRemoved is the removal of the issue's legion label.
 	StopLabelRemoved StopCause = "label_removed"
