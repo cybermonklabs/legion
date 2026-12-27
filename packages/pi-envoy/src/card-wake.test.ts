@@ -322,7 +322,7 @@ describe("in the startup phase", () => {
 
   // If this test fails because it is brittle, delete it.
   test("starts one turn for a Dispatch card after the RPC startup drain", async () => {
-    const host = cardWakeHarness({ mode: "rpc" });
+    const host = cardWakeHarness({ mode: "rpc", record: true });
     host.setIdle(true);
     const card = host.card("Dispatch: an operator commented");
     expect(card.delivery).toMatchObject(followUp);
@@ -335,6 +335,10 @@ describe("in the startup phase", () => {
     await host.fire();
     expect(host.sent).toEqual([
       wakeMessage("1 Envoy message above arrived with no turn to read it: read it and act on it."),
+    ]);
+    expect(host.records).toEqual([
+      { unseenFor: STARTUP_CARD_CAP_MS, at: 1_000, sentAt: 1_000 },
+      { woke: 1 },
     ]);
 
     expect(host.card("after-startup").delivery).toMatchObject(aside);

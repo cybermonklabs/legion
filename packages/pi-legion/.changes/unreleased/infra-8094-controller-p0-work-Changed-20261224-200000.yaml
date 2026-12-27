@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+    Controller-p0 replays a historical label's start only when its launch answer includes one.
+    It sends the prompt after the claim is ready and the kept tick's card is held, then waits for the card-wake turn to end.
+    A launch answer without a start sends no prompt.
+    RPC, daemon and card-wake readers validate complete newline-terminated records from one snapshot.
+    Service startup waits for the process's listening line, and required prebuilts share one tree-key check with a final check that rejects a changed checkout.
+    Controller cases declare their read inputs, and the scored and capture input guards name missing paths.
+    The capture's process-readiness waits end before the case deadline with their own diagnostic.
+time: 2026-12-24T20:00:00Z
+custom:
+    Issue: INFRA-8094
