@@ -47,8 +47,10 @@ For a row comparison, the shorter replay must match both digests of every differ
 Later changes to the contents of a differing table in both orders can leave a row difference unattributed.
 The replay tries pairs with newer merged versions first, logs each result, and stops starting new pairs after two minutes or when the test must give up to leave time for cleanup.
 Cleanup failures are reported separately from replay results.
-The replay uses the run-varying columns learned from the whole set, so a table dropped by a later migration can still show a clock difference during a replay.
-For example, `20261217064910_drop_search_items_bm25_counts.up.sql` drops `search_items_bm25_fill` before `runVaryingOf` can classify its `completed_at` column.
+The replay reads the run-varying columns learned from the whole set on whether each value is null.
+A table the whole set does not hold has none there: `20261217064910_drop_search_items_bm25_counts.up.sql` drops `search_items_bm25_fill`, whose `completed_at` `20261213152844_search_items_bm25_counts.up.sql` fills with `now()` in a database with no search items.
+Where a replay's databases hold such a table, a third copy, migrated in the deployed order, names its run-varying columns, and the replay reads those on whether each value is null too, and logs them.
+A column of a table the whole set holds is read as the whole set reads it, so a replay still reads by value a clock column that a later migration drops or rewrites, and on null a column that varies only after the replay's migrations.
 The seed writes each table after every table its foreign keys take a parent row from, but a key whose columns the table's entry gives in every row orders nothing (`seedWritesKey`).
 Among the tables whose parents are written, it takes first tier 0, a table with a non-internal INSERT trigger, then tier 1, a table that a tier-0 table needs through those keys at any depth, then tier 2, the rest, and within a tier the first by name (`seedOrder`).
 Every table that a table of tier 0 or 1 needs is in tier 0 or 1 too, so every table of those tiers comes before every table of tier 2.
@@ -73,6 +75,8 @@ The seed judges empty tables after all tables are processed, because a later tri
 `TestTheApplyOrderSeedWritesRowsIntoEveryTable` reports every empty table with the refusal that prevented its seed rows.
 A pull request that leaves a table empty must add its entry to `applyOrderSeedValues` in `apply_order_test.go`.
 The entry identifies the constraint, trigger or unsupported column type it handles.
+A `text` or `varchar` column whose own checks list the values it allows, as `kind in ('a', 'b')` or `kind = 'a'`, needs no entry for those checks: the seed reads the lists from the catalog and writes the first value that fits the column's width and that every such list allows (`checkListed`).
+Another check on the column, such as one that spans two columns, can still need an entry.
 
 `TestEveryMigrationFileIsEmbedded` checks the files on disk against the `all:` embedding, and `TestTheEmbeddedMigrationsPassEveryCheckLoadMakes` runs `pgmigrate.Load` on the embedded set.
 The [package documentation of `internal/pgmigrate`](../../pgmigrate/doc.go) describes the loaders, version identities and verbatim refusals, retry and lock rules, and migration execution modes.
@@ -145,6 +149,7 @@ Run each `.down.sql` file with `psql -v ON_ERROR_STOP=1 --single-transaction -f 
 A rollback that a migration's comment prints runs the same way, copied into a file of its own without its `-- ` marks.
 Without `--single-transaction`, `psql` commits each statement on its own, so a statement that fails leaves the ones before it done and the version row still recorded: a recorded version whose schema is partly gone, which no boot puts back.
 With it, a failure rolls the whole file back.
+A file that does not delete its version row from `schema_migrations` leaves the migration recorded, so no boot applies it again: to put it back, run its `.up.sql` by hand the same way.
 The exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with `psql -v ON_ERROR_STOP=1 -f <file>`.
 Each such file is that one `drop index concurrently if exists` statement, and, run in `packages/envoy`, `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` lists them.
 Such a file keeps its version row, so no boot builds the index again; its `.up.sql` statement, run by hand with `psql -v ON_ERROR_STOP=1 -f <file>` outside a transaction, does.

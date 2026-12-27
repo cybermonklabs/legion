@@ -107,7 +107,7 @@ var errMentionPending = errors.New("a mention's delivery is still undecided")
 // publish sends one event's copies as a batch of it alone would, deciding each copy of a comment
 // with delivery intents by its mentions (decideIntentCopy), and leaves the intents' own sends, the
 // relay's to make, out.
-func publish(ctx context.Context, deps Deps, event model.Event, slug string, routing routing, delivered map[string]struct{}) error {
+func publish(ctx context.Context, deps Deps, event model.Event, slug string, routing routing, delivered recordedSet) error {
 	if event.IssueKey == nil && event.ArtifactID == nil && event.Project == "" {
 		return nil
 	}
@@ -133,7 +133,7 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 	var failures []error
 	waits := false
 	for _, dest := range single.destinationsOf {
-		if _, ok := delivered[dest.subject]; ok || dest.intent != nil {
+		if delivered.has(dest.subject) || dest.intent != nil {
 			continue
 		}
 		send := &chainSend{dest: dest}

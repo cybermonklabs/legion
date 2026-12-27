@@ -19,10 +19,10 @@ import (
 
 // destination is one subject an event is sent to, named by label and id in what a failure reports
 // (`publish route "role:reviewer": …`), since a subject alone does not say which of the event's
-// destinations it was. subject is also what published_destinations records once it is reached. A
-// role route's subject is its role topic and role its role; forward is how the batch reaches the
-// role's holder (resolveRoleHolders), nil for every other destination, which is published to
-// subject itself.
+// destinations it was. subject is also what published_destinations records once it is reached, but
+// for a role's that model.MaxRoleSubjectBytes keeps out of it. A role route's subject is its role
+// topic and role its role; forward is how the batch reaches the role's holder (resolveRoleHolders),
+// nil for every other destination, which is published to subject itself.
 type destination struct {
 	subject string
 	label   string
@@ -43,6 +43,8 @@ type destination struct {
 	// and records nothing.
 	postIntentComment string
 	postIntentTargets []string
+	// Owner subjects and relay intents carry no reason.
+	reason string
 	// followsThread is whether this copy of a comment event goes to a session because it follows
 	// the comment's thread, which the copy says (followerFrame).
 	followsThread bool
@@ -51,15 +53,21 @@ type destination struct {
 const ownerTopicKey = "owner"
 
 // destinationKey names the family a subject belongs to (planChains). The outbox keeps an owner's
-// events in order within each family. All subjects under notifications.dispatch. belong to that
-// owner's topic family, including both forms of an issue's subject and every event type.
-// Each notifications.agent.<session> subject is one family, whichever
-// route reaches it: the issue's session route, an author or follower route, a previous claimant's
-// notice. A role route's key is its holder's (destination.key). The topic family is the one key
-// that reaches sessions the outbox does not name, every session that follows the owner, so a send
-// to it that has not gone holds back the owner's later events on every key, where a send to any
-// other key holds back that key alone (planChains, chainSend.after).
+// events in order within each family. Each notifications.agent.<session> subject is one family,
+// whichever route reaches it: the issue's session route, an author or follower route, a previous
+// claimant's notice. Dispatch's form of a session's copy (dispatchFormSession) is that session's
+// family too, read before the owner's topic family though it is under notifications.dispatch., so
+// it joins its session's chain and holds back no owner's chain. Every other subject under
+// notifications.dispatch. belongs to that owner's topic family, including both forms of an
+// issue's subject and every event type. A role route's key is its holder's (destination.key). The
+// topic family is the one key that reaches sessions the outbox does not name, every session that
+// follows the owner, so a send to it that has not gone holds back the owner's later events on
+// every key, where a send to any other key holds back that key alone (planChains,
+// chainSend.after).
 func destinationKey(subject string) string {
+	if key, ok := dispatchFormKey(subject); ok {
+		return key
+	}
 	if strings.HasPrefix(subject, dispatchTopicPrefix) {
 		return ownerTopicKey
 	}
@@ -88,13 +96,13 @@ func (d destination) key() string {
 type batchEvent struct {
 	pendingEvent
 	item contracts.Envelope
-	// delivered is the set of the event's published_destinations (publishedDestinationSet) and
-	// of its refused_destinations: every subject the event sends nothing to again.
+	// delivered is the set of the event's published_destinations and of its refused_destinations
+	// (recordedSet): every subject the event sends nothing to again.
 	// destinationsOf are every destination the event has; resolveErr is why the list ends short,
 	// when it does, and resolveLost that the error is the batch's context ending (a
 	// recipient read the process's stop cancelled), which releases the event rather than backing
 	// it off.
-	delivered      map[string]struct{}
+	delivered      recordedSet
 	destinationsOf []destination
 	resolveErr     error
 	resolveLost    bool
@@ -164,8 +172,8 @@ const (
 	// comment whose mention's own intent delivered it to that session (decidePostIntentCopy, D4).
 	// Nothing was offered to NATS, so the event records the subject in neither
 	// published_destinations nor refused_destinations and owes it nothing (settleEvent,
-	// owedKeys): that record is what says a session was sent the event (sessionanswers,
-	// deliveryaudit, deliveredGraph), and this copy was sent to nobody. The chain goes on past
+	// owedKeys): that record is what says a session was sent the event (deliveryaudit,
+	// deliveredGraph), and this copy was sent to nobody. The chain goes on past
 	// it (chainSend.passed).
 	skipped
 	// waiting: the batch made no send to this destination because a mention of this comment is
@@ -365,7 +373,7 @@ func planChains(events []*batchEvent) []*chain {
 			after = topic.sends[len(topic.sends)-1]
 		}
 		for _, dest := range event.destinationsOf {
-			if _, ok := event.delivered[dest.subject]; ok {
+			if event.delivered.has(dest.subject) {
 				continue
 			}
 			if dest.forward != nil && dest.forward.skip != "" {
@@ -417,7 +425,7 @@ func planChains(events []*batchEvent) []*chain {
 				hold.by = blocker{until: event.nextAttempt}
 			}
 			for _, dest := range event.destinationsOf {
-				if _, ok := event.delivered[dest.subject]; ok {
+				if event.delivered.has(dest.subject) {
 					continue
 				}
 				hold.named[dest.key()] = struct{}{}
@@ -833,7 +841,7 @@ const standInPayloadFieldBytes = 256
 //     with the document's name, not with the comment's body: a new document's slug may run to
 //     maxNewArtifactKeyBytes (api/artifacts.go) and an older one's has no bound.
 //   - named_targets, on an ask.answered, is each agent and role the answer's text names: the
-//     outbox sends the answer to each of them (addAnswerParties), and a named Legion
+//     outbox sends the answer to each of them, and a named Legion
 //     controller's plugin reads it to know the answer is addressed to it (packages/pi-envoy's
 //     controllerInbound), which drops an agent's answer that names it nowhere. It grows by one
 //     route with each party the text names, not with the answer's text, and eight session routes
