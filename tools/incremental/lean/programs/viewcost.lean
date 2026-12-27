@@ -13,15 +13,27 @@ open Lean Lean.ModuleUsage Lake Lake.Usage System LeanPlug
 def main (args : List String) : IO UInt32 := do
   let [toolchain, cache, contribs, manifest] := args
     | IO.eprintln "usage: viewcost TOOLCHAIN CACHE CONTRIBS MANIFEST"; return 2
-  let (tool, githash, _) ← openTool toolchain cache
+  let (tool, githash, finish) ← openTool toolchain cache
+  let tree ← readManifest manifest
+  let r0 ← IO.monoNanosNow
+  for (_, e) in tree do
+    unless e.contrib.isEmpty do
+      discard <| ((private% Lake.Build.Usage.Decide Lake.Usage.Memo.loadContrib) tool.memo
+        (FilePath.mk contribs / s!"{e.contrib}.qcontrib")).run
   let t0 ← IO.monoNanosNow
-  let w ← World.load tool contribs (← readManifest manifest)
+  -- the toolchain's index is kept for the next run, and made anew by each new build of this program: time the second run
+  tool.addTo (← Records.new tool.memo tool.records) #[`Init, `Lean] fun _ => return none
+  finish
+  let t1 ← IO.monoNanosNow
+  let w ← World.load tool contribs tree
+  let t2 ← IO.monoNanosNow
+  w.records.index
   let names := (w.headers.toArray.map (·.1)).qsort Name.quickLt
   let start ← IO.monoNanosNow
   let mut graphs := #[]
   for m in names do graphs := graphs.push (← w.below m).graph
   let below := (← IO.monoNanosNow) - start
-  IO.println s!"{names.size} modules read in {(start - t0) / 1000000} ms; the graph of all in {below / 1000000} ms"
+  IO.println s!"{names.size} records read and decoded in {(t0 - r0) / 1000000} ms, the toolchain's index took {(t1 - t0) / 1000000} ms, the records {(t2 - t1) / 1000000} ms to take in and {(start - t2) / 1000000} ms to index; the graph of all in {below / 1000000} ms"
   (← IO.getStdout).flush
   let mut entries := 0
   let mut largest := 0

@@ -46,23 +46,27 @@ structure Records where
   starts : IO.Ref (Std.HashSet Name)
   /-- The SHA-256 of each toolchain record in the index, which all that share `memo` share. -/
   toolchain : IO.Ref (Std.HashSet String)
+  /-- The records that came or went since the index was last asked. To put one there is most of the work of reading it, and
+  a build in which nothing changed asks nothing. -/
+  waiting : IO.Ref (Array (Name × Option LoadedContrib × Option LoadedContrib))
   /-- Held while a record changes, so that what `twice` says of a name is found from one state. -/
   lock : Std.Mutex Unit
 
 def Records.new (memo : Memo) (toolchain : IO.Ref (Std.HashSet String)) : BaseIO Records :=
   return {
     memo, toolchain, held := ← IO.mkRef {}, state := ← IO.mkRef 0, twice := ← IO.mkRef {}, starts := ← IO.mkRef {}
-    lock := ← Std.Mutex.new () }
+    waiting := ← IO.mkRef #[], lock := ← Std.Mutex.new () }
 
-/-- The slot under which the index holds view `v` of a project record for `free`. Lake's own slots (`itemsKey`) end in
-the way a module is imported, so Lake never takes one of these for its own. -/
-def slot (v : View) : String := s!"{v.tag}:project"
+/-- The slot under which the index holds view `v` of a project record for `free`: the one that Lake takes for a module
+whose importer is no `module` file, so that such a project is put into the index once. The flag in it changes no item but
+those of `ns`, and it is in the standpoint. -/
+def slot (v : View) : String := (private% Lake.Build.Usage.Answer Lake.Usage.itemsKey) v false
 
 /-- The contributors to `key` (`Question.itemKey`) in the project's records, each view of a record once. -/
 def Records.project (r : Records) (key : Question) : BaseIO (Array Contributor) := do
   let some cs := (← r.memo.index.get).find? key | return #[]
   let held ← r.held.get
-  return cs.filter fun c => c.view.endsWith ":project" && (held[c.module]?).any (·.hex == c.contrib)
+  return cs.filter fun c => c.view.endsWith ":false" && !c.view.startsWith "inits" && (held[c.module]?).any (·.hex == c.contrib)
 
 def isKernel (c : Contributor) : Bool := c.kinds &&& 1 != 0
 
@@ -89,12 +93,33 @@ def Records.lookAtNames (r : Records) (c : Contrib) : BaseIO Unit := do
       let two ← r.declaredTwice row.name
       r.twice.modify fun s => if two then s.insert row.name else s.erase row.name
 
+/-- Puts the records that wait into the index. All that asks it calls this first. -/
+def Records.index (r : Records) : BaseIO Unit := do
+  if (← r.waiting.get).isEmpty then return
+  r.lock.atomically (m := BaseIO) do
+    let waiting ← r.waiting.get
+    for (m, _, new?) in waiting do
+      let some loaded := new? | continue
+      let cm : ClosureModule := {
+        name := m, importAll := false, isExported := false, isMeta := false, irPhases := .all, hasData := true
+        hasIR := false, arts := .ofArrays #[], origin := .workspace, loaded }
+      -- every view counts as a declarer, though Lake counts one of each module: `answerer` takes out what is too much
+      for (v, _) in loaded.contrib.moduleDigest do
+        (private% Lake.Build.Usage.Answer Lake.Usage.Memo.indexItems) r.memo cm loaded.sha256.hex (slot v)
+          (fun _ => loaded.contrib.items v false) true (some v)
+    for (_, old?, new?) in waiting do
+      for h? in [old?, new?] do
+        if let some h := h? then r.lookAtNames h.contrib
+    -- only now, since another thread that finds nothing waiting goes on without the lock
+    r.waiting.set #[]
+
 /-- Lake's answerer for `c`. For `closureLoads` Lake looks at every name in `memo.duplicated`. While it runs, it puts a
 name there also when it indexed one module twice, which is so for each module that is imported in two ways. Only names
 that two modules declare can matter, and only those are in the index that Lake keeps for the toolchain (`declarersOf`).
 So the others are taken out again. -/
 def Records.answerer (r : Records) (c : Closure) (githash : String) (exact? : String → Option String) :
     BaseIO Answerer := do
+  r.index
   let a ← Answerer.ofClosure c githash r.memo exact?
   -- Lake adds to both under this lock
   r.memo.indexLock.atomically (m := BaseIO) do
@@ -116,11 +141,12 @@ def ownAnswerer (a : Answerer) : BaseIO Answerer :=
     memo := {a.memo with index := ← IO.mkRef (← a.memo.index.get), duplicated := ← IO.mkRef (← a.memo.duplicated.get)}}
 
 /-- Puts the toolchain modules of `c` into the index, and looks again at the names that the project declares. -/
-def Records.addToolchain (r : Records) (c : Closure) : BaseIO Unit := r.lock.atomically (m := BaseIO) do
+def Records.addToolchain (r : Records) (c : Closure) : BaseIO Unit := do
   discard <| r.answerer c "" fun _ => none
-  for cm in c.modules do
-    if cm.origin == .toolchain then r.toolchain.modify (·.insert cm.loaded.sha256.hex)
-  for (_, h) in ← r.held.get do r.lookAtNames h.loaded.contrib
+  r.lock.atomically (m := BaseIO) do
+    for cm in c.modules do
+      if cm.origin == .toolchain then r.toolchain.modify (·.insert cm.loaded.sha256.hex)
+    for (_, h) in ← r.held.get do r.lookAtNames h.loaded.contrib
 
 /-- Module `m` has the record `loaded?` from now on, or none. -/
 def Records.put (r : Records) (m : Name) (loaded? : Option LoadedContrib) : BaseIO Unit := r.lock.atomically (m := BaseIO) do
@@ -129,18 +155,9 @@ def Records.put (r : Records) (m : Name) (loaded? : Option LoadedContrib) : Base
   match loaded? with
   | none => r.held.modify (·.erase m); r.starts.modify (·.erase m)
   | some loaded =>
-    let hex := loaded.sha256.hex
-    let cm : ClosureModule := {
-      name := m, importAll := false, isExported := false, isMeta := false, irPhases := .all, hasData := true
-      hasIR := false, arts := .ofArrays #[], origin := .workspace, loaded }
-    -- the names are not counted as declared once more: for `closureLoads` Lake looks at each name that it counted twice
-    for (v, _) in loaded.contrib.moduleDigest do
-      (private% Lake.Build.Usage.Answer Lake.Usage.Memo.indexItems) r.memo cm hex (slot v)
-        (fun _ => loaded.contrib.items v false) false (some v)
-    r.held.modify (·.insert m {loaded, hex})
+    r.held.modify (·.insert m {loaded, hex := loaded.sha256.hex})
     r.starts.modify fun s => if loaded.contrib.inits.isEmpty then s.erase m else s.insert m
-  for h in [old?.map (·.loaded), loaded?] do
-    if let some h := h then r.lookAtNames h.contrib
+  r.waiting.modify (·.push (m, old?.map (·.loaded), loaded?))
   r.state.modify (· + 1)
 
 /-- Rows as one digest, whatever order they come in. -/
@@ -156,6 +173,7 @@ def rowsOf (cs : Array Contributor) : Array (Name × String × Digest × UInt8) 
 /-- What the whole project gives under `q`: `Digest.absent` where nothing does. The kinds that Lake answers from the
 closure alone have one answer always, since the standpoint holds all of theirs. -/
 def Records.free (r : Records) (githash : String) (q : Question) : BaseIO Digest := do
+  r.index
   match q.kind with
   | .module | .modules | .moduleIdx | .moduleOrder | .modulesUnder => return ofRows "in the standpoint" #[]
   | .toolchainInfo => return Lean.ModuleUsage.Answer.toolchainInfo githash

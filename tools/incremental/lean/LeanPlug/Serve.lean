@@ -226,7 +226,7 @@ def serve (backend : Backend) (view : Closure → Option Digest → Digest := st
     backend, view, forAll, out := ← IO.getStdout, lock := ← Std.Mutex.new (), numbers := ← Std.Mutex.new {}
     counts := ← IO.mkRef {}, asked := ← IO.mkRef #[] }
   s.say <| Json.mkObj [("plugin", Json.mkObj [("speaks", 3), ("name", .str "lean"),
-    ("version", .str s!"2, questions {Trace.version}, records {Contrib.version}"), ("takes", 64), ("numbers", .bool true)])]
+    ("version", .str s!"3, questions {Trace.version}, records {Contrib.version}"), ("takes", 64), ("numbers", .bool true)])]
   let stdin ← IO.getStdin
   let mut running : Array (Task (Except IO.Error Unit)) := #[]
   repeat
