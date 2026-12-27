@@ -53,7 +53,7 @@ The advice sets no limit, count or gate.
 Count each return of work after a test failure or request for changes as a round.
 Use the recorded return count.
 
-After the third return, the planner, tester and reviewer write a repair plan together on Envoy.
-The implementer, tester and reviewer carry it out together.
-Keep recording verdicts and returning failures. Review later failures together and update the plan when they change the diagnosis.
+After the third return, no fourth round starts.
+The planner, tester and reviewer write one repair plan together on Envoy.
+The implementer, tester and reviewer then carry it out together in one pass, and fix each defect found in the pass inside it.
 When diagnosing that third round, use `skill://legion-stalled-work/references/third-round.md` to find the root cause and identify any split or spec decision.

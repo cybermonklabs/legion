@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  After the third return of a pull request, the role prompts again say that no
+  fourth round starts: the planner, tester and reviewer write one repair plan,
+  and the implementer, tester and reviewer carry it out in one pass that fixes
+  each defect it finds. The tester reports no `fail` inside that pass.
+time: 2026-12-27T22:47:27Z
+custom:
+  Issue: INFRA-6331
