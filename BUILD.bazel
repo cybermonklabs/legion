@@ -189,6 +189,23 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
+    name = "ci_trusted_helpers_test",
+    size = "small",
+    src = ".github/scripts/ci-trusted-helpers.test.sh",
+    data = [
+        ".github/workflows/ci.yaml",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "jq",
+        "pyyaml",
+    ],
+)
+
+# keep
+tool_harness_test(
     name = "test_target_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
