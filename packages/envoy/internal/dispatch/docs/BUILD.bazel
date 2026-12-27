@@ -572,7 +572,7 @@ go_test(
     env = {"GODEBUG": "checkfinalizers=1"},  # keep
     race = "on",  # keep
     race_memory_limit_kb = 8388608,  # keep
-    services = ["postgres"],  # keep
+    services = ["postgres_dispatch"],  # keep
     shard_check_tags = [
         "cpu:6",
         "resources:memory:384",

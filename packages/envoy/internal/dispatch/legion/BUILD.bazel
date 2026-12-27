@@ -81,7 +81,7 @@ go_test(
     ],
     deadline = 3600,  # keep
     embed = [":legion"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/clock",

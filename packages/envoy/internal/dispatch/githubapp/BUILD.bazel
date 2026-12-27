@@ -95,7 +95,7 @@ go_test(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/githubapp/githubapp_test.tsv",
     embed = [":githubapp"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",

@@ -187,7 +187,7 @@ go_test(
     race = "on",  # keep
     services = [
         "nats_jetstream_pool",
-        "postgres",
+        "postgres_daemon",
     ],
     shards = 112,  # keep
     shared_inner = True,  # keep
