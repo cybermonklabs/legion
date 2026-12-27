@@ -5,20 +5,23 @@ description: "Use when preparing a question, approval request or required action
 
 # Asking well
 
-Ask only for the decision or act the person must provide, with context to answer from their inbox.
+Ask for the decision or act only the person can provide.
+Give them enough context to answer from their inbox.
+They triage many issues and may not remember this one.
 
-**Done when:** a fresh reader understood the question, its facts and consequences from the ask alone, in about 20 seconds.
+**Done when:** A fresh reader can state the question, the facts it rests on and what the answer changes from the ask alone, in about 20 seconds. You have fixed each valid finding.
 
 ## 1. Decide whether a question is needed
 
-Research what the code, commands, approved request and established practice can settle.
-Use your own access before asking for an act you can do yourself.
-Do not ask again a question a person answered while its underlying facts and factors remain unchanged.
-Their answer settles only that question: cite it as `skill://using-dispatch` says, and never call their words a rule unless they did.
 Read `skill://using-dispatch` to find existing work and answers.
+Settle what you can from the code, commands, approved request and established practice.
+Use your own access for acts you can do yourself.
+
+Reuse an earlier answer if the facts and reasons for it still hold.
+The answer settles only that question: cite it as `skill://using-dispatch` says, and call the person's words a rule only if they did.
 
 Make routine implementation choices within the approved request yourself.
-When the default is clear, take it and record what you did.
+When the default is clear, use it. Record the choice with the work as `skill://using-dispatch` describes.
 Ask when the remaining question needs the person's authority, taste, risk judgment or something only they can provide.
 
 ## 2. Draft an answerable question
@@ -30,7 +33,7 @@ Reading time excludes linked records, document review and deciding.
 Use this order of priority:
 
 1. Keep the command's limits: at most 1,000 UTF-16 code units of raw Markdown (with line breaks) in a standalone question; one sentence for a reapproval summary.
-2. Keep every fact that changes the answer and every decision-support item, including conditions, risks and uncertainty.
+2. Keep every fact that changes the answer and every decision-support item, including conditions, risks, unmet requirements and uncertainty.
 3. The writing aids below give way only when they would remove something in item 2.
 
 Draft in this order:
@@ -40,6 +43,10 @@ Draft in this order:
    Give each real choice an option: a label and, where needed, one or two sentences (20 words or fewer total) for costs and risks the label omits, including work taken from other work (such as staff time).
    State risks as what can happen. Say when facts show no extra cost. A complete label needs no description.
    Offer only real choices. Use a fixed count only if your role requires one. Open-ended questions take no options.
+   In an ask for authority, offer the stock tool or no new write as an option wherever it is a real choice, even when a design that agents approved excludes it.
+   In each option, say which person-approved requirement it leaves unmet, and mark each guarantee, kept or dropped, that only an agent proposed.
+   Offering an option changes no requirement and permits no act.
+   Approval of a design does not replace the person's approval of the exact public write.
 
 2. **Select and place the facts.**
    Apart from step 3, include a fact only if its absence could change the choice or hide cost or risk.
@@ -93,27 +100,28 @@ Read `skill://asking-well/references/examples.md` for examples, block syntax and
 
 ## 3. Get a fresh reading of the draft
 
-1. Give a fresh subagent the draft and its inline content, without your working context.
-2. Ask it to state the decision or act and current state from the draft alone.
-   Have it check section 2 before cutting background. The ask must remain answerable without links and must not introduce the writer.
-3. Ask it to count visible words and check the 20-second reading target.
-4. Ask it to open every link, check claims against records, and confirm the person can open them.
-5. Read its answer with `wait`. Fix each valid finding.
+1. **Give the draft to a fresh subagent.** Give it what the recipient will see, including any inline material. Leave out your working context.
+
+2. **Check what the person can answer.** Ask the reader to name the decision or act and the current state from the draft alone, check the draft against section 2 and cut what the reader does not need.
+   The ask must remain answerable without links.
+   Omit any introduction of yourself.
+
+3. **Check the reading length.** Ask the reader to count the visible words and check the 20-second reading target.
+
+4. **Check the sources.** Ask the reader to open every link, check claims against the cited sources and confirm that the person can open each named record.
+
+5. **Fix valid findings.** Read the review with the `wait` tool.
 
 ## 4. Put the checked draft where the person can answer
 
-Put a spec question in an `:::ask` block at its relevant decision.
-Keep needed facts in paragraphs, supporting background lists beside the block or behind links, and only options in its final bullet list.
-Omit that list when there are no options.
+- **Recipient.** Read `skill://asking-well/references/sending.md#recipient` for whom Dispatch asks.
+  After sending, check the response for the person Dispatch expects to answer. If it does not name that person, read the ask's `asked of` person in `dispatch open-asks`. Confirm this is the intended person.
 
-For a question with no relevant document, use a standalone ask.
-Use `dispatch ask --question '...'` and repeat `--option 'Label: The choice has this consequence.'` for each real choice.
-Do not list the choices in the question instead of setting options.
-An answered ask stays fixed. A new decision needs a new ask.
-Read the command's help for editing, approval and reply operations.
+- **Decision in a document.** Read `skill://asking-well/references/sending.md#spec-ask-block` for where to put the block and how to lay out facts and options.
 
-An ask reaches its asked-of person, else the issue's assignee, else the project default.
-A project document without an issue uses that default.
-A person's name in prose does not retarget the ask.
-Read the write's answer to confirm the person it waits on.
-When an answer's text and selected option disagree, follow the text.
+- **No relevant document.** Read `skill://asking-well/references/sending.md#standalone-ask` for `dispatch ask` and its options.
+
+- **Ask operations.** Read `dispatch ask --help` for editing, approval and reply operations on an ask.
+
+- **Answer.** Leave the original ask unchanged once it has an answer. Use a new ask for a new decision.
+  When an answer's text and selected option disagree, follow the text.

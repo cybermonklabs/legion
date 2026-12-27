@@ -46,13 +46,13 @@ const clipboardState = {
   error: undefined as Error | undefined,
 };
 
-mock.module("@oh-my-pi/pi-coding-agent", () => ({
+mock.module("@oh-my-pi/pi-coding-agent/utils/clipboard", () => ({
   copyToClipboard: async (text: string) => {
     if (clipboardState.error !== undefined) throw clipboardState.error;
     clipboardState.copiedSessionIDs.push(text);
   },
-  ...hostAgentRegistryMock,
 }));
+mock.module("@oh-my-pi/pi-coding-agent/registry/agent-registry", () => hostAgentRegistryMock);
 export const hostBuiltins: UserInputBuiltinCommand[] = [];
 mock.module("@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler", () => ({
   listUserInputBuiltinCommands: () => hostBuiltins,

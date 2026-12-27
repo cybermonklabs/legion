@@ -71,9 +71,11 @@ func withPayloadField(t *testing.T, payload json.RawMessage, field string, value
 func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 	t.Parallel()
 	fixture := readCheckStateChangedFixture(t)
+	failureForm := withPayloadField(t, withPayloadField(t, withPayloadField(t, fixture.CheckForm, "ci_case", "failure"),
+		"results", []string{"ci-run:12"}), "failed_ci_run_ids", []int64{10})
 	var keys map[string]json.RawMessage
-	if err := json.Unmarshal(fixture.CheckForm, &keys); err != nil {
-		t.Fatalf("read the keys of the fixture's check form: %v", err)
+	if err := json.Unmarshal(failureForm, &keys); err != nil {
+		t.Fatalf("read the keys of the check form with failure evidence: %v", err)
 	}
 	if fields := reflect.TypeFor[DispatchCheckState]().NumField() - 1; len(keys) != fields {
 		t.Fatalf("the payload has %d keys and DispatchCheckState %d fields beside Mark, want one field for each key of the payload", len(keys), fields)
@@ -106,6 +108,12 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 				Head: "1111111111111111111111111111111111111111", PullRequests: []int{70}, Checks: []string{"k1", "k2"},
 				Check: "k1", CheckVersion: 1, State: "no", Reason: "fail", Roles: []string{"implementer", "tester"}, Results: []string{checkResult},
 				CICase: "not_completed", Serial: 1}},
+		{"the check form separates failed runs from passing results", "ACME-1", 48, failureForm,
+			DispatchCheckState{
+				Key: "ACME-1", Mark: record.EventMark{Seq: 48, At: checkStateEventAt}, CheckArtifactID: checkArtifact, Repo: "acme/widgets",
+				Head: "1111111111111111111111111111111111111111", PullRequests: []int{70}, Checks: []string{"k1", "k2"},
+				Check: "k1", CheckVersion: 1, State: "no", Reason: "fail", Roles: []string{}, Results: []string{"ci-run:12"},
+				CICase: "failure", FailedCIRunIDs: []int64{10}, Serial: 1}},
 		{"the check form with no serial", "ACME-1", 45, withPayloadField(t, fixture.CheckForm, "serial", nil), DispatchCheckState{
 			Key: "ACME-1", Mark: record.EventMark{Seq: 45, At: checkStateEventAt}, CheckArtifactID: checkArtifact, Repo: "acme/widgets",
 			Head: "1111111111111111111111111111111111111111", PullRequests: []int{70}, Checks: []string{"k1", "k2"},
