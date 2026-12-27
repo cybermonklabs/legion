@@ -39,6 +39,14 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 		if err != nil || !stands {
 			return err
 		}
+		if d.ID != "" && d.Phase != "" && d.Phase != phase.Retro && d.PlanTask == "" && d.OwnerStep == nil {
+			task, bound, err := w.unnamedTaskOf(ctx, tx, c, d, generation)
+			if err != nil || !bound {
+				stands = false
+				return err
+			}
+			d.PlanTask = task
+		}
 		if d.OwnerStep != nil {
 			if stands, err = ownerStepRunsIn(ctx, tx, w.records, *issue, record.NoticeStep(*d.OwnerStep)); err != nil || !stands {
 				return err
@@ -67,6 +75,24 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 		return false, fmt.Errorf("read %s for the step of its task: %w", c.Issue, err)
 	}
 	return stands, nil
+}
+
+func (w *workflowRuntime) unnamedTaskOf(ctx context.Context, tx pgx.Tx, c supervise.Claim, d supervise.Delivery, generation uint64) (string, bool, error) {
+	if d.Entry > 0 {
+		role := d.Role
+		if role == "" {
+			role = c.Role
+		}
+		run, found, err := w.records.RunOfEntry(ctx, tx, c.Issue, generation, c.Token, role, d.Entry)
+		if err != nil || found {
+			return run.Ref.Task().String(), found, err
+		}
+	}
+	tasks, err := w.records.TasksOfClaim(ctx, tx, c.Issue, generation, c.Token)
+	if err != nil || len(tasks) != 1 {
+		return "", false, err
+	}
+	return tasks[0], true, nil
 }
 
 func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, generation uint64, c supervise.Claim, d supervise.Delivery) (bool, error) {

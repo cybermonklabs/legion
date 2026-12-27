@@ -19,6 +19,7 @@ import {
 } from "@legion/pi-shared/daemon-client";
 import { currentSessionID } from "@legion/pi-shared/dispatch-session-id";
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record";
+import { hostAgentRegistry } from "@legion/pi-shared/host-agent-registry";
 import { matchInjectedUserTurn } from "@legion/pi-shared/injected-user-turns";
 import {
   ENVOY_PLUGIN_INTERFACE_VERSION,
@@ -66,7 +67,6 @@ import {
 import { clearStartupTurn } from "@legion/pi-shared/startup-turn";
 import { subagentSessionCheck } from "@legion/pi-shared/subagent-session";
 import { markUpdateAnswered } from "@legion/pi-shared/update-answered";
-import * as host from "@oh-my-pi/pi-coding-agent";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
 import {
@@ -91,6 +91,7 @@ import {
 } from "../src/capability-schedule";
 import { createClaimSession } from "../src/claim-session";
 import { classifySession, type LegionSessionKind, requiredEnvironment } from "../src/classify";
+import { controllerProcess } from "../src/controller-process";
 import { createControllerSession } from "../src/controller-session";
 import { ompHostStop, quitOmpHost } from "../src/host-stop";
 import { createModelFallback } from "../src/model-fallback";
@@ -98,7 +99,6 @@ import { RepositorySkills } from "../src/repository-skills";
 import { SkillCollections, sessionSkills } from "../src/role-skills";
 import { sessionActivityPeriodMs } from "../src/session-activity-period";
 import { applySessionTitle, legionSessionTitle } from "../src/session-title";
-import { controllerProcess, daemonLaunchedController } from "../src/slack-channels";
 import { createStallAborter } from "../src/stall-abort";
 import { createStallTeller } from "../src/stall-evidence";
 import { createStallExits } from "../src/stall-exits";
@@ -205,9 +205,6 @@ export default function legionExtension(pi: PiApi): void {
       return {};
     }
   });
-  if (daemonLaunchedController(process.env)) {
-    legionRoleClaimBridge().slackRoleOwned = true;
-  }
   if (controllerProcess(process.env)) {
     legionRoleClaimBridge().controllerProcess = true;
   }
@@ -283,8 +280,18 @@ export default function legionExtension(pi: PiApi): void {
     options: { readonly turnEnd: boolean }
   ): Promise<void> => {
     if (!options.turnEnd && betweenTurnsOpen) return;
-    const claim = claimSession.capability(context.sessionManager.getSessionId());
-    if (claim === undefined) return;
+    const sessionID = context.sessionManager.getSessionId();
+    const claim = claimSession.capability(sessionID);
+    if (claim === undefined) {
+      const registered = claimSession.registered();
+      if (options.turnEnd && registered !== undefined) {
+        logger.warn(
+          "legion: skipped this session's activity report because the claim is registered to a different session",
+          { issue: registered.issue, session: sessionID, claimSession: registered.sessionID }
+        );
+      }
+      return;
+    }
     const report = sessionActivity(
       asyncJobKinds(context.getAsyncJobSnapshot?.() ?? null),
       phaseReminder.phaseWake()
@@ -502,7 +509,7 @@ export default function legionExtension(pi: PiApi): void {
     if (trialHost?.sessionID === sessionID) return;
     trialHost?.lineage.forget(trialHost.sessionID);
     trialHost = undefined;
-    const roster = host.AgentRegistry?.global();
+    const roster = hostAgentRegistry?.global();
     if (!roster || !sessionID) return;
     const lineage = trialLineageFor(roster);
     lineage.attach(sessionID);
@@ -621,7 +628,7 @@ export default function legionExtension(pi: PiApi): void {
       const passages = rootTrial.arms.map(({ live }) => live.intendedText).filter(Boolean);
       return { systemPrompt: [...base, ...passages, marker], replaceSystemPromptPrefix: true };
     }
-    const roster = host.AgentRegistry?.global();
+    const roster = hostAgentRegistry?.global();
     if (!roster) return ordinary();
     const lineage = trialLineageFor(roster);
     const answer = await lineage.resolveChild(sessionID);

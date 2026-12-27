@@ -133,14 +133,13 @@ func init() {
 }
 
 var agentActionStates = valuesFrom(agentActionsContract,
-	supervise.StateQueued, supervise.StateLaunchUncertain, supervise.StateLaunching,
+	supervise.StateQueued, supervise.ClaimState("launch_uncertain"), supervise.StateLaunching,
 	supervise.StateShimConnected, supervise.StateRegistered, supervise.StateReady,
-	supervise.StateWorking, supervise.StateIdle, supervise.StateSuspended, supervise.StateFailed,
-	supervise.StateRetired)
+	supervise.StateWorking, supervise.StateIdle, supervise.ClaimState("suspended"), supervise.StateFailed,
+	supervise.ClaimState("retired"))
 
 var suspendSources = valuesFrom(agentActionsContract,
-	supervise.SuspendedByUnknown, supervise.SuspendedByOperator, supervise.SuspendedByController,
-	supervise.SuspendedByDaemon, supervise.SuspendedByExit, supervise.SuspendedByReleased)
+	"unknown", "operator", "controller", "daemon", "exit", "released")
 
 const AnswerAgentAction AnswerID = "agent-action"
 

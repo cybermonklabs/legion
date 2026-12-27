@@ -15,7 +15,9 @@ The real broker registers and trades the launched sessions' pod credentials.
 For each role, the proof checks that `whoami` returns the session recorded by the daemon.
 `BROKER_EXCHANGE_ISSUE_CREATE_PODS` names only each project's controller pod for that project's account.
 This fixture drives creates (1)–(6), then both launches of (9).
-The operator suspends and resumes A's controller, then suspends it, forgets that recorded session and resumes it again.
+The operator stops A's controller, and the controller keeper launches it again in its recorded session.
+Project B's daemon runs with the controller session age limit (`controller_session_max_age_hours`) set to one second.
+When the operator stops B's controller, the keeper's age rule launches it in a new session, and B's controller then creates in B.
 The first relaunch must keep the session; the second must have a different one.
 For writes from the pods, a client using the same broker library as `dispatch` sends the exact v1 and v2 requests, rather than letting the CLI select the API version.
 Each create event for these sessions must record a proven actor.

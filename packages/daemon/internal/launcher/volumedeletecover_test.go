@@ -61,10 +61,10 @@ func plantReplacedBait(t *testing.T, cover RoleCover, system string, at time.Tim
 func TestTheCoverNamesEveryPathARolesNamespaceReplaces(t *testing.T) {
 	t.Parallel()
 	cover := podCover()
-	if built := roleCoverFor(cover.RolesDir, false); built != cover {
+	if built := (Config{RolesDir: cover.RolesDir}).cover(); built != cover {
 		t.Errorf("the launcher builds the cover %+v for an issue pod, want the layout of the worker image, %+v", built, cover)
 	}
-	virtual := roleCoverFor(cover.RolesDir, true)
+	virtual := (Config{RolesDir: cover.RolesDir, Workspace: filepath.Join(virtualRoot, "acme", "widgets", "issue")}).cover()
 	if want := (RoleCover{RolesDir: cover.RolesDir, Home: cover.Home, HomeMounts: cover.HomeMounts, FixedRoot: cover.FixedRoot, AdminDir: vwsAdminDir}); virtual != want {
 		t.Errorf("the launcher builds the cover %+v for a virtual-mode pod, want %+v", virtual, want)
 	}

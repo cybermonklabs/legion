@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  The previous-release pin can advance after publication creates a release tag
+  that the job's earlier checkout lacks. It fetches only the requested tag,
+  preserving annotated tags and checking the release commit before writing the
+  existing pin-push key. The caller-key durable-delivery test now waits for
+  acknowledgement settlement before checking the finite hand-off count.
+time: 2026-12-27T05:43:00Z
+custom:
+    Issue: INFRA-9590

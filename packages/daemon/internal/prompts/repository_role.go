@@ -34,11 +34,11 @@ func ParseRepositoryRole(file string) (RepositoryRole, error) {
 	case !found:
 		return RepositoryRole{Text: file}, nil
 	case body == nil:
-		return RepositoryRole{}, errors.New("its front matter opens with a line of --- that no later line of --- closes")
+		return RepositoryRole{}, errors.New("no --- line closes the front matter")
 	}
 	var fields map[string]any
 	if err := yaml.Unmarshal([]byte(front), &fields); err != nil {
-		return RepositoryRole{}, fmt.Errorf("its front matter is no YAML mapping: %w", err)
+		return RepositoryRole{}, fmt.Errorf("the front matter must be a YAML mapping: %w", err)
 	}
 	role := RepositoryRole{Text: strings.TrimLeft(*body, "\r\n")}
 	named, held := fields["mode"]
@@ -48,7 +48,7 @@ func ParseRepositoryRole(file string) (RepositoryRole, error) {
 	word, isWord := named.(string)
 	mode, known := repositoryRoleModes[word]
 	if !isWord || !known {
-		return RepositoryRole{}, fmt.Errorf("its front matter's mode is %q, and a role file's mode is overlay or replace", fmt.Sprint(named))
+		return RepositoryRole{}, fmt.Errorf("the front matter's mode is %q (use overlay or replace)", fmt.Sprint(named))
 	}
 	role.Mode = mode
 	return role, nil
@@ -58,49 +58,49 @@ const MostRoleFileBytes = 64 << 10
 
 func ParseRepositoryRoleDefinition(name, file string) (plan.PlanRole, error) {
 	if len(file) > MostRoleFileBytes {
-		return plan.PlanRole{}, fmt.Errorf("it is %d bytes, more than the %d a role file may hold", len(file), MostRoleFileBytes)
+		return plan.PlanRole{}, fmt.Errorf("the role file is %d bytes (maximum %d)", len(file), MostRoleFileBytes)
 	}
 	if !utf8.ValidString(file) || strings.ContainsRune(file, 0) {
-		return plan.PlanRole{}, errors.New("it is not UTF-8 text with no NUL byte")
+		return plan.PlanRole{}, errors.New("the role file must be UTF-8 text without NUL bytes")
 	}
 	front, body, found := cutFrontMatter(file)
 	switch {
 	case !found:
-		return plan.PlanRole{}, errors.New("it has no front matter, and a file that defines a role of its own names the role's type in its front matter")
+		return plan.PlanRole{}, errors.New("the role file has no front matter (declare its type there)")
 	case body == nil:
-		return plan.PlanRole{}, errors.New("its front matter opens with a line of --- that no later line of --- closes")
+		return plan.PlanRole{}, errors.New("no --- line closes the front matter")
 	}
 	var fields map[string]any
 	if err := yaml.Unmarshal([]byte(front), &fields); err != nil {
-		return plan.PlanRole{}, fmt.Errorf("its front matter is no YAML mapping: %w", err)
+		return plan.PlanRole{}, fmt.Errorf("the front matter must be a YAML mapping: %w", err)
 	}
 	if _, held := fields["mode"]; held {
-		return plan.PlanRole{}, errors.New("its front matter names a mode, which says how a file applies to one of Legion's roles; a file that defines a role of its own names none")
+		return plan.PlanRole{}, errors.New("the front matter names a mode, which applies only to a file for one of Legion's roles")
 	}
 	named, held := fields["type"]
 	if !held {
-		return plan.PlanRole{}, errors.New("its front matter names no type, and a role of its own has a type")
+		return plan.PlanRole{}, errors.New("the front matter names no type")
 	}
 	word, isWord := named.(string)
 	if !isWord {
-		return plan.PlanRole{}, fmt.Errorf("its front matter's type is %q, which is no string", fmt.Sprint(named))
+		return plan.PlanRole{}, fmt.Errorf("the front matter's type is %q, which is no string", fmt.Sprint(named))
 	}
 	if word == "" {
-		return plan.PlanRole{}, errors.New("its front matter's type is empty, and a role of its own has a type")
+		return plan.PlanRole{}, errors.New("the front matter's type is empty")
 	}
 	if !claim.IsRoleName(word) {
-		return plan.PlanRole{}, fmt.Errorf("its front matter's type is %q, which is not of the form [a-z][a-z0-9-]* with at most 32 characters", word)
+		return plan.PlanRole{}, fmt.Errorf("the front matter's type %q must match [a-z][a-z0-9-]* and have at most 32 characters", word)
 	}
 	role := plan.PlanRole{Name: name, Type: plan.Type(word), Prompt: strings.TrimLeft(*body, "\r\n")}
 	if named, held := fields["model"]; held {
 		model, isWord := named.(string)
 		if !isWord {
-			return plan.PlanRole{}, fmt.Errorf("its front matter's model is %q, and a model is a word", fmt.Sprint(named))
+			return plan.PlanRole{}, fmt.Errorf("the front matter's model %q must be a string", fmt.Sprint(named))
 		}
 		role.Model = model
 	}
 	if strings.TrimSpace(role.Prompt) == "" {
-		return plan.PlanRole{}, errors.New("it holds no prompt after its front matter, and the text of a file that defines a role of its own is the role's prompt")
+		return plan.PlanRole{}, errors.New("the role file needs prompt text after the front matter")
 	}
 	return role, nil
 }

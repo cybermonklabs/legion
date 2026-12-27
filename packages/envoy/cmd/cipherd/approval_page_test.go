@@ -39,6 +39,8 @@ const (
 
 type approvalFixture struct {
 	binary     string
+	served     string
+	giveUp     string
 	issuer     *oidctest.Issuer
 	podKey     *oidctest.Key
 	signInKey  *oidctest.Key
@@ -67,6 +69,7 @@ func newApprovalFixture(t *testing.T) approvalFixture {
 		signInKey: issuer.PublishKey(t, "signin-key"),
 		secrets:   filepath.Join(t.TempDir(), "memory-secrets.json"),
 	}
+	f.served, f.giveUp = brokerGivingUp(t)
 	ciphertest.SignIn(issuer, f.signInKey)
 	content := `{"secrets": [
 		{"name": "` + testSecretsPrefix + `ada-deploy-key", "tags": {"owner": "` + ada + `", "tier": "human"}, "value": "` + approvalSecretValue + `"}
@@ -104,7 +107,7 @@ func (f approvalFixture) signInEnv() []string {
 
 func (f approvalFixture) start(t *testing.T, databaseURL, publicURL string, env ...string) *brokerProcess {
 	t.Helper()
-	return startBroker(t, brokerOptions{Binary: f.binary, Env: append(f.baseEnv(databaseURL, publicURL), env...)})
+	return startBroker(t, brokerOptions{Binary: f.served, Env: append(append(f.baseEnv(databaseURL, publicURL), f.giveUp), env...)})
 }
 
 func (f approvalFixture) pods(t *testing.T, base string) podclient.Pods {
