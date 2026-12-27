@@ -1016,21 +1016,34 @@ fn a_record_is_not_stated_anew_where_the_answer_of_its_asker_does_not_say_what_c
     }
 }
 
-/// `reads` comes to need `makes` by an edit after the units were listed, so both run side by side and it sees the old result.
-/// The answer for all is asked after both, and says the new one. Where the edit is undone at once, that shows only later.
+/// `reads` comes to need `makes` by an edit after the units were listed: itself, by a unit that it needs, or because a unit
+/// that it comes to need made that one. So both run side by side, and it sees the old result. The answer for all is asked
+/// after both, and says the new one. Where the edit is undone at once, that shows only later.
 #[test]
 fn the_answer_for_all_is_no_word_for_a_unit_that_ran_beside_what_it_needs() {
-    for is_undone in [false, true] {
+    for (way, is_undone) in ["itself", "by another", "made"].into_iter().flat_map(|way| [(way, false), (way, true)]) {
         let scratch = Scratch::new();
         scratch.write("def", "alone");
         let (result, edits, sees) = (Cell::new("old"), Cell::new(true), own("result", "makes"));
         let is_needed = || scratch.read("def") == "needs";
+        let makes = || needs("makes", &["first"]);
         let answer = |asker: Option<&str>, asked: &Question| match asked {
             Question::Units(None) => {
-                let reads = needs("reads", if is_needed() { &["makes"] } else { &[] });
-                let reads = Unit { asker: Some("A".to_owned()), standpoint: Some(own("view", "A")), ..reads };
-                value(json!([reads, unit("makes")]))
+                let needed: &[&str] = if is_needed() { &["makes"] } else { &[] };
+                let reads: &[&str] = match way {
+                    "itself" => needed,
+                    "made" if is_needed() => &["other", "maker"],
+                    _ => &["other"],
+                };
+                let other = needs("other", if way == "by another" { needed } else { &[] });
+                let view = Some(own("view", "A"));
+                let reads = Unit { standpoint: view, asker: Some("A".to_owned()), ..needs("reads", reads) };
+                let maker = Unit { makes: true, ..unit("maker") };
+                // `makes` waits for a unit that starts later than what `reads` waits for.
+                let units = [other, unit("first"), reads].into_iter();
+                value(json!(units.chain([if way == "made" { maker } else { makes() }]).collect::<Vec<_>>()))
             }
+            Question::Units(Some(_)) => value(json!([makes()])),
             Question::Asks(of) if of == "reads" => {
                 if edits.take() {
                     scratch.write("def", "needs");
@@ -1050,6 +1063,8 @@ fn the_answer_for_all_is_no_word_for_a_unit_that_ran_beside_what_it_needs() {
                 if is_undone {
                     scratch.write("def", "alone");
                 }
+            }
+            if name != "reads" {
                 return done(name, Vec::new());
             }
             let saw = if is_needed() { result.get() } else { "nothing" };
@@ -1065,7 +1080,10 @@ fn the_answer_for_all_is_no_word_for_a_unit_that_ran_beside_what_it_needs() {
             scratch.write("def", "needs");
             ends = scratch.drive(&mut plugin);
         }
-        assert_eq!(scratch.read("seen"), "new", "undone {is_undone}: {ends:?}");
+        assert_eq!(scratch.read("seen"), "new", "{way}, undone {is_undone}: {ends:?}");
+        let order: Vec<String> = plugin.started.borrow().iter().flatten().map(|one| one.unit.clone()).collect();
+        let place = |name: &str| order.iter().position(|one| one == name).unwrap();
+        assert!(place("reads") < place("makes"), "else it saw the new one at once: {order:?}");
     }
 }
 
@@ -1169,7 +1187,11 @@ fn a_unit_goes_back_after_it_was_kept_and_again_after_it_ran() {
     scratch.write("d/first", "");
     scratch.write("list", "reads");
     let answer = |_: Option<&str>, asked: &Question| match asked {
-        Question::Units(None) => value(json!(scratch.read("list").split(' ').map(unit).collect::<Vec<_>>())),
+        Question::Units(None) => {
+            // `late` waits for `early`, so that `reads` is decided before it.
+            let one = |name| if name == "late" { needs(name, &["early"]) } else { unit(name) };
+            value(json!(scratch.read("list").split(' ').map(one).collect::<Vec<_>>()))
+        }
         _ => yes(asked),
     };
     let run = |name: &str| {
@@ -1188,6 +1210,8 @@ fn a_unit_goes_back_after_it_was_kept_and_again_after_it_ran() {
     scratch.write("list", "reads early");
     let ends = scratch.drive(&mut plugin);
     assert_eq!(scratch.read("seen"), "early first late", "{ends:?}");
+    let started: Vec<String> = plugin.started.borrow().iter().flatten().map(|one| one.unit.clone()).collect();
+    assert_eq!(started, ["reads", "early", "reads", "late", "reads"]);
 }
 
 /// Units that another one makes: `maker` makes one for each word in `list`.
