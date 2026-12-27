@@ -328,7 +328,7 @@ cold_class_values() {
   (15, 'claim.suspended.daemon', '301:52', false),
   (16, 'claim.suspended.exit', '301:52,54', false),
   (17, 'claim.suspended.no_source', '301:52', false),
-  (18, 'claim.suspended.kept_phase_task', '301:8-10 305:31-33', true),
+  (18, 'claim.suspended.kept_phase_task', '258:178 259:33 301:8-10 305:31-33', true),
   (19, 'claim.suspended.locator', '301:52', false),
   (20, 'claim.suspended.step_suspended', '301:56', false),
   (21, 'claim.retired.stop_marked', '303:23 304:93', true),
@@ -346,7 +346,7 @@ cold_class_values() {
   (43, 'release.idle.committed', '258:186 356:89,96', false),
   (44, 'release.idle.recorded', '356:95-96', false),
   (45, 'release.unowned', '356:89-96', false),
-  (46, 'release.queued.teardown', '356:89', false),
+  (46, 'release.queued.teardown', '258:155-159 356:89', false),
   (47, 'release.queued.role_stop', '258:155-159,183', false),
   (48, 'release.queued.workspace_check', '258:155-159 356:90-92', false),
   (49, 'release.resume_mark', '258:160', false),
@@ -369,129 +369,100 @@ cold_class_values() {
   (90, 'notice.controller_provider_errors', '355:19', false)
 SQL
 }
-cold_classes_sql() {
-  cat <<SQL
-with
-marks as (
-  select m.*, exists (select 1 from pod_releases p where p.issue_release_id = m.id) as recorded
-  from issue_releases m
-),
-open_pause_claims as (
-  select s.claim from project_pause_stops s join project_pauses p on p.id = s.pause_id where p.ended_at is null
-),
-found(name, issue) as (
-  select case
-      when c.suspended_by = 'operator' then 'claim.suspended.operator'
-      when c.suspended_by = 'controller' then 'claim.suspended.controller'
-      when c.suspended_by = 'released' and c.token in (select claim from open_pause_claims) then 'claim.suspended.released_by_open_pause'
-      when c.suspended_by = 'released' then 'claim.suspended.released_idle'
-      when c.suspended_by = 'project_release' then 'claim.suspended.project_release'
-      when c.suspended_by = 'daemon' then 'claim.suspended.daemon'
-      when c.suspended_by = 'exit' then 'claim.suspended.exit'
-      else 'claim.suspended.no_source' end, c.issue
-    from claims c where c.state = 'suspended'
-  union all
-  select 'claim.suspended.kept_phase_task', c.issue from claims c join pending_task_deliveries d on d.claim_token = c.token
-    where c.state = 'suspended' and d.phase <> '' and c.suspended_by in ('operator', 'controller', 'released', 'project_release')
-  union all
-  select 'claim.suspended.locator', c.issue from claims c where c.state = 'suspended' and c.locator is not null
-  union all
-  select 'claim.suspended.step_suspended', c.issue from claims c where c.step_suspended
-  union all
-  select 'claim.retired.stop_marked', c.issue from claims c where c.state = 'retired' and c.retired_at_write_mark > 0
-  union all
-  select 'claim.retired.start_outlived', o.issue from outbox o
-    join claims c on c.issue = o.issue and c.role = o.payload->>'role'
-      and coalesce(o.payload->>'claim', 'legion-' || c.project || '-' || lower(c.issue) || '-' || c.role) = c.token
+cold_marks="(select m.*, exists (select 1 from pod_releases p where p.issue_release_id = m.id) as recorded from issue_releases m)"
+cold_open_pause_claims="select s.claim from project_pause_stops s join project_pauses p on p.id = s.pause_id where p.ended_at is null"
+cold_open_issue="i.issue_state not in ('done', 'verifying') and i.phase not in ('done', 'verifying') and i.status <> 'done'"
+cold_claim_named="coalesce(o.payload->>'claim', 'legion-' || c.project || '-' || lower(c.issue) || '-' || c.role) = c.token"
+declare -A cold_class_rows=(
+  ["claim.suspended.operator"]="select c.issue from claims c where c.state = 'suspended' and c.suspended_by = 'operator'"
+  ["claim.suspended.controller"]="select c.issue from claims c where c.state = 'suspended' and c.suspended_by = 'controller'"
+  ["claim.suspended.released_by_open_pause"]="select c.issue from claims c where c.state = 'suspended' and c.suspended_by = 'released'
+    and c.token in ($cold_open_pause_claims)"
+  ["claim.suspended.released_idle"]="select c.issue from claims c where c.state = 'suspended' and c.suspended_by = 'released'
+    and (c.token in ($cold_open_pause_claims)) is not true"
+  ["claim.suspended.project_release"]="select c.issue from claims c where c.state = 'suspended' and c.suspended_by = 'project_release'"
+  ["claim.suspended.daemon"]="select c.issue from claims c where c.state = 'suspended' and c.suspended_by = 'daemon'"
+  ["claim.suspended.exit"]="select c.issue from claims c where c.state = 'suspended' and c.suspended_by = 'exit'"
+  ["claim.suspended.no_source"]="select c.issue from claims c where c.state = 'suspended'
+    and (c.suspended_by in ('operator', 'controller', 'released', 'project_release', 'daemon', 'exit')) is not true"
+  ["claim.suspended.kept_phase_task"]="select c.issue from claims c join pending_task_deliveries d on d.claim_token = c.token
+    where c.state = 'suspended' and d.phase <> '' and c.suspended_by in ('operator', 'controller', 'released', 'project_release')"
+  ["claim.suspended.locator"]="select c.issue from claims c where c.state = 'suspended' and c.locator is not null"
+  ["claim.suspended.step_suspended"]="select c.issue from claims c where c.step_suspended"
+  ["claim.retired.stop_marked"]="select c.issue from claims c where c.state = 'retired' and c.retired_at_write_mark > 0"
+  ["claim.retired.start_outlived"]="select o.issue from outbox o
+    join claims c on c.issue = o.issue and c.role = o.payload->>'role' and $cold_claim_named
     where o.kind = 'supervise' and o.payload->>'op' = 'start'
-      and c.state = 'retired' and c.retired_at_write_mark > 0 and o.write_mark <= c.retired_at_write_mark
-  union all
-  select 'claim.retired.unmarked', c.issue from claims c where c.state = 'retired' and c.retired_at_write_mark = 0
-  union all
-  select 'claim.launch_uncertain', c.issue from claims c where c.state = 'launch_uncertain'
-  union all
-  select 'pause.open', '' from project_pauses where ended_at is null
-  union all
-  select 'pause.owed_stop', s.issue from project_pause_stops s join project_pauses p on p.id = s.pause_id
-    where p.ended_at is null and (s.ended_at is null or s.launch_owed)
-  union all
-  select 'pause.held_wake', r.issue from pod_resumes r where r.pause_id is not null and r.closed_at is null
-  union all
-  select 'pause.pod_hold', h.issue from project_pause_pod_holds h where h.ended_at is null
-  union all
-  select 'pause.replacement_hold', r.issue from pod_replacements r where r.pause_hold_id is not null
-  union all
-  select 'release.idle.uncommitted', m.issue from marks m where m.kind <> 'unowned' and not m.committed and not m.recorded
-  union all
-  select 'release.idle.uncommitted.start_added', c.issue
-    from marks m join claims c on c.issue = m.issue and c.token = any(m.suspended) join issues i on i.key = c.issue
+      and c.state = 'retired' and c.retired_at_write_mark > 0 and o.write_mark <= c.retired_at_write_mark"
+  ["claim.retired.unmarked"]="select c.issue from claims c where c.state = 'retired' and c.retired_at_write_mark = 0"
+  ["claim.launch_uncertain"]="select c.issue from claims c where c.state = 'launch_uncertain'"
+  ["pause.open"]="select '' as issue from project_pauses where ended_at is null"
+  ["pause.owed_stop"]="select s.issue from project_pause_stops s join project_pauses p on p.id = s.pause_id
+    where p.ended_at is null and (s.ended_at is null or s.launch_owed)"
+  ["pause.held_wake"]="select r.issue from pod_resumes r where r.pause_id is not null and r.closed_at is null"
+  ["pause.pod_hold"]="select h.issue from project_pause_pod_holds h where h.ended_at is null"
+  ["pause.replacement_hold"]="select r.issue from pod_replacements r where r.pause_hold_id is not null"
+  ["release.idle.uncommitted"]="select m.issue from $cold_marks m where m.kind <> 'unowned' and not m.committed and not m.recorded"
+  ["release.idle.uncommitted.start_added"]="select c.issue
+    from $cold_marks m join claims c on c.issue = m.issue and c.token = any(m.suspended) join issues i on i.key = c.issue
     where m.kind <> 'unowned' and not m.committed and not m.recorded
       and c.state = 'suspended' and c.suspended_by = 'released'
       and not exists (select 1 from outbox o where o.issue = c.issue and o.kind = 'supervise'
-        and o.payload->>'op' = 'start' and o.payload->>'role' = c.role
-        and coalesce(o.payload->>'claim', 'legion-' || c.project || '-' || lower(c.issue) || '-' || c.role) = c.token)
-  union all
-  select 'release.idle.uncommitted.rows_deleted', o.issue from outbox o join marks m on o.issue = m.issue and o.id between m.first_row and m.last_row
+        and o.payload->>'op' = 'start' and o.payload->>'role' = c.role and $cold_claim_named)"
+  ["release.idle.uncommitted.rows_deleted"]="select o.issue from outbox o join $cold_marks m on o.issue = m.issue and o.id between m.first_row and m.last_row
     where (o.kind in ('issue_bundle', 'issue_release') or (o.kind = 'supervise' and o.payload->>'op' = 'release'))
-      and m.kind <> 'unowned' and not m.committed and not m.recorded
-  union all
-  select 'release.idle.committed', m.issue from marks m where m.kind <> 'unowned' and m.committed and not m.recorded
-  union all
-  select 'release.idle.recorded', m.issue from marks m where m.kind <> 'unowned' and m.recorded
-  union all
-  select 'release.unowned', m.issue from marks m where m.kind = 'unowned'
-  union all
-  select 'release.queued.teardown', o.issue from outbox o where o.kind = 'issue_release'
-  union all
-  select 'release.queued.role_stop', o.issue from outbox o where o.kind = 'supervise' and o.payload->>'op' = 'release'
-  union all
-  select 'release.queued.workspace_check', o.issue from outbox o where o.kind = 'issue_bundle'
-    and not coalesce((o.payload->>'close')::boolean, false) and coalesce(jsonb_array_length(o.payload->'closeRoles'), 0) = 0
-  union all
-  select 'release.resume_mark', o.issue from outbox o where o.kind = 'supervise' and o.payload ? 'releaseResume'
-  union all
-  select 'release.history', p.issue from pod_releases p
-  union all
-  select 'release.session_snapshot', m.issue from issue_release_worker_sessions w join issue_releases m on m.id = w.issue_release_id
-  union all
-  select 'release.give_up', g.issue from pod_release_give_ups g
-  union all
-  select 'release.unowned_operator_hold', h.issue from pod_holds h where h.reason = 'unowned_operator_suspended'
-  union all
-  select 'wake.open', r.issue from pod_resumes r where r.pause_id is null and r.closed_at is null
-  union all
-  select 'wake.backstop_armed', b.issue from pod_wake_backstops b where not b.fired
-  union all
-  select 'wake.backstop_start', o.issue from outbox o where o.kind = 'supervise' and o.payload->>'wakeKind' = 'backstop'
-  union all
-  select 'wake.exit_start', o.issue from outbox o where o.kind = 'supervise' and o.payload ? 'exitWake'
-  union all
-  select 'stop.queued_suspend', o.issue from outbox o where o.kind = 'supervise' and o.payload->>'op' = 'suspend'
-  union all
-  select 'wake.listener_report', '' from listener_reports
-  union all
-  select case when coalesce(i.hold_reason, '') in ('', 'escalated') then 'hold.person' else 'hold.daemon' end, i.key
-    from issues i
-    where i.issue_state not in ('done', 'verifying') and i.phase not in ('done', 'verifying') and i.status <> 'done'
-      and i.phase = 'held' and coalesce(i.hold_reason, '') in ('', 'escalated', 'children', 'plan-sinks')
-  union all
-  select case when t.hold_reason in ('', 'escalated') then 'hold.person' else 'hold.daemon' end, t.issue
-    from issues i join plan_tasks t on t.issue = i.key and t.generation = i.generation
-    where i.issue_state not in ('done', 'verifying') and i.phase not in ('done', 'verifying') and i.status <> 'done'
-      and t.state = 'held' and t.hold_reason in ('', 'escalated', 'children')
-  union all
-  select 'notice.hold_notices', o.issue from outbox o where o.kind = 'notice' and o.payload->>'kind' in ('resting-root', 'retro-held')
-  union all
-  select 'task.branch_prep', o.issue from outbox o where o.kind = 'task_branch' and coalesce(o.payload->>'readAttestations', '') <> 'true'
-  union all
-  select 'task.git_writes', o.issue from outbox o where o.kind in ('issue_branch', 'task_pull_requests_close', 'task_copy_remove')
-    or (o.kind in ('notice', 'controller_notice') and o.payload->>'kind' in ('branch-refused', 'task-join-failed', 'base-merged'))
-  union all
-  select 'task.join_wait', t.issue from plan_tasks t join issues i on i.key = t.issue and i.generation = t.generation
-    where t.state = 'running' and t.step_wait = 'join'
-  union all
-  select 'notice.controller_provider_errors', o.issue from outbox o
-    where o.kind = 'controller_notice' and o.payload->>'kind' = 'provider-errors'
+      and m.kind <> 'unowned' and not m.committed and not m.recorded"
+  ["release.idle.committed"]="select m.issue from $cold_marks m where m.kind <> 'unowned' and m.committed and not m.recorded"
+  ["release.idle.recorded"]="select m.issue from $cold_marks m where m.kind <> 'unowned' and m.recorded"
+  ["release.unowned"]="select m.issue from $cold_marks m where m.kind = 'unowned'"
+  ["release.queued.teardown"]="select o.issue from outbox o where o.kind = 'issue_release'"
+  ["release.queued.role_stop"]="select o.issue from outbox o where o.kind = 'supervise' and o.payload->>'op' = 'release'"
+  ["release.queued.workspace_check"]="select o.issue from outbox o where o.kind = 'issue_bundle'
+    and not coalesce((o.payload->>'close')::boolean, false) and coalesce(jsonb_array_length(o.payload->'closeRoles'), 0) = 0"
+  ["release.resume_mark"]="select o.issue from outbox o where o.kind = 'supervise' and o.payload ? 'releaseResume'"
+  ["release.history"]="select p.issue from pod_releases p"
+  ["release.session_snapshot"]="select m.issue from issue_release_worker_sessions w join issue_releases m on m.id = w.issue_release_id"
+  ["release.give_up"]="select g.issue from pod_release_give_ups g"
+  ["release.unowned_operator_hold"]="select h.issue from pod_holds h where h.reason = 'unowned_operator_suspended'"
+  ["wake.open"]="select r.issue from pod_resumes r where r.pause_id is null and r.closed_at is null"
+  ["wake.backstop_armed"]="select b.issue from pod_wake_backstops b where not b.fired"
+  ["wake.backstop_start"]="select o.issue from outbox o where o.kind = 'supervise' and o.payload->>'wakeKind' = 'backstop'"
+  ["wake.exit_start"]="select o.issue from outbox o where o.kind = 'supervise' and o.payload ? 'exitWake'"
+  ["stop.queued_suspend"]="select o.issue from outbox o where o.kind = 'supervise' and o.payload->>'op' = 'suspend'"
+  ["wake.listener_report"]="select '' as issue from listener_reports"
+  ["hold.person"]="select i.key as issue from issues i
+    where $cold_open_issue and i.phase = 'held' and coalesce(i.hold_reason, '') in ('', 'escalated')
+    union all
+    select t.issue from issues i join plan_tasks t on t.issue = i.key and t.generation = i.generation
+    where $cold_open_issue and t.state = 'held' and t.hold_reason in ('', 'escalated')"
+  ["hold.daemon"]="select i.key as issue from issues i
+    where $cold_open_issue and i.phase = 'held' and coalesce(i.hold_reason, '') in ('children', 'plan-sinks')
+    union all
+    select t.issue from issues i join plan_tasks t on t.issue = i.key and t.generation = i.generation
+    where $cold_open_issue and t.state = 'held' and t.hold_reason = 'children'"
+  ["notice.hold_notices"]="select o.issue from outbox o where o.kind = 'notice' and o.payload->>'kind' in ('resting-root', 'retro-held')"
+  ["task.branch_prep"]="select o.issue from outbox o where o.kind = 'task_branch' and coalesce(o.payload->>'readAttestations', '') <> 'true'"
+  ["task.git_writes"]="select o.issue from outbox o where o.kind in ('issue_branch', 'task_pull_requests_close', 'task_copy_remove')
+    or (o.kind in ('notice', 'controller_notice') and o.payload->>'kind' in ('branch-refused', 'task-join-failed', 'base-merged'))"
+  ["task.join_wait"]="select t.issue from plan_tasks t join issues i on i.key = t.issue and i.generation = t.generation
+    where t.state = 'running' and t.step_wait = 'join'"
+  ["notice.controller_provider_errors"]="select o.issue from outbox o
+    where o.kind = 'controller_notice' and o.payload->>'kind' = 'provider-errors'"
+)
+mapfile -t cold_class_names < <(cold_class_values | sed -n "s/^ *([0-9][0-9]*, '\([^']*\)'.*/\1/p")
+cold_found_sql() {
+  local name joint=''
+  for name in "${cold_class_names[@]}"; do
+    printf "%s  select '%s'::text, q.issue from (\n    %s) q\n" "$joint" "$name" "${cold_class_rows[$name]}"
+    joint='  union all
+'
+  done
+}
+cold_classes_sql() {
+  cat <<SQL
+with
+found(name, issue) as (
+$(cold_found_sql)
 ),
 classes(ord, name, migration, stops) as (values
 $(cold_class_values)
@@ -525,12 +496,10 @@ q_schema_shape="select json_build_object(
 q_leaders="select coalesce(json_agg(json_build_object('project', project, 'epoch', epoch, 'boot', boot) order by project), '[]') from leader"
 q_boots="select coalesce(json_agg(json_build_object('id', id, 'project', project, 'stopped', stopped_at is not null) order by id), '[]') from daemon_boot"
 q_versions="select coalesce(json_agg(version order by version), '[]') from schema_version"
+q_versions_newest="select coalesce(json_agg(version order by applied_at desc, version desc), '[]') from schema_version"
 
-new_database() {
-  local var=$1 tag=$2 login=${3:-password} database user=$pg_user secret=$pg_password
-  [ "$login" = password ] || { user=$iam_user secret=''; }
-  database="precheck_${tag//-/_}_$(hex8)"
-  sql postgres "create database \"$database\" owner \"$user\"" >/dev/null
+register_database() {
+  local database=$1 tag=$2 user=$3 secret=$4
   db_user[$database]=$user
   db_secret[$database]=$secret
   sentinel "database:$case_name:$tag" "$database"
@@ -539,6 +508,29 @@ new_database() {
   mkdir -p "$case_work/dsn"
   dsn_files[$database]=$case_work/dsn/$tag
   (umask 077 && file_dsn "$database" "$secret" >"${dsn_files[$database]}" && printf '\n' >>"${dsn_files[$database]}")
+}
+new_database() {
+  local var=$1 tag=$2 login=${3:-password} database user=$pg_user secret=$pg_password
+  [ "$login" = password ] || { user=$iam_user secret=''; }
+  database="precheck_${tag//-/_}_$(hex8)"
+  sql postgres "create database \"$database\" owner \"$user\"" >/dev/null
+  register_database "$database" "$tag" "$user" "$secret"
+  printf -v "$var" '%s' "$database"
+}
+no_session_on() {
+  local i
+  for ((i = 0; i < 100; i++)); do
+    [ "$(sql postgres "select count(*) from pg_stat_activity where datname = '$1'")" = 0 ] && return 0
+    sleep 0.2
+  done
+  return 1
+}
+copy_database() {
+  local var=$1 tag=$2 source=$3 database
+  database="precheck_${tag//-/_}_$(hex8)"
+  no_session_on "$source" || fail "a session was still connected to the store after 20 seconds, so the rig could not copy it for $tag"
+  sql postgres "create database \"$database\" owner \"${db_user[$source]}\" template \"$source\"" >/dev/null
+  register_database "$database" "$tag" "${db_user[$source]}" "${db_secret[$source]}"
   printf -v "$var" '%s' "$database"
 }
 
@@ -732,11 +724,10 @@ expect_cold() {
     | all($keys[]; .[1] != null) and $keys == ($keys | sort)' \
     --argjson cold "$cold"
   if [ "$cold_map" != null ]; then
-    expect_step "$step" "each finding and reported entry of a cold-check class names a migration the cold check names for it, or the cascade at 20261225235258 that deletes an uncommitted idle release's session snapshots before 20261225235356 drops the rest" '
+    expect_step "$step" "each finding and reported entry of a cold-check class names a migration the cold check names for it, or one at which the real migrations take rows of that class from the idle-release-sessions store (effect-classes.json)" '
       all((.result.findings + .result.reported)[] | select($map[.condition] != null);
-        .migration as $m | ($map[.condition].versions | index($m) != null)
-        or (.condition == "release.session_snapshot" and $m == 20261225235258))' \
-      --argjson map "$cold_map"
+        .migration as $m | ($map[.condition].versions | index($m) != null) or (($effect[.condition] // []) | index($m) != null))' \
+      --argjson map "$cold_map" --argjson effect "$effect_map"
   fi
 }
 expect_versions() {
@@ -806,6 +797,10 @@ daemon_pid() {
   rel) printf '%s' "${rel_pid:-}" ;;
   cand) printf '%s' "${cand_pid:-}" ;;
   cand_c) printf '%s' "${cand_c_pid:-}" ;;
+  cand_b) printf '%s' "${cand_b_pid:-}" ;;
+  old_d) printf '%s' "${old_d_pid:-}" ;;
+  old_e) printf '%s' "${old_e_pid:-}" ;;
+  old_f) printf '%s' "${old_f_pid:-}" ;;
   *) fail "no daemon of the rig is labelled $1" ;;
   esac
 }
@@ -818,6 +813,10 @@ daemon_port() {
   rel) printf '%s' "${rel_port:-}" ;;
   cand) printf '%s' "${cand_port:-}" ;;
   cand_c) printf '%s' "${cand_c_port:-}" ;;
+  cand_b) printf '%s' "${cand_b_port:-}" ;;
+  old_d) printf '%s' "${old_d_port:-}" ;;
+  old_e) printf '%s' "${old_e_port:-}" ;;
+  old_f) printf '%s' "${old_f_port:-}" ;;
   *) fail "no daemon of the rig is labelled $1" ;;
   esac
 }
@@ -830,6 +829,10 @@ keeper_pid() {
   rel) printf '%s' "${rel_keeper_pid:-}" ;;
   cand) printf '%s' "${cand_keeper_pid:-}" ;;
   cand_c) printf '%s' "${cand_c_keeper_pid:-}" ;;
+  cand_b) printf '%s' "${cand_b_keeper_pid:-}" ;;
+  old_d) printf '%s' "${old_d_keeper_pid:-}" ;;
+  old_e) printf '%s' "${old_e_keeper_pid:-}" ;;
+  old_f) printf '%s' "${old_f_keeper_pid:-}" ;;
   *) fail "no daemon of the rig is labelled $1" ;;
   esac
 }
@@ -848,6 +851,26 @@ daemon_serves() {
     sleep 1
   done
   fail "$label did not serve within 120 seconds"
+}
+daemon_served() {
+  local label=$1 pid port status=0 i
+  pid=$(daemon_pid "$label")
+  port=$(daemon_port "$label")
+  for ((i = 0; i < 120; i++)); do
+    health_answers "$port" && return 0
+    if ! kill -0 "$pid" 2>/dev/null; then
+      wait "$pid" || status=$?
+      daemon_finished "$label" "$status"
+      case_note "$label exited $status before it served; see $case_dir/logs/$label.log"
+      return 1
+    fi
+    sleep 1
+  done
+  case_note "$label did not serve within 120 seconds"
+  return 1
+}
+daemon_stop_running() {
+  [ -z "$(daemon_pid "$1")" ] || daemon_stop "$1" "$2"
 }
 stop_keeper() {
   local pid
@@ -946,6 +969,12 @@ case_exit() {
     migration_lock_end
     wait "$migration_lock_pid" 2>/dev/null
   fi
+  for label in "${rig_session_apps[@]}"; do
+    rig_session_end "$label"
+  done
+  for pid in "${rig_session_pids[@]}"; do
+    wait "$pid" 2>/dev/null
+  done
   for label in "${case_daemons[@]}"; do
     pid=$(daemon_pid "$label")
     if [ -n "$pid" ]; then
@@ -984,9 +1013,12 @@ case_exit() {
   exit "$status"
 }
 run_case() {
+  if [ -n "$only" ] && [[ ",$only," != *",$1,"* ]]; then return 0; fi
+  run_case_now "$@"
+}
+run_case_now() {
   local name=$1 verdict
   shift
-  if [ -n "$only" ] && [[ ",$only," != *",$name,"* ]]; then return 0; fi
   set +e
   (
     set -e
@@ -1011,8 +1043,37 @@ run_case() {
   note "case $name: $verdict"
 }
 
+rollback_target_probe() {
+  local dir module pkg
+  dir=$(mktemp -d "$case_work/probe.XXXX")
+  module=$(awk '$1 == "module" { print $2; exit }' "$candidate_tree/packages/daemon/go.mod")
+  pkg=internal/storeprecheckrigprobe$(hex8)
+  cat >"$dir/main.go" <<EOF
+package main
+
+import (
+	"encoding/json"
+	"os"
+
+	"$module/internal/store"
+)
+
+func main() {
+	if err := json.NewEncoder(os.Stdout).Encode(store.RollbackTargetVersions(store.RollbackTo6ca8f1c4)); err != nil {
+		os.Exit(1)
+	}
+}
+EOF
+  jq -n --arg disk "$candidate_tree/packages/daemon/$pkg/main.go" --arg backing "$dir/main.go" '{Replace: {($disk): $backing}}' >"$dir/overlay.json"
+  go -C "$candidate_tree/packages/daemon" run -trimpath -overlay "$dir/overlay.json" "./$pkg" 2>"$case_dir/rollback-target-probe.err"
+}
+target_versions_are() {
+  jq -ne --arg t "$1" --argjson v "$2" '($t | try fromjson catch null) as $t
+    | ($t | type) == "array" and ($v | length) > 0 and ($t | length) == ($v | length) and ($t | sort) == $v'
+}
+not() { ! "$@"; }
 case_clean() {
-  local db state_before state_after listed
+  local db state_before state_after listed versions target='' after
   new_database db store
   daemon_start old_a old PROOF "$db"
   readback "the leader rows with the old daemon live" "$db" "$q_leaders" >/dev/null
@@ -1027,6 +1088,17 @@ case_clean() {
   precheck post-stop "$db" PROOF
   expect_read post-stop clean "$db"
   expect_step post-stop "status is clean" '.result.status == "clean" and .result.findings == []'
+  if [ -n "$candidate_tree" ] && [[ $old_sha == "$rollback_tag"* ]]; then
+    versions=$(readback "the versions the old daemon's own migrations recorded on the fresh store" "$db" "$q_versions")
+    target=$(rollback_target_probe) || target=''
+    jq -nc --arg name "the candidate's store.RollbackTargetVersions(store.RollbackTo6ca8f1c4)" \
+      --arg sql "a main package that prints it as JSON, laid into the candidate tree's packages/daemon with go run -overlay (its stderr is rollback-target-probe.err)" \
+      --arg result "$target" '{name: $name, sql: $sql, result: ($result | try fromjson catch $result)}' >>"$case_work/readbacks.jsonl"
+    check "the candidate's RollbackTargetVersions(RollbackTo6ca8f1c4) holds exactly the versions the old daemon's own migrations recorded on a fresh store, each once" \
+      target_versions_are "$target" "$versions"
+  else
+    case_note "the old commit is not $rollback_tag or no --candidate-tree was given, so RollbackTargetVersions was not read against the store"
+  fi
   state_before=$(readback "schema_version before the candidate's boot" "$db" "$q_schema_state")
   daemon_start cand candidate PROOF "$db"
   state_after=$(readback "schema_version after the candidate's boot" "$db" "$q_schema_state")
@@ -1035,11 +1107,16 @@ case_clean() {
   listed=$(jq -c '[.result.suspension_versions[]?.migration]' "$case_dir/steps/post-stop/step.json")
   check "the candidate's boot applied every version the post-stop precheck listed" \
     [ "$(sql "$db" "select count(*) from schema_version where version in (select jsonb_array_elements_text('$listed'::jsonb)::bigint)")" = "$(jq length <<<"$listed")" ]
+  if [ -n "$target" ]; then
+    after=$(readback "the versions the store records after the candidate's boot" "$db" "$q_versions")
+    check "control: the same comparison fails against the store the candidate migrated" \
+      not target_versions_are "$target" "$after"
+  fi
   daemon_stop cand 0
 }
 
 case_second_project() {
-  local db before after
+  local db before after recorded
   new_database db store
   daemon_start old_a old PROOF "$db"
   daemon_start old_b old OTHER "$db"
@@ -1063,6 +1140,12 @@ case_second_project() {
   precheck after-other-stops "$db" PROOF
   expect_read after-other-stops unknown "$db"
   expect_step after-other-stops "error is writer_unknown" '.result.status == "unknown" and .result.error == "writer_unknown"'
+  recorded=$(readback "the projects other than PROOF that the store's boots record" "$db" \
+    "select coalesce(json_agg(distinct project order by project), '[]') from daemon_boot where project <> 'PROOF'")
+  expect_step after-other-stops "a census finding (migration 0) names each project the case left recorded, $recorded, with no issue" '
+    [.result.findings[] | select(.migration == 0)] as $census
+    | ($recorded | length) > 0 and ($census | length) > 0 and all($census[]; .issues == [])
+    and ($recorded - [$census[] | (.projects // [])[]]) == []' --argjson recorded "$recorded"
   boot_refused cand PROOF "$db"
   expect_boot_reason cand after-other-stops
 }
@@ -1273,33 +1356,89 @@ migration_lock_awaited() {
   done
   return 1
 }
-header_way_back() {
-  awk '
-    !/^--/ { exit }
-    { line = substr($0, 3) }
-    line ~ /^[ \t]*$/ { n = 0; next }
-    { sub(/^ /, "", line); block[++n] = line }
-    END {
-      if (n && block[n] ~ /;[ \t]*$/) { print "true"; exit }
-      for (i = 1; i <= n; i++) text = text " " block[i]
-      gsub(/[ \t]+/, " ", text)
-      if (text ~ /carries no way back/) { print "false"; exit }
-      exit 1
-    }' "$1"
+rollback_guide=docs/kubernetes/the-ways-back-a-rollback-runs.md
+guide_list=null
+pgpass_file() {
+  local db=$1 file=$2/pgpass secret=${db_secret[$1]}
+  secret=${secret//\\/\\\\}
+  secret=${secret//:/\\:}
+  (umask 077 && printf '*:*:*:%s:%s\n' "${db_user[$db]}" "$secret" >"$file")
+  printf '%s' "$file"
 }
-candidate_ways_back() {
-  local line=$1 version file way ways='[]'
-  for version in $(jq -r '(.applied_versions // [])[]' <<<"$line"); do
-    file=$(find "$cand_root/packages/daemon/internal/store/migrations" -maxdepth 1 -name "${version}_*.up.sql" -print)
-    [ -n "$file" ] && [ "$(printf '%s\n' "$file" | wc -l)" = 1 ] || return 1
-    way=$(header_way_back "$file") || return 1
-    ways=$(jq -c --argjson version "$version" --arg migration "$(basename "$file" .up.sql)" --argjson way "$way" \
-      '. + [{version: $version, migration: $migration, way_back: $way}]' <<<"$ways")
-  done
-  printf '%s\n' "$ways"
+login_url() { printf 'postgres://%s@/%s?host=%s' "$(uri "${db_user[$1]}")" "$(uri "$1")" "$(uri "$pg_sock")"; }
+guide_rollback_command() {
+  local db=$1 tag=$2 label=$3 guide block text pgpass dir status=0 placeholders
+  guide=$cand_root/$rollback_guide
+  [ -f "$guide" ] || fail "the candidate tree holds no $rollback_guide"
+  block=$(awk '
+    $0 == "**The command that prints them.**" { heading = 1; next }
+    heading && !open && /^\*\*/ { exit }
+    heading && !open && /^```sh[ \t]*$/ { open = 1; next }
+    open && /^```[ \t]*$/ { closed = 1; exit }
+    open { print }
+    END { if (!closed) exit 1 }' "$guide") ||
+    fail "$rollback_guide holds no fenced sh block under \"The command that prints them.\" before its next heading"
+  [[ $tag =~ ^[A-Za-z0-9._/-]+$ ]] || fail "guide_rollback_command: '$tag' is no tag"
+  dir=$case_work/guide/$label
+  mkdir -p "$dir" "$case_dir/guide"
+  pgpass=$(pgpass_file "$db" "$dir")
+  [[ $pgpass != *"'"* ]] || fail "the pgpass file's path $pgpass holds a quote"
+  text=${block//<tag>/"$tag"}
+  text=${text//<pgpass file>/"'$pgpass'"}
+  text=${text//<postgres_url>/"$(login_url "$db")"}
+  placeholders=$(grep -oE '<[A-Za-z_][A-Za-z_ ]*>' <<<"$text" | sort -u | paste -sd' ' || true)
+  [ -z "$placeholders" ] || fail "the guide's command holds a placeholder the rig does not fill: $placeholders"
+  printf '%s\n' "$block" >"$case_dir/guide/command.sh"
+  printf '%s\n' "$text" >"$dir/command.sh"
+  (cd "$cand_root" && env -i PATH="$PATH" HOME="$case_work/home" LANG=C.UTF-8 LEGION_E2E_RUN="$work" sh "$dir/command.sh") \
+    >"$case_dir/guide/$label.out" 2>"$case_dir/guide/$label.err" || status=$?
+  [ "$status" = 0 ] || fail "the guide's command for $tag exited $status on the store; see $case_dir/guide/$label.err"
+  guide_list=$(jq -Rsc '
+    sub("\n+$"; "") | if . == "" then [] else split("\n\n") | map(split("\n") as $lines
+      | ($lines[0] | [capture("^-- (?<migration>(?<version>[0-9]+)_[^ ]+)(?<none> carries no way back)?$")] | first) as $c
+      | if $c == null then {unparsed: $lines[0]}
+        else {version: ($c.version | tonumber), migration: $c.migration, way_back: ($c.none == null), block: ($lines[1:] | join("\n"))} end) end' \
+    "$case_dir/guide/$label.out")
+  ! jq -e 'any(.[]; has("unparsed") or (.way_back and .block == "") or ((.way_back | not) and .block != ""))' <<<"$guide_list" >/dev/null ||
+    fail "the guide's command printed an entry the rig cannot read; see $case_dir/guide/$label.out"
+  jq -nc --arg name "$label: the guide command's output for $tag" \
+    --arg sql "the fenced sh block under \"The command that prints them.\" of the candidate tree's $rollback_guide (guide/command.sh), with <tag> $tag and the store's URL and a pgpass file of its login filled in, run with sh from the candidate tree's root" \
+    --argjson result "$(jq -c 'map(del(.block))' <<<"$guide_list")" '{name: $name, sql: $sql, result: $result}' >>"$case_work/readbacks.jsonl"
+}
+refusal_line() {
+  jq -Rnc '[inputs | fromjson? | select(type == "object" and ((.level // "") | ascii_upcase) == "ERROR"
+    and .status == "refused" and (.migration | type) == "number")] | last // null' "$case_dir/logs/$1.log"
+}
+rollback_matches_guide() {
+  jq -ne --argjson line "$1" --argjson guide "$guide_list" '
+    $line != null and ($line.rollback | type) == "array"
+    and ($line.rollback | map({version, migration, way_back: (.action == "way_back")})) == ($guide | map({version, migration, way_back}))
+    and all($line.rollback[]; (keys - ["version", "migration", "action", "reason"]) == []
+      and if .action == "way_back" then (has("reason") | not)
+        else (.action == "standing" or .action == "unknown") and (.reason | type) == "string" and .reason != "" end)'
+}
+expect_refusal_rollback() {
+  local label=$1 db=$2 line=$3 newest target
+  newest=$(readback "$label: the versions the store records after the boot, newest first by applied_at" "$db" "$q_versions_newest")
+  check "$label: the line's recorded_versions are the store's versions, newest first by applied_at, then by version" \
+    jq -ne --argjson line "$line" --argjson newest "$newest" '$line != null and $line.recorded_versions == $newest'
+  check "$label: the line carries no ways_back" jq -ne --argjson line "$line" '$line != null and ($line | has("ways_back") | not)'
+  [ "$rollback_tag_versions" != null ] ||
+    fail "the checkout holds no commit $rollback_tag, so the rig cannot tell whether the store records every version of it"
+  target=$(jq -nr --argjson recorded "$newest" --argjson held "$rollback_tag_versions" --arg tag "$rollback_tag" \
+    'if ($held - $recorded) == [] then $tag else "" end')
+  check "$label: the line's rollback_target is '$target': $rollback_tag where the store records every version of $rollback_tag's tree, and empty otherwise" \
+    jq -ne --argjson line "$line" --arg target "$target" '$line != null and $line.rollback_target == $target'
+  if [ -z "$target" ]; then
+    check "$label: the line's rollback is empty where it names no target" jq -ne --argjson line "$line" '$line != null and $line.rollback == []'
+    return 0
+  fi
+  guide_rollback_command "$db" "$target" "$label"
+  check "$label: the line's rollback is the guide command's output for $target: the same versions in the same order, way_back exactly where the guide prints a way back, and standing or unknown with a reason where it prints none" \
+    rollback_matches_guide "$line"
 }
 case_boot_late_writer() {
-  local cdb db candidate before after line ways
+  local cdb db candidate before after line newest
   candidate=$(find "$cand_root/packages/daemon/internal/store/migrations" -maxdepth 1 -name '*.up.sql' -printf '%f\n' |
     cut -d_ -f1 | sort -un | jq -Rsc 'split("\n") | map(select(. != "") | tonumber)')
   new_database cdb control
@@ -1318,12 +1457,24 @@ case_boot_late_writer() {
     jq -ne --argjson before "$before" --argjson after "$after" --argjson candidate "$candidate" \
     '($after | length) > ($before | length) and $after == ($before + $candidate | unique)'
   daemon_stop cand_c 0
+  [ "$rollback_tag_versions" != null ] || fail "the checkout holds no commit $rollback_tag, so the guide's command has no tag to read"
+  guide_rollback_command "$cdb" "$rollback_tag" control-store
+  newest=$(readback "the versions the control store records, newest first by applied_at" "$cdb" "$q_versions_newest")
+  check "control: on the store the candidate migrated, the guide's command for $rollback_tag prints each version the store records that $rollback_tag's tree lacks, newest first, and at least one" \
+    jq -ne --argjson guide "$guide_list" --argjson newest "$newest" --argjson held "$rollback_tag_versions" \
+    '($guide | length) > 0 and ($guide | map(.version)) == ($newest - $held)'
   new_database db store
   daemon_start old_a old PROOF "$db"
   daemon_stop old_a 0
   precheck post-stop "$db" PROOF
   expect_read post-stop clean "$db"
+  sql "$db" "update schema_version set applied_at = (select min(applied_at) from schema_version) - interval '1 second'
+    where version = (select max(version) from schema_version)" >/dev/null
+  case_note "the rig moved schema_version.applied_at of the store's newest version before every other one's, as a store records a late-numbered migration that applied early"
+  newest=$(readback "the versions the store records, newest first by applied_at" "$db" "$q_versions_newest")
   before=$(readback "the versions the store records before the candidate's boot" "$db" "$q_versions")
+  check "the store's order by applied_at differs from its order by version, so the line's order can be told apart" \
+    jq -ne --argjson newest "$newest" --argjson before "$before" '($newest | length) > 1 and $newest != ($before | reverse)'
   migration_lock_take "$db"
   boot_launch cand PROOF "$db"
   check "cand: the candidate's boot passed its precheck and waits for the migration lock the rig holds" migration_lock_awaited cand "$db"
@@ -1331,8 +1482,7 @@ case_boot_late_writer() {
   migration_lock_release
   boot_settle cand "$db"
   after=$(readback "the versions the store records after the candidate's boot" "$db" "$q_versions")
-  line=$(jq -Rnc '[inputs | fromjson? | select(type == "object" and ((.level // "") | ascii_upcase) == "ERROR"
-    and .status == "refused" and (.migration | type) == "number")] | last // null' "$case_dir/logs/cand.log")
+  line=$(refusal_line cand)
   case_note "cand: the boot's refusal line: $line"
   check "cand: the refusal came from a version's own transaction: migration names a candidate version the store did not record, not 0" \
     jq -ne --argjson line "$line" --argjson before "$before" --argjson after "$after" --argjson candidate "$candidate" \
@@ -1349,12 +1499,9 @@ case_boot_late_writer() {
     '$line != null and $line.applied == (($after | length) - ($before | length))'
   check "cand: the line's last_applied is the last version the boot applied, or 0 where it applied none" \
     jq -ne --argjson line "$line" '$line != null and $line.last_applied == ($line.applied_versions | last // 0)'
-  check "cand: the line's recorded_versions are the versions the store records after the boot" \
-    jq -ne --argjson line "$line" --argjson after "$after" '$line != null and $line.recorded_versions == $after'
-  ways=$(candidate_ways_back "$line") || ways=null
-  case_note "cand: the candidate tree's headers of the $(jq -n --argjson line "$line" '$line.applied_versions // [] | length') versions the boot applied give the ways back $ways"
-  check "cand: the line's ways_back names each of applied_versions in that order, with whether its header in the candidate tree carries a way back" \
-    jq -ne --argjson line "$line" --argjson ways "$ways" '$line != null and $ways != null and $line.ways_back == $ways'
+  expect_refusal_rollback cand "$db" "$line"
+  check "cand: this boot applied nothing and the store needs no rollback for it: applied_versions and rollback are empty, and the guide's command prints nothing to take back" \
+    jq -ne --argjson line "$line" --argjson guide "$guide_list" '$line != null and $line.applied_versions == [] and $line.rollback == [] and $guide == []'
   precheck after-boot "$db" PROOF
   expect_read after-boot refused "$db"
   expect_step after-boot "the writer census finding names OTHER alone" '[.result.findings[] | select(.migration == 0) | .projects] == [["OTHER"]]'
@@ -1363,26 +1510,337 @@ case_boot_late_writer() {
   daemon_stop old_b 0
 }
 
+rig_session_apps=() rig_session_pids=()
+rig_session_start() {
+  local app=$1 db=$2 body=$3
+  psql -X -q -v ON_ERROR_STOP=1 -h "$pg_sock" -p 5432 -U "$superuser" -d "$db" >"$case_work/session-${#rig_session_pids[@]}.log" 2>&1 <<SQL &
+set application_name = '$app';
+$body
+SQL
+  rig_session_pids+=("$!")
+  rig_session_apps+=("$app")
+}
+rig_session_await() {
+  local db=$1 app=$2 filter=$3 what=$4 i
+  for ((i = 0; i < 100; i++)); do
+    [ "$(sql "$db" "select count(*) from pg_locks l join pg_stat_activity a on a.pid = l.pid
+      where a.application_name = '$app' and l.granted and $filter")" = 0 ] || { case_note "the rig's session '$app' holds $what"; return 0; }
+    sleep 0.2
+  done
+  fail "the rig's session '$app' did not take $what within 20 seconds"
+}
+rig_session_end() {
+  sql postgres "select count(pg_terminate_backend(pid)) from pg_stat_activity where application_name = '$1'" >/dev/null
+}
+boot_waits_on_table() {
+  local label=$1 db=$2 table=$3 version=$4 pid i
+  pid=$(daemon_pid "$label")
+  for ((i = 0; i < 600; i++)); do
+    kill -0 "$pid" 2>/dev/null || return 1
+    [ "$(sql "$db" "select exists (select 1 from pg_locks l where l.locktype = 'relation' and not l.granted
+        and l.database = (select oid from pg_database where datname = current_database()) and l.relation = to_regclass('public.$table'))
+      and exists (select 1 from schema_version where version = $version)")" != t ] || return 0
+    sleep 0.2
+  done
+  return 1
+}
+old_cli() {
+  local label=$1 step=$2 dir config status=0
+  shift 2
+  dir=$case_dir/cli/$label
+  config=$case_work/$label-cli.yaml
+  mkdir -p "$dir"
+  if [ ! -f "$config" ]; then
+    (umask 077 && { cat "$case_work/$label.yaml"; printf 'postgres_dsn: %s\n' "$(jq -Rn --arg d "$(daemon_dsn "$old_cli_db")" '$d')"; } >"$config")
+  fi
+  env -i PATH=/usr/bin:/bin HOME="$case_work/$label-home" LANG=C.UTF-8 LEGION_E2E_RUN="$work" \
+    "$old_bin/legion" "$@" --config "$config" --operator-token-file "$case_work/$label-token" \
+    >"$dir/$step.out" 2>"$dir/$step.err" || status=$?
+  scan_target "$label: claims $step" cli-stdout "$status" "$dir/$step.out"
+  scan_target "$label: claims $step" cli-stderr "$status" "$dir/$step.err"
+  case_note "$label: the old CLI's claims $step exited $status"
+  return "$status"
+}
+old_claim_state() {
+  old_cli "$1" "$3" claims list --json --issue PROOF-1 || return 1
+  jq -r --arg token "$2" '[.claims[]? | select(.token == $token) | .state] | if length == 1 then .[0] else error("not one claim") end' "$case_dir/cli/$1/$3.out"
+}
+old_claim_cycle() {
+  local label=$1 token state
+  old_cli "$label" spawn claims spawn --json --tree PROOF-1 --issue PROOF-1 --role architect || return 1
+  token=$(jq -r '(.token // .claim.token // empty)' "$case_dir/cli/$label/spawn.out") && [ -n "$token" ] || return 1
+  old_cli "$label" suspend claims suspend --json --wait 60s --claim "$token" || return 1
+  state=$(old_claim_state "$label" "$token" after-suspend) || return 1
+  case_note "$label: after the suspend the claim is $state"
+  [ "$state" = suspended ] || return 1
+  old_cli "$label" resume claims resume --json --claim "$token" || return 1
+  state=$(old_claim_state "$label" "$token" after-resume) || return 1
+  case_note "$label: after the resume the claim is $state"
+  [ -n "$state" ] && [ "$state" != suspended ]
+}
+old_cli_db=''
+old_daemon_works() {
+  local label=$1 db=$2
+  old_cli_db=$db
+  daemon_launch "$label" old PROOF "$db"
+  daemon_served "$label" && old_claim_cycle "$label"
+}
+ways_run='[]'
+run_ways_back() {
+  local db=$1 label=$2 order=$3 skip=$4 dir pgpass n i entry version block status
+  dir=$case_work/ways/$label
+  mkdir -p "$dir" "$case_dir/ways/$label"
+  pgpass=$(pgpass_file "$db" "$dir")
+  ways_run='[]'
+  n=$(jq length <<<"$guide_list")
+  for ((i = 0; i < n; i++)); do
+    if [ "$order" = oldest ]; then
+      entry=$(jq -c --argjson i "$((n - 1 - i))" '.[$i]' <<<"$guide_list")
+    else
+      entry=$(jq -c --argjson i "$i" '.[$i]' <<<"$guide_list")
+    fi
+    jq -e '.way_back' <<<"$entry" >/dev/null || continue
+    version=$(jq -r .version <<<"$entry")
+    [ "$version" != "$skip" ] || continue
+    block=$(jq -r .block <<<"$entry")
+    block=${block//<PROJECT>/PROOF}
+    ! grep -qE '<[A-Z][A-Z_]*>' <<<"$block" || fail "the way back of $version holds a placeholder the rig does not fill"
+    printf '%s\n' "$block" >"$dir/$version.sql"
+    status=0
+    env -i PATH="$PATH" HOME="$case_work/home" LANG=C.UTF-8 PGPASSFILE="$pgpass" \
+      psql "$(login_url "$db")" -X -q -v ON_ERROR_STOP=1 -f "$dir/$version.sql" \
+      >"$case_dir/ways/$label/$version.out" 2>"$case_dir/ways/$label/$version.err" || status=$?
+    ways_run=$(jq -c --argjson version "$version" --argjson status "$status" '. + [{version: $version, exit: $status}]' <<<"$ways_run")
+  done
+  jq -nc --arg name "$label: the ways back the guide's command printed, run on a copy of the refused store" \
+    --arg sql "each block alone, as the guide's step 5 runs it, with psql -X -v ON_ERROR_STOP=1 as the store's login; order $order$([ "$skip" = 0 ] || printf ', skipping %s' "$skip")" \
+    --argjson result "$ways_run" '{name: $name, sql: $sql, result: $result}' >>"$case_work/readbacks.jsonl"
+}
+apply_versions_on_copy() {
+  local db=$1 versions=$2 dir v file
+  dir=$cand_root/packages/daemon/internal/store/migrations
+  for v in $(jq -r 'sort[]' <<<"$versions"); do
+    file=$(find "$dir" -maxdepth 1 -name "${v}_*.up.sql" -print)
+    [ -n "$file" ] && [ "$(printf '%s\n' "$file" | wc -l)" = 1 ] || fail "the candidate tree holds no single migration of version $v"
+    { printf 'begin;\n'; cat "$file"; printf '\n;\ninsert into schema_version (version) values (%s);\ncommit;\n' "$v"; } |
+      oracle_psql -d "$db" >/dev/null 2>"$case_work/apply-versions.err" ||
+      fail "the candidate's $(basename "$file") did not apply to the reference store; see $case_work/apply-versions.err"
+  done
+}
+store_versions_are() {
+  jq -ne --argjson got "$(readback "$3: the versions the copy records" "$1" "$q_versions")" --argjson want "$2" '$got == $want' >/dev/null
+}
+q_columns="select coalesce(json_agg(format('%s.%s %s %s', c.relname, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull) order by c.relname, a.attnum), '[]')
+  from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on n.oid = c.relnamespace
+  where n.nspname = 'public' and a.attnum > 0 and not a.attisdropped"
+q_indexes="select coalesce(json_agg(pg_get_indexdef(i.indexrelid) order by pg_get_indexdef(i.indexrelid)), '[]')
+  from pg_index i join pg_class c on c.oid = i.indexrelid join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public'"
+q_schema_set=${q_schema_shape/"',' order by c.relname, a.attnum)"/"',' order by c.relname, a.attname)"}
+[ "$q_schema_set" != "$q_schema_shape" ] || fail "q_schema_set: the columns' order clause of q_schema_shape was not found"
+same_shape() {
+  local copy reference reordered
+  copy=$(readback "$3: the schema of the copy, its columns as a set" "$1" "$q_schema_set")
+  reference=$(readback "$3: the schema of the reference store, its columns as a set" "$2" "$q_schema_set")
+  reordered=$(jq -nc --arg name "$3: the columns of the copy and of the reference that differ" --arg sql "$q_columns, on each store, compared" \
+    --argjson a "$(sql "$1" "$q_columns")" --argjson b "$(sql "$2" "$q_columns")" '
+    def byrel: group_by(split(".")[0]) | map({key: (.[0] | split(".")[0]), value: .}) | from_entries;
+    ($a | byrel) as $A | ($b | byrel) as $B
+    | {name: $name, sql: $sql, result: {only_copy: ($a - $b), only_reference: ($b - $a),
+        reordered: [$A | keys[] | select($A[.] != ($B[.] // []) and ($A[.] | sort) == (($B[.] // []) | sort))
+          | {relation: ., copy: $A[.], reference: $B[.]}]}}' | tee -a "$case_work/readbacks.jsonl" | jq -c '[.result.reordered[].relation]')
+  [ "$reordered" = '[]' ] || case_note "$3: the copy holds the reference's columns, but the columns of $reordered stand in another order (attnum): a way back that adds back a dropped column adds it last"
+  if [ "$copy" != "$reference" ]; then
+    jq -nc --arg name "$3: the indexes of the copy and of the reference that differ" --arg sql "$q_indexes, on each store, compared" \
+      --argjson a "$(sql "$1" "$q_indexes")" --argjson b "$(sql "$2" "$q_indexes")" \
+      '{name: $name, sql: $sql, result: {only_copy: ($a - $b), only_reference: ($b - $a)}}' >>"$case_work/readbacks.jsonl"
+    return 1
+  fi
+}
+rolled_back() {
+  store_versions_are "$1" "$3" "$4" && same_shape "$1" "$2" "$4"
+}
+pause_app='store-precheck rig: pod_resumes lock'
+other_app='legion OTHER boot 9 pid 9 host rig'
+case_boot_refused_mid_run() {
+  local migrations dropped pause next below candidate old_versions db ref before after first second noway expected
+  local way order skip d_order=pass e_order=pass d_skip=pass e_skip=pass
+  migrations=$cand_root/packages/daemon/internal/store/migrations
+  [ "$rollback_tag_versions" != null ] && [[ $old_sha == "$rollback_tag"* ]] ||
+    fail "the case needs --old-commit $rollback_tag, the release the refusal names as its target"
+  dropped=$(find "$migrations" -maxdepth 1 -name '*_idle_release_removed.up.sql' -printf '%f\n')
+  [[ $dropped =~ ^[0-9]{14}_[a-z_]+\.up\.sql$ ]] || fail "the candidate tree holds no single *_idle_release_removed.up.sql"
+  grep -qx 'drop table if exists pod_resumes;' "$migrations/$dropped" ||
+    fail "the candidate's $dropped drops no pod_resumes, so a lock on that table does not pause it"
+  pause=${dropped%%_*}
+  candidate=$(find "$migrations" -maxdepth 1 -name '*.up.sql' -printf '%f\n' | cut -d_ -f1 | sort -un | jq -Rsc 'split("\n") | map(select(. != "") | tonumber)')
+  below=$(jq -n --argjson c "$candidate" --argjson v "$pause" '[$c[] | select(. < $v)] | max')
+  next=$(jq -n --argjson c "$candidate" --argjson v "$pause" '[$c[] | select(. > $v)] | min')
+  old_versions=$(find "$old_tree/packages/daemon/internal/store/migrations" -maxdepth 1 -name '*.up.sql' -printf '%f\n' | cut -d_ -f1 | sort -un | jq -Rsc 'split("\n") | map(select(. != "") | tonumber)')
+  new_database db store
+  daemon_start old_a old PROOF "$db"
+  daemon_stop old_a 0
+  precheck post-stop "$db" PROOF
+  expect_read post-stop clean "$db"
+  copy_database ref reference "$db"
+  before=$(readback "the versions the store records before the candidate's boot" "$db" "$q_versions")
+  rig_session_start "$pause_app" "$db" "begin; lock table pod_resumes in access share mode; select pg_sleep(3600);"
+  rig_session_await "$db" "$pause_app" "l.locktype = 'relation' and l.relation = 'public.pod_resumes'::regclass" "an access share lock on pod_resumes"
+  boot_launch cand PROOF "$db"
+  boot_waits_on_table cand "$db" pod_resumes "$below" ||
+    fail "cand did not come to wait for pod_resumes, which $dropped drops, with $below recorded"
+  case_note "cand applied the candidate versions through $below and waits inside $dropped for the rig's lock on pod_resumes"
+  rig_session_start "$other_app" "$db" "select pg_advisory_lock(hashtextextended('legion.daemon:OTHER', 0)); select pg_sleep(3600);"
+  rig_session_await "$db" "$other_app" "l.locktype = 'advisory'" "OTHER's hold key"
+  rig_session_end "$pause_app"
+  boot_settle cand "$db"
+  after=$(readback "the versions the store records after the candidate's boot" "$db" "$q_versions")
+  first=$(refusal_line cand)
+  case_note "cand: the boot's refusal line: $first"
+  check "cand: the refusal came from the transaction of $next, the candidate version after $pause" \
+    jq -ne --argjson line "$first" --argjson next "$next" '$line != null and $line.migration == $next'
+  check "cand: the boot recorded $pause and each candidate version below it that the store lacked, and nothing above it" \
+    jq -ne --argjson before "$before" --argjson after "$after" --argjson c "$candidate" --argjson v "$pause" \
+    '$after != $before and $after == ($before + [$c[] | select(. <= $v)] | unique)'
+  check "cand: the line's applied_versions are the versions the boot recorded, in the order it applied them, the last of them $pause" \
+    jq -ne --argjson line "$first" --argjson before "$before" --argjson after "$after" --argjson v "$pause" \
+    '$line != null and $line.applied_versions == ($after - $before) and ($line.applied_versions | last) == $v'
+  expect_refusal_rollback cand "$db" "$first"
+  check "(a) the guide's command prints each version this boot applied, and nothing else, for the store records no other version $rollback_tag lacks" \
+    jq -ne --argjson line "$first" --argjson guide "$guide_list" \
+    '$line != null and ($guide | length) > 0 and ($guide | map(.version) | sort) == ($line.applied_versions | sort)'
+  boot_refused cand_b PROOF "$db"
+  second=$(refusal_line cand_b)
+  case_note "cand_b: the second boot's refusal line: $second"
+  check "(b) cand_b: a second boot refuses with applied_versions [] and the first boot's rollback_target and rollback" \
+    jq -ne --argjson first "$first" --argjson second "$second" \
+    '$first != null and $second != null and $second.applied_versions == [] and ($first.rollback | length) > 0
+     and $second.rollback_target == $first.rollback_target and $second.rollback == $first.rollback'
+  rig_session_end "$other_app"
+  noway=$(jq -c '[.[] | select(.way_back | not) | .version]' <<<"$guide_list")
+  expected=$(jq -nc --argjson old "$old_versions" --argjson noway "$noway" '$old + $noway | unique')
+  case_note "the guide printed $(jq length <<<"$guide_list") versions to take back, $(jq length <<<"$noway") of them with no way back ($noway)"
+  copy_database way rolled-back "$db"
+  run_ways_back "$way" newest-first newest 0
+  check "(c) with every daemon stopped, each way back the guide printed ran on a template copy of the store, newest first, with no error" \
+    jq -ne --argjson ran "$ways_run" --argjson guide "$guide_list" \
+    '($ran | length) > 0 and ($ran | map(.version)) == [$guide[] | select(.way_back) | .version] and all($ran[]; .exit == 0)'
+  apply_versions_on_copy "$ref" "$noway"
+  check "(d) the copy records the old commit's versions and each version the guide printed as carrying no way back, and nothing else" \
+    store_versions_are "$way" "$expected" "(d)"
+  check "(d) the reference, a fresh store of the old commit with only those migrations' files applied, records the same versions" \
+    store_versions_are "$ref" "$expected" "(d) reference"
+  check "(d) the copy's schema is that of the reference: relations, columns as a set (name, type, not null), indexes, constraints, functions and triggers" same_shape "$way" "$ref" "(d)"
+  if old_daemon_works old_d "$way"; then
+    record_check pass "(e) the old daemon boots on the copy, answers health, and its CLI spawns, suspends and resumes a claim"
+    check "(e) each rollback entry the guide prints with no way back is standing, as the old daemon runs with that version recorded" \
+      jq -ne --argjson line "$first" '$line != null and all($line.rollback[] | select(.action != "way_back"); .action == "standing")'
+  else
+    record_check fail "(e) the old daemon boots on the copy, answers health, and its CLI spawns, suspends and resumes a claim"
+  fi
+  daemon_stop_running old_d 0
+  copy_database order oldest-first "$db"
+  run_ways_back "$order" oldest-first oldest 0
+  rolled_back "$order" "$ref" "$expected" "control oldest-first" || d_order=fail
+  if [ "$d_order" = pass ]; then
+    old_daemon_works old_e "$order" || e_order=fail
+    daemon_stop_running old_e 0
+  fi
+  case_note "control oldest-first: ways back $ways_run, (d) $d_order, (e) $([ "$d_order" = fail ] && echo 'not run' || echo "$e_order")"
+  check "control: on a copy whose ways back ran oldest first, (d) or (e) fails" [ "$d_order" = fail ] || [ "$e_order" = fail ]
+  copy_database skip "without-$pause" "$db"
+  run_ways_back "$skip" "without-$pause" newest "$pause"
+  rolled_back "$skip" "$ref" "$expected" "control without $pause" || d_skip=fail
+  old_daemon_works old_f "$skip" || e_skip=fail
+  daemon_stop_running old_f 0
+  case_note "control without the way back of $pause: ways back $ways_run, (d) $d_skip, (e) $e_skip"
+  check "control: on a copy whose way back of $pause was skipped, (d) or (e) fails" [ "$d_skip" = fail ] || [ "$e_skip" = fail ]
+  if [ "$e_skip" = pass ]; then
+    case_note "UNKNOWN: (e) passed on the copy that still records $pause, so the old daemon's probe cannot see that version; only (d) can fail there"
+  fi
+}
+
 fixture_refusing='[]' fixture_legacy=null fixture_legacy_version='' fixture_obsolete='' fixture_reported=0
 oracle_psql() { psql -X -q -v ON_ERROR_STOP=1 -h "$pg_sock" -p 5432 -U "$superuser" "$@"; }
-legacy_wait_oracle() {
-  local db=$1 file=$2 dir version scratch name v status row found='[]' applied=0 i
+oracle_copy() {
+  local db=$1 var=$2 label=$3 copy_name
+  copy_name="precheck_oracle_$(hex8)"
+  sentinel "database:$case_name:$label" "$copy_name"
+  no_session_on "$db" || fail "a session was still connected to the store after 20 seconds, so the $label could not copy it"
+  sql postgres "create database \"$copy_name\" template \"$db\"" >/dev/null
+  printf -v "$var" '%s' "$copy_name"
+}
+pending_applied=0
+apply_pending_on_copy() {
+  local scratch=$1 below=$2 after=${3:-} dir name v
   local -A recorded=()
-  dir=${file%/*}
-  version=$(basename "$file" | cut -d_ -f1)
-  scratch="precheck_oracle_$(hex8)"
-  sentinel "database:$case_name:legacy-oracle" "$scratch"
-  sql postgres "create database \"$scratch\" template \"$db\"" >/dev/null
+  dir=$cand_root/packages/daemon/internal/store/migrations
+  pending_applied=0
   for v in $(sql "$scratch" "select version from schema_version"); do recorded[$v]=1; done
   while IFS= read -r name; do
     v=$((10#${name%%_*}))
-    [ "$v" -lt "$version" ] || break
+    [ -z "$below" ] || [ "$v" -lt "$below" ] || break
     [ -z "${recorded[$v]:-}" ] || continue
     { printf 'begin;\n'; cat "$dir/$name"; printf '\n;\ninsert into schema_version (version) values (%s);\ncommit;\n' "$v"; } |
-      oracle_psql -d "$scratch" >/dev/null 2>"$case_work/legacy-oracle.err" ||
-      fail "the candidate's $name, which comes before $(basename "$file"), did not apply to a copy of the store; see $case_work/legacy-oracle.err"
-    applied=$((applied + 1))
+      oracle_psql -d "$scratch" >/dev/null 2>"$case_work/apply-pending.err" ||
+      fail "the candidate's $name did not apply to a copy of the store after the $pending_applied earlier candidate migrations it did not record; see $case_work/apply-pending.err"
+    pending_applied=$((pending_applied + 1))
+    [ -z "$after" ] || "$after" "$scratch" "$v" </dev/null
   done < <(find "$dir" -maxdepth 1 -name '*.up.sql' -printf '%f\n' | sort -t_ -k1,1n)
+}
+effect_read() {
+  local scratch=$1 class=$2 status=0
+  oracle_psql -d "$scratch" -At -c '\set VERBOSITY verbose' \
+    -c "select coalesce(json_object_agg(g.issue, g.n), '{}') from (select coalesce(q.issue, '') as issue, count(*) as n from (${cold_class_rows[$class]}) q group by 1) g" \
+    2>"$case_work/effect-read.err" || status=$?
+  [ "$status" != 0 ] || return 0
+  if grep -qE '^ERROR:  (42P01|42703):' "$case_work/effect-read.err"; then
+    printf 'null\n'
+    return 0
+  fi
+  fail "the predicate of $class failed on a copy of the store with an error that is no missing table or column; see $case_work/effect-read.err"
+}
+effect_classes=() effect_first=() effect_last=() effect_taken='[]' effect_measured=null
+effect_after_version() {
+  local scratch=$1 version=$2 i now
+  for ((i = 0; i < ${#effect_classes[@]}; i++)); do
+    now=$(effect_read "$scratch" "${effect_classes[$i]}")
+    effect_taken=$(jq -c --arg class "${effect_classes[$i]}" --argjson version "$version" --argjson last "${effect_last[$i]}" --argjson now "$now" '
+      [($last // {}) | to_entries[] | {issue: .key, rows: (.value - (($now // {})[.key] // 0))} | select(.rows > 0)] as $t
+      | if $t == [] then . else . + [{class: $class, migration: $version, rows: ($t | map(.rows) | add),
+          issues: ([$t[].issue | select(. != "")] | unique)}] end' <<<"$effect_taken")
+    effect_last[i]=$now
+  done
+}
+class_effect_oracle() {
+  local db=$1 scratch class now i
+  shift
+  effect_classes=("$@") effect_first=() effect_last=() effect_taken='[]' effect_measured=null
+  [ "${#effect_classes[@]}" -gt 0 ] || fail "class_effect_oracle was given no class"
+  oracle_copy "$db" scratch effect-oracle
+  for class in "${effect_classes[@]}"; do
+    [ -n "${cold_class_rows[$class]:-}" ] || fail "class_effect_oracle: the cold check has no class $class"
+    now=$(effect_read "$scratch" "$class")
+    effect_first+=("$now")
+  done
+  effect_last=("${effect_first[@]}")
+  apply_pending_on_copy "$scratch" '' effect_after_version
+  sql postgres "drop database \"$scratch\"" >/dev/null
+  effect_measured=$(for ((i = 0; i < ${#effect_classes[@]}; i++)); do
+    jq -nc --arg class "${effect_classes[$i]}" --argjson first "${effect_first[$i]}" --argjson last "${effect_last[$i]}" '
+      def tally: (. // {}) as $m | {rows: ([$m[]] | add // 0), issues: ([$m | keys[] | select(. != "")] | unique)};
+      {class: $class} + ($first | tally) + {left: ($last | tally)}'
+  done | jq -sc --argjson taken "$effect_taken" --argjson applied "$pending_applied" '
+    {applied: $applied, classes: (map(. as $c | {key: .class, value: {rows, issues, left,
+      taken: [$taken[] | select(.class == $c.class) | {migration, rows, issues}]}}) | from_entries)}')
+  jq -nc --arg name "the rows of each cold-check class that each candidate migration the store does not record takes, on a copy of the store" \
+    --arg sql "$cold_shown, read on a copy of the store (create database … template) before and after each candidate migration it does not record, applied in version order, each in its own transaction with its schema_version row; a row of a class that leaves its predicate is taken by that migration, and where the predicate meets SQLSTATE 42P01 or 42703 every row left is" \
+    --argjson result "$effect_measured" '{name: $name, sql: $sql, result: $result}' >>"$case_work/readbacks.jsonl"
+}
+legacy_wait_oracle() {
+  local db=$1 file=$2 version scratch status row found='[]' i
+  version=$(basename "$file" | cut -d_ -f1)
+  oracle_copy "$db" scratch legacy-oracle
+  apply_pending_on_copy "$scratch" "$version"
   for ((i = 0; ; i++)); do
     [ "$i" -lt 1000 ] || fail "the candidate's $(basename "$file") stopped at 1000 rows of a copy of the store and the oracle gave up"
     status=0
@@ -1402,7 +1860,7 @@ legacy_wait_oracle() {
   done
   sql postgres "drop database \"$scratch\"" >/dev/null
   jq -nc --arg name "the rows the candidate's $(basename "$file") stops at on a copy of the store" \
-    --arg sql "the candidate's packages/daemon/internal/store/migrations/$(basename "$file"), in a transaction rolled back, on a copy of the store that the candidate's $applied earlier migrations it does not record were applied to; run again after clearing the wait of each row it stopped at in the copy, until it stops at none" \
+    --arg sql "the candidate's packages/daemon/internal/store/migrations/$(basename "$file"), in a transaction rolled back, on a copy of the store that the candidate's $pending_applied earlier migrations it does not record were applied to; run again after clearing the wait of each row it stopped at in the copy, until it stops at none" \
     --argjson result "$found" '{name: $name, sql: $sql, result: $result}' >>"$case_work/readbacks.jsonl"
   fixture_legacy=$(jq -c '{rows: length, issues: (map(.issue) | unique)}' <<<"$found")
 }
@@ -1473,6 +1931,53 @@ restore_dump() {
   case_note "restored $(basename "$dump") ($(sha256 "$dump"))"
   printf -v "$var" '%s' "$restored"
 }
+effect_fixture=idle-release-sessions
+classes_with_rows() {
+  local step=$1 db=$2 cold
+  cold=$(readback "$step: the cold upgrade check's classes, for the effect oracle" "$db" "$(cold_classes_sql)" "$cold_shown")
+  jq -r '.[] | select(.rows > 0) | .class' <<<"$cold"
+}
+expect_effect() {
+  local step=$1 db=$2
+  local -a classes=()
+  mapfile -t classes < <(classes_with_rows "$step" "$db")
+  [ "${#classes[@]}" -gt 0 ] || fail "$step: the store holds no row of a cold-check class, so the effect oracle has nothing to measure"
+  class_effect_oracle "$db" "${classes[@]}"
+  check "$step: the effect oracle applied at least one candidate migration the store does not record" [ "$pending_applied" -gt 0 ]
+  expect_step "$step" "each finding and reported entry of a class with rows, its rows and issues summed over the workflow split, holds what the real migrations take of that class at its migration" '
+    [(.result.findings + .result.reported)[] | select($m.classes[.condition] != null)] | group_by([.condition, .migration])
+    | length > 0 and all(.[]; .[0].condition as $c | .[0].migration as $v
+        | {rows: (map(.rows) | add), issues: (map(.issues[]) | unique)}
+          == ([$m.classes[$c].taken[] | select(.migration == $v) | {rows, issues}] | first // {rows: 0, issues: []}))' \
+    --argjson m "$effect_measured"
+  expect_step "$step" "each migration at which the real migrations take rows of a class has an entry of that class" '
+    [(.result.findings + .result.reported)[] | [.condition, .migration]] as $named
+    | all($m.classes | to_entries[] | .key as $c | .value.taken[] | [$c, .migration]; . as $p | any($named[]; . == $p))' \
+    --argjson m "$effect_measured"
+}
+case_effect_map() {
+  local dump=$fixtures/$effect_fixture.dump db
+  local -a classes=()
+  [ -n "$fixtures" ] && [ -f "$dump" ] ||
+    fail "--fixtures holds no $effect_fixture.dump, so effect-classes.json names no migration a class is taken at"
+  restore_dump "$dump" db
+  [ "$(store_level "$db")" = old ] || fail "the restored $effect_fixture.dump is not a store of the old commit"
+  check "the store holds a session snapshot under an idle release that neither committed nor recorded its teardown, and one under a committed release" \
+    [ "$(readback "the session snapshots under an uncommitted unrecorded idle release, and under a committed one" "$db" \
+      "select exists (select 1 from issue_release_worker_sessions w join issue_releases m on m.id = w.issue_release_id
+          where m.kind <> 'unowned' and not m.committed and not exists (select 1 from pod_releases p where p.issue_release_id = m.id))
+        and exists (select 1 from issue_release_worker_sessions w join issue_releases m on m.id = w.issue_release_id where m.committed)")" = t ]
+  mapfile -t classes < <(classes_with_rows effect-map "$db")
+  [ "${#classes[@]}" -gt 0 ] || fail "the restored $effect_fixture.dump holds no row of a cold-check class"
+  class_effect_oracle "$db" "${classes[@]}"
+  jq -n --arg fixture "$effect_fixture.dump" --arg sha "$(sha256 "$dump")" --argjson measured "$effect_measured" '
+    {fixture: $fixture, sha256: $sha, measured: $measured,
+     map: ($measured.classes | with_entries(.value |= [.taken[].migration]) | with_entries(select(.value != [])))}' \
+    >"$evidence_root/effect-classes.json"
+  check "the oracle applied at least one candidate migration the store does not record" [ "$pending_applied" -gt 0 ]
+  check "the map names at least one class and a migration that takes its rows" jq -e '.map != {}' "$evidence_root/effect-classes.json"
+  case_note "effect-classes.json: $(jq -c '.map' "$evidence_root/effect-classes.json")"
+}
 case_fixture() {
   local dump=$1 db project old_versions missing expected state_before state_after
   restore_dump "$dump" db
@@ -1503,9 +2008,13 @@ case_fixture() {
   precheck post-stop "$db" "$project"
   expect_read post-stop "$expected" "$db"
   expect_names post-stop
+  if [ "$(basename "$dump" .dump)" = "$effect_fixture" ]; then
+    expect_effect post-stop "$db"
+  fi
   if [ "$expected" = refused ]; then
     boot_refused cand "$project" "$db"
     expect_boot_reason cand post-stop
+    expect_refusal_rollback cand "$db" "$(refusal_line cand)"
   else
     state_before=$(readback "schema_version before the candidate's boot" "$db" "$q_schema_state")
     daemon_start cand candidate "$project" "$db"
@@ -1580,9 +2089,11 @@ case_unknown_before_refusal() {
   expect_read unknown-first unknown "$db"
   expect_step unknown-first "an unknown before a refusal: writer_census unknown with writer_unknown and suspension_preservation still refused print unknown and exit 3" \
     '.result.checks[0].status == "unknown" and .result.error == "writer_unknown" and .result.checks[3].status == "refused" and .result.status == "unknown" and .exit == 3'
-  check "unknown-first lists the refusal's findings as refusal-alone printed them" \
+  check "unknown-first lists the refusal's findings as refusal-alone printed them, beside the census findings (migration 0) it adds" \
     jq -ne --slurpfile a "$case_dir/steps/refusal-alone/step.json" --slurpfile b "$case_dir/steps/unknown-first/step.json" \
-    '($a[0].result.findings | length) > 0 and $a[0].result.findings == $b[0].result.findings'
+    '($a[0].result.findings | length) > 0 and $a[0].result.findings == [$b[0].result.findings[] | select(.migration != 0)]'
+  expect_step unknown-first "a census finding (migration 0) names OTHER, the project the case left recorded with no daemon holding its key" \
+    'any(.result.findings[]; .migration == 0 and ((.projects // []) | index("OTHER")) != null)'
 }
 
 case_leak_scan() {
@@ -1627,6 +2138,17 @@ case_leak_scan() {
   case_note "$sentinels sentinels, each in every form store-precheck-leaks.py derives; $(jq '.files' "$case_dir/scan.json") files scanned"
 }
 
+[ "${#cold_class_names[@]}" -gt 0 ] || fail "cold_class_values names no class"
+for name in "${cold_class_names[@]}"; do
+  [ -n "${cold_class_rows[$name]:-}" ] || fail "the cold check's class $name has no predicate in cold_class_rows"
+done
+[ "${#cold_class_rows[@]}" = "${#cold_class_names[@]}" ] || fail "cold_class_rows holds a predicate of a class cold_class_values does not list"
+rollback_tag=6ca8f1c4
+rollback_tag_versions=null
+if git -C "$root" rev-parse -q --verify "$rollback_tag^{commit}" >/dev/null; then
+  rollback_tag_versions=$(git -C "$root" ls-tree -r --name-only "$rollback_tag" -- packages/daemon/internal/store/migrations |
+    sed -n 's|.*/0*\([1-9][0-9]*\)_[^/]*\.up\.sql$|\1|p' | sort -un | jq -Rsc 'split("\n") | map(select(. != "") | tonumber)')
+fi
 cold_map=null
 if [ -n "$candidate_tree" ]; then
   new_versions=$(find "$candidate_tree/packages/daemon/internal/store/migrations" -maxdepth 1 -name '*.up.sql' -printf '%f\n' |
@@ -1637,6 +2159,22 @@ if [ -n "$candidate_tree" ]; then
       | select($s | test("^[0-9]+$")) | [$versions[] | select(tostring | endswith($s))] | select(length == 1) | .[0]]}}) | from_entries')
 fi
 jq -n --argjson map "$cold_map" '$map' >"$evidence_root/cold-classes.json"
+effect_map_wanted() {
+  local name
+  [ -n "$only" ] || return 0
+  for name in ${only//,/ }; do
+    case $name in
+      unreachable-proxy | wrong-password | missing-file | invocation | require-auth | server-error-filter | leak-scan) ;;
+      *) return 0 ;;
+    esac
+  done
+  return 1
+}
+jq -n '{fixture: null, measured: null, map: {}}' >"$evidence_root/effect-classes.json"
+if [ -n "$candidate_tree" ] && effect_map_wanted; then
+  run_case_now effect-map case_effect_map
+fi
+effect_map=$(jq -c '.map' "$evidence_root/effect-classes.json")
 run_case clean case_clean
 run_case second-project case_second_project
 run_case already-applied case_already_applied
@@ -1649,6 +2187,7 @@ run_case iam-proxy case_iam_proxy
 run_case require-auth case_require_auth
 run_case boot-late-finding case_boot_late_finding
 run_case boot-late-writer case_boot_late_writer
+run_case boot-refused-mid-run case_boot_refused_mid_run
 run_case unknown-before-refusal case_unknown_before_refusal
 run_case server-error-filter case_server_error_filter
 if [[ ",$only," == *",server-error-control,"* ]]; then
