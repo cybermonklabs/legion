@@ -222,7 +222,7 @@ func (s *server) supersessionRepository(ctx context.Context, q store.Queryer, re
 	if own == nil || strings.EqualFold(*own, repo) {
 		return repo, nil
 	}
-	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, result.CheckIssueKey, delivery.HeadAnswers{}, nil)
+	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, result.CheckIssueKey, delivery.HeadAnswers{}, nil, nil)
 	if err != nil {
 		return "", err
 	}

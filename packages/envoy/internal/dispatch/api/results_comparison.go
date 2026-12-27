@@ -52,6 +52,7 @@ type comparisonReader struct {
 	exactCommits      map[[3]string]delivery.BranchAnswer
 	branchFetches     map[[3]string]*delivery.BranchComparison
 	headCI            map[string]map[ciHeadKey]*model.CheckCI
+	wholeReads        []delivery.CIWholeRead
 	fills             *mergeTimeFills
 	deploys           map[string]currentDeploysAnswer
 	answers           delivery.HeadAnswers

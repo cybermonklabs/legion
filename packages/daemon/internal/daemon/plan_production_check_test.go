@@ -1073,6 +1073,7 @@ func recordVerifiedProductionRecovery(t *testing.T, checks *doneByChecksRig, che
 	status, answer := checks.dispatchRequest(http.MethodPost, "/api/v1/issues/"+checks.key+"/results", map[string]any{
 		"check": check, "verdict": "pass", "commit": doneByChecksMergeCommit,
 		"surface": "cli", "run": "go test ./internal/widgets/", "run_branch": "main", "observed": "The widget passed after recovery.",
+		"negative_control": "The production check recorded a failure before the recovery run.",
 	}, "X-Dispatch-User", "production-recorder")
 	var recorded struct {
 		Result struct {
