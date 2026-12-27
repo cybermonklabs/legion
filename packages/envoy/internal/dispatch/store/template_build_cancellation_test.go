@@ -82,31 +82,6 @@ func callerCancellationControl(t *testing.T, branch string) {
 			t.Fatalf("the child did not establish %q:\n%s\n%s", marker, stdout, stderr)
 		}
 	}
-	prefix := map[string]string{
-		"head_migration": "migrate the head template using the production baseline:",
-		"head_search":    "build the search indexes on the head template:",
-		"baseline":       "migrate the template through version 3 from the baseline:",
-		"checksum":       "record applied checksums for the template through version 3:",
-		"files":          "apply 0002_waited.up.sql:",
-	}[branch]
-	if !callerBuilderCanceled(stdout, t.Name(), prefix) {
-		t.Fatalf("the builder did not report %s with cancellation on its failure line:\n%s\n%s", prefix, stdout, stderr)
-	}
-}
-
-func callerBuilderCanceled(stdout, testName, prefix string) bool {
-	inBuilder := false
-	for line := range strings.Lines(stdout) {
-		fields := strings.Fields(line)
-		if len(fields) >= 3 && fields[0] == "===" {
-			inBuilder = fields[2] == testName+"/builder"
-			continue
-		}
-		if inBuilder && strings.Contains(line, ".go:") && strings.Contains(line, prefix) && strings.Contains(line, "context canceled") {
-			return true
-		}
-	}
-	return false
 }
 
 type callerControlRig struct {
@@ -223,6 +198,10 @@ func callerCancellationChild(t *testing.T, branch string) {
 	}
 	t.Cleanup(func() { callerRelease(t, rig) })
 	pid, blockedVersion := callerAwaitBlocked(t, rig, branch, finished)
+	recorded := callerVersionRows(t, rig)
+	if blockedVersion != 0 && slices.ContainsFunc(recorded, func(row callerRecorded) bool { return row.Version == int64(blockedVersion) }) {
+		t.Fatalf("the blocked migration %d was already recorded before cancellation", blockedVersion)
+	}
 	fmt.Printf("CALLER-CONTROL %s blocked\n", branch)
 	select {
 	case <-finished:
@@ -237,9 +216,15 @@ func callerCancellationChild(t *testing.T, branch string) {
 	if builderPassed {
 		t.Fatal("the canceled builder published a successful template")
 	}
+	ladder.mu.Lock()
+	builderErr := ladder.rungs[version].err
+	ladder.mu.Unlock()
+	if !errors.Is(builderErr, context.Canceled) {
+		t.Fatalf("the builder failed for %v, want the controlled operation's context.Canceled in its error chain", builderErr)
+	}
 	callerRequireHeld(t, rig, branch)
 	fmt.Printf("CALLER-CONTROL %s returned-with-blocker-held\n", branch)
-	callerCheckEffects(t, rig, branch, blockedVersion)
+	callerCheckEffects(t, rig, branch, recorded)
 	fmt.Printf("CALLER-CONTROL %s effects-checked\n", branch)
 
 	ladder.mu.Lock()
@@ -276,7 +261,7 @@ func callerCancellationChild(t *testing.T, branch string) {
 		return exists, !exists
 	})
 	if branch != "checksum" {
-		callerCheckEffects(t, rig, branch, blockedVersion)
+		callerCheckEffects(t, rig, branch, recorded)
 	} else {
 		var applied string
 		if err := rig.observer.QueryRow(t.Context(), "select applied_checksum from schema_migrations where version = 1").Scan(&applied); err != nil {
@@ -461,7 +446,26 @@ func callerCheckCompletion(t *testing.T, rig *callerControlRig, branch string) {
 	}
 }
 
-func callerCheckEffects(t *testing.T, rig *callerControlRig, branch string, blockedVersion int) {
+// Replacing a migration row without changing its version must fail the cancellation check too.
+type callerRecorded struct {
+	Version int64
+	Row     string
+}
+
+func callerVersionRows(t *testing.T, rig *callerControlRig) []callerRecorded {
+	t.Helper()
+	rows, err := rig.observer.Query(t.Context(), "select version, to_jsonb(m)::text from schema_migrations m order by version")
+	if err != nil {
+		t.Fatalf("read the control's recorded migrations: %v", err)
+	}
+	recorded, err := pgx.CollectRows(rows, pgx.RowToStructByPos[callerRecorded])
+	if err != nil {
+		t.Fatalf("collect the control's recorded migrations: %v", err)
+	}
+	return recorded
+}
+
+func callerCheckEffects(t *testing.T, rig *callerControlRig, branch string, recorded []callerRecorded) {
 	t.Helper()
 	callerCheckCompletion(t, rig, branch)
 	if branch == "checksum" {
@@ -484,13 +488,8 @@ func callerCheckEffects(t *testing.T, rig *callerControlRig, branch string, bloc
 		}
 		return
 	}
-	var later int
-	from := blockedVersion
-	if branch == "baseline" {
-		from = 1
-	}
-	if err := rig.observer.QueryRow(t.Context(), "select count(*) from schema_migrations where version >= $1", from).Scan(&later); err != nil || later != 0 {
-		t.Fatalf("the canceled migration left %d current/later version records from %d, want none: %v", later, from, err)
+	if current := callerVersionRows(t, rig); !slices.Equal(current, recorded) {
+		t.Fatalf("the canceled build changed its recorded migrations: before=%+v after=%+v", recorded, current)
 	}
 	var absent []string
 	switch branch {
