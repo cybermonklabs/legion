@@ -154,26 +154,16 @@ func (scope loaderScopeAccess) document(id string) string {
 func (scope loaderScopeAccess) commentWalk(start string, visible scopeVisibility) string {
 	askReadable := scope.readable("ask", `k.id`)
 	askVisible := visible.of("ask", `k.id::text`)
-	askDocumentVisible := visible.of("artifact", `(select scope_ask_document.ref_key from artifacts scope_ask_document where scope_ask_document.id = `+askScope+`)`)
 	anchorReadable := `exists (select 1 from artifacts scope_anchor where scope_anchor.id = ` + store.CastableUUID(`k.anchor->>'artifact_id'`) + `
 		and ` + visible.of("artifact", `scope_anchor.ref_key`) + ` and ` + scope.readable("artifact", `scope_anchor.id`) + `)`
-	replyDocument := `coalesce(` + commentOwnScope + `, case when c.reply_to is null then cs.id end)`
-	replyDocumentVisible := visible.of("artifact", `(select scope_reply_document.ref_key from artifacts scope_reply_document
-		where scope_reply_document.id = `+replyDocument+`)`)
-	replyAuthorVisible := `coalesce((select ` + replyDocumentVisible + ` from comments c ` + commentOwnScopeJoin + ` ` + commentSpecJoin + `
-		where c.id = scope_reply.id), true)`
-	reply := `case when not ` + visible.of("comment", `c.reply_to::text`) + `
-		or not coalesce((select ` + replyAuthorVisible + ` from comments scope_reply where scope_reply.id = c.reply_to), true)
-		or ` + scope.readable("comment", `c.reply_to`) + `
-		or not exists (select 1 from comments scope_reply where scope_reply.id = c.reply_to)
-		then c.reply_to end`
+	reply := `c.reply_to`
 	joins := commentOwnScopeJoin + ` ` + commentSpecJoin + `
 		cross join lateral (select ` + commentOwnScopeOf(`null::uuid`) + ` as doc offset 0) scope_direct
 		cross join lateral (
 			select coalesce(scope_direct.doc, case when ` + askVisible + ` and ` + askReadable + ` then ` + askScope + ` end) as own_doc,
 			       ` + reply + ` as reply_to, ` + scope.document(`cs.id`) + ` as spec_doc,
 			       scope_direct.doc is null and k.id is not null
-			         and (not ` + askVisible + ` or not ` + askReadable + ` and not ` + askDocumentVisible + `)
+			         and (not ` + askVisible + ` or not ` + askReadable + `)
 			         and not (k.block_artifact_id is null and not ` + askVisible + ` and ` + anchorReadable + `) as blocked
 			offset 0
 		) scope_step
