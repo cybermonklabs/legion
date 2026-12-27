@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -58,6 +60,14 @@ const nextOwnerSeq = `coalesce(
 
 type ownerLastSeqPayload interface {
 	WithOwnerLastSeq(seq int) any
+}
+
+// stopSourceSeqPayload is a payload whose source sequence the insert fills from the stopped
+// issue's own row, the way ownerLastSeqPayload fills the owner's. The two differ in whose
+// sequence they name: this one names an issue that is not the event's owner and, where the stop
+// crosses projects, not even of the event owner's project.
+type stopSourceSeqPayload interface {
+	StopSourceIssue() string
 }
 
 type ownerRankRevisionPayload interface {
@@ -117,6 +127,15 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	}
 	if _, carriesOwnerSeq := e.Payload.(ownerLastSeqPayload); carriesOwnerSeq {
 		storedPayload = `jsonb_set(` + storedPayload + `, '{last_seq}', to_jsonb(` + nextOwnerSeq + `))`
+	}
+	if carrier, carriesStopSource := e.Payload.(stopSourceSeqPayload); carriesStopSource {
+		// The stopping event on the source issue is queued earlier in this same batch and has
+		// already moved `issues.last_seq`, so reading it here is that event's own sequence rather
+		// than a guess at it. Filling it in Go is not possible: the payload is encoded when the
+		// statement is queued, before any of the batch has run.
+		args = append(args, carrier.StopSourceIssue())
+		storedPayload = `jsonb_set(` + storedPayload + `, '{` + contracts.DispatchStopBySeqField +
+			`}', to_jsonb(coalesce((select last_seq from issues where key = $` + strconv.Itoa(len(args)) + `), 0)))`
 	}
 	storedRankRevision := `null::bigint`
 	if _, carriesRankRevision := e.Payload.(ownerRankRevisionPayload); carriesRankRevision {

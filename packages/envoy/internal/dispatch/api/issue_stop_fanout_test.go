@@ -1,0 +1,300 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+type stoppedEvent struct {
+	issue string
+	by    string
+	bySeq int64
+	cause string
+	seq   int64
+}
+
+// stopNotices reads every stop notification the database holds, with the recipient's own sequence
+// beside the source sequence the payload carries. The two are read together on purpose: a fill
+// that took the recipient's sequence instead of the source's is the mistake this shape catches,
+// and with only one of them in hand the two are indistinguishable.
+func stopNotices(t *testing.T, rig *legionStatusRig) []stoppedEvent {
+	t.Helper()
+	rows, err := rig.database.Pool.Query(t.Context(), `
+		select issue_key, payload->>'by', coalesce((payload->>'by_seq')::bigint, 0), payload->>'cause', seq
+		from events where type = $1 order by issue_key`, contracts.DispatchIssueStopped)
+	if err != nil {
+		t.Fatalf("read the stop notifications: %v", err)
+	}
+	defer rows.Close()
+	var notices []stoppedEvent
+	for rows.Next() {
+		var got stoppedEvent
+		if err := rows.Scan(&got.issue, &got.by, &got.bySeq, &got.cause, &got.seq); err != nil {
+			t.Fatalf("scan a stop notification: %v", err)
+		}
+		notices = append(notices, got)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the stop notifications: %v", err)
+	}
+	return notices
+}
+
+func reachedBy(notices []stoppedEvent) []string {
+	keys := make([]string, 0, len(notices))
+	for _, notice := range notices {
+		keys = append(keys, notice.issue)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+// issueIn makes an issue of the named project, which legionStatusRig.issue cannot: it always
+// writes in brokerTestProject, and every case here needs two projects.
+func (rig *legionStatusRig) issueIn(t *testing.T, project, parent, status string, labels ...string) string {
+	t.Helper()
+	body := map[string]any{"project": project, "title": rig.title(), "force": true}
+	if len(labels) > 0 {
+		body["labels"] = labels
+	}
+	if parent != "" {
+		body["parent"] = parent
+	}
+	created := rig.asPerson(t, http.MethodPost, "/api/v1/issues", body)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("make an issue in %s: status=%d body=%s", project, created.Code, created.Body.String())
+	}
+	key := decodeBody[model.Issue](t, created).Key
+	if status != "" && status != model.IssueStatusTriage {
+		rig.moveAsPerson(t, key, status)
+	}
+	return key
+}
+
+func (rig *legionStatusRig) moveAsPerson(t *testing.T, key, status string) model.Issue {
+	t.Helper()
+	moved := rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": status})
+	if moved.Code != http.StatusOK {
+		t.Fatalf("move %s to %s: status=%d body=%s", key, status, moved.Code, moved.Body.String())
+	}
+	return decodeBody[model.Issue](t, moved)
+}
+
+func (rig *legionStatusRig) lastSeqOf(t *testing.T, key string) int64 {
+	t.Helper()
+	var seq int64
+	if err := rig.database.Pool.QueryRow(t.Context(), `select last_seq from issues where key = $1`, key).Scan(&seq); err != nil {
+		t.Fatalf("read the sequence of %s: %v", key, err)
+	}
+	return seq
+}
+
+// stopFanoutChain is the shape every case below shares: a root in P1, a same-project child, a
+// cross-project grandchild, a same-project issue beneath that grandchild (the P1 -> P2 -> P1 leg
+// that P1's own daemon cannot reach, because its walk does not cross the P2 link), a second
+// cross-project child, a closed cross-project child, and another team's root beneath nothing of
+// this tree.
+type stopFanoutChain struct {
+	root, child, grandchild, under, second, closed, outsider string
+}
+
+func seedStopFanoutChain(t *testing.T, rig *legionStatusRig) stopFanoutChain {
+	t.Helper()
+	seedProject(t, rig.brokerTokenRig, legionOtherProject, "Other")
+	var chain stopFanoutChain
+	chain.root = rig.issueIn(t, brokerTestProject, "", "in_progress", "legion")
+	chain.child = rig.issueIn(t, brokerTestProject, chain.root, "in_progress", "legion")
+	chain.grandchild = rig.issueIn(t, legionOtherProject, chain.child, "in_progress", "legion")
+	chain.under = rig.issueIn(t, brokerTestProject, chain.grandchild, "in_progress", "legion")
+	chain.second = rig.issueIn(t, legionOtherProject, chain.child, "in_progress", "legion")
+	chain.closed = rig.issueIn(t, legionOtherProject, chain.child, "done")
+	chain.outsider = rig.issueIn(t, legionOtherProject, "", "in_progress", "legion")
+	// The source's sequence is driven past every recipient's on purpose. Without this the two
+	// happen to meet — measured: with the chain seeded plainly, the stopped root's sequence and
+	// the grandchild's were both 4 — and a fill that took the recipient's sequence instead of the
+	// source's would read as correct.
+	for range 4 {
+		retitled := rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+chain.root, map[string]any{"title": rig.title()})
+		if retitled.Code != http.StatusOK {
+			t.Fatalf("drive the sequence of %s: status=%d body=%s", chain.root, retitled.Code, retitled.Body.String())
+		}
+	}
+	return chain
+}
+
+func TestAStopFansOutToEveryDescendantItsOwnProjectsDaemonCannotReach(t *testing.T) {
+	t.Parallel()
+	rig := newLegionStatusRig(t)
+	chain := seedStopFanoutChain(t, rig)
+
+	// The premise, read as a positive first: the chain exists and no stop has been written. A rig
+	// that wrote nothing at all would otherwise pass every "not notified" assertion below.
+	if notices := stopNotices(t, rig); len(notices) != 0 {
+		t.Fatalf("premise: the chain already holds stop notifications %+v, want none before the stop", notices)
+	}
+	t.Logf("premise: %s/%s -> %s/%s -> %s/%s -> %s/%s, with %s/%s a second cross-project child, %s/%s a closed one and %s/%s another team's root",
+		brokerTestProject, chain.root, brokerTestProject, chain.child, legionOtherProject, chain.grandchild,
+		brokerTestProject, chain.under, legionOtherProject, chain.second, legionOtherProject, chain.closed,
+		legionOtherProject, chain.outsider)
+
+	rig.moveAsPerson(t, chain.root, "backlog")
+
+	notices := stopNotices(t, rig)
+	want := []string{chain.grandchild, chain.second, chain.under}
+	slices.Sort(want)
+	if got := reachedBy(notices); !slices.Equal(got, want) {
+		t.Fatalf("the backlog of %s notified %v, want exactly %v: its own project's daemon walks %s itself, "+
+			"%s is closed and %s is beneath nothing of this tree", chain.root, got, want, chain.child, chain.closed, chain.outsider)
+	}
+	stopSeq := rig.lastSeqOf(t, chain.root)
+	for _, notice := range notices {
+		if notice.by != chain.root || notice.cause != contracts.DispatchStopCauseBacklog || notice.bySeq != stopSeq {
+			t.Errorf("the notification on %s = by %q, cause %q, by_seq %d; want %s, %s, %d",
+				notice.issue, notice.by, notice.cause, notice.bySeq, chain.root, contracts.DispatchStopCauseBacklog, stopSeq)
+		}
+		// by_seq names the source's sequence, never the recipient's. Where a recipient's own
+		// sequence happened to equal the source's, a fill of the wrong one would read as correct,
+		// so the two are required to differ rather than assumed to.
+		if notice.seq == notice.bySeq {
+			t.Errorf("the notification on %s carries by_seq %d, which is also its own sequence: "+
+				"this case cannot tell the source's sequence from the recipient's", notice.issue, notice.bySeq)
+		}
+	}
+}
+
+func TestAWriteThatStopsNothingFansOutNothing(t *testing.T) {
+	t.Parallel()
+	rig := newLegionStatusRig(t)
+	chain := seedStopFanoutChain(t, rig)
+	// The acceptance counterpart of the refusals above: the same rig and the same chain, with
+	// writes that are not stops. A producer that fanned out on every write fails here; one that
+	// fanned out on none fails the case above.
+	rig.moveAsPerson(t, chain.root, "needs_review")
+	rig.moveAsPerson(t, chain.root, "in_progress")
+	if retitled := rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+chain.root,
+		map[string]any{"title": "Renamed without stopping"}); retitled.Code != http.StatusOK {
+		t.Fatalf("retitle %s: status=%d body=%s", chain.root, retitled.Code, retitled.Body.String())
+	}
+	if notices := stopNotices(t, rig); len(notices) != 0 {
+		t.Fatalf("writes that stop nothing notified %+v, want none", notices)
+	}
+	// And the same rig does fan out when a write is a stop, so the emptiness above is the writes'
+	// and not the rig's.
+	rig.moveAsPerson(t, chain.root, "backlog")
+	if notices := stopNotices(t, rig); len(notices) == 0 {
+		t.Fatal("the backlog of the same root in the same rig notified nobody: the case above proves nothing")
+	}
+}
+
+func TestEachStopCauseFansOutItsOwnOriginatingCause(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		cause string
+		stop  func(t *testing.T, rig *legionStatusRig, chain stopFanoutChain)
+	}{
+		{name: "a person's backlog move", cause: contracts.DispatchStopCauseBacklog,
+			stop: func(t *testing.T, rig *legionStatusRig, chain stopFanoutChain) {
+				rig.moveAsPerson(t, chain.root, "backlog")
+			}},
+		{name: "a person's icebox move", cause: contracts.DispatchStopCauseBacklog,
+			stop: func(t *testing.T, rig *legionStatusRig, chain stopFanoutChain) {
+				rig.moveAsPerson(t, chain.root, "icebox")
+			}},
+		{name: "a person's removal of the legion label", cause: contracts.DispatchStopCauseLabelRemoved,
+			stop: func(t *testing.T, rig *legionStatusRig, chain stopFanoutChain) {
+				removed := rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+chain.root, map[string]any{"labels": []string{}})
+				if removed.Code != http.StatusOK {
+					t.Fatalf("remove the legion label of %s: status=%d body=%s", chain.root, removed.Code, removed.Body.String())
+				}
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newLegionStatusRig(t)
+			chain := seedStopFanoutChain(t, rig)
+			tc.stop(t, rig, chain)
+			notices := stopNotices(t, rig)
+			if len(notices) == 0 {
+				t.Fatalf("%s notified nobody", tc.name)
+			}
+			for _, notice := range notices {
+				// The cause is the originating one. A producer that sent "ancestor" would make
+				// every cross-project descendant of an unlabelled root record a backlog move.
+				if notice.cause != tc.cause {
+					t.Errorf("%s notified %s with cause %q, want %q", tc.name, notice.issue, notice.cause, tc.cause)
+				}
+			}
+		})
+	}
+}
+
+func TestAStopNotificationCarriesOnlyTheFieldsItsReceiverReads(t *testing.T) {
+	t.Parallel()
+	rig := newLegionStatusRig(t)
+	chain := seedStopFanoutChain(t, rig)
+	rig.moveAsPerson(t, chain.root, "backlog")
+	var payload []byte
+	if err := rig.database.Pool.QueryRow(t.Context(),
+		`select payload from events where type = $1 and issue_key = $2`,
+		contracts.DispatchIssueStopped, chain.grandchild).Scan(&payload); err != nil {
+		t.Fatalf("read the notification of %s: %v", chain.grandchild, err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &fields); err != nil {
+		t.Fatalf("decode the notification of %s: %v", chain.grandchild, err)
+	}
+	want := []string{contracts.DispatchStopByField, contracts.DispatchStopBySeqField, contracts.DispatchStopCauseField}
+	got := make([]string, 0, len(fields))
+	for name := range fields {
+		got = append(got, name)
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("the notification of %s carries %v, want exactly %v: %s", chain.grandchild, got, want, payload)
+	}
+}
+
+func TestStopCauseOfNamesTheOriginatingStopAndNothingElse(t *testing.T) {
+	t.Parallel()
+	labelled, bare := []string{"legion"}, []string{}
+	at := func(status string, labels []string) model.Issue { return model.Issue{Status: status, Labels: labels} }
+	for _, tc := range []struct {
+		name          string
+		before, after model.Issue
+		cancelled     bool
+		cause         string
+		stops         bool
+	}{
+		{name: "in_progress to backlog", before: at("in_progress", labelled), after: at("backlog", labelled),
+			cause: contracts.DispatchStopCauseBacklog, stops: true},
+		{name: "in_progress to icebox", before: at("in_progress", labelled), after: at("icebox", labelled),
+			cause: contracts.DispatchStopCauseBacklog, stops: true},
+		{name: "the legion label removed", before: at("in_progress", labelled), after: at("in_progress", bare),
+			cause: contracts.DispatchStopCauseLabelRemoved, stops: true},
+		{name: "a close as cancelled", before: at("in_progress", labelled), after: at("done", labelled), cancelled: true,
+			cause: contracts.DispatchStopCauseCancelled, stops: true},
+		// The rows below are the ones a predicate that read only the state after the write, or
+		// only its status, would get wrong.
+		{name: "backlog to icebox, already stopped", before: at("backlog", labelled), after: at("icebox", labelled)},
+		{name: "a close that is not a cancellation", before: at("in_progress", labelled), after: at("done", labelled)},
+		{name: "a label added", before: at("in_progress", bare), after: at("in_progress", labelled)},
+		{name: "no change at all", before: at("in_progress", labelled), after: at("in_progress", labelled)},
+		{name: "a resume out of the backlog", before: at("backlog", labelled), after: at("todo", labelled)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cause, stops := stopCauseOf(tc.before, tc.after, tc.cancelled)
+			if stops != tc.stops || cause != tc.cause {
+				t.Fatalf("stopCauseOf(%+v, %+v, cancelled=%t) = %q, %t; want %q, %t",
+					tc.before, tc.after, tc.cancelled, cause, stops, tc.cause, tc.stops)
+			}
+		})
+	}
+}
