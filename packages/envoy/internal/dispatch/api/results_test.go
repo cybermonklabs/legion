@@ -228,6 +228,18 @@ func writeHeadOnBase(t *testing.T, database *store.Store, repo string, number in
 
 var mergedHeadsAt = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 
+// bindTaskPull makes a seeded pull request a subject of the issue's task-form workflow: the task
+// binding the production binder writes, and the complete attribution the pull reader requires.
+func bindTaskPull(t *testing.T, database *store.Store, repo string, number int, issue, task string) {
+	t.Helper()
+	seedExec(t, database, "attribute the seeded pull to its issue", `update pull_request_heads
+		set attribution_complete = true, issue_key = $3 where repo = $1 and number = $2`, repo, number, issue)
+	seedExec(t, database, "bind the seeded pull to the issue's task", `insert into workflow_task_pull_requests
+		(repo, number, issue_key, task_key) values ($1, $2, $3, $4)
+		on conflict (repo, number) do update set issue_key = excluded.issue_key, task_key = excluded.task_key`,
+		repo, number, issue, task)
+}
+
 func recordMerge(t *testing.T, database *store.Store, repo string, number int, issueKey, baseRef string) {
 	t.Helper()
 	attributed := issueKey
@@ -1215,6 +1227,7 @@ type linkedGitHub struct {
 	merged                             map[string]linkedMerge
 	heads                              map[string]int
 	branches                           map[string][]string
+	exactBranches                      map[string]string
 	uninstalled                        []string
 	unminted                           []string
 	mintStatus                         int
@@ -1313,6 +1326,15 @@ func linkedRepositoriesGitHubWith(t *testing.T, linked *linkedGitHub, options te
 			return
 		}
 		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, repo)
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/git/ref/heads/{branch...}", func(w http.ResponseWriter, r *http.Request) {
+		repo, branch := r.PathValue("owner")+"/"+r.PathValue("repo"), r.PathValue("branch")
+		head := linked.exactBranches[repo+":"+branch]
+		if head == "" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprintf(w, `{"ref":%q,"object":{"sha":%q}}`, "refs/heads/"+branch, head)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, r *http.Request) {
 		repo, sha := r.PathValue("owner")+"/"+r.PathValue("repo"), r.PathValue("sha")
