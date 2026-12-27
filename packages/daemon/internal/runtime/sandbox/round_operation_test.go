@@ -29,6 +29,19 @@ func markedWith(t *testing.T, g *rig, r *Runtime, pod string, op runtime.RoundOp
 	if err != nil || mark != runtime.Marked {
 		t.Fatalf("the checked replacement of pod %s with operation %s = %s, %v; want %s", pod, op, mark, err, runtime.Marked)
 	}
+	markStored(g, r, name, roundDisplacedAnnotation, pod)
+}
+
+// markStored waits until r's Sandbox store holds the mark key over pod. A round reads its marks from
+// that store, which hears of a write after the API server holds it, so a call that must find an
+// earlier mark starts only from then on. The mark's whole patch lands in the store at once, so the
+// operation written beside it is there too.
+func markStored(g *rig, r *Runtime, name, key, pod string) {
+	g.t.Helper()
+	g.eventually("the store to hold "+key+" over "+pod, func() bool {
+		s, err := r.storedSandbox(name)
+		return err == nil && s != nil && s.Annotations[key] == pod
+	})
 }
 
 func TestARoundsMarkAndItsOperationAreWrittenInOnePatch(t *testing.T) {
@@ -103,6 +116,7 @@ func TestAMarkWithNoOperationIsForeignToEveryOperation(t *testing.T) {
 	if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, recorded, stillDue); err != nil {
 		t.Fatalf("the round that records no operation: %v", err)
 	}
+	markStored(g, g.r, loc.Sandbox.Name, roundDisplacedAnnotation, recorded)
 	if named := g.sandbox(loc.Sandbox.Name).Annotations[roundOperationAnnotation]; named != "" {
 		t.Fatalf("the round records operation %q, want none: it names none", named)
 	}
@@ -134,6 +148,7 @@ func TestAStaleOperationIsDeletedByTheMarkThatNamesNone(t *testing.T) {
 	if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, next.Sandbox.PodUID, stillDue); err != nil {
 		t.Fatalf("the round over the pod the launch made: %v", err)
 	}
+	markStored(g, g.r, name, roundDisplacedAnnotation, next.Sandbox.PodUID)
 	if named := g.sandbox(name).Annotations[roundOperationAnnotation]; named != "" {
 		t.Fatalf("the Sandbox records operation %q over the second pod, want none: the round that marked it names none", named)
 	}
@@ -188,6 +203,7 @@ func TestOnlyACallerThatNamesAnOperationReadsALaunchsDecisionAsForeign(t *testin
 				t.Fatalf("the Sandbox names %q displaced and %q for a round, want the launch's decision alone",
 					s.Annotations[displacedAnnotation], s.Annotations[roundDisplacedAnnotation])
 			}
+			markStored(g, g.r, sandboxName, displacedAnnotation, recorded)
 			applied := false
 			mark, err := g.r.ReplaceCheckedIssuePod(g.ctx, testTree, recorded, op, func(_ context.Context, write func() error, _ bool) error {
 				applied = true
