@@ -2,15 +2,21 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -105,5 +111,39 @@ func TestADroppedFirstTaskIsAnsweredToItsPluginAndPromptedOnce(t *testing.T) {
 	rig.sent(issue, role)
 	if got := rig.prompts(issue, role); len(got) != 1 {
 		t.Fatalf("the daemon sent the planner %+v by the end of its turn, want the first prompt alone", got)
+	}
+}
+
+func TestAWorkerWhoseWaitEndedIsGivenItsTaskWhileAnotherIssueHoldsTheSlot(t *testing.T) {
+	t.Parallel()
+	const secret, wait = "the implementer's secret", "wait-check"
+	issue, role := vSilenceIssue, claim.RoleImplementer
+	rig := newFleetRig(t,
+		fleetIssue{key: fleetIssueB, phase: phase.Planning, pod: fleetPodB, roles: []claim.Role{claim.RoleArchitect, claim.RolePlanner}})
+	engine := rig.daemonWorkflow()
+	rig.seedQuietWorker(secret)
+	run := rig.declareWaitOn(issue, role, wait, rig.clock.Now().Add(2*time.Hour))
+	if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return rig.records.ReleaseSlotForWait(ctx, tx, issue, rig.clock.Now())
+	}); err != nil {
+		t.Fatalf("give the slot of %s back for its implementer's wait: %v", issue, err)
+	}
+	if status, answer := rig.askTask(issue, role, secret, ""); status != http.StatusOK || answer != (claimTaskAnswer{}) {
+		t.Fatalf("the implementer whose wait stands asked claims/task and was answered %d %+v, want 200 and no task before the time it named", status, answer)
+	}
+
+	rig.endWaitOn(run, wait)
+	want := resumeTaskOf(t, rig.pool, engine, issue)
+	status, answer := rig.askTask(issue, role, secret, "")
+	if status != http.StatusOK || answer.Task == "" || answer.Task != want || answer.DeliveryID != "" {
+		t.Fatalf("the implementer whose wait ended asked claims/task while %s holds no slot and was answered %d %+v, want 200 with its step's resume task %q and no delivery",
+			issue, status, answer, want)
+	}
+	var released bool
+	var holders []string
+	if err := rig.pool.QueryRow(rig.ctx, `select released_for_wait_at is not null, array(select issue from slots order by issue) from issues where key = $1`,
+		issue).Scan(&released, &holders); err != nil || !released || !slices.Equal(holders, []string{fleetIssueB}) {
+		t.Fatalf("after the ask the slots are held by %v and %s's slot is released for its wait %t (%v), want it released and %s alone holding one: the premise of the ask",
+			holders, issue, released, err, fleetIssueB)
 	}
 }
