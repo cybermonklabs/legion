@@ -118,6 +118,18 @@ Perennial.CipherBridge.errorf_revision_wraps
 Perennial.CipherBridge.errorf_policy_wraps
 Perennial.CipherBridge.errorf_text_control
 
+# For the loop over the policies, which is not proved. ParsesAs is a premise about ParsePolicy, and nothing
+# here says that cedar-go's parser meets it. parseAll_parsesAs shows only that some function does. The others
+# carry the result from one row to the next when the parser chooses the pointer: a new policy is at no stored
+# policy's address, and with an old address the step is false.
+Perennial.CipherBridge.retains_scopesWith
+Perennial.CipherBridge.policiesAreRows_scopesWith
+Perennial.CipherBridge.retains_scopesWith_needs_new
+Perennial.CipherBridge.ownPolicy_false
+Perennial.CipherBridge.ownStored_new
+Perennial.CipherBridge.allScope_typed
+Perennial.CipherBridge.parseAll_parsesAs
+
 # Package initialisation. The theorems named _initialised have no premise about another package. Those
 # before them are given the initialisers of the packages that theirs imports.
 Perennial.fmt.wp_initialize'

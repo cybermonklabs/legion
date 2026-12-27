@@ -218,6 +218,10 @@ that is missing, listed twice or not a theorem answers unknown rather than passi
   are outside every claim. A theorem's premises are part of what it says: those
   about a row's scopes ask that a scope's Go type is what it says it is, which cedar-go's parser
   gives and nothing here proves.
+- **What `ParsePolicy` returns is a premise.** `ParsesAs` (`CipherProof/Proof/PolicyPremises.lean`) states it
+  for the loop over the policies. The gate checks that some function meets it, so that a theorem under it is
+  not empty, and that function is not a parser. That cedar-go's parser meets it is not proved. Goose does
+  not translate seven functions that `ParsePolicy` can reach, in cedar-go and in Go's `regexp`.
 - That every package `compile` reaches is initialised. The initialisers of `fmt` and of cedar-go's
   `internal`, `types` and `x/exp/ast` are proved with no premise about another package
   (`CipherProof/Proof/Initialised.lean`). The facts that `CipherProof/Proof/Bridge.lean` gives for
