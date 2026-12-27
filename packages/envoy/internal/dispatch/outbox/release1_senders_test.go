@@ -742,7 +742,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	}
 }
 
-// TestThePublisherHoldsNoCopyBehindALaterReleasesMentionAttempt: a reply in a thread the later
+// TestALaterReleasesAttemptEndsNoSessionsCopy: a reply in a thread the later
 // release carried onto T-1 mentions s-paired, its comment.created still to be published, and
 // s-paired's attempt of it is one that only that release will send. T-1 routes to s-paired, so
 // the event's route copy is bound for the session the attempt is for. The rows:
@@ -769,11 +769,11 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 //   - the carried post's edit whose unpinned role claim names a lapsed holder;
 //   - a comment.answered reply with no comment.created, edited to mention the role.
 //
-// In each, the outbox publishes the event and sends the session the attempt is bound for no copy
-// of it, that release delivering the post when it relays the attempt, sends the route copy of a
-// role row to s-paired, holds no fallback copy of the post, and the post's rows on both sides, its
-// intents and attempts among them, read as they did.
-func TestThePublisherHoldsNoCopyBehindALaterReleasesMentionAttempt(t *testing.T) {
+// In each, the outbox publishes the event and sends the session the attempt is bound for one copy
+// of it, sends the route copy of a role row to s-paired, holds no fallback copy of the post, and
+// the post's rows on both sides, its intents and attempts among them, read as they did. Once SQL
+// fails the attempt, a further pass sends no second copy.
+func TestALaterReleasesAttemptEndsNoSessionsCopy(t *testing.T) {
 	t.Parallel()
 	pairedOpened := func(opened time.Duration) func(*testing.T, *store.Store, *relayRig, string, string) (string, int64) {
 		return func(t *testing.T, db *store.Store, rig *relayRig, thread, session string) (string, int64) {
@@ -858,15 +858,14 @@ func TestThePublisherHoldsNoCopyBehindALaterReleasesMentionAttempt(t *testing.T)
 					t.Errorf("the post's event %d is unpublished with the holder at rest, want it published: a copy of it "+
 						"waits on the later release's attempt", ev)
 				}
-				if count := publisher.copies(contracts.LegacyAgentSubject(bound), ev); count != 0 {
+				if count := publisher.copies(contracts.LegacyAgentSubject(bound), ev); count != 1 {
 					t.Errorf("the post's event %d went to %s's subject %d times, the session the later release's attempt is bound for, "+
-						"want no copy there: that release delivers the post when it relays the attempt", ev, bound, count)
+						"want exactly one copy: that attempt can still fail", ev, bound, count)
 				}
 				if row.role {
 					if count := publisher.copies(contracts.LegacyAgentSubject(laterPaired), ev); count != 1 {
 						t.Errorf("the post's event %d reached %s's subject %d times, which T-1's route names and which holds "+
-							"no role, want exactly one route copy: the later release's attempt of the role decides only its "+
-							"holder's copy", ev, laterPaired, count)
+							"no role, want exactly one route copy", ev, laterPaired, count)
 					}
 				}
 			}
@@ -879,6 +878,18 @@ func TestThePublisherHoldsNoCopyBehindALaterReleasesMentionAttempt(t *testing.T)
 			}
 			if after := storetest.LaterReleaseRows(t, db, posts, sides...); !maps.Equal(after, before) {
 				t.Errorf("the post's rows changed while the outbox published its event:\n%s", storetest.LaterReleaseDiff(before, after))
+			}
+			laterExec(t, db, "the failure of the later release's attempts", `
+				update comment_deliveries set state = 'failed', error = 'the later release could not send it'
+				where comment_id = any($1::uuid[]) and state = 'pending'
+			`, posts)
+			further := holding(t, deps)
+			further.scan(context.Background(), unfenced{})
+			further.publishFallbackCopies(context.Background(), unfenced{})
+			for _, ev := range events {
+				if count := publisher.copies(contracts.LegacyAgentSubject(bound), ev); count != 1 {
+					t.Errorf("once the later release's attempt failed, %s has %d copies of the post's event %d, want the one it was handed", bound, count, ev)
+				}
 			}
 		})
 	}

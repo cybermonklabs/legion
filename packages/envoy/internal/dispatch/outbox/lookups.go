@@ -570,17 +570,16 @@ var mentionDeliveryQuery = `
 	       d.target,
 	       coalesce(min(m.delivery), min(d.delivery)),
 	       bool_or(d.state in ` + model.DeliveryTakenStatesSQL + `),
-	       bool_or(d.state = 'pending' and not later.alone and ` + model.MentionResumedSQL("d") + `),
-	       bool_or(d.state = 'pending' and not later.alone and ` + model.MentionLiveSQL("d") + `),
-	       bool_or(d.state = 'pending' and not later.alone and ` + model.MentionAbandonedSQL("d") + `),
-	       bool_or(d.state = 'failed' or (d.state = 'pending' and not later.alone and ` + model.MentionAbandonedSQL("d") + `)),
-	       bool_or(d.state = 'pending' and not later.alone and ` + model.MentionResumedSQL("d") +
-	` and d.created_at < now() - ` + unnamedForwardBoundInterval + `),
-	       bool_or(later.alone)
+	       bool_or(d.state = 'pending' and ` + model.MentionResumedSQL("d") + `),
+	       bool_or(d.state = 'pending' and ` + model.MentionLiveSQL("d") + `),
+	       bool_or(d.state = 'pending' and ` + model.MentionAbandonedSQL("d") + `),
+	       bool_or(d.state = 'failed' or (d.state = 'pending' and ` + model.MentionAbandonedSQL("d") + `)),
+	       bool_or(d.state = 'pending' and ` + model.MentionResumedSQL("d") +
+	` and d.created_at < now() - ` + unnamedForwardBoundInterval + `)
 	from comment_deliveries d
-	cross join lateral (select ` + model.LaterReleaseSendsAloneSQL("d") + ` as alone) later
 	left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
 	where d.comment_id = any($1::text[]::uuid[])
+	  and not ` + model.MentionLeftToLaterReleaseSQL("d") + `
 	group by 1, 2, 3
 `
 
@@ -637,6 +636,9 @@ func (m settledMention) beats(current settledMention) bool {
 // and suppresses nothing. A comment no attempt was recorded for answers empty sets, so it
 // suppresses nothing either.
 //
+// A pending attempt that waits for the later release is left out
+// (model.MentionLeftToLaterReleaseSQL): it can still fail, so it decides no copy and keys none.
+//
 // An attempt that names no session is read under its target alone, as every reading here is, and
 // its target's role is recorded beside it with the state the attempt is in
 // (unpinnedRoleMentions.record), for as long as its send is still coming: that role is all there
@@ -660,15 +662,15 @@ func loadMentionDeliveries(ctx context.Context, db store.Queryer, ids []string, 
 	}
 	var commentID, target, mode string
 	var sessionID *string
-	var sent, resending, sending, abandoned, failedSend, pastForwardBound, laterAlone bool
+	var sent, resending, sending, abandoned, failedSend, pastForwardBound bool
 	chosen := map[string]*fallbackChoice{}
 	_, err = pgx.ForEachRow(rows,
 		[]any{&commentID, &sessionID, &target, &mode, &sent, &resending, &sending, &abandoned, &failedSend,
-			&pastForwardBound, &laterAlone},
+			&pastForwardBound},
 		func() error {
 			deliveries := of(commentID)
-			state := mentionStateOf(sent, resending, sending, abandoned, laterAlone)
-			if sessionID == nil && (state == mentionSending || state == mentionResending || state == mentionLaterRelease) {
+			state := mentionStateOf(sent, resending, sending, abandoned)
+			if sessionID == nil && (state == mentionSending || state == mentionResending) {
 				deliveries.unpinned.record(commentID, target, mode, state, pastForwardBound)
 			}
 			if sessionID != nil {
