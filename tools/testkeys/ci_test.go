@@ -270,6 +270,7 @@ func TestTheOptionsOfTheCommandJoinTheSettingsOrRefuse(t *testing.T) {
 		t.Errorf("another test environment gave the options %v, refused because %q, want it in the settings", got.options, got.unknown)
 	}
 	for _, o := range []string{"--platforms=@rules_go//go/toolchain:linux_arm64", "--compilation_mode=dbg", "--define=x=y", "--features=race",
+		"--run_under=//packages/other:program", "--run_under=//bazel/sh:test_path_ci --flag", "--run_under=strace", "--run_under=//bazel/shell:x",
 		"--nobuild_runfile_manifests", "--an_option_of_a_later_bazel"} {
 		if got := command(append(slices.Clone(harmless), o), itest); !strings.Contains(got.unknown, o) {
 			t.Errorf("%s is refused because %q, want it refused", o, got.unknown)
@@ -468,6 +469,7 @@ func TestCiKeysAsBazelBuildsAndRefusesAFlagItDoesNotKnow(t *testing.T) {
 	write("pkg/sub/embed.go", "package sub\n\nimport _ \"embed\"\n\n//go:embed data.txt\nvar data string\n")
 	write("pkg/sub/data.txt", "one\n")
 	write("pkg/sub/pure.go", "//go:build !cgo\n\npackage sub\n\nfunc Read() int { return 1 }\n")
+	write("pkg/sub/spare.go", "//go:build cgo\n\npackage sub\n\nfunc Spare() {}\n")
 	write("pkg/sub/sub_test.go", "package sub\n\nimport \"testing\"\n\nfunc TestRead(t *testing.T) { _ = Read() }\n")
 	cache := t.TempDir()
 	for name, value := range map[string]string{
@@ -477,7 +479,7 @@ func TestCiKeysAsBazelBuildsAndRefusesAFlagItDoesNotKnow(t *testing.T) {
 	} {
 		t.Setenv(name, value)
 	}
-	c := capture(t, cistoreTest).moved([]string{"//pkg/sub:cgo.go", "//pkg/sub:embed.go", "//pkg/sub:pure.go"}, []string{"//pkg/sub:sub_test.go"})
+	c := capture(t, cistoreTest).moved([]string{"//pkg/sub:cgo.go", "//pkg/sub:embed.go", "//pkg/sub:pure.go", "//pkg/sub:spare.go"}, []string{"//pkg/sub:sub_test.go"})
 	write("pkg/sub/more.txt", "one\n")
 	c.take("//pkg/sub:sub", "embedsrcs", "//pkg/sub:data.txt", "//pkg/sub:more.txt")
 	from := c.write(dir)
@@ -523,6 +525,19 @@ func TestCiKeysAsBazelBuildsAndRefusesAFlagItDoesNotKnow(t *testing.T) {
 	expect("with no edit", ci(), "| An unchanged key would have covered | 1 |")
 	write("pkg/sub/more.txt", "two\n")
 	expect("after an edit to a file that Bazel can embed and the go command does not list", ci(), "| Tests with no key (not reusable) | 0 |", "| An unchanged key would have covered | 0 |")
+	// The test uses Read alone, so another function of the same file is in no key, until the test reads the file.
+	const source = "//go:build cgo\n\npackage sub\n\nfunc Read() int { return 2 }\n"
+	write("pkg/sub/cgo.go", source+"\nfunc Unused() {}\n")
+	expect("after a new function that the test does not use", ci(), "| An unchanged key would have covered | 1 |")
+	// It uses nothing of spare.go, so no declaration there is in its key, and the file's build constraint is.
+	write("pkg/sub/spare.go", "//go:build cgo || other\n\npackage sub\n\nfunc Spare() {}\n")
+	expect("after an edit to a build constraint that still holds", ci(), "| An unchanged key would have covered | 0 |")
+	expect("with no edit", ci(), "| An unchanged key would have covered | 1 |")
+	write("pkg/sub/sub_test.go", "package sub\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestRead(t *testing.T) { _, _ = os.ReadFile(\"cgo.go\"); _ = Read() }\n")
+	expect("after an edit to the test", ci(), "| An unchanged key would have covered | 0 |")
+	expect("with no edit", ci(), "| An unchanged key would have covered | 1 |")
+	write("pkg/sub/cgo.go", source)
+	expect("after an edit to the text of a compiled file that the test reads", ci(), "| An unchanged key would have covered | 0 |")
 	raw, err := os.ReadFile(bep)
 	if err != nil {
 		t.Fatal(err)

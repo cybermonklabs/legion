@@ -137,7 +137,8 @@ var (
 // test's own package is built from. named are the files that are in every key by their content: those that
 // account puts there and, once mismatches has run, those of gets that the go command does not compile into
 // the binary and those that Bazel can embed and the go command does not list. gets are the files of the
-// checkout that the test gets. modules says that go.work and the go.mod and go.sum files are in every key.
+// checkout that the test gets, and compiled those of them that mismatches finds in the binary. modules says
+// that go.work and the go.mod and go.sum files are in every key.
 type bazelView struct {
 	run      *launch
 	files    map[string]map[string]bool
@@ -146,11 +147,14 @@ type bazelView struct {
 	embedded []string
 	named    []string
 	gets     []string
+	compiled []string
 	modules  bool
-	tags     []string
-	settings []string
-	race     bool
-	shards   int
+	// goCommand says that the test gets the go command.
+	goCommand bool
+	tags      []string
+	settings  []string
+	race      bool
+	shards    int
 }
 
 type queryAttribute struct {
@@ -403,7 +407,9 @@ func (v *bazelView) mismatches(root string, bin *golist.Binary) map[string]strin
 		}
 	}
 	for _, f := range v.gets {
-		if !declared[f] {
+		if declared[f] {
+			v.compiled = append(v.compiled, f)
+		} else {
 			v.named = append(v.named, f)
 		}
 	}
