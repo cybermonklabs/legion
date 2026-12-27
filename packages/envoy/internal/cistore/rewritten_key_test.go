@@ -15,8 +15,7 @@ import (
 )
 
 const (
-	rewrittenReads   = 8000
-	rewrittenSpan    = 15 * time.Second
+	rewrittenSpan    = 2 * time.Second
 	rewrittenReaders = 8
 	rewritesInFlight = 1024
 )
@@ -33,13 +32,13 @@ func TestARecordRewrittenWithoutPauseIsNeverReadAsMissing(t *testing.T) {
 	r.webhook(h.run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
 	ctx := testnats.Context(t)
 	end := r.rewriteWithoutPause(h.key())
-	var started, reads, missing, failed atomic.Int64
+	var reads, missing, failed atomic.Int64
 	var readers sync.WaitGroup
 	began := time.Now()
 	for range rewrittenReaders {
 		reader := r.reader(cistore.WithSettlerLookup())
 		readers.Go(func() {
-			for started.Add(1) <= rewrittenReads && time.Since(began) < rewrittenSpan {
+			for time.Since(began) < rewrittenSpan {
 				_, held, err := reader.Head(ctx, h.owner, h.repo, h.number, h.sha())
 				reads.Add(1)
 				switch {

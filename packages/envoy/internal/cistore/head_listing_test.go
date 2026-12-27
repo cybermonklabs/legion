@@ -1,9 +1,8 @@
 package cistore
 
 import (
-	"context"
 	"errors"
-	"sync/atomic"
+	"slices"
 	"testing"
 	"time"
 
@@ -13,6 +12,8 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -81,7 +82,8 @@ func TestNoReadOfAHeadsRecordsMakesAConsumer(t *testing.T) {
 
 // TestARecordThatIsGoneReadsAsMissingAndOneUnderAnotherSpellingIsFound: the bucket's stream still
 // holds the marker of a deleted and of a purged record, so its leader lists the key; no read takes
-// that key for a record. The control is a HasRecord that answers by the listed keys alone.
+// that key for a record, nor the record of another repository's pull request with the same number and
+// commit. The control is a HasRecord that answers by the listed keys alone.
 func TestARecordThatIsGoneReadsAsMissingAndOneUnderAnotherSpellingIsFound(t *testing.T) {
 	h := head{"example-org", "example-repo", "72", "7777777777777777777777777777777777777772"}
 	removed := func(t *testing.T, remove func(kv jetstream.KeyValue) error) (*Store, *natsgo.Conn) {
@@ -125,6 +127,17 @@ func TestARecordThatIsGoneReadsAsMissingAndOneUnderAnotherSpellingIsFound(t *tes
 			}
 			if row.expiresEachPut {
 				return
+			}
+
+			elsewhere := head{h.owner, "another-repo", h.number, h.sha}
+			if err := record(store, elsewhere.check("build", 906, "completed", "success", "2026-12-01T09:00:30Z")); err != nil {
+				t.Fatalf("record %s: %v", elsewhere.key(), err)
+			}
+			if state, held, err := reader.Head(ctx, h.owner, h.repo, h.number, h.sha); err != nil || held {
+				t.Fatalf("Reader.Head beside %s = %+v, held %t (%v), want no record", elsewhere.key(), state, held, err)
+			}
+			if exists, _, err := writer.HasRecord(ctx, h.owner, h.repo, h.number, h.sha); err != nil || exists {
+				t.Fatalf("HasRecord beside %s = %t (%v), want no record", elsewhere.key(), exists, err)
 			}
 
 			other := head{"Example-Org", h.repo, h.number, h.sha}
@@ -176,37 +189,44 @@ func TestAnUnreadListingOfAHeadsKeysIsAnErrorOfEachCaller(t *testing.T) {
 			}
 		}
 	})
-}
-
-type watchEndingEarly struct {
-	jetstream.KeyValue
-	early atomic.Int64
-}
-
-type keysAfterTheEnd struct {
-	jetstream.KeyWatcher
-	updates chan jetstream.KeyValueEntry
-}
-
-func (kv *watchEndingEarly) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
-	watcher, err := kv.KeyValue.Watch(ctx, keys, opts...)
-	if err != nil || kv.early.Add(-1) < 0 {
-		return watcher, err
-	}
-	late := keysAfterTheEnd{KeyWatcher: watcher, updates: make(chan jetstream.KeyValueEntry, 1)}
-	late.updates <- nil
-	go func() {
-		defer close(late.updates)
-		for entry := range watcher.Updates() {
-			if entry != nil {
-				late.updates <- entry
-			}
+	t.Run("a listed key's read cut", func(t *testing.T) {
+		r := newCILossRig(t)
+		if err := record(r.store, h.check("build", 907, "completed", "success", "2026-12-01T09:00:00Z")); err != nil {
+			t.Fatalf("record %s: %v", h.key(), err)
 		}
-	}()
-	return late, nil
+		for _, caller := range headKeysCallers(t, r.conn, h) {
+			if caller.name == "Writer.recordOtherSpellings" {
+				continue
+			}
+			requireLost(t, caller.name+" over a listed key whose read the drop cut", r.lose(t, ciLeaderRead, caller.call))
+		}
+	})
 }
 
-func (w keysAfterTheEnd) Updates() <-chan jetstream.KeyValueEntry { return w.updates }
+func TestReadRequestsAnswersTheRequestsInTheOrderOfTheirWrites(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	store := openStore(t, conn)
+	var asked []contracts.CIHead
+	for _, number := range []string{"83", "81", "82"} {
+		request := State{Owner: "example-org", Repo: "example-repo", Number: number, SHA: "7777777777777777777777777777777777777781"}.head()
+		if written, err := store.requestRead(t.Context(), request); err != nil || !written {
+			t.Fatalf("write the read request of #%s: %t (%v)", number, written, err)
+		}
+		asked = append(asked, request)
+	}
+	requests, err := dispatchWriter(t, conn).ReadRequests(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("list the read requests: %v", err)
+	}
+	var listed []contracts.CIHead
+	for _, request := range requests {
+		listed = append(listed, request.Head)
+	}
+	if !slices.Equal(listed, asked) {
+		t.Fatalf("ReadRequests answered %+v, want %+v, the oldest first", listed, asked)
+	}
+}
 
 // TestAWatchThatEndsBeforeAKeyHidesNoRecordNoReadRequestAndNoMark: the first watch of each read
 // delivers its end marker before the key the bucket holds, as a watch does that is made while a write
@@ -225,28 +245,28 @@ func TestAWatchThatEndsBeforeAKeyHidesNoRecordNoReadRequestAndNoMark(t *testing.
 	}
 	writer := dispatchWriter(t, conn)
 	base := writer.store.kv()
-	watches := &watchEndingEarly{KeyValue: base.WatchHandle()}
+	watches := &kvwatchtest.EarlyWatches{KeyValue: base.WatchHandle()}
 	writer.store.kv = func() bus.KeyValue { return bus.NewKeyValue(base.Legacy(), watches, base.Streams()) }
 	ctx, now := testwait.Context(t), time.Now()
 
 	reader := settlerReader(t, conn)
 	reader.bucket = bus.NewKeyValue(base.Legacy(), watches, base.Streams())
-	watches.early.Store(1)
+	watches.End(0)
 	if state, held, err := reader.Head(ctx, h.owner, h.repo, h.number, h.sha); err != nil || !held || state.Checks["build"].CheckRunID != 905 {
 		t.Errorf("Reader.Head = %+v, held %t (%v), want the record of %s", state, held, err, h.key())
 	}
-	watches.early.Store(1)
+	watches.End(0)
 	if requests, err := writer.ReadRequests(ctx); err != nil || len(requests) != 1 || requests[0].Head != asked {
 		t.Errorf("ReadRequests = %+v (%v), want the request of %s", requests, err, h.key())
 	}
-	if watches.early.Load() != 0 {
+	if watches.Made() == 0 {
 		t.Error("ReadRequests made no watch, so none ended early")
 	}
-	watches.early.Store(1)
+	watches.End(0)
 	if marks, err := writer.ReadMarks(ctx, now, now.Add(-time.Hour), MarksCursor{At: now}); err != nil || marks.Newest.IsZero() {
 		t.Errorf("ReadMarks = %+v (%v), want the mark of %s", marks, err, h.key())
 	}
-	if watches.early.Load() > 0 {
+	if watches.Made() == 0 {
 		t.Error("ReadMarks made no watch, so none ended early")
 	}
 }
