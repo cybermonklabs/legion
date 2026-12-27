@@ -5,10 +5,9 @@
 ["TestAFailureMetBeforeAnotherProcessesImportNeverMarksTheSourceFailed"]	300
 ["TestAHeldGitHubRateLimitEmitsOneSyncFailedEvent"]	300
 ["TestALeasedImportPassKeepsASupersededTrysFailureWhenItsRetryAsksGitHubNothing"]	300
-["TestALeasedImportPassLogsGitHubRequestsForEveryEnabledSource"]	300
 ["TestALeasedImportPassRecordsAReadOfGitHubItGaveUpAsFailed"]	300
 ["TestALeasedImportPassRecordsTheRetryOfASupersededTryNotItsFailure"]	300
-["TestAPassSkipsASyncedSourceOnlyWhileTheDeliveryIntakeHoldsItsDurable"]	300
+["TestALeasedStartPassLogsGitHubRequestsForEachSourceItReads"]	300
 ["TestAProcessHeldAtAnOlderHeadNeverProjectsItOverTheNewer"]	300
 ["TestAProjectionFailureIsRecordedOnTheRow"]	300
 ["TestAPushAfterCloseLeavesItsSourceDueAtTheNextPass"]	300
@@ -27,10 +26,10 @@
 ["TestASettingsReSaveDuringTwoSyncsNeverLeavesTheEarlierHead"]	300
 ["TestASlowSourceDoesNotBlockAnotherSourceOfItsProject"]	300
 ["TestAStaleUnchangedHeadNeverRecordsTheOlderCommit"]	300
+["TestAStartPassOverUnchangedHeadsFetchesNothingAndTouchesEachSourceOnce"]	300
+["TestAStartPassReadsOnlyASourceNoReadReachedSinceItsSaveOrItsLastPush"]	300
+["TestAStartPassSyncsEverySourceNoReadReachedAndGoesOnPastAFailure"]	300
 ["TestAnIDAnotherSourceImportsRevivesItsAttachment"]	300
-["TestAnImportPassOverUnchangedHeadsFetchesNothingAndTouchesEachSourceOnce"]	300
-["TestAnImportPassReadsASourceHourlyAfterASuccessAndNotAfterARefusalOfItsNotes"]	300
-["TestAnImportPassSyncsEverySourceAndGoesOnPastAFailure"]	300
 ["TestAnImportPassWhoseLeaseIsHeldElsewhereReadsNothing"]	300
 ["TestAnImportProjectsProseWithItsLoneCRsAsLineFeeds"]	300
 ["TestArchitectureWriteRecipientsExcludeRefusedStaleFlight"]	300
@@ -64,6 +63,5 @@
 ["TestSyncUpstreamFailureAndMissingSource"]	300
 ["TestSyncsOfRepositoriesNoSourceReadsLeaveNoEntryOnceAnswered"]	300
 ["TestTheLegacySourceResyncsThroughTheUnchangedHeadShortcut"]	300
-["TestTheScheduleListsEnabledSourcesInProjectAndSourceOrder"]	300
+["TestTheStartPassListsTheEnabledSourcesNoReadReachedInProjectAndSourceOrder"]	300
 ["TestTwoConcurrentImportsOfOneSourceShareOneGitHubSync"]	300
-["TestTwoImportTicksTheShortestWaitApartBothImport"]	300

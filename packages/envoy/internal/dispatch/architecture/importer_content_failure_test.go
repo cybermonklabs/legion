@@ -184,8 +184,7 @@ func TestAFailureTheReleaseBeforeReplacedIsReadInFull(t *testing.T) {
 }
 
 // A push of a tree whose notes do not parse reads its notes once; a push of a later commit with
-// the same tree reads none; and while the delivery intake holds its durable, the five-minute pass
-// sends GitHub nothing for the source within the hour after either.
+// the same tree reads none; and a start pass sends GitHub nothing for the source after either.
 func TestAPushReadsAFailingTreeOnceAndThePassLeavesItOut(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -272,9 +271,9 @@ func TestAnotherProcessDoesNotReadAnUnchangedFailingTree(t *testing.T) {
 }
 
 // A push that reached an importer that stopped before it imported it, as a hard kill stops one, or
-// that the release before marked, makes the next pass sync the source, and that sync of an
-// unchanged failing tree reads the head and the .dispatch listing and none of the notes; the pass
-// after it sends GitHub nothing.
+// that the release before marked, makes the next process's start pass sync the source, and that
+// sync of an unchanged failing tree reads the head and the .dispatch listing and none of the notes;
+// the pass after it sends GitHub nothing.
 func TestThePassAfterAnUncoveredPushReadsNoNoteOfAnUnchangedFailingTree(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -330,7 +329,7 @@ func handOverToAStoppedImporter(t *testing.T, database *store.Store) {
 	stalled.installations.waitHeld(t)
 }
 
-// The importer marks each source of a push for the next pass before it answers, and a mark the
+// The importer marks each source of a push for a start pass before it answers, and a mark the
 // database refuses is an error, so the delivery intake hands the push back rather than
 // acknowledging a push nothing recorded.
 func TestAPushWhoseMarkTheDatabaseRefusesIsAnError(t *testing.T) {

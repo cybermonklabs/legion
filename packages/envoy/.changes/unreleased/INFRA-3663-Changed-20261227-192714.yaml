@@ -1,0 +1,21 @@
+kind: Changed
+body: |-
+  Dispatch's architecture import no longer reads GitHub on a timer. It read each source every hour
+  while a process ran the delivery intake, and at every five-minute pass while none did; it now
+  reads a source only on an event: a push of its branch, a save of it in Settings, a Refresh
+  (`dispatch architecture-sync`), and, for a source whose last read GitHub refused the App for its
+  access (no installation, a suspended one, or a repository the installation does not grant), an
+  `installation` `created` or `unsuspend` or an `installation_repositories` `added` event on its
+  installation or on an installation of its repository's owner. A source whose notes were refused
+  waits for its next push. Each process makes one pass as it starts, which reads a source no read
+  has reached since it was saved and one whose push mark no import cleared because a process
+  stopped; every recorded failure leaves the source to its next event. A push's import that GitHub
+  answers with a 5xx, a rate limit or a network error tries again 4 times, 30 seconds apart, before
+  it records the failure. The pass's log lines are now `dispatch architecture: start pass source`
+  and `dispatch architecture: start pass finished`, without `due`; the import's lines after an
+  event are `dispatch architecture: imported after an event` and its siblings, with `event` (`push`,
+  `grant` or `save`) and `events` in place of `pushes`. `DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START`
+  is gone, since every process now makes the start pass.
+time: 2026-12-27T19:27:14Z
+custom:
+  Issue: INFRA-3663

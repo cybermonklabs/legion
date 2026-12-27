@@ -163,7 +163,7 @@ func TestAPushAfterCloseStartsNothing(t *testing.T) {
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
 	if err := importer.Pushed(cancelled, archRepo, "main"); err != nil {
-		t.Fatalf("Pushed after Close answered %v; want nil, with the source marked for the next pass", err)
+		t.Fatalf("Pushed after Close answered %v; want nil, with the source marked for the next start pass", err)
 	}
 	waitForPushWorkers(t, importer)
 	if left := pendingPushes(importer); left != 0 {
@@ -638,4 +638,129 @@ func TestAPushToAComponentSourceStartsItsImport(t *testing.T) {
 			t.Fatalf("after the imports the source records %s; want %s, the branch's head", recorded, commitTwo)
 		}
 	})
+}
+
+// A source whose last read GitHub refused the App for its access is read by no start pass, and
+// once by a grant on its installation or on an installation of its repository's owner; a grant
+// elsewhere reads it not at all.
+func TestAGrantReadsOnceASourceWhoseReadTheAppWasRefused(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name         string
+		installation int64
+		account      string
+		read         bool
+	}{
+		{"a grant on the source's installation", 11, "", true},
+		{"a grant on another installation of the repository's owner", 12, "Legion", true},
+		{"a grant on another installation of another account", 12, "acme", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			fake := &fakeSource{t: t, files: validFiles(), installationStatus: http.StatusNotFound}
+			importer, database := newImporterFixture(t, fake)
+			if answer := syncCore(ctx, importer); answer.err == nil {
+				t.Fatalf("the sync of a repository the App is not installed on answered %+v; want its failure", answer)
+			}
+			fake.installationStatus = 0
+			requireNoPassReads(t, fake, importer, database, "a read the App was refused")
+
+			before := countsOf(fake)
+			if err := importer.Granted(ctx, row.installation, row.account); err != nil {
+				t.Fatalf("Granted answered %v; want nil", err)
+			}
+			waitForPushWorkers(t, importer)
+			want := 0
+			if row.read {
+				want = 1
+			}
+			if made := countsOf(fake).since(before); made.heads != want {
+				t.Fatalf("the grant made %+v GitHub calls; want %d head lookups", made, want)
+			}
+			if recorded := recordedImport(t, database); row.read != strings.Contains(recorded, commitOne) {
+				t.Fatalf("after the grant the source records %s; want an import of %s: %t", recorded, commitOne, row.read)
+			}
+		})
+	}
+}
+
+// A grant reads no source whose last read refused its notes: only a push can change the notes.
+func TestAGrantReadsNoSourceWhoseNotesFailed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fake := &fakeSource{t: t, files: unparsableFiles()}
+	importer, _ := newImporterFixture(t, fake)
+	if answer := syncCore(ctx, importer); answer.err == nil {
+		t.Fatalf("the sync of notes that do not parse answered %+v; want its failure", answer)
+	}
+	before := countsOf(fake)
+	if err := importer.Granted(ctx, 11, "legion"); err != nil {
+		t.Fatalf("Granted answered %v; want nil", err)
+	}
+	waitForPushWorkers(t, importer)
+	if made := countsOf(fake).since(before); made != (gitHubCounts{}) {
+		t.Fatalf("the grant made %+v GitHub calls; want none", made)
+	}
+}
+
+// A save of a source in Settings reads it once, at its new head, and no start pass reads it after.
+func TestASaveReadsTheSourceOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fake := &fakeSource{t: t, files: validFiles()}
+	importer, database := newImporterFixture(t, fake)
+	if answer := syncCore(ctx, importer); answer.err != nil {
+		t.Fatalf("import the source: %+v", answer)
+	}
+	fake.commit = commitTwo
+	reSaveSource(t, importer)
+	before := countsOf(fake)
+	importer.Saved("CORE", archRepo, "main")
+	waitForPushWorkers(t, importer)
+	if made := countsOf(fake).since(before); made.heads != 1 {
+		t.Fatalf("the save made %+v GitHub calls; want 1 head lookup", made)
+	}
+	if recorded := recordedImport(t, database); !strings.Contains(recorded, commitTwo) {
+		t.Fatalf("after the save the source records %s; want an import of %s", recorded, commitTwo)
+	}
+	requireNoPassReads(t, fake, importer, database, "the save's import")
+}
+
+// A push's import that GitHub fails with a 5xx tries again, 4 times at most, before it records the
+// failure; a 4xx is recorded at once.
+func TestAPushImportThatGitHubFailsWithA5xxTriesAgain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		status   int
+		failures int
+		heads    int
+		imported bool
+	}{
+		{"a 502 that GitHub stops answering after 2 tries", http.StatusBadGateway, 2, 3, true},
+		{"a 502 on every try, which the import records after 4 more tries", http.StatusBadGateway, -1, 5, false},
+		{"a 422, which the import records at once", http.StatusUnprocessableEntity, -1, 1, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := &fakeSource{t: t, files: validFiles(), treeStatus: row.status}
+			importer, database := newImporterFixture(t, fake)
+			importer.retryWait = time.Millisecond
+			tries := 0
+			importer.afterPushSync = func() {
+				tries++
+				if tries == row.failures {
+					fake.treeStatus = 0
+				}
+			}
+			pushImport(t, importer)
+			if _, heads := fake.lookups(); heads != row.heads {
+				t.Fatalf("the push's import looked the head up %d times; want %d", heads, row.heads)
+			}
+			if recorded := recordedImport(t, database); row.imported != strings.Contains(recorded, commitOne) {
+				t.Fatalf("after the push the source records %s; want an import of %s: %t", recorded, commitOne, row.imported)
+			}
+		})
+	}
 }
