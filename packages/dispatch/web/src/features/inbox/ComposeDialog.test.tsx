@@ -27,7 +27,7 @@ import type {
 import { useSending } from "../../hooks/useSending";
 import { switchMessageInput } from "../agent-view/use-session-switch";
 import { AgentMessageComposer, agentSendKey } from "../agents/AgentMessageComposer";
-import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import { agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { draftParties } from "../refs/party-references";
@@ -1072,7 +1072,7 @@ test("an outcome follows the delivery read after the answer", async () => {
       "Stored for later: the session is stopped; it gets the message if it runs again within 72 hours"
     );
     expect(outcomeOf("builder-session")).toEndWith(
-      `Failed: ${refusedCopy}. First tried at 10:02 UTC on 27 December, stopped at 10:02 UTC on 27 December.`
+      `Failed: ${refusedCopy}. Dispatch tried at ${momentOnPage("2026-12-27T10:02:30Z")} and gave up within a minute.`
     );
     expect(getBroadcast).toHaveBeenCalledWith("broadcast-1");
   } finally {
@@ -1104,7 +1104,7 @@ test("an outcome follows the delivery read after the answer", async () => {
     });
     await waitFor(() =>
       expect(outcomeOf("planner-session")).toEndWith(
-        `Failed: ${failure}. Dispatch never tried it, and stopped at 10:02 UTC on 28 December.`
+        `Failed: ${failure}. Dispatch never tried to send it, and gave up at ${momentOnPage("2026-12-28T10:02:42Z")}.`
       )
     );
     expect(outcomeOf("planner-session")).not.toContain("Left out");

@@ -24,7 +24,7 @@ import type {
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { BroadcastPage } from "./BroadcastPage";
-import { messageDeliveryFields } from "./delivery-fixture";
+import { messageDeliveryFields, momentOnPage } from "./delivery-fixture";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -308,8 +308,8 @@ test("a failed attempt offers the same-mode retry and the mode changes", async (
   const page = renderBroadcast(broadcast([failed]));
   try {
     const row = await screen.findByRole("article", { name: "Planner" });
-    expect(row).toHaveTextContent(
-      `Failed: ${NO_LIVE_SESSION}. First tried at 10:02 UTC on 27 December, stopped at 10:02 UTC on 27 December.`
+    expect(row.textContent).toContain(
+      `Failed: ${NO_LIVE_SESSION}. Dispatch tried at ${momentOnPage("2026-12-27T10:02:30Z")} and gave up within a minute.`
     );
     const buttons = within(row)
       .getAllByRole("button")

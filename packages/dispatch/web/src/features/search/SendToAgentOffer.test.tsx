@@ -14,7 +14,7 @@ import { api, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { refreshQueries } from "../../api/query-refresh";
 import type { IssueClaim, IssueDetails, Message } from "../../api/types";
-import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -322,7 +322,7 @@ test.each([
       );
       if (error !== null) {
         expect(screen.getByRole("alert").textContent).toEndWith(
-          `: ${error} First tried at 10:02 UTC on 27 December, stopped at 10:02 UTC on 27 December.`
+          `: ${error} Dispatch tried at ${momentOnPage("2026-12-27T10:02:30Z")} and gave up within a minute.`
         );
       }
       expect(bar.createAgentMessage).toHaveBeenCalledTimes(1);

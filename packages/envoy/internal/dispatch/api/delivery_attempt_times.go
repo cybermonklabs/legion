@@ -65,6 +65,11 @@ func loadMessageAttemptTimes(ctx context.Context, q queryer, failed []failedAtte
 	return loadFailedAttemptTimes(ctx, q, failed, `''`, model.IntentPostMessage, model.IntentPostBroadcast)
 }
 
+// firstTryThatSentSQL leaves out a first try that an intent's claim wrote and no send followed. The
+// reason alone does not tell: a mention that Dispatch tried, and whose Retry the session then took,
+// also ends "not sent:", but each failed try counts in attempt_count.
+const firstTryThatSentSQL = `case when last_error like 'not sent:%' and attempt_count = 0 then null else first_tried_at end`
+
 func loadFailedAttemptTimes(ctx context.Context, q queryer, failed []failedAttempt, targetSQL string, postKinds ...string) error {
 	if len(failed) == 0 {
 		return nil
@@ -74,7 +79,7 @@ func loadFailedAttemptTimes(ctx context.Context, q queryer, failed []failedAttem
 		posts[index] = attempt.postID
 	}
 	rows, err := q.Query(ctx, `
-		select post_id::text, `+targetSQL+`, attempt, first_tried_at, settled_at
+		select post_id::text, `+targetSQL+`, attempt, `+firstTryThatSentSQL+`, settled_at
 		from delivery_intents
 		where post_kind = any($1::text[]) and post_id = any($2::uuid[]) and state = any($3::text[])
 		  and ($4::timestamptz is null or settled_at <= $4)

@@ -1,7 +1,6 @@
 import {
   DELETED_POST_DELIVERY_ERROR,
   type DeliveryAttemptState,
-  failedSendText,
 } from "@legion/contracts/dispatch-api-constants";
 import type { ReactNode } from "react";
 
@@ -20,6 +19,7 @@ import type { DwellRef } from "../shell/useDwell";
 import {
   duplicateText,
   endedByDeleteText,
+  failedSendWords,
   failureGuidance,
   isSafeRetry,
   MODE_LABELS,
@@ -61,10 +61,17 @@ export interface TargetedMessageAttempt {
   readonly error?: string | null;
   readonly firstTriedAt?: string | undefined;
   readonly keptForRole?: boolean;
+  readonly neverTried?: boolean;
   readonly state: DeliveryAttemptState;
   readonly stoppedAt?: string | undefined;
   readonly targetName?: AgentPart;
   readonly withdrawnAt?: string | null;
+}
+
+export function RoleTarget({ target }: { target: string | null }): ReactNode {
+  return target?.startsWith("role:") ? (
+    <span className="[overflow-wrap:anywhere]">to {target}</span>
+  ) : null;
 }
 
 export function takenAsUserTurn(deliveries: readonly TargetedMessageAttempt[]): boolean {
@@ -75,7 +82,7 @@ function failedText(
   attempt: Pick<TargetedMessageAttempt, "error" | "firstTriedAt" | "stoppedAt">
 ): string {
   if (attempt.error === DELETED_POST_DELIVERY_ERROR) return endedByDeleteText;
-  return `Failed: ${failedSendText(attempt.error ?? "delivery failed", {
+  return `Failed: ${failedSendWords(attempt.error ?? "delivery failed", {
     first_tried_at: attempt.firstTriedAt,
     stopped_at: attempt.stoppedAt,
   })}`;
@@ -147,12 +154,14 @@ export function DeliveryStatus({
   const headline = deliveryHeadline(answeredBy, delivery, targetName, retryRow);
   return (
     <>
-      <p className={`mt-2 text-sm font-semibold ${textPrimaryOnSurface}`}>
+      <p className={`mt-2 text-sm font-semibold [overflow-wrap:anywhere] ${textPrimaryOnSurface}`}>
         <AgentParts parts={headline.parts} />
         {headline.asking ? <Timestamp at={delivery?.createdAt ?? ""} /> : null}
       </p>
       {deliveries.length > 1 ? (
-        <div className={`mt-2 flex flex-col gap-1 text-xs ${textMutedOnSurface}`}>
+        <div
+          className={`mt-2 flex flex-col gap-1 text-xs [overflow-wrap:anywhere] ${textMutedOnSurface}`}
+        >
           {deliveries.slice(0, -1).map((attempt) => (
             <span key={attempt.attempt}>
               Attempt {attempt.attempt}: <AgentParts parts={attemptSummary(attempt, targetName)} />

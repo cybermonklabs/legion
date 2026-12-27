@@ -54,8 +54,13 @@ import type {
   UserState,
 } from "../../api/types";
 import { abortOnReaderAct } from "../../components/reader-acts";
-import { messageDeliveryFields } from "../agents/delivery-fixture";
-import { answeredWithErrorGuidance, keptForRoleWait, queuedWait } from "../conversation/delivery";
+import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
+import {
+  answeredWithErrorGuidance,
+  keptForRoleWait,
+  queuedWait,
+  safeRetryGuidance,
+} from "../conversation/delivery";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import {
   DESKTOP_WIDTH,
@@ -1732,6 +1737,8 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
         state: "failed",
       }),
       attempt("session:reviewer", { state: "queued" }),
+      attempt("session:merger", { error: "no live session merger", state: "failed" }),
+      attempt("session:merger", { attempt: 2, state: "sent" }),
     ],
   });
   const listComments = spyOn(api, "listComments").mockResolvedValue([mentioned]);
@@ -1788,25 +1795,31 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
   const view = render(drawn(commentNode(mentioned)));
   try {
     await waitFor(() =>
-      expect(document.querySelectorAll("[data-deliveries] > li")).toHaveLength(3)
+      expect(document.querySelectorAll("[data-deliveries] > li")).toHaveLength(5)
     );
     expect(listComments, "the facts read the outline's comments again").not.toHaveBeenCalled();
-    const [failed, old, queued] = [
+    const [failed, old, queued, overtaken] = [
       ...document.querySelectorAll<HTMLElement>("[data-deliveries] > li"),
     ];
-    if (failed === undefined || old === undefined || queued === undefined) {
-      throw new Error("the facts draw fewer than three deliveries");
+    if (
+      failed === undefined ||
+      old === undefined ||
+      queued === undefined ||
+      overtaken === undefined
+    ) {
+      throw new Error("the facts draw fewer than four deliveries");
     }
     const retryOf = (row: HTMLElement) =>
       within(row).queryByRole("button", { name: CONTROL_LABELS.retry });
     expect(failed.textContent).toContain(DELIVERY_STATE_WORDS.failed);
     expect(failed.textContent).toContain(
-      "no live session planner. First tried at 10:02 UTC on 27 December, stopped at 10:02 UTC on 28 December."
+      `no live session planner. First tried at ${momentOnPage("2026-12-27T10:02:30Z")}. Dispatch gave up after 24 hours, at ${momentOnPage("2026-12-28T10:02:42Z")}. ${safeRetryGuidance("mention")}`
     );
     expect(failed.textContent).not.toContain(DELIVERY_STATE_WORDS.sent);
     expect(retryOf(failed)).not.toBeNull();
     expect(old.textContent).toContain(DELIVERY_STATE_WORDS.failed);
     expect(retryOf(old)).toBeNull();
+    expect(overtaken.textContent).toEndWith("no live session merger");
     const reviewer = queued.querySelector('[data-agent-name="reviewer"]')?.textContent;
     expect(queued.textContent).toContain(`Queued: ${reviewer} ${queuedWait}`);
     expect(queued.textContent).not.toContain(DELIVERY_STATE_WORDS.sent);
@@ -1877,8 +1890,9 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
     expect(retryOf(answered)).toBeNull();
     expect(answered.textContent).toContain(answeredWithErrorGuidance("card"));
     expect(refused.textContent).toContain(
-      "no live session reviewer-3. Dispatch never tried it, and stopped at 10:02 UTC on 28 December."
+      `no live session reviewer-3. Dispatch never tried to send it, and gave up at ${momentOnPage("2026-12-28T10:02:42Z")}.`
     );
+    expect(refused.textContent).not.toContain(safeRetryGuidance("card"));
 
     await userEvent.click(within(refused).getByRole("button", { name: CONTROL_LABELS.retry }));
 

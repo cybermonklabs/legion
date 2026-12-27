@@ -471,16 +471,22 @@ func (s *server) recordPendingMessageDelivery(
 	var pending pendingMessageDelivery
 	var stranded model.MessageDelivery
 	var strandedUrgency *string
-	var lapsed bool
+	var lapsed, untried bool
 	err = tx.QueryRow(ctx, `
-		select attempt, delivery, session_id, urgency, `+model.ConnectedOnlySQL+`, `+model.DeliveryClaimFreeSQL+`
+		select attempt, delivery, session_id, urgency, `+model.ConnectedOnlySQL+`, `+model.DeliveryClaimFreeSQL+`,
+		       exists (
+		         select 1 from delivery_intents i
+		         where i.post_kind in ('`+model.IntentPostMessage+`', '`+model.IntentPostBroadcast+`')
+		           and i.post_id = message_deliveries.message_id and i.target = $2
+		           and i.attempt = message_deliveries.attempt and i.first_tried_at is null
+		       )
 		from message_deliveries
 		where message_id = $1 and state = 'pending'
 		order by attempt
 		limit 1
 		for update
-	`, message.ID).Scan(
-		&stranded.Attempt, &stranded.Delivery, &stranded.SessionID, &strandedUrgency, &pending.connectedOnly, &lapsed,
+	`, message.ID, target).Scan(
+		&stranded.Attempt, &stranded.Delivery, &stranded.SessionID, &strandedUrgency, &pending.connectedOnly, &lapsed, &untried,
 	)
 	var superseded *model.Event
 	switch {
@@ -493,7 +499,7 @@ func (s *server) recordPendingMessageDelivery(
 		pending.resolved = resolved
 		if stranded.SessionID != "" && stranded.Delivery != resolved.Delivery {
 			stranded.MessageID, stranded.State = message.ID, "failed"
-			failure := supersededByModeChangeText
+			failure := replacedInAnotherModeText(untried)
 			stranded.Error = &failure
 			if err := tx.QueryRow(ctx, `
 				update message_deliveries set state = 'failed', error = $3, claimed_at = now()
@@ -574,7 +580,17 @@ func finishPendingMessageDelivery(
 	return tx.Commit(ctx)
 }
 
-const supersededByModeChangeText = "superseded by a retry in another mode; it may already have been delivered"
+const (
+	untriedReplacedText      = "not sent: replaced by a retry in another mode"
+	possiblySentReplacedText = "superseded by a retry in another mode; it may already have been delivered"
+)
+
+func replacedInAnotherModeText(untried bool) string {
+	if untried {
+		return untriedReplacedText
+	}
+	return possiblySentReplacedText
+}
 
 func (s *server) insertMessageDeliveryAttempt(
 	ctx context.Context, tx pgx.Tx, message model.Message, requestedBy model.Actor, resolved ResolvedMention,

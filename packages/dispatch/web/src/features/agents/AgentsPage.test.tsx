@@ -66,7 +66,7 @@ import type {
 } from "../../api/types";
 import { AuthGate } from "../../app";
 import type { BroadcastRequest } from "./broadcast-plan";
-import { messageDeliveryFields } from "./delivery-fixture";
+import { messageDeliveryFields, momentOnPage } from "./delivery-fixture";
 import "../agent-view/AgentConversationPage";
 import "../margin/Margin";
 import "./BroadcastPage";
@@ -2775,7 +2775,7 @@ test("a message to a role that nobody took names the role on the row of the sess
     const toRole = await turnOf("Can this ship?");
     expect(toRole).toContain("to role:reviewer");
     expect(toRole).toContain(
-      `Failed: ${NO_LIVE_SESSION} planner-session. First tried at 10:02 UTC on 27 December, stopped at 10:02 UTC on 28 December.`
+      `Failed: ${NO_LIVE_SESSION} planner-session. First tried at ${momentOnPage(failed.first_tried_at)}. Dispatch gave up after 24 hours, at ${momentOnPage(failed.stopped_at)}.`
     );
     await user.click(within(planner).getByRole("button", { name: "Show 1 older" }));
     expect(await turnOf("Where is the dashboard?")).not.toContain("role:");

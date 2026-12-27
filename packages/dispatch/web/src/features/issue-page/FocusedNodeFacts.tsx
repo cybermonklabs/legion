@@ -1,4 +1,4 @@
-import { failedSendText } from "@legion/contracts/dispatch-api-constants";
+import { sendNeverTried } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -31,11 +31,13 @@ import {
   deliveryMode,
   deliveryOutcomeState,
   duplicateText,
+  failedSendWords,
   failureGuidance,
   isSafeRetry,
   keptForRole,
   queuedAttemptParts,
   rowAnsweredWithError,
+  takenLater,
   withGuidance,
 } from "../conversation/delivery";
 import { AskRecipients } from "../inbox/AskRecipients";
@@ -335,9 +337,11 @@ function ItemControls({
         createdAt: row.created_at,
         duplicate: row.duplicate,
         error: row.error,
-        failure: row.error === null ? null : failedSendText(row.error, row),
+        failure: row.error === null ? null : failedSendWords(row.error, row),
         key: `${row.target}:${row.attempt}`,
         keptFor: keptForRole(row.target, row.session_id) ? row.target : undefined,
+        neverTried: sendNeverTried(row),
+        takenLater: takenLater(row, comment?.deliveries ?? []),
         recipient: deliveryRecipient(row, row.target),
         retry: (bounds: WriteBounds) =>
           api.createCommentDelivery(row.comment_id, row.target, mode, bounds),
@@ -353,9 +357,11 @@ function ItemControls({
         createdAt: row.created_at,
         duplicate: row.duplicate,
         error: row.error,
-        failure: row.error === null ? null : failedSendText(row.error, row),
+        failure: row.error === null ? null : failedSendWords(row.error, row),
         key: `${row.message_id}:${index}`,
         keptFor: keptForRole(target, row.session_id) ? target : undefined,
+        neverTried: sendNeverTried(row),
+        takenLater: takenLater(row, message?.deliveries ?? []),
         recipient: deliveryRecipient(row, target),
         retry: (bounds: WriteBounds) => api.createMessageDelivery(row.message_id, mode, bounds),
         state: deliveryOutcomeState(row.state),
@@ -467,7 +473,10 @@ function ItemControls({
         </div>
       )}
       {deliveries.length === 0 ? null : (
-        <ul className={`flex flex-col gap-0.5 text-xs ${pageMutedText}`} data-deliveries="">
+        <ul
+          className={`flex flex-col gap-0.5 text-xs [overflow-wrap:anywhere] ${pageMutedText}`}
+          data-deliveries=""
+        >
           {deliveries.map((delivery) => {
             const guidance = failureGuidance(delivery, delivery.surface);
             return (

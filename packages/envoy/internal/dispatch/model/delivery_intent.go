@@ -57,10 +57,11 @@ type DeliveryIntent struct {
 	// the same value the attempt row's claimed_at carries.
 	ClaimedAt *time.Time
 	// FirstTriedAt is when the relay first tried the intent: the try that finds it null writes it
-	// right before its listener send, and no try writes it again. It is nil while no try has
-	// reached its send, so an intent that ends without one keeps none. The listener take-over
-	// window is counted from it, which an intent held behind an earlier event of its owner
-	// reaches long after its creation.
+	// right before its listener send, and no try writes it again. A try includes looking up the
+	// session, so one that the look-up's answer ends has a first try and no send. It is nil while
+	// no try has come so far, so an intent that ends without one keeps none. The listener
+	// take-over window is counted from it, which an intent held behind an earlier event of its
+	// owner reaches long after its creation.
 	FirstTriedAt *time.Time
 	// LastError is the text of the relay's last failed try, nil while none failed.
 	LastError *string

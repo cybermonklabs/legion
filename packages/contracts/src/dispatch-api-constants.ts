@@ -682,32 +682,45 @@ export const RECEIPT_TIMEOUT_CAUSE =
  */
 export const DELETED_POST_DELIVERY_ERROR = "ended by the post's delete";
 
-function utcMoment(time: string): string {
-  const at = new Date(time);
-  const day = at.toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
-  return `${at.toISOString().slice(11, 16)} UTC on ${day}`;
+interface FailedSendTimes {
+  readonly first_tried_at?: string | null | undefined;
+  readonly stopped_at?: string | null | undefined;
+}
+
+/** Whether Dispatch gave a send up without having tried it once. */
+export function sendNeverTried({ first_tried_at, stopped_at }: FailedSendTimes): boolean {
+  return stopped_at != null && first_tried_at == null;
+}
+
+/** Rounded to a minute first, since a send that ends a day after its write is first tried a moment
+ *  into that day. */
+function timeTried(ms: number): string {
+  const minutes = Math.round(ms / 60_000);
+  const [count, unit] = minutes < 60 ? [minutes, "minute"] : [Math.floor(minutes / 60), "hour"];
+  return `${count} ${unit}${count === 1 ? "" : "s"}`;
 }
 
 /**
  * Why a send failed, and, where Dispatch kept the times of the attempt, when it first tried it
- * and when it stopped. The dashboard and the `dispatch` command both read a failed attempt by
- * these words. An attempt that the post's delete ended gives its reason alone: the delete says
- * when it ended.
+ * and when it gave up. The dashboard and the `dispatch` command both read a failed attempt by
+ * these words, and each gives the way it writes a time: the page in its reader's zone, the command
+ * in UTC. An attempt that the post's delete ended gives its reason alone: the delete says when it
+ * ended.
  */
 export function failedSendText(
   reason: string,
-  attempt: {
-    readonly first_tried_at?: string | null | undefined;
-    readonly stopped_at?: string | null | undefined;
-  }
+  { first_tried_at: tried, stopped_at: stopped }: FailedSendTimes,
+  moment: (at: string) => string
 ): string {
-  if (attempt.stopped_at == null || reason === DELETED_POST_DELIVERY_ERROR) return reason;
-  const stopped = `stopped at ${utcMoment(attempt.stopped_at)}.`;
-  const times =
-    attempt.first_tried_at == null
-      ? `Dispatch never tried it, and ${stopped}`
-      : `First tried at ${utcMoment(attempt.first_tried_at)}, ${stopped}`;
-  return `${reason}${/[.!?]$/.test(reason) ? "" : "."} ${times}`;
+  if (stopped == null || reason === DELETED_POST_DELIVERY_ERROR) return reason;
+  const because = `${reason}${/[.!?]$/.test(reason) ? "" : "."}`;
+  if (tried == null) {
+    return `${because} Dispatch never tried to send it, and gave up at ${moment(stopped)}.`;
+  }
+  const ms = Date.parse(stopped) - Date.parse(tried);
+  return ms < 60_000
+    ? `${because} Dispatch tried at ${moment(tried)} and gave up within a minute.`
+    : `${because} First tried at ${moment(tried)}. Dispatch gave up after ${timeTried(ms)}, at ${moment(stopped)}.`;
 }
 
 /**

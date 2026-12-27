@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import {
@@ -17504,7 +17504,14 @@ describe("executeDispatchTool", () => {
         replies: [
           post({
             id: "comment-3",
-            deliveries: [failed({ target: "role:reviewer", error: "refused.", ...times })],
+            deliveries: [
+              failed({
+                target: "role:reviewer",
+                error: "refused.",
+                first_tried_at: times.first_tried_at,
+                stopped_at: "2026-12-27T10:02:42Z",
+              }),
+            ],
           }),
         ],
       },
@@ -17526,7 +17533,13 @@ describe("executeDispatchTool", () => {
           target: "role:reviewer",
           deliveries: [
             failed({ error: "no live session s1", ...times }),
-            failed({ attempt: 2, session_id: "", error: "no session holds it", ...times }),
+            failed({
+              attempt: 2,
+              session_id: "",
+              error: "no session holds it",
+              first_tried_at: "2026-01-01T01:59:30+02:00",
+              stopped_at: "2026-01-02T10:02:42Z",
+            }),
           ],
         }),
         replies: [],
@@ -17553,37 +17566,44 @@ describe("executeDispatchTool", () => {
         }) as typeof fetch,
       });
 
-    expect((await read("comment")).text.split("\n").slice(0, 12)).toEqual([
-      "Comment:",
-      `${id} · user sami`,
-      "Body: Look at this.",
-      "Attempt 1 to session:s1 failed: no live session s1. First tried at 10:02 UTC on 27 December, stopped at 10:02 UTC on 28 December.",
-      "Attempt 1 to session:s2 failed: not sent. Dispatch never tried it, and stopped at 10:02 UTC on 28 December.",
-      "Attempt 1 to session:s3 failed: side turn failed",
-      `Attempt 1 to session:s4 failed: ${DELETED_POST_DELIVERY_ERROR}`,
-      "Reply chain:",
-      "comment-3 · user sami",
-      "Body: Look at this.",
-      "Attempt 1 to role:reviewer failed: refused. First tried at 10:02 UTC on 27 December, stopped at 10:02 UTC on 28 December.",
-      "Referenced by:",
-    ]);
-    expect((await read("message")).text.split("\n").slice(0, 6)).toEqual([
-      "Message:",
-      `${id} · user sami`,
-      "Body: Look at this.",
-      "Attempt 1 to session:s1 failed: no live session s1. First tried at 10:02 UTC on 27 December, stopped at 10:02 UTC on 28 December.",
-      "Reply chain:",
-      "- none",
-    ]);
-    expect((await read("message", { message: id })).text.split("\n").slice(0, 7)).toEqual([
-      "Message:",
-      `${id} · user sami`,
-      "Body: Look at this.",
-      "Attempt 1 to role:reviewer failed: no live session s1. First tried at 10:02 UTC on 27 December, stopped at 10:02 UTC on 28 December.",
-      "Attempt 2 to role:reviewer failed: no session holds it. First tried at 10:02 UTC on 27 December, stopped at 10:02 UTC on 28 December.",
-      "Reply chain:",
-      "- none",
-    ]);
+    setSystemTime(new Date("2026-12-29T00:00:00Z"));
+    try {
+      expect((await read("comment")).text.split("\n").slice(0, 13)).toEqual([
+        "Comment:",
+        `${id} · user sami`,
+        "Body: Look at this.",
+        "Attempt 1 to session:s1 failed: no live session s1. First tried at 10:02 UTC on 27 December. Dispatch gave up after 24 hours, at 10:02 UTC on 28 December.",
+        "Attempt 2 to session:s1: sent",
+        "Attempt 1 to session:s2 failed: not sent. Dispatch never tried to send it, and gave up at 10:02 UTC on 28 December.",
+        "Attempt 1 to session:s3 failed: side turn failed",
+        `Attempt 1 to session:s4 failed: ${DELETED_POST_DELIVERY_ERROR}`,
+        "Reply chain:",
+        "comment-3 · user sami",
+        "Body: Look at this.",
+        "Attempt 1 to role:reviewer failed: refused. Dispatch tried at 10:02 UTC on 27 December and gave up within a minute.",
+        "Referenced by:",
+      ]);
+      expect((await read("message")).text.split("\n").slice(0, 7)).toEqual([
+        "Message:",
+        `${id} · user sami`,
+        "Body: Look at this.",
+        "Attempt 1 to session:s1 failed: no live session s1. First tried at 10:02 UTC on 27 December. Dispatch gave up after 24 hours, at 10:02 UTC on 28 December.",
+        "Attempt 2 to session:s1: queued",
+        "Reply chain:",
+        "- none",
+      ]);
+      expect((await read("message", { message: id })).text.split("\n").slice(0, 7)).toEqual([
+        "Message:",
+        `${id} · user sami`,
+        "Body: Look at this.",
+        "Attempt 1 to role:reviewer failed: no live session s1. First tried at 10:02 UTC on 27 December. Dispatch gave up after 24 hours, at 10:02 UTC on 28 December.",
+        "Attempt 2 to role:reviewer failed: no session holds it. First tried at 23:59 UTC on 31 December 2025. Dispatch gave up after 34 hours, at 10:02 UTC on 2 January.",
+        "Reply chain:",
+        "- none",
+      ]);
+    } finally {
+      setSystemTime();
+    }
   });
 
   // If this test fails because it is brittle, delete it.

@@ -1,4 +1,3 @@
-import { failedSendText } from "@legion/contracts/dispatch-api-constants";
 import { MAX_COMMENT_MENTIONS } from "@legion/contracts/dispatch-tools-constants";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -44,7 +43,7 @@ import { compositionDelivery, useBroadcastComposition } from "../agents/broadcas
 import { type BroadcastPlan, composedBroadcast } from "../agents/broadcast-plan";
 import { type BroadcastSend, broadcastWrite } from "../agents/broadcast-queue";
 import { COMPOSER_WORDS } from "../conversation/composer-words";
-import { deliveryOutcomeState, queuedWait } from "../conversation/delivery";
+import { deliveryOutcomeState, failedSendWords, queuedWait } from "../conversation/delivery";
 import {
   composerSend,
   composeSendKey,
@@ -172,7 +171,7 @@ function attemptOutcome(
       return { kind: "stored" };
     case "failed":
       return {
-        error: failedSendText(attempt.error ?? "no reason was recorded", attempt),
+        error: failedSendWords(attempt.error ?? "no reason was recorded", attempt),
         kind: "failed",
       };
     case "pending":
@@ -254,7 +253,7 @@ function SentOutcomes({
       <ul aria-label="Each recipient's outcome" className="space-y-2">
         {rows.map(({ outcome, sessionId }) => (
           <li
-            className={`text-sm ${textSecondaryOnSurface}`}
+            className={`text-sm [overflow-wrap:anywhere] ${textSecondaryOnSurface}`}
             data-compose-outcome={sessionId}
             key={sessionId}
           >

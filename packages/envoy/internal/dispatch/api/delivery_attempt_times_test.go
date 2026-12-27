@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -370,6 +371,16 @@ func TestAFailedAttemptServesItsTwoTimes(t *testing.T) {
 			}
 		}
 	})
+	t.Run("a first try that no send made", func(t *testing.T) {
+		const stamped = `
+			update delivery_intents set last_error = $2, attempt_count = $3 where post_id = $1 and attempt = 1 and state = 'failed'`
+		exec(t, stamped, refusedMessage, intentPastBoundText, 0)
+		_, stop, _ := strings.Cut(intentTimes(t, rig.database, refusedMessage, refuses, 1), ", stop ")
+		requireTimes(t, "the message", world.readNow(t, messageAt+refusedMessage), refusedMessage, refuses, 1, "first try left out, stop "+stop)
+		exec(t, stamped, comment, mentionSupersededError, 1)
+		requireTimes(t, "the comment, tried once before its Retry was taken", world.readNow(t, commentAt+comment), comment, refuses, 1,
+			intentTimes(t, rig.database, comment, refuses, 1))
+	})
 	t.Run("an attempt that failed after its send ended", func(t *testing.T) {
 		exec(t, `update comment_deliveries set state = 'failed', error = 'side turn failed' where comment_id = $1 and target = $2`, comment, takes)
 		exec(t, `update message_deliveries set state = 'failed', error = 'side turn failed' where message_id = $1`, takenMessage)
@@ -383,6 +394,86 @@ func TestAFailedAttemptServesItsTwoTimes(t *testing.T) {
 			requireTimes(t, "the message", world.readNow(t, messageAt+message), message, refuses, 1, attemptTimesLeftOut)
 		}
 	})
+}
+
+func TestAMessageReplacedInAnotherModeSaysWhetherItMayHaveBeenDelivered(t *testing.T) {
+	t.Parallel()
+	modes := []string{"steer", "btw"}
+	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
+		"s-takes":  {title: "takes", capabilities: modes},
+		"s-outage": {title: "outage", capabilities: modes, answer: readAsBeforeOutage},
+	}, nil)
+	rig := newIntentRig(t, "RPL", listener, nil, testServerOptions{})
+	relayFirst := func(t *testing.T, message string) model.IntentOutcome {
+		t.Helper()
+		for _, intent := range intentsOf(t, rig.database, message) {
+			if intent.Attempt != 1 {
+				continue
+			}
+			outcome, err := rig.served.background().RelayIntent(t.Context(), intent, nil, model.Fence{})
+			if err != nil {
+				t.Fatalf("relay the first attempt of %s: %v", message, err)
+			}
+			return outcome
+		}
+		t.Fatalf("message %s has no intent of attempt 1", message)
+		return model.IntentOutcome{}
+	}
+	for _, row := range []struct {
+		name, session string
+		tried, lapsed bool
+		reason        string
+	}{
+		{name: "the relay ends one it never tried", session: "s-takes", reason: "not sent: replaced by a retry in another mode"},
+		{name: "the Retry ends one that was never tried", session: "s-takes", lapsed: true, reason: "not sent: replaced by a retry in another mode"},
+		{name: "the relay ends one it tried", session: "s-outage", tried: true,
+			reason: "superseded by a retry in another mode; it may already have been delivered"},
+		{name: "the Retry ends one that was tried", session: "s-outage", tried: true, lapsed: true,
+			reason: "superseded by a retry in another mode; it may already have been delivered"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			target := "session:" + row.session
+			message := rig.issueMessage(t, t.Name(), target)
+			if row.tried {
+				if outcome := relayFirst(t, message); !outcome.Retry {
+					t.Fatalf("the first try answered %+v, want it to be tried again", outcome)
+				}
+			}
+			if row.lapsed {
+				if _, err := rig.database.Pool.Exec(t.Context(), `
+					update message_deliveries set session_id = $2, claimed_at = now() - interval '1 hour' where message_id = $1
+				`, message, row.session); err != nil {
+					t.Fatalf("leave the attempt to no sender: %v", err)
+				}
+			}
+			retried := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+message+"/deliveries",
+				map[string]any{"delivery": "btw"}, "alice")
+			if retried.Code != http.StatusCreated {
+				t.Fatalf("send it as btw instead: status=%d body=%s", retried.Code, retried.Body.String())
+			}
+			if !row.lapsed {
+				if outcome := relayFirst(t, message); !outcome.Settled {
+					t.Fatalf("the replaced attempt's relay answered %+v, want it settled", outcome)
+				}
+			}
+			read := decodeBody[struct {
+				Message struct {
+					Deliveries []map[string]any `json:"deliveries"`
+				} `json:"message"`
+			}](t, dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/messages/"+message, nil, "alice"))
+			if len(read.Message.Deliveries) != 2 {
+				t.Fatalf("the message reads the attempts %v, want two", read.Message.Deliveries)
+			}
+			replaced := read.Message.Deliveries[0]
+			if replaced["state"] != model.DeliveryStateFailed || replaced["error"] != row.reason {
+				t.Errorf("the replaced attempt reads %v with the reason %q, want failed with %q", replaced["state"], replaced["error"], row.reason)
+			}
+			times := attemptTimes(t, replaced)
+			if never := strings.HasPrefix(times, "first try left out"); never == row.tried || strings.HasSuffix(times, "stop left out") {
+				t.Errorf("the replaced attempt reads %q, want its stop, and its first try only where it was tried", times)
+			}
+		})
+	}
 }
 
 func TestAStoredAnchorRefreshHoldsNoAttemptTimes(t *testing.T) {
