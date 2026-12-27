@@ -4,6 +4,8 @@
 #
 # In a legion-remote-test --script run, ours is the tree at --ref and main is the one at --second-ref.
 #
+# usage: measure.sh [variable=value]...     the variables below; that run passes arguments and no environment
+#
 # MEASURE_OURS, MEASURE_MAIN   the two trees, where they are others
 # MEASURE_BINARIES             a directory that holds main.test and ours.test, built before
 # MEASURE_BUILD_ONLY           where set, build into MEASURE_BINARIES and stop
@@ -14,13 +16,17 @@
 # MEASURE_STATS_CASES          the cases whose last write is read from the statistics views; empty for none
 # MEASURE_LOG_CASES            the cases whose last write is logged statement by statement; empty for none
 set -euo pipefail
+for setting in "$@"; do
+  [[ $setting =~ ^MEASURE_[A-Z_]+= ]] || { echo "measure.sh: $setting is no MEASURE_ variable=value" >&2; exit 64; }
+  export "${setting?}"
+done
 
 here=$(cd "$(dirname "$0")" && pwd)
 ours=${MEASURE_OURS:-${GITHUB_WORKSPACE:-$PWD}}
 main=${MEASURE_MAIN:-${RT_SECOND_ROOT:?measure.sh: neither MEASURE_MAIN nor RT_SECOND_ROOT names the tree of main}}
 rounds=${MEASURE_ROUNDS:-3}
 never_rounds=${MEASURE_NEVER_ROUNDS:-1}
-read -ra cases <<<"${MEASURE_CASES:-edit-75-blocks-58kb edit-1000-blocks-809kb edit-1000-blocks-1000-issues create-1000-blocks-809kb}"
+read -ra cases <<<"${MEASURE_CASES:-edit-75-blocks-58kb edit-1000-blocks-809kb edit-1000-blocks-1000-issues create-1000-blocks-809kb create-1000-blocks create-169-blocks}"
 read -ra log_cases <<<"${MEASURE_LOG_CASES-edit-1000-blocks-809kb create-1000-blocks-809kb edit-1000-blocks-1000-issues}"
 read -ra stats_cases <<<"${MEASURE_STATS_CASES-edit-1000-blocks-809kb create-1000-blocks-809kb}"
 

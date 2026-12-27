@@ -924,7 +924,11 @@ func writeCostsEdit(paragraphs, size int, linksMany bool) func(*testing.T, *writ
 func writeCostsCreate(paragraphs int) func(*testing.T, *writeCostsTrace) writeCostsRun {
 	return func(t *testing.T, trace *writeCostsTrace) writeCostsRun {
 		handler, database := newWriteCostsServer(t, trace)
-		return writeCostsCreating(handler, database, writeCostsIssues(t, handler, "Written"), paragraphs, 0, false)
+		issues := writeCostsIssues(t, handler, "Written")
+		if writeCostsAnalyze(t) == "once" {
+			seedExec(t, database, "the statistics of every table", `analyze`)
+		}
+		return writeCostsCreating(handler, database, issues, paragraphs, 0, false)
 	}
 }
 
