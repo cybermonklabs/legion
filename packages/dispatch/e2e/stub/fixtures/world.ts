@@ -13,6 +13,7 @@ export interface Issue {
   readonly key: string;
   readonly title: string;
   readonly pinned: boolean;
+  readonly assignee: string | null;
 }
 
 export interface ThreadReply {
@@ -46,33 +47,45 @@ export interface PostThread {
   readonly readThrough: string;
 }
 
+export interface AgentThread {
+  readonly id: string;
+  readonly session: string;
+  readonly at: string;
+  readonly body: string;
+  readonly replies: readonly ThreadReply[];
+  readonly readThrough: string;
+}
+
+export interface CredentialCapabilities {
+  readonly dispatch_sign_in: boolean;
+  readonly machine_code_page: boolean;
+}
+
 export interface World {
   readonly agentSessions: readonly unknown[];
-  readonly asksBySession: readonly unknown[];
   readonly pods: readonly unknown[];
   readonly signedInAs: Person;
   readonly projects: readonly Project[];
   readonly issues: readonly Issue[];
-  readonly asksWaiting: number;
-  readonly inbox: readonly unknown[];
   readonly credentialRequests: readonly unknown[];
+  readonly credentialCapabilities: CredentialCapabilities;
   readonly threads: readonly AskThread[];
   readonly posts: readonly PostThread[];
+  readonly agentThreads: readonly AgentThread[];
   readonly at: string;
 }
 
 export interface WorldInput {
   readonly agentSessions?: readonly unknown[];
-  readonly asksBySession?: readonly unknown[];
   readonly pods?: readonly unknown[];
   readonly signedInAs?: Person;
   readonly projects?: readonly Project[];
   readonly issues?: readonly Issue[];
-  readonly asksWaiting?: number;
-  readonly inbox?: readonly unknown[];
   readonly credentialRequests?: readonly unknown[];
+  readonly credentialCapabilities?: CredentialCapabilities;
   readonly threads?: readonly AskThread[];
   readonly posts?: readonly PostThread[];
+  readonly agentThreads?: readonly AgentThread[];
   readonly at?: string;
 }
 
@@ -85,17 +98,16 @@ export function project(given: Partial<Project> & { key: string }): Project {
 }
 
 export function issue(given: Partial<Issue> & { key: string }): Issue {
-  return { pinned: false, title: given.key, ...given };
+  return { assignee: null, pinned: false, title: given.key, ...given };
 }
 
 export function world(given: WorldInput = {}): World {
   return {
     agentSessions: [],
-    asksBySession: [],
-    asksWaiting: 0,
+    agentThreads: [],
     at: "2026-01-01T00:00:00.000000Z",
+    credentialCapabilities: { dispatch_sign_in: false, machine_code_page: true },
     credentialRequests: [],
-    inbox: [],
     issues: [],
     pods: [],
     posts: [],
@@ -104,6 +116,11 @@ export function world(given: WorldInput = {}): World {
     threads: [],
     ...given,
   };
+}
+
+/** The asks still waiting on the reader: each ask thread of the world with no answer. */
+export function openAsks(given: World): readonly AskThread[] {
+  return given.threads.filter((thread) => thread.answer === null);
 }
 
 export interface AgentSessionInput {
@@ -200,5 +217,33 @@ export function postThread(given: PostThreadInput): PostThread {
     kind: given.kind,
     readThrough: replies[given.readThrough - 1]?.at ?? given.at,
     replies,
+  };
+}
+
+export interface AgentThreadInput {
+  readonly id: string;
+  readonly session: string;
+  readonly at: string;
+  readonly body: string;
+  readonly replies: readonly Omit<ThreadReply, "at" | "author">[];
+  readonly readThrough: number;
+}
+
+/** A message the reader sent a session, and the session's replies, one second apart, read through
+ *  the `readThrough`th reply (0 for the message alone). */
+export function agentThread(given: AgentThreadInput): AgentThread {
+  const start = Date.parse(given.at);
+  const replies = given.replies.map((reply, at) => ({
+    ...reply,
+    at: new Date(start + (at + 1) * 1000).toISOString(),
+    author: { id: given.session, kind: "session" },
+  }));
+  return {
+    at: given.at,
+    body: given.body,
+    id: given.id,
+    readThrough: replies[given.readThrough - 1]?.at ?? given.at,
+    replies,
+    session: given.session,
   };
 }

@@ -17,28 +17,32 @@ import { expect } from "@playwright/test";
 
 import { CONTROL } from "../web/src/components/control-names";
 
-import { setLiveSessions } from "./agents";
-import { createAsk, createIssue, createProject } from "./api";
-import { setPendingCredentialRequests } from "./fake-broker-helpers";
 import { control } from "./filters";
 import {
   agentRowId,
-  asSession,
   compactInboxLink,
   expectSidebarInboxCount,
   holdReadMarks,
   replyRowId,
-  seedAgentThread,
-  seedCommentThread,
-  seedMessageThread,
   seedThirteen,
+  sessionActor,
   THREAD_SESSION,
 } from "./inbox-threads";
 import { openField } from "./inbox-view";
 import { measureLayout } from "./layout-measure";
+import { agentEndpoints } from "./stub/fixtures/endpoints/agents";
+import { credentialEndpoints } from "./stub/fixtures/endpoints/credentials";
 import { shellEndpoints } from "./stub/fixtures/endpoints/shell";
+import { threadEndpoints } from "./stub/fixtures/endpoints/threads";
 import { fixtured } from "./stub/fixtures/fixtured";
-import { issue, postThread, project } from "./stub/fixtures/world";
+import {
+  agentSession,
+  agentThread,
+  askThread,
+  issue,
+  postThread,
+  project,
+} from "./stub/fixtures/world";
 import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
@@ -53,60 +57,97 @@ const abortsUnanswered = knownMisses(
     request:
       "PUT //stub/api/v1/me/agents/019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01/state body:d564a907f832d1ba12cc25b6492df5eb06a73160d4b21fcb044ae3cbaf254004",
     row: "the Type filter counts and narrows the one list of asks, approvals, replies and agent messages",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/agents/019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01/messages",
-    row: "the old Replies address opens the Inbox on its Reply rows, under one Inbox count",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/agents/pods?id=019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01",
-    row: "the old Replies address opens the Inbox on its Reply rows, under one Inbox count",
   }
 );
 
-const repliesList = stubbed(async () => {
-  await setLiveSessions([THREAD_SESSION]);
-  await createProject({ key: "CORE", name: "Core" });
-  for (const title of ["Ledger rollout", "Mirror retries"]) {
-    const issue = await createIssue({ project: "CORE", title });
-    await createAsk(issue.key, { question: `${title}: ship tonight?` }, asSession());
-  }
-  await setPendingCredentialRequests([
-    {
-      approve_url: "https://secrets.internal.example/approve/record-alice",
-      approver: "alice",
-      dispatch_scopes: null,
-      identifiers: ["LEDGER_API_KEY"],
-      kind: "agent_secret",
-      reason: "",
-      record_id: "record-alice",
-      requested_at: new Date().toISOString(),
-      session: { enrollment: null, request: null },
-    },
-  ]);
-  const commentIssue = await createIssue({ project: "CORE", title: "Audit clock" });
-  const comment = await seedCommentThread(
-    commentIssue.key,
-    "Please fix the flaky clock test.",
-    "Done: the clock test is green."
-  );
-  const messageIssue = await createIssue({ project: "CORE", title: "Build status" });
-  const message = await seedMessageThread(
-    messageIssue.key,
-    "Where is the nightly build?",
-    "On the mirror, replaying."
-  );
-  await seedAgentThread({ body: "What is the rollout status?", replies: ["Green."] });
-  return { comment, counted: 6, message };
-});
+const COMMENT_ROOT = "019a2c03-0000-7000-8000-000000000001";
+const MESSAGE_ROOT = "019a2c03-0000-7000-8000-000000000002";
+const alice = { id: "alice", kind: "user" };
 
-repliesList.use({ abortsUnanswered });
+function core(number: number, title: string) {
+  return { ...issue({ assignee: "alice", key: `CORE-${number}`, title }), project: "CORE" };
+}
+
+const repliesList = fixtured(
+  [...shellEndpoints, ...threadEndpoints, ...agentEndpoints, ...credentialEndpoints],
+  {
+    agentSessions: [agentSession(THREAD_SESSION)],
+    agentThreads: [
+      agentThread({
+        at: "2026-01-01T00:00:30.000Z",
+        body: "What is the rollout status?",
+        id: "019a2c03-0000-7000-8000-000000000003",
+        readThrough: 0,
+        replies: [{ body: "Green.", id: "019a2c03-0000-7000-8000-000000000031" }],
+        session: THREAD_SESSION.session_id,
+      }),
+    ],
+    credentialRequests: [
+      {
+        approve_url: "https://secrets.internal.example/approve/record-alice",
+        dispatch_scopes: null,
+        identifiers: ["LEDGER_API_KEY"],
+        kind: "agent_secret",
+        reason: "",
+        record_id: "record-alice",
+        requested_at: "2026-01-01T00:00:05.000Z",
+        session: { enrollment: null, request: null },
+      },
+    ],
+    posts: [
+      postThread({
+        at: "2026-01-01T00:00:10.000Z",
+        author: alice,
+        body: "Please fix the flaky clock test.",
+        id: COMMENT_ROOT,
+        issue: core(3, "Audit clock"),
+        kind: "comment",
+        readThrough: 0,
+        replies: [
+          {
+            author: sessionActor(),
+            body: "Done: the clock test is green.",
+            id: "019a2c03-0000-7000-8000-000000000011",
+          },
+        ],
+      }),
+      postThread({
+        at: "2026-01-01T00:00:20.000Z",
+        author: alice,
+        body: "Where is the nightly build?",
+        id: MESSAGE_ROOT,
+        issue: core(4, "Build status"),
+        kind: "message",
+        readThrough: 0,
+        replies: [
+          {
+            author: sessionActor(),
+            body: "On the mirror, replaying.",
+            id: "019a2c03-0000-7000-8000-000000000021",
+          },
+        ],
+      }),
+    ],
+    projects: [project({ key: "CORE", name: "Core" })],
+    threads: ["Ledger rollout", "Mirror retries"].map((title, at) =>
+      askThread({
+        at: `2026-01-01T00:00:0${at}.000Z`,
+        author: sessionActor(),
+        id: `019a2c03-0000-7000-8000-00000000010${at}`,
+        issue: core(at + 1, title),
+        question: `${title}: ship tonight?`,
+        readThrough: 0,
+        replies: [],
+        replyIds: [],
+      })
+    ),
+  }
+);
+const counted = 6;
 
 repliesList(
   "the old Replies address opens the Inbox on its Reply rows, under one Inbox count",
-  async ({ page, scene }) => {
+  async ({ page }) => {
     await holdReadMarks(page);
     await page.goto("/replies");
 
@@ -120,23 +161,25 @@ repliesList(
     ).toHaveCount(1);
     const rows = page.locator("[data-inbox-row]");
     await expect(rows).toHaveCount(3);
-    await expect(page.locator(`[data-inbox-row="${replyRowId(scene.comment)}"]`)).toBeVisible();
-    await expect(page.locator(`[data-inbox-row="${replyRowId(scene.message)}"]`)).toBeVisible();
+    await expect(page.locator(`[data-inbox-row="${replyRowId(COMMENT_ROOT)}"]`)).toBeVisible();
+    await expect(page.locator(`[data-inbox-row="${replyRowId(MESSAGE_ROOT)}"]`)).toBeVisible();
     await expect(rows.locator('[data-inbox-kind="agent"]')).toHaveCount(1);
 
     const navigation = page.getByRole("navigation", { name: "Navigation" });
     await expect(navigation.getByRole("link", { name: /Replies/ })).toHaveCount(0);
-    await expectSidebarInboxCount(page, scene.counted);
+    await expectSidebarInboxCount(page, counted);
 
     await page.setViewportSize({ height: 900, width: 1024 });
     await page.goto("/agents");
     await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
     await expect(compactInboxLink(page)).toHaveCount(1);
-    await expect(compactInboxLink(page)).toHaveText(`Inbox ${scene.counted}`);
+    await expect(compactInboxLink(page)).toHaveText(`Inbox ${counted}`);
   }
 );
 
 const test = stubbed(seedThirteen);
+
+test.use({ abortsUnanswered });
 
 test("the Type filter counts and narrows the one list of asks, approvals, replies and agent messages", async ({
   page,
