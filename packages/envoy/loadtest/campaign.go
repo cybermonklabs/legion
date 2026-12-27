@@ -4007,9 +4007,9 @@ func (j *campaignJob) what() string {
 }
 
 func (c *campaign) create(ctx context.Context, j *campaignJob) error {
-	if k, ok := c.kube.(kubeCampaignCluster); ok {
-		k.bindRecallJobs([]*campaignJob{j})
-		c.kube = k
+	c.bindRecall([]*campaignJob{j})
+	if err := c.recallHeld(j); err != nil {
+		return err
 	}
 	if err := c.reserveRecallClaim(ctx, j); err != nil {
 		return err
@@ -4019,6 +4019,9 @@ func (c *campaign) create(ctx context.Context, j *campaignJob) error {
 		return err
 	}
 	if s.State == jobAbsent {
+		if err := c.takeRecallStage(ctx, j); err != nil {
+			return err
+		}
 		if err := c.kube.Create(ctx, j.Name, j.Args); err != nil {
 			return fmt.Errorf("creating the Job %s (%s): %w", j.Name, j.what(), err)
 		}
@@ -7375,10 +7378,7 @@ server-code fix, with the version flags of the check their commit carries.`)
 	} else {
 		c.kube = kubeCampaignCluster{cfg: c.st.Config, dir: c.dir}
 	}
-	if k, ok := c.kube.(kubeCampaignCluster); ok {
-		k.bindRecallJobs(c.st.Jobs)
-		c.kube = k
-	}
+	c.bindRecall(c.st.Jobs)
 	err = c.run(ctx)
 	switch {
 	case errors.Is(err, errCampaignNextDump):
@@ -7990,11 +7990,12 @@ type kubeCampaignCluster struct {
 	cfg        campaignConfig
 	dir        string
 	recallArgs map[string][]string
+	recallOpen bool
 }
 
 func (k kubeCampaignCluster) Create(ctx context.Context, name string, args []string) error {
 	if args[0] == campaignRoleRecall {
-		return errRecallCustody
+		return k.startRecall(ctx, name, args)
 	}
 	cmd := exec.CommandContext(ctx, k.cfg.ClusterSh, append([]string{"run-job", "--create", "--own-names", "--name", name,
 		"--namespace", k.cfg.Namespace, "--image", k.cfg.Image,
@@ -8013,15 +8014,7 @@ func (k kubeCampaignCluster) Create(ctx context.Context, name string, args []str
 
 func (k kubeCampaignCluster) Status(ctx context.Context, name string) (campaignJobStatus, error) {
 	if args, known := k.recallArgs[name]; known {
-		status, err := k.jobStatus(ctx, name+"-recall")
-		if err != nil || status.State != jobAbsent {
-			return status, err
-		}
-		claim, err := k.kubectl(ctx, "get", "pvc", argAfterFlag(args, "--check-claim"), "--ignore-not-found", "-o", "name")
-		if err != nil || claim == "" {
-			return campaignJobStatus{State: jobAbsent}, err
-		}
-		return campaignJobStatus{State: jobFailed, Reason: "the prepared writer is absent; recover the same attempt from its retained claim"}, nil
+		return k.recallStatus(ctx, name, args)
 	}
 	return k.jobStatus(ctx, name)
 }

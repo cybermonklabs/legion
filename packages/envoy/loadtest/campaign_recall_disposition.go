@@ -198,8 +198,8 @@ Use the existing route: dispatch artifact --issue <issue> --name <unique-receipt
 supply -publication with schema recall-disposition-publication-v1, receipt_sha256, record
 {uri,version}, and worker_verified_record:true. Publication failure leaves the receipt recoverable;
 resume never deletes a replacement. Exit 0 records the worker's verified publication attestation.
-This source command neither removes the prepared-execution custody refusal nor authorizes a real
-recall, a real deletion, a new reader, a grant or a private-evidence upload.`)
+This source command neither widens the campaigns that may run the check on real instances nor
+authorizes a real deletion, a new reader, a grant or a private-evidence upload.`)
 	state := fs.String("state", "", "existing campaign state directory (required)")
 	input := fs.String("attestation", "", "strict recall-disposition-attestation-v1 JSON; see cloudsql-shapes.md (required)")
 	operator := fs.String("operator-state", "", "one persistent operator directory per claim UID; keep through publication (required)")

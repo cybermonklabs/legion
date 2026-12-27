@@ -178,14 +178,20 @@ The campaign then stops on unconfirmed sessions and names them: the attempt stay
 The default unmeasured allowance is 20 GiB for evidence and 1 GiB for source, executable and outcome bytes, with 30% free, rounded up to a 30 GiB claim.
 Storage cost for the claim comes from the campaign's supplied pricing or the issue's evidence, not from this harness.
 No actual A56 output-size or cold-time measurement follows from synthetic controls.
-The existing-reader authorization and review of the disposition route remain prerequisites, and the production campaign path refuses prepared execution without creating a claim or Job.
+A campaign runs the prepared check on real instances only in a dry run whose every dump is the seed manifest's, which it reads from its own state, not from a flag; any other campaign that carries the check is refused before its contract, its first copy and each attempt, with no claim or Job created.
+
+The campaign launches each attempt's writer as one `cluster.sh recall` process of the issue pod, which transfers the built stage, follows the Job and records its terminal receipt.
+The launch counts as created once the attempt's claim exists; a launcher that ends before that is a create that failed, which a resume tries again under the same name.
+The launcher holds `recall-local/<attempt>/launcher.lock` in the campaign's state while it lives, so a campaign resumed in the same pod follows it, and its output is `cluster-sh.log` beside the lock.
+A launcher that is gone leaves the attempt to its Job and its claim: the campaign waits for the Job's own end and then recovers the attempt from the claim, and never runs the check again to recover it.
+Before each launch the campaign takes the attempt's recorded stage, builds it again where it is missing, and refuses one whose path or executable is not the recorded one.
 The root's recorded all-consumer last use, not a seven-day dump expiry, instance lifetime or producer acceptance, determines when an attempt may be disposed of.
 The code's 35-hour instance life and recall time plus 30-minute fit remain separate from the rehearsal's 30-hour/$1500 disposition.
 
 ### Recorded last use and exact-volume disposition
 
 This route applies to every retained attempt, including failed attempts and explicit evidence absence.
-It does not authorize a real deletion or recall, remove the live prepared-execution custody refusal, or establish that the existing worker or readers are authorized.
+It does not authorize a real deletion or recall, widen the campaigns that may run the check on real instances, or establish that the existing worker or readers are authorized.
 An existing authorized worker must first read the exact root last-use decision and every public record version through its existing Dispatch access.
 The root decision must cover testing, review, diagnosis, comparison, collection retry and acceptance for this exact attempt.
 If work stops before last use, preserve the claim and send the preservation-or-destruction question through the root to the person; this command does not implement that decision.

@@ -147,8 +147,10 @@ body: |-
   Scratch and shape commands move verbatim into sibling shell modules, shipped beside cluster.sh
   and linted independently under the unchanged memory bound, with no CLI or behavior change.
   Prepared recall attempts bind the original A56 launcher, sources and executable identity to a
-  standalone private evidence volume that ordinary teardown keeps; campaigns refuse real execution
-  until its readers and lifetime are approved.
+  standalone private evidence volume that ordinary teardown keeps. A campaign runs the check on
+  real instances only in a dry run whose every dump is the seed's, launching each attempt as one
+  cluster.sh process of the issue pod that it follows and, where it is lost, recovers from the
+  attempt's claim; every other campaign that carries the check is refused.
   Campaigns refuse `-recall-command` without `-recall-launcher`; simulation fixtures use the
   prepared route with fake contract, staging, build and private collection boundaries.
   Campaign-side direct recall execution is removed; every version binds its ordered content
