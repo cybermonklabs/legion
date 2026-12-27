@@ -207,7 +207,7 @@ func TestATodoRootsFirstTurnWaitsForTheAdmissionWriteDispatchHolds(t *testing.T)
 	}
 }
 
-func TestAnActiveRootsFirstTurnWaitsForNoWrite(t *testing.T) {
+func TestAPersonStartedRootsFirstTurnStartsOnItsSlotWithNoStatusWrite(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-208"
 	r := newAdmissionWriteRig(t, 1, 0)
@@ -220,11 +220,12 @@ func TestAnActiveRootsFirstTurnWaitsForNoWrite(t *testing.T) {
 	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, root, record.SuperviseRequest{Op: "start", Tree: root, Role: claim.RoleArchitect, Generation: 1}, time.Now()))
 
 	r.run(r.dueStarts()...)
+	r.run(r.dueStarts()...)
 	if got := spawnedRoles(r.rt); !slices.Equal(got, []claim.Role{claim.RoleArchitect}) {
-		t.Fatalf("the active root %s with no status write queued launched %v, want its architect at once: an active issue keeps its status (R48)", root, got)
+		t.Fatalf("the root %s a person set to in_progress, holding its slot with no admission write queued, launched %v; want its architect exactly once, at once: an active entry's first turn waits on no write (R48)", root, got)
 	}
 	if len(r.board.written) != 0 {
-		t.Fatalf("the active root's start wrote %v to Dispatch, want no status write", r.board.written)
+		t.Fatalf("the active root's first turn sent the status writes %v to Dispatch, want none: an active entry moves no status again (R48)", r.board.written)
 	}
 }
 
