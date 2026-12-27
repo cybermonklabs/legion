@@ -976,7 +976,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	read, reader, err := s.readIssueChecks(r.Context(), key, query.At, nil, trees, nil)
+	read, reader, err := s.readIssueChecks(r.Context(), key, query.At, nil, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1005,14 +1005,14 @@ func (s *server) recordIssueResultV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.recordCheckResultFrom(w, r, v2Body[checkResultInput](r))
+	s.recordCheckResultFrom(w, r, resultWrite{checkResultInput: v2Body[checkResultInput](r)})
 }
 
 func (s *server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.dryRunCheckResultFrom(w, r, v2Body[checkResultInput](r))
+	s.dryRunCheckResultFrom(w, r, resultWrite{checkResultInput: v2Body[checkResultInput](r)})
 }
 
 func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {
@@ -1159,6 +1159,9 @@ func (s *server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 	s.putIssueStepFrom(w, r, body, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
 		held := body
 		held.stepRecordInput = stepHeld(body.stepRecordInput, stored)
+		if body.StartOrdinal != nil {
+			held.StartOrdinal = stored.StartOrdinal
+		}
 		return putChangesNothing(body, held, noSetterRecorded, "")
 	})
 }

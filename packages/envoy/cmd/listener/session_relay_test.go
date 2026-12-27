@@ -1061,28 +1061,32 @@ func TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff(t *
 	requireOnePause(t, rig, sessionID)
 	for _, resume := range []string{bus.RelayReplyReceived, bus.RelayReplyDone, "registration"} {
 		t.Run(resume+" with an unseen prefetched message", func(t *testing.T) {
+			t.Parallel()
 			testPausedRelayProbeRewinds(t, resume)
 		})
 	}
 	for _, change := range []string{"removed", "stream identity", "unfollowed", "admission", "consumer removed", "consumer replaced"} {
 		t.Run(change, func(t *testing.T) {
+			t.Parallel()
 			testPausedRelayProbeRevalidates(t, change)
 		})
 	}
 	t.Run("stale done after stream replacement", func(t *testing.T) {
+		t.Parallel()
 		testPausedProbeStaleDoneAfterStreamReplacement(t)
 	})
-	t.Run("direct Send becomes one user turn after a minute", testDelayedDirectSendBecomesOneUserTurn)
+	t.Run("direct Send becomes one user turn after a minute", func(t *testing.T) {
+		t.Parallel()
+		testDelayedDirectSend(t, false, false)
+	})
 	t.Run("direct Send becomes one user turn after the edge withholds its first copy", func(t *testing.T) {
+		t.Parallel()
 		testDelayedDirectSend(t, false, true)
 	})
 	t.Run("direct Send can be accepted before the attempt settles", func(t *testing.T) {
+		t.Parallel()
 		testDelayedDirectSend(t, true, false)
 	})
-}
-
-func testDelayedDirectSendBecomesOneUserTurn(t *testing.T) {
-	testDelayedDirectSend(t, false, false)
 }
 
 func testDelayedDirectSend(t *testing.T, holdSettlement, withholdFirstCopy bool) {
@@ -2129,7 +2133,7 @@ func TestSessionConsumerRelaySubjectIsNotStored(t *testing.T) {
 
 func TestSessionConsumerFramesStoredWhileTheOwnerWasDownArriveAfterItsRestart(t *testing.T) {
 	t.Parallel()
-	binary := cmdtest.Build(t, "envoy-listener")
+	binary := heldRequestWaitListenerBinary(t)
 	uri := testnats.URL(t)
 	const machineID = "relay-owner"
 	listener := startListenerProcess(t, binary, uri, machineID)
@@ -2893,7 +2897,7 @@ func TestAHandOverReturnsFramesSentAtTheSameInstantInStreamOrder(t *testing.T) {
 
 func TestSessionConsumerOwnershipMovesWithTheSessionToOneRelayer(t *testing.T) {
 	t.Parallel()
-	binary := cmdtest.Build(t, "envoy-listener")
+	binary := heldRequestWaitListenerBinary(t)
 	uri := testnats.URL(t)
 	first := startListenerProcess(t, binary, uri, "relay-first")
 	second := startListenerProcess(t, binary, uri, "relay-second")
