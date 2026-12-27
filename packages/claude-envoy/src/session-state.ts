@@ -13,22 +13,24 @@ export async function writeAtomicStateFile(file: string, contents: string): Prom
 
 /**
  * Write `contents` beside `file`, then run `use`. The `place` it gets puts them at `file` without
- * giving up the thread, so it can run inside a database transaction.
+ * giving up the thread, so it can run inside a database transaction. A copy that `use` does not
+ * place is removed. A removal that fails is ignored: it would hide the error of `use`, or fail an
+ * operation that has already happened.
  */
-export async function withStagedStateFile<T>(
+export async function withStagedStateFile(
   file: string,
   contents: string,
-  use: (place: () => undefined) => T | Promise<T>,
-): Promise<T> {
+  use: (place: () => undefined) => void | Promise<void>,
+): Promise<void> {
   await mkdir(dirname(file), { recursive: true, mode: 0o700 })
   const temporary = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`
   try {
     await writeFile(temporary, contents, { mode: 0o600 })
-    return await use(() => {
+    await use(() => {
       renameSync(temporary, file)
     })
   } finally {
-    await rm(temporary, { force: true })
+    await rm(temporary, { force: true }).catch(() => undefined)
   }
 }
 

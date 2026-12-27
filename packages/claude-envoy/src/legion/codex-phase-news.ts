@@ -762,9 +762,9 @@ export async function readPreparedCodexHandoffs(
 }
 
 /**
- * `prepare` runs inside the write transaction, so it must not give up the thread: this process has
- * other connections to the same database, and one that asks for the lock blocks the only thread that
- * can commit.
+ * `prepare` runs inside the write transaction, so it must not give up the thread: this process
+ * has other connections to the same database, and one that asks for the lock blocks the only
+ * thread that can commit.
  */
 export async function attemptManagedCodexAdmission(
   source: PhaseSource,

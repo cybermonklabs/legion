@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { lstat, readdir, rename, rm, stat } from "node:fs/promises"
 import { createConnection, type Socket } from "node:net"
 import { dirname, isAbsolute, join } from "node:path"
+import { setImmediate } from "node:timers/promises"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { z } from "zod"
 import {
@@ -108,16 +109,17 @@ export function queueMessage(
 }
 
 interface NativeQueueSocket {
+  readonly readyState: number
   on(event: "open" | "close" | "error", callback: () => void): void
   on(event: "message", callback: (data: Buffer) => void): void
   send(message: string): void
   terminate(): void
 }
 
-const NativeWebSocket: new (
-  url: string,
-  options: { createConnection: () => Socket },
-) => NativeQueueSocket = require("ws")
+const NativeWebSocket: {
+  new (url: string, options: { createConnection: () => Socket }): NativeQueueSocket
+  readonly OPEN: number
+} = require("ws")
 
 const relayClientID = z.uuidv7()
 const RelayNewsTarget = z.discriminatedUnion("kind", [
@@ -213,7 +215,7 @@ const QueueAddRefusedBeforeAdmission = z.object({
 
 export interface CodexQueueAdmission {
   readonly clientId: string
-  /** `prepare` runs inside a write transaction. Its `undefined` return type refuses an async callback. */
+  /** `prepare` runs inside a write transaction. Its return type refuses an async callback. */
   readonly attempt: (prepare: () => undefined) => Promise<void>
   readonly accept: () => Promise<void>
   readonly retry: () => Promise<void>
@@ -358,9 +360,10 @@ export async function queueCodexRelayDelivery(
     })
     const reply = Promise.withResolvers<void>()
     let closing = false
+    const queueClosed = (): boolean => closing || socket.readyState !== NativeWebSocket.OPEN
     function requireOpenQueue(): void {
       bound.throwIfAborted()
-      if (closing) throw new Error("The private Codex queue closed before submission")
+      if (queueClosed()) throw new Error("The private Codex queue closed before submission")
     }
     const stop = (): void => reply.reject(bound.reason)
     const send = (message: object): void =>
@@ -401,7 +404,8 @@ export async function queueCodexRelayDelivery(
                 placeReceipt()
               }),
             )
-            if (closing || bound.aborted) {
+            await setImmediate()
+            if (queueClosed() || bound.aborted) {
               await admission.retry()
               requireOpenQueue()
             }
