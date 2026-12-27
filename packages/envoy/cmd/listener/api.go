@@ -1438,7 +1438,7 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 		filter := listFilter{dir: query.Get("dir"), title: query.Get("title")}
 		result := make([]listenerwire.SessionInfo, 0, len(entries))
 		scope, hold := edgeScopeOf(r, d.repositories), d.privateProjects.holdOf(r)
-		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBound(roleHolderReadTimeout))
+		ctx, cancel := clock.WithShownTimeout(routesTimeouts{d}, r.Context(), sendRequestBound(roleHolderReadTimeout))
 		defer cancel()
 		for _, entry := range entries {
 			hidden, err := hold.hidesScope(entryScope(entry.SessionEntry))
