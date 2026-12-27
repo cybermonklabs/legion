@@ -402,7 +402,9 @@ func TestDecisionGateCatchesAppFieldAndByNameScopeChanges(t *testing.T) {
 
 // The comparison takes today's answer to the github_app field from the broker's own checks. So the
 // converted rows of an App the field serves and of one it refuses must both agree with it, and a permit
-// planted for a refused App must be named as a difference.
+// planted for a refused App must be named as a difference, once for its owner and once for its owner who
+// withholds it. The rows must change no other answer either, with the App withheld or its profile, except
+// the use of an App served by its own name.
 func TestDecisionGateHoldsTheAppFieldToTheBrokersAnswer(t *testing.T) {
 	plain := policytest.ProfilesFile(decisionProfile)
 	const proxied = `{"name":"EXAMPLE_READ","source":"EXAMPLE_APP",` + scopedGitHub
@@ -412,22 +414,23 @@ func TestDecisionGateHoldsTheAppFieldToTheBrokersAnswer(t *testing.T) {
 		tags       map[string]string
 		others     []memory.Secret
 		want       int
+		losesUse   bool // the conversion gives an App served by its own name no permit for use
 	}{
-		{"untagged", plain, nil, nil, 0},
-		{"proxy tag alone", policytest.KindsFileOf(declaredKinds, proxied+`}`), map[string]string{policy.TagProxy: "github"}, nil, 0},
-		{"proxy-narrowed", policytest.KindsFileOf(declaredKinds, proxied+`,"proxy":"github","allow":[{"method":"GET","pathPrefix":"/repos/acme/widgets"}]}`),
-			map[string]string{policy.TagProxyNarrowed: policy.ProxyNarrowedTrue}, nil, 1},
-		{"project-channels", plain, map[string]string{policy.TagProjectChannels: policy.ProjectChannelsSlack}, nil, 1},
-		{"served by its own name", policytest.ProfilesFile(`{"name":"EXAMPLE_LOGIN","source":"EXAMPLE_APP","loginAlias":true}`), nil, nil, 1},
-		{"superseded", policytest.ProfilesFile(decisionProfile, strings.Replace(decisionProfile, `"EXAMPLE_READ","source":"EXAMPLE_APP"`, `"EXAMPLE_APP","source":"OTHER_APP"`, 1)),
-			map[string]string{policy.TagSupersededBy: "OTHER_APP"}, []memory.Secret{other}, 1},
+		{name: "untagged", file: plain},
+		{name: "proxy tag alone", file: policytest.KindsFileOf(declaredKinds, proxied+`}`), tags: map[string]string{policy.TagProxy: "github"}},
+		{name: "proxy-narrowed", file: policytest.KindsFileOf(declaredKinds, proxied+`,"proxy":"github","allow":[{"method":"GET","pathPrefix":"/repos/acme/widgets"}]}`),
+			tags: map[string]string{policy.TagProxyNarrowed: policy.ProxyNarrowedTrue}, want: 2},
+		{name: "project-channels", file: plain, tags: map[string]string{policy.TagProjectChannels: policy.ProjectChannelsSlack}, want: 2},
+		{name: "served by its own name", file: policytest.ProfilesFile(`{"name":"EXAMPLE_LOGIN","source":"EXAMPLE_APP","loginAlias":true}`), want: 2, losesUse: true},
+		{name: "superseded", file: policytest.ProfilesFile(decisionProfile, strings.Replace(decisionProfile, `"EXAMPLE_READ","source":"EXAMPLE_APP"`, `"EXAMPLE_APP","source":"OTHER_APP"`, 1)),
+			tags: map[string]string{policy.TagSupersededBy: "OTHER_APP"}, others: []memory.Secret{other}, want: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := decisionFixture(t, decisionOwner, policy.TierAgent, tc.tags, tc.file, tc.others...)
 			in.Legacy.FieldSecrets = []string{decisionApp}
 			in.Legacy.FieldRequesters = []string{decisionService}
-			principals := []policy.Requester{{Person: true, Operator: decisionOwner}, {Holder: "listed-service", Service: decisionService}}
-			fieldDifferences := func(rows policyrev.Rows) (found []Difference) {
+			principals := []policy.Requester{{Person: true, Operator: decisionOwner}, {Person: true, Operator: decisionOwner, Withheld: []string{decisionApp}}, {Holder: "listed-service", Service: decisionService}}
+			differences := func(rows policyrev.Rows) (field, rest []Difference) {
 				t.Helper()
 				var report Report
 				if err := compareDecisions(t.Context(), in, decisionSnapshot(t, rows), principals, &report); err != nil {
@@ -435,19 +438,23 @@ func TestDecisionGateHoldsTheAppFieldToTheBrokersAnswer(t *testing.T) {
 				}
 				for _, d := range report.Differences {
 					if d.Case.Operation == string(policy.ActionAppField) {
-						found = append(found, d)
+						field = append(field, d)
+					} else {
+						rest = append(rest, d)
 					}
 				}
-				return found
+				return field, rest
 			}
 			rows := decisionRows(t, in)
-			if found := fieldDifferences(rows); len(found) != 0 {
-				t.Fatalf("the converted rows change the field's answer: %+v", found)
+			field, rest := differences(rows)
+			notUse := func(d Difference) bool { return d.Case.Operation != string(policy.ActionUse) }
+			if len(field) != 0 || (len(rest) != 0) != tc.losesUse || slices.ContainsFunc(rest, notUse) {
+				t.Fatalf("the converted rows change the field's answer %+v, or other answers %+v; want changes of use alone, and any at all %t", field, rest, tc.losesUse)
 			}
 			rows.Policies = append(rows.Policies, policyrev.PolicyRow{ID: "control/app-field", Effect: "permit",
 				Text: `permit (principal in Person::"` + decisionOwner + `", action == Action::"app-field", resource == Credential::"` + decisionApp + `") when { context.decision == "automatic" };`})
-			found := fieldDifferences(rows)
-			if len(found) != tc.want || tc.want == 1 && (found[0].Before != automaticWord(false) || found[0].After != automaticWord(true)) {
+			found, _ := differences(rows)
+			if len(found) != tc.want || slices.ContainsFunc(found, func(d Difference) bool { return d.Before != automaticWord(false) || d.After != automaticWord(true) }) {
 				t.Fatalf("a planted field permit gave %+v, want %d difference(s)", found, tc.want)
 			}
 		})

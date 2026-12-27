@@ -193,12 +193,14 @@ func (s *Snapshot) Groups() []string     { return slices.Clone(s.groups) }
 func (s *Snapshot) Compiled() *Compiled  { return s.compiled }
 
 func (s *Snapshot) Withholds(r policy.Requester, name string) bool {
-	if len(r.Withheld) == 0 {
-		return false
-	}
-	source := s.credentialName(name)
+	return len(r.Withheld) > 0 && s.withholdsCredential(r, s.credentialName(name))
+}
+
+// withholdsCredential takes a credential's own name, as the resource of a request has it, and never
+// resolves it: a superseded credential's name is also a profile of the one that took its place.
+func (s *Snapshot) withholdsCredential(r policy.Requester, credential string) bool {
 	for _, withheld := range r.Withheld {
-		if s.credentialName(withheld) == source {
+		if s.credentialName(withheld) == credential {
 			return true
 		}
 	}
@@ -218,7 +220,7 @@ func (s *Snapshot) Decide(action policy.Action, name string, r policy.Requester,
 	if err != nil {
 		return policy.Decision{}, err
 	}
-	request.Withheld = s.Withholds(r, row.Name)
+	request.Withheld = s.withholdsCredential(r, row.Name)
 	a := s.compiled.Authorize(request)
 	if a.Err != nil {
 		return policy.Decision{}, a.Err

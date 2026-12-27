@@ -93,6 +93,41 @@ func TestSnapshotWithholdsEveryNameOfTheCredential(t *testing.T) {
 	}
 }
 
+// TestDecideWithholdsASupersededCredentialsOwnProfiles: github.a is superseded, so its name is now a
+// profile of github.b. Its own profile is withheld with itself, and not with github.b's names. The
+// github_app field asks for the credential github.a itself, whatever its name is a profile of.
+func TestDecideWithholdsASupersededCredentialsOwnProfiles(t *testing.T) {
+	const notWithheld = `", resource) when { context.decision == "automatic" && !context.withheld };`
+	rows := appRows(permit("use", `permit(principal, action == Action::"use`+notWithheld), permit("field", `permit(principal, action == Action::"app-field`+notWithheld))
+	rows.Profiles = append(rows.Profiles, policyrev.ProfileRow{Name: "github.a", Credential: "github.b"})
+	s, err := NewSnapshot(12, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		action               policy.Action
+		withheld, name, want string
+	}{
+		{policy.ActionUse, "github.a.read", "github.a.read", policy.Deny},
+		{policy.ActionUse, "github.a.read", "github.a", policy.Automatic},
+		{policy.ActionUse, "github.a", "github.a.read", policy.Automatic},
+		{policy.ActionUse, "github.a", "github.a", policy.Deny},
+		{policy.ActionUse, "github.b", "github.a.read", policy.Automatic},
+		{policy.ActionUse, "github.b", "github.a", policy.Deny},
+		{policy.ActionAppField, "github.a.read", "github.a", policy.Deny},
+		{policy.ActionAppField, "github.b", "github.a", policy.Automatic},
+	} {
+		r := policy.Requester{Holder: "workload", Withheld: []string{tc.withheld}}
+		d, err := s.Decide(tc.action, tc.name, r, policy.Lifetime{Seconds: 1}, policy.Target{}, false, nil)
+		if err != nil || d.Outcome != tc.want {
+			t.Errorf("withholding %s, %s of %s is %+v, %v; want %s", tc.withheld, tc.action, tc.name, d, err, tc.want)
+		}
+		if got := s.Withholds(r, tc.name); tc.action == policy.ActionUse && got != (tc.want == policy.Deny) {
+			t.Errorf("Withholds(%s, %s) = %v, which is not what Decide answers", tc.withheld, tc.name, got)
+		}
+	}
+}
+
 func TestApplicablePolicyErrorNeverPermits(t *testing.T) {
 	c := compiledFor(t, appRows(
 		permit("would-allow", `permit(principal, action == Action::"use", resource);`),
