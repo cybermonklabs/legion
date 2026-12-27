@@ -240,6 +240,36 @@ func TestARetryOfAMentionGoesOutInItsOwnMode(t *testing.T) {
 		rig.requireHanded(t, "after the resend of attempt 3", "1 steer", "2 steer", "3 btw")
 	})
 
+	t.Run("a Retry of a four-day-old mention goes out under its own key and does not end for its age", func(t *testing.T) {
+		t.Parallel()
+		rig := startMentionRetryRig(t)
+		comment := rig.mention(t)
+		const ended = "not sent: the relay could not send it within 72 hours of its write"
+		for _, aged := range []struct{ what, statement string }{
+			{"the comment", `update comments set created_at = created_at - interval '4 days' where id = $1`},
+			{"attempt 1, ended for its age", `
+				update comment_deliveries set created_at = created_at - interval '4 days', state = 'failed', error = '` + ended + `', envelope_id = null
+				where comment_id = $1`},
+			{"attempt 1's intent", `
+				update delivery_intents set created_at = created_at - interval '4 days', state = 'failed', last_error = '` + ended + `'
+				where post_kind = 'comment' and post_id = $1`},
+		} {
+			rig.exec(t, "age "+aged.what, aged.statement, comment)
+		}
+		rig.retry(t, comment, "steer", 2)
+		rig.requireAttempts(t, comment, "1 steer failed: "+ended, "2 steer sent")
+		rig.requireHanded(t, "after the Retry", "1 steer", "2 steer")
+		var key string
+		if err := rig.database.Pool.QueryRow(testwait.Context(t), `
+			select dedupe_id from delivery_intents where post_kind = 'comment' and post_id = $1 and attempt = 2
+		`, comment).Scan(&key); err != nil {
+			t.Fatalf("read the Retry's key: %v", err)
+		}
+		if want := comment + ":session:" + retriedSession + ":steer:2"; key != want {
+			t.Fatalf("the Retry went out under %q, want %q", key, want)
+		}
+	})
+
 	for _, owed := range []struct{ what, statement string }{
 		{"in back-off", `
 			update delivery_intents set state = 'pending', settled_at = null, attempt_count = 1, claimed_at = null,
