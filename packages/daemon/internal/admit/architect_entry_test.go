@@ -132,7 +132,7 @@ func TestAFirstAdmissionRaisesItsArchitectEntryAndCarriesItOnTheStart(t *testing
 	admission := newAdmission(t, 1, nil)
 
 	apply(t, pool, admission, "first", intake.DispatchIssue{Key: "LEGION-NEW", ResolvedRepo: "acme/widgets", Seq: 1,
-		Type: "issue.created", Status: "todo", Title: "new", Rank: "A", HandedOver: true}, admission.engine)
+		Type: "issue.created", Status: "todo", Title: "new", Rank: "A", HandedOver: true, Eligible: new(true)}, admission.engine)
 
 	start := assertArchitectEntry(t, pool, "LEGION-NEW", 1)
 	if want := architectStart(t, pool, admission, "LEGION-NEW", ""); start.Task != want {

@@ -249,7 +249,7 @@ func TestARootAdmittedAfterTheArchitectUpgradeIsOwedItsTask(t *testing.T) {
 	seedArchitectWakeRoot(t, pool, upgradedRoot(window, supervise.StateIdle))
 
 	apply(t, pool, admission, "admitted-after", intake.DispatchIssue{Key: fresh, ResolvedRepo: "acme/widgets", Seq: 1,
-		Type: "issue.created", Status: "todo", Title: "new", Rank: "B", HandedOver: true}, admission.engine)
+		Type: "issue.created", Status: "todo", Title: "new", Rank: "B", HandedOver: true, Eligible: new(true)}, admission.engine)
 
 	start := assertArchitectEntry(t, pool, fresh, 1)
 	if start.Task == "" {

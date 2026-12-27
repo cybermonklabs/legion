@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -40,7 +41,7 @@ func TestApplyFactAdmitsRootAndQueuesWhenFull(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
-	apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "Admission", Rank: "B", HandedOver: handed}, engineStub{})
+	apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "Admission", Rank: "B", HandedOver: handed, Eligible: new(true)}, engineStub{})
 	root := issue(t, pool, "LEGION-208")
 	if root.Phase != phase.Admitted || root.Status != "in_progress" || root.Tree != root.Key {
 		t.Fatalf("admitted root = %#v, want admitted root with truthful in_progress status and its own tree", root)
@@ -52,7 +53,7 @@ func TestApplyFactAdmitsRootAndQueuesWhenFull(t *testing.T) {
 			Task: architectStart(t, pool, admission, "LEGION-208", ""), Entry: 1}},
 	})
 
-	apply(t, pool, admission, "queued-todo", intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "Queued", Rank: "A", HandedOver: handed}, engineStub{})
+	apply(t, pool, admission, "queued-todo", intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "Queued", Rank: "A", HandedOver: handed, Eligible: new(true)}, engineStub{})
 	queued := issue(t, pool, "LEGION-209")
 	if queued.Status != "todo" || queued.Tree != queued.Key {
 		t.Fatalf("queued root = %#v, want slotless root with its observed todo status", queued)
@@ -74,9 +75,9 @@ func TestApplyFactPromotesWaitingRootsInKeyOrderWhateverTheirBoardRankWhenDispat
 	seedSlotted(t, pool, "LEGION-ACTIVE-2", "B")
 
 	for _, event := range []intake.DispatchIssue{
-		{Key: "LEGION-C", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "rank A", Rank: "A", HandedOver: handed},
-		{Key: "LEGION-A", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "rank C", Rank: "C", HandedOver: handed},
-		{Key: "LEGION-B", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "rank B", Rank: "B", HandedOver: handed},
+		{Key: "LEGION-C", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "rank A", Rank: "A", HandedOver: handed, Eligible: new(true)},
+		{Key: "LEGION-A", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "rank C", Rank: "C", HandedOver: handed, Eligible: new(true)},
+		{Key: "LEGION-B", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "rank B", Rank: "B", HandedOver: handed, Eligible: new(true)},
 	} {
 		apply(t, pool, admission, "arrive-"+event.Key, event, engineStub{})
 	}
@@ -104,8 +105,8 @@ func TestAnOperatorTreeHoldsOnlyItsOwnWorkflowRootsAdmission(t *testing.T) {
 	if _, err := pool.Exec(context.Background(), `insert into tree_lifecycles (project, tree, epoch, authority) values ('legion', 'LEGION-OPS', 1, 'operator')`); err != nil {
 		t.Fatal(err)
 	}
-	apply(t, pool, admission, "arrive-ops", intake.DispatchIssue{Key: "LEGION-OPS", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "held by the operator", Rank: "A", HandedOver: handed}, engineStub{})
-	apply(t, pool, admission, "arrive-b", intake.DispatchIssue{Key: "LEGION-B", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "rank B", Rank: "B", HandedOver: handed}, engineStub{})
+	apply(t, pool, admission, "arrive-ops", intake.DispatchIssue{Key: "LEGION-OPS", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "held by the operator", Rank: "A", HandedOver: handed, Eligible: new(true)}, engineStub{})
+	apply(t, pool, admission, "arrive-b", intake.DispatchIssue{Key: "LEGION-B", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "rank B", Rank: "B", HandedOver: handed, Eligible: new(true)}, engineStub{})
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-B", Index: 0, AdmittedAt: fixedNow}})
 	assertWaiting(t, pool, []string{"LEGION-OPS"})
 	if !strings.Contains(logged.String(), "admission waits for its tree's other authority") || !strings.Contains(logged.String(), "issue=LEGION-OPS") {
@@ -137,8 +138,8 @@ func TestApplyFactAdmitsOrphanAndLogsOnce(t *testing.T) {
 	var logs bytes.Buffer
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(&logs, nil)))
 
-	apply(t, pool, admission, "orphan-todo", intake.DispatchIssue{Key: "LEGION-ORPHAN", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "orphan", Parent: "LEGION-MISSING", Rank: "A", HandedOver: handed}, engineStub{})
-	apply(t, pool, admission, "top-todo", intake.DispatchIssue{Key: "LEGION-TOP", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "top of a tree of its own", Parent: "OTHR-7", Rank: "B", HandedOver: handed}, engineStub{})
+	apply(t, pool, admission, "orphan-todo", intake.DispatchIssue{Key: "LEGION-ORPHAN", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "orphan", Parent: "LEGION-MISSING", Rank: "A", HandedOver: handed, Eligible: new(true)}, engineStub{})
+	apply(t, pool, admission, "top-todo", intake.DispatchIssue{Key: "LEGION-TOP", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "top of a tree of its own", Parent: "OTHR-7", Rank: "B", HandedOver: handed, Eligible: new(true)}, engineStub{})
 	orphan := issue(t, pool, "LEGION-ORPHAN")
 	if orphan.Parent == nil || *orphan.Parent != "LEGION-MISSING" || orphan.Tree != orphan.Key {
 		t.Fatalf("orphan record = %#v, want root tree preserving missing parent", orphan)
@@ -1046,7 +1047,9 @@ func TestCapturedDispatchTodoEventAdmitsAndProjectsActiveSlot(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- consumers.Run(ctx, engineStub{}, admission) }()
+	go func() {
+		done <- consumers.Run(ctx, blockers.NewMirror(record.NewStore(), "CAPTURE"), engineStub{}, admission)
+	}()
 	t.Cleanup(func() {
 		cancel()
 		if err := testwait.Receive(t, "the consumers' Run to end", done); err != nil {
@@ -1058,9 +1061,9 @@ func TestCapturedDispatchTodoEventAdmitsAndProjectsActiveSlot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read captured Dispatch issue.updated event: %v", err)
 	}
-	labeled := strings.Replace(string(captured), `\"labels\":[]`, `\"labels\":[\"legion\"]`, 1)
+	labeled := strings.Replace(string(captured), `\"labels\":[]`, `\"labels\":[\"legion\"],\"eligible\":true`, 1)
 	if labeled == string(captured) {
-		t.Fatal("the captured event has no empty labels to hand the issue over with")
+		t.Fatal("the captured event has no empty labels to hand the issue over with, and with them the eligibility Dispatch's events carry now")
 	}
 	var envelope struct {
 		Payload string `json:"payload"`

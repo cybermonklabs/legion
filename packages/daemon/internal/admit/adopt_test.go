@@ -108,10 +108,10 @@ func TestAQueuedRootReparentedUnderALiveTreeJoinsItAndTakesNoTreeOfItsOwn(t *tes
 	const tree, child = "LEGION-168", "LEGION-214"
 	seedOpenTree(t, pool, tree)
 
-	apply(t, pool, admission, "queued", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: child, Rank: "B", HandedOver: handed}, admission.engine)
+	apply(t, pool, admission, "queued", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: child, Rank: "B", HandedOver: handed, Eligible: new(true)}, admission.engine)
 	assertWaiting(t, pool, []string{child})
 
-	apply(t, pool, admission, "reparented", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: tree, Rank: "B", HandedOver: handed}, admission.engine)
+	apply(t, pool, admission, "reparented", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: tree, Rank: "B", HandedOver: handed, Eligible: new(true)}, admission.engine)
 	if got := issue(t, pool, child); got.Parent == nil || *got.Parent != tree {
 		t.Fatalf("%s = %#v, want its parent recorded as %s", child, got, tree)
 	}
@@ -373,7 +373,7 @@ func TestAQueuedRootUnderAnUnreleasedChildOfALiveTreeTakesNoSlot(t *testing.T) {
 	seedOpenTree(t, pool, tree)
 
 	apply(t, pool, admission, "queued", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo",
-		Title: child, Parent: parent, Rank: "B", HandedOver: handed, Ancestry: []string{parent, tree}}, admission.engine)
+		Title: child, Parent: parent, Rank: "B", HandedOver: handed, Ancestry: []string{parent, tree}, Eligible: new(true)}, admission.engine)
 	if got := issue(t, pool, child); got.Tree != child || got.Status != "todo" || got.Parent == nil || *got.Parent != parent {
 		t.Fatalf("%s = %#v, want it recorded todo as a root of its own under %s", child, got, parent)
 	}
@@ -412,7 +412,7 @@ func TestAnAncestryHoldStandsWhileAQueuedRootOnItsChainIsAdoptedIntoTheLiveTree(
 
 	chain := []string{parent, ancestor, tree}
 	apply(t, pool, admission, "queued", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo",
-		Title: child, Parent: parent, Rank: "B", HandedOver: handed, Ancestry: chain}, admission.engine)
+		Title: child, Parent: parent, Rank: "B", HandedOver: handed, Ancestry: chain, Eligible: new(true)}, admission.engine)
 	if got := issue(t, pool, ancestor); got.Tree != tree {
 		t.Fatalf("%s = %#v, want it adopted into the tree of %s", ancestor, got, tree)
 	}
@@ -451,7 +451,7 @@ func TestARootHeldPastAParkedRootOnItsChainQueuesOnceTheTreeLingers(t *testing.T
 	putIssue(t, pool, recorded)
 
 	apply(t, pool, admission, "queued", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo",
-		Title: child, Parent: parent, Rank: "B", HandedOver: handed, Ancestry: []string{parent, parked, tree}}, admission.engine)
+		Title: child, Parent: parent, Rank: "B", HandedOver: handed, Ancestry: []string{parent, parked, tree}, Eligible: new(true)}, admission.engine)
 	applyFact(t, pool, admission, "tick", intake.ControllerTick{})
 	assertWaiting(t, pool, nil)
 	assertSlots(t, pool, []record.Slot{{Issue: tree, Index: 0, AdmittedAt: fixedNow}})
@@ -478,9 +478,9 @@ func TestAChildOfAnAncestryHeldRootWaitsWithIt(t *testing.T) {
 	seedOpenTree(t, pool, tree)
 
 	apply(t, pool, admission, "held", intake.DispatchIssue{Key: held, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo",
-		Title: held, Parent: parent, Rank: "B", HandedOver: handed, Ancestry: []string{parent, tree}}, admission.engine)
+		Title: held, Parent: parent, Rank: "B", HandedOver: handed, Ancestry: []string{parent, tree}, Eligible: new(true)}, admission.engine)
 	apply(t, pool, admission, "child", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo",
-		Title: child, Parent: held, Rank: "A", HandedOver: handed}, admission.engine)
+		Title: child, Parent: held, Rank: "A", HandedOver: handed, Eligible: new(true)}, admission.engine)
 	if got := issue(t, pool, child); got.Tree != held || got.Status != "todo" || got.Phase != phase.Admitted {
 		t.Fatalf("%s = %#v, want it recorded todo and admitted in the tree of %s", child, got, held)
 	}
