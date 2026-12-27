@@ -213,7 +213,9 @@ func TestTransferStateReadsEachStateAtTheLeader(t *testing.T) {
 			Subscribe: testnats.GrantRules{Allow: []string{nativeRemovalPrefix + ".>"}},
 		}})
 		client := nativeRemovalConnection(t, server.URL(), seed, nativeRemovalPrefix)
-		_, _, err := client.TransferState(testnats.Context(t), "ses_adapter")
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		_, _, err := client.TransferState(ctx, "ses_adapter")
 		require.ErrorIs(t, err, nats.ErrPermissionViolation)
 		require.NotErrorIs(t, err, envoybus.ErrTransferUnreadable)
 	})
