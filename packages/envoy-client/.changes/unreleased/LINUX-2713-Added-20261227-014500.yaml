@@ -12,12 +12,14 @@ body: |-
   reporting every file it could not read or parse. A refusal of the parse, a deadline already
   past, or less than 1 ms away, on a command line that parses, and the refusal of the flag on
   `dispatch result` for a project (`--project` or `--project-file`) come before anything is read.
-  A field that a file flag and another flag both set, and two flags that read stdin, are now
-  refused by the parse, before any file is read. Checks that need the call's own argument
-  check, such as `--quote` without `--artifact` and the refusals of `--idempotency-key`, still
-  run after the reads. The spelling still selects the route without `--deadline-at`: `--project`
-  uses the job's own bound, and `--project-file` uses the session's route. A passed deadline exits
-  4 (`DEADLINE_PASSED`), its dry run too; one more than 2147483647 ms away is a usage error.
+  A field that a file flag and another flag both set, and two flags whose own words on the
+  command line read stdin, are now refused by the parse, before any file is read; stdin named
+  only inside a `--path-file`'s text is found once that file is read. Checks that need the
+  call's own argument check, such as `--quote` without `--artifact` and the refusals of
+  `--idempotency-key`, still run after the reads. The spelling still selects the route without
+  `--deadline-at`: `--project` uses the job's own bound, and `--project-file` uses the session's
+  route. A passed deadline exits 4 (`DEADLINE_PASSED`), its dry run too; one more than 2147483647
+  ms away is a usage error.
   `dispatch comment` takes `--idempotency-key <key>`, sent as the write's `Idempotency-Key` on
   every attempt: while Dispatch keeps the key (24 h), the same request sent again under it, with a
   new `--deadline-at` where the first one passed, gets the first call's outcome and posts nothing
