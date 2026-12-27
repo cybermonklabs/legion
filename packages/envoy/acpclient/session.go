@@ -192,15 +192,14 @@ func (s *Session) Steer(ctx context.Context, blocks []acp.ContentBlock, meta map
 	switch result.Outcome {
 	case legionacp.OutcomeInjected:
 		return nil
+	case outcomeFailed:
+		return ErrSteerRefused
 	case legionacp.OutcomeStartedNewTurn:
-		// The message is in the conversation, in a turn of its own. This package always asks for
-		// promptRequired, so an agent that answers this ignored that: say so rather than let a
-		// caller believe the running turn has the message.
-		return fmt.Errorf("acpclient: the agent started a turn of its own for the steered message, having been asked for %s", legionacp.IdlePromptRequired)
+		return ErrSteerStartedTurn
 	case legionacp.OutcomePromptRequired:
 		return ErrIdle
 	default:
-		return fmt.Errorf("acpclient: the agent answered the steer %q, which is no outcome this package knows, so the message may be lost: %s", result.Outcome, raw)
+		return fmt.Errorf("%w: %q", ErrSteerUnknown, result.Outcome)
 	}
 }
 

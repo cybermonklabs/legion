@@ -11,6 +11,11 @@ import (
 
 // The errors this package names. Each one that an agent's answer caused wraps that answer's
 // *acp.RequestError, so errors.As reads the agent's own code, message and Data from it.
+//
+// Where the caller's own ctx ended as well, its cause is joined to the answer, so both read with
+// errors.Is. The agent's answer is the reason: a Resume that is both ErrNoSession and
+// context.Canceled was refused, and sending it again changes nothing. Read the named error
+// first, and the cancellation only where there is none.
 var (
 	// ErrBacklog ends the connection when the agent sends updates faster than Handler.Update
 	// takes them and the queue of backlogSize fills. No update is dropped without it.
@@ -27,7 +32,27 @@ var (
 	ErrIdle = errors.New("acpclient: no turn is running")
 	// ErrNoSteering answers Steer where the agent does not offer _session/steering.
 	ErrNoSteering = errors.New("acpclient: the agent does not offer steering")
+
+	// The three other answers a Steer can get. Each one is a different thing for the caller to
+	// do, so each has a name: a caller never reads them out of an error's words.
+	//
+	// ErrSteerRefused answers Steer where the agent says it did not take the message. Nothing
+	// went into the conversation, so sending the same blocks again is safe. codex-acp 2.18.0
+	// answers "failed" (src/AcpExtensions.ts).
+	ErrSteerRefused = errors.New("acpclient: the agent did not take the steered message")
+	// ErrSteerStartedTurn answers Steer where the agent put the message in a turn of its own
+	// rather than the running one, having been asked for promptRequired. The message is in the
+	// conversation: sending it again sends it twice.
+	ErrSteerStartedTurn = errors.New("acpclient: the agent started a turn of its own for the steered message")
+	// ErrSteerUnknown answers Steer where the agent's outcome is one this package does not know,
+	// so whether the message went into the conversation is unknown. A caller that sends it again
+	// may send it twice, and one that does not may lose it.
+	ErrSteerUnknown = errors.New("acpclient: the agent answered the steer with an outcome this package does not know")
 )
+
+// outcomeFailed is the steering outcome codex-acp 2.18.0 adds to the convention's three
+// (src/AcpExtensions.ts): the agent did not take the message.
+const outcomeFailed = "failed"
 
 // errConnEnded is Err's answer when the connection ended with no cause of its own.
 var errConnEnded = errors.New("acpclient: the agent's connection ended")

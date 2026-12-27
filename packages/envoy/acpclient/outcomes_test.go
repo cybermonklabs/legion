@@ -11,23 +11,22 @@ import (
 	"github.com/sjawhar/envoy/legionacp"
 )
 
-// Only an answer that says the agent took the message is a success. The outcomes come from the
-// steering convention (legionacp), and "failed" is what codex-acp 2.18.0 answers for a steer it
-// could not take.
+// Each answer a Steer can get is a different thing for the caller to do, so each has a name of
+// its own. "failed" is what codex-acp 2.18.0 answers for a steer it could not take; the other
+// three are the steering convention's.
 func TestSteerReadsEveryOutcome(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		answer  string
-		wantErr bool
-		idle    bool
+		name   string
+		answer string
+		want   error
 	}{
 		{name: "injected", answer: `{"outcome":"injected"}`},
-		{name: "promptRequired", answer: `{"outcome":"promptRequired","reason":"noRunningTurn"}`, wantErr: true, idle: true},
-		{name: "failed", answer: `{"outcome":"failed"}`, wantErr: true},
-		{name: "startedNewTurn", answer: `{"outcome":"startedNewTurn"}`, wantErr: true},
-		{name: "one this package does not know", answer: `{"outcome":"queuedForLater"}`, wantErr: true},
-		{name: "no outcome at all", answer: `{}`, wantErr: true},
+		{name: "promptRequired", answer: `{"outcome":"promptRequired","reason":"noRunningTurn"}`, want: ErrIdle},
+		{name: "failed", answer: `{"outcome":"failed"}`, want: ErrSteerRefused},
+		{name: "startedNewTurn", answer: `{"outcome":"startedNewTurn"}`, want: ErrSteerStartedTurn},
+		{name: "one this package does not know", answer: `{"outcome":"queuedForLater"}`, want: ErrSteerUnknown},
+		{name: "no outcome at all", answer: `{}`, want: ErrSteerUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -40,11 +39,20 @@ func TestSteerReadsEveryOutcome(t *testing.T) {
 			a.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":%s}`, string(*m.ID), tc.answer))
 
 			err := <-done
-			if (err != nil) != tc.wantErr {
-				t.Fatalf("Steer answered %q = %v, want an error: %t", tc.answer, err, tc.wantErr)
+			if tc.want == nil {
+				if err != nil {
+					t.Fatalf("Steer answered %q = %v, want it taken", tc.answer, err)
+				}
+				return
 			}
-			if errors.Is(err, ErrIdle) != tc.idle {
-				t.Fatalf("Steer answered %q = %v, want ErrIdle: %t", tc.answer, err, tc.idle)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("Steer answered %q = %v, want %v", tc.answer, err, tc.want)
+			}
+			// Each name is its own: no other answer may read as this one.
+			for _, other := range []error{ErrIdle, ErrSteerRefused, ErrSteerStartedTurn, ErrSteerUnknown} {
+				if other != tc.want && errors.Is(err, other) {
+					t.Errorf("Steer answered %q reads as %v as well as %v", tc.answer, other, tc.want)
+				}
 			}
 		})
 	}
