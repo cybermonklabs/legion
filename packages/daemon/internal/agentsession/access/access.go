@@ -83,6 +83,7 @@ func Relate(sid uuid.UUID, owner event.Actor, ancestors []uuid.UUID, operators [
 
 // Caller is the person or service a listener authenticates by token.
 type Caller struct {
-	Actor event.Actor
-	Token []byte
+	Actor    event.Actor
+	Token    []byte
+	ToolUser string
 }
