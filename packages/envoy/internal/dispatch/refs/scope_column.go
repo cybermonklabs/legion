@@ -157,6 +157,7 @@ func (scope loaderScopeAccess) commentWalk(start string, visible scopeVisibility
 	askDocumentVisible := visible.of("artifact", `(select scope_ask_document.ref_key from artifacts scope_ask_document where scope_ask_document.id = `+askScope+`)`)
 	anchorReadable := `exists (select 1 from artifacts scope_anchor where scope_anchor.id = ` + store.CastableUUID(`k.anchor->>'artifact_id'`) + `
 		and ` + visible.of("artifact", `scope_anchor.ref_key`) + ` and ` + scope.readable("artifact", `scope_anchor.id`) + `)`
+	askOnlySpec := `k.issue_key = c.issue_key and ks.id is not null and coalesce(` + askDocuments("k") + `) is null`
 	replyDocument := `coalesce(` + commentOwnScope + `, case when c.reply_to is null then cs.id end)`
 	replyDocumentVisible := visible.of("artifact", `(select scope_reply_document.ref_key from artifacts scope_reply_document
 		where scope_reply_document.id = `+replyDocument+`)`)
@@ -170,11 +171,12 @@ func (scope loaderScopeAccess) commentWalk(start string, visible scopeVisibility
 	joins := commentOwnScopeJoin + ` ` + commentSpecJoin + `
 		cross join lateral (select ` + commentOwnScopeOf(`null::uuid`) + ` as doc offset 0) scope_direct
 		cross join lateral (
-			select coalesce(scope_direct.doc, case when ` + askVisible + ` and ` + askReadable + ` then ` + askScope + ` end) as own_doc,
+			select coalesce(scope_direct.doc, case when (` + askVisible + ` and ` + askReadable + `) or (` + askOnlySpec + `) then ` + askScope + ` end) as own_doc,
 			       ` + reply + ` as reply_to, ` + scope.document(`cs.id`) + ` as spec_doc,
 			       scope_direct.doc is null and k.id is not null
 			         and (not ` + askVisible + ` or not ` + askReadable + ` and not ` + askDocumentVisible + `)
-			         and not (k.block_artifact_id is null and not ` + askVisible + ` and ` + anchorReadable + `) as blocked
+			         and not (k.block_artifact_id is null and not ` + askVisible + ` and ` + anchorReadable + `)
+			         and not (` + askOnlySpec + `) as blocked
 			offset 0
 		) scope_step
 		left join artifacts own on own.id = scope_step.own_doc and ` + scope.readable("artifact", `own.id`)
@@ -256,7 +258,9 @@ func loaderReplyBlockScopeColumn(column, seen string, viewer func() string) stri
 // Referenced by read supplies its existing viewer through nodeScopes and loaderScopeColumn: an
 // intermediate comment or ask that access hides adds nothing, and the source resolves from its
 // own remaining inputs, while a selected document that access refuses gives no document and never
-// a lower-precedence one. An author-visibility refusal of a selected document, or a selected
+// a lower-precedence one. A comment's ask the reader may not read, on the comment's own issue and
+// holding no block, valid anchor or owner, gives that issue's spec in the ask's place, and the
+// walk never passes it. An author-visibility refusal of a selected document, or a selected
 // document no row holds, also ends the resolution with no document.
 //
 // The column is named text_scope in the read's select list: unnamed, it would take the name of
