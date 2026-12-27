@@ -13,6 +13,9 @@ const (
 
 var StatusRowKinds = []StatusRowKind{OrdinaryStatusRow, PersonHandoverStatusRow, ReassertStatusRow, HandOverStatusRow, CloseStatusRow, NextChangeStatusRow}
 
+// StatusWrite is the payload of a status row. ObservedSeq is the Dispatch sequence a set-back
+// observed when it was queued; ApprovalSeq is the sequence of the person's approval that a person's
+// handover of a stopped root names, which the writer checks before it attributes the todo.
 type StatusWrite struct {
 	Kind            StatusRowKind `json:"kind"`
 	Status          string        `json:"status"`
@@ -22,6 +25,7 @@ type StatusWrite struct {
 	HandOverLinger  uint64        `json:"handOverLinger,omitempty"`
 	CloseGeneration uint64        `json:"closeGeneration,omitempty"`
 	ObservedSeq     int64         `json:"observedSeq,omitempty"`
+	ApprovalSeq     int64         `json:"approvalSeq,omitempty"`
 }
 
 func (StatusWrite) OutboxKind() OutboxKind { return OutboxKindDispatchStatus }

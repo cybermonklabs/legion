@@ -627,7 +627,7 @@ func TestAStoppedRootNeedsAnAuthorizedTodoEvenAfterSpecApproval(t *testing.T) {
 	applyFact(t, rig.pool, rig.admission, "approved", intake.DispatchArtifact{Key: ownerRoot, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved,
 		Version: 3, Mark: approval, Actor: alice, Issue: view})
 	wantWrite := record.PersonHandoverStatusWrite("todo", "backlog")
-	wantWrite.ObservedSeq = approval.Seq
+	wantWrite.ApprovalSeq = approval.Seq
 	var handover bool
 	for _, row := range effects(t, rig.pool) {
 		if write, ok := row.payload.(record.StatusWrite); ok && row.issue == ownerRoot {

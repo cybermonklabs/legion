@@ -703,8 +703,7 @@ func TestOnlyTheCurrentPrimarySpecApprovalAuthorizesADaemonTodo(t *testing.T) {
 						map[string]any{"key": key, "status": status, "changed": []string{"status"}}))
 				}
 			}
-			write := record.PersonHandoverStatusWrite("todo", "backlog")
-			write.ObservedSeq = 3
+			write := queuedHandover(t, pool, records, engine, key, spec, person)
 			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: board, log: quietLogger()}
 			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, key, write, time.Now()))
 			if err := runner.execute(ctx, row); err != nil {
@@ -726,6 +725,29 @@ func TestOnlyTheCurrentPrimarySpecApprovalAuthorizesADaemonTodo(t *testing.T) {
 			}
 		})
 	}
+}
+
+func queuedHandover(t *testing.T, pool *store.Pool, records record.Store, engine *workflow.Engine, key, spec, person string) record.StatusWrite {
+	t.Helper()
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutGate(ctx, tx, record.DesignGate{Issue: key, ArtifactID: spec, LatestVersion: 2, ApprovedVersion: new(1)})
+	}); err != nil {
+		t.Fatalf("put the design gate of %s: %v", key, err)
+	}
+	applyFact(t, pool, "dispatch", "approved", intake.DispatchArtifact{Key: key, ArtifactID: spec, Kind: intake.DispatchArtifactApproved, Version: 2,
+		Mark: record.EventMark{Seq: 3, At: time.Now()}, Actor: dispatch.Actor{Kind: "user", ID: person},
+		Issue: &dispatch.Issue{Key: key, Project: "LEGION", Title: key, Status: "backlog", Rank: "A", HandedOver: true,
+			Labels: []string{dispatch.LegionLabel}, PrimaryArtifactID: spec, LastSeq: 3}}, engine)
+	var payload []byte
+	if err := pool.QueryRow(t.Context(), `select payload from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
+		key, string(record.OutboxKindDispatchStatus), string(record.PersonHandoverStatusRow)).Scan(&payload); err != nil {
+		t.Fatalf("premise: the approval of %s's primary spec while its stop holds queued no person's handover: %v", key, err)
+	}
+	var write record.StatusWrite
+	if err := json.Unmarshal(payload, &write); err != nil {
+		t.Fatalf("decode the queued handover of %s: %v", key, err)
+	}
+	return write
 }
 
 func TestTheDaemonsReassertIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T) {

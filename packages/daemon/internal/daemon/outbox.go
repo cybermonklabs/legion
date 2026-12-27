@@ -1252,14 +1252,14 @@ func (r *outbox) ownWrite(ctx context.Context, row record.OutboxRow, read dispat
 
 func (r *outbox) patchStatus(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
 	person := ""
-	if payload.Kind == record.PersonHandoverStatusRow && payload.ObservedSeq > 0 {
+	if payload.Kind == record.PersonHandoverStatusRow && payload.ApprovalSeq > 0 {
 		var err error
-		person, err = r.handoverApprover(ctx, row, payload.ObservedSeq, read)
+		person, err = r.handoverApprover(ctx, row, payload.ApprovalSeq, read)
 		if err != nil {
 			return false, err
 		}
 		if person == "" {
-			r.log.Info("outbox: the approval no longer authorizes the handover", "row", row.ID, "issue", row.Issue, "approval", payload.ObservedSeq)
+			r.log.Info("outbox: the approval no longer authorizes the handover", "row", row.ID, "issue", row.Issue, "approval", payload.ApprovalSeq)
 			return false, nil
 		}
 	}
