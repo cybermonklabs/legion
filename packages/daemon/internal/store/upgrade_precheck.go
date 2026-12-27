@@ -103,6 +103,16 @@ func UpgradeCheckVersions(check string) []int64 {
 
 // PrecheckUpgrade runs the four checks in order against what q reads. The CLI calls it in one
 // REPEATABLE READ READ ONLY transaction; the boot calls it the same way through the daemon's pool.
+//
+// A class of the suspension check reads only while its own migration is pending, and each
+// relation and column it names is either needed or guarded. A needed one is anything whose
+// absence leaves the class unable to say what the store holds, including a column that only
+// narrows which rows it counts: the check is then unknown with the schema code, which stops the
+// upgrade. A guarded one is a column or relation whose absence means a migration of this upgrade
+// has already taken every row the class could count, so the class counts nothing and is not
+// listed. A column that only narrows the class would, under guarded, turn "the store cannot say"
+// into "there is nothing to lose", so a class takes guarded only with a test that its rows are
+// gone once the column is.
 func PrecheckUpgrade(ctx context.Context, q UpgradePrecheckReader, project string) UpgradePrecheck {
 	applied, recorded, err := appliedVersions(ctx, q)
 	switch {

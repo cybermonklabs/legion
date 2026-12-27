@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -45,6 +46,14 @@ func pauseSeed(id int, issue string) []string {
 			values (%d, '%s', '%s', '%s', 'implementer', now())`, id, precheckProject, claimOf(issue), issue),
 	}
 }
+
+const joinWaitReadback = `select coalesce((select state || ' ' || step_wait from plan_tasks where issue = '` +
+	classIssue + `'), '-') || ' + ' ||
+	(select count(*)::text from outbox where issue = '` + classIssue + `' and kind = 'issue_branch')`
+
+const openPauseReadback = `select (select count(*)::text from project_pauses where ended_at is null) || ' ' ||
+	(select (position('role = ''controller''' in pg_get_constraintdef(oid)) > 0)::text
+		from pg_constraint where conname = 'project_pause_stops_issue_check')`
 
 type upgradeClassCase struct {
 	version       int64
@@ -156,10 +165,13 @@ func TestEachClassCountsTheRowsItsMigrationRewrites(t *testing.T) {
 // its own count. The control is one issue in each status of record.OutOfWorkflowStatuses.
 func TestARefusingClassOnlyReportsAnIssueOutOfTheWorkflow(t *testing.T) {
 	t.Parallel()
+	ran := 0
 	for name, tc := range upgradeClassCases() {
 		if !tc.refuses {
 			continue
 		}
+		ran++
+
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			st := classStore(t)
@@ -186,6 +198,204 @@ func TestARefusingClassOnlyReportsAnIssueOutOfTheWorkflow(t *testing.T) {
 			}
 		})
 	}
+	if refusing := refusingClasses(); ran != len(refusing) {
+		t.Fatalf("%d cases refuse; the precheck refuses on %v", ran, refusing)
+	}
+}
+
+func refusingClasses() []string {
+	var named []string
+	for _, class := range upgradeClasses {
+		if class.refuses {
+			named = append(named, class.name)
+		}
+	}
+	slices.Sort(named)
+	return named
+}
+
+func classNamed(t *testing.T, name string) upgradeClass {
+	t.Helper()
+	at := slices.IndexFunc(upgradeClasses, func(class upgradeClass) bool { return class.name == name })
+	if at < 0 {
+		t.Fatalf("the precheck reads no class named %s", name)
+	}
+	return upgradeClasses[at]
+}
+
+func classCoverage(cases map[string]upgradeClassCase, classes []upgradeClass) (missing, extra []string) {
+	named := map[string]bool{}
+	for _, class := range classes {
+		named[class.name] = true
+		if _, covered := cases[class.name]; !covered {
+			missing = append(missing, class.name)
+		}
+	}
+	for name := range cases {
+		if !named[name] {
+			extra = append(extra, name)
+		}
+	}
+	slices.Sort(missing)
+	slices.Sort(extra)
+	return missing, extra
+}
+
+// Every class the precheck reads has a case of its own here, every case names a class it reads,
+// and each case agrees with its class about the migration and about refusing. The control is the
+// same comparison over a map with one case dropped and one case invented.
+func TestEveryClassThePrecheckReadsHasItsOwnCase(t *testing.T) {
+	t.Parallel()
+	cases := upgradeClassCases()
+	if missing, extra := classCoverage(cases, upgradeClasses); len(missing)+len(extra) != 0 {
+		t.Fatalf("the classes %v have no case, and the cases %v name no class the precheck reads", missing, extra)
+	}
+	for _, class := range upgradeClasses {
+		tc := cases[class.name]
+		if tc.version != class.version || tc.refuses != class.refuses {
+			t.Fatalf("the case of %s names migration %d and refuses %t; its class names %d and %t",
+				class.name, tc.version, tc.refuses, class.version, class.refuses)
+		}
+	}
+
+	dropped := upgradeClasses[0].name
+	doctored := map[string]upgradeClassCase{"no class of the precheck": {}}
+	for name, tc := range cases {
+		if name != dropped {
+			doctored[name] = tc
+		}
+	}
+	missing, extra := classCoverage(doctored, upgradeClasses)
+	if !slices.Equal(missing, []string{dropped}) || !slices.Equal(extra, []string{"no class of the precheck"}) {
+		t.Fatalf("over a map with %s dropped and one case invented the comparison reports %v and %v; want each named once",
+			dropped, missing, extra)
+	}
+}
+
+type guardedVacuityCase struct {
+	erasedBy  int64
+	remainder string
+}
+
+func guardedVacuityCases() map[string]guardedVacuityCase {
+	return map[string]guardedVacuityCase{
+		"claim.retired.stop_marked": {
+			erasedBy:  versionClaimsOver,
+			remainder: `select count(*)::text from claims where state = 'retired'`,
+		},
+		"claim.retired.start_outlived": {
+			erasedBy: versionClaimsOver,
+			remainder: `select count(*)::text from outbox o
+				join claims c on c.issue = o.issue and c.role = o.payload->>'role'
+				where o.kind = 'supervise' and o.payload->>'op' = 'start' and c.state = 'retired'`,
+		},
+		"claim.suspended.kept_phase_task": {
+			erasedBy: versionClaimSuspensionRemoved,
+			remainder: `select count(*)::text from claims c join pending_task_deliveries d on d.claim_token = c.token
+				where c.state = 'suspended' and d.phase <> ''`,
+		},
+	}
+}
+
+func countClassRows(t *testing.T, st *Store, class upgradeClass) upgradeClassRows {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatalf("begin a read of %s: %v", class.name, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	counted, err := countUpgradeClass(ctx, tx, class)
+	if err != nil {
+		t.Fatalf("count %s: %v", class.name, err)
+	}
+	return counted
+}
+
+func rowsLeftWhereTheGuardedColumnsWent(t *testing.T, class upgradeClass, tc guardedVacuityCase, seed []string) string {
+	t.Helper()
+	st := classStore(t)
+	execAll(t, st, seed...)
+	if counted := countClassRows(t, st, class); counted.inWorkflow == 0 {
+		t.Fatalf("%s counts no row of its own fixture while its guarded columns are there", class.name)
+	}
+	if _, err := st.migrate(t.Context(), migrationsThrough(t, int(tc.erasedBy))); err != nil {
+		t.Fatalf("migrate through %d: %v", tc.erasedBy, err)
+	}
+	for _, guarded := range class.guarded {
+		relation, column, _ := strings.Cut(guarded, ".")
+		got := rowsAsText(t, st, `select count(*)::text from information_schema.columns
+			where table_schema = current_schema() and table_name = $1 and column_name = $2`, relation, column)
+		if !slices.Equal(got, []string{"0"}) {
+			t.Fatalf("%s still holds %s after migration %d, so this case reads no guarded column at all",
+				class.name, guarded, tc.erasedBy)
+		}
+	}
+	left := rowsAsText(t, st, tc.remainder)
+	if len(left) != 1 {
+		t.Fatalf("the rows left of %s read %v; want one count", class.name, left)
+	}
+	return left[0]
+}
+
+// A guarded column is one whose absence means the upgrade has already taken every row its class
+// could count, so the class may count nothing without saying it cannot tell. Each refusing class
+// that guards a column proves it over its own fixture: once the real migrations have dropped the
+// column, no row the class describes is left. The control is a planted class that guards a column
+// which only narrows what it counts, and whose rows the same migrations keep.
+func TestAGuardedColumnGoesWithEveryRowItsClassCounts(t *testing.T) {
+	t.Parallel()
+	cases := guardedVacuityCases()
+	var guarded []string
+	for _, class := range upgradeClasses {
+		if class.refuses && len(class.guarded) > 0 {
+			guarded = append(guarded, class.name)
+		}
+	}
+	slices.Sort(guarded)
+	covered := make([]string, 0, len(cases))
+	for name := range cases {
+		covered = append(covered, name)
+	}
+	slices.Sort(covered)
+	if !slices.Equal(covered, guarded) {
+		t.Fatalf("this test covers %v; the refusing classes that guard a column are %v", covered, guarded)
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			class := classNamed(t, name)
+			seed := upgradeClassCases()[name].seed(classIssue, "in_progress", 0)
+			if left := rowsLeftWhereTheGuardedColumnsWent(t, class, tc, seed); left != "0" {
+				t.Fatalf("%s leaves %s row(s) its predicate describes once %v went; a guarded column may not narrow a class",
+					name, left, class.guarded)
+			}
+		})
+	}
+
+	t.Run("control: a guarded column that only narrows its class", func(t *testing.T) {
+		t.Parallel()
+		planted := upgradeClass{
+			version: versionStopRuleMarksRemoved,
+			name:    "a planted class of a narrowing mark",
+			refuses: true,
+			reads:   []string{"outbox"},
+			needs:   []string{"outbox.kind", "outbox.payload", "outbox.issue"},
+			guarded: []string{"outbox.write_mark"},
+			rows: `select o.issue from outbox o
+				where o.kind = 'supervise' and o.payload->>'op' = 'start' and o.write_mark > 0`,
+		}
+		tc := guardedVacuityCase{
+			erasedBy:  versionClaimsOver,
+			remainder: `select count(*)::text from outbox where kind = 'supervise' and payload->>'op' = 'start'`,
+		}
+		seed := upgradeClassCases()["claim.retired.start_outlived"].seed(classIssue, "in_progress", 0)
+		if left := rowsLeftWhereTheGuardedColumnsWent(t, planted, tc, seed); left == "0" {
+			t.Fatalf("the planted class leaves no row once %v went, so this test cannot tell a narrowing column from a lossy one",
+				planted.guarded)
+		}
+	})
 }
 
 // A statement an earlier check or class cannot run leaves every later read its own answer: each
@@ -285,14 +495,15 @@ func upgradeClassCases() map[string]upgradeClassCase {
 		"task.join_wait": {
 			version: versionTaskWritesRemoved,
 			seed: func(issue, status string, _ int) []string {
-				return append([]string{issueRow(issue, status, "implementing", "", "")},
-					taskSeed(issue, "a", "running", "join", "merge")...)
+				return append(append([]string{issueRow(issue, status, "implementing", "", "")},
+					taskSeed(issue, "a", "running", "join", "merge")...),
+					outboxSeed("issue_branch", issue, `{"generation":1}`))
 			},
 			quiet: append([]string{issueRow(classQuiet, "in_progress", "implementing", "", "")},
 				taskSeed(classQuiet, "a", "running", "agent", "merge")...),
-			before:     `select state || ' ' || step_wait from plan_tasks where issue = '` + classIssue + `'`,
-			after:      `select state || ' ' || step_wait from plan_tasks where issue = '` + classIssue + `'`,
-			wantBefore: []string{"running join"}, wantAfter: []string{"running join"},
+			before:     joinWaitReadback,
+			after:      joinWaitReadback,
+			wantBefore: []string{"running join + 1"}, wantAfter: []string{"running join + 0"},
 		},
 		"task.branch_prep": {
 			version: versionTaskPreparationRemoved,
@@ -589,9 +800,9 @@ func upgradeClassCases() map[string]upgradeClassCase {
 					fmt.Sprintf(`insert into project_pauses (id, project, began_at, by_kind, reason)
 						values (%d, '%s', now(), 'operator', 'a fixture pause')`, n+1, precheckProject)}
 			},
-			before:     `select count(*)::text from project_pauses where ended_at is null`,
-			after:      `select count(*)::text from project_pauses where ended_at is null`,
-			wantBefore: []string{"1"}, wantAfter: []string{"1"},
+			before:     openPauseReadback,
+			after:      openPauseReadback,
+			wantBefore: []string{"1 false"}, wantAfter: []string{"1 true"},
 		},
 		"pause.owed_stop": {
 			version: versionPauseStopsOfTheController,
