@@ -51,6 +51,7 @@ go_library(
         "reply_hold.go",
         "responsetimer.go",
         "routed_subscription.go",
+        "says_of.go",
         "server_info.go",
         "serverwrite.go",
         "snapshot.go",

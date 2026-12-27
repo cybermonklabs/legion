@@ -3,6 +3,9 @@
 package scan_test
 
 import (
+	"fmt"
+	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -125,6 +128,7 @@ func startAbsence(t *testing.T, prefix string, start time.Time, rec func(*marksW
 func startAbsenceWith(t *testing.T, prefix string, start time.Time, rec func(*marksWorld, time.Time) native.MarkRecord, loop *scan.MarksLoopConfig, bindings ...uint64) *absenceWorld {
 	t.Helper()
 	w := startMarksWorld(t, fanouttest.Options{})
+	w.limitAbsence(t)
 	a := &absenceWorld{marksWorld: w, fake: clocktest.New(start), sid: w.sessionIn(t, prefix, 0)}
 	planted := rec(w, a.fake.Now())
 	w.plantRecord(t, a.sid, planted)
@@ -150,6 +154,44 @@ func startAbsenceWith(t *testing.T, prefix string, start time.Time, rec func(*ma
 		a.ctxs = append(a.ctxs, c)
 	}
 	return a
+}
+
+// absenceLimit bounds each case of the absence check's tests, each of which ends within half a minute.
+const absenceLimit = 5 * time.Minute
+
+// limitAbsence fails t once it has run for absenceLimit: it names, on stderr at once since a test's own
+// log waits for its end, what each goroutine of t's test waits in and what each server holds of every
+// stream and consumer, then closes the operators' connections, so a request of theirs that got no
+// answer ends as well.
+func (w *marksWorld) limitAbsence(t *testing.T) {
+	t.Helper()
+	test, _, _ := strings.Cut(t.Name(), "/")
+	ended, reported := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(reported)
+		select {
+		case <-ended:
+			return
+		case <-time.After(absenceLimit):
+		}
+		stacks := make([]byte, 16<<20)
+		var waits []string
+		for _, stack := range strings.Split(string(stacks[:runtime.Stack(stacks, true)]), "\n\n") {
+			if strings.Contains(stack, "."+test) {
+				waits = append(waits, stack)
+			}
+		}
+		report := fmt.Sprintf("%s has run for %s; its test waits in:\n%s\nthe servers say:\n%s", t.Name(), absenceLimit, strings.Join(waits, "\n\n"), w.rig.SaysOf("", ""))
+		_, _ = os.Stderr.WriteString(report + "\n")
+		t.Error(report)
+		for _, account := range nativeaccounts.StoreAccounts {
+			w.ops.AccountConn(account).Close()
+		}
+	}()
+	t.Cleanup(func() {
+		close(ended)
+		<-reported
+	})
 }
 
 // advance moves the owner's clock by d in steps of step, giving the owner a check after each.
@@ -294,6 +336,7 @@ func TestAnAbsenceCheckReadsTheAuthorityBeforeReleasingAMarkedContext(t *testing
 		// nothing, and owner B, on a clock that starts at the wall clock, releases the context from
 		// the end applied a day before; a presence the server then stores is the later.
 		w := startMarksWorld(t, fanouttest.Options{})
+		w.limitAbsence(t)
 		sid := w.sessionIn(t, "ses_present", 0)
 		start := time.Now()
 		planted := w.standingOf(2, w.endB(1, start.Add(-24*time.Hour)))
