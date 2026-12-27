@@ -79,8 +79,10 @@ CONTAINER_PARTS = {
         "TestAStageEndedWithNoExitCodeEndsItsVisit",
         "TestAStepRunAndItsOverlappingLaunchAreOneVisit",
     ],
-    "telemetry_containers_check_attempts_test": [
+    "telemetry_containers_check_attempt_request_test": [
         "TestACheckAttemptCarriesItsRequestAttemptAndRan",
+    ],
+    "telemetry_containers_check_attempts_test": [
         "TestEveryCheckRunHasItsStageRecord",
     ],
     "telemetry_containers_check_attempts_timeline_test": [
@@ -339,6 +341,7 @@ _PART_BUDGETS = {
     "telemetry_containers_8_test": ("small", 60),
     "telemetry_containers_blocked_by_edges_test": ("small", 60),
     "telemetry_containers_blocker_waits_test": ("small", 60),
+    "telemetry_containers_check_attempt_request_test": ("small", 60),
     "telemetry_containers_check_attempts_timeline_test": ("small", 60),
     "telemetry_containers_check_private_project_test": ("small", 60),
     "telemetry_containers_check_private_result_intervals_test": ("small", 60),
@@ -406,6 +409,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_9_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_blocked_by_edges_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_blocker_waits_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_check_attempt_request_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_attempts_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_attempts_timeline_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_private_project_test": _EXPANDED_MIGRATED_CLICKHOUSE,
