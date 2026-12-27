@@ -29,8 +29,8 @@ const (
 	// sweep in a little over an hour for as long as the back-fills land (indexKey).
 	Lookback = maxBackoff + 3*Interval
 
-	Retention       = retention
-	retention       = 72 * time.Hour
+	// Retention is how long the sweep's bucket keeps a record.
+	Retention       = 72 * time.Hour
 	cursorOverlap   = 2 * time.Minute
 	firstBackoff    = 2 * time.Minute
 	maxBackoff      = time.Hour
@@ -233,7 +233,7 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 	}
 	run := s.newRun(ctx, opts)
 	now := run.now
-	floor := now.Add(-retention)
+	floor := now.Add(-Retention)
 	var cursorRevision uint64
 	olderBuild := false
 	var head segment
@@ -255,7 +255,7 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 		}
 		bound := floor
 		if held.held() {
-			bound = later(held.At.Add(-cursorOverlap), now.Add(-retention))
+			bound = later(held.At.Add(-cursorOverlap), now.Add(-Retention))
 		}
 		head = run.resume(held, bound)
 		if revision != 0 && !held.held() && floor.Before(now.Add(-Lookback)) {
@@ -414,7 +414,7 @@ func (s *Sweeper) decide(ctx context.Context, delivery deliveryCandidate, delive
 		}
 		return decision, false, nil
 	}
-	if !s.now().Before(first.Add(retention)) {
+	if !s.now().Before(first.Add(Retention)) {
 		decision.Outcome = Expired
 		if !dryRun {
 			next := current
@@ -471,7 +471,7 @@ func (s *Sweeper) decide(ctx context.Context, delivery deliveryCandidate, delive
 	answered.LastAttemptAt = claim.ClaimedAt
 	answered.NextAttemptAt = claim.ClaimedAt.Add(duty.LeasePeriod(backoff(requests + 1)))
 	if delivery.priority() {
-		deadline := first.Add(retention - Interval)
+		deadline := first.Add(Retention - Interval)
 		if deadline.Before(answered.NextAttemptAt) {
 			answered.NextAttemptAt = later(deadline, s.now())
 		}

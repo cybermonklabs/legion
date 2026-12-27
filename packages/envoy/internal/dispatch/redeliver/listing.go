@@ -213,7 +213,7 @@ func (r *sweepRun) resume(held listingProgress, headBound time.Time) segment {
 		if len(held.Owed) > 1 {
 			r.newer = held.Owed[0]
 		}
-		floor := r.now.Add(-retention)
+		floor := r.now.Add(-Retention)
 		for _, owed := range held.Owed {
 			bound := later(owed.Bound, floor)
 			if bound.Before(r.report.Since) {
@@ -225,7 +225,7 @@ func (r *sweepRun) resume(held listingProgress, headBound time.Time) segment {
 }
 
 func (r *sweepRun) readListing(head segment) (limited bool, err error) {
-	floor := r.now.Add(-retention)
+	floor := r.now.Add(-Retention)
 	older := segment{owed: &r.older, bound: later(r.older.Bound, floor)}
 	newer := segment{owed: &r.newer, bound: later(r.newer.Bound, floor)}
 	order := [3]segment{head, newer, older}
@@ -423,7 +423,7 @@ func (r *sweepRun) discover(delivery deliveryCandidate, delivered bool) (left bo
 			r.report.Complete = false
 		}
 	}
-	r.enqueue(delivery, !current.closed() && !live && !r.now.Before(current.NextAttemptAt) && r.now.Before(delivery.first.Add(retention)))
+	r.enqueue(delivery, !current.closed() && !live && !r.now.Before(current.NextAttemptAt) && r.now.Before(delivery.first.Add(Retention)))
 	return left, nil
 }
 
@@ -470,7 +470,7 @@ func (r *sweepRun) requestDue(unlisted []openRecord) (limited bool, err error) {
 		}, false)
 	}
 	now := r.s.now()
-	expired := func(d deliveryCandidate) bool { return !now.Before(d.first.Add(retention)) }
+	expired := func(d deliveryCandidate) bool { return !now.Before(d.first.Add(Retention)) }
 	slices.SortStableFunc(r.queue, func(a, b deliveryCandidate) int {
 		if ea, eb := expired(a), expired(b); ea != eb {
 			if ea {

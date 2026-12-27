@@ -47,7 +47,7 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 	}
 	rawStream := r.RawStream
 	if rawStream == "" {
-		rawStream = envoybus.Stream
+		rawStream = envoybus.Stream // Decode accepts the legacy receipt only on this transport.
 	}
 	tag, err := tx.Exec(ctx, `insert into ci_receipt_debts
 		(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq,

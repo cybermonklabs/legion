@@ -53,7 +53,7 @@ func TestThePackageHandsOutNoRawHandle(t *testing.T) {
 		"Publisher.FirstStoredAfter", "Publisher.NextStoredKeptRole", "Publisher.NotificationSequenceMissing", "Publisher.NotificationStreamInfo",
 		"Publisher.NotificationStreamProgress", "Publisher.OpenRedeliveryState", "Publisher.ReadKeptRoleCursor", "Publisher.RoleReads",
 		"Publisher.StreamExists", "Publisher.StreamID", "Publisher.WatchCIRecords",
-		"PublisherClocks", "PublisherClocks.Acknowledgement", "PublisherClocks.Window",
+		"PublisherClocks", "PublisherClocks.Acknowledgement", "PublisherClocks.KeepPeriod", "PublisherClocks.Window",
 		"RedeliveryEntry", "RedeliveryEntry.Key", "RedeliveryEntry.Revision", "RedeliveryEntry.Value",
 		"RedeliveryState", "RedeliveryState.Create", "RedeliveryState.Delete", "RedeliveryState.Get", "RedeliveryState.Put",
 		"RedeliveryState.ScanPending", "RedeliveryState.ScanRecords", "RedeliveryState.Update",

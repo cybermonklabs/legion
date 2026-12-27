@@ -72,7 +72,9 @@ const (
 	pullRetryMax   = 5 * time.Second
 )
 
-// RunnerConsumerEvent is a started, finished or unavailable runner event.
+// RunnerConsumerEvent is one of the runner's run events: started, finished or unavailable. Test
+// output reaches its readers through Bazel's Build Event Protocol upload, so the durable reads no
+// runner-results.yaml workflow envelope and no published event.
 type RunnerConsumerEvent struct {
 	Envelope listenerwire.Envelope
 	Runner   *runner.Event

@@ -30,7 +30,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		slog.Info("dispatch: NATS publisher disabled")
 	} else {
 		var err error
-		natsClient, err = envoybus.ConnectPublisher("dispatch", envoyConfig.Envoy.NatsURLs, env.lookup, boot.NATSInboxPrefix, envoybus.PublisherClocks{})
+		natsClient, err = envoybus.ConnectPublisher("dispatch", envoyConfig.Envoy.NatsURLs, env.lookup, boot.NATSInboxPrefix, envoybus.PublisherClocks{KeepPeriod: boot.StreamKeepPeriod})
 		if err != nil {
 			slog.Error("dispatch: connect NATS", "error", err)
 			state.exitBoot()

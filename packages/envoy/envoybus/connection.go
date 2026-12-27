@@ -13,11 +13,14 @@ type Publisher struct {
 	client *bus.Client
 }
 
-// PublisherClocks sets the clocks of a publication window and of its acknowledgements. A nil
-// clock keeps the wall clock.
+// PublisherClocks sets the clocks of a publication window and of its acknowledgements, and the
+// period of a stream keeper. A nil clock keeps the wall clock, and a zero KeepPeriod the default.
+// No Publisher owns the notification stream, so none runs a keeper; a test sets a short KeepPeriod
+// so that a connection that came to own the stream shows it at once.
 type PublisherClocks struct {
 	Window          clock.Clock
 	Acknowledgement clock.Clock
+	KeepPeriod      time.Duration
 }
 
 // ConnectPublisher opens a server's connection in the background using the credentials in
@@ -31,6 +34,9 @@ func ConnectPublisher(name string, urls []string, environment func(string) (stri
 	}
 	if clocks.Acknowledgement != nil {
 		options = append(options, bus.WithPublishAcknowledgementClock(clocks.Acknowledgement))
+	}
+	if clocks.KeepPeriod > 0 {
+		options = append(options, bus.WithKeepInterval(clocks.KeepPeriod))
 	}
 	return connectPublisher(urls, options...)
 }
