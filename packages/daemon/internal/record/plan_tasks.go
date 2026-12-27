@@ -11,8 +11,58 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
+
+// OtherPlanPullRequestHolder returns the first proposed task whose pull request is already named
+// by another issue of the daemon's project. Historical generations and tasks that left the
+// workflow do not hold it. A plan waiting at generation zero holds it until the issue takes a plan.
+// The caller holds the fact lock through this read and the plan write.
+func OtherPlanPullRequestHolder(ctx context.Context, tx pgx.Tx, project, issue string, tasks []plan.Task, renames ghrepo.Renames) (int, string, error) {
+	var positions []int32
+	var numbers []int64
+	var repos, aliases []string
+	for index, task := range tasks {
+		pull := task.PullRequest
+		if pull.IsZero() {
+			continue
+		}
+		repo := pull.Repo.String()
+		alias, _ := renames.Partner(repo)
+		positions = append(positions, int32(index))
+		numbers = append(numbers, pull.Number)
+		repos = append(repos, strings.ToLower(repo))
+		aliases = append(aliases, strings.ToLower(alias.StringOrEmpty()))
+	}
+	if len(positions) == 0 {
+		return 0, "", nil
+	}
+
+	var position int32
+	var holderIssue, holderTask string
+	err := tx.QueryRow(ctx, `
+		select wanted.position, t.issue, t.task
+		from unnest($3::int[], $4::bigint[], $5::text[], $6::text[]) wanted(position, number, repo, alias)
+		join plan_tasks t on t.work_number = wanted.number and lower(t.work_repo) in (wanted.repo, wanted.alias)
+		left join issues i on i.key = t.issue
+		where t.issue <> $2 and t.state <> 'left' and (
+			(i.project = $1 and i.phase <> 'done' and (
+				t.generation = i.generation or (t.generation = 0 and not exists (
+					select 1 from issue_plans p where p.issue = i.key and p.generation = i.generation
+				))
+			)) or (i.key is null and t.generation = 0 and starts_with(t.issue, $1 || '-'))
+		)
+		order by wanted.position, t.issue, t.task
+		limit 1`, project, issue, positions, numbers, repos, aliases).Scan(&position, &holderIssue, &holderTask)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, "", nil
+	}
+	if err != nil {
+		return 0, "", fmt.Errorf("read other tasks binding pull requests for %s: %w", issue, err)
+	}
+	return int(position), holderIssue + "/" + holderTask, nil
+}
 
 // AssignTaskBranch gives task of the plan of issue at generation its GitHub branch and answers it:
 // the branch its row holds already, else the first name the generation has not given, in this

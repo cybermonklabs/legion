@@ -159,6 +159,97 @@ func architectOf(t *testing.T) claim.Token {
 	return claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
 }
 
+func TestPlanGivenRefusesPullRequestBoundToAnotherIssue(t *testing.T) {
+	t.Parallel()
+	const pull = "SJAWHAR/Legion#84"
+	for _, waiting := range []bool{false, true} {
+		name := "recorded_issue"
+		if waiting {
+			name = "plan_waiting_for_issue"
+		}
+		t.Run(name, func(t *testing.T) {
+			result, chosen := givePlanAcrossIssues(t, pull, waiting, nil)
+			if result.Refusal == nil || result.Refusal.Code != "PLAN_REFUSED" || !result.Unspent ||
+				!slices.ContainsFunc(result.Refusal.Reasons, func(reason plan.Refusal) bool {
+					return reason.Task == "incoming" && strings.Contains(reason.Reason, pull) &&
+						strings.Contains(reason.Reason, "LEGION-208/holder")
+				}) || chosen != nil {
+				t.Fatalf("second issue's plan for %s: refusal=%+v, unspent=%v, stored plan=%v; want refusal naming LEGION-208/holder and no plan stored",
+					pull, result.Refusal, result.Unspent, chosen != nil)
+			}
+		})
+	}
+}
+
+func TestPlanGivenTakesPullRequestWithoutAnotherLiveHolder(t *testing.T) {
+	t.Parallel()
+	const pull = "sjawhar/legion#85"
+	controls := []struct {
+		name   string
+		pull   string
+		change string
+	}{
+		{name: "different pull request", pull: pull},
+		{name: "finished issue", pull: "sjawhar/legion#84", change: "update issues set phase = 'done' where key = $1"},
+		{name: "earlier generation", pull: "sjawhar/legion#84", change: "update issues set generation = generation + 1 where key = $1"},
+		{name: "removed task", pull: "sjawhar/legion#84", change: "delete from plan_tasks where issue = $1"},
+	}
+	for _, control := range controls {
+		t.Run(control.name, func(t *testing.T) {
+			var changed func(pgx.Tx, string) error
+			if control.change != "" {
+				changed = func(tx pgx.Tx, issue string) error {
+					_, err := tx.Exec(t.Context(), control.change, issue)
+					return err
+				}
+			}
+			result, chosen := givePlanAcrossIssues(t, control.pull, false, changed)
+			mustTake(t, "second issue's plan", result)
+			if chosen == nil || len(chosen.Tasks) != 1 || chosen.Tasks[0].PullRequest.String() != control.pull {
+				t.Fatalf("second issue stored %+v, want one task bound to %s", chosen, control.pull)
+			}
+		})
+	}
+}
+
+func givePlanAcrossIssues(t *testing.T, secondPull string, waiting bool, changeHolder func(pgx.Tx, string) error) (intake.Result, *record.StoredPlan) {
+	t.Helper()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	first := record.Issue{Key: "LEGION-208"}
+	if !waiting {
+		first = stepRoot(t, pool, phase.Admitted)
+	}
+	second := stepRootOf(t, pool, "LEGION-209", phase.Admitted)
+
+	apply := applyFactsRaw(t, pool, engine)
+	give := func(issue record.Issue, doc, id, pull string) intake.Result {
+		task := givenTask(t, "Review the existing pull request.", "reviewer")
+		task.ID = id
+		var err error
+		if task.PullRequest, err = plan.ParsePullRequest(pull); err != nil {
+			t.Fatal(err)
+		}
+		fact := intake.PlanGiven{
+			Issue: issue.Key, Generation: issue.Generation,
+			GivenBy: claim.Token(treeRoleToken(t, issue.Key, claim.RoleArchitect)),
+			Plan:    plan.Plan{ArtifactID: doc, Version: 1, Tasks: []plan.Task{task}},
+		}
+		return apply(fmt.Sprintf("plan:%s:%d:%s:1", issue.Key, issue.Generation, doc), fact)
+	}
+
+	const firstPull = "sjawhar/legion#84"
+	mustTake(t, "first issue's plan", give(first, planArtifact, "holder", firstPull))
+	if task := planStandingOf(t, pool, engine, first.Key, first.Generation).task(t); task.Task != "holder" || task.PullRequest.String() != firstPull {
+		t.Fatalf("first issue's stored task = %+v, want holder bound to %s", task, firstPull)
+	}
+	if changeHolder != nil {
+		seedRecord(t, pool, func(tx pgx.Tx) error { return changeHolder(tx, first.Key) })
+	}
+	result := give(second, "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d83", "incoming", secondPull)
+	return result, planStandingOf(t, pool, engine, second.Key, second.Generation).plan
+}
+
 // The owner's plan is stored where its task has not started: for a root the daemon
 // recorded at admitted, at the root's generation, so that its gate opens to the plan's first step;
 // for an issue the daemon has not recorded, at generation 0, where a later version replaces a
