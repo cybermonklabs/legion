@@ -689,7 +689,7 @@ func (o *excerptOracle) rebuild(document string, target Target) {
 		if _, err := replaceInTx(ctx, database.Pool, "artifact", document, testOrigins); err != nil {
 			o.t.Fatalf("rebuild the references of %s: %v", o.name(document), err)
 		}
-		if _, err := database.Pool.Exec(ctx, RebuildMarkStatement, BlockIndexMarkingRule); err != nil {
+		if _, err := database.Pool.Exec(ctx, RebuildMarkStatement(), BlockIndexMarkingRule); err != nil {
 			o.t.Fatalf("mark every document owed a block index: %v", err)
 		}
 		if rows, owed := mention(); rows != 1 || !owed {
