@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"math/rand/v2"
 	"net/url"
@@ -20,13 +21,14 @@ type mixRequest struct {
 	daemonProject      string
 	reader             string
 	conditional        bool
+	trees              bool
 	body               any
 	marker             int64
 	target             string
 	remapped           int
 	sources            []string
 	scheduleMinute     *mixMinuteCounts
-	landed             func()
+	landed             func(context.Context) error
 }
 
 type mixDrawer struct {
@@ -107,9 +109,11 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 		req.who = who{person: "person-" + strconv.Itoa(r.IntN(callers))}
 		req.reader = req.who.person
 		req.conditional = e.Method == "GET" && !e.poll
+		req.trees = e.drawTrees(r)
 	case mixAnonymousKind:
 		req.anonymous = true
 		req.reader = mixAnonymousKind
+		req.trees = e.drawTrees(r)
 	default:
 		req.credential = req.caller
 		if req.caller == accesslog.KindSession {
@@ -141,6 +145,14 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 		}
 	default:
 		cvals, csrcs, crem, issueKey = d.correlate(r, e)
+		if e.correlation == correlateDoc && cvals == nil {
+			for _, h := range holes {
+				if src, ok := csrcs[h.hole]; ok {
+					req.sources = append(req.sources, src)
+				}
+			}
+			return req, false
+		}
 	}
 	req.remapped += crem
 	for _, seg := range e.segments {
@@ -229,10 +241,14 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 	return req, true
 }
 
+func (e *mixEntry) drawTrees(r *rand.Rand) bool {
+	return e.treesShare > 0 && r.Float64() < e.treesShare
+}
+
 func (req *mixRequest) writeAs(t *mixTarget, mount, issueKey string) (session string) {
 	switch {
 	case t == nil || t.refused:
-	case t.person != "":
+	case t.person != "" && req.caller == mixPersonKind:
 		req.who, req.reader = who{person: t.person}, t.person
 		req.conditional = false
 	}

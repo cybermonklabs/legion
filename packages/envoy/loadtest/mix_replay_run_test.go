@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -31,6 +32,54 @@ func TestMixRecordReadsTheDocSocketOpenCountCapturedBeforeCancel(t *testing.T) {
 	rec := mr.record(nil, nil, nil, mixSocketCounts{})
 	if rec.DocSockets.Open != 3 {
 		t.Errorf("doc_sockets.open = %d, want the count captured before cancel (3), not the live atomic", rec.DocSockets.Open)
+	}
+}
+
+func TestMixTargetRecordingFailureKeepsTheHTTPOutcome(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/refused" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer srv.Close()
+	s := mixTestSetup(t, mixReplayOptions{only: "GET /api/v1/issues/{key}/events", hour: "22"})
+	mr := newMixRun(s, newLogger("test", io.Discard))
+	entry := s.entries[0]
+	load := &requestLoad{recs: newCollector[reqRec](4)}
+	calls := 0
+	type persistKey struct{}
+	ctx := context.WithValue(t.Context(), persistKey{}, "persist")
+	callback := func(got context.Context) error {
+		calls++
+		if got.Value(persistKey{}) != "persist" {
+			t.Error("the target recorder did not receive the send context")
+		}
+		return errors.New("target family persistence failed")
+	}
+	a := newAPI(srv.URL, "", 1)
+	defer a.client.CloseIdleConnections()
+	for _, path := range []string{"/ok", "/refused"} {
+		mr.send(ctx, a, mixRequest{entry: entry, method: http.MethodPost, path: path, landed: callback}, true, load)
+	}
+	mr.send(ctx, refusedTestDial(), mixRequest{entry: entry, method: http.MethodPost, path: "/unsent", landed: callback}, true, load)
+	rec := mr.record(load.recs.snapshot(), nil, nil, mixSocketCounts{})
+	sum := summarizeRequests(load.recs.snapshot(), load.sends.snapshot(), 0, nil, 0, 1)
+	if calls != 1 || rec.TargetRecordFailures != 1 || !strings.Contains(rec.TargetRecordError, "target family persistence failed") {
+		t.Errorf("target recorder calls %d, report %+v; want only the successful write's persistence failure", calls, rec)
+	}
+	if sum.Sent != 2 || sum.Answered != 2 || sum.OK2xx != 1 || sum.Routes[entry.Name].TransportErrors != 1 ||
+		sum.Refusals.ConnectionFailures[connectRefused] != 1 || rec.Entries[0].Sent != 2 {
+		t.Errorf("HTTP outcome after persistence failure %+v, entry %+v; want two writes, 201, 403 and one refused dial", sum, rec.Entries[0])
+	}
+	if err := stepFailure(summary{Mix: rec}); err == nil || !strings.Contains(err.Error(), "target family persistence failed") {
+		t.Errorf("step error %v, want the target persistence failure separate from HTTP", err)
+	}
+	rec.TargetRecordFailures, rec.TargetRecordError = 0, ""
+	if err := stepFailure(summary{Mix: rec}); err != nil {
+		t.Errorf("a report without target recording failures failed: %v", err)
 	}
 }
 

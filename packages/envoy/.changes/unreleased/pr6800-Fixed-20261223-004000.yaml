@@ -2,8 +2,8 @@ kind: Fixed
 body: |-
   The load test's copy reads every version's text, size and kind through the versions accessor, so a
   version stored as a delta gives its real text in a replica's and a scrubbed row's issue search
-  vector and in the mix's upload sizes; the copy rewrites a private document's delta inserts through
-  `versions.MapInserts`, which keeps each delta's copies and records each version's SHA-256 anew. A
+  vector and in the mix's upload sizes; the copy rewrites whole private version chains through
+  `versions.WriteChain`, preserving each delta's base and recording its decoded length and SHA-256. A
   replay step gives the runner a snapshot of the run's cgroup samples, which the sampler still
   appends to, so `kubectl cp` no longer fails on a file that grows; and the run's disturbed pods
   count a taint-manager event only where it marks the pod for deletion, not where it cancels one,

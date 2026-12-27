@@ -353,8 +353,6 @@ func TestTheCycleLineOfARunWithNoLinkIsReportedUngated(t *testing.T) {
 	}
 }
 
-// TestTheResultsFamilyIsJudgedOverBothRoutes: one observation over the p95 or the p99 limit on
-// either results route alone fails the family's measure, so the family is not judged on one route.
 func TestTheResultsFamilyIsJudgedOverBothRoutes(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -366,8 +364,12 @@ func TestTheResultsFamilyIsJudgedOverBothRoutes(t *testing.T) {
 	} {
 		delta := resultsWindow()
 		moveObs(delta, "GET", c.route, "2xx", c.from, "2xx", c.to)
-		if s := measureStateOf(t, runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta}, ResultsMix: true}), c.id); s != measureFail {
+		ms := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta}, ResultsMix: true})
+		if s := measureStateOf(t, ms, c.id); s != measureFail {
 			t.Errorf("one observation of %s over %s's limit: %s is %s, want a fail", c.route, c.id, c.id, s)
+		}
+		if code, named := reportExit(ms); code != exitFailed || !slices.Contains(named, c.id) {
+			t.Errorf("one observation of %s over %s's limit exits %d naming %v, want 1 naming %s", c.route, c.id, code, named, c.id)
 		}
 	}
 }

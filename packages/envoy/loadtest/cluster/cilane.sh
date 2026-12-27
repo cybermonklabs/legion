@@ -11,6 +11,7 @@ CI_BACKFILL_POD=ci-backfill
 CI_BACKFILL_POD_SECONDS=600
 CI_BACKFILL_POD_RESOURCES='{"requests":{"cpu":"1","memory":"2Gi","ephemeral-storage":"1Gi"},"limits":{"cpu":"1","memory":"2Gi","ephemeral-storage":"1Gi"}}'
 CI_BACKFILL_PACE=packages/envoy/cmd/dispatch/ci_backfill_pace.go
+CI_BACKFILL_SETTINGS=packages/envoy/cmd/dispatch/settings_ci_backfill.go
 CI_BACKFILL_MAIN_REF=refs/remotes/origin/main
 CI_BACKFILL_HOOK=(
   packages/envoy/cmd/dispatch/ci-backfill-job.jq
@@ -67,13 +68,16 @@ ci_backfill_hook_file() {
 ci_backfill_blob() { git -C "$REPO_DIR" rev-parse -q --verify "$1:$2" 2>/dev/null || true; }
 
 ci_backfill_hook_required() {
-  local cmd=$1 main=$2 text
+  local cmd=$1 main=$2 settings pace
+  local declaration='const[[:space:]]+backfillSpacingSetting[[:space:]]*=[[:space:]]*"DISPATCH_TEST_CI_BACKFILL_SPACING"'
+  local reader='testHookDuration\([[:space:]]*env[[:space:]]*,[[:space:]]*backfillSpacingSetting[[:space:]]*,[[:space:]]*testHooksOn\(env\)[[:space:]]*,[[:space:]]*&pace\.spacing[[:space:]]*\)'
   command -v git >/dev/null || die "$cmd: the CI lane's switch reads whether measured build $main's ci-backfill takes the spacing hook in this checkout's git store, and git is not on PATH"
   git -C "$REPO_DIR" cat-file -e "$main^{commit}" 2>/dev/null ||
     die "$cmd: the CI lane's switch reads whether measured build $main's ci-backfill takes the spacing hook, and $main is not a commit in this checkout's git store ($REPO_DIR); fetch it (jj git fetch); the run stops before load"
-  text=$(git -C "$REPO_DIR" cat-file -p "$main:$CI_BACKFILL_PACE" 2>/dev/null) || text=""
-  [[ $text == *DISPATCH_TEST_CI_BACKFILL_SPACING* ]] ||
-    die "$cmd: the CI lane's switch runs the full backfill, and measured build $main's $CI_BACKFILL_PACE reads no DISPATCH_TEST_CI_BACKFILL_SPACING, so its calls would go 1 s apart, a ten-times copy's backfill ~55 h, past CI_BACKFILL_SECONDS; give --ci-backfill-commit, main plus the spacing hook, whose envoy-dispatch runs it in a pod of its own; the run stops before load"
+  settings=$(git -C "$REPO_DIR" cat-file -p "$main:$CI_BACKFILL_SETTINGS" 2>/dev/null) || settings=""
+  pace=$(git -C "$REPO_DIR" cat-file -p "$main:$CI_BACKFILL_PACE" 2>/dev/null) || pace=""
+  [[ $settings =~ $declaration && $pace =~ $reader ]] ||
+    die "$cmd: the CI lane's switch runs the full backfill, and measured build $main does not declare DISPATCH_TEST_CI_BACKFILL_SPACING in $CI_BACKFILL_SETTINGS and read it for the pace in $CI_BACKFILL_PACE, so its calls would go 1 s apart, a ten-times copy's backfill ~55 h, past CI_BACKFILL_SECONDS; give --ci-backfill-commit, main plus the spacing hook, whose envoy-dispatch runs it in a pod of its own; the run stops before load"
 }
 
 ci_backfill_main() {

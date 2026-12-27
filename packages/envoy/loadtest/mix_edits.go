@@ -340,6 +340,28 @@ func typedBlockID(chunk string) string {
 	return ""
 }
 
+func typedTextOps(from, to string) ([]replayEditOp, bool) {
+	cur, want := strings.Split(from, "\n"), strings.Split(to, "\n")
+	if len(cur) != len(want) || typedBlockID(from) != typedBlockID(to) {
+		return nil, false
+	}
+	var ops []replayEditOp
+	for i := range cur {
+		if cur[i] == want[i] {
+			continue
+		}
+		d := scanMarkdown(strings.Join(cur, "\n"))
+		d.lines[i].editable = !strings.HasPrefix(strings.TrimSpace(cur[i]), ":::")
+		find, with, ok := lineOp(d, i, want[i])
+		if !ok {
+			return nil, false
+		}
+		ops = append(ops, replayEditOp{Op: "replace", Find: find, With: &with})
+		cur[i] = want[i]
+	}
+	return ops, len(ops) > 0
+}
+
 func renderedOnce(d *mdDoc, s string) bool {
 	return s != "" && strings.Count(d.rendered, s) == 1
 }
@@ -643,13 +665,34 @@ func (e *mixEdit) write(ctx context.Context, call func(body any) callResult) (ca
 		return callResult{}, false
 	}
 	body, down := walk.next()
-	if walk.fallback {
-		ops, err := ws.fallbackOps(ctx, e.id, body.source, body.target)
+	for attempt := 0; ; attempt++ {
+		if walk.fallback {
+			ops, err := ws.fallbackOps(ctx, e.id, body.source, body.target)
+			if err != nil {
+				ws.unread.Add(1)
+				return callResult{err: err}, false
+			}
+			body.Ops = ops
+		}
+		feasible, err := ws.feasible(ctx, e.id, body)
 		if err != nil {
 			ws.unread.Add(1)
 			return callResult{err: err}, false
 		}
-		body.Ops = ops
+		if feasible {
+			walk.back = down
+			break
+		}
+		if attempt > 0 || (down && walk.depth == 0) || (!down && walk.depth == len(walk.steps)) {
+			ws.unchanged.Add(1)
+			return callResult{}, false
+		}
+		if down {
+			body = walk.steps[walk.depth-1].redo
+		} else {
+			body = walk.steps[walk.depth].undo
+		}
+		down = !down
 	}
 	res := call(e.request(slot, body))
 	landed := res.ok()
@@ -664,6 +707,66 @@ func (e *mixEdit) write(ctx context.Context, call func(body any) callResult) (ca
 	}
 	walk.answered(down, landed)
 	return res, true
+}
+
+func (ws *mixEditWalks) feasible(ctx context.Context, id string, body mixEditBody) (bool, error) {
+	rows, err := ws.pool.Query(ctx, `select block_id from public.asks
+		where block_artifact_id = $1::uuid and state = 'open' and block_id is not null`, id)
+	if err != nil {
+		return false, err
+	}
+	open, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(open) == 0 {
+		return err == nil, err
+	}
+	before, err := pmdoc.ParseRendering(body.source)
+	if err != nil {
+		return false, err
+	}
+	after, err := pmdoc.ParseRendering(body.target)
+	if err != nil {
+		return false, err
+	}
+	held := map[string]bool{}
+	pmdoc.WalkAskBlocks(after, func(id string) { held[id] = true })
+	dropped := map[string]bool{}
+	for _, op := range body.Ops {
+		if op.Op == "delete" && op.Block != "" {
+			dropped[strings.TrimPrefix(op.Block, "block:")] = true
+		}
+	}
+	if len(dropped) > 0 {
+		loaded, err := ws.documentsStore.LoadDocument(ctx, id)
+		if err != nil {
+			return false, err
+		}
+		if loaded.Doc == nil {
+			return false, errors.New("the edit's document has no stored tree")
+		}
+		live, err := pmdoc.ReadUnshared(loaded.Doc.GetXmlFragment("prosemirror"))
+		if err != nil {
+			return false, err
+		}
+		before = live.Node()
+	}
+	feasible := true
+	pmdoc.Walk(before, func(node *pmdoc.Node) bool {
+		if !feasible {
+			return false
+		}
+		if dropped[node.ID()] {
+			pmdoc.WalkAskBlocks(node, func(id string) {
+				if slices.Contains(open, id) {
+					feasible = false
+				}
+			})
+		}
+		if pmdoc.TypeWaitsOnPerson(node.Type) && slices.Contains(open, node.ID()) && !held[node.ID()] {
+			feasible = false
+		}
+		return feasible
+	})
+	return feasible, nil
 }
 
 const mixEditSourcesDDL = `create table if not exists public.loadtest_mix_edit_sources (
@@ -764,8 +867,45 @@ func (ws *mixEditWalks) fallbackOps(ctx context.Context, id, source, target stri
 	if !ok {
 		return nil, errors.New("the edit's source transition changes no stored block")
 	}
-	var ops []replayEditOp
+	var expanded []diffRun
 	for _, run := range runs {
+		if len(run.removed) != len(run.added) {
+			expanded = append(expanded, run)
+			continue
+		}
+		start := 0
+		for i := range run.removed {
+			old := before[run.at+i]
+			newer := chunkTexts(run.added[i : i+1])[0]
+			if old.id == "" || typedBlockID(newer) != old.id {
+				continue
+			}
+			if start < i {
+				expanded = append(expanded, diffRun{at: run.at + start, removed: run.removed[start:i], added: run.added[start:i]})
+			}
+			expanded = append(expanded, diffRun{at: run.at + i, removed: run.removed[i : i+1], added: run.added[i : i+1]})
+			start = i + 1
+		}
+		if start < len(run.removed) {
+			expanded = append(expanded, diffRun{at: run.at + start, removed: run.removed[start:], added: run.added[start:]})
+		}
+	}
+	runs = expanded
+	var ops []replayEditOp
+	var replaced []diffRun
+	var inlineOps []replayEditOp
+	for _, run := range runs {
+		if len(run.removed) == 1 && len(run.added) == 1 {
+			old := before[run.at]
+			newer := chunkTexts(run.added)[0]
+			if old.id != "" && typedBlockID(newer) == old.id {
+				if inline, ok := typedTextOps(old.markdown, newer); ok {
+					inlineOps = append(inlineOps, inline...)
+					continue
+				}
+			}
+		}
+		replaced = append(replaced, run)
 		for i := range run.removed {
 			block := before[run.at+i]
 			if block.id == "" {
@@ -774,7 +914,7 @@ func (ws *mixEditWalks) fallbackOps(ctx context.Context, id, source, target stri
 			ops = append(ops, replayEditOp{Op: "delete", Block: block.id})
 		}
 	}
-	for _, run := range slices.Backward(runs) {
+	for _, run := range slices.Backward(replaced) {
 		if len(run.added) == 0 {
 			continue
 		}
@@ -789,5 +929,6 @@ func (ws *mixEditWalks) fallbackOps(ctx context.Context, id, source, target stri
 		}
 		ops = append(ops, op)
 	}
+	ops = append(ops, inlineOps...)
 	return ops, nil
 }

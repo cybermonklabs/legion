@@ -7,12 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
@@ -34,11 +37,14 @@ type seededHeads struct {
 
 const selectCopyHeads = `
 	select h.repo, h.number, h.head_sha, h.state, coalesce(h.issue_key, ''), coalesce(i.project_key, ''),
-		coalesce(i.number, 0), to_jsonb(h)
+		coalesce(i.number, 0), to_jsonb(h), to_jsonb(c)
 	from pull_request_heads h left join issues i on i.key = h.issue_key
+	left join merge_bot_pull_request_claims c on c.repo = h.repo and c.number = h.number
 	order by h.repo, h.number`
 
 const insertCopyHeads = `insert into pull_request_heads select * from jsonb_populate_recordset(null::pull_request_heads, $1::jsonb)`
+
+const insertCopyClaims = `insert into merge_bot_pull_request_claims select * from jsonb_populate_recordset(null::merge_bot_pull_request_claims, $1::jsonb)`
 
 const prHeadsBatch = 1000
 
@@ -115,7 +121,50 @@ type copyHeadRow struct {
 	project       string
 	issueNumber   int
 	row           map[string]any
+	claim         map[string]any
 	seededAlready bool
+}
+
+type copyHeadKeys map[string]bool
+
+func (k copyHeadKeys) Issues(keys []string) (map[string]bool, error) {
+	held := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		held[key] = k[key]
+	}
+	return held, nil
+}
+
+func (copyHeadKeys) Questions() (map[string]text.Ref, error) { return nil, nil }
+
+func (copyHeadKeys) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }
+
+func replicaHeadRef(ref string, held copyHeadKeys, replica func(string) (string, bool)) string {
+	entry := `"` + ref + `"`
+	located, err := mentions.Mentions(entry, text.Origins{}, held)
+	if err != nil {
+		return ref
+	}
+	var out strings.Builder
+	at := 1
+	for _, mention := range located {
+		key := mention.IssueKey
+		if key == "" || mention.Offset < at || !strings.HasPrefix(entry[mention.Offset:], key) {
+			continue
+		}
+		image, ok := replica(key)
+		if !ok {
+			continue
+		}
+		out.WriteString(entry[at:mention.Offset])
+		out.WriteString(image)
+		at = mention.Offset + len(key)
+	}
+	if at == 1 {
+		return ref
+	}
+	out.WriteString(entry[at : len(entry)-1])
+	return out.String()
 }
 
 func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, multiple int, sample *githubfake.Sample) (seededHeads, error) {
@@ -128,10 +177,16 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 	seeded := false
 	heldKeys := map[string]bool{}
 	var candidateKeys []string
+	addKey := func(key string) {
+		if _, seen := heldKeys[key]; !seen {
+			heldKeys[key] = false
+			candidateKeys = append(candidateKeys, key)
+		}
+	}
 	for rows.Next() {
 		var h copyHeadRow
-		var raw []byte
-		if err := rows.Scan(&h.head.Repo, &h.head.Number, &h.head.SHA, &h.head.State, &h.head.IssueKey, &h.project, &h.issueNumber, &raw); err != nil {
+		var raw, claim []byte
+		if err := rows.Scan(&h.head.Repo, &h.head.Number, &h.head.SHA, &h.head.State, &h.head.IssueKey, &h.project, &h.issueNumber, &raw, &claim); err != nil {
 			rows.Close()
 			return seededHeads{}, fmt.Errorf("read pull_request_heads: %w", err)
 		}
@@ -139,16 +194,26 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 			rows.Close()
 			return seededHeads{}, fmt.Errorf("read pull_request_heads %s#%d: %w", h.head.Repo, h.head.Number, err)
 		}
+		if len(claim) > 0 {
+			if err := json.Unmarshal(claim, &h.claim); err != nil {
+				rows.Close()
+				return seededHeads{}, fmt.Errorf("read the claim of %s#%d: %w", h.head.Repo, h.head.Number, err)
+			}
+			if key, _ := h.claim["body_issue_key"].(string); key != "" {
+				addKey(key)
+			}
+		}
 		for _, column := range copyRules["pull_request_heads"].KeyCols {
 			keys, _ := h.row[column].([]any)
 			for _, value := range keys {
 				if key, ok := value.(string); ok {
-					if _, seen := heldKeys[key]; !seen {
-						heldKeys[key] = false
-						candidateKeys = append(candidateKeys, key)
-					}
+					addKey(key)
 				}
 			}
+		}
+		ref, _ := h.row["head_ref"].(string)
+		for _, key := range copyKeyToken.FindAllString(ref, -1) {
+			addKey(key)
 		}
 		h.seededAlready = h.head.SHA == githubfake.HeadSHA(h.head.Repo, h.head.Number)
 		seeded = seeded || h.seededAlready
@@ -174,33 +239,53 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 	if len(candidateKeys) > 0 {
 		rows, err := tx.Query(ctx, `select key from issues where key = any($1::text[])`, candidateKeys)
 		if err != nil {
-			return seededHeads{}, fmt.Errorf("read the issues named by commit keys: %w", err)
+			return seededHeads{}, fmt.Errorf("read the issues the heads name: %w", err)
 		}
 		var key string
 		if _, err := pgx.ForEachRow(rows, []any{&key}, func() error {
 			heldKeys[key] = true
 			return nil
 		}); err != nil {
-			return seededHeads{}, fmt.Errorf("read the issues named by commit keys: %w", err)
+			return seededHeads{}, fmt.Errorf("read the issues the heads name: %w", err)
 		}
 	}
+	replicaIssueKey := func(key string, r int) (string, bool) {
+		project, suffix, ok := strings.Cut(key, "-")
+		if !ok {
+			return "", false
+		}
+		span, held := spans[project]
+		n, err := strconv.Atoi(suffix)
+		if !held || !heldKeys[key] || err != nil || n <= 0 || n > span || strconv.Itoa(n) != suffix {
+			return "", false
+		}
+		return project + "-" + strconv.Itoa(n+r*span), true
+	}
 
-	var batch []map[string]any
-	flush := func() error {
-		if len(batch) == 0 {
+	var batch, claims []map[string]any
+	insert := func(statement string, written []map[string]any) error {
+		if len(written) == 0 {
 			return nil
 		}
-		b, err := json.Marshal(batch)
+		b, err := json.Marshal(written)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, insertCopyHeads, string(b)); err != nil {
+		_, err = tx.Exec(ctx, statement, string(b))
+		return err
+	}
+	flush := func() error {
+		if err := insert(insertCopyHeads, batch); err != nil {
 			return fmt.Errorf("write pull_request_heads: %w", err)
 		}
-		batch = batch[:0]
+		if err := insert(insertCopyClaims, claims); err != nil {
+			return fmt.Errorf("write merge_bot_pull_request_claims: %w", err)
+		}
+		batch, claims = batch[:0], claims[:0]
 		return nil
 	}
 	for r := 1; r < multiple; r++ {
+		replica := func(key string) (string, bool) { return replicaIssueKey(key, r) }
 		for _, source := range heads {
 			replicaKey := ""
 			if source.head.IssueKey != "" {
@@ -221,13 +306,12 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 			row["head_sha"] = sha
 			row["url"] = "https://github.com/" + source.head.Repo + "/pull/" + strconv.Itoa(number)
 			if ref, _ := source.row["head_ref"].(string); ref != "" {
-				row["head_ref"] = ref + "-r" + strconv.Itoa(r)
+				row["head_ref"] = replicaHeadRef(ref, copyHeadKeys(heldKeys), replica)
 			}
-			if source.row["ci_read_sha"] == source.head.SHA {
-				row["ci_read_sha"] = sha
-			}
-			if source.row["commit_keys_head"] == source.head.SHA {
-				row["commit_keys_head"] = sha
+			for _, column := range []string{"ci_read_sha", "ci_read_whole_sha", "commit_keys_head"} {
+				if source.row[column] == source.head.SHA {
+					row[column] = sha
+				}
 			}
 			for _, column := range copyRules["pull_request_heads"].KeyCols {
 				keys, ok := source.row[column].([]any)
@@ -241,21 +325,27 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 					if !ok {
 						continue
 					}
-					project, suffix, ok := strings.Cut(key, "-")
+					image, ok := replica(key)
 					if !ok {
 						continue
 					}
-					span, held := spans[project]
-					n, err := strconv.Atoi(suffix)
-					if held && heldKeys[key] && err == nil && n > 0 && n <= span && strconv.Itoa(n) == suffix {
-						if !copied {
-							mapped = append([]any(nil), keys...)
-							copied = true
-						}
-						mapped[i] = project + "-" + strconv.Itoa(n+r*span)
+					if !copied {
+						mapped = append([]any(nil), keys...)
+						copied = true
 					}
+					mapped[i] = image
 				}
 				row[column] = mapped
+			}
+			if source.claim != nil {
+				claim := maps.Clone(source.claim)
+				claim["number"], claim["head_sha"] = number, sha
+				if key, _ := claim["body_issue_key"].(string); key != "" {
+					if image, ok := replica(key); ok {
+						claim["body_issue_key"] = image
+					}
+				}
+				claims = append(claims, claim)
 			}
 			if row["read_inputs_digest"] != nil {
 				row["read_inputs_digest"] = ""

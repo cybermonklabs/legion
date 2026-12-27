@@ -150,6 +150,7 @@ func (s *processScraper) round() {
 			} else {
 				s.logger.Printf("scrape of %s failed: %v", addr, err)
 			}
+			scrape.CompletedAt = s.now().UTC()
 			results[i] = scrape
 		}()
 	}
@@ -174,7 +175,7 @@ func (s *processScraper) record(addr string, scrape processScrape) {
 	if t.hasGood && c < t.lastCounter {
 		t.boundary[t.lastGoodIdx], t.boundary[idx] = true, true
 	}
-	if ws, known := s.windowStart(); !known || !scrape.At.After(ws) {
+	if ws, known := s.windowStart(); !known || (!scrape.CompletedAt.IsZero() && !scrape.CompletedAt.After(ws)) {
 		t.baseline = idx
 	}
 	if prev := t.lastGoodIdx; t.hasGood && prev != t.baseline && !t.boundary[prev] {

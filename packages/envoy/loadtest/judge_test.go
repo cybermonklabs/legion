@@ -52,10 +52,10 @@ func TestTwoUnequalProcessesSumPerBucket(t *testing.T) {
 	labelsB(bLast, 7, 2.0)
 
 	procs := []dispatchProcess{
-		{Address: "10.0.0.1:8080", Scrapes: []processScrape{{At: winStart, Series: aFirst}, {At: winStart.Add(judgeScrapeInterval), Series: aLast}}},
-		{Address: "10.0.0.2:8080", Scrapes: []processScrape{{At: winStart, Series: bFirst}, {At: winStart.Add(judgeScrapeInterval), Series: bLast}}},
+		{Address: "10.0.0.1:8080", Scrapes: []processScrape{{At: winStart, CompletedAt: winStart, Series: aFirst}, {At: winStart.Add(judgeScrapeInterval), CompletedAt: winStart.Add(judgeScrapeInterval), Series: aLast}}},
+		{Address: "10.0.0.2:8080", Scrapes: []processScrape{{At: winStart, CompletedAt: winStart, Series: bFirst}, {At: winStart.Add(judgeScrapeInterval), CompletedAt: winStart.Add(judgeScrapeInterval), Series: bLast}}},
 	}
-	got := sampleWindow(winStart, procs, judgeScrapeInterval)
+	got := sampleWindow(winStart, winStart.Add(judgeScrapeInterval), procs, judgeScrapeInterval)
 	if got.Unmeasured {
 		t.Fatalf("two whole processes are measured: %s", got.Reason)
 	}
@@ -107,11 +107,11 @@ func TestALostScrapeIsUnmeasuredNotZero(t *testing.T) {
 	procs := []dispatchProcess{{
 		Address: "10.0.0.1:8080",
 		Scrapes: []processScrape{
-			{At: winStart, Series: first},
-			{At: winStart.Add(3 * judgeScrapeInterval), Series: last},
+			{At: winStart, CompletedAt: winStart, Series: first},
+			{At: winStart.Add(3 * judgeScrapeInterval), CompletedAt: winStart.Add(3 * judgeScrapeInterval), Series: last},
 		},
 	}}
-	got := sampleWindow(winStart, procs, judgeScrapeInterval)
+	got := sampleWindow(winStart, winStart.Add(3*judgeScrapeInterval), procs, judgeScrapeInterval)
 	if !got.Unmeasured {
 		t.Fatal("a lost scrape must mark the window unmeasured")
 	}
@@ -133,11 +133,11 @@ func TestAFullyObservedRolloutGivesAVerdict(t *testing.T) {
 
 	procs := []dispatchProcess{
 		{Address: "10.0.0.1:8080", Ended: true, Final: &finalMetrics{Series: outFinal, Complete: true},
-			Scrapes: []processScrape{{At: winStart, Series: outFirst}}},
+			Scrapes: []processScrape{{At: winStart, CompletedAt: winStart, Series: outFirst}}},
 		{Address: "10.0.0.2:8080", StartTime: winStart.Add(2 * judgeScrapeInterval),
-			Scrapes: []processScrape{{At: winStart.Add(3 * judgeScrapeInterval), Series: inLast}}},
+			Scrapes: []processScrape{{At: winStart.Add(3 * judgeScrapeInterval), CompletedAt: winStart.Add(3 * judgeScrapeInterval), Series: inLast}}},
 	}
-	got := sampleWindow(winStart, procs, judgeScrapeInterval)
+	got := sampleWindow(winStart, winStart.Add(3*judgeScrapeInterval), procs, judgeScrapeInterval)
 	if got.Unmeasured {
 		t.Fatalf("a fully observed rollout is measured: %s", got.Reason)
 	}
@@ -159,9 +159,9 @@ func TestARolloutWithAMissingIntervalIsUnmeasured(t *testing.T) {
 	httpObs(outFirst, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 100)...)
 	procs := []dispatchProcess{{
 		Address: "10.0.0.1:8080", Ended: true,
-		Scrapes: []processScrape{{At: winStart, Series: outFirst}},
+		Scrapes: []processScrape{{At: winStart, CompletedAt: winStart, Series: outFirst}},
 	}}
-	got := sampleWindow(winStart, procs, judgeScrapeInterval)
+	got := sampleWindow(winStart, winStart.Add(judgeScrapeInterval), procs, judgeScrapeInterval)
 	if !got.Unmeasured {
 		t.Fatal("an outgoing process with no final line must be unmeasured")
 	}
@@ -175,9 +175,9 @@ func TestAPreexistingProcessWithNoScrapeIsUnmeasured(t *testing.T) {
 	httpObs(outFinal, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 50)...)
 	procs := []dispatchProcess{{
 		Address: "10.0.0.1:8080", Ended: true, Final: &finalMetrics{Series: outFinal, Complete: true},
-		Scrapes: []processScrape{{At: winStart}},
+		Scrapes: []processScrape{{At: winStart, CompletedAt: winStart}},
 	}}
-	got := sampleWindow(winStart, procs, judgeScrapeInterval)
+	got := sampleWindow(winStart, winStart.Add(judgeScrapeInterval), procs, judgeScrapeInterval)
 	if !got.Unmeasured {
 		t.Fatal("a pre-existing process with no good scrape must be unmeasured")
 	}
@@ -199,13 +199,13 @@ func TestFramesWithLostStampsAtTheWindowsEndFailTheLine(t *testing.T) {
 	atEnd := map[string]float64{}
 	histObs(atEnd, liveDeliveryMetric, socket, slices.Repeat([]float64{0.1}, 1000)...)
 
-	drained := sampleWindow(winStart, []dispatchProcess{{
+	drained := sampleWindow(winStart, winStart.Add(judgeScrapeInterval), []dispatchProcess{{
 		Address: "10.0.0.1:8080", Unstamped: 60,
-		Scrapes: []processScrape{{At: winStart, Series: first}, {At: winStart.Add(judgeScrapeInterval), Series: afterDrain}},
+		Scrapes: []processScrape{{At: winStart, CompletedAt: winStart, Series: first}, {At: winStart.Add(judgeScrapeInterval), CompletedAt: winStart.Add(judgeScrapeInterval), Series: afterDrain}},
 	}}, judgeScrapeInterval)
-	noDrain := sampleWindow(winStart, []dispatchProcess{{
+	noDrain := sampleWindow(winStart, winStart.Add(judgeScrapeInterval), []dispatchProcess{{
 		Address: "10.0.0.1:8080",
-		Scrapes: []processScrape{{At: winStart, Series: first}, {At: winStart.Add(judgeScrapeInterval), Series: atEnd}},
+		Scrapes: []processScrape{{At: winStart, CompletedAt: winStart, Series: first}, {At: winStart.Add(judgeScrapeInterval), CompletedAt: winStart.Add(judgeScrapeInterval), Series: atEnd}},
 	}}, judgeScrapeInterval)
 
 	drainedMeasures := runJudgeMeasures(judgeInput{Window: drained})
@@ -507,16 +507,17 @@ func moveObs(delta map[string]float64, method, route, code string, from float64,
 	httpObs(delta, method, route, toCode, to)
 }
 
-// The results family's three gated measures hold both routes together: each passes at its limit
-// and fails one observation over it, and a 5xx answer of the write beside them counts for none.
-// Each route has its p95 and p99 reported beside them, ungated.
 func TestTheResultsFamilyMeasuresJudgeTheirLimits(t *testing.T) {
 	t.Parallel()
 	at := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: resultsWindow()}, ResultsMix: true})
+	atCode, atNamed := reportExit(at)
 	for _, id := range []string{"results.p95", "results.p99", "results.5xx_rate"} {
 		m := measureByID(t, at, id)
 		if m.State != measurePass || !m.Gated {
 			t.Errorf("%s at its limit is %s (gated %t), want a gated pass", id, m.State, m.Gated)
+		}
+		if slices.Contains(atNamed, id) {
+			t.Errorf("%s at its limit appears in exit %d naming %v", id, atCode, atNamed)
 		}
 	}
 	if m := measureByID(t, at, "results.5xx_rate"); m.Basis == nil || m.Basis.AtOrBelow != 1 || m.Basis.Total != 1000 {
@@ -542,6 +543,10 @@ func TestTheResultsFamilyMeasuresJudgeTheirLimits(t *testing.T) {
 		delta := resultsWindow()
 		c.change(delta)
 		ms := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta}, ResultsMix: true})
+		code, named := reportExit(ms)
+		if code != exitFailed {
+			t.Errorf("one observation over %s's limit exits %d naming %v, want 1", c.over, code, named)
+		}
 		for _, id := range []string{"results.p95", "results.p99", "results.5xx_rate"} {
 			want := measurePass
 			if id == c.over {
@@ -549,6 +554,9 @@ func TestTheResultsFamilyMeasuresJudgeTheirLimits(t *testing.T) {
 			}
 			if s := measureStateOf(t, ms, id); s != want {
 				t.Errorf("one observation over %s's limit: %s is %s, want %s", c.over, id, s, want)
+			}
+			if got := slices.Contains(named, id); got != (id == c.over) {
+				t.Errorf("one observation over %s's limit: exit %d naming %v includes %s = %t, want %t", c.over, code, named, id, got, id == c.over)
 			}
 		}
 	}
@@ -651,6 +659,7 @@ func TestTheGitHubRequestsForEachReadAreUnmeasuredWithoutTheResultsCallerKind(t 
 
 func budgetCounts(core1, graphql1, core2, graphql2, appJWT, unhandled int) *githubfake.Counts {
 	counts := &githubfake.Counts{
+		Started:       winStart.Add(-time.Hour),
 		Requests:      map[string]map[string]int{"POST /app/installations/{installation}/access_tokens": {"app_jwt": appJWT}},
 		Unhandled:     unhandled,
 		Installations: map[string]githubfake.InstallationCounts{},
@@ -666,11 +675,6 @@ func withInstallation(counts *githubfake.Counts, label string, core, graphql int
 	return counts
 }
 
-// Each installation's two budgets are their calls in the window scaled to an hour, from the
-// fake's counts at From and To. Each line of each counter is shown passing at it and failing one
-// call over it: half the limit, gated; 80% in the busiest hour, gated for a window of one hour
-// and reported for a shorter one; 40%, reported ungated both ways. The App's own calls are
-// reported with no limit, and a path the fake has no route for fails the run.
 func TestTheGitHubBudgetMeasuresJudgeHalfOfEachLimitAndEightyInTheBusiestHour(t *testing.T) {
 	t.Parallel()
 	hour := reportWindow{From: winStart, To: winStart.Add(time.Hour)}
@@ -762,6 +766,53 @@ func TestTheGitHubBudgetMeasuresJudgeHalfOfEachLimitAndEightyInTheBusiestHour(t 
 	}
 	if s := measureStateOf(t, hs, "github.fake.unhandled"); s != measureFail {
 		t.Errorf("one path the fake has no route for: github.fake.unhandled is %s, want a fail", s)
+	}
+
+	for _, c := range []struct {
+		span                                time.Duration
+		atCore, atGraphQL                   int
+		overCore, overGraphQL               int
+		overCorePerHour, overGraphQLPerHour float64
+		gated                               bool
+	}{
+		{30 * time.Minute, 6000, 5000, 6001, 5001, 12002, 10002, false},
+		{time.Hour, 12000, 10000, 12001, 10001, 12001, 10001, true},
+	} {
+		t.Run(c.span.String(), func(t *testing.T) {
+			window := in
+			window.Measured = reportWindow{From: winStart, To: winStart.Add(c.span)}
+			window.GitHubFake = &githubFakeWindow{
+				From: withSyntheticGraphQLPricing(t, budgetCounts(0, 0, 0, 0, 0, 0), `{"table_sha256":"`+syntheticPricingHash+`","priced":{"synthetic.query":11},"unpriced":{}}`),
+				To:   withSyntheticGraphQLPricing(t, budgetCounts(c.atCore, c.atGraphQL, c.overCore, c.overGraphQL, 0, 0), `{"table_sha256":"`+syntheticPricingHash+`","priced":{"synthetic.query":12},"unpriced":{}}`),
+			}
+			ms := runJudgeMeasures(window)
+			code, named := reportExit(ms)
+			if code != exitFailed {
+				t.Errorf("calls above the half-budget limits exit %d naming %v, want 1", code, named)
+			}
+			for _, line := range []struct {
+				id           string
+				value, limit float64
+				state        measureState
+			}{
+				{"github.inst-1.core.busiest_hour", 12000, 12000, measurePass},
+				{"github.inst-1.graphql.busiest_hour", 10000, 10000, measurePass},
+				{"github.inst-2.core.busiest_hour", c.overCorePerHour, 12000, measureFail},
+				{"github.inst-2.graphql.busiest_hour", c.overGraphQLPerHour, 10000, measureFail},
+			} {
+				m := measureByID(t, ms, line.id)
+				if m.Value == nil || *m.Value != line.value || m.Limit == nil || *m.Limit != line.limit || m.State != line.state || m.Gated != c.gated {
+					t.Errorf("%s = %+v, want %g against %g, %s (gated %t)", line.id, m, line.value, line.limit, line.state, c.gated)
+				}
+				if !c.gated && m.Reason == "" {
+					t.Errorf("%s is ungated without a reason", line.id)
+				}
+				wantNamed := c.gated && line.state == measureFail
+				if got := slices.Contains(named, line.id); got != wantNamed {
+					t.Errorf("exit %d naming %v includes %s = %t, want %t", code, named, line.id, got, wantNamed)
+				}
+			}
+		})
 	}
 
 	unread := in
@@ -922,9 +973,9 @@ func TestAProcessWithAFinalLogKeepsTheSeriesItsLogLeavesOut(t *testing.T) {
 	githubRequests(last, "results", 5)
 	final := map[string]float64{}
 	httpObs(final, "GET", resultsV1, "2xx", slices.Repeat([]float64{0.1}, 160)...)
-	got := sampleWindow(winStart, []dispatchProcess{{
+	got := sampleWindow(winStart, winStart.Add(judgeScrapeInterval), []dispatchProcess{{
 		Address: "10.0.0.1:8080", Ended: true, Final: &finalMetrics{Series: final, Complete: true},
-		Scrapes: []processScrape{{At: winStart, Series: first}, {At: winStart.Add(judgeScrapeInterval), Series: last}},
+		Scrapes: []processScrape{{At: winStart, CompletedAt: winStart, Series: first}, {At: winStart.Add(judgeScrapeInterval), CompletedAt: winStart.Add(judgeScrapeInterval), Series: last}},
 	}}, judgeScrapeInterval)
 	key := metricKey(githubRequestsMetric, map[string]string{"installation": "101", "resource": "core", "caller": "results", "status_class": "2xx"})
 	if v, ok := got.Delta[key]; !ok || v != 3 {
@@ -934,9 +985,9 @@ func TestAProcessWithAFinalLogKeepsTheSeriesItsLogLeavesOut(t *testing.T) {
 		t.Errorf("the request count is %g, want 60, from the final log", h.Count)
 	}
 	githubRequests(final, "results", 9)
-	replaced := sampleWindow(winStart, []dispatchProcess{{
+	replaced := sampleWindow(winStart, winStart.Add(judgeScrapeInterval), []dispatchProcess{{
 		Address: "10.0.0.1:8080", Ended: true, Final: &finalMetrics{Series: final, Complete: true},
-		Scrapes: []processScrape{{At: winStart, Series: first}, {At: winStart.Add(judgeScrapeInterval), Series: last}},
+		Scrapes: []processScrape{{At: winStart, CompletedAt: winStart, Series: first}, {At: winStart.Add(judgeScrapeInterval), CompletedAt: winStart.Add(judgeScrapeInterval), Series: last}},
 	}}, judgeScrapeInterval)
 	if replaced.Delta[key] != 7 {
 		t.Errorf("the final GitHub counter's delta is %g, want 7 from its final value instead of its last scrape", replaced.Delta[key])
@@ -1150,8 +1201,8 @@ func TestTheHubMeasuresJudgeTheirLimitsAndAreUnmeasuredUnderOneHundredObservatio
 	jobs := "GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs"
 	withFake := window(atDirty, atRecompute)
 	withFake.GitHubFake = &githubFakeWindow{
-		From: &githubfake.Counts{Requests: map[string]map[string]int{jobs: {"installation": 10}}},
-		To:   &githubfake.Counts{Requests: map[string]map[string]int{jobs: {"installation": 40}}},
+		From: &githubfake.Counts{Started: winStart.Add(-time.Hour), Requests: map[string]map[string]int{jobs: {"installation": 10}}},
+		To:   &githubfake.Counts{Started: winStart.Add(-time.Hour), Requests: map[string]map[string]int{jobs: {"installation": 40}}},
 	}
 	if m := measureByID(t, runJudgeMeasures(withFake), measureHubGitHubPerHead); m.Gated || m.Value == nil || *m.Value != 0.5 {
 		t.Errorf("30 requests of the fake over 60 merges: %+v, want 0.5 reported and not gated", m)

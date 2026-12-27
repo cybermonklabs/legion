@@ -203,21 +203,35 @@ func TestTheKeptDayPlansOverACopyOfTheSeedWithNoRefusal(t *testing.T) {
 			t.Errorf("the plan of the kept day over a copy of the seed sends no %s (left out: %q)", name, leftOutWhy(s, name))
 			continue
 		}
+		checkRepresentedDocumentSupport(t, s, route)
 		one := *s
 		one.entries = []*mixEntry{e}
 		d := newMixDrawer(&one, one.sessionIDs(), 7159, func() int64 { return 1 })
 		r := rand.New(rand.NewPCG(7, uint64(i)))
-		for range 10 {
+		images, sent := map[string]string{}, 0
+		for range keptDayDocumentDraws {
 			req, drawn := d.draw(r)
 			if !drawn {
-				t.Fatalf("the replay drew no document for %s", name)
+				if unsentDocumentClass(s, route.Route, req) == "" {
+					t.Errorf("%s left an arrival unsent with no unavailable identity among its sources %q", name, req.sources)
+				}
+				continue
 			}
+			slug := strings.Split(strings.SplitN(req.path, "?", 2)[0], "/")[6]
+			if previous, held := images[req.sources[1]]; held && previous != slug {
+				t.Errorf("%s sent the slug identity %s as both %s and %s", name, req.sources[1], previous, slug)
+			}
+			images[req.sources[1]] = slug
 			if answer := sendAsTheReplay(t, ctx, handler, req); answer.Code/100 != 2 {
 				t.Errorf("%s %s as the replay sends it answered %d: %.300s", req.method, req.path, answer.Code, answer.Body.String())
 				break
 			}
-			slugReads++
+			sent++
 		}
+		if sent == 0 {
+			t.Errorf("the replay sent no read of %s over the seed's documents in %d arrivals", name, keptDayDocumentDraws)
+		}
+		slugReads += sent
 	}
 	if slugReads == 0 {
 		t.Error("UNKNOWN: the kept day holds no read of a document by its slug")
@@ -259,6 +273,55 @@ func TestTheSeedClosesOneIssueInFiveAndWorksOneOpenIssueInFour(t *testing.T) {
 	}
 	if want := map[string]tally{"LGA": {issues: 10, closed: 2, worked: 2, holding: 2}, "LGB": {issues: 5, closed: 1, worked: 1, holding: 1}}; !maps.Equal(got, want) {
 		t.Errorf("the seed's issues by project (all, closed, worked, holding any worked item) are %+v, want %+v: one in five closed and one open issue in four worked", got, want)
+	}
+}
+
+func TestTheSeedSpreadsOrdinaryDocumentsInPartialOverlap(t *testing.T) {
+	t.Parallel()
+	database, _, _, _ := seedTestDatabase(t)
+	rows, err := database.Pool.Query(t.Context(), `select coalesce(a.issue_key, a.project_key), a.issue_key is null, a.slug from artifacts a
+		where a.kind = 'doc' and not a.is_primary and a.slug not in ('plan-md', 'verification-md', 'charter-md', 'architecture-md', 'runbook-md')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := map[bool]map[string]int{false: {}, true: {}}
+	holders := map[bool]map[string]int{false: {}, true: {}}
+	var owner, slug string
+	var project bool
+	if _, err := pgx.ForEachRow(rows, []any{&owner, &project, &slug}, func() error {
+		held[project][owner]++
+		holders[project][slug]++
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		project                  bool
+		owners, each, vocabulary int
+	}{{false, 15, 3, 19}, {true, 2, 12, 20}} {
+		if len(held[c.project]) != c.owners {
+			t.Errorf("%d owners (projects %t) hold ordinary documents, want all %d: %v", len(held[c.project]), c.project, c.owners, held[c.project])
+		}
+		for owner, n := range held[c.project] {
+			if n != c.each {
+				t.Errorf("%s holds %d ordinary documents, want %d", owner, n, c.each)
+			}
+		}
+		if len(holders[c.project]) != c.vocabulary {
+			t.Errorf("the ordinary documents of owners (projects %t) take %d slugs, want a vocabulary of %d: %v", c.project, len(holders[c.project]), c.vocabulary, holders[c.project])
+		}
+		shared, partial := 0, 0
+		for _, n := range holders[c.project] {
+			if n > 1 {
+				shared++
+			}
+			if n < c.owners {
+				partial++
+			}
+		}
+		if shared == 0 || partial == 0 {
+			t.Errorf("of the ordinary slugs of owners (projects %t), %d are shared and %d are not on every owner, want partial overlap: %v", c.project, shared, partial, holders[c.project])
+		}
 	}
 }
 

@@ -47,9 +47,11 @@ type mergesRecord struct {
 	OpenHeads     int                 `json:"open_heads"`
 	Views         int                 `json:"views"`
 	ViewsAnswered int64               `json:"views_answered"`
+	Attempts      int                 `json:"attempts"`
 	Merges        int                 `json:"merges"`
 	Copies        int                 `json:"copies,omitempty"`
 	Envelopes     int                 `json:"envelopes"`
+	Written       int                 `json:"written"`
 	Acked         int                 `json:"acked"`
 	Duplicates    int                 `json:"duplicates"`
 	Unacked       int                 `json:"unacked"`
@@ -167,7 +169,7 @@ type mergesDriver struct {
 	heads         []prHead
 	authors       []string
 	tell          func(context.Context, githubfake.Merge) error
-	lastSent      func() *time.Time
+	transport     *publicationTrace
 	copies        int
 	replicas      [][]prHead
 	publish       func(*nats.Msg) (nats.PubAckFuture, error)
@@ -232,6 +234,7 @@ func (d *mergesDriver) run(ctx context.Context, from, to time.Time, sleep func(c
 		}
 		for range merges {
 			told := <-completed
+			rec.Attempts++
 			envelopes := mergeEnvelopes(told.merge)
 			if told.err != nil {
 				for range envelopes {
@@ -305,8 +308,8 @@ func (d *mergesDriver) run(ctx context.Context, from, to time.Time, sleep func(c
 		}
 		finishReceipt(pending.receipt, receiptErr)
 	}
-	if d.lastSent != nil {
-		rec.LastSent = d.lastSent()
+	if d.transport != nil {
+		rec.Written, rec.LastSent = d.transport.snapshot()
 	}
 	if d.receipts != nil {
 		ledger := d.receipts.snapshot()
@@ -440,7 +443,7 @@ func openDeliveryViews(ctx context.Context, dispatch, repo string, n int, start 
 	return v, nil
 }
 
-func jetStreamPublisher(url string, options ...nats.Option) (func(*nats.Msg) (nats.PubAckFuture, error), func() *time.Time, func(), error) {
+func jetStreamPublisher(url string, options ...nats.Option) (func(*nats.Msg) (nats.PubAckFuture, error), *publicationTrace, func(), error) {
 	trace := &publicationTrace{}
 	opts, err := publicationOptions(url, trace, append([]nats.Option{nats.Name("loadgen-merges"), nats.MaxReconnects(-1)}, options...))
 	if err != nil {
@@ -455,7 +458,7 @@ func jetStreamPublisher(url string, options ...nats.Option) (func(*nats.Msg) (na
 		nc.Close()
 		return nil, nil, nil, fmt.Errorf("jetstream: %w", err)
 	}
-	return func(msg *nats.Msg) (nats.PubAckFuture, error) { return js.PublishMsgAsync(msg) }, trace.lastSent, nc.Close, nil
+	return func(msg *nats.Msg) (nats.PubAckFuture, error) { return js.PublishMsgAsync(msg) }, trace, nc.Close, nil
 }
 
 type mergesConfig struct {
@@ -493,7 +496,7 @@ func (st *step) startMerges(ctx context.Context, a *api) (*mergesRun, error) {
 		receipts = newPhaseReceiptCollector("run")
 		tailReceipt = receipts.begin("merges", "nats", "", "publisher-tail", time.Now().UTC())
 	}
-	publish, lastSent, closeNATS, err := jetStreamPublisher(st.cfg.ep.nats)
+	publish, transport, closeNATS, err := jetStreamPublisher(st.cfg.ep.nats)
 	if err != nil {
 		return nil, err
 	}
@@ -503,7 +506,7 @@ func (st *step) startMerges(ctx context.Context, a *api) (*mergesRun, error) {
 	}
 	driver := &mergesDriver{
 		perDay: cfg.perDay, seed: uint64(st.cfg.rngSeed), workflowPath: settings.DeployWorkflowPath, settingsGiven: cfg.settingsGiven,
-		heads: heads, authors: settings.PopulationAuthors, tell: tell, publish: publish, lastSent: lastSent, ackWait: mergeAckWait, receipts: receipts,
+		heads: heads, authors: settings.PopulationAuthors, tell: tell, publish: publish, transport: transport, ackWait: mergeAckWait, receipts: receipts,
 	}
 	if st.mix != nil && st.mix.setup.opt.phaseCopies > 0 {
 		copies := st.mix.setup.opt.phaseCopies
@@ -541,12 +544,13 @@ func (m *mergesRun) finish(out string, lg *log.Logger) {
 		ledger := m.driver.receipts.snapshot()
 		rec.PhaseReceipts = &ledger
 	}
-	if m.driver.lastSent != nil {
-		rec.LastSent = m.driver.lastSent()
+	if m.driver.transport != nil {
+		rec.Written, rec.LastSent = m.driver.transport.snapshot()
 	}
 	rec.Views, rec.ViewsAnswered = m.count, m.views.answered.Load()
 	if rec.Unacked > 0 {
-		lg.Printf("merges: %d of %d envelopes were not acknowledged: %s", rec.Unacked, rec.Envelopes, rec.FirstError)
+		lg.Printf("merges: %d of %d planned envelopes were not acknowledged (%d transport publication writes, including retransmissions): %s",
+			rec.Unacked, rec.Envelopes, rec.Written, rec.FirstError)
 	}
 	writeJSONFile(filepath.Join(out, mergesFile), rec, 0o644, lg)
 }

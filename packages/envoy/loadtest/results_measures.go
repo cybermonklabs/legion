@@ -73,20 +73,30 @@ func resultsMeasures(in judgeInput) []measure {
 		}
 		return out
 	}
-	family := aggregateHistogram(in.Window.Delta, httpDurationMetric, keepResults)
+	family := in.Window.histogram(httpDurationMetric, keepResults)
 	if in.ResultsMix {
-		out = append(out, resultsFamilyMeasures(in.Window.Delta, family, unmeasured)...)
+		out = append(out, resultsFamilyMeasures(in.Window, family, unmeasured)...)
 	}
 	if in.GitHubFake != nil {
-		out = append(out, githubRequestsPerRead(in.Window.Delta, family.Count))
+		m := githubRequestsPerRead(in.Window.Delta, family.guaranteedCount())
+		if edges := family.edgeReason(); edges != "" {
+			if m.Reason != "" {
+				m.Reason += "; "
+			}
+			m.Reason += edges
+		}
+		out = append(out, m)
 	}
 	return out
 }
 
-func resultsFamilyMeasures(delta map[string]float64, family seriesHist, unmeasured func(id, unit string, limit float64, reason string) measure) []measure {
+func resultsFamilyMeasures(window windowSeries, family seriesHist, unmeasured func(id, unit string, limit float64, reason string) measure) []measure {
 	var out []measure
-	if family.Count < resultsFamilyJudged {
-		reason := fmt.Sprintf("the results family served %d requests in the window, under %d", int64(family.Count), resultsFamilyJudged)
+	if family.guaranteedCount() < resultsFamilyJudged {
+		reason := fmt.Sprintf("the results family served at least %d requests in the window, under %d", int64(family.guaranteedCount()), resultsFamilyJudged)
+		if edges := family.edgeReason(); edges != "" {
+			reason += "; " + edges
+		}
 		out = append(out,
 			unmeasured(measureResultsP95, unitSeconds, resultsP95Limit, reason),
 			unmeasured(measureResultsP99, unitSeconds, resultsP99Limit, reason),
@@ -95,10 +105,10 @@ func resultsFamilyMeasures(delta map[string]float64, family seriesHist, unmeasur
 		out = append(out,
 			percentileMeasure(measureResultsP95, family, 0.95, resultsP95Limit),
 			percentileMeasure(measureResultsP99, family, 0.99, resultsP99Limit),
-			errorShareMeasure(measureResults5xx, delta, keepResults, errorShareLimitFamily))
+			errorShareMeasure(measureResults5xx, window, keepResults, errorShareLimitFamily))
 	}
 	for _, r := range resultsRoutes {
-		h := aggregateHistogram(delta, httpDurationMetric, keepRoute(r.method, r.pattern))
+		h := window.histogram(httpDurationMetric, keepRoute(r.method, r.pattern))
 		if h.Count <= 0 {
 			continue
 		}
@@ -163,13 +173,21 @@ func githubBudgetMeasures(fake *githubFakeWindow, window reportWindow) []measure
 	if reason != "" {
 		return []measure{{ID: measureFakeUnhandled, Unit: unitCount, Limit: &unhandledLimit, Comparison: compareAtMost, Gated: true, State: measureUnmeasured, Reason: reason}}
 	}
+	processReason := githubFakeProcessReason(fake.From, fake.To)
 	perHour := func(calls int) float64 { return float64(calls) * time.Hour.Seconds() / span.Seconds() }
 	_, graphQLReason := graphQLPricingWindow(fake.From, fake.To)
 	if graphQLReason == "" {
 		graphQLReason = backwardsGraphQLPoints(fake.From, fake.To)
 	}
 	var out []measure
-	for _, label := range sortedKeys(fake.To.Installations) {
+	installations := make(map[string]bool, len(fake.From.Installations)+len(fake.To.Installations))
+	for label := range fake.From.Installations {
+		installations[label] = true
+	}
+	for label := range fake.To.Installations {
+		installations[label] = true
+	}
+	for _, label := range sortedKeys(installations) {
 		to, from := fake.To.Installations[label], fake.From.Installations[label]
 		for _, counter := range []struct {
 			name     string
@@ -177,6 +195,9 @@ func githubBudgetMeasures(fake *githubFakeWindow, window reportWindow) []measure
 		}{{"core", from.Core, to.Core}, {"graphql", from.GraphQL, to.GraphQL}} {
 			value := perHour(counter.to.Charged - counter.from.Charged)
 			limit := float64(counter.to.Limit)
+			if _, held := fake.To.Installations[label]; !held {
+				limit = float64(counter.from.Limit)
+			}
 			id := func(line string) string { return fmt.Sprintf(githubBudgetIDFormat, label, counter.name, line) }
 			busiest := atMostMeasure(id("busiest_hour"), value, githubBusiestHourShare*limit, unitCallsPerHour)
 			if span != time.Hour {
@@ -186,9 +207,16 @@ func githubBudgetMeasures(fake *githubFakeWindow, window reportWindow) []measure
 			f349 := atMostMeasure(id("f349"), value, githubF349Share*limit, unitCallsPerHour)
 			f349.Gated = false
 			lines := []measure{atMostMeasure(id("calls_per_hour"), value, githubBudgetShare*limit, unitCallsPerHour), busiest, f349}
-			if counter.name == "graphql" && graphQLReason != "" {
+			lineReason := processReason
+			if lineReason == "" && counter.to.Charged < counter.from.Charged {
+				lineReason = fmt.Sprintf("the GitHub fake's %s points charged decreased in the window: %s went from %d to %d", counter.name, label, counter.from.Charged, counter.to.Charged)
+			}
+			if lineReason == "" && counter.name == "graphql" {
+				lineReason = graphQLReason
+			}
+			if lineReason != "" {
 				for i := range lines {
-					lines[i].State, lines[i].Value, lines[i].Reason = measureUnmeasured, nil, graphQLReason
+					lines[i].State, lines[i].Value, lines[i].Reason = measureUnmeasured, nil, lineReason
 				}
 			}
 			out = append(out, lines...)
@@ -201,7 +229,15 @@ func githubBudgetMeasures(fake *githubFakeWindow, window reportWindow) []measure
 	for _, byToken := range fake.From.Requests {
 		appCalls -= byToken[githubfake.TokenAppJWT]
 	}
-	out = append(out, diagnostic(measureGitHubApp, perHour(appCalls), unitCallsPerHour))
-	out = append(out, atMostMeasure(measureFakeUnhandled, float64(fake.To.Unhandled), unhandledLimit, unitCount))
+	app := diagnostic(measureGitHubApp, perHour(appCalls), unitCallsPerHour)
+	unhandled := atMostMeasure(measureFakeUnhandled, float64(fake.To.Unhandled), unhandledLimit, unitCount)
+	if processReason != "" {
+		app.State, app.Value, app.Reason = measureUnmeasured, nil, processReason
+		unhandled.State, unhandled.Value, unhandled.Reason = measureUnmeasured, nil, processReason
+	} else if fake.To.Unhandled < fake.From.Unhandled {
+		unhandled.State, unhandled.Value = measureUnmeasured, nil
+		unhandled.Reason = "the GitHub fake's unhandled request count decreased in the window"
+	}
+	out = append(out, app, unhandled)
 	return out
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
 const bodyDrainLimit = time.Minute
@@ -47,7 +48,7 @@ func (s *server) uploadRefusal(err error) error {
 	return err
 }
 
-var versionHeaders = [...]string{"Deprecation", "Link", "Sunset"}
+var bodyRefusalHeaders = [...]string{"Deprecation", "Link", "Sunset", docs.ProcessHeader}
 
 func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	version, limit, tooLarge := route.Version, route.BodyLimit.Bytes, route.BodyLimit.TooLarge
@@ -124,12 +125,12 @@ func (w *drainingWriter) begin(status int) {
 		return
 	}
 	header := w.ResponseWriter.Header()
-	var kept [len(versionHeaders)][]string
-	for index, name := range versionHeaders {
+	var kept [len(bodyRefusalHeaders)][]string
+	for index, name := range bodyRefusalHeaders {
 		kept[index] = header[name]
 	}
 	clear(header)
-	for index, name := range versionHeaders {
+	for index, name := range bodyRefusalHeaders {
 		if kept[index] != nil {
 			header[name] = kept[index]
 		}

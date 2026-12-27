@@ -73,11 +73,12 @@ func TestConditionalRouteSendsItsLastETag(t *testing.T) {
 			if want := `"person-1 ` + path + `"`; res.status != http.StatusNotModified || !validated || s.ifNoneMatch != want || s.agent != "dispatch-loadgen-conditional" {
 				t.Fatalf("next read: status %d validated %t sent %+v; want 304 for If-None-Match %s and User-Agent dispatch-loadgen-conditional", res.status, validated, s, want)
 			}
-			rec := routeRecord(conditional, res)
-			if res.wrote == 0 || rec.wrote != res.wrote {
-				t.Fatalf("the conditional read's completed request write %d was recorded as %d", res.wrote, rec.wrote)
+			if res.wrote == 0 {
+				t.Fatalf("the conditional read %+v has no completed request write", res)
 			}
-			sum := summarizeRequests([]reqRec{rec}, 0, nil, 0, 1)
+			load := &requestLoad{recs: newCollector[reqRec](1)}
+			load.settle(routeRecord(conditional, res), res.wrote)
+			sum := summarizeRequests(load.recs.snapshot(), load.sends.snapshot(), 0, nil, 0, 1)
 			if sum.LastSent == nil || sum.LastSent.UnixNano() != res.wrote {
 				t.Fatalf("the conditional read's last send is %v, want its completed request write %d", sum.LastSent, res.wrote)
 			}

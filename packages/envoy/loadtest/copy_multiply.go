@@ -475,6 +475,21 @@ $f$;
 create function loadtest_copy.idsj(jsonb, integer) returns jsonb language sql stable as $f$
 	select case when $1 is null then null else loadtest_copy.ids($1::text, $2)::jsonb end
 $f$;
+create function loadtest_copy.sesj(p jsonb, r integer) returns jsonb language plpgsql immutable as $f$
+begin
+	case jsonb_typeof(p)
+	when 'object' then
+		return (select coalesce(jsonb_object_agg(k.key, case
+			when k.key = 'session' and jsonb_typeof(k.value) = 'string' then to_jsonb(loadtest_copy.ses(k.value #>> '{}', r))
+			else loadtest_copy.sesj(k.value, r) end), '{}'::jsonb) from jsonb_each(p) k);
+	when 'array' then
+		return (select coalesce(jsonb_agg(loadtest_copy.sesj(a.value, r) order by a.o), '[]'::jsonb)
+			from jsonb_array_elements(p) with ordinality a(value, o));
+	else
+		return p;
+	end case;
+end
+$f$;
 `
 
 func copyEventPayloadFunctionsSQL() string {
@@ -915,11 +930,18 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 	case table == "events" && c.Name == "seq":
 		return "case when t.issue_key is null and t.artifact_id is null and t.project_key is not null then t.seq + $1 * lp.s_p else t.seq end", true
 	case table == "events" && c.Name == "payload":
-		return "loadtest_copy.evp(loadtest_copy.idsj(t.payload, $1), $1)", true
+		return `loadtest_copy.evp(case when t.type in ('issue.role_holders_changed', 'step.recorded')
+			then loadtest_copy.sesj(loadtest_copy.idsj(t.payload, $1), $1)
+			else loadtest_copy.idsj(t.payload, $1) end, $1)`, true
 	case table == "issue_role_session_holders" && c.Name == "claim":
 		return `case when t.claim = '' then '' else regexp_replace(t.claim,
 			'^(legion-[a-z0-9]+-)[a-z][a-z0-9]*-[0-9]+-',
 			'\1' || lower(loadtest_copy.key(t.issue_key, $1)) || '-') end`, true
+	case table == "workflow_nodes" && c.Name == "attributes":
+		return "loadtest_copy.sesj(loadtest_copy.idsj(t.attributes, $1), $1)", true
+	case table == "workflow_tuples" && c.Name == "to_id":
+		return `case when t.kind = 'session' and t.to_kind = 'value'
+			then loadtest_copy.ses(t.to_id, $1) else loadtest_copy.ids(t.to_id, $1) end`, true
 	}
 	in := func(list []string) bool { return slices.Contains(list, c.Name) }
 	if in(rule.VectorCols) {

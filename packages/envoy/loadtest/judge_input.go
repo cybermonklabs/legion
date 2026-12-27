@@ -84,7 +84,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
-	window := sampleWindow(ws, procs, judgeScrapeInterval)
+	window := sampleWindow(ws, we, procs, judgeScrapeInterval)
 
 	mixPath, err := findMixFile(step, mixFlag)
 	if err != nil {
@@ -639,7 +639,7 @@ func replayEntries(sum summary) []replayEntryCounts {
 func runIdentity(step string, meta metaFile, sum summary, ws, we time.Time) reportRun {
 	run := reportRun{
 		RunID:           meta.Step,
-		HarnessCommit:   meta.BuildCommit,
+		HarnessCommit:   meta.HarnessCommit,
 		FamiliesVersion: familiesVersion,
 		Window:          reportWindow{From: ws, To: we},
 	}

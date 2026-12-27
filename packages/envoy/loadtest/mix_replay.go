@@ -151,6 +151,8 @@ type mixEntry struct {
 	rates         map[string]float64
 	perDay        float64
 	perHour       mixHours
+	callerDays    map[string]float64
+	callerHours   map[string]mixHours
 	source        *mixRoute
 	poll          bool
 	kinds         []string
@@ -162,6 +164,7 @@ type mixEntry struct {
 	segments      []string
 	searchKeys    []string
 	correlation   mixCorrelation
+	treesShare    float64
 }
 
 func (e *mixEntry) finish() {
@@ -182,6 +185,7 @@ func (e *mixEntry) finish() {
 		e.credentials = append(e.credentials, credential)
 		e.credentialCum = append(e.credentialCum, acc)
 	}
+	e.treesShare = e.source.treesShare()
 }
 
 func (e *mixEntry) callerKind(u float64) string {
@@ -319,10 +323,14 @@ func newMixSetup(o mixReplayOptions, pools mixPools) (*mixSetup, error) {
 	if s.credentials, err = readMixCredentials(o); err != nil {
 		return nil, err
 	}
-	if err := s.credentialGaps(s.credentials); err != nil {
+	if err := s.validateCredentials(); err != nil {
 		return nil, err
 	}
 	return s, nil
+}
+
+func (s *mixSetup) validateCredentials() error {
+	return s.credentialGaps(s.credentials)
 }
 
 func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRecord, copySHA string, pools mixPools) (*mixSetup, error) {
@@ -610,9 +618,16 @@ func (s *mixSetup) planEntries() {
 
 func (s *mixSetup) addEntry(r *mixRoute, query string, rate, perDay float64, perHour mixHours) *mixEntry {
 	e := &mixEntry{Name: mixEntryName(r.Method, r.Route, query), Method: r.Method, Route: r.Route, Query: query,
-		Family: r.Family, Kind: r.Kind, rates: map[string]float64{}, perDay: perDay, perHour: perHour, source: r}
+		Family: r.Family, Kind: r.Kind, rates: map[string]float64{}, perDay: perDay, perHour: perHour, source: r,
+		callerDays: map[string]float64{}, callerHours: map[string]mixHours{}}
 	for kind, share := range callerShares(r) {
 		e.rates[kind] = rate * share
+		e.callerDays[kind] = perDay * share
+		var hours mixHours
+		for h, n := range perHour {
+			hours[h] = n * share
+		}
+		e.callerHours[kind] = hours
 	}
 	s.entries = append(s.entries, e)
 	return e

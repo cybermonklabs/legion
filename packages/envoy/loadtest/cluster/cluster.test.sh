@@ -721,6 +721,12 @@ case $verb in
       exit 1
     fi
     if [ "${cmd[0]:-}" = /work/loadgen ] && [ "${cmd[1]:-}" = phase-probe ]; then
+      if [ "${cmd[4]:-}" = -record ]; then
+        legion_receipts=${FAKE_LEGION_RECEIPTS:-}
+        [ -n "$legion_receipts" ] || legion_receipts='{"phase_receipts":{"domain":"legion","attempts":[]},"attempts":0}'
+        printf '%s\n' "$legion_receipts"
+        exit 0
+      fi
       while IFS= read -r _; do
         printf '%s\n' "${FAKE_PHASE_EVENTS:-0}"
       done
@@ -2702,7 +2708,7 @@ done
 no_credential_in_args
 pass "seed's loadgen jobs read the copy's credentials from files of mode 600 the runner writes for each job alone and removes when it ends, and no kubectl call carries one"
 
-run_cluster step --namespace "$ns" smoke 1 --duration 1m
+LOADTEST_CLUSTER_COMMIT=cccccccccccccccccccccccccccccccccccccccc run_cluster step --namespace "$ns" smoke 1 --duration 1m
 ((RC == 0)) || fail "step exited $RC"
 for f in reset.json copy-meta.json meta.json summary.json postgres-settings.txt containers-before.tsv containers-after.tsv pg-stats-before.json pg-stats-after.json; do
   [ -f "$run_dir/steps/smoke/$f" ] || fail "the step directory has no $f"
@@ -2715,6 +2721,8 @@ for want in "run -allow-foreign" "-events 4 " "-sessions 400 " "-requests 60 " "
   "-rng-seed 1 " "-copy-meta /work/meta/smoke.json" "-nats-server-name nats-0"; do
   [[ $start == *"$want"* ]] || fail "the step's loadgen run lacks '$want': $start"
 done
+[[ $start == *" -build-commit $commit_ok "* && $start == *" -harness-commit cccccccccccccccccccccccccccccccccccccccc "* ]] ||
+  fail "step did not keep the harness image's revision separate from the measured server: $start"
 [[ $start =~ \ -token-file\ (/work/secrets/step-smoke\.[0-9a-f]+)/dispatch-token\  ]] || fail "the step's loadgen run has no -token-file of a directory of its own: $start"
 for want in "-listener-token-file ${BASH_REMATCH[1]}/listener-token " "-pg-file ${BASH_REMATCH[1]}/pg-url "; do
   [[ $start == *"$want"* ]] || fail "the step's loadgen run lacks '$want': $start"
@@ -2747,7 +2755,7 @@ grep -qF "step smoke: stored-order (envoy-dispatch of dispatch commit aaaaaaaaaa
 
 FAKE_QUIET=1 run_cluster replay-prepare --namespace "$ns" --manifest "$seeded"
 ((RC == 0)) || fail "replay-prepare exited $RC"
-FAKE_STORED_ORDER=nosummary run_cluster replay --namespace "$ns" r16
+LOADTEST_CLUSTER_COMMIT=cccccccccccccccccccccccccccccccccccccccc FAKE_STORED_ORDER=nosummary run_cluster replay --namespace "$ns" r16
 ((RC == 0)) || fail "replay r16 exited $RC"
 jq -e --argjson k "$checker" '. == $k + {exit: 1, since: "2026-10-28T10:00:00Z", documents: null, clean: null, mismatched: null, refused: null, failed: null, unchecked: null, evidence: []}' \
   "$run_dir/steps/r16/stored-order.json" >/dev/null || fail "a stored-order run with no summary line does not record null counts: $(cat "$run_dir/steps/r16/stored-order.json" 2>/dev/null)"
@@ -2756,6 +2764,8 @@ grep -qF 'stored-order: open database: failed to connect' "$run_dir/steps/r16/st
   fail "envoy-dispatch was copied into the runner again although the runner held it since up"
 ! grep -rlF -- "$pg_password" "$run_dir"/steps/*/stored-order.txt "$run_dir"/steps/*/stored-order.json || fail "a stored-order file holds the Postgres password"
 start=$(grep '^replay-r16 ' "$fake/runner-starts") || fail "replay r16 started no loadgen run in the runner"
+[[ $start == *" -build-commit $commit_ok "* && $start == *" -harness-commit cccccccccccccccccccccccccccccccccccccccc "* ]] ||
+  fail "replay did not keep the harness image's revision separate from the measured server: $start"
 for want in "env LOADTEST_ROOT=/work/root LOADTEST_GOMAXPROCS=16 /work/loadgen run -allow-foreign -source replay " \
   "-events 0 -requests 0 -replay-inputs /work/bundle -replay-rate 1 -replay-from 0 -replay-to 39m -rng-seed 1 -warmup 30s " \
   "-copy-meta /work/meta/r16.json" "-pprof http://dispatch-pprof.$ns.svc:6061" "-metrics http://dispatch.$ns.svc:8766" \
@@ -4494,7 +4504,7 @@ replay_mix_setup "$tmp/root-replay-mix"
 mkdir -p "$tmp/mix-mount/..data"
 cp "$replay_mix_file" "$tmp/mix-mount/..data/${replay_mix_file##*/}"
 ln -sfn "..data/${replay_mix_file##*/}" "$tmp/mix-mount/${replay_mix_file##*/}"
-run_cluster replay-mix --namespace "$ns" smoke --mix "$tmp/mix-mount/${replay_mix_file##*/}" "${embed_args[@]}" \
+LOADTEST_CLUSTER_COMMIT=cccccccccccccccccccccccccccccccccccccccc run_cluster replay-mix --namespace "$ns" smoke --mix "$tmp/mix-mount/${replay_mix_file##*/}" "${embed_args[@]}" \
   --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --probe both
 ((RC == 0)) || fail "replay-mix exited $RC: $(cat "$tmp/out")"
 runner_mix=$fake/runner/work/steps/smoke/${replay_mix_file##*/}
@@ -4532,6 +4542,8 @@ for want in "run -source mix" "-events 0 " "-requests 0 " "-mix /work/steps/smok
   "-probe both" "-pg-file /work/secrets/replay-mix-smoke."; do
   [[ $start == *"$want"* ]] || fail "replay-mix's run is missing '$want': $start"
 done
+[[ $start == *" -build-commit $commit_ok "* && $start == *" -harness-commit cccccccccccccccccccccccccccccccccccccccc "* ]] ||
+  fail "replay-mix did not keep the harness image's revision separate from the measured server: $start"
 grep -q 'mix-credentials.*-target cloudsql.*-pg-file.*-copy /work/copy/copy.json' "$fake/mix-credentials-runs" ||
   fail "replay credentials were not minted against the guarded copy"
 for want in -personal-token-file -service-token-file -broker-token-file -broker-key-file -daemon-broker-tokens-file; do
