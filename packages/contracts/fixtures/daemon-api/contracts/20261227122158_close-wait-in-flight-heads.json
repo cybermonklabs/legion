@@ -8,8 +8,7 @@
         "closeWait.inFlight.*.head",
         "closeWait.inFlight.*.since",
         "closeWait.inFlight.*.task"
-      ],
-      "addValues": {}
+      ]
     },
     {
       "answer": "state",
@@ -19,8 +18,7 @@
         "issues.*.closeWait.inFlight.*.head",
         "issues.*.closeWait.inFlight.*.since",
         "issues.*.closeWait.inFlight.*.task"
-      ],
-      "addValues": {}
+      ]
     }
   ],
   "routes": [],

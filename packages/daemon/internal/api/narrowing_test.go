@@ -78,6 +78,10 @@ func narrowingState(t *testing.T) State {
 	issues := make(map[string]Issue, len(state.Issues)+2)
 	maps.Copy(issues, state.Issues)
 	issues["LEGION-213"] = waitingOnIssueMember()
+	// One issue whose close waits for a head an open pull request still holds, so the band of the
+	// entry that adds closeWait.inFlight takes something and writes its line.
+	issues["LEGION-214"] = Issue{Key: "LEGION-214", Generation: 1, Phase: phase.Verifying, Status: "testing",
+		Tree: "LEGION-214", Repo: "acme/widgets", DefaultBranch: "main", CloseWait: &CloseWaitView{InFlight: inFlightHeadsHeld()}}
 	issues[taskStoppedIssue] = heldFor(taskStoppedIssue, phase.Testing, record.HoldTaskStopped)
 	state.Issues = issues
 	state.Admission.Held = append(slices.Clone(state.Admission.Held),
@@ -117,6 +121,9 @@ func maskedBands() []maskedBand {
 		{masked: entryNumber(workingHolderTimesContract), below: entryNumber(slotsReadingContract)},
 		{masked: entryNumber(declaredWaitLineContract), below: whyAndLineFieldsContract},
 		{masked: entryNumber(liveLaunchesCompleteContract), below: dispatchCredentialContract},
+		// A caller below the verifying entry is served no closeWait at all, so the band that takes
+		// closeWait.inFlight alone has nothing left to take and writes no line of its own.
+		{masked: entryNumber(closeWaitInFlightHeadsContract), below: entryNumber(verifyingContract)},
 	}
 }
 

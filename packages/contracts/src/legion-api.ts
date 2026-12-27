@@ -480,6 +480,12 @@ const legionCloseWaitPullRequest = z.object({
   since: timestamp.optional(),
 });
 
+const legionCloseWaitHead = z.object({
+  task: z.string().optional(),
+  head: z.string().optional(),
+  since: timestamp.optional(),
+});
+
 const legionCloseWaitProduction = z.object({
   state: z.string().optional(),
   generation: z.number().int().nonnegative().optional(),
@@ -494,6 +500,7 @@ const legionCloseWait = z.object({
   beneath: z.array(legionCloseWaitIssue).optional(),
   openChildren: z.array(legionCloseWaitIssue).optional(),
   pullRequests: z.array(legionCloseWaitPullRequest).optional(),
+  inFlight: z.array(legionCloseWaitHead).optional(),
   checks: z
     .array(
       z.object({
