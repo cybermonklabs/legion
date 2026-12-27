@@ -47,20 +47,25 @@ Each concern goes through one module (paths under `web/src/`):
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
 
 - A page's failed read: `useErrorReplaces` (`api/page-error.ts`).
-  A page keeps what it shows through a later read that ended with no answer (no network, a time limit, a 429 or a 5xx), under one `RefreshFailed` line with Retry, so the landing of a reader's own write takes no control away.
-  Every other answer of Dispatch takes the page away, and with it the item's name in the browser tab and the item's questions and pinned posts in the margin, since the reader may have lost access.
+  A page keeps what it shows through a later read that got no answer, under one `RefreshFailed` line with Retry, so the landing of a reader's own write takes no control away.
+  Only a refusal takes the page away, since the reader may have lost access: a 4xx but for 408 and 429 (`isReadRefusal` in `api/client.ts`); a lost network, a body that breaks off or a proxy's page is no refusal.
+  With a refused issue, document or agent file go its name in the browser tab, and with an issue or document everything of it in the margin, but not the reader's unsent words (`useMarginItems`).
   The refusal is remembered with the query from its first refused attempt until a read succeeds, because the query keeps its data and names only its newest error, so an outage after a refusal would otherwise bring the page back.
-  Where the app reads one item under two keys, as an issue in its short and its whole form, a refusal of either read stands for both (`api/other-reads.ts`), since a page can hold the item under the key that got no answer.
+  Where the app reads one item under two keys, as an issue in its short and its whole form, a refusal of either read stands for both; `api/other-reads.ts` names each such pair.
+  Two orders of events bring a page back for a moment: a refused read that is cancelled or paused before it ends counts only when a later read ends, and a read that began before the refusal and answers after it counts as an answer.
+  `api/access-rule.test.ts` holds the rule over random sequences of reads.
   A read that only adds to a page keeps its data silently (`standsFailed` in `features/refs/reference-target.ts`).
 
 - Focus: a control that cannot act is held (`components/held-press.ts`), not disabled, which would drop the reader's focus; a press that removes a control hands focus on through `components/focus-place.ts`.
   The press follows its write (`pressFollowsWrite` in `features/writes/write-store.ts`): it stays live while the write is out, however late, then through the read that draws an ending that leaves open whether the write was made, up to a bound counted from the write's end, and it moves the focus only from where it put it; a refusal that is Dispatch's verdict, or a control held with nothing to do, keeps no press live.
-  A keyed write is pending, and keeps its press, until each read that its `onSuccess`, `onSettled` or `reread` returns has answered, a paused read included (`useKeyedWrite` in `features/writes/useKeyedWrite.ts`).
+  A keyed write is pending, and keeps its press, until each read that its `onSuccess`, `onSettled` or `reread` returns has an answer, a paused read included (`WriteLanding` in `features/writes/write-landing.ts`).
+  A read that ends with no answer waits on for the next one, since the page still draws the control that the write has made pointless.
+  The wait has one bound, a request's time limit; after it the control can be pressed again, but the press still hands the focus on when a late answer takes the control away.
+  A write that Dispatch refused does not wait so, because its error shows only once it has settled.
   TanStack Query answers a plain `invalidateQueries` at once while an earlier read of the same key is paused, by a hidden tab or a lost network, so the hook runs those callbacks inside `waitingForPausedReads` (`api/query-client.ts`); a read that a callback starts after its first `await`, or outside a keyed write, waits by `invalidateWaitingForPaused` itself.
-  A callback returns its read where what that read draws can take the pressed control away, as the error of a settings section does when the refresh after its own save fails.
-  Such an error stands where one element stood, never a fragment: the press finds the place of a lost control by the nodes beside what was removed, and beside a fragment none is left, so the focus would go past Retry to the next section.
-  Where the write's own live event reads the key again, the callback returns `rereadWithEvent` (`api/read-bound.ts`), so the press also hands the focus on when that read succeeds and takes Retry away.
+  A callback returns its read where what that read draws can take the pressed control away.
   A reader who moves the focus out of the press's places leaves the press: it moves the focus no more, even once the focus comes back, since a focus moved back by a key or a script grants it nothing (`leftPress` in `components/focus-place.ts`).
+  A reader who leaves for another page ends the press before the page changes, by an app-wide shortcut (`takesReaderAway` in `features/shell/keymap.ts`) or the browser's Back or Forward, since the old page's going would else look like a landing.
   An action that starts a write arms through `armAcceptedPress` or `armAcceptedHandOff` (`components/focus-place.ts`), so one that the control accepts after the reader left starts a press of its own; an action that starts no write, and a focus that only comes back, do not.
   A native label press belongs to its associated held control, except when the reader presses an independently interactive descendant of the label.
   A site whose own hand-off places the focus registers as an owner of a press's loss of a control inside it (`useFocusLossOwner`); once a press's control has left the page, and before that module walks the page for the loss, it asks the owners around the lost control from the nearest outward, and the first that takes the loss answers it, so the walk of a press that its write keeps live does not override the site's own hand-off; a control that its landing only disables goes straight to the walk.

@@ -40,6 +40,7 @@ import {
   stoppedWriteNote,
 } from "./keyed-write";
 import type { WritePick } from "./write-groups";
+import { WriteLanding } from "./write-landing";
 import {
   endingLeftOpen,
   isLive,
@@ -182,6 +183,14 @@ function madeNow(made: object): void {
   madeUnder.set(made, { out: pressWriteOut(press), press });
 }
 
+const landings = new WeakMap<MutationFunctionContext, WriteLanding>();
+
+function landingOf(context: MutationFunctionContext): WriteLanding {
+  const landing = landings.get(context) ?? new WriteLanding(context.client);
+  landings.set(context, landing);
+  return landing;
+}
+
 export interface KeyedPress<TVariables> {
   readonly variables: TVariables;
 }
@@ -310,7 +319,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   onKeptSuccess,
   onMutate,
   onSettled,
-  onSuccess,
+  onSuccess: onLanded,
   refreshesUnanswered,
   request,
   reread,
@@ -323,6 +332,14 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   TVariables,
   TContext
 > {
+  const onSuccess =
+    onLanded &&
+    ((
+      data: TData | null,
+      variables: TVariables,
+      result: TContext,
+      context: MutationFunctionContext
+    ) => landingOf(context).through(() => onLanded(data, variables, result, context)));
   const writes = useWrites();
   const ownKeys = useRef(new Set<string>());
   const held = useRef<readonly Press<TVariables>[]>([]);
@@ -404,22 +421,26 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
       ((error, press, result, context) => onError(error, press.variables, result, context)),
     onMutate: onMutate && ((press, context) => onMutate(press.variables, context)),
     onSettled: async (data, error, press, result, context) => {
-      try {
-        if (
-          reread !== undefined &&
-          (error === null || endingLeftOpen({ refusal: error }, kind?.mayHaveLanded))
-        ) {
-          await waitingForPausedReads(context.client, () => reread(press.variables)).catch(
-            () => undefined
-          );
-        }
-        return await waitingForPausedReads(context.client, () =>
+      const settle = () =>
+        waitingForPausedReads(context.client, () =>
           onSettled?.(data, error, press.variables, result, context)
         );
+      const mayHaveLanded =
+        error === null || endingLeftOpen({ refusal: error }, kind?.mayHaveLanded);
+      const landing = mayHaveLanded ? landingOf(context) : undefined;
+      try {
+        if (landing === undefined) return await settle();
+        if (reread !== undefined) {
+          await landing
+            .through(() => waitingForPausedReads(context.client, () => reread(press.variables)))
+            .catch(() => undefined);
+        }
+        return await landing.through(settle);
       } finally {
-        const made = madeUnder.get(press);
+        const out = madeUnder.get(press)?.out ?? (() => undefined);
         madeUnder.delete(press);
-        made?.out();
+        if (landing === undefined) out();
+        else landing.end(out);
       }
     },
     onSuccess:
