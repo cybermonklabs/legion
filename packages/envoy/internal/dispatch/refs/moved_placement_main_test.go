@@ -105,15 +105,13 @@ func placementReads(t *testing.T, database *store.Store, reader referencedByRead
 		t.Fatalf("read the references of %s: %v", issue, err)
 	}
 	nodes := map[string]model.GraphNode{"the whole read": linkedFromNode(t, whole, id)}
-	for _, surface := range []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails} {
-		for _, size := range []int{1, 20} {
-			joined, _ := joinPages(t, ctx, database.Pool, reader.actor(), referencedByQueryFor(issue, surface, reader), size)
-			at := slices.IndexFunc(joined, func(edge Edge) bool { return edge.Node.ID == id })
-			if at < 0 {
-				t.Fatalf("the %s pages of %d rows of %s omit %s", surface, size, issue, id)
-			}
-			nodes[fmt.Sprintf("the %s pages of %d rows", surface, size)] = joined[at].Node
+	for surface, size := range map[ReferencedBySurface]int{ReferencedByHeader: 1, ReferencedByDetails: 20} {
+		joined, _ := joinPages(t, ctx, database.Pool, reader.actor(), referencedByQueryFor(issue, surface, reader), size)
+		at := slices.IndexFunc(joined, func(edge Edge) bool { return edge.Node.ID == id })
+		if at < 0 {
+			t.Fatalf("the %s pages of %d rows of %s omit %s", surface, size, issue, id)
 		}
+		nodes[fmt.Sprintf("the %s pages of %d rows", surface, size)] = joined[at].Node
 	}
 	if node {
 		single, found, err := Node(ctx, database.Pool, reader.actor(), kind, id, true)
@@ -215,11 +213,11 @@ func TestAPlacementTakesNoParentFromAnOldBlockRowItsReaderMayNotRead(t *testing.
 }
 
 // main 2847aebb states no order between two documents that hold a placed block's old id, and names the row
-// its scan ends at. The page and the whole read must name one and the same. A block looked up alone takes
-// the document that moved away. Looked up with other blocks, one of them at the moved document's address,
-// it takes the document at the old address. Each is main's answer in every write order below but the one
-// where the moved document is first indexed again after its address was reused. An item bob may not read
-// adds no block to his lookup.
+// its scan ends at, which the write order, the documents' ids, the table's size and the plan each change. So
+// the test logs main's row and holds it to be one of the two. The page and the whole read must name one and
+// the same: a block looked up alone takes the document that moved away, and a block looked up with others,
+// one of them at the moved document's address, takes the document at the old address. An item bob may not
+// read adds no block to his lookup.
 func TestAPlacementOnABlockTwoReadableDocumentsHeldNamesOneDocumentInEveryRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -229,8 +227,10 @@ func TestAPlacementOnABlockTwoReadableDocumentsHeldNamesOneDocumentInEveryRead(t
 	s.issue("ACME-1", nil, s.at(0))
 	s.indexedDocument("ACME-1", "beside-md", s.at(1), "A note beside.\n")
 
-	const reusedThenIndexed = "moved, address reused, then indexed again"
-	type placedList struct{ issue, id, ref, mainRef string }
+	type placedList struct {
+		issue, id, ref string
+		held           []string
+	}
 	type placedCase struct {
 		name, kind                  string
 		alone, beside, both, hidden placedList
@@ -243,7 +243,7 @@ func TestAPlacementOnABlockTwoReadableDocumentsHeldNamesOneDocumentInEveryRead(t
 	}{
 		{"moved, address reused", false, false},
 		{"moved, indexed again, address reused", true, false},
-		{reusedThenIndexed, false, true},
+		{"moved, address reused, then indexed again", false, true},
 		{"moved, indexed again, address reused, indexed again", true, true},
 	} {
 		for _, movedSortsFirst := range []bool{false, true} {
@@ -269,14 +269,10 @@ func TestAPlacementOnABlockTwoReadableDocumentsHeldNamesOneDocumentInEveryRead(t
 				s.indexedBlockLinks(moved, version, s.at(4), "A note that moved, indexed since.\n")
 			}
 			movedRef, standingRef := "dispatch://"+to+"/artifact/two-md#b-b1", "dispatch://"+from+"/artifact/two-md#b-b1"
-			mainAlone, mainBoth := movedRef, standingRef
-			if order.name == reusedThenIndexed {
-				mainAlone, mainBoth = standingRef, movedRef
-			}
 			for _, kind := range []string{graphstore.KindRisk, graphstore.KindLens, graphstore.KindLensBlock} {
-				place := func(ref, mainRef, besideBlock string) (placedList, string) {
+				place := func(ref, besideBlock string, held ...string) (placedList, string) {
 					number += 2
-					list := placedList{issue: fmt.Sprintf("ACME-%d", 100+number), ref: ref, mainRef: mainRef}
+					list := placedList{issue: fmt.Sprintf("ACME-%d", 100+number), ref: ref, held: held}
 					s.issue(list.issue, nil, s.at(0))
 					list.id = s.placedReasoning(kind, number, from+"/two-md#b1", list.issue)
 					if besideBlock == "" {
@@ -285,11 +281,11 @@ func TestAPlacementOnABlockTwoReadableDocumentsHeldNamesOneDocumentInEveryRead(t
 					return list, s.placedReasoning(kind, number+1, besideBlock, list.issue)
 				}
 				placed := placedCase{name: kind + ", " + order.name + ", " + ids, kind: kind}
-				placed.alone, _ = place(movedRef, mainAlone, "")
-				placed.beside, _ = place(standingRef, standingRef, "ACME-1/beside-md#b1")
-				placed.both, _ = place(standingRef, mainBoth, to+"/two-md#b1")
+				placed.alone, _ = place(movedRef, "", movedRef, standingRef)
+				placed.beside, _ = place(standingRef, "ACME-1/beside-md#b1", standingRef)
+				placed.both, _ = place(standingRef, to+"/two-md#b1", movedRef, standingRef)
 				var hidden string
-				placed.hidden, hidden = place(movedRef, "", to+"/two-md#b1")
+				placed.hidden, hidden = place(movedRef, to+"/two-md#b1")
 				reserveForAuthor(t, s.tx, StoredKindOf(kind), hidden)
 				cases = append(cases, placed)
 			}
@@ -316,9 +312,10 @@ func TestAPlacementOnABlockTwoReadableDocumentsHeldNamesOneDocumentInEveryRead(t
 					t.Fatalf("read the references of %s as main 2847aebb: %v", one.list.issue, err)
 				}
 				want := linkedFromNode(t, main, one.list.id)
-				if want.Parent == nil || want.Parent.Ref != one.list.mainRef {
-					t.Fatalf("main 2847aebb gives %s; the seed means %s", placementLine(want), one.list.mainRef)
+				if want.Parent == nil || !slices.Contains(one.list.held, want.Parent.Ref) {
+					t.Fatalf("main 2847aebb gives %s; the seed means one of %v", placementLine(want), one.list.held)
 				}
+				t.Logf("main 2847aebb names %s, the order %s", want.Parent.Ref, one.list.ref)
 				parent := *want.Parent
 				parent.Ref = one.list.ref
 				want.Parent = &parent

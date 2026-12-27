@@ -168,6 +168,7 @@ func TestReferencedByPagesReadEachPartOfARowFromTheItemsTheReaderMayRead(t *test
 
 type partsLookup struct {
 	id, block string
+	held      []string
 	open      *partsOpen
 }
 
@@ -200,14 +201,18 @@ func requirePartsLookupShapes(t *testing.T, database *store.Store) {
 	artifact := func(issue, slug string) string { return "dispatch://" + issue + "/artifact/" + slug + "#b-b1" }
 	cases := []partsLookup{
 		{id: "55555555-5555-4555-8555-555555555661", block: "ACME-61/reused-md#b1",
+			held: []string{artifact("ACME-62", "reused-md"), artifact("ACME-61", "reused-md")},
 			open: &partsOpen{form: "alone", ref: artifact("ACME-61", "reused-md")}},
 		{id: "55555555-5555-4555-8555-555555555662", block: "ACME-63/other-md#b1"},
-		{id: "55555555-5555-4555-8555-555555555663", block: "ACME-64/left-md#b1"},
-		{id: "55555555-5555-4555-8555-555555555671", block: "ACME-71/reused-md#b1"},
+		{id: "55555555-5555-4555-8555-555555555663", block: "ACME-64/left-md#b1",
+			held: []string{artifact("ACME-65", "left-md"), artifact("ACME-64", "left-md")}},
+		{id: "55555555-5555-4555-8555-555555555671", block: "ACME-71/reused-md#b1",
+			held: []string{artifact("ACME-73", "reused-md"), artifact("ACME-71", "reused-md")}},
 		{id: "55555555-5555-4555-8555-555555555691", block: "ACME-91/pinned-md#b1",
 			open: &partsOpen{form: "alone and in a batch", ref: artifact("ACME-91", "pinned-md") + "@v2", version: 2}},
 		{id: "55555555-5555-4555-8555-555555555610", block: "ACME-101/kept-md#b1"},
-		{id: "55555555-5555-4555-8555-555555555611", block: "ACME-111/rehomed-md#b1"},
+		{id: "55555555-5555-4555-8555-555555555611", block: "ACME-111/rehomed-md#b1",
+			held: []string{artifact("ACME-112", "rehomed-md"), artifact("ACME-111", "rehomed-md")}},
 	}
 	registry := main2847aebbRegistry(refstest.Main2847aebbClosure(t))
 	rows := make([]edgeRow, len(cases))
@@ -291,6 +296,13 @@ func requirePartsLookup(t *testing.T, reader referencedByReader, read partsLooku
 	t.Helper()
 	if main.ID != read.id {
 		t.Fatalf("main 2847aebb answers no risk %s %s", read.id, form)
+	}
+	if form == "alone" && read.held != nil {
+		if main.Parent == nil || !slices.Contains(read.held, main.Parent.Ref) {
+			t.Fatalf("main 2847aebb reads the risk %s alone with %s; the seed means one of %v", read.id, parentLine(main), read.held)
+		}
+		t.Logf("main 2847aebb reads the risk %s alone with %s, the order %s", read.id, main.Parent.Ref, read.held[0])
+		main.Parent = &model.NodeParent{Kind: main.Parent.Kind, ID: main.Parent.ID, Ref: read.held[0]}
 	}
 	want := main
 	if reader.who.ID != privateAuthor.ID {
