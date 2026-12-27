@@ -574,14 +574,14 @@ export async function proveSelectedQuestionWarmMap(
         transitions.push({ phase, observations: structuredClone(reads.evidence()) });
       };
       await session.send("Network.setExtraHTTPHeaders", {
-        headers: { "Cache-Control": "no-cache", "If-None-Match": "" },
+        headers: { "Cache-Control": "no-cache" },
       });
       await refresh("destination-readable", true);
       await Promise.all(pending);
       const hadDestinationETag = destinationETags.length > 0;
       const mark = wire.mark();
       await session.send("Network.setExtraHTTPHeaders", {
-        headers: { "Cache-Control": "no-cache" },
+        headers: { "Cache-Control": "max-age=0" },
       });
       const acceptedFrom = reads.accepted.length;
       await refresh("destination-refreshed", true);
