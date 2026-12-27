@@ -67,7 +67,7 @@ func fetchRequest(t *testing.T) FetchRequest {
 }
 
 func isSharedCloneStep(argv []string) bool {
-	return commandWith(argv, "jj", "git", "clone") || commandWith(argv, "jj", "git", "init", "--colocate")
+	return commandWith(argv, "git", "ls-remote", "--symref") || commandWith(argv, "jj", "git", "clone") || commandWith(argv, "jj", "git", "init", "--colocate")
 }
 
 var literalRootCases = []struct{ name, root, sibling string }{
