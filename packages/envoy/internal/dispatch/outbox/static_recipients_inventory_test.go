@@ -501,12 +501,13 @@ func walkTheWholeSet(t *testing.T) {
 	}
 	chosen := lookupPathDestinations(t, database, ids)
 
-	reached := map[staticPair]bool{}
+	reached, said := map[staticPair]bool{}, map[bool]bool{}
 	for _, item := range appended {
-		rows := map[recipientKey]string{}
+		rows, follows := map[recipientKey]string{}, map[recipientKey]bool{}
 		var inPlace []recipientKey
 		for _, row := range recorded[item.event.ID] {
 			rows[recipientKey{row.Kind, row.Addressee}] = row.Reason
+			follows[recipientKey{row.Kind, row.Addressee}] = row.FollowsThread
 			inPlace = append(inPlace, recipientKey{row.Kind, row.Addressee})
 		}
 		named := map[recipientKey]bool{}
@@ -545,6 +546,11 @@ func walkTheWholeSet(t *testing.T) {
 				t.Errorf("%s: its write recorded the %s for the reason %q, where the lookup path chose it by route %s for %q",
 					item.walked, key, reason, arm, dest.reason)
 			}
+			if follows[key] != dest.followsThread {
+				t.Errorf("%s: its write recorded that the %s follows the thread: %t, where the lookup path says %t",
+					item.walked, key, follows[key], dest.followsThread)
+			}
+			said[dest.followsThread] = true
 			reached[staticPair{arm, dest.reason, item.event.Type}] = true
 		}
 		if !slices.Equal(inPlace, inList) {
@@ -556,6 +562,9 @@ func walkTheWholeSet(t *testing.T) {
 		if !reached[pair] {
 			t.Errorf("recipientstest.Rows lists %q, %s, and no event of the whole set has a row of it", listed[pair], pair)
 		}
+	}
+	if !said[true] || !said[false] {
+		t.Errorf("the whole set's rows say of follows_thread only %v, want rows that say each", said)
 	}
 }
 
@@ -720,18 +729,22 @@ func walkACopyBehindAMentionIntent(t *testing.T) {
 	}
 	recorded := storetest.ReadRecipientRows(t, database, ids)
 	for index, mention := range mentions {
-		want := map[recipientKey]string{}
+		type choice struct {
+			reason  string
+			follows bool
+		}
+		want := map[recipientKey]choice{}
 		for _, dest := range chosen[ids[index]] {
 			if kind, addressee, ok := staticAddressee(dest); ok {
-				want[recipientKey{kind, addressee}] = dest.reason
+				want[recipientKey{kind, addressee}] = choice{dest.reason, dest.followsThread}
 			}
 		}
-		got := map[recipientKey]string{}
+		got := map[recipientKey]choice{}
 		for _, row := range recorded[ids[index]] {
 			if row.AtCommit {
 				t.Errorf("the batch recorded the %s's row %+v as written at the commit, which its build did not write", mention.eventType, row)
 			}
-			got[recipientKey{row.Kind, row.Addressee}] = row.Reason
+			got[recipientKey{row.Kind, row.Addressee}] = choice{row.Reason, row.FollowsThread}
 		}
 		if !maps.Equal(got, want) {
 			t.Errorf("the batch recorded the %s's rows %v, want the recipients the lookups chose, %v", mention.eventType, got, want)
