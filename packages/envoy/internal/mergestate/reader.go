@@ -96,7 +96,7 @@ func (s *passScope) call(ctx context.Context, owner string, claims ...claimed) (
 		case !c.need:
 		case c.claim.InstallSeq > s.seen[c.key]:
 			force, uncached = true, true
-		case !s.fresh[key]:
+		default:
 			force = true
 		}
 	}
