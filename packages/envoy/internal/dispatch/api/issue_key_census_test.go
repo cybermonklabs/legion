@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -250,7 +251,7 @@ func (u *unbornIssues) run(t *testing.T, served *server, row issueKeyRow, route 
 		besides = append(besides, row.keptIn.table+"."+row.keptIn.column)
 	}
 	if written := u.naming(t, unborn, besides...); written != 0 {
-		t.Fatalf("%s left %d rows naming %s, want none", what, written, unborn)
+		t.Fatalf("%s left %d rows naming %s, want none: %s", what, written, unborn, strings.Join(holdingKey(t, u.tour.database, unborn, besides...), "; "))
 	}
 	hold.Release()
 }
@@ -456,7 +457,7 @@ func readIssueKeyCensus(t *testing.T) map[string]map[string]string {
 
 type keyColumn struct{ table, column, kind string }
 
-func keyColumnsCount(t *testing.T, database *store.Store) func(t *testing.T, key string, besides ...string) int64 {
+func keyColumnsOf(t *testing.T, database *store.Store) []keyColumn {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
 		select table_name, column_name, case when data_type = 'ARRAY' then 'array' else data_type end
@@ -479,6 +480,12 @@ func keyColumnsCount(t *testing.T, database *store.Store) func(t *testing.T, key
 	if len(columns) == 0 {
 		t.Fatal("the schema holds no text or jsonb column")
 	}
+	return columns
+}
+
+func keyColumnsCount(t *testing.T, database *store.Store) func(t *testing.T, key string, besides ...string) int64 {
+	t.Helper()
+	columns := keyColumnsOf(t, database)
 	statement := func(besides []string) string {
 		var counts []string
 		for start := 0; start < len(columns); {
@@ -534,6 +541,31 @@ func keptIn(t *testing.T, database *store.Store, column keyColumn, key string) i
 		t.Fatalf("count the rows of %s.%s naming %s: %v", column.table, column.column, key, err)
 	}
 	return count
+}
+
+// holdingKey names each text or jsonb column other than besides that holds key, with one of the
+// values that holds it.
+func holdingKey(t *testing.T, database *store.Store, key string, besides ...string) []string {
+	t.Helper()
+	columns := keyColumnsOf(t, database)
+	var held []string
+	for _, column := range columns {
+		name := column.table + "." + column.column
+		if slices.Contains(besides, name) {
+			continue
+		}
+		var value string
+		err := database.Pool.QueryRow(context.Background(), "select left("+pgx.Identifier{column.column}.Sanitize()+"::text, 300) from "+
+			pgx.Identifier{"public", column.table}.Sanitize()+" where "+column.naming()+" limit 1", key, keyNamingPattern(key)).Scan(&value)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+		case err != nil:
+			t.Fatalf("read %s naming %s: %v", name, key, err)
+		default:
+			held = append(held, name+" = "+value)
+		}
+	}
+	return held
 }
 
 func projectOfKey(t *testing.T, key string) string {
@@ -908,7 +940,7 @@ func issueKeyHookRows() []issueKeyRow {
 	return []issueKeyRow{
 		{route: "POST /api/v1/issues/{key}/_test/ask-repair", field: "{key}", status: http.StatusNotFound, code: "NOT_FOUND", setup: at(nil)},
 		{route: "POST /api/v2/_test/issues/{key}/ask-repair", field: "{key}", status: http.StatusNotFound, code: "NOT_FOUND", setup: at(nil)},
-		{route: "POST /api/v1/issues/{key}/_test/events", field: "{key}", status: http.StatusNotFound, code: "NOT_FOUND", setup: at(event)},
+		{route: "POST /api/v1/issues/{key}/_test/events", field: "{key}", status: http.StatusNotFound, code: "ISSUE_NOT_FOUND", setup: at(event)},
 		{route: "POST /api/v2/_test/issues/{key}/events", field: "{key}", status: http.StatusNotFound, code: "ISSUE_NOT_FOUND", setup: at(event)},
 	}
 }
