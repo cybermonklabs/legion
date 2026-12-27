@@ -1243,7 +1243,7 @@ func TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations(t *testin
 	defer func() { phaseEnded() }()
 	r := newRig(t, rigConfig{sessions: []string{secondSession}, storeRoom: 112 << 20})
 	clock := &collectionClock{}
-	a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{
+	a := r.start("a", 0, replicaConfig{now: clock.now, direct: true, hooks: catchup.Hooks{
 		ChangeStarted: func(ctx context.Context, _, _ string) {
 			timingMu.Lock()
 			defer timingMu.Unlock()

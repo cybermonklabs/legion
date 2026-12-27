@@ -168,7 +168,7 @@ func newRig(t *testing.T, config rigConfig) *rig {
 // (Hooks.AnswerURLs), and its pinned connection through a third (Hooks.PinnedURLs). proxy records
 // every publish of the storage and answering connections, and pinned every one of the pinned
 // connection; a cut of proxy cuts the answering connection too, and a cut of answer that one
-// alone.
+// alone. A replica whose config is direct has none of the three.
 type replica struct {
 	name string
 	// member is the cluster member the replica's connections reach.
@@ -220,10 +220,12 @@ type replicaConfig struct {
 	// sets the build each of its connections first reads (testnats.Proxy.AnnounceBuild).
 	announce  func(p *replica)
 	configure func(*catchup.Config)
+	direct    bool
 }
 
 // start starts a replica named name whose connections reach member through proxies of their own,
-// and returns once it serves its endpoints and every member holds the interest of each.
+// or with no proxy where config is direct, and returns once it serves its endpoints and every
+// member holds the interest of each.
 func (r *rig) start(name string, member int, config replicaConfig) *replica {
 	r.t.Helper()
 	p := r.made(name, member, config)
@@ -274,23 +276,33 @@ func (r *rig) launch(name string, member int, config replicaConfig) *replica {
 }
 
 // made is a replica named name, not yet started, whose connections reach member through proxies
-// of their own.
+// of their own, or with no proxy where config is direct.
 func (r *rig) made(name string, member int, config replicaConfig) *replica {
 	r.t.Helper()
-	proxy := testnats.StartProxy(r.t, r.cluster.URLs()[member], testnats.ProxyRecordSubjects())
-	pinned := testnats.StartProxy(r.t, r.cluster.URLs()[member], testnats.ProxyRecordSubjects())
-	answer := testnats.StartProxy(r.t, proxy.URL())
-	config.hooks.PinnedURLs = []string{pinned.URL()}
-	config.hooks.AnswerURLs = []string{answer.URL()}
-	if config.hooks.SendingURLs == nil {
-		config.hooks.SendingURLs = []string{answer.URL()}
+	url := r.cluster.URLs()[member]
+	var proxy, pinned, answer *testnats.Proxy
+	if config.direct {
+		if config.announce != nil || config.hooks.PinnedURLs != nil || config.hooks.AnswerURLs != nil || config.hooks.SendingURLs != nil ||
+			slices.ContainsFunc(config.env, func(setting string) bool { return strings.HasPrefix(setting, catchup.NATSURLsSetting+"=") }) {
+			r.t.Fatalf("replica %s is direct, and its config also says what its connections dial or read through a proxy", name)
+		}
+	} else {
+		proxy = testnats.StartProxy(r.t, url, testnats.ProxyRecordSubjects())
+		pinned = testnats.StartProxy(r.t, url, testnats.ProxyRecordSubjects())
+		answer = testnats.StartProxy(r.t, proxy.URL())
+		url = proxy.URL()
+		config.hooks.PinnedURLs = []string{pinned.URL()}
+		config.hooks.AnswerURLs = []string{answer.URL()}
+		if config.hooks.SendingURLs == nil {
+			config.hooks.SendingURLs = []string{answer.URL()}
+		}
 	}
 	var slotRun *catchuptest.RunClock
 	if config.slots.Clock == nil {
 		slotRun = catchuptest.NewRunClock()
 		config.slots.Clock = slotRun.Clock(1)
 	}
-	env := append([]string{catchup.NATSURLsSetting + "=" + proxy.URL()}, config.env...)
+	env := append([]string{catchup.NATSURLsSetting + "=" + url}, config.env...)
 	service := catchuptest.NewWith(r.t, r.cluster, func(c *catchup.Config) {
 		c.Logger = config.logger
 		if config.chain != nil {
@@ -336,10 +348,14 @@ func (r *rig) made(name string, member int, config replicaConfig) *replica {
 
 // proxies is every proxy of every replica the rig started.
 func (r *rig) proxies() []*testnats.Proxy {
+	r.t.Helper()
 	r.replicas.mu.Lock()
 	defer r.replicas.mu.Unlock()
 	var proxies []*testnats.Proxy
 	for _, p := range r.replicas.all {
+		if p.proxy == nil {
+			r.t.Fatalf("replica %s is direct: it has no proxies", p.name)
+		}
 		proxies = append(proxies, p.proxy, p.pinned, p.answer)
 	}
 	return proxies
@@ -369,6 +385,9 @@ func (r *rig) on(t *testing.T) *rig {
 // in the order its proxy read them.
 func (p *replica) subjects(t *testing.T) []string {
 	t.Helper()
+	if p.proxy == nil {
+		t.Fatalf("replica %s is direct: no proxy records what it publishes", p.name)
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.published = append(p.published, p.proxy.TakeSubjects(t)...)
@@ -379,6 +398,9 @@ func (p *replica) subjects(t *testing.T) []string {
 // order its proxy read them.
 func (p *replica) pinnedSubjects(t *testing.T) []string {
 	t.Helper()
+	if p.pinned == nil {
+		t.Fatalf("replica %s is direct: no proxy records what it publishes", p.name)
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.pinnedPublished = append(p.pinnedPublished, p.pinned.TakeSubjects(t)...)
