@@ -213,6 +213,7 @@ const BRANCHES_OPENED_AT_MOST = 200;
 const STILL_FOLDED = `the tree still draws a folded branch after ${BRANCHES_OPENED_AT_MOST} openings`;
 
 export async function unfoldEveryBranch(page: Page): Promise<void> {
+  await expect(nodeRows(page).first(), "the tree draws no row to unfold").toBeVisible();
   const controls = nodeRows(page)
     .getByRole("button", { exact: true, name: CONTROL_LABELS.unfold })
     .or(issuePage(page).locator(SELECTORS.branchMore));
