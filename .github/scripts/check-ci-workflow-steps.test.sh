@@ -3,7 +3,8 @@
 # ci.yaml's ci job: what its two permits let through, and what they refuse. The permits are narrow
 # by design — ci's writable-mount block at the end of one named Docker step, and one value of one
 # input on the setup-bazel step — so a permit widened to any value, any step or any Docker run
-# fails the cases below. The live pair is the other target's subject, //:check_ci_workflow_steps.
+# fails the cases below. It also holds the build step to a lint of every package where the selection
+# names the lint program. The live pair is the other target's subject, //:check_ci_workflow_steps.
 #
 # Each case writes a miniature pair of workflows under a root of its own and runs the real script
 # over that root.
@@ -32,10 +33,18 @@ job() {
   printf 'name: %s\njobs:\n  %s:\n    timeout-minutes: %s\n    steps:\n%s\n' "$1" "$1" "$2" "$3"
 }
 
+# tree <name>: a root of its own with the file that names the lint program, printed.
+tree() {
+  local root="$work/$1"
+  mkdir -p "$root/.github/workflows" "$root/bazel/go"
+  printf 'nogo = Label("//bazel/go:nogo")\n' > "$root/bazel/go/lint_repository.bzl"
+  printf '%s\n' "$root"
+}
+
 # pair <name> <ci steps> <main-cache steps>: writes the pair under its own root, and prints it.
 pair() {
-  local root="$work/$1"
-  mkdir -p "$root/.github/workflows"
+  local root
+  root=$(tree "$1")
   job ci 100 "$2" > "$root/.github/workflows/ci.yaml"
   job main-cache 100 "$3" > "$root/.github/workflows/main-cache.yaml"
   printf '%s\n' "$root"
@@ -62,8 +71,22 @@ save_step='      - name: Save Bazel repository cache on main
         run: echo save'
 checkout_step='      - name: Check out the pull request merge commit
         uses: ./.github/actions/checkout'
-build_step='      - name: Build and test
-        run: echo test'
+# The build step lints every package, with the lines that the script looks for.
+build_step=$(
+  cat <<'YAML'
+      - name: Build and test
+        run: |
+          validate=false match=0
+          grep -qxE '//\.\.\.|(@@?)?//bazel/go:nogo' "$selected" || match=$?
+          if [[ $match == 1 ]]; then validate=true; fi
+          status=0
+          echo test || status=$?
+          if [[ $validate == false ]]; then
+            ci_lint_every_package "$status" "${bazel_flags[@]}" || status=$?
+          fi
+          exit "$status"
+YAML
+)
 docker_step='      - name: Start isolated test Docker
         run: |
           settings=$(bash bazel/tools/test-docker.sh)'
@@ -172,22 +195,18 @@ check "names the Docker step" \
   "$(contains "$out" '::error::shared step 3, Start isolated test Docker, differs')"
 
 echo "case: that block at the end of another step is refused"
-build_block='      - name: Build and test
-        run: |
-          echo test'
 ci_mounted_build=$(steps "$base_step" "$checkout_step" \
   "$(setup_step "$permitted_input" "$shared_input")" "$docker_step" \
-  "$build_block"$'\n'"$mount_block")
+  "$build_step"$'\n'"$mount_block")
 cache_plain_build=$(steps "$base_step" "$checkout_step" \
-  "$(setup_step "$shared_input")" "$docker_step" "$build_block" "$save_step")
+  "$(setup_step "$shared_input")" "$docker_step" "$build_step" "$save_step")
 run_check "$(pair mounted-build "$ci_mounted_build" "$cache_plain_build")"
 check "fails" "$(is "$status" 1)"
 check "names that step" \
   "$(contains "$out" '::error::shared step 4, Build and test, differs')"
 
 echo "case: a differing job timeout is refused"
-root="$work/timeout"
-mkdir -p "$root/.github/workflows"
+root=$(tree timeout)
 job ci 100 "$ci_steps" > "$root/.github/workflows/ci.yaml"
 job main-cache 90 "$cache_steps" > "$root/.github/workflows/main-cache.yaml"
 run_check "$root"
@@ -251,5 +270,31 @@ run_check "$(pair block-twice "$ci_block_twice" "$cache_blocked")"
 check "fails" "$(is "$status" 1)"
 check "names the Docker step" \
   "$(contains "$out" '::error::shared step 3, Start isolated test Docker, differs')"
+
+lint_refusal="::error::.github/workflows/ci.yaml's step Build and test does not lint every package where the selection names"
+
+echo "case: both files without the lint of every package are refused"
+for id in other-label no-pass; do
+  case $id in
+    other-label) build_edited=${build_step/"//bazel/go:nogo"/"//other:label"} ;;
+    no-pass) build_edited=${build_step/ci_lint_every_package*'|| status=$?'/true} ;;
+  esac
+  run_check "$(pair "$id" "${ci_steps/"$build_step"/"$build_edited"}" "${cache_steps/"$build_step"/"$build_edited"}")"
+  check "$id fails" "$(is "$status" 1)"
+  check "$id names the lint program" "$(contains "$out" "$lint_refusal //bazel/go:nogo")"
+done
+
+echo "case: a lint program under another name than the build step's is refused"
+root=$(pair renamed "$ci_steps" "$cache_steps")
+printf 'nogo = Label("//bazel/go:lint")\n' > "$root/bazel/go/lint_repository.bzl"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names it" "$(contains "$out" "$lint_refusal //bazel/go:lint")"
+
+echo "case: a file that gives no one lint program is refused"
+printf 'nogo = None\n' > "$root/bazel/go/lint_repository.bzl"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "counts the labels" "$(contains "$out" "::error::bazel/go/lint_repository.bzl gives 0 labels, not the lint program's one")"
 
 summary "check-ci-workflow-steps.sh"

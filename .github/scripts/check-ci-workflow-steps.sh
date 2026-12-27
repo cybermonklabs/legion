@@ -2,6 +2,7 @@
 set -euo pipefail
 
 PYTHONDONTWRITEBYTECODE=1 python3 - "${1:-.}" <<'PY'
+import re
 import sys
 from pathlib import Path
 
@@ -27,6 +28,14 @@ SETUP_BAZEL = "./.github/actions/setup-bazel"
 # main-cache keeps restoring it, because its own successful run saves it. This one input may
 # differ; every other setting of the step must still match.
 CI_ONLY_SETUP_INPUT = ("restore-repository-cache", "false")
+# A changed lint program selects its own label and not the packages it checks, so the build step lints
+# every package where the selection names the label that this file gives.
+LINT_REPOSITORY = "bazel/go/lint_repository.bzl"
+BUILD = "Build and test"
+LINT_PASS = (
+    """grep -qxE '//\\.\\.\\.|(@@?)?{}' "$selected" || match=$?\nif [[ $match == 1 ]]; then validate=true; fi\n""",
+    """if [[ $validate == false ]]; then\n  ci_lint_every_package "$status" "${{bazel_flags[@]}}" || status=$?\nfi\nexit "$status"\n""",
+)
 
 
 def job_settings(path, job):
@@ -94,6 +103,15 @@ for index in range(max(len(ci), len(main_cache))):
             problems.append(f"shared step {index + 1}, {names[0]}, differs between {CI} and {MAIN_CACHE}")
         else:
             problems.append(f"shared step {index + 1} is {names[0]} in {CI} and {names[1]} in {MAIN_CACHE}")
+try:
+    lint_programs = re.findall(r'\bLabel\("(//[^"]+)"\)', (root / LINT_REPOSITORY).read_text())
+except OSError as error:
+    sys.exit(f"::error::{LINT_REPOSITORY}: cannot read the lint program's label: {error!r}")
+if len(lint_programs) != 1:
+    sys.exit(f"::error::{LINT_REPOSITORY} gives {len(lint_programs)} labels, not the lint program's one")
+runs = [str(step.get("run")) for step in ci if step.get("name") == BUILD]
+if len(runs) != 1 or not all(part.format(lint_programs[0]) in runs[0] for part in LINT_PASS):
+    problems.append(f"{CI}'s step {BUILD} does not lint every package where the selection names {lint_programs[0]}")
 if problems:
     for problem in problems:
         print(f"::error::{problem}")

@@ -123,6 +123,7 @@ tool_harness_test(
     data = [
         ".github/workflows/ci.yaml",
         ".github/workflows/main-cache.yaml",
+        "//bazel/go:lint_repository.bzl",
     ],
     tags = ["block-network"],
     tools = ["pyyaml"],
@@ -184,6 +185,21 @@ harness_test(
     size = "small",
     src = ".github/scripts/ci-failed-targets.test.sh",
     data = [".github/scripts/ci-failed-targets.py"],
+    tags = ["block-network"],
+)
+
+# keep
+tool_harness_test(
+    name = "ci_build_and_test_test",
+    size = "small",
+    src = ".github/scripts/ci-build-and-test.test.sh",
+    data = [
+        ".github/scripts/ci-build-and-test.sh",
+        ".github/scripts/ci-failed-targets.py",
+        ".github/scripts/ci-lint-count.py",
+        ".github/scripts/ci-oom-kills.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
     tags = ["block-network"],
 )
 

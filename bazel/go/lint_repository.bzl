@@ -9,7 +9,7 @@ analyzers ends here.
 
 Two things follow from that:
 - The selection does not name the packages that a changed lint program checks. The ci job lints every
-  package where the selection names //bazel/go:nogo (.github/workflows/ci.yaml).
+  package after the tests where the selection names //bazel/go:nogo (.github/workflows/ci.yaml).
 - A rule that runs the program or reads its findings has //bazel/go:nogo itself as an attribute, so that
   its tests are selected (vet.bzl, nogo_receipt.bzl).
 
