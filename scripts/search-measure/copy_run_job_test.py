@@ -21,8 +21,8 @@ from unittest.mock import Mock, patch
 
 import copy_run_job as job
 from copy_frames import MAX_LINE_BYTES, FrameWriter, read_frames
-from copy_run import Refused, encode_run_plan, environment_parts, load_profile, load_spec, write_seeded_items
-from quality_dispatch import ItemReads, read_seeded_items
+from copy_run import Refused, encode_run_plan, environment_parts, load_profile, load_spec
+from quality_dispatch import read_seeded_items
 from quality_gate import GATE_RECORD
 from quality_gate_test import CHANGE
 from quality_judge_test import OTHER_MODEL, PROMPT
@@ -577,6 +577,8 @@ class SeededExcerptTest(unittest.TestCase):
         self.gateway_token.write_text("fixture-token\n", encoding="utf-8")
 
     def write_seed(self, set_path, runs, routes):
+        from copy_run import write_seeded_items
+
         output = io.StringIO()
         writer = FrameWriter(output)
         plan = {"source": {"kind": "seeded"}, "test": {}, "tool_commit": "a" * 40,
@@ -719,6 +721,8 @@ class SeededExcerptTest(unittest.TestCase):
         self.assertEqual((stats["calls"], stats["unjudged"], prompts), (0, 1, []))
 
     def test_seeded_issue_comment_message_and_ask_text_and_owner_round_trip(self):
+        from quality_dispatch import ItemReads
+
         comment = "00000000-0000-4000-8000-000000000001"
         message = "00000000-0000-4000-8000-000000000002"
         ask = "00000000-0000-4000-8000-000000000003"
