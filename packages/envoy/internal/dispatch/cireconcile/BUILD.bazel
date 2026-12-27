@@ -70,6 +70,7 @@ go_test(
         "verdict_suite_test.go",
         "verify_answers_test.go",
         "verify_backlog_test.go",
+        "verify_lease_rest_test.go",
         "verify_order_test.go",
         "verify_pace_test.go",
         "verify_proof_test.go",

@@ -164,7 +164,9 @@ var errVerifyRequestTimeout = errors.New("the request reached its own deadline")
 
 var errVerifyStartLate = errors.New("a limited request's budget would end after its pass")
 
-// Verify runs one leased pass over verify and read requests and returns when the next is due.
+// Verify runs one leased pass over verify and read requests and returns when the next is due. A
+// pass in which attempts failed, and at least as many as GitHub answered, leaves the lease free
+// for VerifyInterval after its end, so another process can take it.
 func (r *Reconciler) Verify(ctx context.Context) time.Time {
 	clock := r.deadlineClock()
 	next := clock.Now().Add(VerifyInterval)
@@ -181,7 +183,7 @@ func (r *Reconciler) Verify(ctx context.Context) time.Time {
 	r.forgetVerifyFailures(requests)
 	r.forgetVerifyCurrentness(requests)
 	var began time.Time
-	var timedOut bool
+	var timedOut, mostlyFailed bool
 	answer := func(ctx context.Context, requests []contracts.CIVerifyRequest) {
 		var places []verifyPlace
 		var placeErr error
@@ -209,7 +211,7 @@ func (r *Reconciler) Verify(ctx context.Context) time.Time {
 		began = clock.Now()
 		pass, cancel := clock.WithTimeout(ctx, verifyPassTimeout)
 		defer cancel()
-		r.answer(ctx, pass, began.Add(verifyPassTimeout), writer, &queue)
+		mostlyFailed = r.answer(ctx, pass, began.Add(verifyPassTimeout), writer, &queue)
 		timedOut = errors.Is(pass.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 	}
 	if r.VerifyLeases == nil {
@@ -223,6 +225,9 @@ func (r *Reconciler) Verify(ctx context.Context) time.Time {
 	if timedOut {
 		r.Logger.Warn("ci verify reached its pass deadline; unfinished requests stay queued",
 			"timeout", verifyPassTimeout, "request_timeout", verifyRequestTimeout, "elapsed", clock.Now().Sub(began))
+	}
+	if mostlyFailed {
+		return clock.Now().Add(VerifyInterval)
 	}
 	return next
 }
@@ -329,7 +334,7 @@ func compareWaiting(a, b waitingRequest) int {
 	return cmp.Or(a.at.Compare(b.at), cmp.Compare(a.revision, b.revision))
 }
 
-func (r *Reconciler) answer(ctx, pass context.Context, passEnd time.Time, writer Writer, queue *answerQueue) {
+func (r *Reconciler) answer(ctx, pass context.Context, passEnd time.Time, writer Writer, queue *answerQueue) (mostlyFailed bool) {
 	ctx = githubrate.WithCaller(ctx, VerifyCaller)
 	var stopped atomic.Bool
 	goOn := func() bool {
@@ -340,6 +345,7 @@ func (r *Reconciler) answer(ctx, pass context.Context, passEnd time.Time, writer
 	heads := &headAnswers{running: map[contracts.CIHead]bool{}}
 	ended := make(chan bool, verifyAnswerConcurrency)
 	var answers sync.WaitGroup
+	var failed, answered atomic.Int64
 	for {
 		queue.collect(ended)
 		limitedMay := !clock.Now().After(startBy)
@@ -381,14 +387,21 @@ func (r *Reconciler) answer(ctx, pass context.Context, passEnd time.Time, writer
 			limitedBy = startBy
 		}
 		requestCtx, done := r.requestBudget(ctx, limitedBy)
-		var storageFailed bool
-		requestCtx = context.WithValue(requestCtx, storageFailedKey{}, &storageFailed)
+		var result attemptResult
+		requestCtx = context.WithValue(requestCtx, attemptResultKey{}, &result)
 		attemptAt := r.clock()
 		answers.Add(1)
 		go func() {
 			defer answers.Done()
 			goesOn := answer(requestCtx)
-			r.finishAttempt(requestCtx, taken, attemptAt, storageFailed)
+			r.finishAttempt(requestCtx, taken, attemptAt, result.storageFailed)
+			switch {
+			case result.answered:
+				answered.Add(1)
+			case result.stopped:
+			case result.failed || result.storageFailed:
+				failed.Add(1)
+			}
 			done()
 			if !goesOn {
 				stopped.Store(true)
@@ -398,20 +411,31 @@ func (r *Reconciler) answer(ctx, pass context.Context, passEnd time.Time, writer
 		}()
 	}
 	answers.Wait()
+	return failed.Load() > 0 && failed.Load() >= answered.Load()
 }
 
-type storageFailedKey struct{}
+type attemptResult struct {
+	storageFailed bool
+	failed        bool
+	answered      bool
+	stopped       bool
+}
+
+type attemptResultKey struct{}
+
+func resultOf(ctx context.Context) *attemptResult {
+	if result, ok := ctx.Value(attemptResultKey{}).(*attemptResult); ok {
+		return result
+	}
+	return &attemptResult{}
+}
 
 func failedStorageOperation(ctx context.Context) {
-	if failed, ok := ctx.Value(storageFailedKey{}).(*bool); ok {
-		*failed = true
-	}
+	resultOf(ctx).storageFailed = true
 }
 
 func clearStorageFailure(ctx context.Context) {
-	if failed, ok := ctx.Value(storageFailedKey{}).(*bool); ok {
-		*failed = false
-	}
+	resultOf(ctx).storageFailed = false
 }
 
 func (r *Reconciler) finishAttempt(ctx context.Context, request waitingRequest, at time.Time, storageFailed bool) {
@@ -798,6 +822,7 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 			r.doneVerifying(ctx, writer, request)
 			return
 		}
+		resultOf(ctx).failed = true
 		r.Logger.Warn("ci verify did not answer a verify request: "+what,
 			append(fields, "failures", failed.failures, "retry_in", retry.String(), "error", err)...)
 	}
@@ -839,6 +864,7 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		_, unanswered = writer.MarkVerified(ctx, head, request.Revision, request.Stream)
 		if unanswered == nil {
 			decided = true
+			resultOf(ctx).answered = true
 			r.forgetFailure(&r.verifyFailed, key)
 		}
 	})
@@ -852,6 +878,7 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		return false
 	}
 	if requested.stopped {
+		resultOf(ctx).stopped = true
 		return requested.goOn
 	}
 	if requested.err != nil {
@@ -888,6 +915,8 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 			r.Logger.Warn("ci verify did not write its held answer", append(fields, "error", err)...)
 		case !marked:
 			r.Logger.Warn("ci verify wrote no hold of its held answer: the bucket holds no record of the head, or a hold of a later request", fields...)
+		default:
+			resultOf(ctx).answered = true
 		}
 		retired, goesOn := r.retireObsolete(ctx, writer, request, requested.pull, &c)
 		if retired {
@@ -1199,6 +1228,7 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 			r.doneReading(ctx, writer, request)
 			return
 		}
+		resultOf(ctx).failed = true
 		r.Logger.Warn("ci verify did not answer a read request: "+what,
 			append(fields, "failures", failed.failures, "retry_in", retry.String(), "error", err)...)
 	}
@@ -1236,7 +1266,9 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 		delete(r.readFailed, readFailureIdentity(request))
 		r.verifyMu.Unlock()
 	}
+	result := resultOf(ctx)
 	if ctx.Err() != nil {
+		result.failed = decided
 		return false
 	}
 	if read.stopped {
@@ -1248,6 +1280,7 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 	}
 	r.readRequestsRead.Add(1)
 	r.doneReading(ctx, writer, request)
+	result.answered = !result.storageFailed && !read.changed
 	if read.changed {
 		r.Logger.Info("ci verify wrote nothing of a held head it read: its pull request moved on while GitHub answered",
 			append(fields, "requests", c.restRequests)...)

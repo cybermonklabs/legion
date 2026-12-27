@@ -365,7 +365,11 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Under the lock, the verify re-list waits at most `cistore.RecordWait`.
   After it returns, the read listing and the verify requests' placement refresh (below) run together, each bounded by `cistore.RecordWait`; both finish before the pass's 30 seconds start.
   The lock can cover up to 8 seconds of preparation, then up to 80 seconds of work (30 seconds of take-ups, up to 25 seconds from a take-up to the answer's first REST request and 25 seconds after it), plus separately bounded cleanup such as rolling back a head transaction and unlocking the lease.
-  Pass starts are at least five seconds apart; a pass that reaches its admission deadline is due again after releasing the lease, without another five-second wait.
+  Pass starts are at least five seconds apart.
+  After a pass with at least one failed attempt and at least as many failed attempts as written answers, the loop waits five seconds after releasing the lease, so a healthy process can take over from one whose GitHub or storage calls fail.
+  A failed attempt ends in an error and leaves its request waiting, including a whole GitHub read whose storage write failed.
+  A written answer or hold counts only after a whole GitHub read; cleanup without a GitHub read, a known rate-limit refusal and a permanent-error give-up count as neither.
+  Every other pass keeps its start-time cadence, so a productive pass that reaches its admission deadline is due again as soon as it releases the lease.
   If verify was disabled for a rollout, re-enable `ENVOY_CI_VERIFY` after Dispatch runs the new release.
   With pending requests, check that `ci verify reached its pass deadline` reports `elapsed` through cleanup, another pass takes the lease, and waiting requests receive answers.
 
