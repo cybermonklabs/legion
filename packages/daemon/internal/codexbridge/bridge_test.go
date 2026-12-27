@@ -1229,10 +1229,12 @@ func TestBridgePreservesOnePromptResultWhenLifecycleQueueFills(t *testing.T) {
 }
 
 func TestBridgeReportsOnlyActiveParentToolActivity(t *testing.T) {
-	synctest.Test(t, testBridgeReportsOnlyActiveParentToolActivity)
+	synctest.Test(t, func(t *testing.T) {
+		testBridgeReportsOnlyActiveParentToolActivity(t, func() { time.Sleep(time.Second) })
+	})
 }
 
-func testBridgeReportsOnlyActiveParentToolActivity(t *testing.T) {
+func testBridgeReportsOnlyActiveParentToolActivity(t *testing.T, advanceActivityClock func()) {
 	role, input := net.Pipe()
 	t.Cleanup(func() { _ = role.Close(); _ = input.Close() })
 	if err := role.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
@@ -1300,7 +1302,7 @@ func testBridgeReportsOnlyActiveParentToolActivity(t *testing.T) {
 	}
 	checkRoleInput("after-first-progress", false)
 
-	time.Sleep(time.Second)
+	advanceActivityClock()
 	r.send(r.native, progress)
 	if frame := r.read(r.shimRead, "type", "tool_execution_start"); frame["toolCallId"] != "" || frame["toolName"] != "commandExecution" {
 		t.Fatalf("continued parent command progress = %v, want an activity frame without a new tool call", frame)
@@ -1318,7 +1320,7 @@ func testBridgeReportsOnlyActiveParentToolActivity(t *testing.T) {
 		r.read(r.shimRead, "type", "tool_execution_end")
 	}
 	checkRoleInput("after-tool-burst", false)
-	time.Sleep(time.Second)
+	advanceActivityClock()
 	r.send(r.native, item("completed", rootThread, "turn-1", shellEnd)+"\n"+progress+"\n"+
 		`{"method":"turn/completed","params":{"threadId":"`+rootThread+`","turn":{"id":"turn-1","status":"completed"}}}`)
 	r.finished("completed")
