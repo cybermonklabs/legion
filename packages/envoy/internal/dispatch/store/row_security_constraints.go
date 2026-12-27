@@ -200,8 +200,7 @@ func checkRowSecurityKeys(ctx context.Context, q Queryer, classes RowSecurityLis
 	var policyTables, policies, constraintTables, names []string
 	for _, name := range slices.Sorted(maps.Keys(classes)) {
 		table := classes[name]
-		if table.View || table.PartitionOf != "" || table.TargetOnly || table.Surface != "" && !table.Activated ||
-			!table.installed() && table.Class != RowSecurityServer {
+		if table.View || table.PartitionOf != "" || table.TargetOnly || !table.installed() {
 			continue
 		}
 		metadata, err := RowSecurityMetadataFor(classes, name)
