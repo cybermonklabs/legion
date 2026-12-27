@@ -70,7 +70,27 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
   const { pathname, search, searchParams } = new URL(request.url);
   if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
   if (pathname !== LIST) {
-    return Response.json({ code: "ARTIFACT_NOT_FOUND", error: "not found" }, { status: 404 });
+    const [, id, version] = /^\/api\/v1\/artifacts\/([^/]+)(\/versions\/1)?$/.exec(pathname) ?? [];
+    const row = held.find((candidate) => candidate.id === id);
+    if (row === undefined) {
+      return Response.json({ code: "ARTIFACT_NOT_FOUND", error: "not found" }, { status: 404 });
+    }
+    if (version !== undefined) {
+      return new Response("stored", { headers: { "Content-Type": "text/plain" } });
+    }
+    return Response.json({
+      ...row,
+      versions: [
+        {
+          number: 1,
+          named: false,
+          summary: null,
+          authors: [],
+          created_at: row.created_at,
+          size: 6,
+        },
+      ],
+    });
   }
   lists.push(search.slice(1));
   const list = lists.length;
@@ -114,7 +134,7 @@ describe("listProjectDocuments against a server that does not declare reference=
     expect(idsOf(await client().listProjectDocuments("DSP", { reference }))).toEqual(["id-2"]);
     expect(lists).toEqual([
       `issue=none&reference=${reference.replace(" ", "+")}&limit=200&offset=0`,
-      "issue=none&limit=200&offset=0",
+      "issue=none&include_deleted=true&limit=200&offset=0",
     ]);
   });
 
@@ -124,9 +144,9 @@ describe("listProjectDocuments against a server that does not declare reference=
       "id-450",
     ]);
     expect(lists.slice(1)).toEqual([
-      "issue=none&limit=200&offset=0",
-      "issue=none&limit=200&offset=199",
-      "issue=none&limit=200&offset=398",
+      "issue=none&include_deleted=true&limit=200&offset=0",
+      "issue=none&include_deleted=true&limit=200&offset=199",
+      "issue=none&include_deleted=true&limit=200&offset=398",
     ]);
   });
 
@@ -140,39 +160,43 @@ describe("listProjectDocuments against a server that does not declare reference=
     ]);
   });
 
-  test("keeps include_deleted on every page, and leaves deleted matches out without it", async () => {
+  test("a deleted document stays invisible to a lookup that did not ask for deleted ones", async () => {
+    held = [
+      document(1, { ...deleted, name: "shared.md" }),
+      document(2, { name: "shared.md" }),
+      document(3, { ...deleted, name: "gone.md" }),
+    ];
+    const reader = client();
+    expect(idsOf(await reader.listProjectDocuments("DSP", { reference: "shared.md" }))).toEqual([
+      "id-2",
+    ]);
+    expect(await reader.listProjectDocuments("DSP", { reference: "gone.md" })).toEqual([]);
+    expect(idsOf(await reader.listProjectDocuments("DSP"))).toEqual(["id-2"]);
+    expect(
+      idsOf(
+        await reader.listProjectDocuments("DSP", { reference: "shared.md", includeDeleted: true })
+      )
+    ).toEqual(["id-1", "id-2"]);
+  });
+
+  test("takes the live lookup and the lookup with deleted documents from one list", async () => {
     held = documents(201);
     held[200] = document(201, { ...deleted, name: "gone.md" });
-    const found = await client().listProjectDocuments("DSP", {
-      reference: "gone.md",
-      includeDeleted: true,
-    });
-    expect(found).toEqual([document(201, { ...deleted, name: "gone.md" })]);
+    const reader = client();
+    expect(await reader.listProjectDocuments("DSP", { reference: "gone.md" })).toEqual([]);
+    expect(
+      await reader.listProjectDocuments("DSP", { reference: "gone.md", includeDeleted: true })
+    ).toEqual([document(201, { ...deleted, name: "gone.md" })]);
     expect(lists).toEqual([
-      "issue=none&reference=gone.md&include_deleted=true&limit=200&offset=0",
+      "issue=none&reference=gone.md&limit=200&offset=0",
       "issue=none&include_deleted=true&limit=200&offset=0",
       "issue=none&include_deleted=true&limit=200&offset=199",
     ]);
-    expect(await client().listProjectDocuments("DSP", { reference: "gone.md" })).toEqual([]);
   });
 
   test("matches nothing on an empty text", async () => {
     held = documents(3);
     expect(await client().listProjectDocuments("DSP", { reference: "" })).toEqual([]);
-  });
-
-  test("sends reference= once, and never again on the same client", async () => {
-    held = documents(3);
-    const reader = client();
-    await reader.listProjectDocuments("DSP", { reference: "slug-1" });
-    expect(
-      idsOf(await reader.listProjectDocuments("DSP", { reference: "slug-3", includeDeleted: true }))
-    ).toEqual(["id-3"]);
-    expect(lists).toEqual([
-      "issue=none&reference=slug-1&limit=200&offset=0",
-      "issue=none&limit=200&offset=0",
-      "issue=none&include_deleted=true&limit=200&offset=0",
-    ]);
   });
 
   test("starts again without reference= when a later page is refused", async () => {
@@ -184,8 +208,8 @@ describe("listProjectDocuments against a server that does not declare reference=
     expect(lists).toEqual([
       "issue=none&reference=shared.md&limit=200&offset=0",
       "issue=none&reference=shared.md&limit=200&offset=199",
-      "issue=none&limit=200&offset=0",
-      "issue=none&limit=200&offset=199",
+      "issue=none&include_deleted=true&limit=200&offset=0",
+      "issue=none&include_deleted=true&limit=200&offset=199",
     ]);
   });
 
@@ -318,14 +342,14 @@ describe("listProjectDocuments of a list that changes while it is read", () => {
   });
 });
 
-async function readAbsentDocument(): Promise<{ code: number; stdout: string }> {
+async function readDocument(name: string): Promise<{ code: number; stdout: string }> {
   const stateDir = makeDirectory();
   let stdout = "";
   const write = (text: string) => {
     stdout += text;
   };
   const code = await runDispatchCli(
-    ["doc-read", "--project", "DSP", "--artifact", "absent.md"],
+    ["doc-read", "--project", "DSP", "--artifact", name],
     {
       HOME: stateDir,
       DISPATCH_HOST: "omp",
@@ -346,34 +370,46 @@ async function readAbsentDocument(): Promise<{ code: number; stdout: string }> {
 }
 
 describe("dispatch doc-read against a server that does not declare reference=", () => {
-  test("a name no document has is refused with the project's count, each list read once", async () => {
-    held = documents(201);
-    const { code, stdout } = await readAbsentDocument();
+  test("a name no document has is refused with the live documents' count, from one list", async () => {
+    held = [...documents(201), document(202, deleted)];
+    const { code, stdout } = await readDocument("absent.md");
     expect(code).not.toBe(0);
     expect(stdout).toContain('document "absent.md" not found by slug');
-    expect(stdout).toContain("this project's 201 documents and files include:");
+    expect(stdout).toContain("this project's 201 documents and files include: slug-201 (Name 201)");
     expect(lists).toEqual([
       "issue=none&reference=absent.md&limit=200&offset=0",
-      "issue=none&limit=200&offset=0",
-      "issue=none&limit=200&offset=199",
       "issue=none&include_deleted=true&limit=200&offset=0",
       "issue=none&include_deleted=true&limit=200&offset=199",
     ]);
   });
 
-  test.each([
-    ["the live list", false],
-    ["the list with deleted documents", true],
-  ])("a name is not called absent when %s kept changing", async (_list, onlyDeleted) => {
+  test("a deleted document does not make the name of a live one ambiguous", async () => {
+    held = [document(1, { ...deleted, name: "shared.bin" }), document(2, { name: "shared.bin" })];
+    const { code, stdout } = await readDocument("shared.bin");
+    expect(code, stdout).toBe(0);
+    expect(stdout).toContain("File shared.bin: text/plain, version 1");
+  });
+
+  test("a name is not called absent when the list kept changing", async () => {
     held = documents(230);
-    beforeList = (list) => {
-      const query = new URLSearchParams(lists[list - 1]);
-      if (onlyDeleted && query.get("include_deleted") !== "true") return;
-      if (query.get("offset") !== "0") remove(held[0]?.id ?? "");
+    beforeList = () => {
+      if (lists.at(-1)?.endsWith("&offset=199")) held.shift();
     };
-    const { code, stdout } = await readAbsentDocument();
+    const { code, stdout } = await readDocument("absent.md");
     expect(code).not.toBe(0);
     expect(stdout).toContain("documents changed during each of 3 readings");
     expect(stdout).not.toContain("not found");
   });
+});
+
+test("a name is not called absent when its deleted documents kept changing on a server that declares reference=", async () => {
+  refusesReference = () => false;
+  held = documents(210).map((file) => ({ ...file, ...deleted, name: "absent.md" }));
+  beforeList = () => {
+    if (lists.at(-1)?.endsWith("&offset=199")) held.shift();
+  };
+  const { code, stdout } = await readDocument("absent.md");
+  expect(code).not.toBe(0);
+  expect(stdout).toContain("documents changed during each of 3 readings");
+  expect(stdout).not.toContain("not found");
 });

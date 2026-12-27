@@ -2537,10 +2537,10 @@ A later page that does not start with that row shows that the list changed, so t
 When three readings each meet a change, the command fails with that reason: it reports no document as absent and uploads nothing.
 Resolution adds `reference=<reference>`, and its deleted-document lookup also adds `include_deleted=true`.
 An older Dispatch refuses that key with `400 QUERY_KEY_UNKNOWN` and names it in `key`.
-The client then reads the same list without `reference=` and keeps the rows whose id, slug or file name equals the text.
-For the rest of the command it sends no `reference=`, and it reads each of the two lists, with and without deleted documents, at most once.
+The client then reads the list once, without `reference=` and with `include_deleted=true`, and takes every answer the command still needs from that one reading.
+It keeps the rows whose id, slug or file name equals the text, and leaves out the rows with `deleted_at` where the command did not ask for deleted documents.
 A not-found refusal reads every ordinary page for its count and nearest-name hints.
-It scans the full inclusive list only on such an older Dispatch.
+On a Dispatch that takes `reference=` it never scans the full inclusive list.
 The upload name check filters by the stored name and preserves slug-before-name matching.
 A named read prints `version_count` from a summary.
 Only a matched file or image read, a document's explicit-version read that must distinguish saved bytes from text, or a held-name refusal obtains version detail by id when the route has not already supplied it.

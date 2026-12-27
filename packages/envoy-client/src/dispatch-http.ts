@@ -1541,14 +1541,15 @@ export class DispatchClient {
         this.#referenceRefused = true;
       }
     }
-    const list = `${project}?include_deleted=${includeDeleted}`;
+    if (!this.#referenceRefused) return await this.#projectDocuments(project, includeDeleted);
     const documents =
-      this.#wholeProjectDocuments.get(list) ??
-      (await this.#projectDocuments(project, includeDeleted));
-    if (this.#referenceRefused) this.#wholeProjectDocuments.set(list, documents);
-    return reference === undefined
-      ? documents
-      : documents.filter(({ id, slug, name }) => [id, slug, name].includes(reference));
+      this.#wholeProjectDocuments.get(project) ?? (await this.#projectDocuments(project, true));
+    this.#wholeProjectDocuments.set(project, documents);
+    return documents.filter(
+      ({ id, slug, name, deleted_at }) =>
+        (includeDeleted || deleted_at === undefined) &&
+        (reference === undefined || [id, slug, name].includes(reference))
+    );
   }
 
   async #projectDocuments(
