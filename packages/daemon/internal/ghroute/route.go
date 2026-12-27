@@ -30,11 +30,56 @@ type Target struct {
 	RewrittenArgs       []string
 	PrintsOnly          bool
 	Watches             bool
+	budgetCheckout      bool
+	budgetInput         bool
 }
 
 type TargetOptions struct {
 	PrivateNames bool
 	ReadBranch   func() (string, error)
+}
+
+// BudgetRefusal refuses final commands whose native child lifetime is not qualified for a cooperative budget.
+func BudgetRefusal(target Target) error {
+	if target.PrintsOnly {
+		return nil
+	}
+	if !slices.Equal(target.Command, []string{"api"}) {
+		return fmt.Errorf("`gh %s` has no deadline-aware native-git or credential-helper lifetime interface for the caller's cooperative budget, so the final gh and its native children were not started", strings.Join(target.Command, " "))
+	}
+	if target.budgetCheckout {
+		return errors.New("the gh API call can expand checkout placeholders through native git, which has no deadline-aware child lifetime interface for the caller's cooperative budget, so the final gh was not started; name the owner, repository and branch explicitly")
+	}
+	if target.budgetInput {
+		return errors.New("the gh API call reads stdin or a file through an input interface not qualified for the caller's cooperative deadline, so the final gh was not started; use inline fields")
+	}
+	return nil
+}
+
+func apiCheckout(parsed ghArgs) bool {
+	if len(parsed.positionals) != 0 && (readsBaseRepository(parsed.positionals[0]) || ghBranchPlaceholder.MatchString(parsed.positionals[0])) {
+		return true
+	}
+	for _, field := range parsed.values["field"] {
+		_, value, _ := strings.Cut(field, "=")
+		if !strings.HasPrefix(value, "@") && (readsBaseRepository(value) || ghBranchPlaceholder.MatchString(value)) {
+			return true
+		}
+	}
+	return false
+}
+
+func apiInput(parsed ghArgs) bool {
+	if lastOption(parsed, "input") != "" {
+		return true
+	}
+	for _, field := range parsed.values["field"] {
+		_, value, _ := strings.Cut(field, "=")
+		if strings.HasPrefix(value, "@") {
+			return true
+		}
+	}
+	return false
 }
 
 type FileArgument struct {
@@ -175,6 +220,8 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	if parsed.help {
 		return printsOnly(cmd.path), nil
 	}
+	budgetCheckout := cmd.isAPI() && apiCheckout(parsed)
+	budgetInput := cmd.isAPI() && apiInput(parsed)
 	if err := refusedCommand(cmd.path); err != nil {
 		return Target{}, err
 	}
@@ -248,7 +295,7 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	return Target{
 		Dir: dir, Owner: sel.onlyOwner(), Repo: sel.onlyRepository(), Command: cmd.path,
 		Sent: sent, WritesNothing: reads, PrivateNames: privateNames, PrivateNamesGraphQL: graphQL, FileArguments: parsed.files,
-		RewrittenArgs: rewritten, Watches: watches,
+		RewrittenArgs: rewritten, Watches: watches, budgetCheckout: budgetCheckout, budgetInput: budgetInput,
 	}, nil
 }
 
@@ -497,36 +544,55 @@ func ReadHelp(ctx context.Context, gh string, env, path []string) (string, error
 }
 
 func readHelp(ctx context.Context, gh string, env, path []string, bound time.Duration) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, bound)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, gh, append(slices.Clone(path), "--help")...)
-	killed := procgroup.Configure(cmd)
-	cmd.Env = append(slices.Clone(env), leakguard.RunByRealGhVar+"="+gh)
+	argv := append(slices.Clone(path), "--help")
+	childEnv := append(slices.Clone(env), leakguard.RunByRealGhVar+"="+gh)
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		switch {
-		case killed() && errors.Is(ctx.Err(), context.DeadlineExceeded):
-			return "", fmt.Errorf("gh did not answer its help within %s, and its process group was stopped", bound)
-		case killed():
-			return "", fmt.Errorf("gh's help read was stopped, with its process group: %v", context.Cause(ctx))
-		case errors.Is(err, context.DeadlineExceeded):
-			return "", fmt.Errorf("gh did not answer its help within %s: the time passed before gh started", bound)
-		case ctx.Err() != nil && errors.Is(err, ctx.Err()):
-			return "", fmt.Errorf("gh's help read was stopped before gh started: %v", context.Cause(ctx))
+	if IsCooperative(ctx) {
+		cmd := exec.Command(gh, argv...)
+		cmd.Env = childEnv
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		cmd.WaitDelay = procgroup.WaitDelayNow()
+		if err := RunWaited(ctx, "gh's help read", cmd); err != nil {
+			if errors.As(err, new(*NotStarted)) {
+				return "", err
+			}
+			return "", helpFailure(gh, err, stderr.Bytes())
 		}
-		reentry := ReentryRefusal(gh)
-		var printed bytes.Buffer
-		PrintRefusal(&printed, reentry)
-		if bytes.Contains(stderr.Bytes(), printed.Bytes()) {
-			return "", reentry
+	} else {
+		bounded, cancel := context.WithTimeout(ctx, bound)
+		defer cancel()
+		cmd := exec.CommandContext(bounded, gh, argv...)
+		killed := procgroup.Configure(cmd)
+		cmd.Env = childEnv
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if err := cmd.Run(); err != nil {
+			switch {
+			case killed() && errors.Is(bounded.Err(), context.DeadlineExceeded):
+				return "", fmt.Errorf("gh did not answer its help within %s, and its process group was stopped", bound)
+			case killed():
+				return "", fmt.Errorf("gh's help read was stopped, with its process group: %v", context.Cause(bounded))
+			case errors.Is(err, context.DeadlineExceeded):
+				return "", fmt.Errorf("gh did not answer its help within %s: the time passed before gh started", bound)
+			case bounded.Err() != nil && errors.Is(err, bounded.Err()):
+				return "", fmt.Errorf("gh's help read was stopped before gh started: %v", context.Cause(bounded))
+			}
+			return "", helpFailure(gh, err, stderr.Bytes())
 		}
-		return "", fmt.Errorf("gh answered its help with %v; its error output is not printed, since it can quote the command's words", err)
 	}
 	if stdout.Len() == 0 {
 		return "", errors.New("gh printed no help")
 	}
 	return stdout.String(), nil
+}
+
+func helpFailure(gh string, err error, stderr []byte) error {
+	reentry := ReentryRefusal(gh)
+	var printed bytes.Buffer
+	PrintRefusal(&printed, reentry)
+	if bytes.Contains(stderr, printed.Bytes()) {
+		return reentry
+	}
+	return fmt.Errorf("gh answered its help with %v; its error output is not printed, since it can quote the command's words", err)
 }
 
 func ReentryRefusal(real string) error {

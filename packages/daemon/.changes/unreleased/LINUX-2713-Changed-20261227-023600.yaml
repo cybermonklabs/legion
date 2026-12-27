@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+    Prepare explicitly selected cooperative reads and relay deadlines without enabling them for
+    existing callers. Started local reads return their own answer; later reads preserve a
+    not-started refusal. Relay preparation records observed client cancellation and deliberate
+    shutdown separately from expiry. Post-handler HTTP/1 final-framing observation relies on
+    Go's HTTP/1 `conn.serve` post-`finishRequest` write-deadline reset and confirms Unix-socket
+    write acceptance, not downstream `gh` process receipt. The budget notice says the original
+    deadline passed before a complete answer was observed; it does not infer cancellation's
+    cause or confirm a remote write's outcome. Keyed-write settlement keeps the original
+    deadline and runs only after downstream flushing completes; a failed flush, failed
+    settlement or budgeted chunked/trailer answer leaves the attempt open (`Answered: false`)
+    for reconciliation, and losing downstream delivery or failed settlement gives no permission
+    to repeat a write. Add source controls for real-server read-timeout cancellation, final
+    chunk/trailer failures, post-delivery journal settlement and absence of both optional TLS
+    probes. Existing callers still do not select cooperative handling.
+time: 2026-12-27T02:36:00Z
+custom:
+    Issue: LINUX-2713
