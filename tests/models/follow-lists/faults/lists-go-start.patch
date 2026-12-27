@@ -1,0 +1,18 @@
+# lists-go-start: Go at 97975693: a start with a saved position takes its list for the one in force, and sends nothing.
+--- a/tests/models/follow-lists/lists.qnt
++++ b/tests/models/follow-lists/lists.qnt
+@@ -123,7 +123,13 @@
+       keepCatchup, keepChecks,
+     }
+   }
+-  action start(p: str): bool = all { not(programs.get(p).runs), move.state != "back", readsHead(p) }
++  action start(p: str): bool = all {
++    not(programs.get(p).runs), move.state != "back",
++    programs' = programs.set(p, if (ctx.state == "registered" and hosts.get(p).took) { runs: true, up: true, has: hosts.get(p).list, current: true }
++      else { runs: true, up: false, has: Set(), current: ctx.state != "registered" }),
++    hosts' = hosts, left' = left,
++    keepCatchup, keepChecks,
++  }
+   action read(p: str): bool = all { programs.get(p).runs, not(programs.get(p).current), readsHead(p) }
+ 
+   /// The commit is the newest change, so no other program is current.

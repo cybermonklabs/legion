@@ -1,0 +1,12 @@
+# lists-old-path-writes-no-dropped: the host writes no dropped topic down while the session is on the old path, so the retired head brings it back.
+--- a/tests/models/follow-lists/lists.qnt
++++ b/tests/models/follow-lists/lists.qnt
+@@ -92,7 +92,7 @@
+   action unfollow(p: str, t: str): bool = all {
+     event,
+     due.contains(t),
+-    hosts' = hosts.setBy(p, h => { ...h, list: h.list.exclude(Set(t)), dropped: h.dropped.union(Set(t)) }),
++    hosts' = hosts.setBy(p, h => { ...h, list: h.list.exclude(Set(t)), dropped: if (move.state == "back") h.dropped else h.dropped.union(Set(t)) }),
+     move' = if (move.state == "back") { ...move, topics: move.topics.exclude(Set(t)) } else move,
+     due' = due.exclude(Set(t)), ended' = ended.union(Set(t)), silent' = silent,
+     followed' = if (move.state == "back") followed.exclude(Set(t)) else followed,

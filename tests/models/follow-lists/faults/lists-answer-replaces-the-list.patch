@@ -1,0 +1,12 @@
+# lists-answer-replaces-the-list: the host puts the accepted set in place of its list, so what an activation left out is gone.
+--- a/tests/models/follow-lists/lists.qnt
++++ b/tests/models/follow-lists/lists.qnt
+@@ -152,7 +152,7 @@
+         left' = left,
+         programs' = after(p, { runs: true, up: true, has: accepted, current: true }),
+         hosts' = hosts.set(p, {
+-          list: h.list.union(accepted).exclude(h.dropped), dropped: h.dropped.intersect(accepted), took: true
++          list: accepted.exclude(h.dropped), dropped: h.dropped.intersect(accepted), took: true
+         }),
+       },
+       silent' = (silent or (not(told) and not(followed.intersect(due).intersect(known).subseteq(accepted)))),

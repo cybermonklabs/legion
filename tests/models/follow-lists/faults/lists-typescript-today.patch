@@ -1,0 +1,44 @@
+# lists-typescript-today: TypeScript at a6c6d6e5: a start registers the list of the host over any head, joins nothing, and the host never hears what was accepted.
+--- a/tests/models/follow-lists/lists.qnt
++++ b/tests/models/follow-lists/lists.qnt
+@@ -114,7 +114,7 @@
+     val up = ctx.state == "registered"
+     all {
+       hosts' = hosts.setBy(p, h => {
+-        list: h.list.union(given(h)).exclude(h.dropped),
++        list: h.list,
+         dropped: if (up) h.dropped.intersect(ctx.follows) else h.dropped,
+         took: h.took or (move.state != "open" and ctx.state != "lost"),
+       }),
+@@ -123,7 +123,12 @@
+       keepCatchup, keepChecks,
+     }
+   }
+-  action start(p: str): bool = all { not(programs.get(p).runs), move.state != "back", readsHead(p) }
++  action start(p: str): bool = all {
++    not(programs.get(p).runs), move.state != "back",
++    programs' = programs.set(p, { runs: true, up: false, has: Set(), current: true }),
++    hosts' = hosts, left' = left,
++    keepCatchup, keepChecks,
++  }
+   action read(p: str): bool = all { programs.get(p).runs, not(programs.get(p).current), readsHead(p) }
+ 
+   /// The commit is the newest change, so no other program is current.
+@@ -145,14 +150,14 @@
+     val known = (if (ctx.state != "new") TOPICS else if (h.took) h.list else h.list.union(move.topics))
+       .exclude(h.dropped)
+     all {
+-      programs.get(p).runs, programs.get(p).current, not(programs.get(p).up),
++      programs.get(p).runs, programs.get(p).current or ctx.state == "registered", not(programs.get(p).up),
+       ctx' = { state: "registered", follows: accepted },
+       move' = if (move.state == "open") { ...move, state: "latched" } else move,
+       if (stops) all { event, programs' = after(p, OFF), hosts' = hosts } else all {
+         left' = left,
+-        programs' = after(p, { runs: true, up: true, has: accepted, current: true }),
++        programs' = after(p, { runs: true, up: true, has: h.list, current: true }),
+         hosts' = hosts.set(p, {
+-          list: h.list.union(accepted).exclude(h.dropped), dropped: h.dropped.intersect(accepted), took: true
++          list: h.list, dropped: Set(), took: true
+         }),
+       },
+       silent' = (silent or (not(told) and not(followed.intersect(due).intersect(known).subseteq(accepted)))),

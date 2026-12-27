@@ -1,0 +1,12 @@
+# lists-join-without-dropped: the library joins what the head holds, also a topic that the host dropped.
+--- a/tests/models/follow-lists/lists.qnt
++++ b/tests/models/follow-lists/lists.qnt
+@@ -114,7 +114,7 @@
+     val up = ctx.state == "registered"
+     all {
+       hosts' = hosts.setBy(p, h => {
+-        list: h.list.union(given(h)).exclude(h.dropped),
++        list: h.list.union(given(h)),
+         dropped: if (up) h.dropped.intersect(ctx.follows) else h.dropped,
+         took: h.took or (move.state != "open" and ctx.state != "lost"),
+       }),

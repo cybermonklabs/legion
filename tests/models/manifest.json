@@ -2214,6 +2214,173 @@
         }
       },
       "inputs": []
+    },
+    {
+      "id": "follow-lists",
+      "kind": "quint",
+      "protocol": "This model covers who holds which topic of a session: the hosts' lists and dropped topics, catch-up's head for the session's context, and the topics that a move to the native path brings, over restarts, retirements, losses, changes of access and two programs.",
+      "owner": "INFRA-9025",
+      "dir": "tests/models/follow-lists",
+      "code": [
+        "packages/envoy-client/src",
+        "packages/envoy/internal"
+      ],
+      "quint": {
+        "main": "lists_checks.qnt",
+        "module": "lists_small",
+        "tests": [
+          "lists_test.qnt"
+        ]
+      },
+      "properties": [
+        {
+          "name": "noFollowEndsInSilence",
+          "kind": "hold"
+        },
+        {
+          "name": "everyFollowStands",
+          "kind": "hold"
+        },
+        {
+          "name": "droppedTopicsStayGone",
+          "kind": "hold"
+        },
+        {
+          "name": "settledAtTheEnd",
+          "kind": "witness"
+        },
+        {
+          "name": "settledAfterBothMoves",
+          "kind": "witness"
+        }
+      ],
+      "faults": [
+        {
+          "name": "lists-typescript-today",
+          "patch": "tests/models/follow-lists/faults/lists-typescript-today.patch",
+          "violates": "noFollowEndsInSilence",
+          "tests": [
+            "w3RetiredWhileItRunsTest"
+          ]
+        },
+        {
+          "name": "lists-go-start",
+          "patch": "tests/models/follow-lists/faults/lists-go-start.patch",
+          "violates": "everyFollowStands",
+          "tests": [
+            "aFollowBeforeAStopTest"
+          ]
+        },
+        {
+          "name": "lists-keep-the-answer",
+          "patch": "tests/models/follow-lists/faults/lists-keep-the-answer.patch",
+          "violates": "noFollowEndsInSilence",
+          "tests": [
+            "w4RetiredAfterAStopBeforeTheAnswerTest"
+          ]
+        },
+        {
+          "name": "lists-start-joins-nothing",
+          "patch": "tests/models/follow-lists/faults/lists-start-joins-nothing.patch",
+          "violates": "noFollowEndsInSilence",
+          "tests": [
+            "w2StopBeforeTheAnswerTest"
+          ]
+        },
+        {
+          "name": "lists-no-dropped",
+          "patch": "tests/models/follow-lists/faults/lists-no-dropped.patch",
+          "violates": "droppedTopicsStayGone",
+          "tests": [
+            "anUnfollowBeforeAStopTest"
+          ]
+        },
+        {
+          "name": "lists-join-without-dropped",
+          "patch": "tests/models/follow-lists/faults/lists-join-without-dropped.patch",
+          "violates": "droppedTopicsStayGone",
+          "tests": [
+            "aDropBeforeARetirementTest"
+          ]
+        },
+        {
+          "name": "lists-old-path-writes-no-dropped",
+          "patch": "tests/models/follow-lists/faults/lists-old-path-writes-no-dropped.patch",
+          "violates": "droppedTopicsStayGone",
+          "tests": [
+            "nativeBackUnfollowNativeTest"
+          ]
+        },
+        {
+          "name": "lists-registered-head-only",
+          "patch": "tests/models/follow-lists/faults/lists-registered-head-only.patch",
+          "violates": "noFollowEndsInSilence",
+          "tests": [
+            "w4RetiredAfterAStopBeforeTheAnswerTest"
+          ]
+        },
+        {
+          "name": "lists-moved-topics-not-given",
+          "patch": "tests/models/follow-lists/faults/lists-moved-topics-not-given.patch",
+          "violates": "noFollowEndsInSilence",
+          "tests": [
+            "w11ChangeOfAccessBeforeTheAnswerTest"
+          ]
+        },
+        {
+          "name": "lists-no-mark-of-the-move",
+          "patch": "tests/models/follow-lists/faults/lists-no-mark-of-the-move.patch",
+          "violates": "droppedTopicsStayGone",
+          "tests": [
+            "aDropBeforeAChangeOfAccessTest"
+          ]
+        },
+        {
+          "name": "lists-tail-check-today",
+          "patch": "tests/models/follow-lists/faults/lists-tail-check-today.patch",
+          "violates": "droppedTopicsStayGone",
+          "tests": [
+            "retiredAfterAnUnfollowTest"
+          ]
+        },
+        {
+          "name": "lists-answer-replaces-the-list",
+          "patch": "tests/models/follow-lists/faults/lists-answer-replaces-the-list.patch",
+          "violates": "everyFollowStands",
+          "tests": [
+            "w15FollowedBeforeTheStartTest"
+          ]
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": {
+            "seed": "0x9027",
+            "samples": 20000,
+            "steps": 40,
+            "module": "lists_ci"
+          }
+        },
+        "deep": {
+          "simulate": {
+            "samples": 80000,
+            "steps": 40,
+            "module": "lists_ci"
+          },
+          "exhaustive": {
+            "workers": 4,
+            "heap": "6G",
+            "module": "lists_small",
+            "timeouts": {
+              "hold": "30m",
+              "witness": "10m",
+              "transpile": "5m"
+            }
+          }
+        }
+      },
+      "inputs": []
     }
   ]
 }
