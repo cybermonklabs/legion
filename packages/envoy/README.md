@@ -95,7 +95,7 @@ go run ./cmd/dispatch-modules lint
 bash scripts/code-rules-vet.sh
 ```
 
-The tests of `internal/linequery`, and the line tests of `cmd/listener` and `cmd/dispatch`, run the query files of `docs/queries` with the DuckDB command-line program that `.github/ci-tools.yaml` pins in its `duckdb` row (`duckdb-aarch64` on arm64).
+The tests of `internal/linequery`, and the line tests of `cmd/listener` and `cmd/dispatch`, run the query files of `docs/queries` with the DuckDB command-line program that `bazel/tools/pins.yaml` pins in its `duckdb` row (`duckdb-aarch64` on arm64).
 Set `DUCKDB` to that program's absolute path, or `go test ./...` fails there: such a test never skips.
 Take the program from the row's `primary` tarball and check its sha256 against the row's `digest`; under Bazel, `//bazel/tools:duckdb` declares the same file and the test's env sets `DUCKDB`.
 

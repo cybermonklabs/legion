@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -2104,7 +2105,7 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	}
 	msg := bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data,
 		StreamSeq: stored.Sequence, StoredAt: stored.Time, Delivered: frame.delivered, SessionAcker: frame.acker}
-	read, _ := readRoleFrame(msg.Data)
+	read, _ := roleframe.Read(msg.Data)
 	verdict, taken := m.judgeFrame(callCtx, run.sessionID, msg, read, func() bool {
 		return m.reserveProbeTakeover(run, frame)
 	})
@@ -2259,7 +2260,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			endedByPull = true
 			return m.pullEnded(run, err)
 		}
-		read, _ := readRoleFrame(msg.Data)
+		read, _ := roleframe.Read(msg.Data)
 		verdict, taken := m.judgeFrame(ctx, sessionID, msg, read, nil)
 		if taken.handled {
 			if taken.ended {
@@ -2286,11 +2287,11 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 				gapReason = bus.RelayGapRepositoryWithheld
 			}
 			gap, owed = true, mark
-			m.refuse(run, streamID, msg, read.role, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
+			m.refuse(run, streamID, msg, read.Role, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
 			continue
 		case frameDrop:
 			m.endGiveBacks(sessionID, verdict)
-			m.refuse(run, streamID, msg, read.role, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
+			m.refuse(run, streamID, msg, read.Role, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
 			continue
 		}
 		msg, found, err := m.resolveCICopy(ctx, sessionID, msg)
@@ -2317,7 +2318,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		}
 		m.endGiveBacks(sessionID, verdict)
 		msg.Data = verdict.data(msg.Data)
-		if err := m.publishFrame(ctx, run, msg, read.role, streamID, gap, gapReason, owed); err != nil {
+		if err := m.publishFrame(ctx, run, msg, read.Role, streamID, gap, gapReason, owed); err != nil {
 			if ctx.Err() != nil {
 				return relayEnded
 			}
@@ -2416,7 +2417,7 @@ func (m *sessionRelays) forgetRepositoryGap(sessionID string) {
 	delete(m.repositoryGaps, sessionID)
 }
 
-func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bus.SessionMessage, read roleFrame, reserve func() bool) (frameVerdict, roleFrameResult) {
+func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bus.SessionMessage, read roleframe.Frame, reserve func() bool) (frameVerdict, roleFrameResult) {
 	afterTakeover := m.private != nil && strings.HasPrefix(msg.Subject, contracts.AgentTopicPrefix)
 	verdict := framePasses()
 	if !afterTakeover {

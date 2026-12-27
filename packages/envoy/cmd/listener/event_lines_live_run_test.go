@@ -234,10 +234,13 @@ const apiAuditClient = "lines-api-audit"
 // apiAnswerWindow is how long before its line a line's error answer may be audited. In 22 runs of
 // this test in a shared pod on 2026-12-27 the largest lag of a matched line was 0.66 ms to 41.7 ms a
 // run, so 1 s is 24 times the largest lag measured. nats.go's bind of a KV bucket sends STREAM.INFO
-// on its KV_ stream and keeps the answer, so those answers have no line; unanswered leaves them out
-// of the STREAM.INFO pool, and with them out no family and code of those runs held an answer without
-// a line. A second line of a family and code that the server also answers without a line within the
-// window can claim such an answer, and is not seen.
+// on its KV_ stream and keeps the answer, so those answers have no line; match leaves them out of
+// the STREAM.INFO pool. An extra line of a family and code that the server also answers without a
+// line within the window can claim such an answer, and is not seen. Two things show there was none
+// to claim: with the KV_ answers out, the run at 7def8395 that logged every answer and line held no
+// answer without a line, in any family and code; and a control that doubles the lines of
+// CONSUMER.INFO 10014, STREAM.INFO 10059 or STREAM.MSG.GET 10037 leaves over as many as it adds,
+// which shows it for that kind inside those lines' windows. Each run logs apiErrorMatch.unclaimed.
 const apiAnswerWindow = time.Second
 
 // apiAuditAfterLine is how long after its line a line's error answer may be audited. nats-server
@@ -373,20 +376,33 @@ type unansweredLine struct {
 	kvNearby []string
 }
 
-// unanswered matches each API-error line to a distinct error answer of its family and code that the
+// apiErrorMatch is how the listener's API-error lines pair with the error answers it was sent.
+type apiErrorMatch struct {
+	// left holds the lines no answer is left for.
+	left []unansweredLine
+	// lag is the longest a matched line was written after its answer's audit, and lead the longest
+	// before it. Where no line is left over, a lead over 0 is a line that needed apiAuditAfterLine;
+	// an extra line can also lead, by taking a later line's answer.
+	lag, lead time.Duration
+	// unclaimed counts the answers of each family and code that no line claimed, KV_ stream answers
+	// left out. It is no fault: nats.go handles some answers inside itself, and they reach no call
+	// site. An answer sent after the listener's output was read counts too.
+	unclaimed map[apiErrorKind]int
+}
+
+// match pairs each API-error line with a distinct error answer of its family and code that the
 // server's audit shows it sent a listener connection within the line's window, from apiAnswerWindow
-// before the line to apiAuditAfterLine after it, taking the earliest such answer still free, and
-// returns the lines no answer is left for. Lines taken in time order and each given the earliest
-// answer still in its window find a pairing whenever one exists. An answer with no line is no
-// fault: nats.go handles some answers inside itself, and they reach no call site. A STREAM.INFO
-// answer on a KV_ stream is left out (apiAnswerWindow), so a line of one fails, naming the stream.
-// It also returns the largest lag of a matched line.
-func (w *apiErrorAnswers) unanswered(t *testing.T, lines []map[string]any) ([]unansweredLine, time.Duration) {
+// before the line to apiAuditAfterLine after it, taking the earliest such answer still free. Lines
+// taken in time order and each given the earliest answer still in its window find a pairing whenever
+// one exists. A STREAM.INFO answer on a KV_ stream is left out (apiAnswerWindow), so a line of one
+// is left over, naming the stream.
+func (w *apiErrorAnswers) match(t *testing.T, lines []map[string]any) apiErrorMatch {
 	t.Helper()
 	type kvAnswer struct {
 		at     time.Time
 		stream string
 	}
+	m := apiErrorMatch{unclaimed: map[apiErrorKind]int{}}
 	w.mu.Lock()
 	answered := map[apiErrorKind][]time.Time{}
 	kvOut := map[apiErrorKind][]kvAnswer{}
@@ -399,6 +415,7 @@ func (w *apiErrorAnswers) unanswered(t *testing.T, lines []map[string]any) ([]un
 			continue
 		}
 		answered[answer.apiErrorKind] = append(answered[answer.apiErrorKind], answer.at)
+		m.unclaimed[answer.apiErrorKind]++
 	}
 	w.mu.Unlock()
 	type written struct {
@@ -416,8 +433,6 @@ func (w *apiErrorAnswers) unanswered(t *testing.T, lines []map[string]any) ([]un
 		kind := apiErrorKind{family: family, code: int(number(line, "code"))}
 		byKind[kind] = append(byKind[kind], written{at: at, line: line})
 	}
-	var left []unansweredLine
-	var largest time.Duration
 	for kind, ws := range byKind {
 		answers := answered[kind]
 		slices.SortFunc(answers, time.Time.Compare)
@@ -434,14 +449,16 @@ func (w *apiErrorAnswers) unanswered(t *testing.T, lines []map[string]any) ([]un
 						missing.kvNearby = append(missing.kvNearby, out.stream)
 					}
 				}
-				left = append(left, missing)
+				m.left = append(m.left, missing)
 				continue
 			}
-			largest = max(largest, w.at.Sub(answers[next]))
+			m.lag = max(m.lag, w.at.Sub(answers[next]))
+			m.lead = max(m.lead, answers[next].Sub(w.at))
+			m.unclaimed[kind]--
 			next++
 		}
 	}
-	return left, largest
+	return m
 }
 
 func (r *linesRun) readConsumers(t *testing.T) {
