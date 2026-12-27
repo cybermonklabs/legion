@@ -38,6 +38,7 @@ import {
   readCodexPhaseNews,
   releaseCodexHookTake,
 } from "../src/legion/codex-phase-news"
+import { readCodexThreadMarker } from "../src/legion/codex-role-binding"
 import { SessionIdentity } from "../src/session-identity"
 import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { markVersionedUpdateAnswered, readUpdateAnsweredMark } from "../src/update-answered-marker"
@@ -94,7 +95,7 @@ export async function startPhaseFixture(options: {
   const codex = join(launch, "codex")
   const queueSocket = join(launch, "queue.sock")
   const transcripts = join(home, "sessions")
-  const transcriptPath = join(transcripts, `${thread}.jsonl`)
+  const transcriptPath = join(transcripts, `rollout-2026-01-02T03-04-05-${thread}.jsonl`)
   await mkdir(transcripts, { mode: 0o700, recursive: true })
   await appendFile(transcriptPath, "", { mode: 0o600 })
   await mkdir(launch, { mode: 0o700 })
@@ -249,11 +250,15 @@ async function runCodexPostToolUse(
   killSignal?: AbortSignal,
 ): Promise<string> {
   const args = preload === undefined ? [] : ["--preload", preload]
+  const markerFile = env["LEGION_CODEX_THREAD_FILE"]
+  if (markerFile === undefined) throw new Error("the role fixture names no Codex thread marker")
+  const { transcriptPath } = await readCodexThreadMarker(markerFile)
   const child = Bun.spawn([process.execPath, ...args, join(import.meta.dir, "../hooks/codex-tool-hook.ts")], {
     env,
     stdin: new TextEncoder().encode(
       JSON.stringify({
         session_id: threadId,
+        transcript_path: transcriptPath,
         turn_id: hookTurnId,
         hook_event_name: "PostToolUse",
         tool_name: "Bash",
