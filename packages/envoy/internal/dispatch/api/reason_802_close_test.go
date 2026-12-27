@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -41,7 +40,7 @@ type reason802Import struct {
 // reason802Payload reads one producer payload and makes the two adaptations the Dispatch side owns:
 // the team run becomes this test's own UUID, and the delivered attempt of the earlier generation is
 // selected as the slot's result. The planner keeps custody, so its history is retained.
-func reason802Payload(t *testing.T, variant string) reason802Import {
+func reason802Payload(t *testing.T, variant, issue string) reason802Import {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", "reason802", variant+".json"))
 	if err != nil {
@@ -74,6 +73,10 @@ func reason802Payload(t *testing.T, variant string) reason802Import {
 				t.Fatalf("the %s payload's delivered attempt carries no report", variant)
 			}
 			loaded.commit, _ = receipt["commit"].(string)
+			// The issue key and the handoff are the daemon's own: this Dispatch holds neither. The
+			// receipt's own identity, its commit and its pull request are the payload's.
+			receipt["issue"] = issue
+			delete(receipt, "handoff_id")
 		case reason802Planner:
 			loaded.planner = attempt
 		default:
@@ -95,18 +98,11 @@ type reason802Rig struct {
 func newReason802Rig(t *testing.T, variant string) reason802Rig {
 	t.Helper()
 	rig := newTaskWorkflowRig(t)
-	loaded := reason802Payload(t, variant)
+	loaded := reason802Payload(t, variant, rig.issue.Key)
 	seedExec(t, rig.database, "the default branch of "+reason802Repository,
 		`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', 'base', '{}', now()) on conflict (repo) do nothing`, reason802Repository)
 	wantStatus(t, "import the two generations", rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, loaded.body), http.StatusOK)
-
-	worker := rig.worker(t, reason802Session)
-	facts := report.Facts{Summary: "the delivering generation's work", Verdict: "pass", Commit: loaded.commit, Body: "{}",
-		PullRequest: &report.ResultPullRequest{Repository: reason802Repository, Number: reason802Pull}}
-	wantStatus(t, "resend the delivering generation's accepted report", rig.call(t, http.MethodPut,
-		"/runs/"+reason802Delivered+"/report", worker, report.Submission{Launch: 1, BindingID: reason802Binding, Facts: facts}),
-		http.StatusOK)
 
 	writeKnownMergeOnBase(t, rig.database, reason802Repository, reason802Pull, reason802PullHead, rig.issue.Key, "main", reason802Squash)
 	verifyFixturePullRepository(t, rig.database, reason802Repository, reason802Pull)
