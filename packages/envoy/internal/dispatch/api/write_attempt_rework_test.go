@@ -89,7 +89,7 @@ var attemptReworkReasons = map[guardSite]string{
 	{guardModule + "agentloop", "run.ask"}:          "A Define's or a Rewrite's run calls it only after the request's transaction committed and its detached launch was recorded on the attempt, so no new attempt starts that run again.",
 	{guardModule + "going", "runLoop"}:              "The model runs only after the Going request committed and its detached run was recorded on that attempt.",
 	{"api", "server.readCloseChecks"}:               "Reads the issue's checks for the close gate outside the attempt; what that read records caches what its GitHub reads found, stamped with each read's time, and a repeat reads GitHub again and records the later read, as any later read does. The GitHub App lookup under it is shared by the process and can outlast this read's own deadline; a repeat joins it or reads what it kept, and it stores nothing of the request, only a rate limit that GitHub answered.",
-	{"api", "server.scanLegacyCIRuns"}:              "Reads GitHub for the close gate before the write transaction begins; a repeat changes nothing on GitHub.",
+	{"api", "server.readCIRunPages"}:                "Reads GitHub for the close gate before the write transaction begins; a repeat changes nothing on GitHub.",
 	{"delivery", "readRepository"}:                  "Reads GitHub for the close gate before the write transaction begins; a repeat changes nothing on GitHub.",
 	{"delivery", "askGitHubCommitOnBranch"}:         "Reads GitHub for the close gate before the write transaction begins; a repeat changes nothing on GitHub.",
 	{"delivery", "Branches.commitHolds"}:            "Reads GitHub for the close gate before the write transaction begins; a repeat changes nothing on GitHub.",
