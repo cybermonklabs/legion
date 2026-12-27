@@ -14,13 +14,14 @@ type RecipientRow struct {
 	Kind, Addressee, Reason string
 	Place                   int64
 	PersonWords, AtCommit   bool
+	FollowsThread           bool
 }
 
 // ReadRecipientRows reads the event_recipients rows of ids, each event's in place order.
 func ReadRecipientRows(t testing.TB, database *store.Store, ids []int64) map[int64][]RecipientRow {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
-		select event_id, addressee_kind, addressee, reason, place, person_words, at_commit
+		select event_id, addressee_kind, addressee, reason, place, person_words, at_commit, follows_thread
 		from event_recipients where event_id = any($1::bigint[])
 		order by event_id, place
 	`, ids)
@@ -32,7 +33,7 @@ func ReadRecipientRows(t testing.TB, database *store.Store, ids []int64) map[int
 	for rows.Next() {
 		var eventID int64
 		var row RecipientRow
-		if err := rows.Scan(&eventID, &row.Kind, &row.Addressee, &row.Reason, &row.Place, &row.PersonWords, &row.AtCommit); err != nil {
+		if err := rows.Scan(&eventID, &row.Kind, &row.Addressee, &row.Reason, &row.Place, &row.PersonWords, &row.AtCommit, &row.FollowsThread); err != nil {
 			t.Fatalf("read an event_recipients row: %v", err)
 		}
 		recorded[eventID] = append(recorded[eventID], row)
@@ -68,10 +69,10 @@ func MarkWithRows(t testing.TB, database *store.Store, eventID int64, personWord
 	batch.Queue(`insert into event_recipients_written (event_id) values ($1)`, eventID)
 	for _, row := range rows {
 		batch.Queue(`
-			insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
-			select id, $2, $3, $4, $5, actor->>'kind' = 'user' and type in `+personWordsTypesSQL+`, true, created_at
+			insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, follows_thread)
+			select id, $2, $3, $4, $5, actor->>'kind' = 'user' and type in `+personWordsTypesSQL+`, true, created_at, $6
 			from events where id = $1
-		`, eventID, row.Kind, row.Addressee, row.Reason, row.Place)
+		`, eventID, row.Kind, row.Addressee, row.Reason, row.Place, row.FollowsThread)
 	}
 	if err := database.Pool.SendBatch(t.Context(), batch).Close(); err != nil {
 		t.Fatalf("write the mark and the rows of event %d: %v", eventID, err)

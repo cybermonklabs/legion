@@ -5,8 +5,12 @@
 -- with why the event goes there (reason), the row's place among the event's destinations in the
 -- order the outbox sends them (place), whether the event is a person's of the five types
 -- of model.PersonWordsEventTypesSQL (person_words), whether the write wrote the row at the event's
--- commit (at_commit, false for a row of the outbox's lookup path or of the catch-up pass) and the
--- event's created_at (event_at). A row records a decision and holds no send state. The write that
+-- commit (at_commit, false for a row of the outbox's lookup path or of the catch-up pass), the
+-- event's created_at (event_at) and whether the event goes to the session because it follows the
+-- comment's thread (follows_thread), which its copy says. That is true where the session is of the
+-- thread and has not left it, and neither the issue's route nor its claim sends it the event. A row
+-- of the catch-up pass has false, since published_destinations does not tell it. A row records a
+-- decision and holds no send state. The write that
 -- appends an event writes its rows in the event's own transaction; the outbox sends a marked event
 -- to them with no recipient lookup, and the answers view (sessionanswers) reads a session's rows.
 -- No writer makes the states the two named checks refuse: a row of the reason 'published', which
@@ -47,6 +51,7 @@ create table event_recipients (
     person_words boolean not null,
     at_commit boolean not null,
     event_at timestamptz not null,
+    follows_thread boolean not null default false,
     constraint event_recipients_published_check check (reason <> 'published' or not at_commit),
     constraint event_recipients_role_check check (addressee_kind = 'session' or reason in ('route', 'answer-party', 'controller'))
 );

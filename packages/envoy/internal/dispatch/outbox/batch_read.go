@@ -127,7 +127,8 @@ const readBatchSQL = `
 
 // Catch-up rows describe prior deliveries, not the write's decision; including them would add copies.
 const eventRecipientsSQL = `exists (select from event_recipients_written w where w.event_id = e.id),
-	       (select jsonb_agg(jsonb_build_object('addressee_kind', r.addressee_kind, 'addressee', r.addressee, 'reason', r.reason)
+	       (select jsonb_agg(jsonb_build_object('addressee_kind', r.addressee_kind, 'addressee', r.addressee, 'reason', r.reason,
+	                                            'follows_thread', r.follows_thread)
 	                         order by r.place)
 	        from event_recipients r where r.event_id = e.id and r.at_commit)`
 
@@ -135,6 +136,7 @@ type eventRecipient struct {
 	Kind      string `json:"addressee_kind"`
 	Addressee string `json:"addressee"`
 	Reason    string `json:"reason"`
+	Follows   bool   `json:"follows_thread"`
 	Place     int    `json:"-"`
 }
 
