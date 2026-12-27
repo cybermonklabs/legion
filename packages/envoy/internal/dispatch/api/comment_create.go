@@ -317,7 +317,7 @@ func (s *server) normalizeCommentThreadTarget(
 		if strings.TrimSpace(*input.ReplyTo) == "" {
 			return commentThreadTarget{}, refs.ItemRepair{}, errorf(apicode.InvalidComment, "reply_to must be a full comment id")
 		}
-		if _, err := uuid.Parse(*input.ReplyTo); err != nil {
+		if !isRowID(*input.ReplyTo) {
 			return commentThreadTarget{}, refs.ItemRepair{}, errorf(apicode.InvalidComment, "reply_to must be a full comment id")
 		}
 		parent, err := s.loadOwnedComment(ctx, q, owner, *input.ReplyTo)
@@ -344,7 +344,7 @@ func (s *server) normalizeCommentThreadTarget(
 	if strings.TrimSpace(*input.AskID) == "" {
 		return commentThreadTarget{}, refs.ItemRepair{}, s.askIDInputForOwner(ctx, q, who, owner)
 	}
-	if _, err := uuid.Parse(*input.AskID); err != nil {
+	if !isRowID(*input.AskID) {
 		return commentThreadTarget{}, refs.ItemRepair{}, s.askIDInputForOwner(ctx, q, who, owner)
 	}
 	target, err := s.describeAsk(ctx, q, owner, input.AskID)
@@ -493,10 +493,8 @@ func (s *server) readCommentRoutes(ctx context.Context, owner owner, askID *stri
 		return commentRoute{}, false, errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
 	var ask *string
-	if askID != nil {
-		if _, err := uuid.Parse(*askID); err == nil {
-			ask = askID
-		}
+	if askID != nil && isRowID(*askID) {
+		ask = askID
 	}
 	var stored *string
 	var sessionRoutes bool

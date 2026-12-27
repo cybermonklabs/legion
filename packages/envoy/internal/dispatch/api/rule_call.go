@@ -106,10 +106,8 @@ func (step *ruleStep) pending() *capabilityStepAnswer {
 func (step *ruleStep) knownPath() string {
 	path := step.sentPath
 	for _, held := range step.standIns {
-		if held.names != nil {
-			if id, whole := wholeID(held.names.document); whole {
-				path = strings.ReplaceAll(path, held.id, id)
-			}
+		if held.names != nil && isDocumentID(held.names.document) {
+			path = strings.ReplaceAll(path, held.id, held.names.document)
 		}
 		if strings.Contains(path, held.id) {
 			return ""

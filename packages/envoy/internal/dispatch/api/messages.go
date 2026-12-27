@@ -690,7 +690,7 @@ func loadMessageReplyParent(
 	if strings.TrimSpace(*inReplyTo) == "" {
 		return messageReplyParent{}, invalid
 	}
-	if _, err := uuid.Parse(*inReplyTo); err != nil {
+	if !isRowID(*inReplyTo) {
 		return messageReplyParent{}, invalid
 	}
 	var parent messageReplyParent

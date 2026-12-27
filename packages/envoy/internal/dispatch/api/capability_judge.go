@@ -197,6 +197,9 @@ func (s *server) judgeStep(ctx context.Context, tx pgx.Tx, r *http.Request, call
 	if len(step.standIns) > 0 {
 		q = standInQueryer{tx: tx, standIns: step.standIns}
 	}
+	if planned.call.closing != nil {
+		judge = func(*server, context.Context, queryer, ruleCaller, ruleStep) (*ruleAtCall, error) { return nil, nil }
+	}
 	answer, err := s.judgeRules(ctx, q, r, caller, &step, judge)
 	pending := step.pending()
 	if pending == nil {
@@ -210,8 +213,6 @@ func (s *server) judgeStep(ctx context.Context, tx pgx.Tx, r *http.Request, call
 		return capabilityStepAnswer{}, err
 	case !refused && pending != nil:
 		answer = *pending
-	case planned.call.ownerless && answer.Verdict == verdictDenied && answer.Code == apicode.ArtifactLinked.Name():
-		answer = ownerNotNamedStep()
 	}
 	if path := step.knownPath(); answer.Reason != reasonTargetNotReadable {
 		answer.Path = path

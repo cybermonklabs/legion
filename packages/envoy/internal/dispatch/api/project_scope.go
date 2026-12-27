@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
@@ -186,6 +187,14 @@ func postgresUUID(value string) (string, bool) {
 		return "", false
 	}
 	return string(digits[:8]) + "-" + string(digits[8:12]) + "-" + string(digits[12:16]) + "-" + string(digits[16:20]) + "-" + string(digits[20:]), true
+}
+
+// isRowID says that value is an id in a spelling that a query may take as it stands. uuid.Parse
+// also takes a URN and any two characters around an id, and PostgreSQL refuses both.
+func isRowID(value string) bool {
+	_, err := uuid.Parse(value)
+	_, stored := postgresUUID(value)
+	return err == nil && stored
 }
 
 func (s *server) projectOfMarkedDocument(ctx context.Context, q queryer, path pathValues) (string, bool, error) {

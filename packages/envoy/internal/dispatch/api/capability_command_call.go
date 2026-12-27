@@ -26,14 +26,14 @@ import (
 // are not (judgeStep).
 //
 // linked is the owner that the link in the call's path names. The command looks for the link's
-// short id on that owner alone.
+// short id on that owner alone. closing is the answer of a close that the call's own route cannot
+// judge, since the command sends more than the call gives.
 type commandCall struct {
 	arguments map[string]any
 	ignored   []string
 	standIns  []standIn
 	linked    refs.Scope
 	closing   *capabilityStepAnswer
-	ownerless bool
 	file      bool
 }
 
@@ -47,7 +47,9 @@ type standIn struct {
 }
 
 // namedTarget is a row named by something other than its id alone: an issue by a GitHub reference,
-// or a document by its id, slug or file name on its owner, or by the role it plays there.
+// or a document by its id, slug or file name on its owner, or by the role it plays there. One with
+// no owner is a document by its id, which stands for itself unless an issue holds it: the command
+// then calls that issue's route, on an owner that the request leaves out.
 type namedTarget struct {
 	issueRef string
 	owner    artifactTarget
@@ -69,10 +71,11 @@ var actsOnADocument = map[string]string{
 
 func commandCallOf(command string, given map[string]any) commandCall {
 	call := commandCall{arguments: maps.Clone(given)}
+	call.addLines(command)
 	call.takeOwner(command)
 	call.nameTargets(command)
 	for _, kind := range []string{"ask", "comment", "message"} {
-		if link, held := itemLink(call.text(kind)); held && link.Kind == kind {
+		if link, held := dispatchLink(call.text(kind)); held && link.Kind == kind {
 			call.arguments[kind] = link.ID
 			call.linked = refs.Scope{IssueKey: link.IssueKey}
 			if link.Document != "" {
@@ -95,7 +98,7 @@ func commandCallOf(command string, given map[string]any) commandCall {
 		call.splitReply("reply_to", "comment", "reply_to_block")
 		call.splitReply("reply_to_ask", "ask", "reply_to_block")
 		ask := call.text("reply_to_ask")
-		if id, whole := wholeID(ask); whole {
+		if id, whole := commandUUID(ask); whole {
 			call.arguments["reply_to_ask"] = id
 		} else if mentions.IsIDPrefix(ask) {
 			call.arguments["reply_to_ask"] = call.unresolved("reply_to_ask",
@@ -103,8 +106,11 @@ func commandCallOf(command string, given map[string]any) commandCall {
 		}
 	case "dispatch_message":
 		call.splitReply("in_reply_to", "message", "in_reply_to_block")
-		if link, held := itemLink(call.text("in_reply_to")); held && link.Kind == "message" {
+		if link, held := dispatchLink(call.text("in_reply_to")); held && link.Kind == "message" {
 			call.arguments["in_reply_to"] = link.ID
+		}
+		if id, whole := commandUUID(call.text("in_reply_to")); whole {
+			call.arguments["in_reply_to"] = id
 		}
 	case "dispatch_result":
 		if _, named := call.arguments["role"]; named {
@@ -126,7 +132,7 @@ func (call *commandCall) nameTargets(command string) {
 	name := call.text("artifact")
 	role, acts := actsOnADocument[command]
 	if name != "" || call.text("issue") != "" && role != "" {
-		call.arguments["artifact"] = call.document("artifact", name, role)
+		call.arguments["artifact"] = call.document("artifact", name, role, acts)
 		if call.text("issue") == "" {
 			delete(call.arguments, "project")
 		} else if acts {
@@ -142,22 +148,23 @@ func (call *commandCall) nameTargets(command string) {
 	if document, named := call.arguments["artifact"]; named {
 		anchor["artifact"] = document
 	} else if name, _ := anchor["artifact"].(string); name != "" {
-		anchor["artifact"] = call.document("anchor", name, "")
+		anchor["artifact"] = call.document("anchor", name, "", false)
 	}
 }
 
-func (call *commandCall) document(argument, name, role string) string {
-	id, whole := wholeID(name)
-	if whole {
-		name = id
+func (call *commandCall) document(argument, name, role string, acts bool) string {
+	if slices.ContainsFunc(call.standIns, func(held standIn) bool { return held.id == name }) {
+		return name
 	}
 	target := namedTarget{document: name, role: role, owner: artifactTarget{Project: call.text("project")}}
 	switch issue := call.text("issue"); {
 	case issue != "":
 		target.owner = artifactTarget{IssueKey: &issue}
 	case target.owner.Project != "":
-	case whole:
-		return id
+	case isDocumentID(name) && acts:
+		return name
+	case isDocumentID(name):
+		return call.standIn(standIn{pending: ownerNotNamedStep(), names: &target})
 	default:
 		return call.unresolved(argument,
 			"the command looks for the name on the issue or project of the call, and this call names neither: name one, or give the document's id")
@@ -180,11 +187,10 @@ func (call *commandCall) takeOwner(command string) {
 		return
 	}
 	if ref == "" {
-		call.ownerless = true
 		return
 	}
 	named := "issue"
-	if link, read := text.ParseRef(ref, text.Origins{}); command == "dispatch_doc_edit" || read && link.IssueKey == "" {
+	if link, read := dispatchLink(ref); command == "dispatch_doc_edit" || read && link.IssueKey == "" {
 		named = "artifact"
 	}
 	if call.text(named) != "" {
@@ -201,6 +207,24 @@ func ownerNotNamedStep() capabilityStepAnswer {
 	return inputNotResolvedStep("issue", "the command takes the issue or project of a call that names neither from the session it runs in: name one")
 }
 
+// addedTo names the text that a command adds lines to: one for each picture, and one for an ask's
+// reference.
+var addedTo = map[string]string{"dispatch_comment": "body", "dispatch_message": "body", "dispatch_ask": "question"}
+
+// addLines stands in for a blank text that the command adds lines to, since a rule that refuses a
+// blank text does not meet it.
+func (call *commandCall) addLines(command string) {
+	member := addedTo[command]
+	if given, sent := call.arguments[member].(string); !sent || strings.TrimSpace(given) != "" {
+		return
+	}
+	if images, _ := call.arguments["images"].([]any); len(images) > 0 {
+		call.arguments[member] = call.unresolved("images", "the command adds a line to the text for each picture, once it has uploaded it")
+	} else if command == "dispatch_ask" && call.text("ref") != "" {
+		call.arguments[member] = call.unresolved("ref", "the command adds a line to the question for ref")
+	}
+}
+
 // sendLinks gives each link in the form the command sends it. The command sends them beside the
 // links the issue holds, which it reads first, and a close is judged on the pull requests of the
 // whole set, so these links alone decide no close.
@@ -209,22 +233,22 @@ func (call *commandCall) sendLinks() {
 	if !named || len(links) == 0 {
 		return
 	}
-	var sent []any
+	seen := make(map[any]bool, len(links))
+	sent := make([]any, 0, len(links))
 	for _, link := range links {
-		if !slices.Contains(sent, link) {
-			sent = append(sent, link)
+		if !seen[link] {
+			seen[link], sent = true, append(sent, link)
 		}
 	}
 	call.arguments["external_links"] = eachAs("url", sent)
 	if call.arguments["status"] == "done" {
-		delete(call.arguments, "status")
 		call.closing = new(inputNotResolvedStep("external_links",
 			"the command sends these links beside the ones the issue holds, and a close is judged on all of them: ask about the links and the close apart"))
 	}
 }
 
 func (call *commandCall) splitReply(argument, kind, block string) {
-	link, held := itemLink(call.text(argument))
+	link, held := dispatchLink(call.text(argument))
 	if !held || link.Kind != "block" || link.Item != kind || link.Pin != 0 {
 		return
 	}
@@ -260,20 +284,39 @@ func eachAs(member string, values []any) []any {
 	return sent
 }
 
-func itemLink(value string) (text.Ref, bool) {
+// dispatchLink is what value names where all of it is one dispatch:// link. A reference in prose
+// ends before the sentence's own punctuation, and an argument's does not. The command sends the id
+// as the link writes it, so a link whose id is escaped stays as given.
+func dispatchLink(value string) (text.Ref, bool) {
 	if !strings.HasPrefix(value, "dispatch://") {
 		return text.Ref{}, false
 	}
-	return text.ParseRef(value, text.Origins{})
+	link, held := text.LocateSpan(value, text.Origins{}, false)
+	return link, held && strings.Contains(value, link.ID)
 }
 
-// wholeID is the id that value spells whole, in the spelling the command sends.
-func wholeID(value string) (string, bool) {
+// commandUUID is the id that value spells whole, in the spelling the command sends, where the
+// command takes that spelling (normalizeUUID in packages/envoy-client).
+func commandUUID(value string) (string, bool) {
 	const urn = "urn:uuid:"
-	if len(value) > len(urn) && strings.EqualFold(value[:len(urn)], urn) {
+	switch {
+	case len(value) > len(urn) && strings.EqualFold(value[:len(urn)], urn):
 		value = value[len(urn):]
+	case len(value) == 38 && value[0] == '{' && value[37] == '}':
+		value = value[1:37]
 	}
-	return postgresUUID(value)
+	if len(value) != 36 && len(value) != 32 {
+		return "", false
+	}
+	id, err := uuid.Parse(value)
+	return id.String(), err == nil
+}
+
+// isDocumentID tells an id from a name. The command compares a document's reference with the ids
+// as Dispatch writes them, so any other spelling of an id is a name to it.
+func isDocumentID(reference string) bool {
+	id, whole := commandUUID(reference)
+	return whole && id == reference
 }
 
 // findNamedTargets fills in the stand-ins that name a row, each once its caller is known to read
@@ -308,11 +351,14 @@ func (s *server) namedRow(ctx context.Context, q queryer, viewer model.Viewer, t
 	if target.issueRef != "" {
 		return issueNamed(ctx, q, viewer, target.issueRef)
 	}
+	owner := target.owner.refPrefix()
+	if owner == "" {
+		return documentOfNoIssue(ctx, q, viewer, target.document)
+	}
 	of := projectPathProject
 	if target.owner.IssueKey != nil {
 		of = projectPathIssue
 	}
-	owner := target.owner.refPrefix()
 	if _, sees, err := readSightRow(ctx, q, of, stepPath{"key": owner}, viewer); err != nil || !sees {
 		return "", err
 	}
@@ -340,17 +386,31 @@ func issueNamed(ctx context.Context, q queryer, viewer model.Viewer, ref string)
 	return read[0], nil
 }
 
+// documentOfNoIssue is id, or "" where the caller reads the document and an issue holds it.
+func documentOfNoIssue(ctx context.Context, q queryer, viewer model.Viewer, id string) (string, error) {
+	_, sees, err := readSightRow(ctx, q, projectPathArtifact, stepPath{"id": id}, viewer)
+	if err != nil || !sees && !viewerSeesEveryRow(viewer) {
+		return id, err
+	}
+	var held bool
+	err = q.QueryRow(ctx, `select exists (select 1 from artifacts where id = $1::uuid and issue_key is not null)`, id).Scan(&held)
+	if err != nil || held {
+		return "", err
+	}
+	return id, nil
+}
+
 func (s *server) documentNamed(ctx context.Context, q queryer, target namedTarget) (string, error) {
 	owner, name := target.owner, target.document
-	id, whole := wholeID(name)
+	var id string
 	var err error
 	switch {
 	case owner.IssueKey != nil && (name == primaryDocument || name == "" && target.role == primaryDocument):
 		err = q.QueryRow(ctx, `select id::text from artifacts where issue_key = $1 and is_primary`, *owner.IssueKey).Scan(&id)
 	case name == "":
 		err = q.QueryRow(ctx, `select a.id::text from artifacts a where a.issue_key = $1 and `+aliasedPlanRole, *owner.IssueKey).Scan(&id)
-	case whole:
-		err = q.QueryRow(ctx, `select id::text from artifacts where `+artifactOwnerKey+` = $1 and id = $2::uuid`, owner.refPrefix(), id).Scan(&id)
+	case isDocumentID(name):
+		err = q.QueryRow(ctx, `select id::text from artifacts where `+artifactOwnerKey+` = $1 and id = $2::uuid`, owner.refPrefix(), name).Scan(&id)
 	default:
 		id, err = resolveDocumentReferenceMatch(ctx, s, q, owner, name,
 			func(slug string) (string, error) {

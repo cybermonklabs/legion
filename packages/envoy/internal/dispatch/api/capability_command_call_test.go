@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cputest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -72,12 +74,13 @@ func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt(t *testing.T) {
 	posted, uploaded := matrixMessagedKey(matrixMessagedIssue), matrixUpload(matrixUploadOverAFile)
 	ask, anchored := read(matrixAskID), read(matrixAnchoredID)
 	issueDocument, edited := read(matrixIssueDocumentID), read(matrixDocument(matrixEdited)["artifact"])
-	message := matrixMessageID(matrixRootMessage)
+	message, escaped := matrixMessageID(matrixRootMessage), strings.Replace(matrixPersonsComment, "-", "%2D", 1)
 	linked := matrixIssue(matrixLinkedElsewhere)
 	const link = "https://github.com/acme/matrix/issues/701"
 	notResolved := func(input string) matrixWant {
 		return matrixWant{verdict: "at-call", reason: "INPUT_NOT_RESOLVED", input: input, status: http.StatusCreated}
 	}
+	picture := func(issue string) string { return "![shot.png](dispatch://" + issue + "/artifact/shot-png@v1)" }
 	created := func(want matrixWant) matrixWant {
 		want.status = http.StatusCreated
 		return want
@@ -153,11 +156,6 @@ func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt(t *testing.T) {
 			want: wantDenied("INVALID_COMMENT"),
 			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + linked + "/comments",
 				body: map[string]any{"body": "To no comment.", "reply_to": "00000000-0000-0000-0000-000000000000"}}},
-		{name: "a quote of a document by its id as a URN", command: "dispatch_comment", class: person,
-			targets: map[string]string{"issue": anchors}, policy: map[string]any{"body": "By a URN.", "artifact": "urn:uuid:" + strings.ToUpper(issueDocument), "quote": "Matrix anchors"},
-			want: created(wantRuleAtCall("TARGET_NOT_FOUND")),
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + anchors + "/comments",
-				body: map[string]any{"body": "By a URN.", "anchor": map[string]any{"artifact": issueDocument, "quote": "Matrix anchors"}}}},
 		{name: "an issue by its GitHub reference", command: "dispatch_issue_update", class: scoped,
 			targets: map[string]string{"issue": "acme/matrix#9"}, policy: map[string]any{"title": "Renamed by its GitHub reference"},
 			want: wantAllowed(),
@@ -168,6 +166,12 @@ func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt(t *testing.T) {
 			want: created(wantRuleAtCall("REQUEST_TOO_LARGE")),
 			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + anchors + "/comments",
 				body: map[string]any{"body": "On that passage.", "reply_to": anchored, "reply_to_block": "b1"}}},
+		{name: "a reply to a passage by a link that escapes its id", command: "dispatch_comment", class: person,
+			targets: map[string]string{"issue": commented},
+			policy:  map[string]any{"body": "By an escaped id.", "reply_to": "dispatch://" + commented + "/comment/" + escaped + "#b-b1"},
+			want:    wantDenied("INVALID_COMMENT"),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/comments",
+				body: map[string]any{"body": "By an escaped id.", "reply_to": escaped, "reply_to_block": "b1"}}},
 		{name: "a reply to a passage the comment lacks", command: "dispatch_comment", class: person,
 			targets: map[string]string{"issue": anchors}, policy: map[string]any{"body": "On no passage.", "reply_to": "dispatch://" + anchors + "/comment/" + anchored + "#b-b9"},
 			want: wantDenied("INVALID_COMMENT"),
@@ -183,11 +187,43 @@ func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt(t *testing.T) {
 			want: notResolved("reply_to_ask"),
 			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/comments",
 				body: map[string]any{"body": "By a short id.", "ask_id": ask}}},
+		{name: "a reply that mentions a session, to an ask whose id is in quotes", command: "dispatch_comment", class: person,
+			targets: map[string]string{"issue": commented},
+			policy:  map[string]any{"body": "By an id in quotes.", "reply_to_ask": `"` + ask + `"`, "mentions": []any{"session:" + matrixRecipient}},
+			want:    wantDenied("ASK_ID_INPUT"),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/comments",
+				body: map[string]any{"body": "By an id in quotes.", "ask_id": `"` + ask + `"`, "mentions": []any{map[string]any{"target": "session:" + matrixRecipient}}}}},
 		{name: "a message in reply to a link", command: "dispatch_message", class: person,
 			targets: map[string]string{"issue": posted}, policy: map[string]any{"body": "By its link.", "in_reply_to": "dispatch://" + posted + "/message/" + message},
 			want: wantAllowed(),
 			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + posted + "/messages",
 				body: map[string]any{"body": "By its link.", "in_reply_to": message}}},
+		{name: "a message in reply to an id in another spelling", command: "dispatch_message", class: person,
+			targets: map[string]string{"issue": posted}, policy: map[string]any{"body": "By a URN.", "in_reply_to": "urn:uuid:" + strings.ToUpper(message)},
+			want: wantAllowed(),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + posted + "/messages",
+				body: map[string]any{"body": "By a URN.", "in_reply_to": message}}},
+		{name: "a message in reply to a passage whose id a full stop ends", command: "dispatch_message", class: person,
+			targets: map[string]string{"issue": posted}, policy: map[string]any{"body": "On no passage.", "in_reply_to": "dispatch://" + posted + "/message/" + message + "#b-b1."},
+			want: wantDenied("INVALID_MESSAGE"),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + posted + "/messages",
+				body: map[string]any{"body": "On no passage.", "in_reply_to": message, "in_reply_to_block": "b1."}}},
+		{name: "a message of a picture alone", command: "dispatch_message", class: person,
+			targets: map[string]string{"issue": posted}, policy: map[string]any{"body": " ", "images": []any{"shot.png"}},
+			want: notResolved("images"), gaps: []string{"images"},
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + posted + "/messages", body: map[string]any{"body": picture(posted)}}},
+		{name: "a comment of a picture alone", command: "dispatch_comment", class: person,
+			targets: map[string]string{"issue": commented}, policy: map[string]any{"body": "", "images": []any{"shot.png"}},
+			want: notResolved("images"), gaps: []string{"images"},
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/comments", body: map[string]any{"body": picture(commented)}}},
+		{name: "an ask of a picture alone", command: "dispatch_ask", class: person,
+			targets: map[string]string{"issue": commented}, policy: map[string]any{"question": "", "images": []any{"shot.png"}},
+			want: notResolved("images"), gaps: []string{"images"},
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/asks", body: map[string]any{"question": picture(commented)}}},
+		{name: "an ask of a reference alone", command: "dispatch_ask", class: person,
+			targets: map[string]string{"issue": commented}, policy: map[string]any{"question": "", "ref": "dispatch://" + anchors},
+			want: notResolved("ref"), gaps: []string{"ref"},
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/asks", body: map[string]any{"question": "\n\nRef: dispatch://" + anchors}}},
 		{name: "a message in reply to a link that names no issue of its own", command: "dispatch_message", class: person,
 			policy: map[string]any{"body": "On the session's issue.", "in_reply_to": "dispatch://" + posted + "/message/" + message},
 			want:   notResolved("issue"),
@@ -233,6 +269,10 @@ func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt(t *testing.T) {
 			want:    notResolved("ref"),
 			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + anchors + "/comments",
 				body: map[string]any{"body": "By ref.", "anchor": map[string]any{"artifact": issueDocument, "quote": "Matrix anchors"}}}},
+		{name: "a comment on the project document that ref names", command: "dispatch_comment", class: person,
+			policy: map[string]any{"body": "By ref alone.", "ref": "dispatch://" + matrixComments + "/artifact/matrix-notes"},
+			want:   notResolved("ref"),
+			sent:   commandRequest{method: http.MethodPost, path: "/api/v2/artifacts/" + read(matrixProjectDocumentID) + "/comments", body: map[string]any{"body": "By ref alone."}}},
 		{name: "a comment on an issue's document that names no issue", command: "dispatch_comment", class: person,
 			targets: map[string]string{"artifact": issueDocument}, policy: map[string]any{"body": "By the session's issue.", "quote": "Matrix anchors"},
 			want: notResolved("issue"), path: "/api/v2/artifacts/" + issueDocument + "/comments",
@@ -254,10 +294,10 @@ func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt(t *testing.T) {
 			want: wantAllowed(),
 			sent: commandRequest{method: http.MethodPatch, path: "/api/v2/issues/" + capabilityTitled, body: map[string]any{"external_links": []any{map[string]any{"url": link}}}}},
 		{name: "a link another issue holds", command: "dispatch_issue_update", class: person,
-			targets: map[string]string{"issue": capabilityPriorityTwo}, policy: map[string]any{"external_links": []any{"https://github.com/Acme/Matrix/pull/9"}, "status": "done"},
+			targets: map[string]string{"issue": capabilityPriorityTwo}, policy: map[string]any{"external_links": []any{"https://github.com/Acme/Matrix/pull/9"}},
 			want: wantDenied("EXTERNAL_LINK_TAKEN"),
 			sent: commandRequest{method: http.MethodPatch, path: "/api/v2/issues/" + capabilityPriorityTwo,
-				body: map[string]any{"external_links": []any{map[string]any{"url": "https://github.com/Acme/Matrix/pull/9"}}, "status": "done"}}},
+				body: map[string]any{"external_links": []any{map[string]any{"url": "https://github.com/Acme/Matrix/pull/9"}}}}},
 		{name: "a close beside a new link", command: "dispatch_issue_update", class: person,
 			targets: map[string]string{"issue": capabilityKeyedPriority}, policy: map[string]any{"external_links": []any{link + "2"}, "status": "done"},
 			want: matrixWant{verdict: "at-call", reason: "INPUT_NOT_RESOLVED", input: "external_links", status: http.StatusOK},
@@ -308,6 +348,115 @@ type documentForms struct {
 	id      string
 	named   map[string]string
 	policy  map[string]any
+}
+
+func TestADocumentIsNamedByItsIDInOneSpellingAlone(t *testing.T) {
+	t.Parallel()
+	rig, person := newHiddenPairRig(t, capabilityMatrixFixture(t), "person-broker")
+	browser, open := rig.class(t, "browser"), matrixDocumentIssue(matrixDocumentsOpen)
+	var edited string
+	if err := rig.check.database.Pool.QueryRow(t.Context(), matrixDocument(matrixEdited)["artifact"]).Scan(&edited); err != nil {
+		t.Fatalf("read the document's id: %v", err)
+	}
+	edit := func(document string) capabilityStepForTest {
+		t.Helper()
+		return oneStep(t, "an edit of "+document, rig.ask(t, person, "dispatch_doc_edit",
+			map[string]string{"issue": open, "artifact": document}, map[string]any{"ops": matrixEditOps}).answer)
+	}
+	digits := strings.ReplaceAll(edited, "-", "")
+	for _, spelling := range []string{digits, strings.ToUpper(edited), "{" + edited + "}", "urn:uuid:" + edited} {
+		if step := edit(spelling); step.Reason != "TARGET_NOT_READABLE" || step.Path != "" {
+			t.Errorf("a document named %q, which no document is, answered %+v", spelling, step)
+		}
+	}
+	response := rig.check.serve(browser.request(t, http.MethodPost, "/api/v1/issues/"+open+"/artifacts",
+		map[string]any{"name": digits, "content": "Named with the digits of another document's id."}))
+	requireTaken(t, "name a document "+digits, response, http.StatusCreated)
+	named := decodeBody[uploadedArtifact](t, response).Artifact.ID
+	if byName, byID := edit(digits), edit(named); byName != byID || !strings.Contains(byName.Path, named) {
+		t.Errorf("the document named %q answered %+v by its name, and %+v by its id %s", digits, byName, byID, named)
+	}
+}
+
+func TestACommentOfADelegatedTokenOnAnIssuesDocumentIsDecidedOnItsIssue(t *testing.T) {
+	t.Parallel()
+	rig, delegated := newHiddenPairRig(t, capabilityMatrixFixture(t), "delegated")
+	rig.call = rig.check
+	const quoted = "Words that a delegated token quotes."
+	response := rig.check.serve(rig.class(t, "browser").request(t, http.MethodPost, "/api/v1/issues/"+capabilityTitled+"/artifacts",
+		map[string]any{"name": "delegated.md", "content": "# Delegated\n\n" + quoted + "\n"}))
+	requireTaken(t, "write the issue's document", response, http.StatusCreated)
+	document := decodeBody[uploadedArtifact](t, response).Artifact.ID
+	const name = "a delegated comment that names no issue"
+	want := matrixWant{verdict: "at-call", reason: "INPUT_NOT_RESOLVED", input: "issue", status: http.StatusCreated}
+	step := oneStep(t, name, rig.ask(t, delegated, "dispatch_comment", map[string]string{"artifact": document},
+		map[string]any{"body": "On those words.", "quote": quoted}).answer)
+	if step.Verdict != want.verdict || step.Reason != want.reason || step.Input != want.input {
+		t.Errorf("the check answered %+v, want %s", step, want)
+	}
+	call := commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + capabilityTitled + "/comments",
+		body: map[string]any{"body": "On those words.", "anchor": map[string]any{"artifact": document, "quote": quoted}}}.serve(t, rig.call, delegated)
+	requireStepAsCall(t, name, step, call, want)
+}
+
+func TestACloseBesideNewLinksUnderADoneParentIsDecidedAtTheCall(t *testing.T) {
+	t.Parallel()
+	rig := newCapabilityRig(t, testServerOptions{parentStatusRuleProjects: []string{brokerTestProject}})
+	person := rig.class(t, "person-broker")
+	for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
+		requireTaken(t, "close the parent", twin.serve(rig.class(t, "browser").request(t, http.MethodPatch, "/api/v1/issues/"+capabilityTitled,
+			map[string]any{"status": "done"})), http.StatusOK)
+	}
+	const name, link = "a close beside a new link and a done parent", "https://github.com/acme/matrix/issues/702"
+	want := matrixWant{verdict: "at-call", reason: "INPUT_NOT_RESOLVED", input: "external_links", status: http.StatusOK}
+	step := oneStep(t, name, rig.ask(t, person, "dispatch_issue_update", map[string]string{"issue": capabilityPriorityTwo},
+		map[string]any{"status": "done", "parent": capabilityTitled, "external_links": []any{link}}).answer)
+	if step.Verdict != want.verdict || step.Reason != want.reason || step.Input != want.input {
+		t.Errorf("the check answered %+v, want %s", step, want)
+	}
+	call := commandRequest{method: http.MethodPatch, path: "/api/v2/issues/" + capabilityPriorityTwo,
+		body: map[string]any{"status": "done", "parent": capabilityTitled, "external_links": []any{map[string]any{"url": link}}}}.serve(t, rig.call, person)
+	requireStepAsCall(t, name, step, call, want)
+}
+
+// The spellings are those that normalizeUUID of packages/envoy-client takes and refuses.
+func TestAWholeIDIsReadAsTheCommandReadsIt(t *testing.T) {
+	t.Parallel()
+	const id, digits = "5b8e4a10-7c3d-4e2f-9a61-0d2c4b6e8f13", "5b8e4a107c3d4e2f9a610d2c4b6e8f13"
+	for _, taken := range []string{id, digits, strings.ToUpper(id), "{" + id + "}", "urn:uuid:" + id, "URN:UUID:" + digits} {
+		if read, whole := commandUUID(taken); !whole || read != id {
+			t.Errorf("%q reads as %q, %t; want %s", taken, read, whole, id)
+		}
+	}
+	for _, refused := range []string{"", id[:13], "{" + digits + "}", "(" + id + ")", "urn:uuid:{" + id + "}", "urn:uuid:urn:uuid:" + id,
+		"5b8e-4a10-7c3d-4e2f-9a61-0d2c-4b6e-8f13", id + " "} {
+		if read, whole := commandUUID(refused); whole {
+			t.Errorf("%q reads as the whole id %s, and the command refuses it", refused, read)
+		}
+	}
+}
+
+// The check reads a request's links before any rule, for any caller. The ratio is of CPU time in
+// one process, so a slow machine slows both sides: work that grows with the links stays near 16
+// times, a search of the links for each link passes 200, and the bound leaves room for a
+// collection that the tests beside this one start.
+func TestTheLinksOfAnUpdateTakeTimeThatGrowsWithTheirNumber(t *testing.T) {
+	t.Parallel()
+	const full, scale, bound = 32000, 16, 100
+	read := func(count int) func() func() {
+		links := make([]any, count)
+		for index := range links {
+			links[index] = fmt.Sprintf("https://a.b/%05d", index)
+		}
+		arguments := map[string]any{"issue": capabilityTitled, "external_links": links}
+		return cputest.Again(func() { commandCallOf("dispatch_issue_update", arguments) })
+	}
+	growth, small, large := cputest.Growth(3, scale, read(full/scale), read(full))
+	if growth >= bound {
+		t.Errorf("the CPU time grew %.1f times, from %v for %d reads of %d links to %v for one read of %d; want less than %d times",
+			growth, small, scale, full/scale, large, full, bound)
+	}
+	t.Logf("%d links %d times %v, %d links once %v: %.1f times", full/scale, scale, small, full, large, growth)
 }
 
 // A kind that the check does not judge would leave an upload denied that its call may store.
