@@ -7,6 +7,7 @@ import {
   agentStreamCardOrigin,
   PICTURE_PLACEHOLDER,
 } from "@legion/contracts"
+import { withoutCardMark } from "@legion/envoy-client/host/card-correlation"
 import { agentStreamCard } from "@legion/pi-shared/agent-stream"
 import type { TakenMessage } from "../taken-messages"
 import { readSpilledEnding, readSpilledText, spilledEnding } from "./codex-cli"
@@ -258,7 +259,7 @@ function envoyEvent(words: string, id: string, at: number, ending = ""): CodexTr
   return {
     at,
     card: true,
-    content: `${card?.words ?? words}${ending}`,
+    content: `${card?.words ?? withoutCardMark(words)}${ending}`,
     id,
     kind: "event",
     origin: agentStreamCardOrigin(card?.from),

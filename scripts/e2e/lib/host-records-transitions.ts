@@ -40,12 +40,9 @@ export async function stopRetry(scenarios: Scenarios, host: Host): Promise<void>
 
     const busy1 = tag("stop-busy-1");
     scenarios.model.hold(busy1);
-    const turnFloor1 = scenarios.relay.turns.length;
     await host.prompt(busy1);
-    const turn1 = await until("the bridge's running turn id", () =>
-      scenarios.relay.turns.slice(turnFloor1).find((row) => row.session === host.id && row.frame.kind === "turn" && row.frame.running === true && row.frame.stoppable === true)
-    );
     await until("the busy turn model request", () => scenarios.model.requests.some((row) => JSON.stringify(row.input.messages).includes(busy1)) ? true : undefined);
+    const turn1 = await scenarios.relay.heldTurn(host.id);
 
     const sessionWords = tag("stop-keep-session");
     const commentWords = tag("stop-keep-comment");
@@ -87,12 +84,9 @@ export async function stopRetry(scenarios: Scenarios, host: Host): Promise<void>
     // 2. Stop while the host holds a person's message and cannot read its records.
     const busy2 = tag("stop-busy-2");
     scenarios.model.hold(busy2);
-    const turnFloor2 = scenarios.relay.turns.length;
     await host.prompt(busy2);
-    const turn2 = await until("the second running turn id", () =>
-      scenarios.relay.turns.slice(turnFloor2).find((row) => row.session === host.id && row.frame.kind === "turn" && row.frame.running === true && row.frame.stoppable === true)
-    );
     await until("the second busy turn model request", () => scenarios.model.requests.some((row) => JSON.stringify(row.input.messages).includes(busy2)) ? true : undefined);
+    const turn2 = await scenarios.relay.heldTurn(host.id);
     await host.control("read", "unavailable");
     const envoyOnlyWords = tag("stop-envoy-only");
     const envoyOnlyFloor = scenarios.relay.deliveries.length;
@@ -158,12 +152,9 @@ export async function stopRetry(scenarios: Scenarios, host: Host): Promise<void>
     const stopTurnAt = async (name: string, control: [operation: string, action: string], reached: (event: Json, sent: Json) => boolean) => {
       const busy = tag(`stop-term-busy-${name}`);
       scenarios.model.hold(busy);
-      const turnFloor = scenarios.relay.turns.length;
       await term.prompt(busy);
-      const turn = await until("the terminal running turn id", () =>
-        scenarios.relay.turns.slice(turnFloor).find((row) => row.session === term.id && row.frame.kind === "turn" && row.frame.running === true && row.frame.stoppable === true)
-      );
       await until("the terminal busy turn model request", () => scenarios.model.requests.some((row) => JSON.stringify(row.input.messages).includes(busy)) ? true : undefined);
+      const turn = await scenarios.relay.heldTurn(term.id);
       const from = jsonl(await term.file("events")).length;
       await term.control(...control);
       const words = tag(`stop-${name}`);

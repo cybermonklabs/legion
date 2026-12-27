@@ -164,6 +164,11 @@
       "bun": "./src/host/identity.ts",
       "default": "./dist/host/identity.js"
     },
+    "./host/frame-identity": {
+      "types": "./src/host/frame-identity.ts",
+      "bun": "./src/host/frame-identity.ts",
+      "default": "./dist/host/frame-identity.js"
+    },
     "./host/record-delivery": {
       "types": "./src/host/record-delivery.ts",
       "bun": "./src/host/record-delivery.ts",

@@ -6,6 +6,7 @@ import {
 import type { DispatchDelivery } from "@legion/envoy-client/delivery";
 import type { LedgerState } from "@legion/envoy-client/delivery-ledger";
 import { messageFor } from "@legion/envoy-client/errors";
+import { deliveryTarget } from "@legion/envoy-client/host/frame-identity";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import {
   createDeliveryCoordinator,
@@ -27,7 +28,6 @@ import type { MessageReceipt, PiApi, SessionContext } from "@legion/pi-shared/pi
 import {
   cardDetails,
   createEntryRecords,
-  deliveryTarget,
   entryReceipt,
   type HandledOutcome,
   hostRecord,

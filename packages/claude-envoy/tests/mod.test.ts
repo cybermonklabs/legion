@@ -146,6 +146,10 @@ interface HeldSleep {
   readonly wake: () => void
 }
 
+/** The mod's wait between two of its requests. */
+const ASK_AGAIN_MS = 250
+
+/** Holds every sleep until a test steps the clock, but for the waits between requests, which pass by themselves. */
 function createHeldHostClock() {
   let now = 0
   let released = false
@@ -156,7 +160,15 @@ function createHeldHostClock() {
       const { promise, resolve } = Promise.withResolvers<void>()
       const due = now + ms
       const later = held.findIndex((sleep) => sleep.due > due)
-      held.splice(later === -1 ? held.length : later, 0, { due, ms, wake: resolve })
+      const sleep: HeldSleep = { due, ms, wake: resolve }
+      held.splice(later === -1 ? held.length : later, 0, sleep)
+      if (ms <= ASK_AGAIN_MS) {
+        setTimeout(() => {
+          const at = held.indexOf(sleep)
+          if (at !== -1) held.splice(at, 1)
+          resolve()
+        }, ms)
+      }
       return promise
     },
     step: async (ms: number): Promise<void> => {
@@ -171,7 +183,6 @@ function createHeldHostClock() {
       }
       now = until
     },
-    waits: (ms: number): boolean => held.some((sleep) => sleep.ms === ms),
     release: (): void => {
       released = true
       for (const sleep of held.splice(0)) sleep.wake()
@@ -1317,8 +1328,6 @@ test("a save that the link fails to answer is asked for again, and the note is w
     const sending = message("words saved late", undefined, "person", "late-token")
     for (const phase of ["before-write", "after-write"]) {
       await until(`the first ask ${phase}`, () => asked.at(-1)?.phase === phase)
-      await until("the mod's wait before it asks again", () => hostClock.waits(250))
-      await hostClock.step(250)
     }
     expect(await sending).toEqual({ as: "row", uuid: appendedRow(stored + 1) })
     expect(asked.map(({ phase }) => phase)).toEqual([

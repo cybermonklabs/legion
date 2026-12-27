@@ -115,7 +115,7 @@ interface SessionLink {
     door: ModAppendDoor,
     next: (row: SessionAppendInput) => Promise<SessionAppendResult>,
   ) => Promise<SessionAppendResult>
-  readonly followSessionId: () => Promise<void>
+  readonly conversationEnded: () => void
   readonly effortNow: () => ModEffort | null
 }
 
@@ -811,7 +811,10 @@ function createLink(): SessionLink {
     composerCommand,
     stepRequested: writer.stepRequested,
     appended,
-    followSessionId,
+    conversationEnded() {
+      writer.conversationEnded()
+      void followSessionId().catch(() => undefined)
+    },
     effortNow: (): ModEffort | null => effort,
   }
 }
@@ -895,7 +898,7 @@ export function register(on: On): void {
   on("session.end", async (_, e, next) => {
     link.send({ kind: "session-end", reason: e.reason })
     const result = await next(e)
-    void link.followSessionId().catch(() => undefined)
+    link.conversationEnded()
     return result
   })
 

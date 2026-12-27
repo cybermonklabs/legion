@@ -15,11 +15,17 @@ export function addCardMark(content: string, value: string): string {
   if (readInboundCard(content) === undefined || !/^[0-9a-f]{64}$/.test(value)) {
     throw new Error("Card correlation requires a root Envoy card and a valid mark");
   }
+  const [head, ...rest] = withoutCardMark(content).split("\n");
+  return [head, `  mark: ${value}`, ...rest].join("\n");
+}
+
+/** The card as a person reads it: the mark only tells the host which card this is. */
+export function withoutCardMark(content: string): string {
   const lines = content.split("\n");
+  if (lines[0] !== "envoy:") return content;
   let end = 1;
-  while (end < lines.length && lines[end]?.startsWith("  ")) end++;
-  const root = lines.slice(1, end).filter((line) => !/^ {2}mark:/.test(line));
-  return ["envoy:", `  mark: ${value}`, ...root, ...lines.slice(end)].join("\n");
+  while (lines[end]?.startsWith("  ")) end++;
+  return lines.filter((line, index) => index >= end || !/^ {2}mark:/.test(line)).join("\n");
 }
 
 export function readCardMark(content: string): string | undefined {

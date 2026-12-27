@@ -1,13 +1,10 @@
 import { randomUUID } from "node:crypto";
-import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
-import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   attemptKey,
   type HandledIdentity,
   HandledIdentitySchema,
   identitiesMatch,
-  PersonIdentitySchema,
 } from "@legion/envoy-client/host/identity";
 import { identityFromCard } from "@legion/envoy-client/host/legacy-takeover";
 import {
@@ -179,68 +176,6 @@ function storedCardKeys(card: object): readonly string[] {
     dedupe: stringField(kept, "dedupeKey") ?? stringField(details, "dedupe_key"),
     person: stringField(field(kept, "person"), "id"),
   });
-}
-
-function editedAt(payload: string | undefined): string | undefined {
-  if (payload === undefined) return undefined;
-  let value: unknown;
-  try {
-    value = JSON.parse(payload);
-  } catch {
-    return undefined;
-  }
-  const edited = field(field(field(value, "event") ?? value, "payload"), "edited_at");
-  const parsed = PersonIdentitySchema.shape.edited_at.safeParse(edited);
-  return parsed.success ? parsed.data : undefined;
-}
-
-const named = (value: string | undefined): string | undefined => (value === "" ? undefined : value);
-
-export function deliveryTarget(sessionId: string, delivery: DispatchDelivery): string {
-  return delivery.replyFields.target ?? `session:${sessionId}`;
-}
-
-/** The identity a frame carries. Its source comes from the envelope and never from the words. */
-export function frameIdentity(
-  sessionId: string,
-  rendered: RenderInboundResult,
-  frame: Pick<ConsumerFrame, "streamID" | "streamSeq">
-): HandledIdentity {
-  const { envelope, delivery } = rendered;
-  const source = named(envelope?.source) ?? "envoy";
-  const sourceEventId = named(envelope?.source_event_id);
-  const dedupeKey = named(envelope?.dedupe_key);
-  const edited = delivery === undefined ? undefined : editedAt(envelope?.payload);
-  const person =
-    delivery === undefined || source !== "dispatch"
-      ? undefined
-      : PersonIdentitySchema.safeParse({
-          resource: delivery.resource,
-          id: delivery.id,
-          target: deliveryTarget(sessionId, delivery),
-          attempt: delivery.attempt,
-          mode: delivery.mode,
-          ...(edited === undefined ? {} : { edited_at: edited }),
-        }).data;
-  return {
-    sessionId,
-    source,
-    ...(source === "agent" || source === "envoy"
-      ? {
-          sessionMail: true,
-          sender: envelope?.source_session ?? source,
-          words:
-            wordsOf(rendered.content) ??
-            envelope?.payload ??
-            envelope?.payload_summary ??
-            rendered.content,
-        }
-      : {}),
-    eventId: named(envelope?.event_id) ?? `relay:${frame.streamID}:${frame.streamSeq}`,
-    ...(sourceEventId === undefined ? {} : { sourceEventId }),
-    ...(dedupeKey === undefined ? {} : { dedupeKey }),
-    ...(person === undefined ? {} : { person }),
-  };
 }
 
 export function hostRecord<Kind extends HostRecordKind>(

@@ -132,6 +132,8 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   database. While the record store does not answer, the frame stays open with `progress` and is
   never failed or given up. After a restart, only completed conversation rows and the host-record
   file decide whether a message was handled; the mod's `$.store` answers no repeat.
+  Within one conversation the mod also remembers what it wrote, and forgets it when the person leaves
+  that conversation, since only the stored rows come back with it.
   A frame not taken yet when Claude Code stops, or published while the session was not running
   or disconnected, comes again and is delivered once, for up to 72 hours. A
   `notifications.team.<name>` topic is stored and delivered like any other followed topic. Follows,
@@ -898,8 +900,8 @@ every third-party package they inline, written from Bun's metafile by
 
 - The published tarball carries the bundles and `legion/`; nothing commits them, and `.gitignore`
   names both. `release.yaml`'s `claude_envoy_build` builds them after each merge whose commits
-  touch one of `$CLAUDE_ENVOY_VERSION_ARGS`' paths (the paths of `scripts/build-inputs.txt`; a
-  merge that touches none releases nothing and leaves the newest release standing), packs them
+  touch one of the `claude_envoy` paths in `.github/release-version-args.json` (a merge that
+  touches none releases nothing and leaves the newest release standing), packs them
   into the tarball with the rest of the package, and the `publish` job uploads that tarball to
   npm with provenance, tags the release `claude-envoy-v<version>` and creates its GitHub release.
   Nothing is pushed to `main`, so a release resets no merge queue. The hand-written plugin files
@@ -911,6 +913,7 @@ every third-party package they inline, written from Bun's metafile by
   or empty directory outside the repository a runnable copy of the plugin built from the tree (its
   manifests, `.mcp.json`, `bin/`, `hooks/`, `package.json` and skills, the skill links
   dereferenced, with a fresh `dist/` and `legion/`), which is how to run an unmerged tree.
+  `--out` accepts a read-only source `package.json`.
 - `bun run verify-build <tar>` (`scripts/verify-build.sh`) is that job's build step: it builds
   the plugin twice into a scratch directory outside the repository and says so when the two builds
   differ, packs the two directories into `<tar>`, which must be outside the repository, and runs

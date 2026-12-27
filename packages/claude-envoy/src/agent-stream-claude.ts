@@ -7,6 +7,7 @@ import {
   isTypableCommandName,
   PICTURE_PLACEHOLDER,
 } from "@legion/contracts"
+import { withoutCardMark } from "@legion/envoy-client/host/card-correlation"
 import {
   type AgentStreamEvent,
   type AgentStreamSettingsState,
@@ -261,22 +262,25 @@ function eventText(blocks: readonly ModContentBlock[], firstText?: string): stri
   return content
 }
 
-function cardEvent(blocks: readonly ModContentBlock[], prompt: boolean, claimedCard?: string) {
-  if (claimedCard?.startsWith("envoy:\n  notice: ")) {
-    return { origin: agentStreamCardOrigin(undefined), content: claimedCard }
+function cardEvent(blocks: readonly ModContentBlock[], prompt: boolean, claimed?: string) {
+  const card = claimed === undefined ? undefined : withoutCardMark(claimed)
+  if (card?.startsWith("envoy:\n  notice: ")) {
+    return { origin: agentStreamCardOrigin(undefined), content: card }
   }
-  const text = claimedCard ?? blocks.find((block) => block.type === "text")?.["text"]
+  const text = card ?? blocks.find((block) => block.type === "text")?.["text"]
   const raw =
     typeof text === "string"
-      ? prompt && text.startsWith(PLUGIN_PROMPT_FRAME)
-        ? text.slice(PLUGIN_PROMPT_FRAME.length)
-        : text
+      ? withoutCardMark(
+          prompt && text.startsWith(PLUGIN_PROMPT_FRAME)
+            ? text.slice(PLUGIN_PROMPT_FRAME.length)
+            : text,
+        )
       : undefined
   const projected = raw === undefined ? undefined : agentStreamCard(raw)
   const shown = projected === undefined ? undefined : (projected.words ?? raw)
   return {
     origin: agentStreamCardOrigin(projected?.from),
-    content: claimedCard === undefined ? eventText(blocks, shown) : (shown ?? claimedCard),
+    content: card === undefined ? eventText(blocks, shown) : (shown ?? card),
   }
 }
 

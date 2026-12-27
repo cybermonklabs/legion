@@ -4,6 +4,7 @@ import { connect, headers as natsHeaders, StringCodec, type NatsConnection } fro
 import { record, until, type Json } from "./host-records-runtime";
 import type { Rig } from "./host-records-host";
 
+const HELD_TURN_MS = 1_000;
 const codec = StringCodec();
 export type ReceiptObserver = { delivery(frame: Json): void; reply(answer: Json): void; turn(row: Json): void };
 export class Relay {
@@ -51,6 +52,17 @@ export class Relay {
     assert(this.receiptObserver === undefined, "A receipt observer is already active");
     this.receiptObserver = observer;
     return () => { this.receiptObserver = undefined; };
+  }
+  /**
+   * The turn whose request the model holds. A start can run turns of its own before it, which have ended once the
+   * model has that request, but their frames can still be on the way.
+   */
+  heldTurn(session: string): Promise<Json> {
+    return until("the held turn", () => {
+      const latest = this.turns.findLast((row) => row.session === session && row.frame.kind === "turn");
+      const settled = latest !== undefined && Date.now() - latest.at >= HELD_TURN_MS;
+      return settled && latest.frame.running === true && latest.frame.stoppable === true ? latest : undefined;
+    });
   }
   async post(base: string, path: string, body: Json, person = false): Promise<Json> {
     const response = await fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json", ...(person ? { "X-Dispatch-User": "host-records-proof" } : {}) }, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000) });

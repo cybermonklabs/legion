@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
@@ -302,6 +303,52 @@ func TestClaudeKeeperResolvesRealCommitLossOnlyWithAuthoritativeReadback(t *test
 			}
 			c.wantConversation("after the ambiguous commit", `{"n":1}`, `{"n":2}`)
 		})
+	}
+}
+
+func TestClaudeKeeperReadsBackOnlyNewRecordsUntilItsConnectionChanges(t *testing.T) {
+	t.Parallel()
+	dsn, dsnFile := testdb.DSNFile(t, "legion_keeper_record_prefix")
+	ctx := context.Background()
+	admin, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Close(ctx) })
+	c := newKeeperRig(t, dsnFile)
+	write(t, c.transcript, "{\"n\":1}\n", time.Now())
+	c.save()
+	counted, sent := testdb.Counted(t, dsn)
+	closeSessions(c.k.conn)
+	c.k.sessions.clientURL, c.k.sessions.dsnFile = counted, ""
+	path, saved := c.k.hostRecords.path, ""
+	record := func(line string) keeperReply {
+		t.Helper()
+		saved += line
+		write(t, path, saved, time.Now())
+		c.k.saveRequested(ctx)
+		return c.k.answer(ctx, keeperRequest{RequestID: "records", SessionID: claudeSession, Operation: keeperSave, RecordsThrough: &keeperPrefix{
+			Binding: keeperBinding{SessionID: claudeSession, JournalID: "conversation"},
+			Journal: keeperJournal{JournalID: "conversation", Incarnation: c.k.incarnation()},
+			End:     int64(len(saved)), Digest: digestHex([]byte(saved)),
+		}})
+	}
+	if reply := record(strings.Repeat("{\"r\":1}\n", 1<<17)); reply.Kind != keeperCommitted {
+		t.Fatalf("a megabyte of records = %+v", reply)
+	}
+	before := sent.Load()
+	if reply := record("{\"r\":2}\n"); reply.Kind != keeperCommitted {
+		t.Fatalf("one more record = %+v", reply)
+	}
+	if read := sent.Load() - before; read > 1<<16 {
+		t.Errorf("the table sent %d bytes to save one record after %d saved bytes, want only the new record read back", read, len(saved))
+	}
+	if _, err := admin.Exec(ctx, "UPDATE public.omp_session_files_parts SET content = replace(content, '1', '9') WHERE path = $1", path); err != nil {
+		t.Fatal(err)
+	}
+	closeSessions(c.k.conn)
+	if reply := record("{\"r\":3}\n"); reply.Kind != keeperUnavailable {
+		t.Errorf("a keeper on a new connection confirmed records that the table no longer holds: %+v", reply)
 	}
 }
 

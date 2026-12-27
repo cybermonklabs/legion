@@ -53,6 +53,7 @@ import {
   messageFor,
   natsFailureReason,
 } from "@legion/envoy-client/errors"
+import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import type { Binding, HostRead, RecordView } from "@legion/envoy-client/host/records"
 import {
   inboundRestoredNoticeText,
@@ -162,7 +163,6 @@ import {
   type ClaudeRecordDelivery,
   type ClaudeRecordDeliveryOptions,
   type ClaudeRecordRuntime,
-  claudeHandledIdentity,
   createClaudeRecordDelivery,
   createClaudeRecordRuntime,
   type DeliveryRecords,
@@ -1906,10 +1906,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
                 if (records === undefined || sessionId !== records.binding.sessionId) return false
                 if (!(await ledger.liveFailed(sessionId, envelope, error))) return false
                 await records.complete(
-                  claudeHandledIdentity(
-                    records.binding,
-                    renderInbound(JSON.stringify(envelope), sessionId),
-                  ),
+                  frameIdentity(sessionId, renderInbound(JSON.stringify(envelope), sessionId)),
                   { kind: "failed", shown: false, reason: messageFor(error) },
                 )
                 return true

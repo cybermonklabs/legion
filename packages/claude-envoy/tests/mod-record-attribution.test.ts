@@ -97,6 +97,42 @@ test("an event whose row was refused after its prompt was taken is written again
   expect(f.appends()).toBe(1)
 })
 
+test("an event is written again once its conversation was left, since only the stored rows come back", async () => {
+  const f = host()
+  const held = Promise.withResolvers<void>()
+  const engine: WriterHost = {
+    ...f.engine,
+    async append(input) {
+      const row = await f.engine.append(input)
+      if (f.appends() === 2) await held.promise
+      return row
+    },
+  }
+  const writer = createMessageWriter({
+    engine: () => engine,
+    send: () => undefined,
+    sleep: async () => new Promise(() => undefined),
+    sessionId: () => "session",
+    attribute: async () => ({ saved: true }),
+  })
+  const write = (eventId: string) =>
+    writer.writeOnce(engine, eventId, {
+      content: [{ type: "text", text: eventId }],
+      message: { kind: "person", messageId: eventId, text: eventId },
+    })
+  writer.turnStarted("busy")
+  expect(await write("earlier")).toEqual({ as: "row", uuid: "row-1" })
+  expect(await write("earlier")).toEqual({ as: "row", uuid: "row-1" })
+  const leaving = write("leaving")
+  await until("the append that the conversation's end finds under way", () => f.appends() === 2)
+  writer.conversationEnded()
+  held.resolve()
+  expect(await leaving).toEqual({ as: "row", uuid: "row-2" })
+  writer.turnStarted("busy again")
+  expect(await write("earlier")).toEqual({ as: "row", uuid: "row-3" })
+  expect(await write("leaving")).toEqual({ as: "row", uuid: "row-4" })
+})
+
 const before = {
   token: "owned",
   uuid: "row-1",

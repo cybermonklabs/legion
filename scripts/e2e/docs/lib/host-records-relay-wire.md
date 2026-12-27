@@ -9,6 +9,7 @@ After a host's restart the next message then goes to that request, and the sessi
 It does not implement the listener or host's settlement rules.
 
 `agent`, `person`, `retryPerson`, `messageThread` and `interrupt` call the isolated listener or scratch Dispatch APIs.
+`heldTurn` answers the turn whose request the model holds: the newest running turn once no other turn frame has come for 1 s, since a start can run turns of its own first.
 HTTP requests have a 30-second deadline; the shared `post` and `get` methods retain status and body evidence.
 `ensureIssue` and `commentIssue` create the scratch project and issue traffic used by schedules.
 `watchTurns` sends control watches until its returned stop function is called.

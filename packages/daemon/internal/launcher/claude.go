@@ -152,8 +152,16 @@ type keptFile struct {
 	extends bool
 	recheck bool
 	keptState
-	pending []pendingSave
-	stopped bool
+	pending   []pendingSave
+	stopped   bool
+	confirmed confirmedPrefix
+}
+
+// confirmedPrefix is a file's prefix that the table was read back to hold. Only this keeper writes the file's row
+// while its fence stands, and it only adds to it, so a longer prefix needs only its new bytes read back.
+type confirmedPrefix struct {
+	end    int64
+	digest hash.Cloner
 }
 
 type pendingSave struct {
@@ -295,6 +303,9 @@ func (k *claudeKeeper) connect(ctx context.Context) error {
 		return err
 	}
 	k.conn = conn
+	for _, f := range k.files() {
+		f.confirmed = confirmedPrefix{}
+	}
 	return nil
 }
 
@@ -332,7 +343,7 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 	if err != nil {
 		return err
 	}
-	f.extends = true
+	f.extends, f.confirmed = true, confirmedPrefix{}
 	f.source, f.tail, f.digest = int64(len(source)), lastWindow(source), digestOf(source)
 	f.spans = []keptSpan{{end: f.source}}
 	f.dev, f.ino = fileID(info)
@@ -523,7 +534,7 @@ func (k *claudeKeeper) saveChanges(ctx context.Context, f *keptFile) error {
 	if f.extends && f == k.transcript {
 		k.rewrites++
 	}
-	f.extends, f.recheck = false, false
+	f.extends, f.recheck, f.confirmed = false, false, confirmedPrefix{}
 	state.saved, state.source = int64(len(content)), int64(len(content))
 	if k.fence != nil {
 		state.saved = max(state.saved, f.saved+1)
