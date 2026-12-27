@@ -1,21 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-timeout_ledger() {
-  case ${TEST_TARGET:-} in
-    *//packages/dispatch:e2e_multiprocess_dashboard_5 | *//packages/dispatch:e2e_multiprocess_two_builds_3 | *//packages/dispatch:e2e_cross_build_previous) ;;
-    *) return 0 ;;
-  esac
-  local up rest line
-  read -r up rest </proc/uptime || return 0
-  printf -v line '{"up":"%s","wall":"%s","pid":%s,"phase":"runner","event":"%s"}' \
-    "$up" "${EPOCHREALTIME:-}" "$$" "$1"
-  printf 'timeout-ledger %s\n' "$line" >&2 || :
-  [ -z "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ] ||
-    printf '%s\n' "$line" >>"$TEST_UNDECLARED_OUTPUTS_DIR/timeout-ledger.jsonl" || :
-}
-timeout_ledger start
-
 bun="$TEST_SRCDIR/$1"
 install=$2
 directory=$3
@@ -172,7 +157,6 @@ else
     cp -RLf --no-preserve=mode "$TEST_SRCDIR/_main/$relative/." "$ws/"
   done
 fi
-timeout_ledger copied
 
 if [ -n "$git_index" ]; then
   [ -f "$git_index" ] || { echo "runner.sh: --git-index: no list at $git_index" >&2; exit 2; }
@@ -219,7 +203,6 @@ if [ "$install" != - ]; then
     done < "$TEST_SRCDIR/$install"
   fi
 fi
-timeout_ledger installed
 
 export HOME="$TEST_TMPDIR/home"
 mkdir -p "$HOME"
@@ -294,7 +277,6 @@ if [ "$junit" = true ]; then
   export LEGION_BUN_CAP_FILE="$caps" LEGION_BUN_CAP_ROOT="$ws"
 fi
 
-timeout_ledger command-start
 trap '' TERM INT HUP
 status=0
 if [ "$junit" = true ]; then
@@ -303,7 +285,6 @@ else
   env --default-signal=TERM,INT,HUP "${command[@]}" || status=$?
 fi
 trap - TERM INT HUP
-timeout_ledger "command-end status $status"
 if [ "$junit" = true ]; then
   if [ "$status" -eq 0 ]; then
     # Bun applies its command, preload and file defaults while the case runs. The
@@ -343,5 +324,4 @@ if [ "$tmpdir_left_empty" = true ] && [ -n "$(ls -A "$TMPDIR/")" ]; then
   ls -A "$TMPDIR/" >&2
   [ "$status" -ne 0 ] || status=1
 fi
-timeout_ledger "exit status $status"
 exit "$status"
