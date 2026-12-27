@@ -1,0 +1,143 @@
+name: Row 113 part A, the release smoke with real containers
+
+on:
+  push:
+    branches: ['scratch/infra-8094-part-a-smoke']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    cache-mode: none
+    timeout-minutes: 80
+    env:
+      NEW: 66da82878fd5bf3cd61e0cbf9cfd642aa25d0983
+      NEW_TREE: 04e3f9a8e2f9c977cf0a2383d3cd26fd36a68d45
+      PREVIOUS: 38ddb549337884f4add9cf8fe9e2d524614cb19e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.NEW }}
+          persist-credentials: false
+      - name: Bind both sources, the kit and the runner
+        run: |
+          set -Eeuo pipefail
+          out="$RUNNER_TEMP/proof"; mkdir -p "$out" "$RUNNER_TEMP/kit"
+          git fetch --no-tags --depth=1 origin "$PREVIOUS" "$GITHUB_SHA"
+          git worktree add --detach "$RUNNER_TEMP/previous" "$PREVIOUS"
+          test "$(git rev-parse HEAD 'HEAD^{tree}' | paste -sd' ')" = "$NEW $NEW_TREE"
+          for file in recording-proxy.py proxy-case.sh readiness-case.sh hangs-once.sh; do
+            git show "$GITHUB_SHA:kit/$file" > "$RUNNER_TEMP/kit/$file"
+            chmod 0755 "$RUNNER_TEMP/kit/$file"
+          done
+          (cd "$RUNNER_TEMP/kit" && sha256sum -- *) | tee "$out/kit.sha256"
+          printf 'new %s\nprevious %s\nworkflow %s\n' "$NEW" "$PREVIOUS" "$GITHUB_SHA" > "$out/source.txt"
+          docker version > "$out/docker-version.txt"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          cleanup: false
+          driver-opts: |
+            provenance-add-gha=false
+            image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: ./.github/actions/setup-bun
+      - name: Install the pinned dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Build the exact-source listener image
+        id: image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        env:
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: 'false'
+        with:
+          context: .
+          file: packages/envoy/docker/Dockerfile
+          load: true
+          provenance: false
+          build-args: |
+            LEGION_COMMIT=${{ env.NEW }}
+          tags: legion-release-smoke:${{ env.NEW }}
+      - name: The three smoke cases behind a proxy that records
+        run: |
+          set -Eeuo pipefail
+          image=$(docker image inspect "legion-release-smoke:$NEW" --format '{{.Id}}')
+          test "$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$NEW"
+          echo "$image" | tee "$RUNNER_TEMP/proof/smoke-image.txt"
+          export ENVOY_SMOKE_IMAGE=$image
+          go -C packages/envoy test -c -tags smoke -o "$RUNNER_TEMP/smoke-new" ./internal/smoke
+          failed=0
+          run() { GITHUB_SHA="$NEW" "$RUNNER_TEMP/kit/proxy-case.sh" "$@" || failed=1; }
+          package=packages/envoy/internal/smoke
+          for case in TestSmoke TestEnvoyInfraInImage TestRDSBundle; do
+            run "$GITHUB_WORKSPACE" "$RUNNER_TEMP/smoke-new" "$package" "$case" "$RUNNER_TEMP/proof/proxy-new" bypass - 5m
+          done
+          exit "$failed"
+      - name: Listeners that never become ready
+        if: ${{ !cancelled() }}
+        env:
+          BUSYBOX: ghcr.io/cybermonklabs/legion/ci@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+        run: |
+          set -Eeuo pipefail
+          test -x "$RUNNER_TEMP/smoke-new"
+          go -C "$RUNNER_TEMP/previous/packages/envoy" test -c -tags smoke -o "$RUNNER_TEMP/smoke-previous" ./internal/smoke
+          docker pull -q "$BUSYBOX"
+          broken() { printf 'FROM %s\nSTOPSIGNAL SIGKILL\nENTRYPOINT %s\n' "$BUSYBOX" "$2" | docker build -q --load -t "broken-listener:$1" - ; }
+          broken exits '["sh","-c","sleep 5; echo the listener stopped >&2; exit 7"]'
+          broken at-once '["sh","-c","echo the listener stopped at once >&2; exit 9"]'
+          broken silent '["sleep","900"]'
+          broken hangs '["nc","-lk","-p","9020","-e","sleep","900"]'
+          printf 'FROM %s\nSTOPSIGNAL SIGKILL\nCOPY hangs-once.sh /answer\nENTRYPOINT ["nc","-lk","-p","9020","-e","/answer"]\n' "$BUSYBOX" | docker build -q --load -t broken-listener:hangs-once -f - "$RUNNER_TEMP/kit"
+          # The third one must accept a connection and answer nothing, or it is only a second silent one.
+          docker run -d --name probe broken-listener:hangs >/dev/null
+          sleep 2
+          address=$(docker inspect probe --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}')
+          probe=0; curl -s --noproxy '*' --connect-timeout 2 --max-time 5 "http://$address:9020/healthz" -o /dev/null -w '%{time_connect} %{http_code}\n' > "$RUNNER_TEMP/proof/hangs-probe.txt" || probe=$?
+          cat "$RUNNER_TEMP/proof/hangs-probe.txt"; docker rm -f probe >/dev/null
+          failed=0
+          { [ "$probe" = 28 ] && ! grep -q '^0.000000 ' "$RUNNER_TEMP/proof/hangs-probe.txt"; } || { echo "FAIL the hanging listener did not accept and stay silent (curl exit $probe)"; failed=1; }
+          check() { "$RUNNER_TEMP/kit/readiness-case.sh" "$@" || failed=1; }
+          out=$RUNNER_TEMP/proof/readiness
+          check "$GITHUB_WORKSPACE" "$RUNNER_TEMP/smoke-new" broken-listener:exits "$out/new-exits" 5 35 5m 'exit code 7'
+          check "$GITHUB_WORKSPACE" "$RUNNER_TEMP/smoke-new" broken-listener:silent "$out/new-silent" 55 85 5m
+          check "$GITHUB_WORKSPACE" "$RUNNER_TEMP/smoke-new" broken-listener:hangs "$out/new-hangs" 55 85 5m
+          # One unanswered request must not hold the whole wait: the next one is answered, and TestSmoke goes on to its cases.
+          started=$SECONDS
+          (cd packages/envoy/internal/smoke && TESTCONTAINERS_RYUK_DISABLED=true ENVOY_SMOKE_IMAGE=broken-listener:hangs-once "$RUNNER_TEMP/smoke-new" -test.v -test.count=1 -test.timeout=5m -test.run='^TestSmoke$') > "$RUNNER_TEMP/proof/new-hangs-once.log" 2>&1 || :
+          echo "hangs-once: $((SECONDS - started)) s in all" | tee "$RUNNER_TEMP/proof/new-hangs-once.txt"
+          grep -qE '^=== RUN +TestSmoke/' "$RUNNER_TEMP/proof/new-hangs-once.log" || { echo 'FAIL one unanswered request holds the whole wait'; failed=1; }
+          # A listener that is gone before its address is read: the failure must show the container's state and its log.
+          check "$GITHUB_WORKSPACE" "$RUNNER_TEMP/smoke-new" broken-listener:at-once "$out/new-at-once" 1 35 5m 'exit code 9'
+          grep -q 'the listener stopped at once' "$out/new-at-once/test.log" || { echo 'FAIL the failure does not show the log of the listener'; failed=1; }
+          # The control: the previous head fails there too, and shows no log where it reads the address too late.
+          gap=0
+          for try in 1 2 3; do
+            mkdir -p "$out/previous-at-once-$try"; status=0
+            (cd "$RUNNER_TEMP/previous/packages/envoy/internal/smoke" && TESTCONTAINERS_RYUK_DISABLED=true ENVOY_SMOKE_IMAGE=broken-listener:at-once "$RUNNER_TEMP/smoke-previous" -test.v -test.count=1 -test.timeout=3m -test.run='^TestSmoke$') > "$out/previous-at-once-$try/test.log" 2>&1 || status=$?
+            [ "$status" != 0 ] || { echo 'FAIL the previous head passed'; failed=1; }
+            if ! grep -q 'the listener stopped at once' "$out/previous-at-once-$try/test.log" && grep -q "read the listener container's address" "$out/previous-at-once-$try/test.log"; then gap=$((gap + 1)); fi
+            grep -E '_test\.go:[0-9]+:' "$out/previous-at-once-$try/test.log" | cut -c1-400 | head -n 3 || :
+          done
+          echo "the previous head showed no log in $gap of 3 tries"
+          [ "$gap" -ge 1 ] || { echo 'FAIL the control never shows the gap'; failed=1; }
+          exit "$failed"
+      - name: Hash the evidence
+        if: always()
+        run: cd "$RUNNER_TEMP/proof" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: row113-part-a-smoke-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/proof
+          if-no-files-found: error
+          retention-days: 30
