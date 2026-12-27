@@ -17,8 +17,8 @@ const Poll = pace
 const marginCeiling = 30 * time.Second
 
 // Margin is what a wait leaves its test before the test binary's deadline to fail in and run its
-// cleanups: 30 s, or a quarter of a shorter binary's -test.timeout, so that binary keeps most of its
-// time for its waits.
+// cleanups: 30 s, or a quarter of the binary's -test.timeout where that is under 2 minutes, so a
+// short binary keeps most of its time for its waits.
 func Margin() time.Duration {
 	if span, bounded := timeoutFlag(); bounded && span/4 < marginCeiling {
 		return span / 4
@@ -120,9 +120,9 @@ func Returns(t *testing.T, what string, call func(), spans ...Span) {
 func receiveOrGiveUp[T any](t *testing.T, function, what string, ch <-chan T, spans []Span) T {
 	t.Helper()
 	began := time.Now()
-	deadline, limited := t.Deadline()
 	margin := Margin()
-	end := endOf(t, function, spans, began, deadline.Add(-margin), limited)
+	limit, limited := giveUpAt(t, margin)
+	end := endOf(t, function, spans, began, limit, limited)
 	value, ended, ok := receive(end.at, ch)
 	if ok {
 		return value
@@ -134,7 +134,7 @@ func receiveOrGiveUp[T any](t *testing.T, function, what string, ch <-chan T, sp
 	} else {
 		timeout, _ := timeoutFlag()
 		gaveUp += fmt.Sprintf("%s before the test binary's deadline %s (-test.timeout %s)",
-			margin, deadline.UTC().Format(time.RFC3339Nano), timeout)
+			margin, limit.Add(margin).UTC().Format(time.RFC3339Nano), timeout)
 	}
 	text := oneLine.Replace(gaveUp)
 	_, _ = os.Stderr.WriteString(text + "\n")

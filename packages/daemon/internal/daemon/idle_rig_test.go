@@ -756,8 +756,6 @@ func (r *idleWakeRig) stopDaemon() {
 	reportRunError(r.t, testwait.Receive(r.t, "the daemon's run to return after its stop", done))
 }
 
-// The registered cleanup can run after a body wait gave up at the ordinary cutoff, which then has
-// passed, so its stop waits to the teardown deadline instead.
 func (r *idleWakeRig) stopDaemonAtCleanup() {
 	if done := r.detachDaemon(); done != nil {
 		awaitStopAtTeardown(r.t, r.options.StageBound, done, r.diagnose)
@@ -777,13 +775,8 @@ func (r *idleWakeRig) detachDaemon() <-chan error {
 }
 
 func awaitStopAtTeardown(t testing.TB, bound time.Duration, done <-chan error, diagnose func() string) {
-	ctx, cancel := testwait.TeardownContext(t)
+	ctx, cancel := stopAtTeardownContext(t, bound)
 	defer cancel()
-	if bound != 0 {
-		var cancelBound context.CancelFunc
-		ctx, cancelBound = context.WithTimeout(ctx, bound)
-		defer cancelBound()
-	}
 	select {
 	case err := <-done:
 		reportRunError(t, err)
@@ -796,6 +789,18 @@ func awaitStopAtTeardown(t testing.TB, bound time.Duration, done <-chan error, d
 	default:
 		end, _ := ctx.Deadline()
 		t.Errorf("the daemon's run had not returned after its stop by its cleanup deadline %s\n%s", end.UTC().Format(time.RFC3339Nano), diagnose())
+	}
+}
+
+func stopAtTeardownContext(t testing.TB, bound time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := testwait.TeardownContext(t)
+	if bound == 0 {
+		return ctx, cancel
+	}
+	bounded, cancelBound := context.WithTimeout(ctx, bound)
+	return bounded, func() {
+		cancelBound()
+		cancel()
 	}
 }
 

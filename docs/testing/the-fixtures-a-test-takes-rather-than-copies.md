@@ -28,10 +28,10 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `packages/envoy`'s `UntilPolling` is `Until` at a pace of the caller's.
   `packages/envoy`'s `UntilChanged` is `Until` for a reading whose source signals each change of what it reads:
   it reads again at each change rather than at `Poll`, so `clocktest.Fake`'s `AwaitArmed`, `AwaitArmedAt` and `AwaitArmedCountAt`, which wait through it, return at the arm itself.
-  In Envoy, `Until`, `UntilPolling`, `UntilChanged` and `Context` use the test binary's deadline less 30 s.
+  In Envoy, `Until`, `UntilPolling`, `UntilChanged` and `Context` use the test binary's deadline less 30 s, or less a quarter of a `-timeout` under 2 minutes.
   The daemon's `Until` and `Context` also end at their span when it comes first.
   A step that is only slow on a loaded machine fails nothing.
-  Under a `-timeout` of 30 s or less that moment has passed before the test starts, so each of them, and the daemon module's `Eventually`, fails at once.
+  Under a `-timeout` under 2 minutes that reserve is a quarter of it, so each of them, and the daemon module's `Eventually`, still waits under a short `-timeout`.
   `packages/envoy`'s `HoldsOnChange` (`internal/testwait/legacy.go`) is `Holds` for a condition whose source signals each change: it asks again at each change and at its poll, and ends at its bound.
 
 - The daemon module's `Eventually` and `Until` hold a test whose fact never comes for their span, and waits that hold their spans one after another, or the run itself, can bring the test binary to 30 s before its deadline (under `-timeout 30m`, about 29.5 minutes after it began).

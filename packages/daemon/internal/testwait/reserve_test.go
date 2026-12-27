@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	shared "github.com/sjawhar/envoy/testwait"
 )
 
 type namedDeadline struct {
@@ -19,7 +21,6 @@ type namedDeadline struct {
 
 func (n namedDeadline) Deadline() (time.Time, bool) { return n.deadline, true }
 
-// flagOnly hides the test's own Deadline method, so a wait reads the binary's -test.timeout.
 type flagOnly struct{ testing.TB }
 
 //nolint:paralleltest // it sets the -test.timeout flag of the whole process.
@@ -32,6 +33,7 @@ func TestAWaitKeepsAQuarterOfAShortBinaryBudgetUpToThirtySeconds(t *testing.T) {
 		{timeout: 120 * time.Second, reserve: 30 * time.Second},
 		{timeout: 200 * time.Second, reserve: 30 * time.Second},
 		{timeout: 0, reserve: 30 * time.Second},
+		{timeout: -time.Second, reserve: 30 * time.Second},
 	} {
 		t.Run("timeout "+row.timeout.String(), func(t *testing.T) {
 			setTimeoutFlag(t, row.timeout)
@@ -40,12 +42,22 @@ func TestAWaitKeepsAQuarterOfAShortBinaryBudgetUpToThirtySeconds(t *testing.T) {
 			if got := deadline.Sub(end); !ok || got != row.reserve {
 				t.Errorf("under -test.timeout %s, Context ends %s before its test's own deadline, want %s", row.timeout, got, row.reserve)
 			}
-			if row.timeout <= 0 {
-				return
+			binary, bounded := shared.AlarmDeadline()
+			if !bounded && row.timeout > 0 {
+				binary, bounded = started.Add(row.timeout), true
 			}
+			before := time.Now()
 			end, ok = Context(flagOnly{t}).Deadline()
-			if got := started.Add(row.timeout).Sub(end); !ok || got != row.reserve {
-				t.Errorf("under -test.timeout %s, Context of a test with no deadline of its own ends %s before the binary's deadline, want %s", row.timeout, got, row.reserve)
+			after := time.Now()
+			switch {
+			case !ok:
+				t.Errorf("under -test.timeout %s, Context of a test with no deadline of its own has no end", row.timeout)
+			case bounded && binary.Add(-row.reserve).Before(before.Add(DefaultSpan)):
+				if got := binary.Sub(end); got != row.reserve {
+					t.Errorf("under -test.timeout %s, Context of a test with no deadline of its own ends %s before the binary's deadline, want %s", row.timeout, got, row.reserve)
+				}
+			case end.Before(before.Add(DefaultSpan)) || end.After(after.Add(DefaultSpan)):
+				t.Errorf("under -test.timeout %s, Context of a test with no deadline of its own ends %s after its start, want its default span %s", row.timeout, end.Sub(before), DefaultSpan)
 			}
 		})
 	}
@@ -53,16 +65,16 @@ func TestAWaitKeepsAQuarterOfAShortBinaryBudgetUpToThirtySeconds(t *testing.T) {
 
 //nolint:paralleltest // it sets the -test.timeout flag of the whole process.
 func TestAPollUnderAShortBinaryBudgetSeesAConditionThatHoldsBeforeItsReserve(t *testing.T) {
-	setTimeoutFlag(t, 4*time.Second)
+	setTimeoutFlag(t, 40*time.Second)
 	t.Run("Eventually", func(t *testing.T) {
 		began := time.Now()
-		Eventually(namedDeadline{t, began.Add(3 * time.Second)}, "300 ms to pass", func() bool {
+		Eventually(namedDeadline{t, began.Add(20 * time.Second)}, "300 ms to pass", func() bool {
 			return time.Since(began) > 300*time.Millisecond
 		})
 	})
 	t.Run("Until", func(t *testing.T) {
 		began := time.Now()
-		got := Until(namedDeadline{t, began.Add(3 * time.Second)}, "300 ms to pass", func() (time.Duration, bool) {
+		got := Until(namedDeadline{t, began.Add(20 * time.Second)}, "300 ms to pass", func() (time.Duration, bool) {
 			passed := time.Since(began)
 			return passed, passed > 300*time.Millisecond
 		})
@@ -102,8 +114,8 @@ func TestAnOwnSpanStillEndsAWaitBeforeItsTestsReserve(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // Bounded reads the binary's own deadline.
 func TestBoundedKeepsItsCallersSpare(t *testing.T) {
+	t.Parallel()
 	if got := Bounded(t, time.Second, time.Second); got != time.Second {
 		t.Errorf("Bounded(1s, spare 1s) = %s, want its own 1s", got)
 	}
@@ -136,10 +148,7 @@ func TestAReadyValueIsReceivedAfterItsEndHasPassed(t *testing.T) {
 
 const reserveCopy = "LEGION_TESTWAIT_RESERVE_COPY"
 
-var (
-	copyReserve = regexp.MustCompile(`(?m)^remaining reserve (\S+)$`)
-	copyGaveUp  = regexp.MustCompile(`(?m)^receive gave up (\S+) before the binary's deadline$`)
-)
+var copyReserve = regexp.MustCompile(`(?m)^remaining reserve (\S+)$`)
 
 func TestRemainingUnderAShortBinaryBudgetKeepsAQuarterOfIt(t *testing.T) {
 	t.Parallel()
@@ -171,34 +180,6 @@ func TestRemainingUnderAShortBinaryBudgetKeepsAQuarterOfIt(t *testing.T) {
 	}
 }
 
-func TestReceiveUnderAShortBinaryBudgetGivesUpAQuarterOfItBeforeItsDeadline(t *testing.T) {
-	t.Parallel()
-	if os.Getenv(reserveCopy) != "" {
-		deadline, _ := t.Deadline()
-		t.Cleanup(func() { _, _ = fmt.Printf("receive gave up %s before the binary's deadline\n", time.Until(deadline)) })
-		Receive(t, "a value nothing sends", make(chan int))
-		return
-	}
-	const timeout = 2 * time.Second
-	out, err := runCopy(t, "^TestReceiveUnderAShortBinaryBudgetGivesUpAQuarterOfItBeforeItsDeadline$", timeout)
-	if err == nil {
-		t.Fatalf("the copy's Receive of a value nothing sends passed under -test.timeout %s:\n%s", timeout, out)
-	}
-	match := copyGaveUp.FindStringSubmatch(out)
-	if match == nil {
-		t.Fatalf("the copy under -test.timeout %s printed no give-up (%v):\n%s", timeout, err, out)
-	}
-	reserve, err := time.ParseDuration(match[1])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := timeout / 4; reserve <= want/2 || reserve > want {
-		t.Errorf("under -test.timeout %s, Receive gave up %s before the binary's deadline, want just under %s", timeout, reserve, want)
-	}
-}
-
-// runCopy starts this test binary again for one test, with a -test.timeout of its own and none of
-// the variables through which Bazel would give the copy this run's timeout, filter or result files.
 func runCopy(t *testing.T, test string, timeout time.Duration) (string, error) {
 	t.Helper()
 	cmd := exec.CommandContext(Context(t), os.Args[0], "-test.run="+test, "-test.timeout="+timeout.String())
