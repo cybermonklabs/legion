@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -96,21 +97,24 @@ func childrenOf(pid int) ([]int, error) {
 	return out, nil
 }
 
-// spawnedProc is a process a spawn tool left behind, as observed live before the stop.
+// spawnedProc is a process a spawn tool left behind, as observed live before the stop: the held
+// child in the tool's own tree, or the escaped descendant, double-forked into a session of its own
+// so it left the tool's tree but not the call's cgroup leaf. A stop must end both.
 type spawnedProc struct {
-	role   string // held or survivor
+	role   string // held or escaped
 	id     identity
 	ppid   int
 	sid    int
 	cgroup string
 }
 
-// observeSpawned reads, before the stop, the held child and the outside survivor each spawn tool
-// recorded, and fails unless both are live and the survivor really left the tool's tree.
+// observeSpawned reads, before the stop, the held child and the escaped descendant the spawn tool
+// recorded. It fails unless both are running (not zombies) and the escaped one really left the
+// tool's session.
 func observeSpawned(t *testing.T, ctx context.Context, tl *tools) []spawnedProc {
 	t.Helper()
 	var lines []string
-	if err := within(ctx, "the spawn tool's held child and survivor to record themselves", func() bool {
+	if err := within(ctx, "the spawn tool's held child and escaped descendant to record themselves", func() bool {
 		raw, err := os.ReadFile(tl.descendants)
 		lines = strings.Fields(strings.ReplaceAll(string(raw), "\n", " "))
 		return err == nil && len(lines) >= 4
@@ -123,25 +127,95 @@ func observeSpawned(t *testing.T, ctx context.Context, tl *tools) []spawnedProc 
 		if err != nil {
 			t.Fatalf("unreadable descendant line %q %q", lines[i], lines[i+1])
 		}
-		id, err := identify(pid)
+		r, err := observeRunning(pid)
 		if err != nil {
-			t.Fatalf("the %s descendant %d is not live before the stop: %v", lines[i], pid, err)
+			t.Fatalf("the %s descendant before the stop: %v", lines[i], err)
 		}
-		fields, err := procStat(pid)
-		if err != nil || len(fields) < 4 {
-			t.Fatalf("the stat of %s %d: %v", lines[i], pid, err)
-		}
-		ppid, _ := strconv.Atoi(fields[1])
-		session, _ := strconv.Atoi(fields[3])
-		cg, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
-		p := spawnedProc{role: lines[i], id: id, ppid: ppid, sid: session, cgroup: strings.TrimSpace(string(cg))}
-		if p.role == "survivor" && p.sid != pid {
-			t.Fatalf("the survivor %d is in session %d, not one of its own, so it did not leave the tool's session", pid, p.sid)
+		p := spawnedProc{role: lines[i], id: r.id, ppid: r.ppid, sid: r.sid, cgroup: r.cgroup}
+		if p.role == "escaped" && p.sid != pid {
+			t.Fatalf("the escaped descendant %d is in session %d, not one of its own, so it did not leave the tool's session", pid, p.sid)
 		}
 		out = append(out, p)
 	}
 	t.Logf("before the stop: %+v", out)
 	return out
+}
+
+// running is a process observed live and not a zombie.
+type running struct {
+	id     identity
+	state  string
+	ppid   int
+	sid    int
+	cgroup string
+}
+
+// observeRunning reads a process that is live and not a zombie: a zombie has ended, whoever has
+// yet to reap it.
+func observeRunning(pid int) (running, error) {
+	id, err := identify(pid)
+	if err != nil {
+		return running{}, err
+	}
+	fields, err := procStat(pid)
+	if err != nil || len(fields) < 4 {
+		return running{}, fmt.Errorf("%w: the stat of %d: %v", errNotLive, pid, err)
+	}
+	if fields[0] == "Z" {
+		return running{}, fmt.Errorf("%w: %d is a zombie", errNotLive, pid)
+	}
+	ppid, _ := strconv.Atoi(fields[1])
+	sid, _ := strconv.Atoi(fields[3])
+	cg, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
+	if err != nil {
+		return running{}, fmt.Errorf("%w: the cgroup of %d: %v", errNotLive, pid, err)
+	}
+	return running{id: id, state: fields[0], ppid: ppid, sid: sid, cgroup: strings.TrimSpace(string(cg))}, nil
+}
+
+// outsideProc is a process unrelated to the session: the test forks it itself, into a session of
+// its own, before the session exists, so it is in no tree and no cgroup the executor made. A stop
+// must leave it running.
+type outsideProc struct {
+	cmd    *exec.Cmd
+	before running
+}
+
+func startOutside(t *testing.T) *outsideProc {
+	t.Helper()
+	cmd := exec.Command("sleep", "600")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	r, err := observeRunning(cmd.Process.Pid)
+	if err != nil {
+		t.Fatalf("the outside process at start: %v", err)
+	}
+	if r.ppid != os.Getpid() || r.sid != cmd.Process.Pid {
+		t.Fatalf("the outside process %+v is not this test's child in a session of its own", r)
+	}
+	return &outsideProc{cmd: cmd, before: r}
+}
+
+// check says why the outside process is not as it was, or nil: the same process, still this
+// test's child, running, in the cgroup it started in.
+func (o *outsideProc) check() error {
+	now, err := observeRunning(o.before.id.PID)
+	switch {
+	case err != nil:
+		return fmt.Errorf("the outside process %+v: %w", o.before.id, err)
+	case now.id.StartTime != o.before.id.StartTime || now.id.BootID != o.before.id.BootID:
+		return fmt.Errorf("pid %d is now %+v, not the outside process %+v", o.before.id.PID, now.id, o.before.id)
+	case now.ppid != os.Getpid() || now.cgroup != o.before.cgroup:
+		return fmt.Errorf("the outside process moved: parent %d cgroup %q, was parent %d cgroup %q",
+			now.ppid, now.cgroup, o.before.ppid, o.before.cgroup)
+	}
+	return nil
 }
 
 // callLeafPopulated names the session's call leaf if it exists and holds a process, or "" when
@@ -250,7 +324,7 @@ func (r *replayedReport) resend(ctx context.Context, log *sessionlog.PG, sid uui
 // aggregate is the executor's, the exact number of aggregates, and for a replay, what the log
 // answered to each repeat.
 func checkStop(t *testing.T, ctx context.Context, db *database, sid uuid.UUID, p plan, evs []event.Event,
-	replay *replayedReport, noStart *heldConsume, spawned []spawnedProc) {
+	replay *replayedReport, noStart *heldConsume, spawned []spawnedProc, outside *outsideProc) {
 	t.Helper()
 	settled, completes := 0, 0
 	for _, ev := range evs {
@@ -300,12 +374,41 @@ func checkStop(t *testing.T, ctx context.Context, db *database, sid uuid.UUID, p
 		}
 	}
 	if p.spawn {
-		if len(spawned) < 2 {
-			t.Errorf("UNVERIFIED: %d spawned descendant(s) observed before the stop, want the held child and the survivor", len(spawned))
-		}
+		roles := map[string]spawnedProc{}
 		for _, s := range spawned {
-			if now, err := identify(s.id.PID); err == nil && now.StartTime == s.id.StartTime && now.BootID == s.id.BootID {
-				t.Errorf("the %s descendant %+v (cgroup %s) is still live after the stop completed", s.role, s.id, s.cgroup)
+			roles[s.role] = s
+		}
+		held, okHeld := roles["held"]
+		escaped, okEscaped := roles["escaped"]
+		if !okHeld || !okEscaped || len(spawned) != 2 {
+			t.Errorf("UNVERIFIED: observed %+v before the stop, want exactly one held child and one escaped descendant", spawned)
+		}
+		// The escaped descendant left the tool's tree, not the call's group: that is what makes
+		// it the case a kill of the tool's process tree alone would miss.
+		if okEscaped && !strings.Contains(escaped.cgroup, "/call-") {
+			t.Errorf("the escaped descendant %+v is in cgroup %q, not in a call leaf, so it does not test the group kill",
+				escaped.id, escaped.cgroup)
+		}
+		for _, s := range []spawnedProc{held, escaped} {
+			if s.id.PID == 0 {
+				continue
+			}
+			if now, err := observeRunning(s.id.PID); err == nil && now.id.StartTime == s.id.StartTime && now.id.BootID == s.id.BootID {
+				t.Errorf("the %s descendant %+v (cgroup %s) is still running after the stop completed", s.role, s.id, s.cgroup)
+			}
+		}
+		switch {
+		case outside == nil:
+			t.Error("UNVERIFIED: no outside process was started, so nothing shows the stop left unrelated work alone")
+		case strings.Contains(outside.before.cgroup, "/call-") || (okEscaped && outside.before.cgroup == escaped.cgroup):
+			t.Errorf("the outside process is in cgroup %q, inside the session's call group, so it is not outside",
+				outside.before.cgroup)
+		default:
+			if err := outside.check(); err != nil {
+				t.Errorf("the stop touched a process outside the session: %v", err)
+			} else {
+				t.Logf("after the stop: held and escaped descendants gone; the outside process %+v (cgroup %q) still running",
+					outside.before.id, outside.before.cgroup)
 			}
 		}
 	}

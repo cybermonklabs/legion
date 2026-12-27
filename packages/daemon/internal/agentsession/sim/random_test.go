@@ -60,7 +60,8 @@ type plan struct {
 	// off, and nothing of the call is ever cloned. A missing Toolwrap path is not this case: the
 	// reaper clones a child whose exec then fails (strace, 2026-12-27).
 	holdConsume bool
-	// spawn makes each tool leave a held child and an outside survivor behind it (tools.resolve).
+	// spawn makes each tool leave a held child and an escaped descendant behind it (tools.resolve),
+	// and starts an unrelated process outside the session that the stop must leave running.
 	spawn bool
 	// settlements, when positive, is the exact number of evidence_settled rows the run must hold.
 	settlements int
@@ -125,8 +126,9 @@ var stopPlans = []plan{
 	{name: "stop-reaper-no-tool", inputs: []string{"u1"}, toolTime: 300 * time.Millisecond, calls: 1, maxCalls: 1,
 		holdConsume: true, stop: true, settlements: 1,
 		reach: []string{"tool_result:not_started", "processes_ended", "evidence_settled", "stop_complete"}},
-	// The positive leg. The tool leaves a held child and an outside survivor in its call leaf, both
-	// observed live before the stop and gone after it. The drained report answers its challenge
+	// The positive leg. The tool leaves a held child and an escaped descendant in its call leaf,
+	// both observed running before the stop and gone after it, while an unrelated process the test
+	// started outside the session runs before and after. The drained report answers its challenge
 	// once: the same body again writes nothing, and a different body under it is refused with
 	// stale_report.
 	{name: "stop-replayed-report", inputs: []string{"u1"}, toolTime: 300 * time.Millisecond, calls: 1, maxCalls: 1,
@@ -787,6 +789,10 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 	t.Cleanup(func() { <-acks.done })
 
 	var spawned []spawnedProc
+	var outside *outsideProc
+	if p.spawn {
+		outside = startOutside(t)
+	}
 	released := map[string]bool{}
 	startedAt := map[string]time.Time{}
 	poll := time.NewTicker(50 * time.Millisecond)
@@ -947,7 +953,7 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 		}
 	}
 	if p.stop {
-		checkStop(t, readCtx, db, w.sid, p, evs, replay, noStart, spawned)
+		checkStop(t, readCtx, db, w.sid, p, evs, replay, noStart, spawned, outside)
 	}
 	if len(obs.acquired) < p.acquires {
 		t.Errorf("the schedule took %d leases, want at least %d", len(obs.acquired), p.acquires)

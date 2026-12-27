@@ -246,7 +246,7 @@ type tools struct {
 	// read the tool's parent from /proc while the tool is still held.
 	pids string
 	// descendants is where a "spawn" tool appends "held <pid>" for a child it keeps and
-	// "survivor <pid>" for a process it double-forks into a session of its own, outside its tree.
+	// "escaped <pid>" for a process it double-forks into a session of its own, out of its tree.
 	descendants string
 }
 
@@ -284,17 +284,17 @@ func (tl *tools) resolve(name string, args json.RawMessage) (executor.Program, e
 		}
 	}
 	token := a.token(name)
-	// A token starting "spawn" also leaves two processes behind it: a held child, and a survivor
-	// that double-forks into a session of its own, so it is reparented out of the tool's tree but
-	// still inside the call's cgroup leaf. Only a kill of the group ends them.
+	// A token starting "spawn" also leaves two processes behind it: a held child, and an escaped
+	// descendant that double-forks into a session of its own, so it is reparented out of the tool's
+	// tree but stays inside the call's cgroup leaf. Only a kill of the group ends it.
 	spawn := ""
 	if strings.HasPrefix(token, "spawn") {
-		// The path goes through the environment: the survivor's script is single-quoted, and the
-		// path's own quoting cannot nest inside it.
+		// The path goes through the environment: the escaped descendant's script is single-quoted,
+		// and the path's own quoting cannot nest inside it.
 		spawn = fmt.Sprintf(`SIM_DESCENDANTS=%s; export SIM_DESCENDANTS
 sleep 600 </dev/null >/dev/null 2>&1 &
 printf 'held %%s\n' "$!" >> "$SIM_DESCENDANTS"
-( setsid sh -c 'printf "survivor %%s\n" "$$" >> "$SIM_DESCENDANTS"; exec sleep 600' </dev/null >/dev/null 2>&1 & )
+( setsid sh -c 'printf "escaped %%s\n" "$$" >> "$SIM_DESCENDANTS"; exec sleep 600' </dev/null >/dev/null 2>&1 & )
 `, shellQuote(tl.descendants))
 	}
 	script := fmt.Sprintf(`printf '%%s %%s\n' "$1" "$$" >> %s
