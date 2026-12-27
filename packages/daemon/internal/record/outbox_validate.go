@@ -464,10 +464,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			uuid.Validate(e.TeamRun) != nil || uuid.Validate(e.BindingID) != nil {
 			return fmt.Errorf("launch execution requires the source issue and exact attempt, launch, team and binding")
 		}
-		if e.ExecutionModel == nil && e.EndedAt == nil ||
+		if e.ExecutionModel == nil && e.EndedAt == nil && e.ScopeEnd == nil ||
 			e.ExecutionModel != nil && !steprecord.AgentTextHolds(*e.ExecutionModel) ||
-			e.EndedAt != nil && e.EndedAt.IsZero() {
-			return fmt.Errorf("launch execution requires an observed model or a nonzero process end")
+			e.EndedAt != nil && e.EndedAt.IsZero() ||
+			e.ScopeEnd != nil && !e.ScopeEnd.Valid() {
+			return fmt.Errorf("launch execution requires an observed model, a nonzero process end, or exact scope evidence")
 		}
 	case CheckWakeDue:
 		if value.Look <= 0 {

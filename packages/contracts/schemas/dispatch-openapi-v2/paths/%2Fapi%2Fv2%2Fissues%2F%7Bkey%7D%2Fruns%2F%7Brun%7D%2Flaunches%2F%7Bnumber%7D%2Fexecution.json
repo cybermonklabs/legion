@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Record the resolved execution model or confirmed end time for an exact task launch. The proven daemon of the team that took the attempt supplies its stored team run and binding ID. Repeating the same observation succeeds. Replacing an existing observation is refused. This writes facts for an existing launch even after it has retired.",
+    "description": "Record execution observations for an exact task launch, even after it retires. The proven executing daemon supplies the stored team run and binding ID. Outside task release requires distinct scope evidence: an exact stopped generation or a fenced launch that never started. Repeating the same observation succeeds; replacing it is refused.",
     "operationId": "putApiV2IssuesByKeyRunsByRunLaunchesByNumberExecution",
     "parameters": [
       {
@@ -62,13 +62,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "additionalProperties": false,
-              "properties": {
-                "write_recipients": {
-                  "$ref": "#/components/schemas/WriteRecipients"
-                }
-              },
-              "type": "object"
+              "$ref": "#/components/schemas/LaunchExecutionReceipt"
             }
           }
         }

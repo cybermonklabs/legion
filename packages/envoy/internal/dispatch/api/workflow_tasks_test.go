@@ -652,7 +652,7 @@ func TestManualTaskOpenRequiresExactEndForAnUnregisteredLaunch(t *testing.T) {
 	ended := closed.ClosedAt.Add(time.Second)
 	wantStatus(t, "the executing daemon records the exact prepared launch end",
 		rig.call(t, http.MethodPut, launch+"/execution", taker.daemon,
-			report.LaunchExecution{TeamRun: team, BindingID: binding, EndedAt: &ended}), http.StatusOK)
+			stoppedOutsideExecution(team, binding, "", ended)), http.StatusOK)
 	wantStatus(t, "the person can reopen the ended grant using the original census",
 		rig.call(t, http.MethodPost, "/tasks/work/release/open", person, open), http.StatusOK)
 	next := take()
@@ -811,7 +811,7 @@ func TestEndedUnregisteredTaskLaunchCannotBePreparedAgain(t *testing.T) {
 	ended := time.Now().UTC().Truncate(time.Microsecond)
 	wantStatus(t, "the exact launch ends while the task still has custody",
 		rig.call(t, http.MethodPut, launch+"/execution", taker.daemon,
-			report.LaunchExecution{TeamRun: team, BindingID: binding, EndedAt: &ended}), http.StatusOK)
+			stoppedOutsideExecution(team, binding, "", ended)), http.StatusOK)
 	wantStatus(t, "recorded end prevents a delayed prepare from regaining spawn authority",
 		rig.call(t, http.MethodPut, launch, taker.daemon, prepare), http.StatusConflict)
 	prepare["session"] = taker.worker(t, "session-arrived-after-exact-end").Token

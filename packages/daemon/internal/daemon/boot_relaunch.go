@@ -159,7 +159,7 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 				return true, errors.Join(readErr, err)
 			}
 			if ended {
-				if err := st.RecordObservedTaskExit(ctx, launch, runtime.Observation{
+				if err := st.RecordTaskScopeEnd(ctx, launch, runtime.Observation{
 					Locator: expected, Kind: runtime.Gone, At: s.supervisor.deps.Clock.Now(),
 				}); err != nil {
 					return true, err

@@ -189,7 +189,7 @@ func (w *workflowRuntime) releaseUnstartedOutsideTasks(ctx context.Context, clie
 			!outsideAttemptMatches(w.dispatchProject, source, slot, attempt) {
 			continue
 		}
-		receipt, owned, err := closeOwnedTaskGrant(ctx, client, source, slot, id)
+		receipt, owned, err := closeOwnedOutsideTaskGrant(ctx, client, source, slot, id)
 		if taskCustodyRefusal(err) {
 			continue
 		}
@@ -275,7 +275,7 @@ func (w *workflowRuntime) releaseExecutingTeamTasks(ctx context.Context, row rec
 				continue
 			}
 			id := outsideTeamTaskReleaseID(issue, source, slot)
-			receipt, owned, err := closeOwnedTaskGrant(ctx, client, source, slot, id)
+			receipt, owned, err := closeOwnedOutsideTaskGrant(ctx, client, source, slot, id)
 			if taskCustodyRefusal(err) {
 				continue
 			}

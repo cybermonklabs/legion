@@ -1521,7 +1521,7 @@ func TestOutsideRetakeRespectsLiveCustodyAndUsesTheNewDependencyResult(t *testin
 			endedAt := time.Now()
 			wantStatus(t, "record the original launch end", source.call(t, http.MethodPut,
 				"/runs/"+old.attempt+"/launches/1/execution", taker.daemon,
-				report.LaunchExecution{TeamRun: team, BindingID: old.binding, EndedAt: &endedAt}), http.StatusOK)
+				stoppedOutsideExecution(team, old.binding, old.worker.Token, endedAt)), http.StatusOK)
 			wantStatus(t, "open after exact launch end proof", source.call(t, http.MethodPost,
 				path+"/release/open", taker.daemon, reopen), http.StatusOK)
 			open := read(old.task)
@@ -1576,7 +1576,7 @@ func TestOutsideRetakeRespectsLiveCustodyAndUsesTheNewDependencyResult(t *testin
 		if old.task == "retired" {
 			endedAt := time.Now()
 			wantStatus(t, "record the successor's exact execution end", source.call(t, http.MethodPut,
-				launch+"/execution", taker.daemon, report.LaunchExecution{TeamRun: team, BindingID: binding, EndedAt: &endedAt}), http.StatusOK)
+				launch+"/execution", taker.daemon, stoppedOutsideExecution(team, binding, worker.Token, endedAt)), http.StatusOK)
 			wantStatus(t, "retire the successor after its exact end", source.call(t,
 				http.MethodDelete, launch+"?cancel=true", taker.daemon, nil), http.StatusOK)
 			requireOutsidePredecessorEnd(t, source.taskWorkflowRig, taker.daemon, team, path, next.Attempt, old.attempt, old.binding)

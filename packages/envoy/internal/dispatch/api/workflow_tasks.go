@@ -390,7 +390,7 @@ func (s *server) closeTask(w http.ResponseWriter, r *http.Request) {
 		}
 		closed, changed, err := workflow.CloseTask(ctx, tx, slot, release)
 		if err == nil && closed.ClosedAt != nil && writer.credential.IsPerson() {
-			closed.StopProofLaunches = workflow.TaskStopProofLaunches(slot, closed)
+			closed.StopProofLaunches = workflow.TaskStopProofLaunches(closed)
 		}
 		return closed, changed, err
 	})
@@ -486,7 +486,7 @@ func (s *server) authorizeTaskLaunch(ctx context.Context, target runReportTarget
 		}
 		latest := attempt.LatestLaunch()
 		if slot.Attempt != attempt.ID || slot.Cancelled || slot.ClosedAt != nil || !attempt.Current || attempt.Report != nil ||
-			latest == nil || latest.Number != number || latest.Retired || !workflow.Open && !workflow.HeldRetro(attempt) {
+			latest == nil || latest.Number != number || latest.Retired || latest.ScopeEndedAt != nil || !workflow.Open && !workflow.HeldRetro(attempt) {
 			return errReportStale
 		}
 		if err := authorizeTaskLaunchSession(ctx, tx, target, number, writer, attempt, latest, slot.LaunchReady, headers); err != nil {

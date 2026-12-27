@@ -517,6 +517,8 @@ type TaskScopeEndReader interface {
 }
 
 type TaskScopeStopper interface {
+	// StopTaskScope returns nil only with proof that the exact generation's process scope has ended.
+	// Sending a stop signal or losing contact with the process is not proof.
 	StopTaskScope(context.Context, Locator, uint64) error
 }
 

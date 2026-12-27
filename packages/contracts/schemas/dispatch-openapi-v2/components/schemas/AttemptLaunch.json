@@ -43,6 +43,10 @@
     "role_type": {
       "type": "string"
     },
+    "scope_ended_at": {
+      "format": "date-time",
+      "type": "string"
+    },
     "session": {
       "type": "string"
     }

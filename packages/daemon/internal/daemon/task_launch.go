@@ -11,7 +11,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -257,7 +256,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if found && launch.EndedAt == nil && launch.ProcessGeneration == c.Generation && !c.ProcessEndedAt().IsZero() {
 			outside := isOutsideTaskLaunch(launch)
 			if outside {
-				if err := w.endObservedTaskLaunch(ctx, launch, c.ProcessEnded.At); err != nil {
+				if err := w.endOutsideTaskScope(ctx, launch, nil); err != nil {
 					return err
 				}
 			}
@@ -321,7 +320,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				if err != nil {
 					return err
 				}
-				if pendingLaunch.Claim != c.Token || pendingLaunch.TaskLaunchProof != p.TaskLaunchProof || pendingLaunch.EndedAt == nil {
+				if pendingLaunch.Claim != c.Token || pendingLaunch.TaskLaunchProof != p.TaskLaunchProof ||
+					pendingLaunch.EndedAt == nil && !outsideScopeEndedInSnapshot(snapshot, pendingLaunch) {
 					return nil
 				}
 				if err := m.DropBoundTaskDelivery(ctx, pendingLaunch.TaskLaunch, pendingLaunch.TaskLaunchProof); err != nil {
@@ -348,7 +348,18 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if found && other.TaskLaunch == launch.TaskLaunch {
 			continue
 		}
-		if outsideTask || isOutsideTaskLaunch(other) {
+		if isOutsideTaskLaunch(other) {
+			if !outsideTaskNeverStarted(other) && other.ScopeEnd == nil && !outsideScopeEndedInSnapshot(snapshot, other) {
+				if other.EndedAt == nil {
+					return nil
+				}
+				if err := w.endReleasedTaskLaunch(ctx, other); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if outsideTask {
 			if other.ProcessGeneration != 0 && other.EndedAt == nil {
 				return nil
 			}
@@ -374,6 +385,18 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 	}
 	if found && launch.EndedAt != nil {
+		if isOutsideTaskLaunch(launch) && launch.ScopeEnd == nil {
+			if err := w.endReleasedTaskLaunch(ctx, launch); err != nil {
+				return err
+			}
+			proved, err := w.bootStore.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
+			if err != nil {
+				return err
+			}
+			if proved.ScopeEnd == nil {
+				return fmt.Errorf("outside launch %s/%d still has no scope end", launch.Attempt, launch.Launch)
+			}
+		}
 		retirement, err := w.retireSelectedTaskLaunch(ctx, launch)
 		if err != nil && (launch.ProcessGeneration == 0 || !dispatch.Missing(err)) {
 			return err
@@ -1014,12 +1037,19 @@ func closeOwnedTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient
 	return closed, closed.ReleaseID == id, nil
 }
 
+func closeOwnedOutsideTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient, issue string, slot dispatch.WorkflowTaskSlot, id string) (dispatch.TaskRelease, bool, error) {
+	closed, owned, err := closeOwnedTaskGrant(ctx, client, issue, slot, id)
+	if err == nil && owned && (closed.Launches == nil || !closed.ScopeEndCensus) {
+		return dispatch.TaskRelease{}, false, fmt.Errorf("outside release %s for %s task %s returned no scope-end census", id, issue, slot.Key)
+	}
+	return closed, owned, err
+}
+
 func (w *workflowRuntime) endTaskGrant(ctx context.Context, issue, task, team string) ([]store.SavedTaskLaunch, error) {
-	local, err := w.bootStore.TaskLaunches(ctx, issue, task)
+	local, err := w.bootStore.TaskGrantLaunches(ctx, issue, task, team)
 	if err != nil {
 		return nil, err
 	}
-	local = slices.DeleteFunc(local, func(l store.SavedTaskLaunch) bool { return l.TeamRun != team })
 	for _, launch := range local {
 		if err := w.endReleasedTaskLaunch(ctx, launch); err != nil {
 			return nil, err
@@ -1029,12 +1059,12 @@ func (w *workflowRuntime) endTaskGrant(ctx context.Context, issue, task, team st
 }
 
 func (w *workflowRuntime) closedTaskGrantEnded(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) (bool, error) {
-	local, err := w.bootStore.TaskLaunches(ctx, snapshot.Issue, slot.Key)
+	local, err := w.bootStore.TaskGrantLaunches(ctx, snapshot.Issue, slot.Key, slot.TeamRun)
 	if err != nil {
 		return false, err
 	}
 	for _, launch := range local {
-		if launch.TeamRun == slot.TeamRun && launch.EndedAt == nil {
+		if launch.EndedAt == nil || isOutsideTaskLaunch(launch) && launch.ScopeEnd == nil {
 			return false, nil
 		}
 	}
@@ -1044,10 +1074,14 @@ func (w *workflowRuntime) closedTaskGrantEnded(ctx context.Context, snapshot dis
 		}
 		for _, launch := range attempt.Launches {
 			if launch.Retired {
+				if attempt.ID == slot.Attempt && attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue && launch.ScopeEndedAt == nil {
+					return false, nil
+				}
 				continue
 			}
 			if !slices.ContainsFunc(local, func(l store.SavedTaskLaunch) bool {
-				return l.TeamRun == slot.TeamRun && l.Attempt == attempt.ID && l.Launch == launch.Number && l.BindingID != "" && l.EndedAt != nil
+				return l.TeamRun == slot.TeamRun && l.Attempt == attempt.ID && l.Launch == launch.Number && l.BindingID != "" &&
+					l.EndedAt != nil && (!isOutsideTaskLaunch(l) || l.ScopeEnd != nil)
 			}) {
 				return false, nil
 			}
@@ -1080,8 +1114,7 @@ func (w *workflowRuntime) openEndedTaskGrant(ctx context.Context, client dispatc
 			return fmt.Errorf("release %s has no local process proof for attempt %s launch %d", closed.ReleaseID, ended.Attempt, ended.Number)
 		}
 		if isOutsideTaskLaunch(saved) {
-			// A park written by an older daemon may have ended a reservation without recording its execution end.
-			if saved.ExecutionEndedAt == nil && outsideTaskNeverStarted(saved) {
+			if saved.ScopeEnd == nil && outsideTaskNeverStarted(saved) {
 				if err := w.bootStore.EndUnstartedTaskLaunch(ctx, saved); err != nil {
 					return err
 				}
@@ -1090,15 +1123,15 @@ func (w *workflowRuntime) openEndedTaskGrant(ctx context.Context, client dispatc
 					return err
 				}
 			}
-			if saved.ExecutionEndedAt == nil {
-				return fmt.Errorf("release %s has no recorded execution end for attempt %s launch %d", closed.ReleaseID, ended.Attempt, ended.Number)
+			if saved.ScopeEnd == nil {
+				return fmt.Errorf("release %s has no recorded scope end for attempt %s launch %d", closed.ReleaseID, ended.Attempt, ended.Number)
 			}
 			execution, ok := client.(dispatch.TaskLaunchExecutionClient)
 			if !ok {
 				return errors.New("Dispatch client cannot write task launch execution")
 			}
 			if err := execution.PutTaskLaunchExecution(ctx, issue, ended.Attempt, ended.Number, report.LaunchExecution{
-				TeamRun: team, BindingID: saved.BindingID, EndedAt: saved.ExecutionEndedAt,
+				TeamRun: team, BindingID: saved.BindingID, ScopeEnd: saved.ScopeEnd,
 			}); err != nil {
 				return fmt.Errorf("record execution end for release %s attempt %s launch %d: %w", closed.ReleaseID, ended.Attempt, ended.Number, err)
 			}
@@ -1118,6 +1151,21 @@ func (w *workflowRuntime) openEndedTaskGrant(ctx context.Context, client dispatc
 		return fmt.Errorf("Dispatch did not acknowledge Open of release %s for %s task %s", closed.ReleaseID, issue, closed.Task)
 	}
 	return nil
+}
+
+func outsideScopeEndedInSnapshot(snapshot dispatch.WorkflowSnapshot, saved store.SavedTaskLaunch) bool {
+	if snapshot.Issue != saved.Issue || saved.BindingID == "" {
+		return false
+	}
+	team, ok := saved.Claim.Issue()
+	prior, found := taskAttemptOf(snapshot, saved.Attempt)
+	if !ok || !found || prior.Current || prior.TaskKey != saved.Task || prior.TeamIssue != team || prior.TeamRun != saved.TeamRun {
+		return false
+	}
+	return slices.ContainsFunc(prior.Launches, func(remote dispatch.WorkflowLaunch) bool {
+		return remote.Number == saved.Launch && remote.Retired && remote.BindingID == saved.BindingID &&
+			remote.ScopeEndedAt != nil && (saved.Session == "" || saved.Session == remote.Session)
+	})
 }
 
 func isOutsideTaskLaunch(launch store.SavedTaskLaunch) bool {
@@ -1173,7 +1221,7 @@ func (w *workflowRuntime) settleOutsideTaskPredecessors(ctx context.Context, sna
 			if found && remote.BindingID != "" && launch.BindingID != remote.BindingID {
 				return fmt.Errorf("outside replacement of %s task %s has a different binding for launch %s/%d", key.Issue, key.Task, key.Attempt, key.Launch)
 			}
-			if remote.EndedAt != nil || found && launch.ExecutionEndedAt != nil {
+			if remote.ScopeEndedAt != nil && remote.BindingID != "" || found && launch.ScopeEnd != nil {
 				delete(local, key)
 				continue
 			}
@@ -1187,7 +1235,7 @@ func (w *workflowRuntime) settleOutsideTaskPredecessors(ctx context.Context, sna
 			} else if launch.ProcessLocator == nil || launch.ProcessGeneration == 0 {
 				return fmt.Errorf("outside replacement of %s task %s has no exact process for %s/%d", key.Issue, key.Task, key.Attempt, key.Launch)
 			} else {
-				err = w.endObservedTaskLaunch(ctx, launch, w.clockNow())
+				err = w.endOutsideTaskScope(ctx, launch, nil)
 			}
 			if err != nil {
 				return err
@@ -1196,14 +1244,14 @@ func (w *workflowRuntime) settleOutsideTaskPredecessors(ctx context.Context, sna
 			if err != nil {
 				return err
 			}
-			if ended.BindingID != launch.BindingID || ended.ExecutionEndedAt == nil {
+			if ended.BindingID != launch.BindingID || ended.ScopeEnd == nil {
 				return fmt.Errorf("outside replacement of %s task %s lacks an exact scope end for %s/%d", key.Issue, key.Task, key.Attempt, key.Launch)
 			}
 			delete(local, key)
 		}
 	}
 	for _, launch := range local {
-		if launch.ExecutionEndedAt == nil && !outsideTaskNeverStarted(launch) {
+		if launch.ScopeEnd == nil && !outsideTaskNeverStarted(launch) {
 			return fmt.Errorf("outside replacement of %s task %s lacks a retirement record for %s/%d", snapshot.Issue, current.TaskKey, launch.Attempt, launch.Launch)
 		}
 	}
@@ -1227,8 +1275,8 @@ func (w *workflowRuntime) settleRetiredOutsideTaskProcess(ctx context.Context, m
 			}) {
 			continue
 		}
-		if launch.EndedAt == nil {
-			if err := w.endObservedTaskLaunch(ctx, launch, w.clockNow()); err != nil {
+		if launch.ScopeEnd == nil && !outsideScopeEndedInSnapshot(snapshot, launch) {
+			if err := w.endOutsideTaskScope(ctx, launch, nil); err != nil {
 				return err
 			}
 		}
@@ -1239,31 +1287,31 @@ func (w *workflowRuntime) settleRetiredOutsideTaskProcess(ctx context.Context, m
 	return nil
 }
 
-func (w *workflowRuntime) endObservedTaskLaunch(ctx context.Context, launch store.SavedTaskLaunch, at time.Time) error {
-	if launch.ProcessLocator == nil {
-		return fmt.Errorf("release of %s task %s has no exact process locator", launch.Issue, launch.Task)
+func (w *workflowRuntime) endOutsideTaskScope(ctx context.Context, launch store.SavedTaskLaunch, observed *runtime.Observation) error {
+	if launch.ScopeEnd != nil {
+		return nil
 	}
-	return w.recordObservedTaskLaunchExit(ctx, launch, runtime.Observation{
-		Locator: *launch.ProcessLocator, Kind: runtime.Gone, At: at,
-	})
+	stopper, ok := w.outbox.supervisor.deps.Runtime.(runtime.TaskScopeStopper)
+	if !ok || launch.ProcessLocator == nil {
+		return fmt.Errorf("release of %s task %s cannot prove its exact process scope ended", launch.Issue, launch.Task)
+	}
+	if err := stopper.StopTaskScope(ctx, *launch.ProcessLocator, launch.ProcessGeneration); err != nil {
+		saved, readErr := w.bootStore.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
+		if readErr == nil && saved.BindingID == launch.BindingID && saved.ScopeEnd != nil {
+			return nil
+		}
+		return errors.Join(err, readErr)
+	}
+	end := runtime.Observation{Locator: *launch.ProcessLocator, Kind: runtime.Gone, At: w.clockNow()}
+	if observed != nil {
+		end.Cause = observed.Cause
+	}
+	return w.bootStore.RecordTaskScopeEnd(ctx, launch, end)
 }
 
 func (w *workflowRuntime) recordObservedTaskLaunchExit(ctx context.Context, launch store.SavedTaskLaunch, observed runtime.Observation) error {
 	if isOutsideTaskLaunch(launch) {
-		stopper, ok := w.outbox.supervisor.deps.Runtime.(runtime.TaskScopeStopper)
-		if !ok || launch.ProcessLocator == nil {
-			return fmt.Errorf("release of %s task %s cannot prove its exact process scope ended", launch.Issue, launch.Task)
-		}
-		if err := stopper.StopTaskScope(ctx, *launch.ProcessLocator, launch.ProcessGeneration); err != nil {
-			saved, readErr := w.bootStore.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
-			if readErr == nil && saved.BindingID == launch.BindingID && saved.EndedAt != nil && saved.ExecutionEndedAt != nil {
-				return nil
-			}
-			if readErr != nil {
-				return errors.Join(err, readErr)
-			}
-			return err
-		}
+		return w.endOutsideTaskScope(ctx, launch, &observed)
 	}
 	return w.bootStore.RecordObservedTaskExit(ctx, launch, observed)
 }
@@ -1284,7 +1332,7 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
 			return err
 		}
 	}
-	if launch.EndedAt != nil && (!outside || launch.ExecutionEndedAt != nil || launch.ProcessGeneration == 0) {
+	if launch.EndedAt != nil && !outside || outside && launch.ScopeEnd != nil {
 		return nil
 	}
 	if launch.ProcessGeneration == 0 {
@@ -1316,7 +1364,7 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
 			}
 			launch = saved
 		}
-		return w.endObservedTaskLaunch(ctx, launch, w.clockNow())
+		return w.endOutsideTaskScope(ctx, launch, nil)
 	}
 	var c supervise.Claim
 	if exists {

@@ -70,6 +70,7 @@ type AttemptLaunch struct {
 	ReadinessRevision int64             `json:"readiness_revision,omitempty"`
 	ExecutionModel    *string           `json:"execution_model" required:"true"`
 	EndedAt           *time.Time        `json:"ended_at" required:"true"`
+	ScopeEndedAt      *time.Time        `json:"scope_ended_at,omitempty"`
 	RoleType          string            `json:"role_type,omitempty"`
 	ReviewBase        string            `json:"-"`
 	BindingID         string            `json:"binding_id,omitempty"`
@@ -571,13 +572,13 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 	issue := w.Issue
 	if err := readTaskRows(ctx, q, issue, `
 		select run_id::text, launch, session, retired, agent_key, placement,
-		       coalesce(end_result, ''), coalesce(readiness_revision, 0), execution_model, ended_at,
+		       coalesce(end_result, ''), coalesce(readiness_revision, 0), execution_model, ended_at, (scope_end->>'at')::timestamptz,
 		       coalesce(review_base, ''), coalesce(binding_id::text, '')
 		from workflow_run_launches where issue_key = $1 order by run_id, launch`, func(row pgx.Rows) error {
 		var id string
 		var launch AttemptLaunch
 		if err := row.Scan(&id, &launch.Number, &launch.Session, &launch.Retired, &launch.Agent, &launch.Placement,
-			&launch.EndResult, &launch.ReadinessRevision, &launch.ExecutionModel, &launch.EndedAt, &launch.ReviewBase, &launch.bindingID); err != nil {
+			&launch.EndResult, &launch.ReadinessRevision, &launch.ExecutionModel, &launch.EndedAt, &launch.ScopeEndedAt, &launch.ReviewBase, &launch.bindingID); err != nil {
 			return err
 		}
 		if a := w.Attempt(id); a != nil {

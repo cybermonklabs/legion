@@ -789,6 +789,70 @@ func panePid(t *testing.T, loc runtime.Locator) int {
 	return inc.pid
 }
 
+type taskScopePeerFixture struct {
+	*stubConn
+	pid        int
+	generation uint64
+	ended      bool
+}
+
+func (c *taskScopePeerFixture) TaskScopePeer() (int, uint64, error) {
+	return c.pid, c.generation, nil
+}
+
+func (c *taskScopePeerFixture) TaskScopeEnded(context.Context) bool {
+	return c.ended
+}
+
+type taskScopeTestConns func(claim.Token) (runtime.Conn, bool)
+
+func (f taskScopeTestConns) Conn(token claim.Token) (runtime.Conn, bool) {
+	return f(token)
+}
+
+func TestRealTmuxTaskScopeStopRequiresTheExactPeerAndEnd(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	spec := r.spec("LEGION-20", "LEGION-20", claim.RoleImplementer)
+	spec.Generation = 17
+	loc, err := r.rt.Spawn(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := r.stream.await(t, loc.Claim)
+	conn.holdShutdowns.Store(true)
+	_, inc, err := r.rt.paneOf(loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, _, err := r.rt.paneShim(inc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer := &taskScopePeerFixture{stubConn: conn, pid: pid, generation: spec.Generation}
+	rt := r.newRuntime(func(o *Options) {
+		o.Conns = taskScopeTestConns(func(token claim.Token) (runtime.Conn, bool) {
+			return peer, token == loc.Claim
+		})
+	})
+	if err := rt.StopTaskScope(ctx, loc, spec.Generation+1); err == nil || conn.shutdowns.Load() != 0 {
+		t.Fatalf("a different generation requested shutdown or proved end: %v", err)
+	}
+	peer.pid = os.Getpid()
+	if err := rt.StopTaskScope(ctx, loc, spec.Generation); err == nil || conn.shutdowns.Load() != 0 {
+		t.Fatalf("a different shim requested shutdown or proved end: %v", err)
+	}
+	peer.pid = pid
+	if err := rt.StopTaskScope(ctx, loc, spec.Generation); err == nil || conn.shutdowns.Load() != 1 {
+		t.Fatalf("shutdown without the end frame wrote no request or proved end: %v", err)
+	}
+	peer.ended = true
+	if err := rt.StopTaskScope(ctx, loc, spec.Generation); err != nil {
+		t.Fatalf("the exact peer's end frame did not settle the stop: %v", err)
+	}
+}
+
 func TestRealTmuxReleaseStopsDetachedWriter(t *testing.T) {
 	t.Parallel()
 	setsid, err := exec.LookPath("setsid")

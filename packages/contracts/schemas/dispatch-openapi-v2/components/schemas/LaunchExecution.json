@@ -10,6 +10,9 @@
     "execution_model": {
       "type": "string"
     },
+    "scope_end": {
+      "$ref": "#/components/schemas/TaskScopeEnd"
+    },
     "team_run": {
       "type": "string"
     }

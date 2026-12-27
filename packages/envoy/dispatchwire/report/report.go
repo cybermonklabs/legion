@@ -100,10 +100,32 @@ type Confirmation struct {
 }
 
 type LaunchExecution struct {
-	BindingID      string     `json:"binding_id" required:"true"`
-	TeamRun        string     `json:"team_run" required:"true"`
-	ExecutionModel *string    `json:"execution_model,omitempty"`
-	EndedAt        *time.Time `json:"ended_at,omitempty"`
+	BindingID      string        `json:"binding_id" required:"true"`
+	TeamRun        string        `json:"team_run" required:"true"`
+	ExecutionModel *string       `json:"execution_model,omitempty"`
+	EndedAt        *time.Time    `json:"ended_at,omitempty"`
+	ScopeEnd       *TaskScopeEnd `json:"scope_end,omitempty"`
+}
+
+const (
+	TaskScopeStopped    = "stopped"
+	TaskScopeNotStarted = "not_started"
+)
+
+type TaskScopeEnd struct {
+	Kind       string    `json:"kind" enum:"stopped,not_started"`
+	Session    string    `json:"session,omitempty"`
+	Generation uint64    `json:"generation,omitempty" minimum:"1"`
+	At         time.Time `json:"at"`
+}
+
+func (e TaskScopeEnd) Valid() bool {
+	return !e.At.IsZero() && (e.Kind == TaskScopeStopped && e.Generation > 0 ||
+		e.Kind == TaskScopeNotStarted && e.Generation == 0 && e.Session == "")
+}
+
+type LaunchExecutionReceipt struct {
+	ScopeEnd *TaskScopeEnd `json:"scope_end,omitempty"`
 }
 
 type Submission struct {

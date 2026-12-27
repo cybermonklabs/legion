@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -496,16 +495,17 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 			saved, readErr := st.ReadTaskLaunch(r.Context(), identity, take.TeamRun)
 			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || readErr != nil || first.closed.Load() == nil ||
 				input.TeamRun != take.TeamRun || input.BindingID != launch.BindingID || input.ExecutionModel != nil ||
-				input.EndedAt == nil || saved.ExecutionEndedAt == nil || !input.EndedAt.Equal(*saved.ExecutionEndedAt) {
-				t.Errorf("execution end for the wrong binding or time: %+v, %v, saved %+v, %v", input, err, saved, readErr)
+				input.EndedAt != nil || input.ScopeEnd == nil || saved.ScopeEnd == nil ||
+				input.ScopeEnd.Kind != report.TaskScopeStopped || input.ScopeEnd.Generation != 1 || !input.ScopeEnd.At.Equal(saved.ScopeEnd.At) {
+				t.Errorf("scope end for the wrong binding or process: %+v, %v, saved %+v, %v", input, err, saved, readErr)
 				w.WriteHeader(http.StatusConflict)
 				return
 			}
-			if executionEnd.CompareAndSwap(nil, input.EndedAt) {
+			if executionEnd.CompareAndSwap(nil, &input.ScopeEnd.At) {
 				http.Error(w, "the execution end committed but its reply was lost", http.StatusServiceUnavailable)
 				return
 			}
-			w.WriteHeader(http.StatusOK)
+			writeOutsideTaskTestJSON(t, w, report.LaunchExecutionReceipt{ScopeEnd: input.ScopeEnd})
 		default:
 			for _, g := range grants {
 				path := "/api/v2/issues/" + take.Issue + "/tasks/" + g.key + "/release/"
@@ -522,7 +522,8 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 					for i, end := range g.ended {
 						census[i] = dispatch.TaskLaunchEnd{Attempt: end.Attempt, Number: end.Number}
 					}
-					g.closed.CompareAndSwap(nil, &dispatch.TaskRelease{Task: g.key, ReleaseID: request.ReleaseID, ClosedAt: &endedAt, Launches: census})
+					g.closed.CompareAndSwap(nil, &dispatch.TaskRelease{Task: g.key, ReleaseID: request.ReleaseID, ClosedAt: &endedAt,
+						Launches: census, ScopeEndCensus: true})
 					writeOutsideTaskTestJSON(t, w, g.closed.Load())
 					return
 				case "POST " + path + "open":
@@ -630,12 +631,12 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 	}
 	saved, err := st.ReadTaskLaunch(ctx, identity, take.TeamRun)
 	if err != nil || saved.EndedAt == nil || saved.BindingID != launch.BindingID || saved.ProcessGeneration != 1 ||
-		saved.ExecutionEndedAt == nil || !saved.ExecutionEndedAt.Equal(*executionEnd.Load()) {
+		saved.ScopeEnd == nil || !saved.ScopeEnd.At.Equal(*executionEnd.Load()) {
 		t.Fatalf("the first grant's exact launch has no durable end: %+v, %v", saved, err)
 	}
 	checkFence("another same-source grant has Close and a durable process end but no acknowledged Open")
-	if err := reconcile(3); err == nil || !strings.Contains(err.Error(), "waits for its task custody to be released") {
-		t.Fatalf("resume with a readable closed grant whose exact process ended must wait for Open: %v", err)
+	if err := reconcile(3); err == nil || first.opened.Load() || firstOpenCalls.Load() != 0 {
+		t.Fatalf("resume acted before the readable closed grant was opened: %v", err)
 	}
 	checkStop(custodyTestIssue, false)
 
@@ -730,7 +731,7 @@ func TestOutsideParkLeavesRetiredPredecessorToExactScopeSettlement(t *testing.T)
 			closes.Add(1)
 			writeOutsideTaskTestJSON(t, w, dispatch.TaskRelease{Task: take.Task, ReleaseID: input.ReleaseID, ClosedAt: &at,
 				Launches: []dispatch.TaskLaunchEnd{{Attempt: parked.Attempt, Number: parked.Launch}},
-				RetiredWithoutEnd: []dispatch.TaskLaunchEnd{{Attempt: predecessor, Number: prior.Launch}}})
+				RetiredWithoutEnd: []dispatch.TaskLaunchEnd{{Attempt: predecessor, Number: prior.Launch}}, ScopeEndCensus: true})
 		default:
 			t.Errorf("the pre-bind path sent %s %s before exact scope settlement", r.Method, r.URL.Path)
 			http.NotFound(w, r)

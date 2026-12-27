@@ -274,14 +274,15 @@ type WorkflowInput struct {
 }
 
 type WorkflowLaunch struct {
-	Number    uint64            `json:"number"`
-	Session   string            `json:"session,omitempty"`
-	Retired   bool              `json:"retired"`
-	Agent     string            `json:"agent_key,omitempty"`
-	Placement *report.Placement `json:"placement,omitempty"`
-	EndedAt   *time.Time        `json:"ended_at,omitempty"`
-	BindingID string            `json:"binding_id,omitempty"`
-	EndResult string            `json:"result,omitempty"`
+	Number       uint64            `json:"number"`
+	Session      string            `json:"session,omitempty"`
+	Retired      bool              `json:"retired"`
+	Agent        string            `json:"agent_key,omitempty"`
+	Placement    *report.Placement `json:"placement,omitempty"`
+	EndedAt      *time.Time        `json:"ended_at,omitempty"`
+	ScopeEndedAt *time.Time        `json:"scope_ended_at,omitempty"`
+	BindingID    string            `json:"binding_id,omitempty"`
+	EndResult    string            `json:"result,omitempty"`
 }
 
 type WorkflowFailureRound struct {
@@ -479,6 +480,7 @@ type TaskRelease struct {
 	ClosedAt          *time.Time      `json:"closed_at"`
 	Launches          []TaskLaunchEnd `json:"launches"`
 	RetiredWithoutEnd []TaskLaunchEnd `json:"retired_without_end,omitempty"`
+	ScopeEndCensus    bool            `json:"scope_end_census,omitempty"`
 }
 
 type TaskLaunchEnd struct {
@@ -539,7 +541,19 @@ func (c *HTTPClient) TakeTask(ctx context.Context, issue, task string, take Task
 }
 
 func (c *HTTPClient) PutTaskLaunchExecution(ctx context.Context, issue, attempt string, launch uint64, execution report.LaunchExecution) error {
-	return c.request(ctx, http.MethodPut, workflowLaunchPath(issue, attempt, launch)+"/execution", execution, nil)
+	if execution.ScopeEnd == nil {
+		return c.request(ctx, http.MethodPut, workflowLaunchPath(issue, attempt, launch)+"/execution", execution, nil)
+	}
+	var receipt report.LaunchExecutionReceipt
+	if err := c.request(ctx, http.MethodPut, workflowLaunchPath(issue, attempt, launch)+"/execution", execution, &receipt); err != nil {
+		return err
+	}
+	proof, answer := execution.ScopeEnd, receipt.ScopeEnd
+	if answer == nil || answer.Kind != proof.Kind || answer.Session != proof.Session ||
+		answer.Generation != proof.Generation || !answer.At.Equal(proof.At) {
+		return fmt.Errorf("Dispatch did not acknowledge scope evidence for %s attempt %s launch %d", issue, attempt, launch)
+	}
+	return nil
 }
 
 func (c *HTTPClient) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, launch uint64, binding report.Binding) (report.Confirmation, error) {

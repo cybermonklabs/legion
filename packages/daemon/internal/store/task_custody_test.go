@@ -423,11 +423,11 @@ func TestObservedUnregisteredOutsideProcessEndPublishesItsExactBinding(t *testin
 	exited := runtime.Observation{Locator: *saved.ProcessLocator, Kind: runtime.Gone, At: at(6)}
 	wrong := exited
 	wrong.Locator.Incarnation += "-stale"
-	if err := st.RecordObservedTaskExit(ctx, saved, wrong); !errors.Is(err, ErrTaskCustodyChanged) {
+	if err := st.RecordTaskScopeEnd(ctx, saved, wrong); !errors.Is(err, ErrTaskCustodyChanged) {
 		t.Fatalf("the wrong process incarnation closed the outside launch: %v", err)
 	}
 	for range 2 {
-		if err := st.RecordObservedTaskExit(ctx, saved, exited); err != nil {
+		if err := st.RecordTaskScopeEnd(ctx, saved, exited); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -448,7 +448,7 @@ func TestObservedUnregisteredOutsideProcessEndPublishesItsExactBinding(t *testin
 		t.Fatal(err)
 	}
 	for range 2 {
-		if err := st.RecordObservedTaskExit(ctx, beforeRegistration, exited); err != nil {
+		if err := st.RecordTaskScopeEnd(ctx, beforeRegistration, exited); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -469,9 +469,16 @@ func TestObservedUnregisteredOutsideProcessEndPublishesItsExactBinding(t *testin
 		if err := json.Unmarshal(body, &event); err != nil {
 			t.Fatal(err)
 		}
+		wantSession := ""
+		if event.Launch == next.Launch {
+			wantSession = "session-registered-before-end"
+		}
+		proof := event.Execution.ScopeEnd
 		if owner != worker.Issue || event.SourceIssue != original.Issue || event.Attempt != original.Attempt ||
 			wantBindings[event.Launch] == "" || event.Execution.TeamRun != team.TeamRun ||
-			event.Execution.BindingID != wantBindings[event.Launch] || event.Execution.EndedAt == nil || !event.Execution.EndedAt.Equal(exited.At) {
+			event.Execution.BindingID != wantBindings[event.Launch] || event.Execution.EndedAt != nil ||
+			proof == nil || proof.Kind != "stopped" || proof.Generation != worker.Generation ||
+			proof.Session != wantSession || !proof.At.Equal(exited.At) {
 			t.Fatalf("publish the executing team's exact source-launch end: owner %q, event %+v", owner, event)
 		}
 		counts[event.Launch]++

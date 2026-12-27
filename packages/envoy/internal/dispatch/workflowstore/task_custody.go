@@ -68,6 +68,7 @@ type TaskRelease struct {
 	ClosedAt          *time.Time  `json:"closed_at,omitempty"`
 	Launches          []LaunchEnd `json:"launches" nullable:"false"`
 	RetiredWithoutEnd []LaunchEnd `json:"retired_without_end,omitempty" nullable:"false"`
+	ScopeEndCensus    bool        `json:"scope_end_census,omitempty"`
 	StopProofLaunches []LaunchEnd `json:"stop_proof_launches,omitempty" nullable:"false"`
 }
 
@@ -407,7 +408,7 @@ func (w *TaskWorkflow) taskLaunchEnds(key string) (active, recorded []LaunchEnd)
 	return active, recorded
 }
 
-func (w *TaskWorkflow) retiredOutsideLaunchesWithoutEnd(slot *TaskSlot, personAttested bool) []LaunchEnd {
+func (w *TaskWorkflow) retiredOutsideLaunchesWithoutEnd(slot *TaskSlot) []LaunchEnd {
 	held := w.Attempt(slot.Attempt)
 	if held == nil || held.TeamIssue == "" || held.TeamIssue == w.Issue {
 		return nil
@@ -415,7 +416,7 @@ func (w *TaskWorkflow) retiredOutsideLaunchesWithoutEnd(slot *TaskSlot, personAt
 	var pending []LaunchEnd
 	for attempt := held; attempt != nil; attempt = w.outsideCustodyPredecessor(attempt) {
 		for _, launch := range attempt.Launches {
-			if launch.Retired && launch.EndedAt == nil && (!personAttested || launch.Session == "") {
+			if launch.Retired && launch.ScopeEndedAt == nil {
 				pending = append(pending, LaunchEnd{Attempt: attempt.ID, Number: launch.Number})
 			}
 		}
@@ -474,7 +475,7 @@ func (w *TaskWorkflow) SelectedTaskSlot(key string) *TaskSlot {
 func (w *TaskWorkflow) CloseTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, releaseID string) (TaskRelease, bool, error) {
 	active, _ := w.taskLaunchEnds(slot.Key)
 	result := TaskRelease{Task: slot.Key, ReleaseID: slot.ReleaseID, ClosedAt: slot.ClosedAt,
-		Launches: active, RetiredWithoutEnd: w.retiredOutsideLaunchesWithoutEnd(slot, false)}
+		Launches: active, RetiredWithoutEnd: w.retiredOutsideLaunchesWithoutEnd(slot), ScopeEndCensus: true}
 	if slot.Cancelled {
 		return result, false, ErrTaskStale
 	}
@@ -491,16 +492,10 @@ func (w *TaskWorkflow) CloseTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot,
 }
 
 // TaskStopProofLaunches names the launches for which a person must provide an exact binding.
-func (w *TaskWorkflow) TaskStopProofLaunches(slot *TaskSlot, closed TaskRelease) []LaunchEnd {
+func (w *TaskWorkflow) TaskStopProofLaunches(closed TaskRelease) []LaunchEnd {
 	var result []LaunchEnd
-	for _, end := range closed.Launches {
-		if launch := w.unregisteredOutsideStopLaunch(end); launch != nil && launch.bindingID != "" {
-			end.BindingID = launch.bindingID
-			result = append(result, end)
-		}
-	}
-	for _, end := range w.retiredOutsideLaunchesWithoutEnd(slot, true) {
-		if launch := w.unregisteredOutsideStopLaunch(end); launch != nil && launch.bindingID != "" {
+	for _, end := range slices.Concat(closed.Launches, closed.RetiredWithoutEnd) {
+		if launch := w.outsideLaunchWithoutScopeEnd(end); launch != nil && launch.bindingID != "" {
 			end.BindingID = launch.bindingID
 			result = append(result, end)
 		}
@@ -508,14 +503,14 @@ func (w *TaskWorkflow) TaskStopProofLaunches(slot *TaskSlot, closed TaskRelease)
 	return result
 }
 
-func (w *TaskWorkflow) unregisteredOutsideStopLaunch(end LaunchEnd) *AttemptLaunch {
+func (w *TaskWorkflow) outsideLaunchWithoutScopeEnd(end LaunchEnd) *AttemptLaunch {
 	a := w.Attempt(end.Attempt)
 	if a == nil || a.TeamIssue == "" || a.TeamIssue == w.Issue {
 		return nil
 	}
 	for i := range a.Launches {
 		launch := &a.Launches[i]
-		if launch.Number == end.Number && launch.Session == "" && launch.EndedAt == nil {
+		if launch.Number == end.Number && launch.ScopeEndedAt == nil {
 			return launch
 		}
 	}
@@ -530,7 +525,7 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 	if slot.ClosedAt == nil {
 		return result, false, nil
 	}
-	retired := w.retiredOutsideLaunchesWithoutEnd(slot, personAttested)
+	retired := w.retiredOutsideLaunchesWithoutEnd(slot)
 	if !personAttested && len(retired) != 0 {
 		return result, false, fmt.Errorf("%w: a retired outside launch needs an exact recorded end", ErrTaskStale)
 	}
@@ -553,10 +548,11 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 		if err != nil {
 			return result, false, err
 		}
-		if attempt.TeamIssue != "" && attempt.TeamIssue != w.Issue && launch.EndedAt == nil {
+		outside := attempt.TeamIssue != "" && attempt.TeamIssue != w.Issue
+		if outside && launch.ScopeEnd == nil {
 			return result, false, fmt.Errorf("%w: a confirmed outside launch needs an exact recorded end", ErrTaskStale)
 		}
-		if launch.BindingID != "" && launch.EndedAt != nil && slices.Contains(ended, end) {
+		if launch.BindingID != "" && (outside || launch.EndedAt != nil) && slices.Contains(ended, end) {
 			continue
 		}
 		end.BindingID = launch.BindingID
@@ -603,16 +599,18 @@ func (w *TaskWorkflow) acceptPersonTaskStop(ctx context.Context, tx pgx.Tx, end 
 	if w.Attempt(end.Attempt) == nil {
 		return ErrTaskStale
 	}
-	if launch := w.unregisteredOutsideStopLaunch(end); launch != nil {
+	if launch := w.outsideLaunchWithoutScopeEnd(end); launch != nil {
 		end.BindingID = launch.bindingID
 		requireBinding = true
 	}
 	if !slices.Contains(ended, end) || requireBinding && end.BindingID == "" {
-		return fmt.Errorf("%w: verified stop must name the exact launch and binding for a sessionless outside launch", ErrTaskStale)
+		return fmt.Errorf("%w: verified stop must name the exact outside launch and binding", ErrTaskStale)
 	}
 	if requireBinding {
-		tag, err := tx.Exec(ctx, `update workflow_run_launches set ended_at = clock_timestamp()
-			where issue_key = $1 and run_id = $2 and launch = $3 and binding_id = $4::uuid and ended_at is null`,
+		tag, err := tx.Exec(ctx, `update workflow_run_launches
+			set scope_end = jsonb_build_object('kind', 'attested', 'at', transaction_timestamp()),
+			    ended_at = coalesce(ended_at, transaction_timestamp())
+			where issue_key = $1 and run_id = $2 and launch = $3 and binding_id = $4::uuid and scope_end is null`,
 			w.Issue, end.Attempt, end.Number, end.BindingID)
 		if err == nil && tag.RowsAffected() != 1 {
 			return ErrTaskStale
@@ -640,18 +638,19 @@ func ReadTaskLaunch(ctx context.Context, tx pgx.Tx, issue, attempt string, numbe
 }
 
 type TaskLaunchExecution struct {
-	Task, TeamRun, TeamProject, BindingID string
-	Model                                 *string
-	EndedAt                               *time.Time
+	Task, TeamRun, TeamProject, BindingID, Session string
+	Model                                          *string
+	EndedAt                                        *time.Time
+	ScopeEnd                                       *report.TaskScopeEnd
 }
 
 func ReadTaskLaunchExecution(ctx context.Context, tx pgx.Tx, issue, attempt string, number int64) (TaskLaunchExecution, error) {
 	var launch TaskLaunchExecution
-	err := tx.QueryRow(ctx, `select a.task_id, a.team_run::text, a.team_project, l.binding_id::text, l.execution_model, l.ended_at
+	err := tx.QueryRow(ctx, `select a.task_id, a.team_run::text, a.team_project, l.binding_id::text, l.session, l.execution_model, l.ended_at, l.scope_end
 		from workflow_task_attempts a
 		join workflow_run_launches l on l.issue_key = a.issue_key and l.run_id = a.id
 		where a.issue_key = $1 and a.id = $2 and l.launch = $3 and l.kind = 'task'`,
-		issue, attempt, number).Scan(&launch.Task, &launch.TeamRun, &launch.TeamProject, &launch.BindingID, &launch.Model, &launch.EndedAt)
+		issue, attempt, number).Scan(&launch.Task, &launch.TeamRun, &launch.TeamProject, &launch.BindingID, &launch.Session, &launch.Model, &launch.EndedAt, &launch.ScopeEnd)
 	return launch, err
 }
 
@@ -659,9 +658,11 @@ func ReadTaskLaunchExecution(ctx context.Context, tx pgx.Tx, issue, attempt stri
 // The caller checks the exact binding and any existing values under the issue lock.
 func RecordTaskLaunchExecution(ctx context.Context, tx pgx.Tx, issue, attempt string, number int64, value report.LaunchExecution) error {
 	_, err := tx.Exec(ctx, `update workflow_run_launches
-		set execution_model = coalesce(execution_model, $4), ended_at = coalesce(ended_at, $5)
+		set execution_model = coalesce(execution_model, $4),
+		    ended_at = coalesce(ended_at, $5, ($6::jsonb->>'at')::timestamptz),
+		    scope_end = coalesce(scope_end, $6::jsonb)
 		where issue_key = $1 and run_id = $2 and launch = $3 and kind = 'task'`,
-		issue, attempt, number, value.ExecutionModel, value.EndedAt)
+		issue, attempt, number, value.ExecutionModel, value.EndedAt, value.ScopeEnd)
 	return err
 }
 
@@ -708,7 +709,7 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 	}
 	outside := a.TeamIssue != "" && a.TeamIssue != w.Issue
 	if launch.Number != latest.Number || latest.Retired ||
-		outside && latest.EndedAt != nil && (launch.Session == "" || latest.Session == "") {
+		outside && (latest.EndedAt != nil || latest.ScopeEndedAt != nil) && (launch.Session == "" || latest.Session == "") {
 		return "", ErrTaskStale
 	}
 	stored, err := ReadTaskLaunch(ctx, tx, w.Issue, a.ID, launch.Number)
