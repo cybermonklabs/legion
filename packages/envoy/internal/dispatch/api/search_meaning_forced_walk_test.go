@@ -554,25 +554,3 @@ func TestAColdGraphsWalkEndsAtItsShare(t *testing.T) {
 		})
 	}
 }
-
-func TestTheSwitchOffTakesTheBeforeFillPath(t *testing.T) {
-	t.Parallel()
-	database := storetest.OpenFilled(t, walkTwinBaseFilled(t))
-	markMeaningVectorGraphsResident(t, database)
-	statement, _ := meaningStatementFor(&searchKinds(0).statements().searchMeaningForms, "", true, false)
-	explain := func(arms bool) SearchPlan {
-		plan, err := ExplainSearch(t.Context(), database.Pool, SearchPlanRequest{Words: walkTwinQuery, Vector: queryVector(), Embedder: walkTwinEmbedder{}.Identity(), MeaningVectorArms: arms})
-		if err != nil && !errors.Is(err, errSearchPlanNoStatement) {
-			t.Fatalf("ExplainSearch (arms %t): %v", arms, err)
-		}
-		return plan
-	}
-	check := func(tb testing.TB, plan SearchPlan) {
-		if len(plan.Items) != 0 || plan.Statement != statement {
-			tb.Errorf("ExplainSearch answered %d items and the form written for before the fill %t, want none and that form", len(plan.Items), plan.Statement == statement)
-		}
-	}
-	check(t, explain(false))
-	on := explain(true)
-	explaintest.RequireControlFails(t, "ExplainSearch", "with MeaningVectorArms set", "the before-fill check", nil, func(tb testing.TB) { check(tb, on) })
-}

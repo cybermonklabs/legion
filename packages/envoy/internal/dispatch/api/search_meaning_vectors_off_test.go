@@ -12,12 +12,11 @@ import (
 // TestTheArmsSettingOffDarkensTheReadSideAlone holds DISPATCH_MEANING_VECTOR_ARMS, which hands the
 // server no residency when off (cmd/dispatch's appContextOptions): a server with no residency sends,
 // for a search of documents and comments, the statement main sent before the arms - the set's own
-// meaning forms, whose issue, ask and message arms read every project exactly from embeddings and
-// whose documents and comments take the meaning of their own windows, named by their shape alone
-// (runMeaningSearch adds +vectors exactly where its meaning queue runs) and marked nothing - for a
-// small project and for a large one whose graphs the database records as read by another process's
-// pass. The world's comment and document share no word with the query, so that statement finds
-// neither.
+// meaning forms, whose issue, ask and message arms walk the graphs of embeddings and whose documents
+// and comments take the meaning of their own windows, named by their shape alone (runMeaningSearch
+// adds +vectors exactly where its meaning queue runs) and marked nothing - for a small project and
+// for a large one whose graphs the database records as read by another process's pass. The world's
+// comment and document share no word with the query, so that statement finds neither.
 //
 // With the arms off only the read side goes dark: in each off case a hiding write still deletes its
 // owner's copies in its own transaction, a hide of 100 copies from one partition still writes the

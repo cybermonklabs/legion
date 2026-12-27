@@ -1,7 +1,8 @@
 kind: Added
 body: |-
   With DISPATCH_MEANING_VECTOR_ARMS=on (default off; read at boot, so turning it on or off rolls the
-  pods with no rebuild), a search of the present finds comments and documents by meaning again,
+  pods with no rebuild) and the meaning vector fill done, a search of the present finds comments and
+  documents by meaning again,
   through the project partitions of meaning_vectors, each of which holds only copies every reader
   of its project may read. On or off, the copies, hides,
   wants, repairs and the stale-copy sweep run either way. A write that hides an owner (a soft or

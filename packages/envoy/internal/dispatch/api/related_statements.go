@@ -28,24 +28,20 @@ var (
 	}
 	relatedMeaningScopedBeforeFillStatement = relatedStatement{
 		plain: relatedOpener(12, relatedMeaningSeen) +
-			searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningOneProject, relatedMeaningVectors(relatedMeaningSeen)),
+			searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningOneProject),
 		excluding: relatedOpener(12, relatedMeaningExcludingSeen) +
-			searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(16), relatedMeaningExcludingSeen, meaningOneProject, relatedMeaningVectors(relatedMeaningExcludingSeen)),
+			searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(16), relatedMeaningExcludingSeen, meaningOneProject),
 	}
 	relatedMeaningJoinedBeforeFillStatement = relatedStatement{
 		plain: relatedOpener(12, relatedMeaningSeen) +
-			searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningOneProjectJoined, relatedMeaningVectors(relatedMeaningSeen)),
+			searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningOneProjectJoined),
 		excluding: relatedOpener(12, relatedMeaningExcludingSeen) +
-			searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(16), relatedMeaningExcludingSeen, meaningOneProjectJoined, relatedMeaningVectors(relatedMeaningExcludingSeen)),
+			searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(16), relatedMeaningExcludingSeen, meaningOneProjectJoined),
 	}
 )
 
-func relatedMeaningVectors(seen int) meaningVectorParams {
-	return meaningVectorParams{first: seen + 4}
-}
-
 func relatedMeaningBoundQuery(exclude string, seen int) string {
-	vectors := relatedMeaningVectors(seen)
+	vectors := meaningVectorParams{first: seen + 4}
 	return relatedOpener(12, seen) + meaningArmsBoundSQL(vectors, vectors.next(), searchMeaningVectorArms) +
 		searchMeaningRankedPageOver(relatedKeywordLegs, relatedFusedSQL, exclude, searchPresentTexts, "", seen, searchMeaningUnindexedKinds, searchOwnWindowLegs(0, seen, 0))
 }

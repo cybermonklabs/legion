@@ -728,8 +728,7 @@ func presentKeywordArguments(t testing.TB, ctx context.Context, database *store.
 
 func presentMeaningArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, vector []float32, identity string) []any {
 	t.Helper()
-	return withMeaningVectorChoice(t, ctx, database, parameters, presentSearchArguments(t, ctx, database, parameters,
-		searchMeaningQueryArguments(ctx, parameters, vector, identity)))
+	return presentSearchArguments(t, ctx, database, parameters, searchMeaningQueryArguments(ctx, parameters, vector, identity))
 }
 
 func presentQueueArguments(t testing.TB, ctx context.Context, served *server, database *store.Store, parameters searchParameters, statement string, vector []float32, identity string) []any {
@@ -747,49 +746,16 @@ func presentQueueArguments(t testing.TB, ctx context.Context, served *server, da
 	if err != nil {
 		t.Fatalf("read whether the meaning vector fill is done: %v", err)
 	}
-	var queue *meaningQueue
-	if arms := meaningQueueArms(parameters, served.deps.MeaningVectors != nil, filled); len(arms) > 0 {
-		queue = served.newMeaningQueue(parameters, arms, meaningVectorReadProjects(parameters),
-			parameters.boundClock().Now().Add(searchStatementBound), identity, nil)
-		if err := queue.join(ctx, tx, vector); err != nil {
-			t.Fatalf("run the meaning queue of %q: %v", parameters.text, err)
-		}
-	}
-	inline, err := meaningInlineReach(ctx, tx, parameters, queue, filled)
-	if err != nil {
-		t.Fatalf("read the inline arms' reach of %q: %v", parameters.text, err)
-	}
-	return searchMeaningUnreadBound(statement, meaningPageBindings(arguments, queue, false, filled, inline))
-}
-
-func withMeaningVectorChoice(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, arguments []any) []any {
-	t.Helper()
-	if !(parameters.kinds.candidateKinds() | searchMeaningUnindexedKinds).hasVectorArm() {
+	arms := meaningQueueArms(parameters, served.deps.MeaningVectors != nil && filled)
+	if len(arms) == 0 {
 		return arguments
 	}
-	return append(arguments, meaningVectorBindings(testMeaningVectorReach(t, ctx, database, parameters))...)
-}
-
-func withMeaningVectorChoiceWhere(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, meaning bool, arguments []any) []any {
-	t.Helper()
-	if !meaning {
-		return arguments
+	queue := served.newMeaningQueue(parameters, arms, meaningVectorReadProjects(parameters),
+		parameters.boundClock().Now().Add(searchStatementBound), identity, nil)
+	if err := queue.join(ctx, tx, vector); err != nil {
+		t.Fatalf("run the meaning queue of %q: %v", parameters.text, err)
 	}
-	return withMeaningVectorChoice(t, ctx, database, parameters, arguments)
-}
-
-func testMeaningVectorReach(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters) meaningVectorReach {
-	t.Helper()
-	tx, err := database.Pool.BeginTx(ctx, presentSearchTx)
-	if err != nil {
-		t.Fatalf("begin the meaning vector reach's transaction: %v", err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	reach, err := meaningVectorReachBeforeFill(ctx, tx, parameters.withStatementArms())
-	if err != nil {
-		t.Fatalf("read the meaning vector reach of %q: %v", parameters.text, err)
-	}
-	return reach
+	return searchMeaningUnreadBound(statement, meaningPageBindings(arguments, queue))
 }
 
 func mainAt4975Arguments(arguments []any, meaning bool) []any {
