@@ -14,6 +14,7 @@ func TestTheIssueWhoseTreeRootTheRecordDoesNotHoldIsUnclassified(t *testing.T) {
 	gatedRoot := lineIssue("LEGION-310", "LEGION-310", "todo", phase.Admitted, "LEGION-310")
 	gatedMember := lineIssue("LEGION-311", "LEGION-310", "todo", phase.Admitted, "LEGION-311")
 	gatedMember.Parent = record.ParentOf("LEGION-310")
+	answered := []record.DispatchIssueRow{eligibleRow("LEGION-301", "todo")}
 
 	for _, tc := range []struct {
 		name  string
@@ -23,13 +24,13 @@ func TestTheIssueWhoseTreeRootTheRecordDoesNotHoldIsUnclassified(t *testing.T) {
 	}{
 		{
 			name:  "an unrecorded tree root and nothing else true of the issue",
-			store: projectionStore{issues: []record.Issue{unrecorded}},
+			store: projectionStore{issues: []record.Issue{unrecorded}, mirror: answered},
 			issue: "LEGION-301",
 			want:  api.HeldIssue{Issue: "LEGION-301", Reason: record.HeldUnclassified},
 		},
 		{
 			name: "an unrecorded tree root with a gate row standing open",
-			store: projectionStore{issues: []record.Issue{unrecorded},
+			store: projectionStore{issues: []record.Issue{unrecorded}, mirror: answered,
 				gates: map[string]map[record.DesignStep]record.DesignGate{
 					"LEGION-300": openGate("LEGION-300", projectedAt.Add(-time.Hour))}},
 			issue: "LEGION-301",

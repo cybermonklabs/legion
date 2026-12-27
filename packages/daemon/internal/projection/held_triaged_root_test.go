@@ -16,6 +16,7 @@ func TestTheMemberOfARootOutOfTheWorkflowUnderAnOpenGateIsUnclassified(t *testin
 	store := projectionStore{
 		issues: []record.Issue{root, member},
 		gates:  map[string]map[record.DesignStep]record.DesignGate{"LEGION-200": openGate("LEGION-200", projectedAt.Add(-time.Hour))},
+		mirror: []record.DispatchIssueRow{eligibleRow("LEGION-201", "todo")},
 	}
 
 	want := api.HeldIssue{Issue: "LEGION-201", Reason: record.HeldUnclassified}

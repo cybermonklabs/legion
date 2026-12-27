@@ -32,10 +32,11 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 
 	readingRoot := treeRoot("LEGION-100", "todo", phase.Done)
 	readingRoot.LingerUntil, readingRoot.MergeReadWaits = &opened, true
+	answered := []record.DispatchIssueRow{eligibleRow("LEGION-101", "todo")}
 	mergeRead := projectionStore{issues: []record.Issue{readingRoot,
-		treeMember("LEGION-101", "LEGION-100", "LEGION-100", "todo", phase.Admitted)}}
+		treeMember("LEGION-101", "LEGION-100", "LEGION-100", "todo", phase.Admitted)}, mirror: answered}
 	closedTree := projectionStore{issues: []record.Issue{treeRoot("LEGION-100", "done", phase.Done),
-		treeMember("LEGION-101", "LEGION-100", "LEGION-100", "todo", phase.Admitted)}}
+		treeMember("LEGION-101", "LEGION-100", "LEGION-100", "todo", phase.Admitted)}, mirror: answered}
 	expired := projectedAt.Add(-time.Hour)
 	parkedRoot := treeRoot("LEGION-100", "backlog", phase.Admitted)
 	parkedRoot.LingerUntil = &expired

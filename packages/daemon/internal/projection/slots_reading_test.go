@@ -62,6 +62,7 @@ func (f *slotsFixture) runs(tree string) {
 
 func (f *slotsFixture) add(issue record.Issue) {
 	f.store.issues = append(f.store.issues, issue)
+	f.mirrorRow(issue.Key)
 }
 
 func (f *slotsFixture) hold(issue record.Issue, admitted time.Time) {
@@ -417,7 +418,7 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 				f.add(slotsRoot("ACME-39", "todo", phase.Admitted, "s"))
 				f.order("ACME-30", "ACME-31", "ACME-32", "ACME-39", "ACME-37")
 			},
-			waiting: []string{"ACME-30", "ACME-37", "ACME-31", "ACME-39"},
+			waiting: []string{"ACME-30", "ACME-31", "ACME-39", "ACME-37"},
 			first:   "ACME-31",
 			below:   []string{"ACME-32"},
 		},
@@ -430,7 +431,7 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 				f.add(slotsChild("ACME-46", "ACME-45", "todo", phase.Admitted, "o"))
 				f.order("ACME-41", "ACME-46", "ACME-42", "ACME-45")
 			},
-			waiting: []string{"ACME-45", "ACME-41", "ACME-46"},
+			waiting: []string{"ACME-41", "ACME-46", "ACME-45"},
 			first:   "ACME-41",
 			below:   []string{"ACME-42", "ACME-45"},
 		},
@@ -483,7 +484,7 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 			tc.build(f)
 			state := f.project(t)
 			if !reflect.DeepEqual(state.Admission.Waiting, tc.waiting) {
-				t.Fatalf("fixture: admission.waiting = %v, want %v (admission.blocked %v)",
+				t.Fatalf("fixture: admission.waiting = %v, want %v, the whole line in Dispatch's committed order (R58) (admission.blocked %v)",
 					state.Admission.Waiting, tc.waiting, state.Admission.Blocked)
 			}
 			want := &record.BelowFirstWaiting{Count: len(tc.below), First: tc.first}
