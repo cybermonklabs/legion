@@ -134,6 +134,7 @@ nogo(
 nogo_config(
     name = "nogo_settings",
     envoy = CODE_RULES,
+    visibility = ["//bazel/go/internal/nogofilter:__pkg__"],
 )
 
 go_vet_suite_test(

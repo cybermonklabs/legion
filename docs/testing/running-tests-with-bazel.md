@@ -53,6 +53,13 @@ The daemon's PostgreSQL gate census and its tree-barrier census also run as per-
 Each receipt names its analyzer and the packages whose validations it requires (`bazel/go/nogo_receipt.bzl`).
 A `go_control_run_test` keeps `nogo` validation for the packages it rebuilds with its patch, and uses the ordinary build's checker for it: `bazel/go/unpatched.bzl` keeps the patch out of the checker.
 Such a control that patches the checker, or a package the checker is built from, would still run the unpatched checker, so decide what that control must prove before you add it.
+
+Under `--config=ci`, a package's `nogo` steps (`RunNogo` and `ValidateNogo`) leave the configuration directory out of their paths, so controls that read the same files share one result.
+`.bazelrc` keeps every other step out of this: a compile whose paths changed would lose its cached result.
+`RunNogo` of a cgo package keeps its paths too, with its full analysis (`patches/rules_go-nogo-cgo-unmapped.patch`).
+The compile writes the raw source's own path into the files it generates, and an analyzer opens the source at that path.
+Envoy's code rules also report in the copy of a source that a `go_control_run_test` patches (`bazel/go/nogo_config.bzl`).
+A `go_control_test` compiles its copy without `nogo`.
 An uncached test run does not recompile Go packages to read their type information.
 The supplemental vet tests, such as `//packages/envoy:go_vet_linux` and `//packages/envoy:code_rules_vet`, fail on findings from the package builds for their platform and build tags.
 `//packages/envoy:code_rules_vet_tag_sets` checks that the configured tag sets cover the Linux builds reported by `bazel/go/go_build_tags.py`.
