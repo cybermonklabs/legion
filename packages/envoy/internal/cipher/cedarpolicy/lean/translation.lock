@@ -4,7 +4,7 @@
 [source]
 repository = "cybermonklabs/legion"
 # Provenance. The digests below identify the source.
-commit = "3ca160eb83f6341b9de64fbd5319e0f30cbb84bb"
+commit = "027c7525bd5fc155f9f9a52715e55454f65f41c0"
 module = "packages/envoy"
 package = "packages/envoy/internal/cipher/cedarpolicy"
 importpath = "github.com/sjawhar/envoy/internal/cipher/cedarpolicy"
@@ -14,13 +14,13 @@ importpath = "github.com/sjawhar/envoy/internal/cipher/cedarpolicy"
 "annotations.go" = "acb2938cc61087d9f850419a6459f0c0b55214b404550dd2d927eb7dfa4ff959"
 "decide.go" = "5c90d61afa71817f0300bc3aab93b39366f0326fa6d827a43487cc3fc36f4070"
 "doc.go" = "0517cba001753c539a40877c27619d28e240e4bdbb80779754fbd45dd73293fc"
-"entities.go" = "b2440698eea8fe67945cda89fef8adcefff66d8542c916364cb7490409bac728"
-"label.go" = "82c036bba3c131a492489e83b9d7f740f8577f1e0fd9a63f3414e0d4b951e117"
+"entities.go" = "60e28fe5572440909e9a217f9bcd5e22b2d176933953be0e1ad167979c5ee51a"
+"label.go" = "75511539aa46ffd7c0b16abf05ce112f73cf83d028baaee18007cf0d8d8e720c"
 "parse.go" = "bc798e42b7f3c1d27e9ca2907a3a7ecfe819d8300985b7244fc03eb0a3d8644d"
 "principalclasses.go" = "b8646ce0096c7a69bcb2a259223495fa6e91dce734952eef244eca360aa1f20a"
 "schema.cedarschema" = "576d85e8eb61897a5a98252f18283eb1acf1f1903ea3c51fbc8295e939be0740"
 "schema.go" = "20610034542c806ac90dd9246979f63cd31541d6af0d2c5024afdb1236e288bd"
-"snapshot.go" = "027bba13c0d24c789d9692f3f838d3e6879f6a027a28434f53dcca155db1c8cd"
+"snapshot.go" = "0bdad6871ef3c5639e077df8c8a3743bd4a14650f3470e25bbf638a5447bddfb"
 
 [inputs.cedar_go]
 module = "github.com/cedar-policy/cedar-go"
@@ -161,7 +161,7 @@ translate = ["Err*"]
 translate_types = true
 imports = ["errors", "encoding/json", "encoding/json/jsontext"]
 adds = "policyrev-imports.go.txt"
-adds_sha256 = "2ded05f52272fc2c9a677a80800eb43b9126d7e24651b2b762319b0e91b14e13"
+adds_sha256 = "0953de2e9a8c5fd326fb9bc5fe779a332ef7d81645d3789650f399ebb33ae9dd"
 
 [generators.packages.envoy."./internal/cipher/policy"]
 module = "github.com/sjawhar/envoy"
@@ -200,9 +200,9 @@ models = ["internal/gomodel", "internal/reflectcore"]
 "github.com/cedar-policy/cedar-go/x/exp/ast" = ["fmt", "github.com/cedar-policy/cedar-go/internal/consts", "net/netip", "slices", "time"]
 "github.com/cedar-policy/cedar-go/x/exp/schema/resolved" = ["fmt", "github.com/cedar-policy/cedar-go/x/exp/schema/ast", "strings"]
 "github.com/cedar-policy/cedar-go/x/exp/schema/validate" = ["cmp", "errors", "fmt", "github.com/cedar-policy/cedar-go/internal/parser", "github.com/cedar-policy/cedar-go/internal/rust", "github.com/cedar-policy/cedar-go/x/exp/schema/resolved", "slices", "strings"]
-"github.com/sjawhar/envoy/internal/cipher/cedarpolicy" = ["bytes", "embed", "encoding/json", "github.com/cedar-policy/cedar-go/x/exp/schema", "github.com/cedar-policy/cedar-go/x/exp/schema/ast", "iter", "maps", "math", "strconv", "strings", "unicode/utf8"]
+"github.com/sjawhar/envoy/internal/cipher/cedarpolicy" = ["bytes", "embed", "encoding/json", "github.com/cedar-policy/cedar-go/ast", "github.com/cedar-policy/cedar-go/x/exp/schema", "github.com/cedar-policy/cedar-go/x/exp/schema/ast", "iter", "maps", "math", "strconv", "strings", "unicode/utf8"]
 "github.com/sjawhar/envoy/internal/cipher/policy" = ["bytes", "cmp", "context", "crypto/sha256", "encoding/hex", "encoding/json", "encoding/json/jsontext", "encoding/json/v2", "errors", "fmt", "github.com/sjawhar/envoy/clock", "github.com/sjawhar/envoy/internal/cipher/githubname", "github.com/sjawhar/envoy/internal/cipher/oauthwire", "github.com/sjawhar/envoy/internal/cipher/policyrev", "github.com/sjawhar/envoy/internal/cipher/proxyrules", "github.com/sjawhar/envoy/internal/cipher/record", "github.com/sjawhar/envoy/internal/cipher/rulehost", "github.com/sjawhar/envoy/internal/cipher/secrets", "github.com/sjawhar/envoy/internal/cipher/secretstore", "github.com/sjawhar/envoy/internal/contracts", "github.com/sjawhar/envoy/internal/metrics", "io", "log/slog", "maps", "math", "reflect", "regexp", "slices", "strconv", "strings", "sync", "sync/atomic", "time", "unicode/utf8"]
-"github.com/sjawhar/envoy/internal/cipher/policyrev" = ["strconv", "time"]
+"github.com/sjawhar/envoy/internal/cipher/policyrev" = ["bytes", "fmt", "github.com/sjawhar/envoy/internal/cipher/proxyrules", "reflect", "slices", "strconv", "strings", "time"]
 "github.com/sjawhar/envoy/internal/cipher/record" = ["context", "crypto/ecdsa", "crypto/sha256", "encoding/hex", "encoding/json", "errors", "fmt", "github.com/go-jose/go-jose/v4", "github.com/google/uuid", "github.com/sjawhar/envoy/internal/cipher/githubname", "github.com/sjawhar/envoy/internal/cipher/jws", "github.com/sjawhar/envoy/internal/cipher/oauthwire", "github.com/sjawhar/envoy/internal/cipher/proof", "github.com/sjawhar/envoy/internal/contracts", "github.com/sjawhar/envoy/internal/fold", "math", "net/url", "regexp", "slices", "strconv", "strings", "time", "unicode", "unicode/utf8"]
 "internal/abi" = ["internal/goarch"]
 "internal/bytealg" = ["internal/cpu"]
@@ -363,15 +363,15 @@ sha256 = "62e75e909fb875f88ee9ab1f41d7176a3d3725b68bd7026cbe856b6d5d50016c"
 sorry = 0
 
 [generated."Perennial/Code/github_com/sjawhar/envoy/internal/cipher/cedarpolicy.lean"]
-sha256 = "3a29146a3351f1f033e9ff2779985ab77f95ded50d372e34c107e29f4e18215f"
+sha256 = "19a3cef378c58d57d07ec1bd0659a14eeb9f77a0f6adbd2c1d5875192cc199ce"
 sorry = 0
 
 [generated."Perennial/Code/github_com/sjawhar/envoy/internal/cipher/policy.lean"]
-sha256 = "aa650adeda730cbbe77cafaf8a61695d1b09bb8590daf359e47a98bb1e7c5c49"
+sha256 = "ae15b60b043bec4171872f8ebe89ca1eb5e60a22d037595efd51f12222ddb6ed"
 sorry = 0
 
 [generated."Perennial/Code/github_com/sjawhar/envoy/internal/cipher/policyrev.lean"]
-sha256 = "e196ddbb30058233c962c94b710d538672fe6cb794520e1493ac4246298c2539"
+sha256 = "8b53a484f7cdeceaa92f0df474be357e75c94b217aff84f3ccf0d9584d3d2146"
 sorry = 0
 
 [generated."Perennial/Code/github_com/sjawhar/envoy/internal/cipher/record.lean"]
@@ -443,7 +443,7 @@ sha256 = "dbd0acda5ffad1ea6b9c4bda52e34e5faa3fa6146a191e0fc692fa9a0d1866f0"
 sorry = 4
 
 [generated."Perennial/GeneratedProof/github_com/sjawhar/envoy/internal/cipher/cedarpolicy.lean"]
-sha256 = "b1d96ec7d6737dd93062b2be5cc8033fc01fbac4ec84ecc65219fa00c4ea59ef"
+sha256 = "dbee62a4ef1281cd229ab2dc80c232e7f526a5318713bdb372eaaafe2ffffa6b"
 sorry = 0
 
 [generated."Perennial/GeneratedProof/github_com/sjawhar/envoy/internal/cipher/policy.lean"]
@@ -451,7 +451,7 @@ sha256 = "be24bc162404bb1108bf0bc30cc670c7cdf173a07e541e45d12407cad1d5bba7"
 sorry = 36
 
 [generated."Perennial/GeneratedProof/github_com/sjawhar/envoy/internal/cipher/policyrev.lean"]
-sha256 = "21cb343880194dbe8f6375264103d7f149377e165e8424727e8c8bfa36b079c0"
+sha256 = "827bad35759f8a6aec9cde47242c53d4ef9389d22875a532cb80302bc7bbef00"
 sorry = 4
 
 [generated."Perennial/GeneratedProof/github_com/sjawhar/envoy/internal/cipher/record.lean"]

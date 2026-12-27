@@ -174,13 +174,13 @@ noncomputable def credLoopInv (c_ptr cl row_ptr revision_ptr res0 res1 res2 : Lo
           q.Attributes'.Kind' = go!"github-app" ∧ k = credKey q.Name'))⌝)
 
 /--
-The credential loop of `compile` (`snapshot.go:44-52`) over rows whose names are not empty and
+The credential loop of `compile` (`snapshot.go:45-53`) over rows whose names are not empty and
 are distinct, and whose names and keys the starting maps do not already hold.
 
 **Those four are conditions on the input, not facts about the Go.** This theorem says nothing about the rows
 they leave out. An empty name returns
-`fmt.Errorf("revision %d: invalid or duplicate credential name %q", …)` at `snapshot.go:46`, and
-a repeated name is found in `credentials` by the lookup at `:45` and returns the same error.
+`fmt.Errorf("revision %d: invalid or duplicate credential name %q", …)` at `snapshot.go:47`, and
+a repeated name is found in `credentials` by the lookup at `:46` and returns the same error.
 `wp_credential_loop` in `Proof/ErrorfRows.lean` is for every list of rows.
 -/
 theorem wp_credential_loop_distinctNonEmptyNames

@@ -14,19 +14,19 @@ namespace Perennial.CipherBridge
 section keys
 variable [GooseExts] [GoGlobalContext]
 
-/-- The view key a credential row makes (`snapshot.go:50`), with `wp_uid`'s entity. -/
+/-- The view key a credential row makes (`snapshot.go:51`), with `wp_uid`'s entity. -/
 def credKey (name : GoString) : GoResourceKey :=
   ⟨github_com.cedar_policy.cedar_go.types.EntityUID.mk go!"Action" go!"use",
     github_com.cedar_policy.cedar_go.types.EntityUID.mk go!"Credential" name⟩
 
-/-- The view key a profile row makes (`snapshot.go:66`): the action is `use` or
+/-- The view key a profile row makes (`snapshot.go:67`): the action is `use` or
 `app-operation`. -/
 def profKey (action name : GoString) : GoResourceKey :=
   ⟨github_com.cedar_policy.cedar_go.types.EntityUID.mk go!"Action" action,
     github_com.cedar_policy.cedar_go.types.EntityUID.mk go!"Profile" name⟩
 
 /-- Two credential rows make one key only if they have one name. With the duplicate-name check
-at `snapshot.go:45`, this is what makes each key of the credential loop written at most once. -/
+at `snapshot.go:46`, this is what makes each key of the credential loop written at most once. -/
 theorem credKey_inj {n₁ n₂ : GoString} (h : credKey n₁ = credKey n₂) : n₁ = n₂ := by
   unfold credKey at h
   injection h with _ h₂

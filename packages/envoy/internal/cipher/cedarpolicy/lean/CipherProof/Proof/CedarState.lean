@@ -98,9 +98,12 @@ abbrev cedarGoEvalState : IProp GF :=
     holds GoInterface github_com.cedar_policy.cedar_go.«internal».eval.errIgnore ∗
     holds GoInterface github_com.cedar_policy.cedar_go.«internal».eval.ErrType)
 
-/-- `policyrev` has four error values. -/
+/-- `policyrev` has seven error values. -/
 abbrev policyrevState : IProp GF :=
-  iprop(holds GoInterface github_com.sjawhar.envoy.«internal».cipher.policyrev.ErrHeadMoved ∗
+  iprop(holds GoInterface github_com.sjawhar.envoy.«internal».cipher.policyrev.ErrKindMissing ∗
+    holds GoInterface github_com.sjawhar.envoy.«internal».cipher.policyrev.ErrKindAmbiguous ∗
+    holds GoInterface github_com.sjawhar.envoy.«internal».cipher.policyrev.ErrKindInvalid ∗
+    holds GoInterface github_com.sjawhar.envoy.«internal».cipher.policyrev.ErrHeadMoved ∗
     holds GoInterface github_com.sjawhar.envoy.«internal».cipher.policyrev.ErrConfiguration ∗
     holds GoInterface github_com.sjawhar.envoy.«internal».cipher.policyrev.ErrIncomplete ∗
     holds GoInterface github_com.sjawhar.envoy.«internal».cipher.policyrev.ErrActivationWaiting)

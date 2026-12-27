@@ -1,6 +1,6 @@
 /-
 One pass of the loop of `compile` over a revision's policies, for a row whose id an earlier row has: the
-error return at `snapshot.go:79`. `compile` reaches it before it parses the row, so nothing is assumed of
+error return at `snapshot.go:80`. `compile` reaches it before it parses the row, so nothing is assumed of
 `ParsePolicy`.
 -/
 module

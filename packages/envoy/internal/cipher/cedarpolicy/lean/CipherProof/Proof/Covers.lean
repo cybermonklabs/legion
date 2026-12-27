@@ -1,5 +1,5 @@
 /-
-`scopeCovers` (`snapshot.go:294-310`), which says whether a policy's scope covers an entity, for each kind of
+`scopeCovers` (`snapshot.go:311-327`), which says whether a policy's scope covers an entity, for each kind of
 scope, and Go's `slices.Contains` at entities, which it calls.
 -/
 module
@@ -167,7 +167,7 @@ def ScopeCoversTyped (g : GoInterface) : Prop :=
   (∀ v : val, g = interface.mkOk ScopeTypeIsIn.ty v → ∃ x : ScopeTypeIsIn, v = #x)
 
 /--
-What `scopeCovers` answers (`snapshot.go:294-310`), by the scope's dynamic type: `all` covers
+What `scopeCovers` answers (`snapshot.go:311-327`), by the scope's dynamic type: `all` covers
 everything, `==` the one entity, `in` the entity or the parent, `in [...]` membership of the
 list the scope's slice holds, `is` the type, `is … in` both, and anything else nothing.
 -/

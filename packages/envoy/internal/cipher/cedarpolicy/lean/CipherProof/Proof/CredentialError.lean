@@ -34,7 +34,7 @@ def ErrorfIsError (format : GoString) (xs : List GoInterface) : Prop :=
 
 /--
 The row the credential loop refuses: its name is empty, or a row already seen has it. The body
-takes the early return at `snapshot.go:46`, writes `compile`'s three result cells and returns.
+takes the early return at `snapshot.go:47`, writes `compile`'s three result cells and returns.
 
 Neither map is touched, so the loop's invariant survives this row — what does not survive is the
 loop, which ends here.

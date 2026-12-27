@@ -1,5 +1,5 @@
 /-
-The closure `add` of `addBounds` and the bodies of its two loops (`snapshot.go:267-291`), quoted from the translated
+The closure `add` of `addBounds` and the bodies of its two loops (`snapshot.go:284-308`), quoted from the translated
 text, with each local that they capture as a parameter. `Controls/AddBoundsBodyInAddBounds.lean` finds each of them
 in the translated `addBounds` once, and none of the altered copies that are defined beside them.
 -/
@@ -19,7 +19,7 @@ open github_com.sjawhar.envoy.«internal».cipher.policyrev
 section quote
 variable [GooseExts] [GoGlobalContext]
 
-/-- The closure `add` of `(*Compiled).addBounds` (`snapshot.go:267-274`), over the two cells
+/-- The closure `add` of `(*Compiled).addBounds` (`snapshot.go:284-291`), over the two cells
 it captures: the `limits` map it writes and the `b` the caller passed. It reads the entry
 at `id` (the zero `bounds` where there is none, which is what `map.lookup1` answers), takes
 the maximum of each number and the `or` of `uncapped`, and writes the entry back. The three
@@ -45,7 +45,7 @@ def addClosureExprOf (judgeField grantField uncappedField : GoString) (limits b 
   (App (Val (GoInstruction (GoStore bounds.ty))) (Pair (Var "current") (Var "$r0")))))))))
   (Val #())))
 
-/-- The body of the loop over `c.credentials` (`snapshot.go:280-285`): the key names an entity,
+/-- The body of the loop over `c.credentials` (`snapshot.go:297-302`): the key names an entity,
 the resource scope is asked about it, and `add` is called when the scope covers it. The
 entity type and the scope's third argument are parameters, for the controls. -/
 def credBoundsBodyOf (ety : GoString) (parentArg : Expr) (scope name add : Expr) : Expr :=
@@ -71,7 +71,7 @@ def credBoundsBodyOf (ety : GoString) (parentArg : Expr) (scope name add : Expr)
   (App (Val doExecute)
   (App (Val (GoInstruction (GoStore go.string))) (Pair name (Var "$key")))))))
 
-/-- The body of the loop over `c.profiles` (`snapshot.go:286-291`): the same, and it also
+/-- The body of the loop over `c.profiles` (`snapshot.go:303-308`): the same, and it also
 stores the row, whose credential the real parent argument names. -/
 def profBoundsBodyOf (ety : GoString) (parentArg : Expr) (scope name p add : Expr) : Expr :=
   (Lam "$key"

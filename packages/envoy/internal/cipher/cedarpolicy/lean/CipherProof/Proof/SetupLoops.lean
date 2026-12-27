@@ -1,5 +1,5 @@
 /-
-The two loops that fill a new `Compiled` with a revision's credentials and profiles (`snapshot.go:44-68`),
+The two loops that fill a new `Compiled` with a revision's credentials and profiles (`snapshot.go:45-69`),
 about Go's own `fmt.Errorf`, and the fact that lets the second follow the first.
 -/
 module

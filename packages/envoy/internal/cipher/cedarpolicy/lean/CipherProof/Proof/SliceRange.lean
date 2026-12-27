@@ -40,7 +40,7 @@ def sliceStepPost (sl : GoSlice) (dq : DFrac) (vs : List V) (P : IProp GF) (Φ :
 /--
 Ranging over a slice. The rule holds the slice across the whole loop, at any fraction, so the
 body cannot write to it: this is a read-only range, which is what `compile`'s row loop does
-(`snapshot.go:76`, `for _, row := range rows.Policies`, which writes nothing through `row`).
+(`snapshot.go:77`, `for _, row := range rows.Policies`, which writes nothing through `row`).
 
 The body's step is a Lean-level hypothesis rather than a persistent Iris one, so its two side
 conditions are ordinary arguments, and the index it is given is the Go `int` the loop holds, not

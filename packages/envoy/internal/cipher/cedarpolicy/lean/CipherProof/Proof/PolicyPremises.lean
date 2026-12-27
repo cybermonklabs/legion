@@ -1,5 +1,5 @@
 /-
-What the loop over the policies (`snapshot.go:76-114`) assumes of `ParsePolicy`, and the facts that carry
+What the loop over the policies (`snapshot.go:77-115`) assumes of `ParsePolicy`, and the facts that carry
 the loop's result from one row to the next when the parser chooses a new pointer for each policy.
 
 `compile` stores the pointer that `ParsePolicy` returns, and `CompileRetainsExactly` speaks of stored

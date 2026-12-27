@@ -1,5 +1,5 @@
 /-
-`compile` itself, from its first line (`snapshot.go:36`), for a revision whose credentials or profiles it
+`compile` itself, from its first line (`snapshot.go:37`), for a revision whose credentials or profiles it
 refuses: it returns nil, nil and an error. It gets there before the loop over the policies, so nothing is
 assumed of `ParsePolicy`.
 -/

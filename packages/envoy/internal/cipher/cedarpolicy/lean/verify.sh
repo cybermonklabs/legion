@@ -193,7 +193,7 @@ phase build-proofs bash -c 'cd "$1" && lake build CipherProof.Proof.Subset Ciphe
   CipherProof.Proof.PolicyRow CipherProof.Proof.PolicyDuplicate CipherProof.Proof.Covers CipherProof.Proof.AddBoundsLoops \
   CipherProof.Controls.ProfileRow CipherProof.Controls.SliceRange CipherProof.Controls.ViewBodyInCompile \
   CipherProof.Controls.CredentialBodyInCompile CipherProof.Controls.ProfileBodyInCompile \
-  CipherProof.Controls.PolicyBodyInCompile CipherProof.Controls.AddBoundsBodyInAddBounds' _ "$P"
+  CipherProof.Controls.PolicyBodyInCompile CipherProof.Controls.AddBoundsBodyInAddBounds CipherProof.Controls.Decide' _ "$P"
 wrote built-proof "$P/.lake/build/lib/lean/CipherProof/Proof/RowViews.olean"
 
 phase check-consumed python3 "$P/translation-check.py" consumed --project "$P" --module "$MOD"

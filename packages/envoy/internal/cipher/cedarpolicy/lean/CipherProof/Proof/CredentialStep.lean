@@ -38,7 +38,7 @@ instance typeRepr_policyID :
 One iteration of the credential loop, for a row whose kind is not `github-app`: the row goes
 into `credentials` and no view is made.
 
-The row's name is not empty and is not already a key, so the early return at `snapshot.go:45`
+The row's name is not empty and is not already a key, so the early return at `snapshot.go:46`
 is not taken. `Proof/CredentialError.lean` is about that branch, and those two hypotheses keep it out of this
 theorem.
 
@@ -87,7 +87,7 @@ The same iteration for a row whose kind **is** `github-app`: the row goes into `
 and a fresh, empty view is made for `Action::"use"` on `Credential::name`.
 
 The two conditions are the same as above and for the same reason: the name is not empty and is
-not already a key, so the early return at `snapshot.go:45` is not taken, and nothing here needs
+not already a key, so the early return at `snapshot.go:46` is not taken, and nothing here needs
 a spec for `fmt.Errorf`. A repeated name is not covered by this theorem.
 
 The new view's address is existential: `make` gives a fresh one, and `credKey_inj` is what says

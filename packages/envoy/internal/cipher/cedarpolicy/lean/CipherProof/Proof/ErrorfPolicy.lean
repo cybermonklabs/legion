@@ -1,5 +1,5 @@
 /-
-The error that `compile` makes when a policy row's effect is not its text's (`snapshot.go:86`).
+The error that `compile` makes when a policy row's effect is not its text's (`snapshot.go:87`).
 -/
 module
 

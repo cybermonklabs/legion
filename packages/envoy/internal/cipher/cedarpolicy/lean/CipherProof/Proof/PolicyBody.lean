@@ -18,7 +18,7 @@ section quote
 variable [GooseExts] [GoGlobalContext]
 
 /--
-The body of the policy loop (`snapshot.go:76-114`), as it stands in the translated `compile.impl`, over the
+The body of the policy loop (`snapshot.go:77-115`), as it stands in the translated `compile.impl`, over the
 locals it captures: the compiled value `c`, the loop's row cell `row`, the revision, the map `limits`, the
 closure `rememberGroup`, and `compile`'s three result cells, which only the four early returns write.
 `storeField` is the map of `c` that the policy is stored in.

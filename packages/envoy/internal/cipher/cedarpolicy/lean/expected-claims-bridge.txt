@@ -109,6 +109,7 @@ Perennial.CipherBridge.rowViews_step_notApp
 Perennial.CipherBridge.credNames_step_ofRow
 Perennial.CipherBridge.credView_fresh_ofRow
 CipherProof.Controls.profileRow_underlying
+CipherProof.Controls.profileRow_not_seven
 CipherProof.Controls.profileRow_eta
 
 # Go 1.27.3's own fmt.Errorf and the printer it runs, over its own strconv, on the formats of fmt.Fits.
@@ -171,3 +172,15 @@ Perennial.CipherBridge.wp_time_dateToAbsDays
 Perennial.CipherBridge.wp_time_get_utc
 Perennial.CipherBridge.wp_time_lookup_utc
 Perennial.CipherBridge.wp_time_Date_utc
+
+# Statements/Decide.lean states four obligations about the decision and none is proved. These are their controls: each
+# can hold, and each is false of a decision with the fault that it is there to refuse.
+CipherProof.Controls.secondQuery_can_hold
+CipherProof.Controls.secondQuery_refuses_a_grant
+CipherProof.Controls.snapshot_can_hold
+CipherProof.Controls.snapshot_refuses_a_write
+CipherProof.Controls.tier_can_hold
+CipherProof.Controls.tier_refuses_a_shared_one
+CipherProof.Controls.tier_refuses_the_credentials
+CipherProof.Controls.groups_can_hold
+CipherProof.Controls.groups_refuses_no_reader_as_none

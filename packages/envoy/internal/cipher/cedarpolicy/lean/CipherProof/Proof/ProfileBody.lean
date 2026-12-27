@@ -20,7 +20,7 @@ section quote
 variable [GooseExts] [GoGlobalContext]
 
 /--
-The body of the profile loop (`snapshot.go:53-68`), as it stands in the translated
+The body of the profile loop (`snapshot.go:54-69`), as it stands in the translated
 `compile.impl`, over the locals it captures: the compiled value `c`, the loop's row cell `row`,
 the revision, and `compile`'s three result cells, which only the two early returns write.
 

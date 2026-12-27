@@ -21,7 +21,7 @@ section quote
 variable [GooseExts] [GoGlobalContext]
 
 /--
-The body of the credential loop (`snapshot.go:44-52`), as it stands in the translated
+The body of the credential loop (`snapshot.go:45-53`), as it stands in the translated
 `compile.impl`, over the locals it captures: the compiled value `c`, the loop's row cell `row`,
 the revision `revision`, and `compile`'s own three result cells, which only the early return
 writes.

@@ -70,9 +70,9 @@ run with one recorded line removed must fail.
 
 `translation-mutation-control.sh` asks whether a one-token change to this package's Go reaches the
 translation at all: a proof over a translation that cannot see the change would be worth nothing.
-It takes as its input the Go of commit `3ca160eb83f6341b9de64fbd5319e0f30cbb84bb`, which
-`translation.lock` records and which is not this branch's head. Measured on 2026-12-26, with Goose
-at the pinned Perennial revision:
+It takes as its input the Go of a commit that the runner stages. Measured on 2026-12-26 on `3ca160eb83f`,
+where `scopeCanMatch` and `compile` have the text they have at the commit `translation.lock` records, with
+Goose at the pinned Perennial revision:
 
 | Edit | Translation |
 | --- | --- |
@@ -111,14 +111,15 @@ Four things in the lock change what a generator would do by itself.
 - `embeds` names a variable that `//go:embed` fills. Goose has no model of the directive: it gives
   the variable no value and says nothing. The checker writes the file's bytes into a Go declaration
   that only the translation reads. That the built program holds the same bytes is not checked here.
-- `adds` names a Go file that only the translation reads as part of a package. `ProfileRow` has two
+- `adds` names a Go file that only the translation reads as part of a package. `ProfileRow` has three
   `json.RawMessage` fields, which in Go 1.27.3 is an alias of `jsontext.Value`, and Goose translates a
   struct only when its package's own source imports the package of every type its fields name. So
   `policyrev-imports.go.txt` imports `encoding/json/jsontext`. The checker refuses the file if it
   declares anything, or imports a package that `policyrev` does not depend on without it. The file comes
   first in the package, so that the translation initialises `errors`, `jsontext` and `encoding/json` in
   the order the program does. A `cipherd` built by `go build` with the file in place was, byte for byte,
-  the one built without it (measured on 2026-12-27; `verify.sh` does not build the program).
+  the one built without it (measured on 2026-12-27 on the Go of `3ca160eb83f`; `verify.sh` does not build
+  the program).
 - `perennial-time.patch` gives Perennial's `time` a body for `Date`, which cedar-go calls in an
   initialiser, and proves that `UTC` is not nil.
 - `goose-untyped-float.patch` changes one line of Goose, so that it folds `807*1e6` as it folds other
@@ -236,6 +237,11 @@ that is missing, listed twice or not a theorem answers unknown rather than passi
   for the loop over the policies. The gate checks that some function meets it, so that a theorem under it is
   not empty, and that function is not a parser. That cedar-go's parser meets it is not proved. Goose does
   not translate seven functions that `ParsePolicy` can reach, in cedar-go and in Go's `regexp`.
+- **How the decision reads what `compile` makes.** `CipherProof/Statements/Decide.lean` states four obligations
+  and none is proved: the second evaluation after a denial reaches the reason and nothing else, and does not
+  write the snapshot; a profile's own tier is on the profile's entity alone; and a group that could not be read,
+  with no reader at all as well, is stale and never empty. `Decide`, `entities` and `memberships` are not in the
+  translation yet. The gate checks only that each obligation can hold and refuses the fault it is there for.
 - That every package `compile` reaches is initialised. The initialisers of `fmt` and of cedar-go's
   `internal`, `types` and `x/exp/ast` are proved with no premise about another package
   (`CipherProof/Proof/Initialised.lean`). The facts that `CipherProof/Proof/Bridge.lean` gives for

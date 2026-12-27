@@ -1,5 +1,5 @@
 /-
-One pass of the loop of `compile` over a revision's profiles (`snapshot.go:53-68`), in its four cases: the
+One pass of the loop of `compile` over a revision's profiles (`snapshot.go:54-69`), in its four cases: the
 name is empty or taken, the credential is missing, the row is kept, and the row is kept and gets a view.
 `herr` is a premise about `fmt.Errorf`, which `Proof/ErrorfRows.lean` proves.
 -/
@@ -25,14 +25,14 @@ variable [sem : go.Semantics]
 variable [package_sem : github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.Assumptions]
 variable [cedar_sem : github_com.cedar_policy.cedar_go.Assumptions]
 
-/-- The action a profile row's view is keyed by (`snapshot.go:62-65`): `app-operation` when the
+/-- The action a profile row's view is keyed by (`snapshot.go:63-66`): `app-operation` when the
 row binds an app, `use` when it does not. -/
 def profAction (row : ProfileRow) : GoString :=
   if row.BindingAppID' = go!"" then go!"use" else go!"app-operation"
 
 /--
-The profile row refused by the first test (`snapshot.go:54`): its name is empty, or `profiles`
-already holds it. The body returns the error of `:55`, and neither map is written.
+The profile row refused by the first test (`snapshot.go:55`): its name is empty, or `profiles`
+already holds it. The body returns the error of `:56`, and neither map is written.
 -/
 theorem wp_profile_body_error_name
     (c_ptr cl row_ptr revision_ptr res0 res1 res2 : Loc)
@@ -93,8 +93,8 @@ theorem wp_profile_body_error_name
       · exact Hif (by simp [h])
 
 /--
-The profile row whose credential is not in `credentials` (`snapshot.go:57`): the body returns
-the error of `:58`. The name passed the first test, so neither map is written here either.
+The profile row whose credential is not in `credentials` (`snapshot.go:58`): the body returns
+the error of `:59`. The name passed the first test, so neither map is written here either.
 -/
 theorem wp_profile_body_error_noCredential
     (c_ptr cl row_ptr revision_ptr res0 res1 res2 : Loc)

@@ -214,7 +214,8 @@ def main() -> int:
     shutil.copytree(args.module, later, ignore=lambda d, _: [package.name] if Path(d) == args.module / package.parent else [])
     shutil.copytree(args.later, later / package)
     arm("later-commit", 1, ["DIFFERS source rows.go: present and not recorded", "DIFFERS source entities.go: recorded",
-                            "DIFFERS source schema.cedarschema: recorded", "DIFFERS source schema.go: recorded"], module=later)
+                            "DIFFERS source label.go: recorded", "DIFFERS source schema.cedarschema: recorded",
+                            "DIFFERS source schema.go: recorded", "DIFFERS source snapshot.go: recorded"], module=later)
 
     # A copy of the resolved module. The cache it sits in is the one the check reads, so these two
     # arms move the directory the build would compile, not a lookalike beside it.

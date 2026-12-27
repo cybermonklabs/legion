@@ -1,5 +1,5 @@
 /-
-The two loops of `addBounds` (`snapshot.go:280-291`): what each leaves in the map of limits, for every map of rows and
+The two loops of `addBounds` (`snapshot.go:297-308`): what each leaves in the map of limits, for every map of rows and
 in no order. What the closure `add` does is a premise here, `AddAnswers`. `addBounds` itself is not proved.
 -/
 module
@@ -27,7 +27,7 @@ variable [types_sem : github_com.cedar_policy.cedar_go.types.Assumptions]
 variable [ast_sem : github_com.cedar_policy.cedar_go.x.exp.ast.Assumptions]
 variable [slices_sem : slices.Assumptions]
 
-/-- The bound a policy carries into `limits`, after `snapshot.go:266` has set `uncapped`. -/
+/-- The bound a policy carries into `limits`, after `snapshot.go:283` has set `uncapped`. -/
 def boundsAdded (b : bounds) : bounds :=
   { b with uncapped' := decide (b.judge' = W32 0) && decide (b.grant' = W64 0) }
 
@@ -59,11 +59,11 @@ def AddAnswers (fv : GoFunc) (limits_ptr b_ptr : Loc) (bv : bounds) : Prop :=
           (<[id := boundsMerge ((m !! id).getD (zero_val bounds)) bv]> m)) -∗ Φ #()) -∗
       WP (App (Val #fv) (Val #id)) {{ Φ }}
 
-/-- The entity a credential name makes (`snapshot.go:281`). -/
+/-- The entity a credential name makes (`snapshot.go:298`). -/
 @[reducible] def credUid (name : GoString) : GoEntityUID :=
   github_com.cedar_policy.cedar_go.types.EntityUID.mk go!"Credential" name
 
-/-- The entity a profile name makes (`snapshot.go:287`). -/
+/-- The entity a profile name makes (`snapshot.go:304`). -/
 @[reducible] def profUid (name : GoString) : GoEntityUID :=
   github_com.cedar_policy.cedar_go.types.EntityUID.mk go!"Profile" name
 
@@ -84,7 +84,7 @@ def credBoundsInv (limits_ptr b_ptr add_ptr scope_ptr name_ptr : Loc) (mref : Go
       BoundsAddedAt m₀ bv (CoveredBy credUid cover (fun k => k ∈ seen)) m⌝)
 
 /--
-The loop of `addBounds` over `c.credentials` (`snapshot.go:280-285`): a triple, with no
+The loop of `addBounds` over `c.credentials` (`snapshot.go:297-302`): a triple, with no
 continuation of the caller's inside the invariant, because the loop has one way out.
 
 It ends with `limits` merged at the id of every credential name whose answer from `scopeCovers`
@@ -268,7 +268,7 @@ def profBoundsInv (limits_ptr b_ptr add_ptr scope_ptr name_ptr p_ptr : Loc) (mre
       BoundsAddedAt m₀ bv (CoveredBy profUid cover (fun k => k ∈ seen)) m⌝)
 
 /--
-The loop of `addBounds` over `c.profiles` (`snapshot.go:286-291`), in the same form as the
+The loop of `addBounds` over `c.profiles` (`snapshot.go:303-308`), in the same form as the
 credential loop. The parent each row is asked with is the entity of its own credential, which is
 what lets a scope `in` a credential cover that credential's profiles.
 -/

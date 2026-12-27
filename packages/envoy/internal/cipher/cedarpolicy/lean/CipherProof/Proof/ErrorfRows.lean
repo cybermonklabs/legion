@@ -128,7 +128,7 @@ theorem errorf_wraps_second {format : GoString} (x : GoInterface) (a : fmt.Arg) 
   iapply wrapError_printable w text
   iexact msg
 
-/-- `compile`'s `fmt.Errorf("revision %d: %w", revision, err)` (`snapshot.go:83` and `:90`). -/
+/-- `compile`'s `fmt.Errorf("revision %d: %w", revision, err)` (`snapshot.go:84` and `:90`). -/
 theorem errorf_revision_wraps (rev : w64) (err : GoInterfaceOk) (sl : GoSlice) :
     {{ isPkgInit (PROP := IProp GF) pkg_id.fmt ∗ sl ↦* [interface.mkOk go.int64 #rev, interface.ok err] ∗
         PrintableError err }}

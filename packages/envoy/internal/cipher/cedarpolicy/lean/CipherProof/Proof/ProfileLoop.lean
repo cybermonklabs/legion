@@ -27,13 +27,13 @@ variable [package_sem : github_com.sjawhar.envoy.«internal».cipher.cedarpolicy
 variable [cedar_sem : github_com.cedar_policy.cedar_go.Assumptions]
 
 /-- A profile row makes a view: the credential it names is a GitHub App
-(`snapshot.go:61`). The credentials map is the loop's parameter, which it never writes. -/
+(`snapshot.go:62`). The credentials map is the loop's parameter, which it never writes. -/
 def profMakesView (creds : GMap GoString CredentialRow) (row : ProfileRow) : Prop :=
   ∃ cr : CredentialRow, creds !! row.Credential' = some cr ∧
     cr.Attributes'.Kind' = go!"github-app"
 
 /-- The row the profile loop refuses: an empty name, a name a row already seen has
-(`snapshot.go:54`), or a credential the revision does not hold (`:57`). -/
+(`snapshot.go:55`), or a credential the revision does not hold (`:58`). -/
 def profRowBad (creds : GMap GoString CredentialRow) (rows : List ProfileRow) (n : Nat)
     (row : ProfileRow) : Prop :=
   row.Name' = go!"" ∨ (∃ q ∈ rows.take n, q.Name' = row.Name') ∨
@@ -106,11 +106,11 @@ def profLoopInvAny (c_ptr cl row_ptr revision_ptr res0 res1 res2 : Loc) (cv : Co
       (sl ↦*{dq} rows : IProp GF) -∗ Φ (returnVal #())))
 
 /--
-The profile loop of `compile` (`snapshot.go:53-68`) over **any** list of rows.
+The profile loop of `compile` (`snapshot.go:54-69`) over **any** list of rows.
 
 Either every row is kept, and the loop falls out of its last iteration with `profPrefixOk` — no
 name empty, no name a row before it has, and every credential present — or the first row that
-fails one of those three tests takes an early return, at `:55` for a name and at `:58` for a
+fails one of those three tests takes an early return, at `:56` for a name and at `:59` for a
 missing credential, and the loop ends in `Φ (returnVal #())` through the continuation the
 invariant carries.
 

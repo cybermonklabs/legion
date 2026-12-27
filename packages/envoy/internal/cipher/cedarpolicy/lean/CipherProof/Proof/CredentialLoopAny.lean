@@ -21,7 +21,7 @@ section pure
 variable [GooseExts] [GooseSemantics] [GooseInterp] [GoGlobalContext]
 
 /-- The row the loop refuses: an empty name, or a name a row already seen has. These are the two
-tests of `snapshot.go:45`, read off the rows rather than off the map. -/
+tests of `snapshot.go:46`, read off the rows rather than off the map. -/
 def credRowBad (rows : List CredentialRow) (n : Nat) (row : CredentialRow) : Prop :=
   row.Name' = go!"" ∨ ∃ q ∈ rows.take n, q.Name' = row.Name'
 
@@ -73,11 +73,11 @@ def credLoopInvAny (c_ptr cl row_ptr revision_ptr res0 res1 res2 : Loc) (cv : Co
       (sl ↦*{dq} rows : IProp GF) -∗ Φ (returnVal #())))
 
 /--
-The credential loop of `compile` (`snapshot.go:44-52`) over **any** list of rows.
+The credential loop of `compile` (`snapshot.go:45-53`) over **any** list of rows.
 
 Either every row is kept, and the loop falls out of its last iteration with `credPrefixOk` — no
 name empty, and no name a row before it has — or the first row that fails one of those two tests
-takes the early return at `snapshot.go:46`, and the loop ends in `Φ (returnVal #())` through the
+takes the early return at `snapshot.go:47`, and the loop ends in `Φ (returnVal #())` through the
 continuation the invariant carries. The three conditions left are conditions on the maps the loop
 starts from and on `fmt.Errorf`, not on the rows.
 -/
