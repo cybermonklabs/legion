@@ -30,14 +30,20 @@ func (s *server) relayIntent(
 ) (model.IntentOutcome, error) {
 	ctx = store.OnRelayPool(ctx)
 	outcome, err := s.tryIntent(ctx, intent, turn, fence)
-	if err == nil || !isUndecodable(err) {
-		return outcome, err
-	}
-	if !intent.GivesUp() {
+	if isUndecodable(err) && !intent.GivesUp() {
 		now, clockErr := s.relayNow(ctx)
 		if clockErr != nil || now.Before(intent.CreatedAt.Add(model.IntentMaxRetryAge)) {
 			return outcome, errors.Join(err, clockErr)
 		}
+		intent.PastBound = true
+		ended := intent
+		if deref(ended.LastError) == "" {
+			ended.LastError = new(err.Error())
+		}
+		outcome, err = s.tryIntent(ctx, ended, turn, fence)
+	}
+	if err == nil || !intent.GivesUp() || !isUndecodable(err) {
+		return outcome, err
 	}
 	failure := err.Error()
 	if earlier := deref(intent.LastError); earlier != "" {
@@ -47,7 +53,7 @@ func (s *server) relayIntent(
 	if settleErr != nil || !outcome.Settled {
 		return model.IntentOutcome{}, errors.Join(err, settleErr)
 	}
-	slog.Error("dispatch: ended a delivery intent past its bound with no receipt, as its rows cannot be read",
+	slog.Error("dispatch: ended a delivery intent with no receipt, as its rows cannot be read",
 		"intent_id", intent.ID, "post_kind", intent.PostKind, "post_id", intent.PostID, "target", intent.Target,
 		"attempt", intent.Attempt, "error", err)
 	return outcome, nil
