@@ -515,11 +515,16 @@ func (q *commandQueue) beginPreparation(parent context.Context, m *manager, gene
 		}
 		m.mu.Lock()
 		_, answered := m.requests[stop.ID]
-		serving := m.child != nil && stop.Generation == m.child.generation
+		cancelStop := stop.Generation >= generation
+		if m.child != nil {
+			// With a live child, stop refuses every other generation.
+			// The preparing generation also has its own queued-start fence.
+			cancelStop = stop.Generation == m.child.generation || stop.Generation == generation
+		}
 		m.mu.Unlock()
 		// A reused ID either returns the recorded response or refuses
 		// different arguments. Neither case attempts a stop.
-		if !answered && (serving || stop.Generation >= generation) {
+		if !answered && cancelStop {
 			cancel()
 		}
 	}

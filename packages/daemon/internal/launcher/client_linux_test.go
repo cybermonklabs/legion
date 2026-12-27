@@ -42,6 +42,7 @@ func TestOnlyRelevantStopsCancelAPreparation(t *testing.T) {
 			{"reused id", 2, 2, true, false},
 			{"serving", 2, 2, false, true},
 			{"candidate", 2, 3, false, true},
+			{"unrelated future", 2, 4, false, false},
 			{"abandoned", 0, 3, false, true},
 			{"later", 0, 4, false, true},
 			{"disconnect", 2, 0, false, true},
