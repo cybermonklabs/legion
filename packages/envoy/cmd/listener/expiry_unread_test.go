@@ -3,7 +3,6 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"testing"
 	"time"
 
@@ -14,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 )
 
-func TestMailNoWalkReadIsToldWhereNoSavedPositionCoversIt(t *testing.T) {
+func TestMailNoWalkReadIsToldOnlyAsTheStreamsFrontTellsIt(t *testing.T) {
 	t.Parallel()
 	readOne := func(t *testing.T, rig *expiryRig) uint64 {
 		t.Helper()
@@ -27,87 +26,106 @@ func TestMailNoWalkReadIsToldWhereNoSavedPositionCoversIt(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name string
-		lose func(t *testing.T, rig *expiryRig)
-		told bool
+		lose func(t *testing.T, rig *expiryRig) (back expiryReturn, gone uint64)
 	}{
-		{name: "a position read past it only after it was gone", told: true, lose: func(t *testing.T, rig *expiryRig) {
+		{"a resume point before it", func(t *testing.T, rig *expiryRig) (expiryReturn, uint64) {
+			read := readOne(t, rig)
+			gone := rig.store(t, rig.inbox())
+			rig.ageOut(t, gone)
+			return expiryReturn{resume: &read}, gone
+		}},
+		{"no resume point, consumer or resume record left", func(t *testing.T, rig *expiryRig) (expiryReturn, uint64) {
 			readOne(t, rig)
 			rig.ageOut(t, rig.store(t, rig.inbox()))
-			rig.requireNoLoss(t, "before the walk finds the message gone", expiryReturn{})
-			readOne(t, rig)
-			rig.pass(t, walkedAge)
+			return expiryReturn{}, 0
 		}},
-		{name: "a position read past it while it was stored", lose: func(t *testing.T, rig *expiryRig) {
+		{"a position read past it while it was stored", func(t *testing.T, rig *expiryRig) (expiryReturn, uint64) {
 			rig.ageOut(t, readOne(t, rig))
-			rig.pass(t, walkedAge)
+			return expiryReturn{}, 0
 		}},
-		{name: "a session that registered first after it was gone", lose: func(t *testing.T, rig *expiryRig) {
+		{"a session that registered first after it was gone", func(t *testing.T, rig *expiryRig) (expiryReturn, uint64) {
 			rig.ageOut(t, rig.storeBeside(t))
-			rig.pass(t, walkedAge)
 			rig.join(t, "ses_expiry_newcomer")
+			return expiryReturn{resume: &rig.resume}, 0
 		}},
-		{name: "a purge of one subject above the walk's place", lose: func(t *testing.T, rig *expiryRig) {
+		{"a purge of one subject above the walk's place", func(t *testing.T, rig *expiryRig) (expiryReturn, uint64) {
 			rig.store(t, "notifications.team.expiry-kept")
 			rig.storeBeside(t)
 			if err := rig.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Subject: contracts.LegacyAgentSubject("ses_expiry_bystander")}); err != nil {
 				t.Fatalf("purge one subject: %v", err)
 			}
-			rig.pass(t, walkedAge)
+			return expiryReturn{resume: &rig.resume}, 0
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newExpiryRig(t)
-			first := rig.resume + 1
-			row.lose(t, rig)
-			if !row.told {
-				rig.requireNoLoss(t, "after "+row.name, expiryReturn{})
+			back, gone := row.lose(t, rig)
+			if gone == 0 {
+				rig.requireNoLoss(t, "before the walk's next cycle", back)
+				rig.pass(t, walkedAge)
+				rig.requireNoLoss(t, "after the walk's next cycle", back)
 				return
 			}
-			told := rig.requireLoss(t, "after "+row.name, expiryReturn{}, first)
-			rig.requireNoLoss(t, "at the confirmation", expiryReturn{}.confirming(told))
+			told := rig.requireFront(t, "before the walk's next cycle", back, gone)
+			rig.pass(t, walkedAge)
+			rig.requireFront(t, "after the walk's next cycle, unconfirmed", back, gone)
+			rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
 			rig.pass(t, walkedAge+time.Hour)
-			rig.requireNoLoss(t, "after the next pass", expiryReturn{})
+			rig.requireNoLoss(t, "after the next pass", back)
 		})
 	}
 }
 
-func TestTheWalkOpensOneRangeForEachTimeMessagesCanGoUnread(t *testing.T) {
+func TestKnownFromPassesEverySequenceTheWalkCannotVouchFor(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, time.December, 27, 0, 0, 0, 0, time.UTC)
 	const stream = "stream-a"
-	place := func(through uint64, early bool) session.ExpiryWalk {
-		return session.ExpiryWalk{StreamID: stream, Through: through, EarlyDrop: early}
-	}
-	unread := func(first, through uint64) []session.ExpiryRange {
-		return []session.ExpiryRange{{StreamID: stream, FirstSequence: first, Through: through, StoredAt: now.UnixMilli()}}
+	moved, now := int64(1766707200000), time.Date(2026, time.December, 27, 0, 0, 0, 0, time.UTC)
+	place := func(knownFrom, through uint64, early bool) session.ExpiryWalk {
+		return session.ExpiryWalk{StreamID: stream, KnownFrom: knownFrom, KnownFromMovedAt: moved, Through: through, EarlyDrop: early}
 	}
 	for _, row := range []struct {
-		name    string
-		held    session.ExpiryWalk
-		found   bool
-		stream  bus.ExpiryStreamState
-		through uint64
-		opened  []session.ExpiryRange
+		name               string
+		held               session.ExpiryWalk
+		found              bool
+		stream             bus.ExpiryStreamState
+		knownFrom, through uint64
+		moves              bool
 	}{
+		{"the first walk of an empty stream", session.ExpiryWalk{}, false,
+			bus.ExpiryStreamState{StreamID: stream}, 1, 0, true},
 		{"the first walk of a stream that has dropped mail", session.ExpiryWalk{}, false,
-			bus.ExpiryStreamState{StreamID: stream, First: 41, Last: 90}, 40, nil},
-		{"a stream made again", place(100, false), true,
-			bus.ExpiryStreamState{StreamID: "stream-b", First: 1, Last: 9}, 0, nil},
-		{"messages above the place still stored", place(40, false), true,
-			bus.ExpiryStreamState{StreamID: stream, First: 41, Last: 90}, 40, nil},
-		{"messages above the place gone", place(40, false), true,
-			bus.ExpiryStreamState{StreamID: stream, First: 61, Last: 90}, 60, unread(41, 60)},
-		{"a setting that drops mail early, first seen", place(40, false), true,
-			bus.ExpiryStreamState{StreamID: stream, First: 41, Last: 90, EarlyDrop: true}, 40, unread(41, 90)},
-		{"the same setting still there", place(40, true), true,
-			bus.ExpiryStreamState{StreamID: stream, First: 61, Last: 95, EarlyDrop: true}, 60, nil},
+			bus.ExpiryStreamState{StreamID: stream, First: 41, Last: 90}, 41, 40, true},
+		{"a stream made again", place(60, 100, true), true,
+			bus.ExpiryStreamState{StreamID: "stream-b", First: 3, Last: 9}, 3, 2, true},
+		{"messages after the place still stored", place(21, 40, false), true,
+			bus.ExpiryStreamState{StreamID: stream, First: 41, Last: 90}, 21, 40, false},
+		{"messages after the place gone", place(21, 40, false), true,
+			bus.ExpiryStreamState{StreamID: stream, First: 61, Last: 90}, 61, 60, true},
+		{"messages after the place gone below a higher known-from", place(101, 40, false), true,
+			bus.ExpiryStreamState{StreamID: stream, First: 61, Last: 90}, 101, 60, false},
+		{"a place past the stream's end", place(21, 100, false), true,
+			bus.ExpiryStreamState{StreamID: stream, First: 4, Last: 9}, 101, 3, true},
+		{"a place past the stream's end below a higher known-from", place(121, 100, false), true,
+			bus.ExpiryStreamState{StreamID: stream, First: 4, Last: 9}, 121, 3, false},
+		{"a setting that drops mail early, first seen", place(21, 40, false), true,
+			bus.ExpiryStreamState{StreamID: stream, First: 41, Last: 90, EarlyDrop: true}, 21, 40, false},
+		{"the same setting still there", place(21, 40, true), true,
+			bus.ExpiryStreamState{StreamID: stream, First: 41, Last: 95, EarlyDrop: true}, 21, 40, false},
+		{"the same setting gone", place(21, 40, true), true,
+			bus.ExpiryStreamState{StreamID: stream, First: 41, Last: 95}, 96, 40, true},
+		{"the same setting gone below a higher known-from", place(121, 40, true), true,
+			bus.ExpiryStreamState{StreamID: stream, First: 41, Last: 95}, 121, 40, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			walk, opened := placeExpiryWalk(row.held, row.found, row.stream, now)
-			if walk.StreamID != row.stream.StreamID || walk.Through != row.through || opened != (len(row.opened) > 0) || !slices.Equal(walk.Ranges, row.opened) {
-				t.Errorf("the walk stands at %+v (opened %t), want through %d with the ranges %+v", walk, opened, row.through, row.opened)
+			want := session.ExpiryWalk{StreamID: row.stream.StreamID, KnownFrom: row.knownFrom, KnownFromMovedAt: moved,
+				Through: row.through, EarlyDrop: row.stream.EarlyDrop}
+			if row.moves {
+				want.KnownFromMovedAt = now.UnixMilli()
+			}
+			if walk := placeExpiryWalk(row.held, row.found, row.stream, now); walk != want {
+				t.Errorf("from %+v on a stream that holds %d to %d, the walk stands at %+v, want %+v", row.held, row.stream.First, row.stream.Last, walk, want)
 			}
 		})
 	}

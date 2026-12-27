@@ -40,42 +40,51 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 	if m.private == nil {
 		return framePasses()
 	}
-	scope, service := m.privateScope(sessionID)
-	if service {
+	named, unread, issue := privateFrameProjects(sessionID, msg)
+	return m.privateAccessVerdict(sessionID, named, unread, func(private []string, readable bool, scope sessionScope) frameVerdict {
+		if issue.event == nil {
+			return framePasses()
+		}
+		pending := false
+		verdict := issue.project(msg.Data, func(project string) bool {
+			if slices.Contains(scope.projects, project) {
+				return true
+			}
+			if readable && !slices.Contains(private, project) {
+				return true
+			}
+			if !readable || !scope.known {
+				pending = true
+			}
+			return false
+		}, func() bool {
+			return readable && scope.known && !slices.ContainsFunc(private, func(project string) bool {
+				return !slices.Contains(scope.projects, project)
+			})
+		})
+		if pending && verdict.action == framePass {
+			return frameGivesBack()
+		}
+		return verdict
+	})
+}
+
+func (m *sessionRelays) privateAccessVerdict(sessionID string, named []string, unread string, checkReferences func(private []string, readable bool, scope sessionScope) frameVerdict) frameVerdict {
+	if m.private == nil {
 		return framePasses()
 	}
-	named, unread, issue := privateFrameProjects(sessionID, msg)
-	if len(named) == 0 && unread == "" {
+	scope, service := m.privateScope(sessionID)
+	if service || (len(named) == 0 && unread == "") {
 		return framePasses()
 	}
 	private, readable := m.private.current()
 	if verdict := privateProjectsVerdict(private, readable, scope, named, unread); verdict.action != framePass {
 		return verdict
 	}
-	if issue.event == nil || (readable && len(private) == 0) {
+	if readable && len(private) == 0 || checkReferences == nil {
 		return framePasses()
 	}
-	pending := false
-	verdict := issue.project(msg.Data, func(project string) bool {
-		if slices.Contains(scope.projects, project) {
-			return true
-		}
-		if readable && !slices.Contains(private, project) {
-			return true
-		}
-		if !readable || !scope.known {
-			pending = true
-		}
-		return false
-	}, func() bool {
-		return readable && scope.known && !slices.ContainsFunc(private, func(project string) bool {
-			return !slices.Contains(scope.projects, project)
-		})
-	})
-	if pending && verdict.action == framePass {
-		return frameGivesBack()
-	}
-	return verdict
+	return checkReferences(private, readable, scope)
 }
 
 func (m *sessionRelays) privateScope(sessionID string) (scope sessionScope, service bool) {

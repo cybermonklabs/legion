@@ -210,7 +210,7 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		case err == nil:
 			admission.prior = &prior
 		}
-		admission.holds = held.PrincipalRecorded
+		admission.holds = held.PrincipalRecorded && admission.prior != nil
 		admission.scope, admission.scoped = held.scopeProjects(), held.ScopeRecorded()
 		return admission, nil
 	}
@@ -245,10 +245,23 @@ func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Wat
 	}
 	var record KnownSession
 	var unknown map[string]json.RawMessage
+	var damagedRevision uint64
 	if damaged {
 		err = json.Unmarshal(value, &record)
-		if held, ok := s.cached(sessionID); ok {
-			record.Expiry = held.session().Expiry
+		if err == nil {
+			if held, ok := s.cached(sessionID); ok {
+				record.Expiry = held.session().Expiry
+			}
+			var next KnownExpiry
+			if record.Expiry != nil {
+				next = *record.Expiry
+				next.Follows = slices.Clone(next.Follows)
+				next.Notices = slices.Clone(next.Notices)
+			}
+			next.RegisteredAfter = 0
+			next.Notice(ExpiryKey{StreamID: DamagedRecordStream, Sequence: stored.Revision})
+			record.Expiry = &next
+			damagedRevision = stored.Revision
 		}
 	} else {
 		unknown, err = store.DecodeKeeping(value, &record, knownSessionKeys)
@@ -271,7 +284,7 @@ func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Wat
 	if !written.Stored {
 		return nil, fmt.Errorf("the record was written again after its read at revision %d", stored.Revision)
 	}
-	return &knownPrior{record: record, unknown: unknown, layout: written.Layout, revision: written.Revision, origin: written.Revision}, nil
+	return &knownPrior{record: record, unknown: unknown, layout: written.Layout, revision: written.Revision, origin: written.Revision, damaged: damaged, damagedRevision: damagedRevision}, nil
 }
 
 var ErrPrincipalUnrecorded = errors.New("session: the registration's principal is not recorded, and the known-session record may name another")
@@ -309,11 +322,7 @@ func (s *KnownSessions) leaderAt(ctx context.Context, watcher *kvwatch.Watcher, 
 }
 
 func leaderRegistration(stored bus.LeaderEntry) KnownSession {
-	var record KnownSession
-	if stored.Kind != bus.LeaderPut || json.Unmarshal(stored.Value, &record) != nil {
-		return KnownSession{}
-	}
 	var registration KnownSession
-	registration.keepRegistration(record)
+	registration.keepRegistration(headRecord("", stored))
 	return registration
 }

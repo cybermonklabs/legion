@@ -62,6 +62,7 @@ type sessionDeliveryOutcome struct {
 	consumerStart uint64
 	ackFloor      uint64
 	heard         uint64
+	streamFirst   uint64
 	streamLast    uint64
 	floor         relayConsumerFloor
 	// toldResume is the registration's resume point whose gap this answer tells: its next sequence
@@ -749,8 +750,8 @@ func versionPart(version string, i int) (int, bool) {
 // listener's stores, which the landing's repair reads; nil, only a test's, waits for the create as
 // the fresh naming mode does.
 //
-// Where the expiry walk speaks for the session, a start or a resume point below the stream's first
-// sequence is no gap by itself (sessionRelays.judgesExpiry): the walk names what the session lost.
+// Whether a start or a resume point below the stream's first sequence is a gap is for
+// sessionRelays.frontGap to say, as it is for every other place that compares the two.
 func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body listenerwire.SubscribeRequest, topics []string, wasStopped bool, told *session.ToldResumePoint) (result sessionDeliveryOutcome, refused *deliveryRefusal, release func()) {
 	delivery := subscribeDelivery(body)
 	if !delivery.Consumer && !readsUnaskedRelay(body) {
@@ -795,7 +796,11 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	}); err != nil {
 		return sessionDeliveryOutcome{}, m.refused(body.SessionID, lostWaitEnded(ctx, err)), noUnlock
 	}
-	defer func() { result.streamLast = lastSeq }()
+	defer func() {
+		result.streamFirst = firstSeq
+		result.streamLast = lastSeq
+	}()
+	relays := m.expiryRelays()
 	var startSeq uint64
 	var toldResume *session.ToldResumePoint
 	epoch := delivery.Epoch
@@ -806,16 +811,12 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 			startSeq++
 		}
 		point := session.ToldResumePoint{StreamID: streamID, Seq: *resume.Seq}
-		if startSeq < firstSeq && (told == nil || *told != point) {
+		if relays.frontGap(body.SessionID, streamID, *resume.Seq, firstSeq, confirmedGap(body)) && (told == nil || *told != point) {
 			toldResume = &point
 		}
 	}
-	judged := m.expiryRelays().judgesExpiry(body.SessionID, streamID)
-	if judged {
-		toldResume = nil
-	}
 	startGap := func(start bus.SessionConsumerStart) bus.SessionConsumerStart {
-		start.Gap = start.Gap && !judged
+		start.Gap = start.Gap && relays.frontGap(body.SessionID, streamID, start.AckFloor, start.FirstSeq, confirmedGap(body))
 		return start
 	}
 	unlock, err := m.locks.lockWithin(ctx, body.SessionID)

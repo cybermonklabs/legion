@@ -326,7 +326,8 @@ type SubscribeResume struct {
 }
 
 // GapKey names one gap notice, the same in each repeat of it. Compare keys for equality only: a
-// message the session may read again later can have a lower sequence than one told before it.
+// message the session may read again later can have a lower sequence than one told before it. The
+// StreamID of a notice with no lost message behind it names no stream.
 type GapKey struct {
 	StreamID string `json:"stream_id"`
 	Sequence uint64 `json:"sequence"`

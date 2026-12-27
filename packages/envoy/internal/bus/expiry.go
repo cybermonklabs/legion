@@ -12,8 +12,6 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-const messageTTLHeader = "Nats-TTL"
-
 // ExpiryStreamState is how the notification stream ends its messages. EarlyDrop says a setting can
 // remove a message before MaxAge, so a message that is gone proves nothing about who had read it.
 type ExpiryStreamState struct {

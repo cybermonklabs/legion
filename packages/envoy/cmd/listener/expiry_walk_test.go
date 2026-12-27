@@ -68,6 +68,13 @@ func expiryRelay(t *testing.T, options ...bus.ConnectOption) *relayRig {
 
 func expiryRigOn(t *testing.T, relay *relayRig, options ...session.KnownSessionsOption) *expiryRig {
 	t.Helper()
+	rig := unwalkedExpiryRigOn(t, relay, options...)
+	rig.pass(t, 0)
+	return rig
+}
+
+func unwalkedExpiryRigOn(t *testing.T, relay *relayRig, options ...session.KnownSessionsOption) *expiryRig {
+	t.Helper()
 	rig := &expiryRig{relayRig: relay, send: func(t *testing.T, body string) *httptest.ResponseRecorder {
 		t.Helper()
 		recorder := httptest.NewRecorder()
@@ -79,7 +86,6 @@ func expiryRigOn(t *testing.T, relay *relayRig, options ...session.KnownSessions
 		known = openKnownSessionsOn(t, relay.harness.client.Conn, time.Now, options...)
 	}
 	rig.serve(known)
-	rig.pass(t, 0)
 	return rig
 }
 
@@ -247,6 +253,18 @@ func (r *expiryRig) requireLoss(t *testing.T, when string, back expiryReturn, lo
 	return answer.key
 }
 
+// requireFront requires the notice that the stream's front tells, gone being the last sequence before it.
+func (r *expiryRig) requireFront(t *testing.T, when string, back expiryReturn, gone uint64) *lossKey {
+	t.Helper()
+	back.confirms = true
+	want := lossKey{StreamID: "front:" + r.streamID(t), Sequence: gone}
+	answer := r.comeBack(t, back)
+	if !answer.gap || answer.key == nil || *answer.key != want {
+		t.Fatalf("%s: the answer tells no gap of the stream's front named %+v: %s", when, want, answer.raw)
+	}
+	return answer.key
+}
+
 func (r *expiryRig) requireUntold(t *testing.T, when string, back expiryReturn) {
 	t.Helper()
 	back.confirms = true
@@ -368,8 +386,9 @@ func TestASessionIsToldOnceOfTheMailItLostAndOfNoOther(t *testing.T) {
 				rig.store(t, rig.inbox())
 				rig.pass(t, walkedAge)
 				done := rig.finish(t, rig.attach(t, answerDone))
+				beside := rig.storeBeside(t)
 				rig.pass(t, walkedAge+time.Hour)
-				rig.ageOut(t, rig.storeBeside(t))
+				rig.ageOut(t, beside)
 				return expiryReturn{resume: &done}
 			}},
 		{name: "mail it finished just before it expired", want: []bool{false, false},
@@ -430,8 +449,9 @@ func TestASessionIsToldOnceOfTheMailItLostAndOfNoOther(t *testing.T) {
 				if err := rig.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Subject: bus.SessionResumeSubject(rig.sessionID)}); err != nil {
 					t.Fatalf("remove the session's resume record: %v", err)
 				}
+				beside := rig.storeBeside(t)
 				rig.pass(t, walkedAge)
-				rig.ageOut(t, rig.storeBeside(t))
+				rig.ageOut(t, beside)
 				return expiryReturn{resume: &done}
 			}},
 	} {
@@ -834,12 +854,17 @@ func TestAWalkStoppedInsideAMessageReadsNoRecipientOfItAgain(t *testing.T) {
 		written[attempt.write.key]++
 	}
 	probe.mu.Unlock()
+	var floorReads []int
 	for _, sessionID := range owing {
-		floors := requests[causeInfoSubject(fixedConsumerName(t, sessionID))]
+		floorReads = append(floorReads, requests[causeInfoSubject(fixedConsumerName(t, sessionID))])
 		reads := requests["leader read "+testnats.KVSubject(bus.KnownSessionBucket, sessionID)]
-		if floors != 1 || reads != 1 || written[sessionID] != 1 {
-			t.Errorf("four cycles over two messages owed to %s read its floor %d times and its record %d times and wrote the record %d times, want once each", sessionID, floors, reads, written[sessionID])
+		if reads != 1 || written[sessionID] != 1 {
+			t.Errorf("four cycles over two messages owed to %s read its record %d times and wrote it %d times, want once each", sessionID, reads, written[sessionID])
 		}
+	}
+	slices.Sort(floorReads)
+	if want := []int{1, 1, 2, 2, 3}; !slices.Equal(floorReads, want) {
+		t.Errorf("the cycles that recorded two, two and one of the five recipients read their floors %v times, want %v: once in each cycle up to the one that recorded it", floorReads, want)
 	}
 	if floors := requests[causeInfoSubject(fixedConsumerName(t, reader))]; floors != 2 {
 		t.Errorf("four cycles read the floor of %s %d times, want once for the message it had read, whichever cycle met it, and once for the next", reader, floors)
@@ -1095,6 +1120,40 @@ func TestAWalkThatStopsEarlyStillReconcilesTheSessionsItRuns(t *testing.T) {
 	}
 }
 
+func TestASessionThatCannotBeReconciledHoldsBackNoOther(t *testing.T) {
+	t.Parallel()
+	sessions := []string{"ses_expiry_reconciled_one", "ses_expiry_reconciled_two", "ses_expiry_reconciled_three"}
+	probe := &bucketWriteProbe{}
+	rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
+	lost := map[string]uint64{}
+	for _, sessionID := range sessions {
+		rig.join(t, sessionID)
+		lost[sessionID] = rig.store(t, rig.inbox())
+	}
+	rig.pass(t, walkedAge)
+	rig.ageOut(t, lost[sessions[2]])
+	refused := ""
+	probe.beforeSend = func(_, key string) error {
+		if _, owed := lost[key]; owed && (refused == "" || refused == key) {
+			refused = key
+			return errWalkEnded
+		}
+		return nil
+	}
+	if err := rig.relays.walkExpiry(testwait.Context(t), time.Now().Add(walkedAge+time.Minute)); !errors.Is(err, errWalkEnded) {
+		t.Fatalf("the cycle whose first session could not be written ended %v, want that refusal named", err)
+	}
+	probe.beforeSend = nil
+	for _, sessionID := range sessions {
+		recorded := expirySequences(rig.readExpiry(t, sessionID).Lost)
+		if want := []uint64{lost[sessionID]}; sessionID != refused && !slices.Equal(recorded, want) {
+			t.Errorf("after %s could not be written, the same cycle recorded the losses %v of %s, want %v", refused, recorded, sessionID, want)
+		}
+		rig.sessionID = sessionID
+		rig.requireLoss(t, "at the registration after the cycle", expiryReturn{}, lost[sessionID])
+	}
+}
+
 func TestTheWalksAgeIsThatOfTheOldestMessageItHasNotPassed(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -1225,6 +1284,7 @@ func TestTheWalkFollowsTheStreamsOwnSettings(t *testing.T) {
 		interest  bool
 		configure func(config *natsgo.StreamConfig)
 		lose      func(t *testing.T, rig *expiryRig)
+		resumes   bool
 		want      []bool
 	}{
 		{name: "an age limit lowered to a day", want: []bool{true, false},
@@ -1246,20 +1306,23 @@ func TestTheWalkFollowsTheStreamsOwnSettings(t *testing.T) {
 				rig.pass(t, walkedAge)
 				rig.ageOut(t, lost)
 			}},
-		{name: "interest retention without that durable", interest: true, want: []bool{true, false},
+		{name: "interest retention without that durable", interest: true, resumes: true, want: []bool{true, false},
 			lose: func(t *testing.T, rig *expiryRig) {
 				deleteRetentionDurable(t, rig.harness.client.JS())
+				rig.leave(t)
 				rig.store(t, rig.inbox())
 				rig.pass(t, walkedAge)
 			}},
-		{name: "a limit that keeps one message of each subject", want: []bool{true, false},
+		{name: "a limit that keeps one message of each subject", resumes: true, want: []bool{true, false},
 			configure: func(config *natsgo.StreamConfig) { config.MaxMsgsPerSubject = 1 },
 			lose: func(t *testing.T, rig *expiryRig) {
+				beside := rig.storeBeside(t)
 				rig.store(t, rig.inbox())
 				rig.store(t, rig.inbox())
 				rig.pass(t, walkedAge)
+				rig.ageOut(t, beside)
 			}},
-		{name: "an outage longer than the age limit", want: []bool{true, false},
+		{name: "an outage longer than the age limit", resumes: true, want: []bool{true, false},
 			lose: func(t *testing.T, rig *expiryRig) {
 				rig.ageOut(t, rig.store(t, rig.inbox()))
 				rig.pass(t, 73*time.Hour)
@@ -1283,9 +1346,13 @@ func TestTheWalkFollowsTheStreamsOwnSettings(t *testing.T) {
 				testnats.UpdateStream(t, js, info.Config)
 			}
 			row.lose(t, rig)
-			rig.requireGaps(t, "after "+row.name, expiryReturn{}, row.want...)
+			back := expiryReturn{}
+			if row.resumes {
+				back.resume = &rig.resume
+			}
+			rig.requireGaps(t, "after "+row.name, back, row.want...)
 			rig.pass(t, 74*time.Hour)
-			rig.requireGaps(t, "after the next pass", expiryReturn{}, false)
+			rig.requireGaps(t, "after the next pass", back, false)
 		})
 	}
 }

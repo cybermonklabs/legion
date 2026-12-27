@@ -109,6 +109,48 @@ func TestTheExpiryWalkPassesThreeProductionMinutesEachCycle(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // the walk has 10 s of real time for its messages, which tests beside it would use up.
+func TestTheExpiryWalkPassesThreeProductionMinutesOfMailItsSessionsHaveRead(t *testing.T) {
+	const (
+		threeProductionMinutes = 4316
+		readRoundTrip          = 10 * time.Millisecond
+		readers                = 3 * expiryWalkReadAhead
+		topic                  = "notifications.team.expiry-read-ahead-read"
+	)
+	ctx := testwait.Context(t)
+	rig, proxy := expiryReadAheadRig(t)
+	reader := func(i int) string { return fmt.Sprintf("ses_expiry_read_ahead_reader_%03d", i) }
+	var records storedRecords
+	for i := range readers {
+		records.follows(reader(i), []string{topic}, time.Now())
+	}
+	fillBuckets(t, testnats.Connect(t, rig.url), records)
+	messages := storeExpiryReadAheadMail(t, rig, slices.Repeat([]string{topic}, threeProductionMinutes))
+	last := messages[len(messages)-1]
+	resume := mustJSON(t, bus.SessionResumeRecord{Floor: last, StreamID: rig.streamID(t)})
+	for i := range readers {
+		rig.storeRaw(t, bus.SessionResumeSubject(reader(i)), resume)
+	}
+	if observed, err := rig.deps.known.Observe(ctx, untilGiveUp(t)); err != nil || !observed.CaughtUp {
+		t.Fatalf("the known-session copy did not catch up: %+v, %v", observed, err)
+	}
+	proxy.SetLatency(readRoundTrip)
+	began := time.Now()
+	walkErr := rig.relays.walkExpiry(ctx, time.Now().Add(walkedAge))
+	took := time.Since(began)
+	proxy.SetLatency(0)
+	place := rig.readPlace(t).Through
+	t.Logf("with %s round trips and %d sessions that had read each message, one cycle took %s and stood at %d of %d: %v", readRoundTrip, readers, took, place, last, walkErr)
+	if walkErr != nil || place < last {
+		t.Fatalf("one cycle stood at %d (%v), want it past the last of the %d messages at %d", place, walkErr, threeProductionMinutes, last)
+	}
+	for i := range readers {
+		if record, held := rig.deps.known.Get(reader(i)); !held || record.Expiry != nil {
+			t.Fatalf("the walk recorded %+v for %s, which had read every message", record.Expiry, reader(i))
+		}
+	}
+}
+
 func TestTheExpiryWalkPassesStoredMessagesBeyondDeletedSequences(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -134,8 +176,8 @@ func TestTheExpiryWalkPassesStoredMessagesBeyondDeletedSequences(t *testing.T) {
 	if err := rig.relays.walkExpiry(ctx, time.Now().Add(walkedAge)); err != nil {
 		t.Fatalf("walk across the deleted sequences: %v", err)
 	}
-	if place := rig.readPlace(t); place.Through != messages[132] {
-		t.Fatalf("the walk stopped at %d, want the last stored message %d beyond the deleted sequences", place.Through, messages[132])
+	if place := rig.readPlace(t); place.Through != messages[133] || place.KnownFrom != 1 {
+		t.Fatalf("the walk stands at %+v, want it past the deleted sequence %d, the stream's last, with nothing left unseen", place, messages[133])
 	}
 	for i, position := range []int{0, 2, 132} {
 		if owed := expirySequences(rig.readExpiry(t, sessions[i]).Owed); !slices.Equal(owed, []uint64{messages[position]}) {

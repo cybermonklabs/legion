@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -98,11 +99,12 @@ func TestAWriteFromAnOlderCopyKeepsWhatTheExpiryWalkRecorded(t *testing.T) {
 				Follows: []ExpiryFollow{{Topic: layout.topics[0], AfterSequence: 41}},
 				Owed: []ExpiryCandidate{{StreamID: "stream-a", Sequence: 57, Subject: "notifications.agent.ses", StoredAt: 1766707200000,
 					AccessFacts: ExpiryAccessFacts{Projects: []string{"PRIV"}}}},
-				Lost:           []ExpiryCandidate{lost},
-				Settled:        []ExpirySettled{{StreamID: "stream-a", FirstSequence: 3, Sequence: 40}},
-				ReportedRanges: []ExpiryKey{{StreamID: "stream-a", Sequence: 2}},
-				Report:         &ExpiryReport{Key: lost.Key(), Losses: []ExpiryKey{lost.Key()}},
-				ConfirmsGap:    true,
+				Lost:        []ExpiryCandidate{lost},
+				Settled:     []ExpirySettled{{StreamID: "stream-a", FirstSequence: 3, Sequence: 40}},
+				Confirmed:   []ExpiryKey{{StreamID: FrontKeyStream("stream-a"), Sequence: 2}},
+				Notices:     []ExpiryKey{{StreamID: DamagedRecordStream, Sequence: 9}},
+				Report:      &ExpiryReport{Key: lost.Key(), Losses: []ExpiryKey{lost.Key()}},
+				ConfirmsGap: true,
 			}
 			unknown := map[string]json.RawMessage{"of_a_newer_build": json.RawMessage(`{"kept":true}`)}
 			registered := func(sessionID, principal string) KnownSession {
@@ -357,6 +359,181 @@ func TestARegistrationAdmittedOverLostChunksRefusesALaterWrite(t *testing.T) {
 	after, err := kv.ReadFromLeader(ctx, sessionID)
 	if err != nil || after.Revision != written.Revision {
 		t.Errorf("the record is at revision %d (%v), want the later write's %d", after.Revision, err, written.Revision)
+	}
+}
+
+func TestAFrontGapIsToldOnceForEachStreamAndSequence(t *testing.T) {
+	t.Parallel()
+	front := func(streamID string, gone uint64) ExpiryKey {
+		return ExpiryKey{StreamID: FrontKeyStream(streamID), Sequence: gone}
+	}
+	report := func(keys ...ExpiryKey) *ExpiryReport { return &ExpiryReport{Key: keys[0], Notices: keys} }
+	expiry := &KnownExpiry{}
+	expiry.Notice(front("stream-a", 9))
+	expiry.Notice(front("stream-a", 12))
+	if want := []ExpiryKey{front("stream-a", 12)}; !reflect.DeepEqual(expiry.Notices, want) {
+		t.Fatalf("two front gaps of one stream wait as %+v, want the newest alone, %+v", expiry.Notices, want)
+	}
+	expiry.Report = report(front("stream-a", 12))
+	expiry.Notice(front("stream-a", 12))
+	expiry.Notice(front("stream-a", 15))
+	if want := []ExpiryKey{front("stream-a", 12), front("stream-a", 15)}; !reflect.DeepEqual(expiry.Notices, want) {
+		t.Fatalf("beside the reported gap the record holds %+v, want %+v", expiry.Notices, want)
+	}
+	expiry.Confirm(front("stream-a", 12))
+	if position := expiry.ConfirmedPosition("stream-a"); position != 12 || expiry.EffectivePosition("stream-a", 3, nil) != 12 {
+		t.Errorf("after the confirmation the session's position is %d, want 12", position)
+	}
+	if want := []ExpiryKey{front("stream-a", 15)}; !reflect.DeepEqual(expiry.Notices, want) {
+		t.Errorf("the confirmation left the notices %+v, want %+v", expiry.Notices, want)
+	}
+	expiry.Notices = nil
+	expiry.Notice(front("stream-a", 12))
+	if len(expiry.Notices) != 0 {
+		t.Errorf("a front gap that was confirmed waits again: %+v", expiry.Notices)
+	}
+	expiry.Notice(front("stream-b", 12))
+	if want := []ExpiryKey{front("stream-b", 12)}; !reflect.DeepEqual(expiry.Notices, want) {
+		t.Errorf("the front gap at the same sequence of the stream made again waits as %+v, want %+v", expiry.Notices, want)
+	}
+	if position := expiry.ConfirmedPosition("stream-b"); position != 0 {
+		t.Errorf("the confirmation on the old stream gives the position %d on the new one, want none", position)
+	}
+}
+
+func TestATopicFollowedAgainIsOwedOnlyFromItsLaterBoundary(t *testing.T) {
+	t.Parallel()
+	const stream, sessionID, topic = "stream-a", "ses_followed_again", "notifications.team.again"
+	at := time.Now()
+	known := openKnown(t, func() time.Time { return at })
+	ctx := testwait.Context(t)
+	follow := func(after uint64, topics ...string) {
+		t.Helper()
+		if err := register(t, known, KnownSession{SessionID: sessionID, Topics: topics, Expiry: &KnownExpiry{StreamID: stream, RegisteredAfter: after}}); err != nil {
+			t.Fatalf("register with the topics %v: %v", topics, err)
+		}
+	}
+	follow(5)
+	follow(10, topic)
+	// A listener of an earlier build takes the topic away and knows no boundary to take with it.
+	if err := known.UpdateExpiry(ctx, sessionID, func(record *KnownSession) error {
+		record.Topics = nil
+		return nil
+	}); err != nil {
+		t.Fatalf("take the topic away: %v", err)
+	}
+	follow(20, topic)
+	record, found, err := known.Read(ctx, sessionID)
+	if err != nil || !found {
+		t.Fatalf("read the record: found %t, %v", found, err)
+	}
+	if want := []ExpiryFollow{{Topic: topic, AfterSequence: 20}}; !reflect.DeepEqual(record.Expiry.Follows, want) {
+		t.Errorf("the record holds the boundaries %+v, want %+v", record.Expiry.Follows, want)
+	}
+	for sequence, followed := range map[uint64]bool{15: false, 20: false, 21: true} {
+		if got := record.Expiry.Followed(stream, topic, sequence); got != followed {
+			t.Errorf("a message at %d counts as followed: %t, want %t", sequence, got, followed)
+		}
+	}
+}
+
+func TestAWriteOverARecordThatCannotBeReadOwesItsSessionOneNotice(t *testing.T) {
+	t.Parallel()
+	const principal, sessionID, added = "person:ada@example.com", "ses_unreadable", "notifications.team.unreadable.added"
+	topics := kvchunktest.Topics("unreadable", 400)
+	registered := func(principal string) KnownSession {
+		return KnownSession{SessionID: sessionID, Topics: append(slices.Clone(topics), added), Principal: principal,
+			Expiry: &KnownExpiry{StreamID: "stream-a", RegisteredAfter: 90}}
+	}
+	for _, row := range []struct {
+		name  string
+		fresh bool
+		head  string
+		write func(t *testing.T, ctx context.Context, known *KnownSessions) error
+	}{
+		{"a registration", false, "", func(t *testing.T, _ context.Context, known *KnownSessions) error {
+			return register(t, known, registered(principal))
+		}},
+		{"a registration over a head that is no record", true, "{", func(t *testing.T, _ context.Context, known *KnownSessions) error {
+			return register(t, known, registered(principal))
+		}},
+		{"a registration at a listener whose copy dropped the record", true, "", func(t *testing.T, _ context.Context, known *KnownSessions) error {
+			return register(t, known, registered(principal))
+		}},
+		{"a registration by another principal", false, "", func(t *testing.T, _ context.Context, known *KnownSessions) error {
+			return register(t, known, registered("person:grace@example.com"))
+		}},
+		{"a registration by another principal at a listener whose copy dropped the record", true, "", func(t *testing.T, _ context.Context, known *KnownSessions) error {
+			return register(t, known, registered("person:grace@example.com"))
+		}},
+		{"a change of the followed topics", false, "", func(_ *testing.T, ctx context.Context, known *KnownSessions) error {
+			return known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: append(slices.Clone(topics), added)}, nil)
+		}},
+		{"a clean stop's touch", false, "", func(_ *testing.T, ctx context.Context, known *KnownSessions) error {
+			return known.TouchWithin(ctx, sessionID, nil)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			at := time.Now().Truncate(time.Millisecond)
+			conn := kvchunktest.SmallPayloadNATS(t)
+			known := openKnownOn(t, conn, func() time.Time { return at })
+			ctx := testwait.Context(t)
+			if err := register(t, known, KnownSession{SessionID: sessionID, Topics: topics, Principal: principal,
+				Expiry: &KnownExpiry{StreamID: "stream-a", RegisteredAfter: 7}}); err != nil {
+				t.Fatal(err)
+			}
+			raw := rawKnown(t, conn)
+			if err := raw.Delete(kvchunktest.HeadLayout(t, raw, sessionID).Keys()[0]); err != nil {
+				t.Fatalf("delete a chunk: %v", err)
+			}
+			if row.head != "" {
+				if _, err := raw.Put(sessionID, []byte(row.head)); err != nil {
+					t.Fatalf("write %q over the record's head: %v", row.head, err)
+				}
+			}
+			head, err := raw.Get(sessionID)
+			if err != nil {
+				t.Fatalf("read the record's head: %v", err)
+			}
+			if row.fresh {
+				known = openKnownOn(t, conn, func() time.Time { return at })
+				if _, held := known.Get(sessionID); held {
+					t.Fatal("UNKNOWN: a listener that starts over the damaged record holds it")
+				}
+			}
+			admission, err := known.AdmitRegistration(ctx, sessionID, principal, nil, nil)
+			if err != nil {
+				t.Fatalf("admit a registration over the damaged record: %v", err)
+			}
+			if admission.Holds(nil, "") {
+				t.Error("the admission holds a record that could not be read, so an unchanged heartbeat leaves it damaged")
+			}
+			if err := row.write(t, ctx, known); err != nil {
+				t.Fatalf("%s over the damaged record: %v", row.name, err)
+			}
+			want := []ExpiryKey{{StreamID: DamagedRecordStream, Sequence: head.Revision()}}
+			for _, when := range []string{"after " + row.name, "after the next registration"} {
+				kv := known.watch().KV()
+				stored, err := kv.ReadFromLeader(ctx, sessionID)
+				if err != nil {
+					t.Fatalf("%s: read the record's head: %v", when, err)
+				}
+				prior, err := known.priorOf(ctx, kv, sessionID, stored)
+				record := prior.record
+				if err != nil || record.Expiry == nil {
+					t.Fatalf("%s: read the record whole: %+v, %v", when, record.Expiry, err)
+				}
+				if record.Expiry.RegisteredAfter != 0 || len(record.Expiry.Follows) != 0 || !reflect.DeepEqual(record.Expiry.Notices, want) {
+					t.Errorf("%s the record holds %+v, want no boundary and the one notice %+v", when, *record.Expiry, want)
+				}
+				next := registered(principal)
+				next.Topics = record.Topics
+				if err := register(t, known, next); err != nil {
+					t.Fatalf("register again: %v", err)
+				}
+			}
+		})
 	}
 }
 

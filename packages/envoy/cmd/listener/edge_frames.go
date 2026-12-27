@@ -179,7 +179,7 @@ func edgeFrameRules(sessionID, subject string, data []byte, canonical func(strin
 		case !placed:
 			rule.Reason = withheldNotInProject
 		default:
-			rule.Repository = strings.ToLower(owner + "/" + name)
+			rule.Repository = foldedKey(owner + "/" + name)
 		}
 		return append(rules, rule), issue
 	}

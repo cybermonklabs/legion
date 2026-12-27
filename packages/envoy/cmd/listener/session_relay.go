@@ -720,6 +720,7 @@ type relayFrame struct {
 	gap            bool
 	gapReason      bus.RelayGapReason
 	gapKey         *session.ExpiryKey
+	noticeGap      bool
 	probed         bool
 	probeReply     string
 	probeReceipt   bool
@@ -2141,12 +2142,16 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 		m.framesMu.Unlock()
 		return rewind(relayRewindReply)
 	}
+	if frame.gapKey != nil && !m.expiryNoticeHolds(run.sessionID, *frame.gapKey) {
+		frame.gapKey, frame.noticeGap = nil, false
+		frame.gap = frame.gapMark != ""
+	}
 	notice := owed != "" && owed != frame.gapMark
 	if owed != "" {
 		if !frame.gap {
 			frame.gap, frame.gapReason = true, bus.RelayGapRepositoryWithheld
 		}
-		frame.gapMark = owed
+		frame.gapMark, frame.noticeGap = owed, false
 	}
 	frame.sentAt, frame.sentMark, frame.again = m.clk().Now(), m.delivery.mark(), true
 	run.pausedOn = frame.sentMark
@@ -2229,18 +2234,21 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		m.logger.Warn("session relay could not read the stream's identity; retrying", slog.String("session_id", sessionID), slog.String("error", bus.ErrNoStreamID.Error()))
 		return relayRetry
 	}
-	streamID, gap, gapReason, owed, carried := start.StreamID, start.Gap, bus.RelayGapRetention, "", ""
-	var notice *expiryNotice
-	if m.judgesExpiry(sessionID, streamID) {
-		noticeCtx, cancelNotice := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
-		var err error
-		notice, err = m.expiryNotice(noticeCtx, sessionID, streamID, nil)
-		cancelNotice()
-		if err != nil && ctx.Err() == nil {
-			m.logger.Warn("session relay could not judge the session's expired mail; its next registration asks again",
-				slog.String("session_id", sessionID), slog.String("error", err.Error()))
-		}
-		gap = notice != nil
+	streamID, gapReason, owed, carried := start.StreamID, bus.RelayGapRetention, "", ""
+	gap := start.Gap && m.frontGap(sessionID, streamID, start.AckFloor, start.FirstSeq, nil)
+	var gone *session.ExpiryKey
+	if gap {
+		gone = &session.ExpiryKey{StreamID: session.FrontKeyStream(streamID), Sequence: start.FirstSeq - 1}
+	}
+	noticeCtx, cancelNotice := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
+	notice, err := m.expiryNotice(noticeCtx, sessionID, streamID, nil, gone)
+	cancelNotice()
+	if err != nil && ctx.Err() == nil {
+		m.logger.Warn("session relay could not judge the session's expired mail; its next registration asks again",
+			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+	}
+	if notice != nil {
+		notice.front, gap = gap, true
 	}
 	m.pruneRefusals(run, start)
 	m.pruneProofs(run, start)
@@ -2326,6 +2334,15 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		}
 		m.endGiveBacks(sessionID, verdict)
 		msg.Data = verdict.data(msg.Data)
+		if notice != nil && !m.expiryNoticeHolds(sessionID, notice.key) {
+			// The report of a host that confirms holds the front's gap too, so without the report that gap is confirmed.
+			front := notice.front && !notice.confirms
+			gap, gapReason = front || owed != "", bus.RelayGapRetention
+			if !front && owed != "" {
+				gapReason = bus.RelayGapRepositoryWithheld
+			}
+			notice = nil
+		}
 		if err := m.publishFrame(ctx, run, msg, streamID, gap, gapReason, owed, notice); err != nil {
 			if ctx.Err() != nil {
 				return relayEnded
@@ -2538,7 +2555,8 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	reply := bus.SessionReplySubject(m.inbox, replySession)
 	token := reply[len(m.inbox)+len(run.sessionID)+2:]
 	frame := &relayFrame{run: run, acker: msg.SessionAcker, sentAt: m.clk().Now(), sentMark: m.delivery.mark(), delivered: msg.Delivered, gapMark: owed,
-		reply: reply, subject: msg.Subject, streamID: streamID, streamSeq: msg.StreamSeq, storedAt: msg.StoredAt, gap: gap, gapReason: gapReason}
+		reply: reply, subject: msg.Subject, streamID: streamID, streamSeq: msg.StreamSeq, storedAt: msg.StoredAt, gap: gap, gapReason: gapReason,
+		noticeGap: notice != nil && !notice.front && owed == ""}
 	if notice != nil && notice.confirms {
 		frame.gapKey = &notice.key
 	}
@@ -2560,12 +2578,11 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	frame.relay = run.relay
 	m.frameRecordedLocked(frame, msg)
 	m.framesMu.Unlock()
-	err := m.sendFrame(ctx, run, msg, frame)
-	if err != nil {
+	if err := m.sendFrame(ctx, run, msg, frame); err != nil {
 		m.framePublishFailed(frame)
 		return err
 	}
-	m.gaps.frameSent(run.sessionID, gap && notice == nil)
+	m.gaps.frameSent(run.sessionID, gap && (notice == nil || notice.front))
 	m.framePublished(frame)
 	return nil
 }
@@ -2592,9 +2609,11 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 		return err
 	}
 	if frame.gapKey != nil {
-		header.Del(bus.RelayHeaderGap)
 		header.Del(bus.RelayHeaderGapStreamID)
 		header.Del(bus.RelayHeaderGapStreamSeq)
+		if frame.noticeGap {
+			header.Del(bus.RelayHeaderGap)
+		}
 		if err := m.delivery.consumers.Publish(ctx, out); !errors.As(err, &tooLarge) {
 			return err
 		}

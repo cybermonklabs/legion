@@ -614,7 +614,7 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 	if admission == nil && holds {
 		record.keepRegistration(held.session())
 	}
-	record.keepExpiry(held.session(), admission != nil)
+	record.keepExpiry(held.session(), admission != nil, false, 0)
 	record.LastSeen = now.UnixMilli()
 	buf, err := store.EncodeKeeping(record, unknown)
 	if err != nil {
@@ -644,7 +644,7 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 		if admission == nil {
 			record.keepRegistration(prior.record)
 		}
-		record.keepExpiry(prior.record, admission != nil)
+		record.keepExpiry(prior.record, admission != nil, prior.damaged, prior.damagedRevision)
 		record.LastSeen = now.UnixMilli()
 		if buf, err = store.EncodeKeeping(record, prior.unknown); err != nil {
 			return err
@@ -701,7 +701,7 @@ func (s *KnownSessions) replacedRecord(ctx context.Context, kv bus.KeyValue, ses
 		return knownPrior{}, false, admission.writtenSince(sessionID)
 	case errors.Is(err, kvchunk.ErrDamaged):
 		held, unknown, _ := s.cachedKeeping(sessionID)
-		prior = knownPrior{record: headRecord(sessionID, stored), unknown: unknown}
+		prior = knownPrior{record: headRecord(sessionID, stored), unknown: unknown, damaged: true, damagedRevision: stored.Revision}
 		prior.record.Expiry = held.session().Expiry
 	case admission == nil && errors.Is(err, nats.ErrKeyNotFound):
 		return knownPrior{}, false, nil
