@@ -2,9 +2,9 @@
 set -euo pipefail
 
 runfiles=${RUNFILES_DIR:-${TEST_SRCDIR:?}}
-launcher="$runfiles/${TIMELINE_CLICKHOUSE_LAUNCHER:?}"
+launcher="$runfiles/${CLICKHOUSE_LAUNCHER:?}"
 shm=/dev/shm
-minimum_bytes=$((256 * 1024 * 1024))
+minimum_bytes=$((${CLICKHOUSE_SHM_MINIMUM_MIB:?} * 1024 * 1024))
 tmpdir=
 
 stop() {
@@ -29,7 +29,7 @@ if info=$(stat -f -c '%T %a %S' -- "$shm" 2>/dev/null); then
         reason="$shm is not tmpfs"
     elif ((available_bytes < minimum_bytes)); then
         reason="$shm has $available_bytes bytes free; need $minimum_bytes"
-    elif ! tmpdir=$(mktemp -d "$shm/legion-timeline-clickhouse.XXXXXXXX" 2>/dev/null); then
+    elif ! tmpdir=$(mktemp -d "$shm/legion-clickhouse.XXXXXXXX" 2>/dev/null); then
         reason="cannot create a private directory in $shm"
     fi
 else
@@ -37,10 +37,10 @@ else
 fi
 
 if [[ -n $reason ]]; then
-    printf 'Timeline ClickHouse: using disk: %s\n' "$reason" >&2
+    printf 'ClickHouse: using disk: %s\n' "$reason" >&2
     exec "$launcher"
 fi
 
-printf 'Timeline ClickHouse: using tmpfs: %s (%s bytes free)\n' "$tmpdir" "$available_bytes" >&2
+printf 'ClickHouse: using tmpfs: %s (%s bytes free)\n' "$tmpdir" "$available_bytes" >&2
 CLICKHOUSE_RUNTIME_DIR="$tmpdir" "$launcher" &
 wait "$!"
