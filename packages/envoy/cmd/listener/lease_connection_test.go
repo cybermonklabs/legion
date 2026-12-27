@@ -108,7 +108,7 @@ func TestAMessageOutlivesADeadConnectionThatSpentMoreThanTwentyDeliveries(t *tes
 	}
 	relay.AwaitParked(t)
 	quick := durable.Config
-	quick.AckWait = 20 * time.Millisecond
+	quick.AckWait = 50 * time.Millisecond
 	update(quick)
 	sequence := publishDurable(t, owner, "sent to the dead connection")
 	testwait.Until(t, "the server to spend more than 20 deliveries on the dead connection", func() (string, bool) {
