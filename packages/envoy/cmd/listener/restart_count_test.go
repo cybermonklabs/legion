@@ -32,6 +32,7 @@ const (
 	windowSameBinding      = "same-binding"
 	windowFirstConsumer    = "first-consumer"
 	windowUnknownBegin     = "unknown-begin"
+	windowMadeBetweenReads = "made-between-reads"
 )
 
 const (
@@ -609,7 +610,7 @@ func restartRows() []restartRow {
 		}},
 		{name: "another process replaces the consumer, and the relay finds it", want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) { r.replacedElsewhere(t); r.starts(t) }},
 		{name: "another process replaces the consumer, and a registration finds it", want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) { r.replacedElsewhere(t); r.registers(t) }},
-		{name: "another process makes the consumer that vanished between a registration's two reads", only: consumernames.ModeFresh, want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) {
+		{name: "another process makes the consumer that vanished between a registration's two reads", only: consumernames.ModeFresh, window: windowMadeBetweenReads, want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) {
 			gone := r.info(t)
 			r.vanishes(t)
 			other := r.otherProcess(t, r.mode)

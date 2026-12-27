@@ -153,6 +153,10 @@ var walkRows = []walkRow{
 	{name: "the relay's replacement is refused twice, and made by the third pass", modes: []walkMode{walkFixed, walkFresh}, events: []string{
 		thePassReplaces + "refused", thePassLooks, "a pass creates, and that is refused", thePassLooks, "a pass creates, and that is answered", thePassLooks, thePassStarts,
 	}},
+	{name: "the relay's replacement is refused twice and then made, and another process replaces that consumer unseen", modes: []walkMode{walkFixed}, events: []string{
+		thePassReplaces + "refused", thePassLooks, "a pass creates, and that is refused", thePassLooks, "a pass creates, and that is answered",
+		theBindingIsLost, thePassLooks, thePassStarts, theOtherReplaces, theBindingReturns, theLoopHears, thePassKeeps, thePassLooks, thePassStarts,
+	}},
 	{name: "a relay takes a session over, finds none and fails, and makes the consumer later", modes: []walkMode{walkFresh}, events: []string{
 		theConsumerVanishes, theBindingIsLost, "the binding returns after another holder", theLoopHears, "another process begins an operation and stops",
 		"a pass creates, and that is refused", thePassLooks, "a pass creates, and that is answered", thePassLooks, thePassStarts,
@@ -168,6 +172,20 @@ var walkRows = []walkRow{
 	}},
 	{name: "a relay starts on the consumer of its oldest create, which another process adopted and began to replace", modes: []walkMode{walkFresh}, events: []string{
 		thePassReplaces + "landed and unanswered", thePassLooks, theOtherFinishes, "another process begins an operation and stops",
+		"a pass creates, and that is not landed, and neither is the next", thePassLooks,
+		"a pass creates, and that is not landed, and neither is the next", thePassLooks,
+		"another process gives the open operation up", thePassKeeps, thePassLooks, thePassStarts,
+	}},
+	{name: "a relay starts on the consumer of a repair's create, which another process adopted and began to replace", modes: []walkMode{walkFresh}, events: []string{
+		theConsumerVanishes, "a repair creates, and that is landed and unanswered", theOtherFinishes,
+		"another process begins an operation and stops",
+		"a pass creates, and that is not landed, and neither is the next", thePassLooks,
+		"a pass creates, and that is not landed, and neither is the next", thePassLooks,
+		"another process gives the open operation up", thePassKeeps, thePassLooks, thePassStarts,
+	}},
+	{name: "a relay starts on the consumer of its earlier run's create, which another process adopted and began to replace", modes: []walkMode{walkFresh}, events: []string{
+		theConsumerVanishes, "another process begins an operation and stops", "a pass creates, and that is landed and unanswered", thePassLooks, theOtherFinishes, "a new run takes the relay over",
+		"another process begins an operation and stops",
 		"a pass creates, and that is not landed, and neither is the next", thePassLooks,
 		"a pass creates, and that is not landed, and neither is the next", thePassLooks,
 		"another process gives the open operation up", thePassKeeps, thePassLooks, thePassStarts,

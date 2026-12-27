@@ -14,7 +14,6 @@ const (
 
 	walkAlikeChoices = 2
 	walkAlikeOrders  = 4000
-	walkCreatesKept  = 4
 )
 
 var walkFloors = map[walkMode]int{walkFixed: 100_000, walkFresh: 180_000}

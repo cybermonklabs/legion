@@ -1126,10 +1126,9 @@ A registration that fails, or that does not write the session's entry, and a pas
 A create is one object that holds the consumer's name, the stream's last sequence read before it and how it ended (`bus.SentCreate`), and whoever sends it records that end there.
 So a create that ends after its registration was answered is no look either, and the repair that follows it reads the consumer.
 A create that was refused, or that no server took, made nothing.
-The listener keeps each create that was answered, and the last four that got no answer (`openCreatesKept`), until a look finds a consumer: a relay that never gets an answer sends one more at each retry.
-Where an older one than those made the consumer, the restart still counts once and under its cause, but its record has the `last_seq` of the start that writes it.
-A relay also keeps its own creates, whose boundary and gap its next start takes: the last 256 that got no answer (`relayCreatesKept`), until a look finds a consumer.
-After more than 256 creates with no answer, and no look that finds a consumer, a start on the consumer of an older one leaves its boundary too low and does not tell its gap.
+The listener keeps each create that was answered, and the last 256 that got no answer (`openCreatesKept`), until a look finds a consumer: a relay that never gets an answer sends more at each retry.
+Each relay keeps its own in the same way, and its next start takes their boundary and gap.
+After more than 256 creates with no answer, and no look that finds a consumer, a start on the consumer of an older one leaves the boundary too low and does not tell the gap, and its restart can count under another cause, with a record that names another reading, relay or run.
 With fixed names every consumer of a session has one name, so the listener takes a consumer that it finds after a create with no answer for that create's, also where another process made it.
 It does the same where the server answered the create with that consumer: the server answers two creates of the same settings alike and names no maker.
 
@@ -1138,7 +1137,7 @@ It begins once its reservation is written with fresh names, and once its delete 
 It does not explain the consumer that it set out to replace: the replacement before it does, where the listener has found no consumer since that one began.
 It ends at the first consumer that its create is answered with or that a look finds, the old one included, and where a call finds no consumer while no replacement is open.
 A consumer that an answered create made keeps the replacement that the create was sent for, also where the relay has begun another since.
-Open is the operation in the session's record with fresh names, and the kept start of a restart with fixed names, so a replacement that was given up, as at the consumer limit, does not hide a loss.
+Open is the operation in the session's record with fresh names, and with fixed names the kept start of a restart, for as long as the listener remembers the restart that kept it, so a replacement that was given up, as at the consumer limit, does not hide a loss.
 The first consumer it finds counts nothing, unless its relay had looked before and found none, also in a pass that then failed to make one, and a consumer found again after the relay found none is the same one and counts nothing.
 
 It forgets what it last found:
@@ -1162,7 +1161,6 @@ The `reason` is one of these:
 
 - `lost`: the relay, or a registration or a repair of this listener, had found no consumer while no replacement was open.
   With fresh names, the listener reads the session's record again before it says so (`gone`, in `consumernames/names.go`), since a replacement by another process between its two reads looks the same.
-  A loss whose consumer another process makes again between those two reads counts `other`: the record then names the new consumer, and does not tell why.
 
 - `repair`: this listener's repair made the consumer.
 
@@ -1187,6 +1185,8 @@ It is wrong in these cases:
 - `first-consumer`: a session's first consumer counts one where the relay looked before that consumer was made, as after a first registration whose create failed once it had been answered.
 
 - `unknown-begin`: a replacement that a restart of the relay reserved counts `other` instead of `redeliver`, and its record names a later run, where the relay did not learn that it began and another call finished it: the reservation's answer was lost, or the process stood still past the create's bound (ten seconds) before it sent the create.
+
+- `made-between-reads`: with fresh names, a loss whose consumer another process makes again between a call's read of the consumer and its next read of the session's record counts `other` instead of `lost`: the record then names the new consumer, and does not tell why.
 
 <!-- restart-count-windows:end -->
 

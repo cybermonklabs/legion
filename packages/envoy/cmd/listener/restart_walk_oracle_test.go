@@ -182,7 +182,7 @@ func (o *walkOracle) reasons(c *walkConsumer, now uint64) []walkReason {
 			reason.cause = consumerRestartRedeliver
 		case began != nil:
 			reason.cause = metrics.Other
-		case o.missing && o.noneAt <= now || o.none:
+		case o.missing && o.noneAt <= now:
 			reason.cause = consumerRestartLost
 		default:
 			reason.cause = metrics.Other
@@ -203,9 +203,6 @@ func (o *walkOracle) reasons(c *walkConsumer, now uint64) []walkReason {
 		}
 	}
 	right = append(right, of(by, began))
-	if o.pastTheKept(by) {
-		right = append(right, of(nil, began))
-	}
 	if o.mode == walkFixed {
 		for _, sent := range o.sent {
 			if sent.create != by && !sent.create.known {
@@ -214,15 +211,6 @@ func (o *walkOracle) reasons(c *walkConsumer, now uint64) []walkReason {
 		}
 	}
 	return right
-}
-
-func (o *walkOracle) pastTheKept(create *walkCreate) bool {
-	at := slices.Index(o.mine, create)
-	if create == nil || create.known || at < 0 {
-		return false
-	}
-	later := slices.DeleteFunc(slices.Clone(o.mine[at+1:]), func(sent *walkCreate) bool { return sent.known })
-	return len(later) >= walkCreatesKept
 }
 
 func (o *walkOracle) finds(c *walkConsumer, now uint64, relay *walkRelayState) (right []walkReason) {
@@ -257,7 +245,7 @@ func (o *walkOracle) passEndsOnNone(now uint64) {
 
 func (o *walkOracle) relayFoundNone(now uint64) {
 	if now >= o.lookedAt {
-		o.lookedAt, o.none, o.noneAt, o.began = now, true, now, nil
+		o.lookedAt, o.none, o.missing, o.noneAt, o.began = now, true, true, now, nil
 	}
 }
 

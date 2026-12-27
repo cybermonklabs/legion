@@ -60,7 +60,7 @@ They list each thing that a walk leaves out, and why no fault can hide there or 
 | Three choices in an order. A choice is a call, a fault, a move or an act of another process | Every known fault fails at three choices or fewer, or is a named order. `WALK_DEPTH=4` plays one more |
 | Two creates in one call | The names send a third one at the consumer limit, where the first ones are refused and make nothing, and where the write that records an answered create conflicts, where each round begins as a call of its own does |
 | An order that goes wrong ends there | A repair makes the walk go on from there, so run it again after each |
-| The four creates with no answer that the listener keeps for a session, and the 256 for a relay | An order of three choices sends at most six, and none of them needs an older create than the last four. Longer orders can need one: their counts, causes, boundaries and gaps are right, and the oracle allows the record the `last_seq` of the start that writes it, as "Consumers and restarts" says. `TestAnAnsweredCreateOutlastsTheOpenCreatesThatTheListenerKeeps`, `TestARelayKeepsABoundedNumberOfCreatesThatNothingAnswers` |
+| The 256 creates with no answer that the listener and each relay keep | No order sends as many. "Consumers and restarts" names what lies past them. `TestAnAnsweredCreateOutlastsTheOpenCreatesThatTheListenerKeeps` |
 | One session whose calls are played | A second session looks once and keeps a relay, and every event must leave it as it was |
 | Two states that differ only in what the walk's key leaves out are one | `TestTheWalksStatesWithFixedNamesGoOnAlike` and its fresh twin compare what can follow two orders that meet in one state |
 

@@ -2522,7 +2522,7 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 	defer stop()
 	for {
 		response, err := f.replies.NextMsgWithContext(bounded)
-		if err != nil {
+		if err != nil && !errors.Is(err, nats.ErrNoResponders) {
 			if named, lost := f.watch.lossOf(deadlineCtx, bounded, err); lost {
 				if response, err = readyReply(f.replies); response == nil && err == nil {
 					return StoredAck{}, named
