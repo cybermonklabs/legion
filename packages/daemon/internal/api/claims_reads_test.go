@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -217,7 +218,10 @@ func checkPage(h *harness, limit int, after claim.Token, whole []claim.Token, pa
 	if after != "" {
 		query += "&after=" + string(after)
 	}
-	recorder := h.requestUnsettled(http.MethodGet, "/legion/v1/operator/claims"+query, nil, http.Header{"Authorization": {"Bearer " + testOperatorToken}})
+	recorder := h.requestUnsettled(http.MethodGet, "/legion/v1/operator/claims"+query, nil, http.Header{
+		"Authorization":      {"Bearer " + testOperatorToken},
+		pluginContractHeader: {strconv.Itoa(DaemonAPIVersion())},
+	})
 	if recorder.Code != http.StatusOK {
 		return fmt.Errorf("GET the claims%s = %d; body %s", query, recorder.Code, recorder.Body)
 	}
