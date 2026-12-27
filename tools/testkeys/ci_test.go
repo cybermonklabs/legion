@@ -301,7 +301,7 @@ func TestEveryFileThatDecidesHowBazelBuildsGoTestsJoinsTheSettings(t *testing.T)
 		".bazelrc":                     "test --test_env=PATH\n",
 		".bazelversion":                "8.9.0\n",
 		"bazel/more.MODULE.bazel":      "\n",
-		"bazel/go/defs.bzl":            "load(\n    \"//bazel/tools:checks.bzl\",\n    \"check\",\n)\nload(\":srcs.bzl\", \"srcs\")\nload(\"//lint:lint.bzl\", \"lint\")\n",
+		"bazel/go/defs.bzl":            "load(\n    # the \"shared\" checks\n    \"//bazel/tools:checks.bzl\",\n    \"check\",\n)\nload(\":srcs.bzl\", \"srcs\")\nload(\"//lint:lint.bzl\", \"lint\")\n",
 		"bazel/go/srcs.bzl":            "\n",
 		"bazel/go/wrapper.sh":          "exec \"$@\"\n",
 		"bazel/sh/test-path.sh":        "exec \"$@\"\n",

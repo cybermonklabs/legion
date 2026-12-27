@@ -106,7 +106,7 @@ func shortDigest(text string) string {
 // ownName are the ways to name this repository in a label, legion by the name of its module.
 var ownName = strings.NewReplacer(`"@@//`, `"//`, `"@//`, `"//`, `"@legion//`, `"//`)
 
-var singleQuoted = regexp.MustCompile(`(load\(\s*)'([^'"\n]*)'`)
+var singleQuoted = regexp.MustCompile(`(` + loadBegins + `)'([^'"\n]*)'`)
 
 // readableLoads writes each load of the text as loadPattern reads it: in double quotes, and a file of this
 // repository without the repository's name.

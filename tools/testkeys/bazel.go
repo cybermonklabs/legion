@@ -29,7 +29,10 @@ var buildDirs = []string{"patches", "bazel/patches", "bazel/go", "bazel/sh"}
 
 var buildRoots = []string{"MODULE.bazel", "bazel/go/defs.bzl"}
 
-var loadPattern = regexp.MustCompile(`(?:load|include)\(\s*"(//[^"]*|:[^"]*)"`)
+// loadBegins matches a load up to its label, with the comments that can stand before that.
+const loadBegins = `(?:load|include)\((?:\s|#[^\n]*\n)*`
+
+var loadPattern = regexp.MustCompile(loadBegins + `"(//[^"]*|:[^"]*)"`)
 
 func buildInputs(dir string) ([]string, error) {
 	hashes := map[string]string{}

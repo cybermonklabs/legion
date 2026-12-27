@@ -201,6 +201,8 @@ func TestARuleThatIsNotTheOneThatWasReadLeavesNoKey(t *testing.T) {
 		"another rule in the file":             {"_clickhouse_state", state, begins, "def rule(**kwargs):\n    pass\n\n" + begins, outside("rule")},
 		"a load by this module's name":         {"_clickhouse_state", state, begins, `load("@legion//x:y.bzl", "z")` + "\n\n" + begins, "a file that its definition loads cannot be read"},
 		"a load in single quotes":              {"_clickhouse_state", state, begins, `load('//x:y.bzl', 'z')` + "\n\n" + begins, "a file that its definition loads cannot be read"},
+		"a load with a comment before it":      {"_clickhouse_state", state, begins, "load(\n    # the \"shared\" part\n    \"//x:y.bzl\",\n    \"z\",\n)\n\n" + begins, "a file that its definition loads cannot be read"},
+		"such a load in single quotes":         {"_clickhouse_state", state, begins, "load(  # the 'shared' part\n    '//x:y.bzl',\n    'z',\n)\n\n" + begins, "a file that its definition loads cannot be read"},
 		"a load by a file that the rule takes": {"extract_go_module_proxy", "bazel/deb/repositories.bzl", "def _host_runtime(", "load(\"//x:y.bzl\", \"z\")\n\ndef _host_runtime(", "a file that its definition loads cannot be read"},
 		"an edit to what implements the rule":  {"extract_go_module_proxy", proxy, `mnemonic = "ExtractGoModuleProxy"`, `mnemonic = "Another"`, ""},
 	} {
