@@ -23,15 +23,7 @@ var (
 )
 
 func commentOwnScopeOf(askDocument string) string {
-	return commentOwnScopeUsing(askDocument, nil)
-}
-
-func commentOwnScopeUsing(askDocument string, document func(string) string) string {
-	anchor, owner := store.CastableUUID(`c.anchor->>'artifact_id'`), `c.artifact_id`
-	if document != nil {
-		anchor, owner = document(anchor), document(owner)
-	}
-	return `coalesce(` + anchor + `, ` + owner + `, ` + askDocument + `)`
+	return `coalesce(` + store.CastableUUID(`c.anchor->>'artifact_id'`) + `, c.artifact_id, ` + askDocument + `)`
 }
 
 var commentScopeSelect = `select ` + commentOwnScope + `::text, c.reply_to::text, cs.id::text`
@@ -53,27 +45,11 @@ type ScopeMeta struct {
 }
 
 func askDocuments(ask string) string {
-	return askDocumentsUsing(ask, nil)
-}
-
-func askDocumentsUsing(ask string, document func(string) string) string {
-	block, anchor, owner := ask+`.block_artifact_id`, store.CastableUUID(ask+`.anchor->>'artifact_id'`), ask+`.artifact_id`
-	if document != nil {
-		block, anchor, owner = document(block), document(anchor), document(owner)
-	}
-	return block + `, ` + anchor + `, ` + owner
+	return ask + `.block_artifact_id, ` + store.CastableUUID(ask+`.anchor->>'artifact_id'`) + `, ` + ask + `.artifact_id`
 }
 
 func AskScopeColumn(ask, spec string) string {
-	return askScopeUsing(ask, spec, nil)
-}
-
-func askScopeUsing(ask, spec string, document func(string) string) string {
-	id := spec + `.id`
-	if document != nil {
-		id = document(id)
-	}
-	return `coalesce(` + askDocumentsUsing(ask, document) + `, ` + id + `)`
+	return `coalesce(` + askDocuments(ask) + `, ` + spec + `.id)`
 }
 
 func AskScopeJoin(ask, spec string) string {

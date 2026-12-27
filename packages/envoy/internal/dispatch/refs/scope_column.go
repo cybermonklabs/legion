@@ -35,12 +35,8 @@ func (visible scopeVisibility) and(kind, address string) string {
 }
 
 func askScopeFrom(id string, visible scopeVisibility) string {
-	return askScopeFromUsing(id, visible, askScope)
-}
-
-func askScopeFromUsing(id string, visible scopeVisibility, document string) string {
 	return `from asks k ` + askScopeJoin + `
-			left join artifacts s on s.id = ` + document + `
+			left join artifacts s on s.id = ` + askScope + `
 			where k.id = ` + id + visible.and("ask", `k.id::text`) + visible.and("artifact", `s.ref_key`)
 }
 
@@ -172,16 +168,16 @@ func (scope loaderScopeAccess) commentWalk(start string, visible scopeVisibility
 		or not exists (select 1 from comments scope_reply where scope_reply.id = c.reply_to)
 		then c.reply_to end`
 	joins := commentOwnScopeJoin + ` ` + commentSpecJoin + `
-		cross join lateral (select ` + commentOwnScopeUsing(`null::uuid`, scope.document) + ` as doc offset 0) scope_direct
+		cross join lateral (select ` + commentOwnScopeOf(`null::uuid`) + ` as doc offset 0) scope_direct
 		cross join lateral (
-			select coalesce(scope_direct.doc, case when ` + askVisible + ` and ` + askReadable + ` then ` + askScopeUsing("k", "ks", scope.document) + ` end) as own_doc,
+			select coalesce(scope_direct.doc, case when ` + askVisible + ` and ` + askReadable + ` then ` + askScope + ` end) as own_doc,
 			       ` + reply + ` as reply_to, ` + scope.document(`cs.id`) + ` as spec_doc,
 			       scope_direct.doc is null and k.id is not null
 			         and (not ` + askVisible + ` or not ` + askReadable + ` and not ` + askDocumentVisible + `)
 			         and not (k.block_artifact_id is null and not ` + askVisible + ` and ` + anchorReadable + `) as blocked
 			offset 0
 		) scope_step
-		left join artifacts own on own.id = scope_step.own_doc`
+		left join artifacts own on own.id = scope_step.own_doc and ` + scope.readable("artifact", `own.id`)
 	return commentScopeWalkUsing(start, visible, joins, `scope_step.own_doc`, `scope_step.reply_to`, `scope_step.spec_doc`,
 		`scope_step.blocked`, ` and `+scope.readable("comment", `c.id`))
 }
@@ -190,9 +186,8 @@ func (scope loaderScopeAccess) source(kind string) string {
 	visible := scopeVisibleAt(scope.seen)
 	switch kind {
 	case "ask":
-		document := askScopeUsing("k", "ks", scope.document)
-		return `(select s.id::text ` + askScopeFromUsing(`scope_source.id`, visible, document) +
-			` and ` + scope.readable("ask", `k.id`) + `)`
+		return `(select s.id::text ` + askScopeFrom(`scope_source.id`, visible) + ` and ` + scope.readable("ask", `k.id`) +
+			` and ` + scope.readable("artifact", `s.id`) + `)`
 	case "comment":
 		return `(with recursive ` + scope.commentWalk(`scope_source.id`, visible) + `
 			select doc_id::text from resolved)`
@@ -258,11 +253,11 @@ func loaderReplyBlockScopeColumn(column, seen string, viewer func() string) stri
 // The two must agree on every shape and for every reader (TestScopesOfAgreesWithScopeOf).
 //
 // Project and conversation access belong to the caller's read contract, not ScopeOf's. A paged
-// Referenced by read supplies its existing viewer through nodeScopes and loaderScopeColumn:
-// inaccessible scope sources must be omitted before precedence is applied, since merely clearing
-// the final UUID would lose a readable fallback. An author-visibility refusal of a selected
-// document, or a selected document no row holds, still ends the resolution with no document, even
-// when project access also refuses that source.
+// Referenced by read supplies its existing viewer through nodeScopes and loaderScopeColumn: an
+// intermediate comment or ask that access hides adds nothing, and the source resolves from its
+// own remaining inputs, while a selected document that access refuses gives no document and never
+// a lower-precedence one. An author-visibility refusal of a selected document, or a selected
+// document no row holds, also ends the resolution with no document.
 //
 // The column is named text_scope in the read's select list: unnamed, it would take the name of
 // the column its inner select reads (a message's is s.id, so `id`), and a read that orders by a

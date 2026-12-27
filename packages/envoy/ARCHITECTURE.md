@@ -50,8 +50,8 @@ The three share one module, which pins their dependency versions, and one image;
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.
   A new route is a `/api/v2` row file; only a test hook is a new `/api/v1` file.
 
-- A Referenced by page applies its project and conversation access before choosing the document that gives a source's text its scope.
-  An inaccessible anchor can therefore fall through to a readable scope, while an author-visibility refusal of a selected document still ends the choice with no document.
+- A Referenced by page applies its project and conversation access to the intermediate comments and asks a source's scope passes through, and to the document that scope selects.
+  A hidden intermediate adds nothing, so the choice continues from the source's remaining inputs, while a selected document that access or author visibility refuses ends the choice with no document.
   A comment's ask reserved for its author that holds no block and is anchored to a document the reader may read adds nothing for a reader it is reserved from, on the page and in the whole read alike.
   A chosen document that no row holds also ends the choice with no document, on the page and in the whole read alike.
   The page supplies its viewer to the node loaders; ordinary whole-graph reads keep their own scope contract.
