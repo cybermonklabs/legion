@@ -414,7 +414,7 @@ func newDeliveryHub(s *server, lifetime context.Context, clock hubClock) *delive
 }
 
 func (h *deliveryHub) startLocked() *hubGeneration {
-	if !h.running.Begin(3) {
+	if h.running.Stopped() {
 		return nil
 	}
 	ctx, stop := context.WithCancel(h.lifetime)
@@ -438,9 +438,10 @@ func (h *deliveryHub) startLocked() *hubGeneration {
 		OnConnected: func() { signal(g.connected) },
 		OnNotify:    func(channel, payload string) { h.onNotify(g, channel, payload) },
 	}
-	go func() { defer h.running.Done(); listener.Run(ctx) }()
-	go func() { defer h.running.Done(); h.intake(g) }()
-	go func() { defer h.running.Done(); h.work(g) }()
+	if !h.running.Go(func() { listener.Run(ctx) }, func() { h.intake(g) }, func() { h.work(g) }) {
+		stop()
+		return nil
+	}
 	h.seedEvents(g)
 	h.generation = g
 	return g

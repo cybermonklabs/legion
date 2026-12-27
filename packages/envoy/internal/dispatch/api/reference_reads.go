@@ -12,10 +12,9 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"golang.org/x/sync/errgroup"
-
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -84,10 +83,12 @@ func (s *server) listReferenceReads(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	answers := make([]referenceRead, len(listed.Items))
 	var panicked atomic.Pointer[memberPanic]
-	var group errgroup.Group
-	group.SetLimit(referenceReadsAtOnce)
+	var group duty.Work
+	slots := make(chan struct{}, referenceReadsAtOnce)
 	for index, read := range listed.Items {
-		group.Go(func() error {
+		slots <- struct{}{}
+		group.Go(func() {
+			defer func() { <-slots }()
 			defer func() {
 				if recovered := recover(); recovered != nil {
 					escaped, _, _ := strings.Cut(read, "?")
@@ -95,10 +96,9 @@ func (s *server) listReferenceReads(w http.ResponseWriter, r *http.Request) {
 				}
 			}()
 			answers[index] = s.referenceRead(ctx, w, r, read)
-			return nil
 		})
 	}
-	_ = group.Wait()
+	group.Wait()
 	if p := panicked.Load(); p != nil {
 		p.raise()
 	}

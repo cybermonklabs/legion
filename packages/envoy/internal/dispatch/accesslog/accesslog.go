@@ -198,6 +198,8 @@ type recorder struct {
 	hijacked                                         bool
 	flushed                                          bool
 	cut                                              CutSource
+	answer                                           *AnswerObservation
+	answerLine                                       answerLine
 	timing                                           Timing
 	clock                                            clock.Clock
 	start                                            time.Time
@@ -466,6 +468,9 @@ func (rec *recorder) FlushError() error {
 		rec.stream.firstByte = rec.clock.Now()
 	}
 	rec.sent()
+	if err != nil {
+		rec.browserTimingID = ""
+	}
 	return err
 }
 
@@ -609,6 +614,10 @@ const bufferBeforeChunkingSize = 2048
 
 func serveLogged(w http.ResponseWriter, r *http.Request, route string, address func(*http.Request) string, next http.Handler, clk clock.Clock, logger *slog.Logger, shares *Shares) {
 	start := clk.Now()
+	answer := ObserveAnswer(w)
+	if answer != nil && answer.Route == "" {
+		answer.Route = route
+	}
 	rec := &recorder{
 		ResponseWriter: w,
 		route:          route,
@@ -619,6 +628,7 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 		clock:          clk,
 		start:          start,
 		logger:         logger,
+		answer:         answer,
 	}
 	if observer := observerOf(r.Context()); observer != nil {
 		rec.observer, rec.method = observer, r.Method
@@ -626,7 +636,14 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 	completed := false
 	defer func() {
 		returned := clk.Now()
-		rec.write(r, address(r), returned.Sub(start), returned, !completed, shares)
+		aborted := !completed
+		peer := address(r)
+		if answer != nil && answer.complete == nil {
+			rec.answerLine = answerLine{recorder: rec, request: r, address: peer, elapsed: returned.Sub(start), returned: returned, aborted: aborted, shares: shares}
+			answer.complete = &rec.answerLine
+			return
+		}
+		rec.write(r, peer, returned.Sub(start), returned, aborted, shares)
 	}()
 	next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), callerKey{}, rec)))
 	if rec.browserTiming && rec.status == 0 {
@@ -1225,7 +1242,7 @@ func closedRecorder(w http.ResponseWriter) *recorder {
 	for {
 		switch layer := w.(type) {
 		case *recorder:
-			if !errors.Is(layer.request.Err(), context.Canceled) {
+			if (layer.answer != nil && layer.answer.WriteDeadline) || !errors.Is(layer.request.Err(), context.Canceled) {
 				return nil
 			}
 			return layer
@@ -1271,7 +1288,7 @@ func markClosedByClient(w http.ResponseWriter) *recorder {
 	for {
 		switch layer := w.(type) {
 		case *recorder:
-			if !errors.Is(layer.request.Err(), context.Canceled) || layer.timedOut() {
+			if (layer.answer != nil && layer.answer.WriteDeadline) || !errors.Is(layer.request.Err(), context.Canceled) || layer.timedOut() {
 				return nil
 			}
 			layer.closedByClient = true
@@ -1420,6 +1437,8 @@ const (
 
 	fieldCut = "cut"
 
+	fieldWriteMS = "write_ms"
+
 	fieldWebBuild = "web_build"
 
 	fieldQueryKeys = "query_keys"
@@ -1486,9 +1505,25 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	inboxQuoted, inboxQuotedSet := rec.inboxQuoted, rec.inboxQuotedSet
 	ciHeads, ciHeadsSet := rec.ciHeads, rec.ciHeadsSet
 	rec.mu.Unlock()
+	deadlineCut := false
+	writeMS := int64(0)
+	hasWriteMS := false
+	if rec.answer != nil {
+		deadlineCut = rec.answer.WriteDeadline
+		aborted = aborted || rec.answer.Aborted
+		if rec.answer.Status != 0 {
+			rec.status = rec.answer.Status
+		}
+		if rec.answer.Whole && !rec.answer.CommittedAt.IsZero() {
+			ended := cmp.Or(rec.answer.ReturnedAt, returned)
+			writeMS = max(ended.Sub(rec.answer.CommittedAt).Milliseconds(), 0)
+			hasWriteMS = true
+		}
+	}
+	closedByClient := rec.closedByClient && !deadlineCut
 	status := rec.status
 	switch {
-	case rec.closedByClient:
+	case closedByClient:
 		status = StatusClientClosed
 	case status == 0:
 		status = http.StatusOK
@@ -1552,8 +1587,13 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		attrs = append(attrs, fieldCIHeadsWhole, ciHeads.Whole, fieldCIHeadsNotWhole, ciHeads.NotWhole,
 			fieldCIHeadsUnknown, ciHeads.Unknown, fieldCIHeadsFailed, ciHeads.Failed)
 	}
-	if word := cut.word(); word != "" {
+	if deadlineCut {
+		attrs = append(attrs, fieldCut, "write_deadline")
+	} else if word := cut.word(); word != "" {
 		attrs = append(attrs, fieldCut, word)
+	}
+	if hasWriteMS {
+		attrs = append(attrs, fieldWriteMS, writeMS)
 	}
 	if build := pageBuild(rec.route, r); build != "" {
 		attrs = append(attrs, fieldWebBuild, Clip(build))
@@ -1569,7 +1609,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	} else if rec.stream.end != "" {
 		attrs = append(attrs, fieldStreamEnd, rec.stream.end)
 	}
-	if rec.browserTimingID != "" && caller.kind == KindUser && !aborted && !rec.closedByClient && rec.request.Err() == nil {
+	if rec.browserTimingID != "" && caller.kind == KindUser && !aborted && !closedByClient && rec.request.Err() == nil {
 		attrs = append(attrs, fieldRequestID, rec.browserTimingID)
 	}
 	if logID != "" {

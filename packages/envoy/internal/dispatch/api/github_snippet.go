@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -226,6 +227,7 @@ type gitHubSnippetRead struct {
 type gitHubSnippetFiles struct {
 	once        sync.Once
 	mu          sync.Mutex
+	running     duty.Work
 	files       *bytelru.Cache[string, string]
 	undrawable  *bytelru.Cache[string, string]
 	branches    map[string]gitHubSnippetBranch
@@ -461,7 +463,7 @@ func (c *gitHubSnippetFiles) shared(
 		}
 		read = &gitHubSnippetRead{done: make(chan struct{})}
 		c.reads[key] = read
-		go func() {
+		if !c.running.Go(func() {
 			readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.GitHubSnippetReadTimeout)
 			defer cancel()
 			file, err := fetch(readCtx)
@@ -471,7 +473,11 @@ func (c *gitHubSnippetFiles) shared(
 			read.file, read.err = file, err
 			c.mu.Unlock()
 			close(read.done)
-		}()
+		}) {
+			delete(c.reads, key)
+			c.mu.Unlock()
+			return gitHubSnippetFile{}, errorf(apicode.ShuttingDown, "the server is shutting down")
+		}
 	}
 	c.mu.Unlock()
 	if joined && c.joined != nil {

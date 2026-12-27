@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
-	"sync"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -90,7 +89,7 @@ func (s *server) sendOwedSideQuestions(ctx context.Context, owed []string) (wait
 	workers := min(deliverySweepWorkers, len(owed))
 	pending := make(chan string, workers)
 	ready := make(chan struct{}, workers)
-	var sends sync.WaitGroup
+	var sends duty.Work
 	for range workers {
 		ready <- struct{}{}
 		sends.Go(func() {

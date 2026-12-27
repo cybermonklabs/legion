@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/singleflight"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -294,21 +295,28 @@ func RunSearchTermStatsRefresh(ctx context.Context, pool *store.Pool, interval t
 }
 
 func (s *server) ensureSearchTermStats(project string) <-chan singleflight.Result {
-	return s.termStats.DoChan(project, func() (any, error) {
-		ctx, cancel := context.WithTimeout(s.lifetime, SearchTermStatsInterval)
-		defer cancel()
-		started := time.Now()
-		result, err := refreshSearchTermStats(ctx, s.deps.Store.Pool, project)
-		if err != nil {
-			slog.Warn("dispatch: refresh the search term statistics of a project the related-item check found without them",
-				"project", project, "error", err)
-			return nil, err
-		}
-		slog.Info("dispatch: search term statistics refreshed for a project the related-item check found without them",
-			"project", project, "mode", result.Mode, "changes", result.Changes, "items", result.Items,
-			"duration", time.Since(started).Round(time.Millisecond))
-		return result.Items, nil
-	})
+	answer := make(chan singleflight.Result, 1)
+	if !s.goReadWorker(func() {
+		value, err, shared := s.termStats.Do(project, func() (any, error) {
+			ctx, cancel := context.WithTimeout(s.lifetime, SearchTermStatsInterval)
+			defer cancel()
+			started := time.Now()
+			result, err := refreshSearchTermStats(ctx, s.deps.Store.Pool, project)
+			if err != nil {
+				slog.Warn("dispatch: refresh the search term statistics of a project the related-item check found without them",
+					"project", project, "error", err)
+				return nil, err
+			}
+			slog.Info("dispatch: search term statistics refreshed for a project the related-item check found without them",
+				"project", project, "mode", result.Mode, "changes", result.Changes, "items", result.Items,
+				"duration", time.Since(started).Round(time.Millisecond))
+			return result.Items, nil
+		})
+		answer <- singleflight.Result{Val: value, Err: err, Shared: shared}
+	}) {
+		answer <- singleflight.Result{Err: errorf(apicode.ShuttingDown, "the server is shutting down")}
+	}
+	return answer
 }
 
 type relatedExclusion struct {

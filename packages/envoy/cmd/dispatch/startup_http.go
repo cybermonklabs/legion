@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -40,7 +41,7 @@ func (state *startupState) listenWhileStarting() {
 	state.listener = listener
 	state.gate = newReadinessGate(state.met.Handler())
 	state.observer = accesslog.NewObserver(state.met, nil)
-	state.server = newHTTPServer(state.gate, time.Now, state.observer)
+	state.server = newHTTPServer(state.gate, time.Now, state.observer, httpanswer.Options{Bounds: httpanswer.Bounds{Whole: state.boot.HTTPWholeAnswerBound}, Metrics: state.met})
 	if state.boot.TestHooksEnabled {
 		state.server.Handler = accesslog.RecordRequestStart(state.server.Handler)
 	}
@@ -225,7 +226,7 @@ func (state *startupState) serve() {
 		decisionStep,
 		issuerHealth, reads)
 	if !boot.MigrateStep {
-		state.server = newHTTPServer(handler, time.Now, accesslog.NewObserver(met, mountedMethods()))
+		state.server = newHTTPServer(handler, time.Now, accesslog.NewObserver(met, mountedMethods()), httpanswer.Options{Bounds: httpanswer.Bounds{Whole: boot.HTTPWholeAnswerBound}, Metrics: met})
 		if boot.TestHooksEnabled {
 			state.server.Handler = accesslog.RecordRequestStart(state.server.Handler)
 		}

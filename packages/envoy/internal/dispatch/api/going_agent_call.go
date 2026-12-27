@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -130,10 +131,10 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 		return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	running, cancel := context.WithTimeout(ctx, remaining)
+	var watching duty.Work
+	defer watching.Wait()
 	defer cancel()
-	watchDone := make(chan struct{})
-	go func() {
-		defer close(watchDone)
+	watching.Go(func() {
 		unregister := func() {}
 		defer func() { unregister() }()
 		for {
@@ -149,7 +150,7 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 				}
 			}
 		}
-	}()
+	})
 	result, err := a.s.deps.Decider.decide(running, input.Questions, input.State, func(ctx context.Context) error {
 		if _, refusal := a.authorizeCall(ctx, request); refusal != nil {
 			return refusal
@@ -157,7 +158,7 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 		return nil
 	})
 	cancel()
-	<-watchDone
+	watching.Wait()
 	if _, refusal := a.authorizeCall(ctx, request); refusal != nil {
 		return agentwire.CallAnswer{}, refusal
 	}

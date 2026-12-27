@@ -113,6 +113,7 @@ type bootConfig struct {
 	SearchIndexBackground         bool
 	SearchIndexRetry              time.Duration
 	HTTPDrain                     time.Duration
+	HTTPWholeAnswerBound          time.Duration
 	ShutdownProbe                 time.Duration
 	SearchFillReleaseTimeout      time.Duration
 	RateReadingBeforeReset        time.Duration

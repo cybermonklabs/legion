@@ -469,7 +469,8 @@ func TestShutdownEndsPendingLateStopWork(t *testing.T) {
 				deadline := start.Add(stopAnswerWait)
 				defer fake.Set(deadline.Add(lateStopAnswerWindow))
 				releaseTransport := make(chan struct{})
-				defer close(releaseTransport)
+				release := sync.OnceFunc(func() { close(releaseTransport) })
+				defer release()
 				pending := make(chan context.Context, 1)
 				source := interruptSource{Source: agentstream.NewMemory(), answer: func(_, reply context.Context, _, _ string) (agentstream.Frame, error) {
 					pending <- reply
@@ -504,10 +505,19 @@ func TestShutdownEndsPendingLateStopWork(t *testing.T) {
 				}
 				shutdown()
 				synctest.Wait()
+				if row.stalled {
+					select {
+					case <-waited:
+						t.Fatal("the background wait returned while the cancelled interrupt transport still ran and no exit deadline had passed")
+					default:
+					}
+					release()
+					synctest.Wait()
+				}
 				select {
 				case <-waited:
 				default:
-					t.Fatal("the background wait held for a pending Stop after lifetime cancellation")
+					t.Fatal("the background wait did not return after lifetime cancellation and the interrupt transport's return")
 				}
 				if err := reply.Err(); !errors.Is(err, context.Canceled) {
 					t.Fatalf("late reply context error = %v, want cancellation before the cutoff", err)

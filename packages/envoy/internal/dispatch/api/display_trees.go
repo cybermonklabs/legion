@@ -9,12 +9,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -76,16 +76,14 @@ func buildDisplayTrees(count int, build func(index int)) {
 	if workers > count {
 		workers = count
 	}
-	var wait sync.WaitGroup
+	var wait duty.Work
 	texts := make(chan int)
 	for range workers {
-		wait.Add(1)
-		go func() {
-			defer wait.Done()
+		wait.Go(func() {
 			for index := range texts {
 				build(index)
 			}
-		}()
+		})
 	}
 	for index := range count {
 		texts <- index

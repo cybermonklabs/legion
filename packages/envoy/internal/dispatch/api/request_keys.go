@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
@@ -372,9 +373,9 @@ func (s *server) renewRequestKeyLease(run context.Context, claim requestKeyClaim
 	if s.requestKeyRenewal > 0 {
 		every = s.requestKeyRenewal
 	}
-	stopped, finished := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(finished)
+	stopped := make(chan struct{})
+	var renewing duty.Work
+	renewing.Go(func() {
 		ticker := clock.NewTicker(s.clock(), every, false)
 		defer ticker.Stop()
 		for {
@@ -391,10 +392,10 @@ func (s *server) renewRequestKeyLease(run context.Context, claim requestKeyClaim
 				ticker.Next()
 			}
 		}
-	}()
+	})
 	return sync.OnceFunc(func() {
 		close(stopped)
-		<-finished
+		renewing.Wait()
 	})
 }
 

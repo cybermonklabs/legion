@@ -1,0 +1,129 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestBackgroundWaitJoinsAgentListenerUntilClose(t *testing.T) {
+	t.Parallel()
+	served := register(http.NewServeMux(), t.Context(), Deps{})
+	listener, err := served.listenAgentAtItsDirectory("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close(clock.Real(), time.Now().Add(time.Second))
+	conn, err := net.Dial("unix", listener.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	waited := waitParkedIn(t, "background wait", served.waitBackground, "duty.(*Work).Wait", "the agent listener was still accepting calls")
+	listener.Close(clock.Real(), time.Now().Add(time.Second))
+	select {
+	case <-waited:
+	case <-time.After(time.Second):
+		t.Fatal("background wait did not return within 1 s after the agent listener closed")
+	}
+}
+
+func TestAgentServeJoinsItsDisconnectProbeBeforeReturning(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		served, client := net.Pipe()
+		defer func() { _ = served.Close() }()
+		defer func() { _ = client.Close() }()
+		secret := []byte("disconnect-probe-test")
+		listener := &AgentListener{ctx: t.Context(), secret: secret}
+		ids, done := make(chan uint64, 1), make(chan struct{})
+		go func() {
+			defer close(done)
+			ids <- goroutinetest.ID()
+			listener.serve(served)
+		}()
+		id := testwait.Receive(t, "the agent call to start", ids)
+		body, err := json.Marshal(agentwire.HelloRequest{Instance: "probe-test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, err := json.Marshal(agentwire.Request{Version: agentwire.Version, Secret: secret, Call: agentwire.CallHello, Body: body})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := agentwire.WriteFrame(client, request, agentwire.MaxRequestLimit); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := agentwire.ReadFrame(client, agentwire.AnswerLimit(agentwire.CallHello)); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Receive(t, "the agent call to return after its answer", done)
+		synctest.Wait()
+		if left := goroutinesStartedBy(id); len(left) != 0 {
+			t.Fatalf("the agent call returned with its disconnect probe still running: %v", left)
+		}
+	})
+}
+
+func TestProductionReadWorkerRefusalDoesNotRunOrKeepObservationBusy(t *testing.T) {
+	t.Parallel()
+	served := register(http.NewServeMux(), t.Context(), Deps{})
+	served.readWorkers = &duty.Work{}
+	served.readWork.Stop()
+	called := false
+	if served.goReadWorker(func() { called = true }) {
+		t.Fatal("a stopped production read owner admitted a worker")
+	}
+	if called {
+		t.Fatal("the refused production read worker ran")
+	}
+	if workRunning(served.readWorkers) {
+		t.Fatal("the refused production read worker left its optional observer busy")
+	}
+	result := testwait.Receive(t, "the refused term statistics refresh to settle its result", served.ensureSearchTermStats("missing"))
+	if result.Err == nil {
+		t.Fatal("the refused term statistics refresh answered without an error")
+	}
+}
+
+func TestBackgroundWaitClosesServerWorkerAdmission(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		served := register(http.NewServeMux(), t.Context(), Deps{})
+		served.waitBackground()
+		ran := false
+		if served.goReadWorker(func() { ran = true }) {
+			t.Fatal("background wait left production read admission open")
+		}
+		running := served.runSubscription(t.Context(), func(context.Context) { ran = true })
+		testwait.Receive(t, "the refused subscription's completed lifetime", running.done)
+		served.githubSnippets.init()
+		_, err := served.githubSnippets.shared(t.Context(), "late", func() (gitHubSnippetFile, bool, error) {
+			return gitHubSnippetFile{}, false, nil
+		}, func(gitHubSnippetFile, error) {}, func(context.Context) (gitHubSnippetFile, error) {
+			ran = true
+			return gitHubSnippetFile{}, nil
+		})
+		if err == nil {
+			t.Fatal("background wait left shared snippet fetch admission open")
+		}
+		synctest.Wait()
+		if ran {
+			t.Fatal("a worker admitted after the final background wait ran")
+		}
+		press := served.readPressTime(t.Context(), time.Now().Add(time.Second))
+		if _, err := press.wait(t.Context()); err == nil {
+			t.Fatal("a refused press-time read did not settle its result")
+		}
+	})
+}

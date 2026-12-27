@@ -86,9 +86,8 @@ func (s *server) watchShortCard(ctx context.Context, cancel context.CancelCauseF
 		return func() {}
 	}
 	watching, stop := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
+	var watchingWork duty.Work
+	watchingWork.Go(func() {
 		tick := time.NewTicker(shortCardCheck)
 		defer tick.Stop()
 		for {
@@ -112,8 +111,8 @@ func (s *server) watchShortCard(ctx context.Context, cancel context.CancelCauseF
 			case <-tick.C:
 			}
 		}
-	}()
-	return func() { stop(); <-done }
+	})
+	return func() { stop(); watchingWork.Wait() }
 }
 
 func releaseShortCard(hold *duty.Hold) {

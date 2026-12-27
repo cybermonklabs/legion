@@ -70,6 +70,30 @@ The three share one module, which pins their dependency versions, and one image;
   The keyed layer owns original-byte hashing, bounded reads and the decision never to execute a repeat already observed in flight.
   Such a repeat discards file payloads through a private Go-derived multipart reader paired with one metadata-only standard count parser, retaining or spooling no file payload; ordinary uploads retain the standard parser and its temporary-file lifecycle (`internal/dispatch/api/artifact_upload_multipart.md`).
 
+- Every mount shares one platform-owned HTTP answer boundary (`internal/dispatch/httpanswer`), outside route middleware.
+  Handlers declare an answer's kind before its header reaches net/http, because one route can return a download or a whole answer.
+  The boundary alone owns HTTP write deadlines, transport commitment, final flush observation and handler-goroutine recovery.
+  A header held by compression or conditional-read middleware is not yet committed.
+
+- Every answer is whole until its handler declares another kind, including JSON, errors, dashboard files, `/healthz` and `/metrics`.
+  A whole answer has one 25 s write budget starting at header commitment, not request receipt.
+  A download has a 20 s budget for each write and no total duration bound.
+  Every `text/event-stream` answer, the going-request, going-run and model-draft streams, is an event stream: each frame shares one 10 s budget across its writes and flush, with no total stream duration bound.
+  The boundary clears the connection's write deadline once a frame's flush succeeds, since HTTP/2 does not extend a deadline that has passed, so a pause between frames cuts nothing.
+  The unpaged issue listing ends every write at its own bound, 130 s from the listing's start unless `DISPATCH_ISSUE_STREAM_BOUND` sets another (`httpanswer.DeclareUntil`).
+  Upgrades have no HTTP write deadline: `/ws/live` retains its 10 s per-write bound, and `/ws/doc/{room}` retains ygo's per-write bound.
+  A deadline ends with its answer and does not reach the next request on the connection.
+  A write-deadline cut closes the connection, so a blocked answer cannot hold HTTP drain past its own bound.
+
+- Recovery before transport commitment discards stale headers and returns the fixed JSON 500.
+  After commitment or a socket upgrade, recovery closes the connection without sending a second status.
+  The answer boundary completes an existing access-log row after recovery and final flushing, without adding row coverage.
+  `docs/site/src/content/docs/dispatch/server/access-log.md` describes the deadline and panic fields.
+
+- The API package starts no bare goroutine: each runs on a counted owner (`duty.Work`), and shutdown joins every one of them before the pools close, except two.
+  Agent subscriptions and agent interrupts wait on the agent stream's NATS connection, which nothing in this process can cut, so shutdown waits for them until the exit deadline and then passes them with a WARN that names them.
+  No test refuses a bare `go` statement in the package, so a reviewer checks each new goroutine for its owner.
+
 - A Legion launch has one initial report receipt.
   A correction names its returned predecessor and has its own receipt.
   Repeating either submission returns that receipt, even after it was returned or an HTTP request key expired.

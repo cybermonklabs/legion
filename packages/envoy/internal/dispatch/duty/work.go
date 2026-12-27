@@ -46,15 +46,22 @@ func (w *Work) doneLocked() {
 	}
 }
 
-func (w *Work) Go(f func()) bool {
-	if !w.Begin(1) {
+func (w *Work) Go(first func(), rest ...func()) bool {
+	if !w.Begin(1 + len(rest)) {
 		return false
 	}
+	w.launch(first)
+	for _, work := range rest {
+		w.launch(work)
+	}
+	return true
+}
+
+func (w *Work) launch(work func()) {
 	go func() {
 		defer w.Done()
-		f()
+		work()
 	}()
-	return true
 }
 
 func (w *Work) Wait() {
@@ -98,6 +105,12 @@ func (w *Work) Stopped() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.stopped
+}
+
+func (w *Work) Running() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.running
 }
 
 func (w *Work) Close() {
