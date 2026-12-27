@@ -217,8 +217,8 @@ func (r *upgradeRun) bootReleasedPause(s *upgradeStep, binary, image string, wri
 	}
 	env := append(fixtureenv.Isolated(dir), "LEGION_LISTEN_FD=3", "HTTPS_PROXY="+proxy, "HTTP_PROXY="+proxy,
 		"NO_PROXY=127.0.0.0/8,localhost,::1,"+r.host+","+brokerURL.Host, "SSL_CERT_FILE="+ca,
-		"SSL_CERT_DIR="+os.Getenv("SSL_CERT_DIR"), "AGENT_SECRETS_URL="+r.broker.URL,
-		"AGENT_SECRETS_MACHINE_IDENTITY=kubernetes", "AGENT_SECRETS_MACHINE_TOKEN_FILE="+r.broker.TokenFile)
+		"SSL_CERT_DIR="+os.Getenv("SSL_CERT_DIR"))
+	env = sharedScratchBroker().withDaemonIdentity(env)
 	check := exec.CommandContext(testwait.Context(t), binary, "config", "check", "--config", path)
 	check.Env, check.ExtraFiles = env, []*os.File{r.apiSocket}
 	if out, err := check.CombinedOutput(); err != nil || strings.Contains(string(out), "pause unavailable:") {

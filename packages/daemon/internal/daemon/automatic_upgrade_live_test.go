@@ -279,7 +279,11 @@ func newUpgradeRun(t *testing.T) *upgradeRun {
 		string(r.implementer), string(r.controller))
 	r.board = newLiveDispatch(t, r.project)
 	r.front = &roleProfileDispatch{log: evidenceFile(t, filepath.Join(r.evidence, "dispatch-pane-calls.log")), repo: upgradeRepository.String()}
-	r.front.url = serveRoleProfileHTTP(t, r.bind, r.host, r.front)
+	var front http.Handler = r.front
+	if releasedPause {
+		front = sharedScratchBroker().answersWhoami(front)
+	}
+	r.front.url = serveRoleProfileHTTP(t, r.bind, r.host, front)
 	r.front.use(r.board, r.project)
 	r.natsURL = r.tools.startNATS()
 	r.tools.natsURL = r.natsURL
