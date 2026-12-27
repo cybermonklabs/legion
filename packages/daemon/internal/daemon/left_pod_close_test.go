@@ -374,6 +374,10 @@ func TestALeftPodWithALiveRoleIsReadBeforeItsClose(t *testing.T) {
 	if len(messages) != 1 || !strings.Contains(messages[0], idleRigUnpushed.Commits[0]) {
 		t.Fatalf("messages to %s = %q, want one naming the commit %s", rig.token, messages, idleRigUnpushed.Commits[0])
 	}
+	if !strings.Contains(messages[0], "assigned branch if safe and permitted") ||
+		!strings.Contains(messages[0], "Otherwise save your own work on a new recovery branch") {
+		t.Fatalf("close decline message = %q, want both safe delivery and recovery options", messages[0])
+	}
 	if !strings.Contains(messages[0], "did not close") || strings.Contains(messages[0], "idle release") {
 		t.Fatalf("close decline message = %q, want the close named without an idle release", messages[0])
 	}

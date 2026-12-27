@@ -22,6 +22,7 @@ Do not edit workspace files, branches or bookmarks.
 Only the assigned merger may integrate the base during the merge.
 Make no commit or push. Write no handoff report. Complete as step 9 directs.
 For read failures or refused Dispatch or GitHub writes, follow [When the retro stops](#when-the-retro-stops).
+Outside the retro, a worker can save its own work on a new recovery branch from a separate copy without moving the reviewed head.
 
 ## Steps
 

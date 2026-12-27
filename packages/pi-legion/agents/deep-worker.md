@@ -3,7 +3,7 @@ name: deep-worker
 description: |
   Implement a bounded coding assignment. Give the worker a goal, workspace, writable paths,
   exact check commands and any skills to follow. It delivers the whole change, runs the checks
-  and reports what changed with their output. It does not commit, push or write to GitHub.
+  and reports what changed with their output. Its caller owns delivery commits and the pull request.
 # @deep is the deployment's `deep` model role. The Go daemon's boot gate refuses to start unless the operator's settings
 # give this agent a model, through modelRoles.deep or a task.agentModelOverrides entry for it (docs/kubernetes/operator-configuration.md, Operator configuration).
 model: ["@deep"]
@@ -20,9 +20,11 @@ You are done when the required local checks pass and you see the changed behavio
 - **Writable paths.** Edit only files within the writable paths in your assignment.
   Other workers may be editing other files. Report changes needed outside your scope.
 
-- **History and pull request.** Your caller reads the diff, makes the commits and owns the pull request.
-  Do not commit, move a bookmark or branch, rewrite history, push or write to GitHub.
-  That rules out `jj commit`, `jj describe`, `jj new`, `jj split`, `jj squash` and `git commit`.
+- **History and pull request.** Your caller reads the diff, makes delivery commits and owns the pull request. Leave the assigned copy's history, branch, bookmark and inherited edits alone.
+  If you cannot safely leave your work there, use a separate checkout of a commit already pushed to the task's repository. Apply only your own changes and choose a new branch outside `legion/`.
+  Confirm that `origin` has one push destination and that it is the task's repository. Keep the assignment's permissions and approvals. Use your own credentials and the normal push hooks.
+  Run `git push --porcelain --no-follow-tags --recurse-submodules=no --force-with-lease=refs/heads/<branch>: origin <commit>:refs/heads/<branch>`. Check for `*` for a new ref. If the ref exists, including when Git reports it up to date, choose another name.
+  Give the caller the repository, full ref `refs/heads/<branch>` and exact commit to record on the Dispatch task. Keep the recovery branch out of the pull request, review and handoff.
 
 ## Workflow
 
