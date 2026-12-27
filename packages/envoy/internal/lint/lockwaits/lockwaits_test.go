@@ -15,7 +15,13 @@ var testHelperSites = map[string][]string{
 		"builders.lock", "goneHelper", "liftByHand", "lockByVariable", "lockDelivered", "lockLocal", "lockStatements", "lockThings",
 		"lockThingsSQL", "lockTwice", "ownersLockWell", "queueByHand", "queueTooEarly", "unlockedHelper"},
 	"internal/dispatch/dashboard/dashboard.go": {"lockAssets"},
+	"internal/dispatch/snippets/snippets.go":   {"lockSnippets"},
 	"internal/dispatch/store/ownerlock.go":     {"OwnerLockStatement", "OwnersLock", "QueueLockOwner", "ownerLockExclusive", "ownersLock"},
+}
+
+var testOwnTargetTestFiles = []string{
+	"internal/dispatch/dashboard/dashboard_unit_test.go",
+	"internal/dispatch/snippets/snippets_test.go",
 }
 
 var testExemptions = map[string]map[string][]exemption{
@@ -77,13 +83,14 @@ var testLockFunctions = []string{"planted_lock", "priority_members_lock"}
 // its own statement_timeout, and an embedded try in the where of its select among them), locks that
 // wait for nothing (a try, skip locked, nowait), the two spellings of a table lock beyond the
 // rule's reach, a test file, test support, the registry's own statements, a package outside the
-// scope roots, a pass that holds none of its package's test files (api's plain pass) and a
-// helper-site package with no test file are not.
+// scope roots, a pass that holds none of its package's test files (api's plain pass), a pass whose
+// test files all belong to a test target of their own (snippets, and not dashboard, whose archive
+// holds another test file too) and a helper-site package with no test file are not.
 func TestALockOutsideTheLockWaitHelpersIsReported(t *testing.T) {
 	t.Parallel()
 	const module = report.ModulePath + "/internal/"
-	got := linttest.Reported(t, analysistest.TestData(), newAnalyzer(testHelperSites, testExemptions, testLockFunctions), linttest.Unmatched,
-		module+"dispatch/api", module+"dispatch/dashboard", module+"dispatch/legion", module+"dispatch/store", module+"dispatch/store/advisorystore",
+	got := linttest.Reported(t, analysistest.TestData(), newAnalyzer(testHelperSites, testExemptions, testLockFunctions, testOwnTargetTestFiles), linttest.Unmatched,
+		module+"dispatch/api", module+"dispatch/dashboard", module+"dispatch/legion", module+"dispatch/snippets", module+"dispatch/store", module+"dispatch/store/advisorystore",
 		module+"dispatch/store/storetest", module+"other", module+"pgmigrate")
 	linttest.Expect(t, got)
 }

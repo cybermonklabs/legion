@@ -96,9 +96,11 @@
 // on a real database. nogo vets a package's library alone and, where it has test files of its own,
 // its test archive with them, so the rule judges that test only in a pass that holds the package's
 // test files: one that holds a helper site and no such test is reported at the package clause of
-// its first test file. A helper-site package with no test file of its own has no such pass and is
-// not judged; review holds it to the test. That test, and the other Postgres tests of the lock
-// waits, stay tests.
+// its first test file. A Bazel test target that compiles only test files OwnTargetTestFiles names
+// holds none of the package's other test files, so its pass is not judged; the pass of the package's
+// whole test archive still is. A helper-site package with no test file of its own has no such pass
+// and is not judged; review holds it to the test. That test, and the other Postgres tests of the
+// lock waits, stay tests.
 package lockwaits
 
 import (
@@ -125,10 +127,10 @@ import (
 // lock or argument of a value of one that reaches no helper, each entry of either list that names
 // no lock, and, in a pass that holds a package's test files, each package that holds a helper site
 // and no test whose name ends in PastTheRolesDefault.
-var Analyzer = newAnalyzer(HelperSites, Exemptions, LockFunctions)
+var Analyzer = newAnalyzer(HelperSites, Exemptions, LockFunctions, OwnTargetTestFiles)
 
-func newAnalyzer(helperSites map[string][]string, exemptions map[string]map[string][]exemption, lockFunctions []string) *analysis.Analyzer {
-	listed := rules{helperSites: helperSites, exemptions: exemptions, lockFunctions: map[string]bool{}}
+func newAnalyzer(helperSites map[string][]string, exemptions map[string]map[string][]exemption, lockFunctions, ownTargetTestFiles []string) *analysis.Analyzer {
+	listed := rules{helperSites: helperSites, exemptions: exemptions, lockFunctions: map[string]bool{}, ownTargetTestFiles: ownTargetTestFiles}
 	for _, function := range lockFunctions {
 		listed.lockFunctions[function] = true
 	}
@@ -146,9 +148,10 @@ func newAnalyzer(helperSites map[string][]string, exemptions map[string]map[stri
 }
 
 type rules struct {
-	helperSites   map[string][]string
-	exemptions    map[string]map[string][]exemption
-	lockFunctions map[string]bool
+	helperSites        map[string][]string
+	exemptions         map[string]map[string][]exemption
+	lockFunctions      map[string]bool
+	ownTargetTestFiles []string
 }
 
 type lockBuilder struct {
@@ -178,6 +181,13 @@ const (
 	migrationLockWait               reason = "a migration's lock wait under pgmigrate.LockTimeout"
 	embeddedTryWaitsForNothing      reason = "an embedded try of an advisory lock, which answers at once and waits for nothing"
 )
+
+// OwnTargetTestFiles are the module-relative test files that a Bazel test target compiles without
+// the other test files of their package.
+var OwnTargetTestFiles = []string{
+	"internal/dispatch/store/class_agreement_test.go",
+	"internal/dispatch/store/class_corpus_test.go",
+}
 
 // HelperSites are the sites whose lock reaches Postgres through a lock-wait helper, keyed by
 // module-relative file and then by location: a function, a package-level value, or value.field
@@ -497,9 +507,12 @@ func (listed rules) run(pass *analysis.Pass) error {
 	}
 	byPath := map[string]*ast.File{}
 	var tests []*ast.File
+	wholeArchive := false
 	for _, source := range folded.Files {
 		if source.Test {
 			tests = append(tests, source.Syntax)
+			at, ok := report.SiteOf(pass, source.Syntax.Package)
+			wholeArchive = wholeArchive || !ok || !slices.Contains(listed.ownTargetTestFiles, at.Path)
 			continue
 		}
 		at, ok := report.SiteOf(pass, source.Syntax.Package)
@@ -584,7 +597,7 @@ func (listed rules) run(pass *analysis.Pass) error {
 		}
 	}
 
-	if helperSite != nil && len(tests) > 0 && !slices.ContainsFunc(tests, declaresALockWaitTest) {
+	if helperSite != nil && wholeArchive && !slices.ContainsFunc(tests, declaresALockWaitTest) {
 		report.Absence(pass, firstTestClause(pass, tests), "%s holds a site of lockwaits.HelperSites (%s %s), and no test file of package %s itself declares a test whose name ends in PastTheRolesDefault: "+
 			"add one that holds its lock waits past the role's default (storetest.RequireLockWaitsPastTheRolesDefault)", within, helperSite.file, helperSite.location, pass.Pkg.Name())
 	}
