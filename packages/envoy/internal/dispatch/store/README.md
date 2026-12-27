@@ -441,7 +441,7 @@ The worker applies each committed mark and deletes it in one later transaction.
 The slot table serializes competing writes of an issue or window owner, and `search_upkeep_window_ages` indexes the text time of stored windows without a queue row.
 Migration `20261224030139_server_processes_search_upkeep` creates `server_process_search_upkeep`, one row per process of this build keyed by its instance, which the fleet gate reads, instead of adding a column to `server_processes`, so it takes no lock on that table (the [registration migration](migrations/20261224030139_server_processes_search_upkeep.up.sql) and [fleet-gate documentation](../upkeep/doc.go)).
 The new triggers record marks and maintain the ages; truncate triggers reset the affected coverage state, preserve outstanding markdown on `artifact_versions`, or refuse a truncate of `embedding_queue`, which must use `DELETE` instead.
-During the expand release the previous release's triggers still do their work in the write's transaction; `kepttriggers/drop.sql` lets tests and replay use the schema the next release's contract step leaves.
+During the expand release the previous release's triggers still do their work in the write's transaction; `kepttriggers/drop.sql` lets tests use the schema the next release's contract step leaves.
 
 **The display-tree fill and retention** (`texttreefill.Run`, lease `text-tree-fill`) run once an hour.
 

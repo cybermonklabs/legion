@@ -153,30 +153,25 @@ func replayTurns(actions []*replayAction) map[*replayAction]*replayTurn {
 }
 
 type replayRun struct {
-	setup      *replaySetup
-	ids        map[[2]string]string
-	futures    map[replayRef]*replayFuture
-	pid        int
-	pprof      string
-	pg         string
-	out        string
-	lg         *log.Logger
-	comparison bool
+	setup   *replaySetup
+	ids     map[[2]string]string
+	futures map[replayRef]*replayFuture
+	pid     int
+	pprof   string
+	pg      string
+	out     string
+	lg      *log.Logger
+	turns   map[*replayAction]*replayTurn
 
-	burstIssues []windowEndBurstIssue
-
-	turns map[*replayAction]*replayTurn
-
-	mu        sync.Mutex
-	writes    map[string]*replayWriteCount
-	skipped   map[string]int
-	succeeded []replayActionID
-	subs      replaySubstitutes
-	edits     replayEdits
-	docWaits  []float64
-	wrote     map[string]bool
-	endState  *replayEndState
-	baseDocs  *replayBaseDocs
+	mu       sync.Mutex
+	writes   map[string]*replayWriteCount
+	skipped  map[string]int
+	subs     replaySubstitutes
+	edits    replayEdits
+	docWaits []float64
+	wrote    map[string]bool
+	endState *replayEndState
+	baseDocs *replayBaseDocs
 
 	inflight      atomic.Int64
 	timeouts      atomic.Int64
@@ -196,18 +191,9 @@ func (st *step) prepareReplay(ctx context.Context, a *api) error {
 		return fmt.Errorf("replay: postgres: %w", err)
 	}
 	rr.ids, err = readReplayIDs(ctx, conn)
-	var burstErr error
-	if n := rs.opt.windowEndBurst; err == nil && n > 0 {
-		setup, cancel := context.WithTimeout(ctx, pgReadTimeout)
-		rr.burstIssues, burstErr = readWindowEndBurstIssues(setup, conn, n, rs.plan.IssueKeys)
-		cancel()
-	}
 	conn.Close(context.Background())
 	if err != nil {
 		return fmt.Errorf("replay: read public.loadtest_replay_ids (is the replay seed restored?): %w", err)
-	}
-	if burstErr != nil {
-		return burstErr
 	}
 	if err := rr.readBaseTexts(ctx, a); err != nil {
 		return err
@@ -231,14 +217,6 @@ func (st *step) prepareReplay(ctx context.Context, a *api) error {
 		}
 	}
 	rr.meta = collectReplayMeta(rs.inputs, rr.pid, loadtestRoot(), os.Getenv("LOADTEST_GOMAXPROCS"))
-	var reset struct {
-		Prepared struct {
-			Comparison bool `json:"comparison"`
-		} `json:"prepared"`
-	}
-	if json.Unmarshal(rr.meta.LastReset, &reset) == nil {
-		rr.comparison = reset.Prepared.Comparison
-	}
 	st.lg.Printf("replay: %d actions (%d writes, %d reads), %d requests, %d issues kept; %d logged ids mapped; GOMAXPROCS %d",
 		rs.plan.Counts.Actions, rs.plan.Counts.WriteActions, rs.plan.Counts.ReadActions, rs.plan.Counts.Requests, rs.plan.Counts.IssuesKept,
 		len(rr.ids), rr.meta.Inputs.GOMAXPROCS)
@@ -492,13 +470,11 @@ func (rr *replayRun) do(ctx context.Context, base, token string, act *replayActi
 		rr.timeouts.Add(1)
 		ok = false
 	}
-	rr.mu.Lock()
-	if ok {
-		rr.succeeded = append(rr.succeeded, replayActionID{EventID: act.EventID, Index: act.Index})
-	} else if act.Write {
+	if act.Write && !ok {
+		rr.mu.Lock()
 		rr.writes[act.Kind].Failed++
+		rr.mu.Unlock()
 	}
-	rr.mu.Unlock()
 	if !ok {
 		clear(produced)
 	}
