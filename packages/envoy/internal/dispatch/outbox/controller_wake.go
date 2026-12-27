@@ -7,10 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-type controllerClaimsWatcher interface {
-	WatchControllerClaims(context.Context, func(project string)) error
-}
-
 type controllerWakes struct {
 	ready    chan struct{}
 	mu       sync.Mutex
@@ -39,8 +35,11 @@ func (w *controllerWakes) take() []string {
 }
 
 func (o *Outbox) startControllerWakes(ctx context.Context) (*controllerWakes, func()) {
-	watcher, ok := o.deps.RoleClaims.(controllerClaimsWatcher)
-	if !ok {
+	watch := o.deps.WatchControllerClaims
+	if watch == nil {
+		if o.deps.RoleClaims != nil {
+			o.deps.log().Warn("dispatch outbox: role claims are read but no controller claim watch is wired; pending controller feeds wait for their timed retries", "instance", o.instance)
+		}
 		return &controllerWakes{}, func() {}
 	}
 	wakes := &controllerWakes{ready: make(chan struct{}, 1), projects: make(map[string]struct{})}
@@ -48,7 +47,7 @@ func (o *Outbox) startControllerWakes(ctx context.Context) (*controllerWakes, fu
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if err := watcher.WatchControllerClaims(ctx, wakes.offer); err != nil && ctx.Err() == nil {
+		if err := watch(ctx, wakes.offer); err != nil && ctx.Err() == nil {
 			o.deps.log().Debug("dispatch outbox: controller claim watch ended; timed retries remain active", "error", err)
 		}
 	}()

@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -87,7 +87,7 @@ type heldTake struct {
 	once             sync.Once
 }
 
-func (h *heldTake) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
+func (h *heldTake) QueryRow(ctx context.Context, sql string, arguments ...any) pgx.Row {
 	held := false
 	if strings.HasPrefix(sql, holdTake) {
 		h.once.Do(func() { held = true })
@@ -97,8 +97,8 @@ func (h *heldTake) Exec(ctx context.Context, sql string, arguments ...any) (pgco
 		select {
 		case <-h.release:
 		case <-ctx.Done():
-			return pgconn.CommandTag{}, ctx.Err()
+			return stalledRow{err: ctx.Err()}
 		}
 	}
-	return h.DurableLeases.Exec(ctx, sql, arguments...)
+	return h.DurableLeases.QueryRow(ctx, sql, arguments...)
 }

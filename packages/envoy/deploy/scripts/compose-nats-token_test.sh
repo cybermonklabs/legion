@@ -32,8 +32,8 @@ log="$root/docker.log"
 
 write_env() {
   printf '%s\n' DATABASE_URL=postgres://dispatch@db.test:5432/dispatch DISPATCH_AGENT_TOKEN=agent-token \
-    DISPATCH_SERVER_URL=http://browser.test:8766 NATS_URLS=nats://nats.test:4222 ENVOY_ACCOUNT_GOOGLE_AUDIENCE=envoy-listener \
-    "$1" >"$root/deploy/compose/.env"
+    DISPATCH_SERVER_URL=http://browser.test:8766 NATS_URLS=nats://nats.test:4222 ENVOY_MACHINE_ID=example-host \
+    ENVOY_ACCOUNT_GOOGLE_AUDIENCE=envoy-listener "$1" >"$root/deploy/compose/.env"
 }
 render() {
   local docker=$1 line=$2 from=${3:-$root/deploy/compose} file=${4:-dispatch.compose.yml}

@@ -295,6 +295,16 @@ The companion's private `event_message_ids.message_id_value` is never granted.
 The cutover restores named columns from earlier migrations and any approved later column already present on a deployed database.
 A later column's own grant also runs after its producer in fresh version order.
 
+`event_message_ids` is append-owned metadata, committed atomically with its event and removed by that event's cascading deletion.
+The outbox updates only its recorded form; an earlier build's event without a companion remains a single publish under the existing form.
+Migration `20261223233629_duty_holds_build_holder` adds `duty_holds.build_holder`, which names a hold's build, and takes `ACCESS EXCLUSIVE` on `duty_holds` alone; `20261223233630_message_id_values` then creates the companion, whose foreign key takes a bounded `SHARE ROW EXCLUSIVE` on `events` alone.
+Neither may hold both locks: a relay's settlement appends its event and then locks the publisher hold's row in one transaction, so a migration that held `duty_holds` while it waited for `events` would deadlock with it, and the runner retries a lock timeout but not a deadlock.
+An image rollback preserves the companion and the column.
+Each paired down script requires every process that uses what it drops stopped: removing the foreign key takes `ACCESS EXCLUSIVE` on `events`, and dropping `build_holder` takes it on `duty_holds`.
+`reader-preparation.json` beside this schema declares the exact deployment capability and excluded column required before companion creation in the protected database.
+The declaration is resolved from the selected image's verified source, not from a mutable tag or an operator override.
+The deployment component owns admission; the readiness publisher supplies execution evidence and does not choose deployment policy.
+
 See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up.sql) for the database encoding and collation requirements.
 
 **Copied approvals retain the review's carried version.**

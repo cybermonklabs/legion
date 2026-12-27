@@ -81,5 +81,8 @@ func TestDeregisterJoinsAHeartbeatCancelledBeforeRollback(t *testing.T) {
 		if rowExists(t, database, registration.ID) {
 			t.Error("the deregistered process's row is still in the registry")
 		}
+		if messageIDFeatureRow(t, database.Pool, registration.ID) {
+			t.Error("the deregistered process's message ID feature row is still there")
+		}
 	})
 }

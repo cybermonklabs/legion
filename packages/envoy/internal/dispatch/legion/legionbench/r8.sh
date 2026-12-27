@@ -114,7 +114,7 @@ start_server() {
   local bin=$1 url=$2 log=$3 nats=${4:-} home=$work/home
   local nats_env=(DISPATCH_NATS_DISABLED=1)
   if [ -n "$nats" ]; then
-    nats_env=(NATS_URLS="$nats")
+    nats_env=(NATS_URLS="$nats" ENVOY_MACHINE_ID=dispatch-local)
   fi
   mkdir -p "$home"
   (cd "$home" && exec env -i PATH="$PATH" HOME="$home" XDG_CONFIG_HOME="$home" XDG_DATA_HOME="$home" \
@@ -213,8 +213,16 @@ arm_steps() {
   stop_pid "$server_pid"
   server_pid=""
   mark "migrated $db by $name's server"
+  local temp_message_ids=0
+  if [ "$(psql "$url" -Atc "select to_regclass('public.event_message_ids') is null")" = t ]; then
+    psql "$url" -v ON_ERROR_STOP=1 -c "create table event_message_ids (event_id bigint primary key references events(id) on delete cascade, message_id_value uuid not null, message_id_form smallint check (message_id_form in (1, 2)))" || return 1
+    temp_message_ids=1
+  fi
   "$work/bin/legionbench" load -database "$url" -state-url "http://127.0.0.1:$standin_port" -ten-times \
     -scale "${R8_SCALE:-1}" -seed "${R8_SEED:-5577}" -now "$now" || return 1
+  if [ "$temp_message_ids" = 1 ]; then
+    psql "$url" -v ON_ERROR_STOP=1 -c "drop table event_message_ids" || return 1
+  fi
   psql "$url" -Atc "select 'RESULT r8 arm=$name size database=' || pg_size_pretty(pg_database_size(current_database()))"
   "$work/bin/legionbench" standin -database "$url" -listen "127.0.0.1:$standin_port" >"$work/standin-$name.log" 2>&1 &
   standin_pid=$!

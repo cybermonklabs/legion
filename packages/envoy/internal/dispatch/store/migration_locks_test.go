@@ -220,6 +220,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261223003600_github_rate_limits_shared_started_at": {
 			"github_rate_limits": {"AccessExclusiveLock"},
 		},
+		"20261223233629_duty_holds_build_holder": {
+			"duty_holds": {"AccessExclusiveLock"},
+		},
+		"20261223233630_message_id_values": {
+			"events": {"ShareRowExclusiveLock"},
+		},
 		"20261224024523_file_text": {
 			"artifacts": {"ShareRowExclusiveLock"},
 		},

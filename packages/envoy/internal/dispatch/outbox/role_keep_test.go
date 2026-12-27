@@ -83,6 +83,9 @@ type takenKeepsWindow struct {
 
 func (w takenKeepsWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
 	publish := func() <-chan error { return w.Sender.PublishStoredAsync(subject, item, msgID) }
+	if !strings.HasPrefix(subject, bus.KeptRoleSubjectPrefix) {
+		return publish()
+	}
 	nth := int(w.publisher.keeps.Add(1))
 	if nth > len(w.publisher.takers) {
 		return publish()

@@ -1,5 +1,6 @@
 // Package dutytest runs a woken loop (duty.WokenLoop) as duty.RunWoken runs it, under a test that
-// takes each wait the loop is about to make and holds the loop there until the test lets it go on.
+// takes each wait the loop is about to make and holds the loop there until the test lets it go on,
+// and takes a hold as a build from before holds named builds does (TakeHoldAsAnEarlierBuild).
 // It is an ordinary package rather than a _test.go file because Go cannot share test-only code
 // across packages.
 package dutytest

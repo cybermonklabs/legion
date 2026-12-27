@@ -54,7 +54,17 @@ func openBeforeIssueSessions(t *testing.T) *store.Store {
 		}
 		storetest.WithBuildDeadline(database)
 		defer database.Pool.Close()
-		return database.MigrateThrough(ctx, before)
+		if err := database.MigrateThrough(ctx, before); err != nil {
+			return err
+		}
+		if _, err := database.Pool.Exec(ctx, `create table event_message_ids (
+			event_id bigint primary key references events(id) on delete cascade,
+			message_id_value uuid not null,
+			message_id_form smallint check (message_id_form in (1, 2))
+		)`); err != nil {
+			return fmt.Errorf("create the companion for the current event broker: %w", err)
+		}
+		return nil
 	})
 }
 

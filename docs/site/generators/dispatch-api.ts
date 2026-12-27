@@ -22,7 +22,7 @@ const CALLERS: Record<string, { label: string; meaning: string }> = {
   "sign-in": {
     label: "Current sign-in only",
     meaning:
-      "a human's current sign-in. Agent credentials, including personal and broker-issued tokens, are refused.",
+      "the person's current sign-in through the deployment's cookie, IAP or header identity. Bearer tokens and broker-issued DPoP tokens are refused, even with `person` and `approve`.",
   },
 };
 

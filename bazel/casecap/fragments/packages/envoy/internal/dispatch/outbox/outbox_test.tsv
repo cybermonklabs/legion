@@ -107,7 +107,6 @@
 ["TestAPersonsSpecEditReachesEachSessionThatWroteTheSpecOnce"]	300
 ["TestAProjectDocumentsEventReachesNoRole"]	300
 ["TestAPublishFailureThatEndsTheAttemptIsCountedOnce"]	300
-["TestAPublishedEventIsWrittenOnce"]	300
 ["TestAQuietAskResolutionReachesOnlyItsIssuesTopic"]	300
 ["TestARecordFromAProcessThatLostTheHoldWritesNoBackOff"]	300
 ["TestARecordOfAKeptDeliverysEndIsPrunedOnceItIsPastItsRetention"]	300
@@ -201,7 +200,6 @@
 ["TestAnOutboxThatLosesNATSInAKeepsHandoverGivesThePublisherToTheOther"]	300
 ["TestAnOutboxTheHoldDoesNotNameWritesNothingOfTheExpiries"]	300
 ["TestAnOutboxWhoseNATSGoesSilentInItsExpiryPassGivesThePublisherToTheOther"]	300
-["TestAnOwnerLeftForTheBatchsEndIsSettledOnce"]	300
 ["TestAnOwnerOfTheStalledHoldersBatchIsReleasedBeforeTheBatchEnds"]	300
 ["TestAnOwnerSettledEarlyOnAReleasedOutcomeBlocksItsBatch"]	300
 ["TestAnOwnersSecondEventDoesNotOvertakeItsFirstWhileItsForwardIsUnacknowledged"]	300
