@@ -166,8 +166,9 @@ What the two processes share, and what each keeps to itself:
   It records its last failure verbatim; without one, a tried intent reports that it may already have been delivered, and an untried one reports that it was not sent.
   Where the post or its attempt holds a value that the server cannot decode, the intent and its attempt end with that error, after the last failure if there is one, and with no receipt event; an ERROR line names the intent (`endUnreadableIntent`).
   They end when the relay reaches them and no other sender holds the attempt, once 24 hours have passed since the intent's commit or the intent is past its bound.
-  Until that bound, the relay does not reach an intent whose event cannot be published.
-  Where the relay cannot decode something else that the delivery needs, such as the comment's event, the delivery ends at the same time with its last failure, or with that error where there is none, and with its receipt.
+  An intent whose event the outbox cannot decode, and so cannot publish, is not reached before that bound.
+  Where the relay cannot decode something else that the delivery needs, such as the comment's event, the delivery ends at the same time, with its receipt and its last failure.
+  Without a last failure, one that the relay first tried after those 24 hours ends with the decode error, and one that was already past its bound reports as above.
   Where only a later build sends the attempt, both stay pending for it.
   The request waits none of that out:
   a message's create and a Retry wait at most a second on the server's clock for the relay to settle the attempt they opened, and answer it `pending` when it has not settled by then (`awaitRelayOutcome`, R5 of dispatch://INFRA-7343), while a comment's create and a broadcast's create wait for nothing and answer their attempts pending.

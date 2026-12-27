@@ -172,9 +172,9 @@ func TestAMentionWhoseFrameCannotBeBuiltEndsWithItsDay(t *testing.T) {
 	requireOnlySent(t, rig, named, next)
 }
 
-// A comment whose comment.created no build decodes can itself be read, so its end has a receipt. A
-// mention that no relay tried within its first day ends at the first try after that day, and the
-// later mention of the session, which waits behind it, is sent.
+// A comment whose comment.created no build decodes can itself be read, so its end has a receipt.
+// Such a mention, where no relay tried it within its first day, ends at the first try after that
+// day, and the later mention of the session, which waits behind it, is sent.
 func TestAMentionFirstTriedAfterItsDayWhoseFrameCannotBeBuiltEndsWithItsReceipt(t *testing.T) {
 	t.Parallel()
 	const named = "s-named"
