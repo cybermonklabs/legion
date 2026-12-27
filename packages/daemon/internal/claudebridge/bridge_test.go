@@ -1664,8 +1664,6 @@ func answerToALineWithNoID(path string, bound time.Duration) (string, error) {
 
 type lockedBuffer = testlog.Buffer
 
-const deadlineMargin = 30 * time.Second
-
 func waitBound(t *testing.T) time.Duration {
 	return testwait.Remaining(t)
 }
@@ -1675,7 +1673,7 @@ func cleanupBound(t *testing.T) time.Duration {
 }
 
 func gateWait(t *testing.T) time.Duration {
-	return testwait.Bounded(t, 1<<60, deadlineMargin)
+	return testwait.Bounded(t, 1<<60, testwait.Margin())
 }
 
 func inboxPathOf(t *testing.T, r *rig) string {

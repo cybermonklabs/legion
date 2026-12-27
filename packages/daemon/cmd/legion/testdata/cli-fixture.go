@@ -14,8 +14,8 @@ import (
 )
 
 // Bazel links this file only into the test fixture. The real main runs with the test
-// deadline and per-wait span from the file beside the executable. An empty file keeps the
-// product's bounds.
+// deadline, per-wait span and reserve from the file beside the executable. An empty file
+// keeps the product's bounds.
 func init() {
 	self, err := os.Executable()
 	if err != nil {
@@ -45,15 +45,18 @@ func init() {
 	path := self + ".deadline"
 	data, err := os.ReadFile(path)
 	if err == nil && len(data) != 0 {
-		end, within, _ := strings.Cut(string(data), "\n")
+		end, rest, _ := strings.Cut(string(data), "\n")
+		within, spare, _ := strings.Cut(rest, "\n")
 		var deadline time.Time
 		deadline, err = time.Parse(time.RFC3339Nano, end)
 		if err == nil {
 			span, spanErr := time.ParseDuration(within)
 			if spanErr != nil || span <= 0 {
 				err = fmt.Errorf("the span %q is no positive duration", within)
+			} else if reserve, reserveErr := time.ParseDuration(spare); reserveErr != nil || reserve < 0 {
+				err = fmt.Errorf("the reserve %q is no nonnegative duration", spare)
 			} else {
-				programbound.SetDeadline(deadline, span)
+				programbound.SetDeadline(deadline, span, reserve)
 			}
 		}
 	}

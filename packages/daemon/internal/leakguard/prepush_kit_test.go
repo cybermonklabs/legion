@@ -91,7 +91,7 @@ func (k *kitOnce) get(t *testing.T, sub string, how func(t *testing.T, dir strin
 		dir := filepath.Join(leakguard.PrepushHarnessDir, sub)
 		b := how(t, dir)
 		if end, ok := t.Deadline(); ok {
-			b.deadline, b.span = end.Format(time.RFC3339Nano), testwait.DefaultSpan.String()
+			b.deadline, b.span, b.reserve = end.Format(time.RFC3339Nano), testwait.DefaultSpan.String(), testwait.Margin().String()
 		}
 		k.kit = buildKit(t, dir, b)
 	})
@@ -178,8 +178,8 @@ func gitStandIn(real string) string {
 }
 
 type kitBuild struct {
-	deadline, span, prefix, list string
-	bound                        prepushBound
+	deadline, span, reserve, prefix, list string
+	bound                                 prepushBound
 }
 
 func buildKit(t *testing.T, dir string, b kitBuild) *prepushKit {
@@ -201,7 +201,7 @@ func buildKit(t *testing.T, dir string, b kitBuild) *prepushKit {
 	if b.list != "" {
 		list = b.list
 	}
-	config, err := json.Marshal(leakguardtest.PrepushFixture{TrustedList: list, Deadline: b.deadline, Span: b.span})
+	config, err := json.Marshal(leakguardtest.PrepushFixture{TrustedList: list, Deadline: b.deadline, Span: b.span, Reserve: b.reserve})
 	if err != nil {
 		t.Fatal(err)
 	}

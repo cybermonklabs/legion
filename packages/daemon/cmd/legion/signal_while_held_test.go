@@ -21,7 +21,8 @@ func recordsChild(pidFile, seconds string) string {
 func signalWhileHeld(t *testing.T, command *exec.Cmd, name, pidFile, seconds, what string, sig syscall.Signal) {
 	t.Helper()
 	ghroutetest.KillRecordedHelper(t, pidFile, seconds)
-	command.Env = append(command.Env, testDeadlineEnv+"="+time.Now().Add(48*time.Hour).Format(time.RFC3339Nano), testSpanEnv+"="+(48*time.Hour).String())
+	command.Env = append(command.Env, testDeadlineEnv+"="+time.Now().Add(48*time.Hour).Format(time.RFC3339Nano),
+		testSpanEnv+"="+(48*time.Hour).String(), testReserveEnv+"="+testwait.Margin().String())
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	printed, err := os.Create(filepath.Join(t.TempDir(), "printed"))
 	if err != nil {
