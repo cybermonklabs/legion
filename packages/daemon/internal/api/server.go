@@ -85,7 +85,6 @@ type Options struct {
 	Experiments             []config.Experiment
 	ExperimentSource        func(uint64) (uint64, error)
 	Now                     func() time.Time
-	ClaimClock              func() time.Time
 	GitHubAPI               string
 	Grants                  *credential.Grants
 	Pool                    *store.Pool
@@ -176,7 +175,6 @@ type server struct {
 	experiments              []config.Experiment
 	source                   func(uint64) (uint64, error)
 	now                      func() time.Time
-	claimClock               func() time.Time
 	pool                     *store.Pool
 	handlers                 []intake.Handler
 	prepare                  func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
@@ -268,7 +266,6 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		experiments:              opts.Experiments,
 		source:                   opts.ExperimentSource,
 		now:                      opts.Now,
-		claimClock:               opts.ClaimClock,
 		grants:                   opts.Grants,
 		pool:                     opts.Pool,
 		handlers:                 opts.Handlers,
@@ -319,9 +316,6 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	}
 	if s.now == nil {
 		s.now = time.Now
-	}
-	if s.claimClock == nil {
-		s.claimClock = s.now
 	}
 	if s.records == nil {
 		s.records = record.NewStore()

@@ -120,7 +120,6 @@ type outbox struct {
 	limits                  map[githubrest.Budget]rateLimit
 	release                 *projectRelease
 	releaseStopped          *releaseStoppedClaims
-	updateAskLapsed         func(written time.Time) bool
 	hold                    func(record.OutboxRow) bool
 	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	beforeStatusWrite       func(record.OutboxRow)
@@ -2352,38 +2351,27 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 		return r.publishReleaseAsk(ctx, row, payload, *hook, token, topic, fields)
 	}
 	machine, found := r.supervisor.Machine(token)
-	if !found {
-		view, err := r.heldClaim(ctx, nil, token)
-		if err != nil {
-			return err
-		}
-		r.updateAskLeftRound(row, payload, token, view.UpdateRound)
+	view, err := r.heldClaim(ctx, nil, token)
+	if err != nil {
+		return err
+	}
+	if current := view.UpdateRound; !found || current != payload.Round {
+		r.updateAskLeftRound(row, payload, token, current)
 		return nil
 	}
-	outcome, err := machine.PublishUpdateAsk(ctx, payload.Round, row.CreatedAt, func(ctx context.Context) (bool, error) {
-		noHolder := "outbox update ask finished undelivered: no live session holds the role"
-		if row.FirstPublish != nil {
-			noHolder = "outbox update ask waits: no live session holds the role, which an earlier attempt of the ask may have reached"
-		}
-		published, err := r.publishToRole(ctx, row, record.UpdateAskKey(token, row.ID, row.CreatedAt), topic, payload.Role, payload.Message(row.Issue), noHolder, fields...)
-		if err == nil && !published && row.FirstPublish != nil {
-			return false, wait.New("no live session holds the role, and an earlier attempt of this ask may have reached it, so its row keeps its key")
-		}
-		return published, err
+	outcome, err := machine.PublishUpdateAsk(ctx, payload.Round, func(ctx context.Context) (bool, error) {
+		return r.publishToRole(ctx, row, record.UpdateAskKey(token, row.ID, row.CreatedAt), topic, payload.Role, payload.Message(row.Issue),
+			"outbox update ask finished undelivered: no live session holds the role", fields...)
 	})
 	switch {
 	case errors.Is(err, supervise.ErrMachineBusy):
-		return wait.Errorf("the ask of round %s for %s waits for its %s's machine; nothing is published yet: %w",
+		return wait.Errorf("the ask of round %s for %s waits for its %s's machine, whose lock is held; nothing is published yet: %w",
 			payload.Round, row.Issue, payload.Role, err)
 	case err != nil && (outcome == supervise.UpdateAskDelivered || outcome == supervise.UpdateAskAlreadyDelivered):
 		return fmt.Errorf("the ask of round %s for %s reached its %s, and the claim write that marks it asked is not made yet: %w",
 			payload.Round, row.Issue, payload.Role, err)
 	case err != nil:
 		return fmt.Errorf("publish the ask of round %s for %s to its %s: %w", payload.Round, row.Issue, payload.Role, err)
-	}
-	if row.FirstPublish != nil && (outcome == supervise.UpdateAskSessionEnded || outcome == supervise.UpdateAskClaimFailed) &&
-		(r.updateAskLapsed == nil || !r.updateAskLapsed(row.CreatedAt)) {
-		return wait.New("the claim runs no session, and an earlier attempt of this ask may have reached it, so its row keeps its key until pod_update_grace_minutes after it was written")
 	}
 	switch outcome {
 	case supervise.UpdateAskDelivered:
@@ -2392,14 +2380,8 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 		r.log.Info("outbox update ask finished without a publish: an earlier ask of its round reached the role", fields...)
 	case supervise.UpdateAskOutOfRound:
 		r.updateAskLeftRound(row, payload, token, machine.View().UpdateRound)
-	case supervise.UpdateAskOfEarlierOpening:
-		r.log.Info("outbox update ask finished without a publish: its round opened again after the ask was written", fields...)
-	case supervise.UpdateAskLeftPod:
-		r.log.Info("outbox update ask finished without a publish: the daemon started the claim in another pod than its round's", fields...)
 	case supervise.UpdateAskSessionEnded:
 		r.log.Info("outbox update ask finished without a publish: the claim's session has ended", fields...)
-	case supervise.UpdateAskClaimFailed:
-		r.log.Info("outbox update ask finished without a publish: the claim failed", fields...)
 	case supervise.UpdateAskAnswered:
 		r.log.Info("outbox update ask finished without a publish: the role has answered its round", fields...)
 	}

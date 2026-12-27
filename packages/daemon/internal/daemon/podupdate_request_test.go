@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -16,19 +14,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testpg/sqlcheck"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -319,204 +311,6 @@ func TestPodUpdateTheControllerAsksForIsRefusedWhereNoRoundCanOpen(t *testing.T)
 	}
 }
 
-type heldActRuntime struct {
-	*fake.Runtime
-	issue   string
-	entered chan struct{}
-	release chan struct{}
-	once    sync.Once
-	letOnce sync.Once
-}
-
-func (r *heldActRuntime) ReadAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
-	if issue != r.issue {
-		return r.Runtime.ReadAct(ctx, issue, act, decide)
-	}
-	r.once.Do(func() { close(r.entered) })
-	select {
-	case <-r.release:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	return decide(ctx, runtime.ActNotMade)
-}
-
-func (r *heldActRuntime) letGo() { r.letOnce.Do(func() { close(r.release) }) }
-
-func heldStandingFinish(t *testing.T, bound time.Duration) (*podUpdateRig, *heldActRuntime, *podUpdateRoute) {
-	t.Helper()
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
-	if err := rig.s.recordLaunchTakes(rig.ctx, volumeResetTaken(rig, "launch-reset-1", podUpdatePod)); err != nil {
-		t.Fatalf("record the launch's replacement of the Sandbox and its volume: %v", err)
-	}
-	held := &heldActRuntime{Runtime: rig.rt, issue: podUpdateIssue, entered: make(chan struct{}), release: make(chan struct{})}
-	rig.s.runtime = held
-	rig.s.plan.orphanSweep = time.Second
-	rig.s.plan.release = &projectRelease{}
-	rig.s.podRoundRecordBound = bound
-	ctx, cancel := context.WithCancel(context.Background())
-	rig.s.wg.Add(1)
-	go func() { defer rig.s.wg.Done(); rig.s.schedulePodUpdates(pg.Worker(ctx, pg.ClassSupervise)) }()
-	t.Cleanup(func() { cancel(); held.letGo(); rig.s.wg.Wait() })
-	testwait.Receive(t, "the scheduler's finish of the launch's record to read its act", held.entered)
-	return rig, held, newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
-}
-
-const podUpdateWaitLine = "supervise: the project's controller asked for the replacement of this issue's pod while an operation on it is in flight; the request waits for that operation's end"
-
-func TestPodUpdateTheControllerAsksForWaitsForTheIssuesStandingRecordsFinish(t *testing.T) {
-	t.Parallel()
-	waitingRequest := func(t *testing.T, rig *podUpdateRig, route *podUpdateRoute) <-chan podUpdateAnswer {
-		t.Helper()
-		answered := make(chan podUpdateAnswer, 1)
-		go func() {
-			status, body := route.ask(podUpdateIssue)
-			answered <- podUpdateAnswer{status, body}
-		}()
-		awaitWait(t, rig, answered, 1)
-		return answered
-	}
-	opened := func(t *testing.T, rig *podUpdateRig, answered <-chan podUpdateAnswer) {
-		t.Helper()
-		got := testwait.Receive(t, "the waiting request's answer once the issue's operations end", answered)
-		var round api.PodUpdateResponse
-		if err := json.Unmarshal(got.body, &round); got.status != http.StatusOK || err != nil || round != requestedRound {
-			t.Fatalf("the request answered %d %s once the issue's operations ended, want 200 %+v", got.status, got.body, requestedRound)
-		}
-		rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-		if posted := loggedLines(t, rig.logs.String(), `"msg":"`+podUpdatePostedLine+`"`); len(posted) != 1 {
-			t.Errorf("lines %q = %d, want one: the round opens once", podUpdatePostedLine, len(posted))
-		}
-	}
-	noRound := func(t *testing.T, rig *podUpdateRig, answered <-chan podUpdateAnswer, while string) {
-		t.Helper()
-		select {
-		case got := <-answered:
-			t.Fatalf("the request answered %d %s while %s, want it to wait", got.status, got.body, while)
-		default:
-		}
-		rig.settle(claim.RoleImplementer)
-		if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
-			t.Fatalf("the implementer records round %q while %s, want none", c.UpdateRound, while)
-		}
-	}
-	t.Run("the finish ends within the bound", func(t *testing.T) {
-		t.Parallel()
-		rig, held, route := heldStandingFinish(t, 0)
-		answered := waitingRequest(t, rig, route)
-		noRound(t, rig, answered, "the issue's record is being finished")
-		held.letGo()
-		opened(t, rig, answered)
-	})
-	t.Run("another operation starts before the request's next turn", func(t *testing.T) {
-		t.Parallel()
-		rig, held, route := heldStandingFinish(t, 0)
-		answered := waitingRequest(t, rig, route)
-		turn := rig.s.podUpdateWalkTurn()
-		turn <- struct{}{}
-		held.letGo()
-		testwait.Eventually(t, "the finish of the launch's record to end", func() bool {
-			_, active := rig.s.podOperationEnd(podUpdateIssue)
-			return !active
-		})
-		if registered := rig.s.beginPodOperations([]podOperation{{issue: podUpdateIssue}}, nil); len(registered) != 1 {
-			t.Fatalf("registered %d operations of %s, want the second one", len(registered), podUpdateIssue)
-		}
-		<-turn
-		awaitWait(t, rig, answered, 2)
-		noRound(t, rig, answered, "a second operation of the issue is in flight")
-		rig.s.endPodOperation(podUpdateIssue, false)
-		opened(t, rig, answered)
-	})
-	t.Run("the finish outlasts the bound", func(t *testing.T) {
-		t.Parallel()
-		rig, _, route := heldStandingFinish(t, 2*time.Second)
-		if refusal := route.refused(podUpdateIssue, http.StatusServiceUnavailable, "POD_UPDATE_BUSY"); !strings.Contains(refusal, "was in flight") {
-			t.Errorf("the refusal says %q, want it to name the operation in flight", refusal)
-		}
-		rig.settle(claim.RoleImplementer)
-		if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
-			t.Fatalf("the implementer records round %q after the refusal, want none", c.UpdateRound)
-		}
-		if _, active := rig.s.podOperationEnd(podUpdateIssue); !active {
-			t.Fatal("the finish of the issue's record ended before the refusal, want it in flight past the bound")
-		}
-	})
-	t.Run("the project release sets its mark while the request waits", func(t *testing.T) {
-		t.Parallel()
-		rig, held, route := heldStandingFinish(t, 0)
-		answered := waitingRequest(t, rig, route)
-		rig.s.plan.release.mark()
-		waited := make(chan error, 1)
-		go func() { waited <- rig.s.awaitPodUpdates(context.Background()) }()
-		if testwait.Holds(inFlightWindow, testwait.Poll, func() bool { return len(waited) > 0 || len(answered) > 0 }) {
-			t.Fatal("the release's wait or the request answered while the finish was held, want both to wait for it")
-		}
-		held.letGo()
-		if err := testwait.Receive(t, "the release's wait for the finish to end", waited); err != nil {
-			t.Fatalf("awaitPodUpdates = %v, want nil once the finish ended", err)
-		}
-		got := testwait.Receive(t, "the waiting request's answer once the finish ends", answered)
-		var failure api.Failure
-		if err := json.Unmarshal(got.body, &failure); got.status != http.StatusConflict || err != nil || failure.Code != "PROJECT_RELEASED" ||
-			!strings.Contains(failure.Error, api.ProjectReleaseHeldSentence) {
-			t.Fatalf("the request answered %d %s once the finish ended, want 409 PROJECT_RELEASED with the release's sentence", got.status, got.body)
-		}
-		rig.settle(claim.RoleImplementer)
-		if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
-			t.Fatalf("the implementer records round %q while the project release holds, want none", c.UpdateRound)
-		}
-	})
-}
-
-type podUpdateAnswer struct {
-	status int
-	body   []byte
-}
-
-func awaitWait(t *testing.T, rig *podUpdateRig, answered <-chan podUpdateAnswer, waits int) {
-	t.Helper()
-	testwait.Eventually(t, fmt.Sprintf("the request to wait for the issue's operation %d times, or to answer", waits), func() bool {
-		return len(answered) > 0 || len(loggedLines(t, rig.logs.String(), `"msg":"`+podUpdateWaitLine+`"`)) >= waits
-	})
-	if len(answered) > 0 {
-		t.Fatalf("the request answered before its wait %d for the issue's operation, want it to wait", waits)
-	}
-}
-
-func TestPodUpdateTheControllerAsksForOverAnOpenRoundIsAnsweredAtOnceWhileItsReplacementIsInFlight(t *testing.T) {
-	t.Parallel()
-	rig := newLimitRig(t, fleetIssueA, fleetIssueB)
-	rig.tick()
-	rig.awaitRounds("the initial walk", fleetIssueA, fleetIssueB)
-	rig.answer(fleetIssueA)
-	blocked := &blockedSchedulingRuntime{Runtime: rig.rt, held: rig.tokens[fleetClaim{fleetIssueA, claim.RoleArchitect}],
-		orphanEntered: make(chan struct{}), callEntered: make(chan struct{}), release: make(chan struct{})}
-	rig.s.runtime = blocked
-	rig.s.plan.orphanSweep = time.Second
-	rig.s.podRoundRecordBound = 10 * time.Second
-	rig.s.refreshGate = supervise.NewRefreshGate(0)
-	ctx, cancel := context.WithCancel(context.Background())
-	rig.s.wg.Add(1)
-	go func() { defer rig.s.wg.Done(); rig.s.schedulePodUpdates(pg.Worker(ctx, pg.ClassSupervise)) }()
-	t.Cleanup(func() { cancel(); close(blocked.release); rig.s.wg.Wait() })
-	testwait.Receive(t, "the replacement of A's pod to hold its runtime call", blocked.callEntered)
-	if _, active := rig.s.podOperationEnd(fleetIssueA); !active {
-		t.Fatal("A's replacement is not registered in flight")
-	}
-	round := rig.round(fleetIssueA)
-	if c := rig.claimOf(fleetIssueA, claim.RoleArchitect); c.UpdateRound != round {
-		t.Fatalf("A's architect records round %q, want the open round %q", c.UpdateRound, round)
-	}
-
-	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
-	status, body := route.ask(fleetIssueA)
-	var got api.PodUpdateResponse
-	if err := json.Unmarshal(body, &got); status != http.StatusOK || err != nil || got.Round != round || got.Opened {
-		t.Fatalf("the request answered %d %s, want 200 with the open round %q, not opened", status, body, round)
-	}
-}
-
 const podUpdatePostedLine = "supervise: the project's controller asked for the replacement of this issue's pod; its update round is posted"
 
 func TestPodUpdateTheControllerAsksForOpensTheRoundOverThePodItsOnlyClaimsLaunchWaitsOn(t *testing.T) {
@@ -637,7 +431,7 @@ func TestPodUpdateTheControllerAsksForBetweenAWalksReadAndItsTurnWritesNoSecondL
 	next := supervise.PodRound(podUpdateReplacementPod)
 	route.answered(podUpdateIssue, api.PodUpdateResponse{Round: next, Reasons: requestedPodUpdateReasons, Opened: true})
 
-	rig.s.walkNow(rig.ctx, snapshot)
+	rig.s.reconcilePodUpdates(rig.ctx, snapshot)
 
 	if messages := rig.messages(); len(messages) != 1 {
 		t.Fatalf("the issue was written on %d times, want once for the pod that went: the walk after the request ended again the round this daemon had ended: %q", len(messages), messages)
@@ -666,7 +460,7 @@ func TestPodUpdateTheControllerAsksForIsAnsweredOnlyOnceAClaimRecordsItsRound(t 
 	held.roles = []claim.Role{claim.RoleArchitect, claim.RoleImplementer}
 	held.unregistered = []claim.Role{claim.RoleImplementer}
 	rig := newFleetRig(t, held)
-	rig.s.podRoundRecordBound = 2 * time.Second
+	rig.s.podRoundRecordBound = 300 * time.Millisecond
 	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
 
 	architect := rig.token(issue, claim.RoleArchitect)
@@ -810,63 +604,8 @@ func TestPodUpdateTheControllerAsksForWaitsForASweepsWalkWhileItsRequestLivesAnd
 		t.Errorf("the refused requests left %d asks, want none: %+v", len(asks), asks)
 	}
 
-	<-walk
-	claims := holdLock(t, rig.pool.Config(), "the claims", "lock table claims in access exclusive mode")
-	letGo := sync.OnceFunc(func() { _ = claims.tx.Rollback(context.Background()) })
-	t.Cleanup(letGo)
-	answers = serve(context.Background())
-	select {
-	case recorder = <-answers:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("a live request never answered within %s while its read of the claims waited, though its bound is %s", 10*time.Second, rig.s.podRoundRecordBound)
-	}
-	busy(recorder)
-	select {
-	case walk <- struct{}{}:
-		<-walk
-	default:
-		t.Error("the request whose read of the claims passed its bound still holds the walk's turn")
-	}
-	testwait.Eventually(t, "the expired claim census to release its table-lock wait", func() bool {
-		_, waiting, err := waiterOn(rig.ctx, rig.pool, "%select c.token%", claims)
-		return err == nil && !waiting
-	})
 	rig.s.podRoundRecordBound = 0
-	parent, cancelParent := context.WithCancel(context.Background())
-	defer cancelParent()
-	cancelled := make(chan error, 1)
-	go func() {
-		_, _, err := rig.s.postRequestedPodUpdate(parent, podUpdateIssue)
-		cancelled <- err
-	}()
-	testwait.Eventually(t, "the request's new claim census to wait for the table lock", func() bool {
-		_, waiting, err := waiterOn(rig.ctx, rig.pool, "%select c.token%", claims)
-		return err == nil && waiting
-	})
-	cancelParent()
-	if err := testwait.Receive(t, "the blocked census to answer after parent cancellation", cancelled); !errors.Is(err, context.Canceled) {
-		t.Errorf("the cancelled census answered %v, want context.Canceled", err)
-	}
-	select {
-	case walk <- struct{}{}:
-		<-walk
-	default:
-		t.Error("the cancelled census still holds the walk's turn")
-	}
-	letGo()
-	for _, role := range roles {
-		rig.settle(role)
-		if c := rig.claimOf(role); c.UpdateRound != "" {
-			t.Errorf("the %s records round %q after a blocked census expired or was cancelled, want none", role, c.UpdateRound)
-		}
-	}
-	if opened, inFlight := charged(rig.s); !opened.IsZero() || len(inFlight) != 0 {
-		t.Errorf("the blocked census charged an opening at %v, in flight %v, want nothing charged", opened, inFlight)
-	}
-	if asks := rig.asks(); len(asks) != 0 {
-		t.Errorf("the blocked census left %d asks, want none: %+v", len(asks), asks)
-	}
-
+	<-walk
 	route.answered(podUpdateIssue, requestedRound)
 	for _, role := range roles {
 		rig.awaitRound(role, podUpdateRound)
@@ -905,250 +644,5 @@ func TestPodUpdateTheControllerAsksForOverAKeptPodOpensARoundThatKeepsItAgain(t 
 	}
 	if reason, pod := rig.keptReason(); reason != pods.DeclineUnpushedWork || pod != podUpdatePod {
 		t.Fatalf("the decline row reads %q of pod %q after the requested round, want unpushed_work of the kept pod %s", reason, pod, podUpdatePod)
-	}
-}
-
-func TestPodUpdateTheControllerAsksForOverAKeptPodBeforeTheNextWalkAsksEachRoleAgain(t *testing.T) {
-	t.Parallel()
-	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
-	rig.answerControllersRound(roles...)
-	for range roundSweeps {
-		if rig.s.sweepEnded(podUpdateIssue, podUpdateRound) {
-			break
-		}
-		rig.tick()
-	}
-	rig.settleAll()
-	for _, role := range roles {
-		if c := rig.claimOf(role); c.UpdateRound != "" {
-			t.Fatalf("the %s records the round %q, want none: the pod was kept and its round ended", role, c.UpdateRound)
-		}
-	}
-	first, reads := len(rig.asks()), rig.workspaceReads()
-
-	rig.clock.advance(time.Second)
-	newPodUpdateRoute(t, rig.s, rig.sup, quietLogger()).answered(podUpdateIssue, requestedRound)
-	for range roundSweeps {
-		rig.tick()
-		rig.runLane()
-		rig.settleAll()
-	}
-	for _, role := range roles {
-		if c := rig.claimOf(role); c.UpdateRound != podUpdateRound || c.UpdateTaskedAt == nil {
-			t.Errorf("after %d walks the %s records the round %q asked at %v, want %s with its ask delivered", roundSweeps, role, c.UpdateRound, c.UpdateTaskedAt, podUpdateRound)
-		}
-	}
-	if asks := len(rig.asks()) - first; asks != len(roles) {
-		t.Errorf("the new opening queued %d asks, want one for each of the %d roles", asks, len(roles))
-	}
-	if after := rig.workspaceReads(); after != reads {
-		t.Errorf("the workspace was read %d times before the new opening's bound, want no read: neither role answered", after-reads)
-	}
-
-	rig.clock.advance(podUpdateGrace + time.Minute)
-	for range roundSweeps {
-		rig.tick()
-		rig.settleAll()
-	}
-	if after := rig.workspaceReads(); after != reads+1 {
-		t.Errorf("the workspace was read %d times once the new opening's bound passed, want one read for its decision", after-reads)
-	}
-	for _, role := range roles {
-		if c := rig.claimOf(role); c.UpdateRound != "" {
-			t.Errorf("the %s still records the round %q past the new opening's bound, want it decided and ended", role, c.UpdateRound)
-		}
-	}
-}
-
-func TestPodUpdateTheControllerAsksForAfterALaunchEndedItsRoundAsksTheRoleAndDecides(t *testing.T) {
-	t.Parallel()
-	const worker = claim.RoleImplementer
-	rig := newPodUpdateRig(t, readyWorker(worker))
-	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
-	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
-	route.answered(podUpdateIssue, requestedRound)
-	rig.awaitRound(worker, podUpdateRound)
-	rig.settleAll()
-
-	ended := rig.claimOf(worker).Locator
-	rig.intoRoundPod(worker)
-	rig.handle(worker, supervise.RuntimeObservation{Observation: runtime.Observation{
-		Locator: *ended, Kind: runtime.Gone, At: rig.clock.Now(), Detail: "the process ended",
-	}})
-	rig.registerInto(worker, podUpdatePod)
-	rig.settleAll()
-	rig.awaitClaim(worker, "the launch to end the round over the pod it kept", func(c supervise.Claim) bool { return c.UpdateRound == "" })
-	if reads := rig.workspaceReads(); reads != 1 || !rig.s.sweepEnded(podUpdateIssue, podUpdateRound) {
-		t.Fatalf("the workspace was read %d times and the round's end is kept %t, want the launch's one read to have ended it", reads, rig.s.sweepEnded(podUpdateIssue, podUpdateRound))
-	}
-	if asked := rig.askedOf(worker); asked != 0 {
-		t.Fatalf("the worker was asked %d times before the launch, want none: no walk has run", asked)
-	}
-
-	rig.clock.advance(time.Second)
-	route.answered(podUpdateIssue, requestedRound)
-	opened := rig.awaitRound(worker, podUpdateRound).UpdateOpenedAt
-	for range roundSweeps {
-		rig.tick()
-		rig.runLane()
-		rig.settleAll()
-	}
-	if c := rig.claimOf(worker); c.UpdateTaskedAt == nil || rig.askedOf(worker) != 1 || rig.deliveredTo(worker) != 1 {
-		t.Errorf("%d walks after the opening at %v the worker is asked %d times, reached %d times and marked %v, want one ask that reached it",
-			roundSweeps, opened, rig.askedOf(worker), rig.deliveredTo(worker), c.UpdateTaskedAt)
-	}
-
-	rig.clock.advance(podUpdateGrace + time.Minute)
-	for range roundSweeps {
-		rig.tick()
-		rig.settleAll()
-	}
-	if c, reads := rig.claimOf(worker), rig.workspaceReads(); c.UpdateRound != "" || reads != 2 {
-		t.Errorf("past the bound the worker records the round %q after %d reads of the workspace, want the round decided by its own read and ended", c.UpdateRound, reads)
-	}
-}
-
-func TestPodUpdateARepostReadBeforeTheRoundsEndOpensNothingAfterIt(t *testing.T) {
-	t.Parallel()
-	const worker = claim.RoleImplementer
-	rig := newPodUpdateRig(t, readyWorker(worker))
-	newPodUpdateRoute(t, rig.s, rig.sup, quietLogger()).answered(podUpdateIssue, requestedRound)
-	rig.awaitRound(worker, podUpdateRound)
-	group := rig.snapshot()
-	for i := range group {
-		group[i].UpdateRound, group[i].UpdateOpenedAt = "", nil
-	}
-	sweep := rig.s.readPodUpdateSweep(rig.clock.Now(), map[string][]supervise.Claim{podUpdateIssue: group})
-	rig.s.endPodUpdates(podUpdateIssue, podUpdateRound)
-	rig.awaitClaim(worker, "the end of the round", func(c supervise.Claim) bool { return c.UpdateRound == "" })
-	rig.settleAll()
-	if _, again := sweep.reposts(podUpdateIssue, podUpdateRound); !again {
-		t.Fatal("the sweep read no opening in flight, want the first one, whose record its claims do not show yet")
-	}
-	rig.s.openPodUpdateUnderLimits(rig.ctx, &sweep, podUpdateIssue, group, group, podUpdatePod, requestedPodUpdateReasons, ghrepo.MustParse(podUpdateRepo), rig.s.roundClockNow())
-	rig.settleAll()
-	if c := rig.claimOf(worker); c.UpdateRound != "" {
-		t.Fatalf("a repost after the end put the worker back in round %q", c.UpdateRound)
-	}
-}
-
-func TestPodUpdateAnOpeningIsRecordedBeforeAnyRoleHearsOfIt(t *testing.T) {
-	t.Parallel()
-	const worker = claim.RoleImplementer
-	rig := newPodUpdateRig(t, readyWorker(worker))
-	rig.settleAll()
-	group := rig.snapshot()
-	sweep := rig.s.readPodUpdateSweep(rig.clock.Now(), map[string][]supervise.Claim{podUpdateIssue: group})
-	recorded := func() bool {
-		rig.s.podUpdateMu.Lock()
-		defer rig.s.podUpdateMu.Unlock()
-		return rig.s.podUpdateOpened[podUpdateIssue].round == podUpdateRound
-	}
-
-	rig.sup.mu.Lock()
-	tell := sync.OnceFunc(rig.sup.mu.Unlock)
-	t.Cleanup(tell)
-	opened := make(chan struct{})
-	go func() {
-		defer close(opened)
-		rig.s.openPodUpdateUnderLimits(rig.ctx, &sweep, podUpdateIssue, group, group, podUpdatePod, requestedPodUpdateReasons, ghrepo.MustParse(podUpdateRepo), rig.s.roundClockNow())
-	}()
-	var held time.Time
-	testwait.Eventually(t, "the opening to stand at its first post", func() bool {
-		if rig.s.podUpdateEndedMu.TryLock() {
-			rig.s.podUpdateEndedMu.Unlock()
-			held = time.Time{}
-			return false
-		}
-		if held.IsZero() {
-			held = time.Now()
-		}
-		return time.Since(held) > 200*time.Millisecond
-	})
-	if !recorded() {
-		t.Error("the opening has no record while its opens are being posted, so an end that follows them at once would leave one behind")
-	}
-	tell()
-	testwait.Receive(t, "the opening to be posted", opened)
-	rig.awaitRound(worker, podUpdateRound)
-	rig.s.endPodUpdates(podUpdateIssue, podUpdateRound)
-	rig.awaitClaim(worker, "the end of the round", func(c supervise.Claim) bool { return c.UpdateRound == "" })
-	rig.settleAll()
-	if recorded() {
-		t.Error("the ended round left the record of its opening behind")
-	}
-	newPodUpdateRoute(t, rig.s, rig.sup, quietLogger()).answered(podUpdateIssue, requestedRound)
-}
-
-type expiredCensusCommit struct {
-	pgx.QueryTracer
-	read      context.Context
-	committed bool
-}
-
-func (c *expiredCensusCommit) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	ctx = c.QueryTracer.TraceQueryStart(ctx, conn, data)
-	if strings.HasPrefix(data.SQL, "select c.token") {
-		c.read = ctx
-	}
-	if strings.EqualFold(data.SQL, "commit") && c.read != nil {
-		<-c.read.Done()
-	}
-	return ctx
-}
-
-func (c *expiredCensusCommit) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
-	c.QueryTracer.TraceQueryEnd(ctx, conn, data)
-	if data.CommandTag.String() == "COMMIT" && data.Err == nil && c.read != nil {
-		c.committed = true
-	}
-}
-
-func TestPodUpdateTheControllerAsksForRefusesASuccessfulCensusPastItsRequestBound(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, issue string
-		roles       []podUpdateRole
-	}{
-		{"no claim", "LEGION-999", []podUpdateRole{readyWorker(claim.RoleImplementer)}},
-		{"open round", podUpdateIssue, []podUpdateRole{onRecord(readyWorker(claim.RoleImplementer))}},
-		{"two pods", podUpdateIssue, []podUpdateRole{readyWorker(claim.RoleImplementer),
-			{role: claim.RoleTester, state: supervise.StateReady, session: true, pod: podUpdatePreviousPod}}},
-		{"no pod", podUpdateIssue, []podUpdateRole{{role: claim.RoleImplementer, state: supervise.StateQueued}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newPodUpdateRig(t, tc.roles...)
-			rig.settleAll()
-			trace := &expiredCensusCommit{QueryTracer: sqlcheck.Process}
-			st, err := store.OpenGated(rig.ctx, rig.pool.Config().ConnString(), pg.Gate{}, trace)
-			if err != nil {
-				t.Fatalf("open the store whose census commits after expiry: %v", err)
-			}
-			t.Cleanup(st.Close)
-			st.Pool().UseProject(podUpdateProject)
-			rig.sup.store = st
-			rig.s.podRoundRecordBound = 300 * time.Millisecond
-			route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
-			recorder := httptest.NewRecorder()
-			route.handler.ServeHTTP(recorder, route.request(context.Background(), tc.issue))
-			if trace.read == nil || !errors.Is(trace.read.Err(), context.DeadlineExceeded) || !trace.committed {
-				t.Fatalf("the claim census must commit successfully after expiry: read=%v committed=%t", trace.read, trace.committed)
-			}
-			var failure api.Failure
-			if err := json.Unmarshal(recorder.Body.Bytes(), &failure); err != nil {
-				t.Fatalf("decode the request's answer: %v; body %s", err, recorder.Body)
-			}
-			if recorder.Code != http.StatusServiceUnavailable || failure.Code != "POD_UPDATE_BUSY" ||
-				recorder.Header().Get("Retry-After") != strconv.Itoa(int(orphanSweepInterval/time.Second)) {
-				t.Fatalf("the successful expired census answered %d %s, want 503 POD_UPDATE_BUSY with the sweep retry: %s",
-					recorder.Code, failure.Code, recorder.Body)
-			}
-			if opened, inFlight := charged(rig.s); !opened.IsZero() || len(inFlight) != 0 || len(rig.asks()) != 0 {
-				t.Fatalf("the expired census charged an opening at %v, in flight %v, asks %+v", opened, inFlight, rig.asks())
-			}
-		})
 	}
 }

@@ -78,11 +78,6 @@ type fleetRig struct {
 
 func newFleetRig(t *testing.T, issues ...fleetIssue) *fleetRig {
 	t.Helper()
-	return newFleetRigOver(t, nil, issues...)
-}
-
-func newFleetRigOver(t *testing.T, wrap func(supervise.Store) supervise.Store, issues ...fleetIssue) *fleetRig {
-	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	dsn := pool.Config().ConnString()
@@ -128,7 +123,7 @@ func newFleetRigOver(t *testing.T, wrap func(supervise.Store) supervise.Store, i
 	conns := fake.NewConns()
 	sup := newSupervisor(ctx, st, podUpdateProject, "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
-		Runtime: rt, Conns: conns, Store: machineStore(st, wrap), Specs: outboxSpecs{}, Clock: clock, Log: quietLogger(),
+		Runtime: rt, Conns: conns, Store: st, Specs: outboxSpecs{}, Clock: clock, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
@@ -170,13 +165,6 @@ func newFleetRigOver(t *testing.T, wrap func(supervise.Store) supervise.Store, i
 	return rig
 }
 
-func machineStore(st supervise.Store, wrap func(supervise.Store) supervise.Store) supervise.Store {
-	if wrap == nil {
-		return st
-	}
-	return wrap(st)
-}
-
 func (r *fleetRig) drifts(issue string, texts ...string) {
 	r.t.Helper()
 	r.driftsBy(issue, breaking(texts...)...)
@@ -193,18 +181,16 @@ func (r *fleetRig) driftsBy(issue string, reasons ...runtime.DriftReason) {
 
 func (r *fleetRig) tick() {
 	r.t.Helper()
-	r.s.walkFrom(r.ctx, func() []supervise.Claim {
-		claims, err := r.sup.EveryClaimOfProject(r.ctx)
-		if err != nil {
-			r.t.Fatalf("read the claims for the sweep: %v", err)
+	claims, err := r.sup.EveryClaimOfProject(r.ctx)
+	if err != nil {
+		r.t.Fatalf("read the claims for the sweep: %v", err)
+	}
+	for i := range claims {
+		if r.noPod[claims[i].Issue] {
+			claims[i].Locator = nil
 		}
-		for i := range claims {
-			if r.noPod[claims[i].Issue] {
-				claims[i].Locator = nil
-			}
-		}
-		return claims
-	})
+	}
+	r.s.reconcilePodUpdates(r.ctx, claims)
 }
 
 func (r *fleetRig) podless(issue string) {
@@ -288,7 +274,6 @@ func (r *fleetRig) awaitRound(issue string, role claim.Role) supervise.Claim {
 func (r *fleetRig) signal(issue string, role claim.Role, head string) {
 	r.t.Helper()
 	m := r.machineOf(issue, role)
-	deliverAsk(r.t, r.ctx, m, r.clock.Now())
 	c := m.Claim()
 	if err := m.Handle(r.ctx, supervise.PodUpdateSignalled{
 		Claim: c.Token, Generation: c.Generation, Session: c.Session, Round: c.UpdateRound, Head: head,

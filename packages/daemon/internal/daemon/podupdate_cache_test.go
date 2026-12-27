@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -18,10 +17,8 @@ import (
 
 type podUpdateCacheRuntime struct {
 	*fake.Runtime
-	mu         sync.Mutex
 	ready      map[ghrepo.Repository]bool
 	apiRefusal error
-	onCheck    func(ctx context.Context) error
 }
 
 type podUpdateCacheRoleRuntime struct {
@@ -29,47 +26,16 @@ type podUpdateCacheRoleRuntime struct {
 	runtime.IssuePodRoles
 }
 
-func (r *podUpdateCacheRuntime) setReady(repo ghrepo.Repository, ready bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.ready == nil {
-		r.ready = map[ghrepo.Repository]bool{}
-	}
-	r.ready[repo] = ready
-}
-
-func (r *podUpdateCacheRuntime) setRefusal(err error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.apiRefusal = err
-}
-
-func (r *podUpdateCacheRuntime) OnCheck(during func(ctx context.Context) error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.onCheck = during
-}
-
 func (r *podUpdateCacheRuntime) IssueRepositoryCacheWait(_ string, repo ghrepo.Repository) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	if !r.ready[repo] {
 		return fmt.Errorf("replacement repository cache %s is unavailable", repo)
 	}
 	return nil
 }
 
-func (r *podUpdateCacheRuntime) CheckIssueRepositoryCache(ctx context.Context, issue string, repo ghrepo.Repository) error {
-	r.mu.Lock()
-	during, refusal := r.onCheck, r.apiRefusal
-	r.mu.Unlock()
-	if during != nil {
-		if err := during(ctx); err != nil {
-			return err
-		}
-	}
-	if refusal != nil {
-		return refusal
+func (r *podUpdateCacheRuntime) CheckIssueRepositoryCache(_ context.Context, issue string, repo ghrepo.Repository) error {
+	if r.apiRefusal != nil {
+		return r.apiRefusal
 	}
 	return r.IssueRepositoryCacheWait(issue, repo)
 }
@@ -112,9 +78,9 @@ func TestPodUpdateWaitsForTheReplacementRepositoryCache(t *testing.T) {
 		t.Fatalf("late-round notices = %+v; want one naming the unready replacement cache", notices)
 	}
 
-	caches.setReady(newRepo, true)
+	ready[newRepo] = true
 	rig.rt.HoldReplacePod(func() {
-		caches.setRefusal(errors.New("the cache Sandbox is being deleted"))
+		caches.apiRefusal = errors.New("the cache Sandbox is being deleted")
 	})
 	rig.sweepsSettled(1)
 	if got := len(rig.rt.CallsOf("ReplacePodNotDue")); got != 1 {
@@ -124,7 +90,7 @@ func TestPodUpdateWaitsForTheReplacementRepositoryCache(t *testing.T) {
 		t.Fatalf("after the cache went cold under the launch turn, round = %q and replacements = %d; want the same round and no replacement", got, len(rig.replacements()))
 	}
 	rig.rt.HoldReplacePod(nil)
-	caches.setRefusal(nil)
+	caches.apiRefusal = nil
 	rig.awaitReplacement(1, "when the replacement repository's cache is ready again")
 }
 
@@ -159,7 +125,7 @@ func TestALaunchChecksTheCacheOfItsPreparedRepository(t *testing.T) {
 	if got := rig.replacementRecords(); got != 0 {
 		t.Fatalf("recorded %d replacements while the prepared repository's cache was cold; want none", got)
 	}
-	caches.setReady(prepared, true)
+	caches.ready[prepared] = true
 	if got := resume(); got == "" || got == podUpdatePod {
 		t.Fatalf("Resume kept pod %q after the prepared repository's cache became ready", got)
 	}

@@ -39,9 +39,6 @@ func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, paylo
 		if err != nil {
 			return false, fmt.Errorf("enqueue a %s row of %s: %w", payload.OutboxKind(), issue, err)
 		}
-		if row.Kind == record.OutboxKindUpdateAsk {
-			row.CreatedAt = w.clockNow()
-		}
 		rows = append(rows, row)
 	}
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -89,7 +86,6 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.readMergeabilityAnswer, w.outbox.applyMergeabilityAnswer = w.readMergeabilityAnswer, w.applyMergeabilityAnswer
 	w.outbox.queueMergeStateFollow = w.queueMergeStateFollow
 	w.outbox.release, w.releaseMark = supervision.plan.release, supervision.plan.release
-	w.outbox.updateAskLapsed = supervision.updateAskLapsed
 	w.releaseStopped = supervision.releaseStopped
 	w.outbox.releaseStopped = w.releaseStopped
 	w.outbox.readLinkedPullRequest, w.outbox.linkHead = w.readLinkedPullRequest, w.setLinkHead

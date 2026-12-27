@@ -179,8 +179,9 @@ func TestAMixedDriftOpensARoundWithEveryReason(t *testing.T) {
 
 func TestARoundOpenAtBootOverDrainingDriftEnds(t *testing.T) {
 	t.Parallel()
+	const olderReasons = "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"
 	inRound := func(role podUpdateRole) podUpdateRole {
-		role.round, role.reasons = podUpdateRound, bootRoundReasons
+		role.round, role.reasons = podUpdateRound, olderReasons
 		return role
 	}
 	held := func(t *testing.T, rig *podUpdateRig, role claim.Role) string {
@@ -255,68 +256,11 @@ func TestARoundOpenAtBootOverDrainingDriftEnds(t *testing.T) {
 	})
 }
 
-const bootRoundReasons = "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"
-
-func unaskedInBootRound(role claim.Role) podUpdateRole {
-	member := readyWorker(role)
-	member.round, member.reasons, member.unasked = podUpdateRound, bootRoundReasons, true
-	return member
-}
-
-func (r *podUpdateRig) wantNoKeepPromise(what string) {
-	r.t.Helper()
-	asks := r.asks()
-	if len(asks) != 1 {
-		r.t.Fatalf("%s: the implementer was asked %d times, want once", what, len(asks))
-	}
-	bound := podUpdateStart.Add(podUpdateGrace)
-	if want := supervise.UnreadUpdateTask(podUpdateRound, bootRoundReasons, bound); asks[0].Text != want {
-		keep := asks[0].Text == supervise.UpdateTask(podUpdateRound, bootRoundReasons, bound)
-		r.t.Fatalf("%s: the ask says (the keep text: %t):\n%s\nwant the text that promises no keep:\n%s", what, keep, asks[0].Text, want)
-	}
-}
-
-func TestTheAskOnlyPassAsksABootRoundWithNoKeepPromise(t *testing.T) {
-	t.Parallel()
-	rig := newPodUpdateRig(t, unaskedInBootRound(claim.RoleImplementer))
-	rig.driftsBy(driftOf(runtime.DriftImage), driftOf(runtime.DriftAccount))
-	rig.s.settlePodUpdateAsks(rig.ctx, rig.snapshot())
-	rig.wantNoKeepPromise("the ask-only pass before the first walk")
-}
-
-func TestTheAskOnlyPassAsksAControllerRoundFoundAtTheBootWithItsOwnTerms(t *testing.T) {
-	t.Parallel()
-	member := unaskedInBootRound(claim.RoleImplementer)
-	member.reasons = requestedPodUpdateReasons
-	rig := newPodUpdateRig(t, member)
-	rig.s.settlePodUpdateAsks(rig.ctx, rig.snapshot())
-	want := supervise.UpdateTask(podUpdateRound, requestedPodUpdateReasons, podUpdateStart.Add(podUpdateGrace))
-	if asks := rig.asks(); len(asks) != 1 || asks[0].Text != want {
-		t.Fatalf("the ask-only pass made the asks %+v, want one with the round's own terms:\n%s", asks, want)
-	}
-}
-
-func TestARoleOfABootRoundItsOwnRecordHoldsIsAskedWithNoKeepPromise(t *testing.T) {
-	t.Parallel()
-	rig := newPodUpdateRig(t, unaskedInBootRound(claim.RoleImplementer))
-	ownRecord(viaIssue)(t, rig)
-	rig.s.runtime = &actReads{Runtime: rig.rt, answers: map[string]actAnswer{podUpdatePod: readFails}}
-	rig.tick()
-	rig.wantNoKeepPromise("the first walk, which held the issue")
-	rig.tick()
-	if records := rig.replacementRecords(); records != 1 {
-		t.Fatalf("the store holds %d records after two walks, want the round's own one standing, which holds the issue", records)
-	}
-	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound || c.UpdateReasons != bootRoundReasons {
-		t.Fatalf("the implementer records round %q for %q, want the boot round unread as it was opened", c.UpdateRound, c.UpdateReasons)
-	}
-	rig.wantNoKeepPromise("a second walk that held the issue")
-}
-
 func TestABootRoundIsNotEndedWhileTheRecordCannotBeRead(t *testing.T) {
 	t.Parallel()
+	const olderReasons = "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"
 	inRound := func(role podUpdateRole) podUpdateRole {
-		role.round, role.reasons, role.repository = podUpdateRound, bootRoundReasons, podUpdateRepo
+		role.round, role.reasons, role.repository = podUpdateRound, olderReasons, podUpdateRepo
 		return role
 	}
 	unread := func(rig *podUpdateRig) (restore func()) {

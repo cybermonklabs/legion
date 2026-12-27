@@ -25,7 +25,7 @@ func roundKeeps(reasons string, read workspaceRead) bool {
 	return !read.clean() && !runtime.Breaks(reasons)
 }
 
-func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, reasons string, read workspaceRead, group []supervise.Claim) error {
+func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, reasons string, read workspaceRead, group []supervise.Claim) {
 	keep, err := s.supervisor.store.PodKeepOf(ctx, s.plan.project, issue)
 	if err == nil {
 		var told bool
@@ -37,15 +37,14 @@ func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, re
 			}
 			attrs := append([]any{"issue", issue, "round", round, "pod", pod, "reasons", reasons}, why...)
 			s.log.Info(line, append(attrs, read.attrs()...)...)
-			s.endPodUpdates(issue, round)
-			return nil
+			s.endPodUpdates(issue, group, round)
+			return
 		}
 	}
 	if ctx.Err() == nil {
 		s.log.Error("supervise: record the update round's keep of its pod; nothing was replaced, the round stays open, and the next sweep reads the workspace again",
 			append([]any{"issue", issue, "round", round, "pod", pod, "error", err}, read.attrs()...)...)
 	}
-	return err
 }
 
 func (s *supervision) podKeepStands(ctx context.Context, issue, pod string, group []supervise.Claim, since, now time.Time) (pods.IdleDecline, bool, error) {

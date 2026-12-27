@@ -1062,6 +1062,7 @@
 ["TestProjectReleaseAsksEachRoleOfAPodOnce"]	120
 ["TestProjectReleaseAsksNothingOnceItFinished"]	120
 ["TestProjectReleaseBootStartsTheArchitectOfATaskStoppedAtItsAcceptance"]	120
+["TestProjectReleaseCancelsItsWaitForASweepInFlight"]	120
 ["TestProjectReleaseConfirmsSettlementOfAnEvictedClaim"]	120
 ["TestProjectReleaseCutsTheControllersTurnAtOnce"]	120
 ["TestProjectReleaseDeletesThePodOfAStoppedClaimThatFailedOrRetired"]	120
@@ -1101,6 +1102,7 @@
 ["TestProjectReleaseTakesALeftPodsClaimsOutOfTheirUpdateRound"]	120
 ["TestProjectReleaseTakesEachPodOfTheProject"]	120
 ["TestProjectReleaseTakesTheSandboxesItsFirstListDidNotHold"]	120
+["TestProjectReleaseWaitsForAPodUpdateSweepInFlight"]	120
 ["TestProjectReleaseWaitsForTheInitialRepositoryCachePass"]	120
 ["TestProjectReleaseWritesAgainAnAskItCouldNotWrite"]	120
 ["TestProjectReleaseWritesItsFinishAgainAfterAWriteThatFailed"]	120

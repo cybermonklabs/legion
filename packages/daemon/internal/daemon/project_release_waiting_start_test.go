@@ -25,8 +25,8 @@ func TestAReleasedDaemonOpensNoRoundForAClaimThatWaitsOnItsPod(t *testing.T) {
 			release := releasedMark(t)
 			rig.s.plan.release = release
 			tc.drift(rig)
-			walk := func() {
-				rig.tick()
+			sweep := func() {
+				rig.s.sweepOnce(rig.ctx)
 				for role := range rig.tokens {
 					rig.awaitPosted(role)
 				}
@@ -35,51 +35,15 @@ func TestAReleasedDaemonOpensNoRoundForAClaimThatWaitsOnItsPod(t *testing.T) {
 				if i > 0 {
 					rig.clock.advance(time.Minute)
 				}
-				walk()
+				sweep()
 			}
-			rig.wantNoRound("three walks while the project release holds, " + tc.name)
+			rig.wantNoRound("three sweeps while the project release holds, " + tc.name)
 
 			release.unmark()
-			walk()
+			sweep()
 			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
 				rig.awaitRound(role, podUpdateRound)
 			}
 		})
-	}
-}
-
-func TestAReleasedDaemonDecidesARoundAtItsBoundOnceTheMarkClears(t *testing.T) {
-	t.Parallel()
-	rig := newPodUpdateRig(t, onRecord(readyWorker(claim.RoleImplementer)))
-	rig.settleAll()
-	release := releasedMark(t)
-	rig.s.plan.release = release
-	const decided = "supervise: pod update replacement decided"
-
-	for _, past := range []time.Duration{30 * time.Second, time.Minute} {
-		rig.clockAt(podUpdateBound.Add(past))
-		rig.tick()
-	}
-	if lines := loggedLines(t, rig.logs.String(), decided); len(lines) != 0 || len(rig.replacements()) != 0 {
-		t.Fatalf("the walk decided %+v and replaced %+v while the project release holds, want neither", lines, rig.replacements())
-	}
-
-	release.unmark()
-	cleared := rig.clock.Now()
-	rig.clockAt(cleared.Add(30 * time.Second))
-	rig.tick()
-	lines := loggedLines(t, rig.logs.String(), decided)
-	if len(lines) != 1 {
-		t.Fatalf("the first walk after the mark cleared logged %d decision(s), want one", len(lines))
-	}
-	if lines[0]["effectiveBound"] != podUpdateBound.Format(time.RFC3339Nano) {
-		t.Errorf("the decision names the bound %v, want the round's own %s: the release's hold moves no bound", lines[0]["effectiveBound"], podUpdateBound.Format(time.RFC3339Nano))
-	}
-	at, err := time.Parse(time.RFC3339Nano, lines[0]["decidedAt"].(string))
-	if err != nil || at.After(cleared.Add(2*time.Minute)) {
-		t.Errorf("the round was decided at %v (%v), want within two minutes of the clear at %s", lines[0]["decidedAt"], err, cleared)
-	}
-	if replaced := rig.replacements(); len(replaced) != 1 {
-		t.Errorf("the decision replaced %+v, want the round's pod once", replaced)
 	}
 }

@@ -1011,8 +1011,6 @@ export function createLegionTool(deps: {
         "  - Wait for resume on `PROJECT_PAUSED` or `POD_HELD_BY_PAUSE`. The latter means the project paused after Legion read it as running. " +
         "No update round opens while paused. If no reader can read the pod, the `workspace-no-reader` notice tells the issue's architect what to do.\n" +
         "  - Retry after the reported change, limit or delay clears (`POD_CHANGING`, `POD_UPDATE_LIMITED`, `POD_UPDATE_BUSY`). " +
-        "`POD_UPDATE_BUSY` means that the request waited more than 30 seconds in all and opened no round. " +
-        "It waits for a sweep of the update rounds, for an operation on the issue's pod, and for a read that it makes during the sweep's turn. " +
         "On `NO_CLAIM`, check the issue's project. For your project, wait for a live claim. " +
         "For another project, leave the pod to that project's controller. For `NO_POD`, check the message. " +
         "If no claim has a process in a pod, wait for one to run. If a pod has no worker that can answer, retry a failed agent or wait for registration. " +

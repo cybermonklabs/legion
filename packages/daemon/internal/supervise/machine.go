@@ -221,49 +221,6 @@ func (c Claim) InPodRound() bool { return IsPodRound(c.UpdateRound) }
 
 func (c Claim) InPluginRound() bool { return IsPluginRound(c.UpdateRound) }
 
-type roundOpening struct {
-	round    string
-	openedAt int64
-}
-
-func (c Claim) roundOpening() roundOpening {
-	opening := roundOpening{round: c.UpdateRound}
-	if c.UpdateOpenedAt != nil {
-		opening.openedAt = c.UpdateOpenedAt.UnixMicro()
-	}
-	return opening
-}
-
-// SameRoundOpening reports whether both claims record one opening of a round. A later round over a
-// kept pod has the earlier round's name, and the store holds a time to the microsecond.
-func (c Claim) SameRoundOpening(other Claim) bool { return c.roundOpening() == other.roundOpening() }
-
-// RoundOpenedAfter reports whether this opening of the claim's update round began after at, to the
-// microsecond the store holds.
-func (c Claim) RoundOpenedAfter(at time.Time) bool {
-	return c.UpdateOpenedAt != nil && at.UnixMicro() < c.UpdateOpenedAt.UnixMicro()
-}
-
-// AskReached reports whether an ask of this opening of the claim's update round reached its session.
-// A task an older daemon queued as its ask outlives the round it asked in, so its own time decides.
-func (c Claim) AskReached() bool {
-	if c.UpdateTaskedAt != nil {
-		return true
-	}
-	p := c.Pending
-	return updatesRound(p, c.UpdateRound) && (!p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero()) &&
-		!p.QueuedAt.IsZero() && !c.RoundOpenedAfter(p.QueuedAt)
-}
-
-// AnsweredOpening reports whether the claim answered this opening of its update round. An answer
-// can be to an earlier opening's ask, so it counts once this opening's ask reached the session. Two
-// answers of earlier releases count alone: one of a claim that records no opening time, which gets
-// no ask, and one older than its opening, whose time a migration (20261113110610) moved past it.
-func (c Claim) AnsweredOpening() bool {
-	return c.UpdateSignalledAt != nil &&
-		(c.UpdateOpenedAt == nil || c.RoundOpenedAfter(*c.UpdateSignalledAt) || c.AskReached())
-}
-
 func IsPodRound(round string) bool { return strings.HasPrefix(round, PodRoundPrefix) }
 
 func IsPluginRound(round string) bool { return strings.HasPrefix(round, PluginRoundPrefix) }
@@ -350,8 +307,6 @@ type ClaimView struct {
 	Claim
 	Stopping    bool
 	WakeWaiting *WakeWaiting
-	// AskUnmarked says that this opening's ask reached the session and the store refused its mark.
-	AskUnmarked bool
 }
 
 func (c Claim) treeRoot() bool { return claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) }
@@ -544,9 +499,6 @@ var ErrDeliveryPending = wait.New("a delivery is already pending")
 
 var ErrForeignUpdateRound = errors.New("the answer names an update round this claim is not in")
 
-// ErrUpdateRoundReopened refuses an answer that reached the daemon before the opening its round has now.
-var ErrUpdateRoundReopened = errors.New("the daemon opened the update round again after this answer reached it")
-
 var ErrLeftPodRound = errors.New("the answer comes from a process in another pod than the update round's own")
 
 var ErrRetryNotTheController = errors.New("the operator's retry does not relaunch the daemon's controller")
@@ -588,7 +540,7 @@ type Machine struct {
 	rereadOwed            string
 	rereadDropped         map[eventKind]int
 	writesWaitUntil       time.Time
-	askDelivered          roundOpening
+	askDelivered          string
 	awaitingRecord        afterRecord
 	sentThrough           uint64
 	markedThrough         uint64
@@ -1099,38 +1051,8 @@ func (m *Machine) ReleaseUnfinishedLaunch(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// PodUpdateTold records that the controller was told of the update round opened at opened, and
-// answers false where the claim is not in that opening, carries the mark, or is held by a project
-// release. It waits for the claim's lock, and its write can settle an owed write or, refused, read the
-// claim again and stop the process its row does not record: only the member's inbox calls it.
-func (m *Machine) PodUpdateTold(ctx context.Context, round string, opened time.Time) (bool, error) {
-	m.mu.Lock()
-	defer m.unlock()
-	m.section = "PodUpdateTold"
-	if err := m.rereadWait(); err != nil {
-		return false, err
-	}
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	if m.deps.ProjectReleaseHolds != nil && m.deps.ProjectReleaseHolds() {
-		return false, nil
-	}
-	c := &m.claim
-	if c.UpdateRound != round || c.UpdateToldAt != nil || c.UpdateOpenedAt == nil || !sameStoredInstant(*c.UpdateOpenedAt, opened) {
-		return false, nil
-	}
-	at := m.deps.Clock.Now()
-	c.UpdateToldAt = &at
-	if err := m.persist(ctx); err != nil && writeFailureOf(err) == WriteRefused {
-		m.claim.UpdateToldAt = nil
-		return false, err
-	}
-	return true, nil
-}
-
-func sameStoredInstant(a, b time.Time) bool {
-	return a.Truncate(time.Microsecond).Equal(b.Truncate(time.Microsecond))
+func (m *Machine) PodUpdateTold(ctx context.Context, round string) (bool, error) {
+	return m.markRound(ctx, round, &m.claim.UpdateToldAt)
 }
 
 var ErrMachineBusy = errors.New("the claim's machine is busy")
@@ -1144,12 +1066,9 @@ const (
 	UpdateAskOutOfRound
 	UpdateAskSessionEnded
 	UpdateAskAnswered
-	UpdateAskOfEarlierOpening
-	UpdateAskLeftPod
-	UpdateAskClaimFailed
 )
 
-func (m *Machine) PublishUpdateAsk(ctx context.Context, round string, written time.Time, publish func(context.Context) (bool, error)) (UpdateAskOutcome, error) {
+func (m *Machine) PublishUpdateAsk(ctx context.Context, round string, publish func(context.Context) (bool, error)) (UpdateAskOutcome, error) {
 	if !m.mu.TryLock() {
 		return 0, ErrMachineBusy
 	}
@@ -1163,26 +1082,18 @@ func (m *Machine) PublishUpdateAsk(ctx context.Context, round string, written ti
 		return 0, fmt.Errorf("%w: %w", ErrMachineBusy, writesHeldUntil(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe)))
 	}
 	switch {
-	case m.claim.UpdateRound == round && m.claim.UpdateTaskedAt != nil && m.owedWrite != nil:
-		return UpdateAskAlreadyDelivered, fmt.Errorf("the mark of the ask of round %s that reached the role waits on a claim write the store has not taken", round)
-	case m.owedWrite != nil:
-		return 0, fmt.Errorf("%w: the store has not taken its last claim write", ErrMachineBusy)
 	case m.claim.UpdateRound != round:
 		return UpdateAskOutOfRound, nil
-	case m.claim.RoundOpenedAfter(written):
-		return UpdateAskOfEarlierOpening, nil
-	case m.claim.LeftPodRound(round):
-		return UpdateAskLeftPod, nil
-	case m.claim.AskReached():
+	case m.askDelivered == round:
 		return UpdateAskAlreadyDelivered, nil
-	case m.askUnmarked():
-		return UpdateAskAlreadyDelivered, m.markAsked(ctx)
-	case m.claim.AnsweredOpening():
+	case m.claim.UpdateTaskedAt != nil && m.owedWrite != nil:
+		return UpdateAskAlreadyDelivered, fmt.Errorf("the mark of the ask of round %s that reached the role waits on a claim write the store has not taken", round)
+	case m.claim.UpdateTaskedAt != nil:
+		return UpdateAskAlreadyDelivered, nil
+	case m.claim.UpdateSignalledAt != nil:
 		return UpdateAskAnswered, nil
 	case m.claim.PassedOverByRound():
 		return UpdateAskSessionEnded, nil
-	case m.claim.State == StateFailed:
-		return UpdateAskClaimFailed, nil
 	}
 	delivered, err := publish(ctx)
 	if err != nil {
@@ -1191,18 +1102,14 @@ func (m *Machine) PublishUpdateAsk(ctx context.Context, round string, written ti
 	if !delivered {
 		return UpdateAskUndelivered, nil
 	}
-	m.askDelivered = m.claim.roundOpening()
-	return UpdateAskDelivered, m.markAsked(ctx)
-}
-
-func (m *Machine) markAsked(ctx context.Context) error {
 	at := m.deps.Clock.Now()
 	m.claim.UpdateTaskedAt = &at
-	return m.persist(context.WithoutCancel(ctx))
-}
-
-func (m *Machine) askUnmarked() bool {
-	return m.askDelivered.round != "" && m.askDelivered == m.claim.roundOpening() && m.claim.UpdateTaskedAt == nil
+	err = m.persist(context.WithoutCancel(ctx))
+	if m.refusal != nil {
+		m.askDelivered = round
+		return UpdateAskDelivered, nil
+	}
+	return UpdateAskDelivered, err
 }
 
 func (m *Machine) askHeld() error {
@@ -1218,6 +1125,25 @@ func (m *Machine) askHeld() error {
 func writesHeldUntil(at time.Time) error {
 	return wait.Until(at, fmt.Sprintf("its claim writes are held after a claim write the store refused, until %s",
 		at.UTC().Format(time.RFC3339)))
+}
+
+func (m *Machine) markRound(ctx context.Context, round string, mark **time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.unlock()
+	m.section = "PodUpdateTold"
+	if err := m.rereadWait(); err != nil {
+		return false, err
+	}
+	if m.claim.UpdateRound != round || *mark != nil {
+		return false, nil
+	}
+	at := m.deps.Clock.Now()
+	*mark = &at
+	if err := m.persist(ctx); err != nil && writeFailureOf(err) == WriteRefused {
+		*mark = nil
+		return false, err
+	}
+	return true, nil
 }
 
 func (c Claim) Launched() bool { return c.Generation > 0 }
@@ -1447,7 +1373,7 @@ func StoredClaim(c Claim) Claim {
 }
 
 func (m *Machine) publish() {
-	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, AskUnmarked: m.askUnmarked()},
+	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping},
 		bootRelaunchOwed: m.bootRelaunchOwed}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}

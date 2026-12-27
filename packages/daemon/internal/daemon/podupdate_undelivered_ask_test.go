@@ -16,10 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-const (
-	updateAskCutover          = 20261117200337
-	earlierReleaseAsksDropped = 20261227062732
-)
+const updateAskCutover = 20261117200337
 
 func (r *podUpdateRig) migrate(version int) {
 	r.t.Helper()
@@ -418,26 +415,37 @@ func TestPodUpdateAskDeliveredAsTheDaemonStopsIsStillMarked(t *testing.T) {
 	}
 }
 
-func TestPodUpdateAskReachesTheRoleOnceBeforeOrAfterItsAnswer(t *testing.T) {
+func TestPodUpdateAskReachesNoRoleThatAnsweredBeforeItsPublish(t *testing.T) {
 	t.Parallel()
-	for name, answerFirst := range map[string]bool{"the answer, then the ask": true, "the ask, then the answer": false} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		answerFirst bool
+		want        int
+	}{
+		{name: "the answer, then the ask", answerFirst: true, want: 0},
+		{name: "the ask, then the answer", answerFirst: false, want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
 			rig.drifts(podUpdateDrift)
 			rig.tick()
 			row := rig.awaitAskQueued(claim.RoleImplementer, podUpdateRound)
-			if answerFirst {
-				rig.answersUnasked(claim.RoleImplementer, "a1b2c3d")
+			if tc.answerFirst {
+				rig.signal(claim.RoleImplementer, "a1b2c3d")
 			}
 			rig.runAsk(row)
-			if !answerFirst {
-				rig.answersUnasked(claim.RoleImplementer, "a1b2c3d")
+			if !tc.answerFirst {
+				rig.signal(claim.RoleImplementer, "a1b2c3d")
 			}
-			if n := rig.deliveredTo(claim.RoleImplementer); n != 1 {
-				t.Fatalf("the implementer's topic was delivered %d asks of the round, want one", n)
+			if n := rig.deliveredTo(claim.RoleImplementer); n != tc.want {
+				t.Fatalf("the implementer's topic was delivered %d asks of the round, want %d", n, tc.want)
 			}
-			if lines := loggedLines(t, rig.logs.String(), `"msg":"`+askAnsweredLine+`"`); len(lines) != 0 {
-				t.Fatalf("lines %q = %v, want none: an answer ends no ask of its opening", askAnsweredLine, lines)
+			lines := loggedLines(t, rig.logs.String(), `"msg":"`+askAnsweredLine+`"`)
+			if tc.want == 1 && len(lines) != 0 {
+				t.Fatalf("lines %q = %v, want none: the ask reached the role before it answered", askAnsweredLine, lines)
+			}
+			if tc.want == 0 && (len(lines) != 1 || lines[0]["level"] != "INFO" || lines[0]["row"] != float64(row.ID) || lines[0]["round"] != podUpdateRound) {
+				t.Fatalf("lines %q = %v, want one Info line naming row %d and round %s", askAnsweredLine, lines, row.ID, podUpdateRound)
 			}
 		})
 	}

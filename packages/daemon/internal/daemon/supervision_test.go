@@ -515,19 +515,15 @@ func (c *heldClock) fireAt(at time.Time) int {
 }
 
 func (c *heldClock) liveOfKind(kind supervise.TimerKind) int {
-	return len(c.delaysOfKind(kind))
-}
-
-func (c *heldClock) delaysOfKind(kind supervise.TimerKind) []time.Duration {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var delays []time.Duration
+	live := 0
 	for _, timer := range c.timers {
 		if !timer.done && timer.kind == kind {
-			delays = append(delays, timer.after)
+			live++
 		}
 	}
-	return delays
+	return live
 }
 
 func (c *heldClock) fireKind(kind supervise.TimerKind) int {

@@ -1,16 +1,10 @@
 package api
 
 import (
-	"bytes"
-	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
-	"sync"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -124,81 +118,5 @@ func TestReadyForUpdateForAPluginRoundThisBootEndedIsRefusedAndRecordsNothing(t 
 	if c.State != state {
 		t.Errorf("the claim after the refused answer is %s, want %s: a refused answer neither fails nor retires it",
 			c.State, state)
-	}
-}
-
-type movedClock struct {
-	stillClock
-	moved atomic.Int64
-}
-
-func (c *movedClock) Now() time.Time { return c.stillClock.Now().Add(time.Duration(c.moved.Load())) }
-
-type bodyInFlight struct {
-	io.Reader
-	once             sync.Once
-	reading, release chan struct{}
-}
-
-func (b *bodyInFlight) Read(p []byte) (int, error) {
-	b.once.Do(func() {
-		close(b.reading)
-		<-b.release
-	})
-	return b.Reader.Read(p)
-}
-
-func TestReadyForUpdateRefusesACallThatArrivedBeforeTheRoundOpenedAgain(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	clock := &movedClock{}
-	h.supervisor.deps.Clock = clock
-	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
-	session := "ses_implementer"
-	registration := h.registered(boot, session)
-	machine, ok := h.supervisor.Machine(token)
-	if !ok {
-		t.Fatal("no machine for the implementer")
-	}
-	handle := func(ev supervise.Event) {
-		t.Helper()
-		if err := machine.Handle(h.ctx, ev); err != nil {
-			t.Fatalf("handle %T: %v", ev, err)
-		}
-	}
-	handle(supervise.RequestReady{Claim: token, Generation: registration.Generation, Session: session})
-	open := supervise.PodUpdateOpen{Claim: token, Round: testUpdateRound, Reasons: "image"}
-	handle(open)
-	answer := claim.ReadyForUpdateRequest{
-		ClaimToken: token, SessionID: session, Secret: registration.Secret,
-		Generation: registration.Generation, Round: testUpdateRound,
-	}
-	encoded, err := json.Marshal(answer)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	body := &bodyInFlight{Reader: bytes.NewReader(encoded), reading: make(chan struct{}), release: make(chan struct{})}
-	recorder, done := httptest.NewRecorder(), make(chan struct{})
-	go func() {
-		defer close(done)
-		h.handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/legion/v1/claims/ready-for-update", body))
-	}()
-	testwait.Receive(t, "the call to arrive", body.reading)
-	clock.moved.Store(int64(time.Nanosecond))
-	handle(supervise.PodUpdateEnded{Claim: token, Round: testUpdateRound})
-	handle(open)
-	close(body.release)
-	testwait.Receive(t, "the held call to be answered", done)
-	wantRefusal(t, recorder, http.StatusConflict,
-		"ready_for_update refused: the daemon opened the update round again after this answer reached it. "+
-			"It answers \""+testUpdateRound+"\". The daemon asks for that round again with a new message on the role's own topic. "+
-			"Do the steps of the newest such message, then answer it. If you have no new message yet, end your turn")
-	if c := machine.Claim(); c.UpdateSignalledAt != nil {
-		t.Fatalf("claim after the call of the earlier opening = %+v, want no answer recorded", c)
-	}
-
-	if recorder := h.readyForUpdate(answer); recorder.Code != http.StatusNoContent {
-		t.Fatalf("a call made after the round opened again = %d, want 204; body %s", recorder.Code, recorder.Body)
 	}
 }

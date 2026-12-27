@@ -384,13 +384,6 @@ func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 				close(item.drained)
 				continue
 			}
-			if mark := item.told; mark != nil {
-				if _, err := m.PodUpdateTold(working, mark.round, mark.opened); err != nil && !errors.Is(err, supervise.ErrEvicted) {
-					s.decisionFailed(token, "the told mark of update round "+mark.round, err, "supervise: record that this claim's update round was told")
-				}
-				queue.toldFinished(mark)
-				continue
-			}
 			ev := item.ev
 			if s.beforeDecision != nil {
 				s.beforeDecision(token, ev)
@@ -447,34 +440,6 @@ func (s *supervisor) post(token claim.Token, ev supervise.Event) bool {
 	}
 	m.inbox.put(ev)
 	return true
-}
-
-func (s *supervisor) markTold(c supervise.Claim) {
-	if c.UpdateOpenedAt == nil || c.UpdateToldAt != nil {
-		return
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if m, ok := s.supervisedMember(c.Token); ok && !s.stopped {
-		m.inbox.tell(c.UpdateRound, *c.UpdateOpenedAt)
-	}
-}
-
-func (s *supervisor) awaitUpdateTold(ctx context.Context) error {
-	var marks []*toldMark
-	for _, m := range s.everyMember {
-		if mark := m.inbox.pendingTold(); mark != nil {
-			marks = append(marks, mark)
-		}
-	}
-	for _, mark := range marks {
-		select {
-		case <-mark.done:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	return nil
 }
 
 func (s *supervisor) drained(token claim.Token, done chan<- struct{}) {
@@ -805,7 +770,6 @@ func knownClaims(claims []supervise.Claim, unread map[claim.Token]bool) []runtim
 type inbox struct {
 	mu     sync.Mutex
 	items  []inboxItem
-	told   *toldMark
 	closed bool
 	wake   chan struct{}
 }
@@ -813,13 +777,6 @@ type inbox struct {
 type inboxItem struct {
 	ev      supervise.Event
 	drained chan<- struct{}
-	told    *toldMark
-}
-
-type toldMark struct {
-	round  string
-	opened time.Time
-	done   chan struct{}
 }
 
 func newInbox() *inbox { return &inbox{wake: make(chan struct{}, 1)} }
@@ -829,32 +786,6 @@ func (b *inbox) put(ev supervise.Event) {
 	b.items = append(b.items, inboxItem{ev: ev})
 	b.mu.Unlock()
 	b.signal()
-}
-
-func (b *inbox) tell(round string, opened time.Time) bool {
-	b.mu.Lock()
-	if b.closed || b.told != nil {
-		b.mu.Unlock()
-		return false
-	}
-	b.told = &toldMark{round: round, opened: opened, done: make(chan struct{})}
-	b.items = append(b.items, inboxItem{told: b.told})
-	b.mu.Unlock()
-	b.signal()
-	return true
-}
-
-func (b *inbox) toldFinished(mark *toldMark) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.told = nil
-	close(mark.done)
-}
-
-func (b *inbox) pendingTold() *toldMark {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.told
 }
 
 func (b *inbox) mark(done chan<- struct{}) {
@@ -895,10 +826,6 @@ func (b *inbox) close() {
 	for _, item := range b.items {
 		if item.drained != nil {
 			close(item.drained)
-		}
-		if item.told != nil {
-			b.told = nil
-			close(item.told.done)
 		}
 		if stale, ok := item.ev.(supervise.StalePlugin); ok {
 			stale.Credit.Release()

@@ -168,36 +168,19 @@ type PodUpdateOpen struct {
 }
 
 func UpdateTask(round, reasons string, endsAt time.Time) string {
-	if runtime.Breaks(reasons) {
-		return updateTask(round, reasons, endsAt, breakingRead, heldToRelaunch)
-	}
-	return updateTask(round, reasons, endsAt, keepingRead, heldToRelaunchOrKeep)
-}
-
-// UnreadUpdateTask is UpdateTask before a restored round's drift is known, so its
-// instructions cannot promise that unpushed work keeps the pod.
-func UnreadUpdateTask(round, reasons string, endsAt time.Time) string {
-	return updateTask(round, reasons, endsAt, unreadRead, heldToRelaunchOrKeep)
-}
-
-const (
-	keepingRead = "When the round ends, the daemon reads the workspace on the pod's disk before it replaces the pod. " +
+	ends := endsAt.UTC().Format(time.RFC3339)
+	read := "When the round ends, the daemon reads the workspace on the pod's disk before it replaces the pod. " +
 		"If the read finds work that no branch or tag on origin holds, or the read fails, the daemon does not replace the pod: " +
 		"the round ends with no replacement, the pod and its disk stay, and every role keeps working in the pod on its old image and settings. " +
 		"This is also true when the pod's disk is a volume that the next pod of this issue mounts. " +
 		"If the read finds no such work, the daemon replaces the pod. It deletes the pod and the disk, unless the disk is a volume that the next pod of this issue mounts."
-	breakingRead = "This round is over a change that stops each role from working in this pod. So when the round ends, the daemon replaces the pod whatever the workspace holds. " +
-		"Before it replaces the pod, the daemon reads the workspace on the pod's disk. If the read finds work that no branch or tag on origin holds, or the read fails, the daemon tells the issue's architect what the read found. " +
-		"The daemon deletes the pod and the disk, unless the disk is a volume that the next pod of this issue mounts."
-	unreadRead = "The daemon has not read yet if this change stops each role from working in this pod. If the change does, the daemon replaces the pod when the round ends, whatever the workspace holds. " +
-		"So do the steps below as if the daemon replaces the pod. " +
-		"When the daemon replaces the pod, it deletes the pod and the disk, unless the disk is a volume that the next pod of this issue mounts."
-	heldToRelaunch       = "The daemon holds your next task until your process runs again."
-	heldToRelaunchOrKeep = "The daemon holds your next task until your process runs again, or until the round ends with no replacement."
-)
-
-func updateTask(round, reasons string, endsAt time.Time, read, held string) string {
-	ends := endsAt.UTC().Format(time.RFC3339)
+	held := "The daemon holds your next task until your process runs again, or until the round ends with no replacement."
+	if runtime.Breaks(reasons) {
+		read = "This round is over a change that stops each role from working in this pod. So when the round ends, the daemon replaces the pod whatever the workspace holds. " +
+			"Before it replaces the pod, the daemon reads the workspace on the pod's disk. If the read finds work that no branch or tag on origin holds, or the read fails, the daemon tells the issue's architect what the read found. " +
+			"The daemon deletes the pod and the disk, unless the disk is a volume that the next pod of this issue mounts."
+		held = "The daemon holds your next task until your process runs again."
+	}
 	return "The daemon must replace the pod that runs this issue's roles. " +
 		fmt.Sprintf("The reasons are: %s.", reasons) +
 		fmt.Sprintf(`
@@ -247,7 +230,6 @@ type PodUpdateSignalled struct {
 	Session    string
 	Round      string
 	Head       string
-	Arrived    time.Time
 }
 
 type RequestSpawn struct {
@@ -2262,7 +2244,6 @@ func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	}
 	opened := m.deps.Clock.Now()
 	m.clearUpdate()
-	m.askDelivered = roundOpening{}
 	m.claim.UpdateRound, m.claim.UpdateReasons, m.claim.UpdateOpenedAt = open.Round, open.Reasons, &opened
 	m.claim.UpdateRepository = open.Repository
 	if err := m.persist(ctx); err != nil {
@@ -2364,11 +2345,6 @@ func podUpdateSignalled(m *Machine, ctx context.Context, ev Event) error {
 			"round", m.claim.UpdateRound, "answeredWhenItLeft", m.claim.UpdateSignalledAt != nil, "head", signal.Head)
 		return leftPodRoundRefusal(m.claim)
 	}
-	if opened := m.claim.UpdateOpenedAt; opened != nil && !signal.Arrived.IsZero() && signal.Arrived.Before(*opened) {
-		m.log.Warn("supervise: this answer reached the daemon before its update round opened again; the answer is refused",
-			"round", m.claim.UpdateRound, "arrived", signal.Arrived.UTC(), "opened", opened.UTC(), "head", signal.Head)
-		return reopenedRoundRefusal(m.claim)
-	}
 	at := m.deps.Clock.Now()
 	m.claim.UpdateSignalledAt = &at
 	m.claim.UpdateHead = signal.Head
@@ -2392,13 +2368,6 @@ func foreignRoundRefusal(c Claim, answered string) error {
 	}
 	return &RefusedError{State: c.State, Request: "ready_for_update", Err: fmt.Errorf(
 		"%w. It answers %q, and this claim is in %s. %s", ErrForeignUpdateRound, answered, in, next)}
-}
-
-func reopenedRoundRefusal(c Claim) error {
-	return &RefusedError{State: c.State, Request: "ready_for_update", Err: fmt.Errorf(
-		"%w. It answers %q. The daemon asks for that round again with a new message on the role's own topic. "+
-			"Do the steps of the newest such message, then answer it. If you have no new message yet, end your turn",
-		ErrUpdateRoundReopened, c.UpdateRound)}
 }
 
 func leftPodRoundRefusal(c Claim) error {

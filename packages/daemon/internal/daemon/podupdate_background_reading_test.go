@@ -15,11 +15,11 @@ import (
 func roundMember(t *testing.T, role claim.Role, pod string) supervise.Claim {
 	t.Helper()
 	token := mustClaimToken(t, podUpdateIssue, role)
-	opened, asked, answered := podUpdateStart, podUpdateStart, podUpdateStart
+	opened, answered := podUpdateStart, podUpdateStart
 	c := supervise.Claim{
 		Token: token, Project: podUpdateProject, Tree: podUpdateIssue, Issue: podUpdateIssue, Role: role,
 		Generation: 1, State: supervise.StateIdle, Session: "ses_" + string(role),
-		UpdateRound: podUpdateRound, UpdateOpenedAt: &opened, UpdateTaskedAt: &asked, UpdateSignalledAt: &answered,
+		UpdateRound: podUpdateRound, UpdateOpenedAt: &opened, UpdateSignalledAt: &answered,
 		LastTurnStart: podUpdateStart,
 		ActivityAt:    podUpdateStart.Add(time.Second),
 	}

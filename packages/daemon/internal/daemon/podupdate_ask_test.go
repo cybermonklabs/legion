@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 const (
@@ -28,7 +27,6 @@ const (
 	askNoHolderLine     = "outbox update ask finished undelivered: no live session holds the role"
 	askLeftLine         = "outbox update ask finished without a publish: the claim no longer records its round"
 	askSessionEndedLine = "outbox update ask finished without a publish: the claim's session has ended"
-	askClaimFailedLine  = "outbox update ask finished without a publish: the claim failed"
 	askAnsweredLine     = "outbox update ask finished without a publish: the role has answered its round"
 )
 
@@ -182,51 +180,6 @@ func TestPodUpdateAskNobodyHoldsFinishesTheRow(t *testing.T) {
 	}
 	if published := loggedLines(t, logs.String(), `"msg":"`+askPublishedLine+`"`); len(published) != 0 {
 		t.Fatalf("the ask nobody took logged %v, want no published line", published)
-	}
-}
-
-func TestPodUpdateAskOfAClaimThatRunsNoSessionPublishesNothing(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		state supervise.ClaimState
-		line  string
-	}{
-		{"the claim's session has ended", supervise.StateQueued, askSessionEndedLine},
-		{"the claim failed", supervise.StateFailed, askClaimFailedLine},
-	} {
-		for _, published := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s, published before %t", tc.name, published), func(t *testing.T) {
-				t.Parallel()
-				ctx := t.Context()
-				publisher := &outboxPublisher{}
-				runner, logs := askRunner(t, publisher, nil)
-				if _, _, err := createPinnedForTest(t, runner.supervisor, ctx, supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleTester),
-					Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester, State: tc.state, Generation: 1, UpdateRound: askedRound}); err != nil {
-					t.Fatal(err)
-				}
-				row := askRow(t, runner, claim.RoleTester)
-				if published {
-					if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
-						kept, err := runner.records.KeepFirstPublish(ctx, tx, row.ID, row.LeaseToken, record.FirstPublish{Message: askedText, Payload: "{}", DedupeKey: "an-earlier-attempt"})
-						row.FirstPublish = &kept
-						return err
-					}); err != nil {
-						t.Fatal(err)
-					}
-				}
-				err := runner.execute(ctx, row)
-				if waits := errors.Is(err, wait.ErrWaiting); waits != published || !published && err != nil {
-					t.Fatalf("the ask = %v, want its row kept only where an earlier attempt may have reached the role", err)
-				}
-				if got := publisher.publishes(); len(got) != 0 {
-					t.Errorf("publishes = %+v, want none: the claim runs no session", got)
-				}
-				if ended := loggedLines(t, logs.String(), `"msg":"`+tc.line+`"`); (len(ended) == 1) == published {
-					t.Errorf("lines %q = %v, want one only where the row finished", tc.line, ended)
-				}
-			})
-		}
 	}
 }
 

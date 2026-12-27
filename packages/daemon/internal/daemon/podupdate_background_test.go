@@ -1,8 +1,6 @@
 package daemon
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -29,33 +27,12 @@ func (r *podUpdateRig) answersWithoutReport(role claim.Role, head string) {
 		r.t.Fatalf("%s is not supervised", role)
 	}
 	testwait.Returns(r.t, "the "+string(role)+"'s machine's decisions in flight to end", m.Wait)
-	deliverAsk(r.t, r.ctx, m, r.clock.Now())
-	r.answersUnasked(role, head)
-}
-
-func deliverAsk(t *testing.T, ctx context.Context, m *supervise.Machine, now time.Time) {
-	t.Helper()
-	c := m.Claim()
-	if c.UpdateRound == "" || c.AskReached() || !supervise.SaidReady(c.State) {
-		return
-	}
-	var outcome supervise.UpdateAskOutcome
-	var err error
-	testwait.Eventually(t, fmt.Sprintf("the machine of %s to be free for the ask of %s", c.Token, c.UpdateRound), func() bool {
-		outcome, err = m.PublishUpdateAsk(ctx, c.UpdateRound, now, func(context.Context) (bool, error) { return true, nil })
-		return !errors.Is(err, supervise.ErrMachineBusy)
-	})
-	if err != nil || (outcome != supervise.UpdateAskDelivered && outcome != supervise.UpdateAskAlreadyDelivered) {
-		t.Fatalf("deliver the ask of %s to %s before it answers: %v, %v", c.UpdateRound, c.Token, outcome, err)
-	}
-}
-
-func (r *podUpdateRig) answersUnasked(role claim.Role, head string) {
-	r.t.Helper()
 	c := r.claimOf(role)
-	r.handle(role, supervise.PodUpdateSignalled{
+	if err := m.Handle(r.ctx, supervise.PodUpdateSignalled{
 		Claim: c.Token, Generation: c.Generation, Session: c.Session, Round: c.UpdateRound, Head: head,
-	})
+	}); err != nil {
+		r.t.Fatalf("%s answered the update round: %v", role, err)
+	}
 }
 
 func (r *podUpdateRig) openRoundAnsweredBy(roles ...claim.Role) {
@@ -458,7 +435,7 @@ func TestPodUpdateBackgroundViewOfALaterLaunchReadsAsNoReport(t *testing.T) {
 			c.Generation, c.UpdateSignalledAt != nil, read)
 	}
 
-	rig.s.walkNow(rig.ctx, group)
+	rig.s.reconcilePodUpdates(rig.ctx, group)
 
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("the pod was replaced %d times over a relaunch of the implementer that has sent no report", len(calls))
@@ -485,7 +462,7 @@ func TestPodUpdateBackgroundOfAClaimInAnotherPodHoldsNothing(t *testing.T) {
 	rig.displacedInto(claim.RoleTester, podUpdateReplacementPod)
 	rig.settleAll()
 
-	rig.s.walkNow(rig.ctx, group)
+	rig.s.reconcilePodUpdates(rig.ctx, group)
 
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("the pod was replaced %d times with the issue's claims in two pods", len(calls))
@@ -518,11 +495,8 @@ func TestPodUpdateBackgroundOfAClaimTheRoundHasNotAskedHoldsTheRound(t *testing.
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("the pod was replaced %d times while the planner, which the round has not asked, reported a subagent that runs in the pod", len(calls))
 	}
-	if c := rig.claimOf(claim.RolePlanner); c.Session != "" || c.UpdateTaskedAt != nil {
-		t.Fatalf("the sessionless planner was marked asked: session=%q asked=%v", c.Session, c.UpdateTaskedAt)
-	}
-	if asks := rig.askedOf(claim.RolePlanner); asks != 0 {
-		t.Fatalf("the sessionless planner has %d committed asks, want none", asks)
+	if c := rig.claimOf(claim.RolePlanner); c.UpdateRound != "" {
+		t.Fatalf("the planner records the round %q, want it in no round: the round asks no claim with no session", c.UpdateRound)
 	}
 	lines := heldLines(t, rig)
 	if len(lines) == 0 {

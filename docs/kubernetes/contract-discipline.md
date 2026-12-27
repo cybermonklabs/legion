@@ -119,16 +119,6 @@ A role reporting which plugin build it runs reports what that call answers, neve
 
 An unfiltered `legion claims list` shows live claims and the over claims of open or lingering trees: a claim is over once it is queued and its issue has left the workflow for good (`done`, `triage` or `icebox`).
 The token- and issue-keyed operator reads also answer over claims whose trees have ended.
-The `state` and `inTurn` fields in operator claim answers use only the `Legion-Plugin-Contract` request header, never a pod's recorded contract.
-This applies to claim lists and the claim returned by spawn, delivery, stop, retry and close.
-A missing or invalid header, or a contract below `claim-words` (entry `20261225163408`), receives each claim's stored state and no `inTurn`.
-A caller at or above that entry receives the public claim word and mandatory `inTurn`, including `false`.
-Entry `20261226074928` defines this operator-only default so older strict clients can read the answers.
-The current `legion` states its own contract on every operator request.
-A CLI that already uses the claim words but sends no contract header must be upgraded before this daemon: otherwise `claims retry --failed` receives stored `failed` and selects no claim.
-Until that CLI is upgraded, retry a claim explicitly with `legion claims retry --claim <token>`.
-Clients from before the claim words continue to receive their original representation.
-The generic state fallback, API floor and full current schemas do not change.
 
 `legion claims list` also prints one line of its own under the claims, what the daemon's last pod-update sweep decided about the project's two limits on opening rounds ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod), `podUpdateRoundsLine` in `packages/daemon/cmd/legion/claims.go`):
 `pod update rounds: max open 2, 1 a minute; in a round: 2 — INFRA-10, INFRA-1000; waiting on the open-round limit: 25 — <keys>; waiting on the limit a minute: none`, with `no limit` in place of a limit the file does not set, at most 20 keys of a list and then `and <n> more`, and `pod update rounds: the daemon has not swept yet` before the first sweep.
@@ -144,7 +134,7 @@ It is the oldest daemon contract whose pods this daemon can still run roles in, 
 The first floor, `DaemonAPIFirstFloor` beside them, is the contract of the release that brought the floor.
 Each issue pod the daemon makes records the making daemon's contract on its Sandbox's pod template, as the annotation `legion.dev/daemon-api-version`.
 A pod with no such record, which a daemon before that release made, counts as made at the first floor, so the first floor stands for every daemon before it, and moving onto that release replaces no pod.
-The drift read gives a pod recorded below the floor the floor kind, which breaks, so the pod-update walk opens an update round over it at once, paced by `pod_update_max_open_rounds` and `pod_update_rounds_per_minute`, with a reason that names the floor ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+The drift read gives a pod recorded below the floor the floor kind, which breaks, so the orphan sweep opens an update round over it at once, paced by `pod_update_max_open_rounds` and `pod_update_rounds_per_minute`, with a reason that names the floor ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 A pod recorded at the floor or above it gets no floor kind, and neither does a pod recorded above the daemon's own contract, which a pin moved back leaves.
 A release raises the floor when a pod made by an older daemon can no longer run a role under it: for example a break in that pod's launcher, its shim, its `workspace-init`, its gh wrapper, the tokens it gets, or its Oh My Pi loading the daemon's plugin pair.
 A release that breaks a pod with no record raises the floor above the first floor.

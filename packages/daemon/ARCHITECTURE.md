@@ -81,8 +81,6 @@ A fact passes through one pipeline:
 
 - Go is the source of truth of the API: `packages/contracts/src/legion-api.ts` mirrors `internal/api`, and its golden fixture holds the two together.
   A contract entry can hold a key or value it adds to the state back from a caller below that entry, so an older caller reads the shape it knows.
-  The `state` and `inTurn` fields in operator claim answers use only the caller's stated contract; an unstated or invalid contract receives the pre-claim-words shape because older `legion claims` clients stated none and decode strictly.
-  The current CLI states its own contract, and the full current schema stays unchanged.
 
 - The daemon imports Envoy packages only from outside Envoy's `internal/`, which Go bars to another module.
 
@@ -295,32 +293,6 @@ A fact passes through one pipeline:
   An act that was not made releases it durably before work is sent or retired.
   It reaches no API, tool or state projection.
 
-- An update round's asks and its decision at the bound run on a scheduler of their own, which makes no runtime call that acts and waits for no claim's machine, and whose walk makes no read of the API server: a drift read that needs one takes the answer a read off the walk last gave for that same physical pod and slot, and a pod with none yet decides nothing until its first answer asks for a walk.
-  A controller request holds the scheduler's turn at most for its one bound, so no slow runtime call, API server, relaunch, request or sweep step delays an ask past its bound, nor a decision, except through the replacement's repository cache.
-  A round whose cache pod needs a restart is not decided until that restart, which a sweep makes only after its orphan reconciliation, however long that takes, unless a launch that uses the same cache makes it first.
-  The live check of a cache that is ready can delay a decision by a sixth of the sweep interval, 10 s at the one-minute default.
-  Each replacement of an issue's pod, and each finish of the records of replacements a call or a daemon left standing, runs on a goroutine of its own, registered for its issue under the walk's turn.
-  While one runs for an issue, no walk decides the issue and no controller request opens a round over its pod.
-  A restart forgets that registration: the first walk after it reads the standing records from the store and registers their finish again, and until that walk a controller request is not held.
-  In the scheduler, only an operation that a walk has just started decides a round, at most once and at its start, and only while the replacement's repository cache is ready; anything that would call for a later decision ends the operation for the next walk to decide.
-  A launch can also replace a round's pod, before it starts its claim: once nothing of the round holds the pod, it does so on a workspace read of its own and with no decision line (`roundPodEndsAtLaunch`).
-  The claims and holds can change while a check or a read waits, so whatever decides reads them after its last wait, except the hold of a pod that the runtime cannot read: the walk reads that one, and the operation does not read it again after its cache check.
-  An operation writes its replacement record only after its own decision line, from a workspace read that began after that line, and no read is carried from one operation to the next.
-  Under a cold cache, a round that can keep its pod reads its workspace in a probe that may keep the pod and never decides, because a read that finds work origin lacks keeps the pod whether or not the cache is ready, and a wait for the cache would hold such a round past its bound.
-  The probe asks for a walk once it finds the cache ready, while its read runs or when the read ends, so a cache that clears is decided on a read of its own; otherwise the next walk probes again.
-  Its read takes connections of the store's pool apart from its operation, which reads the store while that read holds a connection.
-
-- An update round's ask is written only for a claim whose stored state records the round; a claim that starts in the round's pod is only sent the round's open, by the ask pass or by a walk that holds the round, until its stored state records the round, and the next pass asks it.
-  A claim's machine can hold a join that the store has not taken, and a restart loses that join, so an ask made from it could reach the role twice.
-  A round's id is its pod's, so two rounds over one kept pod share it, and the claim's opening time tells them apart: an ask, its row, its delivery and its answer count for the opening they belong to, and an answer ends the wait for a role only once this opening's ask has reached that role.
-  The ask's message and the answer's request carry the round's id alone, because a role in a running pod keeps its plugin and an older daemon refuses a row with a field it does not know.
-  A join and a round's end take one lock, and the end sets its mark and sends the end to every supervised claim of the issue under that lock, so a machine that takes a join's open first takes the end after it.
-  That mark stands until the stored claims and the machines' views have both let the round go, because the store takes the end before the machine shows it, and a pass between the two would read the round as one still to join.
-  A project release holds the scheduler apart from the sweep, so that no sweep step holds a round: each pass reads the release's mark under the walk's turn and does nothing while it holds, and a release that has set its mark takes that turn and waits for each registered operation to end before it records, reads or deletes anything, so no replacement record is written over a pod the release deleted.
-  The controller's stalled-round notice and its durable told marks are separate: a successful notice enqueue is remembered for that opening while marks retry, and each member's existing inbox holds at most one queued or executing mark.
-  Mark execution validates the round and member opening under the claim lock and completes synchronous refused-write recovery before signaling completion.
-  A project release waits those completions after replacement operations, while other rounds wait for none of them.
-
 - `git_base_url` is a deployment's defence, not a boundary: a role can rewrite its clone's remotes.
   A `git_ca_file` bundle is trusted only for that base's scheme, host, port and path prefix.
 
@@ -341,7 +313,7 @@ A fact passes through one pipeline:
   Its `set_status` is fenced to the Dispatch sequence it read.
   A round its `replace_pod` opens replaces a pod only when a read of the pod finds no unpushed work, or when no path could read the pod's disk and a confirmation on record lets its workspace go.
   A replacement check that finds the project paused holds the round.
-  The scheduler's replacement operation checks the pause again after the workspace read; a launch checks it before that read but does not repeat the check afterward.
+  The sweep checks the pause again after the workspace read; a launch checks it before that read but does not repeat the check afterward.
 
 - A failed role-lane delivery starts no worker recovery task.
   `noticeAnswered` and `reholdNotice` in `internal/daemon/notice_exceptions.go` decide whether to retry a notice, leave it waiting or end it.

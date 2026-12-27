@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -331,9 +330,8 @@ func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 	server := NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: sup, BootTokens: tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: st,
-		ClaimClock: func() time.Time { return sup.deps.Clock.Now() },
-		Log:        slog.New(slog.NewTextHandler(serverLog, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		Pool:       st.Pool(), Record: record.NewStore(), Releaser: rt, Trees: st, ClaimActivity: st,
+		Log:  slog.New(slog.NewTextHandler(serverLog, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Pool: st.Pool(), Record: record.NewStore(), Releaser: rt, Trees: st, ClaimActivity: st,
 		PluginRelaunchable: relaunchable,
 		ClaimReady:         func(c supervise.Claim) { *readied = append(*readied, c) },
 		PromptAgents:       testPromptAgents,
@@ -407,10 +405,7 @@ func (h *harness) requestUnsettled(method, target string, body any, header http.
 
 func (h *harness) operator(method, target string, body any) *httptest.ResponseRecorder {
 	h.t.Helper()
-	return h.request(method, target, body, http.Header{
-		"Authorization":      {"Bearer " + testOperatorToken},
-		pluginContractHeader: {strconv.Itoa(DaemonAPIVersion())},
-	})
+	return h.request(method, target, body, http.Header{"Authorization": {"Bearer " + testOperatorToken}})
 }
 
 func (h *harness) treeCleanup(tree string) (started, confirmed bool) {

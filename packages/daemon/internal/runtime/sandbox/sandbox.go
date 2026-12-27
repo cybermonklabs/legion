@@ -110,7 +110,6 @@ type Runtime struct {
 	log                                      *slog.Logger
 	launchedMu                               sync.Mutex
 	slotFences                               map[slotKey]*slotFence
-	narrowed                                 narrowedReads
 	testPostgresDisk                         *resource.Quantity
 	prepushRepositories                      string
 	keptVolumeBound                          time.Duration

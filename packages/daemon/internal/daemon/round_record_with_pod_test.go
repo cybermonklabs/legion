@@ -112,6 +112,8 @@ func TestALaunchThatStoppedAfterItsDeleteTellsTheArchitectOnceAfterARestart(t *t
 	next.wantToldOnceByTheLaunch("after the restart")
 }
 
+const unfinishedHoldLine = "supervise: the record of a replacement of this issue's pod stands unfinished; no update round of the issue is decided this sweep"
+
 func TestARoundsCallThatYieldedIsToldFromItsReadByTheLaunchsNotice(t *testing.T) {
 	t.Parallel()
 	rig := podlessKeptVolumeRound(t)
@@ -142,20 +144,8 @@ func TestARoundsCallThatYieldedIsToldFromItsReadByTheLaunchsNotice(t *testing.T)
 	if records := rig.replacementRecords(); records != 1 {
 		t.Errorf("the store holds %d records while the Sandbox and its kept volume stand, want the launch's alone, holding the round's read", records)
 	}
-	rewalk := make(chan struct{}, 1)
-	rig.s.walkAndStart(rig.ctx, rig.snapshot(), rewalk, func(op func()) { op() }, true)
-	select {
-	case <-rewalk:
-	default:
-		t.Fatal("the finish of the launch's record asked for no walk, though that record holds no round")
-	}
-	standing, err := rig.s.standingReplacements(rig.ctx, rig.snapshot())
-	if err != nil {
-		t.Fatalf("read the standing records: %v", err)
-	}
-	if standing.held[podUpdateIssue] || len(standing.finishing) != 0 {
-		t.Errorf("after a finish left only the launch's record standing, the walk it asked for held the issue %t and handed on %+v, want neither: no record of the round stands",
-			standing.held[podUpdateIssue], standing.finishing)
+	if held := loggedLines(t, rig.logs.String(), unfinishedHoldLine); len(held) != 0 {
+		t.Errorf("the sweep held the issue's rounds %d times for a standing record, want never: no record of the round stands", len(held))
 	}
 
 	rig.rt.ScriptSandboxGone(keptSandboxUID)
@@ -281,7 +271,7 @@ func TestTheSweepDecidesARecordOfATargetItDecidedByWhatThatRecordDid(t *testing.
 			rig := tc.rig(t)
 			tc.write(rig)
 			if !tc.open {
-				rig.awaitSweptWithin(claim.RoleImplementer, "its round to end", time.Minute, func(c supervise.Claim) bool { return c.UpdateRound == "" })
+				rig.awaitSwept(claim.RoleImplementer, "its round to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 			}
 			for range roundSweeps {
 				rig.tick()

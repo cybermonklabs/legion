@@ -682,17 +682,6 @@ filegroup(
 )
 
 filegroup(
-    name = "reads_pod_update_scheduling",
-    srcs = [
-        "kind-broker.sh",
-        "kind-sandbox.sh",
-        "run-verdict.sh",
-        "transcript.sh",
-    ],
-    visibility = ["//scripts:__pkg__"],
-)
-
-filegroup(
     name = "reads_delivery_rank",
     srcs = [
         "loopback-dsn.py",
