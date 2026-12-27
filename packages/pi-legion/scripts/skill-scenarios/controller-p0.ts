@@ -268,15 +268,15 @@ function jsonWebTokenSpans(text: string): [start: number, end: number][] {
 }
 
 function redactCredentials(text: string): string {
-  let decoded = "";
+  let rewritten = "";
   let done = 0;
   for (const string of jsonStrings(text)) {
     const redacted = redactCredentials(string.decoded);
     if (redacted === string.decoded) continue;
-    decoded += text.slice(done, string.start) + JSON.stringify(redacted).slice(1, -1);
+    rewritten += text.slice(done, string.start) + JSON.stringify(redacted).slice(1, -1);
     done = string.end;
   }
-  return redactLiterals(decoded + text.slice(done));
+  return redactLiterals(rewritten + text.slice(done));
 }
 
 function redactLiterals(text: string): string {
