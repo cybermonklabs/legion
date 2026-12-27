@@ -276,6 +276,9 @@ test.describe("awaited saves", () => {
               before_q: beforeQ,
               check: "c-page:awaited-save",
               elapsed_ms: hundredths(elapsedMs),
+              frames: liveSockets.frames
+                .slice(noticesFrom, noticesTo)
+                .map(({ at, name: frame }) => `${frame} +${Math.round(at - started)}ms`),
               issue: target,
               limits:
                 clock === undefined

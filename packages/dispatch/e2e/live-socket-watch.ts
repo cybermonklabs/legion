@@ -37,17 +37,33 @@ interface BacklinkCountFrame {
   readonly count: number | null | undefined;
 }
 
+/** One frame a page received: what it was, and when on this process's `performance.now()`, the clock
+ *  a test times the page's requests on. */
+interface ReceivedFrame {
+  readonly at: number;
+  readonly name: string;
+}
+
+function frameName(frame: LiveServerFrame): string {
+  if (frame.type === "event") return `event ${frame.event.type} ${frame.event.id}`;
+  if (frame.type === "backlink_count") return `backlink_count ${frame.issue}`;
+  return frame.type;
+}
+
+/** `frames` holds one entry for each entry of `received`, at the same index. */
 export interface LiveSockets {
   readonly open: Set<BrowserWebSocket>;
   readonly opened: BrowserWebSocket[];
   readonly sent: LiveClientFrame[];
   readonly received: LiveServerFrame["type"][];
+  readonly frames: ReceivedFrame[];
   readonly backlinkCounts: BacklinkCountFrame[];
 }
 
 export function watchLiveSockets(page: Page): LiveSockets {
   const sockets: LiveSockets = {
     backlinkCounts: [],
+    frames: [],
     open: new Set(),
     opened: [],
     received: [],
@@ -62,11 +78,13 @@ export function watchLiveSockets(page: Page): LiveSockets {
       sockets.sent.push(JSON.parse(String(payload)) as LiveClientFrame);
     });
     socket.on("framereceived", ({ payload }) => {
+      const at = performance.now();
       const frame = JSON.parse(String(payload)) as LiveServerFrame;
       if (frame.type === "backlink_count") {
         sockets.backlinkCounts.push({ at: sockets.received.length, count: frame.count });
       }
       sockets.received.push(frame.type);
+      sockets.frames.push({ at, name: frameName(frame) });
     });
   });
   return sockets;
