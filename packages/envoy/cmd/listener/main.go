@@ -452,13 +452,19 @@ func checkRoleLane(lane *bus.Client) error {
 	return errRoleLaneInactive
 }
 
-func checkSelfHealth(caches []listenerCache, roleLane *bus.Client, durable func() error) error {
+func checkSelfHealth(caches []listenerCache, roleLane *bus.Client, durable func() error, reread func()) error {
 	roleLaneErr := checkRoleLane(roleLane)
 	for _, c := range caches {
 		if c.bucketMissing() {
 			continue
 		}
 		if err := c.cache.Ping(); err != nil {
+			if reread != nil && errors.Is(err, nats.ErrStreamNotFound) {
+				reread()
+				if c.bucketMissing() {
+					continue
+				}
+			}
 			return fmt.Errorf("%s kv: %w", c.name, err)
 		}
 		if c.cache.NeedsRead() {
@@ -475,17 +481,9 @@ func checkSelfHealth(caches []listenerCache, roleLane *bus.Client, durable func(
 
 func probeSelfHealth(ctx context.Context, logger *logging.Logger, js nats.JetStreamContext, copied []string, known *session.KnownSessions, missing *missingBuckets, caches []listenerCache, roleLane *bus.Client, durable func() error) error {
 	checkMonitoredBuckets(ctx, logger, js, copied, known, missing)
-	err := checkSelfHealth(caches, roleLane, durable)
-	if errors.Is(err, nats.ErrStreamNotFound) {
-		held := missing.list()
+	if err := checkSelfHealth(caches, roleLane, durable, func() {
 		checkMonitoredBuckets(ctx, logger, js, copied, known, missing)
-		for _, c := range caches {
-			if c.bucketMissing() && !c.readsAnyOf(held) {
-				return missing.err()
-			}
-		}
-	}
-	if err != nil {
+	}); err != nil {
 		return err
 	}
 	return missing.err()
