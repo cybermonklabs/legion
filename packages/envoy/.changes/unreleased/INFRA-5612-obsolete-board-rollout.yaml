@@ -1,9 +1,0 @@
-kind: Removed
-body: |-
-  Remove the obsolete Board rollout browser scenario and its shard weights. The
-  pinned previous release already supports the query parameter that the scenario
-  expected it to refuse. Board retry and unrelated-key behavior keep their unit
-  coverage.
-time: 2026-12-27T08:13:00Z
-custom:
-    Issue: INFRA-5612
