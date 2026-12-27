@@ -146,6 +146,9 @@ func TestAStaleOperationIsDeletedByTheMarkThatNamesNone(t *testing.T) {
 		t.Fatalf("the launch left the round's mark %q and its operation %q, want both cleared",
 			s.Annotations[roundDisplacedAnnotation], s.Annotations[roundOperationAnnotation])
 	}
+	// The launch clears the round's pod and its operation in one patch; once the store holds that
+	// clear, an operation it holds can only be the one put back below.
+	markStored(g, g.r, name, roundDisplacedAnnotation, "")
 	// A daemon from before the operation key clears only the round's pod, so the operation of the
 	// first pod's mark can outlive it. The round over the next pod must delete it.
 	stored, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, name)
