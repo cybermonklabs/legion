@@ -195,9 +195,9 @@ func ciPartFixture(t *testing.T) (*fixture, []fields) {
 	f.model["faults"] = f.model["faults"].([]fields)[1:]
 	legs := []fields{
 		{"name": "scripted", "part": "scripted"},
-		{"name": "hold-one", "part": "hold"},
+		{"name": "samples-one", "part": "witness"},
 		{"name": "witness-one", "part": "witness", "members": []string{"bothEntered"}},
-		{"name": "hold-two", "part": "hold"},
+		{"name": "samples-two", "part": "witness"},
 		{"name": "witness-two", "part": "witness"},
 		{"name": "controls", "part": "faults", "members": []string{"proved-fault"}},
 		{"name": "proof", "part": "inductive"},
@@ -231,14 +231,14 @@ func TestCIPartsDivideInterleavedSamples(t *testing.T) {
 		shard, samples uint64
 		seed           string
 	}{
-		{PartHold, 0, 5001, "0x0"},
-		{PartWitness, 0, 5001, "0x0"},
-		{PartHold, 1, 5000, "0x10000000000"},
-		{PartWitness, 1, 5000, "0x10000000000"},
+		{PartWitness, 0, 2501, "0x0"},
+		{PartWitness, 1, 2500, "0x10000000000"},
+		{PartWitness, 2, 2500, "0x20000000000"},
+		{PartWitness, 3, 2500, "0x30000000000"},
 	} {
 		got := legs[i+1]
-		if got.Part != want.part || got.Shard != want.shard || got.Shards != 2 || got.Samples != want.samples || got.Seed != want.seed {
-			t.Errorf("leg %s=%+v, want %+v with two shards", got.Name, got, want)
+		if got.Part != want.part || got.Shard != want.shard || got.Shards != 4 || got.Samples != want.samples || got.Seed != want.seed {
+			t.Errorf("leg %s=%+v, want %+v with four shards", got.Name, got, want)
 		}
 	}
 	var total uint64
@@ -276,8 +276,11 @@ func TestCIPartsRejectUnsupportedOrIncompletePlans(t *testing.T) {
 		{"duplicated scripted", "[1].part", "scripted must run exactly once", func(_ *fixture, legs []fields) {
 			legs[1]["part"] = "scripted"
 		}},
-		{"members on hold", "[1].members", "only inductive, witness and faults parts name members", func(_ *fixture, legs []fields) {
-			legs[1]["members"] = []string{"mutex"}
+		{"members on scripted", "[0].members", "only inductive, witness and faults parts name members", func(_ *fixture, legs []fields) {
+			legs[0]["members"] = []string{"mutex"}
+		}},
+		{"holds simulated beside the witnesses", "[1].part", "no CI checks for part hold", func(_ *fixture, legs []fields) {
+			legs[1]["part"] = "hold"
 		}},
 		{"missing scripted", "", "no part runs scripted", func(f *fixture, legs []fields) {
 			f.depth("ci")["legs"] = legs[1:]

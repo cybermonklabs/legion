@@ -270,6 +270,7 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 	}
 	assigned := map[Part]set{PartInductive: {}, PartWitness: {}, PartFaults: {}}
 	names, count := make(set), make(map[Part]int)
+	needed[PartHold] = needed[PartHold] && !needed[PartWitness]
 	proofs := make(map[Obligation]int)
 	steps := make(set)
 	for i, item := range items {

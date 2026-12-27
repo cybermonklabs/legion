@@ -257,7 +257,7 @@ func (l Leg) Select(m Model) Model {
 	case PartHold:
 		keepProperty = func(p Property) bool { return p.Kind == "hold" && p.ChecksStage("simulate") }
 	case PartWitness:
-		keepProperty = func(p Property) bool { return p.Kind == "witness" || p.ChecksStage("inductive") }
+		keepProperty = func(p Property) bool { return p.Kind == "witness" || p.Kind == "hold" }
 	case PartScripted:
 		keepFault = Fault.InTest
 	case PartFaults:
