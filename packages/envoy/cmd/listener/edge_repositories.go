@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -250,7 +251,7 @@ func (e *edgeRepositories) relayVerdict(projects []string, subject string, data 
 	}
 	owner, name, named, err := eventRepository(repoSubject, data)
 	if err != nil {
-		return frameKeyWithheld(err)
+		return frameUnread(err)
 	}
 	if !named {
 		return frameDrops(withheldNotInProject)
@@ -269,7 +270,7 @@ func eventRepository(subject string, data []byte) (owner, name string, named boo
 	if !frameIsJSON(data) {
 		return "", "", false, nil
 	}
-	payload, named, err := exactFramePayload(data)
+	payload, named, err := frameprojects.Payload(data)
 	if err != nil || !named {
 		return "", "", false, err
 	}
@@ -278,7 +279,7 @@ func eventRepository(subject string, data []byte) (owner, name string, named boo
 	if ci {
 		repo, named, err = ciFrameRepository(payload)
 	} else {
-		repo, named, err = exactJSONString(payload, "repo")
+		repo, named, err = frameprojects.JSONString(payload, "repo")
 	}
 	if err != nil || !named {
 		return "", "", false, err
@@ -298,28 +299,28 @@ func eventRepository(subject string, data []byte) (owner, name string, named boo
 }
 
 func ciFrameRepository(payload []byte) (string, bool, error) {
-	repository, found, err := exactJSONField(payload, "repository")
+	repository, found, err := frameprojects.JSONField(payload, "repository")
 	if err != nil || !found {
 		return "", false, err
 	}
 	var markerRepo string
 	if err := json.Unmarshal(repository, &markerRepo); err == nil && markerRepo != "" {
-		_, marker, err := exactJSONString(payload, "body_omitted")
+		_, marker, err := frameprojects.JSONString(payload, "body_omitted")
 		return markerRepo, marker, err
 	}
-	fullName, found, err := exactJSONString(repository, "full_name")
+	fullName, found, err := frameprojects.JSONString(repository, "full_name")
 	if err != nil || found {
 		return fullName, found, err
 	}
-	holder, found, err := exactJSONField(repository, "owner")
+	holder, found, err := frameprojects.JSONField(repository, "owner")
 	if err != nil || !found {
 		return "", false, err
 	}
-	owner, found, err := exactJSONString(holder, "login")
+	owner, found, err := frameprojects.JSONString(holder, "login")
 	if err != nil || !found {
 		return "", false, err
 	}
-	name, found, err := exactJSONString(repository, "name")
+	name, found, err := frameprojects.JSONString(repository, "name")
 	if err != nil || !found {
 		return "", false, err
 	}

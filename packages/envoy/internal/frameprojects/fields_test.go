@@ -1,8 +1,9 @@
-package main
+package frameprojects
 
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/roleframe"
@@ -23,7 +24,8 @@ func TestTheEdgeAndTheRelayReadAFramesFieldsAlike(t *testing.T) {
 		{"a frame's topic and role mark", []byte(plain), topic, role, nil, true},
 		{"past one byte order mark", []byte(bom + plain), topic, role, nil, true},
 		{"keys written with escapes", []byte(`{"top\u0069c":"` + topic + `","r\u006fle":"` + role + `"}`), topic, role, nil, true},
-		{"beside a value nested 10,001 deep", nestedDeep([]byte(plain)), topic, role, nil, true},
+		{"beside a value nested 10,001 deep", []byte(strings.TrimSuffix(plain, "}") + `,"nested":` + strings.Repeat("[", 10_001) + `"]]}\"{"` + strings.Repeat("]", 10_001) + "}"),
+			topic, role, nil, true},
 		{"after brackets, a comma and an escaped quote in a string", []byte(`{"x":"]},\"{[","topic":"` + topic + `"}`), topic, "", nil, true},
 		{"after a misspelt literal", []byte(`{"topic":"` + topic + `","x":tru,"role":"` + role + `"}`), topic, role, nil, true},
 		{"with JSON whitespace around every token", []byte(" \n{ \"topic\" :\t\"" + topic + "\" ,\r\"role\": \"" + role + "\" }\n"), topic, role, nil, true},
@@ -35,8 +37,8 @@ func TestTheEdgeAndTheRelayReadAFramesFieldsAlike(t *testing.T) {
 		{"an array", []byte(`[` + plain + `]`), "", "", nil, false},
 		{"an object with no end", []byte(`{"topic":"` + topic + `"`), "", "", nil, false},
 		{"a key with a bad escape", []byte(`{"top\x":"` + topic + `"}`), "", "", nil, false},
-		{"a repeated topic key", []byte(`{"topic":"` + topic + `","topic":"notifications.agent.ses_w"}`), "", "", errAmbiguousFrameKey, true},
-		{"a __proto__ key", []byte(`{"__proto__":{"topic":"` + topic + `"}}`), "", "", errPrototypeFrameKey, true},
+		{"a repeated topic key", []byte(`{"topic":"` + topic + `","topic":"notifications.agent.ses_w"}`), "", "", ErrAmbiguousKey, true},
+		{"a __proto__ key", []byte(`{"__proto__":{"topic":"` + topic + `"}}`), "", "", ErrPrototypeKey, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			frame, relayErr := roleframe.Read(tc.data)
@@ -45,12 +47,12 @@ func TestTheEdgeAndTheRelayReadAFramesFieldsAlike(t *testing.T) {
 			}
 			for _, field := range []struct{ key, want string }{{"topic", tc.topic}, {"role", tc.role}} {
 				wantErr := tc.withheld
-				if field.key == "role" && !errors.Is(tc.withheld, errPrototypeFrameKey) {
+				if field.key == "role" && !errors.Is(tc.withheld, ErrPrototypeKey) {
 					wantErr = nil
 				}
-				value, named, err := exactFrameField(tc.data, field.key)
+				value, named, err := Field(tc.data, field.key)
 				if !errors.Is(err, wantErr) || (err != nil) != (wantErr != nil) {
-					t.Fatalf("exactFrameField(%s, %q) answers %v, want %v", tc.data, field.key, err, wantErr)
+					t.Fatalf("Field(%s, %q) answers %v, want %v", tc.data, field.key, err, wantErr)
 				}
 				if err != nil {
 					continue
