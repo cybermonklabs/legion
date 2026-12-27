@@ -1,18 +1,7 @@
 package refs
 
-import "github.com/sjawhar/envoy/internal/dispatch/store"
-
 func commentEvidenceWalk(start string) string {
-	own := commentOwnScopeOf(`case when k.block_artifact_id is null and ` + store.CastableUUID(`k.anchor->>'artifact_id'`) + ` is not null
-		and ` + reservedNode("ask", `k.id::text`) + ` then null::uuid else ` + askScope + ` end`)
-	joins := commentOwnScopeJoin + ` ` + commentSpecJoin + `
-		left join artifacts own on own.id = ` + own
-	return commentScopeWalkUsing(start, nil, joins, own, `c.reply_to`, `cs.id`, "", "")
-}
-
-func commentAskReserved(id string) string {
-	return `coalesce((select ` + reservedNode("ask", `c.ask_id::text`) + ` from comments c
-		where c.id = ` + id + ` and ` + commentOwnScopeOf(`null::uuid`) + ` is null), false)`
+	return commentScopeWalk(start, nil)
 }
 
 func sourceEvidence(kind string) string {
@@ -26,10 +15,6 @@ func sourceEvidence(kind string) string {
 	case "comment":
 		return `row('comment'::text, scope_source.id, (with recursive ` + commentEvidenceWalk(`scope_source.id`) + `
 			select array_agg(row(w.id, w.own_doc, w.reply_to, ` + visibilityEvidence("comment", `w.id::text`) + `,
-			       (select row(k.id, ` + askScope + `, ` + visibilityEvidence("ask", `k.id::text`) + `,
-			          (select row(scope_ask.id, scope_ask.ref_key, ` + visibilityEvidence("artifact", `scope_ask.ref_key`) + `)::text
-			           from artifacts scope_ask where scope_ask.id = ` + askScope + `))::text
-			        from comments c ` + commentOwnScopeJoin + ` where c.id = w.id and ` + commentOwnScopeOf(`null::uuid`) + ` is null),
 			       (select row(scope_own.id, scope_own.ref_key, ` + visibilityEvidence("artifact", `scope_own.ref_key`) + `)::text
 			        from artifacts scope_own where scope_own.id = w.own_doc),
 			       case when w.own_doc is null and w.reply_to is null then
@@ -90,7 +75,7 @@ func sourceReaderBound(kind string) string {
 			` + askScopeFrom(`scope_source.id`, nil) + `), false)`
 	case "comment":
 		return `coalesce((with recursive ` + commentEvidenceWalk(`scope_source.id`) + `
-			select bool_or(` + reservedNode("comment", `w.id::text`) + ` or ` + commentAskReserved(`w.id`) + `
+			select bool_or(` + reservedNode("comment", `w.id::text`) + `
 			       or coalesce((select ` + reservedNode("artifact", `scope_own.ref_key`) + `
 			                    from artifacts scope_own where scope_own.id = w.own_doc), false)
 			       or (w.own_doc is null and w.reply_to is null and coalesce((select ` + reservedNode("artifact", `scope_spec.ref_key`) + `
