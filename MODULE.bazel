@@ -67,6 +67,12 @@ include("//bazel/tools:tools.MODULE.bazel")
 
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.from_file(go_work = "//:go.work")
+go_sdk.from_file(
+    name = "go_sdk_testkeys_trace",
+    go_work = "//:go.work",
+    patch_strip = 1,
+    patches = ["//tools/testkeys/check/trace:goroot-trace.patch"],
+)
 use_repo(go_sdk, "go_host_compatible_sdk_label")
 
 go_sdk_license = use_repo_rule("//bazel/images:sdk_license.bzl", "go_sdk_license")

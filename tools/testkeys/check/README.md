@@ -2,10 +2,11 @@
 
 `testkeys` gives each test a key, and since INFRA-9656 a key to each constant-named subtest as well.
 A list the tool produced cannot witness the tool, so each check here answers one of the tool's questions from outside it.
-`subtestnames` imports the standard library alone, and nothing under `github.com/sjawhar/legion/tools/testkeys`.
+Neither check imports anything under `github.com/sjawhar/legion/tools/testkeys`, and `subtestnames` imports the standard library alone.
 Keep it that way: an import of the tool's own packages would make the check agree with the tool by construction.
 
 - `subtestnames` reads a package's source and prints the test names its test binary reports.
+- `trace` counts what a `testkeys` run parses, type-checks and opens, from inside a patched Go toolchain. See `trace/README.md`.
 
 ## subtestnames
 
