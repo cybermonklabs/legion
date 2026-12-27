@@ -28,13 +28,19 @@ type ImportFields struct {
 }
 
 // ImportedOccurrence is one source occurrence of the canonical import evidence, with the equality
-// fields that it carries.
+// fields that it carries, and what the old path did with it. Both sequences are places on the notification
+// stream. EndSequence is the exact end notice's, set where Left says that the old path ended it.
+// DeliverySequence is the message that shows it handed over: the write that moved its lane's cursor past
+// it, or a forward's own place. It is 0 while the occurrence still waits. EndRead and DeliveryRead say that
+// each was looked for: without one of them nobody can tell, and a look that needs it is incomplete.
 type ImportedOccurrence struct {
 	ImportOccurrence
-	Fields      ImportFields
-	EndRead     bool
-	Left        ImportExclusion
-	EndSequence uint64
+	Fields           ImportFields
+	EndRead          bool
+	Left             ImportExclusion
+	EndSequence      uint64
+	DeliveryRead     bool
+	DeliverySequence uint64
 }
 
 // ImportEvidence is the canonical import evidence that the role service's import driver supplies
@@ -51,7 +57,8 @@ type ImportEvidence struct {
 // ImportDecision is an import's decision for one role and event: its group, the group's key in
 // the generation, the anchor of the target's deadline, the earliest retained occurrence, and the
 // origin subject that the imported record keeps and its canonical copy's digest covers. The anchor
-// is no proof of the historical first: a restored store can lack an earlier occurrence.
+// is no proof of the historical first: a restored store can lack an earlier occurrence. DecideImport
+// leaves its Fence empty: Batch takes that from the stored copy, whose body nobody can change.
 type ImportDecision struct {
 	Group         ImportGroup
 	GroupKey      string

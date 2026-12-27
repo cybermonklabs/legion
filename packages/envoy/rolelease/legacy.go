@@ -60,7 +60,7 @@ func (r LegacyRoute) guard(key, role string) (KeyOp, error) {
 	switch {
 	case err != nil:
 		return KeyOp{}, err
-	case held.State == RecordActive:
+	case held.State == RecordActive && held.Lease.Undecided == nil:
 		return KeyOp{}, ErrRoleLeased
 	case held.State != RecordAbsent:
 		return KeyOp{}, ErrConflictingPreparation
@@ -80,9 +80,9 @@ func (r LegacyRoute) guard(key, role string) (KeyOp, error) {
 //
 // The batch writes the role's open CONTROL head again, unchanged, at the revision read, so that a
 // prepare and an admission cannot both land on one head: an action is in the listing of the move that
-// decides it, or it is refused. It refuses a role that has a lease with ErrRoleLeased and one that a
-// move holds with ErrConflictingPreparation. Each such refusal, and a lost condition, records nothing,
-// and the caller reads the route again.
+// decides it, or it is refused. It refuses a role that has a lease with ErrRoleLeased, and one that a
+// move holds or an undecided mark closes, with a lease or without one, with ErrConflictingPreparation.
+// Each such refusal, and a lost condition, records nothing, and the caller reads the route again.
 func AdmitLegacyAction(key string, send LegacySend, route LegacyRoute, forward *ForwardRead) (SendRecord, Batch, error) {
 	record := send.Send.newRecord(SendAccepting)
 	record.Path = PathAction
@@ -492,49 +492,161 @@ type TurnDecision struct {
 	ExpectLastSequence uint64
 }
 
+func (r FenceRead) live(now time.Time) bool {
+	m := r.Message
+	return m != nil && m.Kind == TurnTake && now.Before(m.EndsAt(r.StoredAt))
+}
+
+func (r FenceRead) marked() bool {
+	return r.Message != nil && (r.Message.Kind == TurnCommit || r.Message.Kind == TurnUnknown)
+}
+
 // admits applies the rules for the message on the fence: the turn is refused over a live turn, one not
-// released whose stored time plus its duration is after now, and over a commit mark, which shows that
-// a lease was lost.
+// released whose stored time plus its duration is after now, over a commit mark, which shows that a lease
+// was lost, and over an unknown mark, which says that nobody can tell.
 func (r FenceRead) admits(now time.Time) TurnDecision {
-	if m := r.Message; m != nil && (m.Kind == TurnCommit || m.Kind == TurnTake && now.Before(m.EndsAt(r.StoredAt))) {
+	if r.live(now) || r.marked() {
 		return TurnDecision{}
 	}
 	return TurnDecision{Admit: true, ExpectLastSequence: r.Sequence}
 }
 
-// DecideTurn admits an old-path writer's turn at the fence sequence read only when the message there
-// is neither a live turn nor a commit mark, and when the lease of the fence's role, read after
-// the fence, is confirmed absent. A lease that was not read, or that is another role's, admits
-// nothing, like an Activating or an Active one. The rule is a progress rule: the stream's sequence
-// condition keeps a stale write out.
-func DecideTurn(read FenceRead, lease LeaseRead, now time.Time) TurnDecision {
+func (r OldPathRead) precedes(upTo uint64) bool { return upTo == 0 || upTo >= r.Closing.reflects() }
+
+// DecideTurn admits an old-path writer's turn at the fence sequence read only while the old path is open,
+// when the message on the fence is neither a live turn nor a mark, and when the lease of the fence's role
+// in the stamp's generation, read after all of them, is confirmed absent. A lease that was not read, that
+// is another role's or another generation's, or that states an older position than the closing key's read
+// admits nothing, like an Activating, an Active or an undecided one. The rule is a progress rule: the
+// stream's sequence condition keeps a stale write out. A role that it refuses can still get the one turn of
+// DecideEndingTurn.
+func DecideTurn(path OldPathRead, read FenceRead, lease LeaseRead, now time.Time) TurnDecision {
 	key, err := keyOf(KindLease, lease.Key)
 	if err != nil || read.Subject != roleFenceSubject+key.Role {
 		return TurnDecision{}
 	}
-	if held, err := lease.Record(); err != nil || held.State != RecordAbsent {
+	if at := DecideOldPath(path); at.Closed || at.Generation != key.Generation {
+		return TurnDecision{}
+	}
+	upTo := lease.UpTo
+	if lease.Found {
+		upTo = lease.Entry.UpTo
+	}
+	if held, err := lease.Record(); err != nil || held.State != RecordAbsent || !path.precedes(upTo) {
 		return TurnDecision{}
 	}
 	return read.admits(now)
 }
 
-// BeforeStampFilters are the filters of the listing that DecideTurnBeforeStamp takes: the generation
-// stamp, and the lease of role in every generation.
+func leaseFilter(role string) string { return "lease.*." + role }
+
+// BeforeStampFilters are the filters of the listing that DecideTurnBeforeStamp takes: the closing key, the
+// generation stamp, and the lease of role in every generation.
 func BeforeStampFilters(role string) []string {
-	return []string{StampKey, "lease.*." + role}
+	return []string{RebuiltClosedKey, StampKey, leaseFilter(role)}
 }
 
 // DecideTurnBeforeStamp is DecideTurn for a lease bucket that no generation has stamped, where a writer
 // knows no generation to read the lease of. keys, listed after the fence was read, takes the place of
-// that lease: it must be whole for BeforeStampFilters of the fence's role and hold no entry. A stamp, a
-// lease or the delete marker of either shows that a generation existed, so it admits nothing, and the
-// writer goes by DecideTurn.
+// that lease and of the old path's two keys: it must be whole for BeforeStampFilters of the fence's role
+// and hold no entry. The closing key, a stamp, a lease or the delete marker of any of them shows that a
+// generation existed, so it admits nothing, and the writer goes by DecideTurn.
 func DecideTurnBeforeStamp(read FenceRead, keys Listing, now time.Time) TurnDecision {
 	role, ok := strings.CutPrefix(read.Subject, roleFenceSubject)
 	if !ok || keys.whole(BeforeStampFilters(role)...) != nil || len(keys.Entries) > 0 {
 		return TurnDecision{}
 	}
 	return read.admits(now)
+}
+
+// LastHour is how long before the notification stream drops a kept message the old path may still end it
+// for a role that nobody can decide.
+const LastHour = time.Hour
+
+// EndingRead is what the listener's sweep reads before a turn that only ends a kept message: the two keys
+// of the old path, the whole read of F(R), and then Leases, the listing of the role's lease in every
+// generation (EndingFilters). Kept is the message, with the end of its own window as KeepUntil, Lane its
+// lane's cursor, and Age the stream's maximum age, which takes the message from the stream.
+type EndingRead struct {
+	Path   OldPathRead
+	Fence  FenceLog
+	Leases Listing
+	Kept   StoredCopy
+	Lane   LaneCursor
+	Age    time.Duration
+}
+
+// EndingFilters are the filters of the listing that DecideEndingTurn takes.
+func EndingFilters(role string) []string { return []string{leaseFilter(role)} }
+
+// DecideEndingTurn admits the one turn that a role gets where DecideTurn refuses it, so that no message
+// leaves the stream unreported. The turn ends a kept message that still waits by its lane's cursor, with
+// its one exact notice, no delivery and no change of a holder:
+//
+//   - A role with an Active lease, also under an undecided mark, or with a commit mark anywhere on F(R) gets
+//     none, since its canonical copy carries the message.
+//   - A role whose unknown mark still stands, or that an undecided mark alone closes, gets it in the
+//     message's LastHour in the stream.
+//   - Any other role gets it on a closed old path once the message's own window has passed.
+//
+// The marks are read from the whole of F(R): the recovery that opens the generation stores a fence of its
+// own above them. Neither that recovery's guard nor an Activating value that a backup brought back stops
+// the turn on a closed path. While the stamp does not serve, the leases are not all copied yet, so the
+// role's lease in each generation counts. Evidence that is incomplete, older than the closing key's read
+// or of another stream admits nothing.
+func DecideEndingTurn(read EndingRead, now time.Time) TurnDecision {
+	log, kept := read.Fence, read.Kept
+	if log.check(log.Role) != nil || read.Leases.whole(EndingFilters(log.Role)...) != nil || !read.Path.precedes(read.Leases.LastSequence) {
+		return TurnDecision{}
+	}
+	if kept.StreamID != log.StreamID || read.Lane.StreamID != log.StreamID || read.Lane.Claimed || read.Lane.Passed >= kept.Sequence ||
+		kept.StoredAt.IsZero() || kept.KeepUntil.IsZero() || read.Age <= 0 {
+		return TurnDecision{}
+	}
+	path := DecideOldPath(read.Path)
+	leases, err := leasesOnOldPath(read.Leases, log.Role, read.Path, path)
+	if err != nil {
+		return TurnDecision{}
+	}
+	due := kept.KeepUntil
+	switch marks := log.standing(); {
+	case marks.commit != nil || leases.active:
+		return TurnDecision{}
+	case marks.unknown != nil || leases.undecided:
+		due = kept.StoredAt.Add(read.Age - LastHour)
+	case !path.Closed:
+		return TurnDecision{}
+	}
+	last := log.Last()
+	if now.Before(due) || last.live(now) || !path.Closed && leases.activating {
+		return TurnDecision{}
+	}
+	return TurnDecision{Admit: true, ExpectLastSequence: last.Sequence}
+}
+
+type oldPathLeases struct{ active, undecided, activating bool }
+
+func leasesOnOldPath(leases Listing, role string, read OldPathRead, path OldPath) (oldPathLeases, error) {
+	var out oldPathLeases
+	stamp, err := DecodeStamp(StampKey, read.Stamp.Entry.Value)
+	serves := err == nil && path.Generation != 0 && stamp.State == GenerationServing
+	for _, e := range leases.Entries {
+		key, err := ParseKey(e.Key)
+		if err != nil {
+			return oldPathLeases{}, err
+		}
+		if e.Deleted || key.Kind != KindLease || key.Role != role || serves && key.Generation != path.Generation {
+			continue
+		}
+		lease, err := DecodeLease(e.Key, e.Value)
+		if err != nil {
+			return oldPathLeases{}, err
+		}
+		out.active = out.active || lease.Active != nil
+		out.undecided = out.undecided || lease.Undecided != nil
+		out.activating = out.activating || lease.Activating != nil
+	}
+	return out, nil
 }
 
 // FenceWriter is who writes a fence.
@@ -549,8 +661,8 @@ const (
 
 // DecideFence admits the fence of activationID at the fence sequence read, over a live turn too, so
 // that every write under an earlier turn is stale. A move's needs its own Activating value and is
-// refused over a commit mark. A recovery's needs its own guard or an Active lease, and lies over
-// anything, a mark that a lost lease left among it.
+// refused over a commit mark and over an unknown one. A recovery's needs its own guard or an Active lease,
+// and lies over anything, a mark that a lost lease left among it.
 func DecideFence(read FenceRead, lease *Lease, activationID string, by FenceWriter) TurnDecision {
 	if lease == nil {
 		return TurnDecision{}
@@ -559,7 +671,7 @@ func DecideFence(read FenceRead, lease *Lease, activationID string, by FenceWrit
 	own := held != nil && held.ActivationID == activationID
 	switch by {
 	case FenceMove:
-		if !own || held.Phase == PhaseGuard || read.Message != nil && read.Message.Kind == TurnCommit {
+		if !own || held.Phase == PhaseGuard || read.marked() {
 			return TurnDecision{}
 		}
 	case FenceRecovery:

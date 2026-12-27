@@ -79,8 +79,8 @@ type Prepared struct {
 // of any other key opens no gate. The prepare is then a conditional create of the absent
 // lease key holding the prepared Activating value, with the deadline ActivationWindow after At, in
 // one atomic batch with the compare-and-set of the CONTROL head that sets closed to the activation
-// id. A role that another move or a recovery's guard holds refuses with ErrConflictingPreparation,
-// and a leased role with ErrRoleLeased.
+// id. A role that another move or a recovery's guard holds, or that an undecided mark closes, with a lease
+// or without one, refuses with ErrConflictingPreparation, and a leased role with ErrRoleLeased.
 func DecidePrepare(r PrepareRequest) (Prepared, error) {
 	if !validMover(r.Mover) {
 		return Prepared{}, ErrNotMover
@@ -102,6 +102,9 @@ func DecidePrepare(r PrepareRequest) (Prepared, error) {
 	}
 	if r.Lease.Key != key {
 		return Prepared{}, fmt.Errorf("rolelease: the prepare of %s read the record of %q", key, r.Lease.Key)
+	}
+	if r.Lease.Lease.Undecided != nil {
+		return Prepared{}, ErrConflictingPreparation
 	}
 	switch r.Lease.State {
 	case RecordActive:

@@ -184,56 +184,27 @@ func ownEndedStage(t *testing.T, decide stageDisposal, proved, debt bool) error 
 		"the discharged record is %s, staged by %q, with the decision %+v; want it ended as lost with nothing owed", ended.State, ended.StagedBy, ended.Decision))
 }
 
-func oneAttempt(entries []rolelease.Entry) []rolelease.Entry {
-	entries = slices.Clone(entries)
-	for n, e := range entries {
-		if info, err := rolelease.ParseKey(e.Key); err != nil || e.Deleted || info.Kind != rolelease.KindImportGroup {
-			continue
-		}
-		group, err := rolelease.DecodeImportGroup(e.Key, e.Value)
-		if err == nil {
-			group.Occurrences = group.Occurrences[:1]
-			entries[n].Value, err = rolelease.EncodeImportGroup(e.Key, group)
-		}
-		if err != nil {
-			panic(fmt.Sprintf("a fault's group does not encode: %v", err))
-		}
-	}
-	return entries
-}
-
-func ownHalfEndedStage(t *testing.T, decide stageDisposal, proved, debt bool) error {
+// ownStageOfAGoneAttempt is an own stage beside a later attempt that left the lanes and that nobody names,
+// where the old path ended the first one at place.
+func ownStageOfAGoneAttempt(t *testing.T, decide stageDisposal, proved, debt bool, place uint64) error {
 	t.Helper()
-	b, mailbox, d, entry, _ := stageWorld(t)
+	b, mailbox, _, entry, _ := stageWorld(t)
 	send := stageRecord(t, b, entry.Key)
 	send.StageDebt = debt
 	b.Put(entry.Key, encodeSend(t, entry.Key, send))
-	held, _ := b.Peek(d.GroupKey)
-	group, err := rolelease.DecodeImportGroup(d.GroupKey, held.Value)
-	if err != nil {
-		return err
-	}
-	later := group.Occurrences[0]
-	later.Kind, later.Sequence, later.StoredAt = rolelease.OccurrenceTakeover, 30, recAt(20*time.Hour)
-	group.Occurrences = append(slices.Clone(group.Occurrences), later)
-	value, err := rolelease.EncodeImportGroup(d.GroupKey, group)
-	if err != nil {
-		return err
-	}
-	b.Put(d.GroupKey, value)
-	candidate := stageCandidate(recAt(0))
-	candidate.Evidence.Occurrences = slices.Clone(candidate.Evidence.Occurrences[:1])
-	candidate.Evidence.Occurrences[0].Left, candidate.Evidence.Occurrences[0].EndSequence = rolelease.ImportEnded, 200
 	read := stageReads(t, b, mailbox.Stored()...)
-	read.Proved, read.Lanes, read.Fence = proved, []rolelease.ImportCandidate{candidate}, stageFence(recActivation)
+	read.Proved, read.Lanes, read.Fence = proved, onLanes(anchorOccurrence(endedPlace(place))), stageFence(recActivation)
 	read.Fence.Messages = nil
 	next, err := decide(stageReadLease(t, b), recActivation, read)
 	if err != nil {
 		return err
 	}
 	_, commit := rolelease.ImportCommitOps(stageReadLease(t, b), recActivation, read)
-	return errors.Join(commit, s2Expect(next.Write == nil && len(next.Copies) == 0,
-		"the old path ended one attempt, and the other is gone with no end: the disposal decides %+v, want the stage kept", next))
+	kept := next.Write == nil && len(next.Copies) == 0
+	if after := place > stagePlace.Sequence; after {
+		return s2Expect(!kept && errors.Is(commit, rolelease.ErrIncompleteEvidence), "the old path told the sender at %d, after the fence: the disposal decides %+v and the commit answers %v, want the stage given up first", place, next, commit)
+	}
+	return errors.Join(commit, s2Expect(kept, "the old path ended an earlier attempt at %d, before the fence: the disposal decides %+v, want the stage kept", place, next))
 }
 
 func TestImportDisposalUsesExactEndedEvidenceAndCommitOrder(t *testing.T) {
@@ -320,23 +291,26 @@ func TestImportDisposalUsesExactEndedEvidenceAndCommitOrder(t *testing.T) {
 		read.Lanes = nil
 		return rolelease.DecideDisposal(lease, activation, read)
 	})
-	rows = append(rows, recRow[stageDisposal]{"own-stage-with-one-of-two-attempts-ended", func(decide stageDisposal) error {
+	rows = append(rows, recRow[stageDisposal]{"own-stage-whose-later-attempt-is-gone", func(decide stageDisposal) error {
 		var errs []error
 		for _, proved := range []bool{false, true} {
 			for _, debt := range []bool{false, true} {
-				if err := ownHalfEndedStage(t, decide, proved, debt); err != nil {
-					errs = append(errs, fmt.Errorf("the role is proved to have had a lease %t, the stage owes its report %t: %w", proved, debt, err))
+				for _, place := range []uint64{14, 200} {
+					if err := ownStageOfAGoneAttempt(t, decide, proved, debt, place); err != nil {
+						errs = append(errs, fmt.Errorf("the role is proved to have had a lease %t, the stage owes its report %t: %w", proved, debt, err))
+					}
 				}
 			}
 		}
 		return errors.Join(errs...)
 	}})
-	oneEnd := stageDisposal(func(lease rolelease.RoleRecord, activation string, read rolelease.ImportStageRead) (rolelease.StageDisposal, error) {
-		read.Listing.Entries = oneAttempt(read.Listing.Entries)
+	anyEnd := stageDisposal(func(lease rolelease.RoleRecord, activation string, read rolelease.ImportStageRead) (rolelease.StageDisposal, error) {
+		read.Lanes = cloneLanes(read.Lanes)
+		eachOccurrence(read.Lanes, func(o *rolelease.ImportedOccurrence) { o.EndSequence = max(o.EndSequence, stagePlace.Sequence+1) })
 		return rolelease.DecideDisposal(lease, activation, read)
 	})
 	recRunRows(t, real, rows, []recFault[stageDisposal]{
-		{"one-end-is-enough", "own-stage-with-one-of-two-attempts-ended", oneEnd},
+		{"count-an-earlier-attempts-notice", "own-stage-whose-later-attempt-is-gone", anyEnd},
 		{"commit-an-own-stage-after-its-end-notice", "own-stage-of-an-ended-original", keepOwn},
 		{"keep-every-proved-wrapper", "aborted-ended-wrapper-is-deleted", keepAll},
 		{"delete-without-reading-commit-mark", "committed-later-attempt-survives", dropMarks},
@@ -364,27 +338,30 @@ func TestImportDisposalPreservesDebtAndEligibleSuccessor(t *testing.T) {
 			t.Fatalf("eligible source target discarded before restaging: %+v, %v", kept, err)
 		}
 		read.Lanes = nil
-		first, err := stageDisposal(rolelease.DecideDisposal).claimed(t, b, recActivation, read)
-		if err != nil || first.Write != nil || len(first.Copies) != 1 {
-			t.Fatalf("copy-first disposal: %+v, %v", first, err)
-		}
-		if err := mailbox.Delete(copy.Sequence); err != nil {
-			t.Fatal(err)
-		}
-		second, err := rolelease.DecideDisposal(stageReadLease(t, b), recActivation, stageReads(t, b))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if second.Write != nil {
-			if _, err := b.Apply(context.Background(), *second.Write); err != nil {
-				t.Fatal(err)
+		for what, owes := range map[string]rolelease.ImportStageRead{"beside its copy": read, "whose copy is gone": stageReads(t, b)} {
+			left, err := rolelease.DecideDisposal(lease, recActivation, owes)
+			if err != nil || left.Write != nil || len(left.Copies) != 0 {
+				t.Fatalf("the disposal of a debt %s: %+v, %v; want its copy, record and group left until its loss is decided", what, left, err)
+			}
+			if ops, err := rolelease.ImportCommitOps(lease, recActivation, owes); err != nil || len(ops) != 0 {
+				t.Fatalf("a commit beside another move's debt %s: %+v, %v", what, ops, err)
 			}
 		}
-		if got := stageRecord(t, b, entry.Key); !got.StageDebt || got.Decision != nil {
-			t.Fatalf("disposal cancelled provisional debt: %+v", got)
+		loss, err := rolelease.DecideStageLoss(rolelease.StageLossInput{
+			Key: entry.Key, Read: stageEntry(b, entry.Key), CanonicalRead: true, Mailbox: read.Mailbox, Copies: read.Copies, OldEndRead: true, History: read.History, Keys: read.Listing, Now: recAt(73 * time.Hour),
+		})
+		if err != nil || loss == nil {
+			t.Fatalf("the debt's loss at its deadline: %+v, %v", loss, err)
 		}
-		if e, ok := b.Peek(d.GroupKey); !ok || e.Deleted {
-			t.Fatal("disposal deleted debt's original association group")
+		if _, err := b.Apply(context.Background(), *loss); err != nil {
+			t.Fatal(err)
+		}
+		decided, err := stageDisposal(rolelease.DecideDisposal).claimed(t, b, recActivation, stageReads(t, b, mailbox.Stored()...))
+		if err != nil || len(decided.Copies) != 1 || decided.Copies[0].Sequence != copy.Sequence {
+			t.Fatalf("the disposal after the loss: %+v, %v; want the copy named", decided, err)
+		}
+		if got := stageRecord(t, b, entry.Key); got.Decision == nil || !got.Decision.Owed {
+			t.Fatalf("the disposal left the decided debt as %+v, want its notice owed", got)
 		}
 	})
 }

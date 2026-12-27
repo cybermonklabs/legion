@@ -420,12 +420,13 @@ func isKeepAgainPair(source, eventID, sourceEventID string) bool {
 }
 
 // DecideKeepAgainJoin joins a Dispatch send whose publication id has no admission record to the
-// committed import group of its pair, taking the first case of the join that applies.
+// committed import group of its pair, taking the first case of the join that applies. While an undecided
+// mark stands no lookup decides, since the role can still get another lease than the one read.
 func DecideKeepAgainJoin(send KeepAgainSend, read GroupRead) KeepAgainJoin {
 	switch {
 	case !IsKeepAgainSend(send):
 		return KeepAgainJoin{Case: JoinNotKeepAgain}
-	case read.Failed:
+	case read.Failed || read.Lease.Lease.Undecided != nil:
 		return KeepAgainJoin{Case: JoinLookupUnavailable}
 	case read.Group == nil || read.Group.StagedBy != "" && !read.Lease.Commits(read.Group.StagedBy):
 		return KeepAgainJoin{Case: JoinNoGroup}
@@ -446,10 +447,11 @@ func DecideKeepAgainJoin(send KeepAgainSend, read GroupRead) KeepAgainJoin {
 // JoinKeepAgain takes the keep-again join of a send that lookup shows new, and returns lookup with
 // the decision, and for a bound join with the Owner that the group answers from. It reads the group
 // of the send's pair after the lease that lookup followed, by the rule of FindAdmission: a group that
-// counts as absent on an older reading is ErrReadBehind.
+// counts as absent on an older reading is ErrReadBehind. A lookup that followed an undecided role's lease
+// shows no send new.
 func JoinKeepAgain(ctx context.Context, bucket Bucket, lookup SendLookup, send KeepAgainSend) (SendLookup, error) {
-	if lookup.Step != LookupNew {
-		return SendLookup{}, fmt.Errorf("%w: it found %q", ErrLookupUnbound, lookup.Step)
+	if lookup.Step != LookupNew || lookup.Lease.Lease.Undecided != nil {
+		return SendLookup{}, fmt.Errorf("%w: it found %q, and the role is undecided: %t", ErrLookupUnbound, lookup.Step, lookup.Lease.Lease.Undecided != nil)
 	}
 	if !IsKeepAgainSend(send) {
 		lookup.Join = &KeepAgainJoin{Case: JoinNotKeepAgain}
@@ -684,11 +686,15 @@ func DecodePairLookupAnswer(data []byte) (PairLookupAnswer, error) {
 
 // DecidePairLookup answers a pair lookup from the read of the pair's group with its owner and the
 // role's coverage record, nil when absent, unreadable or undecodable, taking the first case that
-// applies: what the group's owner answers now, whatever the row's dedupe identity, and unavailable
+// applies: unavailable while an undecided mark stands; what the group's owner answers now, whatever the
+// row's dedupe identity, and unavailable
 // while it gives no answer; unavailable for a row with no stream_id, a failed group read or no usable
 // coverage; carried for a row inside the coverage; not_seen for a row outside it; unavailable for a
 // row above the captured upper sequence.
 func DecidePairLookup(r PairLookupRequest, group GroupRead, coverage *ImportCoverage) PairLookupAnswer {
+	if group.Lease.Lease.Undecided != nil {
+		return PairLookupAnswer{Result: LookupUnavailable}
+	}
 	if group.Group != nil && group.Group.StagedBy != "" && !group.Lease.Commits(group.Group.StagedBy) {
 		group.Group = nil
 	}

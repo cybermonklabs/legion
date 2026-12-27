@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/rolelease/leasetest"
 )
 
 const (
@@ -518,6 +519,8 @@ func TestKeepAgainLookupAndRebuildGateDecisions(t *testing.T) {
 				"an absent coverage record":    {row(recStream, 12), rolelease.GroupRead{}, nil},
 				"an undecodable coverage":      {row(recStream, 12), rolelease.GroupRead{}, nil},
 				"a failed group read":          {row(recStream, 12), rolelease.GroupRead{Failed: true}, coverage},
+				"an undecided role's group":    {row(recStream, 12), rolelease.GroupRead{Group: &group, Owner: owners["stored"], Lease: undecidedRecord(false)}, coverage},
+				"an undecided role's coverage": {row(recStream, 12), rolelease.GroupRead{Lease: undecidedRecord(true)}, coverage},
 			} {
 				if err := answer(d.lookup(c.request, c.group, c.coverage), rolelease.LookupUnavailable, ""); err != nil {
 					return fmt.Errorf("%s: %w", name, err)
@@ -580,6 +583,11 @@ func TestKeepAgainLookupAndRebuildGateDecisions(t *testing.T) {
 					raised.Upper = rolelease.MaxCounter
 					c = &raised
 				}
+				return rolelease.DecidePairLookup(r, read, c)
+			}}},
+		{"answer-over-an-undecided-role", "unavailable", lookupAndGate{streamIdentity: real.streamIdentity, gate: real.gate,
+			lookup: func(r rolelease.PairLookupRequest, read rolelease.GroupRead, c *rolelease.ImportCoverage) rolelease.PairLookupAnswer {
+				read.Lease.Lease.Undecided = nil
 				return rolelease.DecidePairLookup(r, read, c)
 			}}},
 		{"skip-completion-key", "rebuild-gate-absent", lookupAndGate{lookup: real.lookup, streamIdentity: real.streamIdentity,
@@ -692,8 +700,14 @@ func TestKeepAgainSendJoinDecision(t *testing.T) {
 			return nil
 		}},
 		{"lookup-failed", func(d decide) error {
-			if j := d(send(importDedupe), rolelease.GroupRead{Failed: true}); j.Case != rolelease.JoinLookupUnavailable || !j.Unavailable() {
-				return fmt.Errorf("a failed lookup gives %s, want unavailable", j.Case)
+			for name, read := range map[string]rolelease.GroupRead{
+				"a failed lookup":                   {Failed: true},
+				"a bare undecided mark":             {Group: &group, Lease: undecidedRecord(false)},
+				"an Active lease that is undecided": {Lease: undecidedRecord(true)},
+			} {
+				if j := d(send(importDedupe), read); j.Case != rolelease.JoinLookupUnavailable || !j.Unavailable() {
+					return fmt.Errorf("%s gives %s, want unavailable", name, j.Case)
+				}
 			}
 			return nil
 		}},
@@ -751,6 +765,23 @@ func TestKeepAgainSendJoinDecision(t *testing.T) {
 			s.Caller.Kind = rolelease.CallerDispatch
 			return rolelease.DecideKeepAgainJoin(s, read)
 		}},
+		{"join-the-group-of-an-undecided-role", "lookup-failed", func(s rolelease.KeepAgainSend, read rolelease.GroupRead) rolelease.KeepAgainJoin {
+			read.Lease.Lease.Undecided = nil
+			return rolelease.DecideKeepAgainJoin(s, read)
+		}},
 	}
 	recRunRows(t, decide(rolelease.DecideKeepAgainJoin), rows, faults)
+
+	recBubble(t, "no-lookup-of-an-undecided-role-is-new", func(t *testing.T) {
+		b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
+		b.Skip(100)
+		lookup := rolelease.SendLookup{Step: rolelease.LookupNew, Key: rolelease.AdmissionKey(3, recDigest), Lease: undecidedRecord(true)}
+		if joined, err := rolelease.JoinKeepAgain(t.Context(), b, lookup, send(importDedupe)); !errors.Is(err, rolelease.ErrLookupUnbound) {
+			t.Fatalf("a join after an undecided lease answers %+v, %v; want ErrLookupUnbound", joined, err)
+		}
+		lookup.Lease.Lease.Undecided = nil
+		if joined, err := rolelease.JoinKeepAgain(t.Context(), b, lookup, send(importDedupe)); err != nil || joined.Join == nil {
+			t.Fatalf("the same join after the decided lease answers %+v, %v", joined, err)
+		}
+	})
 }

@@ -13,6 +13,10 @@ import (
 	"github.com/sjawhar/envoy/rolelease/leasetest"
 )
 
+// stagePlace is the fence of the activation that stages the fixtures' imports, on the stream of their
+// occurrences: an end at 14 lies before it, and one at 100 or 200 after it.
+var stagePlace = rolelease.StreamPosition{StreamID: recStream, Sequence: 50}
+
 // StageImport stores a canonical import copy, verifies its leader readback, and stages its keys.
 func StageImport(ctx context.Context, b *leasetest.Bucket, mailbox *leasetest.Mailbox, lease rolelease.RoleRecord, activation string, candidate rolelease.ImportCandidate) (rolelease.ImportDecision, rolelease.Entry, rolelease.MailboxCopy, error) {
 	return stageImportNoting(ctx, b, mailbox, lease, activation, candidate, lifeAsIs)
@@ -28,7 +32,11 @@ func stageImportUnder(ctx context.Context, b *leasetest.Bucket, mailbox *leasete
 		return rolelease.ImportDecision{}, rolelease.Entry{}, rolelease.MailboxCopy{}, err
 	}
 	candidate.Send.PublicationID = candidate.SenderKey
-	plan := rolelease.PlannedImport{Candidate: candidate, ActivationID: copyActivation, PublicationID: candidate.SenderKey}
+	fence := stagePlace
+	if a := lease.Lease.Activating; a != nil && a.Quiesced != nil && a.Quiesced.FenceAck.StreamID == candidate.Evidence.Occurrences[0].StreamID {
+		fence = a.Quiesced.FenceAck
+	}
+	plan := rolelease.PlannedImport{Candidate: candidate, ActivationID: copyActivation, Fence: fence, PublicationID: candidate.SenderKey}
 	stream, err := mailbox.Info(ctx)
 	if err != nil {
 		return rolelease.ImportDecision{}, rolelease.Entry{}, rolelease.MailboxCopy{}, err
@@ -132,7 +140,10 @@ func stageReads(t testing.TB, b *leasetest.Bucket, copies ...rolelease.MailboxCo
 	if err != nil {
 		t.Fatal(err)
 	}
-	return rolelease.ImportStageRead{Read: true, Listing: listing, Mailbox: rolelease.StreamPosition{StreamID: recOtherStream, Sequence: rolelease.MaxCounter}, Copies: copies}
+	return rolelease.ImportStageRead{
+		Read: true, LanesRead: true, History: rolelease.StreamHistory{StreamID: recStream}, Listing: listing,
+		Mailbox: rolelease.StreamPosition{StreamID: recOtherStream, Sequence: rolelease.MaxCounter}, Copies: copies,
+	}
 }
 
 func stageFence(activation string) rolelease.FenceLog {
@@ -246,6 +257,7 @@ func TestImportStageBatchUsesExactLeaseAndRevisions(t *testing.T) {
 
 func stageTargetCopy(t testing.TB, d rolelease.ImportDecision, base rolelease.SendRecord) rolelease.MailboxCopy {
 	t.Helper()
+	d.Anchor.Fence = stagePlace
 	publish, err := d.Copy(base, recActivation, d.Group.Target.StreamID, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -340,7 +352,7 @@ func TestImportStageLossAndCommitHaveOneWinner(t *testing.T) {
 			send.StageDebt = true
 			b.Put(entry.Key, encodeSend(t, entry.Key, send))
 			entry, _ = b.Peek(entry.Key)
-			loss, err := rolelease.DecideStageLoss(rolelease.StageLossInput{Key: entry.Key, Read: entry, CanonicalRead: true, Mailbox: rolelease.StreamPosition{StreamID: recOtherStream, Sequence: 1}, OldEndRead: true, Copies: mailbox.Stored(), Keys: stageReads(t, b).Listing, Now: recAt(72 * time.Hour)})
+			loss, err := rolelease.DecideStageLoss(rolelease.StageLossInput{Key: entry.Key, Read: entry, CanonicalRead: true, Mailbox: rolelease.StreamPosition{StreamID: recOtherStream, Sequence: 1}, OldEndRead: true, History: rolelease.StreamHistory{StreamID: recStream}, Copies: mailbox.Stored(), Keys: stageReads(t, b).Listing, Now: recAt(72 * time.Hour)})
 			if err != nil || loss == nil {
 				t.Fatalf("loss at deadline: %+v, %v", loss, err)
 			}

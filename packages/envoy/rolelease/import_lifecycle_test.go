@@ -305,7 +305,7 @@ func TestImportCommittedRetirementSurvivesLeaseKeyLoss(t *testing.T) {
 			if err := w.apply(ctx, settled); err != nil {
 				return err
 			}
-			if _, err := w.frame(ctx, rolelease.RoleTurn{Kind: rolelease.TurnFence, ActivationID: rcMover}); err != nil {
+			if _, err := w.frame(ctx, rolelease.FenceTurn(rolelease.FenceMove, rcMover)); err != nil {
 				return err
 			}
 			w.put(rolelease.Lease{Generation: w.gen, Role: recRole, Activating: quiesced(rcMover, rolelease.MoverFirstUse, time.Now().Add(rolelease.ActivationWindow), drainEvidence())})

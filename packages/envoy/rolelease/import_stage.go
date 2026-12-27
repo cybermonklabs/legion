@@ -10,25 +10,28 @@ import (
 // ImportStageRead is a complete leader read of one role's staged keys and canonical mailbox.
 // Proved distinguishes canonical orphan wrappers from uncommitted import leftovers. Listing is whole
 // and holds every key of the role (RoleFilters); an import that joined a record of an older
-// generation needs that record in it too, since only it shows the end of the joined copy. A recovery's
-// listing also holds the role's import groups of older generations (RecoveryFilters), since they can be
-// all that names an attempt which has left the old lanes. Mailbox is the mailbox stream's identity and
-// its last sequence, as its leader gave both before Copies were read, and the caller reads the mailbox
-// after the listing: an index key is written once its copy is stored, so one above Mailbox shows a
-// mailbox read from before that copy (ErrReadBehind). One mailbox read serves a whole pass of imports:
-// the caller adds to Copies each copy that it stored and read back, and moves Mailbox to it. A disposal
-// and a commit take a mailbox read of their own, since a copy that another helper stored under a claim
-// meanwhile would read as gone. Both also need Lanes, the candidates of the scan that they go by: only
-// they show that the old path ended a stage's original meanwhile.
+// generation needs that record in it too, since only it shows the end of the joined copy. Mailbox is the
+// mailbox stream's identity and its last sequence, as its leader gave both before Copies were read, and the
+// caller reads the mailbox after the listing: an index key is written once its copy is stored, so one above
+// Mailbox shows a mailbox read from before that copy (ErrReadBehind). One mailbox read serves a whole pass of
+// imports: the caller adds to Copies each copy that it stored and read back, and moves Mailbox to it. A
+// disposal and a commit take a mailbox read of their own, since a copy that another helper stored under a
+// claim meanwhile would read as gone. Both also need Lanes, the candidates of the scan that they go by: only
+// they show that the old path ended a stage's original meanwhile. LanesRead says that this scan was
+// complete, Unreadable names its messages that no build reads, and History is that of the notification
+// stream, which orders an end or a delivery there against the fence of the activation that stored a copy.
 type ImportStageRead struct {
-	Read      bool
-	Proved    bool
-	Lanes     []ImportCandidate
-	Fence     FenceLog
-	Listing   Listing
-	Mailbox   StreamPosition
-	Copies    []MailboxCopy
-	Sequences []SequenceRead
+	Read       bool
+	Proved     bool
+	Lanes      []ImportCandidate
+	LanesRead  bool
+	Unreadable []StreamPosition
+	History    StreamHistory
+	Fence      FenceLog
+	Listing    Listing
+	Mailbox    StreamPosition
+	Copies     []MailboxCopy
+	Sequences  []SequenceRead
 }
 
 // ImportBatchInput binds a staged import to the exact activation and key revisions read.
@@ -69,11 +72,11 @@ type ImportCompletion struct {
 // StageLossInput supplies complete canonical and exact old-end reads for a provisional debt.
 // Keys is a whole listing of the role's keys (RoleFilters) and of the admission records of every
 // generation (adm.>), made at or after the record's revision.
-// Lanes are the candidates of a complete scan of the role's old lanes, and Ended every occurrence
-// that has its exact end notice, one that left the lanes included: OldEndRead certifies both. The
-// import group and the scan name the message's attempts, and an ended attempt cannot discharge a live
-// one. Mailbox is the mailbox stream's identity and last sequence, as in ImportStageRead: a marker
-// of another stream history tells nothing about this one.
+// Lanes are the candidates of a complete scan of the role's old lanes, and Ended those of every exact end
+// notice whose occurrence left the lanes, with the notice's place: OldEndRead certifies both. Unreadable are
+// the scan's messages that no build reads: with one of them nobody can say that the message is gone. Mailbox
+// is the mailbox stream's identity and last sequence, as in ImportStageRead: a marker of another stream
+// history tells nothing about this one. History is the notification stream's.
 type StageLossInput struct {
 	Key           string
 	Read          Entry
@@ -82,7 +85,9 @@ type StageLossInput struct {
 	Copies        []MailboxCopy
 	OldEndRead    bool
 	Lanes         []ImportCandidate
-	Ended         []ImportOccurrence
+	Unreadable    []StreamPosition
+	Ended         []ImportCandidate
+	History       StreamHistory
 	Keys          Listing
 	Notices       []SentNotice
 	Now           time.Time
@@ -105,13 +110,14 @@ type importCoverageEntry struct {
 
 type importSnapshot struct {
 	groups     []importGroupEntry
-	named      []ImportGroup
 	sends      []importSendEntry
 	ended      []SendRecord
 	coverage   []importCoverageEntry
 	decisions  []moveDecisionEntry
 	open       []Entry
 	disposed   map[uint64]bool
+	copied     CopyRecords
+	recorded   map[StreamPosition]bool
 	entries    map[string]Entry
 	generation uint64
 	role       string
@@ -152,28 +158,27 @@ func readImportStages(lease RoleRecord, read ImportStageRead) (importSnapshot, e
 	if read.Listing.LastSequence < lease.Revision {
 		return importSnapshot{}, fmt.Errorf("%w: the listing ends at %d, before the lease's revision %d", ErrIncompleteEvidence, read.Listing.LastSequence, lease.Revision)
 	}
-	out := importSnapshot{generation: info.Generation, role: info.Role, entries: map[string]Entry{}, disposed: map[uint64]bool{}}
+	copied, err := ReadCopyRecords(info.Generation, info.Role, read.Listing)
+	if err != nil {
+		return importSnapshot{}, err
+	}
+	recorded, err := recordedCopies(copied, read.Copies)
+	if err != nil {
+		return importSnapshot{}, err
+	}
+	out := importSnapshot{generation: info.Generation, role: info.Role, entries: map[string]Entry{}, disposed: map[uint64]bool{}, copied: copied, recorded: recorded}
 	for _, entry := range read.Listing.Entries {
 		key, err := ParseKey(entry.Key)
 		if err != nil {
 			return importSnapshot{}, err
 		}
-		if key.Generation < info.Generation && !entry.Deleted {
-			switch {
-			case key.Kind == KindAdmission:
-				end, err := olderEnd(entry, info.Role)
-				if err != nil {
-					return importSnapshot{}, err
-				}
-				if end != nil {
-					out.ended = append(out.ended, *end)
-				}
-			case key.Kind == KindImportGroup && key.Role == info.Role:
-				g, err := DecodeImportGroup(entry.Key, entry.Value)
-				if err != nil {
-					return importSnapshot{}, err
-				}
-				out.named = append(out.named, g)
+		if key.Generation < info.Generation && !entry.Deleted && key.Kind == KindAdmission {
+			end, err := olderEnd(entry, info.Role)
+			if err != nil {
+				return importSnapshot{}, err
+			}
+			if end != nil {
+				out.ended = append(out.ended, *end)
 			}
 		}
 		if key.Generation != info.Generation {
@@ -195,7 +200,7 @@ func readImportStages(lease RoleRecord, read ImportStageRead) (importSnapshot, e
 			if err != nil {
 				return importSnapshot{}, err
 			}
-			out.groups, out.named = append(out.groups, importGroupEntry{entry: entry, group: g}), append(out.named, g)
+			out.groups = append(out.groups, importGroupEntry{entry: entry, group: g})
 		case KindImportCoverage:
 			if key.Role != info.Role {
 				continue
@@ -244,6 +249,29 @@ func readImportStages(lease RoleRecord, read ImportStageRead) (importSnapshot, e
 	return out, nil
 }
 
+func recordedCopies(copied CopyRecords, copies []MailboxCopy) (map[StreamPosition]bool, error) {
+	recorded := map[StreamPosition]bool{}
+	for _, c := range copies {
+		if _, ok := copyProjectOf(copied.Role, c); !ok {
+			continue
+		}
+		own, err := copied.Of(c)
+		if err != nil {
+			return nil, err
+		}
+		if own != nil {
+			recorded[StreamPosition{StreamID: storedStreamID(c), Sequence: c.Sequence}] = true
+		}
+	}
+	return recorded, nil
+}
+
+// hasRecord reports whether the copy at target has a record of its own (CopyRecord), which alone says what
+// the copy owes and when it goes.
+func (s importSnapshot) hasRecord(target StoredCopy) bool {
+	return s.recorded[StreamPosition{StreamID: target.StreamID, Sequence: target.Sequence}]
+}
+
 func importLeaseGuard(lease RoleRecord, activation string) (KeyOp, error) {
 	if !isNonce(activation) || lease.Revision == 0 {
 		return KeyOp{}, ErrActivationMismatch
@@ -270,7 +298,7 @@ func sameStageValue(snapshot importSnapshot, key string, value []byte) bool {
 	return ok && !entry.Deleted && bytes.Equal(entry.Value, value)
 }
 
-func (s importSnapshot) recorded(lease RoleRecord, target StoredCopy) bool {
+func (s importSnapshot) answeredFor(lease RoleRecord, target StoredCopy) bool {
 	names := func(send SendRecord) bool {
 		original := send.OriginalCopy()
 		return original != nil && original.same(target)
@@ -301,6 +329,9 @@ func (d ImportDecision) stageBatch(in ImportBatchInput) (Batch, error) {
 		}
 		d, err = d.bindJoined(in.Record)
 	} else {
+		if snapshot.hasRecord(d.Group.Target) {
+			return Batch{}, fmt.Errorf("%w: the copy at %d has a record of its own, so nobody would receive it", ErrCopyUnverified, d.Group.Target.Sequence)
+		}
 		d, err = d.bindStored(in.Record, in.Reads.Copies)
 	}
 	if err != nil {
@@ -325,7 +356,7 @@ func (d ImportDecision) stageBatch(in ImportBatchInput) (Batch, error) {
 			return Batch{}, err
 		}
 		if old.StagedBy == "" || old.StagedBy != in.ActivationID && in.Lease.Commits(old.StagedBy) {
-			if !in.Join && snapshot.recorded(in.Lease, old.Target) ||
+			if !in.Join && snapshot.answeredFor(in.Lease, old.Target) ||
 				in.Join && (!old.Target.same(group.Target) || old.Role != group.Role || old.EventID != group.EventID || old.Source != group.Source || old.SourceEventID != group.SourceEventID || old.IssuedAt != group.IssuedAt || old.Payload != group.Payload || old.Summary != group.Summary) {
 				return Batch{}, ErrAdmissionReuse
 			}

@@ -1,19 +1,22 @@
 package rolelease
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"time"
-
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// DecideStageDebt preserves one unknown-history report obligation before releasing a recovery guard.
-// A copy that has no record in this generation gets one from its wrapper, and beside it the import
-// group of every attempt that the scan or an import group of an earlier generation names, staged by the
-// activation that stored the copy. An attempt that is gone is named in no later scan, and without it the
-// old path's end of another attempt would pass for the end of the message (DecideStageLoss).
+// DecideStageDebt decides what a staged copy still owes its sender, before a recovery releases its guard over
+// a role that keeps no lease. Nothing is owed for a copy that is younger than CopyWindow and whose stream
+// lost nothing since. For any other copy the old lanes are looked at once, here and not at the copy's
+// deadline, since the old path takes the message off them meanwhile. Where they answer, by an occurrence that
+// still waits or by one that was handed over or ended after the copy's fence (stagedMessage), the copy gets a
+// record of its own in the state told, which names the answer, and a record that owed the report goes: the
+// answer then outlives the message on the lane. Otherwise the report is owed, and a copy that has no record in
+// this generation gets one from its wrapper.
+//
+// A copy with a record of its own is passed over. A look that is incomplete, or that met a message which no
+// build reads, decides nothing: ErrIncompleteEvidence.
 func DecideStageDebt(lease RoleRecord, activation string, read ImportStageRead, lostNothingSince, now time.Time) (*Batch, error) {
 	guard, err := importLeaseGuard(lease, activation)
 	if err != nil {
@@ -29,8 +32,46 @@ func DecideStageDebt(lease RoleRecord, activation string, read ImportStageRead, 
 	known := func(copy StoredCopy) bool {
 		return !lostNothingSince.IsZero() && !copy.StoredAt.Before(lostNothingSince) && now.Before(copy.StoredAt.Add(CopyWindow))
 	}
+	look := func(send SendRecord) (*StreamPosition, error) {
+		switch {
+		case !read.LanesRead || !isStreamID(read.History.StreamID):
+			return nil, fmt.Errorf("%w: the old lanes were not read whole for the staged copy at %d", ErrIncompleteEvidence, send.Copy.Sequence)
+		case len(read.Unreadable) != 0:
+			return nil, fmt.Errorf("%w: no build reads the message at %d of the old lanes, which can be that of the staged copy at %d", ErrIncompleteEvidence, read.Unreadable[0].Sequence, send.Copy.Sequence)
+		}
+		message := stagedMessageOf(send)
+		seen, err := message.look(read.History, read.Lanes)
+		if err != nil {
+			return nil, err
+		}
+		kept, err := message.kept(read.History, seen)
+		switch {
+		case err != nil:
+			return nil, err
+		case kept != nil:
+			return &StreamPosition{StreamID: kept.StreamID, Sequence: kept.Sequence}, nil
+		case seen.ended != 0:
+			return &StreamPosition{StreamID: read.History.StreamID, Sequence: seen.ended}, nil
+		}
+		return nil, nil
+	}
 	for _, s := range snapshot.sends {
-		if s.send.Anchor == nil || s.send.StageDebt || s.send.Decision != nil || ImportRecordEffective(lease, s.send) || s.send.Copy == nil || known(*s.send.Copy) {
+		if s.send.Anchor == nil || s.send.Decision != nil || ImportRecordEffective(lease, s.send) || s.send.Copy == nil || snapshot.hasRecord(*s.send.Copy) ||
+			!s.send.StageDebt && known(*s.send.Copy) {
+			continue
+		}
+		answer, err := look(s.send)
+		if err != nil {
+			return nil, err
+		}
+		if answer != nil {
+			batch, err := snapshot.endStage(guard, importCopyAt(read.Copies, *s.send.Copy), *answer, s)
+			if err != nil || batch != nil {
+				return batch, err
+			}
+			continue
+		}
+		if s.send.StageDebt {
 			continue
 		}
 		s.send.StageDebt = true
@@ -43,18 +84,15 @@ func DecideStageDebt(lease RoleRecord, activation string, read ImportStageRead, 
 	}
 	for _, copy := range read.Copies {
 		project, ok := copyProjectOf(snapshot.role, copy)
-		if !ok {
+		target := StoredCopy{StreamID: storedStreamID(copy), Sequence: copy.Sequence, StoredAt: copy.StoredAt}
+		if !ok || snapshot.hasRecord(target) {
 			continue
 		}
 		_, wrapper, err := DecodeStoredRoleCopy(copy.Body)
 		if err != nil {
 			return nil, err
 		}
-		if wrapper.Anchor == nil {
-			continue
-		}
-		target := StoredCopy{StreamID: storedStreamID(copy), Sequence: copy.Sequence, StoredAt: copy.StoredAt}
-		if known(target) {
+		if wrapper.Anchor == nil || known(target) {
 			continue
 		}
 		key, send, err := readRoleCopy(snapshot.generation, snapshot.role, project, copy)
@@ -64,117 +102,60 @@ func DecideStageDebt(lease RoleRecord, activation string, read ImportStageRead, 
 		if entry, ok := snapshot.entries[key]; ok && !entry.Deleted {
 			continue
 		}
+		answer, err := look(send)
+		if err != nil {
+			return nil, err
+		}
+		if answer != nil {
+			return snapshot.endStage(guard, &copy, *answer, importSendEntry{})
+		}
 		send.StagedBy, send.StageDebt = "", true
 		value, err := EncodeAdmissionRecord(key, AdmissionRecord{Send: &send})
 		if err != nil {
 			return nil, err
 		}
-		ops := []KeyOp{guard, importWriteAt(snapshot, key, value)}
-		group, err := debtGroup(snapshot, read.Lanes, copy, send)
-		if err != nil {
-			return nil, err
-		}
-		if group != nil {
-			ops = append(ops, *group)
-		}
-		batch := NewBatch(LeaseBucket, []WriteKind{WriteRecoveryGuard}, ops...)
+		batch := NewBatch(LeaseBucket, []WriteKind{WriteRecoveryGuard}, guard, importWriteAt(snapshot, key, value))
 		return &batch, nil
 	}
 	return nil, nil
 }
 
-func debtGroup(snapshot importSnapshot, lanes []ImportCandidate, copy MailboxCopy, send SendRecord) (*KeyOp, error) {
-	_, stagedBy, ok := native.ParseRoleCopyMsgID(copy.MsgID)
-	if !ok || stagedBy == "" {
-		return nil, nil
-	}
-	var message *ImportGroup
-	add := func(g ImportGroup) {
-		if message == nil {
-			g.Occurrences = slices.Clone(g.Occurrences)
-			message = &g
-			return
-		}
-		for _, o := range g.Occurrences {
-			if !hasImportOccurrence(message.Occurrences, o) {
-				message.Occurrences = append(message.Occurrences, o)
-			}
-		}
-	}
-	for _, g := range snapshot.named {
-		if g.names(send.Role, *send.Anchor, send.Copy) {
-			add(g)
-		}
-	}
-	for _, c := range lanes {
-		if c.Evidence.Role != send.Role || !candidateAnchor(c.Evidence, send.Anchor) {
-			continue
-		}
-		fields, _, occurrences, err := importOccurrences(c.Evidence)
-		if err != nil && !errors.Is(err, ErrNoImportOccurrence) {
+// endStage ends the obligation of the staged copy, nil where the mailbox no longer holds it, by the message
+// at answer. It is nil where nothing is left to write.
+func (s importSnapshot) endStage(guard KeyOp, copy *MailboxCopy, answer StreamPosition, held importSendEntry) (*Batch, error) {
+	kinds, ops := []WriteKind{WriteRecoveryGuard}, []KeyOp{guard}
+	if copy != nil {
+		op, kind, err := CopyRecordWrite(s.copied, CopyRecord{
+			State: CopyTold, StreamID: copy.StreamID, Sequence: copy.Sequence, StoredAt: copy.StoredAt, Nonce: newNonce(),
+			EndedBy: &DebtEnd{Stream: NotificationStream, StreamID: answer.StreamID, Sequence: answer.Sequence},
+		})
+		if err != nil {
 			return nil, err
 		}
-		add(ImportGroup{
-			Role: c.Evidence.Role, Source: fields.Source, EventID: c.Evidence.EventID, SourceEventID: fields.SourceEventID,
-			IssuedAt: fields.IssuedAt, Payload: fields.Payload, Summary: fields.Summary, Occurrences: occurrences,
-		})
+		kinds, ops = append(kinds, kind), append(ops, op)
 	}
-	if message == nil {
+	if held.send.StageDebt {
+		kinds, ops = append(kinds, WriteStageDisposal), append(ops, DeleteOp(held.entry.Key, held.entry.Revision))
+	}
+	if len(ops) == 1 {
 		return nil, nil
 	}
-	message.Target, message.Deadline, message.StagedBy = *send.Copy, send.Anchor.StoredAt.Add(CopyWindow), stagedBy
-	message.Outcome = ImportOutcome{Answer: SelectedAnswer{Outcome: OutcomeStored}}
-	key, err := FormatKey(KeyInfo{
-		Kind: KindImportGroup, Generation: snapshot.generation, Role: message.Role,
-		GroupID: ImportGroupID(message.Role, message.Source, message.EventID, message.SourceEventID),
-	})
-	if err != nil {
-		return nil, err
-	}
-	if entry, held := snapshot.entries[key]; held && !entry.Deleted {
-		return nil, nil
-	}
-	value, err := EncodeImportGroup(key, *message)
-	if err != nil {
-		return nil, err
-	}
-	op := importWriteAt(snapshot, key, value)
-	return &op, nil
+	batch := NewBatch(LeaseBucket, kinds, ops...)
+	return &batch, nil
 }
 
-func lossGroups(in StageLossInput, send SendRecord) ([]ImportGroup, error) {
+func (in StageLossInput) checkKeys(role string) error {
 	if in.Keys.LastSequence < in.Read.Revision {
-		return nil, fmt.Errorf("%w: the import groups were listed at %d, before the record's revision %d", ErrIncompleteEvidence, in.Keys.LastSequence, in.Read.Revision)
+		return fmt.Errorf("%w: the role's keys were listed at %d, before the record's revision %d", ErrIncompleteEvidence, in.Keys.LastSequence, in.Read.Revision)
 	}
 	admission, err := keyOf(KindAdmission, in.Key)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if err := in.Keys.whole(append(RoleFilters(admission.Generation, send.Role), "adm.>")...); err != nil {
-		return nil, err
-	}
-	var groups []ImportGroup
-	for _, entry := range in.Keys.Entries {
-		info, err := ParseKey(entry.Key)
-		if err != nil {
-			return nil, err
-		}
-		if entry.Deleted || info.Kind != KindImportGroup || info.Generation != admission.Generation || info.Role != send.Role {
-			continue
-		}
-		group, err := DecodeImportGroup(entry.Key, entry.Value)
-		if err != nil {
-			return nil, err
-		}
-		groups = append(groups, group)
-	}
-	return groups, nil
+	return in.Keys.whole(append(RoleFilters(admission.Generation, role), "adm.>")...)
 }
 
 func stageAnswered(in StageLossInput, send SendRecord) (bool, error) {
-	if stands, err := originalStands(in.Lanes, send); err != nil || stands {
-		return stands, err
-	}
 	message, ok := messageOf(send)
 	if !ok {
 		return false, nil
@@ -227,16 +208,59 @@ func stageAnswered(in StageLossInput, send SendRecord) (bool, error) {
 	return false, nil
 }
 
+// toldAfter returns the exact notice of this loss that lies after the fence of the activation that stored
+// the copy. An earlier one told the sender of an earlier attempt.
+func toldAfter(in StageLossInput, n PendingNotice, original *StoredCopy, fence StreamPosition, nonces []string) (*SentNotice, error) {
+	for i, sent := range in.Notices {
+		if !n.toldBy(sent, original, nonces...) {
+			continue
+		}
+		if sent.StreamID != in.History.StreamID {
+			return nil, fmt.Errorf("%w: the notice %s is of stream %q, and the history of %s", ErrIncompleteEvidence, sent.MsgID, sent.StreamID, in.History.StreamID)
+		}
+		after, err := in.History.After(fence, sent.Sequence)
+		if err != nil {
+			return nil, err
+		}
+		if after {
+			return &in.Notices[i], nil
+		}
+	}
+	return nil, nil
+}
+
+func stageCopyRecord(in StageLossInput, send SendRecord) (bool, error) {
+	original := send.OriginalCopy()
+	if original == nil {
+		return false, nil
+	}
+	copy := importCopyAt(in.Copies, *original)
+	if copy == nil {
+		return false, nil
+	}
+	stage, err := keyOf(KindAdmission, in.Key)
+	if err != nil {
+		return false, err
+	}
+	copied, err := ReadCopyRecords(stage.Generation, send.Role, in.Keys)
+	if err != nil {
+		return false, err
+	}
+	own, err := copied.Of(*copy)
+	return own != nil, err
+}
+
 // DecideStageLoss commits a provisional stage's recovery loss at its original deadline.
 // It retains original coordinates and notice inputs and never grants authority to an aborted copy.
-// The sender's notice is owed unless this loss was told already, or the old path ended every attempt
-// that the import group or the scan names, the stage's own original among them: where neither names
-// the original, no evidence shows its end.
+// The sender's notice is owed unless this loss was told already, or the old path ended the message: a notice
+// counts only after the fence that the copy's anchor names (stagedMessage.look). One before it told the sender
+// of an earlier attempt.
 //
-// Where an eligible original on the old lanes, a canonical copy or an effective record of the message
-// answers for it, that one gives the message its one notice, and the stage's record is deleted. An end
-// as lost would stand in the way of the other: a retry would be answered with it, and a later import
-// would join the original to it.
+// Where the old path has the message (stagedMessage.kept), or a canonical copy or an effective record of the
+// message answers for it, that one gives the message its one notice, and the stage's record is deleted. An
+// end as lost would stand in the way of the other: a retry would be answered with it, and a later import
+// would join the original to it. A copy with a record of its own is told through that record, so its stage
+// decides nothing (nil).
 func DecideStageLoss(in StageLossInput) (*Batch, error) {
 	send, err := readSend(in.Key, in.Read)
 	if err != nil {
@@ -251,11 +275,13 @@ func DecideStageLoss(in StageLossInput) (*Batch, error) {
 	if in.Now.Before(send.Anchor.StoredAt.Add(CopyWindow)) {
 		return nil, nil
 	}
-	if !in.CanonicalRead || !in.OldEndRead || !isStreamID(in.Mailbox.StreamID) {
+	if !in.CanonicalRead || !in.OldEndRead || len(in.Unreadable) != 0 || !isStreamID(in.Mailbox.StreamID) || !isStreamID(in.History.StreamID) {
 		return nil, ErrIncompleteEvidence
 	}
-	groups, err := lossGroups(in, send)
-	if err != nil {
+	if own, err := stageCopyRecord(in, send); err != nil || own {
+		return nil, err
+	}
+	if err := in.checkKeys(send.Role); err != nil {
 		return nil, err
 	}
 	digest, err := RecordDigest(send)
@@ -274,18 +300,26 @@ func DecideStageLoss(in StageLossInput) (*Batch, error) {
 			nonces = append(nonces, marker.nonce)
 		}
 	}
-	var told *SentNotice
-	if at := slices.IndexFunc(in.Notices, func(sent SentNotice) bool { return n.toldBy(sent, original, nonces...) }); at >= 0 {
-		told = &in.Notices[at]
-	}
-	oldEnded, _, err := messageAttempts{role: send.Role, anchor: *send.Anchor, target: original, lanes: in.Lanes, groups: groups, ended: in.Ended}.allEnded()
+	told, err := toldAfter(in, n, original, send.Anchor.Fence, nonces)
 	if err != nil {
 		return nil, err
 	}
+	message := stagedMessageOf(send)
+	seen, err := message.look(in.History, in.Lanes, in.Ended)
+	if err != nil {
+		return nil, err
+	}
+	ended := seen.ended != 0
 	if told == nil && len(nonces) == 0 {
-		answered, err := stageAnswered(in, send)
+		kept, err := message.kept(in.History, seen)
 		if err != nil {
 			return nil, err
+		}
+		answered := kept != nil
+		if !answered && !ended {
+			if answered, err = stageAnswered(in, send); err != nil {
+				return nil, err
+			}
 		}
 		if answered {
 			batch := NewBatch(LeaseBucket, []WriteKind{WriteStageDisposal}, DeleteOp(in.Key, in.Read.Revision))
@@ -299,9 +333,9 @@ func DecideStageLoss(in StageLossInput) (*Batch, error) {
 	} else if len(nonces) != 0 {
 		send.Decision.Nonce = nonces[0]
 	}
-	send.Decision.Owed = !oldEnded && told == nil && !send.Unaddressed()
+	send.Decision.Owed = !ended && told == nil && !send.Unaddressed()
 	batch, err := sendUpdate(in.Key, in.Read.Revision, send, WriteAdmissionTransition)
-	batch.UnknownSender = !oldEnded && told == nil && send.Unaddressed()
+	batch.UnknownSender = !ended && told == nil && send.Unaddressed()
 	return &batch, err
 }
 

@@ -14,7 +14,7 @@
     {
       "name": "fence",
       "key": "",
-      "value": "{\"kind\":\"fence\",\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\"}"
+      "value": "{\"kind\":\"fence\",\"writer\":\"move\",\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\"}"
     },
     {
       "name": "commit",
@@ -30,6 +30,11 @@
       "name": "unknown",
       "key": "",
       "value": "{\"kind\":\"unknown\",\"generation\":67108863}"
+    },
+    {
+      "name": "fence-of-a-recovery",
+      "key": "",
+      "value": "{\"kind\":\"fence\",\"writer\":\"recovery\",\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\"}"
     }
   ],
   "malformed": [
@@ -59,14 +64,24 @@
       "value": "{\"kind\":\"release\",\"writer\":\"listener-a/executor\"}"
     },
     {
-      "name": "fence-with-writer",
+      "name": "fence-without-writer",
       "key": "",
-      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"kind\":\"fence\",\"writer\":\"x\"}"
+      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"kind\":\"fence\"}"
+    },
+    {
+      "name": "fence-of-another-writer",
+      "key": "",
+      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"kind\":\"fence\",\"writer\":\"listener-a/executor\"}"
+    },
+    {
+      "name": "commit-with-writer",
+      "key": "",
+      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"kind\":\"commit\",\"writer\":\"move\"}"
     },
     {
       "name": "fence-of-a-generation",
       "key": "",
-      "value": "{\"generation\":5,\"kind\":\"fence\"}"
+      "value": "{\"generation\":5,\"kind\":\"fence\",\"writer\":\"move\"}"
     },
     {
       "name": "turn-of-a-generation",
@@ -130,8 +145,8 @@
     }
   ],
   "largest_value": {
-    "name": "commit",
-    "bytes": 68
+    "name": "fence-of-a-recovery",
+    "bytes": 87
   },
   "longest_key": {
     "name": "",

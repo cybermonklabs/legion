@@ -596,6 +596,15 @@ func TestActivationCommitAndAbortHaveOneWinner(t *testing.T) {
 					}
 					return w.prepare(d, recOtherMove, rolelease.MoverFirstUse)
 				}},
+				{"undecided-role", rolelease.ErrConflictingPreparation, func(w *actWorld) error {
+					putLease(w.t, w.b, rolelease.Lease{Generation: w.gen, Role: recRole, Undecided: &rolelease.Undecided{StreamID: recStream, Sequence: 88}})
+					return w.prepare(d, recActivation, rolelease.MoverOperator)
+				}},
+				{"undecided-role-with-a-lease", rolelease.ErrConflictingPreparation, func(w *actWorld) error {
+					return w.prepareWith(d, func(r *rolelease.PrepareRequest) {
+						r.Lease.State, r.Lease.Lease = rolelease.RecordActive, rolelease.Lease{Generation: w.gen, Role: recRole, Active: vacantActive(w.gen), Undecided: &rolelease.Undecided{StreamID: recStream, Sequence: 88}}
+					})
+				}},
 				{"another-mover", rolelease.ErrNotMover, func(w *actWorld) error { return w.prepare(d, recActivation, "listener") }},
 				{"wrong-activation-id", rolelease.ErrActivationMismatch, func(w *actWorld) error {
 					if err := w.move(d, recActivation, rolelease.MoverOperator, drainEvidence()); err != nil {
@@ -932,6 +941,14 @@ func TestActivationCommitAndAbortHaveOneWinner(t *testing.T) {
 		{"abort-a-commit-whose-answer-was-lost", "crash-after-each-write", bothWin},
 		{"gate-on-the-account-move-keys-existence", "refusals-create-no-authority", existenceGates},
 		{"take-a-gates-value-from-another-key", "refusals-create-no-authority", anyKeysGate},
+		{"prepare-over-an-undecided-mark", "refusals-create-no-authority", realActivation.with(func(d *actDecisions) {
+			d.prepare = func(_ *leasetest.Bucket, r rolelease.PrepareRequest) (rolelease.Prepared, error) {
+				if r.Lease.Lease.Undecided != nil {
+					r.Lease.State, r.Lease.Lease.Active, r.Lease.Lease.Undecided = rolelease.RecordAbsent, nil, nil
+				}
+				return rolelease.DecidePrepare(r)
+			}
+		})},
 		{"commit-a-holder-over-an-absent-claim", "refusals-create-no-authority", anyHolder},
 		{"commit-the-holder-of-an-older-claim-read", "refusals-create-no-authority", realActivation.with(func(d *actDecisions) {
 			d.commit = func(_ *leasetest.Bucket, r rolelease.CommitRequest) (rolelease.Committed, error) {

@@ -51,7 +51,7 @@ type wrapperWire struct {
 	Caller        *callerWire `json:"caller,omitzero"`
 	DaemonTopic   *string     `json:"daemon_topic,omitzero"`
 	Answer        *answerWire `json:"answer,omitzero"`
-	Anchor        *copyWire   `json:"import_anchor,omitzero"`
+	Anchor        *anchorWire `json:"import_anchor,omitzero"`
 }
 
 const (
@@ -86,7 +86,8 @@ func StoredRoleWrapperMaxBytes(publicationIDBytes, identityBytes int) int {
 	caller := len(`,"caller":{"kind":"`) + kindMax + len(`","identity":"`) + 2*identityBytes +
 		len(`","session":"`) + native.NativeSessionIDMaxBytes + len(`"}`)
 	anchor := len(`,"import_anchor":{"stream_id":"`) + 32 + len(`","sequence":`) + counterMax +
-		len(`,"stored_at":"`) + timeMax + len(`"}`)
+		len(`,"stored_at":"`) + timeMax +
+		len(`","fence":{"stream_id":"`) + 32 + len(`","sequence":`) + counterMax + len(`}}`)
 	recovery := len(`{"publication_id":"`) + 2*publicationIDBytes +
 		len(`","role":"`) + WrapperRoleMaxBytes +
 		len(`","project":"`) + projectMax +
@@ -116,12 +117,10 @@ func EncodeStoredRoleCopy(envelope []byte, wrapper StoredRoleWrapper) ([]byte, e
 		Sender:        &senderWire{Kind: new(string(wrapper.SenderKind)), Route: new(string(wrapper.Route))},
 		Caller:        callerToWire(wrapper.Caller),
 		Answer:        answerToWire(&wrapper.Answer),
+		Anchor:        anchorToWire(wrapper.Anchor),
 	}
 	if wrapper.DaemonTopic != "" {
 		wire.DaemonTopic = new(wrapper.DaemonTopic)
-	}
-	if wrapper.Anchor != nil {
-		wire.Anchor = copyToWire(&StoredCopy{StreamID: wrapper.Anchor.StreamID, Sequence: wrapper.Anchor.Sequence, StoredAt: wrapper.Anchor.StoredAt})
 	}
 	recovery, err := encodeCanonical(wire)
 	if err != nil {
@@ -178,10 +177,7 @@ func DecodeStoredRoleCopy(data []byte) ([]byte, StoredRoleWrapper, error) {
 	if wire.DaemonTopic != nil {
 		wrapper.DaemonTopic = c.text("daemon_topic", wire.DaemonTopic)
 	}
-	if wire.Anchor != nil {
-		anchor := copyFromWire(&c, "import_anchor", *wire.Anchor, keepAbsent)
-		wrapper.Anchor = &ImportAnchor{StreamID: anchor.StreamID, Sequence: anchor.Sequence, StoredAt: anchor.StoredAt}
-	}
+	wrapper.Anchor = anchorFromWire(&c, wire.Anchor)
 	checkWrapper(&c, wrapper)
 	if c.err != nil {
 		return nil, StoredRoleWrapper{}, c.err
