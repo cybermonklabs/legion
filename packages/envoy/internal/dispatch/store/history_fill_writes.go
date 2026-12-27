@@ -1,34 +1,5 @@
 package store
 
-const historyEveryType = `
-    'access_group.changed',
-    'architecture.sync_failed', 'architecture.synced', 'artifact.approved',
-    'artifact.changes_requested', 'artifact.created', 'artifact.human_edited', 'artifact.removed',
-    'artifact.renamed', 'artifact.restored', 'artifact.version', 'ask.anchor_refreshed',
-    'ask.answered', 'ask.asked_of', 'ask.edited', 'ask.follower_added', 'ask.follower_removed',
-    'ask.handed_back', 'ask.opened', 'ask.resolved', 'ask.rewrite_failed', 'ask.rewriting',
-    'block.invalid', 'block.repaired', 'check.state_changed', 'child.added', 'child.removed',
-    'child.status',
-    'comment.anchor_refreshed', 'comment.answered', 'comment.created', 'comment.deleted',
-    'comment.delivery', 'comment.edited', 'comment.reopened', 'comment.resolved', 'controller.feed',
-    'decision.kept',
-    'deploy.recorded', 'deploy.written', 'document.retired', 'github_repository.invalidated',
-    'handoff.recorded',
-    'issue.claimed', 'issue.closed',
-    'issue.created', 'issue.deployed', 'issue.pull_request_attribution_changed',
-    'issue.pull_request_closed', 'issue.released', 'issue.role_holders_changed', 'issue.updated',
-    'merge_bot.group_recorded', 'merge_window.stack_lending_changed',
-    'message.accepted', 'message.answered', 'message.created', 'message.deleted',
-    'message.delivery', 'message.edited', 'message.withdrawn', 'plan.recorded', 'priority.updated',
-    'project.access_changed', 'project.controller_changed', 'project.created', 'project.updated',
-    'references.published', 'result.recorded', 'result.retracted', 'role.undelivered',
-    'settings.architecture_source.updated', 'settings.project_default_assignee.updated',
-    'settings.repo_project.updated', 'settings.spec_source.updated', 'step.recorded',
-    'subscription.remove_requested', 'subscription.removed', 'suggestion.accepted',
-    'suggestion.rejected', 'thread.follower_added', 'thread.follower_removed',
-    'user_agent_state.updated', 'user_state.updated', 'user_thread_state.updated',
-    'workflow.report.accepted'`
-
 var historyFillWrites = map[string]string{
 	"issues": `
 insert into public.issues_history (event_id, event_seq, created_at, kind, issue_key, title, status, labels, parent_key, route,
@@ -56,7 +27,6 @@ cross join lateral (
          case when e.type in ('issue.created', 'issue.updated', 'issue.closed', 'issue.claimed', 'issue.released')
               then e.payload->'claim' end as claim) p
 where e.id between $1 and $2
-  and e.type in (` + historyEveryType + `)
   and (e.issue_key is not null) is true
 on conflict (event_id) do nothing`,
 
@@ -109,7 +79,6 @@ select e.id, e.seq, e.created_at, e.type, e.project_key,
          then e.payload->>'proven_sessions' end)::boolean
 from public.events e
 where e.id between $1 and $2
-  and e.type in (` + historyEveryType + `)
   and (e.project_key is not null or (e.type = 'issue.created' and e.payload->>'project' is not null)) is true
 on conflict (event_id) do nothing`,
 
@@ -290,7 +259,6 @@ select e.id, e.seq, e.created_at, e.type, e.issue_key, e.artifact_id,
        case when e.type = 'document.retired' then e.payload->>'role' end
 from public.events e
 where e.id between $1 and $2
-  and e.type in (` + historyEveryType + `)
   and (e.artifact_id is not null or e.type = 'artifact.renamed' or (e.issue_key is not null and e.type = 'document.retired')) is true
 on conflict (event_id) do nothing`,
 }

@@ -22,6 +22,7 @@ func TestABuildRepeatsItsMigrateAfterAStatementTimeoutAlone(t *testing.T) {
 	timedOut := failed(pgerrcode.QueryCanceled, "canceling statement due to statement timeout")
 	cut := failed(pgerrcode.QueryCanceled, "canceling statement due to user request")
 	divided := failed(pgerrcode.DivisionByZero, "division by zero")
+	restore := errors.New("restore the session's settings: connection lost")
 	for _, row := range []struct {
 		name      string
 		answers   []error
@@ -33,6 +34,8 @@ func TestABuildRepeatsItsMigrateAfterAStatementTimeoutAlone(t *testing.T) {
 		{name: "a file slow on every call fails after three", answers: []error{timedOut, timedOut, timedOut, nil}, calls: 3, want: timedOut},
 		{name: "another error after a timeout ends the calls", answers: []error{timedOut, divided, nil}, calls: 2, want: divided},
 		{name: "the runner's own cancel of a lock wait is no timeout", answers: []error{cut, nil}, calls: 1, want: cut},
+		{name: "a timeout joined to a cleanup's failure ends the calls", answers: []error{fmt.Errorf("migrate: %w", errors.Join(timedOut, restore)), nil}, calls: 1, want: restore},
+		{name: "a cleanup's timeout beside no other error ends the calls", answers: []error{fmt.Errorf("migrate: %w", errors.Join(nil, timedOut)), nil}, calls: 1, want: timedOut},
 		{name: "a cancelled context ends the calls", answers: []error{timedOut, nil}, cancelled: true, calls: 1, want: timedOut},
 	} {
 		t.Run(row.name, func(t *testing.T) {

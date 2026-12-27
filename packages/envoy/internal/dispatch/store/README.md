@@ -352,16 +352,16 @@ Each trigger's migration sets a `lock_timeout` of 500 ms and a `statement_timeou
 The trigger fires `AFTER INSERT … FOR EACH ROW` and is not deferred, so the function writes the row in the transaction that appends the event, from the event as it is inserted, and the row commits or rolls back with the event.
 So the release before, which writes no history itself, has its events recorded too while the release rolls.
 Each function writes its own history table alone and sets no lock timeout.
-Each trigger fires only for the types of its `when` clause, its type list, and its function's first statement returns with no row for an event that the owner predicate does not select.
-The triggers of `issues_history`, `projects_history` and `artifacts_history`, whose type list is every type, hold the owner predicate after it in the `when` clause too, so an event of another owner calls no function; `asof.TestAHistoryRowCommitsWithItsWrite` holds that predicate to the function's.
-The fill selects by the same type list and owner predicate, and keeps each row the trigger already wrote (`on conflict (event_id) do nothing`), so each selected event has one row whichever of the two wrote it.
+Each trigger but three fires only for the types of its `when` clause, its type list, and each function's first statement returns with no row for an event that the owner predicate does not select.
+The triggers of `issues_history`, `projects_history` and `artifacts_history`, whose shadows read every type, have no type list: their `when` clause is the owner predicate alone, so an event of another owner calls no function, and a type added later to `contracts.DispatchEventTypes` is recorded with no change here; `asof.TestAHistoryRowCommitsWithItsWrite` holds that predicate to the function's.
+The fill selects by the same owner predicate, and by the same type list where the trigger has one, and keeps each row the trigger already wrote (`on conflict (event_id) do nothing`), so each selected event has one row whichever of the two wrote it.
 A payload value that is no value of its column's type is stored as null, a list that is no JSON array as an empty array in each `text[]` column, and `body_truncated` as false, so no payload refuses a write or the fill; `asks_history.options` keeps the payload's value, which the history reader reads through `jsonArray`, as the payload derivation reads the payload's.
 A key that the shadow compared as text with a row's (a post's id, a document's id, a delivery's comment or message id and its attempt) is a uuid or an integer only where it is that type's own text, lower-case hex in hyphenated groups or a decimal with no leading zero and no `-0`, so it matches exactly the rows the text comparison matched; the asks' ids stay text.
 The history readers keep every rule of the payload derivations, so a read at a past time answers the same before, during and after the fill for every payload a Dispatch build writes; for a value that no build writes, one that is no value of its type or a word such as `now` that names a time, a payload derivation's cast fails the read or takes a time near the read, where the history reader answers null, false for a flag (so the payload's body for a post whose `body_truncated` is no boolean), the latest time of the issue's events at the cut for an issue's `updated_at`, or, for an ask's `block_artifact_id`, the ask's present value.
 `asof.TestAVersionBeforeTheHistoryAnswersAtItsCut` and the tests that each run one of its entities compare every column of every row of each entity's history reader with its payload derivation's at each event's time and at each other time the shadow compares the cut with, for writes before, after and around the trigger and after the fill, once the entity's fill (`Store.FillHistory`) records itself done.
 `api.TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFill` and the tests that each run one of its entities hold each read at a cut that binds an entity's shadow to the same bytes with the entity's fill owed, part way through it and done, over events stored before the triggers and events written while the fill runs.
 
-- `issues_history` holds every type of `contracts.DispatchEventTypes`, since an issue's `updated_at` and `last_seq` read every event of the issue, and selects the events of an issue (`issue_key is not null`).
+- `issues_history` holds an issue's events of every type (`issue_key is not null`), since its `updated_at` and `last_seq` read every event of the issue.
   A whole-issue event's row holds the issue as the event left it, a claim's row holds the claim, and a row of any other type holds the event's own columns and no typed value.
   The reader still reads the present `issues` row for the columns that no event records, and the primary document's version at the cut for `search`.
 
@@ -369,7 +369,7 @@ The history readers keep every rule of the payload derivations, so a read at a p
   The link histories hold the event's `blocked_by` targets, and each external link's url and kind, as arrays that the readers expand; `issue_components_history` holds the attachment's mode, reason and `inherited_from`, and no member.
   The readers still read the present rows of `issue_links` and `issue_components` where the shadows that read the payloads read them, and no row of `issue_external_links`.
 
-- `projects_history` holds every type of `contracts.DispatchEventTypes`, since every event of a project's own sequence can advance its `last_seq`.
+- `projects_history` holds a project's own events of every type, since each can advance its `last_seq`.
   Its owner predicate also takes each `issue.created` whose payload names a project, whichever issue owns it, since `next_number` counts the issues numbered in the project after the cut.
   The reader still reads the present row for `next_number`'s starting value, the access columns and each setting that no event at the cut or after it decides, and compares the cut with the fixed time Dispatch began to record default assignees and with the `applied_at` of `default_repo`'s migration.
 
@@ -385,10 +385,9 @@ The history readers keep every rule of the payload derivations, so a read at a p
 - `comment_deliveries_history` holds the receipts of a comment's attempts (`comment.delivery`) and the creating event of every comment (`comment.created`, `comment.answered`), among them the replies that date an attempt; `message_deliveries_history` holds the receipts of a message's attempts (`message.delivery`), of an issue or of a direct message, which nobody owns.
   The readers still read each attempt's present row, its owner rules and its gates on the row's times.
 
-- `artifacts_history` holds every type of `contracts.DispatchEventTypes`, since every event a project document owns can advance its `last_seq`, and selects the events a document owns, every rename and every retirement of an issue's document.
+- `artifacts_history` holds a project document's own events of every type, since each can advance its `last_seq`, and every rename and every retirement of an issue's document.
   The reader still reads the present documents and their retirement marks: a removed document is absent at every cut, and the role stays null after its first retirement even if a rollback restored it.
 
-A type added later to `contracts.DispatchEventTypes` gets no row in the histories that hold every type until a migration replaces their triggers and fills that type; until then `asof.TestAHistoryRowCommitsWithItsWrite` fails and names the type.
 `post_body_history` and its writers stay as they are: the comments' and the messages' fills read it, and so do their payload derivations and the API's read of one post's history, which `asof.CutReadTables` holds to the cut.
 The payload derivations, the shadows of no typed history and the cut statements that other packages send beside the shadows read `events`, through the indexes below.
 A test that empties `events` and restarts its ids clears every history in the same request or transaction, after its own statement (`storetest.ClearEventHistory`): otherwise the trigger's row for the new event 1 meets the old row's `event_id`.

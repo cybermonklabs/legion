@@ -293,7 +293,7 @@ func readsAtACutAnswerTheSameAcrossTheirHistoryFills(t *testing.T, entities []st
 			t.Fatalf("the %s fill returned, and the server's gate does not hold it", entity)
 		}
 		if rowsAfter := historyRowsThrough(t, database, entity, endID); rowsAfter <= rowsBefore {
-			t.Fatalf("the %s fill wrote no history row of an event up to end_id %d (%d rows before it, %d after): the world stored no event of its when list before the trigger",
+			t.Fatalf("the %s fill wrote no history row of an event up to end_id %d (%d rows before it, %d after): the world stored no event that its trigger selects before the trigger",
 				entity, endID, rowsBefore, rowsAfter)
 		}
 		holdSelected("with its fill done", append(cuts, during)...)

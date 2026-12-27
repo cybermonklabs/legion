@@ -2,11 +2,9 @@ package asof_test
 
 import (
 	"fmt"
-	"slices"
 	"strconv"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -24,7 +22,6 @@ const (
 func init() {
 	registerHistory(historyEntity{
 		table: "projects",
-		types: slices.Clone(contracts.DispatchEventTypes),
 		owners: func(row string) string {
 			return row + ".project_key is not null or (" + row + ".type = 'issue.created' and " + row + ".payload->>'project' is not null)"
 		},
@@ -194,15 +191,15 @@ func projectsWorkload() []historyWorkloadRow {
 	numbering := func(key string, number int, clock string) historyStep {
 		return func(w world) { createProjectIssue(w, key, number, projectsClock(clock)) }
 	}
-	everyType := []historyStep{seedHistoryProjects}
+	everyType, types := []historyStep{seedHistoryProjects}, everyWrittenType()
 	at := projectsClock("12:00:00")
-	for index, eventType := range contracts.DispatchEventTypes {
+	for index, eventType := range types {
 		written := at.Add(time.Duration(index) * time.Second)
 		everyType = append(everyType, func(w world) {
 			w.event(projectOwned(historyProject), eventType, alice, projectSettingsPayload(historyProject), written)
 		})
 	}
-	last := at.Add(time.Duration(len(contracts.DispatchEventTypes)-1) * time.Second)
+	last := at.Add(time.Duration(len(types)-1) * time.Second)
 	rows := []historyWorkloadRow{
 		{
 			name: "settings whose later write began first",
@@ -252,10 +249,10 @@ func projectsWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			name:  "an event of each type of the when list on the project",
+			name:  "an event of each type, an unlisted one last, on the project",
 			steps: everyType,
 			pins: []historyPin{
-				projectPin("last_seq::text", last.Format(time.RFC3339), historyProject, strconv.Itoa(len(contracts.DispatchEventTypes)+1)),
+				projectPin("last_seq::text", last.Format(time.RFC3339), historyProject, strconv.Itoa(len(types)+1)),
 				projectPin("gated_steps::text", last.Format(time.RFC3339), historyProject, "{criteria}"),
 				projectPin("default_repo", last.Format(time.RFC3339), historyProject, "acme/payload"),
 				projectPin("proven_sessions::text", last.Format(time.RFC3339), historyProject, "true"),
