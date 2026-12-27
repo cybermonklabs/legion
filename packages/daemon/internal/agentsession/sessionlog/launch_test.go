@@ -176,13 +176,18 @@ func TestDrainWaitsForEveryOutsideRight(t *testing.T) {
 	reporter := reporterOf(t, start)
 	epoch := acquire(t, l, sid, "driver")
 	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}))
-	helper := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "helper", Generation: 1,
-		CgroupID: 77, LauncherID: uuid.New()}
+	// A call whose plan places it outside the executor is forked by no reaper of this generation,
+	// so the drain must wait for it. A helper is inside the instance and is covered by the
+	// reaper's own evidence (TestAHelperIsAnInsideRightOfItsGeneration).
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindToolPlanned, event.AuthorDriver,
+		event.ToolPlanned{Turn: 1, CallID: "call-out", Name: "bash", Placement: event.PlacementDriver}))
+	helper := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "call", CallID: "call-out",
+		Generation: 1, CgroupID: 77, LauncherID: uuid.New()}
 	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, helper); err != nil {
 		t.Fatal(err)
 	}
 	if granted, err := l.ConsumeLaunchTicket(ctx, sid, reporter, helper.AttemptID, helper.LauncherID, testForker(5150)); err != nil || !granted {
-		t.Fatalf("consume the helper's right: %v, %v", granted, err)
+		t.Fatalf("consume the outside right: %v, %v", granted, err)
 	}
 	request, _ := mustAppend(t, l, sid, mustEvent(t, event.KindStopRequested, event.AuthorGateway,
 		event.StopRequested{DeliveryID: "stop-drain", Reason: "test"}), AppendOpts{})
@@ -195,7 +200,8 @@ func TestDrainWaitsForEveryOutsideRight(t *testing.T) {
 		t.Fatalf("handoff: %v", err)
 	}
 	first, err := l.ConfirmDrained(ctx, sid, reporter, drain)
-	if err != nil || first.DrainID == uuid.Nil || first.Cutoff <= 0 || first.CoversSeq <= 0 {
+	// This generation started no tool, so its challenge carries cutoff 0 (spec v120).
+	if err != nil || first.DrainID == uuid.Nil || first.Cutoff != 0 || first.CoversSeq <= 0 {
 		t.Fatalf("drain: %+v, %v", first, err)
 	}
 	second, err := l.ConfirmDrained(ctx, sid, reporter, drain)
@@ -397,7 +403,8 @@ func TestLossAndRetirementDischargeNothing(t *testing.T) {
 	}
 	group := mustEvent(t, event.KindProcessesEnded, event.AuthorExecutor, event.ProcessesEnded{
 		Incarnation: event.Incarnation{ExecutorID: reporter.ExecutorID, Incarnation: reporter.Incarnation},
-		Generation:  1, Scope: "session_cgroup", CgroupID: 7, RequestSeq: request, DrainID: &drain.DrainID})
+		Generation:  1, Scope: "session_cgroup", CgroupID: 7, RequestSeq: request,
+		Cutoff: drain.Cutoff, DrainID: &drain.DrainID})
 	first, err := l.AppendEvidence(ctx, sid, reporter, group)
 	if err != nil {
 		t.Fatalf("the group report after the loss: %v", err)
@@ -494,35 +501,35 @@ func TestOverlappingChallengesAnswerOneInstanceEach(t *testing.T) {
 	if firstDrain.DrainID == secondDrain.DrainID {
 		t.Fatalf("both instances drained under one challenge %s", firstDrain.DrainID)
 	}
-	ended := func(who ExecutorCredential, cgroup uint64, drain uuid.UUID) event.Event {
+	ended := func(who ExecutorCredential, cgroup uint64, challenge Drain) event.Event {
 		body := event.ProcessesEnded{
 			Incarnation: event.Incarnation{ExecutorID: who.ExecutorID, Incarnation: who.Incarnation},
-			Generation:  1, RequestSeq: request, DrainID: &drain}
+			Generation:  1, RequestSeq: request, Cutoff: challenge.Cutoff, DrainID: &challenge.DrainID}
 		if cgroup != 0 {
 			body.Scope, body.CgroupID = "session_cgroup", cgroup
 		}
 		return mustEvent(t, event.KindProcessesEnded, event.AuthorExecutor, body)
 	}
 	// The second instance replays the first instance's challenge under its own identity.
-	if _, err := l.AppendEvidence(ctx, sid, second, ended(second, 9, firstDrain.DrainID)); !errors.Is(err, ErrStaleReport) {
+	if _, err := l.AppendEvidence(ctx, sid, second, ended(second, 9, firstDrain)); !errors.Is(err, ErrStaleReport) {
 		t.Fatalf("one instance answered another's challenge: %v, want ErrStaleReport", err)
 	}
 	// Its own challenge, reported for a cgroup that challenge does not name.
-	if _, err := l.AppendEvidence(ctx, sid, second, ended(second, 11, secondDrain.DrainID)); !errors.Is(err, ErrStaleReport) {
+	if _, err := l.AppendEvidence(ctx, sid, second, ended(second, 11, secondDrain)); !errors.Is(err, ErrStaleReport) {
 		t.Fatalf("an instance answered its challenge out of scope: %v, want ErrStaleReport", err)
 	}
 	if seen := settlements(t, l, sid); seen != 0 {
 		t.Fatalf("the refused reports wrote %d settlements; want none", seen)
 	}
 	// The answers arrive in the opposite order to the challenges, and each lands once.
-	if _, err := l.AppendEvidence(ctx, sid, second, ended(second, 9, secondDrain.DrainID)); err != nil {
+	if _, err := l.AppendEvidence(ctx, sid, second, ended(second, 9, secondDrain)); err != nil {
 		t.Fatalf("the second instance's report: %v", err)
 	}
 	if _, err := l.Write(ctx, sid, epoch, mustEvent(t, event.KindStopComplete, event.AuthorDriver,
 		event.StopComplete{RequestSeq: request, DeliveryID: "stop-overlap"})); !errors.Is(err, ErrStopNotDone) {
 		t.Fatalf("the stop completed while the first instance owed evidence: %v", err)
 	}
-	if _, err := l.AppendEvidence(ctx, sid, first, ended(first, 0, firstDrain.DrainID)); err != nil {
+	if _, err := l.AppendEvidence(ctx, sid, first, ended(first, 0, firstDrain)); err != nil {
 		t.Fatalf("the first instance's report: %v", err)
 	}
 	settled := settledIncarnations(t, l, sid)
@@ -614,6 +621,136 @@ func TestARestartContinuesAndItsStaleIncarnationIsRefused(t *testing.T) {
 	if _, err := l.Write(ctx, sid, epoch, mustEvent(t, event.KindStopComplete, event.AuthorDriver,
 		event.StopComplete{RequestSeq: request, DeliveryID: "stop-restart"})); err != nil {
 		t.Fatalf("the stop after the fence: %v", err)
+	}
+}
+
+// A generation whose rights were all revoked and never consumed answers with an empty report -
+// its cutoff is 0, because it started nothing - and that one answer discharges it. The next
+// generation then opens, does the work, and discharges in the other order: its report first, its
+// retirement after. Its aggregate's basis counts from the reservation that generation made.
+func TestARevokedGenerationAnswersEmptyAndTheNextOneSettles(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	sid := newSession(t, l)
+	reg := testRegistration(Executor{ID: "revoked-gen-exec", URL: "http://127.0.0.1:1", Token: "test"})
+	if _, err := l.RegisterExecutor(ctx, reg); err != nil {
+		t.Fatal(err)
+	}
+	reporter := ExecutorCredential{ExecutorID: reg.ID, Incarnation: reg.Incarnation, Token: reg.Token}
+	epoch := acquire(t, l, sid, "driver")
+
+	// Generation 1 reserves a reaper and a helper, and forks neither.
+	first := reapGeneration(t, l, sid, reporter, epoch, 1, 5)
+	helper := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "helper", Generation: 1,
+		CgroupID: 5, LauncherID: uuid.New()}
+	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, helper); err != nil {
+		t.Fatalf("the helper of generation 1: %v", err)
+	}
+	if head, err := l.Head(ctx, sid); err != nil || !head.AwaitingEvidence {
+		t.Fatalf("two open reservations left awaiting %v, %v; want the session to owe evidence", head.AwaitingEvidence, err)
+	}
+	firstStop, _ := mustAppend(t, l, sid, mustEvent(t, event.KindStopRequested, event.AuthorGateway,
+		event.StopRequested{DeliveryID: "stop-revoked", Reason: "test"}), AppendOpts{})
+	// The stop revokes both unconsumed rights; the instance is alive, so it still answers the
+	// challenge, and its report carries the cutoff 0 of a generation that started nothing.
+	revokedDrain, err := l.ConfirmDrained(ctx, sid, reporter, DrainRequest{RequestSeq: firstStop,
+		Incarnation: reporter.Incarnation, Generation: 1})
+	if err != nil {
+		t.Fatalf("the drain of the revoked generation: %v", err)
+	}
+	if _, err := l.AppendEvidence(ctx, sid, reporter, mustEvent(t, event.KindProcessesEnded, event.AuthorExecutor,
+		event.ProcessesEnded{Incarnation: event.Incarnation{ExecutorID: reporter.ExecutorID, Incarnation: reporter.Incarnation},
+			Generation: 1, RequestSeq: firstStop, DrainID: &revokedDrain.DrainID})); err != nil {
+		t.Fatalf("the report of the revoked generation: %v", err)
+	}
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindStopComplete, event.AuthorDriver,
+		event.StopComplete{RequestSeq: firstStop, DeliveryID: "stop-revoked"}))
+	if seen := settlements(t, l, sid); seen != 1 {
+		t.Fatalf("the revoked generation's answer wrote %d aggregates; want exactly one", seen)
+	}
+	// The revoked right grants nothing: the executor that asks for it takes no fork right.
+	if granted, err := l.ConsumeLaunchTicket(ctx, sid, reporter, first.AttemptID, first.LauncherID,
+		executorForker()); granted || (err != nil && !errors.Is(err, ErrNoTicket)) {
+		t.Fatalf("a revoked right was taken after the stop: %v, %v; want no grant", granted, err)
+	}
+
+	// Generation 2 opens after it, and this time the reaper forks.
+	second := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "reaper", Generation: 2,
+		CgroupID: 6, LauncherID: uuid.New()}
+	opened, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, second)
+	if err != nil {
+		t.Fatalf("generation 2 opened: %v", err)
+	}
+	if granted, err := l.ConsumeLaunchTicket(ctx, sid, reporter, second.AttemptID, second.LauncherID,
+		executorForker()); err != nil || !granted {
+		t.Fatalf("generation 2's reaper right: %v, %v", granted, err)
+	}
+	if err := l.HandoffLaunchTicket(ctx, sid, reporter, second.AttemptID, second.LauncherID,
+		"reaper", reaperForker()); err != nil {
+		t.Fatal(err)
+	}
+	secondStop, _ := mustAppend(t, l, sid, mustEvent(t, event.KindStopRequested, event.AuthorGateway,
+		event.StopRequested{DeliveryID: "stop-second", Reason: "test"}), AppendOpts{})
+	drain, err := l.ConfirmDrained(ctx, sid, reporter, DrainRequest{RequestSeq: secondStop,
+		Incarnation: reporter.Incarnation, Generation: 2})
+	if err != nil {
+		t.Fatalf("generation 2's drain: %v", err)
+	}
+	if _, err := l.AppendEvidence(ctx, sid, reporter, mustEvent(t, event.KindProcessesEnded, event.AuthorExecutor,
+		event.ProcessesEnded{Incarnation: event.Incarnation{ExecutorID: reporter.ExecutorID, Incarnation: reporter.Incarnation},
+			Generation: 2, RequestSeq: secondStop, Cutoff: drain.Cutoff, DrainID: &drain.DrainID})); err != nil {
+		t.Fatalf("generation 2's report: %v", err)
+	}
+	// The retirement arrives after the report this time, and settles nothing further.
+	if _, err := l.AppendEvidence(ctx, sid, reporter, mustEvent(t, event.KindCgroupRetired, event.AuthorExecutor,
+		event.CgroupRetired{Incarnation: event.Incarnation{ExecutorID: reporter.ExecutorID, Incarnation: reporter.Incarnation},
+			CgroupID: 6, RequestSeq: secondStop})); err != nil {
+		t.Fatalf("generation 2's retirement after its report: %v", err)
+	}
+	if seen := settlements(t, l, sid); seen != 2 {
+		t.Fatalf("the two generations wrote %d aggregates; want one each", seen)
+	}
+	settled := lastSettlement(t, l, sid)
+	if settled.Basis != event.BasisGenerations || settled.CoveredThrough < opened.Seq {
+		t.Fatalf("the aggregate is %+v; want a generations basis covering generation 2's reservation", settled)
+	}
+	if head, err := l.Head(ctx, sid); err != nil || head.AwaitingEvidence {
+		t.Fatalf("after both generations the session awaits %v, %v; want nothing owed", head.AwaitingEvidence, err)
+	}
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindStopComplete, event.AuthorDriver,
+		event.StopComplete{RequestSeq: secondStop, DeliveryID: "stop-second"}))
+}
+
+// A helper is forked by the generation's reaper into the session's own instance, so it is an
+// inside right: only the reaper's recorded tuple takes it, and the executor's own does not.
+func TestAHelperIsAnInsideRightOfItsGeneration(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	sid, start := registeredToolWorkspace(t, l, "helper-exec")
+	reporter := reporterOf(t, start)
+	epoch := acquire(t, l, sid, "driver")
+	helper := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "helper", Generation: 1,
+		CgroupID: start.CgroupID, LauncherID: uuid.New()}
+	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, helper); err != nil {
+		t.Fatalf("the helper of generation 1: %v", err)
+	}
+	var outside bool
+	if err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select outside from public.launch_tickets where attempt_id = $1`,
+			helper.AttemptID)).Scan(&outside)
+	}); err != nil || outside {
+		t.Fatalf("the helper is recorded outside=%t, %v; want it inside its generation", outside, err)
+	}
+	// The executor's own process forks no helper: only the reaper the fixture handed the right to.
+	if granted, err := l.ConsumeLaunchTicket(ctx, sid, reporter, helper.AttemptID, helper.LauncherID,
+		executorForker()); err != nil || granted {
+		t.Fatalf("the executor's own tuple took the helper right: %v, %v; want no grant", granted, err)
+	}
+	if granted, err := l.ConsumeLaunchTicket(ctx, sid, reporter, helper.AttemptID, helper.LauncherID,
+		reaperForker()); err != nil || !granted {
+		t.Fatalf("the generation's reaper took its helper right: %v, %v", granted, err)
 	}
 }
 
