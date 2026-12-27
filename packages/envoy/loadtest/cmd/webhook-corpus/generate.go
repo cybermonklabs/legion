@@ -150,6 +150,7 @@ type deliveryLine struct {
 type generateConfig struct {
 	mixPath, out, payloads, slack, schemas string
 	seed                                   uint64
+	withoutLargeBodies                     bool
 }
 
 type refusal struct{ problems []string }
@@ -397,17 +398,25 @@ func writeCorpus(cfg generateConfig) (string, error) {
 		large = append(large, entry)
 		return nil
 	}
-	for _, size := range largeBodies {
-		if err := writeLarge(size, true); err != nil {
-			return "", err
+	var phase manifestPhase
+	if !cfg.withoutLargeBodies {
+		for _, size := range largeBodies {
+			if err := writeLarge(size, true); err != nil {
+				return "", err
+			}
 		}
-	}
-	for remaining := ciLaneBytes; remaining > 0; {
-		size := min(remaining, ciLaneBody)
-		if err := writeLarge(size, false); err != nil {
-			return "", err
+		for remaining := ciLaneBytes; remaining > 0; {
+			size := min(remaining, ciLaneBody)
+			if err := writeLarge(size, false); err != nil {
+				return "", err
+			}
+			remaining -= size
 		}
-		remaining -= size
+		phase = manifestPhase{
+			Minutes: ciLaneMinutes, BodyBytes: ciLaneBytes, ChunkBytes: ciLaneChunk,
+			Source: phasePayload.file, SourceSHA256: phasePayload.sha256,
+			PaddingField: padFields[phasePayload.key.Event],
+		}
 	}
 	if err := w.closeIndex(); err != nil {
 		return "", err
@@ -445,13 +454,9 @@ func writeCorpus(cfg generateConfig) (string, error) {
 		TestSecret:  testSecret,
 		Deliveries:  len(order),
 		LargeBodies: large,
-		CILanePhase: manifestPhase{
-			Minutes: ciLaneMinutes, BodyBytes: ciLaneBytes, ChunkBytes: ciLaneChunk,
-			Source: phasePayload.file, SourceSHA256: phasePayload.sha256,
-			PaddingField: padFields[phasePayload.key.Event],
-		},
-		Payloads: payloads,
-		Files:    w.files,
+		CILanePhase: phase,
+		Payloads:    payloads,
+		Files:       w.files,
 	}
 	b, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {

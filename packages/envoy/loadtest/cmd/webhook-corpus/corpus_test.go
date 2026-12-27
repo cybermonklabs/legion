@@ -88,8 +88,11 @@ func sharedReadCorpus(t *testing.T) (mixPath, dir string) {
 			sharedRead.err = fmt.Sprintf("the mix builder: exit %d: %s", code, stderr.String())
 			return
 		}
-		if code, stderr := generate("-mix", sharedRead.mix, "-seed", "1", "-out", sharedRead.dir); code != 0 {
-			sharedRead.err = fmt.Sprintf("the corpus of the built mix: exit %d: %s", code, stderr)
+		if _, err := writeCorpus(generateConfig{
+			mixPath: sharedRead.mix, seed: 1, out: sharedRead.dir,
+			payloads: recordedDir, slack: slackDir, schemas: schemasDir, withoutLargeBodies: true,
+		}); err != nil {
+			sharedRead.err = fmt.Sprintf("the corpus of the built mix: %v", err)
 		}
 	})
 	if sharedRead.err != "" {

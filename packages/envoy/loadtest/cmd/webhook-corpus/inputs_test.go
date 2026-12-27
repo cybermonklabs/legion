@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -39,6 +40,37 @@ func copyDir(t *testing.T, src string) string {
 	return dst
 }
 
+func mixLoading(t *testing.T, file string, slack bool) string {
+	t.Helper()
+	mix, err := readMix(provisionalMix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pairs []mixPair
+	for _, p := range mix.Pairs {
+		if slack && p.Route == "slack" && slackBodies[p.Event] == file ||
+			!slack && p.Route == "github" && recordedName(p.Event, p.Action) == file {
+			pairs = append(pairs, p)
+		}
+	}
+	if len(pairs) == 0 {
+		t.Fatalf("no pair of %s loads %s", provisionalMix, file)
+	}
+	for i := range pairs {
+		pairs[i].Share = 1 / float64(len(pairs))
+	}
+	mix.Pairs = pairs
+	b, err := json.Marshal(mix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "mix.json")
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func refuses(t *testing.T, rows []plant) {
 	t.Helper()
 	for _, row := range rows {
@@ -62,7 +94,7 @@ func refuses(t *testing.T, rows []plant) {
 				t.Fatal(err)
 			}
 			out := filepath.Join(t.TempDir(), "corpus")
-			code, stderr := generate("-mix", provisionalMix, "-seed", "1", "-out", out, "-payloads", github, "-slack", slack)
+			code, stderr := generate("-mix", mixLoading(t, row.file, row.slack), "-seed", "1", "-out", out, "-payloads", github, "-slack", slack)
 			if code != 1 {
 				t.Fatalf("exit %d, want 1; stderr:\n%s", code, stderr)
 			}
