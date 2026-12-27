@@ -929,14 +929,14 @@ func (e *Engine) leaveStoppedMember(ctx context.Context, tx pgx.Tx, member recor
 	return e.endTaskWithLeave(ctx, tx, &member, status)
 }
 
-// Dispatch shows the issue open until it is done: after its previous run ended, and while it is
-// parked out of the workflow.
+// stopReaches says whether a stop marks the issue: Dispatch shows it open. A record that holds no
+// Dispatch status, one no Dispatch event or listing has reached, answers by its own status.
 func stopReaches(issue record.Issue) bool {
-	return !record.OutOfWorkflow(issue.Status) || parkedOpen(issue)
-}
-
-func parkedOpen(issue record.Issue) bool {
-	return record.OutOfWorkflow(issue.Status) && issue.Status != record.DoneStatus
+	shown := issue.DispatchStatus
+	if shown == "" {
+		shown = issue.Status
+	}
+	return shown != record.DoneStatus
 }
 
 func (e *Engine) stopMembers(ctx context.Context, tx pgx.Tx, root record.Issue, members []record.Issue, status, stopBy string) error {
@@ -1159,7 +1159,7 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 		return intake.Result{}, nil
 	}
 	in := record.StopInput{Issue: fact.Issue, By: fact.By, Cause: fact.Cause}
-	if parkedOpen(*issue) && issue.Phase == phase.Done {
+	if issue.Phase == phase.Done && record.OutOfWorkflow(issue.Status) {
 		return intake.Result{}, e.ApplyStop(ctx, tx, *issue, in)
 	}
 	status := labelRemovedLeave

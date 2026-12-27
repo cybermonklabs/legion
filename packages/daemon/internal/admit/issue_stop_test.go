@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -187,31 +188,60 @@ func TestAStopHoldsAQueuedRootBeneathItUntilItsOwnMove(t *testing.T) {
 
 func TestAStopReachesAnOpenIssueBeneathAClosedOneAndLeavesTheClosedOneUnmarked(t *testing.T) {
 	t.Parallel()
-	const beneathClosed = "LEGION-8"
-	for _, stopped := range []string{ownerRoot, ownerChild} {
-		t.Run("the stop of "+stopped, func(t *testing.T) {
-			t.Parallel()
-			rig := seedStopTree(t, func(issues map[string]*record.Issue) {
-				issues[beneathClosed] = ownedMember(beneathClosed, ownerGrandchild, "G", phase.Implementing, "in_progress")
+	const (
+		beneathClosed = "LEGION-8"
+		closedLeaf    = "LEGION-9"
+		unshownOpen   = "LEGION-10"
+		unshownDone   = "LEGION-11"
+	)
+	for _, reopened := range []bool{false, true} {
+		for _, stopped := range []string{ownerRoot, ownerChild} {
+			t.Run(fmt.Sprintf("the stop of %s, the closed issue reopened to icebox: %t", stopped, reopened), func(t *testing.T) {
+				t.Parallel()
+				rig := seedStopTree(t, func(issues map[string]*record.Issue) {
+					issues[beneathClosed] = ownedMember(beneathClosed, ownerGrandchild, "G", phase.Implementing, "in_progress")
+					issues[closedLeaf] = ownedMember(closedLeaf, ownerChild, "H", phase.Verifying, "testing")
+					issues[unshownOpen] = ownedMember(unshownOpen, ownerChild, "I", phase.Implementing, "in_progress")
+					issues[unshownOpen].DispatchStatus = ""
+					issues[unshownDone] = ownedMember(unshownDone, ownerChild, "J", phase.Done, record.DoneStatus)
+					issues[unshownDone].DispatchStatus = ""
+				})
+				closed := issue(t, rig.pool, ownerGrandchild)
+				rig.applyEvent("closed-by-a-person", intake.DispatchIssue{Key: ownerGrandchild, ResolvedRepo: closed.Repo, Seq: closed.LastDispatchSeq + 1,
+					Type: "issue.closed", Status: record.DoneStatus, Title: closed.Title, Rank: closed.Rank, Parent: ownerChild, PersonActor: "smoke", StatusChanged: true})
+				if got, open := issue(t, rig.pool, ownerGrandchild), issue(t, rig.pool, beneathClosed); got.Status != record.DoneStatus || got.StoppedBy != "" ||
+					!record.InWorkflow(open) {
+					t.Fatalf("premise: %s after its person's done stands at %s/%s stopped by %q, and %s beneath it at %s/%s; "+
+						"want the first closed with no stop and the second at work", ownerGrandchild, got.Phase, got.Status, got.StoppedBy, beneathClosed, open.Phase, open.Status)
+				}
+				if reopened {
+					rig.personMove(ownerGrandchild, "icebox", false)
+					if got := issue(t, rig.pool, ownerGrandchild); got.Status != record.DoneStatus || got.DispatchStatus != "icebox" || got.StoppedBy != "" {
+						t.Fatalf("premise: %s after its person's icebox stands at %s, Dispatch's %s, stopped by %q; want it done here and icebox in Dispatch",
+							ownerGrandchild, got.Status, got.DispatchStatus, got.StoppedBy)
+					}
+				}
+				leaf := issue(t, rig.pool, closedLeaf)
+				rig.applyEvent("closed-by-the-controller", intake.DispatchIssue{Key: closedLeaf, ResolvedRepo: leaf.Repo, Seq: leaf.LastDispatchSeq + 1,
+					Type: "issue.closed", Status: record.DoneStatus, Title: leaf.Title, Rank: leaf.Rank, Parent: ownerChild, ActorSession: "ses-controller",
+					StatusRole: claim.RoleController, StatusChanged: true})
+				if got := issue(t, rig.pool, closedLeaf); got.Phase != phase.Verifying || got.Status != "testing" || got.DispatchStatus != record.DoneStatus {
+					t.Fatalf("premise: %s after the controller's own done stands at %s/%s, Dispatch's %s; want it verifying here and done in Dispatch",
+						closedLeaf, got.Phase, got.Status, got.DispatchStatus)
+				}
+				rig.personMove(stopped, "backlog", stopped == ownerRoot)
+				want := map[string]string{beneathClosed: stopped, ownerGrandchild: "", closedLeaf: "", unshownOpen: stopped, unshownDone: ""}
+				if reopened {
+					want[ownerGrandchild] = stopped
+				}
+				for _, key := range slices.Sorted(maps.Keys(want)) {
+					if got := issue(t, rig.pool, key); got.StoppedBy != want[key] {
+						t.Errorf("%s, at %s here and %q in Dispatch, is stopped by %q after the person's backlog of %s; want %q",
+							key, got.Status, got.DispatchStatus, got.StoppedBy, stopped, want[key])
+					}
+				}
 			})
-			closed := issue(t, rig.pool, ownerGrandchild)
-			rig.applyEvent("closed-by-a-person", intake.DispatchIssue{Key: ownerGrandchild, ResolvedRepo: closed.Repo, Seq: closed.LastDispatchSeq + 1,
-				Type: "issue.closed", Status: record.DoneStatus, Title: closed.Title, Rank: closed.Rank, Parent: ownerChild, PersonActor: "smoke", StatusChanged: true})
-			if got, open := issue(t, rig.pool, ownerGrandchild), issue(t, rig.pool, beneathClosed); got.Status != record.DoneStatus || got.StoppedBy != "" ||
-				!record.InWorkflow(open) {
-				t.Fatalf("premise: %s after its person's done stands at %s/%s stopped by %q, and %s beneath it at %s/%s; "+
-					"want the first closed with no stop and the second at work", ownerGrandchild, got.Phase, got.Status, got.StoppedBy, beneathClosed, open.Phase, open.Status)
-			}
-			rig.personMove(stopped, "backlog", stopped == ownerRoot)
-			if got := issue(t, rig.pool, beneathClosed); got.StoppedBy != stopped {
-				t.Fatalf("%s, open beneath the closed %s, is stopped by %q after the person's backlog of %s; want it stopped by %s",
-					beneathClosed, ownerGrandchild, got.StoppedBy, stopped, stopped)
-			}
-			if got := issue(t, rig.pool, ownerGrandchild); got.StoppedBy != "" {
-				t.Fatalf("the closed %s is stopped by %q after the person's backlog of %s; want no mark on an issue Dispatch shows closed",
-					ownerGrandchild, got.StoppedBy, stopped)
-			}
-		})
+		}
 	}
 }
 
