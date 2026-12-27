@@ -1119,7 +1119,7 @@ func TestFallbackPassSettlesAMalformedControllerSessionWithoutRetry(t *testing.T
 		t.Fatalf("seed the held role copy: %v", err)
 	}
 
-	bareOutbox(deps, holdingProcess(t, database)).publishFallbackCopies(ctx, unfenced{})
+	holding(t, deps).publishFallbackCopies(ctx, unfenced{})
 
 	if row := readHeldCopy(t, database, commentID, feedTopic); !row.settled || row.published || row.attempts != 0 || row.due != nil {
 		t.Errorf("malformed controller fallback: %+v, want settled without publishing or retry", row)
