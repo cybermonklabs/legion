@@ -302,12 +302,12 @@ func durableUnbound(info *nats.ConsumerInfo, client *bus.Client) bool {
 
 const durableProbeConfirm = 250 * time.Millisecond
 
-func durableProbe(ctx context.Context, client *bus.Client, consumer string) error {
+func durableProbe(ctx context.Context, client *bus.Client, consumer string, onBound ...func(*nats.ConsumerInfo, time.Time)) error {
 	for read := range 2 {
 		if read > 0 && clock.Real().Sleep(ctx, durableProbeConfirm) != nil {
 			return nil
 		}
-		info, err := durableInfo(ctx, client, consumer)
+		info, at, err := durableInfoWithTime(ctx, client, consumer)
 		if err != nil {
 			if errors.Is(err, nats.ErrConsumerNotFound) {
 				return err
@@ -315,6 +315,12 @@ func durableProbe(ctx context.Context, client *bus.Client, consumer string) erro
 			return nil
 		}
 		if !durableUnbound(info, client) {
+			if ctx.Err() != nil {
+				return nil
+			}
+			for _, bound := range onBound {
+				bound(info, at)
+			}
 			return nil
 		}
 	}

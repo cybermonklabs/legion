@@ -24,11 +24,14 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/gitfs"
 	"github.com/sjawhar/envoy/internal/testbaseline"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -65,6 +68,7 @@ func applyOrderPairs(base, head []pgmigrate.Migration) (pairs []applyOrderPair, 
 			}
 		}
 	}
+	slices.SortStableFunc(pairs, func(a, b applyOrderPair) int { return cmp.Compare(b.base.Version, a.base.Version) })
 	return pairs, added, nil
 }
 
@@ -169,8 +173,13 @@ func compareApplyOrders(t *testing.T, ctx context.Context, base, head fs.FS, see
 			t.Logf("apply order: run-varying column %s.%s, compared on whether each value is null", table, column)
 		}
 	}
-	if difference := applyOrderDifference(t, ctx, deployed[0], fresh, result.varying); difference != "" {
-		differences = append(differences, divergentPair(t, ctx, admin, seeded, head, pairs, result.varying, difference))
+	if difference := applyOrderDifference(t, ctx, deployed[0], fresh, result.varying); difference.summary != "" {
+		t.Logf("apply order: whole-set difference: %s", difference.summary)
+		schemaMismatch := difference.schemas != [2]string{}
+		report := divergentPair(t, ctx, pairs, difference, func(ctx context.Context, pair applyOrderPair) (applyOrderEvidence, error) {
+			return replayApplyOrderPair(t, ctx, admin, seeded, head, pair, result.varying, schemaMismatch)
+		})
+		differences = append(differences, report)
 	}
 	result.difference = strings.Join(differences, "\n")
 	return result
@@ -294,15 +303,13 @@ func migrationSubset(t *testing.T, fsys fs.FS, keep func(version int) bool) fste
 	return subset
 }
 
-func migrateSubset(t *testing.T, ctx context.Context, store *Store, fsys fs.FS, keep func(version int) bool) {
+func migrateSubset(t *testing.T, ctx context.Context, store *Store, fsys fs.FS, keep func(version int) bool) error {
 	t.Helper()
 	subset := migrationSubset(t, fsys, keep)
 	if len(subset) == 0 {
-		return
+		return nil
 	}
-	if err := store.migrate(ctx, subset); err != nil {
-		t.Fatalf("apply %s: %v", strings.Join(slices.Sorted(maps.Keys(subset)), ", "), err)
-	}
+	return store.migrate(ctx, subset)
 }
 
 func runVaryingOf(t *testing.T, ctx context.Context, first, second *Store) runVaryingColumns {
@@ -340,6 +347,9 @@ func runVaryingOf(t *testing.T, ctx context.Context, first, second *Store) runVa
 		columns := maps.Clone(one)
 		maps.Copy(columns, other)
 		for column := range columns {
+			if table == "graph_tuples" && column == "seq" {
+				continue
+			}
 			if one[column] != other[column] {
 				if varying[table] == nil {
 					varying[table] = map[string]bool{}
@@ -351,77 +361,242 @@ func runVaryingOf(t *testing.T, ctx context.Context, first, second *Store) runVa
 	return varying
 }
 
-func applyOrderDifference(t *testing.T, ctx context.Context, deployed, fresh *Store, varying runVaryingColumns) string {
-	t.Helper()
-	deployedSchema := schemaDump(t, deployed.Pool.Config().ConnString())
-	freshSchema := schemaDump(t, fresh.Pool.Config().ConnString())
+type applyOrderEvidence struct {
+	summary string
+	schemas [2]string
+	tables  map[string][2]rowDigest
+}
+
+func applyOrderSchemaDifference(ctx context.Context, deployed, fresh *Store) (applyOrderEvidence, error) {
+	deployedSchema, err := dbcompare.SchemaDump(ctx, deployed.Pool.Config().ConnString())
+	if err != nil {
+		return applyOrderEvidence{}, err
+	}
+	freshSchema, err := dbcompare.SchemaDump(ctx, fresh.Pool.Config().ConnString())
+	if err != nil {
+		return applyOrderEvidence{}, err
+	}
 	if diff := schemaDiff(deployedSchema, freshSchema); diff != "" {
-		return "the schemas differ; the deployed order's dump (-, before) against the fresh order's (+, after):\n" + diff
+		return applyOrderEvidence{
+			summary: "the schemas differ; the deployed order's dump (-, before) against the fresh order's (+, after):\n" + diff,
+			schemas: [2]string{deployedSchema, freshSchema},
+		}, nil
+	}
+	return applyOrderEvidence{}, nil
+}
+
+func applyOrderDifference(t *testing.T, ctx context.Context, deployed, fresh *Store, varying runVaryingColumns) applyOrderEvidence {
+	t.Helper()
+	evidence, err := readApplyOrderDifference(ctx, deployed, fresh, varying)
+	if _, missing := errors.AsType[*exec.Error](err); missing {
+		testdb.SkipOutsideCI(t, "pg_dump is not on PATH, and the schema comparisons dump each schema with it: install PostgreSQL 18's client (postgresql-client-18)")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return evidence
+}
+
+func readApplyOrderDifference(ctx context.Context, deployed, fresh *Store, varying runVaryingColumns) (applyOrderEvidence, error) {
+	if evidence, err := applyOrderSchemaDifference(ctx, deployed, fresh); err != nil || evidence.summary != "" {
+		return evidence, err
 	}
 	deployedRows, deployedTables, err := rowDigests(ctx, deployed.Pool, varying)
 	if err != nil {
-		t.Fatalf("digest the rows of the deployed order: %v", err)
+		return applyOrderEvidence{}, fmt.Errorf("digest the rows of the deployed order: %w", err)
 	}
-	requireEveryTable(t, ctx, deployed.Pool, deployedTables)
+	if err := checkEveryTable(ctx, deployed.Pool, deployedTables); err != nil {
+		return applyOrderEvidence{}, err
+	}
 	freshRows, freshTables, err := rowDigests(ctx, fresh.Pool, varying)
 	if err != nil {
-		t.Fatalf("digest the rows of the fresh order: %v", err)
+		return applyOrderEvidence{}, fmt.Errorf("digest the rows of the fresh order: %w", err)
 	}
-	requireEveryTable(t, ctx, fresh.Pool, freshTables)
+	if err := checkEveryTable(ctx, fresh.Pool, freshTables); err != nil {
+		return applyOrderEvidence{}, err
+	}
+	evidence := applyOrderEvidence{}
+	var summaries []string
 	for _, table := range deployedTables {
-		if deployedRows[table] != freshRows[table] {
-			return fmt.Sprintf("the rows of %s differ: %d in the deployed order and %d in the fresh order; %s",
-				table, deployedRows[table].rows, freshRows[table].rows, firstRowDifference(ctx, deployed.Pool, fresh.Pool, table, varying))
+		left, right := deployedRows[table], freshRows[table]
+		if left == right {
+			continue
 		}
+		if evidence.tables == nil {
+			evidence.tables = make(map[string][2]rowDigest)
+		}
+		summaries = append(summaries, fmt.Sprintf("the rows of %s differ: %d in the deployed order and %d in the fresh order; %s",
+			table, left.rows, right.rows, firstRowDifference(ctx, deployed.Pool, fresh.Pool, table, varying)))
+		evidence.tables[table] = [2]rowDigest{left, right}
 	}
-	return ""
+	evidence.summary = strings.Join(summaries, "\n")
+	return evidence, nil
 }
 
-func divergentPair(t *testing.T, ctx context.Context, admin url.URL, seeded string, head fs.FS, pairs []applyOrderPair, varying runVaryingColumns, whole string) string {
+func divergentPair(t *testing.T, ctx context.Context, pairs []applyOrderPair, whole applyOrderEvidence, replay func(context.Context, applyOrderPair) (applyOrderEvidence, error)) string {
 	t.Helper()
+	const replayBudget = 2 * time.Minute
+	deadline := time.Now().Add(replayBudget)
+	if givingUpAt, bounded := testwait.MainGiveUpAt(); bounded && givingUpAt.Before(deadline) {
+		deadline = givingUpAt
+	}
+	replayCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	attempted := 0
 	for _, pair := range pairs {
-		added, merged := pair.added.Version, pair.base.Version
-		below := func(version int) bool { return version < merged && version != added }
-		deployed := openTemplateCopy(t, admin, seeded)
-		fresh := openTemplateCopy(t, admin, seeded)
-		for _, store := range []*Store{deployed, fresh} {
-			migrateSubset(t, ctx, store, head, below)
+		if replayCtx.Err() != nil {
+			break
 		}
-		migrateSubset(t, ctx, deployed, head, func(v int) bool { return below(v) || v == merged })
-		migrateSubset(t, ctx, deployed, head, func(v int) bool { return below(v) || v == merged || v == added })
-		migrateSubset(t, ctx, fresh, head, func(v int) bool { return below(v) || v == added })
-		migrateSubset(t, ctx, fresh, head, func(v int) bool { return below(v) || v == added || v == merged })
-		difference := applyOrderDifference(t, ctx, deployed, fresh, varyingIn(t, ctx, deployed, varying))
+		attempted++
+		difference, err := replay(replayCtx, pair)
+		if err != nil {
+			t.Logf("apply order: could not replay %s and %s: %v", pair.added.Name, pair.base.Name, err)
+			continue
+		}
+		t.Logf("apply order: replay of %s and %s: %s",
+			pair.added.Name, pair.base.Name, cmp.Or(difference.summary, "orders agree"))
+		if difference.schemas == whole.schemas && maps.Equal(difference.tables, whole.tables) {
+			return fmt.Sprintf("the pair %s and %s reproduces the whole-set difference: %s",
+				pair.added.Name, pair.base.Name, whole.summary)
+		}
+	}
+	if err := replayCtx.Err(); err != nil {
+		return fmt.Sprintf("Pair replay stopped after attempting %d of %d pairs (%v). Whole-set difference: %s",
+			attempted, len(pairs), err, whole.summary)
+	}
+	return "The whole set differs and no pair reproduced the whole orders' difference: " + whole.summary
+}
+
+func replayApplyOrderPair(t *testing.T, ctx context.Context, admin url.URL, seeded string, head fs.FS, pair applyOrderPair, varying runVaryingColumns, schemaMismatch bool) (applyOrderEvidence, error) {
+	t.Helper()
+	added, merged := pair.added.Version, pair.base.Version
+	below := func(version int) bool { return version < merged && version != added }
+	throughAdded := func(version int) bool { return below(version) || version == added }
+	throughMerged := func(version int) bool { return below(version) || version == merged }
+	throughBoth := func(version int) bool { return throughMerged(version) || version == added }
+	var copies [2]struct {
+		name  string
+		store *Store
+	}
+	defer func() {
+		for _, copy := range copies {
+			if copy.name == "" {
+				continue
+			}
+			if err := dropApplyOrderReplayCopy(admin, copy.name, copy.store); err != nil {
+				t.Logf("apply order: drop replay database %s: %v", copy.name, err)
+				t.Cleanup(func() {
+					if err := dropApplyOrderReplayCopy(admin, copy.name, nil); err != nil {
+						t.Errorf("retry drop of replay database %s: %v", copy.name, err)
+					}
+				})
+			}
+		}
+	}()
+	for i := range copies {
+		name, err := testdb.NewDatabaseName("dispatch_test")
+		if err != nil {
+			return applyOrderEvidence{}, err
+		}
+		copies[i].name = name
+		if err := execOnReplayAdmin(ctx, admin, name,
+			"create database "+pgx.Identifier{name}.Sanitize()+" template "+pgx.Identifier{seeded}.Sanitize()+" strategy file_copy",
+			testdb.WithoutJIT(name)); err != nil {
+			return applyOrderEvidence{}, fmt.Errorf("create replay database: %w", err)
+		}
+		store, err := Open(ctx, testdb.DatabaseURL(admin, name))
+		if err != nil {
+			return applyOrderEvidence{}, fmt.Errorf("open replay database: %w", err)
+		}
+		copies[i].store = withTestDeadline(t, store)
+	}
+	deployed, fresh := copies[0].store, copies[1].store
+	for _, step := range []struct {
+		store *Store
+		keep  func(int) bool
+	}{
+		{deployed, below},
+		{fresh, below},
+		{deployed, throughMerged},
+		{deployed, throughBoth},
+		{fresh, throughAdded},
+		{fresh, throughBoth},
+	} {
+		if err := migrateSubset(t, ctx, step.store, head, step.keep); err != nil {
+			return applyOrderEvidence{}, err
+		}
+	}
+	if schemaMismatch {
+		prefix, err := applyOrderSchemaDifference(ctx, deployed, fresh)
+		if err != nil || prefix.summary == "" {
+			return prefix, err
+		}
 		for _, store := range []*Store{deployed, fresh} {
-			name := store.Pool.Config().ConnConfig.Database
+			if err := store.migrate(ctx, head); err != nil {
+				return applyOrderEvidence{}, fmt.Errorf("apply the remaining migrations: %w", err)
+			}
+		}
+		return applyOrderSchemaDifference(ctx, deployed, fresh)
+	}
+	held, err := varyingIn(ctx, deployed, varying)
+	if err != nil {
+		return applyOrderEvidence{}, err
+	}
+	return readApplyOrderDifference(ctx, deployed, fresh, held)
+}
+
+const lockReplayCopySQL = "select pg_advisory_lock(hashtextextended('apply order replay:' || $1, 0))"
+
+func execOnReplayAdmin(ctx context.Context, admin url.URL, name string, statements ...string) error {
+	conn, err := pgx.Connect(ctx, admin.String())
+	if err != nil {
+		return fmt.Errorf("connect to the Postgres server at %s: %w", admin.Host, err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, lockReplayCopySQL, name); err != nil {
+		return fmt.Errorf("lock replay database name: %w", err)
+	}
+	for _, statement := range statements {
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func dropApplyOrderReplayCopy(admin url.URL, name string, store *Store) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var closed chan struct{}
+	if store != nil {
+		closed = make(chan struct{})
+		go func() {
 			store.Pool.Close()
-			adminExec(t, admin, "drop database if exists "+name+" with (force)")
-		}
-		if difference != "" {
-			return fmt.Sprintf("the pair %s and %s leaves different databases in its two orders: %s then %s, as a deployed database applies them, against %s then %s, as a fresh database does: %s",
-				pair.added.Name, pair.base.Name, pair.base.Name, pair.added.Name, pair.added.Name, pair.base.Name, difference)
+			close(closed)
+		}()
+	}
+	err := execOnReplayAdmin(ctx, admin, name, "drop database if exists "+pgx.Identifier{name}.Sanitize()+" with (force)")
+	if closed != nil {
+		select {
+		case <-closed:
+		case <-ctx.Done():
+			err = errors.Join(err, fmt.Errorf("close replay pool: %w", ctx.Err()))
 		}
 	}
-	var names []string
-	for _, pair := range pairs {
-		names = append(names, pair.added.Name+" and "+pair.base.Name)
-	}
-	return fmt.Sprintf("the two orders of the whole set differ, and no pair alone does, so the whole set differs; its pairs are %s; the whole orders' difference: %s",
-		strings.Join(names, "; "), whole)
+	return err
 }
 
-func varyingIn(t *testing.T, ctx context.Context, store *Store, varying runVaryingColumns) runVaryingColumns {
-	t.Helper()
+func varyingIn(ctx context.Context, store *Store, varying runVaryingColumns) (runVaryingColumns, error) {
 	held := runVaryingColumns{}
 	for table, columns := range varying {
 		read, err := store.Pool.Query(ctx, `select a.attname::text from pg_attribute a
 			where a.attrelid = to_regclass($1) and a.attnum > 0 and not a.attisdropped`, table)
 		if err != nil {
-			t.Fatalf("read the columns of %s: %v", table, err)
+			return nil, fmt.Errorf("read the columns of %s: %w", table, err)
 		}
 		names, err := pgx.CollectRows(read, pgx.RowTo[string])
 		if err != nil {
-			t.Fatalf("read the columns of %s: %v", table, err)
+			return nil, fmt.Errorf("read the columns of %s: %w", table, err)
 		}
 		for column := range columns {
 			if slices.Contains(names, column) {
@@ -432,7 +607,7 @@ func varyingIn(t *testing.T, ctx context.Context, store *Store, varying runVaryi
 			}
 		}
 	}
-	return held
+	return held, nil
 }
 
 type applyOrderSeedEntry struct {
@@ -1333,6 +1508,17 @@ func requireNoSeedLine(t *testing.T, lines []string, text string) {
 	}
 }
 
+// The seed of the real set writes at least one row into every table of the head's schema but
+// schema_migrations, so a reordered migration of a pull request meets rows in each table it reads
+// or writes: an empty table hides an order difference, an `insert … select` from it among them.
+// The test fails naming each table the seed leaves with no row, with the constraint, trigger or
+// type that refused it. A table that already holds rows when the seed reaches it, rows its
+// migration or a trigger wrote, needs no entry in applyOrderSeedValues, and nor does a later row
+// that the table's own unique or check constraint refuses, which the seed drops; a pull request
+// whose table, constraint, trigger or column type refuses any other row, and so leaves a table
+// with no row, adds its entry (seedEveryTable, seedRows). The crafted rows hold the seed to its
+// rules on tables of their own, each in an empty database and named by no entry, so each refusal
+// comes from the crafted tables themselves.
 func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 	t.Parallel()
 	t.Run("the real set", func(t *testing.T) {
@@ -1678,6 +1864,13 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 	})
 }
 
+// The base the run's tree lands onto and the run's head agree in both orders over the seed's rows.
+// The base is DISPATCH_MIGRATION_BASE where a caller sets it, else the change base's migrations
+// that @dispatch_migrations_base holds (changeBaseMigrations). The head is DISPATCH_MIGRATION_HEAD
+// where set, else the migrations this binary embeds, the tree the run tests. A commit either
+// variable names is read with git from the real checkout, not Bazel's runfiles tree. Bazel passes
+// neither, so its run reads declared inputs alone and its key holds the two sets, not the base's
+// commit id.
 func TestTheAddedAndMergedMigrationsAgreeInBothOrders(t *testing.T) {
 	t.Parallel()
 	migrationsAt := func(which, revision string, historical bool) (fs.FS, string) {
@@ -1782,6 +1975,25 @@ func changeBaseMigrations(t *testing.T) (fs.FS, string) {
 	return files, "the change base's migrations in @dispatch_migrations_base"
 }
 
+// TestTheApplyOrderTestPrioritizesNewerMergedMigrations checks the order across multiple additions.
+func TestTheApplyOrderTestPrioritizesNewerMergedMigrations(t *testing.T) {
+	t.Parallel()
+	base := []pgmigrate.Migration{{Version: 3, Name: "older"}, {Version: 5, Name: "newer"}}
+	head := []pgmigrate.Migration{{Version: 1, Name: "first"}, {Version: 2, Name: "second"}, base[0], base[1]}
+	pairs, _, err := applyOrderPairs(base, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requirePairs(t, applyOrderResult{pairs: pairs},
+		[2]string{"first", "newer"}, [2]string{"second", "newer"},
+		[2]string{"first", "older"}, [2]string{"second", "older"})
+}
+
+// The divergent pair of the spec: the base creates t (n) and doubles n at a higher version, and
+// the head adds n + 1 at a lower one, over the seeded row n = 1. A deployed database doubles first
+// and leaves 3, a fresh one adds first and leaves 4. The comparison finds the one pair, and its
+// difference names both files, the table and both rows. The table is created empty and the row
+// is the seed's own, so a comparison that skipped the seed would find both orders empty.
 func TestTheApplyOrderTestFindsADivergentPair(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{
@@ -1796,6 +2008,8 @@ func TestTheApplyOrderTestFindsADivergentPair(t *testing.T) {
 		"t: row 1 of its rows in the order of their text is (3) in the deployed order and (4) in the fresh order")
 }
 
+// A commuting pair, n + 1 added below the base's n + 2, leaves 4 in both orders: the comparison
+// finds the one pair and no difference.
 func TestTheApplyOrderTestPassesACommutingPair(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{
@@ -1811,6 +2025,11 @@ func TestTheApplyOrderTestPassesACommutingPair(t *testing.T) {
 	}
 }
 
+// What the runner records of each migration is left out: one order applied to two clones of one
+// seeded database records each migration at another time (applied_at), and PostgreSQL 18's pg_dump
+// with no --restrict-key draws another key for each dump, yet the comparison finds the two
+// databases equal. The control reads both differences, so the test shows the comparison leaves
+// them out rather than finding none to leave.
 func TestTheApplyOrderTestLeavesOutTheBookkeeping(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1854,11 +2073,19 @@ func TestTheApplyOrderTestLeavesOutTheBookkeeping(t *testing.T) {
 		t.Fatal("pg_dump with no --restrict-key wrote two equal dumps, so the test shows no restrict key left out")
 	}
 
-	if difference := applyOrderDifference(t, ctx, first, second, nil); difference != "" {
-		t.Errorf("one order applied twice differs: %s", difference)
+	if difference := applyOrderDifference(t, ctx, first, second, nil); difference.summary != "" {
+		t.Errorf("one order applied twice differs: %s", difference.summary)
 	}
 }
 
+// Each order's applied_checksum is held to the text that order applied, not to the other order's.
+// The head adds 0002 below the base's 0003 and holds a prose-only edit of 0003, a changed comment
+// with its replaces line naming the base's file, as the pre-merge check's statement rule allows: a
+// deployed database applied the base's text of 0003 and a fresh one applies the head's, so the two
+// record one identity and two applied checksums, each its own text's, and the comparison passes. A
+// wrong applied_checksum written into the clones of one order once they are migrated fails the
+// comparison, naming that order, the version, the file and both checksums, and not the other
+// order.
 func TestTheApplyOrderTestChecksEachAppliedChecksumAgainstItsOwnText(t *testing.T) {
 	t.Parallel()
 	const baseText = "-- Adds two to each n.\nupdate t set n = n + 2"
@@ -1919,6 +2146,10 @@ func TestTheApplyOrderTestChecksEachAppliedChecksumAgainstItsOwnText(t *testing.
 	}
 }
 
+// A column a migration fills with now() differs between two runs of one order, so the comparison
+// reads it on whether it is null: the head adds n + 1 below the base's added column
+// seen_at timestamptz not null default now(), both orders leave n = 2 and a seen_at that is set,
+// and the comparison logs t.seen_at as run-varying and finds no difference.
 func TestTheApplyOrderTestPassesACommutingRunVaryingPair(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{
@@ -1937,6 +2168,11 @@ func TestTheApplyOrderTestPassesACommutingRunVaryingPair(t *testing.T) {
 	}
 }
 
+// A run-varying column is still compared on whether each value is null. Over the rows n = 1 and
+// n = 2 with a null seen_at, the head adds `set n = 3 where n = 1` below the base's
+// `set seen_at = now() where n = 1`: the deployed order sets seen_at on the row that becomes 3,
+// the fresh order on no row. t.seen_at is run-varying, and the difference names both files, the
+// table and the row 3, set in the deployed order and null in the fresh one.
 func TestTheApplyOrderTestComparesARunVaryingColumnOnNull(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{
@@ -1954,6 +2190,11 @@ func TestTheApplyOrderTestComparesARunVaryingColumnOnNull(t *testing.T) {
 		"t: row 2 of its rows in the order of their text is (3,f) in the deployed order and (3,t) in the fresh order")
 }
 
+// The pairs come from the base, not from the migrations merged since the pull request's
+// divergence point. A branch that adds 20261130120828_issues_due_date can diverge from main after
+// 20261201075933_graph_supertags_plan_role merged: no migration merges after it diverges, yet
+// every deployed database applied the later version first. Here the base is that divergence
+// point, and the comparison finds the pair.
 func TestTheApplyOrderTestFindsAPairTheDivergencePointAlreadyHeld(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{
@@ -1969,20 +2210,46 @@ func TestTheApplyOrderTestFindsAPairTheDivergencePointAlreadyHeld(t *testing.T) 
 	}
 }
 
+// A pair whose orders leave the same rows and different schemas fails on the schema: the head
+// sets t.c's default to 1 below the base's default 2, so a deployed database ends with 1 and a
+// fresh one with 2, while the seeded row keeps its c. A comparison of the rows alone passes this
+// pair; the difference names each side's line of the dump.
 func TestTheApplyOrderTestFindsAPairWhoseOrdersLeaveDifferentSchemas(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{
 		"0001_t.up.sql":         "create table t (c integer)",
 		"0003_default_2.up.sql": "alter table t alter column c set default 2",
+		"0004_later.up.sql":     "create table later (x integer)",
 	}
 	result := compareApplyOrders(t, context.Background(), craftedSet(base),
 		craftedSet(base, map[string]string{"0002_default_1.up.sql": "alter table t alter column c set default 1"}),
 		seedStatements("insert into t (c) values (0)"), nil)
-	requirePairs(t, result, [2]string{"0002_default_1.up.sql", "0003_default_2.up.sql"})
-	requireDifferenceNames(t, result, "0002_default_1.up.sql", "0003_default_2.up.sql",
+	requirePairs(t, result, [2]string{"0002_default_1.up.sql", "0004_later.up.sql"},
+		[2]string{"0002_default_1.up.sql", "0003_default_2.up.sql"})
+	requireDifferenceNames(t, result, "the pair 0002_default_1.up.sql and 0003_default_2.up.sql",
 		"\n-    c integer DEFAULT 1\n", "\n+    c integer DEFAULT 2\n")
 }
 
+// TestTheApplyOrderTestKeepsSchemaObjectIdentity distinguishes the same edit on two tables.
+func TestTheApplyOrderTestKeepsSchemaObjectIdentity(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{
+		"0001_tables.up.sql":    "create table t (c integer); create table u (c integer)",
+		"0003_default_t.up.sql": "alter table t alter column c set default 2",
+		"0004_default_u.up.sql": "alter table u alter column c set default 2",
+	}
+	head := craftedSet(base, map[string]string{
+		"0002_default_both.up.sql": "alter table t alter column c set default 1; alter table u alter column c set default 1",
+	})
+	result := compareApplyOrders(t, t.Context(), craftedSet(base), head, seedStatements(), nil)
+	requireDifferenceNames(t, result, "no pair reproduced the whole orders' difference",
+		"CREATE TABLE public.t", "CREATE TABLE public.u")
+}
+
+// Where the head adds two migrations, the pair-by-pair search names the pair that diverges and
+// not the one that commutes: 0002 adds to u, a table of its own, and 0003 adds to t below the
+// base's 0004, which doubles t. Both pairs are found, and the difference names 0003 and 0004
+// alone.
 func TestTheApplyOrderTestNamesTheDivergentPairAmongTwo(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{
@@ -2003,6 +2270,414 @@ func TestTheApplyOrderTestNamesTheDivergentPairAmongTwo(t *testing.T) {
 	}
 }
 
+// TestTheApplyOrderTestComparesGraphFactHistory checks order within and across predicates.
+func TestTheApplyOrderTestComparesGraphFactHistory(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name     string
+		baseNode string
+		differs  bool
+	}{
+		{name: "independent predicates commute", baseNode: "node-b"},
+		{name: "the order of values for one predicate matters", baseNode: "node-a", differs: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			base := map[string]string{
+				"0001_graph.up.sql": `create table graph_tuples (
+					seq bigserial primary key, from_kind text not null, from_id text not null,
+					kind text not null, to_id text not null,
+					to_kind text not null default 'value', source_event bigint not null default 0
+				)`,
+				"0003_base_fact.up.sql": fmt.Sprintf(`insert into graph_tuples (from_kind, from_id, kind, to_id)
+					values ('attribute', '%s', 'version', 'base')`, test.baseNode),
+			}
+			head := craftedSet(base, map[string]string{
+				"0002_added_fact.up.sql": `insert into graph_tuples (from_kind, from_id, kind, to_id)
+					values ('attribute', 'node-a', 'version', 'added')`,
+			})
+			result := compareApplyOrders(t, t.Context(), craftedSet(base), head, seedStatements(), nil)
+			requirePairs(t, result, [2]string{"0002_added_fact.up.sql", "0003_base_fact.up.sql"})
+			if test.differs {
+				requireDifferenceNames(t, result, "the pair 0002_added_fact.up.sql and 0003_base_fact.up.sql", "the rows of graph_tuples differ")
+			} else if result.difference != "" {
+				t.Errorf("independent facts differ across the two orders: %s", result.difference)
+			}
+		})
+	}
+}
+
+// TestTheApplyOrderTestLimitsGraphSequenceNormalization isolates each condition of the projection.
+func TestTheApplyOrderTestLimitsGraphSequenceNormalization(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name     string
+		baseRows string
+		headRow  string
+		differs  bool
+	}{
+		{"two predicates of the same subject", "('attribute', 'a', 'status', 'value', 'base', 0)",
+			"('attribute', 'a', 'version', 'value', 'head', 0)", false},
+		{"supertag value histories", "('supertag', 'a', 'version', 'value', 'base', 0)",
+			"('supertag', 'b', 'version', 'value', 'head', 0)", false},
+		{"different node kinds with the same ID", "('attribute', 'a', 'version', 'value', 'base', 0)",
+			"('supertag', 'a', 'version', 'value', 'head', 0)", false},
+		{"attribute relations", "('attribute', 'a', 'attribute_of', 'supertag', 'tag', 0)",
+			"('attribute', 'b', 'attribute_of', 'supertag', 'tag', 0)", true},
+		{"event-backed schema values", "('attribute', 'a', 'version', 'value', 'base', 1)",
+			"('attribute', 'b', 'version', 'value', 'head', 2)", true},
+		{"value facts of a block", "('block', 'a', 'version', 'value', 'base', 0)",
+			"('block', 'b', 'version', 'value', 'head', 0)", true},
+		{"mixed predicate history", "('attribute', 'a', 'version', 'value', 'base', 0), ('attribute', 'a', 'version', 'supertag', 'tag', 0)",
+			"('attribute', 'b', 'version', 'value', 'head', 0)", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			const insert = "insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, source_event) values "
+			base := map[string]string{
+				"0001_graph.up.sql": `create table graph_tuples (
+					seq bigserial primary key, from_kind text not null, from_id text not null,
+					kind text not null, to_kind text not null, to_id text not null, source_event bigint not null
+				)`,
+				"0003_base_fact.up.sql": insert + test.baseRows,
+			}
+			head := craftedSet(base, map[string]string{"0002_added_fact.up.sql": insert + test.headRow})
+			seed := seedStatements(insert + "('attribute', 'a', 'other_predicate', 'supertag', 'seed-tag', 0)")
+			result := compareApplyOrders(t, t.Context(), craftedSet(base), head, seed, nil)
+			if test.differs {
+				requireDifferenceNames(t, result, "the pair 0002_added_fact.up.sql and 0003_base_fact.up.sql",
+					"the rows of graph_tuples differ")
+			} else if result.difference != "" {
+				t.Errorf("independent facts differ across the two orders: %s", result.difference)
+			}
+		})
+	}
+}
+
+// TestTheApplyOrderTestKeepsGraphHistoryPositionsWhenCloneGroupsVary protects history rank from null masking.
+func TestTheApplyOrderTestKeepsGraphHistoryPositionsWhenCloneGroupsVary(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{
+		"0001_graph.up.sql": `create table graph_tuples (
+			seq bigserial primary key, from_kind text not null, from_id text not null,
+			kind text not null, to_id text not null,
+			to_kind text not null default 'value', source_event bigint not null default 0
+		)`,
+		"0003_base_fact.up.sql": "insert into graph_tuples (from_kind, from_id, kind, to_id) values ('attribute', 'subject', 'version', 'base')",
+	}
+	head := craftedSet(base, map[string]string{
+		"0002_added_fact.up.sql": "insert into graph_tuples (from_kind, from_id, kind, to_id) values ('attribute', 'subject', 'version', 'added')",
+	})
+	deployedClones := 0
+	result := compareApplyOrders(t, t.Context(), craftedSet(base), head, seedStatements(), func(ctx context.Context, order string, store *Store) error {
+		secondDeployed := false
+		if order == "deployed" {
+			deployedClones++
+			secondDeployed = deployedClones == 2
+		}
+		_, err := store.Pool.Exec(ctx, `insert into graph_tuples (from_kind, from_id, kind, to_id) values
+			('attribute', 'control-a', 'first', 'control'),
+			('attribute', 'control-a', case when $1 then 'second' else 'first' end, 'control'),
+			('attribute', 'control-b', case when $1 then 'first' else 'second' end, 'control'),
+			('attribute', 'control-b', 'second', 'control')`, secondDeployed)
+		return err
+	})
+	requireDifferenceNames(t, result, "the rows of graph_tuples differ", "subject")
+	if result.varying["graph_tuples"]["seq"] {
+		t.Error("the projected graph history position is marked run-varying")
+	}
+}
+
+// TestTheApplyOrderTestKeepsFindingOrderWithinALens checks the order that lens readers expose.
+func TestTheApplyOrderTestKeepsFindingOrderWithinALens(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{
+		"0001_graph.up.sql": `create table graph_tuples (
+			seq bigserial primary key, from_kind text not null, from_id text not null,
+			kind text not null, to_kind text not null, to_id text not null, source_event bigint not null
+		)`,
+		"0003_base_finding.up.sql": `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, source_event)
+			values ('block', 'base-finding', 'part_of', 'lens', 'one-lens', 0)`,
+	}
+	head := craftedSet(base, map[string]string{
+		"0002_added_finding.up.sql": `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, source_event)
+			values ('block', 'added-finding', 'part_of', 'lens', 'one-lens', 0)`,
+	})
+	result := compareApplyOrders(t, t.Context(), craftedSet(base), head, seedStatements(), nil)
+	requireDifferenceNames(t, result, "the pair 0002_added_finding.up.sql and 0003_base_finding.up.sql",
+		"the rows of graph_tuples differ", "(1,block,base-finding", "(1,block,added-finding")
+}
+
+// TestTheApplyOrderTestReportsTheWholeSetDifference checks that a replay cannot replace unrelated evidence.
+func TestTheApplyOrderTestReportsTheWholeSetDifference(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name         string
+		doubleAgain  bool
+		wantEvidence string
+	}{
+		{
+			name:         "skip an unrelated replay and find a matching pair",
+			wantEvidence: "the pair 0002_increment.up.sql and 0005_double.up.sql",
+		},
+		{
+			name:         "retain the whole difference when no pair matches",
+			doubleAgain:  true,
+			wantEvidence: "no pair reproduced the whole orders' difference",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			base := map[string]string{
+				"0001_t.up.sql":      "create table t (n integer not null)",
+				"0005_double.up.sql": "update t set n = 2 * n",
+				"0006_receipt.up.sql": `create table receipt (id bigint not null);
+					insert into receipt values (txid_current())`,
+				"0007_drop_receipt.up.sql": "drop table receipt",
+			}
+			wantDeployed, wantFresh := 3, 4
+			if test.doubleAgain {
+				base["0008_double_again.up.sql"] = "update t set n = 2 * n"
+				wantDeployed, wantFresh = 5, 8
+			}
+			head := craftedSet(base, map[string]string{
+				"0002_increment.up.sql": "update t set n = n + 1",
+			})
+			result := compareApplyOrders(t, t.Context(), craftedSet(base), head,
+				seedStatements("insert into t (n) values (1)"), nil)
+			requireDifferenceNames(t, result, test.wantEvidence,
+				fmt.Sprintf("t: row 1 of its rows in the order of their text is (%d) in the deployed order and (%d) in the fresh order", wantDeployed, wantFresh))
+			if strings.Contains(result.difference, "the rows of receipt differ") {
+				t.Errorf("a replay-only difference replaced the whole-set evidence: %s", result.difference)
+			}
+		})
+	}
+}
+
+// TestTheApplyOrderTestDoesNotAttributeAPartialReplay holds attribution to more than the first differing row.
+func TestTheApplyOrderTestDoesNotAttributeAPartialReplay(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{
+		"0001_t.up.sql":             "create table t (id integer primary key, n integer not null)",
+		"0003_double_first.up.sql":  "update t set n = 2 * n where id = 1",
+		"0004_double_second.up.sql": "update t set n = 2 * n where id = 2",
+	}
+	result := compareApplyOrders(t, t.Context(), craftedSet(base), craftedSet(base, map[string]string{
+		"0002_increment.up.sql": "update t set n = n + 1",
+	}), seedStatements("insert into t values (1, 1), (2, 1)"), nil)
+	requireDifferenceNames(t, result, "no pair reproduced the whole orders' difference",
+		"t: row 1 of its rows in the order of their text is (1,3) in the deployed order and (1,4) in the fresh order")
+	if strings.Contains(result.difference, "the pair 0002_increment.up.sql and") {
+		t.Errorf("a pair reproduced only one of the two changed rows: %s", result.difference)
+	}
+}
+
+// TestTheApplyOrderTestReportsEveryDifferingTable checks the fallback after two partial replays.
+func TestTheApplyOrderTestReportsEveryDifferingTable(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{
+		"0001_tables.up.sql":   "create table t (n integer); create table u (n integer)",
+		"0003_double_t.up.sql": "update t set n = 2 * n",
+		"0004_double_u.up.sql": "update u set n = 2 * n",
+	}
+	head := craftedSet(base, map[string]string{
+		"0002_increment.up.sql": "update t set n = n + 1; update u set n = n + 1",
+	})
+	result := compareApplyOrders(t, t.Context(), craftedSet(base), head,
+		seedStatements("insert into t values (1); insert into u values (1)"), nil)
+	requireDifferenceNames(t, result, "no pair reproduced the whole orders' difference",
+		"the rows of t differ", "the rows of u differ")
+}
+
+// TestTheApplyOrderTestReportsWholeDifferenceWhenPairCannotRun checks replay past a missing prerequisite.
+func TestTheApplyOrderTestReportsWholeDifferenceWhenPairCannotRun(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{
+		"0001_t.up.sql":      "create table t (n integer not null)",
+		"0004_double.up.sql": "update t set n = 2 * n",
+	}
+	result := compareApplyOrders(t, t.Context(), craftedSet(base), craftedSet(base, map[string]string{
+		"0002_aux.up.sql":       "create table aux (n integer)",
+		"0003_increment.up.sql": "insert into aux values (1); update t set n = n + 1",
+	}), seedStatements("insert into t values (1)"), nil)
+	requireDifferenceNames(t, result, "the pair 0003_increment.up.sql and 0004_double.up.sql",
+		"t: row 1 of its rows in the order of their text is (3) in the deployed order and (4) in the fresh order")
+}
+
+// TestTheApplyOrderTestRetainsWholeEvidenceAfterReplayBudgetStops exercises an expired replay.
+func TestTheApplyOrderTestRetainsWholeEvidenceAfterReplayBudgetStops(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	pairs := []applyOrderPair{{}}
+	got := divergentPair(t, ctx, pairs, applyOrderEvidence{summary: "the rows of t differ"}, func(context.Context, applyOrderPair) (applyOrderEvidence, error) {
+		t.Fatal("replay started after the budget expired")
+		return applyOrderEvidence{}, nil
+	})
+	if want := "Pair replay stopped after attempting 0 of 1 pairs (context canceled). Whole-set difference: the rows of t differ"; got != want {
+		t.Errorf("replay report = %q, want %q", got, want)
+	}
+}
+
+// TestTheApplyOrderTestAttributesThePairAfterItsReplayBudgetStops cancels after replay has evidence to return.
+func TestTheApplyOrderTestAttributesThePairAfterItsReplayBudgetStops(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	pair := applyOrderPair{
+		added: pgmigrate.Migration{Name: "0002_added.up.sql"},
+		base:  pgmigrate.Migration{Name: "0003_merged.up.sql"},
+	}
+	whole := applyOrderEvidence{summary: "the schemas differ", schemas: [2]string{"default 1", "default 2"}}
+	got := divergentPair(t, ctx, []applyOrderPair{pair}, whole, func(replayCtx context.Context, _ applyOrderPair) (applyOrderEvidence, error) {
+		cancel()
+		if err := replayCtx.Err(); !errors.Is(err, context.Canceled) {
+			t.Fatalf("replay context after cancellation: %v", err)
+		}
+		return whole, nil
+	})
+	if want := "the pair 0002_added.up.sql and 0003_merged.up.sql reproduces the whole-set difference: the schemas differ"; got != want {
+		t.Errorf("replay report = %q, want %q", got, want)
+	}
+}
+
+type replayRowDescription struct{}
+
+type cancelAfterReplayRowDescription struct{ cancel context.CancelFunc }
+
+func (c cancelAfterReplayRowDescription) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.HasPrefix(data.SQL, "select t.*::text from (") {
+		return context.WithValue(ctx, replayRowDescription{}, true)
+	}
+	return ctx
+}
+
+func (c cancelAfterReplayRowDescription) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if ctx.Value(replayRowDescription{}) != nil && data.Err == nil {
+		c.cancel()
+	}
+}
+
+// TestTheApplyOrderTestKeepsCompletedRowEvidenceAfterCancellation waits for PostgreSQL to finish the last row read.
+func TestTheApplyOrderTestKeepsCompletedRowEvidenceAfterCancellation(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("pg_dump"); err != nil {
+		testdb.SkipOutsideCI(t, "pg_dump is not on PATH")
+	}
+	deployed := openEmptyTestStore(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fresh := openIsolatedStoreWithPool(t, func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = cancelAfterReplayRowDescription{cancel: cancel}
+	})
+	for i, database := range []*Store{deployed, fresh} {
+		if _, err := database.Pool.Exec(ctx, fmt.Sprintf("create table t (n integer); insert into t values (%d)", i+1)); err != nil {
+			t.Fatalf("seed comparison database %d: %v", i, err)
+		}
+	}
+	evidence, err := readApplyOrderDifference(ctx, deployed, fresh, nil)
+	if err != nil {
+		t.Fatalf("completed row comparison returned %v", err)
+	}
+	if !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatal("the comparison did not cancel after reading the diagnostic row")
+	}
+	if pair, ok := evidence.tables["t"]; !ok || pair[0] == pair[1] || pair[0].rows != 1 || pair[1].rows != 1 {
+		t.Fatalf("expected two different one-row digests for t, got %v", evidence.tables)
+	}
+	requireDifferenceNames(t, applyOrderResult{difference: evidence.summary},
+		"the rows of t differ", "(1) in the deployed order and (2) in the fresh order")
+}
+
+// TestTheApplyOrderTestCancelsSchemaDump checks that a replay deadline reaches pg_dump.
+func TestTheApplyOrderTestCancelsSchemaDump(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("pg_dump"); err != nil {
+		testdb.SkipOutsideCI(t, "pg_dump is not on PATH")
+	}
+	store := openEmptyTestStore(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := applyOrderSchemaDifference(ctx, store, store); !errors.Is(err, context.Canceled) {
+		t.Errorf("schema comparison returned %v, want context cancellation", err)
+	}
+}
+
+// TestTheApplyOrderTestWaitsForCloneCreationBeforeDropping checks that cleanup cannot overtake creation.
+func TestTheApplyOrderTestWaitsForCloneCreationBeforeDropping(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	admin := adminDatabaseURL(t)
+	name, err := testdb.NewDatabaseName("dispatch_test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	creator, err := pgx.Connect(ctx, admin.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer creator.Close(context.Background())
+	t.Cleanup(func() {
+		if err := dropApplyOrderReplayCopy(admin, name, nil); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := creator.Exec(ctx, lockReplayCopySQL, name); err != nil {
+		t.Fatal(err)
+	}
+	dropped := make(chan error, 1)
+	go func() { dropped <- dropApplyOrderReplayCopy(admin, name, nil) }()
+	testwait.Eventually(t, "replay cleanup to wait on the creator's lock", func() bool {
+		select {
+		case err := <-dropped:
+			t.Fatalf("cleanup returned before the creator released its lock: %v", err)
+		default:
+		}
+		var waiting bool
+		if err := creator.QueryRow(ctx, `select exists (
+			select from pg_stat_activity where wait_event = 'advisory' and $1 = any(pg_blocking_pids(pid))
+		)`, creator.PgConn().PID()).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting
+	})
+	if _, err := creator.Exec(ctx, "create database "+pgx.Identifier{name}.Sanitize()+" strategy file_copy"); err != nil {
+		t.Fatal(err)
+	}
+	if err := creator.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-dropped:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	observer, err := pgx.Connect(ctx, admin.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observer.Close(context.Background())
+	var exists bool
+	if err := observer.QueryRow(ctx, "select exists (select from pg_database where datname = $1)", name).Scan(&exists); err != nil {
+		t.Fatal(err)
+	}
+	if exists {
+		t.Error("cleanup left the replay database behind")
+	}
+}
+
+// The real path, at a head that adds no migration: the base is the set this binary embeds without
+// 20261125163551_asks_node_index (its up and down files), as a branch that added that migration
+// before every later one merged would see it, and the head is the whole set.
+// The pairs are that migration and every later one,
+// and the comparison runs over the seed of the real prefix's tables, a non-transactional index in
+// the runner, and the dumps and digests of every real table, and finds both orders equal.
+// Both sides leave out the set's baselines (pgmigrate.WithoutBaselines): its subject is one pair of
+// ordinary files, and a base that lacks a file a baseline covers is a set Load refuses, while a
+// baseline in the head alone would be one more added migration, paired with every file above it.
 func TestTheApplyOrderTestAgreesOnARealPairOfTheSet(t *testing.T) {
 	t.Parallel()
 	const added, addedVersion = "20261125163551_asks_node_index.up.sql", 20261125163551
@@ -2010,7 +2685,7 @@ func TestTheApplyOrderTestAgreesOnARealPairOfTheSet(t *testing.T) {
 	base := migrationSubset(t, set, func(version int) bool { return version != addedVersion })
 	result := compareApplyOrders(t, context.Background(), base, set, seedEveryTable(t.Logf), nil)
 	var want [][2]string
-	for _, migration := range shippedMigrations(t) {
+	for _, migration := range slices.Backward(shippedMigrations(t)) {
 		if migration.Version > addedVersion && migration.Baseline == nil {
 			want = append(want, [2]string{added, migration.Name})
 		}
@@ -2021,6 +2696,12 @@ func TestTheApplyOrderTestAgreesOnARealPairOfTheSet(t *testing.T) {
 	}
 }
 
+// An empty prefix and a head that adds a baseline: the base holds 0002_t and 0003_u, and the head
+// adds 0001_v below them and 0004_baseline, which covers all three. The fresh order starts from the
+// baseline on a version table that records nothing, and records every row in the baseline's one
+// transaction; the deployed order applies the three files, each in a transaction of its own, and
+// records the baseline. The comparison finds the two databases equal. Its control is the same head
+// with a baseline that creates no v: the comparison finds the schemas differ, naming the table.
 func TestTheApplyOrderTestComparesTheBaselinePathWithTheDeployedPath(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{
@@ -2048,7 +2729,7 @@ func TestTheApplyOrderTestComparesTheBaselinePathWithTheDeployedPath(t *testing.
 				transactions[order] = append(transactions[order], count)
 				return err
 			})
-		requirePairs(t, result, [2]string{"0001_v.up.sql", "0002_t.up.sql"}, [2]string{"0001_v.up.sql", "0003_u.up.sql"})
+		requirePairs(t, result, [2]string{"0001_v.up.sql", "0003_u.up.sql"}, [2]string{"0001_v.up.sql", "0002_t.up.sql"})
 		if fresh := transactions["fresh"]; !slices.Equal(fresh, []int{1}) {
 			t.Errorf("the fresh order's clone records its rows in %v transactions, want the baseline's one", fresh)
 		}
@@ -2118,6 +2799,8 @@ func compareOverABaselineBase(t *testing.T, base map[string]string, hook afterAp
 	return result
 }
 
+// A migration added over a base whose prefix holds a baseline: the seeded database starts from the
+// baseline, both orders move it forward file by file, and the one pair commutes.
 func TestTheApplyOrderTestPassesAMigrationAddedOverABaseThatHoldsABaseline(t *testing.T) {
 	t.Parallel()
 	base, _ := applyOrderBaselineBase(t, false)
@@ -2126,6 +2809,12 @@ func TestTheApplyOrderTestPassesAMigrationAddedOverABaseThatHoldsABaseline(t *te
 	}
 }
 
+// A file a baseline covers, edited after the cut as the edit rule permits, keeps the applied text
+// the baseline pinned in a database the baseline built: the seeded database recorded the version
+// from the baseline's covers line, and the edited file accepts that text, so each clone is held to
+// it rather than to the file's own text, and the comparison passes. The control holds the same
+// clones to each version's own file, the rule before a baseline could build the prefix: it reports
+// version 3 in each clone, with the pinned text and the edited file's.
 func TestTheApplyOrderTestHoldsACoveredRowToItsPinnedText(t *testing.T) {
 	t.Parallel()
 	base, pinned := applyOrderBaselineBase(t, true)
