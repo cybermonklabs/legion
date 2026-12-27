@@ -1231,6 +1231,10 @@
                             }
                           },
                           {
+                            "name": "ENVOY_NO_SESSION_CONSUMER_GRANT",
+                            "value": "true"
+                          },
+                          {
                             "name": "ENVOY_OIDC_ISSUER",
                             "value": "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-dispatch"
                           },
@@ -4841,6 +4845,10 @@
                                 "name": "example-dispatch-listener"
                               }
                             }
+                          },
+                          {
+                            "name": "ENVOY_NO_SESSION_CONSUMER_GRANT",
+                            "value": "true"
                           },
                           {
                             "name": "ENVOY_OIDC_ISSUER",
@@ -13026,6 +13034,10 @@
                                 "name": "example-dispatch-listener"
                               }
                             }
+                          },
+                          {
+                            "name": "ENVOY_NO_SESSION_CONSUMER_GRANT",
+                            "value": "true"
                           },
                           {
                             "name": "ENVOY_OIDC_ISSUER",
