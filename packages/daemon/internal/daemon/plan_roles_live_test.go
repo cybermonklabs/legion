@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type planRolesLive struct {
@@ -127,17 +128,15 @@ func (l *planRolesLive) planRoleRuns(plan string) {
 	l.note("%s walked implementing, step (prober, its spawn spec naming %s and its prompt holding the plan's), and merging with the retro beside the merge, to done", l.key, planProberModel)
 	var out string
 	var err error
-	for deadline := time.Now().Add(stepRecordsWait); ; time.Sleep(time.Second) {
+	if !testwait.Holds(stepRecordsWait, time.Second, func() bool {
 		var code int
 		out, code = l.reads.steps()
 		if code != 0 {
 			t.Fatalf("`dispatch steps --issue %s` exited %d: %s", l.key, code, out)
 		}
-		if err = planRoleLinesHold(l.key, out); err == nil || time.Now().After(deadline) {
-			break
-		}
-	}
-	if err != nil {
+		err = planRoleLinesHold(l.key, out)
+		return err == nil
+	}) {
 		t.Fatalf("`dispatch steps --issue %s` printed\n%s\nand the read does not hold the walk of `implementer prober`: %v", l.key, out, err)
 	}
 	l.note("`dispatch steps --issue %s` as the person, exit 0:", l.key)

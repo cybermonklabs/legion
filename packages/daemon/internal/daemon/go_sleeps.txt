@@ -29,7 +29,6 @@ message_refused_live_test.go 1 pending
 omphome_linux_test.go 2 pending
 owner_steps_live_test.go 1 convertible INFRA-7828: unsettled CI decision pass: Signal the daemon decision pass before checking settlementTold, standingWait and holdsNoSlot instead of using liveSettle as the time for an incorrect wake to appear.
 owner_steps_live_test.go 1 pending
-plan_roles_live_test.go 1 pending
 reconnect_watchdog_test.go 2 convertible INFRA-7828: 4 waits: TestReconnectWatchdogWarnsWhileDisconnectedNotWhileConnected (synctest): reconnectWatchdogWith (workflow.go:3505) reads time.NewTicker, time.Now and time.Since itself and takes no clock.Clock, and the test drives only fakeConnStatus and a syncBuffer log, with no outside I/O.; TestReconnectWatchdogResetsAfterReconnecting (synctest): It is the same time-reading watchdog (no clock seam) over fakeConnStatus, and the connected span only has to outlast warnEvery on whatever clock the ticker uses.; TestReconnectWatchdogResetsAfterReconnecting (synctest): This negative window is decided by the watchdog's own time.Since(disconnectedSince) and ticker, both on the bubble's fake clock under synctest, with nothing outside the process.; TestReconnectWatchdogWarnsOnlyOnceDowntimeReachesWarnEvery (synctest): This negative window is decided by `downtime < warnEvery`, computed from time.Since in reconnectWatchdogWith, which has no clock.Clock, and the test has no I/O.
 rig_smoke_live_test.go 1 pending
 role_holders_real_sessions_live_test.go 15 pending
