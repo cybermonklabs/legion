@@ -219,7 +219,7 @@ func effectiveDepths(depths object) object {
 	result := clone(depths)
 	for _, name := range depths.keys {
 		depth := depths.obj(name)
-		if !depth.has("exhaustive") && !depth.has("faults") {
+		if !depth.has("exhaustive") && !depth.has("faults") && !depth.has("inductive") {
 			continue
 		}
 		depth = clone(depth)
@@ -236,9 +236,26 @@ func effectiveDepths(depths object) object {
 		if depth.has("faults") {
 			depth.put("faults", effectiveFaults(depth))
 		}
+		if depth.has("inductive") {
+			depth.put("inductive", effectiveInductive(depth.obj("inductive")))
+		}
 		result.put(name, depth)
 	}
 	return result
+}
+
+func effectiveInductive(inductive object) object {
+	bounds := clone(inductive)
+	if !bounds.has("timeout") {
+		bounds.put("timeout", DefaultInductiveTimeout)
+	}
+	if !bounds.has("heap") {
+		bounds.put("heap", DefaultInductiveHeap)
+	}
+	if !bounds.has("faults") {
+		bounds.put("faults", true)
+	}
+	return bounds
 }
 
 func effectiveFaults(depth object) object {

@@ -75,7 +75,7 @@ func run(args []string, out io.Writer) int {
 	}
 	seen := make(map[string]bool, len(exceptions))
 	failed := false
-	observe := func(id string, seconds float64, executed bool) error {
+	observe := func(id string, seconds, wait float64, executed bool) error {
 		listedCap, listed := exceptions[id]
 		cap, source := float64(defaultCap), "default"
 		if *runner == "bun" && !strings.HasPrefix(id, `[""`) && *bunDefault < cap {
@@ -88,8 +88,13 @@ func run(args []string, out io.Writer) int {
 			seen[id] = true
 			cap, source = float64(listedCap), *caps
 		}
-		if executed && seconds > cap {
-			fmt.Fprintf(out, "%s: %s took %s s; cap %s s (%s)\n", *target, id, strconv.FormatFloat(seconds, 'f', -1, 64), strconv.FormatFloat(cap, 'f', -1, 64), source)
+		if own := seconds - wait; executed && own > cap {
+			took := strconv.FormatFloat(seconds, 'f', -1, 64) + " s"
+			if wait > 0 {
+				took += ", " + strconv.FormatFloat(wait, 'f', -1, 64) + " s of it waiting for a slot other tests share, " +
+					strconv.FormatFloat(own, 'f', -1, 64) + " s of its own"
+			}
+			fmt.Fprintf(out, "%s: %s took %s; cap %s s (%s)\n", *target, id, took, strconv.FormatFloat(cap, 'f', -1, 64), source)
 			failed = true
 		}
 		return nil
@@ -125,7 +130,7 @@ func run(args []string, out io.Writer) int {
 	return 0
 }
 
-type observation func(id string, seconds float64, executed bool) error
+type observation func(id string, seconds, wait float64, executed bool) error
 
 func repoPath(file string) bool {
 	return file != "" && file != "." && file != ".." && !strings.HasPrefix(file, "../") && !path.IsAbs(file) && !strings.ContainsAny(file, "\\\x00") && path.Clean(file) == file
@@ -206,6 +211,7 @@ func readGo(r io.Reader, observe observation) error {
 			Case           *string  `json:"case"`
 			Status         *string  `json:"status"`
 			Seconds        *float64 `json:"seconds"`
+			Wait           *float64 `json:"wait"`
 			Complete       *bool    `json:"complete"`
 			OutsideSeconds *float64 `json:"outside_seconds"`
 		}
@@ -216,12 +222,12 @@ func readGo(r io.Reader, observe observation) error {
 			return malformed
 		}
 		if row.Complete != nil {
-			if !*row.Complete || row.Case != nil || row.Status != nil || row.Seconds != nil ||
+			if !*row.Complete || row.Case != nil || row.Status != nil || row.Seconds != nil || row.Wait != nil ||
 				row.OutsideSeconds == nil || !durationOK(*row.OutsideSeconds) {
 				return malformed
 			}
 			complete = true
-			if err := observe(`[""]`, *row.OutsideSeconds, true); err != nil {
+			if err := observe(`[""]`, *row.OutsideSeconds, 0, true); err != nil {
 				return err
 			}
 			continue
@@ -235,7 +241,14 @@ func readGo(r io.Reader, observe observation) error {
 		default:
 			return malformed
 		}
-		if err := observe(`["`+*row.Case+`"]`, *row.Seconds, true); err != nil {
+		wait := 0.0
+		if row.Wait != nil {
+			wait = *row.Wait
+			if !durationOK(wait) || wait > *row.Seconds {
+				return fmt.Errorf("line %d: %s waited %s s for a slot in %s s", n, *row.Case, strconv.FormatFloat(wait, 'f', -1, 64), strconv.FormatFloat(*row.Seconds, 'f', -1, 64))
+			}
+		}
+		if err := observe(`["`+*row.Case+`"]`, *row.Seconds, wait, true); err != nil {
 			return err
 		}
 	}
@@ -383,7 +396,7 @@ func readBun(r io.Reader, directory string, clocks map[string]bunFileClock, obse
 			parts = append(parts, *row.Name)
 			cases++
 			*ran = *ran || row.Skipped == nil
-			if err := observe(caseID(parts), seconds, row.Skipped == nil || seconds != 0); err != nil {
+			if err := observe(caseID(parts), seconds, 0, row.Skipped == nil || seconds != 0); err != nil {
 				return err
 			}
 		}
@@ -424,7 +437,7 @@ func readBun(r io.Reader, directory string, clocks map[string]bunFileClock, obse
 			return fmt.Errorf("Bun charges %g s exceed the file time %s s for %q", accounted, suite.Time, file)
 		}
 		outside := wall - accounted
-		if err := observe(caseID([]string{"", file}), outside, true); err != nil {
+		if err := observe(caseID([]string{"", file}), outside, 0, true); err != nil {
 			return err
 		}
 	}
@@ -445,7 +458,7 @@ func readBun(r io.Reader, directory string, clocks map[string]bunFileClock, obse
 			return fmt.Errorf("Bun charges without a suite for %q", file)
 		}
 		outside := max(0, float64(clock.milliseconds)/1000-float64(clock.reportWrite)/1e9)
-		if err := observe(caseID([]string{"", file}), outside, true); err != nil {
+		if err := observe(caseID([]string{"", file}), outside, 0, true); err != nil {
 			return err
 		}
 	}

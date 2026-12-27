@@ -1,0 +1,11 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "slotwait",
+    srcs = ["slot.go"],
+    importpath = "github.com/sjawhar/envoy/testwait/slotwait",
+    visibility = [
+        "//bazel/go/testdata/wrapped:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+    ],
+)
