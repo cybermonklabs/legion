@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -112,5 +114,57 @@ func TestAnAgentsListWhoseListenerTimedOutIsStillLogged503(t *testing.T) {
 	}
 	if line, status := agentsListLine(t, logged, stayed); status != http.StatusServiceUnavailable {
 		t.Errorf("the access-log line of a live client whose listener did not answer reads status=%d, want 503: the listener's silence is a server fault\n%s", status, line)
+	}
+}
+
+// A client that resets its connection before the answer's last flush is logged 499 through the
+// caller's writer, which wraps the access log on every route: the flush's error passes up through
+// it. The answer is one byte past what net/http holds back, so only that last flush meets the
+// closed connection.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
+func TestAnAnswerWhoseClientLeftBeforeItsLastFlushIsLoggedClosed(t *testing.T) {
+	logged := captureLog(t)
+	const path, heldBack = "/test/last-flush", 2048
+	reading, ended := make(chan struct{}, 1), make(chan struct{}, 1)
+	served := NameCaller(accesslog.HandlerFunc(path, func(w http.ResponseWriter, r *http.Request) {
+		reading <- struct{}{}
+		<-r.Context().Done()
+		if _, err := w.Write(make([]byte, heldBack+1)); err != nil {
+			t.Errorf("write the answer: %v, want the connection's end met by the last flush alone", err)
+		}
+	}, nil))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() { ended <- struct{}{} }()
+		served(w, r)
+	}))
+	defer server.Close()
+
+	connection, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, ok := connection.(*net.TCPConn)
+	if !ok {
+		t.Fatalf("the client's connection is a %T, want a TCP connection it can reset", connection)
+	}
+	if _, err := fmt.Fprintf(client, "GET %s HTTP/1.1\r\nHost: example.com\r\n\r\n", path); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the handler to read the request", reading)
+	if err := client.SetLinger(0); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the answer to end", ended)
+
+	line := oneRouteLine(t, logged, http.MethodGet, path)
+	if status, ok := accesslogtest.Status(line); !ok || status != accesslog.StatusClientClosed || strings.Contains(line, " aborted=") {
+		t.Errorf("the access-log line reads %q, want status=%d and no aborted", line, accesslog.StatusClientClosed)
+	}
+	if faults := accesslogtest.FaultLines(logged.String()); len(faults) > 0 {
+		t.Errorf("a client's leaving wrote %d access-log lines of a 5xx, want none:\n%s", len(faults), strings.Join(faults, "\n"))
 	}
 }

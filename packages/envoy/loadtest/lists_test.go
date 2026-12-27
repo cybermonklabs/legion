@@ -118,7 +118,7 @@ func TestATokenRouteSendsItsPersonsToken(t *testing.T) {
 	mix := mustMix(t, "1 cli token GET /api/v1/whoami\n1 browser person GET /api/v1/me/state\n1 pod agent GET /api/v2/me\n")
 	tokens := personTokens{}
 	for n := range routePeople {
-		tokens[listseed.Login(n)] = "dsp_token_of_" + listseed.Login(n)
+		tokens[routePerson(n)] = "dsp_token_of_" + routePerson(n)
 	}
 	path := filepath.Join(t.TempDir(), tokensFileName)
 	if err := writeTokens(path, tokens); err != nil {
@@ -180,12 +180,11 @@ func TestATokenRouteSendsItsPersonsToken(t *testing.T) {
 			t.Fatalf("an agent's route was sent with %q, want the shared bearer", h)
 		}
 	}
-	usesToken := func(rt route) bool { return rt.Identity == identityToken }
-	if !routesAny(usesToken, mix) || routesAny(usesToken, mustMix(t, "1 pod agent GET /api/v2/me\n")) {
-		t.Fatal("routesAny does not tell a mix with a token route from one without")
+	if !routesUse(identityToken, mix) || routesUse(identityToken, mustMix(t, "1 pod agent GET /api/v2/me\n")) {
+		t.Fatal("routesUse does not tell a mix with a token route from one without")
 	}
 
-	delete(tokens, listseed.Login(3))
+	delete(tokens, routePerson(3))
 	if err := writeTokens(path, tokens); err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +213,7 @@ func TestTheListSeedWritesTheSizesItIsAsked(t *testing.T) {
 	t.Parallel()
 	got := listSeedSizes()
 	if got.Sessions != 22890 || got.IssueComments != 10000 || got.IssueEvents != 10000 || got.DocumentComments != 10000 ||
-		len(got.People) != 7 || got.People[0].Threads != 10000 || got.People[0].IssueMarks != 10000 ||
+		len(got.People) != routePeople || got.People[0].Threads != 10000 || got.People[0].IssueMarks != 10000 ||
 		got.People[1].Threads != 10000 || got.People[1].ThreadSessions != 10000 {
 		t.Fatalf("the stack's list seed sizes are %+v, want c-limits': 22,890 sessions; 10,000 comments and 10,000 events on the big issue and 10,000 comments on the big document; "+
 			"7 people, person-0 with 10,000 issue marks and 10,000 threads, person-1 with 10,000 threads to 10,000 sessions", got)

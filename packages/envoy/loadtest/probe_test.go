@@ -11,8 +11,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed"
 )
 
 type probeStandIn struct {
@@ -111,7 +109,7 @@ func probeWith(t *testing.T, refuse, noRow string, known personTokens) (*probeSt
 	t.Helper()
 	tokens := personTokens{}
 	for n := range routePeople {
-		tokens[listseed.Login(n)] = "dsp_" + strconv.Itoa(n)
+		tokens[routePerson(n)] = "dsp_" + strconv.Itoa(n)
 	}
 	if known == nil {
 		known = tokens

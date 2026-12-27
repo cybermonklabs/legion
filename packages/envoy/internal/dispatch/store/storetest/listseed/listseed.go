@@ -1,5 +1,5 @@
-// Package listseed writes the corpus Dispatch's list pages are measured on (dispatch://INFRA-7293):
-// a roster of sessions with their events and asks, people with marks of every kind
+// Package listseed writes the corpus Dispatch's list pages are measured on (dispatch://INFRA-7293,
+// plan task 1): a roster of sessions with their events and asks, people with marks of every kind
 // and direct threads to sessions, an issue with many comments and events, and a document with many
 // comments. The api package's page tests (list_pages_test.go) seed one template with TestSizes and
 // clone it for each test, and the load test's seed of the stack (`loadgen seed-lists`) calls the
@@ -7,10 +7,11 @@
 //
 // It writes by SQL alone, in the shapes the server's own writers write those rows, and through no
 // Go writer of the server, so every value a trigger keeps from these rows is the value the trigger
-// kept, as on a deployment. The roster row is written with the very statement the server stores a
-// listener answer with (storeRouteRosterQuery). It imports nothing of the server but the session
-// type that row holds, so a copy of it builds in a tree older than the kept values, such as the
-// base a negative control runs on.
+// kept, as on a deployment. The one exception is a document's version: the module reads and writes
+// a version's text only through internal/dispatch/versions, so the seed writes each version, with
+// its form row, by that package's insert (versions.Insert), and seeds only a database that has the
+// version form's migrations. The roster row is written with the very statement the server stores
+// a listener answer with (storeRouteRosterQuery).
 //
 // It writes many rows through set-based inserts (insert ... select from generate_series), which
 // run each table's row triggers as a deployment's writes run them, and it vacuums nothing: a
@@ -21,17 +22,19 @@ package listseed
 import (
 	"context"
 	"crypto/md5"
-	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -91,7 +94,7 @@ type Sizes struct {
 	People           []Person
 }
 
-// TestSizes are the sizes the api package's page tests seed: 22,890 sessions;
+// TestSizes are the sizes the api package's page tests seed (plan task 1): 22,890 sessions;
 // person-0 with 10,000 issue marks and 1,000 of each other stored kind, and 10,000 threads to 10
 // sessions; person-1 with 10,000 threads to 10,000 sessions; person-2 with 10 threads to the same
 // 10 sessions as person-0; four more people with a little of everything; an issue with 10,000
@@ -158,7 +161,9 @@ const idPrefix = "listseed/"
 // ID is the id the seed gives row n of kind: md5("listseed/<kind>/<n>") read as a uuid, which is
 // what the statements below write as md5('listseed/' || kind || '/' || n)::uuid.
 func ID(kind string, n int) string {
-	return uuid.UUID(md5.Sum([]byte(idPrefix + kind + "/" + strconv.Itoa(n)))).String()
+	sum := md5.Sum([]byte(idPrefix + kind + "/" + strconv.Itoa(n)))
+	h := hex.EncodeToString(sum[:])
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
 }
 
 func rootComment(n int) bool { return n%10 != 5 && n%25 != 0 }
@@ -202,7 +207,7 @@ func Seed(ctx context.Context, db DB, sizes Sizes) (Corpus, error) {
 	}
 	db = unboundedWrites{db}
 	var now time.Time
-	if err := db.QueryRow(ctx, databaseClockStatement).Scan(&now); err != nil {
+	if err := db.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
 		return Corpus{}, fmt.Errorf("listseed: read the database's clock: %w", err)
 	}
 	corpus := Corpus{
@@ -244,15 +249,17 @@ func Seed(ctx context.Context, db DB, sizes Sizes) (Corpus, error) {
 
 	threadAsker := sessionIDs[1%len(sessionIDs)]
 	asks := append(append([]string(nil), corpus.Asks...), corpus.IssueAsk, corpus.DocumentAsk)
-	steps := []struct {
-		what      string
-		statement string
-		arguments []any
-	}{
+	versionSteps, err := documentVersionSteps([]documentName{
+		{corpus.AnchorDocument, anchorsDocument}, {corpus.BigDocument, bigDocument}, {ID("document", 2), asksDocument},
+	})
+	if err != nil {
+		return Corpus{}, err
+	}
+	steps := slices.Concat([]seedStep{
 		{"the projects", projectsStatement, []any{markIssues}},
 		{"the issues", issuesStatement, []any{Epoch, markIssues}},
 		{"the documents", documentsStatement, []any{corpus.AnchorDocument, corpus.BigDocument, ID("document", 2), Epoch, markDocuments}},
-		{"the documents' versions", documentVersionsStatement, []any{corpus.AnchorDocument, corpus.BigDocument, ID("document", 2), Epoch}},
+	}, versionSteps, []seedStep{
 		{"the asks", asksStatement, []any{sessionIDs, sizes.Asks, Epoch, corpus.AskDocuments}},
 		{"the asks the comment threads are in", threadAsksStatement, []any{corpus.IssueAsk, corpus.DocumentAsk, threadAsker, Epoch, corpus.BigDocument}},
 		{"the asks' ask.opened events", askOpenedEventsStatement, []any{asks}},
@@ -262,7 +269,7 @@ func Seed(ctx context.Context, db DB, sizes Sizes) (Corpus, error) {
 		{"the issue's events", issueEventsStatement, []any{sessionIDs, Epoch, sizes.IssueEvents}},
 		{"the sessions' events", sessionEventsStatement, []any{sessionIDs, Epoch, sizes.SessionEvents}},
 		{"the owners' event counters", settleCountersStatement, nil},
-	}
+	})
 	for _, step := range steps {
 		if _, err := db.Exec(ctx, step.statement, step.arguments...); err != nil {
 			return Corpus{}, fmt.Errorf("listseed: write %s: %w", step.what, err)
@@ -303,7 +310,7 @@ func (w unboundedWrites) Exec(ctx context.Context, sql string, arguments ...any)
 
 func unbounded(ctx context.Context, db DB, write func(pgx.Tx) error) error {
 	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, disableStatementTimeoutStatement); err != nil {
+		if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
 			return fmt.Errorf("turn the statement_timeout off: %w", err)
 		}
 		return write(tx)
@@ -405,89 +412,284 @@ func seedPerson(ctx context.Context, db DB, index int, person Person, sessionIDs
 	return written, nil
 }
 
-//go:embed database_clock.sql
-var databaseClockStatement string
+const projectsStatement = `
+	insert into projects (key, name, default_assignee, next_number)
+	values ('` + ListsProject + `', 'Lists', '` + Author + `', 4),
+	       ('` + SecondProject + `', 'Lists two', '` + Author + `', $1::int + 3)`
 
-//go:embed disable_statement_timeout.sql
-var disableStatementTimeoutStatement string
+const issuesStatement = `
+	insert into issues (key, project_key, number, title, status, created_by, created_at, updated_at, closed_at, rank)
+	select project || '-' || number, project, number, title, status,
+	       '{"kind":"user","id":"` + Author + `"}'::jsonb, $1::timestamptz, $1::timestamptz,
+	       case when status = 'done' then $1::timestamptz + interval '1 day' end,
+	       'r' || lpad(number::text, 6, '0')
+	from (values ('` + ListsProject + `', 1, 'The issue with many comments', 'todo'),
+	             ('` + ListsProject + `', 2, 'An open issue with asks', 'todo'),
+	             ('` + ListsProject + `', 3, 'A closed issue with asks', 'done'),
+	             ('` + SecondProject + `', 1, 'Another open issue with asks', 'todo'),
+	             ('` + SecondProject + `', 2, 'Another closed issue with asks', 'done')) fixed (project, number, title, status)
+	union all
+	select '` + SecondProject + `-' || (n + 2), '` + SecondProject + `', n + 2, 'Marked issue ' || n, 'triage',
+	       '{"kind":"user","id":"` + Author + `"}'::jsonb, $1::timestamptz + n * interval '1 second', $1::timestamptz + n * interval '1 second',
+	       null, 'r' || lpad((n + 2)::text, 6, '0')
+	from generate_series(1, $2::int) n`
 
-//go:embed projects.sql
-var projectsStatement string
+const (
+	anchorsDocument = "anchors.md"
+	bigDocument     = "big-document.md"
+	asksDocument    = "asks.md"
+)
 
-//go:embed issues.sql
-var issuesStatement string
+const documentsStatement = `
+	insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by, created_at)
+	values ($1::uuid, '` + BigIssue + `', '` + ListsProject + `', 'anchors', '` + anchorsDocument + `', 'doc', '{"kind":"user","id":"` + Author + `"}'::jsonb, $4::timestamptz),
+	       ($2::uuid, null, '` + ListsProject + `', 'big-document', '` + bigDocument + `', 'doc', '{"kind":"user","id":"` + Author + `"}'::jsonb, $4::timestamptz),
+	       ($3::uuid, null, '` + SecondProject + `', 'asks', '` + asksDocument + `', 'doc', '{"kind":"user","id":"` + Author + `"}'::jsonb, $4::timestamptz)
+	union all
+	select md5('` + idPrefix + `mark-document/' || n)::uuid, null, '` + SecondProject + `', 'mark-' || n, 'mark-' || n || '.md', 'doc',
+	       '{"kind":"user","id":"` + Author + `"}'::jsonb, $4::timestamptz + n * interval '1 second'
+	from generate_series(1, $5::int) n`
 
-//go:embed documents.sql
-var documentsStatement string
+type documentName struct{ id, name string }
 
-//go:embed document_versions.sql
-var documentVersionsStatement string
+type seedStep struct {
+	what      string
+	statement string
+	arguments []any
+}
 
-//go:embed asks.sql
-var asksStatement string
+func documentVersionSteps(documents []documentName) ([]seedStep, error) {
+	steps := make([]seedStep, 0, len(documents))
+	for _, document := range documents {
+		markdown := "# " + document.name
+		tree, err := pmdoc.ParseRendering(markdown)
+		if err != nil {
+			return nil, fmt.Errorf("listseed: parse the text of %s's version: %w", document.name, err)
+		}
+		statement, arguments, err := versions.Insert(versions.InsertParams{
+			Columns:       "artifact_id, number, authors, created_at",
+			Values:        `$1::uuid, 1, '[{"kind":"user","id":"` + Author + `"}]'::jsonb, $2::timestamptz`,
+			Args:          []any{document.id, Epoch},
+			Markdown:      markdown,
+			SchemaVersion: pmdoc.DocumentSince(tree),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("listseed: the insert of %s's version: %w", document.name, err)
+		}
+		steps = append(steps, seedStep{"the version of " + document.name, statement, arguments})
+	}
+	return steps, nil
+}
 
-//go:embed thread_asks.sql
-var threadAsksStatement string
+const asksStatement = `
+	insert into asks (id, issue_key, artifact_id, author, question, state, answer, resolution, created_at)
+	select md5('` + idPrefix + `ask/' || k)::uuid,
+	       case k % 5 when 0 then '` + ListsProject + `-2' when 1 then '` + SecondProject + `-1'
+	                  when 2 then '` + ListsProject + `-3' when 3 then '` + SecondProject + `-2' end,
+	       case when k % 5 = 4 then (($4::text[])[(k / 5) % 2 + 1])::uuid end,
+	       case when k % 10 = 9 then '{"kind":"user","id":"` + AskingPerson + `"}'::jsonb
+	            else jsonb_build_object('kind', 'session', 'id', ($1::text[])[((k / 2) * 11 + 1) % cardinality($1::text[]) + 1]) end,
+	       'Question ' || k,
+	       case (k / 5) % 4 when 0 then 'open' when 1 then 'answered' else 'resolved' end,
+	       case when (k / 5) % 4 = 1 then jsonb_build_object('user', '` + Answerer + `', 'selected', '[]'::jsonb,
+	            'text', 'Yes.', 'at', $3::timestamptz + k * interval '1 minute' + interval '1 hour') end,
+	       case (k / 5) % 4
+	            when 2 then jsonb_build_object('kind', 'resolved', 'reason', 'Settled.',
+	                 'actor', '{"kind":"user","id":"` + Answerer + `"}'::jsonb, 'at', $3::timestamptz + k * interval '1 minute' + interval '1 hour')
+	            when 3 then jsonb_build_object('kind', 'withdrawn', 'reason', '',
+	                 'actor', '{"kind":"user","id":"` + Author + `"}'::jsonb, 'at', $3::timestamptz + k * interval '1 minute' + interval '1 hour') end,
+	       $3::timestamptz + k * interval '1 minute'
+	from generate_series(0, $2::int - 1) k`
 
-//go:embed ask_opened_events.sql
-var askOpenedEventsStatement string
+const threadAsksStatement = `
+	insert into asks (id, issue_key, artifact_id, author, question, created_at)
+	values ($1::uuid, '` + BigIssue + `', null, jsonb_build_object('kind', 'session', 'id', $3::text), 'Which way for the issue?', $4::timestamptz),
+	       ($2::uuid, null, $5::uuid, jsonb_build_object('kind', 'session', 'id', $3::text),
+	        'Which way for the document?', $4::timestamptz)`
 
-//go:embed ask_opened_identity.sql
-var askOpenedIdentityStatement string
+const askOpenedEventsStatement = `
+	insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, published_at, created_at)
+	select a.issue_key, a.artifact_id,
+	       row_number() over (partition by a.issue_key, a.artifact_id order by a.created_at, a.id),
+	       'ask.opened', a.author,
+	       jsonb_build_object(
+	           'id', a.id::text, 'issue_key', a.issue_key, 'artifact_id', a.artifact_id::text,
+	           'block_id', a.block_id, 'author', a.author, 'kind', a.kind, 'question', a.question,
+	           'options', a.options, 'multiple', a.multiple, 'urgency', a.urgency, 'anchor', a.anchor,
+	           'state', 'open', 'answer', null,
+	           'created_at', to_char(a.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS')
+	                         || rtrim(rtrim(to_char(a.created_at at time zone 'UTC', '.US'), '0'), '.') || 'Z',
+	           'edited_at', null, 'asked_of', null, 'asked_of_by', null, 'asked_of_at', null,
+	           'thread_logins', (select coalesce(array_agg(t.login order by t.login), '{}')
+	                             from user_threads t where t.thread_id = a.id)),
+	       false, a.created_at, a.created_at
+	from asks a
+	where a.id = any($1::uuid[])
+	order by a.created_at, a.id`
 
-//go:embed issue_comments.sql
-var issueCommentsStatement string
+const askOpenedIdentityStatement = `
+	update events set payload = jsonb_set(payload, '{opened_event_id}', to_jsonb(id))
+	where type = 'ask.opened' and payload->>'id' = any($1::text[]) and not payload ? 'opened_event_id'`
 
-//go:embed document_comments.sql
-var documentCommentsStatement string
+const (
+	issueCommentsStatement = `
+	with seeded_comments as (
+	insert into comments (id, issue_key, author, body, anchor, reply_to, ask_id, replies_to_block, replies_to_quote, replies_to_occurrence, created_at, deleted_at, deleted_by)
+	select md5('` + idPrefix + `issue-comment/' || n)::uuid, '` + BigIssue + `',` + commentAuthor + `,
+	       'Comment ' || n || ' on the issue.',
+	       case when n % 25 <> 0 and n % 4 <> 0 and n % 10 <> 5 then jsonb_build_object('artifact_id', $2::text, 'quote', 'line ' || n) end,
+	       case when n in (5005, 5015) then md5('` + idPrefix + `issue-comment/1')::uuid
+	            when n % 10 = 5 then md5('` + idPrefix + `issue-comment/' || (n - 1))::uuid end,
+	       case when n % 25 = 0 then $3::uuid end,
+	       case when n = 5015 then 'comment/' || md5('` + idPrefix + `issue-comment/1')::uuid::text || '#b1' end,
+	       case when n = 5015 then 'Comment 1 on the issue.' end,
+	       case when n = 5015 then 0 end,` + commentTimes + `
+	from generate_series(1, $5::int) n
+	returning id, body
+	)
+	insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, created_at, made_at, changed_revision, changed_at)
+	select c.id, 'b1', 'comment/' || c.id::text || '#b1', 0, 'paragraph', encode(sha256(convert_to(c.body, 'UTF8')), 'hex'),
+	       c.body, $4::timestamptz, $4::timestamptz, 1, $4::timestamptz
+	from seeded_comments c where c.id = $6::uuid`
+	documentCommentsStatement = `
+	with seeded_comments as (
+	insert into comments (id, artifact_id, author, body, reply_to, ask_id, replies_to_block, replies_to_quote, replies_to_occurrence, created_at, deleted_at, deleted_by)
+	select md5('` + idPrefix + `document-comment/' || n)::uuid, $2::uuid,` + commentAuthor + `,
+	       'Comment ' || n || ' on the document.',
+	       case when n = 5005 then md5('` + idPrefix + `document-comment/1')::uuid
+	            when n % 10 = 5 then md5('` + idPrefix + `document-comment/' || (n - 1))::uuid end,
+	       case when n % 25 = 0 then $3::uuid end,
+	       case when n = 5005 then 'comment/' || md5('` + idPrefix + `document-comment/1')::uuid::text || '#b1' end,
+	       case when n = 5005 then 'Comment 1 on the document.' end,
+	       case when n = 5005 then 0 end,` + commentTimes + `
+	from generate_series(1, $5::int) n
+	returning id, body
+	)
+	insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, created_at, made_at, changed_revision, changed_at)
+	select c.id, 'b1', 'comment/' || c.id::text || '#b1', 0, 'paragraph', encode(sha256(convert_to(c.body, 'UTF8')), 'hex'),
+	       c.body, $4::timestamptz, $4::timestamptz, 1, $4::timestamptz
+	from seeded_comments c where c.id = $6::uuid`
+	commentAuthor = `
+	       case when n % 3 = 0 then jsonb_build_object('kind', 'session', 'id', ($1::text[])[n % cardinality($1::text[]) + 1])
+	            else '{"kind":"user","id":"` + Author + `"}'::jsonb end`
+	commentTimes = `
+	       $4::timestamptz + (n - case when n % 50 = 2 then 1 else 0 end) * interval '1 second',
+	       case when n % 20 = 7 then $4::timestamptz + n * interval '1 second' + interval '1 hour' end,
+	       case when n % 20 = 7 then '{"kind":"user","id":"` + Author + `"}'::jsonb end`
+)
 
-//go:embed issue_events.sql
-var issueEventsStatement string
+const eventTypes = `array['child.added', 'child.status', 'comment.resolved', 'message.accepted', 'artifact.version.created']`
 
-//go:embed session_events.sql
-var sessionEventsStatement string
+const issueEventsStatement = `
+	insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at)
+	select '` + BigIssue + `', earlier.top + s, (` + eventTypes + `)[(s - 1) % 5 + 1],
+	       case when (s - 1) % 5 < 3 then jsonb_build_object('kind', 'session', 'id', ($1::text[])[s % cardinality($1::text[]) + 1])
+	            else '{"kind":"user","id":"` + Author + `"}'::jsonb end,
+	       '{"seeded":true}', false, $2::timestamptz + s * interval '1 second', $2::timestamptz + s * interval '1 second'
+	from (select coalesce(max(seq), 0) as top from events where issue_key = '` + BigIssue + `') earlier,
+	     generate_series(1, $3::int) s`
 
-//go:embed settle_counters.sql
-var settleCountersStatement string
+const sessionEventsStatement = `
+	insert into events (project_key, seq, type, actor, payload, notify, published_at, created_at)
+	select '` + SecondProject + `', j + 1, (` + eventTypes + `)[j % 3 + 1],
+	       jsonb_build_object('kind', 'session', 'id', ($1::text[])[(j * 3) % cardinality($1::text[]) + 1]),
+	       '{"seeded":true}', false,
+	       $2::timestamptz + ((j::bigint * 7919) % 2592000) * interval '1 second',
+	       $2::timestamptz + ((j::bigint * 7919) % 2592000) * interval '1 second'
+	from generate_series(0, $3::int - 1) j`
 
-//go:embed roots.sql
-var rootsStatement string
+const settleCountersStatement = `
+	with issue_top as (
+		update issues i set last_seq = e.seq, last_event_at = e.created_at, last_event_at_seq = e.seq
+		from (select distinct on (issue_key) issue_key, seq, created_at from events
+		      where issue_key in (select key from issues where project_key in ` + seedProjects + `)
+		      order by issue_key, seq desc) e
+		where e.issue_key = i.key
+		returning 1
+	), artifact_top as (
+		update artifacts a set last_seq = e.top
+		from (select artifact_id, max(seq) as top from events
+		      where artifact_id in (select id from artifacts where project_key in ` + seedProjects + `)
+		      group by artifact_id) e
+		where e.artifact_id = a.id
+		returning 1
+	)
+	update projects p set last_seq = e.top
+	from (select project_key, max(seq) as top from events where project_key in ` + seedProjects + ` group by project_key) e
+	where e.project_key = p.key`
 
-//go:embed answers.sql
-var answersStatement string
+const seedProjects = `('` + ListsProject + `', '` + SecondProject + `')`
 
-//go:embed answers_again.sql
-var answersAgainStatement string
-
-//go:embed own_replies.sql
-var ownRepliesStatement string
-
-//go:embed read_marks.sql
-var readMarksStatement string
-
-//go:embed clears.sql
-var clearsStatement string
-
-//go:embed pins.sql
-var pinsStatement string
-
-//go:embed replies_read.sql
-var repliesReadStatement string
-
-//go:embed message_marks.sql
-var messageMarksStatement string
-
-//go:embed issue_marks.sql
-var issueMarksStatement string
-
-//go:embed document_marks.sql
-var documentMarksStatement string
-
-//go:embed thread_marks.sql
-var threadMarksStatement string
-
-//go:embed ask_marks.sql
-var askMarksStatement string
+const (
+	rootsStatement = `
+	insert into messages (id, author, body, target, created_at)
+	select md5($1::text || 'root/' || i)::uuid, jsonb_build_object('kind', 'user', 'id', $2::text), 'Question ' || i,
+	       'session:' || ($3::text[])[i % cardinality($3::text[]) + 1], $5::timestamptz + i * interval '2 minutes'
+	from generate_series(0, $4::int - 1) i`
+	answersStatement = `
+	insert into messages (id, author, body, target, in_reply_to, created_at)
+	select md5($1::text || 'answer/' || i)::uuid, jsonb_build_object('kind', 'session', 'id', ($2::text[])[i % cardinality($2::text[]) + 1]),
+	       'Answer ' || i, 'session:' || ($2::text[])[i % cardinality($2::text[]) + 1], md5($1::text || 'root/' || i)::uuid,
+	       $4::timestamptz + i * interval '2 minutes' + interval '1 minute'
+	from generate_series(0, $3::int - 1) i`
+	answersAgainStatement = `
+	insert into messages (id, author, body, target, in_reply_to, created_at)
+	select md5($1::text || 'answer-again/' || i)::uuid, jsonb_build_object('kind', 'session', 'id', ($2::text[])[i % cardinality($2::text[]) + 1]),
+	       'More on ' || i, 'session:' || ($2::text[])[i % cardinality($2::text[]) + 1], md5($1::text || 'answer/' || i)::uuid,
+	       $4::timestamptz + i * interval '2 minutes' + interval '2 minutes'
+	from generate_series(0, $3::int - 1) i where i % 2 = 0`
+	ownRepliesStatement = `
+	insert into messages (id, author, body, target, in_reply_to, created_at)
+	select md5($1::text || 'own-reply/' || i)::uuid, jsonb_build_object('kind', 'user', 'id', $2::text), 'And ' || i,
+	       'session:' || ($3::text[])[i % cardinality($3::text[]) + 1], md5($1::text || 'root/' || i)::uuid,
+	       $5::timestamptz + i * interval '2 minutes' + interval '90 seconds'
+	from generate_series(0, $4::int - 1) i where i % 3 = 0`
+	readMarksStatement = `
+	insert into user_agent_read (login, session_id, read_through)
+	select $1::text, ($2::text[])[k + 1],
+	       $4::timestamptz + (k + ((($3::int - k + n - 1) / n) / 2) * n) * interval '2 minutes' + interval '30 seconds'
+	from (select cardinality($2::text[]) as n) sessions, generate_series(0, least(n, $3::int) - 1) k
+	where k % 3 = 0`
+	clearsStatement = `
+	insert into user_agent_state (login, session_id, cleared_before)
+	select $1::text, ($2::text[])[k + 1],
+	       $4::timestamptz + (k + ((($3::int - k + n - 1) / n) / 3) * n) * interval '2 minutes' + interval '30 seconds'
+	from (select cardinality($2::text[]) as n) sessions, generate_series(0, least(n, $3::int) - 1) k
+	where k % 5 = 0`
+	pinsStatement = `
+	insert into user_agent_pin (login, session_id, pinned_at)
+	select $1::text, ($2::text[])[k + 1], $3::timestamptz + k * interval '1 minute'
+	from generate_series(0, cardinality($2::text[]) - 1) k
+	where k % 4 = 0`
+	repliesReadStatement = `
+	insert into user_agent_reply_read (login, session_id, reply_id)
+	select $2::text, ($3::text[])[i % cardinality($3::text[]) + 1], md5($1::text || 'answer/' || i)::uuid
+	from generate_series(0, $4::int - 1) i
+	where i % 7 = 3 and i + cardinality($3::text[]) < $4::int`
+	messageMarksStatement = `
+	insert into user_agent_thread_dismissed (login, message_id, dismissed_at)
+	select $2::text, md5($1::text || 'root/' || i)::uuid, $4::timestamptz + i * interval '2 minutes' + interval '10 minutes'
+	from generate_series(0, $3::int - 1) i`
+	issueMarksStatement = `
+	insert into user_issue_state (login, issue_key, pinned, last_read_seq, dismissed, seq)
+	select $1::text, '` + SecondProject + `-' || (n + 2), n % 10 = 0, n % 5,
+	       case when n % 7 = 0 then '["b-1"]' else '[]' end::jsonb, n
+	from generate_series(1, $2::int) n`
+	documentMarksStatement = `
+	insert into user_document_reads (login, artifact_id, version, read_at)
+	select $1::text, md5('` + idPrefix + `mark-document/' || n)::uuid, 1, $3::timestamptz + n * interval '1 minute'
+	from generate_series(1, $2::int) n`
+	threadMarksStatement = `
+	insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through, dismissed_at)
+	select $1::text, md5('` + idPrefix + `issue-comment/' || n)::uuid, 'comment', '` + ListsProject + `', '` + BigIssue + `',
+	       $4::timestamptz + n * interval '1 second' + interval '1 minute',
+	       case when n % 9 = 0 then $4::timestamptz + n * interval '1 second' + interval '1 hour' end
+	from (select n from generate_series(1, $2::int) n where n % 10 <> 5 and n % 25 <> 0 order by n limit $3::int) roots`
+	askMarksStatement = `
+	insert into user_ask_snooze (login, ask_id, snoozed_until)
+	select $1::text, md5('` + idPrefix + `ask/' || k)::uuid, $3::timestamptz + interval '40 days' + k * interval '1 minute'
+	from generate_series(0, $2::int - 1) k`
+)
 
 // StoreRosterStatement is the statement the server stores a listener answer with
 // (storeRouteRosterQuery, internal/dispatch/api/issue_route_status.go), word for word, so the

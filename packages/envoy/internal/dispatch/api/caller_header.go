@@ -151,9 +151,13 @@ func (w *callerWriter) ReadFrom(body io.Reader) (int64, error) {
 	return io.Copy(w.ResponseWriter, body)
 }
 
-func (w *callerWriter) Flush() {
+func (w *callerWriter) FlushError() error {
 	w.name(http.StatusOK)
-	_ = http.NewResponseController(w.ResponseWriter).Flush()
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func (w *callerWriter) Flush() {
+	_ = w.FlushError()
 }
 
 // Hijack serves a socket's upgrade. The upgrader (gorilla/websocket, which the live socket and the

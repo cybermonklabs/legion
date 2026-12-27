@@ -64,11 +64,8 @@ func runSeedLists(args []string) error {
 	fmt.Printf("seed-lists: %d roster sessions, %d asks, %s with %d comments and %d events, document %s with %d comments, %d people (person-0 to person-%d)\n",
 		len(corpus.Sessions), len(corpus.Asks)+2, listseed.BigIssue, sizes.IssueComments, sizes.IssueEvents,
 		corpus.BigDocument, sizes.DocumentComments, len(corpus.People), len(corpus.People)-1)
-	tokens, err := mintTokens(ctx, newAPI(ep.dispatch, ep.token, 4))
+	tokens, err := seedTokens(ctx, ep, *tokensOut)
 	if err != nil {
-		return err
-	}
-	if err := writeTokens(*tokensOut, tokens); err != nil {
 		return err
 	}
 	fmt.Printf("seed-lists: %d personal agent tokens in %s\n", len(tokens), *tokensOut)

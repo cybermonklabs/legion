@@ -91,6 +91,8 @@ const tables = [
   "artifacts",
   "issue_external_links",
   "issues",
+  "issue_folds",
+  "issues_never_appended",
   "projects",
   "project_rank_orders",
   "core_outage_items",

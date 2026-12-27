@@ -457,9 +457,7 @@ func TestForeignCommandsRequireTheirOwnPersonalTokenPaths(t *testing.T) {
 			}
 			stack.Ports.Dispatch, stack.Ports.Listener, stack.Ports.NATSMonitor = port, port, port
 			stackPath := filepath.Join(t.TempDir(), "stack.json")
-			if err := writeJSON(stackPath, stack); err != nil {
-				t.Fatal(err)
-			}
+			writeFixtureJSON(t, stackPath, stack)
 			args := []string{"-stack", stackPath}
 			switch mode {
 			case "allow-foreign":
@@ -476,9 +474,7 @@ func TestForeignCommandsRequireTheirOwnPersonalTokenPaths(t *testing.T) {
 				args = []string{"-stack", link}
 			}
 			seed := filepath.Join(root, "seed.json")
-			if err := writeJSON(seed, conditionalFixtureSeed()); err != nil {
-				t.Fatal(err)
-			}
+			writeFixtureJSON(t, seed, conditionalFixtureSeed())
 			mix := credentialFileAt(t, "routes.txt", "1 cli token GET /api/v1/whoami\n")
 			localTokens := filepath.Join(root, tokensFileName)
 			if err := os.WriteFile(localTokens, []byte("not a tokens file"), 0o600); err != nil {
@@ -495,6 +491,7 @@ func TestForeignCommandsRequireTheirOwnPersonalTokenPaths(t *testing.T) {
 					"-seed", seed, "-route-mix", mix}, "-tokens"},
 				{"probe", runProbe, []string{"-seed", seed}, "-tokens"},
 				{"seed-lists", runSeedLists, nil, "-tokens-out"},
+				{"seed-tokens", runSeedTokens, nil, "-tokens-out"},
 			} {
 				t.Run(command.name, func(t *testing.T) {
 					err := command.run(append(append([]string{}, args...), command.args...))
@@ -541,17 +538,13 @@ func TestPersonalTokenPathDefaultsFollowTheResolvedLocalStack(t *testing.T) {
 	stack := testStack()
 	stack.Ports.Dispatch, stack.Ports.Listener, stack.Ports.NATSMonitor = port, port, port
 	stackPath := filepath.Join(root, "stack.json")
-	if err := writeJSON(stackPath, stack); err != nil {
-		t.Fatal(err)
-	}
+	writeFixtureJSON(t, stackPath, stack)
 	localLink := filepath.Join(t.TempDir(), "local-stack.json")
 	if err := os.Symlink(stackPath, localLink); err != nil {
 		t.Fatal(err)
 	}
 	seed := filepath.Join(root, "seed.json")
-	if err := writeJSON(seed, conditionalFixtureSeed()); err != nil {
-		t.Fatal(err)
-	}
+	writeFixtureJSON(t, seed, conditionalFixtureSeed())
 	tokens := personTokens{}
 	for n := range routePeople {
 		tokens[fmt.Sprintf("person-%d", n)] = fmt.Sprintf("synthetic-person-%d", n)
@@ -603,14 +596,6 @@ func TestPersonalTokenPathDefaultsFollowTheResolvedLocalStack(t *testing.T) {
 			}
 		})
 	}
-}
-
-func writeJSON(path string, value any) error {
-	b, err := json.Marshal(value)
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, b, 0o600)
 }
 
 type personalTokenFileWatch interface {

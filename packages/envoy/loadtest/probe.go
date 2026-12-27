@@ -10,8 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed"
 )
 
 const probeRead = "/api/v1/whoami"
@@ -78,14 +76,13 @@ func (p probeStep) run(ctx context.Context, nonce int64) []string {
 			}
 		}
 	}
-	login := listseed.Login(0)
 	reads := []struct {
 		what string
 		id   who
 	}{
-		{"a person's identity header (" + login + ")", who{person: login}},
+		{"a person's identity header (" + routePerson(0) + ")", who{person: routePerson(0)}},
 		{"the stack's shared token", who{}},
-		{"a personal agent token (" + login + "'s)", who{token: p.tokens[login]}},
+		{"a personal agent token (" + routePerson(0) + "'s)", who{token: p.tokens[routePerson(0)]}},
 	}
 	for _, read := range reads {
 		res := p.a.call(ctx, "GET", probeRead, read.id, nil)

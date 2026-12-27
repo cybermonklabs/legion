@@ -843,7 +843,7 @@ SEED_COUNTS_SQL="select json_build_object(
 export SEED_COUNTS_SQL
 
 # shellcheck disable=SC2034 # stack.sh's cmd_seed reads it
-SEED_CORPORA=(dispatch-seed)
+SEED_CORPORA=(dispatch-seed issue-lists)
 
 dispatch_seed_tree() {
   local tree
@@ -890,15 +890,15 @@ seed_writes() {
       seed_step start-dispatch
     fi
   fi
+  [ "$corpus" != issue-lists ] || seed_step seed-issue-lists
   seed_step seed
   seed_step seed-refs
-  if [ "$polls" = true ]; then
-    seed_step seed-polls
-  fi
+  [ "$polls" != true ] || seed_step seed-polls
   if [ "$corpus" = dispatch-seed ]; then
     seed_step seed-lists
     list_seed_boot "$boot"
   fi
+  [ "$corpus" != issue-lists ] || seed_step seed-tokens
   seed_step seed-finish
   seed_step stop-dispatch
 }
