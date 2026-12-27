@@ -205,7 +205,6 @@ func precheckConfig(dsn string, throughProxy bool, settings precheckSettings) (*
 	config.LookupFunc = net.DefaultResolver.LookupHost
 	config.KerberosSrvName, config.KerberosSpn = "", ""
 	config.MinProtocolVersion, config.MaxProtocolVersion = "3.0", "3.0"
-	config.ChannelBinding, config.RequireAuth = "prefer", ""
 	config.AfterNetConnect, config.ValidateConnect, config.AfterConnect = nil, nil, nil
 	config.OnNotice, config.OnNotification, config.OAuthTokenProvider = nil, nil, nil
 	config.Tracer = nil
