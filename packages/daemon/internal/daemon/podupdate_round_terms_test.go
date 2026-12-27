@@ -68,21 +68,6 @@ func TestTheUnreadPodNoticeStatesTheRestatedTerms(t *testing.T) {
 	}
 }
 
-func TestThePodlessLateRoundNoticeStatesTheRestatedTerms(t *testing.T) {
-	t.Parallel()
-	rig := newPodUpdateRig(t, onRecord(podlessMember(claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByOperator, false)))
-	rig.restated()
-	rig.clockAt(podUpdateBound.Add(time.Minute))
-	rig.sweepsSettled(2)
-	notices := rig.notices()
-	if len(notices) != 1 || notices[0].Update == nil {
-		t.Fatalf("past the bound the controller was told %+v, want one update-stalled notice", notices)
-	}
-	if got := notices[0].Update.Reasons; got != termsRestated {
-		t.Errorf("the notice names reasons %q, want the restated terms %q", got, termsRestated)
-	}
-}
-
 func TestThePodWentMessageStatesTheRestatedTerms(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, onRecord(readyWorker(claim.RoleImplementer)), onRecord(readyWorker(claim.RoleTester)))

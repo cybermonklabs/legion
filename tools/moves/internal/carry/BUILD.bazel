@@ -1,4 +1,6 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+SPLIT_TESTS = ["TestTransformedBaseCarrySplit"]
 
 go_library(
     name = "carry",
@@ -35,6 +37,10 @@ go_test(
         "split_test.go",
         "typescript_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(SPLIT_TESTS),
+    ],  # keep
     data = [
         "//tools/moves/cmd/legion-carry",
         "//tools/moves/internal/splittest:programs",
@@ -54,6 +60,7 @@ go_test(
     ],  # keep
     deps = [
         ":carry",
+        "//packages/envoy/testwait",
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",
         "//tools/moves/internal/refuse",
@@ -61,5 +68,21 @@ go_test(
         "//tools/moves/internal/testrepo",
         "//tools/moves/internal/transform",
         "//tools/moves/internal/vcs",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "carry_split_test",
+    of = "carry_test",
+    args = [
+        "-test.run",
+        anchored(SPLIT_TESTS),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = [
+        "git",
+        "jj",
     ],
 )
