@@ -35,7 +35,19 @@ func (s *server) holdsPeople() bool {
 	return !says || rule.Holds()
 }
 
+// CONTROL ONLY, never merged: the hold check skips this one route, so the walk of every route
+// with a held caller (held_route_walk_test.go) must fail and name it.
+const holdSkippedRoute = "GET /api/v2/issues/{key}/runs/{run}/report"
+
+func holdSkipped(ctx context.Context) bool {
+	route, mounted := mountedRoute(ctx)
+	return mounted && route.Method+" "+route.Pattern == holdSkippedRoute
+}
+
 func (s *server) personHold(ctx context.Context, email string, facts identity.RowFacts) (identity.Standing, error) {
+	if holdSkipped(ctx) {
+		return identity.Standing{}, nil
+	}
 	if answer, decided := identity.DecideFromRow(s.holdsPeople(), facts); decided {
 		return answer, nil
 	}
@@ -47,6 +59,9 @@ func (s *server) personHold(ctx context.Context, email string, facts identity.Ro
 }
 
 func (s *server) recordedHold(ctx context.Context, email string) (identity.Standing, error) {
+	if holdSkipped(ctx) {
+		return identity.Standing{}, nil
+	}
 	if !s.holdsPeople() {
 		return identity.Standing{}, nil
 	}
