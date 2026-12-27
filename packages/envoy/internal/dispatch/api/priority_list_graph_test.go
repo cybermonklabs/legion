@@ -84,40 +84,6 @@ var listGraphFilters = []struct {
 	{"advances=any&own=true&status=backlog&status=icebox&moved=true", 2},
 }
 
-var listGraphV2Requests = []struct {
-	target  string
-	indexed bool
-}{
-	{"/api/v2/issues?advances=" + listGraphLargest + "&limit=1", true},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&open=true&limit=1", true},
-	{"/api/v2/issues?advances=" + listGraphLargest, true},
-	{"/api/v2/issues?advances=" + listGraphSecond + "&limit=1", true},
-	{"/api/v2/issues?advances=" + listGraphSecond + "&open=true&limit=1", true},
-	{"/api/v2/issues?advances=" + listGraphThird + "&limit=1", true},
-	{"/api/v2/issues?advances=" + listGraphThird + "&open=true&limit=1", true},
-	{"/api/v2/issues?advances=" + listGraphThird + "&limit=50&offset=2", true},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&status=in_progress&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&status=&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&parent=" + listGraphParent + "&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&parent=&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&label=alpha&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&priority=1&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&moved=true&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&moved=false&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&own=false&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&pinned=false&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&updated_from=" + listGraphMoment(20) + "&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&updated_to=" + listGraphMoment(20) + "&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&closed_from=" + listGraphMoment(10) + "&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&closed_to=" + listGraphMoment(30) + "&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&project=PRD02&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&ref=" + listGraphParent + "&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&session=&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&own=true&limit=50", false},
-	{"/api/v2/issues?advances=none&limit=1&offset=1", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&advances=" + listGraphSecond + "&limit=50", false},
-}
-
 func holdListGraphBoundaries(t *testing.T, body []byte) {
 	t.Helper()
 	var issues []displaymodel.IssueSummary

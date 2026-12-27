@@ -1,7 +1,11 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # gazelle:build_tags natslive
+
+# keep
+GO_LIST = ["TestTheGrantPackagesLinkNoNatsServer"]
 
 # keep
 POSTGRES = [
@@ -30,6 +34,7 @@ go_library(
         "holdview.go",
         "hubclock.go",
         "metrics.go",
+        "placement.go",
         "report.go",
         "scope.go",
         "tokens.go",
@@ -52,6 +57,7 @@ go_library(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nkeys//:nkeys",
@@ -72,6 +78,7 @@ go_test(
         "deadline_test.go",
         "decide_test.go",
         "deny_test.go",
+        "deps_test.go",
         "expiry_image_test.go",
         "hold_budget_test.go",
         "holdview_test.go",
@@ -80,6 +87,7 @@ go_test(
         "issuers_test.go",
         "jsread_test.go",
         "liveness_test.go",
+        "move_rows_test.go",
         "open_test.go",
         "operator_held_test.go",
         "operator_prepare_test.go",
@@ -87,6 +95,7 @@ go_test(
         "operator_test.go",
         "operator_unknown_test.go",
         "ossv_find_test.go",
+        "placement_test.go",
         "private_projects_test.go",
         "proof_frontier_test.go",
         "queue_test.go",
@@ -102,9 +111,10 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(POSTGRES + CLUSTER),
+        anchored(GO_LIST + POSTGRES + CLUSTER),
         "-test.parallel=4",
     ],  # keep
+    data = glob(["testdata/**"]),
     embed = [":natscallout"],
     race = "on",  # keep
     tags = ["resources:memory:1800"],  # keep
@@ -151,6 +161,10 @@ go_test(
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -190,6 +204,10 @@ go_test(
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -229,6 +247,10 @@ go_test(
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -268,6 +290,10 @@ go_test(
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -307,6 +333,10 @@ go_test(
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -346,6 +376,10 @@ go_test(
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -385,6 +419,10 @@ go_test(
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -424,6 +462,10 @@ go_test(
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -463,6 +505,10 @@ go_test(
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -502,6 +548,10 @@ go_test(
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -541,6 +591,10 @@ go_test(
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -574,9 +628,37 @@ go_test_part(
     args = [
         "-test.run",
         anchored(CLUSTER),
-        "-test.parallel=5",
+        "-test.parallel=%d" % len(CLUSTER),
     ],
     race = "on",
+)
+
+# keep
+go_test_part(
+    name = "natscallout_go_list_test",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(GO_LIST),
+    ],
+    data = [
+        ":go_list_go_srcs",
+    ],
+    race = "off",
+    tags = [],
+    tools = [
+        "go",
+        "source_tree",
+    ],
+)
+
+# keep
+go_srcs(
+    name = "go_list_go_srcs",
+    deps = [
+        ":natscallout",
+        "//packages/envoy/natslayout/reviewed",
+    ],
 )
 
 # keep
@@ -586,9 +668,7 @@ go_tagged_test(
     deadline = 60,
     env = {
         "LEGION_TEST_NATS_IMAGE_2_15_4": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
-        "TESTCONTAINERS_RYUK_DISABLED": "true",
     },
-    env_inherit = [],
     images = ["//bazel/images:ci_nats_2_15_4_alpine"],
     services = [],
     tag = "natslive",

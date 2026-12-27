@@ -14,6 +14,9 @@ const jq = hostTool("jq");
 const fixtureReader = join(import.meta.dir, "daemon-go-job-fixtures.py");
 const pythonEnv = { PATH: process.env.PATH, PYTHONDONTWRITEBYTECODE: "1" };
 export const comparisonRef = "a".repeat(40);
+// The host programs runJobSteps needs. Each test file passes them to its own hostGate, because
+// hostGate's skip message names the file that called it.
+export const stepPrograms = ["bash", "python3", "jq", "tee", "mkfifo"] as const;
 
 export function createRunJobSteps() {
   return runJobSteps.bind(undefined, temporaryDirectories("fixture-midrun"));
