@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A publish, a keep or a hand-off that NATS denies after an attempt that may be stored answers 503 with code maybe_stored, no longer 403, which says that nothing was stored. The bus client's error for such a resend names both.
+  A failed hand-off of a role message no longer names the stopped session to a sender that may not see it.
+  A role publish that finds its unacknowledged forward withdrawn refuses as one that stored nothing.
+time: 2026-12-27T22:00:00Z
+custom:
+    Issue: INFRA-9590

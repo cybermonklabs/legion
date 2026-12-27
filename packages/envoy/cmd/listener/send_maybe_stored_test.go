@@ -166,6 +166,7 @@ func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T
 		})
 		return err
 	}
+	denied := fmt.Errorf("%w: nats: Permissions Violation for Publish", bus.ErrPublishDenied)
 	unread := func(resent bool) error {
 		item := contracts.MessageEnvelope(contracts.Message{Text: "resent"}, "notifications.team.resent-unread", bus.PublishDedupePrefix+uuid.NewString())
 		reader := &standInReader{stored: &bus.StoredMessage{Sequence: 8, Subject: item.Topic}}
@@ -183,6 +184,8 @@ func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T
 		{"a kept role-route send whose keep went unacknowledged", fmt.Errorf("the kept lane of role r did not store the message: %w", fmt.Errorf("keep the role r message on its kept lane under k: %w", unacknowledged)), true},
 		{"a publish refused in process until its request ended", inProcessUntilEnded(), true},
 		{"a resend the stream answered a duplicate whose copy could not be read", unread(true), true},
+		{"a kept role-route send denied after a try that went unacknowledged", fmt.Errorf("the kept lane of role r did not store the message: %w", fmt.Errorf("%w: %w", bus.ErrUnacknowledged, denied)), true},
+		{"a publish denied while an earlier attempt was in process", fmt.Errorf("%w: %w", errEarlierAttemptInProcess, denied), true},
 		{"control: a full stream that sent nothing", fmt.Errorf("%w: maximum bytes exceeded", bus.ErrStreamFull), false},
 		{"control: a keep that stored nothing", fmt.Errorf("the kept lane of role r did not store the message: %w", errors.New("nats: no responders")), false},
 		{"control: a first send's duplicate whose copy could not be read", unread(false), false},

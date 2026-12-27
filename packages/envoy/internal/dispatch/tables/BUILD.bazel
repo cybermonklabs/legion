@@ -18,6 +18,7 @@ go_library(
 
 go_test(
     name = "tables_test",
+    size = "small",
     srcs = [
         "inventory_test.go",
         "order_test.go",

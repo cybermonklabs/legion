@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A publish whose retry is refused after an attempt that may be stored reports that attempt's answer, with the refusal after it. It reported the refusal alone, as if nothing was stored.
+time: 2026-12-27T22:00:00Z
+custom:
+    Issue: INFRA-9590

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -255,6 +256,38 @@ func TestAKeyConflictAfterAForwardThatMayBeStoredSaysMaybeStored(t *testing.T) {
 	}
 	if answer := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", string(body)); answer.Code != http.StatusConflict {
 		t.Fatalf("control: the same send to %s with no earlier forward answered %d %s, want 409: its key is another role's", a, answer.Code, answer.Body)
+	}
+}
+
+func TestARetryThatFindsItsLostForwardWithdrawnRefusesAsOneThatStoredNothing(t *testing.T) {
+	t.Parallel()
+	rig, _ := newLateForwardRig(t)
+	const a, b, role = "ses_lateretry_settled_a", "ses_lateretry_settled_b", "lateretry-settled"
+	const message = "a retry whose first answer is lost and whose role is then released"
+	withdrawn := withdrawLateForwardTo(t, rig, a, b, role, message)
+	comeBack(t, rig, a, role, message, withdrawn.seq, true)
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(withdrawn.body), &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["keep"] = false
+	body, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stores atomic.Int64
+	rig.afterStoreOf(func(_ contracts.Envelope, ack bus.StoredAck) (bus.StoredAck, error) {
+		if stores.Add(1) == 1 {
+			return bus.StoredAck{}, fmt.Errorf("%w: nats: connection closed", bus.ErrUnacknowledged)
+		}
+		if _, err := rig.harness.registry.Remove(testwait.Context(t), a, []string{contracts.RoleTopicPrefix + role}, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
+			t.Errorf("release role %s: %v", role, err)
+		}
+		return ack, nil
+	})
+	answer := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", string(body))
+	if stores.Load() != 2 || answer.Code != http.StatusNotFound {
+		t.Fatalf("after %d forwards the retry answered %d %s, want 404 after 2: the forward whose answer was lost is the withdrawn one, and no session holds the role", stores.Load(), answer.Code, answer.Body)
 	}
 }
 

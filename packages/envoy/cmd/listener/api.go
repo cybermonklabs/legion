@@ -220,7 +220,7 @@ func writeBusUnavailable(w http.ResponseWriter, err error) int {
 	case errors.Is(err, errStoredCopyUnread):
 		return writeRetryableStoredError(w, err, errStoredCopyUnread, storedCopyUnreadablePrefix, mayHaveStored(err))
 	}
-	if errors.Is(err, bus.ErrPublishDenied) {
+	if errors.Is(err, bus.ErrPublishDenied) && !leavesStoreUnsettled(err) {
 		writeJSONError(w, http.StatusForbidden, fmt.Sprintf("%s: %s", listenerwire.PublishDeniedPrefix, err))
 		return http.StatusForbidden
 	}

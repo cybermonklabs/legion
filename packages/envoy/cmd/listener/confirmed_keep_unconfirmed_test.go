@@ -26,6 +26,10 @@ func TestAPublishWhoseKeepFailedSaysWhetherItMayBeStored(t *testing.T) {
 			fmt.Errorf("%w: %w", bus.ErrUnacknowledged, errors.New("nats: connection closed")), http.StatusServiceUnavailable, listenerwire.CodeMaybeStored},
 		{"an earlier attempt of the keep is still in process: 503 maybe_stored",
 			fmt.Errorf("keep the message: %w", errEarlierAttemptInProcess), http.StatusServiceUnavailable, listenerwire.CodeMaybeStored},
+		{"a keep denied after a try that was never acknowledged: 503 maybe_stored",
+			fmt.Errorf("%w: %w", bus.ErrUnacknowledged, fmt.Errorf("%w: nats: Permissions Violation for Publish", bus.ErrPublishDenied)), http.StatusServiceUnavailable, listenerwire.CodeMaybeStored},
+		{"control: a keep denied at once: 404",
+			fmt.Errorf("%w: nats: Permissions Violation for Publish", bus.ErrPublishDenied), http.StatusNotFound, ""},
 		{"control: a keep that stored nothing: 404",
 			errors.New("nats: no responders available for request"), http.StatusNotFound, ""},
 	} {

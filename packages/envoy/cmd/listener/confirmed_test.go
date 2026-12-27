@@ -528,7 +528,7 @@ func TestARoleSendWithAForwardThatMayBeStoredSaysSoWhereItWouldRefuse(t *testing
 			_, _, err := rig.deps.registry.SetRole(second, "test-machine", role, false)
 			return err
 		}, status: http.StatusForbidden},
-		{name: "the next forward is refused", later: refused, status: http.StatusForbidden},
+		{name: "the next forward is refused", later: refused, status: http.StatusForbidden, both: true},
 		{name: "the bus refuses to keep the message", change: release, keep: bus.ErrSubjectNotDeployed, status: http.StatusServiceUnavailable},
 		{name: "the message is too large to keep", change: release, keep: bus.ErrTooLarge, status: http.StatusRequestEntityTooLarge},
 		{name: "the message is kept for the next holder", change: release, status: http.StatusAccepted, takes: true},
@@ -541,6 +541,7 @@ func TestARoleSendWithAForwardThatMayBeStoredSaysSoWhereItWouldRefuse(t *testing
 		}{
 			{"unacknowledged", fmt.Errorf("%w: nats: connection closed", bus.ErrUnacknowledged), true},
 			{"in process", fmt.Errorf("forward the message: %w", errEarlierAttemptInProcess), true},
+			{"denied while an earlier attempt was in process", fmt.Errorf("%w: %w", errEarlierAttemptInProcess, refused), true},
 			{"never sent", unsent, false},
 		} {
 			if errors.Is(earlier.err, errEarlierAttemptInProcess) && !exit.both {

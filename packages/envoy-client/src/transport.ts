@@ -718,6 +718,19 @@ export function mayHaveReachedListener(error: unknown): boolean {
   return error instanceof EnvoyUnansweredError;
 }
 
+export function lastAnswerOf(error: unknown): EnvoyApiError | undefined {
+  if (error instanceof Error && error.cause instanceof EnvoyApiError) return error.cause;
+  return error instanceof EnvoyApiError ? error : undefined;
+}
+
+function outlasting(earlier: unknown, retry: "failed" | "was refused", error: unknown): unknown {
+  if (earlier instanceof Error) {
+    earlier.message += `; the retry ${retry}: ${messageFor(error)}`;
+    earlier.cause = error;
+  }
+  return earlier;
+}
+
 const handBacks = new WeakMap<EnvoyClient, (input: UnsubscribeInput) => Promise<void>>();
 
 export function stopHandBack(client: EnvoyClient): (input: UnsubscribeInput) => Promise<void> {
@@ -734,6 +747,7 @@ type RequestOptions = {
   readonly onNotSent?: () => void;
   readonly onAttempt?: () => void;
   readonly busUnansweredStands?: boolean;
+  readonly unansweredStands?: boolean;
   readonly actingSession?: string;
   readonly readsKeyTaken?: boolean;
   readonly lastWord?: boolean;
@@ -876,6 +890,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     for (let attempt = 0; attempt < tries; attempt += 1) {
       options.onAttempt?.();
       const lastAttempt = attempt + 1 >= tries;
+      const standing = options.unansweredStands === true && unanswered ? lastEnd : undefined;
       const outcome = await attemptOnce(
         url,
         init,
@@ -898,21 +913,21 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       } else if ("reachedNothing" in outcome) {
         end = () => {
           options.onNotSent?.();
-          return (
-            busUnanswered ??
-            noAnswer(
-              init.method,
-              url,
-              outcome.reachedNothing,
-              unanswered ? EnvoyUnansweredError : reachedNothingOnly ? EnvoyUnreachedError : Error
-            )
+          if (busUnanswered !== undefined) return busUnanswered;
+          const error = noAnswer(
+            init.method,
+            url,
+            outcome.reachedNothing,
+            unanswered ? EnvoyUnansweredError : reachedNothingOnly ? EnvoyUnreachedError : Error
           );
+          return standing === undefined ? error : outlasting(standing(), "failed", error);
         };
       } else if ("notSent" in outcome) {
         end = () => {
           options.onNotSent?.();
           if (busUnanswered !== undefined) return busUnanswered;
           const notSent = outcome.notSent;
+          if (standing !== undefined) return outlasting(standing(), "failed", notSent);
           return unanswered
             ? new EnvoyUnansweredError(messageFor(notSent), { cause: notSent })
             : notSent;
@@ -937,7 +952,9 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             roleClaim: call === "setRole",
           }
         );
-        if (!mayHaveReachedServer(response.status)) throw error;
+        if (!mayHaveReachedServer(response.status)) {
+          throw standing === undefined ? error : outlasting(standing(), "was refused", error);
+        }
         if (!error.notSent) {
           unanswered = true;
           options.onUnanswered?.();
@@ -1134,9 +1151,12 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             ...messageMetadata(input),
             ...(input.keep === undefined ? {} : { keep: input.keep }),
           },
-          input.sourceSessionID === undefined || input.sourceSessionID === ""
-            ? {}
-            : { actingSession: input.sourceSessionID, readsKeyTaken: true }
+          {
+            unansweredStands: true,
+            ...(input.sourceSessionID === undefined || input.sourceSessionID === ""
+              ? {}
+              : { actingSession: input.sourceSessionID, readsKeyTaken: true }),
+          }
         ),
         "POST",
         "/v1/messages/publish"

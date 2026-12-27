@@ -585,9 +585,10 @@ Only Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) may send that fi
 Other callers receive `403`.
 With a role publish that asks for a keep time (`keep_for`, below), it is one of the two publishes the route takes under the source `dispatch`.
 If a Dispatch copy expires, the listener stores an expiry notice for Dispatch instead of a dead letter.
-A failed keep is not a `404` in two cases. A keep that may have stored the copy, because its publish
-was not acknowledged or an earlier attempt of it is still in process, is the `503` with code
-`maybe_stored`: send it again under the same key. The other is a keep while
+A failed keep is not a `404` in three cases. A keep that is too large is the `413`. A keep that may
+have stored the copy, because its publish was not acknowledged or an earlier attempt of it is still
+in process, is the `503` with code `maybe_stored`, also when a later attempt of it was denied: send
+it again under the same key. The third is a keep while
 the stream does not capture the role's kept lane `notifications.envoy.kept.role.<role>`, as during a
 hub move's quiesce. When a read of its subjects made for the request confirms that, the listener sends nothing and answers the `503` with `Retry-After: 1` that says the message was not
 sent and may be sent again later. When no such read confirms it, because the subjects the listener
@@ -595,7 +596,7 @@ holds still capture the lane or the read cannot be made, and the listener is con
 within the two seconds a keep may take, the keep goes through JetStream, where no stream answers
 it, and the listener answers the `503` with `Retry-After: 1` that says the message bus did not
 answer.
-Neither of these two answers costs the sender anything or raises an exception, unless an earlier
+Neither of the two answers for a lane the stream does not capture costs the sender anything or raises an exception, unless an earlier
 forward of the same send failed without a refusal: that forward may have stored the message, so the send costs one. The
 listener asks before it raises the role's wake report,
 so a refusal it finds then raises none. A send that Dispatch marks with a role, which the listener
@@ -612,14 +613,13 @@ the message's delivery mode, the refusal is
 again, and the listener reads the holder again. A forward stored so long after the listener read
 the role's holder that the holder may have lost the role meanwhile is answered by what the
 listener finds: `200` when the role's claim still names that holder, which reads the forward
-itself; `504` when the claim names another session or none and the listener withdrew the
-forward, so send it again; `200` when the role's next holder already has a copy on its way; and
-`503` with `code: "maybe_stored"` when the listener could not read the claim or make the
-withdrawal, where a retry may give the holder the message twice under two event ids. One case is
-still lost: a retry under the same key after a `504` that resolves the forward's first holder
-again meets the withdrawn forward as a duplicate and is answered `200`, and if the listener took
-the forward off that holder's subject while another session, or none, held the role, nobody
-receives the message. A later release of the listener closes that case. A role
+itself; `200` when the role's next holder already has a copy on its way; and
+`503` with `code: "maybe_stored"` when the listener could not read the claim, make the
+withdrawal or read back whether it was made, where a retry may give the holder the message twice under two event ids.
+When the claim names another session or none and the listener withdraws the forward, it sends the
+message on in the same request, to the holder the role has then, and answers that: `200` for a
+holder, or the answer above for a role with none. A retry under the same key that meets a withdrawn
+forward is sent on the same way. A role
 message published straight onto NATS, not through the API, is kept the same way when no live
 session holds the role, and also when the listener could not read the role's claim, in which
 case it is forwarded once a later read finds a `live` holder inside the message's hour, with no

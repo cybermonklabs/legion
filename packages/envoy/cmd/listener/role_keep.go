@@ -713,7 +713,7 @@ func keptLaneRefusal(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 }
 
 func keepUnanswered(err error) bool {
-	return errors.Is(err, nats.ErrNoStreamResponse) && !mayHaveStored(err) && !earlierAttemptInProcess(err)
+	return errors.Is(err, nats.ErrNoStreamResponse) && !leavesStoreUnsettled(err)
 }
 
 var errRoleNotKeepable = errors.New("no claim can be keyed by this role, so nothing is kept for it")
