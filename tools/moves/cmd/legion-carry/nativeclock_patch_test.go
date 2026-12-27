@@ -78,15 +78,25 @@ var nativeClockGoAttributes = map[string]buildpb.Attribute_Discriminator{
 }
 
 var nativeClockBunAttributes = map[string]buildpb.Attribute_Discriminator{
-	"before":    buildpb.Attribute_STRING,
-	"bun_args":  buildpb.Attribute_STRING_LIST,
-	"command":   buildpb.Attribute_STRING_LIST,
-	"data":      buildpb.Attribute_LABEL_LIST,
-	"directory": buildpb.Attribute_STRING,
-	"env":       buildpb.Attribute_STRING_DICT,
-	"script":    buildpb.Attribute_STRING,
-	"srcs":      buildpb.Attribute_LABEL_LIST,
-	"tags":      buildpb.Attribute_STRING_LIST,
+	"before":      buildpb.Attribute_STRING,
+	"bun_args":    buildpb.Attribute_STRING_LIST,
+	"command":     buildpb.Attribute_STRING_LIST,
+	"data":        buildpb.Attribute_LABEL_LIST,
+	"directory":   buildpb.Attribute_STRING,
+	"env":         buildpb.Attribute_STRING_DICT,
+	"env_inherit": buildpb.Attribute_STRING_LIST,
+	"script":      buildpb.Attribute_STRING,
+	"srcs":        buildpb.Attribute_LABEL_LIST,
+	"tags":        buildpb.Attribute_STRING_LIST,
+}
+
+var nativeClockShTestAttributes = map[string]buildpb.Attribute_Discriminator{
+	"args":        buildpb.Attribute_STRING_LIST,
+	"data":        buildpb.Attribute_LABEL_LIST,
+	"env":         buildpb.Attribute_STRING_DICT,
+	"env_inherit": buildpb.Attribute_STRING_LIST,
+	"srcs":        buildpb.Attribute_LABEL_LIST,
+	"tags":        buildpb.Attribute_STRING_LIST,
 }
 
 var nativeClockShellAttributes = map[string]buildpb.Attribute_Discriminator{
@@ -110,10 +120,11 @@ var nativeClockGoRules = map[string]map[string]buildpb.Attribute_Discriminator{
 }
 
 var nativeClockLoadedRules = map[string]map[string]map[string]buildpb.Attribute_Discriminator{
-	"@rules_go//go:def.bzl": nativeClockGoRules,
-	"//bazel/go:defs.bzl":   nativeClockGoRules,
-	"//bazel/bun:defs.bzl":  {"bun_test": nativeClockBunAttributes, "bun_script_test": nativeClockBunAttributes},
-	"//bazel/sh:defs.bzl":   {"harness_test": nativeClockShellAttributes, "step_test": nativeClockShellAttributes, "job_steps_test": nativeClockShellAttributes},
+	"@rules_go//go:def.bzl":           nativeClockGoRules,
+	"@rules_shell//shell:sh_test.bzl": {"sh_test": nativeClockShTestAttributes},
+	"//bazel/go:defs.bzl":             nativeClockGoRules,
+	"//bazel/bun:defs.bzl":            {"bun_test": nativeClockBunAttributes, "bun_script_test": nativeClockBunAttributes},
+	"//bazel/sh:defs.bzl":             {"harness_test": nativeClockShellAttributes, "step_test": nativeClockShellAttributes, "job_steps_test": nativeClockShellAttributes},
 }
 
 type nativeClockRole uint8
@@ -124,14 +135,31 @@ const (
 	nativeClockFirstFieldRole
 )
 
+type nativeClockReceiverKey struct {
+	scope build.Expr
+	name  string
+}
+
+type nativeClockFieldAccess struct {
+	receiver build.Expr
+	field    string
+}
+
 type nativeClockScope struct {
-	file     string
-	parsed   *build.File
-	symbols  map[string]map[string]buildpb.Attribute_Discriminator
-	defs     map[string]*build.DefStmt
-	bindings map[build.Expr]map[string][]build.Expr
-	stacks   map[build.Expr][]build.Expr
-	owners   map[build.Expr]string
+	file           string
+	parsed         *build.File
+	symbols        map[string]map[string]buildpb.Attribute_Discriminator
+	defs           map[string]*build.DefStmt
+	bindings       map[build.Expr]map[string][]build.Expr
+	stacks         map[build.Expr][]build.Expr
+	owners         map[build.Expr]string
+	paramCache     map[*build.DefStmt]map[string][3]nativeClockRole
+	paramActive    map[*build.DefStmt]bool
+	bagCache       map[nativeClockReceiverKey]nativeClockReceiver
+	bagActive      map[nativeClockReceiverKey]bool
+	keywordActive  map[string]bool
+	cycleTaint     *bool
+	selectDefaults map[*build.StringExpr]bool
 }
 
 type nativeClockMeaning struct {
@@ -146,6 +174,9 @@ type nativeClockProjection struct {
 	owner      string
 	meaning    nativeClockMeaning
 	structural bool
+	selectDict bool
+	lookup     bool
+	lookupKey  string
 }
 
 type nativeClockField struct {
@@ -157,7 +188,6 @@ type nativeClockReceiver struct {
 	bags   []string
 	fields []nativeClockField
 }
-
 type nativeClockDirectiveLabel struct {
 	key, label string
 }
@@ -682,15 +712,37 @@ func (s nativeClockScope) binding(scope build.Expr, name string) []build.Expr {
 	return s.bindings[s.parsed][name]
 }
 
-func (s nativeClockScope) fieldMeaning(receiver nativeClockReceiver, field string, visited map[string]bool) nativeClockMeaning {
+func (s *nativeClockScope) fieldMeaning(receiver nativeClockReceiver, field string) nativeClockMeaning {
 	var meaning nativeClockMeaning
 	for position := range meaning.roles {
-		meaning.roles[position] = s.entryRole(receiver, field, position, visited)
+		meaning.roles[position] = s.entryRole(receiver, field, position)
 	}
 	return meaning
 }
 
-func (s nativeClockScope) consumers(root build.Expr, defaults bool, visited map[string]bool, emit func(nativeClockProjection)) {
+func (s *nativeClockScope) fieldAccesses(scope build.Expr, expr build.Expr, seen map[build.Expr]bool) []nativeClockFieldAccess {
+	if expr == nil || seen[expr] {
+		return nil
+	}
+	seen[expr] = true
+	defer delete(seen, expr)
+	if paren, ok := expr.(*build.ParenExpr); ok {
+		return s.fieldAccesses(scope, paren.X, seen)
+	}
+	if receiver, field := nativeClockFieldValue(expr); receiver != nil {
+		return []nativeClockFieldAccess{{receiver: receiver, field: field}}
+	}
+	if ident, ok := expr.(*build.Ident); ok {
+		var accesses []nativeClockFieldAccess
+		for _, binding := range s.binding(scope, ident.Name) {
+			accesses = append(accesses, s.fieldAccesses(s.lexicalScope(binding), binding, seen)...)
+		}
+		return accesses
+	}
+	return nil
+}
+
+func (s *nativeClockScope) consumers(root build.Expr, defaults bool, emit func(nativeClockProjection)) {
 	build.Walk(root, func(expr build.Expr, _ []build.Expr) {
 		stack := s.stacks[expr]
 		owner := nativeClockBuildOwner(stack, expr, s.owners)
@@ -704,7 +756,7 @@ func (s nativeClockScope) consumers(root build.Expr, defaults bool, visited map[
 		case *build.AssignExpr:
 			if receiver, field := nativeClockFieldValue(expr.LHS); receiver != nil {
 				bag := s.receiver(stack, receiver)
-				meaning := s.fieldMeaning(bag, field, visited)
+				meaning := s.fieldMeaning(bag, field)
 				if path.Base(s.file) != "MODULE.bazel" && s.attributeEntries(bag) {
 					meaning.roles[nativeClockElement] |= nativeClockFieldRole(field)
 				}
@@ -723,7 +775,7 @@ func (s nativeClockScope) consumers(root build.Expr, defaults bool, visited map[
 					if defaults {
 						var meaning nativeClockMeaning
 						for position := range meaning.roles {
-							meaning.roles[position] = s.paramRole(parent, name.Name, position, visited)
+							meaning.roles[position] = s.paramRole(parent, name.Name, position)
 						}
 						if path.Base(s.file) != "MODULE.bazel" {
 							meaning.roles[nativeClockElement] |= nativeClockFieldRole(name.Name)
@@ -748,7 +800,7 @@ func (s nativeClockScope) consumers(root build.Expr, defaults bool, visited map[
 						value(expr, owner+nativeClockFieldBinding(receiver, field), nativeClockMeaning{roles: [3]nativeClockRole{nativeClockFieldRole(field)}}, true)
 					}
 					if len(expr.List) == 2 {
-						meaning := s.fieldMeaning(bag, field, visited)
+						meaning := s.fieldMeaning(bag, field)
 						for position := range meaning.roles {
 							meaning.roles[position] &= nativeClockLabelRole | nativeClockDirectiveRole
 						}
@@ -757,17 +809,19 @@ func (s nativeClockScope) consumers(root build.Expr, defaults bool, visited map[
 					return
 				}
 				if slices.Contains([]string{"append", "clear", "extend", "insert", "pop", "remove"}, dot.Name) {
-					if receiver, field := nativeClockFieldValue(dot.X); receiver != nil {
-						bag := s.receiver(stack, receiver)
-						if path.Base(s.file) != "MODULE.bazel" && s.attributeEntries(bag) {
-							value(expr, owner+nativeClockFieldBinding(receiver, field), nativeClockMeaning{roles: [3]nativeClockRole{nativeClockFieldRole(field)}}, true)
-						}
+					if accesses := s.fieldAccesses(scope, dot.X, map[build.Expr]bool{}); len(accesses) != 0 {
 						index := 0
 						if dot.Name == "insert" {
 							index = 1
 						}
-						if slices.Contains([]string{"append", "extend", "insert"}, dot.Name) && len(expr.List) > index {
-							value(expr.List[index], s.owners[expr]+nativeClockFieldBinding(receiver, field), s.fieldMeaning(bag, field, visited), false)
+						for _, access := range accesses {
+							bag := s.receiver(s.stacks[access.receiver], access.receiver)
+							if path.Base(s.file) != "MODULE.bazel" && s.attributeEntries(bag) {
+								value(expr, owner+nativeClockFieldBinding(access.receiver, access.field), nativeClockMeaning{roles: [3]nativeClockRole{nativeClockFieldRole(access.field)}}, true)
+							}
+							if slices.Contains([]string{"append", "extend", "insert"}, dot.Name) && len(expr.List) > index {
+								value(expr.List[index], s.owners[expr]+nativeClockFieldBinding(access.receiver, access.field), s.fieldMeaning(bag, access.field), false)
+							}
 						}
 						return
 					}
@@ -785,7 +839,7 @@ func (s nativeClockScope) consumers(root build.Expr, defaults bool, visited map[
 			for _, arg := range expr.List {
 				if keyword, ok := arg.(*build.AssignExpr); ok {
 					if name, ok := keyword.LHS.(*build.Ident); ok {
-						meaning := s.fieldMeaning(receiver, name.Name, visited)
+						meaning := s.fieldMeaning(receiver, name.Name)
 						if path.Base(s.file) != "MODULE.bazel" && s.attributeEntries(receiver) {
 							meaning.roles[nativeClockElement] |= nativeClockFieldRole(name.Name)
 						}
@@ -804,7 +858,7 @@ func (s nativeClockScope) consumers(root build.Expr, defaults bool, visited map[
 				}
 				var meaning nativeClockMeaning
 				for position := range meaning.roles {
-					meaning.roles[position] = s.positionalRole(kind, index, position, visited)
+					meaning.roles[position] = s.positionalRole(kind, index, position)
 				}
 				value(arg, fmt.Sprintf("%s/argument:%d", s.owners[expr], index), meaning, true)
 			}
@@ -812,7 +866,7 @@ func (s nativeClockScope) consumers(root build.Expr, defaults bool, visited map[
 	})
 }
 
-func (s nativeClockScope) project(value nativeClockProjection, visited map[string]bool, seen map[build.Expr]bool, emit func(nativeClockProjection)) {
+func (s *nativeClockScope) project(value nativeClockProjection, seen map[build.Expr]bool, emit func(nativeClockProjection)) {
 	if value.expr == nil || seen[value.expr] {
 		return
 	}
@@ -824,7 +878,7 @@ func (s nativeClockScope) project(value nativeClockProjection, visited map[strin
 	child := func(expr build.Expr, meaning nativeClockMeaning, owner string) {
 		next := value
 		next.expr, next.meaning, next.owner = expr, meaning, owner
-		s.project(next, visited, seen, emit)
+		s.project(next, seen, emit)
 	}
 	element := func(role nativeClockRole) nativeClockMeaning {
 		return nativeClockMeaning{roles: [3]nativeClockRole{role}}
@@ -837,7 +891,7 @@ func (s nativeClockScope) project(value nativeClockProjection, visited map[strin
 			if next.at == nil {
 				next.at = expr
 			}
-			s.project(next, visited, seen, emit)
+			s.project(next, seen, emit)
 		}
 	case *build.ParenExpr:
 		child(expr.X, value.meaning, value.owner)
@@ -862,20 +916,58 @@ func (s nativeClockScope) project(value nativeClockProjection, visited map[strin
 			child(entry, value.meaning, value.owner)
 		}
 	case *build.KeyValueExpr:
+		if value.selectDict {
+			owner := value.owner + "/select:" + nativeClockBuildValue(expr.Key)
+			next := value
+			next.selectDict = false
+			if key, ok := expr.Key.(*build.StringExpr); ok && key.Value == "//conditions:default" {
+				if s.selectDefaults != nil {
+					s.selectDefaults[key] = true
+				}
+			} else {
+				keyProj := next
+				keyProj.expr, keyProj.meaning, keyProj.owner = expr.Key, element(nativeClockLabelRole), owner
+				s.project(keyProj, seen, emit)
+			}
+			valProj := next
+			valProj.expr, valProj.owner = expr.Value, owner
+			s.project(valProj, seen, emit)
+			return
+		}
+		if value.lookup {
+			if value.lookupKey != "" {
+				if key, ok := expr.Key.(*build.StringExpr); ok && key.Value != value.lookupKey {
+					return
+				}
+			}
+			next := value
+			next.lookup, next.lookupKey = false, ""
+			next.expr, next.meaning = expr.Value, element(value.meaning.roles[nativeClockDictValue])
+			s.project(next, seen, emit)
+			return
+		}
 		owner := value.owner + "/key:" + nativeClockBuildValue(expr.Key)
 		child(expr.Key, element(value.meaning.roles[nativeClockDictKey]), owner)
 		meaning := element(value.meaning.roles[nativeClockDictValue])
 		if key, ok := expr.Key.(*build.StringExpr); ok && value.meaning.bag != nil {
-			meaning = s.fieldMeaning(*value.meaning.bag, key.Value, visited)
+			meaning = s.fieldMeaning(*value.meaning.bag, key.Value)
 			if path.Base(s.file) != "MODULE.bazel" && s.attributeEntries(*value.meaning.bag) {
 				meaning.roles[nativeClockElement] |= nativeClockFieldRole(key.Value)
 			}
 		}
 		next := value
 		next.expr, next.owner, next.meaning, next.structural = expr.Value, owner, meaning, true
-		s.project(next, visited, seen, emit)
+		s.project(next, seen, emit)
 	case *build.IndexExpr:
-		child(expr.X, nativeClockMeaning{roles: [3]nativeClockRole{0, 0, value.meaning.roles[nativeClockElement]}}, value.owner)
+		next := value
+		next.expr = expr.X
+		next.meaning = nativeClockMeaning{roles: [3]nativeClockRole{0, 0, value.meaning.roles[nativeClockElement]}}
+		next.lookup = true
+		next.lookupKey = ""
+		if key, ok := expr.Y.(*build.StringExpr); ok {
+			next.lookupKey = key.Value
+		}
+		s.project(next, seen, emit)
 	case *build.Comprehension:
 		loopRoles := map[string]nativeClockMeaning{}
 		for _, clause := range expr.Clauses {
@@ -889,7 +981,7 @@ func (s nativeClockScope) project(value nativeClockProjection, visited map[strin
 		}
 		body := value
 		body.expr = expr.Body
-		s.project(body, visited, seen, func(projected nativeClockProjection) {
+		s.project(body, seen, func(projected nativeClockProjection) {
 			if name, ok := projected.expr.(*build.Ident); ok {
 				if meaning, ok := loopRoles[name.Name]; ok {
 					for position := range meaning.roles {
@@ -924,22 +1016,28 @@ func (s nativeClockScope) project(value nativeClockProjection, visited map[strin
 			child(dot.X, meaning, value.owner)
 			return
 		}
-		if receiver, _ := nativeClockFieldValue(expr); receiver != nil && len(expr.List) == 2 {
-			child(expr.List[1], value.meaning, value.owner)
+		if dot, ok := expr.X.(*build.DotExpr); ok && (dot.Name == "get" || dot.Name == "setdefault" || dot.Name == "pop") && (len(expr.List) == 1 || len(expr.List) == 2) {
+			next := value
+			next.expr = dot.X
+			next.meaning = nativeClockMeaning{roles: [3]nativeClockRole{0, 0, value.meaning.roles[nativeClockElement]}}
+			next.lookup = true
+			next.lookupKey = ""
+			if key, ok := expr.List[0].(*build.StringExpr); ok {
+				next.lookupKey = key.Value
+			}
+			s.project(next, seen, emit)
+			if len(expr.List) == 2 {
+				child(expr.List[1], value.meaning, value.owner)
+			}
 			return
 		}
 		switch nativeClockCallName(expr.X) {
 		case "select":
 			if len(expr.List) != 0 {
-				if dict, ok := expr.List[0].(*build.DictExpr); ok {
-					for _, entry := range dict.List {
-						owner := value.owner + "/select:" + nativeClockBuildValue(entry.Key)
-						if key, ok := entry.Key.(*build.StringExpr); !ok || key.Value != "//conditions:default" {
-							child(entry.Key, element(nativeClockLabelRole), owner)
-						}
-						child(entry.Value, value.meaning, owner)
-					}
-				}
+				next := value
+				next.expr = expr.List[0]
+				next.selectDict = true
+				s.project(next, seen, emit)
 			}
 		case "dict":
 			for _, arg := range expr.List {
@@ -948,11 +1046,11 @@ func (s nativeClockScope) project(value nativeClockProjection, visited map[strin
 					if key, ok := arg.LHS.(*build.Ident); ok {
 						meaning := element(value.meaning.roles[nativeClockDictValue])
 						if value.meaning.bag != nil {
-							meaning = s.fieldMeaning(*value.meaning.bag, key.Name, visited)
+							meaning = s.fieldMeaning(*value.meaning.bag, key.Name)
 						}
 						next := value
 						next.expr, next.owner, next.meaning, next.structural = arg.RHS, value.owner+"/binding:"+key.Name, meaning, true
-						s.project(next, visited, seen, emit)
+						s.project(next, seen, emit)
 					}
 				case *build.UnaryExpr:
 					if arg.Op == "**" {
@@ -965,7 +1063,6 @@ func (s nativeClockScope) project(value nativeClockProjection, visited map[strin
 		}
 	}
 }
-
 func nativeClockLabelKey(key string) bool {
 	return tables.IsLabelArg[key] || slices.Contains([]string{"embed", "embedsrcs", "cdeps", "of"}, key)
 }
@@ -1031,32 +1128,35 @@ func nativeClockFieldRole(field string) nativeClockRole {
 	return 0
 }
 
-func (s nativeClockScope) keywordRole(kind, keyword string, position int, visited map[string]bool) nativeClockRole {
+func (s *nativeClockScope) keywordRole(kind, keyword string, position int) nativeClockRole {
 	def := s.defs[kind]
 	if def == nil {
 		return s.attributeRole(kind, keyword, position)
 	}
 	params, _ := nativeClockParams(def)
 	if slices.Contains(params, keyword) {
-		return s.paramRole(def, keyword, position, visited)
+		return s.paramRole(def, keyword, position)
 	}
 	for _, param := range def.Params {
 		if unary, ok := param.(*build.UnaryExpr); ok && unary.Op == "**" {
 			if bag, ok := unary.X.(*build.Ident); ok {
 				key := fmt.Sprintf("%s.**%s/%d", def.Name, keyword, position)
-				if visited[key] {
+				if s.keywordActive[key] {
+					if s.cycleTaint != nil {
+						*s.cycleTaint = true
+					}
 					return 0
 				}
-				visited[key] = true
-				defer delete(visited, key)
-				return s.entryRole(s.scopeReceiver(def, bag.Name, map[string]bool{}), keyword, position, visited)
+				s.keywordActive[key] = true
+				defer delete(s.keywordActive, key)
+				return s.entryRole(s.scopeBag(def, bag.Name), keyword, position)
 			}
 		}
 	}
 	return 0
 }
 
-func (s nativeClockScope) entryRole(receiver nativeClockReceiver, key string, position int, visited map[string]bool) nativeClockRole {
+func (s *nativeClockScope) entryRole(receiver nativeClockReceiver, key string, position int) nativeClockRole {
 	if len(receiver.bags) == 0 && len(receiver.fields) == 0 {
 		if nativeClockLabelKey(key) {
 			return nativeClockLabelRole
@@ -1065,30 +1165,29 @@ func (s nativeClockScope) entryRole(receiver nativeClockReceiver, key string, po
 	}
 	var role nativeClockRole
 	for _, kind := range receiver.bags {
-		role |= s.keywordRole(kind, key, position, visited)
+		role |= s.keywordRole(kind, key, position)
 	}
 	for _, field := range receiver.fields {
-		role |= s.keywordRole(field.kind, field.attr, nativeClockDictValue, visited)
+		role |= s.keywordRole(field.kind, field.attr, nativeClockDictValue)
 	}
 	return role
 }
 
-func (s nativeClockScope) attributeEntries(receiver nativeClockReceiver) bool {
+func (s *nativeClockScope) attributeEntries(receiver nativeClockReceiver) bool {
 	return receiver.bag || len(receiver.fields) == 0 || slices.ContainsFunc(receiver.fields, func(field nativeClockField) bool {
 		return s.attributeType(field.kind, field.attr) == buildpb.Attribute_UNKNOWN
 	})
 }
 
-func (s nativeClockScope) keywordReceiver(stack []build.Expr, call *build.CallExpr) nativeClockReceiver {
+func (s *nativeClockScope) keywordReceiver(stack []build.Expr, call *build.CallExpr) nativeClockReceiver {
 	if dot, ok := call.X.(*build.DotExpr); ok && dot.Name == "update" {
 		return s.receiver(stack, dot.X)
 	}
 	return nativeClockReceiver{bags: []string{nativeClockCallName(call.X)}}
 }
 
-func (s nativeClockScope) receiver(stack []build.Expr, receiver build.Expr) nativeClockReceiver {
-	name, ok := receiver.(*build.Ident)
-	if !ok || len(stack) == 0 {
+func (s *nativeClockScope) receiver(stack []build.Expr, receiver build.Expr) nativeClockReceiver {
+	if len(stack) == 0 {
 		return nativeClockReceiver{}
 	}
 	scope := stack[0]
@@ -1098,15 +1197,49 @@ func (s nativeClockScope) receiver(stack []build.Expr, receiver build.Expr) nati
 			break
 		}
 	}
-	return s.scopeReceiver(scope, name.Name, map[string]bool{})
+	return s.exprReceiver(scope, receiver)
 }
 
-func (s nativeClockScope) scopeReceiver(scope build.Expr, name string, seen map[string]bool) nativeClockReceiver {
-	var result nativeClockReceiver
-	if seen[name] {
+func (s *nativeClockScope) exprReceiver(scope, receiver build.Expr) nativeClockReceiver {
+	switch value := receiver.(type) {
+	case *build.ParenExpr:
+		return s.exprReceiver(scope, value.X)
+	case *build.Ident:
+		return s.scopeBag(scope, value.Name)
+	}
+	if parent, field := nativeClockFieldValue(receiver); parent != nil {
+		var result nativeClockReceiver
+		for _, kind := range s.exprReceiver(scope, parent).bags {
+			result.fields = append(result.fields, nativeClockField{kind, field})
+		}
 		return result
 	}
-	seen[name] = true
+	return nativeClockReceiver{}
+}
+
+func (s *nativeClockScope) scopeBag(scope build.Expr, name string) nativeClockReceiver {
+	key := nativeClockReceiverKey{scope: scope, name: name}
+	if cached, ok := s.bagCache[key]; ok {
+		return cached
+	}
+	if s.bagActive[key] {
+		if s.cycleTaint != nil {
+			*s.cycleTaint = true
+		}
+		return nativeClockReceiver{}
+	}
+	outer := s.cycleTaint
+	tainted := false
+	s.cycleTaint = &tainted
+	s.bagActive[key] = true
+	defer func() {
+		delete(s.bagActive, key)
+		s.cycleTaint = outer
+		if tainted && outer != nil {
+			*outer = true
+		}
+	}()
+	var result nativeClockReceiver
 	if def, ok := scope.(*build.DefStmt); ok {
 		for _, param := range def.Params {
 			if unary, ok := param.(*build.UnaryExpr); ok && unary.Op == "**" && nativeClockNames(unary.X, name) {
@@ -1128,7 +1261,7 @@ func (s nativeClockScope) scopeReceiver(scope build.Expr, name string, seen map[
 					var copied nativeClockReceiver
 					if binding, ok := stack[len(stack)-1].(*build.AssignExpr); ok && kind == "dict" && binding.RHS == call {
 						if target, ok := binding.LHS.(*build.Ident); ok {
-							copied = s.scopeReceiver(scope, target.Name, seen)
+							copied = s.scopeBag(scope, target.Name)
 						}
 					}
 					if len(copied.bags) == 0 && len(copied.fields) == 0 {
@@ -1144,6 +1277,15 @@ func (s nativeClockScope) scopeReceiver(scope build.Expr, name string, seen map[
 			}
 		}
 	})
+	for _, bound := range s.bindings[scope][name] {
+		resolved := s.exprReceiver(scope, bound)
+		result.bag = result.bag || resolved.bag
+		result.bags = append(result.bags, resolved.bags...)
+		result.fields = append(result.fields, resolved.fields...)
+	}
+	if !tainted {
+		s.bagCache[key] = result
+	}
 	return result
 }
 
@@ -1152,7 +1294,7 @@ func nativeClockNames(expr build.Expr, name string) bool {
 	return ok && ident.Name == name
 }
 
-func (s nativeClockScope) positionalRole(kind string, index, position int, visited map[string]bool) nativeClockRole {
+func (s *nativeClockScope) positionalRole(kind string, index, position int) nativeClockRole {
 	switch {
 	case index < 0:
 		return 0
@@ -1166,30 +1308,54 @@ func (s nativeClockScope) positionalRole(kind string, index, position int, visit
 	}
 	if def := s.defs[kind]; def != nil {
 		if params, positional := nativeClockParams(def); index < positional {
-			return s.paramRole(def, params[index], position, visited)
+			return s.paramRole(def, params[index], position)
 		}
 	}
 	return 0
 }
 
-func (s nativeClockScope) paramRole(def *build.DefStmt, param string, position int, visited map[string]bool) nativeClockRole {
-	key := fmt.Sprintf("%s.%s/%d", def.Name, param, position)
-	if visited[key] {
-		return 0
+func (s *nativeClockScope) defSummary(def *build.DefStmt) map[string][3]nativeClockRole {
+	if cached, ok := s.paramCache[def]; ok {
+		return cached
 	}
-	visited[key] = true
-	defer delete(visited, key)
-	var role nativeClockRole
-	s.consumers(def, false, visited, func(root nativeClockProjection) {
-		s.project(root, visited, map[build.Expr]bool{}, func(projected nativeClockProjection) {
-			if ident, ok := projected.expr.(*build.Ident); ok && ident.Name == param && projected.scope == def {
-				role |= projected.meaning.roles[position]
+	if s.paramActive[def] {
+		if s.cycleTaint != nil {
+			*s.cycleTaint = true
+		}
+		return nil
+	}
+	outer := s.cycleTaint
+	tainted := false
+	s.cycleTaint = &tainted
+	s.paramActive[def] = true
+	defer func() {
+		delete(s.paramActive, def)
+		s.cycleTaint = outer
+		if tainted && outer != nil {
+			*outer = true
+		}
+	}()
+	summary := map[string][3]nativeClockRole{}
+	s.consumers(def, false, func(root nativeClockProjection) {
+		s.project(root, map[build.Expr]bool{}, func(projected nativeClockProjection) {
+			if ident, ok := projected.expr.(*build.Ident); ok && projected.scope == def {
+				roles := summary[ident.Name]
+				for position := range roles {
+					roles[position] |= projected.meaning.roles[position]
+				}
+				summary[ident.Name] = roles
 			}
 		})
 	})
-	return role
+	if !tainted {
+		s.paramCache[def] = summary
+	}
+	return summary
 }
 
+func (s *nativeClockScope) paramRole(def *build.DefStmt, param string, position int) nativeClockRole {
+	return s.defSummary(def)[param][position]
+}
 func nativeClockParams(def *build.DefStmt) ([]string, int) {
 	var names []string
 	positional := -1
@@ -1308,14 +1474,20 @@ func nativeClockBuildItems(file string, data []byte) ([]nativeClockProtectedItem
 	if pkg == "." {
 		pkg = ""
 	}
-	scope := nativeClockScope{
-		file:     file,
-		parsed:   parsed,
-		symbols:  map[string]map[string]buildpb.Attribute_Discriminator{},
-		defs:     map[string]*build.DefStmt{},
-		bindings: map[build.Expr]map[string][]build.Expr{},
-		stacks:   map[build.Expr][]build.Expr{},
-		owners:   map[build.Expr]string{},
+	scope := &nativeClockScope{
+		file:           file,
+		parsed:         parsed,
+		symbols:        map[string]map[string]buildpb.Attribute_Discriminator{},
+		defs:           map[string]*build.DefStmt{},
+		bindings:       map[build.Expr]map[string][]build.Expr{},
+		stacks:         map[build.Expr][]build.Expr{},
+		owners:         map[build.Expr]string{},
+		paramCache:     map[*build.DefStmt]map[string][3]nativeClockRole{},
+		paramActive:    map[*build.DefStmt]bool{},
+		bagCache:       map[nativeClockReceiverKey]nativeClockReceiver{},
+		bagActive:      map[nativeClockReceiverKey]bool{},
+		keywordActive:  map[string]bool{},
+		selectDefaults: map[*build.StringExpr]bool{},
 	}
 	for _, stmt := range parsed.Stmt {
 		switch stmt := stmt.(type) {
@@ -1445,9 +1617,13 @@ func nativeClockBuildItems(file string, data []byte) ([]nativeClockProtectedItem
 		}
 	})
 	projectedLabels := map[*build.StringExpr]bool{}
-	visited := map[string]bool{}
-	scope.consumers(parsed, true, visited, func(root nativeClockProjection) {
-		scope.project(root, visited, map[build.Expr]bool{}, func(projected nativeClockProjection) {
+	type emittedLabel struct {
+		owner string
+		value string
+	}
+	emitted := map[emittedLabel]bool{}
+	scope.consumers(parsed, true, func(root nativeClockProjection) {
+		scope.project(root, map[build.Expr]bool{}, func(projected nativeClockProjection) {
 			at := projected.at
 			if at == nil {
 				at = projected.expr
@@ -1469,6 +1645,13 @@ func nativeClockBuildItems(file string, data []byte) ([]nativeClockProtectedItem
 			if role&nativeClockLabelRole != 0 {
 				if label, ok := nativeClockSelfLabel(literal.Value, pkg, true); ok {
 					projectedLabels[literal] = true
+					if projected.at != nil {
+						key := emittedLabel{owner: projected.owner, value: label}
+						if emitted[key] {
+							return
+						}
+						emitted[key] = true
+					}
 					record(at, projected.owner, "carried label", label)
 				}
 			}
@@ -1495,7 +1678,7 @@ func nativeClockBuildItems(file string, data []byte) ([]nativeClockProtectedItem
 		if nativeClockHasFoldedPath(literal.Value) {
 			record(expr, owner, "folded module path", literal.Value)
 		}
-		if !projectedLabels[literal] && !nativeClockSelectDefault(stack, literal) {
+		if !projectedLabels[literal] && !scope.selectDefaults[literal] && !nativeClockSelectDefault(stack, literal) {
 			if label, ok := nativeClockSelfLabel(literal.Value, pkg, false); ok {
 				record(expr, owner, "carried label", label)
 			}
