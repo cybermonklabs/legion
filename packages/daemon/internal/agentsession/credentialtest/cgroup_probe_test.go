@@ -35,7 +35,15 @@ func TestCgroupProbe(t *testing.T) {
 				}
 				env = append(env, "LEGION_PROBE_PARENT_"+ns+"="+id)
 			}
-			Run(t, os.Getenv("LEGION_TEST_CREDENTIAL_GUEST"), []string{"kernel", "leaf", "swap"}, nil, env, opts...)
+			// The guest runs the real reaper binary, so the stop case exercises a separate
+			// process as a session's does, not a supervisor inside the test binary.
+			files := []File{{
+				Source:    os.Getenv("LEGION_TEST_TOOLREAP"),
+				GuestPath: GuestDir + "/legion-toolreap",
+				Env:       "LEGION_TEST_TOOLREAP",
+				Mode:      0o755,
+			}}
+			Run(t, os.Getenv("LEGION_TEST_CREDENTIAL_GUEST"), []string{"kernel", "leaf", "swap", "stop", "survivor"}, files, env, opts...)
 		})
 	}
 }
