@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  Dispatch's PR-checks catch-up pins its listing window on the request row when the request is
+  made, plants a known run the listing must see, and records each listed part's bounds and page
+  count. A request whose listing read no validated page, or never saw its planted run, ends
+  `unknown` instead of enumerated with `open` 0, and `GET /api/v1|v2/settings/delivery` answers it
+  with no gap counts. The PR-checks history import moves its progress only past a listing it read
+  whole, and spends at most 200 GitHub requests a pass (`CheckHistoryRequestsPerPass`). A delivery
+  intake that finds its durable lost messages queues an ordinary PR-checks catch-up.
+  `dispatch-relay-check` takes `-first-listener-start`, `-after-drain` and `-dispatch-rows`: it
+  compares the CI lane's completed runs with Dispatch's stored rows across the cutover, and with
+  accepted-completion lines only after both drains.
+time: 2026-12-27T18:23:47Z
+custom:
+    Issue: INFRA-3663

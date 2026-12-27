@@ -138,10 +138,9 @@ func (in *Intake) recordMissedGap(missed, after, at uint64) {
 			where singleton and pr_checks_workflow_path <> deploy_workflow_path
 				and (strpos(pr_checks_workflow_path, '/') <> 0 or '.github/workflows/' || pr_checks_workflow_path <> deploy_workflow_path)
 				and (strpos(deploy_workflow_path, '/') <> 0 or '.github/workflows/' || deploy_workflow_path <> pr_checks_workflow_path)
-			for share
 			on conflict (repo, requested_at) do nothing`)
 		if err != nil || queued.RowsAffected() != 0 {
-			in.windowLog().Error("dispatch delivery: the delivery durable lost messages before delivering them; request a PR-checks catch-up",
+			in.windowLog().Error("dispatch delivery: the delivery durable lost messages before delivering them; queue a PR-checks catch-up",
 				"missed", missed, "after", after, "at", at, "catch_up_queued", err == nil, "error", err)
 		}
 		if len(in.windowRepos) == 0 {

@@ -77,18 +77,18 @@ type logRead struct {
 }
 
 type checkInput struct {
-	settings  deliverySettings
-	since     time.Time
-	until     time.Time
-	afterDrain time.Time
-	logsUntil time.Time
-	maxLogGap time.Duration
-	stored    []storedRun
+	settings     deliverySettings
+	since        time.Time
+	until        time.Time
+	afterDrain   time.Time
+	logsUntil    time.Time
+	maxLogGap    time.Duration
+	stored       []storedRun
 	dispatchRows map[runKey]bool
-	copies    map[string][]byte
-	markers   []marker
-	logs      logRead
-	listing   listing
+	copies       map[string][]byte
+	markers      []marker
+	logs         logRead
+	listing      listing
 }
 
 type miss struct {
@@ -97,20 +97,20 @@ type miss struct {
 }
 
 type report struct {
-	verdict     string
-	unknown     []string
-	misses      []miss
-	storedRead  int
-	storedKept  int
+	verdict         string
+	unknown         []string
+	misses          []miss
+	storedRead      int
+	storedKept      int
 	dispatchMatched int
 	postDrainKept   int
-	listedRead  int
-	listedKept  int
-	linesRead   int
-	logsFirst   time.Time
-	logsLast    time.Time
-	logsMaxGap  time.Duration
-	listingSeen int
+	listedRead      int
+	listedKept      int
+	linesRead       int
+	logsFirst       time.Time
+	logsLast        time.Time
+	logsMaxGap      time.Duration
+	listingSeen     int
 }
 
 const (
@@ -169,6 +169,15 @@ func (in checkInput) linesSince() time.Time {
 		return in.since
 	}
 	return in.afterDrain
+}
+
+func (in checkInput) dispatchHolds(key runKey) bool {
+	for held := range in.dispatchRows {
+		if held.repo == key.repo && held.runID == key.runID && held.attempt >= key.attempt {
+			return true
+		}
+	}
+	return false
 }
 
 func (in checkInput) hasAcceptedLine(key runKey) bool {
@@ -254,7 +263,7 @@ func check(in checkInput) report {
 			completed = listed[key]
 		}
 		if in.dispatchRows != nil {
-			if !in.dispatchRows[key] {
+			if !in.dispatchHolds(key) {
 				out.misses = append(out.misses, miss{key: key, reason: missingDispatchRow})
 			} else {
 				out.dispatchMatched++
@@ -353,8 +362,8 @@ func stamp(at time.Time) string {
 
 type controlResult struct {
 	lineDropped, bothDropped, rowDropped report
-	caught                   bool
-	reasons                  []string
+	caught                               bool
+	reasons                              []string
 }
 
 func control(in checkInput, runID int64) controlResult {

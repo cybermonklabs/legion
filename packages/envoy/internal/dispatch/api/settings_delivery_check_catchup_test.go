@@ -99,9 +99,9 @@ func TestGetDeliverySettingsRejectsAZeroPageCatchUpForTheGate(t *testing.T) {
 	}
 	raw, present := deliveryCheckCatchUpOf(t, handler, "/api/v1")
 	var answer struct {
-		Outcome string `json:"outcome"`
-		Open *int `json:"open"`
-		Unavailable *int `json:"unavailable"`
+		Outcome     string `json:"outcome"`
+		Open        *int   `json:"open"`
+		Unavailable *int   `json:"unavailable"`
 	}
 	if err := json.Unmarshal(raw, &answer); err != nil {
 		t.Fatalf("decode catch-up (present %v): %v", present, err)

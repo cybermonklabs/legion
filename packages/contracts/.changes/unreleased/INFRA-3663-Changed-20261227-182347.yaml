@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `DeliveryCheckCatchup`, the `check_catchup` member of `DeliverySettings` in
+  `schemas/dispatch-openapi.json` and `schemas/dispatch-openapi-v2.json`, gains the required members
+  `outcome` (`pending`, `enumerated`, or `unknown`) and `unknown_reason` (null, or why the request
+  is `unknown`: its listing read no validated page, or never saw the request's planted run). An
+  `unknown` request answers `enumerated_at`, `gaps`, `open`, `closed` and `unavailable` null, so its
+  `open` never reads as 0.
+time: 2026-12-27T18:23:47Z
+custom:
+    Issue: INFRA-3663

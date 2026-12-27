@@ -14,7 +14,11 @@ import (
 
 const backfillWindowsPerPass = 24
 
-// CheckHistoryRequestsPerPass bounds the history import separately from the catch-up.
+// CheckHistoryRequestsPerPass is the budget of GitHub requests one reconcile pass spends on the
+// PR-checks history import, apart from the catch-up's CheckCatchupRequestsPerPass. The limit of 24
+// hours a pass bounds windows, not requests: one busy hour can cost hundreds of listing and jobs
+// pages. An hour the budget cuts short stays due, and the next pass lists it again from its last
+// stored part.
 const CheckHistoryRequestsPerPass = 200
 
 const backfillWindow = time.Hour
@@ -137,4 +141,3 @@ func (r *Reconcile) backfillCheckWindow(ctx context.Context, owner, repo, repoFu
 			return nil
 		})
 }
- 

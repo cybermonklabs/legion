@@ -186,6 +186,28 @@ func TestALineAfterTheLogWindowCannotHideAPlantedMiss(t *testing.T) {
 	}
 }
 
+func TestADispatchRowOfALaterAttemptCoversAnEarlierCompletion(t *testing.T) {
+	t.Parallel()
+	run := ownHeadPullRequestRun(105, testSince.Add(time.Hour))
+	missingRow := func(got report) bool {
+		for _, m := range got.misses {
+			if m.key.runID == run.id && m.reason == missingDispatchRow {
+				return true
+			}
+		}
+		return false
+	}
+	in := fixture{t: t, runs: []testRun{run}, lines: allLines([]testRun{run})}.input()
+	in.dispatchRows = map[runKey]bool{keyOf(testRepo, run.id, 2): true}
+	if got := check(in); missingRow(got) || got.verdict != verdictPass {
+		t.Fatalf("Dispatch holds attempt 2 of run 105: verdict %s, misses %v, unknown %v, want PASS", got.verdict, got.misses, got.unknown)
+	}
+	in.dispatchRows = map[runKey]bool{keyOf(testRepo, run.id+1, 1): true}
+	if got := check(in); !missingRow(got) || got.verdict != verdictFail {
+		t.Fatalf("Dispatch holds no row of run 105: verdict %s, misses %v, want a missing row", got.verdict, got.misses)
+	}
+}
+
 func TestTheCheckIsUnknownNeverAPassWhenItCannotSee(t *testing.T) {
 	t.Parallel()
 	run := ownHeadPullRequestRun(201, testSince.Add(5*time.Hour))
@@ -406,8 +428,11 @@ func TestTheCommandReadsTheStoresAndGitHubAndReportsEachMiss(t *testing.T) {
 	defer github.Close()
 	dir := t.TempDir()
 	settings := writeFile(t, dir, "settings.json", mustJSON(t, deliverySettings{DeployRepo: testRepo, DeployWorkflowPath: testDeploy, PRChecksWorkflowPath: "checks.yaml"}))
+	rows := writeFile(t, dir, "rows.csv", []byte("repo,run_id,run_attempt\nacme/widgets,501,1\nacme/widgets,502,1\n"))
 	args := func(logs string, extra ...string) []string {
-		return append([]string{"-settings", settings, "-since", testSince.Format(time.RFC3339), "-logs", logs,
+		return append([]string{"-settings", settings, "-since", testSince.Add(-time.Minute).Format(time.RFC3339),
+			"-first-listener-start", testSince.Format(time.RFC3339), "-after-drain", testSince.Format(time.RFC3339),
+			"-dispatch-rows", rows, "-logs", logs,
 			"-clickhouse-url", clickhouse.URL, "-clickhouse-user", "reader", "-github-api", github.URL}, extra...)
 	}
 	getenv := func(name string) string {
@@ -462,7 +487,7 @@ func TestTheCommandComparesCutoverRowsBeforeRequiringAcceptedLines(t *testing.T)
 	args := func(rows string) []string {
 		return []string{"-settings", settings, "-since", testSince.Format(time.RFC3339), "-logs", logs,
 			"-first-listener-start", testSince.Add(10 * time.Minute).Format(time.RFC3339),
-			"-after-drain", testSince.Add(30 * time.Minute).Format(time.RFC3339),
+			"-after-drain", testSince.Add(30 * time.Minute).Format(time.RFC3339), "-window", "23h",
 			"-dispatch-rows", rows,
 			"-clickhouse-url", clickhouse.URL, "-clickhouse-user", "reader", "-github-api", github.URL}
 	}

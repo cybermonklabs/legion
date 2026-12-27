@@ -108,7 +108,7 @@ func TestDeliveryCheckCatchUpWithNoListingPageIsUnknown(t *testing.T) {
 	requested := checksStart.Add(-71 * time.Minute)
 	rig.request(requested)
 	requireAsked(t, "the pass whose bounds leave no window", rig.catchUp(checksStart))
-	rig.requireUnknownCatchUp()
+	rig.requireUnknownCatchUp("no_complete_listing")
 }
 
 func TestDeliveryCheckCatchUpMissingItsPlantedRunIsUnknown(t *testing.T) {
@@ -125,19 +125,18 @@ func TestDeliveryCheckCatchUpMissingItsPlantedRunIsUnknown(t *testing.T) {
 	rig.github.remove(planted)
 	requireAsked(t, "GitHub lists the older run only", rig.catchUp(checksStart.Add(time.Minute)),
 		rig.listing(checksStart.Add(-70*time.Minute), checksStart))
-	rig.requireUnknownCatchUp()
+	rig.requireUnknownCatchUp("planted_run_not_listed")
 }
 
-func (r *checksRig) requireUnknownCatchUp() {
+func (r *checksRig) requireUnknownCatchUp(reason string) {
 	r.t.Helper()
 	row, err := NewestCheckCatchup(r.ctx, r.pool, r.settings.DeployRepo)
 	if err != nil || row == nil {
 		r.t.Fatalf("read the request: %v, %v", row, err)
 	}
 	var answer struct {
-		Outcome string `json:"outcome"`
-		Open *int `json:"open"`
-		Unavailable *int `json:"unavailable"`
+		Outcome       string  `json:"outcome"`
+		UnknownReason *string `json:"unknown_reason"`
 	}
 	body, err := json.Marshal(row)
 	if err != nil {
@@ -146,8 +145,8 @@ func (r *checksRig) requireUnknownCatchUp() {
 	if err := json.Unmarshal(body, &answer); err != nil {
 		r.t.Fatal(err)
 	}
-	if answer.Outcome != "unknown" || answer.Open != nil || answer.Unavailable != nil {
-		r.t.Fatalf("catch-up answer %s, want outcome unknown and no gap counts", body)
+	if answer.Outcome != "unknown" || answer.UnknownReason == nil || *answer.UnknownReason != reason {
+		r.t.Fatalf("catch-up answer %s, want outcome unknown for %s", body, reason)
 	}
 }
 

@@ -211,7 +211,7 @@ func runsPage(t *testing.T, w http.ResponseWriter, r *http.Request, runs []map[s
 		refuseRequest(t, w, "%v", err)
 		return
 	}
-	var inWindow []map[string]any
+	inWindow := []map[string]any{}
 	for _, run := range runs {
 		created, err := time.Parse(time.RFC3339, run["created_at"].(string))
 		if err != nil {

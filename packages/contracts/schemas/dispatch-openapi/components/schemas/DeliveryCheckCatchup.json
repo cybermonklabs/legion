@@ -25,6 +25,9 @@
         "integer"
       ]
     },
+    "outcome": {
+      "type": "string"
+    },
     "requested_at": {
       "format": "date-time",
       "type": "string"
@@ -36,6 +39,12 @@
       "type": [
         "null",
         "integer"
+      ]
+    },
+    "unknown_reason": {
+      "type": [
+        "null",
+        "string"
       ]
     },
     "workflow_path": {
@@ -53,7 +62,9 @@
     "gaps",
     "open",
     "closed",
-    "unavailable"
+    "unavailable",
+    "outcome",
+    "unknown_reason"
   ],
   "type": "object"
 }

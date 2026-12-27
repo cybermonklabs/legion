@@ -133,25 +133,25 @@ import (
 //
 // The catch-up writes no jobs-unfetchable mark.
 type DeliveryCheckCatchup struct {
-	RequestedAt  time.Time  `json:"requested_at"`
-	WorkflowPath *string    `json:"workflow_path"`
-	RereadProved bool       `json:"reread_proved"`
-	EnumeratedAt *time.Time `json:"enumerated_at"`
-	Gaps         *int       `json:"gaps"`
-	Open         *int       `json:"open"`
-	Closed       *int       `json:"closed"`
-	Unavailable  *int       `json:"unavailable"`
-	Outcome        string          `json:"outcome"`
-	UnknownReason  *string         `json:"unknown_reason,omitempty"`
-	ListingPages   int             `json:"listing_pages"`
-	ListingWindows json.RawMessage `json:"listing_windows"`
-	PlantedRunID   *int64          `json:"planted_run_id"`
-	PlantedRunSeen bool            `json:"planted_run_seen"`
+	RequestedAt   time.Time  `json:"requested_at"`
+	WorkflowPath  *string    `json:"workflow_path"`
+	RereadProved  bool       `json:"reread_proved"`
+	EnumeratedAt  *time.Time `json:"enumerated_at"`
+	Gaps          *int       `json:"gaps"`
+	Open          *int       `json:"open"`
+	Closed        *int       `json:"closed"`
+	Unavailable   *int       `json:"unavailable"`
+	Outcome       string     `json:"outcome"`
+	UnknownReason *string    `json:"unknown_reason"`
 
-	repo                        string
-	settingsSavedAt             *time.Time
-	rereadFromRunID             *int64
+	repo                                      string
+	settingsSavedAt                           *time.Time
+	rereadFromRunID                           *int64
 	listingSince, listingUntil, listedThrough *time.Time
+	listingPages                              int
+	listingWindows                            []byte
+	plantedRunID                              *int64
+	plantedRunSeen                            bool
 }
 
 // NewestCheckCatchup answers the newest PR-checks catch-up request of repo, its name matched
@@ -164,34 +164,36 @@ func NewestCheckCatchup(ctx context.Context, q store.Queryer, repo string) (*Del
 		from delivery_check_catchups where lower(repo) = lower($1) order by requested_at desc, repo limit 1`, repo).
 		Scan(&request.repo, &request.RequestedAt, &request.WorkflowPath, &request.RereadProved, &request.settingsSavedAt,
 			&request.rereadFromRunID, &request.listingSince, &request.listingUntil, &request.listedThrough, &request.EnumeratedAt, &request.Gaps, &request.Open,
-			&request.Closed, &request.Unavailable, &request.ListingPages, &request.ListingWindows, &request.PlantedRunID, &request.PlantedRunSeen, &request.UnknownReason)
+			&request.Closed, &request.Unavailable, &request.listingPages, &request.listingWindows, &request.plantedRunID, &request.plantedRunSeen, &request.UnknownReason)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil, nil
 	case err != nil:
 		return nil, fmt.Errorf("read the PR-checks catch-up request of %s: %w", repo, err)
 	}
-	request.Outcome = "pending"
-	if request.EnumeratedAt != nil && (request.ListingPages == 0 || !request.PlantedRunSeen || len(request.ListingWindows) <= len("[]")) {
+	request.Outcome = checkCatchupPending
+	if request.EnumeratedAt != nil && (request.listingPages == 0 || !request.plantedRunSeen || len(request.listingWindows) <= len("[]")) {
 		reason := "unverified_legacy_listing"
 		request.UnknownReason = &reason
 	}
 	switch {
 	case request.UnknownReason != nil:
-		request.Outcome = "unknown"
+		request.Outcome = checkCatchupUnknown
 	case request.EnumeratedAt != nil:
-		request.Outcome = "enumerated"
+		request.Outcome = checkCatchupEnumerated
 	}
 	return &request, nil
 }
 
-// MarshalJSON hides the enumeration's gap counts when the listing cannot certify them.
-func (request DeliveryCheckCatchup) MarshalJSON() ([]byte, error) {
-	if request.Outcome == "unknown" {
-		request.EnumeratedAt, request.Gaps, request.Open, request.Closed, request.Unavailable = nil, nil, nil, nil, nil
+// GateAnswer is the request as the settings routes answer it. An unknown request answers no
+// enumeration and no gap counts, so its open 0 never reads as an enumeration that owes nothing.
+func (request *DeliveryCheckCatchup) GateAnswer() *DeliveryCheckCatchup {
+	if request == nil || request.Outcome != checkCatchupUnknown {
+		return request
 	}
-	type answer DeliveryCheckCatchup
-	return json.Marshal(answer(request))
+	answer := *request
+	answer.EnumeratedAt, answer.Gaps, answer.Open, answer.Closed, answer.Unavailable = nil, nil, nil, nil, nil
+	return &answer
 }
 
 // ScopedTo answers the request where it belongs to settings: it was made while the settings saved
@@ -230,6 +232,12 @@ func (request *DeliveryCheckCatchup) finished() bool {
 // lists on from the last window recorded, and the gaps left unread stay open, read before the gaps
 // this pass tried.
 const CheckCatchupRequestsPerPass = 100
+
+const (
+	checkCatchupPending    = "pending"
+	checkCatchupEnumerated = "enumerated"
+	checkCatchupUnknown    = "unknown"
+)
 
 const (
 	checkCatchupGapTries      = 5
@@ -309,7 +317,7 @@ var (
 	errCheckAttemptUnknown     = errors.New("GitHub names no attempt of the run, so no numbered jobs listing can prove it")
 	errCheckCatchupRetired     = errors.New("the delivery settings were saved since the request, which retires it")
 	errCheckRunOfOtherWorkflow = errors.New("the run belongs to a workflow other than the catch-up's PR-checks workflow, so the catch-up writes nothing of it")
-	errCheckListingUnobserved = errors.New("GitHub returned no verifiable listing page")
+	errCheckListingUnobserved  = errors.New("GitHub returned no verifiable listing page")
 )
 
 func (r *Reconcile) catchUpChecks(ctx context.Context, owner, repo string, settings DeliverySettings, now time.Time) {
@@ -528,7 +536,7 @@ func (r *Reconcile) enumerateCheckGaps(ctx context.Context, owner, repo string, 
 						coalesce(listing_since, $3), coalesce(listing_until, $4)))
 				where repo = $1 and requested_at = $2 and enumerated_at is null and unknown_reason is null
 				returning listing_since, listing_until, planted_run_id, listed_through, listing_pages`, request.repo, request.RequestedAt, since, until, repoFull).
-				Scan(&since, &until, &request.PlantedRunID, &request.listedThrough, &request.ListingPages)
+				Scan(&since, &until, &request.plantedRunID, &request.listedThrough, &request.listingPages)
 		}); err != nil {
 			return fmt.Errorf("record the start of the listing: %w", err)
 		}
@@ -541,21 +549,21 @@ func (r *Reconcile) enumerateCheckGaps(ctx context.Context, owner, repo string, 
 	}
 	if !start.After(until) {
 		err := r.listCheckRuns(ctx, owner, repo, workflowPath, start, until, checkCatchupWindowRuns, func(id int64) error {
-			if request.PlantedRunID != nil {
+			if request.plantedRunID != nil {
 				return nil
 			}
 			return r.fencedCheckWrite(ctx, request, func(tx pgx.Tx) error {
 				return tx.QueryRow(ctx, `
 					update delivery_check_catchups set planted_run_id = coalesce(planted_run_id, $3)
 					where repo = $1 and requested_at = $2 and enumerated_at is null and unknown_reason is null
-					returning planted_run_id`, request.repo, request.RequestedAt, id).Scan(&request.PlantedRunID)
+					returning planted_run_id`, request.repo, request.RequestedAt, id).Scan(&request.plantedRunID)
 			})
 		}, func(windowSince, through time.Time, runs []FetchedRun, pages int) error {
 			owed, err := checkGapsOf(ctx, r.pool, repoFull, runs, request.RereadProved)
 			if err != nil {
 				return fmt.Errorf("compare the listed PR-checks runs with the stored ones: %w", err)
 			}
-			seen := request.PlantedRunID != nil && slices.ContainsFunc(runs, func(run FetchedRun) bool { return run.RunID == *request.PlantedRunID })
+			seen := request.plantedRunID != nil && slices.ContainsFunc(runs, func(run FetchedRun) bool { return run.RunID == *request.plantedRunID })
 			if err := r.fencedCheckWrite(ctx, request, func(tx pgx.Tx) error {
 				if err := recordCheckGaps(ctx, tx, request, owed, now); err != nil {
 					return err
@@ -580,8 +588,8 @@ func (r *Reconcile) enumerateCheckGaps(ctx context.Context, owner, repo string, 
 				return err
 			}
 			request.listedThrough = &through
-			request.ListingPages += pages
-			request.PlantedRunSeen = request.PlantedRunSeen || seen
+			request.listingPages += pages
+			request.plantedRunSeen = request.plantedRunSeen || seen
 			return nil
 		})
 		if errors.Is(err, errCheckListingUnobserved) {
@@ -591,7 +599,7 @@ func (r *Reconcile) enumerateCheckGaps(ctx context.Context, owner, repo string, 
 			return err
 		}
 	}
-	if request.ListingPages == 0 || request.listedThrough == nil || request.listedThrough.Before(until) {
+	if request.listingPages == 0 || request.listedThrough == nil || request.listedThrough.Before(until) {
 		return r.markCheckCatchupUnknown(ctx, request, "no_complete_listing")
 	}
 	stored, err := storedCheckRuns(ctx, r.pool, repoFull, workflowPath, since, until)
@@ -603,7 +611,7 @@ func (r *Reconcile) enumerateCheckGaps(ctx context.Context, owner, repo string, 
 		return fmt.Errorf("compare the stored PR-checks runs with the listing's rule: %w", err)
 	}
 	var unknown *string
-	if !request.PlantedRunSeen {
+	if !request.plantedRunSeen {
 		reason := "planted_run_not_listed"
 		unknown = &reason
 	}
@@ -633,9 +641,9 @@ func (r *Reconcile) enumerateCheckGaps(ctx context.Context, owner, repo string, 
 	}
 	open, closed, unavailable := count, 0, 0
 	request.EnumeratedAt, request.Gaps, request.Open, request.Closed, request.Unavailable = &now, &count, &open, &closed, &unavailable
-	request.Outcome = "enumerated"
+	request.Outcome = checkCatchupEnumerated
 	if unknown != nil {
-		request.UnknownReason, request.Outcome = unknown, "unknown"
+		request.UnknownReason, request.Outcome = unknown, checkCatchupUnknown
 	}
 	return nil
 }
@@ -649,7 +657,7 @@ func (r *Reconcile) markCheckCatchupUnknown(ctx context.Context, request *Delive
 			returning unknown_reason`, request.repo, request.RequestedAt, reason, request.listedThrough).Scan(&request.UnknownReason)
 	})
 	if err == nil {
-		request.Outcome = "unknown"
+		request.Outcome = checkCatchupUnknown
 	}
 	return err
 }

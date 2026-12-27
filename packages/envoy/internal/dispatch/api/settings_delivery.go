@@ -32,7 +32,7 @@ func (s *server) getDeliverySettings(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	settings.CheckCatchup = request.ScopedTo(settings)
+	settings.CheckCatchup = request.ScopedTo(settings).GateAnswer()
 	WriteJSON(w, http.StatusOK, settings)
 }
 

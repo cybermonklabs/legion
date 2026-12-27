@@ -1,3 +1,7 @@
+-- Record the evidence a PR-checks catch-up needs before it can certify merge gate check 4: the
+-- window pinned when the request is made (listing_since, listing_until), each listed part's bounds
+-- and page count (listing_windows), a run the listing must see (planted_run_id, planted_run_seen),
+-- and why a request ended unknown instead of enumerated (unknown_reason).
 alter table delivery_check_catchups
     add column listing_until timestamptz,
     add column listing_windows jsonb not null default '[]',
