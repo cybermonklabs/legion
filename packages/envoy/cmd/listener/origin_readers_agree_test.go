@@ -1,6 +1,7 @@
 package main
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -40,6 +41,27 @@ func agreementOrigins(previous string) []string {
 }
 
 type agreementBody struct{ source, payload string }
+
+type agreementOrigin struct{ named, read string }
+
+func originsRead(own string, named []string) []agreementOrigin {
+	var origins []agreementOrigin
+	for _, origin := range named {
+		read := bus.KeepOf(own, natsgo.Header{native.HeaderOriginSubject: {origin}}).Origin
+		if read != own {
+			origins = append(origins, agreementOrigin{named: origin, read: read})
+		}
+	}
+	return origins
+}
+
+func scopeFromOrigin(scope copyScope, origin string) copyScope {
+	if scope.source == "dispatch" {
+		return copyScopeOf(scope.reader, scope.subject, origin, scope.data)
+	}
+	scope.origin = origin
+	return scope
+}
 
 func agreementItems(t *testing.T, reader, previous string, bodies []agreementBody) []contracts.Envelope {
 	t.Helper()
@@ -88,7 +110,7 @@ func TestTheSizeRuleDropsNoOriginThatAReaderWithholdsACopyFor(t *testing.T) {
 		"ACME": {repositories: []string{"acme/pub"}, readAt: at},
 	}}
 	text := agreementBody{"agent", "text"}
-	origins := agreementOrigins(previous)
+	origins := originsRead(own, agreementOrigins(previous))
 	for _, rule := range []struct {
 		name      string
 		bodies    []agreementBody
@@ -105,18 +127,21 @@ func TestTheSizeRuleDropsNoOriginThatAReaderWithholdsACopyFor(t *testing.T) {
 		t.Run(rule.name, func(t *testing.T) {
 			t.Parallel()
 			decided, wrong := false, 0
-			for _, item := range agreementItems(t, reader, previous, rule.bodies) {
+			for i, item := range agreementItems(t, reader, previous, rule.bodies) {
 				data := marshalListenerEnvelope(t, item)
-				if rule.withholds(copyScopeOf(reader, own, own, data)) {
+				scope := copyScopeOf(reader, own, own, data)
+				if rule.withholds(scope) {
 					continue
 				}
+				if read := origins[i%len(origins)].read; !reflect.DeepEqual(scopeFromOrigin(scope, read), copyScopeOf(reader, own, read, data)) {
+					t.Fatalf("the scope of a copy with topic %s, role %q and source %s, given the origin %s after it was read, is not the scope read with that origin", item.Topic, item.Role, item.Source, read)
+				}
 				for _, origin := range origins {
-					keeps := bus.OriginNamesMore(origin, item)
+					keeps := bus.OriginNamesMore(origin.named, item)
 					if keeps && decided {
 						continue
 					}
-					read := bus.KeepOf(own, natsgo.Header{native.HeaderOriginSubject: {origin}}).Origin
-					if !rule.withholds(copyScopeOf(reader, own, read, data)) {
+					if !rule.withholds(scopeFromOrigin(scope, origin.read)) {
 						continue
 					}
 					if keeps {
@@ -125,7 +150,7 @@ func TestTheSizeRuleDropsNoOriginThatAReaderWithholdsACopyFor(t *testing.T) {
 					}
 					if wrong++; wrong <= 10 {
 						t.Errorf("a copy from origin %s with topic %s, role %q, source %s and payload %.60s is withheld with its origin and shown without it, and the size rule may drop it",
-							origin, item.Topic, item.Role, item.Source, item.Payload)
+							origin.named, item.Topic, item.Role, item.Source, item.Payload)
 					}
 				}
 			}
