@@ -517,12 +517,6 @@ _NATIVE_PARTS = [
         "^(?!%s)" % _NATIVE_FULL_STORE[1:],
     ),
     (
-        "service_unopened",
-        "service",
-        ["native-unopened"],
-        None,
-    ),
-    (
         "1",
         "other",
         [

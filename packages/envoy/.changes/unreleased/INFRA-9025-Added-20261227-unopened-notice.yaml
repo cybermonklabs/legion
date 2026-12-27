@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  Catch-up tells the sender of a message that its recipient's agent never opened that the result is
-  not known, with the time its dead letter was stored, and no longer that the message was refused.
-  envoy_messages_refused_total does not count such an end; envoy_messages_dead_lettered_total does.
-time: 2026-12-27T06:45:00Z
-custom:
-  Issue: INFRA-9025

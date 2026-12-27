@@ -54,7 +54,6 @@ import {
   GITHUB_MERGE_STATE_PREFIX,
   JETSTREAM_DIRECT_GET_PREFIX,
   KV_STREAM_PREFIX,
-  UNOPENED_REASON,
 } from "../src/envoy-native-subjects";
 import { LEGION_NOTICE_TOPIC_PREFIX, NO_PROJECT, SUBJECT_SEGMENT_REPLACED } from "../src/subject";
 import { goNamedValues, goRegexp, goWordList } from "./gen-go-words";
@@ -214,12 +213,6 @@ ${goNamedValues("AgentInputMalformed", AGENT_INPUT_MALFORMED_REASONS)}
 const AgentInputRefused = ${JSON.stringify(AGENT_INPUT_REFUSED)}
 
 ${goWordList("AgentInputRefusal", "agentInputRefusalCases", "case", "AGENT_INPUT_REFUSAL_CASES", AGENT_INPUT_REFUSAL_CASES)}
-
-// UnopenedReason is the reason of the dead letter, or of the role's refusal receipt, of a message
-// that the agent never opened after a crash in which it may already have run. The result is not
-// known, so no reader counts the message as refused or as handled, or tells its sender either
-// (UnopenedNotice). Generated from UNOPENED_REASON.
-const UnopenedReason = ${JSON.stringify(UNOPENED_REASON)}
 
 // ContextDomain is the first member of the array a context id hashes. Generated from
 // ENVOY_CONTEXT_DOMAIN.

@@ -65,7 +65,7 @@ import {
   watchPosition,
 } from "../../test/native/session-harness";
 import { type NativePeriods, nativePeriods } from "../native/clock";
-import type { GapOutcome, NativeGapReport, NativeHost } from "../native/host";
+import type { HandleOutcome, NativeGapReport, NativeHost } from "../native/host";
 import { type AgentStreamControl, type NativeSession, startNativeSession } from "../native/session";
 
 // Predecessor mail on the three-server cluster: a heartbeat tail check that finds a predecessor
@@ -203,7 +203,7 @@ async function beginOn(
     readonly token?: TokenAnswer;
     readonly gate?: ConnectionGate;
     readonly periods?: NativePeriods;
-    readonly closeOn?: (gap: NativeGapReport, outcome: GapOutcome) => boolean;
+    readonly closeOn?: (gap: NativeGapReport, outcome: HandleOutcome) => boolean;
     readonly bufferFrames?: number;
   } = {}
 ): Promise<Begun> {

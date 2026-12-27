@@ -62,7 +62,7 @@ import {
   watchPosition,
 } from "../../test/native/session-harness";
 import { nativePeriods } from "../native/clock";
-import type { GapOutcome, NativeGapReport, NativeHost } from "../native/host";
+import type { HandleOutcome, NativeGapReport, NativeHost } from "../native/host";
 import { randomId128 } from "../native/ids";
 import type { AgentStreamControl, NativeSession } from "../native/session";
 
@@ -122,14 +122,14 @@ const RESTARTED: NativeSessionUser = {
   sid: "sess-term-restarted",
   ctx: tokenAnswerContextId(PREDECESSOR_TOKEN, "sess-term-restarted"),
 };
-const UNOPENED_GAP: NativeSessionUser = {
-  sid: "sess-term-unopened-gap",
-  ctx: tokenAnswerContextId(PREDECESSOR_TOKEN, "sess-term-unopened-gap"),
+const MISANSWERED: NativeSessionUser = {
+  sid: "sess-term-misanswered",
+  ctx: tokenAnswerContextId(PREDECESSOR_TOKEN, "sess-term-misanswered"),
 };
 /** Predecessors: mailboxes of sessions of the same principal, which hold no user of their own. */
 const PRED_SUCCESSOR = sessionUser("sess-term-pred-successor");
 const PRED_RESTARTED = sessionUser("sess-term-pred-restarted");
-const PRED_UNOPENED_GAP = sessionUser("sess-term-pred-unopened-gap");
+const PRED_MISANSWERED = sessionUser("sess-term-pred-misanswered");
 /** The origin of a predecessor's copy that is not the successor's: a team topic, never the
  *  predecessor's direct mail. */
 const NOT_FOR_SUCCESSOR = "notifications.team.alpha";
@@ -143,14 +143,14 @@ function heartbeat(clock: DrivenClock): void {
 
 /** One run of a case (4) session: its clock, its host stand-in, the switch that closes it from
  *  inside the stand-in's `applied` to the predecessor's gap, and the switch that has its host
- *  answer each report of that gap `unopened`, with the reports so answered, none of which reaches
- *  the stand-in. */
+ *  answer each report of that gap with a word that is no answer, with the reports so answered,
+ *  none of which reaches the stand-in. */
 interface GapItemRun {
   readonly clock: DrivenClock;
   readonly stand: HostStandIn;
   readonly session: NativeSession;
   readonly stop: { onApplied: boolean };
-  readonly unopened: { answered: boolean; readonly reports: NativeGapReport[] };
+  readonly misanswer: { on: boolean; readonly reports: NativeGapReport[] };
 }
 
 (takesServiceRows ? catchupGate.describe : describe.skip)(
@@ -158,7 +158,7 @@ interface GapItemRun {
   () => {
     const service = catchupService(clusterDirectory);
     const cluster = nativeCluster(clusterDirectory, {
-      sessions: [TERM, OTHER, UNPARSED, SUCCESSOR, RESTARTED, UNOPENED_GAP],
+      sessions: [TERM, OTHER, UNPARSED, SUCCESSOR, RESTARTED, MISANSWERED],
       catchup: service,
     });
     const sessions: NativeSession[] = [];
@@ -393,7 +393,7 @@ interface GapItemRun {
      *  activation point and its requests were answered, with a host stand-in on `directory`,
      *  whose record outlives the run, behind a host that closes the session from inside the
      *  stand-in's `applied` to a report of `mailbox`'s gap once `stop.onApplied` is set, and
-     *  answers each such report `unopened` while `unopened.answered` is set. */
+     *  answers each such report with a word that is no answer while `misanswer.on` is set. */
     async function gapItemRun(
       user: NativeSessionUser,
       directory: string,
@@ -402,16 +402,15 @@ interface GapItemRun {
       const clock = drivenClock(START_MS);
       const stand = hostStandIn({ directory, now: () => clock.now() });
       const stop = { onApplied: false };
-      const unopened = { answered: false, reports: [] as NativeGapReport[] };
+      const misanswer = { on: false, reports: [] as NativeGapReport[] };
       let session: NativeSession | undefined;
       const host: NativeHost & Minter = {
         handle: (copy) => stand.handle(copy),
         async reportGap(gap) {
           const ofMailbox = gap.mailbox === "session" && gap.subject === mailbox;
-          if (unopened.answered && ofMailbox) {
-            unopened.reports.push(gap);
-            // The word ends a copy alone, so the host's type has none such for a gap.
-            return "unopened" as unknown as GapOutcome;
+          if (misanswer.on && ofMailbox) {
+            misanswer.reports.push(gap);
+            return "expired" as unknown as HandleOutcome;
           }
           const outcome = await stand.reportGap(gap);
           if (stop.onApplied && ofMailbox && outcome === "applied") void session?.close();
@@ -436,7 +435,7 @@ interface GapItemRun {
       sessions.push(session);
       await positionWhen(harness, user, "the context activated", (p) => p.read_seq > 0);
       await requestsAnswered(clock, GAP_ITEM_PERIODS);
-      return { clock, stand, session, stop, unopened };
+      return { clock, stand, session, stop, misanswer };
     }
 
     /** Case (4)'s mailbox of `predecessor`, whose chain names it gone for `user` from now on:
@@ -638,52 +637,52 @@ interface GapItemRun {
       }
     });
 
-    test("(unopened d) a report of the predecessor's gap item that the host answers unopened is an error: the session ends, neither its position nor the predecessor's progress passes 32, and the next run tells the gap again and passes 32 after applied", async () => {
-      const { sid } = UNOPENED_GAP;
-      const mailbox = sessionMailboxSubject(PRED_UNOPENED_GAP.sid, PRED_UNOPENED_GAP.ctx);
+    test("(4, no answer) a report of the predecessor's gap item answered neither applied, already-applied nor wait is an error: the session ends, neither its position nor the predecessor's progress passes 32, and the next run tells the gap again and passes 32 after applied", async () => {
+      const { sid } = MISANSWERED;
+      const mailbox = sessionMailboxSubject(PRED_MISANSWERED.sid, PRED_MISANSWERED.ctx);
       const directory = hostDirectory();
-      const log = await requestLog(cluster, harness, UNOPENED_GAP);
+      const log = await requestLog(cluster, harness, MISANSWERED);
       try {
-        const first = await gapItemRun(UNOPENED_GAP, directory, mailbox);
-        const { c30, c31, c32 } = await gapItemMailbox(first, UNOPENED_GAP, PRED_UNOPENED_GAP);
-        const item = await gapItemReport(UNOPENED_GAP, PRED_UNOPENED_GAP, c32.seq);
-        const before = (await readPosition(harness, UNOPENED_GAP))?.position;
+        const first = await gapItemRun(MISANSWERED, directory, mailbox);
+        const { c30, c31, c32 } = await gapItemMailbox(first, MISANSWERED, PRED_MISANSWERED);
+        const item = await gapItemReport(MISANSWERED, PRED_MISANSWERED, c32.seq);
+        const before = (await readPosition(harness, MISANSWERED))?.position;
         const jsm = await jetstreamManager(harness, { checkAPI: false });
         await jsm.streams.deleteMessage(ENVOY_MAILBOXES_STREAM, c31.seq);
-        first.unopened.answered = true;
+        first.misanswer.on = true;
         await requestsAnswered(first.clock, GAP_ITEM_PERIODS);
         heartbeat(first.clock);
         const end = await settled("the first run's end", first.session.ended);
         expect(end.reason).toBe("failed");
         sessions.splice(sessions.indexOf(first.session), 1);
-        expect(first.unopened.reports).toEqual([item]);
-        expect(reportedOf(log, PRED_UNOPENED_GAP)).toEqual([BigInt(c30.seq)]);
+        expect(first.misanswer.reports).toEqual([item]);
+        expect(reportedOf(log, PRED_MISANSWERED)).toEqual([BigInt(c30.seq)]);
         expect(
-          (await predecessorProgressOf(harness, UNOPENED_GAP, PRED_UNOPENED_GAP.sid))?.progress
+          (await predecessorProgressOf(harness, MISANSWERED, PRED_MISANSWERED.sid))?.progress
             .progress
         ).toBe(c30.seq);
-        const after = (await readPosition(harness, UNOPENED_GAP))?.position;
+        const after = (await readPosition(harness, MISANSWERED))?.position;
         expect([after?.mailbox_seq, after?.read_seq]).toEqual([
           before?.mailbox_seq,
           before?.read_seq,
         ]);
 
-        const second = await gapItemRun(UNOPENED_GAP, directory, mailbox);
+        const second = await gapItemRun(MISANSWERED, directory, mailbox);
         await until(
           "the new run's report answered",
           () => answered(second.stand, sid, item.recordKey).length === 1
         );
-        expect(told(second.stand, PRED_UNOPENED_GAP)).toEqual([item]);
+        expect(told(second.stand, PRED_MISANSWERED)).toEqual([item]);
         expect(answered(second.stand, sid, item.recordKey)).toEqual(["applied"]);
         await requestsAnswered(second.clock, GAP_ITEM_PERIODS);
         heartbeat(second.clock);
         await until(
           "the progress past 32 stored",
           async () =>
-            (await predecessorProgressOf(harness, UNOPENED_GAP, PRED_UNOPENED_GAP.sid))?.progress
+            (await predecessorProgressOf(harness, MISANSWERED, PRED_MISANSWERED.sid))?.progress
               .progress === c32.seq
         );
-        expect(reportedOf(log, PRED_UNOPENED_GAP).at(-1)).toBe(BigInt(c32.seq));
+        expect(reportedOf(log, PRED_MISANSWERED).at(-1)).toBe(BigInt(c32.seq));
       } finally {
         log.stop();
       }

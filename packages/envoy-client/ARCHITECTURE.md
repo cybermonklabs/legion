@@ -54,9 +54,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Reporting that prefix changes neither session's own position, records no handled outcome and passes no pending earlier work or unsuccessful read.
   Progress remains reportable until a successful answer acknowledges it, since a lost request may never have reached storage.
 
-- Only the host ends a message that the agent never opened, with the answer `unopened`; the library ends no wait at any age and takes no other reason, since it cannot see whether the agent could have opened the message.
-  Whether the agent acted on such a message is not known, so it counts as neither handled nor refused: its dead letter carries that reason alone, its position outcome is `gap`, and a role's message gets a refusal receipt of that reason and moves nothing itself.
-  Its dead letter goes only once every earlier message is finished, and nothing later starts until it is stored; calls already out stay out, and their receipts wait.
+- Only the host ends a `wait`; the library ends none at any age and takes no answer but the host's three, since it cannot see whether the agent got the message.
 
 - A native session hands its host no copy whose envelope's source the contracts' `publisherSourceAllowed` refuses from the copy's `Envoy-Origin-Subject`, and keeps no lane list of its own.
   A session publishes directly and its grant decides only the subject, so a source that only its publishers send is taken only from their subjects, never from a field the publisher writes.

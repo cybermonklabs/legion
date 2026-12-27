@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { decodeCatchup, type EnvoyNativePosition } from "@legion/contracts/envoy-native";
+import {
+  decodeCatchup,
+  type EnvoyNativePosition,
+  parseNatsTimeStamp,
+} from "@legion/contracts/envoy-native";
 import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { until } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import type { NatsConnection } from "@nats-io/nats-core";
 import { deadLettersOf, watchPositionTimes } from "../../test/native/catchup-records";
 import { catchupRigMissing, catchupService } from "../../test/native/catchup-service";
@@ -24,20 +28,23 @@ import {
 import { takesServiceRows } from "../../test/native/row-kinds";
 import {
   clusterHooks,
+  copyStoredAt,
   fence,
   observe,
   observedEach,
   positionWhen,
+  readPosition,
   requestsAnswered,
+  START_MS,
+  type StoredCopy,
   serverOf,
   sessionUser,
-  START_MS,
   startSession,
   storeCopy,
-  type StoredCopy,
   watchPosition,
 } from "../../test/native/session-harness";
-import { nativePeriods } from "../native/clock";
+import { type NativePeriods, nativePeriods } from "../native/clock";
+import type { HandleOutcome, NativeHost } from "../native/host";
 import type { AgentStreamControl, NativeSession } from "../native/session";
 
 // The order of a native context's handle calls on the three-server cluster, with the catch-up
@@ -46,7 +53,9 @@ import type { AgentStreamControl, NativeSession } from "../native/session";
 // check. Up to 16 calls of the context's own copies are out at once, started in stored order,
 // their receipts are written in stored order, a refused copy's dead letter is durable before the
 // position passes it, and after a wait to one copy no later copy starts until the retry period,
-// when the calls go again from that copy. The service answers a dead letter once it is durable, so
+// when the calls go again from that copy. The rows (after a crash) are cases 1 and 3 of the
+// after-crash check, whose role case is in native-roles-retention.test.ts, and whose gap report is
+// in native-gap-markers.test.ts. The service answers a dead letter once it is durable, so
 // a row that keeps one out holds its request on the session's connection (`connectionGate`). Run
 // it alone:
 // `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server LEGION_CATCHUP_RIG_BIN=<catchuprig> bun test --timeout 45000 src/__tests__/native-handler-order.test.ts`.
@@ -58,6 +67,11 @@ const catchupGate = hostGate({ reason: takesServiceRows ? catchupRigMissing() : 
 const REFUSED = sessionUser("sess-order-refused");
 const LIMIT = sessionUser("sess-order-limit");
 const WAIT = sessionUser("sess-order-wait");
+const PATIENT = sessionUser("sess-order-patient");
+const MISANSWERED = sessionUser("sess-order-misanswered");
+const CRASHED = sessionUser("sess-order-crashed");
+
+const HOUR_MS = 60 * 60 * 1000;
 
 /** The body of a copy that holds no envelope, which the library dead-letters. */
 const NOT_AN_ENVELOPE = new TextEncoder().encode("no envelope");
@@ -80,7 +94,7 @@ function stepAt(host: HostStandIn, sid: string, key: string, step: "called" | "a
   () => {
     const service = catchupService(clusterDirectory);
     const cluster = nativeCluster(clusterDirectory, {
-      sessions: [REFUSED, LIMIT, WAIT],
+      sessions: [REFUSED, LIMIT, WAIT, PATIENT, MISANSWERED, CRASHED],
       catchup: service,
     });
     const periods = nativePeriods();
@@ -103,22 +117,35 @@ function stepAt(host: HostStandIn, sid: string, key: string, step: "called" | "a
 
     /** A session of `user` on a driven clock and a host of its own that holds the calls `hold`
      *  names, dialing the harness's server alone so a fence through it follows every frame the
-     *  session was sent before, through `gate` where one is given. */
+     *  session was sent before, through `gate` where one is given. The host's record is in
+     *  `directory`, one of its own unless given, and `handle` takes the place of its handling. */
     async function begin(
       user: NativeSessionUser,
       hold: boolean | readonly string[],
-      gate?: ConnectionGate
+      options: {
+        readonly gate?: ConnectionGate;
+        readonly directory?: string;
+        /** Where the driven clock starts: START_MS unless given. */
+        readonly start?: number;
+        readonly periods?: NativePeriods;
+        readonly handle?: (host: HostStandIn) => NativeHost["handle"];
+      } = {}
     ) {
-      const clock = drivenClock(START_MS);
-      const host = hostStandIn({ directory: hostDirectory(), now: () => clock.now() });
+      const { gate } = options;
+      const clock = drivenClock(options.start ?? START_MS);
+      const host = hostStandIn({
+        directory: options.directory ?? hostDirectory(),
+        now: () => clock.now(),
+      });
       host.holdCalls(hold);
       const controls: AgentStreamControl[] = [];
       const session = await startSession({
         cluster,
         user,
         clock,
-        host,
-        periods,
+        host: options.handle === undefined ? host : { ...host, handle: options.handle(host) },
+        minter: host,
+        periods: options.periods ?? periods,
         controls,
         servers: [serverOf(harness)],
         ...(gate === undefined ? {} : { connect: gate.connect }),
@@ -147,7 +174,7 @@ function stepAt(host: HostStandIn, sid: string, key: string, step: "called" | "a
       gate.hold("deadletter");
       const watch = await watchPositionTimes(harness, REFUSED);
       try {
-        const { host } = await begin(REFUSED, false, gate);
+        const { host } = await begin(REFUSED, false, { gate });
         const held = await until("copy 2's dead letter sent", () => gate.held("deadletter").at(0));
         expect(decodeCatchup("CatchupDeadLetterRequest", held.data)).toMatchObject({
           mailbox_seq: two.seq,
@@ -268,6 +295,111 @@ function stepAt(host: HostStandIn, sid: string, key: string, step: "called" | "a
           return position.mailbox_seq === later.seq;
         });
         expect(shown(host, WAIT.sid)).toEqual([k.digest, next.digest, last.digest, later.digest]);
+        expectNonDecreasing(watch.writes);
+      } finally {
+        watch.stop();
+      }
+    });
+
+    test("(after a crash 1) the host answers wait until 73 hours after the copy's stored time: the library asks again each time with that stored time, sends no dead letter and moves no position, and the copy passes once the host applies it", async () => {
+      const hourly = nativePeriods({
+        heartbeatMs: 240 * HOUR_MS,
+        presenceMs: 240 * HOUR_MS,
+        hostRetryMs: HOUR_MS,
+      });
+      const storedTimes: bigint[] = [];
+      const { clock, host } = await begin(PATIENT, false, {
+        start: Date.now(),
+        periods: hourly,
+        handle: (stand) => (copy) => {
+          storedTimes.push(copy.storedAtNs);
+          return stand.handle(copy);
+        },
+      });
+      await positionWhen(harness, PATIENT, "the context activated", (p) => p.activated === true);
+      await requestsAnswered(clock, hourly);
+      host.authorityUnavailable(true);
+      const copy = await storeCopy(cluster, harness, PATIENT, { label: "waits" });
+      const storedAt = parseNatsTimeStamp(await copyStoredAt(harness, copy.seq)) as bigint;
+      const waits = () => answered(host, PATIENT.sid, copy.digest).length;
+      const askAgain = async () => {
+        const retry = await until("the host's retry armed", () =>
+          clock.pending().find((timer) => timer.ms === HOUR_MS)
+        );
+        clock.advance(retry.dueAt - clock.now());
+      };
+      await until("the first wait", () => waits() === 1);
+      for (let asked = 2; clock.now() < Number(storedAt / 1_000_000n) + 73 * HOUR_MS; asked += 1) {
+        await askAgain();
+        await until(`wait ${asked}`, () => waits() === asked);
+      }
+      expect(waits()).toBeGreaterThan(73);
+      expect(new Set(answered(host, PATIENT.sid, copy.digest))).toEqual(new Set(["wait"]));
+      expect(new Set(storedTimes)).toEqual(new Set([storedAt]));
+      expect(service.requestsOf("deadletter", PATIENT)).toEqual([]);
+      const position = await readPosition(harness, PATIENT);
+      expect(position?.position.mailbox_seq).toBeLessThan(copy.seq);
+      host.authorityUnavailable(false);
+      await askAgain();
+      await positionWhen(harness, PATIENT, "the copy passed", (p) => p.mailbox_seq === copy.seq);
+      expect(shown(host, PATIENT.sid)).toEqual([copy.digest]);
+    });
+
+    test("(after a crash 1, another answer) an answer that handle does not have is an error: the session ends, no dead letter goes out, no position passes the copy, and it comes again at the next start", async () => {
+      const directory = hostDirectory();
+      const { session } = await begin(MISANSWERED, false, {
+        directory,
+        handle: () => () => Promise.resolve("expired" as unknown as HandleOutcome),
+      });
+      const copy = await storeCopy(cluster, harness, MISANSWERED, { label: "misanswered" });
+      const end = await settled("the session's end", session.ended);
+      expect(end.reason).toBe("failed");
+      expect(service.requestsOf("deadletter", MISANSWERED)).toEqual([]);
+      const position = await readPosition(harness, MISANSWERED);
+      expect(position?.position.mailbox_seq).toBeLessThan(copy.seq);
+      const { host } = await begin(MISANSWERED, false, { directory });
+      await until("the copy again", () => shown(host, MISANSWERED.sid).includes(copy.digest));
+    });
+
+    test("(after a crash 3) a session killed while its host has three messages and has answered none: after the start all three come again in stored order, each call starting without an answer to the one before, and the position passes each only once every earlier one is answered", async () => {
+      const copies = await storeCopies(CRASHED, 3);
+      const digests = copies.map((copy) => copy.digest);
+      const [first, second, third] = copies as [StoredCopy, StoredCopy, StoredCopy];
+      const directory = hostDirectory();
+      const killed = await begin(CRASHED, true, { directory });
+      await until("the three calls out", () => killed.host.heldCalls().length === 3);
+      await killed.session.close();
+      expect((await readPosition(harness, CRASHED))?.position.mailbox_seq ?? 0).toBeLessThan(
+        first.seq
+      );
+
+      const watch = await watchPosition(harness, CRASHED);
+      try {
+        const mark = killed.host.events().length;
+        const { clock, host, controls } = await begin(CRASHED, true, { directory });
+        await until("the three calls again", () => host.heldCalls().length === 3);
+        expect(called(host, CRASHED.sid, mark)).toEqual(digests);
+        host.answerHeld(third.digest);
+        host.answerHeld(second.digest);
+        await until(
+          "the later two answered",
+          () =>
+            answered(host, CRASHED.sid, second.digest).length === 1 &&
+            answered(host, CRASHED.sid, third.digest).length === 1
+        );
+        await fence(harness, CRASHED.sid, controls);
+        await requestsAnswered(clock, periods);
+        expect((await readPosition(harness, CRASHED))?.position.mailbox_seq).toBeLessThan(
+          first.seq
+        );
+        host.answerHeld(first.digest);
+        await positionWhen(harness, CRASHED, "all three passed", (p) => p.mailbox_seq >= third.seq);
+        expect(digests.flatMap((digest) => answered(host, CRASHED.sid, digest))).toEqual([
+          "applied",
+          "applied",
+          "applied",
+        ]);
+        expect([...shown(host, CRASHED.sid)].sort()).toEqual([...digests].sort());
         expectNonDecreasing(watch.writes);
       } finally {
         watch.stop();

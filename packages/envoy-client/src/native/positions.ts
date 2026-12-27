@@ -32,10 +32,9 @@ import { wireText } from "./wire-text";
  * - a frame the position filter dropped as a duplicate raises `repeats` alone, keeping the
  *   position and its outcome, and `repeat` raises it too;
  * - a gap the host recorded is the write's outcome `gap` and moves no sequence; an item passed as
- *   a gap (`gap_item`), a `withheld` one, which stands in the place of a copy catch-up withheld, a
- *   stored gap marker the host was told of or a copy the host ended `unopened` once its dead letter
- *   is durable, is the write's outcome `gap` too and advances the sequences past itself as a refused
- *   copy does;
+ *   a gap (`gap_item`), a `withheld` one, which stands in the place of a copy catch-up withheld, or a
+ *   stored gap marker the host was told of, is the write's outcome `gap` too and advances the
+ *   sequences past itself as a refused copy does;
  * - a registration in force, a first one and one again after `retired` or `unknown` alike, is the
  *   write's outcome `registered`: it sets `registration_seq` and `registration_stream`, the pair its
  *   commit answer names, and the first watermark its register answer returns (`accounted_seq`,
@@ -200,8 +199,8 @@ export type PositionEvent =
   | { readonly type: "duplicate" }
   /** A gap the host recorded that no stored item stands for. */
   | { readonly type: "gap"; readonly mailboxStreamId: string }
-  /** The item at `place`, passed as a gap: a `withheld` one, which hands the host nothing, a stored
-   *  gap marker the host was told of, or a copy the host ended `unopened`. */
+  /** The item at `place`, passed as a gap: a `withheld` one, which hands the host nothing, or a
+   *  stored gap marker the host was told of. */
   | { readonly type: "gap_item"; readonly place: CopyPlace }
   /** A read, or a tail check that found nothing new, accounted for every eligible copy through
    *  `accountedSeq`, its tail captured at `accountedAt` by the catch-up service's clock. */

@@ -40,7 +40,6 @@ import {
   sessionReplyPrefix,
   type TokenAnswer,
   tokenAnswerContextId,
-  UNOPENED_REASON,
 } from "@legion/contracts/envoy-native";
 import type {
   ConnectionOptions,
@@ -557,14 +556,9 @@ type DeadLetterHold = (typeof DEAD_LETTER_HOLDS)[number];
  */
 const HANDLE_CALLS_IN_FLIGHT = 16;
 
-/** What a started item's call came to: `wait`, `recover`, the copy the host ended `unopened`, whose
- *  dead letter goes once every item started before it wrote its receipt, or the receipt it writes
- *  then. */
-type Answered =
-  | "wait"
-  | "recover"
-  | { readonly unopened: AcceptedCopy }
-  | (() => Promise<void> | void);
+/** What a started item's call came to: `wait`, `recover`, or the receipt it writes once every
+ *  item started before it wrote its own. */
+type Answered = "wait" | "recover" | (() => Promise<void> | void);
 
 /** How the drain takes an item: alone, once nothing it started is out, or started beside the items
  *  out, a `call` among them counting toward HANDLE_CALLS_IN_FLIGHT. */
@@ -2672,11 +2666,11 @@ class Session implements HeldContext {
 
   /**
    * An item of predecessor `predecessor`'s mailbox: a copy goes to the host, or to catch-up's
-   * dead-letter intake when the host must never see it or ended it `unopened`, as any copy, and a
-   * gap marker of any kind or a retention gap item to the host as its gap (`tellPredecessorGap`);
-   * then the predecessor's progress passes it, never a position of the context's own. Any other
-   * item carries nothing for the host and passes at once. A `held` item passes nothing: catch-up
-   * did not send it to this context, and has it no more.
+   * dead-letter intake when the host must never see it, as any copy, and a gap marker of any kind
+   * or a retention gap item to the host as its gap (`tellPredecessorGap`); then the predecessor's
+   * progress passes it, never a position of the context's own. Any other item carries nothing for
+   * the host and passes at once. A `held` item passes nothing: catch-up did not send it to this
+   * context, and has it no more.
    */
   private async handleInherited(
     accepted: AcceptedFrame,
@@ -2686,19 +2680,13 @@ class Session implements HeldContext {
     if (isAcceptedCopy(accepted)) {
       const verified = this.verifyCopy(accepted);
       if ("newerFormat" in verified) return this.parkBehind(accepted, verified.newerFormat);
-      let refusal: RoleReceiptRequestRefusal | undefined;
       if ("refused" in verified) {
-        refusal = verified.refused;
-      } else {
-        const answer = await this.show(accepted, verified.origin);
-        if (answer === "wait") return "wait";
-        if (answer === "unopened") refusal = { reason: UNOPENED_REASON };
-      }
-      if (refusal !== undefined) {
-        const end = await this.deadLetter(accepted, refusal);
+        const end = await this.deadLetter(accepted, verified.refused);
         if (end !== "stored" && end !== "excluded") {
           return end === "recover" ? "recover" : "done";
         }
+      } else if ((await this.show(accepted, verified.origin)) === "wait") {
+        return "wait";
       }
     } else if (isAcceptedGap(accepted) && accepted.frame.item.gap.kind !== "withheld") {
       if (!(await this.tellPredecessorGap(accepted))) return "wait";
@@ -2794,14 +2782,12 @@ class Session implements HeldContext {
    * started before it wrote its own; any other item goes alone, once nothing started is out.
    * Nothing starts while the context is not registered, has handed its handler over or waits out
    * a `wait`, no session mail while a change of scope holds it back (`mailHeld`), and nothing once
-   * a started call was answered with no receipt or threw, until the drain comes to it: a copy
-   * answered `unopened` holds the later mail back until its dead letter is stored, which goes once
-   * every item before it is finished (`endUnopened`). A started item that a new start of the merged
-   * view took off the queue (`viewStarted`) writes no receipt. One answered `wait` stops the drain
-   * once the items before it wrote their receipts (`waitOut`); one whose call threw fails the
-   * session there, but for a change of scope's (`orWait`). It clears `draining` in the same turn it
-   * finds nothing to do, so an item queued after that starts the next drain rather than waiting on
-   * this one.
+   * a started call was answered with no receipt or threw, until the drain comes to it. A started
+   * item that a new start of the merged view took off the queue (`viewStarted`) writes no receipt.
+   * One answered `wait` stops the drain once the items before it wrote their receipts (`waitOut`);
+   * one whose call threw fails the session there, but for a change of scope's (`orWait`). It clears
+   * `draining` in the same turn it finds nothing to do, so an item queued after that starts the next
+   * drain rather than waiting on this one.
    */
   private async drainQueue(): Promise<void> {
     try {
@@ -2857,16 +2843,7 @@ class Session implements HeldContext {
           await this.recoverOut();
           return;
         }
-        if (this.queue.includes(head.work)) {
-          const end =
-            typeof answered === "function"
-              ? await answered()
-              : await this.endUnopened(answered.unopened);
-          if (end === "recover") {
-            await this.recoverOut();
-            return;
-          }
-        }
+        if (this.queue.includes(head.work)) await answered();
         this.started.shift();
         this.dequeue(head.work);
       }
@@ -3009,15 +2986,13 @@ class Session implements HeldContext {
 
   /**
    * How the drain takes a frame. A copy to show is a handle call, and its receipt is `handled`, or
-   * `repeat` when the host answers `already-applied`; one it answers `unopened` ends as
-   * `endUnopened` says. A copy the host must never see is its dead letter, and its receipt
-   * (`passEnded`) `refused` once the dead letter is durable; a replay of one is refused again and
-   * moves nothing. A withheld gap item,
-   * any marker but a gap marker, and an item the context finished with before its view started
-   * again (`finished`) make no call. A predecessor's frame, a registration marker that names
-   * another pair (`checkPair`), another marker of the context's own pair read while it is activated
-   * (`startViewAgain`), a gap marker (`handleGapMarker`) and a copy that waits for a newer reader go
-   * alone.
+   * `repeat` when the host answers `already-applied`. A copy the host must never see is its dead
+   * letter, and its receipt (`passEnded`) `refused` once the dead letter is durable; a replay of
+   * one is refused again and moves nothing. A withheld gap item, any marker but a gap marker, and
+   * an item the context finished with before its view started again (`finished`) make no call. A
+   * predecessor's frame, a registration marker that names another pair (`checkPair`), another
+   * marker of the context's own pair read while it is activated (`startViewAgain`), a gap marker
+   * (`handleGapMarker`) and a copy that waits for a newer reader go alone.
    */
   private frameStep(work: Extract<Work, { readonly kind: "frame" }>): Step {
     const { accepted, activated, pairCheck, viewAgain } = work;
@@ -3051,18 +3026,18 @@ class Session implements HeldContext {
         call: true,
         start: () =>
           this.deadLetter(accepted, read.refused).then((end) =>
-            end === "recover" ? "recover" : () => this.passEnded(accepted, end, "refused")
+            end === "recover" ? "recover" : () => this.passEnded(accepted, end)
           ),
       };
     }
     return {
       call: true,
       start: () =>
-        this.show(accepted, read.origin).then((answer): Answered => {
-          if (answer === "wait") return "wait";
-          if (answer === "unopened") return { unopened: accepted };
-          return () => this.commitCopy(accepted, answer === "applied" ? "handled" : "repeat");
-        }),
+        this.show(accepted, read.origin).then((answer) =>
+          answer === "wait"
+            ? "wait"
+            : () => this.commitCopy(accepted, answer === "applied" ? "handled" : "repeat")
+        ),
     };
   }
 
@@ -3215,8 +3190,7 @@ class Session implements HeldContext {
    * A held role's copy: shown to the host with its verified origin, then its handled receipt
    * queued under `hold`. A copy the host must never see (`verifyCopy`) reaches no host callback;
    * its refusal receipt takes the copy's place in the receipt order, since only the role service
-   * moves a role mailbox's position past a refused copy, and so does the receipt of a copy the host
-   * ended `unopened`.
+   * moves a role mailbox's position past a refused copy.
    */
   private async handleRoleCopy(accepted: AcceptedCopy, hold: RoleHold): Promise<Handled> {
     const receipts = this.receipts as RoleReceipts;
@@ -3227,10 +3201,8 @@ class Session implements HeldContext {
       receipts.enqueue(hold, sequence, verified.refused);
       return "done";
     }
-    const answer = await this.show(accepted, verified.origin);
-    if (answer === "wait") return "wait";
-    if (answer === "unopened") receipts.enqueue(hold, sequence, { reason: UNOPENED_REASON });
-    else receipts.enqueue(hold, sequence);
+    if ((await this.show(accepted, verified.origin)) === "wait") return "wait";
+    receipts.enqueue(hold, sequence);
     return "done";
   }
 
@@ -3274,8 +3246,7 @@ class Session implements HeldContext {
   }
 
   /** Hands the host one accepted copy, keyed by the receiving session and its digest. An answer
-   *  that is none of HANDLE_OUTCOMES is an error, so no host ends a message for a reason of its
-   *  own. */
+   *  that is none of HANDLE_OUTCOMES is an error, so no message passes on it. */
   private async show(accepted: AcceptedCopy, origin: NativeOrigin): Promise<HandleOutcome> {
     const { frame, payload, replay, session } = accepted;
     const source = copySource(accepted);
@@ -3299,29 +3270,13 @@ class Session implements HeldContext {
   }
 
   /**
-   * Ends copy `accepted`, which the host answered `unopened`, once every item before it is
-   * finished: its dead letter, with that reason alone, and then its receipt. A replay ends nothing.
+   * The receipt of a copy whose dead letter ended as `end`: `refused` once the dead letter is
+   * durable. After a final answer no outcome names the copy, and the position passes it as
+   * `accounted`, at once, so that a start before the next item does not meet it again. Any other
+   * end moves nothing.
    */
-  private async endUnopened(accepted: AcceptedCopy): Promise<DeadLetterEnd> {
-    if (accepted.replay) return "passed";
-    const end = await this.deadLetter(accepted, { reason: UNOPENED_REASON });
-    await this.passEnded(accepted, end, "gap");
-    return end;
-  }
-
-  /**
-   * The receipt of a copy whose dead letter ended as `end`: `outcome` once the dead letter is
-   * durable, `gap` for a message that is neither handled nor refused. After a final answer no
-   * outcome names the copy, and the position passes it as `accounted`, at once, so that a start
-   * before the next item does not meet it again. Any other end moves nothing.
-   */
-  private async passEnded(
-    accepted: AcceptedCopy,
-    end: DeadLetterEnd,
-    outcome: "refused" | "gap"
-  ): Promise<void> {
+  private async passEnded(accepted: AcceptedCopy, end: DeadLetterEnd): Promise<void> {
     if (end === "excluded") await this.passAccounted(accepted);
-    else if (end === "stored" && outcome === "gap") await this.passGapItem(accepted);
     else if (end === "stored") await this.commitCopy(accepted, "refused");
   }
 
@@ -3413,26 +3368,25 @@ class Session implements HeldContext {
     });
   }
 
-  /** The receipt, outcome `gap`, of a withheld gap item, which reaches no host callback, of a gap
-   *  marker the host was told of, or of a copy it ended `unopened`: once every item before it is
-   *  handled, the position passes it, durably. A replay moves nothing. */
-  private async passGapItem({ frame, replay }: AcceptedFrame): Promise<void> {
+  /** The receipt, outcome `gap`, of a withheld gap item, which reaches no host callback, or of a
+   *  gap marker the host was told of: once every item before it is handled, the position passes
+   *  it, durably. A replay moves nothing. */
+  private async passGapItem({ frame, replay }: AcceptedGap): Promise<void> {
     if (replay) return;
     await (this.keeper as PositionKeeper).commit({ type: "gap_item", place: this.placeOf(frame) });
   }
 
   /**
-   * Sends the dead letter of copy `accepted`, which the library refused or the host ended
-   * `unopened`, naming its frame's sequence, mailbox stream identity and exact stored time, until
-   * the catch-up service stores it: the same request again after a retry refusal's interval or a
-   * lost answer, and after `unavailableRetryMs` where a refusal ends nothing and names no retry
-   * (DEAD_LETTER_HOLDS), counted by its code each time and logged once for the copy. `stored` once
-   * it is durable. `passed`, with nothing written, when the session stopped or holds another
-   * mailbox identity than the frame's, since the new stream's read brings the copy again.
-   * `excluded` after an explicit `copy_not_found` or `bad_request`: no dead letter can exist, so
-   * the refusal is counted by its code and logged, and the copy passes with no `refused` record.
-   * `recover` when it was refused `retired` or `unknown`, which speak of the context: nothing
-   * passes the copy, and the context registers again and meets the copy again.
+   * Sends the dead letter of the refused copy `accepted`, naming its frame's sequence, mailbox
+   * stream identity and exact stored time, until the catch-up service stores it: the same request
+   * again after a retry refusal's interval or a lost answer, and after `unavailableRetryMs` where a
+   * refusal ends nothing and names no retry (DEAD_LETTER_HOLDS), counted by its code each time and
+   * logged once for the copy. `stored` once it is durable. `passed`, with nothing written, when the
+   * session stopped or holds another mailbox identity than the frame's, since the new stream's read
+   * brings the copy again. `excluded` after an explicit `copy_not_found` or `bad_request`: no dead
+   * letter can exist, so the refusal is counted by its code and logged, and the copy passes with no
+   * `refused` record. `recover` when it was refused `retired` or `unknown`, which speak of the
+   * context: nothing passes the copy, and the context registers again and meets the copy again.
    */
   private async deadLetter(
     accepted: AcceptedCopy,

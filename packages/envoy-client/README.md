@@ -707,7 +707,7 @@ its tests drive a clock and wait on no real period, and every wire fact it uses 
 `@legion/contracts`.
 
 A host hands `startNativeSession` a `NativeHost`: `handle(copy)` shows and records one copy
-through the host's durable record and answers `applied`, `already-applied`, `wait` or `unopened`,
+through the host's durable record and answers `applied`, `already-applied` or `wait`,
 only once that record is durable; any other answer ends the session with an error. The library has up to 16 such calls of the context's own copies out at
 once, started in stored order, writes their positions in that order, and after a `wait` starts no
 later copy until the retry period, when it calls again from the waiting copy. One inherited read
@@ -718,14 +718,8 @@ registration pair, hands over again each copy it has not finished, so one whose 
 can get its second call beside it. It passes what it finished of its own mailbox, at or below the
 saved `mailbox_seq`, with no second call or report. A handled copy of another mailbox of the
 session, or one read after a mailbox restore, comes back and is answered `already-applied`.
-`unopened` ends the wait on a message that may already have run and that the agent did not open.
-The host alone decides when: the library asks again for as long as the answer is `wait`, and each
-call gives the copy's stored time (`storedAtNs`), from which the host counts the message's 72 hours.
-Once every earlier message is finished, the library stores a dead letter of the reason `unopened`,
-whose sender reads that the result is not known, and then passes the message with the position
-outcome `gap`; it starts no later copy before that. A message whose stored copy is gone gets no dead
-letter and is passed. A role's message gets a refusal receipt of that reason instead, under the pair
-its copy came under, and a replayed copy sends nothing.
+The host alone ends a wait: the library asks again for as long as the answer is `wait`, and each
+call gives the copy's stored time (`storedAtNs`).
 `savedSourcePlace(session, ctx, place)` comes once for each start, before its first `handle` call:
 the highest source the saved position says the host handled, or `undefined` for none. Each copy of
 session mail names its own `source`, which the host saves with its record of the message, and again

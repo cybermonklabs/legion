@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Each copy a native session hands its host carries the time it was stored (NativeCopy.storedAtNs).
+  Breaking: a host answers a copy or a gap report only applied, already-applied or wait, and any
+  other answer ends the session with an error.
+time: 2026-12-27T16:30:00Z
+custom:
+  Issue: INFRA-9025

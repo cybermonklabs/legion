@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  UNOPENED_REASON, in Go native.UnopenedReason, is the one word for a message that the agent never
-  opened: the reason of its dead letter and of a role's refusal receipt. native.UnopenedNotice gives
-  the words its sender reads.
-time: 2026-12-27T06:45:00Z
-custom:
-  Issue: INFRA-9025

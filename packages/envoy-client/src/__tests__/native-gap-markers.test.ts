@@ -64,7 +64,7 @@ import {
   watchPosition,
 } from "../../test/native/session-harness";
 import { nativePeriods } from "../native/clock";
-import type { GapOutcome, NativeGapReport, NativeHost } from "../native/host";
+import type { HandleOutcome, NativeGapReport, NativeHost } from "../native/host";
 import { randomId128 } from "../native/ids";
 import type { NativeSession } from "../native/session";
 
@@ -110,7 +110,7 @@ const RESTORED = (["resumed", "view again"] as const).map((view) => ({
   user: contextOf(NAMED, `sess-finished-restored-${view.replace(" ", "-")}`),
 }));
 const ORDINARY = (
-  ["registration marker", "marker", "refused", "withheld", "unopened", "sent again"] as const
+  ["registration marker", "marker", "refused", "withheld", "sent again"] as const
 ).map((last) => ({
   last,
   user: contextOf(NAMED, `sess-finished-ordinary-${last.replaceAll(" ", "-")}`),
@@ -307,7 +307,7 @@ const SUCCEEDED = (["a copy follows", "no copy follows", "the host waits"] as co
       const { session } = await begin(ANSWER, directory, {
         handed: (host) => ({
           ...host,
-          reportGap: () => Promise.resolve("unopened" as unknown as GapOutcome),
+          reportGap: () => Promise.resolve("expired" as unknown as HandleOutcome),
         }),
       });
       const end = await settled("the session's end", session.ended);
@@ -481,11 +481,9 @@ const SUCCEEDED = (["a copy follows", "no copy follows", "the host waits"] as co
       const label =
         last === "sent again"
           ? "a message that was sent again"
-          : last === "unopened"
-            ? "an unopened copy"
-            : last === "marker" || last === "registration marker"
-              ? `a ${last}`
-              : `a ${last} copy`;
+          : last === "marker" || last === "registration marker"
+            ? `a ${last}`
+            : `a ${last} copy`;
       test(`an ordinary restart after ${label}: the source place the start tells is one the host's record holds`, async () => {
         const directory = hostDirectory();
         const publicationId = randomId128();
@@ -526,22 +524,6 @@ const SUCCEEDED = (["a copy follows", "no copy follows", "the host waits"] as co
               })
             ).seq;
             await begin(user, directory);
-          } else if (last === "unopened") {
-            await positionWhen(
-              harness,
-              user,
-              "the first copy",
-              (p) => p.mailbox_seq === handled.seq
-            );
-            first.host.holdCalls(true);
-            const unopened = await store(user, "unopened", 2);
-            await until("the unopened copy's call", () =>
-              first.host.heldCalls().includes(unopened.digest)
-            );
-            first.host.endUnopened(user.sid, unopened.digest);
-            first.host.holdCalls(false);
-            first.host.answerHeld(unopened.digest);
-            end = unopened.seq;
           } else {
             source = 7n;
             end = (await store(user, "handled", 7, { publicationId, nonce: randomId128() })).seq;
