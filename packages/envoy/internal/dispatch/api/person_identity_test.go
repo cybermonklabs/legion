@@ -298,7 +298,7 @@ func newIdentityRigOn(t *testing.T, envoyURL string) *identityRig {
 				BrokerURL: broker.Server.URL,
 				Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountTokenFile(t, credentialTestAccountToken)),
 				Origins:   []string{testServerURL},
-				Replay:    dpopreplay.NewDPoPProofs(database.Pool),
+				Replay:    dpopreplay.NewArmedDPoPProofs(database.Pool, testwait.BoundArm(t)),
 				Address:   auth.ForwardedAddress,
 				WaitArm:   testwait.BoundArm(t),
 			})

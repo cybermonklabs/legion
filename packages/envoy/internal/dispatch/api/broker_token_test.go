@@ -284,7 +284,7 @@ func stubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options 
 			BrokerURL:         broker.Server.URL,
 			Account:           ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountTokenFile(t, credentialTestAccountToken)),
 			Origins:           []string{testServerURL},
-			Replay:            dpopreplay.NewDPoPProofs(database.Pool),
+			Replay:            dpopreplay.NewArmedDPoPProofs(database.Pool, testwait.BoundArm(t)),
 			Address:           auth.ForwardedAddress,
 			ServesReadOnly:    true,
 			ServesResults:     true,
@@ -997,7 +997,11 @@ func TestAProofStoreThatHangsRefusesWithinItsBound(t *testing.T) {
 		requireProofStoreRefusal(t, testwait.Receive(t, "the answer once the spend's context ended", answered))
 	})
 	t.Run("Dispatch's store behind a held lock", func(t *testing.T) {
-		rig := newBrokerTokenRig(t)
+		broker := ciphertokentest.NewStubBroker(t)
+		handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{brokerTokens: func(database *store.Store) *ciphertoken.Verifier {
+			return stubBrokerTokens(t, broker, func(o *ciphertoken.Options) { o.Replay = dpopreplay.NewDPoPProofs(database.Pool) })(database)
+		}})
+		rig := &brokerTokenRig{handler: handler, database: database, broker: broker}
 		caller := newBrokerCaller(t)
 		const access = "a-token-whose-proof-table-is-locked"
 		rig.broker.Says(access, liveNamedToken(caller.jkt))

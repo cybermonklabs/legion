@@ -101,7 +101,7 @@ func newRig(t *testing.T, options ...func(*ciphertoken.Options)) *rig {
 		BrokerURL: broker.Server.URL,
 		Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountTokenFile(t, accountToken)),
 		Origins:   []string{dispatchOrigin},
-		Replay:    dpopreplay.NewDPoPProofs(database.Pool),
+		Replay:    dpopreplay.NewArmedDPoPProofs(database.Pool, testwait.BoundArm(t)),
 		Address:   sourceAddress,
 		Now:       tick.now,
 	}

@@ -132,7 +132,7 @@ func newDelegationAPIRigWithRoles(t *testing.T, roles *roleRouteListener) *deleg
 			options := ciphertoken.Options{
 				BrokerURL: fixture.Broker.URL,
 				Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountTokenFile(t, fixture.Broker.UIToken)),
-				Origins:   []string{testServerURL}, Replay: dpopreplay.NewDPoPProofs(database.Pool), Address: auth.ForwardedAddress,
+				Origins:   []string{testServerURL}, Replay: dpopreplay.NewArmedDPoPProofs(database.Pool, testwait.BoundArm(t)), Address: auth.ForwardedAddress,
 				ServesReadOnly: true, ServesResults: true, ServesApproveOnly: true,
 			}
 			serveDelegationForTest(&options)
