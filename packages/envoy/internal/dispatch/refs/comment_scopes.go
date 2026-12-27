@@ -74,7 +74,8 @@ func commentScopes(rows, askIDs, param string) string {
 	reservedOnly := func(test string) string {
 		return `case when (select held from scope_reserved) then ` + test + ` else true end`
 	}
-	askDocument := `case when (select held from scope_reserved) and ` + askReservedFrom(visible) + ` then null::uuid else ` + askScope + ` end`
+	hidden := `(case when (select held from scope_reserved) then ` + askHidden(visible("ask", `k.id::text`), visible, scopeRelations{}) + ` else false end)`
+	fetchedOwn := commentOwnScopeOf(`case when ` + askAddsNothing(hidden, `k.issue_key`, askSelectsOnlyItsSpec("k")) + ` then null::uuid else ` + askScope + ` end`)
 	quotedKind, quotedID := replyBlockHolder(`c.replies_to_block`)
 	quotedScope := sourceByKind(`l.quoted_kind`, `l.quoted_id`, ``, func(kind string) string {
 		if kind == "comment" {
@@ -85,18 +86,19 @@ func commentScopes(rows, askIDs, param string) string {
 	return `(with recursive
 		scope_reserved (held) as (select ` + anyScopeNodeReserved() + `),
 		listed_asks as materialized (
-			select k.id, ` + askDocument + ` as doc
+			select k.id, k.issue_key, ` + askScope + ` as doc, ` + hidden + ` as hidden, ` + askSelectsOnlyItsSpec("k") + ` as only_spec
 			from asks k ` + askScopeJoin + `
 			where k.id = any(` + askIDs + `)
 		),
 		listed as materialized (
-			select c.id, c.issue_key, c.reply_to, c.replies_to_block, ` + commentOwnScopeOf(`listed_ask.doc`) + ` as own_doc,
+			select c.id, c.issue_key, c.reply_to, c.replies_to_block,
+			       ` + commentOwnScopeOf(`case when `+askAddsNothing(`listed_ask.hidden`, `listed_ask.issue_key`, `listed_ask.only_spec`)+` then null::uuid else listed_ask.doc end`) + ` as own_doc,
 			       ` + quotedKind + ` as quoted_kind, ` + quotedID + ` as quoted_id
 			from (` + rows + `) c
 			left join listed_asks listed_ask on listed_ask.id = c.ask_id
 		),
 		fetched (id, issue_key, reply_to, own_doc, path) as (
-			select c.id, c.issue_key, c.reply_to, ` + commentOwnScopeOf(askDocument) + `, array[c.id]
+			select c.id, c.issue_key, c.reply_to, ` + fetchedOwn + `, array[c.id]
 			from comments c ` + commentOwnScopeJoin + `
 			where c.id = any(array(
 				select wanted.id
@@ -105,7 +107,7 @@ func commentScopes(rows, askIDs, param string) string {
 				      select l.quoted_id from listed l where l.quoted_kind = 'comment') wanted
 				where not exists (select 1 from listed l where l.id = wanted.id)))
 			union all
-			select c.id, c.issue_key, c.reply_to, ` + commentOwnScopeOf(askDocument) + `, f.path || c.id
+			select c.id, c.issue_key, c.reply_to, ` + fetchedOwn + `, f.path || c.id
 			from fetched f
 			join comments c on c.id = f.reply_to ` + commentOwnScopeJoin + `
 			where f.own_doc is null

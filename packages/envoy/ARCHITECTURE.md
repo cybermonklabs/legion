@@ -55,17 +55,25 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A Referenced by page applies its project and conversation access to the intermediate comments and asks a source's scope passes through, and to the document that scope selects.
   A hidden intermediate adds nothing, so the choice continues from the source's remaining inputs, while a selected document that access or author visibility refuses ends the choice with no document.
-  A comment's ask reserved for its author that holds no block and is anchored to a document the reader may read adds nothing for a reader it is reserved from, on the page and in the whole read alike.
+  A comment's ask reserved for its author adds nothing for a reader it is reserved from, whichever document it selects, on the page and in the whole read alike: the comment takes its readable parent comment's document, then its own issue's spec.
+  Where that document is itself reserved from the reader, the comment has none.
   A comment's ask the reader may not read, on the comment's own issue and holding no block, valid anchor or owner, gives that issue's spec in the ask's place, on the page and in the whole read alike.
   A chosen document that no row holds also ends the choice with no document, on the page and in the whole read alike.
   Every read that places a risk, lens or finding supplies its request's viewer.
   A missing viewer refuses that read, while the server's own reads use `model.ServerReader`.
   Only readable supporting rows choose the placed node's parent, parent version and issue key.
   Pages choose the block lookup's one-block or several-block form from the whole read's readable placements.
-  Several readable documents can hold a placed block's old address, and every read names the same one, though the table states no order.
+
+- Several readable documents can hold one block address, since a block keeps the address it was first indexed at when its document moves, and the table states no order.
+  Every read that resolves a block, as a link's source, as its target or as a placed item's parent, picks one of them by the same order.
   A block looked up alone takes a document that moved away before the one at the address, the oldest block row first.
   A block looked up with others takes the document at the address, or else the oldest moved document that a looked-up address reaches.
   Rows of one age go by document id.
+  A whole read still lists rows its reader may not read, and an address among them must not decide the document of another row.
+  So a link's source counts as looked up only where the reader may read a document that wrote the link, or a document at the address where the row names no writer.
+  A target that a text names always counts, as the address of a block no document holds does, and one that only a stored tie reaches counts where the reader may read a document at it.
+  This count decides only between several holders: a block that one document holds is looked up among every address of the call.
+  Where a hidden document and a readable one hold the same address, the read names the readable one.
 
 - A Legion launch has one initial report receipt.
   A correction names its returned predecessor and has its own receipt.

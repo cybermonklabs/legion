@@ -362,7 +362,7 @@ func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey str
 			}
 		}
 	}
-	nodes, err := resolveNodes(ctx, tagged, who, true, allScopes, lookups)
+	nodes, err := resolveNodesWith(ctx, tagged, who, true, allScopes, lookups, (&listScope{counts: anyHolderReadable}).registry())
 	if err != nil {
 		return References{}, err
 	}

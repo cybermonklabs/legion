@@ -494,6 +494,9 @@ func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 		}
 	}
 	registry := query.list.scope.registry()
+	if query.list.scope == nil {
+		registry = (&listScope{counts: countedLookups(query, rows)}).registry()
+	}
 	scopes := allScopes
 	if query.list.scope != nil {
 		scopes.viewer = query.list.scope.viewer
@@ -1587,29 +1590,44 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 }
 
 func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids []string, scope blockScope, reader *model.Viewer, nodes map[[2]string]resolvedNode) error {
-	held, owned, args, planned := blockNodesAddressed(ids, scope, who)
+	held, named, owned, args, planned := blockNodesAddressed(ids, scope, who)
+	bind, acting := binder(&args), reader
+	if acting == nil {
+		acting = who.Viewer
+	}
+	var viewer func() string
+	if acting != nil {
+		viewer = readerArgument(bind, *acting)
+	}
+	alone := strconv.FormatBool(scope.alone)
+	if !scope.alone && scope.counts != nil {
+		counts := func(id string) string { return scope.counts(id, "$2", viewer, bind) }
+		alone = `(select count(*) = 1 from (select 1 from unnest($1::text[]) as looked_up (id) where ` + counts("looked_up.id") + ` limit 2) counted)`
+		owned = `case when holders.shared then (` + owned + ` and (a.ref_key = split_part(d.node_id, '#', 1) or exists (
+					select 1 from unnest($1::text[]) as reaching (id) where split_part(reaching.id, '#', 1) = a.ref_key and ` + counts("reaching.id") + `)) or ` + alone + `) else ` + owned + ` end`
+		if named != "" {
+			named += `
+				union all
+				select lone.artifact_id from document_blocks lone where ` + alone + ` and lone.node_id = any($1::text[])`
+		}
+	}
+	if named != "" {
+		held += ` and d.artifact_id = any(array(` + named + `))`
+	}
 	if owned != "" {
 		owned = "\n\t\t\t\tand " + owned
 	}
-	address, order, standing := "d.node_id", "", ""
-	var viewer func() string
+	address := "d.node_id"
 	if reader != nil {
-		viewer = readerArgument(binder(&args), *reader)
 		address = shownBlockAddress("d", "$2", viewer)
-		order = "\n\t\torder by d.node_id, " + blockStoreAddress("d") + " <> d.node_id, d.artifact_id, d.block_id"
-	}
-	if scope.placement {
-		first := "a.standing desc"
-		if scope.alone {
-			first = "a.standing"
-		}
-		standing = ", a.ref_key = split_part(d.node_id, '#', 1) as standing"
-		order = "\n\t\torder by d.node_id, " + first + ", d.created_at, d.artifact_id, d.block_id"
 	}
 	storedJoin, storedColumns, visible := visibleStoredKind("block", address, "$2")
-	admitted := visible
-	if reader != nil || scope.placement {
-		admitted = documentBlockReadable("d", "$2", viewer)
+	const standing = `a.ref_key = split_part(d.node_id, '#', 1)`
+	readable := documentReadable("a", "$2", viewer) + ` and ` + unhiddenKind(BlockNodeKind, blockStoreAddress("d"), "$2")
+	admitted, hiddenLast := readable, ""
+	if reader == nil && !scope.placement {
+		admitted = visible
+		hiddenLast = `case when holders.shared then not (` + readable + `) else false end, `
 	}
 	if planned {
 		args = plannedWithValues(args)
@@ -1619,7 +1637,11 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
 		       `+documentColumns("a")+`, `+blockFirstColumns("first")+`, `+storedColumns+`
 		from document_blocks d
 		cross join lateral (
-			select a.id, a.issue_key, a.project_key, a.session_id, a.slug, a.kind, a.is_primary`+standing+`
+			select exists (select 1 from document_blocks co_holder where co_holder.node_id = d.node_id and co_holder.artifact_id <> d.artifact_id) as shared
+			offset 0
+		) holders
+		cross join lateral (
+			select a.id, a.issue_key, a.project_key, a.session_id, a.slug, a.kind, a.is_primary, a.ref_key
 			from artifacts a where a.id = d.artifact_id`+owned+`
 				and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = a.id and deletion.deleted_at is not null)
 			limit 1
@@ -1630,7 +1652,8 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
 		) changed on true
 		`+blockFirstVersion("first", "d.artifact_id", "d.block_id")+`
 		`+storedJoin+`
-		where `+held+` and `+admitted+order, args...)
+		where `+held+` and `+admitted+`
+		order by `+hiddenLast+`case when `+standing+` then 1 when `+alone+` then 0 else 2 end, d.created_at, d.artifact_id, d.block_id`, args...)
 	if err != nil {
 		return fmt.Errorf("load block nodes: %w", err)
 	}
@@ -1671,7 +1694,7 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
 		}
 		setStored(&node, stored)
 		key := [2]string{"block", nodeID}
-		if _, shown := nodes[key]; shown && order != "" {
+		if _, resolved := nodes[key]; resolved {
 			continue
 		}
 		nodes[key] = resolvedNode{GraphNode: node, text: excerpt, textSum: textSum}
@@ -1717,9 +1740,9 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
 // paying to plan it again. That plan reads the ids through the node_id index, as the plan made with
 // the values does for so few: the far ends of the edges into one node, the 7 blocks citing a node
 // of the read-cost corpus, are read in 0.4 ms against 2.3 ms planned each time.
-func blockNodesAddressed(ids []string, scope blockScope, who model.Actor) (held, owned string, args []any, planned bool) {
+func blockNodesAddressed(ids []string, scope blockScope, who model.Actor) (held, named, owned string, args []any, planned bool) {
 	if scope.alone {
-		return `d.node_id = $1`, "", []any{ids[0], VisibilityArg(who)}, false
+		return `d.node_id = $1`, "", "", []any{ids[0], VisibilityArg(who)}, false
 	}
 	documents := blockDocuments(ids)
 	for _, document := range scope.documents {
@@ -1735,10 +1758,10 @@ func blockNodesAddressed(ids []string, scope blockScope, who model.Actor) (held,
 	}
 	held = `d.node_id = any(` + idsExpr + `)`
 	if byDocument {
-		held += ` and d.artifact_id = any(array(select named.id from artifacts named where named.ref_key = any(` + documentsExpr + `)))`
+		named = `select named.id from artifacts named where named.ref_key = any(` + documentsExpr + `)`
 	}
 	owned = `a.ref_key = any(` + documentsExpr + `)`
-	return held, owned, []any{ids, VisibilityArg(who), documents}, !kept
+	return held, named, owned, []any{ids, VisibilityArg(who), documents}, !kept
 }
 
 const blockNodesPerDocument = 8

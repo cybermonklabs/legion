@@ -212,13 +212,8 @@ func TestAPlacementTakesNoParentFromAnOldBlockRowItsReaderMayNotRead(t *testing.
 	}
 }
 
-// main 2847aebb states no order between two documents that hold a placed block's old id, and names the row
-// its scan ends at, which the write order, the documents' ids, the table's size and the plan each change. So
-// the test logs main's row and holds it to be one of the two. The page and the whole read must name one and
-// the same: a block looked up alone takes the document that moved away, and a block looked up with others,
-// one of them at the moved document's address, takes the document at the old address. An item bob may not
-// read adds no block to his lookup.
-func TestAPlacementOnABlockTwoReadableDocumentsHeldNamesOneDocumentInEveryRead(t *testing.T) {
+func requirePlacementsOnABlockTwoReadableDocumentsHeld(t *testing.T, kind string, movedSortsFirst bool) {
+	t.Helper()
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -246,50 +241,46 @@ func TestAPlacementOnABlockTwoReadableDocumentsHeldNamesOneDocumentInEveryRead(t
 		{"moved, address reused, then indexed again", false, true},
 		{"moved, indexed again, address reused, indexed again", true, true},
 	} {
-		for _, movedSortsFirst := range []bool{false, true} {
-			address++
-			from, to := fmt.Sprintf("ACME-%d", 10+2*address), fmt.Sprintf("ACME-%d", 11+2*address)
-			s.issue(from, nil, s.at(0))
-			s.issue(to, nil, s.at(0))
-			low, high := fmt.Sprintf("00000000-0000-4000-8000-%012d", address), fmt.Sprintf("ffffffff-ffff-4fff-bfff-%012d", address)
-			moved, standing, ids := high, low, "the moved document's id last"
-			if movedSortsFirst {
-				moved, standing, ids = low, high, "the moved document's id first"
-			}
-			s.indexedDocumentWithID(moved, from, "two-md", 1, "A note that moved.\n")
-			s.moveDocument(moved, to)
-			version := 1
-			if order.indexedFirst {
-				version++
-				s.indexedBlockLinks(moved, version, s.at(2), "A note that moved, indexed again.\n")
-			}
-			s.indexedDocumentWithID(standing, from, "two-md", 3, "A note at the reused address.\n")
-			if order.indexedLast {
-				version++
-				s.indexedBlockLinks(moved, version, s.at(4), "A note that moved, indexed since.\n")
-			}
-			movedRef, standingRef := "dispatch://"+to+"/artifact/two-md#b-b1", "dispatch://"+from+"/artifact/two-md#b-b1"
-			for _, kind := range []string{graphstore.KindRisk, graphstore.KindLens, graphstore.KindLensBlock} {
-				place := func(ref, besideBlock string, held ...string) (placedList, string) {
-					number += 2
-					list := placedList{issue: fmt.Sprintf("ACME-%d", 100+number), ref: ref, held: held}
-					s.issue(list.issue, nil, s.at(0))
-					list.id = s.placedReasoning(kind, number, from+"/two-md#b1", list.issue)
-					if besideBlock == "" {
-						return list, ""
-					}
-					return list, s.placedReasoning(kind, number+1, besideBlock, list.issue)
-				}
-				placed := placedCase{name: kind + ", " + order.name + ", " + ids, kind: kind}
-				placed.alone, _ = place(movedRef, "", movedRef, standingRef)
-				placed.beside, _ = place(standingRef, "ACME-1/beside-md#b1", standingRef)
-				placed.both, _ = place(standingRef, to+"/two-md#b1", movedRef, standingRef)
-				var hidden string
-				placed.hidden, hidden = place(movedRef, to+"/two-md#b1")
-				reserveForAuthor(t, s.tx, StoredKindOf(kind), hidden)
-				cases = append(cases, placed)
-			}
+		address++
+		from, to := fmt.Sprintf("ACME-%d", 10+2*address), fmt.Sprintf("ACME-%d", 11+2*address)
+		s.issue(from, nil, s.at(0))
+		s.issue(to, nil, s.at(0))
+		low, high := fmt.Sprintf("00000000-0000-4000-8000-%012d", address), fmt.Sprintf("ffffffff-ffff-4fff-bfff-%012d", address)
+		moved, standing := high, low
+		if movedSortsFirst {
+			moved, standing = low, high
 		}
+		s.indexedDocumentWithID(moved, from, "two-md", 1, "A note that moved.\n")
+		s.moveDocument(moved, to)
+		version := 1
+		if order.indexedFirst {
+			version++
+			s.indexedBlockLinks(moved, version, s.at(2), "A note that moved, indexed again.\n")
+		}
+		s.indexedDocumentWithID(standing, from, "two-md", 3, "A note at the reused address.\n")
+		if order.indexedLast {
+			version++
+			s.indexedBlockLinks(moved, version, s.at(4), "A note that moved, indexed since.\n")
+		}
+		movedRef, standingRef := "dispatch://"+to+"/artifact/two-md#b-b1", "dispatch://"+from+"/artifact/two-md#b-b1"
+		place := func(ref, besideBlock string, held ...string) (placedList, string) {
+			number += 2
+			list := placedList{issue: fmt.Sprintf("ACME-%d", 100+number), ref: ref, held: held}
+			s.issue(list.issue, nil, s.at(0))
+			list.id = s.placedReasoning(kind, number, from+"/two-md#b1", list.issue)
+			if besideBlock == "" {
+				return list, ""
+			}
+			return list, s.placedReasoning(kind, number+1, besideBlock, list.issue)
+		}
+		placed := placedCase{name: order.name, kind: kind}
+		placed.alone, _ = place(movedRef, "", movedRef, standingRef)
+		placed.beside, _ = place(standingRef, "ACME-1/beside-md#b1", standingRef)
+		placed.both, _ = place(standingRef, to+"/two-md#b1", movedRef, standingRef)
+		var hidden string
+		placed.hidden, hidden = place(movedRef, to+"/two-md#b1")
+		reserveForAuthor(t, s.tx, StoredKindOf(kind), hidden)
+		cases = append(cases, placed)
 	}
 	s.commit()
 
@@ -337,12 +328,74 @@ func TestAPlacementOnABlockTwoReadableDocumentsHeldNamesOneDocumentInEveryRead(t
 	}
 }
 
-// The same order over any number of documents that held one address and moved away. A block looked up
-// alone takes the one whose row is oldest, before the document at the address. Looked up with other blocks
-// it takes the document at the address, or where none stands there the oldest of those that a looked-up
-// address reaches. Rows of one time go by document id. A document bob may not read is no row of his,
-// however old. main 2847aebb names the row its scan ends at, which the test logs.
-func TestAPlacementOnABlockSeveralDocumentsLeftNamesTheOldestRow(t *testing.T) {
+// main 2847aebb states no order between two documents that hold a placed block's old id, and names the row
+// its scan ends at, which the write order, the documents' ids, the table's size and the plan each change. So
+// the test logs main's row and holds it to be one of the two. The page and the whole read must name one and
+// the same: a block looked up alone takes the document that moved away, and a block looked up with others,
+// one of them at the moved document's address, takes the document at the old address. An item bob may not
+// read adds no block to his lookup.
+func TestARiskOnABlockTwoReadableDocumentsHeldNamesOneOfThem(t *testing.T) {
+	requirePlacementsOnABlockTwoReadableDocumentsHeld(t, graphstore.KindRisk, false)
+}
+
+func TestARiskOnABlockTwoReadableDocumentsHeldNamesOneOfThemWhereTheMovedOnesIDIsFirst(t *testing.T) {
+	requirePlacementsOnABlockTwoReadableDocumentsHeld(t, graphstore.KindRisk, true)
+}
+
+func TestALensOnABlockTwoReadableDocumentsHeldNamesOneOfThem(t *testing.T) {
+	requirePlacementsOnABlockTwoReadableDocumentsHeld(t, graphstore.KindLens, false)
+}
+
+func TestALensOnABlockTwoReadableDocumentsHeldNamesOneOfThemWhereTheMovedOnesIDIsFirst(t *testing.T) {
+	requirePlacementsOnABlockTwoReadableDocumentsHeld(t, graphstore.KindLens, true)
+}
+
+func TestAFindingOnABlockTwoReadableDocumentsHeldNamesOneOfThem(t *testing.T) {
+	requirePlacementsOnABlockTwoReadableDocumentsHeld(t, graphstore.KindLensBlock, false)
+}
+
+func TestAFindingOnABlockTwoReadableDocumentsHeldNamesOneOfThemWhereTheMovedOnesIDIsFirst(t *testing.T) {
+	requirePlacementsOnABlockTwoReadableDocumentsHeld(t, graphstore.KindLensBlock, true)
+}
+
+// The page checks a list's rows in batches. A placement's block is looked up with every block the
+// whole list's placed items stand on, not with those of its own batch: here the two risks stand
+// further apart than the first batch reaches, so each batch alone would look up one block and name
+// the document that moved away.
+func TestAPlacementOnThePageIsLookedUpWithTheBlocksOfItsWholeList(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	s := beginReferencedBySeed(t, database)
+	createReferenceProject(t, s.tx, "ACME")
+	const from, to, list = "ACME-1", "ACME-2", "ACME-3"
+	for _, key := range []string{from, to, list} {
+		s.issue(key, nil, s.at(0))
+	}
+	moved, _ := s.indexedDocument(from, "two-md", s.at(1), "A note that moved.\n")
+	s.moveDocument(moved, to)
+	s.indexedDocument(from, "two-md", s.at(2), "A note at the reused address.\n")
+	s.indexedDocument(from, "beside-md", s.at(3), "A note beside.\n")
+	placed := s.placedReasoning(graphstore.KindRisk, 1, from+"/two-md#b1", list)
+	for at := range referencedByFirstChecks {
+		citing := fmt.Sprintf("ACME-%d", 10+at)
+		s.issue(citing, nil, s.at(0))
+		s.mention(graphstore.KindIssue, citing, list, s.at(150))
+	}
+	s.placedReasoning(graphstore.KindRisk, 100, from+"/beside-md#b1", list)
+	s.commit()
+
+	want := "dispatch://" + from + "/artifact/two-md#b-b1"
+	for what, got := range placementReads(t, database, referencedByAlice, list, graphstore.KindRisk, placed, false) {
+		if got.Parent == nil || got.Parent.Ref != want {
+			t.Errorf("%s gives %s; want the parent at %s", what, placementLine(got), want)
+		}
+	}
+}
+
+type leftBlockSeed struct{ again, oneTime, reused, firstReserved bool }
+
+func requirePlacementsOnABlockSeveralDocumentsLeft(t *testing.T, seed leftBlockSeed) {
+	t.Helper()
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -377,88 +430,77 @@ func TestAPlacementOnABlockSeveralDocumentsLeftNamesTheOldestRow(t *testing.T) {
 		return key
 	}
 	next := func() int { minute++; return minute }
-	for _, seed := range []struct {
-		name                                  string
-		again, oneTime, reused, firstReserved bool
-	}{
-		{name: "each indexed once"},
-		{name: "the first indexed again last", again: true},
-		{name: "both indexed in one write", oneTime: true},
-		{name: "a third document at the address", reused: true},
-		{name: "the first reserved for alice", firstReserved: true},
-	} {
-		for _, firstSortsFirst := range []bool{false, true} {
-			from, toFirst, toSecond := issue(), issue(), issue()
-			low, high := fmt.Sprintf("00000000-0000-4000-8000-%012d", address), fmt.Sprintf("ffffffff-ffff-4fff-bfff-%012d", address)
-			one, two, ids := high, low, "the first's id last"
-			if firstSortsFirst {
-				one, two, ids = low, high, "the first's id first"
-			}
+	for _, firstSortsFirst := range []bool{false, true} {
+		from, toFirst, toSecond := issue(), issue(), issue()
+		low, high := fmt.Sprintf("00000000-0000-4000-8000-%012d", address), fmt.Sprintf("ffffffff-ffff-4fff-bfff-%012d", address)
+		one, two, ids := high, low, "the first's id last"
+		if firstSortsFirst {
+			one, two, ids = low, high, "the first's id first"
+		}
+		commit()
+		s.indexedDocumentWithID(one, from, "two-md", next(), "A note that moved first.\n")
+		s.moveDocument(one, toFirst)
+		if !seed.oneTime {
 			commit()
-			s.indexedDocumentWithID(one, from, "two-md", next(), "A note that moved first.\n")
-			s.moveDocument(one, toFirst)
-			if !seed.oneTime {
-				commit()
+		}
+		s.indexedDocumentWithID(two, from, "two-md", next(), "A note that moved second.\n")
+		s.moveDocument(two, toSecond)
+		commit()
+		if seed.again {
+			s.indexedBlockLinks(one, 2, s.at(next()), "A note that moved first, indexed again.\n")
+		}
+		if seed.reused {
+			s.indexedDocument(from, "two-md", s.at(next()), "A note at the reused address.\n")
+		}
+		if seed.firstReserved {
+			s.reserveDocument(one)
+		}
+		oldest, reader, atAddress := first, referencedByAlice, none
+		switch {
+		case seed.oneTime && !firstSortsFirst:
+			oldest = second
+		case seed.firstReserved:
+			oldest, reader = second, referencedByBob
+		case seed.reused:
+			atAddress = standing
+		}
+		held := map[string]string{
+			"dispatch://" + toFirst + "/artifact/two-md#b-b1":  first,
+			"dispatch://" + toSecond + "/artifact/two-md#b-b1": second,
+			"dispatch://" + from + "/artifact/two-md#b-b1":     standing,
+		}
+		reached := func(mover string) string {
+			if atAddress != none {
+				return atAddress
 			}
-			s.indexedDocumentWithID(two, from, "two-md", next(), "A note that moved second.\n")
-			s.moveDocument(two, toSecond)
-			commit()
-			if seed.again {
-				s.indexedBlockLinks(one, 2, s.at(next()), "A note that moved first, indexed again.\n")
+			return mover
+		}
+		firstReached := first
+		if seed.firstReserved {
+			firstReached = second
+		}
+		for _, lookup := range []struct {
+			name   string
+			beside []string
+			want   string
+		}{
+			{"alone", nil, oldest},
+			{"beside another block", []string{"ACME-1/beside-md#b1"}, atAddress},
+			{"beside a block at the first's address", []string{toFirst + "/two-md#b1"}, reached(firstReached)},
+			{"beside a block at the second's address", []string{toSecond + "/two-md#b1"}, reached(second)},
+			{"beside a block at each one's address", []string{toFirst + "/two-md#b1", toSecond + "/two-md#b1"}, reached(oldest)},
+		} {
+			number += 3
+			one := placedCase{
+				name: ids + "/" + lookup.name, issue: fmt.Sprintf("ACME-%d", 1000+number), kind: kinds[len(cases)%len(kinds)],
+				alone: lookup.beside == nil, reader: reader, want: lookup.want, held: held,
 			}
-			if seed.reused {
-				s.indexedDocument(from, "two-md", s.at(next()), "A note at the reused address.\n")
+			s.issue(one.issue, nil, s.at(0))
+			one.id = s.placedReasoning(one.kind, number, from+"/two-md#b1", one.issue)
+			for at, block := range lookup.beside {
+				s.placedReasoning(one.kind, number+1+at, block, one.issue)
 			}
-			if seed.firstReserved {
-				s.reserveDocument(one)
-			}
-			oldest, reader, atAddress := first, referencedByAlice, none
-			switch {
-			case seed.oneTime && !firstSortsFirst:
-				oldest = second
-			case seed.firstReserved:
-				oldest, reader = second, referencedByBob
-			case seed.reused:
-				atAddress = standing
-			}
-			held := map[string]string{
-				"dispatch://" + toFirst + "/artifact/two-md#b-b1":  first,
-				"dispatch://" + toSecond + "/artifact/two-md#b-b1": second,
-				"dispatch://" + from + "/artifact/two-md#b-b1":     standing,
-			}
-			reached := func(mover string) string {
-				if atAddress != none {
-					return atAddress
-				}
-				return mover
-			}
-			firstReached := first
-			if seed.firstReserved {
-				firstReached = second
-			}
-			for _, lookup := range []struct {
-				name   string
-				beside []string
-				want   string
-			}{
-				{"alone", nil, oldest},
-				{"beside another block", []string{"ACME-1/beside-md#b1"}, atAddress},
-				{"beside a block at the first's address", []string{toFirst + "/two-md#b1"}, reached(firstReached)},
-				{"beside a block at the second's address", []string{toSecond + "/two-md#b1"}, reached(second)},
-				{"beside a block at each one's address", []string{toFirst + "/two-md#b1", toSecond + "/two-md#b1"}, reached(oldest)},
-			} {
-				number += 3
-				one := placedCase{
-					name: seed.name + ", " + ids + "/" + lookup.name, issue: fmt.Sprintf("ACME-%d", 1000+number), kind: kinds[len(cases)%len(kinds)],
-					alone: lookup.beside == nil, reader: reader, want: lookup.want, held: held,
-				}
-				s.issue(one.issue, nil, s.at(0))
-				one.id = s.placedReasoning(one.kind, number, from+"/two-md#b1", one.issue)
-				for at, block := range lookup.beside {
-					s.placedReasoning(one.kind, number+1+at, block, one.issue)
-				}
-				cases = append(cases, one)
-			}
+			cases = append(cases, one)
 		}
 	}
 	s.commit()
@@ -490,4 +532,29 @@ func TestAPlacementOnABlockSeveralDocumentsLeftNamesTheOldestRow(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The same order over any number of documents that held one address and moved away. A block looked up
+// alone takes the one whose row is oldest, before the document at the address. Looked up with other blocks
+// it takes the document at the address, or where none stands there the oldest of those that a looked-up
+// address reaches. Rows of one time go by document id. A document bob may not read is no row of his,
+// however old. main 2847aebb names the row its scan ends at, which the test logs.
+func TestAPlacementOnABlockSeveralDocumentsLeftNamesTheOldestRow(t *testing.T) {
+	requirePlacementsOnABlockSeveralDocumentsLeft(t, leftBlockSeed{})
+}
+
+func TestAPlacementOnABlockSeveralDocumentsLeftNamesTheOldestRowThoughIndexedAgain(t *testing.T) {
+	requirePlacementsOnABlockSeveralDocumentsLeft(t, leftBlockSeed{again: true})
+}
+
+func TestAPlacementOnABlockSeveralDocumentsLeftTakesTheirIDsWhereTheRowsAreOfOneTime(t *testing.T) {
+	requirePlacementsOnABlockSeveralDocumentsLeft(t, leftBlockSeed{oneTime: true})
+}
+
+func TestAPlacementOnABlockSeveralDocumentsLeftBesideTheDocumentAtItsAddress(t *testing.T) {
+	requirePlacementsOnABlockSeveralDocumentsLeft(t, leftBlockSeed{reused: true})
+}
+
+func TestAPlacementOnABlockSeveralDocumentsLeftPassesTheReservedOne(t *testing.T) {
+	requirePlacementsOnABlockSeveralDocumentsLeft(t, leftBlockSeed{firstReserved: true})
 }
