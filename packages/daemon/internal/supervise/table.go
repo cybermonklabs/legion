@@ -1645,7 +1645,7 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	}
 	m.completedTask = ""
 	if p := m.claim.Pending; r.Status == shimwire.PromptStatusCompleted && r.Error == "" &&
-		(p.UpdateRetryRevision == nil || m.updateRetryOwnsResult(p, r.SendID)) {
+		(p.UpdateRetryRevision == nil || (m.updateRetryOwnsResult(p, r.SendID) && m.updateRetryTurnStands(r.TurnSequence))) {
 		m.completedTask = p.ID
 	}
 	recorded := false
@@ -2354,9 +2354,7 @@ func podUpdateSignalled(m *Machine, ctx context.Context, ev Event) error {
 		"round", m.claim.UpdateRound, "head", signal.Head)
 	if p := m.claim.Pending; p != nil && p.PhaseAssignment && (p.Prompted || !p.ConfirmedAt.IsZero()) {
 		before := m.claim.WorkRevision
-		m.invalidateWork(fmt.Sprintf("update:%d:%d:%s%s", p.Generation, len(signal.Round), signal.Round, p.ID))
-		// The answer invalidates completion by this turn, not retry of
-		// the very assignment the turn carried if the provider refuses it.
+		m.invalidateWork(updateAnswerOp(signal.Round, p))
 		if m.askConfirmed.delivery == p.ID && m.askConfirmed.retryRevision == before {
 			m.askConfirmed.retryRevision = m.claim.WorkRevision
 		}

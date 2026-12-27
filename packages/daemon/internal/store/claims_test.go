@@ -387,6 +387,38 @@ func TestADeliverysAnsweredFailuresRoundTripAndItsNoticeIsMarkedOnce(t *testing.
 		t.Fatalf("the delivery that replaces the task reads %d answered failures, told %t; want it to start at none", failures, marked)
 	}
 	wantSends(nil)
+
+	retry := supervise.Delivery{ID: "delivery-3", Task: "the next task", Phase: phase.Implementing, Generation: 5, QueuedAt: at(2)}
+	for _, revision := range []supervise.WorkRevision{0, 7} {
+		retry.UpdateRetryRevision = &revision
+		retry.IssuedSends = []supervise.IssuedSend{{Request: "delivery-3.send-1", Generation: 5},
+			{Request: "delivery-3.send-2", Generation: 5, RetryRevision: &revision}}
+		if err := store.PutDelivery(ctx, c.Token, retry); err != nil {
+			t.Fatalf("put the update retry at revision %d: %v", revision, err)
+		}
+		got := onlyClaim(t, store).Pending
+		if got == nil || got.UpdateRetryRevision == nil || *got.UpdateRetryRevision != revision {
+			t.Fatalf("the update retry at revision %d reads %+v; want that revision, which a zero does not end", revision, got)
+		}
+		wantSends(retry.IssuedSends)
+	}
+	retry.IssuedSends = nil
+	if err := store.PutDelivery(ctx, c.Token, retry); err != nil {
+		t.Fatalf("put the update retry with no send of its own: %v", err)
+	}
+	if got := onlyClaim(t, store).Pending; got == nil || got.UpdateRetryRevision == nil || *got.UpdateRetryRevision != 7 {
+		t.Fatalf("an update retry with no send reads %+v; want its revision 7 kept", got)
+	}
+	wantSends(nil)
+	if _, err := store.Pool().Exec(ctx, `update pending_task_deliveries set answered_failures=
+		'{"delivery":"delivery-3","failures":0,"sends":[{"request":"delivery-3.send-1","generation":5}]}'
+		where claim_token=$1 and delivery_id='delivery-3'`, string(c.Token)); err != nil {
+		t.Fatalf("seed an older daemon's send metadata: %v", err)
+	}
+	if got := onlyClaim(t, store).Pending; got == nil || got.UpdateRetryRevision != nil {
+		t.Fatalf("an older daemon's row reads %+v; want no retry revision invented for it", got)
+	}
+	wantSends([]supervise.IssuedSend{{Request: "delivery-3.send-1", Generation: 5}})
 }
 
 func TestARePutDeliveryCarriesItsInterruption(t *testing.T) {
