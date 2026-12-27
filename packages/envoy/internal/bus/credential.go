@@ -41,7 +41,8 @@ func keepAlongside(keeper natscred.Keeper) nats.Option {
 // and NATS_SERVICE_GOOGLE_AUDIENCE; natscred.FromEnvironment), so a process connects as the one
 // identity it was handed and never falls back to another. Every other setting the environment names
 // still applies as it does without it: the refusal of a server that is not this machine's
-// (refuseRemoteNATS) and the SOCKS5 proxy (socks5Proxy).
+// (refuseRemoteNATS) and the SOCKS5 proxy (socks5Proxy). A client made with WithoutReconnect runs no
+// keeper.
 func WithCredential(option nats.Option, keeper natscred.Keeper) DialOption {
 	return func(o *connectOpts) { o.credential, o.keeper = allOf(option), keeper }
 }

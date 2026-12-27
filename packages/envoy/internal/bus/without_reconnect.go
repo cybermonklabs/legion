@@ -9,12 +9,13 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// ErrConnectionEnded is the answer of a call on a client made with WithoutReconnect whose
-// connection is down or dropped under it, and the call changed nothing on the server: it was never
+// ErrConnectionEnded is the answer of a request on a client made with WithoutReconnect whose
+// connection is down or dropped under it, and that request changed nothing on the server: it was never
 // sent, or it is one that the bus knows for a read. No retry on the same client can succeed. Any
-// other call that was sent and had no answer before the drop answers ErrUnacknowledged instead,
+// other request that was sent and had no answer before the drop answers ErrUnacknowledged instead,
 // since the server may have done it: a write, and a request whose subject the bus does not know. It
-// never matches ErrRequestLostWithConnection, whose callers wait for a reconnect.
+// never matches ErrRequestLostWithConnection, whose callers wait for a reconnect. WithoutReconnect
+// names the calls that keep to this, and says what a call of several requests answers.
 var ErrConnectionEnded = errors.New("bus: the client's connection has ended, and a client without reconnect dials no other")
 
 // WithoutReconnect binds a client to its first connection: nats.go does not reconnect it in place, and
@@ -25,11 +26,14 @@ var ErrConnectionEnded = errors.New("bus: the client's connection has ended, and
 //
 // These calls send nothing once the connection is down and answer ErrConnectionEnded, and where the
 // drop cut off what may have changed the server they answer ErrUnacknowledged: the reads and writes of
-// a KeyValue, the stored and the core publishes, and the requests through the client
-// (RequestOnConnection, BoundedOnConnection, APIRequester). The others do not keep to that:
-//   - Subscriptions, watchers, pulls, room requests and send windows answer as on any client, and so
-//     does a request on the client's bare connection (RequestConfirmedOnConn). They can answer
-//     ErrRequestLostWithConnection, though no reconnect comes.
+// a KeyValue but for ReadHistory and HeldEntries, the stored and the core publishes, and the requests
+// through the client (RequestOnConnection, BoundedOnConnection, APIRequester). The others do not keep
+// to that:
+//   - Pulls, rooms and a request on the client's bare connection (RequestConfirmedOnConn) can tell the
+//     caller to wait for a reconnect that never comes (ErrRequestLostWithConnection, ErrReconnecting),
+//     and so can a send window (ErrUnavailable).
+//   - Subscriptions, watchers, ReadHistory and HeldEntries can answer nats.go's own error, and a read
+//     whose watch the drop ended answers an error that does not name the connection.
 //   - A write through JS once the connection is down, such as PurgeStream, answers ErrUnacknowledged,
 //     though nothing was sent. A method of JS that the bus does not wrap, such as DeleteMsg, answers
 //     nats.go's own error, and so does a handle that JS gave before the owner drained or closed the
@@ -41,7 +45,10 @@ var ErrConnectionEnded = errors.New("bus: the client's connection has ended, and
 // The client runs no credential keeper, WithCredential's or that of the service token the environment
 // names: a keeper moves its connection to a later token by a reconnect in place
 // (nats.Conn.ForceReconnect), which nats.go makes even on a connection made with no reconnect. So the
-// server ends the connection when its token lapses, and the caller dials another before or then.
+// server ends the connection when the login that it admitted ends. The auth service
+// (internal/cipher/natscallout) lets one last 15 minutes at most, and 10 for a broker session or the
+// operator, however long its token lasts, and less where the token ends sooner. The caller dials another
+// before or then.
 func WithoutReconnect() ConnectOption {
 	return clientOption(func(o *connectOpts) { o.withoutReconnect = true })
 }

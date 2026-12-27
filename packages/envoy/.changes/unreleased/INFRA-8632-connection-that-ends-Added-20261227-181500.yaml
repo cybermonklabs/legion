@@ -2,10 +2,11 @@ kind: Added
 body: |-
   `bus.WithoutReconnect` makes a NATS client whose first connection is its only one, for a caller
   whose work must not go on against a server that came back with another store. nats.go does not
-  reconnect it, the client dials no replacement, and a call made once it is down sends nothing and
-  answers `bus.ErrConnectionEnded`. A call that the drop cut off answers `bus.ErrUnacknowledged`,
-  since the server may have done it, unless the bus knows it for a read, which answers
-  `bus.ErrConnectionEnded`. `bus.WithOneConnectTry` has `bus.Connect` dial once and answer that
+  reconnect it and the client dials no replacement. Once it is down, a read or a write of a bucket, a
+  publish or a request through the client sends nothing and answers `bus.ErrConnectionEnded`. One that
+  the drop cut off answers `bus.ErrUnacknowledged`, since the server may have done it, unless the bus
+  knows it for a read, which answers `bus.ErrConnectionEnded`. The option's comment names the calls that
+  do not keep to that. `bus.WithOneConnectTry` has `bus.Connect` dial once and answer that
   dial's error at once, for a caller that waits between its dials itself. No program uses either
   yet, and a client made without them behaves as before.
 time: 2026-12-27T18:15:00Z
