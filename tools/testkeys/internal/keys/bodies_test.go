@@ -171,7 +171,8 @@ func results(t *testing.T, c *checkout) map[string]string {
 }
 
 // turns makes each edit on a copy of its own and requires that it turns each named subtest from a
-// pass to a failure, by a run of the tests, and that it moves the key of each test that it turns.
+// pass to a failure, by a run of the tests, that each of those had a key before, and that it moves
+// the key of every test whose result it turns.
 func (c *checkout) turns(edits map[string]func(c *checkout) []string) {
 	c.t.Helper()
 	before, passed := c.run(engine()), results(c.t, c)
@@ -187,6 +188,9 @@ func (c *checkout) turns(edits map[string]func(c *checkout) []string) {
 		for _, sub := range want {
 			if passed[sub] != "PASS" || failed[sub] != "FAIL" {
 				c.t.Errorf("%s: %s is %q before the edit and %q after it, want a pass and a failure", name, sub, passed[sub], failed[sub])
+			}
+			if !slices.Contains(keyedNames(before), sub) {
+				c.t.Errorf("%s: %s has no key before the edit, so nothing of it can move", name, sub)
 			}
 		}
 		for _, test := range keyedNames(before) {

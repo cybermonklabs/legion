@@ -9,21 +9,33 @@ import (
 	"strconv"
 )
 
+// Handing is what a function of another module does with a test that its caller gives it: why the
+// names beside the call have no key, if anything, and the constant names that the function
+// registers with the test itself, each an Item with a name and those below it alone.
+type Handing struct {
+	Why   string `json:"why,omitempty"`
+	Items []Item `json:"items,omitempty"`
+}
+
 // Handed says what the functions of a package outside the repository's own modules do with a test
 // that a caller gives them. It has an entry for each parameter of a function that can take one, by
-// HandedKey. An entry is empty where the function calls no method of the test but others than Run,
-// and gives the test to no code but functions of which the same holds. Such a function registers
-// no subtest with it, at once or later, also where a cleanup or a goroutine of its own holds the
-// test, and no other code can get the test from it. Every other entry says the first thing that
-// the function does beyond that, for a sentence that starts with its name and "which".
+// HandedKey. Its Why is empty where the function never calls Run on the test, and gives the test
+// to no code but functions of which the same holds. Such a function registers no subtest with it,
+// at once or later, also where a cleanup or a goroutine of its own holds the test, and no other
+// code can get the test from it. Every other Why says the first thing that the function does
+// beyond that, for a sentence that starts with its name and "which".
 //
 // The function follows the value of the parameter, and not its type: an interface without the
 // method Run can hold a *testing.T, and an assertion takes it back out. So a variable that the
 // value is assigned or asserted to is followed as the parameter is.
-//
-// other is what Handed says of a parameter of a function of a package that this one imports.
-func Handed(p *Package, other func(fn *types.Func, param int) string) map[string]string {
-	h := &handing{info: p.Info, path: p.Path, other: other, results: map[types.Object]bool{}, why: map[string]string{}, gives: map[string]map[string]string{}}
+func Handed(p *Package) map[string]Handing {
+	h := &handing{info: p.Info, path: p.Path, other: p.Handed, results: map[types.Object]bool{}, why: map[string]string{}, gives: map[string]map[string]string{}}
+	alone := *p
+	alone.Own = func(path string) bool { return path == p.Path }
+	a := &analysis{p: &alone, named: map[*ast.CallExpr]bool{}}
+	// registered holds what each function registers with its *testing.T, by its ID, and whole the
+	// call of the function for the parameter that takes that test.
+	registered, whole := map[string][]Item{}, map[string][]Item{}
 	for _, f := range p.Files {
 		ast.Inspect(f.AST, func(n ast.Node) bool {
 			if fn, ok := n.(*ast.FuncType); ok && fn.Results != nil {
@@ -56,6 +68,11 @@ func Handed(p *Package, other func(fn *types.Func, param int) string) map[string
 					continue
 				}
 				h.follow(key, d.Body, params.At(i))
+				if t := a.testingT(d.Type); t == params.At(i) {
+					id := declID(fn)
+					registered[id] = a.scope(scope{decl: d, node: d, body: d.Body, t: t, dry: true}).Items
+					whole[key] = []Item{{Call: id}}
+				}
 			}
 		}
 	}
@@ -74,7 +91,33 @@ func Handed(p *Package, other func(fn *types.Func, param int) string) map[string
 			}
 		}
 	}
-	return h.why
+	out := map[string]Handing{}
+	for key, why := range h.why {
+		out[key] = Handing{Why: why, Items: names(whole[key], registered, nil)}
+	}
+	return out
+}
+
+// names are the constant names that items register, with those of the functions of their own
+// package that they hand the test to or run, by the IDs of those functions. within are the
+// functions around items, none of which is read again inside itself.
+func names(items []Item, registered map[string][]Item, within []string) []Item {
+	var out []Item
+	for _, item := range items {
+		below, around := item.Items, within
+		if id := cmp.Or(item.Call, item.Sub); slices.Contains(within, id) {
+			below = nil
+		} else if id != "" {
+			below, around = registered[id], append(slices.Clone(within), id)
+		}
+		below = names(below, registered, around)
+		if item.Call != "" {
+			out = append(out, below...)
+		} else {
+			out = append(out, Item{Name: item.Name, Scope: Scope{Items: below}})
+		}
+	}
+	return out
 }
 
 const notATest = "takes it as another type than a test's"
@@ -137,7 +180,7 @@ func takesTest(t types.Type) bool {
 type handing struct {
 	info    *types.Info
 	path    string
-	other   func(fn *types.Func, param int) string
+	other   func(fn *types.Func, param int) Handing
 	results map[types.Object]bool
 	why     map[string]string
 	gives   map[string]map[string]string
@@ -191,7 +234,7 @@ func (h *handing) use(key string, e ast.Expr, stack []ast.Node) (into []types.Ob
 			}
 			if why := givenTo(h.info, p, at, func(fn *types.Func, param int) string {
 				if fn.Pkg().Path() != h.path {
-					return h.other(fn, param)
+					return h.other(fn, param).Why
 				}
 				h.gives[key][HandedKey(fn, param)] = fn.FullName()
 				return ""

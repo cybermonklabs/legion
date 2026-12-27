@@ -164,6 +164,18 @@ func NoTest(err error) {}
 func (b box) Method(t TestingT) { Reports(t) }
 
 func (b *box) Keep(t TestingT) { b.t = t }
+
+func Suite(t *testing.T) {
+	t.Run("a", func(t *testing.T) { t.Run("b", func(t *testing.T) {}); part(t) })
+	for range 2 { t.Run("looped", named) }
+	deeper.Suite(t)
+	part(t)
+	Suite(t)
+}
+
+func part(t *testing.T) { t.Run("part", func(t *testing.T) {}) }
+
+func named(t *testing.T) { t.Run("named", func(t *testing.T) {}) }
 `
 
 const deeperSource = `package deeper
@@ -173,13 +185,15 @@ import "testing"
 func Stops(t interface{ FailNow() }) { t.FailNow() }
 
 func Asserts(t interface{ FailNow() }) { t.(*testing.T).Run("x", nil) }
+
+func Suite(t *testing.T) { t.Run("deep", func(t *testing.T) {}) }
 `
 
 // A function of another module leaves a test as its caller had it only where it calls methods of it
 // other than Run, whatever type it has the test as, and puts it in no place that other code reads.
 func TestHandedFollowsATestAndNotItsType(t *testing.T) {
 	fset := token.NewFileSet()
-	loaded, said := pkgs{}, map[string]map[string]string{}
+	loaded, said := pkgs{}, map[string]map[string]Handing{}
 	for _, p := range []struct{ path, source string }{{"testing", testingMethods}, {"deeper", deeperSource}, {"third", third}} {
 		f, err := parser.ParseFile(fset, p.path+".go", p.source, parser.ParseComments|parser.SkipObjectResolution)
 		if err != nil {
@@ -197,8 +211,8 @@ func TestHandedFollowsATestAndNotItsType(t *testing.T) {
 		if takes := p.path != "testing"; TakesTest(pkg) != takes {
 			t.Errorf("TakesTest says %t of %s, want %t", !takes, p.path, takes)
 		}
-		said[p.path] = Handed(&Package{Path: p.path, Fset: fset, Files: []File{{Name: p.path + ".go", AST: f}}, Info: info},
-			func(fn *types.Func, param int) string { return said[fn.Pkg().Path()][HandedKey(fn, param)] })
+		said[p.path] = Handed(&Package{Path: p.path, Fset: fset, Files: []File{{Name: p.path + ".go", AST: f}}, Info: info,
+			Handed: func(fn *types.Func, param int) Handing { return said[fn.Pkg().Path()][HandedKey(fn, param)] }})
 	}
 	const runs, value, other = "calls its method Run", "keeps it in a value", "does something with it that the analysis does not follow"
 	want := map[string]string{
@@ -221,11 +235,22 @@ func TestHandedFollowsATestAndNotItsType(t *testing.T) {
 		"GivesRunsToo":  "gives it to third.Runs, which " + runs,
 		"GivesDeeper":   "gives it to deeper.Asserts, which " + runs,
 	}
-	full := map[string]string{"(third.box).Method 0": "", "(*third.box).Keep 0": "keeps it in b.t"}
+	full := map[string]string{"(third.box).Method 0": "", "(*third.box).Keep 0": "keeps it in b.t",
+		"third.Suite 0": runs, "third.part 0": runs, "third.named 0": runs}
 	for name, why := range want {
 		full["third."+name+" 0"] = why
 	}
-	if got := said["third"]; !maps.Equal(got, full) {
+	got := map[string]string{}
+	for key, h := range said["third"] {
+		got[key] = h.Why
+	}
+	if names := items(said["third"]["third.Suite 0"].Items); names != "a(b part) looped(named) deep part" {
+		t.Errorf("third.Suite registers %q, want the names of its own code, of its helpers and of the other package's function", names)
+	}
+	if names := items(said["third"]["third.Reports 0"].Items); names != "" {
+		t.Errorf("third.Reports registers %q, want nothing", names)
+	}
+	if !maps.Equal(got, full) {
 		for key, why := range got {
 			if expected, listed := full[key]; !listed || expected != why {
 				t.Errorf("%s %q, want %q", key, why, expected)

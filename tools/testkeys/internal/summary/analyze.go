@@ -32,7 +32,7 @@ type Package struct {
 	Info     *types.Info
 	Embeds   map[string]string
 	Own      func(path string) bool
-	Handed   func(fn *types.Func, param int) string
+	Handed   func(fn *types.Func, param int) Handing
 	Unknown  string
 }
 

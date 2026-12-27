@@ -6,14 +6,51 @@ A test whose key is unchanged since a run that passed could be skipped; nothing 
 
 A test here is what a plain `go test` runs: a `Test` function, a `Fuzz` target, or an `Example` that states its output.
 A constant-named subtest has a key of its own as well, under the name a `go test` run reports: its parent's name, a `/` and its own, with Go's own rewriting of a space into `_` and of a character that is not printable into its quoted form, and `#01`, `#02` … for each registration after the first that makes one full name.
-The analysis follows a registration whose receiver is the `*testing.T` of the function or closure it is written in, whose name is a constant string and whose second argument is a function literal, and that no loop encloses; everything else stays in its parent's key, so a subtest whose name the code makes while it runs, that a `for` or `range` registers, or whose body is a named function, a method value or a value from a variable, has no key of its own and runs again with its parent.
-A test may also register its subtests through a helper that receives the test, and no such helper escapes the analysis: its code is in the key of every name of the scope that calls it, whether it is written in the test's own package or another, whether it takes the `*testing.T` or the `testing.TB`, and whether the call names a function, a method of a value, a function value the code holds, a method expression, an interface method or a call written inside a closure. The **names** such a helper registers are known for fewer of those: a function or a method of a value that the call names directly. A registration made through a function value, a method expression, an interface method or a call inside a closure has no name of its own and runs with the test that called it, as a loop's registration does. Where the test goes somewhere the analysis cannot follow at all, into a field or a closure that keeps it, the names below it are unknown and every one of its closures stays in the parent's key.
+A benchmark runs only when asked for, and has no key.
+
+## Which subtests have a key
+
+The analysis reads each call of `t.Run` whose name is a constant.
+The subtest has a key where the `t` is the `*testing.T` of the function or closure the call is written in, no loop and no other function literal encloses the call, and its body is one of these:
+
+- a function literal;
+- a function or a method value of our own modules, such as `requireOrder` or `rig.check`. The key holds its declaration. The code that registers the subtest mentions each such declaration, the receiver and what that is made from, so the key of each subtest beside it holds them too: where `t.Run("raise", r.raise)` changes `r`, an edit to `raise` moves the key of the `t.Run("check", r.check)` after it.
+
+A test may also register its subtests through a helper of our own modules that receives the test as `*testing.T` or `testing.TB`, in the test's own package or another.
+Where the call names the helper, a function or a method of a value, its names stand below the test that called it.
+
+Every other constant name in the source has no key, and `keys` prints it with the reason:
+
+- a loop or a function literal registers it, so the source does not say how often, or its name holds a number that `testing` gives to another (below);
+- its body is the value of a variable, what a call returns, a method of an interface or a function of another module;
+- a function of another module registers it, as a conformance suite of that module does with the test that it is given;
+- the subtest around it has no key;
+- the source does not say which test registers it, as below a subtest whose name the code computes, or in a function that only a value or an interface names. Its full name is then not known, and the line starts with `?` and the place, as in `?<package>/<file>:<line>/<name>`.
+
+A subtest without a key runs again with its parent, whose key holds its code, and so does the key of each subtest beside it.
+
+**A number in a name.**
+`testing` numbers the registrations that make one name, so a name such as `same#01` can be taken by the second `same`.
+Then the order in which the code registers them decides which one has the name, and neither has a key.
+A number that `testing` cannot reach costs nothing: `before #4557` would need 4,557 others named `before `.
+`names_test.go` asks `testing` itself, over every order of many sets of names.
+
+**Code that keeps the test.**
+Code of our own modules can keep a test in a value, take it as another interface, or register with it from a function literal.
+All of that code is in the function that registers the subtests or in what it mentions, so each of those subtests holds all of it, with every closure beside its own.
+
+A function of another module is in the keys by its version alone, so `testkeys` reads what that version of it does with the test.
+The names beside the call have a key where the function never calls `Run` on the test, keeps it in nothing that outlives the call but its own cleanups and goroutines, does not return it, and gives it only to functions of which the same holds, as `require.NoError(t, err)` does.
+The type of its parameter is no evidence: an interface without `Run` can hold a `*testing.T`, and an assertion takes it back out, so the test is followed through assertions and assignments.
+Otherwise those names have no key, and the reason says what the function does: `testing/synctest.Test` gives the test to a function that has no body in its package.
+
+## Which subtests share a key
+
 Several registrations can make one full name, as two registrations of one name do, as a name holding a `/` and a nesting of that depth do, and as two packages of one binary with a test of one name do. Which closure `testing` then runs under which of the names turns on the order in which they register, which the source does not say, so each of those names holds the closures of all of them and they share one key.
-The subtests of one test keep keys apart from each other only while they cannot see one another: where a closure uses a variable the code around it declares, where the code takes the value of a `t.Run` call, where it reads its own test after a registration, or where it gives the test to a helper, every name of that test holds every closure of it and all of them move together. A helper can read how any subtest of its caller went, at a time the source does not say, which is why handing the test over is enough.
-Measured on three real test programs, that rule leaves few siblings apart: of the parents with two or more keyed subtests, the subtest keys are all distinct for 0 of 9 in `internal/dispatch/telemetry`, 1 of 5 in `cmd/event-jobs` and 2 of 9 in `internal/dispatch/graphstore`; `TestCodeSurvivalLive`'s eight subtests carry one key, as do `TestANodeStatesItsProjectOnce`'s five.
+The subtests of one test keep keys apart from each other only while they cannot see one another: where a closure uses a variable the code around it declares, where the code takes the value of a `t.Run` call, where it reads its own test after a registration, or where it gives the test to a helper or to another module, every name of that test holds every closure of it and all of them move together. A helper can read how any subtest of its caller went, at a time the source does not say, which is why handing the test over is enough.
+Measured on three real test programs, that rule leaves few siblings apart: of the parents with two or more keyed subtests, the subtest keys are all distinct for 0 of 10 in `internal/dispatch/telemetry`, 0 of 4 in `cmd/event-jobs` and 2 of 9 in `internal/dispatch/graphstore`; `TestCodeSurvivalLive`'s eight subtests carry one key, as do `TestANodeStatesItsProjectOnce`'s five.
 Nearly every test of this repository hands its test to a setup helper, which is what holds its subtests together, so an edit inside one subtest moves the keys of its siblings as well, and the gap a skip reports for one subtest can name code that only a sibling runs.
 The static key decides no skip, so this costs no correctness: it costs precision in what a skip's gap list names and in what a static-only comparison can show.
-A benchmark runs only when asked for, and has no key.
 
 ## Commands
 
@@ -46,7 +83,7 @@ Run them from `tools/`, or with `bazel run //tools/testkeys -- …`.
 A package is a directory from the repository's root: `BUILD_WORKSPACE_DIRECTORY` under `bazel run`, and otherwise the top level of the current Git checkout.
 `-tags` names the build tags of the test binary, `-race` builds it with the race detector, as a Bazel target with `race = "on"` does, and each `-setting` a build setting the go command does not see, such as a Bazel `x_defs` value.
 
-- `keys` prints the key of each test and subtest, or why it has none, and the top-level tests that share state (below).
+- `keys` prints the key of each test and subtest, or why it has none, each constant name of a subtest in the source that has no key, with the reason, and the top-level tests that share state (below).
 - `explain` computes the keys at `-against` (and at `-at`, by default the working tree) and names what changed for each test whose key changed: a setting, the init order or a declaration it reaches.
 - `check` computes the keys from the store and from nothing and fails when they differ.
 - `ci` reads one Bazel Go test target's Build Event Protocol file and test reports, writes a table to the job summary, and stores a candidate pass for each test and subtest that ran and passed. When no test of the target has a key, the report starts by saying so and why. A macro can number test targets as shards are numbered (`x_test_shard_2`) and give each arguments of its own; where the target's arguments do not deal its tests out, the report names such targets and counts none of their results.
@@ -122,7 +159,7 @@ Where a string only names a file, such as `"rooms.go"`, or is a format that can 
 
 The analysis does not follow everything a Go build can do.
 Where it does not, no test of the binary has a key, so none is ever reusable, and `keys` prints the reason.
-A subtest the analysis does not follow is a different thing: it runs with its parent (above), and the top-level tests of the binary keep their keys.
+A subtest the analysis does not follow is a different thing: it runs with its parent, its line says why (above), and the top-level tests of the binary keep their keys.
 
 Our own code:
 
@@ -163,6 +200,7 @@ The command:
 The store keeps the analysis of each package under the hashes of its files and the shapes of what it imports: their source without function bodies.
 A run parses or type-checks the packages it has no stored analysis of, which are the changed packages and those that depend on them, and no others.
 For every other package it reads the shape and the summary, and the types its importers need come from the export data the record holds, so an unchanged package is only hashed.
+The record of a package outside our own modules also holds what its functions do with a test that they are given (above), so its function bodies are read once for each version.
 An importer takes its imports' types from export data also when the same run type-checked them, so that one package is one set of types in a run, whatever the store held.
 A record is named by the build as well: another build tag, or the race detector, reads none of a plain build's records.
 `keys -analysed FILE` writes the ID of every package a run parsed or type-checked, and `keys -json` holds the same list.

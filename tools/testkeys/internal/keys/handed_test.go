@@ -48,6 +48,12 @@ type Assertions struct{ t TestingT }
 func New(t TestingT) *Assertions { return &Assertions{t: t} }
 
 func (a *Assertions) Equal(want, got int) { Equal(a.t, want, got) }
+
+func Each(run func(name string, f func(t *testing.T)) bool) {}
+
+func Conformance(t *testing.T) {
+	t.Run("reads", func(t *testing.T) { t.Run("again", func(t *testing.T) {}) })
+}
 `
 
 var handedModule = map[string]string{
@@ -105,6 +111,13 @@ func TestKeeps(t *testing.T) {
 func TestPart(t *testing.T) {
 	t.Run("own", func(t *testing.T) { _ = third.New(t) })
 }
+
+func TestGives(t *testing.T) {
+	third.Each(t.Run)
+	t.Run("own", func(t *testing.T) {})
+}
+
+func TestConforms(t *testing.T) { third.Conformance(t) }
 `,
 }
 
@@ -130,11 +143,18 @@ func Stop(t interface{ FailNow() }) {
 	module(t, proxy, "v1.1.0", changed)
 	c := newUser(t, proxy, handedUser)
 	const (
-		suite = "the code that registers it gives its test to example.com/third.Suite, which calls its method Run"
-		keeps = "the code that registers it gives its test to example.com/third.New, which keeps it in a value"
+		gives    = "the code that registers it gives its test to example.com/third."
+		conforms = "example.com/third.Conformance, a function of another module, registers it"
 	)
-	last := c.steps([]string{"TestKeeps", "TestLater", "TestLater/own", "TestPart", "TestPart/own", "TestReports", "TestReports/next",
-		"TestReports/next/deep", "TestReports/own", "TestSuite"}, []step{
+	refused := map[string]string{
+		"TestSuite/own":            gives + "Suite, which calls its method Run",
+		"TestKeeps/own":            gives + "New, which keeps it in a value",
+		"TestGives/own":            "the code that registers it gives the method Run of its test to example.com/third.Each, which can call it",
+		"TestConforms/reads":       conforms,
+		"TestConforms/reads/again": "the subtest around it has no key: " + conforms,
+	}
+	last := c.steps([]string{"TestConforms", "TestGives", "TestKeeps", "TestLater", "TestLater/own", "TestPart", "TestPart/own", "TestReports",
+		"TestReports/next", "TestReports/next/deep", "TestReports/own", "TestSuite"}, []step{
 		// The function holds the test at a time the source does not say, so each name of the scope
 		// that gave it the test holds every closure of the scope.
 		{"a closure beside such a call", func() { c.edit("use/use.go", "own() int { return 1", "own() int { return 2") },
@@ -147,17 +167,20 @@ func Stop(t interface{ FailNow() }) {
 			[]string{"TestSuite"}},
 		{"a function that no test uses", func() { c.edit("use/use.go", "unrelated() int { return 1", "unrelated() int { return 2") }, nil},
 	})
-	if got, want := withoutKey(last), map[string]string{"TestSuite/own": suite, "TestKeeps/own": keeps}; !maps.Equal(got, want) {
-		t.Errorf("the names without a key are %v, want %v", got, want)
+	if got := withoutKey(last); !maps.Equal(got, refused) {
+		t.Errorf("the names without a key are %v, want %v", got, refused)
 	}
 	c.edit("go.mod", "v1.0.0", "v1.1.0")
 	moved := c.run(engine())
 	const deeper = "the code that registers it gives its test to example.com/third.Equal, which gives it to example.com/third/deeper.Stop, which calls its method Run"
-	if got, want := withoutKey(moved), map[string]string{"TestSuite/own": suite, "TestKeeps/own": keeps, "TestLater/own": deeper,
-		"TestReports/own": deeper, "TestReports/next": deeper, "TestReports/next/deep": deeper}; !maps.Equal(got, want) {
+	want := maps.Clone(refused)
+	for _, name := range []string{"TestLater/own", "TestReports/own", "TestReports/next", "TestReports/next/deep"} {
+		want[name] = deeper
+	}
+	if got := withoutKey(moved); !maps.Equal(got, want) {
 		t.Errorf("at a version whose code registers a subtest the names without a key are %v, want %v", got, want)
 	}
-	if got := changedTests(last, moved); len(got) != len(moved.Tests)-2 {
+	if got := changedTests(last, moved); len(got) != len(moved.Tests)-len(refused) {
 		t.Errorf("another version of the module moved the keys of %v, want those of every test", got)
 	}
 }

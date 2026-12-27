@@ -349,7 +349,7 @@ func (r *run) typeCheck(ctx context.Context, fset *token.FileSet, st *pkgState) 
 // handed reads the function bodies of a package outside the repository's own modules, for what its
 // functions do with a test that they are given (summary.Handed). conf type-checks the package,
 // which is not read where that fails.
-func (st *pkgState) handed(conf types.Config, fset *token.FileSet, files []summary.File, asts []*ast.File) map[string]string {
+func (st *pkgState) handed(conf types.Config, fset *token.FileSet, files []summary.File, asts []*ast.File) map[string]summary.Handing {
 	info := &types.Info{
 		Types:      map[ast.Expr]types.TypeAndValue{},
 		Defs:       map[*ast.Ident]types.Object{},
@@ -361,23 +361,23 @@ func (st *pkgState) handed(conf types.Config, fset *token.FileSet, files []summa
 	if _, err := conf.Check(st.pkg.Path, fset, asts, info); err != nil {
 		return nil
 	}
-	return summary.Handed(&summary.Package{Path: st.pkg.Path, Fset: fset, Files: files, Info: info}, st.handedBy)
+	return summary.Handed(&summary.Package{Path: st.pkg.Path, Fset: fset, Files: files, Info: info, Handed: st.handedBy})
 }
 
 // handedBy is what summary.Handed says of a parameter of a function of a package that this one
 // imports. The shape of this package holds the version of that one, so it is the same whatever the
 // store holds.
-func (st *pkgState) handedBy(fn *types.Func, param int) string {
+func (st *pkgState) handedBy(fn *types.Func, param int) summary.Handing {
 	for _, d := range st.deps {
 		if d.pkg.Path != fn.Pkg().Path() {
 			continue
 		}
-		if why, read := d.exports.Handed[summary.HandedKey(fn, param)]; read {
-			return why
+		if h, read := d.exports.Handed[summary.HandedKey(fn, param)]; read {
+			return h
 		}
-		return "the analysis does not read"
+		return summary.Handing{Why: "the analysis does not read"}
 	}
-	return "the package that calls it does not import"
+	return summary.Handing{Why: "the package that calls it does not import"}
 }
 
 // exportData recovers because gcexportdata panics on a package it cannot write.

@@ -24,11 +24,11 @@ type record struct {
 // its functions do with a test that they are given, where it is not one of the repository's own
 // (summary.Handed).
 type exportsRecord struct {
-	Format int               `json:"format"`
-	Path   string            `json:"path"`
-	Data   []byte            `json:"data,omitempty"`
-	Handed map[string]string `json:"handed,omitempty"`
-	Failed string            `json:"failed,omitempty"`
+	Format int                        `json:"format"`
+	Path   string                     `json:"path"`
+	Data   []byte                     `json:"data,omitempty"`
+	Handed map[string]summary.Handing `json:"handed,omitempty"`
+	Failed string                     `json:"failed,omitempty"`
 }
 
 type keysetRecord struct {

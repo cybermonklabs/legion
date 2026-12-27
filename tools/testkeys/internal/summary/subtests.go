@@ -1,6 +1,7 @@
 package summary
 
 import (
+	"cmp"
 	"go/ast"
 	"go/constant"
 	"go/token"
@@ -39,7 +40,8 @@ type Scope struct {
 // of the next one that uses it.
 //
 // Refused is why the name has no key, nor any name below it. What it runs is then in the scope's
-// own node like the rest of its code, and Sub is empty where that is a closure.
+// own node like the rest of its code, and Sub is empty where that is a closure. A name that a
+// function of another module registers is such an Item too, on the line of the scope's call.
 //
 // With Call, the scope hands its *testing.T to the function of that ID, which is a scope too and
 // registers under the same parent.
@@ -118,6 +120,8 @@ func (a *analysis) scope(sc scope) Scope {
 			call, _ := stack[len(stack)-2].(*ast.CallExpr)
 			if call == nil || call.Fun != sel {
 				out.Escaping = true
+				out.Unfollowed = cmp.Or(out.Unfollowed, a.unfollowed(call, sel, "the method Run of its test",
+					func(*types.Func, int) string { return "can call it" }))
 				return true
 			}
 			lit, declared, why := a.runBody(call)
@@ -162,9 +166,14 @@ func (a *analysis) scope(sc scope) Scope {
 		}
 		if !a.handsOver(parent, t) {
 			out.Escaping = true
-			if out.Unfollowed == "" {
-				out.Unfollowed = a.unfollowed(call, t)
-			}
+			out.Unfollowed = cmp.Or(out.Unfollowed, a.unfollowed(call, t, "its test", func(fn *types.Func, param int) string {
+				given := a.p.Handed(fn, param)
+				for _, item := range given.Items {
+					item.Line, item.Refused = a.line(call), fn.FullName()+", a function of another module, registers it"
+					out.Items = append(out.Items, item)
+				}
+				return given.Why
+			}))
 			return true
 		}
 		observed = true
@@ -424,20 +433,21 @@ func (a *analysis) handsOver(parent ast.Node, t *ast.Ident) bool {
 	return false
 }
 
-// unfollowed is why the names of a scope have no key where the scope gives its test to a function
-// of another module by this call. It is nothing where that function registers no subtest with the
-// test and keeps it for no other code (Handed), and where the call is of our own code or is none.
-func (a *analysis) unfollowed(call *ast.CallExpr, t *ast.Ident) string {
+// unfollowed is why the names of a scope have no key where the scope gives something of its test,
+// which what names, to a function of another module as the argument arg of this call. It is nothing
+// where of has nothing to say of that function's parameter, and where the call is of our own code
+// or is none.
+func (a *analysis) unfollowed(call *ast.CallExpr, arg ast.Expr, what string, of func(fn *types.Func, param int) string) string {
 	if call == nil {
 		return ""
 	}
-	at := slices.Index(call.Args, ast.Expr(t))
+	at := slices.Index(call.Args, arg)
 	callee := a.p.Info.Uses[calleeIdent(call.Fun)]
 	if at < 0 || callee == nil || callee.Pkg() == nil || a.p.Own(callee.Pkg().Path()) {
 		return ""
 	}
-	if why := givenTo(a.p.Info, call, at, a.p.Handed); why != "" {
-		return "the code that registers it gives its test to " + why
+	if why := givenTo(a.p.Info, call, at, of); why != "" {
+		return "the code that registers it gives " + what + " to " + why
 	}
 	return ""
 }
