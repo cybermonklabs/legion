@@ -447,11 +447,12 @@ const (
 
 func TestTheBrokerFleetFencesStaleProfiles(t *testing.T) {
 	t.Parallel()
-	f := newFleet(t, buildBroker(t), []fleetSecret{
+	binary, giveUp := brokerGivingUp(t)
+	f := newFleet(t, binary, []fleetSecret{
 		{name: "FENCE_AUTO", owner: ada, tier: policy.TierAgent, value: "fence-auto-value"},
 		{name: "FENCE_PAGE", owner: ada, tier: policy.TierHuman, value: "fence-page-value"},
 		{name: "FENCE_LONG", owner: ada, tier: policy.TierHuman, value: "fence-long-value"},
-	}, airlockEnv(t)...)
+	}, append(airlockEnv(t), giveUp)...)
 	old := f.start(t, "BROKER_PROFILES_FILE="+profilesFile(t, fenceProfilesWide))
 	login := f.login(t, old, ada)
 
@@ -539,7 +540,8 @@ func TestTheBrokerFleetFencesStaleStorePolicy(t *testing.T) {
 		{name: "STORE_AUTO", owner: ada, tier: policy.TierAgent, value: "store-auto-value"},
 		{name: "STORE_PAGE", owner: ada, tier: policy.TierHuman, value: "store-page-value"},
 	}
-	f := newFleet(t, buildBroker(t), secrets)
+	binary, giveUp := brokerGivingUp(t)
+	f := newFleet(t, binary, secrets, giveUp)
 	replicas := f.startN(t, 5)
 	approving, denying, granting, reusing, releasing := replicas[0], replicas[1], replicas[2], replicas[3], replicas[4]
 	login := f.login(t, granting, ada)
@@ -718,7 +720,6 @@ func TestTheBrokerFleetRecordsEachPolicyChangeOnce(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheBrokerFleetExportsPolicyGauges(t *testing.T) {
 	t.Parallel()
 	secrets := []fleetSecret{{name: "STORE_AUTO", owner: ada, tier: policy.TierAgent, value: "store-auto-value"}}
@@ -835,7 +836,8 @@ func TestTheBrokerFleetUsesSharedFullValidation(t *testing.T) {
 
 func TestTheBrokerFleetDecidesARequestOnce(t *testing.T) {
 	t.Parallel()
-	f := newFleet(t, buildBroker(t), []fleetSecret{{name: "STORE_SHARED", owner: policy.OwnerShared, tier: policy.TierHuman, value: "store-shared-value"}})
+	binary, giveUp := brokerGivingUp(t)
+	f := newFleet(t, binary, []fleetSecret{{name: "STORE_SHARED", owner: policy.OwnerShared, tier: policy.TierHuman, value: "store-shared-value"}}, giveUp)
 	replicas := f.startN(t, 2)
 	session := f.login(t, replicas[0], ada).session(t, replicas[0], "decision-session")
 	asked := replicas[0].ask(t, session, "STORE_SHARED", nil)
@@ -992,7 +994,8 @@ func TestTheBrokerFleetTreatsARetryAsANewRelease(t *testing.T) {
 
 func TestTheBrokerFleetReusesACoveringGrant(t *testing.T) {
 	t.Parallel()
-	f := newFleet(t, buildBroker(t), []fleetSecret{{name: "COVER_TOKEN", owner: ada, tier: policy.TierHuman, value: "cover-value"}})
+	binary, giveUp := brokerGivingUp(t)
+	f := newFleet(t, binary, []fleetSecret{{name: "COVER_TOKEN", owner: ada, tier: policy.TierHuman, value: "cover-value"}}, giveUp)
 	replicas := f.startN(t, 2)
 	session := f.login(t, replicas[0], ada).session(t, replicas[0], "cover-session")
 	asked := replicas[0].ask(t, session, "COVER_TOKEN", new(nineHours))

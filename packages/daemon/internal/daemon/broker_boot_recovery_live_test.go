@@ -44,7 +44,7 @@ const (
 	bootFresh              = 100
 	bootRelaunched         = 50
 	bootReplaced           = 300
-	bootLoadRoles          = 180
+	bootLoadRoles          = 261
 	bootReadsPerSecond     = 29
 	bootExchangesPerSecond = 15
 	bootWriteBound         = 5 * time.Second
