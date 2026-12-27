@@ -142,11 +142,15 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 			receipt := f.reportFor(t, test, binding, tester, report.Facts{
 				Summary: "I tested the original head", Verdict: "pass", Commit: taskWorkflowHead, Body: "{}",
 			})
-			standing := taskAttemptIn(t, f.workflow(t), test)
+			waiting := f.workflow(t)
+			standing := taskAttemptIn(t, waiting, test)
 			if !standing.PassStands || standing.Decision != "pass" || standing.CheckSerial != 1 ||
 				!slices.Equal(standing.Inputs, []workflowstore.AttemptInput{{Attempt: source, Attests: true}}) ||
 				len(standing.Independent) != 1 {
 				t.Fatalf("before finalization the exact independent tester did not stand at check serial 1: %+v", standing)
+			}
+			if slot := taskSlotIn(t, waiting, "build"); slot.DeliveryReady == nil || *slot.DeliveryReady {
+				t.Fatalf("the independent pass must not settle the required merge: %+v", slot)
 			}
 
 			finalize := func(number int, head, base, state string) {
@@ -204,6 +208,16 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 			}
 			finalize(settlementPull, head, base, state)
 			before := f.workflow(t)
+			switch tc {
+			case "exact delivery", "changed head", "unrelated merge", "unprotected merge":
+				if !before.Open || taskSlotIn(t, before, "other").Attempt != "" {
+					t.Fatalf("the unrelated task did not keep the issue open: %+v", before)
+				}
+				slot := taskSlotIn(t, before, "build")
+				if slot.DeliveryReady == nil || *slot.DeliveryReady != (tc == "exact delivery") {
+					t.Fatalf("%s: the original attempt %s has wrong delivery standing: %+v", tc, source, slot)
+				}
+			}
 			if (tc == "exact delivery" || afterPrune) && (!taskAttemptIn(t, before, source).Delivered ||
 				!taskAttemptIn(t, before, test).PassStands || len(before.Checks) != 1 || !before.Checks[0].Current) {
 				t.Fatalf("before pruning, expected protected delivery and the current tested check set: %+v", before)

@@ -1425,10 +1425,11 @@ func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettle
 		return nil
 	}
 	type taskAttempt struct{ task, attempt string }
-	finished := make(map[taskAttempt]bool)
-	for _, attempt := range snapshot.Attempts {
+	finished := make(map[taskAttempt]*dispatch.WorkflowAttempt)
+	for i := range snapshot.Attempts {
+		attempt := &snapshot.Attempts[i]
 		if attempt.Current && attempt.PassStands {
-			finished[taskAttempt{attempt.TaskKey, attempt.ID}] = true
+			finished[taskAttempt{attempt.TaskKey, attempt.ID}] = attempt
 		}
 	}
 	if snapshot.People != nil {
@@ -1448,7 +1449,13 @@ func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettle
 			continue
 		}
 		slot := slots[task.ID]
-		done := !slot.Ready && !slot.LaunchReady && finished[taskAttempt{slot.Key, slot.Attempt}]
+		attempt := finished[taskAttempt{slot.Key, slot.Attempt}]
+		// Older Dispatch versions omit the selected delivery decision.
+		deliveryReady := task.Merges == nil || !*task.Merges || attempt != nil && attempt.Delivered
+		if slot.DeliveryReady != nil {
+			deliveryReady = *slot.DeliveryReady
+		}
+		done := !slot.Ready && !slot.LaunchReady && attempt != nil && deliveryReady
 		if child := slot.Child; child != nil {
 			done = !child.Open && child.Status == "done"
 		}
