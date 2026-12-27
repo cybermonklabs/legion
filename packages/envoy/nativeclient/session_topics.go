@@ -24,13 +24,15 @@ const topicCheckID = "00000000000000000000000000000000"
 // when the session's end ends the change, ErrContextLeaving when a scope change stops the context,
 // an error for a context the session does not hold or a topic list the follow request refuses,
 // ErrClosed once the session has closed, or ctx's error first, when the change goes on without the
-// caller.
+// caller. Handle must not call it: a change can wait for that Handle to return, and so until its ctx
+// ends.
 func (s *Session) Follow(ctx context.Context, contextID string, topics []string) error {
 	return s.changeTopics(ctx, contextID, listenerwire.CatchupVerbFollow, topics)
 }
 
 // Unfollow drops topics from the follows of context contextID as Follow adds them, with Follow's
-// order, retries, recovery and errors.
+// order, retries, recovery and errors. Handle calls UnfollowInEachContext instead, since Unfollow can
+// wait for that Handle as Follow can.
 func (s *Session) Unfollow(ctx context.Context, contextID string, topics []string) error {
 	return s.changeTopics(ctx, contextID, listenerwire.CatchupVerbUnfollow, topics)
 }

@@ -330,6 +330,15 @@ func (r *rig) step(in nativeclient.Input) []nativeclient.Effect {
 	return effects
 }
 
+// untold steps the machine with in, and leaves the host's answer to a TellSavedSource to the test.
+func (r *rig) untold(in nativeclient.Input) []nativeclient.Effect {
+	r.t.Helper()
+	before := r.inv.snapshot()
+	effects := r.m.Step(in)
+	r.inv.observe(in, effects, before)
+	return effects
+}
+
 // stepTold steps m with in and answers each TellSavedSource it calls for at once. It returns every
 // other effect, in order.
 func stepTold(m *nativeclient.Machine, in nativeclient.Input) []nativeclient.Effect {

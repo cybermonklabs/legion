@@ -170,7 +170,7 @@ func (m *Machine) startRead(c *contextState) {
 // no such copy. A new attempt after a lost frame or answer reports its gap again; one attempt
 // reports it once.
 func (m *Machine) sendRead(c *contextState, now time.Time) {
-	if !c.reading || c.attempt != nil || c.inherited.wanted && !c.inherited.hold || c.inherited.attempt != nil || c.readHold || !c.subscribed || !c.registered || !c.ready() || c.tail != nil || c.earlierOwes() {
+	if !c.reading || c.attempt != nil || c.inheritedFirst() || c.readHold || !c.subscribed || !c.registered || !c.ready() || c.tail != nil || c.earlierOwes() {
 		return
 	}
 	if !c.idle() || len(c.notices) > 0 {
@@ -461,7 +461,7 @@ func inForce(reg listenerwire.CatchupTailRegistration) *listenerwire.CatchupRegi
 // the one in force. A registration in force ends the challenge the context was in.
 func (m *Machine) admit(c *contextState, now time.Time, r *listenerwire.CatchupRegisterResult, topics []string) {
 	c.registered = true
-	c.accepted = topics
+	c.requested = topics
 	c.unmatched = false
 	c.challenge = nil
 	wasChecking := c.markerCheck

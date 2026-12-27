@@ -125,9 +125,23 @@ func TestGoVAccessChangeCase4AReturnWhileTheFirstRunOwesWorkOnRealNATS(t *testin
 		t.Fatalf("the returned context sent %d receipts of copy 12 before the one its earlier run owes", got)
 	}
 	r.svc.commit(late)
+	r.flushed(r.s)
+	if got := r.svc.receiptsOf(12); got != 0 {
+		t.Fatalf("the returned context sent %d receipts of copy 12 on the answer to a request of its earlier run", got)
+	}
+	leases := 0
+	r.until("the receipt of copy 11 again", func() bool {
+		for _, c := range r.svc.leases.all()[leases:] {
+			r.svc.answerLease(c, heldBy(1, 7))
+			leases++
+		}
+		return r.svc.receiptsOf(11) > 1
+	})
+	r.svc.commit(nth(t, "the receipt of copy 11 again", r.svc.receipts, 2, func(q native.RoleReceiptRequest) bool { return q.ReceiptSeq == 11 }))
 	r.svc.commit(accessReceipt(r.liveRig, r.svc, roleName, 12))
 	accessSawRole(r.liveRig, r.host, 11, 12)
 	r.svc.wantWrites(11, 12)
+	r.svc.wantNoops(11)
 	r.released(r.s, n, "the context the session left retired")
 	accessStillHeld(t, r.liveRig, r.s, tap, r.ctx)
 	written := positionsWritten(t, tap.carried.all(), r.ctx)

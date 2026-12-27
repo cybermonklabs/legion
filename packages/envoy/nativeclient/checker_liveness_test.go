@@ -446,21 +446,20 @@ func wantNoFailure(t *testing.T, failures []string) {
 }
 
 // A role mailbox whose context is connected and whose pair holds sends the receipt it owes or holds
-// a timer for it, a queued one with none sent included: the refusal receipt of 12, left queued
-// behind receipt 11 by a lost connection once 11 succeeded, breaks the rule while the context is
-// connected and nothing sends it. Catches: a checker that sees only a receipt already sent, so a
-// queued receipt that never goes passes.
+// a timer for it, a queued one with none sent included: the receipt of 11, queued because the host
+// answered while the connection was down, breaks the rule while the context is connected and
+// nothing sends it. Catches: a checker that sees only a receipt already sent, so a queued receipt
+// that never goes passes.
 func TestTheInvariantCheckerFindsAQueuedRoleReceiptThatNeverGoes(t *testing.T) {
 	t.Parallel()
 	r := newRoleRig(t, 10)
 	failures := recordFailures(r.rig)
 	r.connect()
-	s11 := r.wantReceipt(r.push(roleCopy(11, 10)), 11)
-	r.run(r.live(r.roleFamilyFrame(12, 11)))
+	d := one[nativeclient.Deliver](t, r.live(r.liveRole(roleCopy(11, 10))))
 	r.step(nativeclient.Disconnected{Now: r.now, Context: r.ctx})
-	none[nativeclient.SendReceipt](t, r.answer(s11, success(11, 11)))
-	if v := r.roleView(); v.Pending != 0 || !slices.Equal(v.Queued, []uint64{12}) {
-		t.Fatalf("precondition: role view %+v, want the refusal receipt of 12 queued with none sent", v)
+	none[nativeclient.SendReceipt](t, r.host(d.Ticket, nativeclient.HostApplied))
+	if v := r.roleView(); v.Pending != 0 || !slices.Equal(v.Queued, []uint64{11}) {
+		t.Fatalf("precondition: role view %+v, want the receipt of 11 queued with none sent", v)
 	}
 	wantNoFailure(t, failures())
 	r.inv.subscribed[r.ctx] = true
@@ -1040,4 +1039,20 @@ func TestTheInvariantCheckerFindsAClaimedReceiptInAContextAScopeChangeStops(t *t
 	nativeclient.ClaimRoleReceipts(r.m, r.ctx)
 	r.inv.live()
 	wantFailure(t, failures(), "keeps a receipt answered input_claimed in a context a scope change stops")
+}
+
+// A start with no saved position learns the source place it starts from by its first position write,
+// and its messages wait for that place. Catches: a checker that accepts any start whose host was
+// told nothing yet, so one that nothing will ever tell passes.
+func TestTheInvariantCheckerFindsAStartThatNeverLearnsItsSavedPlace(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, nil)
+	failures := recordFailures(r)
+	out := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
+	r.tailOK(one[nativeclient.SendTail](t, out).Request.RequestID, streamA, 10)
+	r.registered(r.ctx, one[nativeclient.SendRegistration](t, out), registrationSeq)
+	wantNoFailure(t, failures())
+	clear(r.inv.writes[r.ctx])
+	r.inv.live()
+	wantFailure(t, failures(), "nothing brings the saved source place")
 }

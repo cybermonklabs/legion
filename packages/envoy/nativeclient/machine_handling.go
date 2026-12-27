@@ -135,7 +135,13 @@ func (m *Machine) next(c *contextState, now time.Time) bool {
 }
 
 func (c *contextState) awaitsSource(i int) bool {
-	return !c.source.told && i >= 0 && c.buf[i].copy != nil
+	return i >= 0 && c.holdsForSource(c.buf[i])
+}
+
+// holdsForSource says e is a copy, which goes to the host only once it has taken the start's saved
+// source place. A gap does not wait for it.
+func (c *contextState) holdsForSource(e *entry) bool {
+	return !c.source.told && e.copy != nil
 }
 
 func (m *Machine) keep(c *contextState, e *entry) {
@@ -176,7 +182,7 @@ func (m *Machine) accepted(c *contextState, e *entry) bool {
 }
 
 func (m *Machine) keepPassed(c *contextState, next int) bool {
-	if !c.reading || c.inherited.attempt != nil || c.inherited.wanted && !c.inherited.hold {
+	if !c.reading || c.inheritedFirst() {
 		return false
 	}
 	var before uint64
@@ -223,7 +229,7 @@ func (m *Machine) placePassed(c *contextState, f *native.Frame, next int) bool {
 		return !in.wanted && in.attempt == nil
 	}
 	switch {
-	case in.wanted && !in.hold || in.attempt != nil:
+	case c.inheritedFirst():
 		return false
 	case !c.reading || f.Sequence <= c.pos.ReadSeq:
 		return true
@@ -445,14 +451,6 @@ func (m *Machine) redeliver(c *contextState) {
 			it.ticket, c.hostWaiting = t, false
 		})
 	}
-	if c.markerCheck || !c.source.told {
-		return
-	}
-	for _, r := range c.roles {
-		for _, mb := range r.mailboxes {
-			m.redeliverRole(c, mb)
-		}
-	}
 }
 
 func (c *contextState) reloadableIssueState() []IssueState {
@@ -545,7 +543,7 @@ func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outc
 	}
 	if mb := c.roleItemOf(ticket); mb != nil {
 		m.roleHostAnswer(c, mb, now, outcome)
-		m.releaseAnswered(c, mb, now)
+		m.roleCallReturned(c, mb, now)
 		return
 	}
 	it := c.item

@@ -290,18 +290,19 @@ type ChangeScope struct {
 // retired or unknown tail answer and its recovery on reconnect, gives the host nothing more and
 // sends no other request; it sends the retirement of every context at once, each on its own
 // connection as soon as that connection is up, and asks again after an unavailable answer. Once
-// every retirement has its final answer, every host call already made has returned and every
-// position write already permitted is durable, it reports every answer (EndReport) and closes the
-// session's connection (Close). A context whose retirement fails stays registered.
+// every retirement has its final answer, every Handle, ReportGap and ContextIsNew call already made
+// has returned and every position write already permitted is durable, it reports every answer
+// (EndReport) and closes the session's connection (Close). A context whose retirement fails stays
+// registered.
 type EndSession struct {
 	Now time.Time
 }
 
 // Suspend stops the machine for a session that returns later under the same id: it retires no
 // context, so each stays registered and its mail waits in its mailbox. As at EndSession, the machine
-// starts no other work; once every host call already made has returned and every position write
-// already permitted is durable, it closes the session's connection (Close) and takes no input
-// after it.
+// starts no other work; once every Handle, ReportGap and ContextIsNew call already made has returned
+// and every position write already permitted is durable, it closes the session's connection (Close)
+// and takes no input after it. The end waits for no other method of the host.
 type Suspend struct {
 	Now time.Time
 }
@@ -710,7 +711,8 @@ const (
 	CountWrongIdentity = "wrong_identity"
 	// CountChainBreak: a catch-up frame whose Nats-Last-Sequence is not its request's chain head.
 	CountChainBreak = "chain_break"
-	// CountStaleFrame: a catch-up frame of no pending attempt.
+	// CountStaleFrame: a catch-up frame of no pending attempt; or a buffered role frame dropped where a
+	// new hold or a handover's deadline starts its mailbox's read again, Detail "handover".
 	CountStaleFrame = "stale_frame"
 	// CountStaleAnswer: an answer that names no pending request, or one already answered; Detail
 	// names what it answers (a catch-up verb, "host", "position", "receipt" or "lease").
@@ -746,7 +748,8 @@ const (
 	CountReplayDropped = "replay_dropped"
 	// CountWrongPair: a role frame naming another holder or epoch pair than the lease the context
 	// holds, or one of a role whose held pair ended, Detail its Envoy-Frame-Request; or a buffered
-	// role frame dropped when the held pair ends or a new epoch comes, Detail "ended" or "epoch".
+	// role frame dropped when the held pair ends, a new epoch comes or a claim no longer names its
+	// project, Detail "ended", "epoch" or "scope".
 	CountWrongPair = "wrong_pair"
 	// CountRoleEnded: a receipt refusal that ends the hold (native.ReceiptRefusalEndsHold:
 	// other_holder or other_pair), or a lease read naming another holder or pair, ended the held

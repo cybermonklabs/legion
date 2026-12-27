@@ -194,6 +194,8 @@ type rolePage struct {
 
 // contextSnapshot is what the checker reads of a context before a step.
 type contextSnapshot struct {
+	// told says the run the step began with had told the host its saved source place.
+	told       bool
 	activated  bool
 	registered bool
 	stream     string
@@ -254,7 +256,7 @@ func (v *invariants) snapshot() map[string]contextSnapshot {
 			continue
 		}
 		request, count, _ := nativeclient.PendingWithheld(v.m, id)
-		s[id] = contextSnapshot{activated: view.Activated, registered: view.Registered, stream: view.MailboxStreamID, mailboxSeq: view.MailboxSeq, readSeq: view.ReadSeq,
+		s[id] = contextSnapshot{told: nativeclient.SourceTold(v.m, id), activated: view.Activated, registered: view.Registered, stream: view.MailboxStreamID, mailboxSeq: view.MailboxSeq, readSeq: view.ReadSeq,
 			pair: native.ContextRetirementPair{Seq: view.RegistrationSeq, Stream: view.RegistrationStream}, request: request, withheld: count}
 	}
 	return s
@@ -265,15 +267,24 @@ func (v *invariants) observe(in nativeclient.Input, effects []nativeclient.Effec
 	v.t.Helper()
 	v.take(in, before)
 	told := map[string]uint64{}
-	for _, e := range effects {
+	for i, e := range effects {
+		if d, ok := e.(nativeclient.Deliver); ok && !v.sourceTold(d.Context, effects[i:], before) {
+			v.fail("invariant: context %s gave its host %s %d before the host had taken the start's saved source place", d.Context, d.Copy.MailboxSubject, d.Copy.MailboxSeq)
+		}
 		v.effect(e)
 		if w, ok := e.(nativeclient.WithheldCopies); ok {
 			told[w.Context] = max(told[w.Context], w.Count)
 		}
 	}
+	for i, e := range effects {
+		if w, ok := e.(nativeclient.WritePosition); ok && runEnds(w.Context, effects[i:]) {
+			v.viewRestarts(w.Context, before[w.Context], w.Position.MailboxStreamID, native.ContextRetirementPair{Seq: w.Position.RegistrationSeq, Stream: w.Position.RegistrationStream}, w.Position.ReadSeq)
+			v.wrote(w)
+		}
+	}
 	v.after(before, told)
-	for _, e := range effects {
-		if w, ok := e.(nativeclient.WritePosition); ok {
+	for i, e := range effects {
+		if w, ok := e.(nativeclient.WritePosition); ok && !runEnds(w.Context, effects[i:]) {
 			v.wrote(w)
 		}
 	}
@@ -555,6 +566,29 @@ func (v *invariants) end(cid string, ticket uint64, question, succeeded bool) {
 	})
 }
 
+// sourceTold says the run of context cid that gave a message had told the host its saved source
+// place. The machine no longer holds a run that ends later in the step.
+func (v *invariants) sourceTold(cid string, later []nativeclient.Effect, before map[string]contextSnapshot) bool {
+	if runEnds(cid, later) {
+		return before[cid].told
+	}
+	return nativeclient.SourceTold(v.m, cid)
+}
+
+// runEnds says one of the step's later effects ends the run of context cid: it closes the context or
+// starts it again.
+func runEnds(cid string, later []nativeclient.Effect) bool {
+	return slices.ContainsFunc(later, func(e nativeclient.Effect) bool {
+		switch e := e.(type) {
+		case nativeclient.ResumeContext:
+			return e.Context == cid
+		case nativeclient.Close:
+			return e.Context == cid
+		}
+		return false
+	})
+}
+
 func (v *invariants) effect(e nativeclient.Effect) {
 	v.t.Helper()
 	if v.ending && !endInvariantEffect(e) {
@@ -564,9 +598,6 @@ func (v *invariants) effect(e nativeclient.Effect) {
 	case nativeclient.ResumeContext:
 		v.subscribed[e.Context] = false
 	case nativeclient.Deliver:
-		if !nativeclient.SourceTold(v.m, e.Context) {
-			v.fail("invariant: context %s gave its host %s %d before the host had taken the start's saved source place", e.Context, e.Copy.MailboxSubject, e.Copy.MailboxSeq)
-		}
 		v.call(invariantCall{lane: laneOf(e.Context, e.Copy.MailboxSubject), context: e.Context, ticket: e.Ticket, kind: "deliver"}, nil)
 	case nativeclient.ReportGap:
 		v.call(invariantCall{lane: laneOf(e.Context, e.Gap.MailboxSubject), context: e.Context, ticket: e.Ticket, kind: "report", key: e.Gap.RecordKey}, &e.Gap)
@@ -669,9 +700,22 @@ func (v *invariants) after(before map[string]contextSnapshot, told map[string]ui
 	}
 }
 
-// view checks context id's activation in view, after a step that found the context as b. A view that
-// starts again, at another identity or pair or from read_seq 0 at the same one, takes its floor from
-// the mailbox_seq before the step and holds no activation from before it.
+// viewRestarts says a step that found context id as b left its view started again: at another identity or
+// pair, or from read_seq 0 at the same one. Such a view takes its floor from the mailbox_seq before
+// the step and holds no activation from before it.
+func (v *invariants) viewRestarts(id string, b contextSnapshot, stream string, pair native.ContextRetirementPair, readSeq uint64) bool {
+	switch {
+	case stream != b.stream:
+		v.floors[id], v.exempt[id] = 0, false
+	case pair != b.pair || readSeq < b.readSeq:
+		v.floors[id], v.exempt[id] = b.mailboxSeq, false
+	default:
+		return false
+	}
+	return true
+}
+
+// view checks context id's activation in view, after a step that found the context as b.
 func (v *invariants) view(id string, b contextSnapshot, existed bool, view nativeclient.ContextView) {
 	v.t.Helper()
 	pair := pairIn(view)
@@ -683,12 +727,8 @@ func (v *invariants) view(id string, b contextSnapshot, existed bool, view nativ
 	case took:
 		v.floors[id] = found.MailboxSeq
 		v.exempt[id] = found.Activated && pair == native.ContextRetirementPair{Seq: found.RegistrationSeq, Stream: found.RegistrationStream}
-	case view.MailboxStreamID != b.stream:
-		v.floors[id], v.exempt[id] = 0, false
-	case pair != b.pair || view.ReadSeq < b.readSeq:
-		v.floors[id], v.exempt[id] = b.mailboxSeq, false
 	default:
-		reset = false
+		reset = v.viewRestarts(id, b, view.MailboxStreamID, pair, view.ReadSeq)
 	}
 	if reset {
 		delete(v.points, id)
@@ -919,7 +959,7 @@ func (v *invariants) live() {
 		switch {
 		case l.Claimed && l.Leaving:
 			v.fail("invariant: %s keeps a receipt answered input_claimed in a context a scope change stops, which counts it as refused, so the context never hands the mailbox over", lane)
-		case l.Item != 0 && l.Waiting && !timer(nativeclient.TimerHost) && !slices.ContainsFunc(v.calls, func(c invariantCall) bool { return c.lane == lane }):
+		case l.Item != 0 && l.Waiting && (!l.Untold || l.Leaving || !l.Message) && !timer(nativeclient.TimerHost) && !slices.ContainsFunc(v.calls, func(c invariantCall) bool { return c.lane == lane }):
 			v.fail("invariant: %s holds the item of ticket %d, which the host answered wait or error for, with no retry armed and no host call outstanding on its lane", lane, l.Item)
 		case l.Refused && l.Mailbox == "" && l.Sendable && !timer(nativeclient.TimerDeadLetter):
 			v.fail("invariant: %s holds a refused copy whose dead letter can go, with no dead letter timer armed", lane)
@@ -927,6 +967,8 @@ func (v *invariants) live() {
 			v.fail("invariant: %s owes a role receipt with no receipt or lease timer armed", lane)
 		case l.Refused && l.Mailbox != "" && !l.Receipt && !l.Ended:
 			v.fail("invariant: %s holds a refused copy whose refusal receipt is neither pending nor queued", lane)
+		case l.Mailbox == "" && l.Untold && !l.Telling && !l.Leaving && !v.sourceComing(l.Context):
+			v.fail("invariant: context %s started, and nothing brings the saved source place its messages wait for: no position write is in flight or waits for its retry", l.Context)
 		case l.ReadHold && !timer(nativeclient.TimerRoleRead):
 			v.fail("invariant: %s holds its role read for its retry with no role read timer armed", lane)
 		case l.Page && !timer(nativeclient.TimerRoleRead):
@@ -1011,10 +1053,18 @@ func (v *invariants) roleReads(in nativeclient.Input, effects []nativeclient.Eff
 	}
 }
 
+// sourceComing says context cid can still learn the saved source place it starts from: it has no
+// registration yet, or its first position write is in flight or waits for its retry.
+func (v *invariants) sourceComing(cid string) bool {
+	view, _ := v.m.View(cid)
+	_, retry := v.armed[nativeclient.Timer{Kind: nativeclient.TimerWrite, Context: cid}]
+	return !v.subscribed[cid] || !view.Registered || len(v.writes[cid]) > 0 || retry
+}
+
 // roleReadHeld says a role read that lane i of lanes owes waits for something the context still
 // expects: its subscription, its identity, the answer or the retry of a tail check, the host's
-// answer for the lane's own item or for the saved source place, or the handover of the mailbox by another lane that still works
-// it; or that nothing may start it, in a context a scope change stops, at an ended pair or behind a
+// answer for the lane's own item, the saved source place (which live holds to sourceComing), or the
+// handover of the mailbox by another lane that still works it; or that nothing may start it, in a context a scope change stops, at an ended pair or behind a
 // newer-format copy. The report a new identity owes holds the read only while it is the lane's
 // item, so a report that never went to the host is a stall too.
 func (v *invariants) roleReadHeld(lanes []nativeclient.HostLane, i int) bool {

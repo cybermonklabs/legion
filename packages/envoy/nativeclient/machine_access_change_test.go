@@ -653,23 +653,107 @@ func TestAccessChangeARoleAnswerPastTheDeadlineMakesNoReceipt(t *testing.T) {
 
 func TestAccessChangeANewerClaimEndsTheOldContextsRoleWork(t *testing.T) {
 	t.Parallel()
-	for _, outcome := range []nativeclient.HostOutcome{nativeclient.HostUnopened, nativeclient.HostApplied} {
-		t.Run(string(outcome), func(t *testing.T) {
-			t.Parallel()
-			r := newRoleRig(t, 10)
-			r.connect()
-			r.holdReads = true
-			d := one[nativeclient.Deliver](t, r.live(r.liveRole(roleCopy(11, 10))))
-			accessChange(r.rig, r.ctx, accessPerson(r.sibling))
-			effects := r.step(nativeclient.RoleHeld{Now: r.now, Context: r.sibling, Role: heldRole(2, 1, map[string]listenerwire.RoleClaimProject{
-				roleProject: {HandledPosition: 10, ExpiryFloor: 10},
-			})})
-			none[nativeclient.SendRoleCatchup](t, append(effects, accessRegister(r.rig, r.sibling, 20, streamA, 11)...))
-			effects = r.host(d.Ticket, outcome)
-			none[nativeclient.SendReceipt](t, effects)
-			if read := one[nativeclient.SendRoleCatchup](t, effects); read.Context != r.sibling || read.Request.Position != 10 {
-				t.Fatalf("role read %+v, want the newer claim's from the handled position 10", read)
-			}
-		})
+	const pending = "the receipt has no answer"
+	for _, state := range []string{string(nativeclient.HostUnopened), string(nativeclient.HostApplied), pending} {
+		for _, named := range []bool{true, false} {
+			t.Run(state+map[bool]string{true: ", the claim names the project", false: ", the claim leaves the project out"}[named], func(t *testing.T) {
+				t.Parallel()
+				r := newRoleRig(t, 10)
+				r.connect()
+				r.holdReads = true
+				project := listenerwire.RoleClaimProject{HandledPosition: 10, ExpiryFloor: 10}
+				r.claimProjects(1, 7, map[string]listenerwire.RoleClaimProject{roleProject: project, "DOCS": project})
+				d := one[nativeclient.Deliver](t, r.live(r.liveRole(roleCopy(11, 10))))
+				if state == pending {
+					one[nativeclient.SendReceipt](t, r.host(d.Ticket, nativeclient.HostApplied))
+				}
+				accessChange(r.rig, r.ctx, accessPerson(r.sibling))
+				claim := map[string]listenerwire.RoleClaimProject{"DOCS": project}
+				if named {
+					claim[roleProject] = project
+				}
+				effects := r.step(nativeclient.RoleHeld{Now: r.now, Context: r.sibling, Role: heldRole(2, 1, claim)})
+				effects = append(effects, accessRegister(r.rig, r.sibling, 20, streamA, 11)...)
+				if state == pending {
+					if at, armed := r.inv.armed[nativeclient.Timer{Kind: nativeclient.TimerReceipt, Context: r.ctx, Mailbox: r.subject}]; armed {
+						t.Fatalf("the old receipt's timer is armed for %s after the newer claim, want its wait ended", at)
+					}
+				} else {
+					effects = append(effects, r.host(d.Ticket, nativeclient.HostOutcome(state))...)
+				}
+				none[nativeclient.SendReceipt](t, effects)
+				for _, read := range all[nativeclient.SendRoleCatchup](effects) {
+					if read.Context != r.sibling || read.Request.Position != 10 {
+						t.Fatalf("role read %+v, want the newer claim's from the handled position 10", read)
+					}
+				}
+				if got := len(all[nativeclient.SendRoleCatchup](effects)); got != len(claim) {
+					t.Fatalf("%d role reads after the newer claim, want one for each of its %d projects", got, len(claim))
+				}
+			})
+		}
+	}
+}
+
+func TestAReturnLeftBeforeItWasToldRepeatsARolesLossReport(t *testing.T) {
+	t.Parallel()
+	r := newRoleRig(t, 10)
+	r.connect()
+	r.holdReads = true
+	_, id := r.reconnect()
+	r.stream = streamB
+	var report nativeclient.ReportGap
+	for _, g := range all[nativeclient.ReportGap](r.tailOK(id, streamB, 4)) {
+		if g.Gap.MailboxSubject == r.subject {
+			report = g
+			continue
+		}
+		r.written(one[nativeclient.WritePosition](t, r.host(g.Ticket, nativeclient.HostApplied)).Write)
+	}
+	at := r.armedAt(r.host(report.Ticket, nativeclient.HostWait), nativeclient.TimerHost)
+	accessChange(r.rig, r.ctx, accessPerson(r.sibling))
+	one[nativeclient.ResumeContext](t, r.untold(nativeclient.ChangeScope{Now: r.now, From: r.sibling, To: accessPerson(r.ctx)}))
+	position := activatedPosition(r.ctx, 3)
+	position.MailboxStreamID = streamB
+	one[nativeclient.TellSavedSource](t, r.untold(nativeclient.ContextResumed{Now: r.now, Context: r.ctx, Position: position}))
+	r.untold(nativeclient.ChangeScope{Now: r.now, From: r.ctx, To: accessPerson(contextID(t, "scope-third"))})
+	r.untold(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
+	r.now = at
+	again := one[nativeclient.ReportGap](t, r.untold(nativeclient.TimerFired{Now: at, Timer: nativeclient.Timer{Kind: nativeclient.TimerHost, Context: r.ctx, Mailbox: r.subject}}))
+	if again.Gap.Kind != native.GapKindStreamReplaced || again.Gap.MailboxSubject != r.subject {
+		t.Fatalf("report %+v, want the role mailbox's replaced stream again", again.Gap)
+	}
+}
+
+func TestALeavingContextRepeatsARolesLossReport(t *testing.T) {
+	t.Parallel()
+	r := newRoleRig(t, 10, func(cfg *nativeclient.Config) { cfg.Contexts[0].Position = nil })
+	r.holdReads = true
+	a, b := r.ctx, r.sibling
+	out := r.step(nativeclient.Subscribed{Now: r.now, Context: a})
+	effects := r.tailOK(one[nativeclient.SendTail](t, out).Request.RequestID, streamA, 10)
+	effects = append(effects, r.registered(a, one[nativeclient.SendRegistration](t, out), 30)...)
+	one[nativeclient.WritePosition](t, effects)
+	r.step(nativeclient.Disconnected{Now: r.now, Context: a})
+	r.stream = streamB
+	again := one[nativeclient.SendTail](t, r.step(nativeclient.Subscribed{Now: r.now, Context: a}))
+	lossOf := func(effects []nativeclient.Effect) nativeclient.ReportGap {
+		t.Helper()
+		reports := slices.DeleteFunc(all[nativeclient.ReportGap](effects), func(g nativeclient.ReportGap) bool { return g.Gap.MailboxSubject != r.subject })
+		if len(reports) != 1 || reports[0].Gap.Kind != native.GapKindStreamReplaced {
+			t.Fatalf("%d reports of the role mailbox in %s, want its replaced stream's one", len(reports), show(effects))
+		}
+		return reports[0]
+	}
+	effects = append(r.tailOK(again.Request.RequestID, streamB, 4), accessChange(r.rig, a, accessPerson(b))...)
+	waiting := r.host(lossOf(effects).Ticket, nativeclient.HostWait)
+	report := lossOf(r.step(nativeclient.TimerFired{Now: r.armedAt(waiting, nativeclient.TimerHost), Timer: nativeclient.Timer{Kind: nativeclient.TimerHost, Context: a, Mailbox: r.subject}}))
+	r.host(report.Ticket, nativeclient.HostApplied)
+	effects = r.step(nativeclient.RoleHeld{Now: r.now, Context: b, Role: heldRole(1, 7, map[string]listenerwire.RoleClaimProject{roleProject: {HandledPosition: 10, ExpiryFloor: 10}})})
+	for _, g := range all[nativeclient.ReportGap](effects) {
+		r.hostOf(g.Context, g.Ticket, nativeclient.HostApplied)
+	}
+	if read := one[nativeclient.SendRoleCatchup](t, append(effects, accessRegister(r.rig, b, 31, streamB, 4)...)); read.Context != b {
+		t.Fatalf("role read %+v, want the new context's", read)
 	}
 }

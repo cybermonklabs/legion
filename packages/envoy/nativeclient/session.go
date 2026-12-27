@@ -767,9 +767,9 @@ func (s *Session) EndSession(ctx context.Context) (EndReport, error) {
 
 // Suspend closes the session with every context still registered, for a session that returns
 // later under the same id: it retires nothing and starts no other work, and the connection closes
-// once every host call already made has returned and every position write already permitted is
-// durable, so the resumed session gives its host no handled copy again. A session that is ending
-// is not suspended.
+// once every Handle, ReportGap and ContextIsNew call already made has returned and every position
+// write already permitted is durable, so the resumed session gives its host no handled copy again. A
+// session that is ending is not suspended.
 func (s *Session) Suspend(ctx context.Context) error {
 	taken := make(chan error, 1)
 	if !s.post(func() {
@@ -1278,11 +1278,7 @@ func (s *Session) resumeContext(cid string) {
 	c.run++
 	c.endWrites()
 	c.resuming, c.unconfirmed = true, false
-	for token, p := range c.pending {
-		if !p.slot.kind.role() {
-			c.endRequest(token, p)
-		}
-	}
+	c.endRequests()
 	s.resumePosition(c)
 }
 

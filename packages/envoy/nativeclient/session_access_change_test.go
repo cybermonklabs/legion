@@ -26,10 +26,15 @@ func accessSessionMove(r *sessionRig, scope string) string {
 func accessSessionRegister(r *sessionRig, cid string, seq, tail uint64) published {
 	r.t.Helper()
 	reg := r.publishedOn(verbSubject(r.t, listenerwire.CatchupVerbRegister, cid), 1)
+	registerSession(r, reg, seq, tail)
+	return reg
+}
+
+func registerSession(r *sessionRig, reg published, seq, tail uint64) {
+	r.t.Helper()
 	answerOn(r, reg, listenerwire.CatchupRegisterResult{
 		Commit: commitOf(r.registerRequest(reg), seq, tail, t0), MailboxStreamID: streamA, AccountedSeq: tail, AccountedAt: t0,
 	}, listenerwire.EncodeCatchup[listenerwire.CatchupRegisterResult])
-	return reg
 }
 
 func accessPublished(r *sessionRig, verb listenerwire.CatchupVerb, cid string) int {
