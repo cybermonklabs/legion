@@ -1,7 +1,6 @@
 package rolescenarios
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -64,7 +63,8 @@ func newRig(t *testing.T, change ...func(roleservice.Stores) roleservice.Stores)
 func (r *rig) replica(change ...func(roleservice.Stores) roleservice.Stores) *replica {
 	r.t.Helper()
 	p := &replica{client: bustest.Client(r.t, r.cluster.URL(), bustest.AnsweredOnTheWallClock(r.t)...)}
-	stores, end, err := rolestore.Open(testwait.Context(r.t), p.client, unlimited{}, slog.New(slog.DiscardHandler))
+	signals := roleservice.NewSignals(metrics.New())
+	stores, end, err := rolestore.Open(testwait.Context(r.t), p.client, signals, slog.New(slog.DiscardHandler))
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func (r *rig) replica(change ...func(roleservice.Stores) roleservice.Stores) *re
 	for _, c := range change {
 		stores = c(stores)
 	}
-	p.engine = roleservice.New(stores, roleservice.Options{Now: r.clock.Now, Logger: slog.New(slog.DiscardHandler), Signals: roleservice.NewSignals(metrics.New())})
+	p.engine = roleservice.New(stores, roleservice.Options{Now: r.clock.Now, Logger: slog.New(slog.DiscardHandler), Signals: signals})
 	p.close = sync.OnceFunc(end)
 	r.t.Cleanup(p.close)
 	return p
@@ -95,7 +95,7 @@ func (r *rig) serve(small, rest roles.Group) {
 
 func (r *rig) dropSmallGroup() {
 	r.t.Helper()
-	rolestoretest.Drop(r.t, r.admin, bus.RoleClaimBucket, bus.RoleGroupSmall)
+	rolestoretest.Drop(r.t, r.admin, bus.RoleGroupsBucket, bus.RoleGroupSmall)
 }
 
 // privateProjects are those that Dispatch lists, and no others.
@@ -116,10 +116,6 @@ func (r *rig) lose(stream string) {
 	r.t.Helper()
 	rolestoretest.Lose(r.t, r.cluster, r.admin, stream)
 }
-
-type unlimited struct{}
-
-func (unlimited) Take(context.Context, string) (time.Duration, error) { return 0, nil }
 
 // engine is one of the replicas that run, each in turn, as a NATS queue group gives them out.
 func (r *rig) engine() *roleservice.Engine {

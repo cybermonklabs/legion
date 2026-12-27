@@ -11,7 +11,8 @@ import (
 func TestStoreContract(t *testing.T) {
 	world := func() *World { return NewWorldOn(time.Now) }
 	t.Run("bucket", func(t *testing.T) {
-		TestBucket(t, func(*testing.T) roleservice.Bucket { return new(Bucket) })
+		TestBucket(t, func(*testing.T) roleservice.Bucket { return &world().Leases },
+			func(b roleservice.Bucket) { b.(*Bucket).MarkerLife = time.Millisecond })
 	})
 	t.Run("groups", func(t *testing.T) {
 		TestGroups(t, func(*testing.T) (roleservice.GroupRecords, func(roleservice.Groups)) {

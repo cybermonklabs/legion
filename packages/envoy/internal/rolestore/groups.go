@@ -9,8 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roleservice"
 )
 
-// groups reads the records that stand beside the listener's claims.
-type groups struct{ claims *Bucket }
+type groups struct{ bucket *Bucket }
 
 var sides = map[roles.GroupSide]roleservice.Side{
 	roles.GroupMoving: roleservice.SideMoving, roles.GroupListener: roleservice.SideListener, roles.GroupService: roleservice.SideService,
@@ -26,7 +25,7 @@ func (g groups) Read(ctx context.Context) (roleservice.Groups, error) {
 	if err != nil {
 		return roleservice.Groups{}, err
 	}
-	info, err := g.claims.info(ctx)
+	info, err := g.bucket.info(ctx)
 	if err != nil {
 		return roleservice.Groups{}, err
 	}
@@ -37,7 +36,7 @@ func (g groups) Read(ctx context.Context) (roleservice.Groups, error) {
 }
 
 func (g groups) record(ctx context.Context, key string) (roleservice.Group, map[string]bool, error) {
-	record, err := g.claims.Read(ctx, key)
+	record, err := g.bucket.Read(ctx, key)
 	if err != nil {
 		return roleservice.Group{}, nil, fmt.Errorf("read %s: %w", key, err)
 	}

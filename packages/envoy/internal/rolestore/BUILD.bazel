@@ -44,6 +44,7 @@ go_test(
         "faults_test.go",
         "records_test.go",
         "rig_test.go",
+        "spoiled_test.go",
     ],
     args = [
         "-test.skip",
@@ -55,6 +56,8 @@ go_test(
         ":rolestore",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/roleservice",
         "//packages/envoy/internal/roleservice/storetest",

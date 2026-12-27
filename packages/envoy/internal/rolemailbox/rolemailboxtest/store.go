@@ -32,6 +32,17 @@ func NewStore(now func() time.Time, room int) *Store {
 	return &Store{now: now, room: room, messages: map[string]rolemailbox.Copy{}, broken: map[string]bool{}}
 }
 
+// Aim stores a message that no Put made, unless its subject holds one.
+func (s *Store) Aim(subject string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, there := s.messages[subject]; !there {
+		s.last++
+		_, id, _ := rolemailbox.Parse(subject)
+		s.messages[subject] = rolemailbox.Copy{Ref: rolemailbox.Ref{ID: id, Sequence: s.last}, First: s.now(), Body: []byte(`{"type":"an answer of the server"}`)}
+	}
+}
+
 // Break makes the message of a subject unreadable, or readable again.
 func (s *Store) Break(subject string, broken bool) {
 	s.mu.Lock()

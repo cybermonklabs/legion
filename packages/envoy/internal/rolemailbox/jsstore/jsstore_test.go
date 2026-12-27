@@ -48,6 +48,12 @@ func TestStoreContract(t *testing.T) {
 			cluster.MoveStreamLeader(t, stream, broken)
 			return mend
 		}
+		asker := connect(t, cluster.URL())
+		rig.Aim = func(t *testing.T, subject string) {
+			if err := asker.PublishRequest("$JS.API.STREAM.INFO."+stream, subject, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
 		rig.StopLeader = func(t *testing.T) func() {
 			info := testnats.AwaitStreamCopies(t, cluster.JetStream(t), stream, 3)
 			stopped := []int{cluster.Member(info.Cluster.Replicas[0].Name), cluster.Member(info.Cluster.Leader)}
@@ -87,7 +93,7 @@ func TestStoreContract(t *testing.T) {
 func streamConfig(name, prefix string, replicas int) nats.StreamConfig {
 	return nats.StreamConfig{
 		Name: name, Subjects: []string{prefix + ">"}, Replicas: replicas, Storage: nats.FileStorage,
-		MaxBytes: rolemailboxtest.Room, Discard: nats.DiscardNew, AllowDirect: true,
+		MaxBytes: rolemailboxtest.Room, Discard: nats.DiscardNew, AllowDirect: true, MaxMsgsPerSubject: 1, DiscardNewPerSubject: true,
 		Metadata: map[string]string{bus.StreamIDMetadataKey: name + "-identity"},
 	}
 }

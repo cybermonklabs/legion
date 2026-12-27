@@ -33,7 +33,6 @@ type Stores struct {
 	Marks     Marks
 	Projects  Projects
 	Notices   Notices
-	Budget    Budget
 }
 
 // Bucket holds one record for each key. The leader of its stream answers each read.
@@ -130,10 +129,4 @@ type Notices interface {
 	Store(ctx context.Context, subject, id string, body []byte) error
 	// Push sends a message that nobody keeps.
 	Push(ctx context.Context, subject string, body []byte) error
-}
-
-// Budget limits the sends of one session.
-type Budget interface {
-	// Take takes one send, or says how long the session has to wait for the next one.
-	Take(ctx context.Context, session string) (wait time.Duration, err error)
 }

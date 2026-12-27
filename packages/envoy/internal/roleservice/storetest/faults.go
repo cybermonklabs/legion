@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/roleservice"
@@ -40,7 +39,6 @@ func Around(stores roleservice.Stores, hook Hook) roleservice.Stores {
 	stores.Marks = aroundMarks{stores.Marks, hook}
 	stores.Projects = aroundProjects{stores.Projects, hook}
 	stores.Notices = aroundNotices{stores.Notices, hook}
-	stores.Budget = aroundBudget{stores.Budget, hook}
 	return stores
 }
 
@@ -164,15 +162,6 @@ func (n aroundNotices) Store(ctx context.Context, subject, id string, body []byt
 
 func (n aroundNotices) Push(ctx context.Context, subject string, body []byte) error {
 	return n.hook(ctx, Call{"Notices.Push", subject}, func() error { return n.Notices.Push(ctx, subject, body) })
-}
-
-type aroundBudget struct {
-	roleservice.Budget
-	hook Hook
-}
-
-func (b aroundBudget) Take(ctx context.Context, session string) (time.Duration, error) {
-	return around(ctx, b.hook, Call{"Budget.Take", session}, func() (time.Duration, error) { return b.Budget.Take(ctx, session) })
 }
 
 // Fault is what becomes of the one call that Faults breaks.

@@ -36,7 +36,11 @@ func copyMeta(record rolelease.CopyRecord) (map[string]string, error) {
 }
 
 func copyRecord(c rolemailbox.Copy) (rolelease.CopyRecord, error) {
-	text, err := base64.StdEncoding.DecodeString(c.Meta[copyHeader])
+	header, ours := c.Meta[copyHeader]
+	if !ours {
+		return rolelease.CopyRecord{}, fmt.Errorf("%w: message %s has no record", rolemailbox.ErrForeign, c.ID)
+	}
+	text, err := base64.StdEncoding.DecodeString(header)
 	var record rolelease.CopyRecord
 	if err == nil {
 		record, err = rolelease.DecodeCopy(text)

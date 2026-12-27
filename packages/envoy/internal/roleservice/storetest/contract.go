@@ -2,13 +2,19 @@ package storetest
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestBucket runs the cases of a bucket. open gives an empty one for each case.
-func TestBucket(t *testing.T, open func(t *testing.T) roleservice.Bucket) {
+// Record is a value that a store takes for one of the service's own, since it has a version.
+func Record(text string) []byte { return fmt.Appendf(nil, `{"v":1,"text":%q}`, text) }
+
+// TestBucket runs the cases of a bucket. open gives an empty one for each case, and brief makes the markers
+// of its deletions end as soon as the store can.
+func TestBucket(t *testing.T, open func(t *testing.T) roleservice.Bucket, brief func(roleservice.Bucket)) {
 	const key = "ACME.reviewer"
 	for name, run := range map[string]func(*bucketCase){
 		"a key that was never written has no record": func(c *bucketCase) {
@@ -61,11 +67,31 @@ func TestBucket(t *testing.T, open func(t *testing.T) roleservice.Bucket) {
 			c.reads(key, "one")
 			c.reads("reviewer", "two")
 		},
-		"an empty record is a record": func(c *bucketCase) {
-			c.write(key, "", 0, true)
-			if record, err := c.bucket.Read(c.ctx, key); err != nil || !record.Found || len(record.Value) != 0 {
-				c.t.Errorf("the empty record is read as %+v (%v)", record, err)
+		"a delete that expects no record deletes none that is there": func(c *bucketCase) {
+			c.write(key, "one", 0, true)
+			c.delete(key, 0, false)
+			c.reads(key, "one")
+		},
+		"a deleted record leaves nothing behind": func(c *bucketCase) {
+			brief(c.bucket)
+			c.write(key, "one", 0, true)
+			c.write(key, "two", c.reads(key, "one"), true)
+			c.write(key, "three", c.reads(key, "two"), true)
+			record := c.reads(key, "three")
+			c.delete(key, record, true)
+			testwait.Until(c.t, "the marker of the deletion to end", func() (uint64, bool) {
+				revision := c.reads(key, "")
+				return revision, revision == 0
+			})
+			if keys, err := c.bucket.Keys(c.ctx, ">"); err != nil || len(keys) > 0 {
+				c.t.Fatalf("then the bucket lists %q (%v), want none", keys, err)
 			}
+			// The marker was the next write, and a read of it can come after its end.
+			marker := record + 1
+			c.write(key, "four", record, false)
+			c.write(key, "four", marker, false)
+			c.write(key, "four", 0, true)
+			c.reads(key, "four")
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -84,15 +110,19 @@ type bucketCase struct {
 func (c *bucketCase) reads(key, want string) uint64 {
 	c.t.Helper()
 	record, err := c.bucket.Read(c.ctx, key)
-	if err != nil || record.Found != (want != "") || string(record.Value) != want {
-		c.t.Fatalf("Read(%s) = %+v (%v), want %q", key, record, err, want)
+	value := ""
+	if want != "" {
+		value = string(Record(want))
+	}
+	if err != nil || record.Found != (want != "") || string(record.Value) != value {
+		c.t.Fatalf("Read(%s) = %+v (%v), want %q", key, record, err, value)
 	}
 	return record.Revision
 }
 
 func (c *bucketCase) write(key, value string, read uint64, want bool) {
 	c.t.Helper()
-	if landed, err := c.bucket.Write(c.ctx, key, []byte(value), read); err != nil || landed != want {
+	if landed, err := c.bucket.Write(c.ctx, key, Record(value), read); err != nil || landed != want {
 		c.t.Fatalf("Write(%s, %q, %d) = %t (%v), want %t", key, value, read, landed, err, want)
 	}
 }

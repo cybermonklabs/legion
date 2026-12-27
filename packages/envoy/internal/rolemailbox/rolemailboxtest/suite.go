@@ -29,6 +29,8 @@ type Rig struct {
 	// Break makes two stored copies unreadable at the leader: the first since its block cannot be
 	// opened, the second since its own bytes are damaged. mend repairs the first.
 	Break func(t *testing.T, unopenable, damaged string) (mend func())
+	// Aim makes the server send an answer to a subject of the store, as anybody can who may ask it something.
+	Aim func(t *testing.T, subject string)
 	// StopLeader leaves the stream without a leader until start is called. It returns once a
 	// server that is left would answer alone.
 	StopLeader func(t *testing.T) (start func())
@@ -49,6 +51,7 @@ func Run(t *testing.T, start func(t *testing.T) Rig) {
 		{"a listing knows mailboxes and copies", listing},
 		{"a full store refuses and loses nothing", fullStore},
 		{"a copy that cannot be read is never gone", unreadable},
+		{"an answer that is aimed at a mailbox covers no copy", aimed},
 		{"a store that stands still makes a call late and no more", standsStill},
 		{"no leader", noLeader},
 	} {
@@ -60,9 +63,12 @@ func (r Rig) subject(owner, id string) string { return r.Prefix + owner + "." + 
 
 func (r Rig) barrier() string { return r.Prefix + "hold.barrier" }
 
+// ours is what the box of the suite knows its copies by.
+var ours = map[string]string{"Envoy-Role-Copy": "record"}
+
 func (r Rig) put(t *testing.T, subject, body string) rolemailbox.Copy {
 	t.Helper()
-	if err := r.Store.Put(t.Context(), subject, nil, []byte(body)); err != nil {
+	if err := r.Store.Put(t.Context(), subject, ours, []byte(body)); err != nil {
 		t.Fatalf("put %s: %v", subject, err)
 	}
 	return r.read(t, subject)
@@ -90,7 +96,12 @@ func (r Rig) box() *rolemailbox.Box {
 	return &rolemailbox.Box{
 		Store: r.Store, Now: time.Now, MaxAge: 72 * time.Hour, PageBytes: Room,
 		Fits: func(c rolemailbox.Copy) int { return len(c.Body) },
-		Note: func(rolemailbox.Copy) (string, error) { return "", nil },
+		Note: func(c rolemailbox.Copy) (string, error) {
+			if c.Meta["Envoy-Role-Copy"] == "" {
+				return "", rolemailbox.ErrForeign
+			}
+			return "", nil
+		},
 	}
 }
 
@@ -252,6 +263,36 @@ func fullStore(t *testing.T, r Rig) {
 	r.put(t, r.subject("a.b", "new"), string(large(0)))
 }
 
+// aim returns once the answer has come to a subject that was empty. An answer to another subject that was
+// asked for before has come by then.
+func (r Rig) aim(t *testing.T, subjects ...string) {
+	t.Helper()
+	for _, subject := range subjects {
+		r.Aim(t, subject)
+	}
+	last := subjects[len(subjects)-1]
+	testwait.Eventually(t, "the answer to be stored on "+last, func() bool { return slices.Contains(r.all(t), last) })
+}
+
+func aimed(t *testing.T, r Rig) {
+	const name = "a.b"
+	waits, empty := r.subject(name, "waits"), r.subject(name, "empty")
+	before := r.put(t, waits, "waits")
+	r.aim(t, waits, empty)
+	if after := r.read(t, waits); after.Ref != before.Ref || string(after.Body) != "waits" {
+		t.Errorf("the copy that waits is %+v after the answer, and was %+v", after, before)
+	}
+	for _, foreign := range []int{1, 0} {
+		boxes, err := r.box().Waiting(t.Context(), rolemailbox.Name(r.Prefix+name))
+		if err != nil || len(boxes) != 1 || boxes[0].Foreign != foreign || boxes[0].Unreadable != 0 || len(boxes[0].Copies) != 1 || boxes[0].Copies[0].Ref != before.Ref {
+			t.Fatalf("the mailbox is %+v, %v, want the one copy and %d messages that were none", boxes, err, foreign)
+		}
+	}
+	if got := r.put(t, empty, "lands"); string(got.Body) != "lands" {
+		t.Errorf("the copy with the id of the answer is %+v", got)
+	}
+}
+
 func unreadable(t *testing.T, r Rig) {
 	const name = "a.b"
 	unopenable, damaged := r.subject(name, "unopenable"), r.subject(name, "damaged")
@@ -279,6 +320,11 @@ func unreadable(t *testing.T, r Rig) {
 	}
 	if err := r.Store.End(t.Context(), damaged, bad.Sequence); !errors.Is(err, rolemailbox.ErrUnreadable) {
 		t.Errorf("end the damaged copy: %v", err)
+	}
+	probe := r.subject("other.box", "probe")
+	r.aim(t, unopenable, damaged, probe)
+	if err := r.Store.End(t.Context(), probe, r.read(t, probe).Sequence); err != nil {
+		t.Fatal(err)
 	}
 	page, err := r.box().Page(t.Context(), rolemailbox.Name(r.Prefix+name), reader{}, 0)
 	if err != nil || len(page.Copies) != 1 || page.Copies[0].Ref != good.Ref || page.More || page.Next != good.Sequence {

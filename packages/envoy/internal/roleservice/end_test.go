@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -192,7 +193,10 @@ func TestACopyThatCannotBeDecodedFailsNoPass(t *testing.T) {
 		}
 	}
 	s.world.Pass(72 * time.Hour)
-	if err := s.engine.Pass(t.Context()); err != nil || waiting(t, s) != 3 || len(notices(s)) != 1 {
-		t.Errorf("Pass = %v with %d copies left and %d notices, want a whole pass, three and one", err, waiting(t, s), len(notices(s)))
+	if err := s.engine.Pass(t.Context()); err != nil || waiting(t, s) != 2 || len(notices(s)) != 1 {
+		t.Errorf("Pass = %v with %d copies left and %d notices, want a whole pass, two and one", err, waiting(t, s), len(notices(s)))
+	}
+	if _, err := s.world.Mail.Read(t.Context(), box+strings.Repeat("2", 64)); !errors.Is(err, rolemailbox.ErrGone) {
+		t.Errorf("a message without a record of the service is still there: %v", err)
 	}
 }

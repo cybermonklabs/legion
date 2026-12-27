@@ -25,7 +25,7 @@ const projectsStream = "KV_" + bus.PrivateProjectsBucket
 // Buckets are the buckets that rolestore.Open wants. The stream of each has KV_ before its name.
 func Buckets() []string {
 	return []string{
-		bus.RoleLeasesBucket, bus.RoleSuccessionBucket, rolestore.OutcomesBucket, bus.RoleClaimBucket,
+		bus.RoleLeasesBucket, bus.RoleSuccessionBucket, rolestore.OutcomesBucket, bus.RoleGroupsBucket,
 		native.PresenceBucket, bus.PrivateProjectsBucket,
 	}
 }
@@ -33,7 +33,9 @@ func Buckets() []string {
 // Configs are the streams of all stores, as the provisioning has to make them.
 func Configs() map[string]nats.StreamConfig {
 	configs := map[string]nats.StreamConfig{
-		rolestore.MailStream: {Subjects: []string{"notifications.envoy.mailbox.role.>"}, MaxMsgsPerSubject: 1, Discard: nats.DiscardNew, AllowDirect: true},
+		rolestore.MailStream: {
+			Subjects: []string{"notifications.envoy.mailbox.role.>"}, MaxMsgsPerSubject: 1, Discard: nats.DiscardNew, DiscardNewPerSubject: true, AllowDirect: true,
+		},
 		bus.Stream: {
 			Subjects: []string{
 				"notifications.agent.>", "notifications.legion.>", "notifications.envoy.notice.>",
@@ -46,8 +48,12 @@ func Configs() map[string]nats.StreamConfig {
 		config := nats.StreamConfig{
 			Subjects: []string{"$KV." + bucket + ".>"}, MaxMsgsPerSubject: 1, Discard: nats.DiscardNew, AllowDirect: true, AllowRollup: true,
 		}
-		if bucket == rolestore.OutcomesBucket {
-			config.MaxAge = rolelease.CopyAge
+		switch bucket {
+		case bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleGroupsBucket:
+			config.MaxMsgsPerSubject, config.AllowMsgTTL = rolestore.KeptValues, true
+		case rolestore.OutcomesBucket:
+			// The service deletes no outcome. The contract of a bucket does.
+			config.MaxAge, config.AllowMsgTTL = rolelease.CopyAge, true
 		}
 		configs["KV_"+bucket] = config
 	}
@@ -147,7 +153,7 @@ func Serve(t testing.TB, conn *nats.Conn, small, rest roles.Group) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		Put(t, conn, bus.RoleClaimBucket, key, value)
+		Put(t, conn, bus.RoleGroupsBucket, key, value)
 	}
 }
 

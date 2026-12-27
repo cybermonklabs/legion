@@ -42,11 +42,8 @@ func TestWhatASendIsAnswered(t *testing.T) {
 		charged int
 	}{
 		{"a send of Dispatch is not charged", dispatch, nil, nil, "stored", "", 0, 1, 0},
-		{"an empty budget stores nothing", sender, func(s *scene) { s.world.Exhaust(7 * time.Second) }, nil, "unavailable", "sender_rate_limited", 7000, 0, 0},
+		{"a session at its limit stores nothing", sender, func(s *scene) { s.world.Exhaust(7 * time.Second) }, nil, "unavailable", "sender_rate_limited", 7000, 0, 0},
 		{"a wait of less than a millisecond is one", sender, func(s *scene) { s.world.Exhaust(time.Microsecond) }, nil, "unavailable", "sender_rate_limited", 1, 0, 0},
-		{"a budget that cannot be read stores nothing", sender, func(s *scene) {
-			s.engine = s.world.EngineOn(storetest.Around(s.world.Stores(), refuses("Budget.Take")))
-		}, nil, "unavailable", "", 5000, 0, 0},
 		{"a message that fits into no page", sender, nil, large, "refused", "too_large", 0, 0, 1},
 		{"a send that needs an agent that runs", sender, nil,
 			func(ask *roleservice.SendRequest) { ask.Mode = rolelease.ModeConnectedOnly }, "refused", "session_stopped", 0, 0, 1},
