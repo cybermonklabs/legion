@@ -162,30 +162,16 @@ function nameTemplate(prefix: string, suffix: string | undefined): string {
 async function removeEvery(directories: readonly string[]): Promise<void> {
   if (directories.length === 0) return;
   const part = `the removal of ${directories.join(", ")}`;
-  const quick = await removeWith(`${part} by /bin/rm`, [
-    "/bin/rm",
-    "-rf",
-    "--",
-    ...directories,
-  ]).catch(notStarted);
-  if (quick?.exitCode === 0) return;
-  const removal = await removeWith(part, [process.execPath, REMOVAL_SCRIPT, ...directories]);
+  const removal = await onHookClock(() =>
+    spawnWithinAsync(
+      { part: `${part} by /bin/rm`, boundMs: Number.POSITIVE_INFINITY },
+      ["/bin/rm", "-rf", "--", ...directories],
+      { cwd: import.meta.dir },
+      { part, command: [process.execPath, REMOVAL_SCRIPT, ...directories] }
+    )
+  );
   if (removal.exitCode !== 0) {
     const said = removal.stderr.trim();
     throw new Error(said === "" ? `${part} exited ${removal.exitCode}` : said);
   }
-}
-
-function notStarted(error: unknown): undefined {
-  const code = (error as NodeJS.ErrnoException).code;
-  if (code === "ENOENT" || code === "EACCES") return undefined;
-  throw error;
-}
-
-function removeWith(part: string, command: string[]): ReturnType<typeof spawnWithinAsync> {
-  return onHookClock(() =>
-    spawnWithinAsync({ part, boundMs: Number.POSITIVE_INFINITY }, command, {
-      cwd: import.meta.dir,
-    })
-  );
 }
