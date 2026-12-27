@@ -125,7 +125,8 @@ export const DISPATCH_TOKEN_SCOPES = [
 
 /**
  * How long an issue claim is held for a holder the Envoy registry calls `unresponsive`: a
- * session past the listener's live window but inside its gone horizon has missed heartbeats and may still run, and under box load that is ordinary. Dispatch refuses another agent's claim, and its
+ * session past the listener's live window but inside its gone horizon has missed heartbeats and may
+ * still run, and under box load that is ordinary. Dispatch refuses another agent's claim, and its
  * release without the `person` scope, while the holder was last seen no longer ago than this, so a
  * stalled session keeps the issue it is working; a person still forces the claim (`force`), which
  * is the escape this grace leaves open.
@@ -191,11 +192,10 @@ export const ISSUE_LABEL_MAX = 40;
 export const MAX_ISSUE_COMPONENTS = 50;
 
 /**
- * The most bytes of markdown one document may hold, counted in UTF-8 as the server counts a body:
- * what one upload of a markdown document may send, and what a write may grow a stored document's
- * rendering to. An upload past it is 413 (`CAP_EXCEEDED` on `/api/v1`) with
- * MARKDOWN_DOCUMENT_TOO_LARGE, up to the server's 25 MiB file cap. Generated into Go as `contracts.MarkdownDocumentMaxBytes`,
- * which is the server's
+ * The most bytes of markdown, counted in UTF-8 as the server counts a body: what one upload of a
+ * markdown document may send, and what a write may grow a stored document's rendering to. An upload
+ * past it is 413 (`CAP_EXCEEDED` on `/api/v1`) with MARKDOWN_DOCUMENT_TOO_LARGE, up to the server's
+ * 25 MiB file cap. Generated into Go as `contracts.MarkdownDocumentMaxBytes`, which is the server's
  * `pmdoc.MaxDocumentBytes`. `dispatch artifact` and its dry run refuse a text past it, given
  * inline, in `--content-file`, on stdin or in a Markdown `--path` file, before they ask the round
  * trip or upload, and the call before it reads whether the owner holds the name.
@@ -218,11 +218,8 @@ export const MARKDOWN_DOCUMENT_TOO_LARGE = `a markdown document is at most ${MAR
  * text, so a client reads only that the header is there. The routes make the checks an upload
  * makes of the text alone, in the order, status, code and words of that upload, and make a new
  * document's only for a request that asks for them (`new_document`). Generated into Go as
- * `contracts.TextRefusalHeader`. `dispatch artifact` asks for a new document's refusals only where
- * the call makes a new document, so it reads an answer carrying the header as the call's own
- * refusal, and any other failure of the round trip as no answer at all, so a check of the text
- * Dispatch adds to that upload, at any status but `404` and `405`, reaches the
- * call and its dry run with no change to the client.
+ * `contracts.TextRefusalHeader`. `dispatch artifact` reads an answer carrying the header as the
+ * call's own refusal, and any other failure of the round trip as no answer at all.
  */
 export const TEXT_REFUSAL_HEADER = "Dispatch-Text-Refusal";
 
@@ -404,8 +401,7 @@ export const SHELL_INPUT_CAPABILITY = "shell-input";
  * outbox publishes no second copy, the delivery sweep settles neither as failed, and the
  * session may take either as its own turn. They differ in one thing: a sent message is with a
  * session that is running now, and a queued one waits in the consumer of a session the listener
- * knows and that is not running, which gets it when it runs again, within the
- * `DELIVERY_DUPLICATE_WINDOW_MS` the stream keeps it, or, sent to a role nobody holds, stays with
+ * knows and that is not running, for the `DELIVERY_DUPLICATE_WINDOW_MS` the stream keeps it, or, sent to a role nobody holds, stays with
  * the listener for the role's next holder, for a shorter time. `failed` is everything else. A queued
  * attempt is already stored, so a message's repeat in another mode would store a second copy.
  */
@@ -457,13 +453,14 @@ export const REFERENCE_TARGETS_MAX = 256;
 /**
  * The request header that names one write's intent: the same on every retry of that write, and
  * different for every new press. Dispatch accepts it, optionally, on every `POST` and `PATCH`
- * route but those of `session-moves` and `delivery-rank` (`PUT` and `DELETE` take it on `/api/v2`
- * alone): a repeat with the same key and the same request, once the first has finished, is answered
- * with the first's stored status and body and `IDEMPOTENCY_REPLAYED_HEADER`, and runs nothing
- * again; the same key with a different request is `422 IDEMPOTENCY_KEY_REUSED`; the same key while the first is still running (within
- * `IDEMPOTENCY_LEASE_MS`) is `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client
- * asks again after. A 5xx, 401, 408, 429 or `403 ISSUE_CREATE_SCOPE_REQUIRED` is not stored, so the next attempt runs the request
- * again - unless the first attempt's write committed before its answer was lost, which a repeat
+ * route but those declared `NoRequestKey`, such as those of `session-moves` and `delivery-rank`
+ * (of `PUT` and `DELETE`, only routes of `/api/v2` take it, and not all of them): a repeat with
+ * the same key and the same request, once the first has finished, is answered with the first's
+ * stored status and body and `IDEMPOTENCY_REPLAYED_HEADER`, and runs nothing again; the same key
+ * with a different request is `422 IDEMPOTENCY_KEY_REUSED`; the same key while the first is still
+ * running (within `IDEMPOTENCY_LEASE_MS`) is `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`,
+ * which a client asks again after. A 5xx, 401, 408, 429 or `403 ISSUE_CREATE_SCOPE_REQUIRED` is not
+ * stored, so the next attempt runs the request again - unless the first attempt's write committed before its answer was lost, which a repeat
  * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for. A `POST /api/v1/definitions` keeps a 5xx
  * given once it has begun to record the definition, so a repeat can receive that answer or the
  * definition it committed. `503 CHECK_STATES_UNSETTLED` is also stored: a `test` handoff's
