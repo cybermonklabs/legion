@@ -26,7 +26,7 @@ import (
 // package compiled for the test, such as "p [p.test]", apart from the plain one; Path is the path
 // it compiles under. GoFiles (cgo files among them, which CgoFiles lists) and Others (assembly, C,
 // headers, .syso) are absolute paths; Ignored are the names of the source files of Dir that the build leaves out;
-// Embeds are slash paths from Dir. Imports maps each import path the package's files write to the
+// Embeds are slash paths from Dir, and Patterns those of the //go:embed lines that found them. Imports maps each import path the package's files write to the
 // ID of the package it names.
 //
 // Own says that nothing but the package's files says what they hold: it is neither in the standard
@@ -53,6 +53,7 @@ type Package struct {
 	CgoFiles  []string
 	Ignored   []string
 	Embeds    []string
+	Patterns  []string
 	Others    []string
 	Imports   map[string]string
 	Module    string
@@ -122,6 +123,8 @@ type listed struct {
 	CgoLDFLAGS        []string
 	CgoPkgConfig      []string
 	EmbedFiles        []string
+	EmbedPatterns     []string
+	TestEmbedPatterns []string
 	TestEmbedFiles    []string
 	Imports           []string
 	ImportMap         map[string]string
@@ -262,6 +265,7 @@ func convert(p *listed, modcache string, env map[string]string) *Package {
 	for _, f := range slices.Concat(p.EmbedFiles, p.TestEmbedFiles) {
 		pkg.Embeds = append(pkg.Embeds, filepath.ToSlash(f))
 	}
+	pkg.Patterns = slices.Concat(p.EmbedPatterns, p.TestEmbedPatterns)
 	slices.Sort(pkg.Embeds)
 	pkg.Embeds = slices.Compact(pkg.Embeds)
 	for _, imp := range p.Imports {

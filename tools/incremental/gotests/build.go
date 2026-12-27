@@ -28,6 +28,9 @@ const hook = "legionrechook"
 //go:embed testlog.go.txt
 var testlog string
 
+//go:embed early.go.txt
+var early string
+
 // flags are how the test binary is built.
 type flags struct {
 	tags string
@@ -55,6 +58,8 @@ func (f flags) options(keep string) analysis.Options {
 
 // build compiles the recorded test binary of b into work, from a rewritten copy of each package of our
 // own. It writes nothing outside work and the go command's cache.
+//
+// It notes in b each declaration that the rewriter left without a mark.
 func build(ctx context.Context, b *analysis.Binary, rewriter, root, work string, f flags) (string, error) {
 	replace := map[string]string{}
 	if err := installHook(ctx, work, replace); err != nil {
@@ -106,6 +111,13 @@ func installHook(ctx context.Context, work string, replace map[string]string) er
 		}
 		replace[filepath.Join(place, filepath.FromSlash(name))] = file
 		return os.WriteFile(file, []byte(source), 0o644)
+	}
+	// Go starts the packages of a binary by their names where no import decides, so a module can read a file or
+	// a variable before the hook is there to be told.
+	library := filepath.Join(goroot, "src", "internal", "testlog", "zz_early.go")
+	replace[library] = filepath.Join(work, "early.go")
+	if err := os.WriteFile(replace[library], []byte(early), 0o644); err != nil {
+		return err
 	}
 	err = fs.WalkDir(reusego.Hook, "rechook", func(name string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
@@ -162,14 +174,16 @@ func rewriteAll(ctx context.Context, b *analysis.Binary, rewriter, work string, 
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	var failed error
+	b.Unmarked = nil
 	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
 	for _, r := range rewritings(b) {
 		wg.Go(func() {
 			slots <- struct{}{}
 			defer func() { <-slots }()
-			made, err := rewrite(ctx, r, rewriter, work)
+			made, unmarked, err := rewrite(ctx, r, rewriter, work)
 			mu.Lock()
 			defer mu.Unlock()
+			b.Unmarked = append(b.Unmarked, unmarked...)
 			failed = errors.Join(failed, err)
 			for from, to := range made {
 				replace[from] = to
@@ -177,33 +191,39 @@ func rewriteAll(ctx context.Context, b *analysis.Binary, rewriter, work string, 
 		})
 	}
 	wg.Wait()
+	slices.Sort(b.Unmarked)
 	return failed
 }
 
-func rewrite(ctx context.Context, r rewriting, rewriter, work string) (map[string]string, error) {
+func rewrite(ctx context.Context, r rewriting, rewriter, work string) (made map[string]string, unmarked []string, err error) {
 	into := filepath.Join(work, "src", filepath.FromSlash(r.path), r.suffix)
 	if err := os.MkdirAll(into, 0o755); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	args := []string{"-hook", hook, "-importpath", r.path, "-var", r.suffix, "-out", into}
 	if r.external {
 		args = append(args, "-external")
 	}
 	if _, err := command(ctx, work, rewriter, append(args, r.files...)...); err != nil {
-		return nil, fmt.Errorf("%s: %w", r.path, err)
+		return nil, nil, fmt.Errorf("%s: %w", r.path, err)
 	}
 	dir := filepath.Dir(r.files[0])
 	sources := map[string]bool{}
 	for _, file := range r.files {
 		sources[filepath.Base(file)] = true
 	}
-	made := map[string]string{}
+	made = map[string]string{}
 	entries, err := os.ReadDir(into)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, e := range entries {
 		name := e.Name()
+		if strings.HasSuffix(name, "_report.json") {
+			if unmarked, err = readReport(filepath.Join(into, name)); err != nil {
+				return nil, nil, err
+			}
+		}
 		switch {
 		case !strings.HasSuffix(name, ".go"):
 			continue
@@ -217,5 +237,34 @@ func rewrite(ctx context.Context, r rewriting, rewriter, work string) (map[strin
 		}
 		made[filepath.Join(dir, name)] = filepath.Join(into, e.Name())
 	}
-	return made, nil
+	return made, unmarked, nil
+}
+
+// readReport gives the declarations that the rewriter left without a mark. One with no name in the report is
+// never called, or is a file of C, and then the analysis says of the whole binary that it is unknown.
+func readReport(file string) ([]string, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	var said struct {
+		Packages []struct{ Decls []struct{ ID string } }
+		Skipped  []struct{ ID string }
+	}
+	if err := json.Unmarshal(data, &said); err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	marked := map[string]bool{}
+	for _, p := range said.Packages {
+		for _, d := range p.Decls {
+			marked[d.ID] = true
+		}
+	}
+	var out []string
+	for _, d := range said.Skipped {
+		if d.ID != "" && !marked[d.ID] {
+			out = append(out, d.ID)
+		}
+	}
+	return out, nil
 }

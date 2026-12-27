@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# run.sh <package> <changes> <seed> <parts> [-alone] [-bites]: records the tests of a package of this checkout once, then
+# run.sh <package> <changes> <seed> <parts> [-together] [-bites]: records the tests of a package of this checkout once, then
 # lets <parts> copies of mutate look for a wrong keep, each in a worktree of its own, and sums up.
 # The package is a directory from the repository's root, such as ./packages/envoy/internal/cistore. TOOLS
 # names the directory of this program's module, where the checkout is of another project.
 set -euo pipefail
 package=$1 changes=$2 seed=$3 parts=$4
 shift 4
-alone='' bites=''
+together='' bites=''
 for flag; do
   case $flag in
-    -alone) alone=$flag ;;
+    -together) together=$flag ;;
     -bites) bites=$flag ;;
     *) echo "run.sh: $flag is no flag" >&2; exit 2 ;;
   esac
@@ -23,10 +23,10 @@ for i in $(seq 0 $((parts - 1))); do
 done
 trap 'for i in $(seq 0 $((parts - 1))); do git -C "$root" worktree remove --force "$work/tree$i" || true; done; rm -rf "$work"' EXIT
 
-python3 - "$work" "$package" "$alone" <<'PY'
+python3 - "$work" "$package" "$together" <<'PY'
 import json, os, subprocess, sys
-work, package, alone = sys.argv[1:]
-plug = subprocess.Popen([f"{work}/bin/gotests", "-rewrite", f"{work}/bin/rewrite", "-keep", f"{work}/keep", "-marks", f"{work}/kept", "-watched", *([alone] if alone else []), package],
+work, package, together = sys.argv[1:]
+plug = subprocess.Popen([f"{work}/bin/gotests", "-rewrite", f"{work}/bin/rewrite", "-keep", f"{work}/keep", "-marks", f"{work}/kept", "-watched", *([together] if together else []), package],
                         cwd=f"{work}/tree0", stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(f"{work}/record.log", "w"), text=True)
 def say(what):
     plug.stdin.write(json.dumps(what) + "\n"); plug.stdin.flush()
@@ -60,7 +60,7 @@ for file in "$work"/kept/1/marks-*/*.jsonl; do
 done
 pids=()
 for i in $(seq 0 $((parts - 1))); do
-  "$work/bin/mutate" -tree "$work/tree$i" -package "$package" -marks "$marks" ${alone:+"$alone"} ${bites:+"$bites"} -store "$work/keep" \
+  "$work/bin/mutate" -tree "$work/tree$i" -package "$package" -marks "$marks" ${together:+"$together"} ${bites:+"$bites"} -store "$work/keep" \
     -seed "$seed" -n "$changes" -part "$i/$parts" -out "$work/out/$i.jsonl" >"$work/out/$i.log" 2>&1 &
   pids+=($!)
 done

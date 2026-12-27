@@ -116,7 +116,6 @@ func source(pkg, body string) string {
 
 func TestAnEditThatChangesNoFunctionThatRanStillRunsTheTest(t *testing.T) {
 	h := newHost(t)
-	h.args = append(h.args, "-alone")
 	put := func(g grain, name, body string) {
 		if strings.HasSuffix(name, ".go") {
 			body = source(g.name, body)

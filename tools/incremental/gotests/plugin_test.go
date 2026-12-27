@@ -197,7 +197,16 @@ func (h *host) outside(q question) string {
 			}
 		}
 		return "none"
+	case "link":
+		to, err := os.Readlink(path)
+		if err != nil {
+			return "no link"
+		}
+		return to
 	case "file":
+		if info, err := os.Stat(path); err == nil && !info.Mode().IsRegular() {
+			return info.Mode().Type().String()
+		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return "none"
@@ -440,10 +449,7 @@ func edits(h *host, settle func() []string) {
 		}
 	}
 	expect("the first run", all...)
-	// TestHookIsSet gave the variable that TestHookIsRead names a value of its own, so the record of the
-	// second is not complete. It then runs in a process where nobody did that, and that record is.
-	expect("no edit", "TestHookIsRead")
-	expect("no edit again")
+	expect("no edit")
 
 	h.edit("shape/shape.go", "// Package shape holds types.", "// Package shape holds other types.")
 	expect("a comment")
@@ -471,40 +477,36 @@ func edits(h *host, settle func() []string) {
 	h.write("shape/aaa.go", "package shape\n\nfunc init() {}\n")
 	expect("a new first file with an empty init", all...)
 	h.write("shape/special.go", "//go:build special\n\npackage shape\n\nvar Loaded = make([]int, len(\"x\"))\n")
-	expect("a new file that the build tags leave out", "TestHookIsRead")
+	expect("a new file that the build tags leave out")
 	h.args = append(h.args, "-tags", "special")
 	expect("the tag that brings the file in", all...)
-	expect("no edit, where a test read what another one set", "TestHookIsRead")
+	expect("no edit, once more")
 }
 
 func TestTestsThatDoNotChangeEachOtherAreKeptWithWhatTheyShare(t *testing.T) {
 	h := newHost(t)
-	h.args = append(h.args, "-isolated")
+	h.args = append(h.args, "-together")
 	h.settle()
 	if ran := h.settle(); len(ran) != 1 || ran["TestSkips"] == "" {
 		t.Errorf("with no edit %v ran, want TestSkips alone", ran)
 	}
+	h.edit("store/store.go", `return "one"`, `return "o" + "ne"`)
+	if ran := slices.Sorted(maps.Keys(h.settle())); !slices.Equal(ran, []string{"TestServerFirst", "TestServerSecond", "TestSkips"}) {
+		t.Errorf("after an edit to what starts the server that one test starts and two use, %v ran", ran)
+	}
 }
 
-func TestATestThatIsAloneNeedsNoWordAboutTheOthers(t *testing.T) {
+func TestATestThatEndsItsProcessLeavesTheOthersAsTheyAre(t *testing.T) {
 	h := newHost(t)
-	h.args = append(h.args, "-alone")
 	h.write("ends_test.go", "package project\n\nimport \"testing\"\n\nfunc TestPanics(t *testing.T) { panic(\"no\") }\n")
 	for test, ended := range h.settle() {
 		if want := map[bool]string{true: "failed", false: "done"}[test == "TestPanics"]; ended != want {
 			t.Errorf("%s is %s, want %s", test, ended, want)
 		}
 	}
-	expect := func(what string, tests ...string) {
-		t.Helper()
-		got := slices.Sorted(maps.Keys(h.settle()))
-		if tests = append(tests, "TestPanics", "TestSkips"); !slices.Equal(got, slices.Sorted(slices.Values(tests))) {
-			t.Errorf("after %s these ran: %v, want %v", what, got, tests)
-		}
+	if ran := slices.Sorted(maps.Keys(h.settle())); !slices.Equal(ran, []string{"TestPanics", "TestSkips"}) {
+		t.Errorf("with no edit %v ran", ran)
 	}
-	expect("no edit, where one test reads what another one sets")
-	h.edit("store/store.go", `return "one"`, `return "o" + "ne"`)
-	expect("an edit to what starts the server that two tests use", "TestServerFirst", "TestServerSecond")
 }
 
 func TestNothingIsKeptOfAProcessThatNobodyWatched(t *testing.T) {
@@ -518,6 +520,7 @@ func TestNothingIsKeptOfAProcessThatNobodyWatched(t *testing.T) {
 
 func TestATestThatEndsTheProcessLeavesTheOthersToRunAgain(t *testing.T) {
 	h := newHost(t)
+	h.args = append(h.args, "-together")
 	h.write("ends_test.go", "package project\n\nimport \"testing\"\n\nfunc TestPanics(t *testing.T) { panic(\"no\") }\n\nfunc TestZLast(t *testing.T) {}\n")
 	for test, ended := range h.settle() {
 		want := "not_run"

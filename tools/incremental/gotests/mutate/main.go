@@ -9,7 +9,8 @@
 // run as well, apart from the others, so that the count of changes that broke one of them says whether the
 // changes bite. With -bites only a change that breaks one of those counts, and no function that panics is
 // among them: such a function shows that the marks are right, and the other kinds show that the answers
-// about types, constants and variables are. With -alone each test has a process of its own, as in the marks.
+// about types, constants and variables are. Each test has a process of its own, as in the marks,
+// or with -together they share one.
 package main
 
 import (
@@ -56,7 +57,7 @@ type bench struct {
 	tree, pkg, dir, work string
 	was                  *analysis.Binary
 	processes            []marks.Process
-	alone, bites         bool
+	together, bites      bool
 	base                 string
 	options              analysis.Options
 }
@@ -80,7 +81,7 @@ func run() error {
 	flag.Uint64Var(&seed, "seed", 1, "what chooses the changes")
 	flag.IntVar(&n, "n", 100, "how many changes to make")
 	flag.StringVar(&part, "part", "0/1", "which of the changes this program makes, as <i>/<k>")
-	flag.BoolVar(&b.alone, "alone", false, "the marks are of a run with one process for each test")
+	flag.BoolVar(&b.together, "together", false, "the marks are of a run with one process for all tests")
 	flag.BoolVar(&b.bites, "bites", false, "count only changes that break a test, and none that makes a function panic")
 	flag.StringVar(&out, "out", "", "the file that gets one line of JSON for each change")
 	flag.Parse()
@@ -102,8 +103,8 @@ func run() error {
 	if b.processes, err = marks.ReadDir(dir); err != nil {
 		return err
 	}
-	if !b.alone && len(b.processes) != 1 {
-		return fmt.Errorf("%s holds %d processes, and without -alone this program compares one", dir, len(b.processes))
+	if b.together && len(b.processes) != 1 {
+		return fmt.Errorf("%s holds %d processes, and with -together this program compares one", dir, len(b.processes))
 	}
 	if verdicts, whole := b.verdicts(b.was); whole != "" || slices.ContainsFunc(verdicts, func(v uses.Verdict) bool { return v.Runs }) {
 		return errors.New("the marks are not of this tree: a test would run with no change")
@@ -291,8 +292,8 @@ var ended = regexp.MustCompile(`(?m)^\x16--- (PASS|FAIL|SKIP): (\S+)`)
 // tests runs these tests, and gives those that passed or skipped themselves, and the first line that says
 // what went wrong.
 func (b *bench) tests(ctx context.Context, binary string, names []string) (passed []string, wrong string) {
-	if !b.alone {
-		return b.together(ctx, binary, names)
+	if b.together {
+		return b.inOne(ctx, binary, names)
 	}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -301,7 +302,7 @@ func (b *bench) tests(ctx context.Context, binary string, names []string) (passe
 		wg.Go(func() {
 			slots <- struct{}{}
 			defer func() { <-slots }()
-			one, why := b.together(ctx, binary, []string{name})
+			one, why := b.inOne(ctx, binary, []string{name})
 			mu.Lock()
 			defer mu.Unlock()
 			passed, wrong = append(passed, one...), cmp.Or(wrong, why)
@@ -311,7 +312,7 @@ func (b *bench) tests(ctx context.Context, binary string, names []string) (passe
 	return passed, wrong
 }
 
-func (b *bench) together(ctx context.Context, binary string, names []string) (passed []string, wrong string) {
+func (b *bench) inOne(ctx context.Context, binary string, names []string) (passed []string, wrong string) {
 	quoted := make([]string, len(names))
 	for i, name := range names {
 		quoted[i] = regexp.QuoteMeta(name)

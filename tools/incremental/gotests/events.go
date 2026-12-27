@@ -10,6 +10,7 @@ import (
 // outcome is how one top-level test of a process ended.
 type outcome struct {
 	started bool
+	failed  bool
 	word    string
 	took    time.Duration
 }
@@ -53,11 +54,15 @@ func note(tests map[string]outcome, line string) {
 	case "PASS":
 		t.word = "pass"
 	case "FAIL":
-		t.word = "fail"
+		t.failed = true
 	case "SKIP":
 		t.word = "skip"
 	default:
 		return
+	}
+	// A name can run twice in one process, and a failure stays one.
+	if t.failed {
+		t.word = "fail"
 	}
 	if d, err := time.ParseDuration(strings.Trim(took, "()")); err == nil {
 		t.took = d

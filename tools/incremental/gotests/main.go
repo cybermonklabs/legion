@@ -1,15 +1,18 @@
 // Command gotests is the engine's plug-in for Go tests (tools/incremental/engine). A unit is one top-level
 // test, fuzz target or example of a package, named by the package's import path and its own name.
 //
-//	gotests -rewrite <program> [-tags <list>] [-race] [-keep <dir>] [-timeout <duration>] [-alone] [-isolated] [-watched] [-marks <dir>] [<package>...]
+//	gotests -rewrite <program> [-tags <list>] [-race] [-keep <dir>] [-timeout <duration>] [-together] [-watched] [-marks <dir>] [<package>...]
 //
 // It asks nothing of the project but that go test works in it. gotests action (action.go) is the other way
 // round: something else decides when tests run, and calls the engine.
 //
-// -isolated says that somebody has shown that no test of these packages changes the result of another
-// one. Without it, a test that another one can have handed a value, or with which it can share a
-// server, has an incomplete record and runs each time. -alone runs each test in a process of its own, where
-// no other test can do either.
+// Each test runs in a process of its own, so its result is that of the test alone, and nothing that another
+// test did is behind it. In one process with others a test can find what they left: a variable, a value that the
+// standard library keeps, a file, the environment. -together runs the tests of a package in one process, and says
+// that somebody has shown that none of them changes the result of another one.
+//
+// The result is that of the test and not that of go vet, which go test runs first. A test that shows no more than
+// a line number of its own source is kept when only that line moves.
 //
 // -watched says that somebody traced the tests and found nothing that their records do not name. Without it,
 // and until the engine itself watches a process, no record is complete, because Go's test logger does not
@@ -43,7 +46,6 @@ type plugin struct {
 	flags    flags
 	limit    time.Duration
 	word     word
-	alone    bool
 	marks    string
 	say      *speaker
 	facts    facts
@@ -85,9 +87,8 @@ func run() error {
 	flag.BoolVar(&p.flags.race, "race", false, "build with the race detector")
 	flag.StringVar(&p.keep, "keep", "", "a directory that keeps the analysis of each package")
 	flag.DurationVar(&p.limit, "timeout", 0, "how long one process may take (default 10m)")
-	flag.BoolVar(&p.word.isolated, "isolated", false, "no test of these packages changes the result of another")
+	flag.BoolVar(&p.word.together, "together", false, "run the tests of a package in one process, where somebody has shown that none changes the result of another")
 	flag.BoolVar(&p.word.watched, "watched", false, "a traced run of these packages looked at nothing that their records do not name")
-	flag.BoolVar(&p.alone, "alone", false, "run each test in a process of its own")
 	flag.StringVar(&p.marks, "marks", "", "a directory that keeps the marks of each run, for a person or a check")
 	flag.Parse()
 	if p.patterns = flag.Args(); len(p.patterns) == 0 {
@@ -104,7 +105,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	made, err := maker(recorder, p.word, p.alone)
+	made, err := maker(recorder, p.word)
 	if err != nil {
 		return err
 	}
@@ -166,12 +167,12 @@ func recorder(rewriter string) (string, error) {
 // maker is the version of the plug-in for the engine, which keeps no record and no answer of another one. It
 // changes with this program, with what built the recorded binary, and with what somebody's word makes
 // complete.
-func maker(recorder string, w word, alone bool) (string, error) {
+func maker(recorder string, w word) (string, error) {
 	program, err := analysis.Version()
 	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256(fmt.Appendf(nil, "%s\n%s\n%+v\nalone %t", program, recorder, w, alone))
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s\n%s\n%+v", program, recorder, w))
 	return hex.EncodeToString(sum[:8]), nil
 }
 
@@ -218,7 +219,9 @@ func (p *plugin) run(ctx context.Context, units []string) error {
 		return err
 	}
 	changed := ""
-	if !b.holds(ctx, p.root) {
+	if same, err := b.same(ctx, p.root, p.keep, p.flags); err != nil {
+		return err
+	} else if !same {
 		changed = "a file that the binary is built from can have changed while it was built"
 	}
 	if err := p.each(ctx, b.Binary, binary, dir, work, of+" "+number, changed, names); err != nil {
@@ -233,7 +236,7 @@ func (p *plugin) run(ctx context.Context, units []string) error {
 }
 
 func (p *plugin) each(ctx context.Context, b *analysis.Binary, binary, dir, work, run, changed string, names []string) error {
-	return inTurn(ctx, binary, dir, work, batches(names, p.alone), max(1, runtime.GOMAXPROCS(0)/2), limitOr(p.limit), os.Stderr, func(i int, one process) error {
+	return inTurn(ctx, binary, dir, work, batches(names, p.word.together), max(1, runtime.GOMAXPROCS(0)/2), limitOr(p.limit), os.Stderr, func(i int, one process) error {
 		one.blind = cmp.Or(one.blind, changed)
 		return one.say(p.say, &p.facts, b, p.root, fmt.Sprintf("%s process %d", run, i), p.word, func(test string) string { return unitName(b.Name, test) })
 	})

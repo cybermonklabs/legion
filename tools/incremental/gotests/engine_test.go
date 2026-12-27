@@ -51,7 +51,6 @@ func TestTheEngineAsksAgainWhereSomethingBehindAnAnswerChanged(t *testing.T) {
 		t.Skip("INCREMENTAL_ENGINE names no program")
 	}
 	h := newHost(t)
-	h.args = append(h.args, "-isolated")
 	store := t.TempDir()
 	h.engine(program, store)
 	expect := func(what string, analysed int, tests ...string) {

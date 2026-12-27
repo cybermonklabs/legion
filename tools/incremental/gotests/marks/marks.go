@@ -42,15 +42,14 @@ type Test struct {
 }
 
 type line struct {
-	Kind    string   `json:"kind"`
-	Base    uint64   `json:"base"`
-	Path    string   `json:"path"`
-	Skipped int      `json:"skipped"`
-	Decls   []string `json:"decls"`
-	Parts   []string `json:"parts"`
-	Result  string   `json:"result"`
-	IDs     string   `json:"ids"`
-	Seen    []Seen   `json:"seen"`
+	Kind   string   `json:"kind"`
+	Base   uint64   `json:"base"`
+	Path   string   `json:"path"`
+	Decls  []string `json:"decls"`
+	Parts  []string `json:"parts"`
+	Result string   `json:"result"`
+	IDs    string   `json:"ids"`
+	Seen   []Seen   `json:"seen"`
 }
 
 // ReadDir reads every process of a run. A run that wrote no file is an error, because nothing can tell
@@ -103,9 +102,6 @@ func Read(path string) (Process, error) {
 		}
 		switch l.Kind {
 		case "pkg":
-			if l.Skipped > 0 {
-				p.fault("%d declarations of %s run without a mark", l.Skipped, l.Path)
-			}
 			for i, name := range l.Decls {
 				names[l.Base+uint64(i)] = name
 			}
@@ -128,9 +124,27 @@ func Read(path string) (Process, error) {
 		if err != nil {
 			return Process{}, fmt.Errorf("%s: %w", path, err)
 		}
-		p.Tests = append(p.Tests, Test{Name: strings.Join(l.Parts, "/"), Result: l.Result, Decls: p.named(names, ids), Seen: l.Seen})
+		one := Test{Name: strings.Join(l.Parts, "/"), Result: l.Result, Decls: p.named(names, ids), Seen: l.Seen}
+		at := slices.IndexFunc(p.Tests, func(t Test) bool { return t.Name == one.Name })
+		if at < 0 {
+			p.Tests = append(p.Tests, one)
+			continue
+		}
+		// A package and its external test package can each have a test of this name, and a TestMain can run
+		// the tests twice.
+		was := &p.Tests[at]
+		was.Decls, was.Seen = union(was.Decls, one.Decls), append(was.Seen, one.Seen...)
+		if one.Result == "fail" {
+			was.Result = one.Result
+		}
 	}
 	return p, nil
+}
+
+func union(a, b []string) []string {
+	both := slices.Concat(a, b)
+	slices.Sort(both)
+	return slices.Compact(both)
 }
 
 func (p *Process) fault(format string, args ...any) {

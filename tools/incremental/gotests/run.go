@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -15,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/legion/tools/incremental/gotests/marks"
 	"github.com/sjawhar/legion/tools/incremental/gotests/uses"
@@ -25,16 +25,17 @@ import (
 // more than 128 KiB.
 const longest = 100 << 10
 
-// batches says which tests share a process. An example takes no testing value, so nothing says what it
-// alone ran, and each gets a process of its own. The other tests share one, as they do in go test, unless
-// each is to be alone. A test that is alone finds nothing that another one left, and all that its process
-// did is its own.
-func batches(names []string, alone bool) [][]string {
-	if alone {
+// leftover is how long a program that a test left running may hold the output of its process.
+const leftover = 5 * time.Second
+
+// batches says which tests share a process: none, unless they are to run together. Together, an example still
+// has a process of its own, because it takes no testing value and so nothing says what it alone ran.
+func batches(names []string, together bool) [][]string {
+	if !together {
 		return slices.Collect(slices.Chunk(names, 1))
 	}
 	var out [][]string
-	var together []string
+	var tests []string
 	size := 0
 	for _, name := range names {
 		if strings.HasPrefix(name, "Example") {
@@ -42,12 +43,12 @@ func batches(names []string, alone bool) [][]string {
 			continue
 		}
 		if size += len(name) + 1; size > longest {
-			out, together, size = append(out, together), nil, len(name)+1
+			out, tests, size = append(out, tests), nil, len(name)+1
 		}
-		together = append(together, name)
+		tests = append(tests, name)
 	}
-	if len(together) > 0 {
-		out = append([][]string{together}, out...)
+	if len(tests) > 0 {
+		out = append([][]string{tests}, out...)
 	}
 	return out
 }
@@ -56,8 +57,9 @@ func batches(names []string, alone bool) [][]string {
 type process struct {
 	asked    []string
 	outcomes map[string]outcome
-	exit     int
-	marks    marks.Process
+	// exit says what was wrong with the end of the process, and is empty where nothing was.
+	exit  string
+	marks marks.Process
 	// blind says why the marks and the analysis do not show what the process ran, and is empty where they do.
 	blind string
 	temp  string
@@ -77,23 +79,30 @@ func start(ctx context.Context, binary, dir, work string, names []string, limit 
 	for i, name := range names {
 		quoted[i] = regexp.QuoteMeta(name)
 	}
-	cmd := exec.CommandContext(ctx, binary, "-test.v=test2json", "-test.count=1", "-test.timeout="+limit.String(), "-test.run=^("+strings.Join(quoted, "|")+")$")
+	// go test gives -test.paniconexit0 as well, so that a test that ends the process with 0 fails.
+	cmd := exec.CommandContext(ctx, binary, "-test.v=test2json", "-test.count=1", "-test.paniconexit0", "-test.timeout="+limit.String(), "-test.run=^("+strings.Join(quoted, "|")+")$")
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "LEGION_RECORD_RAW="+raw, "LEGION_RECORD_WHOLE=1", "TMPDIR="+p.temp, "PWD="+dir)
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		return p, err
-	}
-	var stderr bytes.Buffer
-	cmd.Stderr = io.MultiWriter(&stderr, to)
+	// A program that a test left running can hold the output open. go test waits a little for it, and then
+	// calls the run failed.
+	cmd.WaitDelay = leftover
+	out, said := io.Pipe()
+	cmd.Stdout, cmd.Stderr = said, to
 	if err := cmd.Start(); err != nil {
 		return p, err
 	}
-	p.outcomes = read(out, to)
+	heard := make(chan map[string]outcome)
+	go func() { heard <- read(out, to) }()
+	err = cmd.Wait()
+	_ = said.Close()
+	p.outcomes = <-heard
 	var failed *exec.ExitError
-	if err := cmd.Wait(); errors.As(err, &failed) {
-		p.exit = failed.ExitCode()
-	} else if err != nil {
+	switch {
+	case errors.As(err, &failed):
+		p.exit = fmt.Sprintf("the process then ended with %d", failed.ExitCode())
+	case errors.Is(err, exec.ErrWaitDelay):
+		p.exit = "a program that it started still held its output"
+	case err != nil:
 		return p, err
 	}
 	p.blind = p.read(raw, fmt.Sprint(cmd.Process.Pid)+".jsonl")
@@ -153,8 +162,8 @@ func (p *process) ends() map[string]ran {
 		switch {
 		case !o.started:
 			r.Ended, r.Word = "not_run", "the process never started it"
-		case o.word == "pass" && p.exit != 0 && died == 0 && !culprit:
-			r.Ended, r.Word = "failed", fmt.Sprintf("it passed, and the process then ended with %d", p.exit)
+		case o.word == "pass" && p.exit != "" && died == 0 && !culprit:
+			r.Ended, r.Word = "failed", "it passed, and "+p.exit
 		case o.word == "pass", o.word == "skip":
 			r.Ended = "done"
 		case o.word == wordPaused, o.word == wordRunning && died > 1 && culprit:
@@ -170,7 +179,7 @@ func (p *process) ends() map[string]ran {
 		for name, r := range out {
 			if r.Ended == "not_run" {
 				r.Ended = "failed"
-				r.Word = fmt.Sprintf("the process ended with %d and ran no such test", p.exit)
+				r.Word = strings.TrimSpace("the process ran no such test; " + p.exit)
 				out[name] = r
 			}
 		}
@@ -186,7 +195,7 @@ type facts struct {
 	fresh []any
 }
 
-func (f *facts) number(q question, answer string) any { return f.add(fact{q, answer}, fact{q, answer}) }
+func (f *facts) number(q question, answer any) any { return f.add(fact{q, answer}, fact{q, answer}) }
 
 // alone is a question that the engine answers, after the run.
 func (f *facts) alone(q question) any { return f.add(fact{question: q}, q) }
@@ -203,11 +212,12 @@ func (f *facts) add(key fact, line any) any {
 
 // word is what somebody else has shown about the tests of a package, which no run of the plug-in can.
 //
-// isolated: no test changes the result of another one. watched: in a traced run of all of them, no process
-// looked at a file, reached a server or started a program that the records do not name. Go's test logger
-// reports what the os package does; a raw system call, a connection and what a started program does are not
-// in it. So without this word the plug-in vouches for no process, and the engine has to watch it.
-type word struct{ isolated, watched bool }
+// together: no test changes the result of another one, so they can share a process. watched: in a traced run
+// of all of them, no process looked at a file, reached a server or started a program that the records do not
+// name. Go's test logger reports what the os package does; a raw system call, a connection and what a started
+// program does are not in it. So without this word the plug-in vouches for no process, and the engine has to
+// watch it.
+type word struct{ together, watched bool }
 
 // say reports one process: its shared questions, and each of its tests.
 func (p *process) say(to *speaker, f *facts, b *analysis.Binary, root, name string, w word, unitOf func(test string) string) error {
@@ -215,7 +225,12 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, root, name stri
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	shared := sharedLine{Name: name, Asked: []any{f.number(own(kindBuild, b.Name), b.Build), f.number(own(kindOrder, b.Name), b.Order)}}
-	decl := func(i int32) any { return f.number(own(kindCode, b.Uses[i].ID), b.Uses[i].Code) }
+	code := codeOf(b)
+	named := func(id string) any { return f.number(own(kindCode, id), code(id)) }
+	decl := func(i int32) any { return named(b.Uses[i].ID) }
+	for _, main := range both(b.Path, "TestMain") {
+		shared.Asked = append(shared.Asked, named(main))
+	}
 	for _, i := range run.Shared {
 		shared.Asked = append(shared.Asked, decl(i))
 	}
@@ -223,9 +238,15 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, root, name stri
 	for _, q := range runtimeReads {
 		shared.Asked = append(shared.Asked, f.alone(q))
 	}
-	for _, s := range p.marks.SharedSeen {
-		shared.Asked = append(shared.Asked, p.outside(f, root, s)...)
+	blind := p.blind
+	looks := func(list []marks.Seen) (asked []any) {
+		for _, s := range list {
+			q, why := p.outside(f, root, s)
+			asked, blind = append(asked, q...), cmp.Or(blind, why)
+		}
+		return asked
 	}
+	shared.Asked = append(shared.Asked, looks(p.marks.SharedSeen)...)
 	of := map[string]uses.Test{}
 	for _, t := range run.Tests {
 		of[t.Name] = t
@@ -236,33 +257,34 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, root, name stri
 		r := ends[test]
 		r.Unit, r.Shared = unitOf(test), []string{name}
 		t, marked := of[test]
-		alone := len(p.asked) == 1
-		switch {
-		case r.Word == "skip":
-			r.Complete = "it skipped itself"
-		case p.blind != "":
-			r.Complete = p.blind
-		case !marked && !alone:
-			r.Complete = "no mark names it"
-		case t.Unknown != "":
-			r.Complete = "the analysis does not hold " + t.Unknown + ", which it ran"
-		case t.Shares != "" && !w.isolated:
-			r.Complete = "another test can have changed " + t.Shares
-		default:
-			r.Complete = true
-		}
-		if w.watched {
-			r.ObservedBy = "plug-in"
+		// Both test packages can hold a test of this name, and go test runs both.
+		for _, id := range both(b.Path, test) {
+			r.Asked = append(r.Asked, named(id))
 		}
 		for _, i := range slices.Concat(t.Own, t.Left) {
 			r.Asked = append(r.Asked, decl(i))
 		}
 		for _, m := range p.marks.Tests {
 			if m.Name == test || slices.Contains(t.From, m.Name) {
-				for _, s := range m.Seen {
-					r.Asked = append(r.Asked, p.outside(f, root, s)...)
-				}
+				r.Asked = append(r.Asked, looks(m.Seen)...)
 			}
+		}
+		switch {
+		case r.Word == "skip":
+			r.Complete = "it skipped itself"
+		case blind != "":
+			r.Complete = blind
+		case !marked && len(p.asked) > 1:
+			r.Complete = "no mark names it"
+		case t.Unknown != "":
+			r.Complete = "the analysis does not hold " + t.Unknown + ", which it ran"
+		case p.exit != "":
+			r.Complete = "it shared its process with other tests, and " + p.exit
+		default:
+			r.Complete = true
+		}
+		if w.watched {
+			r.ObservedBy = "plug-in"
 		}
 		lines = append(lines, r)
 	}
@@ -283,26 +305,49 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, root, name stri
 	return nil
 }
 
+// both are the names that a declaration of this name has in the package under test and in its external test
+// package.
+func both(path, name string) [2]string { return [2]string{path + "." + name, path + "_test." + name} }
+
+// codeOf answers for a declaration by its name, false where the binary has none of that name.
+func codeOf(b *analysis.Binary) func(id string) any {
+	code := make(map[string]string, len(b.Uses))
+	for _, u := range b.Uses {
+		code[u.ID] = u.Code
+	}
+	return func(id string) any {
+		if c, ok := code[id]; ok {
+			return c
+		}
+		return false
+	}
+}
+
 // runtimeReads is what the Go runtime and the time package look at in every process with no word to the test
 // logger, and what changes how a program runs.
 var runtimeReads = []question{
-	{kind: "variable", of: "GODEBUG"}, {kind: "variable", of: "GOGC"}, {kind: "variable", of: "GOMEMLIMIT"}, {kind: "variable", of: "GOMAXPROCS"},
+	{kind: "variable", of: "GODEBUG"}, {kind: "variable", of: "GOGC"}, {kind: "variable", of: "GOMEMLIMIT"}, {kind: "variable", of: "GOMAXPROCS"}, {kind: "variable", of: "GORACE"},
 	{kind: "variable", of: "TZ"}, {kind: "variable", of: "ZONEINFO"}, {kind: "file", of: "/etc/localtime"},
 }
 
-// outside turns something that the process looked at into the engine's question about it. What stands in
-// the process's own temporary directory, which was empty as it started, the process made.
-func (p *process) outside(f *facts, root string, s marks.Seen) []any {
+// outside turns something that the process looked at into the engine's questions about it, or says why it
+// cannot. What stands in the process's own temporary directory, which was empty as it started, the process
+// made.
+func (p *process) outside(f *facts, root string, s marks.Seen) (asked []any, why string) {
 	kind, name := s[0], s[1]
 	if kind == "getenv" {
 		if name == "TMPDIR" || name == "PWD" || strings.HasPrefix(name, "LEGION_RECORD_") {
-			return nil
+			return nil, ""
 		}
-		return []any{f.alone(question{kind: "variable", of: name})}
+		return []any{f.alone(question{kind: "variable", of: name})}, ""
+	}
+	// A line of the marks holds no byte that is not UTF-8, and has this in its place.
+	if strings.ContainsRune(name, utf8.RuneError) {
+		return nil, "it looked at a file whose name is not UTF-8"
 	}
 	if name = plain(name); filepath.Clean(name) == name {
 		if name == p.temp || strings.HasPrefix(name, p.temp+"/") {
-			return nil
+			return nil, ""
 		}
 		if rel, err := filepath.Rel(root, name); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
 			name = rel
@@ -312,12 +357,14 @@ func (p *process) outside(f *facts, root string, s marks.Seen) []any {
 	if !filepath.IsAbs(at) {
 		at = root + "/" + at
 	}
-	if info, err := os.Stat(at); err == nil && info.IsDir() {
-		return []any{f.alone(question{kind: "dir", of: name})}
-	} else if err == nil && !info.Mode().IsRegular() {
-		return nil
+	if kind == "stat" {
+		// os.Lstat is a stat for the logger too, and asks whether the name is a link.
+		asked = append(asked, f.alone(question{kind: "link", of: name}))
 	}
-	return []any{f.alone(question{kind: "file", of: name})}
+	if info, err := os.Stat(at); err == nil && info.IsDir() {
+		return append(asked, f.alone(question{kind: "dir", of: name})), ""
+	}
+	return append(asked, f.alone(question{kind: "file", of: name})), ""
 }
 
 // plain gives a path without its ".." where that names the same file. After a link, ".." leads to the parent

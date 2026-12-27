@@ -11,6 +11,8 @@ func (logger) Chdir(dir string)  { Moved(dir) }
 
 func init() {
 	if Recording() {
-		testlog.SetLogger(logger{})
+		testlog.Early.Hand(logger{})
+	} else {
+		testlog.Early.Hand(nil)
 	}
 }

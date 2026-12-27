@@ -114,11 +114,8 @@ func verdicts(args []string) {
 				count["would keep without what others left"]++
 			}
 			runs, static := t.Runs, t.Static
-			if !runs && t.Shares == "" {
-				count["kept today"]++
-			}
 			if !runs {
-				count["kept if the sharing is cleared"]++
+				count["kept if somebody shows that the tests do not change each other"]++
 			}
 			_, exists := now.Keys[t.Name]
 			count[fmt.Sprintf("engine %s, testkeys %s", verdict(runs), verdict(static))]++

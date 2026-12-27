@@ -85,7 +85,7 @@ type asks struct {
 // fact is a question with the answer that a run got.
 type fact struct {
 	question question
-	answer   string
+	answer   any
 }
 
 // MarshalJSON writes the form [question, answer].

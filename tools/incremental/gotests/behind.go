@@ -37,6 +37,13 @@ func analyse(ctx context.Context, root, name, keep string, f flags) (*analysed, 
 	if o.Name(analysis.PathOf(name)) != name {
 		return nil, fmt.Errorf("%s is built with other flags than these", name)
 	}
+	// The analysis keeps the go command from changing to another version, unless it is told how to choose
+	// one. The build chooses as go test does, so the analysis has to choose the same.
+	chosen, err := command(ctx, root, "go", "env", "GOTOOLCHAIN")
+	if err != nil {
+		return nil, err
+	}
+	o.Env = []string{"GOTOOLCHAIN=" + chosen}
 	began := time.Now()
 	b, err := analysis.Load(ctx, root, analysis.PathOf(name), o)
 	if err != nil {
@@ -73,6 +80,16 @@ func (a *analysed) holds(ctx context.Context, root string) bool {
 		}
 	}
 	return len(now) == len(a.stamps)
+}
+
+// same says whether a new analysis finds what a found. It is for the time between an analysis and the end of a
+// build, where the times of the files cannot tell: one was written just before, or not all of them are known.
+func (a *analysed) same(ctx context.Context, root, keep string, f flags) (bool, error) {
+	if a.holds(ctx, root) {
+		return true, nil
+	}
+	now, err := analyse(ctx, root, a.Name, keep, f)
+	return err == nil && now.Digest() == a.Digest(), err
 }
 
 // stamp is what the file system says of a file without its content, and is empty where there is none. The
@@ -151,6 +168,40 @@ func names(ctx context.Context, dir string) full {
 	return full{Answer: list, RestsOn: rests, Complete: true}
 }
 
+// searched are the directories in which a pattern of //go:embed, relative to dir, looks for a file or could
+// find one later: those that match each part of it but the last, and, where a directory matches the whole, that
+// one with all below it.
+func searched(dir, pattern string) []string {
+	out, level := []string{}, []string{dir}
+	for _, part := range strings.Split(path.Clean(strings.TrimPrefix(pattern, "all:")), "/") {
+		out = append(out, level...)
+		var next []string
+		for _, at := range level {
+			found, _ := filepath.Glob(filepath.Join(escape(at), part))
+			for _, one := range found {
+				if info, err := os.Stat(one); err == nil && info.IsDir() {
+					next = append(next, one)
+				}
+			}
+		}
+		level = next
+	}
+	for _, at := range level {
+		_ = filepath.WalkDir(at, func(name string, d os.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				out = append(out, name)
+			}
+			return nil
+		})
+	}
+	return out
+}
+
+// escape makes a pattern that matches this path alone.
+func escape(name string) string {
+	return strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`).Replace(name)
+}
+
 // elsewhere are the variables through which the go command finds its settings, and which it does not list
 // among them.
 var elsewhere = []string{"HOME", "XDG_CONFIG_HOME"}
@@ -179,7 +230,13 @@ func restsOn(ctx context.Context, root string, b *analysis.Binary) (rests []ques
 			}
 			continue
 		}
-		add("file", filepath.Join(p.Root, "go.mod"))
+		// A go.mod in any directory up to the module's root takes the package out of the module.
+		for dir := p.Dir; ; dir = filepath.Dir(dir) {
+			add("file", filepath.Join(dir, "go.mod"))
+			if dir == p.Root || dir == filepath.Dir(dir) {
+				break
+			}
+		}
 		add("dir", p.Dir)
 		for _, file := range slices.Concat(p.GoFiles, p.Others) {
 			add("file", file)
@@ -189,9 +246,10 @@ func restsOn(ctx context.Context, root string, b *analysis.Binary) (rests []ques
 		}
 		for _, name := range p.Embeds {
 			add("file", filepath.Join(p.Dir, filepath.FromSlash(name)))
-			// A new file can match the pattern in any directory between the package's and this file's.
-			for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
-				add("dir", filepath.Join(p.Dir, filepath.FromSlash(dir)))
+		}
+		for _, pattern := range p.Patterns {
+			for _, dir := range searched(p.Dir, pattern) {
+				add("dir", dir)
 			}
 		}
 	}

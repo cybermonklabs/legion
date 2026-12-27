@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -21,7 +22,7 @@ import (
 // action runs the tests of one recorded binary that do not hold, inside something else that decides when
 // tests run, such as a Bazel test action:
 //
-//	gotests action -engine <program> -binary <file> -analysis <file> -store <dir> [-kept <dir>] [-dir <dir>] [-root <dir>] [-alone] [-jobs <n>] [-isolated] [-watched] [-only-list] [<test>...]
+//	gotests action -engine <program> -binary <file> -analysis <file> -store <dir> [-kept <dir>] [-dir <dir>] [-root <dir>] [-together] [-jobs <n>] [-watched] [-only-list] [<test>...]
 //
 // Everything comes in as a file: the binary, built with the recorder; the analysis of the sources that it
 // was built from; and the store of an earlier run, in -kept, which may be empty. The store with the new
@@ -40,9 +41,8 @@ func action(args []string) (int, error) {
 	dir := fs.String("dir", ".", "the directory in which the tests run")
 	root := fs.String("root", ".", "the directory that the paths in a record start from")
 	var w word
-	fs.BoolVar(&w.isolated, "isolated", false, "no test of the binary changes the result of another")
+	fs.BoolVar(&w.together, "together", false, "run the tests in one process, where somebody has shown that none changes the result of another")
 	fs.BoolVar(&w.watched, "watched", false, "a traced run of the binary looked at nothing that its records do not name")
-	alone := fs.Bool("alone", false, "run each test in a process of its own")
 	jobs := fs.Int("jobs", 1, "how many processes may run at the same time")
 	onlyList := fs.Bool("only-list", false, "say what holds, and run nothing")
 	limit := fs.Duration("timeout", 0, "how long one process may take (default 10m)")
@@ -64,6 +64,11 @@ func action(args []string) (int, error) {
 	if err != nil {
 		return 2, err
 	}
+	if sum, err := digestOf(*binary); err != nil {
+		return 2, err
+	} else if sum != b.Sum {
+		return 2, fmt.Errorf("%s was not made with the analysis %s", *binary, *file)
+	}
 	if *kept != "" {
 		if err := os.CopyFS(*store, os.DirFS(*kept)); err != nil {
 			return 2, err
@@ -73,7 +78,12 @@ func action(args []string) (int, error) {
 	if len(tests) == 0 {
 		tests = b.Tests
 	}
-	made, err := maker(b.Recorder, w, *alone)
+	for _, test := range tests {
+		if !slices.Contains(b.Tests, test) {
+			return 2, fmt.Errorf("the binary has no test %s", test)
+		}
+	}
+	made, err := maker(b.Recorder, w)
 	if err != nil {
 		return 2, err
 	}
@@ -93,7 +103,7 @@ func action(args []string) (int, error) {
 		return 2, err
 	}
 	defer os.RemoveAll(work)
-	code, err := h.run(b, *binary, *dir, work, *root, batches(stale, *alone), *jobs, w, limitOr(*limit))
+	code, err := h.run(b, *binary, *dir, work, *root, batches(stale, w.together), *jobs, w, limitOr(*limit))
 	return code, errors.Join(err, h.end())
 }
 
@@ -133,6 +143,16 @@ func (h *hired) hold(b *analysis.Binary, tests []string) ([]string, error) {
 	general := []any{fact{own(kindProcessors, ""), processors()}}
 	for _, u := range b.Uses {
 		known = append(known, fact{own(kindCode, u.ID), u.Code})
+	}
+	code := codeOf(b)
+	named := map[string]bool{}
+	for _, test := range append([]string{"TestMain"}, tests...) {
+		for _, id := range both(b.Path, test) {
+			if code(id) == false && !named[id] {
+				named[id] = true
+				known = append(known, fact{own(kindCode, id), false})
+			}
+		}
 	}
 	units := make([]unit, len(tests))
 	for i, test := range tests {
@@ -212,8 +232,10 @@ func (h *hired) run(b *analysis.Binary, binary, dir, work, root string, all [][]
 	f := &facts{at: map[fact]int{}}
 	code := 0
 	err := inTurn(context.Background(), binary, dir, work, all, jobs, limit, os.Stdout, func(i int, one process) error {
-		if one.exit != 0 {
-			code = 1
+		for _, r := range one.ends() {
+			if r.Ended != "done" {
+				code = 1
+			}
 		}
 		return one.say(h.to, f, b, root, fmt.Sprintf("process %d", i), w, func(test string) string { return unitName(b.Name, test) })
 	})
@@ -268,12 +290,22 @@ func prepare(args []string) error {
 	if err != nil {
 		return err
 	}
-	if !b.holds(context.Background(), root) {
-		return errors.New("a file that the binary is built from can have changed while it was built")
+	if same, err := b.same(context.Background(), root, *keep, f); err != nil {
+		return err
+	} else if !same {
+		return errors.New("a file that the binary is built from changed while it was built")
 	}
 	data, err := os.ReadFile(built)
 	if err != nil {
 		return err
 	}
+	if b.Sum, err = digestOf(built); err != nil {
+		return err
+	}
 	return errors.Join(b.Write(*file), os.WriteFile(*binary, data, 0o755))
+}
+
+func digestOf(file string) (string, error) {
+	data, err := os.ReadFile(file)
+	return fmt.Sprintf("%x", sha256.Sum256(data)), err
 }

@@ -23,12 +23,14 @@ import (
 type Use = keys.Use
 
 // Format names the encoding and the meaning of a Binary.
-const Format = "go-analysis/v2"
+const Format = "go-analysis/v3"
 
 // Options are how the test binary is built, and where the analysis of its packages is kept.
 type Options struct {
 	Tags []string
 	Race bool
+	// Env adds variables to the go command's environment.
+	Env []string
 	// Store is a directory, or empty to keep nothing.
 	Store string
 	// Settings are what else decides how the binary is built, such as a file of a build system.
@@ -83,6 +85,9 @@ type Binary struct {
 	Repository string   `json:"-"`
 	// Recorder names the programs that built the recorded binary that goes with this, where there is one.
 	Recorder string `json:"recorder,omitempty"`
+	// Unmarked are the declarations that run without a mark in that binary, and Sum is the hash of its file.
+	Unmarked []string `json:"unmarked,omitempty"`
+	Sum      string   `json:"sum,omitempty"`
 	// Settings and Inits are the lines that Build and Order hash, for a person who asks what moved.
 	Settings []string `json:"settings"`
 	Inits    []string `json:"inits"`
@@ -90,7 +95,7 @@ type Binary struct {
 
 // Load analyses the test binary of the package that pattern names, from dir.
 func Load(ctx context.Context, dir, pattern string, o Options) (*Binary, error) {
-	listed, err := golist.Load(ctx, dir, pattern, golist.Options{Tags: o.Tags, Race: o.Race})
+	listed, err := golist.Load(ctx, dir, pattern, golist.Options{Tags: o.Tags, Race: o.Race, Env: o.Env})
 	if err != nil {
 		return nil, err
 	}

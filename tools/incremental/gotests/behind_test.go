@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"os"
@@ -9,6 +10,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/tools/incremental/gotests/marks"
 )
 
 // These tests are about what stands behind an answer and is no file of the test binary's own packages, and
@@ -28,7 +32,6 @@ func program(t *testing.T) string {
 func TestTheEngineAsksAgainWhereAnotherModuleOfTheWorkspaceChanged(t *testing.T) {
 	engine := program(t)
 	h := newHost(t)
-	h.args = append(h.args, "-isolated")
 	h.unset = []string{"GOFLAGS", "GOWORK"}
 	h.edit("go.mod", "go 1.24\n", "go 1.24\n\nrequire example.com/x v1.0.0\n")
 	h.write("go.work", "go 1.24\n\nuse (\n\t.\n\t./other\n)\n\nreplace (\n\texample.com/x v1.0.0 => ./x1\n\texample.com/x v1.1.0 => ./x2\n)\n")
@@ -54,7 +57,6 @@ func TestTheEngineAsksAgainWhereAnotherModuleOfTheWorkspaceChanged(t *testing.T)
 func TestTheEngineAsksAgainWhereTheGoCommandReadsOtherSettings(t *testing.T) {
 	engine := program(t)
 	h := newHost(t)
-	h.args = append(h.args, "-isolated")
 	h.write("shape/special.go", "//go:build special\n\npackage shape\n\nvar Loaded = make([]int, len(\"x\"))\n")
 	config := t.TempDir()
 	settings := filepath.Join(config, "with", "go", "env")
@@ -110,7 +112,7 @@ func TestAnEditDuringTheAnalysisIsSeenByTheNextRequest(t *testing.T) {
 	}
 	dir := t.TempDir()
 	h.write("edited.txt", strings.Replace(string(data), "return s.Side * s.Side", "return s.Side * s.Side * 1", 1))
-	script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = env ] && ! mkdir '%[1]s/first' 2>/dev/null && mkdir '%[1]s/second' 2>/dev/null; then cat '%[2]s' > '%[3]s'; fi\nexec '%[4]s' \"$@\"\n",
+	script := fmt.Sprintf("#!/bin/sh\nif [ \"$1 $2\" = 'env -json' ] && ! mkdir '%[1]s/first' 2>/dev/null && mkdir '%[1]s/second' 2>/dev/null; then cat '%[2]s' > '%[3]s'; fi\nexec '%[4]s' \"$@\"\n",
 		dir, filepath.Join(h.root, "edited.txt"), source, goes)
 	if err := os.WriteFile(filepath.Join(dir, "go"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -172,10 +174,8 @@ func TestTheVersionChangesWithWhatMakesARecord(t *testing.T) {
 		versions[v] = what
 	}
 	add("the plug-in")
-	for _, word := range []string{"-isolated", "-alone"} {
-		h.args = append(h.args, word)
-		add(word)
-	}
+	h.args = append(h.args, "-together")
+	add("-together")
 	h.args = slices.DeleteFunc(h.args, func(a string) bool { return a == "-watched" })
 	add("the same with no word of a watcher")
 	other := filepath.Join(t.TempDir(), "rewrite")
@@ -263,6 +263,7 @@ func TestTheNamesOfARepositoryRestOnWhatGitReads(t *testing.T) {
 // A process reads such a value once, and the marks and the looks of that are the first test's alone.
 func TestAValueThatIsMadeOnceCountsForEachTestThatIsGivenIt(t *testing.T) {
 	h := newHost(t)
+	h.args = append(h.args, "-together")
 	h.env = []string{"PROJECT_ROOT=" + h.root}
 	h.write("said.txt", "one")
 	h.write("once_test.go", "package project\n\nimport (\n\t\"testing\"\n\n\t\"example.com/project/once\"\n)\n\nfunc TestOnceFirst(t *testing.T) { t.Log(once.Said()) }\n\nfunc TestOnceSecond(t *testing.T) { t.Log(once.Said()) }\n")
@@ -284,4 +285,44 @@ func TestAValueThatIsMadeOnceCountsForEachTestThatIsGivenIt(t *testing.T) {
 	expect("no further edit", false)
 	h.write("said.txt", "two")
 	expect("an edit to the file that it is made from", true)
+}
+
+// Here Go's own test logger reports to the hook, also what the hook does itself. A file that the hook makes
+// is no look of a test, and the hook must not wait for a lock that it holds.
+func TestTheRecordersOwnFileIsInNoRecord(t *testing.T) {
+	h := newHost(t)
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "recorded.test")
+	t.Chdir(h.root)
+	if err := prepare([]string{"-rewrite", h.args[1], "-binary", binary, "-analysis", filepath.Join(dir, "analysis"), "."}); err != nil {
+		t.Fatal(err)
+	}
+	for name, given := range map[string]string{"absolute": filepath.Join(dir, "absolute"), "relative": "relative"} {
+		t.Run(name, func(t *testing.T) {
+			at := given
+			if name == "relative" {
+				at = filepath.Join(h.root, given)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, binary, "-test.run=^TestArea$", "-test.count=1")
+			cmd.Dir, cmd.Env = h.root, append(os.Environ(), "LEGION_RECORD_RAW="+given, "LEGION_RECORD_WHOLE=1")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("the recorded binary: %v\n%s", err, out)
+			}
+			processes, err := marks.ReadDir(at)
+			if err != nil || len(processes) != 1 || len(processes[0].Tests) != 3 {
+				t.Fatalf("the marks are %+v: %v", processes, err)
+			}
+			looks := processes[0].SharedSeen
+			for _, one := range processes[0].Tests {
+				looks = append(looks, one.Seen...)
+			}
+			for _, one := range looks {
+				if strings.HasPrefix(at+"/", strings.TrimSuffix(one[1], "/")+"/") || strings.HasPrefix(one[1], at+"/") {
+					t.Errorf("the record holds the hook's own look %q", one)
+				}
+			}
+		})
+	}
 }
