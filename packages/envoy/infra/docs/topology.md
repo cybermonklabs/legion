@@ -180,11 +180,9 @@ After the cut it refuses the missing stream and its declared consumers, naming h
 `off` holds nothing, makes no missing reserved stream and refuses it. Any other value is a usage
 error.
 
-The deny read judges each protected family a capture adds, the captures production does not
-hold (`notifications.envoy.mailbox.>`, the private wake capture, each `notifications.envoy.`
-family the table adds to `ENVOY_NOTIFICATIONS`, the old catch-up pair, `notifications.envoy.control.>`
-and both hold barriers), before `apply` makes a stream whose create captures one; a create that
-captures none, such as `ENVOY_CI_EVENTS` or a bucket, goes ahead whatever the inputs.
+The deny read judges each protected family an added capture reaches, before either a stream
+creation or a subject-widening update.
+A create or update that adds no protected capture goes ahead whatever the deny inputs.
 A family passes only where a row of the release's family table covers it, the auth service denies
 that row's capture, and no builder of the release and no static user of the hub that the row does
 not name a writer can publish on the family, compared as NATS subject wildcards; and the layout
@@ -198,8 +196,7 @@ A mapping of the user's own account adds nothing, since nats-server checks the a
 subject the mapping gives, and a token holding a placeholder (`$1`, `{{...}}`) widens its subject to
 every subject from that token on.
 A static user whose name `auth.conf` does not give is a writer of no row.
-The release's family table is empty until `natsgrant` exports its rows, so every protected family
-is refused until then.
+The family rows and issued grants come from the release's canonical `natsgrant` declarations.
 Under `ENVOY_TOPOLOGY_DENIED_FAMILIES=wait`, `apply` owes the stream to the auth service and exits 0;
 every other refusal owes it as a deny read and exits 1.
 
@@ -221,9 +218,7 @@ It returns each judged row's capture with each static user that can publish on i
 `static:<name>`, or `nkey:<public nkey>` where `auth.conf` gives no name, and an error naming each
 one the row does not name a writer; where no row is captured, it returns no row and no error.
 It refuses an empty table, no captured subject and an `auth.conf` it cannot read.
-`ReleasedFamilies` of the same package returns the rows of the release's own family table, the one
-the deny read judges with, to pass it as that table: no rows until `natsgrant` exports them, so the
-census refuses it until then.
+`ReleasedFamilies` of the same package returns the canonical rows used by the release's grants.
 
 `apply` and `deny-check` read their pod input from the environment, and a malformed value is a
 usage error:
@@ -235,9 +230,26 @@ usage error:
 | `ENVOY_TOPOLOGY_CUT_STATE` | `set` or `unset`; unset means the render predates the pod input |
 | `ENVOY_TOPOLOGY_REPORT` | `<namespace>/<name>` of the record's ConfigMap, or unset; `envoy-deny-proofs` is read in its namespace |
 | `ENVOY_TOPOLOGY_AUTH_GENERATIONS` | `<namespace>/<deployment>=<generation>`, comma-separated; read only with `ENVOY_TOPOLOGY_REPORT` |
-| `ENVOY_TOPOLOGY_DENIED_FAMILIES` | the families every ready auth-service pod denies, sorted, comma-separated, each once; empty for none; `wait` while the render cannot read them; unset where the render predates it |
-| `ENVOY_TOPOLOGY_AUTH_CONF` | `<namespace>/<name>` of the ConfigMap whose key `auth.conf` holds the hub's static users, read by name; unset refuses every protected family |
-| `ENVOY_TOPOLOGY_ACCOUNTS_BLOCK` | `none` where the render holds no accounts block, or the 64 lowercase hex digits of the applied block, which the key `layout` of `envoy-deny-proofs` must name; unset refuses every protected family |
+| `ENVOY_TOPOLOGY_DENIED_FAMILIES` | the families every ready auth-service pod denies, sorted, comma-separated, each once; empty for none; `wait` while the render cannot read them; `own-release` on Compose or AWS; unset where the render predates it |
+| `ENVOY_TOPOLOGY_AUTH_CONF` | `<namespace>/<name>` of the ConfigMap whose key `auth.conf` holds the hub's static users, read by name; exclusive with `ENVOY_TOPOLOGY_AUTH_CONF_FILE` |
+| `ENVOY_TOPOLOGY_SETUP` | `compose` or `aws`, required exactly with `ENVOY_TOPOLOGY_DENIED_FAMILIES=own-release` |
+| `ENVOY_TOPOLOGY_AUTH_CONF_FILE` | the final resolved hub configuration, required with `own-release`; no ConfigMap fallback |
+| `ENVOY_TOPOLOGY_ACCOUNTS_BLOCK` | `none` where the render holds no accounts block, or the 64 lowercase hex digits of the applied block, which the key `layout` of `envoy-deny-proofs` must name; unset refuses every protected family outside `own-release`, which ignores it |
+
+With `own-release`, the command derives the denied families from the release's canonical builders.
+It reads the final resolved file once for both static users and account layout, refusing any include or variable reference before parsing further.
+It compares the parsed accounts, users, exports, imports and mappings against the release's declared layout for that setup (`StepNone` today) and refuses any difference by path, while still judging each builder and static user.
+It refuses an unreadable file, an empty static-user census or a live clustered connection.
+Each redial checks the connected hub again.
+The clustered list and `wait` inputs keep their live ConfigMap evidence.
+
+Before `apply` adds a protected capture, old admitted grants must have expired.
+The interval is the canonical `natsgrant.UserLife` plus `contracts.ClockSkewBound`, measured once from the command's own start on every setup, including first install.
+There is no override.
+Elapsed admission time counts toward it.
+The command closes its connection before the remaining wait, then signs in again and rereads the live hub, captures, deny and configuration evidence, and grant probe before writing.
+A run that adds no protected capture does not wait.
+`deny-check` never waits or writes.
 
 The first rule that matches names the grant the run expects: the stand-up value, the grant of the
 cut state it passes (post-cut where `set`, pre-cut where `unset`); the cut state `unset` with no

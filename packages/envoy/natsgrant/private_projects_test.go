@@ -77,6 +77,7 @@ func TestNoStaticGrantReachesThePrivateProjectsBucket(t *testing.T) {
 		"JSRead()":                            everyStreamsInfo,
 		"Operator(held)":                      everyConsumersDelete,
 		"OperatorHeldIn(ENVOY_NOTIFICATIONS)": everyConsumersDelete,
+		"OperatorHeldIn(ENVOY_MAILBOXES)":     everyConsumersDelete,
 		"RoleStorage()": {
 			"$JS.API.STREAM.INFO.KV_envoy_private_projects collides with $JS.API.STREAM.INFO.KV_envoy_private_projects",
 			"$JS.API.STREAM.MSG.GET.KV_envoy_private_projects collides with $JS.API.STREAM.MSG.GET.KV_envoy_private_projects",

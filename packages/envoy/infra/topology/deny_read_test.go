@@ -4,9 +4,15 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"math"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/nats-io/nats-server/v2/conf"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
@@ -79,6 +85,7 @@ type readCase struct {
 	maps     configMapsInMemory
 	want     map[string][]string
 	waiting  bool
+	released []string
 }
 
 func passingEnv(change map[string]string) map[string]string {
@@ -111,6 +118,9 @@ func (c readCase) run(t *testing.T) judgment {
 	if err != nil {
 		t.Fatalf("%s: the pod input %v: %v", c.name, c.env, err)
 	}
+	if c.released != nil {
+		pod.denied.families = c.released
+	}
 	table := fixtureTable()
 	if c.table != nil {
 		table = *c.table
@@ -139,7 +149,7 @@ func sameVerdicts(got, want map[string][]string) bool {
 // the empty table included. Each case's break is the rule it names dropped from the read.
 func TestTheDenyReadPassesAFamilyOnlyByEachRule(t *testing.T) {
 	t.Parallel()
-	empty := releasedFamilies()
+	empty := familyTable{}
 	noBuilders := fixtureTable()
 	noBuilders.builders = nil
 	barrier := []string{"notifications.envoy.hold.barrier"}
@@ -245,15 +255,230 @@ func TestTheLayoutGateEnablesACaptureOnlyByItsRecord(t *testing.T) {
 	}
 }
 
-// The release's own family table, until natsgrant exports its rows, is empty, and the deny read
-// refuses every protected family under it, with every input passing. The break it catches is a
-// seam that falls back to passing a family it holds no row of.
-func TestTheReleasedFamilyTableFailsClosed(t *testing.T) {
+func ownReleaseEnv(file string, change map[string]string) map[string]string {
+	input := map[string]string{
+		"ENVOY_TOPOLOGY_SETUP":           "compose",
+		"ENVOY_TOPOLOGY_DENIED_FAMILIES": "own-release",
+		"ENVOY_TOPOLOGY_AUTH_CONF":       "<unset>",
+		"ENVOY_TOPOLOGY_AUTH_CONF_FILE":  file,
+		"ENVOY_TOPOLOGY_REPORT":          "<unset>",
+	}
+	maps.Copy(input, change)
+	return passingEnv(input)
+}
+
+var fixtureDenied = []string{"notifications.envoy.control.>", "notifications.envoy.hold.barrier", "notifications.envoy.kept.fence.>", "notifications.envoy.mailbox.>"}
+
+func TestOwnReleaseKeepsEachRuleOfTheDenyRead(t *testing.T) {
+	t.Parallel()
+	reaching := fixtureTable()
+	reaching.builders["Daemon"] = natsgrant.Permissions{Publish: []string{"notifications.envoy.>"}}
+	harmless := namedUser("edge-a", userA, `"notifications.agent.>"`)
+	barrier := []string{"notifications.envoy.hold.barrier"}
+	for _, c := range []struct {
+		readCase
+		user   string
+		change map[string]string
+	}{
+		{readCase: readCase{name: "a safe render on Compose", captures: barrier,
+			want: map[string][]string{"notifications.envoy.hold.barrier": nil}}, user: harmless},
+		{readCase: readCase{name: "a safe render on AWS", captures: barrier,
+			want: map[string][]string{"notifications.envoy.hold.barrier": nil}}, user: harmless, change: map[string]string{"ENVOY_TOPOLOGY_SETUP": "aws"}},
+		{readCase: readCase{name: "a render whose one static user can publish nothing", captures: barrier,
+			want: map[string][]string{"notifications.envoy.hold.barrier": nil}},
+			user: "    # edge-a\n    {\"nkey\": \"" + userA + "\", \"permissions\": {\"publish\": {\"deny\": [\">\"]}}}"},
+		{readCase: readCase{name: "a static user no writer of the family that can publish on it", captures: barrier,
+			want: map[string][]string{"notifications.envoy.hold.barrier": {"the static user edge-b, no writer of notifications.envoy.hold.barrier, can publish on it"}}},
+			user: namedUser("edge-b", userB, `">"`)},
+		{readCase: readCase{name: "a builder no writer of the family that can publish on it", captures: barrier, table: &reaching,
+			want: map[string][]string{"notifications.envoy.hold.barrier": {"the builder Daemon, no writer of notifications.envoy.hold.barrier, can publish on it"}}}, user: harmless},
+		{readCase: readCase{name: "a family no row covers", captures: []string{"notifications.envoy.agentinput.cut"},
+			want: map[string][]string{"notifications.envoy.agentinput.cut": {"no row of the release's family table covers it"}}}, user: harmless},
+		{readCase: readCase{name: "no accounts block input", captures: barrier,
+			want: map[string][]string{"notifications.envoy.hold.barrier": nil}},
+			user: harmless, change: map[string]string{"ENVOY_TOPOLOGY_ACCOUNTS_BLOCK": "<unset>"}},
+		{readCase: readCase{name: "an accounts block input beside a render with no accounts", captures: barrier,
+			want: map[string][]string{"notifications.envoy.hold.barrier": nil}},
+			user: harmless, change: map[string]string{"ENVOY_TOPOLOGY_ACCOUNTS_BLOCK": blockA}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			render := filepath.Join(t.TempDir(), "rendered.conf")
+			if err := os.WriteFile(render, []byte(authConfOf(c.user)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			c.env, c.released = ownReleaseEnv(render, c.change), fixtureDenied
+			if verdicts := verdictsOf(c.run(t)); !sameVerdicts(verdicts, c.want) {
+				t.Fatalf("the deny read judged %v, want %v", verdicts, c.want)
+			}
+		})
+	}
+}
+
+func TestOwnReleaseRefusesARenderItCannotJudge(t *testing.T) {
+	t.Parallel()
+	password := strconv.FormatUint(math.MaxUint64, 10)
+	quoted := "authorization {\n  users: [{user: edge-a, password: " + password + "}]\n}\n"
+	if _, err := conf.Parse(quoted); err == nil || !strings.Contains(err.Error(), password) {
+		t.Fatalf("control: nats-server's parser gives the error %v, want one that quotes the password", err)
+	}
+	holding := func(text string) func(string) error {
+		return func(path string) error { return os.WriteFile(path, []byte(text), 0o600) }
+	}
+	for _, c := range []struct {
+		name  string
+		write func(path string) error
+	}{
+		{"no file", func(string) error { return nil }},
+		{"a directory", func(path string) error { return os.Mkdir(path, 0o700) }},
+		{"an empty file", holding("")},
+		{"comments alone", holding("# envoy hub\n")},
+		{"no authorization", holding("port: 4222\n")},
+		{"an authorization with no static user", holding(authConfOf())},
+		{"a render cut short", holding("authorization {\n")},
+		{"a password the parser's error quotes", holding(quoted)},
+		{"an included file that holds an unsafe static user", func(path string) error {
+			included := "accounts {\n  CLIENTS {\n    users: [\n" + namedUser("edge-b", userB, `">"`) + "\n    ]\n  }\n}\n"
+			if err := os.WriteFile(filepath.Join(filepath.Dir(path), "included-static-users.conf"), []byte(included), 0o600); err != nil {
+				return err
+			}
+			return holding(authConfOf(namedUser("edge-a", userA, `"notifications.agent.>"`)) + "include \"included-static-users.conf\"\n")(path)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			render := filepath.Join(t.TempDir(), "rendered.conf")
+			if err := c.write(render); err != nil {
+				t.Fatal(err)
+			}
+			got := readCase{name: c.name, captures: []string{"notifications.envoy.hold.barrier"}, env: ownReleaseEnv(render, nil), released: fixtureDenied}.run(t)
+			reasons := strings.Join(verdictsOf(got)["notifications.envoy.hold.barrier"], "; ")
+			if !got.refused() || !strings.Contains(reasons, "ENVOY_TOPOLOGY_AUTH_CONF_FILE") {
+				t.Errorf("the deny read judged %q, want a refusal that names ENVOY_TOPOLOGY_AUTH_CONF_FILE", reasons)
+			}
+			if strings.Contains(reasons, password) {
+				t.Errorf("the refusal %q prints the password the render holds", reasons)
+			}
+		})
+	}
+}
+
+func TestOwnReleaseRefusesARenderThatIsNotWhole(t *testing.T) {
+	// Not parallel: t.Chdir and t.Setenv.
+	t.Chdir(t.TempDir())
+	t.Setenv("OWN_RELEASE_SUBJECTS", `">"`)
+	const family = "notifications.envoy.hold.barrier"
+	const users = `users: [{user: edge-b, permissions: {publish: ">"}}]`
+	for _, file := range [][2]string{
+		{"harmless.conf", "port: 4222\n"},
+		{"users.conf", users + "\n"},
+		{"accounts.conf", "accounts {CLIENTS {" + users + "}}\n"},
+	} {
+		if err := os.WriteFile(file[0], []byte(file[1]), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	harmless := authConfOf(namedUser("edge-a", userA, `"notifications.agent.>"`))
+	reached := []string{"the static user edge-b, no writer of " + family + ", can publish on it"}
+	for _, c := range []struct {
+		name, render string
+		resolved     []string
+	}{
+		{"an include of a static user that can publish on the family", harmless + "include \"accounts.conf\"\n", reached},
+		{"an include in the authorization block", "authorization {\n  include users.conf\n}\n", reached},
+		{"an include of no static user", harmless + "include \"harmless.conf\"\n", nil},
+		{"an include in a block a later key replaces", "accounts {\n  CLIENTS {\n    include users.conf\n  }\n}\naccounts {}\n" + harmless, nil},
+		{"an include in capitals, which nats-server lowers from U+0130 too", harmless + "\u0130NCLUDE \"accounts.conf\"\n", reached},
+		{"an include after the word in a comment and in a string", harmless + "# include\nserver_name: \"include \"\ninclude \"accounts.conf\"\n", reached},
+		{"an allow from the environment", authConfOf(namedUser("edge-b", userB, "$OWN_RELEASE_SUBJECTS")), reached},
+		{"a deny from the environment", authConfOf(`    {user: edge-b, permissions: {publish: {allow: ">", deny: $OWN_RELEASE_SUBJECTS}}}`), nil},
+		{"a variable the render defines", "REACH: \">\"\n" + authConfOf(namedUser("edge-b", userB, "$REACH")), reached},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			want := map[string][]string{family: c.resolved}
+			held := configMapsInMemory{"envoy/envoy-nats-config": {"auth.conf": c.render}}
+			if verdicts := verdictsOf(readCase{captures: []string{family}, env: passingEnv(nil), maps: held}.run(t)); !sameVerdicts(verdicts, want) {
+				t.Fatalf("control: the deny read of the ConfigMap judged %v, want %v", verdicts, want)
+			}
+			render := filepath.Join(t.TempDir(), "rendered.conf")
+			if err := os.WriteFile(render, []byte(c.render), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got := readCase{captures: []string{family}, env: ownReleaseEnv(render, nil), released: fixtureDenied}.run(t)
+			reasons := strings.Join(verdictsOf(got)[family], "; ")
+			if !got.refused() || !strings.Contains(reasons, "ENVOY_TOPOLOGY_AUTH_CONF_FILE") {
+				t.Errorf("the deny read judged %q, want a refusal that names ENVOY_TOPOLOGY_AUTH_CONF_FILE", reasons)
+			}
+		})
+	}
+}
+
+func TestOwnReleaseJudgesARenderThatSpellsIncludeOrADollarAsText(t *testing.T) {
+	t.Parallel()
+	const family = "notifications.envoy.hold.barrier"
+	harmless := authConfOf(namedUser("edge-a", userA, `"notifications.agent.>"`))
+	reached := func(user string) []string {
+		return []string{"the static user " + user + ", no writer of " + family + ", can publish on it"}
+	}
+	for _, c := range []struct {
+		name, render string
+		want         []string
+	}{
+		{"both in a comment", "# include \"absent.conf\"\n// include absent.conf for $ABSENT\n" + harmless, nil},
+		{"include as the comment that names a user", authConfOf(namedUser("include", userB, `">"`)), reached("include")},
+		{"include as a user's name in no quotes", authConfOf(`    {user: include , permissions: {publish: ">"}}`), reached("include")},
+		{"include as a line of a string", harmless + "server_name: \"hub\ninclude absent.conf\n\"\n", nil},
+		{"both in single quotes", harmless + "server_name: 'include absent.conf'\ncluster_name: '$ABSENT'\n", nil},
+		{"include as a key", harmless + "include: \"absent.conf\"\n\"include\" \"absent.conf\"\nnot-include \"absent.conf\"\n", nil},
+		{"include as a key of a map", harmless + "mqtt {\n  include: \"absent.conf\"\n  \"include\" \"absent.conf\"\n  not-include \"absent.conf\"\n}\n", nil},
+		{"a dollar that starts a subject in quotes", authConfOf(namedUser("edge-a", userA, `"$JS.API.>"`)), nil},
+		{"a dollar that starts a key", harmless + "accounts {\n  $G {\n    users: [\n" + namedUser("edge-b", userB, `">"`) + "\n    ]\n  }\n}\n", reached("edge-b")},
+		{"a dollar inside a value in no quotes", harmless + "server_name: hub$ABSENT\n", nil},
+		{"a bcrypt hash in no quotes", authConfOf(`    {user: edge-b, password: $2a$11$example, permissions: {publish: ">"}}`), reached("edge-b")},
+		{"a mapping's placeholder", harmless + "accounts {\n  CLIENTS {\n" +
+			`    imports: [{service: {account: JETSTREAM, subject: "jobs.hold"}, to: "harmless.hold"}]` + "\n" +
+			"    users: [\n" + namedUser("edge-c", userD, `"harmless.>"`) + "\n    ]\n  }\n  JETSTREAM {\n" +
+			`    exports: [{service: "jobs.*"}]` + "\n" +
+			`    mappings: {"jobs.*": "notifications.envoy.hold.$1"}` + "\n  }\n}\n", reached("edge-c")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			render := filepath.Join(t.TempDir(), "rendered.conf")
+			if err := os.WriteFile(render, []byte(c.render), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			read := &denyRead{pod: podInput{denied: deniedFamilies{ownRelease: true}, authConfFile: render}}
+			users, err := read.staticUsers(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, refused := users.Judge(staticcensus.Family{Capture: family}, family); !slices.Equal(refused, c.want) {
+				t.Fatalf("the static users are refused %q, want %q", refused, c.want)
+			}
+		})
+	}
+}
+
+func TestTheReleasedFamilyTableJudgesEachGatedFamily(t *testing.T) {
 	t.Parallel()
 	released := releasedFamilies()
-	got := readCase{captures: []string{"notifications.envoy.control.>", "notifications.envoy.mailbox.>"}, table: &released, env: passingEnv(nil), maps: harmlessUsers()}.run(t)
-	if !got.refused() || len(got.families) != 3 {
-		t.Fatalf("under the release's table the deny read judged %v, want each of the three families refused", verdictsOf(got))
+	denied := natsgrant.DeniedFamilies(natsgrant.ProtectedFamilies(), natsgrant.Builders())
+	slices.Sort(denied)
+	env := passingEnv(map[string]string{"ENVOY_TOPOLOGY_DENIED_FAMILIES": strings.Join(denied, ",")})
+	passed := map[string][]string{}
+	for _, family := range gatedFamilies {
+		passed[family] = nil
+	}
+	safe := readCase{captures: gatedFamilies, table: &released, env: env, maps: harmlessUsers()}.run(t)
+	if verdicts := verdictsOf(safe); !sameVerdicts(verdicts, passed) {
+		t.Errorf("under the release's table the deny read judged %v, want each gated family passed", verdicts)
+	}
+	verdicts := verdictsOf(readCase{captures: gatedFamilies, table: &released, env: env,
+		maps: configMapsInMemory{"envoy/envoy-nats-config": {"auth.conf": authConfOf(namedUser("edge-b", userB, `">"`))}}}.run(t))
+	for _, family := range gatedFamilies {
+		if !strings.Contains(strings.Join(verdicts[family], "; "), "the static user edge-b, no writer of ") {
+			t.Errorf("under the release's table the deny read judged %s %q, want the static user edge-b refused", family, verdicts[family])
+		}
 	}
 }
 

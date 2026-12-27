@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Gate stream creations and capture-widening updates on the protected families they add.
+  Compose and AWS topology commands read their release's canonical denies and whole final hub configuration (refusing includes and variable references) without a Kubernetes fallback, comparing the parsed accounts, users, exports, imports and mappings against the release's declared layout for the setup.
+  Before adding a protected capture, topology apply retires older grants with one bounded wait, closes its connection, and revalidates after signing in again.
+  Keep the full-bucket topology fixture's three file replicas off the shared memory filesystem.
+time: 2026-12-26T23:29:00Z
+custom:
+    Issue: INFRA-7052

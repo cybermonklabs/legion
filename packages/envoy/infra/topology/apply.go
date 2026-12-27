@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -23,16 +24,20 @@ type applyRun struct {
 	pod            podInput
 	configMap      func(configMapName) configMaps
 	families       familyTable
+	retirement     grantRetirement
+	redial         func(context.Context) (*nats.Conn, podInput, []topology.Store, error)
 }
 
 func (a applyRun) run(ctx context.Context, conn *nats.Conn, probed <-chan error) int {
-	shown, evidence, err := probe(ctx, conn, probed)
-	if err != nil {
+	defer func() { conn.Close() }()
+	if err := a.checkGrant(ctx, conn, probed); err != nil {
 		stderrf(a.stderr, "%s: exits without acting: %v\n", a.program, err)
 		return 1
 	}
-	if shown != a.pod.expect {
-		stderrf(a.stderr, "%s: exits without acting: the probe shows the %s (%s), and the pod input expects the %s\n", a.program, shown, evidence, a.pod.expect)
+	if _, err := applyWhileMomentary(ctx, a.clock, a.stderr, a.placementWait, func(ctx context.Context) ([]reconcile.Change, error) {
+		return nil, a.awaitCaptureRetirement(ctx, &conn, probed)
+	}); err != nil {
+		stderrf(a.stderr, "%s: exits without acting: %v\n", a.program, err)
 		return 1
 	}
 	var record *runRecord
@@ -58,10 +63,43 @@ func (a applyRun) run(ctx context.Context, conn *nats.Conn, probed <-chan error)
 			return 1
 		}
 	}
-	read := &denyRead{table: a.families, pod: a.pod, configMap: a.configMap}
-	options := reconcile.Options{Hold: a.pod.hold, BeforeCut: a.pod.expect == preCut, Admit: read.admit}
+	var read *denyRead
+	options := reconcile.Options{Hold: a.pod.hold, BeforeCut: a.pod.expect == preCut}
+	pending := false
+	options.Admit = func(ctx context.Context, stream string, captures []string) error {
+		if err := read.admit(ctx, stream, captures); err != nil {
+			return err
+		}
+		if len(gatedBy(captures)) == 0 {
+			return nil
+		}
+		until := a.retirement.deadline()
+		if a.clock.Now().Before(until) {
+			pending = true
+			return fmt.Errorf("old grants can remain connected until %s: %w", until.Format(time.RFC3339Nano), reconcile.ErrAdmissionWaits)
+		}
+		return nil
+	}
 	changes, err := applyWhileMomentary(ctx, a.clock, a.stderr, a.placementWait, func(ctx context.Context) ([]reconcile.Change, error) {
-		return reconcile.Apply(ctx, conn, a.stores, options)
+		var accumulated []reconcile.Change
+		for {
+			read = &denyRead{table: a.families, pod: a.pod, configMap: a.configMap}
+			pending = false
+			made, err := reconcile.Apply(ctx, conn, a.stores, options)
+			if !pending {
+				return append(accumulated, made...), err
+			}
+			if failed := outcomeOf(nil, err); len(failed.failure) > 0 {
+				return append(accumulated, made...), err
+			}
+			made = slices.DeleteFunc(made, func(change reconcile.Change) bool {
+				return change.Owed != "" || change.Held
+			})
+			accumulated = append(accumulated, made...)
+			if err := a.retireGrants(ctx, &conn, probed); err != nil {
+				return accumulated, err
+			}
+		}
 	})
 	var printErr error
 	for _, change := range changes {

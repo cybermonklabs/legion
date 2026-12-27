@@ -104,6 +104,13 @@ const MessageNotSentPrefix = "envoy: the message was not sent, and may be sent a
 // this window bounds, so the stream, the hosts and the dashboard read one number.
 const DeliveryDuplicateWindow = 259200000 * time.Millisecond
 
+// ClockSkewBound is the bound on the skew between an Envoy program's clock and each NATS server's
+// clock: fan-out and catch-up take a message as gone from a stream by its stored time only once it
+// is more than the stream's age and this bound older than their own clock reads. Generated from
+// CLOCK_SKEW_BOUND_MS in packages/contracts, whose doc comment states the rule, so neither program
+// can lower the bound alone.
+const ClockSkewBound = 300000 * time.Millisecond
+
 // IssueClaimUnresponsiveGrace is how long an issue claim is held for a holder the Envoy registry
 // calls unresponsive: a session that missed its heartbeats keeps the issue it is working until it
 // was last seen longer ago than this, and only then may another agent take or release the claim

@@ -38,6 +38,7 @@ go_library(
         "deny_render.go",
         "families.go",
         "input_error.go",
+        "layout_render.go",
         "listener_env.go",
         "machine_id.go",
         "nats_auth.go",

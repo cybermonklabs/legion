@@ -47,10 +47,6 @@ var (
 	receiverPath = flag.String("envoy-intake-receiver", "", "Bazel data path of envoy-intake-receiver")
 )
 
-// TestMain runs every test, and each envoy-infra it starts, under the pod input of a stack with no
-// callout before its cut, under the hold, the production default: apply expects the pre-cut grant
-// and makes ENVOY_NOTIFICATIONS, given a fixture max_msg_size (fixtureMsgSizeArgs), only past the
-// deny read, which the release's empty family table refuses.
 func TestMain(m *testing.M) {
 	for _, setting := range [][2]string{{"ENVOY_TOPOLOGY_CUT_STATE", "unset"}, {"ENVOY_TOPOLOGY_HOLD", "reserved"}} {
 		if err := os.Setenv(setting[0], setting[1]); err != nil {
@@ -809,44 +805,19 @@ func (got result) wantBesideOwed(t *testing.T, exit int, lines ...string) {
 	require.Positive(t, owed, "the table's unresolved row and held settings print as owed")
 }
 
-// notificationFamilies are the protected families a create of ENVOY_NOTIFICATIONS captures.
-var notificationFamilies = []string{
-	"private.*.notifications.legion.*.wake",
-	"notifications.envoy.agentinput.cut",
-	"notifications.envoy.context.>",
-	"notifications.envoy.retire.*",
-	"notifications.envoy.fanout.owner.>",
-	"notifications.envoy.authority.>",
-	"notifications.envoy.deadletter.*.*",
-	"notifications.envoy.deadletter.r.*.*",
-	"notifications.envoy.catchup.visibility",
-	"notifications.envoy.catchup.witness",
-	"notifications.envoy.hold.barrier",
-	"notifications.envoy.mark.owner.>",
-	"notifications.envoy.ownerwake.>",
-}
-
-func deniedReason() string {
-	refused := make([]string, len(notificationFamilies))
-	for i, family := range notificationFamilies {
-		refused[i] = family + ": the release's family table is empty, so it judges no family's writers"
-	}
-	return "the deny read refuses the captures of " + topology.Stream + ": " + strings.Join(refused, " | ")
-}
-
 // So that ENVOY_NOTIFICATIONS' first creation meets the deny read.
 func fixtureMsgSizeArgs() []string {
 	return []string{"--fixture-msg-size", topology.Stream + "=" + strconv.Itoa(1<<20)}
 }
 
-// The release's empty family table refuses the families ENVOY_NOTIFICATIONS' create captures, and
-// its row is the table's first, so its owed lines come before the others.
 func (got result) wantDenied(t *testing.T, lines ...string) {
 	t.Helper()
 	got.wantBesideOwed(t, 1, append([]string{"left consumer " + topology.ClickHouseNotificationsDurable + " on stream " + topology.Stream +
 		" unmade: its stream waits for its admission, and only the topology Job makes this consumer, once it makes the stream"}, lines...)...)
-	require.Contains(t, strings.Split(got.stdout, "\n"), "left stream "+topology.Stream+" unmade: "+deniedReason())
-	require.Contains(t, got.stderr, "envoy-infra topology apply: makes nothing of stream "+topology.Stream+": "+deniedReason()+"\n")
+	require.Contains(t, got.stdout, "left stream "+topology.Stream+" unmade: the deny read refuses")
+	require.Contains(t, got.stderr, "envoy-infra topology apply: makes nothing of stream "+topology.Stream+": the deny read refuses")
+	require.NotContains(t, got.stdout, "made stream "+topology.Stream+"\n")
+	require.NotContains(t, got.stdout, "made consumer "+topology.ClickHouseNotificationsDurable+" on stream "+topology.Stream+"\n")
 }
 
 func heldLines() []string {

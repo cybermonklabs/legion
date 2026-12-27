@@ -20,16 +20,10 @@ func fullBucketValue(n int) []byte {
 	return slices.Repeat([]byte{byte('a' + n%26)}, fullBucketValueBytes)
 }
 
-// The interest bucket as the provisioning makes it from its row (the operator's buckets create,
-// then the apply, which adopts it), at the row's own byte limit, refuses the put that would pass
-// that limit with nats-server's full-store answer (10077, maximum bytes exceeded), which a
-// program's bucket handle (bus.KeyValue) passes on, and keeps every key it took, each with its
-// value. Each stored record is larger than its value, so the limit holds fewer than limit ÷ value
-// size of them, and the put after that many must be refused. The break it catches is a row whose
-// bucket takes a put past its limit, which a row with no byte limit does.
+// Three file replicas of this bucket exceed the shared /dev/shm on test actions.
 func TestABucketTheProvisioningStepMadeRefusesAPutAtItsByteLimitAndKeepsEveryKey(t *testing.T) {
 	t.Parallel()
-	h := startHub(t)
+	h := hubOn(t, testnats.LargeFileStoreLimit.StartCluster(t, 3))
 	bucket := topology.InterestBucket
 	row := rowNamed(t, "KV_"+bucket)
 	h.applied(t, []topology.Store{row})

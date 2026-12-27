@@ -5,12 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/redact"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/staticcensus"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -38,6 +42,17 @@ var gatedFamilies = []string{
 	"notifications.envoy.control.>",
 }
 
+type setupLayout struct {
+	step         natslayout.Step
+	edgeMachines []string
+	users        []core.User
+}
+
+var setupLayouts = map[string]setupLayout{
+	setupCompose: {step: natslayout.StepNone},
+	setupAWS:     {step: natslayout.StepNone},
+}
+
 type familyTable struct {
 	families []staticcensus.Family
 	builders map[string]natsgrant.Permissions
@@ -57,7 +72,28 @@ func tableOf[F ~struct {
 var releasedBuilders map[string]natsgrant.Permissions
 
 func releasedFamilies() familyTable {
-	return tableOf(staticcensus.ReleasedFamilies(), releasedBuilders)
+	builders := releasedBuilders
+	if builders == nil {
+		builders = map[string]natsgrant.Permissions{}
+		for _, builder := range natsgrant.Builders() {
+			builders[builder.Name] = builder.Grant
+		}
+	}
+	return tableOf(staticcensus.ReleasedFamilies(), builders)
+}
+
+func (t familyTable) deniedNames() []string {
+	families := make([]natsgrant.ProtectedFamily, len(t.families))
+	for i, family := range t.families {
+		families[i] = natsgrant.ProtectedFamily(family)
+	}
+	builders := make([]natsgrant.Builder, 0, len(t.builders))
+	for name, grant := range t.builders {
+		builders = append(builders, natsgrant.Builder{Name: name, Grant: grant})
+	}
+	denied := natsgrant.DeniedFamilies(families, builders)
+	slices.Sort(denied)
+	return slices.Compact(denied)
 }
 
 type familyVerdict struct {
@@ -92,6 +128,7 @@ type denyRead struct {
 	usersRead bool
 	users     staticcensus.StaticUsers
 	usersErr  error
+	rendered  string
 
 	layoutRead bool
 	layoutErr  error
@@ -178,6 +215,9 @@ func (d *denyRead) staticUsers(ctx context.Context) (staticcensus.StaticUsers, e
 }
 
 func (d *denyRead) readStaticUsers(ctx context.Context) (staticcensus.StaticUsers, error) {
+	if d.pod.denied.ownRelease {
+		return d.readRenderedUsers()
+	}
 	if d.pod.authConf == nil {
 		return staticcensus.StaticUsers{}, errors.New(authConfEnv + " is unset, so the hub's static users are not read")
 	}
@@ -193,6 +233,23 @@ func (d *denyRead) readStaticUsers(ctx context.Context) (staticcensus.StaticUser
 	if err != nil {
 		return staticcensus.StaticUsers{}, fmt.Errorf("read the key %s of the ConfigMap %s: %w", authConfKey, d.pod.authConf, err)
 	}
+	return users, nil
+}
+
+func (d *denyRead) readRenderedUsers() (staticcensus.StaticUsers, error) {
+	text, err := os.ReadFile(d.pod.authConfFile)
+	if err != nil {
+		return staticcensus.StaticUsers{}, fmt.Errorf("read the hub's static users: %s names a file that could not be read: %w", authConfFileEnv, redact.File(err))
+	}
+	users, err := staticcensus.ReadSelfContainedStaticUsers(string(text))
+	if err != nil {
+		// The reader's error can quote a value of the file, which can be a credential.
+		return staticcensus.StaticUsers{}, errors.New("read the hub's static users: the file " + authConfFileEnv + " names is no whole hub configuration, which includes no other file and refers to no variable; the reader's error is withheld, since it can quote a credential")
+	}
+	if users.Empty() {
+		return staticcensus.StaticUsers{}, errors.New("read the hub's static users: the file " + authConfFileEnv + " names holds no static user, so it does not show who can publish on the hub")
+	}
+	d.rendered = string(text)
 	return users, nil
 }
 
@@ -213,6 +270,9 @@ func (d *denyRead) layout(ctx context.Context) error {
 }
 
 func (d *denyRead) readLayout(ctx context.Context) error {
+	if d.pod.denied.ownRelease {
+		return d.readRenderedLayout(ctx)
+	}
 	switch {
 	case d.pod.accountsBlock == accountsBlockNone:
 		return nil
@@ -232,6 +292,31 @@ func (d *denyRead) readLayout(ctx context.Context) error {
 		return fmt.Errorf("%sthe key %s of the ConfigMap %s is absent", layoutRefusal, denyProofsKey, proofs)
 	case applied != d.pod.accountsBlock:
 		return fmt.Errorf("%sthe key %s of the ConfigMap %s names the accounts block %s, not the applied %s", layoutRefusal, denyProofsKey, proofs, applied, d.pod.accountsBlock)
+	}
+	return nil
+}
+
+func (d *denyRead) readRenderedLayout(ctx context.Context) error {
+	// A text the users' reader refuses can include a file or refer to a variable, which every later
+	// parse would resolve.
+	if _, err := d.staticUsers(ctx); err != nil {
+		return errors.New(layoutRefusal + "the hub's static users are not read, so its accounts are not judged")
+	}
+	setup := setupLayouts[d.pod.setup]
+	inputs, err := natslayout.TopologyInputs(setup.edgeMachines)
+	if err != nil {
+		return fmt.Errorf("%s%w", layoutRefusal, err)
+	}
+	declared, err := natslayout.Declared(setup.step, inputs)
+	if err != nil {
+		return fmt.Errorf("%s%w", layoutRefusal, err)
+	}
+	difference, err := core.LayoutDifference(d.rendered, declared, setup.users)
+	switch {
+	case err != nil:
+		return fmt.Errorf("%sread the accounts of the file %s names: %w", layoutRefusal, authConfFileEnv, err)
+	case difference != "":
+		return fmt.Errorf("%sthe file %s names does not hold the account layout the release declares for %s: the first difference is at %s", layoutRefusal, authConfFileEnv, d.pod.setup, difference)
 	}
 	return nil
 }

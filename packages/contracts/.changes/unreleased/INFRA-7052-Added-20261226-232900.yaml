@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Export the canonical clock-skew allowance to Go as contracts.ClockSkewBound so topology grant retirement and stored-time readers use the same declaration.
+time: 2026-12-26T23:29:00Z
+custom:
+    Issue: INFRA-7052

@@ -114,6 +114,20 @@ func ReadStaticUsers(authConf string) (StaticUsers, error) {
 	return StaticUsers{users: users}, err
 }
 
+// ReadSelfContainedStaticUsers reads the static users as ReadStaticUsers does, of an auth.conf that is
+// whole and resolved: it refuses one that includes another file or refers to a variable, even one the
+// text defines, and reads no file and no value of the environment to tell. Its refusal of either
+// quotes nothing of the text.
+func ReadSelfContainedStaticUsers(authConf string) (StaticUsers, error) {
+	if err := selfContained(authConf); err != nil {
+		return StaticUsers{}, err
+	}
+	return ReadStaticUsers(authConf)
+}
+
+// Empty reports whether the configuration holds no static user.
+func (s StaticUsers) Empty() bool { return len(s.users) == 0 }
+
 // Judge returns each static user that can publish on subject, named as CapturePublishers names it,
 // and a refusal of each one that row's Writers do not name, a user whose name auth.conf does not
 // give always among them. StaticUserCensus judges each row it judges by it at the row's capture.

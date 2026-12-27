@@ -82,6 +82,56 @@ func TestTheRunExpectsTheGrantItsPodInputNames(t *testing.T) {
 	}
 }
 
+func TestThePodInputTakesOwnReleaseOnlyWithItsSetupAndRender(t *testing.T) {
+	t.Parallel()
+	const (
+		setup     = "ENVOY_TOPOLOGY_SETUP"
+		denied    = "ENVOY_TOPOLOGY_DENIED_FAMILIES"
+		file      = "ENVOY_TOPOLOGY_AUTH_CONF_FILE"
+		configMap = "ENVOY_TOPOLOGY_AUTH_CONF"
+		list      = "notifications.envoy.control.>,notifications.envoy.mailbox.>"
+		render    = "/srv/hub/rendered.conf"
+		held      = "envoy/envoy-nats-config"
+	)
+	for _, row := range []struct {
+		name    string
+		env     map[string]string
+		refused string
+	}{
+		{"own-release on Compose", map[string]string{setup: "compose", denied: "own-release", file: render}, ""},
+		{"own-release on AWS", map[string]string{setup: "aws", denied: "own-release", file: render}, ""},
+		{"a clustered list with an empty setup and file", map[string]string{setup: "", denied: list, file: "", configMap: held}, ""},
+		{"own-release with no setup", map[string]string{denied: "own-release", file: render}, setup},
+		{"own-release with an empty setup", map[string]string{setup: "", denied: "own-release", file: render}, setup},
+		{"own-release on another setup", map[string]string{setup: "gcp", denied: "own-release", file: render}, setup},
+		{"own-release on a setup in capitals", map[string]string{setup: "AWS", denied: "own-release", file: render}, setup},
+		{"another setup with a clustered list", map[string]string{setup: "gcp", denied: list, configMap: held}, setup},
+		{"a setup with no denied families", map[string]string{setup: "compose", file: render}, denied},
+		{"a setup with no denied family", map[string]string{setup: "compose", denied: "", file: render}, denied},
+		{"a setup with a list", map[string]string{setup: "aws", denied: list, configMap: held}, denied},
+		{"a setup with wait", map[string]string{setup: "aws", denied: "wait", configMap: held}, denied},
+		{"a setup with own-release inside a list", map[string]string{setup: "compose", denied: "notifications.envoy.control.>,own-release", file: render}, denied},
+		{"own-release with no file", map[string]string{setup: "compose", denied: "own-release"}, file},
+		{"own-release with an empty file", map[string]string{setup: "compose", denied: "own-release", file: ""}, file},
+		{"own-release with the ConfigMap in place of the file", map[string]string{setup: "aws", denied: "own-release", configMap: held}, file},
+		{"own-release with both the file and the ConfigMap", map[string]string{setup: "aws", denied: "own-release", file: render, configMap: held}, file},
+		{"a list with the file", map[string]string{denied: list, file: render}, file},
+		{"a list with both the file and the ConfigMap", map[string]string{denied: list, file: render, configMap: held}, file},
+		{"wait with the file", map[string]string{denied: "wait", file: render}, file},
+		{"the file alone", map[string]string{file: render}, file},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := command.ExpectedGrantOf(row.env)
+			if row.refused == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, row.refused)
+		})
+	}
+}
+
 var (
 	runIDForm   = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	digestForm  = regexp.MustCompile(`^[0-9a-f]{64}$`)

@@ -2,12 +2,15 @@ package staticcensus
 
 import (
 	"cmp"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"maps"
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/nats-io/nats-server/v2/conf"
 
@@ -107,6 +110,31 @@ func staticUsersOf(text string) ([]staticUser, error) {
 		}
 	}
 	return users, nil
+}
+
+// strings.ToLower, by which nats-server reads the key include, gives i for U+0130 too.
+var includeWord = regexp.MustCompile(`(?i)[i\x{130}]nclude`)
+
+// nats-server's parser has no option that turns off an include or a variable, so the parser itself
+// tells each from the same text in a string, a comment or a key. An include of an array is refused
+// before a file is opened, with another error than a key of the same length, and a variable with a
+// random name resolves to nothing. $2a$ starts a bcrypt hash, which the parser takes as it stands.
+func selfContained(text string) error {
+	probe := strings.NewReplacer("$2a$", "$2a$", "$", "$"+rand.Text()).Replace(text)
+	for _, at := range includeWord.FindAllStringIndex(probe, -1) {
+		if next, _ := utf8.DecodeRuneInString(probe[at[1]:]); !unicode.IsSpace(next) {
+			continue
+		}
+		_, directive := conf.Parse(probe[:at[0]] + "include [")
+		_, key := conf.Parse(probe[:at[0]] + "includX [")
+		if fmt.Sprint(directive) != fmt.Sprint(key) {
+			return errors.New("the configuration includes another file or refers to a variable")
+		}
+	}
+	if _, err := conf.Parse(probe); err != nil {
+		return errors.New("the configuration is malformed or refers to a variable")
+	}
+	return nil
 }
 
 type importPath struct{ from, on, into, onto string }

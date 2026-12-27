@@ -75,18 +75,6 @@ func readRecordOf(t *testing.T, record *command.FakeRecord) readRecord {
 	return read
 }
 
-// Under ENVOY_TOPOLOGY_HOLD unset or reserved, on a stack that has not cut, apply makes a reserved
-// row's missing stream only past the deny read: given the fixture max_msg_size of
-// ENVOY_NOTIFICATIONS, under the release's own family table, empty until natsgrant exports its
-// rows, it makes nothing of the stream, prints it and its declared consumer owed, makes every other
-// row, and exits 1, its record reading refused with the owed reasons deny read and topology job.
-// Once the operator has made the stream, as production holds it with no max_msg_size, the held
-// apply makes the declared consumer it lacks, sends nothing for the stream, owes its keyed lanes,
-// fast batches and max_msg_size, the last unresolved in its record, and refuses a raise it would
-// make without the hold, exiting 0. Under off it makes the raise. The breaks it catches are a
-// reserved stream made past a refused deny read or changed under the hold, a missing declared
-// consumer left unmade, an owed max_msg_size left out of the record, and a non-zero exit for the
-// hold's skip.
 func applyHoldsTheReservedRows(t *testing.T, h *commandHub) {
 	h.delete(t, topology.Stream)
 	t.Setenv("ENVOY_TOPOLOGY_REPORT", "envoy/envoy-topology-report")

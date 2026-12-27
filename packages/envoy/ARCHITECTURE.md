@@ -159,6 +159,11 @@ The three share one module, which pins their dependency versions, and one image;
   Custom static grants stay supported: a user passes with denies that cover what its allow admits.
   The proof of effective flow-control protection after an apply is the writer hold's, never the pre-apply reads' or their digest's.
 
+- The topology command and auth service share the canonical grant lifetime, and topology's retirement interval also reads the canonical server-clock skew allowance.
+  Before adding a protected capture, ordinary provisioning waits that interval from the command's start, first install included, closes its connection for the wait, then signs in and validates admission again.
+  No capture added means no wait; admission history and server restart times supply no shortcut.
+  Only `apply` waits; the read-only deny check does not.
+
 - `infra/aws-provider/` builds a corrected Pulumi AWS plugin from pinned upstream sources.
   `.github/workflows/release-envoy-infra.yaml` publishes its platform archives and corresponding source under a release tag of their own, with checksums and provenance.
   The consumer's explicit AWS provider selects that plugin's version and download URL; the component only inherits the provider and refuses any other version.
