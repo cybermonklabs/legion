@@ -295,7 +295,7 @@ A fact passes through one pipeline:
   An act that was not made releases it durably before work is sent or retired.
   It reaches no API, tool or state projection.
 
-- An update round's asks and its decision at the bound run on a scheduler of their own, which makes no runtime call that acts and waits for no claim's machine, and whose walk makes no read of the API server: a drift read that needs one takes the answer a read off the walk last gave for that same physical pod and slot, and a pod with none yet decides nothing until its first answer asks for a walk.
+- An update round's asks and its decision at the bound run on a scheduler of their own, which makes no runtime call that acts and waits for no claim's machine, and whose walk makes no read of the API server: a drift read that needs one takes the answer a read off the walk last gave for that same physical pod and slot, and a pod with none yet decides nothing until its first answer asks for a walk, as does a good answer that replaces a held failure.
   A controller request holds the scheduler's turn at most for its one bound, so no slow runtime call, API server, relaunch, request or sweep step delays an ask or a decision past its bound.
   The repository cache pass runs in a loop of its own beside the orphan sweep, since a round is not decided until its cache is ready and that pass can be what makes it ready.
   It takes a turn of its own for the project release, which waits for both, so an orphan step that holds the sweep's turn holds back no cache pass.

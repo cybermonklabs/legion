@@ -408,8 +408,8 @@ type storedReadsKey struct{}
 // reading from the last answer it holds and starts the next read off the caller's path where none
 // is in flight, so a held answer is refreshed for a later reading; where it holds no answer yet it
 // answers ErrReadPending until that first read has landed. landed, where it is not nil, is called
-// once such a first read lands, so the caller can read again then; a refresh of a held answer
-// calls nothing.
+// once such a first read lands, and once a good read replaces a held failure, so the caller can read
+// again then; any other refresh of a held answer calls nothing.
 func WithStoredReads(ctx context.Context, landed func()) context.Context {
 	if landed == nil {
 		landed = func() {}
@@ -418,7 +418,7 @@ func WithStoredReads(ctx context.Context, landed func()) context.Context {
 }
 
 // StoredReads is whether ctx is a reading WithStoredReads marked, and the call it asks for once a
-// pending read lands.
+// pending read lands or a held failure recovers.
 func StoredReads(ctx context.Context) (landed func(), stored bool) {
 	landed, stored = ctx.Value(storedReadsKey{}).(func())
 	return landed, stored

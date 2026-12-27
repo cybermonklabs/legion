@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  An update round is decided on time after the daemon fails to read a role's GitHub owner Secret,
+  the claims or the App that the check of the role's GitHub owners needs. The first good read
+  after a failure now asks for a walk at once, where the round used to wait for the walk after the
+  next one.
+time: 2026-12-27T15:00:00Z
+custom:
+    Issue: INFRA-8862

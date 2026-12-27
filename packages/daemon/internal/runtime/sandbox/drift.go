@@ -415,7 +415,7 @@ func (n *narrowedReads) take(slot narrowedSlot, now time.Time, lifetime context.
 			n.answers[slot] = got
 			delete(n.reading, slot)
 			n.mu.Unlock()
-			if !held {
+			if recovered := answer.err != nil && got.err == nil; !held || recovered {
 				landed()
 			}
 		}()

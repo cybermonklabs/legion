@@ -672,11 +672,18 @@ func TestTheWalkRefreshesEveryNarrowedSlotAfterASecretOutage(t *testing.T) {
 		!strings.Contains(err.Error(), "read the architect slot's Secret") || !strings.Contains(err.Error(), "etcdserver: request timed out") {
 		t.Fatalf("the walk's read once the API server recovered = %+v, %v; want the architect slot's held failure, the first slot's, and no partial drift", reasons, err)
 	}
-	testwait.Eventually(t, "the Secret reads the read once the API server recovered started to end", func() bool {
-		g.r.narrowed.mu.Lock()
-		defer g.r.narrowed.mu.Unlock()
-		return len(g.r.narrowed.reading) == 0
-	})
+	refreshed := func(what string) {
+		t.Helper()
+		testwait.Eventually(t, what, func() bool {
+			g.r.narrowed.mu.Lock()
+			defer g.r.narrowed.mu.Unlock()
+			return len(g.r.narrowed.reading) == 0
+		})
+	}
+	refreshed("the Secret reads the read once the API server recovered started to end")
+	for range roles {
+		testwait.Receive(t, "each slot's first good Secret read after its held failure to call the walk back", landed)
+	}
 	mu.Lock()
 	for _, role := range roles {
 		if recovered[role] != 1 {
@@ -692,9 +699,25 @@ func TestTheWalkRefreshesEveryNarrowedSlotAfterASecretOutage(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("the walk's read after every slot's refresh ended = %+v, want the synchronous read's %+v", got, want)
 	}
+	refreshed("the refreshes of the good answers to end")
 	select {
 	case <-landed:
-		t.Fatal("a refresh of a held answer called the walk back: only a slot's first answer asks for another walk")
+		t.Fatal("a refresh of a good answer called the walk back: only a slot's first answer, and a good one that replaces a failure, ask for another walk")
+	default:
+	}
+
+	outage.Store(true)
+	if _, err := walkDrift(t, g, reading, loc.Sandbox.PodUID, roles...); err != nil {
+		t.Fatalf("the walk's read as the second outage began: %v; want the held good answers", err)
+	}
+	refreshed("the failed refreshes of the second outage to end")
+	if _, err := walkDrift(t, g, reading, loc.Sandbox.PodUID, roles...); err == nil || errors.Is(err, runtime.ErrReadPending) {
+		t.Fatalf("the walk's read in the second outage = %v, want the held failure", err)
+	}
+	refreshed("the second failed refreshes to end")
+	select {
+	case <-landed:
+		t.Fatal("a failed refresh called the walk back: an outage would then walk without a pause")
 	default:
 	}
 }
