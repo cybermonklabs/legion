@@ -25,16 +25,21 @@
 //
 // The outbox's reply path (bus.ReplyPath) is the outbox's own NATS connection and its subscription
 // under the outbox's inbox, which Dispatch's grant for ENVOY_MACHINE_ID must hold, or under _INBOX.
-// where that setting is unset. Its last settled
-// outcome decides readiness: a subscription the server confirmed is ready and one the server
-// refused is not; before any outcome has settled, a subscription sent and not yet confirmed is not
-// ready, and one not yet sent, as while NATS is down, is. While the refusal is the last settled
-// outcome, the response is 503 with ok false and outbox_inbox_refused naming the server's refusal,
-// and the outbox sends nothing. Once the server serves its routes, GET /readyz, with or without
-// DISPATCH_MIGRATE_STEP, answers 503 naming outbox_inbox, beside any other part it finds missing,
-// whenever the reply path is not ready. Both read the reply path's last settled outcome directly,
-// under the reply path's own lock and with no cache, so neither waits on NATS. A lost, reconnecting
-// or closed NATS connection settles nothing: it changes neither status.
+// where that setting is unset. Once the server has confirmed that subscription, the reply path is
+// ready for the life of the process, whatever the subscription does later: a grant withdrawn from
+// running processes reaches them all at once and stops their outboxes, and probes that followed it
+// would take the web app down with them. Until then a refused subscription is not ready, also after
+// its connection ends, one sent and not yet confirmed is not ready, and one not yet sent, as while
+// NATS is down, is. A process refused before its first confirmation answers 503 with ok false.
+//
+// While a refusal is the last settled outcome, outbox_inbox_refused names it and the outbox sends
+// nothing, whatever the status. Dispatch writes one line at ERROR for the first refusal after each
+// connect, "dispatch outbox: the server refused the outbox's inbox".
+//
+// Once the server serves its routes, GET /readyz, with or without DISPATCH_MIGRATE_STEP, answers 503
+// naming outbox_inbox, beside any other part it finds missing, whenever the reply path is not ready.
+// Both read the reply path's state directly, under the reply path's own lock and with no cache, so
+// neither waits on NATS. A lost, reconnecting or closed NATS connection changes neither status.
 //
 // Use /livez for liveness. A liveness probe on /healthz would restart processes during a database
 // outage or while the grant lacks the outbox's inbox.

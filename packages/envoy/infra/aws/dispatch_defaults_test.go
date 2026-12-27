@@ -356,7 +356,7 @@ func TestDispatchStartServiceFalseHoldsBackTheService(t *testing.T) {
 	require.Contains(t, held, "dispatch-internal-cloudmap")
 }
 
-// /healthz answers 503 while the NATS server refuses the outbox's inbox, so a release whose grant
+// /healthz answers 503 while the NATS server refuses a new task the outbox's inbox, so a release whose grant
 // lacks Dispatch's reply-prefix row is held back where ECS keeps the earlier task: behind a load
 // balancer the target group reads /healthz and the service keeps ECS's rolling defaults, so the
 // earlier task serves until a new one passes. A tailnet service has no target group and rolls one

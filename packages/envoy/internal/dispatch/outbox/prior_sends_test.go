@@ -341,7 +341,8 @@ func TestAnEventWhoseRecordFailedGoesAloneAtTheNextScan(t *testing.T) {
 
 func TestAnEventWhoseSinglePublishWentUnansweredGoesAlone(t *testing.T) {
 	t.Parallel()
-	scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(laneAckWait(300*time.Millisecond)))
+	acknowledgements := clocktest.New(time.Now())
+	scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(acknowledgements))
 	held := scene.proxy.WithholdPublishAck(bus.Stream, 1)
 	defer held.Drop()
 	if end := scene.outbox.readPriorSends(t.Context()); end != "" {
@@ -353,6 +354,7 @@ func TestAnEventWhoseSinglePublishWentUnansweredGoesAlone(t *testing.T) {
 	}
 	run := scene.scan(t)
 	testwait.Receive(t, "the single publish stored with its answer withheld", held.Held())
+	expireAcknowledgement(t, acknowledgements, "the single publish's acknowledgement wait")
 	run.await(t)
 	if row := readRefusedRow(t, scene.database, first[0].ID); row.publishedAt != nil || row.attempts != 1 {
 		t.Fatalf("the unanswered event has %+v, want it backed off once", row)
@@ -369,7 +371,8 @@ func TestAnEventWhoseSinglePublishWentUnansweredGoesAlone(t *testing.T) {
 
 func TestEventsHeldBehindAFailedSendGoAsOneBatchAtTheNextPass(t *testing.T) {
 	t.Parallel()
-	scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(laneAckWait(300*time.Millisecond)))
+	acknowledgements := clocktest.New(time.Now())
+	scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(acknowledgements))
 	first := scene.append(t, 1, 0, 0, 0)
 	if end := scene.outbox.readPriorSends(t.Context()); end != "" {
 		t.Fatalf("the read of the events before the take ended %q", end)
@@ -379,6 +382,7 @@ func TestEventsHeldBehindAFailedSendGoAsOneBatchAtTheNextPass(t *testing.T) {
 	defer lost.Drop()
 	run := scene.scan(t)
 	testwait.Receive(t, "the first event's single publish lost on the way", lost.Held())
+	expireAcknowledgement(t, acknowledgements, "the lost publish's acknowledgement wait")
 	run.await(t)
 	if calls, singles := scene.publisher.snapshot(); len(calls) != 0 || len(singles) != 1 {
 		t.Fatalf("the pass whose first send was lost made %d batches and %d single publishes, want that one publish alone", len(calls), len(singles))
@@ -394,7 +398,7 @@ func TestEventsHeldBehindAFailedSendGoAsOneBatchAtTheNextPass(t *testing.T) {
 
 func TestEventsBehindABatchsLostFirstMessageGoAsOneBatchAtTheNextPass(t *testing.T) {
 	t.Parallel()
-	scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(laneAckWait(300*time.Millisecond)))
+	scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
 	scene.scan(t).await(t)
 	written := scene.append(t, 20, 0, 0, 0)
 	lost := scene.proxy.Withhold(laneSubjects()[0], "lane-event-001-only")
@@ -510,7 +514,7 @@ func (s *laneScene) successorOffTheProxy(t *testing.T) (*laneScene, *duty.Hold) 
 
 func TestABatchAnsweredAfterATakeOverMarksNothing(t *testing.T) {
 	t.Parallel()
-	scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(laneAckWait(5*time.Minute)))
+	scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
 	allow := scene.refuseMarks(t)
 	held := scene.proxy.Withhold(laneSubjects()[1], "lane-event-005-only")
 	defer held.Drop()
@@ -550,12 +554,13 @@ func TestABatchAnsweredAfterATakeOverMarksNothing(t *testing.T) {
 		t.Fatalf("the first holder's scan ended %+v, want it fenced by its record", late.end)
 	}
 	scene.requireUnmarked(t, written)
+	again := next.mark()
 	if end := next.outbox.scan(t.Context(), hold); end != (scanEnd{}) {
 		t.Fatalf("the successor's next scan ended %+v", end)
 	}
-	calls, singles := next.publisher.snapshot()
-	if len(calls) != 0 || len(singles) != 2*len(laneSubjects())*len(written) {
-		t.Fatalf("the successor made %d batches and %d single publishes, want each of the %d events alone on each subject twice", len(calls), len(singles), len(written))
+	next.requireSentAlone(t, again, written)
+	if calls, _ := next.publisher.snapshot(); len(calls) != 0 {
+		t.Fatalf("the successor made %d batches, want none", len(calls))
 	}
 	scene.assertStored(t, written, "")
 	scene.assertPublishedWithoutAttempts(t, written)

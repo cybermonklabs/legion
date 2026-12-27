@@ -283,7 +283,7 @@ passes. Dispatch serves while NATS is down or refuses its credential, so a
 rolled back instead, as it was when Dispatch exited at boot without NATS. A
 NATS outage fails the check for the previous image too, so its rollback then
 reports that it did not become healthy. `/healthz` answers `503` while the
-NATS server refuses the outbox's inbox, which Dispatch's grant for
+NATS server refuses a new Dispatch the outbox's inbox, which Dispatch's grant for
 `DISPATCH_MACHINE_ID` must hold, so a deployment whose outbox would send nothing
 fails the check. The deployer then stops it and restores the previous image,
 unless the failed image changed the applied migrations (below). So grant the row
@@ -713,7 +713,7 @@ When NATS is enabled, provision `ENVOY_NOTIFICATIONS` on the bus before starting
 A shared Envoy listener creates it.
 If NATS confirms the stream is missing, Dispatch exits before serving.
 If NATS is unreachable or the stream read fails, Dispatch starts and checks again in the background.
-The service's health check reads `/healthz`, which answers `503` while Postgres does not answer or the NATS server refuses the outbox's inbox, so `docker compose ps` shows Dispatch unhealthy then.
+The service's health check reads `/healthz`, which answers `503` while Postgres does not answer or the NATS server has refused the outbox's inbox since Dispatch started, so `docker compose ps` shows Dispatch unhealthy then.
 Docker restarts a container only when it exits, never for a failed health check, and no service here waits on Dispatch's health; the auto-deployer reads `/healthz` itself and stops a release that fails it ([Auto-deployer](#auto-deployer)).
 
 See the [Dispatch configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) for server settings.

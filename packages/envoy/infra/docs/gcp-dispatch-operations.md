@@ -169,9 +169,11 @@ still stop Pulumi in the middle of another operation and leave the stack's lock 
 
 With `migrateStep` off, the app readiness probe is `curl -fsS` of `/healthz` every 10 seconds,
 with three failures allowed. With the step on, the app uses `/readyz` as described above.
-Both answer `503` while the NATS server refuses the outbox's inbox (`outbox_inbox_refused` on
-`/healthz`, `"missing":["outbox_inbox"]` on `/readyz`): Dispatch's NATS grant lacks its
-reply-prefix row, and that process sends nothing.
+Both answer `503` while the NATS server refuses the outbox's inbox to a pod it has never confirmed
+(`outbox_inbox_refused` on `/healthz`, `"missing":["outbox_inbox"]` on `/readyz`): Dispatch's NATS
+grant lacks its reply-prefix row, and that process sends nothing. A row lost later stops the outbox
+of each running pod and leaves both at `200`, with one line at `ERROR`, `dispatch outbox: the server
+refused the outbox's inbox`.
 So a roll above one replica (`RollingUpdate`, `maxUnavailable: 0`) keeps the earlier pods serving
 while a new pod is refused, and the apply fails at its wait.
 At one replica, or with `replaceUnderHold: true`, the app is `Recreate`: the earlier pod is gone

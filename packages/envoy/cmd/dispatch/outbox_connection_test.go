@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -282,8 +284,9 @@ func (c outboxConnection) Keep(_ context.Context, nc *natsgo.Conn) {
 // Dispatch fails closed when the server refuses its outbox's inbox. On a server that enforces a
 // Dispatch grant without its reply prefix, the reply path's subscription on the inbox is refused:
 // /readyz, in the migrate step's mode, is not ready and names outbox_inbox, /healthz answers 503
-// naming the refusal, the outbox takes no hold and sends nothing while the reply path probes the
-// inbox again, and every event stays unsent. Once the grant holds the row, the reply path is
+// naming the refusal, both also while the refused connection is lost, the outbox takes no hold and
+// sends nothing while the reply path probes the inbox again, and every event stays unsent. Once the
+// grant holds the row, the reply path is
 // confirmed, /readyz and /healthz answer 200, and the events committed meanwhile reach the stream
 // once, in order. A reply path whose machine id is not the grant's is refused the same way and
 // stays refused. /readyz and /healthz answer from the reply path's status, so both answer while a
@@ -331,11 +334,16 @@ func TestTheOutboxSendsNothingWhileItsInboxIsRefused(t *testing.T) {
 	})
 
 	server, seed, regrant := outboxInboxServer(t, machine, false)
+	proxy := testnats.StartProxy(t, server.URL())
 	probes, counted := countedProbes(bus.ReplyPathHooks{})
-	path := dialOutboxAs(t, server.URL(), seed, machine, counted)
+	path := dialOutboxAs(t, proxy.URL(), seed, machine, counted)
 	inbox := natsgrant.DispatchOutboxInbox(machine)
 	database, broker := storetest.Open(t), events.NewBroker()
 	requireOutboxRefused(t, database, path, inbox)
+	proxy.Cut()
+	awaitReplyPath(t, path, "the refused connection lost", func(status bus.ReplyPathStatus, _ bool) bool { return !status.Up })
+	requireOutboxRefused(t, database, path, inbox)
+	proxy.Restore()
 
 	seedIssues(t, database,
 		`insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`,
@@ -421,6 +429,87 @@ func TestALostOutboxConnectionLeavesDispatchReady(t *testing.T) {
 	testwait.Until(t, "every event sent", func() (int, bool) { left := unsentEvents(t, database); return left, left == 0 })
 	requireStoredOnceInOrder(t, server.AdminURL, "T-1", written)
 	requireOutboxReady(t, database, path, "once the new life is confirmed")
+}
+
+// A grant withdrawn from a running Dispatch stops its outbox alone. Once the reply path has been
+// confirmed, a refusal in the connection's same life or in the life after a reconnect leaves /healthz
+// and /readyz at 200, so the web app stays in service; /healthz names the refusal, one ERROR line
+// names it for the operator however often the reply path probes the refused inbox, and nothing is
+// sent. Once the row is given back, the events committed meanwhile reach the stream once, in order.
+func TestAGrantWithdrawnFromARunningDispatchStopsItsOutboxAlone(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, machine string
+		withdraw      func(t *testing.T, proxy *testnats.Proxy, path *bus.ReplyPath, regrant func(withRow bool))
+	}{
+		{"the connection kept", "outbox-withdrawn-kept", func(_ *testing.T, _ *testnats.Proxy, _ *bus.ReplyPath, regrant func(withRow bool)) {
+			regrant(false)
+		}},
+		{"a reconnect", "outbox-withdrawn-reconnect", func(t *testing.T, proxy *testnats.Proxy, path *bus.ReplyPath, regrant func(withRow bool)) {
+			t.Helper()
+			proxy.Cut()
+			awaitReplyPath(t, path, "the reply path's connection lost", func(status bus.ReplyPathStatus, _ bool) bool { return !status.Up })
+			regrant(false)
+			proxy.Restore()
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			server, seed, regrant := outboxInboxServer(t, row.machine, true)
+			proxy := testnats.StartProxy(t, server.URL())
+			var lines logtest.Buffer
+			probes, counted := countedProbes(bus.ReplyPathHooks{})
+			path := dialOutboxAs(t, proxy.URL(), seed, row.machine, counted, bus.WithLogger(slog.New(slog.NewTextHandler(&lines, nil))))
+			database, broker := storetest.Open(t), events.NewBroker()
+			seedIssues(t, database,
+				`insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`,
+				`insert into issues (key, project_key, number, title, created_by, rank) values ('T-1', 'TT', 1, 'Test issue', '{"kind":"user","id":"alice"}', 'U')`,
+			)
+			awaitReplyPath(t, path, "the reply path confirmed", confirmedAndOpen)
+			runOutboxOn(t, path, sharedClientAs(t, server.URL(), seed), database, broker, 200)
+			before := laneEvents("T-1", "before", 5)
+			appendEvents(t, database, broker, before)
+			testwait.Until(t, "every event sent before the withdrawal", func() (int, bool) { left := unsentEvents(t, database); return left, left == 0 })
+
+			row.withdraw(t, proxy, path, regrant)
+			awaitReplyPath(t, path, "the reply path refused", func(status bus.ReplyPathStatus, fence bool) bool {
+				return status.State == bus.ReplyRefused && !fence
+			})
+			meanwhile := laneEvents("T-1", "meanwhile", 5)
+			appendEvents(t, database, broker, meanwhile)
+			probes.await(t, 2, "the reply path probing its refused inbox while the outbox runs")
+			inbox := natsgrant.DispatchOutboxInbox(row.machine)
+			code, health := healthOf(t, database, path)
+			if refused, _ := health["outbox_inbox_refused"].(string); code != http.StatusOK || health["ok"] != true || health["outbox_inbox"] != "refused" || !strings.Contains(refused, inbox) {
+				t.Errorf("/healthz of a running Dispatch whose grant was withdrawn = %d %v, want 200 with ok true, outbox_inbox refused and outbox_inbox_refused naming %s", code, health, inbox)
+			}
+			if code, body := readyzOf(t, database, path); code != http.StatusOK || !body.Ready {
+				t.Errorf("/readyz of a running Dispatch whose grant was withdrawn = %d %+v, want 200 ready", code, body)
+			}
+			requireStoredOnceInOrder(t, server.AdminURL, "T-1", before)
+			if left := unsentEvents(t, database); left != len(meanwhile) {
+				t.Errorf("%d events are unsent while the inbox is refused, want all %d committed since", left, len(meanwhile))
+			}
+
+			regrant(true)
+			awaitReplyPath(t, path, "the reply path confirmed under the row given back", confirmedAndOpen)
+			testwait.Until(t, "every event sent", func() (int, bool) { left := unsentEvents(t, database); return left, left == 0 })
+			requireStoredOnceInOrder(t, server.AdminURL, "T-1", append(before, meanwhile...))
+			requireOutboxReady(t, database, path, "once the row is given back")
+			testwait.Until(t, "the line of the refusal", func() (string, bool) {
+				written := lines.String()
+				return written, strings.Contains(written, `msg="dispatch outbox: the server refused the outbox's inbox"`)
+			})
+			for line := range strings.Lines(lines.String()) {
+				if strings.Contains(line, "refused the outbox's inbox") && !(strings.Contains(line, "level=ERROR") && strings.Contains(line, " inbox="+inbox) && strings.Contains(line, "reason=")) {
+					t.Errorf("the line of the refusal is %q, want it at ERROR with the inbox and the reason", line)
+				}
+			}
+			if written := strings.Count(lines.String(), "refused the outbox's inbox"); written != 1 {
+				t.Errorf("%d lines name the one refusal, want 1:\n%s", written, lines.String())
+			}
+		})
+	}
 }
 
 // A starting Dispatch whose inbox the server refuses never answers ready, even while the refusal's

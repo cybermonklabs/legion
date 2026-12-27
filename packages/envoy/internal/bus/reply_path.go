@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,21 +46,22 @@ func (RefusedOutcome) replyOutcome() {}
 
 // ReplyPathStatus is the reply path's state as the probes read it.
 type ReplyPathStatus struct {
-	Up      bool           // a life of the current connection has begun and not ended (health's outbox_nats)
-	State   ReplyPathState // the current life's
-	Settled ReplyOutcome   // the last settled outcome across lives and connections
+	Up            bool           // a life of the current connection has begun and not ended (health's outbox_nats)
+	State         ReplyPathState // the current life's
+	Settled       ReplyOutcome   // the last settled outcome across lives and connections
+	EverConfirmed bool           // some life was confirmed; it stays true for the process's life
 }
 
-// Ready is the gating probes' answer: ConfirmedOutcome is ready and RefusedOutcome is not; with
-// nothing settled, ReplyPending is not ready and every other state is.
+// Ready is the gating probes' answer. Once a life was confirmed it is ready for good: a grant
+// withdrawn later stops the outbox alone, and probes that followed it would take every replica out
+// of service at once. Until then a refusal is not ready, which holds a release back whose grant
+// lacks the inbox, and with nothing settled ReplyPending is not ready and every other state is.
 func (s ReplyPathStatus) Ready() bool {
-	switch s.Settled.(type) {
-	case ConfirmedOutcome:
+	if s.EverConfirmed {
 		return true
-	case RefusedOutcome:
-		return false
 	}
-	return s.State != ReplyPending
+	_, refused := s.Settled.(RefusedOutcome)
+	return !refused && s.State != ReplyPending
 }
 
 // ReplyPathHooks are test hooks, given to DialReplyPath through WithReplyPathHooks. Production
@@ -110,6 +112,7 @@ type ReplyPath struct {
 	conn       replyConn
 	inbox      string
 	clk        clock.Clock
+	lines      *callbackLines
 	hooks      ReplyPathHooks
 	observer   *connectionObserver
 	ctx        context.Context
@@ -178,7 +181,7 @@ func DialReplyPath(urls []string, inbox string, observe func(time.Duration), opt
 		return nil, fmt.Errorf("bus: the reply path's inbox %q holds a rune the server quotes in a refusal, which nats.go would not match to the probe", inbox)
 	}
 	settings := parseConnectOptions(opts)
-	rp := openReplyPath(inbox, settings.clock, settings.replyPathHooks)
+	rp := openReplyPath(inbox, settings.clock, settings.logger, settings.replyPathHooks)
 	settings.inboxPrefix = inbox
 	settings.permissionErrOnSubscribe = true
 	settings.observer = rp.observer
@@ -206,17 +209,18 @@ func QuotedAsItIs(subject string) bool {
 	return quoted[1:len(quoted)-1] == subject
 }
 
-func newReplyPath(conn replyConn, inbox string, clk clock.Clock) *ReplyPath {
-	rp := openReplyPath(inbox, clk, ReplyPathHooks{})
+func newReplyPath(conn replyConn, inbox string, clk clock.Clock, logger *slog.Logger) *ReplyPath {
+	rp := openReplyPath(inbox, clk, logger, ReplyPathHooks{})
 	rp.start(conn)
 	return rp
 }
 
-func openReplyPath(inbox string, clk clock.Clock, hooks ReplyPathHooks) *ReplyPath {
+func openReplyPath(inbox string, clk clock.Clock, logger *slog.Logger, hooks ReplyPathHooks) *ReplyPath {
 	ctx, cancel := context.WithCancel(context.Background())
 	rp := &ReplyPath{
 		inbox:   inbox,
 		clk:     clk,
+		lines:   newCallbackLines(logger, "dispatch-outbox"),
 		hooks:   hooks,
 		ctx:     ctx,
 		cancel:  cancel,
@@ -314,7 +318,7 @@ func (rp *ReplyPath) refused(nc *nats.Conn, subject, reason string) {
 		return
 	}
 	rp.mu.Lock()
-	ev := replyEvent{kind: refusalCalled, conn: nc, life: rp.rec.life, reason: reason}
+	ev := replyEvent{kind: refusalCalled, conn: nc, life: rp.rec.life, subject: subject, reason: reason}
 	if rp.holding {
 		rp.held = append(rp.held, ev)
 		rp.mu.Unlock()
@@ -349,13 +353,22 @@ func (rp *ReplyPath) handle(ev replyEvent) {
 	rp.wakeFor(work)
 }
 
+// inboxRefusedLine is the line of a life's first refusal. The probe of a refused life, sent again every
+// outboxInboxCheckEvery, writes no other. A deployment's alert matches these words
+// (docs/site/src/content/docs/dispatch/running-dispatch.md).
+const inboxRefusedLine = "dispatch outbox: the server refused the outbox's inbox"
+
 func (rp *ReplyPath) applyLocked(ev replyEvent) replyWork {
 	before := rp.rec.status()
 	var work replyWork
 	rp.rec, work = rp.rec.apply(ev)
-	if rp.rec.status() != before {
+	after := rp.rec.status()
+	if after != before {
 		close(rp.changed)
 		rp.changed = make(chan struct{})
+	}
+	if after.State == ReplyRefused && before.State != ReplyRefused {
+		rp.lines.hand(slog.LevelError, inboxRefusedLine, slog.String("inbox", ev.subject), slog.String("reason", ev.reason))
 	}
 	return work
 }
@@ -415,7 +428,8 @@ func (rp *ReplyPath) probe(job replyJob) {
 	if starts := rp.hooks.ConfirmationStarts; starts != nil {
 		starts()
 	}
-	sub, err := job.pin.SubscribeSync(rp.inbox + ".>")
+	whole := rp.inbox + ".>"
+	sub, err := job.pin.SubscribeSync(whole)
 	if err != nil {
 		return
 	}
@@ -425,7 +439,7 @@ func (rp *ReplyPath) probe(job replyJob) {
 	_ = sub.Unsubscribe()
 	outcome, reason := probeAnswer(flushed, read)
 	job.pin.Settle()
-	rp.handle(replyEvent{kind: answered, life: job.life, seq: job.seq, held: lifeCurrent(job.pin.Life()), outcome: outcome, reason: reason})
+	rp.handle(replyEvent{kind: answered, life: job.life, seq: job.seq, held: lifeCurrent(job.pin.Life()), outcome: outcome, subject: whole, reason: reason})
 }
 
 func probeAnswer(flushed, read error) (probeOutcome, string) {
@@ -471,6 +485,7 @@ type replyEvent struct {
 	pin     pinnedConn
 	held    bool
 	outcome probeOutcome
+	subject string
 	reason  string
 }
 
@@ -499,6 +514,7 @@ type replyRecord struct {
 	barrier      uint64
 	state        ReplyPathState
 	settled      ReplyOutcome
+	confirmed    bool
 	pin          pinnedConn
 	pinDue       bool
 	probeDue     bool
@@ -555,7 +571,7 @@ func (r replyRecord) apply(ev replyEvent) (replyRecord, replyWork) {
 		case r.state == ReplyRefused:
 			r.reconnectDue = true
 		default:
-			r.state, r.settled = ReplyConfirmed, ConfirmedOutcome{}
+			r.state, r.settled, r.confirmed = ReplyConfirmed, ConfirmedOutcome{}, true
 		}
 	}
 	return r, r.work()
@@ -586,7 +602,7 @@ func (r replyRecord) counts(ev replyEvent) bool {
 }
 
 func (r replyRecord) status() ReplyPathStatus {
-	return ReplyPathStatus{Up: r.up, State: r.state, Settled: r.settled}
+	return ReplyPathStatus{Up: r.up, State: r.state, Settled: r.settled, EverConfirmed: r.confirmed}
 }
 
 func (r replyRecord) work() replyWork {

@@ -50,15 +50,18 @@ body: |-
   remain on the shared connection; a watch that ends, as when that connection is closed and
   replaced, starts again after about a second and wakes the feeds of the claims it finds, and one
   that keeps failing, as while the role bucket does not exist, is tried at waits up to 30 seconds.
-  `/healthz` and `/readyz` read that outcome directly, with no cache: a confirmed subscription is
-  ready and a refused one is not, and before any outcome has settled a subscription sent and not
-  yet confirmed is not ready and one not yet sent is ready, so a Dispatch started while NATS is
-  down serves. While a refusal is the last outcome, `/healthz` answers 503 with `ok` false and
-  `outbox_inbox_refused` naming the refusal, `/readyz` answers 503 naming `outbox_inbox`, and the
-  outbox sends nothing. `/healthz` also reports the current life's state as `outbox_inbox`
+  `/healthz` and `/readyz` read the reply path directly, with no cache. Until the server first
+  confirms the subscription, a refused one is not ready, also after its connection ends, one sent
+  and not yet confirmed is not ready, and one not yet sent is ready, so a Dispatch started while NATS is down serves: a refused
+  one answers 503 on `/healthz`, with `ok` false, and on `/readyz`, naming `outbox_inbox`. After
+  the first confirmation both stay at 200 for the life of the process, so a grant withdrawn from
+  running servers stops their outboxes and not the web app. While a refusal is the last outcome,
+  the outbox sends nothing and `/healthz` names it in `outbox_inbox_refused`, and Dispatch writes
+  one line at ERROR for the first refusal after each connect, `dispatch outbox: the server refused
+  the outbox's inbox`, to alert on. `/healthz` also reports the current life's state as `outbox_inbox`
   (`not_subscribed`, `pending`, `confirmed` or `refused`), beside `outbox_nats`, which reports
   whether the connection is up; neither decides its status, and a lost, reconnecting or closed
-  connection leaves both probes on the last settled outcome. The outbox asks the reply path before
+  connection leaves both probes as they were. The outbox asks the reply path before
   every send, a fast batch, a single publish and a role forward alike, and sends only while the
   subscription is confirmed in the connection's current life, so a grant withdrawn during a scan
   stops that scan's later sends. A refusal ends only with a new life of the connection: once the

@@ -133,8 +133,8 @@ type Outbox struct {
 	// relayDueIntents).
 	intentWake chan struct{}
 	// standbyWake is the standby's one-slot wake channel (signalStandby): the release of the
-	// publisher hold, a new LISTEN connection and the NATS connection changing, and nothing the
-	// holder's events cause, so a standby tries the hold only when it may be free.
+	// publisher hold and a new LISTEN connection, and nothing the holder's events cause, so a
+	// standby tries the hold only when it may be free.
 	standbyWake chan struct{}
 	// hold is the publisher hold while this process holds it, and nil otherwise.
 	hold atomic.Pointer[duty.Hold]
@@ -268,7 +268,7 @@ func (o *Outbox) OneAtATime() bool {
 // A standby with a NATS client tries the hold only while that client is connected - and, once it
 // gave the hold up
 // for NATS lost, only after a probe of its connection is answered (answering) - and only when
-// woken (standbyWake): by the release of the hold (duty.HoldReleasedChannel), by a timer armed to
+// woken: by the release of the hold (duty.HoldReleasedChannel), by a timer armed to
 // the moment the current hold lapses on the database's clock (duty.Expiry, read again after every
 // wake), by a new LISTEN connection (a release sent while it had none is not reported), or by its
 // own NATS connection changing; a standby probing a connection that does not answer probes it

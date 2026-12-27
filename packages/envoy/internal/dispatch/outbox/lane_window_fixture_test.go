@@ -12,6 +12,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -381,26 +382,28 @@ func (s *laneScene) requireWindowCount(t *testing.T, outcome string, want int) {
 	}
 }
 
-type laneAckWait time.Duration
-
-func (d laneAckWait) WithTimeout(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(ctx, time.Duration(d))
+func expireAcknowledgement(t *testing.T, acknowledgements *clocktest.Fake, what string) {
+	t.Helper()
+	armed := acknowledgements.AwaitArmed(t, what, 1)
+	acknowledgements.Set(armed[len(armed)-1])
 }
 
-func newOldServerScene(t *testing.T) *laneScene {
+func newOldServerScene(t *testing.T) (*laneScene, *clocktest.Fake) {
 	t.Helper()
+	acknowledgements := clocktest.New(time.Now())
 	return newLaneScene(t, bus.WithConnectedVersion(func(context.Context, *natsgo.Conn) (string, error) {
 		return "2.13.9", nil
-	}), bus.WithPublishAcknowledgementClock(laneAckWait(300*time.Millisecond)))
+	}), bus.WithPublishAcknowledgementClock(acknowledgements)), acknowledgements
 }
 
-func laneOldServer(t *testing.T, scene *laneScene) {
+func laneOldServer(t *testing.T, scene *laneScene, acknowledgements *clocktest.Fake) {
 	t.Helper()
 	written := scene.append(t, 20, 0, 0, 0)
 	held := scene.proxy.Withhold(laneSubjects()[0], "lane-event-005-only")
 	defer held.Drop()
 	run := scene.scan(t)
 	testwait.Receive(t, "the 5th event's legacy send withheld", held.Held())
+	expireAcknowledgement(t, acknowledgements, "the 5th event's acknowledgement wait")
 	run.await(t)
 	scene.assertStored(t, written[:4], "")
 	if row := readRefusedRow(t, scene.database, written[4].ID); row.attempts != 1 || row.nextAttempt == nil {

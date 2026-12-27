@@ -547,15 +547,28 @@ does not check the release prerequisites again, and the file store does not deci
 NATS decides it only through the outbox's reply path: the outbox's own connection, its inbox and
 the subscription under that inbox that hears the stream's answers, which Dispatch's grant for
 `ENVOY_MACHINE_ID` admits. With that setting unset, the inbox is under `_INBOX.`, which the grant
-admits too, and the outbox sends no fast batch. `/readyz` reads the reply path's last settled outcome directly, with
-no cache, so it answers without waiting on NATS. A subscription the NATS server confirmed is
-ready; while the server's refusal is the last settled outcome, `missing` names `outbox_inbox`
-and the outbox sends nothing. Before any outcome has settled, a subscription sent and not yet
-confirmed is not ready, and one not yet sent, as while NATS is down, is ready. After a refusal,
-the outbox's connection reconnects by itself once the grant admits the inbox, and the outbox
-sends again once the subscription is confirmed after that reconnect.
+admits too, and the outbox sends no fast batch. `/readyz` reads the reply path's state directly, with
+no cache, so it answers without waiting on NATS. Once the NATS server has confirmed the
+subscription, the server stays ready for the life of its process, whatever the subscription does
+later. Until then, a refusal makes the server not ready, also after its connection ends, and
+`missing` names `outbox_inbox`. With no refusal, a subscription sent and not yet confirmed is not
+ready, and one not yet sent, as while NATS is down, is ready. While the inbox is refused, the outbox sends nothing. After a refusal, the outbox's
+connection reconnects by itself once the grant admits the inbox, and the outbox sends again once
+the subscription is confirmed after that reconnect.
+
+So a release whose grant lacks the inbox never becomes ready, while a grant withdrawn from running
+servers stops their outboxes and leaves them serving: their events wait in Postgres. No probe
+reports that second case. `/healthz` names the refusal in `outbox_inbox_refused`, and each server
+writes one line at `ERROR` the first time the NATS server refuses the inbox after each connect:
+
+```text
+level=ERROR msg="dispatch outbox: the server refused the outbox's inbox" inbox=<subscription> reason=<the NATS server's refusal>
+```
+
+Alert on the message of that line.
+
 A NATS that is down, unreachable or reconnecting, or a connection that NATS closed, leaves
-readiness at the last settled outcome, so an outage takes no confirmed server out of service.
+readiness as it was, so an outage takes no confirmed server out of service.
 During an outage the deploy order is the only guard against a release whose grant lacks the
 outbox's inbox: a server that cannot reach NATS has sent no subscription and serves. A server
 started during the outage is not ready until its first confirmation after NATS returns.
@@ -587,10 +600,11 @@ the outbox's reply path is ready, as `/readyz` reads it:
   off. It decides `ok` and readiness only while no outcome has settled, when `pending` is not
   ready.
 - `outbox_inbox_refused` is the server's refusal of that subscription while a refusal is the last
-  settled outcome, or `null` otherwise and when NATS is turned off. While it is set, `/healthz`
-  answers `503` with `ok: false`, `/readyz` answers `503`, and the outbox sends nothing. A
+  settled outcome, or `null` otherwise and when NATS is turned off. While it is set, the outbox
+  sends nothing, and a server whose subscription was never confirmed answers `503` on `/healthz`,
+  with `ok: false`, and on `/readyz`; one confirmed before keeps answering `200` on both. A
   connection that is lost, reconnecting or closed neither sets nor clears it: only a confirmation
-  after the connection has connected again does.
+  after the connection has connected again clears it.
 - `outbox_one_at_a_time` is `true` while the outbox sends one publish at a time, with no fast batch, by
   its own settings: `ENVOY_MACHINE_ID` is unset, or `DISPATCH_OUTBOX_LANE_WINDOW` is `1` or `2`. It is `null`
   when NATS is turned off.

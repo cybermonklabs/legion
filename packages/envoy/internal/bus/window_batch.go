@@ -378,10 +378,7 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 			return
 		}
 		if w.answers.isStopped() {
-			go func() {
-				w.closeBatch(publisher, life, wait)
-				w.finishClose(publisher, life, wait)
-			}()
+			go w.finishClose(publisher, life, wait)
 			return
 		}
 		if ack := w.closeBatch(publisher, life, wait); ack != nil {
@@ -506,7 +503,7 @@ func (w *window) closeBatch(publisher fastPublisher, life <-chan struct{}, wait 
 	return ack
 }
 
-// finishClose ends a batch that closeBatch left open, trying again every reconnectRecheck and at each
+// finishClose ends an open batch, trying again every reconnectRecheck and at each
 // change of the connection's life, so its acknowledgement subscription never outlasts it: with
 // closeBatch while original, the batch's own life, goes on, since nats.go can refuse one write on a
 // connection that lives, and with endBatchLocally on any later one.

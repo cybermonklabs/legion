@@ -86,12 +86,14 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 	t.Parallel()
 	t.Run("lost answer", func(t *testing.T) {
 		t.Parallel()
-		scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(laneAckWait(300*time.Millisecond)))
+		acknowledgements := clocktest.New(time.Now())
+		scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(acknowledgements))
 		written := scene.append(t, 20, 0, 0, 0)
 		held := scene.proxy.WithholdPublishAck(bus.Stream, 40)
 		defer held.Release()
 		run := scene.scan(t)
 		testwait.Receive(t, "the commit's answer withheld after the stream stored all 40", held.Held())
+		expireAcknowledgement(t, acknowledgements, "the commit's acknowledgement wait")
 		written = append(written, scene.append(t, 5, 20, 0, 0)...)
 		first := scene.firstBatch(t, run)
 		if !errors.Is(first.outcome.Err, bus.ErrNotAcknowledged) || first.outcome.Sent != 40 {
@@ -356,12 +358,13 @@ func TestALaneSendsOneAtATimeWhileTheStreamRefusesBatchesAndBatchesOnceItTakesTh
 
 func TestAnOldServerGetsNoFastBatch(t *testing.T) {
 	t.Parallel()
-	laneOldServer(t, newOldServerScene(t))
+	scene, acknowledgements := newOldServerScene(t)
+	laneOldServer(t, scene, acknowledgements)
 }
 
 func TestAnOldServerWhoseStreamReportsNoAllowBatchedGetsNoFastBatch(t *testing.T) {
 	t.Parallel()
-	scene := newOldServerScene(t)
+	scene, acknowledgements := newOldServerScene(t)
 	bustest.SetStreamAllowsBatches(t, scene.conn, false)
 	message, err := scene.conn.RequestWithContext(testwait.Context(t), "$JS.API.STREAM.INFO."+bus.Stream, nil)
 	if err != nil {
@@ -376,7 +379,7 @@ func TestAnOldServerWhoseStreamReportsNoAllowBatchedGetsNoFastBatch(t *testing.T
 	if _, present := info.Config["allow_batched"]; present {
 		t.Fatalf("the row is not arranged: the stream reports allow_batched: %s", message.Data)
 	}
-	laneOldServer(t, scene)
+	laneOldServer(t, scene, acknowledgements)
 }
 
 func TestASinglePublishTimingOutAfterTheStopIsReleasedNotBackedOff(t *testing.T) {
@@ -411,8 +414,7 @@ func TestASinglePublishTimingOutAfterTheStopIsReleasedNotBackedOff(t *testing.T)
 	acknowledgements.AwaitArmed(t, "the commit's and the single publish's acknowledgement waits", 2)
 	stop()
 	testwait.Receive(t, "the pass's window stopped", scene.publisher.stopped)
-	armed := acknowledgements.AwaitArmed(t, "the single publish's acknowledgement wait", 1)
-	acknowledgements.Set(armed[len(armed)-1])
+	expireAcknowledgement(t, acknowledgements, "the single publish's acknowledgement wait")
 	testwait.Receive(t, "the stopped pass to return", run.done)
 	if row := readRefusedRow(t, scene.database, other.ID); row.attempts != 0 || row.nextAttempt != nil || row.publishedAt != nil {
 		t.Fatalf("event %d, whose single publish timed out after the stop, has %+v, want it released: unpublished, no attempt, no back-off",

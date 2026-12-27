@@ -79,9 +79,11 @@ as `%` and two hex digits). A NATS server that grants Dispatch's connection by h
 Dispatch's own grant) as that one `.>` entry. While `ENVOY_MACHINE_ID` is unset, the inbox is one
 under `_INBOX.`, so the grant must hold `_INBOX.>` as one entry instead. Under `noAuthUser`, every client connecting without
 a credential shares Dispatch's grant, its inbox included. Dispatch confirms its inbox with a subscription to
-all of it, `<inbox>.>`, and under a grant that refuses that subscription, Dispatch's `/healthz`
-and `/readyz` answer `503` naming the refusal (`outbox_inbox_refused`, `outbox_inbox`) and
-Dispatch sends no event. A grant split into
+all of it, `<inbox>.>`, and under a grant that refuses that subscription from the start, Dispatch's
+`/healthz` and `/readyz` answer `503` naming the refusal (`outbox_inbox_refused`, `outbox_inbox`)
+and Dispatch sends no event. A grant withdrawn from a Dispatch it has confirmed stops its events and
+leaves both at `200`: Dispatch then writes one line at `ERROR`, `dispatch outbox: the server refused
+the outbox's inbox`. A grant split into
 `<inbox>.*` and `<inbox>.*.>` admits every reply the outbox takes, but nats-server 2.15.4, the
 hub's version, refuses `<inbox>.>` under it: it checks a subscription against the allow list as
 a filter, and neither entry covers all of `<inbox>.>`. nats-server 2.10 reads the subscription's

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -59,6 +60,6 @@ func TestAnOldServerGetsNoFastBatchOnA210Server(t *testing.T) {
 		t.Fatalf("the 2.10 stream unexpectedly reports allow_batched: %s", message.Data)
 	}
 	proxy := testnats.StartProxy(t, url)
-	scene := laneSceneOn(t, url, conn, proxy, bus.WithPublishAcknowledgementClock(laneAckWait(300*time.Millisecond)))
-	laneOldServer(t, scene)
+	acknowledgements := clocktest.New(time.Now())
+	laneOldServer(t, laneSceneOn(t, url, conn, proxy, bus.WithPublishAcknowledgementClock(acknowledgements)), acknowledgements)
 }
