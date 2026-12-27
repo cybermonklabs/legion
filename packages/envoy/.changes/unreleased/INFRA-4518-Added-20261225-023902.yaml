@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The secrets broker can sign Google Workload Identity Federation assertions with Cloud KMS for
+  a session on a verified VM or Legion pod. A `google-session` secret requires an explicit key
+  version binding and expires within its grant's lifetime and one hour of issue.
+time: 2026-12-25T02:39:02Z
+custom:
+    Issue: INFRA-4518

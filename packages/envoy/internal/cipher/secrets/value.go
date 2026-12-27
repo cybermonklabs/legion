@@ -4,6 +4,7 @@ import (
 	"crypto/rsa"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ const (
 	typeGitHubInstallations  = "github-installations"
 	typeGoogleLogin          = "google-login"
 	typeGoogleServiceAccount = "google-service-account"
+	typeGoogleSession        = "google-session"
 	typeAzureLogin           = "azure-login"
 	typeAnthropicFederation  = "anthropic-federation"
 	typeSlackLogin           = "slack-login"
@@ -29,6 +31,7 @@ type Value struct {
 	GitHubInstallations  GitHubInstallationsValue
 	GoogleLogin          GoogleLoginValue
 	GoogleServiceAccount GoogleServiceAccountValue
+	GoogleSession        GoogleSessionValue
 	AzureLogin           AzureLoginValue
 	AnthropicFederation  AnthropicFederationValue
 	SlackLogin           SlackLoginValue
@@ -53,6 +56,14 @@ type GoogleLoginValue struct {
 
 type GoogleServiceAccountValue struct {
 	ServiceAccount string
+}
+
+type GoogleSessionValue struct {
+	KeyVersion string              `json:"kms_key_version"`
+	Issuer     string              `json:"issuer"`
+	Audience   string              `json:"audience"`
+	Kid        string              `json:"kid"`
+	Accounts   map[string][]string `json:"accounts"`
 }
 
 type AzureLoginValue struct {
@@ -149,6 +160,9 @@ func ParseValue(secretType, value string) (Value, error) {
 	case typeGoogleServiceAccount:
 		parsed, err := parseGoogleServiceAccount(value)
 		return Value{GoogleServiceAccount: parsed}, err
+	case typeGoogleSession:
+		parsed, err := parseGoogleSession(value)
+		return Value{GoogleSession: parsed}, err
 	case typeAzureLogin:
 		parsed, err := parseAzureLogin(value)
 		return Value{AzureLogin: parsed}, err
@@ -263,6 +277,62 @@ func parseGoogleServiceAccount(value string) (GoogleServiceAccountValue, error) 
 		return GoogleServiceAccountValue{}, fmt.Errorf("%w: Google service account secret must name one <id>@<project>.iam.gserviceaccount.com account in service_account", ErrMintStoredValue)
 	}
 	return GoogleServiceAccountValue{ServiceAccount: secret.ServiceAccount}, nil
+}
+
+// GoogleSessionVMAccountPrefix begins the account slug of a VM: the Cloud project of the
+// verified Compute Engine credential follows it. The broker builds the slug with it
+// (requests.Machine.googleSessionRuntime) and googleSessionAccount admits it: a slug built to a
+// rule the stored policy does not admit refuses every release, and names neither side in saying so.
+const GoogleSessionVMAccountPrefix = "dev-box-"
+
+var (
+	googleSessionRule = &keyRule{keys: []string{"kms_key_version", "issuer", "audience", "kid", "accounts"}}
+	// googleSessionAccount is the grammar of one account slug a stored value may list: a VM's
+	// project under GoogleSessionVMAccountPrefix, or a Legion worker pod's Kubernetes service
+	// account name.
+	googleSessionAccount = regexp.MustCompile(`^(` + GoogleSessionVMAccountPrefix + `[a-z0-9]+(-[a-z0-9]+)*|legion-[a-z0-9]+(-[a-z0-9]+)*-worker)$`)
+	// googleSessionService is the grammar of a broker service a stored value lists accounts for.
+	// It is googleSessionOwner itself rather than a copy of it, and on purpose: a session that
+	// acts for no person is minted an assertion owned by its service's own name (googlesession.go),
+	// so a service name this admitted and that refused could be listed and never minted for.
+	googleSessionService = googleSessionOwner
+)
+
+func parseGoogleSession(value string) (GoogleSessionValue, error) {
+	refuse := func(why string) (GoogleSessionValue, error) {
+		return GoogleSessionValue{}, fmt.Errorf("%w: decode Google session secret: %s", ErrMintStoredValue, why)
+	}
+	var parsed GoogleSessionValue
+	if json.Unmarshal([]byte(value), &parsed) != nil {
+		return refuse("expected one JSON object of kms_key_version, issuer, audience, kid and accounts")
+	}
+	if why := walkKeys(json.NewDecoder(strings.NewReader(value)), googleSessionRule); why != "" {
+		return refuse(why)
+	}
+	if !ValidKMSKeyVersion(parsed.KeyVersion) {
+		return refuse("kms_key_version must be a full Cloud KMS key version name")
+	}
+	issuer, err := url.Parse(parsed.Issuer)
+	if err != nil || issuer.Scheme != "https" || issuer.Hostname() == "" || issuer.User != nil || issuer.RawQuery != "" || issuer.ForceQuery || strings.Contains(parsed.Issuer, "#") {
+		return refuse("issuer must be an HTTPS URL without user information, a query or a fragment")
+	}
+	if strings.TrimSpace(parsed.Audience) == "" || strings.TrimSpace(parsed.Kid) == "" {
+		return refuse("audience and kid must both be set")
+	}
+	if len(parsed.Accounts) == 0 {
+		return refuse("accounts must list the Google account slugs of at least one broker service")
+	}
+	for service, accounts := range parsed.Accounts {
+		if !googleSessionService.MatchString(service) || len(accounts) == 0 {
+			return refuse("accounts must give each broker service a nonempty list of account slugs")
+		}
+		for _, account := range accounts {
+			if !googleSessionAccount.MatchString(account) {
+				return refuse("account slugs must be " + GoogleSessionVMAccountPrefix + "<project> or legion-<project>-worker")
+			}
+		}
+	}
+	return parsed, nil
 }
 
 func parseAzureLogin(value string) (AzureLoginValue, error) {
