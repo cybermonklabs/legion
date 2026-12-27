@@ -2,6 +2,7 @@ package ghtool
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"path"
