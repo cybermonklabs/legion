@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -367,23 +369,31 @@ func TestAReaderWhoseNewestItemExpiresBeforeDeliveryAnswersBoundEnded(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	var removed atomic.Bool
+	reading, removed := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(removed) })
+	defer release()
+	var first sync.Once
 	restore := catchup.AnswerReaderReadsForTest(a.service, func(_ bus.ReaderRead, consumer func() ([]bus.SubjectMessage, uint64, error)) ([]bus.SubjectMessage, uint64, error) {
-		if removed.CompareAndSwap(false, true) {
-			if err := stream.DeleteMsg(testnats.Context(t), newest); err != nil {
-				return nil, 0, err
-			}
-		}
+		first.Do(func() {
+			close(reading)
+			<-removed
+		})
 		return consumer()
 	})
 	defer restore()
 	c := r.client(1, cid)
 	id := newRequestID()
 	c.send(own(id, 0))
+	testwait.Receive(t, "the reader's first pull", reading)
+	if err := stream.DeleteMsg(testnats.Context(t), newest); err != nil {
+		t.Fatal(err)
+	}
+	r.cluster.AwaitStreamApplied(t, testnats.CatchupStoreAccount, native.MailboxStream)
+	release()
 	answer, end := c.answerOf(id)
 	result := resultOf(t, "the read whose completion witness disappeared", id, answer)
 	frames := c.framesOf(id, end)
-	if !result.BoundEnded || result.TailSeq != newest || result.LastFrameSeq != copy || len(frames) != 1 || frames[0].frame.Sequence != copy || !removed.Load() {
+	if !result.BoundEnded || result.TailSeq != newest || result.LastFrameSeq != copy || len(frames) != 1 || frames[0].frame.Sequence != copy {
 		t.Errorf("the read whose newest item %d disappeared was answered %s with %d frames; want copy %d and bound_ended below mailbox tail %d, not unrelated stream tail %d", newest, encoded(answer), len(frames), copy, newest, tail)
 	}
 }
