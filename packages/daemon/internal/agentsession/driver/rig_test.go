@@ -42,6 +42,10 @@ var (
 	reaperBin   string
 )
 
+// execToken is the bearer the rig's executor presents. The log authenticates every admission
+// against the token its registration carries, so the executor's own token must be the same one.
+const execToken = "token"
+
 const driverDBPrefix = "legion_driver"
 
 var driverDB testdb.Template
@@ -109,6 +113,7 @@ type rig struct {
 	exec    *executor.Executor
 	execCfg executor.Config
 	execDir string
+	made    []uuid.UUID
 	model   *model
 	dsn     string
 	agents  map[string][]byte
@@ -144,7 +149,7 @@ func newRig(t *testing.T, opts rigOptions) *rig {
 		t.Fatal(err)
 	}
 	r.execCfg = executor.Config{
-		ID: "driver-test", Dir: r.execDir, Toolwrap: toolwrapBin, Reaper: reaperBin,
+		ID: "driver-test", Dir: r.execDir, Toolwrap: toolwrapBin, Reaper: reaperBin, Token: execToken,
 		Resolve: registry.Resolver(), Log: l, Start: procgroup.NoReaper,
 		Grace: 300 * time.Millisecond, Poll: opts.poll, Logf: t.Logf,
 	}
@@ -152,18 +157,25 @@ func newRig(t *testing.T, opts rigOptions) *rig {
 	r.reportToolRecords()
 	t.Cleanup(func() { _ = r.exec.Close() })
 	if !opts.deferRegistration {
-		r.registerExecutor("http://127.0.0.1:1", "token")
+		r.registerExecutor("http://127.0.0.1:1", execToken)
 	}
 	return r
 }
 
-// reportToolRecords writes what the executor's helpers left behind when a test failed. A tool
-// that never answers leaves its own error in the log file the executor hands it, and that file
-// goes with the temporary directory the moment the test ends.
+// reportToolRecords writes what a failed test left behind: every session's ordered events, and
+// every file under the executor's record directory. Both go with the temporary files the moment
+// the test ends, and together they say how far a call got.
 func (r *rig) reportToolRecords() {
 	r.t.Cleanup(func() {
 		if !r.t.Failed() {
 			return
+		}
+		for _, sid := range r.made {
+			evs, err := r.log.Range(context.WithoutCancel(testwait.Context(r.t)), sid, 1, math.MaxInt64)
+			r.t.Logf("session %s holds %d events (%v)", sid, len(evs), err)
+			for _, ev := range evs {
+				r.t.Logf("  seq %d %s by %s epoch %d: %s", ev.Seq, ev.Kind, ev.Author, ev.Epoch, ev.Body)
+			}
 		}
 		_ = filepath.WalkDir(r.execDir, func(path string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() {
@@ -303,6 +315,7 @@ func (r *rig) session(spec sessionlog.SessionSpec) uuid.UUID {
 	if err != nil {
 		r.t.Fatal(err)
 	}
+	r.made = append(r.made, sid)
 	return sid
 }
 

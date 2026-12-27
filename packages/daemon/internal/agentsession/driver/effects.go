@@ -205,6 +205,9 @@ func (s *session) runTool(call core.CallID) error {
 		run.SecretEnv = slices.Sorted(maps.Keys(s.d.cfg.ToolSecrets))
 	}
 	runErr := ex.Run(s.ctx(), run)
+	if runErr != nil {
+		s.d.cfg.Logger.Debug("driver: the executor did not take the run", "session", s.id, "call", call, "error", runErr)
+	}
 	switch {
 	case runErr == nil, errors.Is(runErr, sessionlog.ErrCancelled), errors.Is(runErr, sessionlog.ErrStarted),
 		errors.Is(runErr, sessionlog.ErrResultExists), errors.Is(runErr, executor.ErrHasRecord):
