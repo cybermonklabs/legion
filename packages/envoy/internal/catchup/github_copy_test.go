@@ -32,6 +32,10 @@ func TestEachLaneNamesItsSessionAndTheMergeStateKeyFollowsIt(t *testing.T) {
 		if directTo("notifications.team.PROJA."+sid, sid) {
 			t.Errorf("an off-lane subject ending in %s is direct mail", sid)
 		}
+		malformed := "notifications.dispatch.agent.PROJA." + sid + ".x"
+		if session, lane := laneSession(malformed); !lane || session != "" || directTo(malformed, sid) {
+			t.Errorf("%s is a lane: %t, of session %q, direct mail of %s: %t; want a lane of no session", malformed, lane, session, sid, directTo(malformed, sid))
+		}
 		key, err := githubKey("notifications.github._._.merge_state." + sid + ".acme.a_b_c.7")
 		if err != nil || key != "notifications.envoy.authority.repository.acme.a_b_c" {
 			t.Errorf("merge-state key %q (%v), want acme/a_b_c after session %s", key, err, sid)
