@@ -73,7 +73,7 @@ def _binaries(ctx):
         ),
         tools = [ctx.executable._seedcache],
         outputs = [out],
-        env = {"PATH": "/usr/bin:/bin"},
+        env = {"GOMAXPROCS": str(_MEMORY[ctx.attr.memory](None, 0)["cpu"]), "PATH": "/usr/bin:/bin"},
         execution_requirements = {"block-network": "1"},
         resource_set = _MEMORY[ctx.attr.memory],
         mnemonic = "ForcedOrderBinaries",
@@ -90,7 +90,7 @@ forced_order_binaries = rule(
         "memory": attr.int(
             mandatory = True,
             values = _MEMORY.keys(),
-            doc = "The MB the build holds at its peak, measured on 4 CPUs (go compiles as many packages at once as it sees CPUs), reserved from Bazel's local resources.",
+            doc = "The MB the build holds at its peak, with as many compiles at once as the CPUs it reserves, reserved from Bazel's local resources.",
         ),
         "packages": attr.string_list(mandatory = True),
         "server": attr.string(doc = "The nats-server version to hook, in place of the one the module links."),

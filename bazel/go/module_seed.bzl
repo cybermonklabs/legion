@@ -21,8 +21,9 @@ from the same labels. `seedcache exec` fails an action that took nothing.
 The action builds that test twice, the second time in another directory and from the seed, and keeps
 what the second build took and does not name the first one's directory (`seedcache keep`): go keys
 some of its entries by the paths of the build that wrote them, which no later action can take, and
-writes such a path into the source it generates for a package with cgo. So two builds of a seed give
-the same bytes.
+writes such a path into the source it generates for a package with cgo. Both builds reach the SDK
+through their own directory, so that this holds for the standard library's packages too. So two
+builds of a seed give the same bytes, also in two output bases.
 
 go does not check an entry's content when it reads it: whoever can write the remote cache can change
 what these actions build, as with every other action of Bazel.
@@ -80,6 +81,8 @@ use() {
 }
 mkdir -p "$first/home" "$first/tmp" "$first/ws" "$out"
 tar -c -h -T "$module_files" -f - | tar -x -C "$first/ws" -f -
+ln -s "${go%/bin/go}" "$first/sdk"
+go=$first/sdk/bin/go
 use "$first"
 export GOCACHE=$out
 mkdir module_seed
@@ -91,7 +94,6 @@ mkdir module_seed
 "$go" test "$@" -c -o /dev/null ./module_seed
 
 mv -- "$first" "$first.moved"
-ln -s "${go%/bin/go}" "$first.moved/sdk"
 go=$first.moved/sdk/bin/go
 use "$first.moved"
 "$seedcache" keep "$out" "${first##*/}" "$go" test "$@" -c -o /dev/null ./module_seed
@@ -124,7 +126,7 @@ def _go_module_seed_impl(ctx):
         ),
         tools = [ctx.executable._seedcache],
         outputs = [out],
-        env = {"PATH": "/usr/bin:/bin"},
+        env = {"GOMAXPROCS": str(_resources(None, 0)["cpu"]), "PATH": "/usr/bin:/bin"},
         execution_requirements = {"block-network": "1"},
         resource_set = _resources,
         mnemonic = "GoModuleSeed",
