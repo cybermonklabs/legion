@@ -46,7 +46,7 @@
 // has a live connection. outbox_inbox is the state of the reply path's subscription since its
 // connection last connected: not_subscribed, pending, confirmed or refused. outbox_one_at_a_time is
 // true while the outbox sends no fast batch by its own settings: ENVOY_MACHINE_ID is unset, or
-// DISPATCH_OUTBOX_LANE_WINDOW is 1. With
+// DISPATCH_OUTBOX_LANE_WINDOW is 1 or 2. With
 // DISPATCH_NATS_DISABLED=1 nats and every outbox_ field of the reply path are null. An
 // outage reports false without changing readiness. The outbox waits for the bus.
 //

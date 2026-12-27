@@ -592,7 +592,7 @@ the outbox's reply path is ready, as `/readyz` reads it:
   connection that is lost, reconnecting or closed neither sets nor clears it: only a confirmation
   after the connection has connected again does.
 - `outbox_one_at_a_time` is `true` while the outbox sends one publish at a time, with no fast batch, by
-  its own settings: `ENVOY_MACHINE_ID` is unset, or `DISPATCH_OUTBOX_LANE_WINDOW` is `1`. It is `null`
+  its own settings: `ENVOY_MACHINE_ID` is unset, or `DISPATCH_OUTBOX_LANE_WINDOW` is `1` or `2`. It is `null`
   when NATS is turned off.
 - `missing_streams` is `[]` if the last stream read found `ENVOY_NOTIFICATIONS` and `["ENVOY_NOTIFICATIONS"]` if it confirmed the stream was missing.
   It is `null` when presence is unknown or NATS is turned off.

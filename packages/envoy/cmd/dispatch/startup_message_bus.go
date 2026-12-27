@@ -133,11 +133,6 @@ type outboxDial struct {
 	err  error
 }
 
-// outboxReplies decides, from the machine id alone, the inbox the stream's answers to the outbox's
-// sends come under and how many of a lane's publishes go in one fast batch. With no machine id there
-// is no inbox that only Dispatch's grant admits: the answers come under _INBOX., where a session can
-// publish, so each publish goes alone, whatever DISPATCH_OUTBOX_LANE_WINDOW says, and the bus refuses
-// a batch there (bus.DialReplyPath).
 func outboxReplies(machineID string, laneWindow int) (inbox string, window int) {
 	if machineID != "" {
 		return natsgrant.DispatchOutboxInbox(machineID), laneWindow

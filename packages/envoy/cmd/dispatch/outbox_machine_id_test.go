@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -119,12 +120,6 @@ func TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID(t *testin
 			awaitReplyPath(t, path, "the outbox's inbox confirmed", confirmedAndOpen)
 			shared := row.machine == ""
 			requireOutboxReady(t, database, path, row.name)
-			body := httptest.NewRecorder()
-			dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{outbox: path, outboxLaneWindow: window},
-				nil, nil, "", nil, nil, issuers{}, nil).ServeHTTP(body, httptest.NewRequest(http.MethodGet, "/healthz", nil))
-			if want := fmt.Sprintf(`"outbox_one_at_a_time":%t`, !row.batched); !strings.Contains(body.Body.String(), want) {
-				t.Fatalf("/healthz %s = %s, want %s", row.name, body.Body, want)
-			}
 			if shared {
 				requireNoBatchUnderASharedInbox(t, path)
 			}
@@ -159,8 +154,14 @@ func TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID(t *testin
 				t.Fatalf("the lane went in %d sends, want 40", len(replies))
 			case !row.batched && (len(batches) != 0 || handed):
 				t.Fatalf("the lane went in batches %v, a run handed to the bus as a batch %t; want each publish alone", batches, handed)
-			case row.batched && (len(batches) != 1 || !handed):
+			case row.batched && (!slices.Equal(slices.Collect(maps.Values(batches)), []int{40}) || !handed):
 				t.Fatalf("the lane went in batches %v, want one fast batch of 40", batches)
+			}
+			body := httptest.NewRecorder()
+			dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{outbox: path},
+				startup.outboxPublisher, nil, "", nil, nil, issuers{}, nil).ServeHTTP(body, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+			if want := fmt.Sprintf(`"outbox_one_at_a_time":%t`, !row.batched); !strings.Contains(body.Body.String(), want) {
+				t.Fatalf("/healthz %s = %s, want %s", row.name, body.Body, want)
 			}
 			info, err := js.StreamInfo(bus.Stream)
 			if err != nil {

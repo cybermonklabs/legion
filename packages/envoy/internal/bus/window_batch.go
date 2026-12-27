@@ -104,10 +104,9 @@ func (e *BatchStopError) Error() string { return fmt.Sprintf("%s: %v", ErrBatchS
 
 func (e *BatchStopError) Is(target error) bool { return target == ErrBatchStopped }
 
-// BatchesNotAllowed reports a stop made before the batch: the stream or its server takes no fast
-// batch, or the window's inbox is shared.
+// BatchesNotAllowed reports a stop the gate made: the stream or its server takes no fast batch.
 func (e *BatchStopError) BatchesNotAllowed() bool {
-	return errors.Is(e.Cause, ErrStreamTakesNoBatch) || errors.Is(e.Cause, ErrServerTakesNoBatch) || errors.Is(e.Cause, ErrSharedInboxTakesNoBatch)
+	return errors.Is(e.Cause, ErrStreamTakesNoBatch) || errors.Is(e.Cause, ErrServerTakesNoBatch)
 }
 
 func (w *window) payloadLimit() int64 {

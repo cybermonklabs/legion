@@ -386,10 +386,11 @@ func scanBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID) (ba
 // readBatch's, a row that failed to scan and ended the read: the batch then defers no event past
 // an owner's window (deferPastWindow) and is reported blocked.
 //
-// Just before a topic send goes to NATS, alone or in a fast batch, the batch notes its event
-// (priorSends), and takes back only the events its record marks published: any other noted event
-// may be on the stream already, so the next batch that reads it sends it alone (laneRun). An event
-// held back behind a failed send was never noted, so it still goes in a run.
+// Before it settles its events, and so before the owner's lane goes back, the batch notes each event
+// of which it handed a topic send to NATS (priorSends, chainSend.sent), and its record takes back
+// those it marks published: any other noted event may be on the stream already, so the next batch
+// that reads it sends it alone (laneRun). An event none of whose topic sends reached NATS, held back
+// behind a failed send or behind a fast batch's unanswered first message, still goes in a run.
 //
 // An owner is settled, recorded and released as soon as the last chain of its own has finished
 // (sendChains), so its next events and the owners this batch left behind are read while the rest
@@ -475,6 +476,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	// here, the hold covering the window it opened; whether those answers may still be
 	// scheduled is the record's own check, on the database's clock (recordBatch).
 	settleAndRecord := func(owned []*batchEvent, releaseUnacknowledged bool) (settlement, error) {
+		deps.prior.note(owned)
 		var outcomes []outcome
 		var settled []*batchEvent
 		var done settlement

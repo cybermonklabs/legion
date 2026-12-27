@@ -26,7 +26,7 @@ func TestTheProbesFollowTheReplyPathsSettledOutcome(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		status *bus.ReplyPathStatus
-		window int
+		alone  bool
 		ready  bool
 		body   string
 	}{
@@ -64,9 +64,9 @@ func TestTheProbesFollowTheReplyPathsSettledOutcome(t *testing.T) {
 			body:   `{"outbox_nats":false,"outbox_inbox":"not_subscribed","outbox_inbox_refused":null,"outbox_one_at_a_time":false}`,
 		},
 		{
-			name:   "settled confirmed, a lane window of 1",
+			name:   "settled confirmed, an outbox that sends one publish at a time",
 			status: &bus.ReplyPathStatus{Up: true, State: bus.ReplyConfirmed, Settled: bus.ConfirmedOutcome{}},
-			window: 1,
+			alone:  true,
 			ready:  true,
 			body:   `{"outbox_nats":true,"outbox_inbox":"confirmed","outbox_inbox_refused":null,"outbox_one_at_a_time":true}`,
 		},
@@ -77,7 +77,7 @@ func TestTheProbesFollowTheReplyPathsSettledOutcome(t *testing.T) {
 			if row.status != nil {
 				path = replyPathAt(*row.status)
 			}
-			ready, body := outboxProbe(path, row.window)
+			ready, body := outboxProbe(path, row.alone)
 			if ready != row.ready {
 				t.Errorf("outboxProbe(%+v) ready = %t, want %t", row.status, ready, row.ready)
 			}

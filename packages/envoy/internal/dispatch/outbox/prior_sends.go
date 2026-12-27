@@ -28,15 +28,17 @@ func (p *priorSends) mayInclude(event int64) bool {
 	return unmarked || event <= p.through
 }
 
-func (p *priorSends) sending(sends ...*chainSend) {
+func (p *priorSends) note(events []*batchEvent) {
 	if p == nil {
 		return
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, send := range sends {
-		if ownerTopicSend(send.dest) {
-			p.unmarked[send.event.event.ID] = struct{}{}
+	for _, event := range events {
+		for _, send := range event.sends {
+			if ownerTopicSend(send.dest) && send.sent() {
+				p.unmarked[event.event.ID] = struct{}{}
+			}
 		}
 	}
 }

@@ -109,7 +109,6 @@ type ReplyPath struct {
 	client     *Client
 	conn       replyConn
 	inbox      string
-	shared     bool
 	clk        clock.Clock
 	hooks      ReplyPathHooks
 	observer   *connectionObserver
@@ -217,7 +216,6 @@ func openReplyPath(inbox string, clk clock.Clock, hooks ReplyPathHooks) *ReplyPa
 	ctx, cancel := context.WithCancel(context.Background())
 	rp := &ReplyPath{
 		inbox:   inbox,
-		shared:  strings.HasPrefix(inbox, nats.InboxPrefix),
 		clk:     clk,
 		hooks:   hooks,
 		ctx:     ctx,
@@ -298,7 +296,7 @@ func (rp *ReplyPath) ConnectionChanged() <-chan struct{} {
 // sent. Probe asks nothing. Under a shared inbox the window refuses each batch (DialReplyPath).
 func (rp *ReplyPath) WindowUntil(deadline func() time.Time) Sender {
 	w := rp.client.fencedWindowUntil(deadline, rp.Connected)
-	w.sharedInbox = rp.shared
+	w.sharedInbox = strings.HasPrefix(rp.inbox, nats.InboxPrefix)
 	return w
 }
 

@@ -122,7 +122,6 @@ func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, windo
 	if cut < minLaneBatch {
 		return false, nil
 	}
-	deps.prior.sending(run[:cut]...)
 	sends := sender.PublishBatchAsync(ctx, items[:cut])
 	pending := sends.Outcome
 	select {

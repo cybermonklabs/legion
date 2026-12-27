@@ -254,6 +254,12 @@ func (o *Outbox) Publishing() bool {
 	return hold != nil && !o.pastDeadline(hold)
 }
 
+// OneAtATime reports whether the lane window is too short for a fast batch, so that each publish
+// goes alone. A nil outbox (NATS disabled) answers false.
+func (o *Outbox) OneAtATime() bool {
+	return o != nil && o.deps.laneWindow() < minLaneBatch
+}
+
 // Run publishes the outbox whenever this process holds the publisher hold, and stands by for it
 // otherwise, until ctx ends. It is called once per Outbox. Where this deployment has no NATS
 // (Deps.Publisher nil) it holds the same hold and relays the delivery intents alone, publishing

@@ -25,10 +25,9 @@ import (
 const notificationStreamName = bus.Stream
 
 type natsHealth struct {
-	client           *bus.Client
-	outbox           outboxStatus
-	outboxLaneWindow int
-	presence         *streamPresence
+	client   *bus.Client
+	outbox   outboxStatus
+	presence *streamPresence
 }
 
 type outboxStatus interface {
@@ -42,13 +41,13 @@ type outboxBody struct {
 	OneAtATime    *bool   `json:"outbox_one_at_a_time"`
 }
 
-func outboxProbe(outbox outboxStatus, laneWindow int) (ready bool, body outboxBody) {
+func outboxProbe(outbox outboxStatus, oneAtATime bool) (ready bool, body outboxBody) {
 	if outbox == nil {
 		return true, body
 	}
 	status := outbox.Status()
 	up, inbox := status.Up, replyPathStateName(status.State)
-	body.OutboxNATS, body.OutboxInbox, body.OneAtATime = &up, &inbox, new(laneWindow == 1)
+	body.OutboxNATS, body.OutboxInbox, body.OneAtATime = &up, &inbox, &oneAtATime
 	if refused, ok := status.Settled.(bus.RefusedOutcome); ok {
 		body.OutboxRefused = &refused.Reason
 	}
@@ -232,7 +231,7 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 			connected := nats.client.Connected()
 			natsOK = &connected
 		}
-		outboxReady, outbox := outboxProbe(nats.outbox, nats.outboxLaneWindow)
+		outboxReady, outbox := outboxProbe(nats.outbox, publisher.OneAtATime())
 		var signInOK, serviceTokensOK *bool
 		if issuers.signIn != nil {
 			discovered := issuers.signIn.Discovered()
