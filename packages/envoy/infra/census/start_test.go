@@ -924,6 +924,8 @@ func TestStartJudgesEveryDeclaredServerAndGatedPod(t *testing.T) {
 		{"stock build", "", []string{`"gitCommit":"abc1234"`, `"gitCommit":""`}, ReasonServerBuild},
 		{"higher upstream", "", []string{`"version":"2.15.4"`, `"version":"2.99.0"`}, ReasonServerBuild},
 		{"wrong commit", "", []string{`"gitCommit":"abc1234"`, `"gitCommit":"bad1234"`}, ReasonServerBuild},
+		{"old closed row with no readable stop", "", []string{`"stop":"2026-12-23T11:55:00Z"`, `"stop":"unreadable"`}, ReasonCensusOutput},
+		{"old closed row whose user is not its sign-in", "", []string{`"kind":"","user":"dispatch"`, `"kind":"","user":"other"`}, ReasonCensusOutput},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newStartWorld(t)
