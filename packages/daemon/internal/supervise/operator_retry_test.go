@@ -26,10 +26,10 @@ func TestTheOperatorsRetryRelaunchesAStoppedClaim(t *testing.T) {
 			h.reach(StateIdle)
 			resumes := len(h.calls("Resume"))
 
-			h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
-			h.wantState(StateRetired)
+			h.must(RequestStop{Claim: h.token, By: AskedByOperator})
+			h.wantState(StateQueued)
 
-			h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByOperator})
+			h.must(RequestAskedRetry{Claim: h.token, By: AskedByOperator})
 
 			h.wantState(StateLaunching)
 			h.wantBudgets(Budgets{})
@@ -57,11 +57,7 @@ func TestTheOperatorsRetryStartsTheSessionTheClaimRecords(t *testing.T) {
 			h.reach(StateReady)
 			failByARefusedPrompt(h)
 			spawns, resumes := len(h.calls("Spawn")), len(h.calls("Resume"))
-			if tc.fresh {
-				h.must(RequestForgetSession{Claim: h.token, Session: session, By: SuspendedByOperator})
-			}
-
-			h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByOperator})
+			h.must(RequestAskedRetry{Claim: h.token, FreshSession: tc.fresh, By: AskedByOperator})
 
 			h.wantState(StateLaunching)
 			if !tc.fresh {

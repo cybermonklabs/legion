@@ -30,7 +30,7 @@ func seedWorkerWithLostTask(t *testing.T, pool *pgxpool.Pool, key string, stands
 	t.Helper()
 	seedStarted(t, pool, key, stands, nil)
 	role := recordtest.LineRole(stands)
-	token := putWorkerClaim(t, pool, key, key, role, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)
+	token := putWorkerClaim(t, pool, key, key, role, 1, supervise.StateQueued)
 	seedStandingEntry(t, pool, record.PhaseRow{Issue: key, Role: role, Claim: token}, seededEntry, seededEntryTask(key), fixedNow)
 	putWorkerTask(t, pool, token, 1, stands, true)
 	return token
@@ -47,7 +47,8 @@ func TestAWaitOnAnotherIssueStopsNothing(t *testing.T) {
 		admission := quiet(t, 2)
 		seedStarted(t, pool, waiter, phase.Implementing, nil)
 		seedMirror(t, pool, waiter, "in_progress", blocker)
-		token := putWorkerClaim(t, pool, waiter, waiter, claim.RoleImplementer, 1, supervise.StateWorking, "")
+		seedMirror(t, pool, blocker, "in_progress")
+		token := putWorkerClaim(t, pool, waiter, waiter, claim.RoleImplementer, 1, supervise.StateWorking)
 		putWorkerTask(t, pool, token, 1, phase.Implementing, true)
 		before := claimStates(t, pool)
 
@@ -60,7 +61,7 @@ func TestAWaitOnAnotherIssueStopsNothing(t *testing.T) {
 			t.Errorf("the implementer's claim = %s, want the %s it was in: the wait says nothing about the worker",
 				got[string(token)], before[string(token)])
 		}
-		if suspends := superviseOps(t, pool, waiter, "suspend"); suspends != 0 {
+		if suspends := superviseOps(t, pool, waiter, "end_session"); suspends != 0 {
 			t.Errorf("the supervise rows of %s ask for %d suspensions, want none: no claim is suspended for a wait", waiter, suspends)
 		}
 		if got := issue(t, pool, waiter).Phase; got != phase.Implementing {
@@ -206,7 +207,7 @@ func TestAWaitOnAnotherIssueStopsNothing(t *testing.T) {
 				t.Fatalf("%s is read as a root waiting for its slot, want it read as one whose architect runs: a person's decision on it reaches that architect rather than being kept for a start that is never queued", root)
 			}
 		})
-		if suspends := superviseOps(t, pool, root, "suspend"); suspends != 0 {
+		if suspends := superviseOps(t, pool, root, "end_session"); suspends != 0 {
 			t.Errorf("the supervise rows of %s ask for %d suspensions, want none", root, suspends)
 		}
 	})
@@ -258,8 +259,9 @@ func TestAWorkerOfASlotHolderThatWaitsOnAnotherIssueIsNeverNamedSilent(t *testin
 	seedMirror(t, pool, waiter, "in_progress", blocker)
 	seedStarted(t, pool, control, phase.Implementing, nil)
 	seedMirror(t, pool, control, "in_progress")
-	waiting := putWorkerClaim(t, pool, waiter, waiter, claim.RoleImplementer, 1, supervise.StateReady, "")
-	working := putWorkerClaim(t, pool, control, control, claim.RoleImplementer, 1, supervise.StateReady, "")
+	seedMirror(t, pool, blocker, "in_progress")
+	waiting := putWorkerClaim(t, pool, waiter, waiter, claim.RoleImplementer, 1, supervise.StateReady)
+	working := putWorkerClaim(t, pool, control, control, claim.RoleImplementer, 1, supervise.StateReady)
 	quietPastADay := fixedNow.Add(-25 * time.Hour)
 	quietPastTheBound := fixedNow.Add(-2 * time.Hour)
 	steppedAt(t, pool, waiting, quietPastADay)

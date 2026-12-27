@@ -43,10 +43,9 @@ func slotsChild(key, tree, status string, stands phase.Phase, rank string) recor
 }
 
 type slotsFixture struct {
-	store    projectionStore
-	claims   []supervise.Claim
-	stranded []supervise.Claim
-	cap      int
+	store  projectionStore
+	claims []supervise.Claim
+	cap    int
 }
 
 func (f *slotsFixture) runs(tree string) {
@@ -123,7 +122,7 @@ func (f *slotsFixture) claim(t *testing.T, issue, tree string, role claim.Role, 
 func (f *slotsFixture) project(t *testing.T) api.State {
 	t.Helper()
 	state, err := Project(context.Background(), Inputs{Store: f.store, Project: slotsProject, Claims: f.claims,
-		HolderClaims: record.HolderClaimsOf(f.claims), Stranded: f.stranded, Now: slotsAt, Cap: f.cap})
+		HolderClaims: record.HolderClaimsOf(f.claims), Now: slotsAt, Cap: f.cap})
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
@@ -547,12 +546,6 @@ func TestHolderStatesInTheState(t *testing.T) {
 	f.hold(held, admitted)
 	holders = append(holders, holder{"ACME-4", record.HolderStopped, nil})
 
-	f.hold(implementing("ACME-5", "e"), admitted)
-	f.stranded = append(f.stranded, f.claim(t, "ACME-5", "ACME-5", claim.RoleImplementer, supervise.StateFailed, func(c *supervise.Claim) {
-		c.FailedAt = slotsBefore(35)
-	}))
-	holders = append(holders, holder{"ACME-5", record.HolderStopped, slotsBeforePtr(35)})
-
 	asking := slotsRoot("ACME-6", "in_progress", phase.AwaitingPerson, "f")
 	asking.Awaiting = &record.Awaiting{Ask: "ask-6", Since: record.EventMark{Seq: 5, At: slotsBefore(120)}}
 	f.hold(asking, admitted)
@@ -606,12 +599,12 @@ func TestHolderStatesInTheState(t *testing.T) {
 	}
 
 	reading := slotsReadingOf(t, state)
-	if reading.InUse != 12 || reading.Cap != 12 {
-		t.Errorf("the reading says %d of %d in use, want 12 of 12", reading.InUse, reading.Cap)
+	if reading.InUse != 11 || reading.Cap != 11 {
+		t.Errorf("the reading says %d of %d in use, want 11 of 11", reading.InUse, reading.Cap)
 	}
 	wants := map[record.HolderState]record.StateCount{
 		record.HolderWorking: {Count: 5, Oldest: slotsBeforePtr(50)},
-		record.HolderStopped: {Count: 2, Oldest: slotsBeforePtr(35)},
+		record.HolderStopped: {Count: 1},
 		record.HolderPerson:  {Count: 2, Oldest: slotsBeforePtr(120)},
 		record.HolderIssue:   {Count: 1},
 		record.HolderIdle:    {Count: 2, Oldest: &admitted},

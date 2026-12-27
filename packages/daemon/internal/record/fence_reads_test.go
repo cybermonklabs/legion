@@ -112,10 +112,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, _, err := pods.ClaimBySession(ctx, tx, "session-1")
 			return err
 		},
-		"store PodRecords.ClaimInReleaseBySession": func(ctx context.Context, tx pgx.Tx) error {
-			_, _, _, err := pods.ClaimInReleaseBySession(ctx, tx, "session-1")
-			return err
-		},
 		"store Store.ClaimByBootTokenHash": func(ctx context.Context, tx pgx.Tx) error {
 			_, _, err := st.ClaimByBootTokenHash(ctx, []byte("boot-token-hash"))
 			return err
@@ -130,10 +126,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		},
 		"store Store.HoldSessions": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := st.HoldSessions(ctx, "TEST", "legion-test-test-1-implementer", []supervise.Hold{{Kind: supervise.HoldSessionID, Name: "session-1"}})
-			return err
-		},
-		"store Store.RecordPodRelease": func(ctx context.Context, tx pgx.Tx) error {
-			_, _, err := st.RecordPodRelease(ctx, store.PodRelease{Project: "TEST", Issue: "TEST-1", Release: 1})
 			return err
 		},
 		"store Store.Pause": func(ctx context.Context, tx pgx.Tx) error {
@@ -187,10 +179,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		},
 		"record Postgres.StartsWaitingForPodSince": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.StartsWaitingForPodSince(ctx, tx, "TEST")
-			return err
-		},
-		"store PauseLetOutsTx": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := store.PauseLetOutsTx(ctx, tx, "TEST", 1, "implementer", time.Now())
 			return err
 		},
 		"store OpenPauseStopsTx": func(ctx context.Context, tx pgx.Tx) error {
@@ -284,24 +272,16 @@ var silentRefusals = []string{
 	"record Postgres.TakeSignOff",
 	"record Postgres.TaskRan",
 	"record Postgres.WithdrawDefect",
-	"store PodRecords.ArmPodBackstop",
 	"store PodRecords.RecordVolumeNotice",
 	"store PodRecords.VolumeNoticeCounts",
 	"store Store.AdvanceControllerPublication",
-	"store Store.CancelIssueRelease",
-	"store Store.CommitIssueRelease",
 	"store Store.ConfirmPodRelease",
-	"store Store.DeclineIssueRelease",
 	"store Store.DeclineLeftPodClose",
 	"store Store.DeclinePodReplacement",
-	"store Store.EndLivePausePodHold",
 	"store Store.EndPauseStop",
 	"store Store.EndPodHoldStreaks",
 	"store Store.HoldPodReplacement",
 	"store Store.FinishProjectRelease",
-	"store Store.IssueRelease",
-	"store Store.IssueReleaseCheck",
-	"store Store.IssueReleaseStop",
 	"store Store.IssueSuspension",
 	"store Store.MintControllerThen",
 	"store Store.PauseRefusesProjectRelease",
@@ -309,9 +289,7 @@ var silentRefusals = []string{
 	"store Store.RecordProjectRelease",
 	"store Store.ReleaseIdleIssue",
 	"store Store.ReleaseIdleIssueTx",
-	"store Store.ReleaseSuspendedClaim",
 	"store Store.Resume",
-	"store Store.SettleUnrecordedRelease",
 	"store Store.StartKeptPod",
 	"store Store.StartProjectRelease",
 	"store Store.TakeProject",
@@ -365,7 +343,6 @@ var silentEmpty = []string{
 	"record Postgres.TellArchitectsStalled",
 	"record Postgres.TreeLifecycles",
 	"store PodRecords.ClaimByToken",
-	"store PodRecords.ClaimInReleaseByToken",
 	"store Store.GrantClaim",
 	"store Store.IssuesClaims",
 	"store Store.IssuesClaimsTx",
