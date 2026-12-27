@@ -52,7 +52,7 @@ func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, 
 		return displaymodel.IssueCoverage{}, err
 	}
 	if _, atCut := asof.CutFrom(ctx); !atCut {
-		if err := appendConversationCoverage(ctx, q, who, &coverage, trees); err != nil {
+		if err := s.appendConversationCoverage(ctx, q, who, &coverage, trees); err != nil {
 			return displaymodel.IssueCoverage{}, err
 		}
 	}

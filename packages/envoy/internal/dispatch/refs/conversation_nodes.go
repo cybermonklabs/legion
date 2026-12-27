@@ -239,10 +239,9 @@ func resolveConversationParents[T any](ctx context.Context, q store.Queryer, who
 		key := graphstore.NodeKey{Kind: node.Parent.Kind, ID: node.Parent.ID}
 		if _, found := sources[key]; !found {
 			sources[key] = struct{}{}
-			switch key.Kind {
-			case graphstore.KindAsk, graphstore.KindComment, graphstore.KindMessage:
+			if postSource(key.Kind) {
 				posts = append(posts, key)
-			default:
+			} else {
 				sourceKeys = append(sourceKeys, key)
 			}
 		}
@@ -269,7 +268,7 @@ func resolveConversationParents[T any](ctx context.Context, q store.Queryer, who
 		node := nodeOf(&loaded[index])
 		if node.Parent != nil {
 			key := graphstore.NodeKey{Kind: node.Parent.Kind, ID: node.Parent.ID}
-			if key.Kind == graphstore.KindAsk || key.Kind == graphstore.KindComment || key.Kind == graphstore.KindMessage {
+			if postSource(key.Kind) {
 				node.Parent = postParents[key]
 			} else if !present[key] {
 				node.Parent.Removed = true
@@ -305,14 +304,16 @@ func conversationReference(kind, id string) string {
 type ConversationProjectionNode struct {
 	model.GraphNode
 	Requirements []ServedConversationRequirement
+	external     bool
 }
 
 type ServedConversationRequirement struct {
 	ID, Text string
 	Removed  bool
+	external bool
 }
 
-func ConversationProjection(ctx context.Context, q store.Queryer, who model.Actor, issue, kind string) ([]ConversationProjectionNode, error) {
+func readConversationProjection(ctx context.Context, q store.Queryer, who model.Actor, issue, kind string) ([]ConversationProjectionNode, error) {
 	var viewer model.Viewer
 	if who.Viewer != nil {
 		viewer = *who.Viewer
@@ -359,7 +360,8 @@ func ConversationProjection(ctx context.Context, q store.Queryer, who model.Acto
 		),
 		target_parents as (`+CurrentConversationParentsSQL("targets")+`),
 		visible_targets as materialized (
-			select n.id,n.state,case when n.state='gone' then '' else `+FindingTextSQL("n")+` end as text
+			select n.id,n.state,case when n.state='gone' then '' else `+FindingTextSQL("n")+` end as text,
+				coalesce(source.to_kind in ('ask','comment','message') and `+conversationIssueSQL(`n.kind`, `n.id`)+`=$1,false) as local_post
 			from targets n
 			left join target_parents source on source.kind=n.kind and source.id=n.id
 			where `+VisibleConversationSourceRow(graphstore.KindRequirement, "n", "source", "$3")+`
@@ -378,22 +380,14 @@ func ConversationProjection(ctx context.Context, q store.Queryer, who model.Acto
 			union all
 			select 2,from_id,to_id,'','','',false from serves
 			union all
-			select 3,id,state,text,'','',false from visible_targets
+			select 3,id,state,text,'','',local_post from visible_targets
 		) projection
 		order by arm,id collate "C",key`, issue, kind, VisibilityArg(who), access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	nodes, err := scanConversationProjection(rows, issue, kind)
-	if err != nil {
-		return nil, err
-	}
-	rows.Close()
-	if err := resolveConversationParents(ctx, q, who, nodes, func(node *ConversationProjectionNode) *model.GraphNode { return &node.GraphNode }); err != nil {
-		return nil, err
-	}
-	return nodes, nil
+	return scanConversationProjection(rows, issue, kind)
 }
 
 func scanConversationProjection(rows pgx.Rows, issue, kind string) ([]ConversationProjectionNode, error) {
@@ -438,7 +432,7 @@ func scanConversationProjection(rows pgx.Rows, issue, kind string) ([]Conversati
 		case linkRow:
 			served[id] = append(served[id], key)
 		case targetRow:
-			targets[id] = ServedConversationRequirement{ID: id, Text: data, Removed: key == graphstore.StateGone}
+			targets[id] = ServedConversationRequirement{ID: id, Text: data, Removed: key == graphstore.StateGone, external: !parentVisible}
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -449,8 +443,10 @@ func scanConversationProjection(rows pgx.Rows, issue, kind string) ([]Conversati
 		for _, id := range served[node.ID] {
 			target, visible := targets[id]
 			if !visible {
+				node.external = true
 				continue
 			}
+			node.external = node.external || target.external
 			node.Requirements = append(node.Requirements, target)
 			address := StoreRef(graphstore.KindRequirement, target.ID)
 			node.Serves = append(node.Serves, address)

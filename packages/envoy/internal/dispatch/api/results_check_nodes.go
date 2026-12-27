@@ -86,8 +86,8 @@ func graphCheckForResults(node model.GraphNode) (displaymodel.CheckBlock, error)
 	return check, nil
 }
 
-func graphChecksForResults(ctx context.Context, q queryer, reader model.Actor, issue string) ([]displaymodel.CheckBlock, error) {
-	nodes, err := refs.ConversationProjection(ctx, q, reader, issue, graphstore.KindCheck)
+func graphChecksForResults(ctx context.Context, q queryer, reads *refs.ConversationReader, reader model.Actor, issue string) ([]displaymodel.CheckBlock, error) {
+	nodes, err := reads.Projection(ctx, q, reader, issue, graphstore.KindCheck)
 	if err != nil {
 		return nil, err
 	}

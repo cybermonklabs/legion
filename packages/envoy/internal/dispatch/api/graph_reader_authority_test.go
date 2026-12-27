@@ -243,3 +243,39 @@ func TestGraphJobPublishesFromTheCurrentCIRecord(t *testing.T) {
 		t.Fatalf("wrong source or document identity: %+v", published[0].Payload)
 	}
 }
+
+func TestWarmGraphReadsRecheckTheServedRevisionAndParent(t *testing.T) {
+	t.Parallel()
+	r := newSettleRig(t)
+	comment := r.posted(t, "state the requirement", "/comments", r.asAlice, map[string]any{"body": "Keep the visible rows"})
+	id := decodeBody[struct{ ID string }](t, comment).ID
+	parent := "dispatch://" + r.issue.Key + "/comment/" + id
+	req := createConversationNode(t, r, r.asAlice, requirementFrom(parent)).Nodes[0]
+	check := createConversationNode(t, r, r.asAlice, map[string]any{
+		"op": "create", "kind": "check", "under": parent, "text": "Count rows", "serves": []string{req.Address},
+		"fields": map[string]any{"negative_control": "Remove one row"},
+	}).Nodes[0]
+	observe := func(text string, removed bool) {
+		t.Helper()
+		coverage := readCoverage(t, r.handler, r.issue.Key)
+		if len(coverage.Requirements) != 1 || coverage.Requirements[0].Text != text || coverage.Requirements[0].Checks != 1 ||
+			coverage.Requirements[0].Parent == nil || coverage.Requirements[0].Parent.Removed != removed {
+			t.Fatalf("coverage did not track requirement and source: %+v", coverage)
+		}
+		rows := readResults(t, r.handler, r.issue.Key).Checks
+		if len(rows) != 1 || rows[0].Ref != check.Address || len(rows[0].Requirements) != 1 || rows[0].Requirements[0].Text != text ||
+			rows[0].Parent == nil || rows[0].Parent.Removed != removed {
+			t.Fatalf("check did not track its served node and source: %+v", rows)
+		}
+	}
+	observe("Retain ten rows after reload", false)
+	observe("Retain ten rows after reload", false)
+	const updated = "Show only the fifth row"
+	createConversationNode(t, r, r.asAlice, map[string]any{"op": "text", "node": req.Address, "text": updated})
+	observe(updated, false)
+	deleted := r.asAlice(http.MethodDelete, "/api/v1/comments/"+id, nil)
+	if deleted.Code < 200 || deleted.Code >= 300 {
+		t.Fatalf("delete the source without editing either graph node: %d %s", deleted.Code, deleted.Body)
+	}
+	observe(updated, true)
+}

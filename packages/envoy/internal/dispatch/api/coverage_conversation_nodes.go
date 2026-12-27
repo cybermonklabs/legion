@@ -12,14 +12,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-func appendConversationCoverage(ctx context.Context, q queryer, who model.Actor, coverage *displaymodel.IssueCoverage, trees *displayTreeReader) error {
+func (s *server) appendConversationCoverage(ctx context.Context, q queryer, who model.Actor, coverage *displaymodel.IssueCoverage, trees *displayTreeReader) error {
 	viewer, err := access.Resolve(ctx, q, who)
 	if err != nil {
 		return err
 	}
 	who.Viewer = &viewer
 	issue := coverage.Issue
-	requirements, err := refs.ConversationProjection(ctx, q, who, issue, graphstore.KindRequirement)
+	requirements, err := s.conversationReads.Projection(ctx, q, who, issue, graphstore.KindRequirement)
 	if err != nil {
 		return err
 	}

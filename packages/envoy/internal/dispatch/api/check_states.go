@@ -51,6 +51,7 @@ type checkStatesHooks struct {
 }
 
 type checkStatesSettler struct {
+	conversationReads refs.ConversationReader
 	pool              *store.Pool
 	events            *events.Broker
 	docs              docs.API
@@ -720,7 +721,7 @@ func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, issue string
 		}
 		all = blocks
 	}
-	authored, err := graphChecksForResults(ctx, c.pool, model.Actor{Viewer: model.ServerViewer}, issue)
+	authored, err := graphChecksForResults(ctx, c.pool, &c.conversationReads, model.ServerReader, issue)
 	if err != nil {
 		return nil, checkapply.Doc{}, err
 	}

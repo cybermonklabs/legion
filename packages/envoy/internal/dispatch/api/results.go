@@ -703,7 +703,7 @@ func (s *server) readIssueChecks(ctx context.Context, actor model.Actor, issueKe
 		}
 	}
 	if !atCut {
-		authored, err := graphChecksForResults(ctx, s.deps.Store.Pool, actor, issueKey)
+		authored, err := graphChecksForResults(ctx, s.deps.Store.Pool, &s.conversationReads, actor, issueKey)
 		if err != nil {
 			return issueCheckResults{}, nil, err
 		}

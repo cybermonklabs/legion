@@ -6,11 +6,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type serverResultsState struct {
+	conversationReads      refs.ConversationReader
 	specReads              specresults.Reads
 	resultRolesNamed       *metrics.Counter
 	processLiveWindow      time.Duration
