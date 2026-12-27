@@ -102,22 +102,32 @@ function turnsBeforeEach(
   return walked;
 }
 
+function recordedWith<Kept>(
+  requests: readonly Request[],
+  route: string,
+  kept: readonly Kept[]
+): Map<Request, Kept> {
+  const recorded = requests.filter((request) => request.path === route);
+  if (recorded.length !== kept.length) {
+    throw new Error(
+      `the stand-in recorded ${recorded.length} requests to ${route} and kept ${kept.length} values for them: ${JSON.stringify(kept)}`
+    );
+  }
+  return new Map(recorded.map((request, index) => [request, kept[index]]));
+}
+
 function askReadKinds(
   requests: readonly Request[],
   turns: readonly Request[],
   queries: readonly URLSearchParams[]
 ): AskReadKind[] {
-  const recorded = requests.filter((request) => request.path === ASKS_ROUTE);
-  const asks = turnsBeforeEach(requests, turns, (path) => path === ASKS_ROUTE);
-  return asks.map(({ request, turnsBefore }) => {
-    const index = recorded.indexOf(request);
-    const query = queries[index];
-    if (query === undefined) {
-      throw new Error(`the stand-in kept no query of open-ask read ${index + 1}`);
+  const queryOf = recordedWith(requests, ASKS_ROUTE, queries);
+  return turnsBeforeEach(requests, turns, (path) => path === ASKS_ROUTE).map(
+    ({ request, turnsBefore }) => {
+      if (queryOf.get(request)?.has("since")) return "self-check";
+      return turnsBefore === 0 ? "arming" : "turn-end";
     }
-    if (query.has("since")) return "self-check";
-    return turnsBefore === 0 ? "arming" : "turn-end";
-  });
+  );
 }
 
 type OwedGap = { readonly turnEnd?: readonly LegionOwed[] } & (
@@ -135,13 +145,9 @@ const NO_READS: OwedGapReads = { reported: false, turnEnd: [], timer: [] };
 
 function answersTo(
   sent: readonly Walked[],
-  requests: readonly Request[],
-  answers: readonly LegionOwed[]
+  answerOf: ReadonlyMap<Request, LegionOwed>
 ): LegionOwed[] {
-  const recorded = requests.filter((request) => request.path === OWED_ROUTE);
-  return sent.flatMap(({ request }) =>
-    request.path === OWED_ROUTE ? [answers[recorded.indexOf(request)]] : []
-  );
+  return sent.flatMap(({ request }) => answerOf.get(request) ?? []);
 }
 
 function owedReadsByGap(
@@ -152,12 +158,8 @@ function owedReadsByGap(
   const turns = pane.turns();
   const walked = turnsBeforeEach(pane.requests, turns, (path) => path.startsWith("/legion/"));
   const reads = walked.filter(({ request }) => request.path === OWED_ROUTE);
-  if (reads.length !== answers.length) {
-    throw new Error(
-      `the pane sent ${reads.length} owed reads, after ${JSON.stringify(reads.map(({ turnsBefore }) => turnsBefore))} model requests, and the stand-in recorded ${answers.length} answers: ${JSON.stringify(answers)}`
-    );
-  }
-  const answersOf = (part: readonly Walked[]) => answersTo(part, pane.requests, answers);
+  const answerOf = recordedWith(pane.requests, OWED_ROUTE, answers);
+  const answersOf = (part: readonly Walked[]) => answersTo(part, answerOf);
   const gaps = new Map<number, OwedGapReads>();
   for (const gap of new Set([...namedGaps, ...reads.map(({ turnsBefore }) => turnsBefore)])) {
     const inGap = walked.filter(({ turnsBefore }) => turnsBefore === gap);
@@ -261,7 +263,7 @@ export function expectNothingOwedAfterLastTurn(
       !(path === READY_ROUTE && body.capabilities !== undefined)
   );
   expect(sent.map(({ request }) => request.path).join(" ")).toMatch(TURN_END_READ_THEN_TIMER_READS);
-  const answers = answersTo(sent, pane.requests, pane.owedAnswers());
+  const answers = answersTo(sent, recordedWith(pane.requests, OWED_ROUTE, pane.owedAnswers()));
   expect(answers).toEqual(answers.map(() => OWES_NOTHING));
 }
 

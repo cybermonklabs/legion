@@ -82,7 +82,7 @@ export function serveStandin(
       const sent = request.headers.get(SEND_ORDER_HEADER);
       const sendOrder = sent === null ? undefined : parseSendOrder(sent);
       if (sent !== null && sendOrder === undefined) {
-        const error = `the stand-in at ${url.origin} refused ${request.method} ${url.pathname}: its ${SEND_ORDER_HEADER} header ${JSON.stringify(sent)} is not <launch>:<process>:<call>`;
+        const error = `the stand-in at ${url.origin} refused ${request.method} ${url.pathname}: its ${SEND_ORDER_HEADER} header ${JSON.stringify(sent)} is no send order`;
         console.error(error);
         return Response.json({ error }, { status: 400 });
       }
