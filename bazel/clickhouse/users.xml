@@ -1,6 +1,6 @@
 <clickhouse>
     <!-- The Docker fixture allocated two CPUs. Keep two query workers on larger hosts. -->
-    <profiles><default><max_threads>2</max_threads><fsync_metadata>0</fsync_metadata></default></profiles>
+    <profiles><default><max_threads>2</max_threads><query_profiler_cpu_time_period_ns>2000000</query_profiler_cpu_time_period_ns><query_profiler_real_time_period_ns>0</query_profiler_real_time_period_ns><fsync_metadata>0</fsync_metadata></default></profiles>
     <quotas><default/></quotas>
     <users>
         <default>

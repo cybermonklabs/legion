@@ -2,6 +2,7 @@ package telemetry_test
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -189,6 +190,7 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 		}
 		return read
 	}
+	line537Timeline(t, store)
 	readWindow("issues_finished")
 	stored := readWindow("stage_stats")
 	readWindow("issue_type_summaries")
@@ -511,3 +513,82 @@ SELECT concat('github.', toString(number)), toString(number), '', concat('theore
     concat('{"state":"commented","updated_at":"2026-11-02T00:00:00Z","submitted_at":"2026-11-02T00:00:00Z","merged":"false","body":"', repeat('review text ', 50), '"}'),
     '', '', now64(3)
 FROM numbers(%d, %d)`
+
+func line537Timeline(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	defer line537Log(t, store)
+	for _, view := range []string{"stage_visits", "issue_intervals"} {
+		query := "SELECT * FROM events." + view + " WHERE project = 'TL' AND issue_key = 'TL-1'"
+		line537Reads(t, store, view, query, "", 9)
+		line537Reads(t, store, view+"-hash", query, ", join_algorithm = 'hash'", 9)
+		line537Plan(t, store, view, query)
+		line537Profile(t, store, view, query)
+	}
+}
+
+func line537Reads(t *testing.T, store *telemetrytest.Store, comment, query, settings string, times int) {
+	t.Helper()
+	for range times {
+		if _, err := store.Client(telemetrytest.Admin).Query(t.Context(), query+" FORMAT Null SETTINGS max_threads = 2, log_comment = 'l537-"+comment+"'"+settings); err != nil {
+			t.Logf("L537 refused %s: %v", comment, err)
+			return
+		}
+	}
+}
+
+func line537Plan(t *testing.T, store *telemetrytest.Store, comment, query string) {
+	t.Helper()
+	var took []time.Duration
+	for range 5 {
+		began := time.Now()
+		if _, err := store.Client(telemetrytest.Admin).Query(t.Context(), "EXPLAIN PIPELINE "+query); err != nil {
+			t.Logf("L537 plan of %s: %v", comment, err)
+			return
+		}
+		took = append(took, time.Since(began))
+	}
+	slices.Sort(took)
+	t.Logf("L537 plan %s: %d ms", comment, took[2].Milliseconds())
+}
+
+func line537Profile(t *testing.T, store *telemetrytest.Store, comment, query string) {
+	t.Helper()
+	line537Reads(t, store, "profile-"+comment, query, "", 12)
+	admin := store.Client(telemetrytest.Admin)
+	if err := admin.Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
+		t.Logf("L537 flush: %v", err)
+		return
+	}
+	of := "FROM system.trace_log WHERE trace_type = 'CPU' AND query_id IN (SELECT query_id FROM system.query_log WHERE type = 'QueryFinish' AND log_comment = 'l537-profile-" + comment + "')"
+	for _, kind := range []struct{ name, frames, limit string }{
+		{"within", "arrayJoin(arrayDistinct(arrayMap(x -> demangle(addressToSymbol(x)), trace)))", "170"},
+		{"self", "demangle(addressToSymbol(trace[1]))", "30"},
+	} {
+		answer, err := admin.Query(t.Context(), "SELECT round(100 * count() / (SELECT count() "+of+"), 1) AS share, count(), substring(f, 1, 170) FROM (SELECT "+kind.frames+" AS f "+of+") "+
+			"GROUP BY f ORDER BY 2 DESC LIMIT "+kind.limit+" SETTINGS allow_introspection_functions = 1")
+		if err != nil {
+			t.Logf("L537 profile %s: %v", comment, err)
+			return
+		}
+		for line := range strings.Lines(answer) {
+			t.Logf("L537 %s %s %s", kind.name, comment, strings.TrimSpace(line))
+		}
+	}
+}
+
+func line537Log(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	admin := store.Client(telemetrytest.Admin)
+	if err := admin.Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
+		t.Logf("L537 flush: %v", err)
+	}
+	answer, err := admin.Query(t.Context(), "SELECT log_comment, count(), min(query_duration_ms), quantileExact(0.5)(query_duration_ms), max(query_duration_ms), "+
+		"intDiv(quantileExact(0.5)(ProfileEvents['OSCPUVirtualTimeMicroseconds']), 1000), max(read_rows), max(read_bytes), max(memory_usage) "+
+		"FROM system.query_log WHERE log_comment LIKE 'l537-%' AND type = 'QueryFinish' GROUP BY log_comment ORDER BY min(event_time_microseconds)")
+	if err != nil {
+		t.Logf("L537 log: %v", err)
+	}
+	for line := range strings.Lines(answer) {
+		t.Logf("L537 read %q", strings.TrimSpace(line))
+	}
+}
