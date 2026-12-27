@@ -7,6 +7,8 @@ The daemon does not inspect the workspace or wait on a workspace-read budget.
 `TestAnUpdateRoundReplacesThePodWithTheNewPlanSlotLive` runs the real daemon, listener and Kubernetes runtime with scratch Dispatch, NATS and PostgreSQL.
 It uses a disposable Kind cluster with Agent Sandbox and gVisor.
 The model stand-in holds the implementer's first turn through a daemon restart, so the test also checks that the same pod, process generation and turn survive that restart.
+Before stopping the daemon, the test reads the active claim's open turn from the database.
+After restart it matches that stored start time exactly and still requires the same claim, generation and pod.
 It waits for the round's bound and reads the actual replacement PodSpec from Kubernetes.
 The issue is created through the scratch Dispatch API; its initial daemon record and plan are seeded.
 The second plan version enters at `intake.ApplyFact`, not through the plan registration HTTP route.
@@ -29,3 +31,6 @@ Set `LEGION_E2E_RACE=1` to build the test with the race detector.
 `TestReplacementPodSlotAssertion` is a separate local control in the `e2e` build.
 It runs the live test's exact replacement-slot assertion first on a PodSpec missing the new slot, then on that PodSpec with the slot restored.
 It does not start Kubernetes.
+
+`TestFullCheckoutRestoredTurnAssertion` runs the restart assertion locally.
+It rejects a changed stored start time, a different pod and a closed turn whose start time matches.

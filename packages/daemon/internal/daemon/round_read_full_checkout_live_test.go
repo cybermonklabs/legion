@@ -19,6 +19,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -72,6 +73,7 @@ type fullCheckoutRun struct {
 	issue               string
 	implementer         claim.Token
 	generation          uint64
+	claimGeneration     uint64
 	pod                 runtime.SandboxLocator
 	turnStart           time.Time
 	round               fullCheckoutRound
@@ -172,6 +174,7 @@ func (f *fullCheckoutRun) podHoldsTheTurn(s *fullCheckoutStep) {
 	if held.Locator.Sandbox.Container != runtime.IssuePodContainer {
 		s.fail("the implementer's locator is not an issue pod: %+v", held.Locator)
 	}
+	f.claimGeneration = held.Generation
 	f.pod = *held.Locator.Sandbox
 	actual, err := f.kube.CoreV1().Pods(f.pod.Namespace).Get(testwait.Context(f.t), f.pod.Name, metav1.GetOptions{})
 	if err != nil {
@@ -184,24 +187,38 @@ func (f *fullCheckoutRun) podHoldsTheTurn(s *fullCheckoutStep) {
 	s.await(fullCheckoutLaunchWait, "the implementer's first turn, held by the stand-in", func() (bool, string) {
 		listed, ok := r.heldClaim(f.implementer)
 		if ok && claimHeldIn(listed, supervise.StateWorking, nil) && listed.LastTurnStart != nil && f.model.holdingTurns() == 1 {
-			f.turnStart = *listed.LastTurnStart
 			return true, ""
 		}
 		return false, fmt.Sprintf("state %s, the stand-in holds %d turns of %d", listed.State, f.model.holdingTurns(), f.model.turnsTaken())
 	})
-	f.report.TurnStart = f.turnStart.UTC()
 }
 
 func (f *fullCheckoutRun) restart(s *fullCheckoutStep) {
 	r := f.r
+	f.oneTurn(s, time.Now())
+	stored, found := firstMessageRecordedClaim(f.t, r, f.implementer)
+	start, open := stored.OpenTurn()
+	if !found || stored.State != supervise.StateWorking || !open ||
+		stored.Token != f.implementer || stored.Generation != f.claimGeneration || !f.sameTurnPod(stored.Locator) ||
+		f.model.holdingTurns() != 1 {
+		s.fail("before restart: stored claim %s generation %d state %s locator %+v, turn %s..%s; want the first turn open in pod %s",
+			stored.Token, stored.Generation, stored.State, stored.Locator, start, stored.LastTurnEnd, f.pod.PodUID)
+	}
+	f.turnStart = start
+	f.report.TurnStart = start.UTC()
+	s.note("before restart: the store holds the open turn from %s", start.Format(time.RFC3339Nano))
 	mark := r.daemon.count()
 	r.d.stop()
 	r.d = startDaemonLoggingFor(f.t, f.t, r.cfg, f.overrides(), slog.New(r.daemon))
 	s.await(5*time.Minute, "the restarted daemon's hold of the implementer in the same turn and pod", func() (bool, string) {
 		listed, ok := r.heldClaim(f.implementer)
-		return ok && claimHeldIn(listed, supervise.StateWorking, nil) && listed.LastTurnStart != nil && listed.LastTurnStart.Equal(f.turnStart) &&
-				listed.Locator != nil && listed.Locator.Sandbox != nil && listed.Locator.Sandbox.PodUID == f.pod.PodUID && listed.Locator.Sandbox.Generation == f.pod.Generation,
-			fmt.Sprintf("state %s, locator %+v, last turn start %v", listed.State, listed.Locator, listed.LastTurnStart)
+		if !ok {
+			return false, "no restored implementer claim"
+		}
+		if err := f.heldTurnError(listed); err != nil {
+			return false, err.Error()
+		}
+		return true, ""
 	})
 	f.heldTurnStands(s)
 	live := f.livePods(s)
@@ -228,8 +245,84 @@ func (f *fullCheckoutRun) heldTurnStands(s *fullCheckoutStep) {
 		s.fail("the stand-in holds %d turns, want the implementer's first turn only", holding)
 	}
 	held, ok := f.r.heldClaim(f.implementer)
-	if !ok || !claimHeldIn(held, supervise.StateWorking, nil) || held.LastTurnStart == nil || !held.LastTurnStart.Equal(f.turnStart) {
-		s.fail("the implementer is %s, last turn %v; want it working in its turn from %s", held.State, held.LastTurnStart, f.turnStart)
+	if !ok {
+		s.fail("no restored implementer claim")
+	}
+	if err := f.heldTurnError(held); err != nil {
+		s.fail("%v", err)
+	}
+}
+
+func (f *fullCheckoutRun) sameTurnPod(locator *runtime.Locator) bool {
+	return locator != nil && locator.Claim == f.implementer && locator.Sandbox != nil && *locator.Sandbox == f.pod
+}
+
+func (f *fullCheckoutRun) heldTurnError(held api.OperatorClaim) error {
+	if held.Token != f.implementer || held.Generation != f.claimGeneration {
+		return fmt.Errorf("claim %s generation %d, want %s generation %d", held.Token, held.Generation, f.implementer, f.claimGeneration)
+	}
+	if !f.sameTurnPod(held.Locator) {
+		if held.Locator == nil || held.Locator.Sandbox == nil {
+			return fmt.Errorf("claim has no pod locator; want pod %s", f.pod.PodUID)
+		}
+		return fmt.Errorf("claim locator names %s in pod %+v, want %s in pod %+v", held.Locator.Claim, *held.Locator.Sandbox, f.implementer, f.pod)
+	}
+	if !claimHeldIn(held, supervise.StateWorking, nil) || held.LastTurnStart == nil ||
+		held.LastTurnEnd != nil && !held.LastTurnStart.After(*held.LastTurnEnd) {
+		return fmt.Errorf("claim state %s (in turn: %t), start %v, end %v; want an open working turn", held.State, held.InTurn, held.LastTurnStart, held.LastTurnEnd)
+	}
+	if !held.LastTurnStart.Equal(f.turnStart) {
+		return fmt.Errorf("restored turn start %s, want stored %s", held.LastTurnStart.Format(time.RFC3339Nano), f.turnStart.Format(time.RFC3339Nano))
+	}
+	return nil
+}
+
+func TestFullCheckoutRestoredTurnAssertion(t *testing.T) {
+	t.Parallel()
+	stored := time.Unix(1, 61_687_000).UTC()
+	f := fullCheckoutRun{
+		implementer:     "test-implementer",
+		claimGeneration: 7,
+		pod:             runtime.SandboxLocator{PodUID: "original", Generation: 2},
+		turnStart:       stored,
+	}
+	held := api.OperatorClaim{
+		Token:         f.implementer,
+		Generation:    f.claimGeneration,
+		State:         string(api.ClaimWordOf(supervise.StateWorking)),
+		InTurn:        true,
+		LastTurnStart: &stored,
+		Locator:       &runtime.Locator{Claim: f.implementer, Sandbox: &f.pod},
+	}
+	if err := f.heldTurnError(held); err != nil {
+		t.Fatalf("same stored timestamp and pod: %v", err)
+	}
+
+	changed := stored.Add(time.Microsecond)
+	changedStart := held
+	changedStart.LastTurnStart = &changed
+	changedPod := f.pod
+	changedPod.PodUID = "replacement"
+	changedLocator := held
+	changedLocator.Locator = &runtime.Locator{Claim: f.implementer, Sandbox: &changedPod}
+	closed := held
+	closed.LastTurnEnd = &stored
+	for _, tc := range []struct {
+		name string
+		got  api.OperatorClaim
+		want string
+	}{
+		{"changed stored timestamp", changedStart, "restored turn start"},
+		{"changed pod", changedLocator, "PodUID:replacement"},
+		{"closed turn with matching timestamp", closed, "want an open working turn"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := f.heldTurnError(tc.got)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want refusal containing %q, got %v", tc.want, err)
+			}
+			t.Log(err)
+		})
 	}
 }
 
