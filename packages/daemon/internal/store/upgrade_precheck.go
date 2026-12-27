@@ -257,6 +257,8 @@ type upgradeCheckOutcome struct {
 	findings       []UpgradeFinding
 	notes          []UpgradeNote
 	unreadProjects []string
+	unnamedWriters int64
+	unnamedHolds   []string
 }
 
 func precheckOf(outcomes []upgradeCheckOutcome, versions []SuspensionVersion) UpgradePrecheck {
@@ -531,7 +533,8 @@ func censusCheck(ctx context.Context, q UpgradePrecheckReader, project string, c
 	if err != nil {
 		return unknownCheck(CheckWriterCensus, UpgradePrecheckErrorCode(err, PrecheckErrorQuery))
 	}
-	var unread []string
+	var unread, unnamedHolds []string
+	var unnamedWriters int64
 	for _, candidate := range quiet {
 		if !retired[candidate] {
 			unknown = true
@@ -543,10 +546,14 @@ func censusCheck(ctx context.Context, q UpgradePrecheckReader, project string, c
 		case lock.objsubid == 2 && lock.classid == int64(pg.NamespaceLeader):
 			if !slices.ContainsFunc(named, func(project string) bool { return keys[project].writer == lock.objid }) {
 				unknown = true
+				unnamedWriters++
 			}
 		case lock.objsubid == 1 && !(lock.parsed && keys[lock.project].hold == lock.key):
-			if slices.ContainsFunc(candidates, func(candidate string) bool { return keys[candidate].hold == lock.key }) {
-				unknown = true
+			for _, candidate := range candidates {
+				if keys[candidate].hold == lock.key {
+					unknown = true
+					unnamedHolds = append(unnamedHolds, candidate)
+				}
 			}
 		}
 	}
@@ -574,6 +581,9 @@ func censusCheck(ctx context.Context, q UpgradePrecheckReader, project string, c
 		outcome := unknownCheck(CheckWriterCensus, PrecheckErrorWriterUnknown)
 		slices.Sort(unread)
 		outcome.unreadProjects = slices.Compact(unread)
+		slices.Sort(unnamedHolds)
+		outcome.unnamedHolds = slices.Compact(unnamedHolds)
+		outcome.unnamedWriters = unnamedWriters
 		return outcome
 	}
 	return cleanCheck(CheckWriterCensus)

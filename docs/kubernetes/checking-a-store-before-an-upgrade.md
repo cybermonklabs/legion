@@ -172,7 +172,7 @@ It connects within 5 seconds and ends within 15 minutes.
   It leaves recorded each version whose schema `6ca8f1c4` reads as it is, and keeps `upgrade_cutover`, the capture tables, `writer_retirements` and every consumed claim and person hold, with its consumption, as an archive `6ca8f1c4` does not read, so a consumption replayed after a later upgrade takes no new hold.
   A later upgrade finds the cutover row `reversed` and converts the store again.
 
-End what a refusal names with this release still serving, or keep the store on the compatibility image: a standing claim hold ends with the authorized resume of its claim (`POST /legion/v1/operator/claims/{token}/resume` with the operator token, or the controller's `POST /legion/v1/agents/resume` for a controller's hold), a person hold ends when a person resumes its issue in Dispatch, a fenced start ends when it runs, and task work the engine wrote stays with this release.
+End what a refusal names with this release still serving, or keep the store on the compatibility image: a standing claim hold ends with the authorized resume of its claim (`legion claims resume --claim <token>`, which calls `POST /legion/v1/operator/claims/{token}/resume` with the operator token, or the controller's `POST /legion/v1/agents/resume` for a controller's hold), a person hold ends when a person resumes its issue in Dispatch, a fenced start ends when it runs, and task work the engine wrote stays with this release.
 
 Standard output is one JSON object and a line feed, and standard error is empty:
 

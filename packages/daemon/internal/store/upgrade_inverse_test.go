@@ -1805,6 +1805,55 @@ func TestADowngradeTheCensusCannotReadNamesTheProject(t *testing.T) {
 	}
 }
 
+// A downgrade whose census meets a lock no recorded daemon names answers unknown with
+// writer_unknown and one finding saying which lock, and writes nothing: a writer gate under a key no
+// project the store records owns, and the hold key of a retired project taken by a session that
+// names no daemon. Its control is the same store with no such lock, which downgrades.
+func TestADowngradeTheCensusCannotReadNamesTheUnnamedLock(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, project, condition string
+		projects                 []string
+		lock                     func(t *testing.T, st *Store)
+	}{
+		{name: "a writer gate no recorded project owns", project: "INVUNNAMEDWRITER", condition: inverseUnnamedWriterCondition,
+			lock: func(t *testing.T, st *Store) { takeWriterGate(t, st, "INVNOSUCHWRITER") }},
+		{name: "a retired project's hold key taken unnamed", project: "INVUNNAMEDHOLD", condition: inverseUnnamedHoldCondition,
+			projects: []string{censusOther}, lock: func(t *testing.T, st *Store) { takeHoldKeyUnnamed(t, st, censusOther) }},
+		{name: "control: no such lock", project: "INVUNNAMEDNONE"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			st, dsn := convertedOldStore(t, row.project)
+			execAll(t, st, `insert into daemon_boot (project, started_at, stopped_at) values ('`+censusOther+`', now(), now())`)
+			if retired := retirementOf(t, st, censusOther); retired.Status != WriterRetired {
+				t.Fatalf("the retirement of %s = %+v, want retired", censusOther, retired)
+			}
+			if row.lock == nil {
+				if result := downgradeOf(t, st, row.project); result.Status != Downgraded {
+					t.Fatalf("the downgrade with no unnamed lock = %+v, want %s", result, Downgraded)
+				}
+				return
+			}
+			row.lock(t, st)
+			before := storeAsItStands(t, st, dsn)
+
+			result := downgradeOf(t, st, row.project)
+
+			if result.Status != UpgradeUnknown || result.Error == nil || *result.Error != PrecheckErrorWriterUnknown {
+				t.Fatalf("the downgrade = %+v, want unknown with %s", result, PrecheckErrorWriterUnknown)
+			}
+			if len(result.Findings) != 1 || result.Findings[0].Condition != row.condition || result.Findings[0].Rows != 1 ||
+				!slices.Equal(result.Findings[0].Projects, row.projects) {
+				t.Errorf("the unknown downgrade names %+v, want one finding of %q naming %v", result.Findings, row.condition, row.projects)
+			}
+			if after := storeAsItStands(t, st, dsn); after != before {
+				t.Error("the dumps, the epochs or the version rows changed across the unknown downgrade, want each the same")
+			}
+		})
+	}
+}
+
 // An unknown downgrade that names no condition prints an empty list of findings, as every other
 // answer of the store commands does; its control, a check that names one, prints that one.
 func TestAnUnknownDowngradePrintsAListOfFindings(t *testing.T) {

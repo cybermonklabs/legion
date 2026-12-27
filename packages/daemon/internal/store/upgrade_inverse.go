@@ -228,12 +228,14 @@ func inTransaction(block string) string {
 }
 
 const (
-	inverseNoConversionCondition = "no converted cutover row stands, so no capture of a 6ca8f1c4 store is left to restore"
-	inverseUncapturedCondition   = "a lossy version was applied with no capture this inverse can restore from"
-	inverseClaimHoldCondition    = "a standing claim hold the downgrade cannot put back: its claim is no longer queued with the identity the hold captured, so 6ca8f1c4 would run the start the hold holds"
-	inversePersonHoldCondition   = "a standing person hold the downgrade cannot put back: its task is no longer the one the hold captured, in its plan version and state, or its issue's phase was not captured, so 6ca8f1c4 would run the work the hold holds"
-	inverseUnreadWriterCondition = "the census cannot tell that the writer of each project named is gone: the store records the project and no retirement at its current epoch, so retire its writer with legion store retire-writer once its daemon has stopped"
-	inverseOldContract           = 411
+	inverseNoConversionCondition  = "no converted cutover row stands, so no capture of a 6ca8f1c4 store is left to restore"
+	inverseUncapturedCondition    = "a lossy version was applied with no capture this inverse can restore from"
+	inverseClaimHoldCondition     = "a standing claim hold the downgrade cannot put back: its claim is no longer queued with the identity the hold captured, so 6ca8f1c4 would run the start the hold holds"
+	inversePersonHoldCondition    = "a standing person hold the downgrade cannot put back: its task is no longer the one the hold captured, in its plan version and state, or its issue's phase was not captured, so 6ca8f1c4 would run the work the hold holds"
+	inverseUnreadWriterCondition  = "the census cannot tell that the writer of each project named is gone: the store records the project and no retirement at its current epoch, so retire its writer with legion store retire-writer once its daemon has stopped"
+	inverseUnnamedWriterCondition = "a session holds this database's writer gate under a key no project the store records owns, so the census cannot tell which daemon writes: stop that daemon, or the session holding the gate, before the downgrade"
+	inverseUnnamedHoldCondition   = "a session that names no daemon holds the hold key of each project named, so the census cannot tell whether that project's daemon runs: stop that session before the downgrade"
+	inverseOldContract            = 411
 )
 
 type inverseCondition struct {
@@ -479,6 +481,14 @@ func checkInverse(ctx context.Context, q UpgradePrecheckReader, project string) 
 		if len(census.unreadProjects) > 0 {
 			check.unknown = append(check.unknown, UpgradeFinding{Condition: inverseUnreadWriterCondition,
 				Rows: int64(len(census.unreadProjects)), Issues: []string{}, Projects: census.unreadProjects})
+		}
+		if census.unnamedWriters > 0 {
+			check.unknown = append(check.unknown, UpgradeFinding{Condition: inverseUnnamedWriterCondition,
+				Rows: census.unnamedWriters, Issues: []string{}})
+		}
+		if len(census.unnamedHolds) > 0 {
+			check.unknown = append(check.unknown, UpgradeFinding{Condition: inverseUnnamedHoldCondition,
+				Rows: int64(len(census.unnamedHolds)), Issues: []string{}, Projects: census.unnamedHolds})
 		}
 	}
 	for _, condition := range append(inverseConditions(), fencedStartCondition()) {
