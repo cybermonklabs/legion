@@ -1,10 +1,9 @@
 # Rolling back the notice receiver
 
 Deploy Dispatch's notice receiver before relying on the daemon's queued-notice sending path where the deployment can order them.
-This orders deployments, not source merges or acceptance.
 There is no startup probe or fleet floor.
 
-The repaired daemon sends queued notices, status reasons and row-based reassert fences to `POST /api/v2/issues/{key}/notice-comments`.
+The daemon sends queued notices, status reasons and row-based reassert fences to `POST /api/v2/issues/{key}/notice-comments`.
 It retains the same raw row, creation time, marker and `legion-<PROJECT>-outbox-<row>` HTTP key when a receiver does not serve that route.
 It never falls back to an ordinary comment or message write.
 A retained status reason delays later status rows of that issue; a standalone retained notice delays no other lane.
@@ -28,4 +27,4 @@ Its changed route can meet `422 KEY_REUSED` until the original key expires, dela
 No removed row can be reconstructed from a notice the earlier daemon already dropped.
 
 The earlier message-to-comment release's rollback floor and its account of second copies as messages remain unchanged.
-This repair adds no migration, durable payload member, prepared body or renderer identity to remove.
+This repair adds no migration to remove.

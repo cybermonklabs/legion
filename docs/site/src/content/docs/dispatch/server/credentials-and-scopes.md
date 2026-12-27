@@ -437,7 +437,7 @@ A step record and its commits, for a run of role `acceptance` alone, may also be
 A broker token that proves the daemon's session but holds no `legion-status` writes none of those records as the daemon.
 Two rules read the daemon's proven session and project and ask for no `legion-status`.
 `POST /api/v2/issues/{key}/notice-comments` takes only a token that proves `legion-daemon:<PROJECT>` for the issue's own project, with that session as the body's actor (`403 NOTICE_DAEMON_REQUIRED`, `403 PROJECT_SCOPE` for another project's daemon, `403 ACTOR_SESSION_MISMATCH` for another actor).
-The three comment edit routes give the same token a larger request ceiling and count the growth Dispatch added to that daemon's own root comments apart ([Keyed writes](/legion/dispatch/server/keyed-writes/)).
+The three comment edit routes take a request of up to 1,419,928 bytes from the same token, and that is the only size limit on the daemon's edit of its own unanchored root comment on an issue of its project ([Keyed writes](/legion/dispatch/server/keyed-writes/)).
 A Legion issue's status, its `legion` label and its parent are written by every credential that may write the project, as any other issue's are.
 
 ## Project scope
