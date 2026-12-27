@@ -966,11 +966,11 @@ func TestReversalRefusesASuppliedBodyBeforeAnyKeyRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	runWindowAhead(t, f.db, other.ID)
-	send := func(key, run string, body io.ReadCloser) (*httptest.ResponseRecorder, []sentStatement) {
+	sendAs := func(signIn func(*http.Request), key, run string, body io.ReadCloser) (*httptest.ResponseRecorder, []sentStatement) {
 		t.Helper()
 		request := httptest.NewRequest(http.MethodPut, path, nil)
 		request.Body = body
-		request.AddCookie(f.aliceCookie)
+		signIn(request)
 		if key != "" {
 			request.Header.Set(contracts.IdempotencyKeyHeader, key)
 		}
@@ -982,6 +982,10 @@ func TestReversalRefusesASuppliedBodyBeforeAnyKeyRead(t *testing.T) {
 		answer := httptest.NewRecorder()
 		f.handler.ServeHTTP(answer, request)
 		return answer, reads.take()
+	}
+	send := func(key, run string, body io.ReadCloser) (*httptest.ResponseRecorder, []sentStatement) {
+		t.Helper()
+		return sendAs(func(request *http.Request) { request.AddCookie(f.aliceCookie) }, key, run, body)
 	}
 	keyStatements := func(sent []sentStatement) []string {
 		var found []string
@@ -1005,12 +1009,14 @@ func TestReversalRefusesASuppliedBodyBeforeAnyKeyRead(t *testing.T) {
 		request: inFlightRequest, pattern: "/api/v2/going-runs/{id}/reversal",
 	})
 	baseline := databaseFingerprint(t, f.db)
-	for _, header := range []struct{ name, run string }{
+	headers := []struct{ name, run string }{
 		{"none", ""}, {"malformed", "not-a-run"}, {"missing", uuid.NewString()},
 		{"expired", expired.ID}, {"wrong-author", other.ID},
-	} {
+	}
+	keys := []string{"reversal-body-unused", "reversal-body-inflight", retained}
+	for _, header := range headers {
 		t.Run(header.name, func(t *testing.T) {
-			for _, key := range []string{"reversal-body-unused", "reversal-body-inflight", retained} {
+			for _, key := range keys {
 				for _, body := range []string{"null", ""} {
 					answer, sent := send(key, header.run, io.NopCloser(strings.NewReader(body)))
 					if code, _ := refusalOf(t, answer); answer.Code != http.StatusBadRequest ||
@@ -1049,6 +1055,28 @@ func TestReversalRefusesASuppliedBodyBeforeAnyKeyRead(t *testing.T) {
 		t.Fatal("the authorized replay did not reach the request-key SQL observer")
 	}
 	createProofUnchanged(t, "absent-body in-flight visibility and replay", baseline, databaseFingerprint(t, f.db))
+
+	token := mintPersonalToken(t, f.alice, "", "reversal by token", []string{model.ScopePerson})
+	withToken := func(request *http.Request) { request.Header.Set("Authorization", "Bearer "+token.Token) }
+	for _, header := range headers {
+		t.Run("personal token, "+header.name, func(t *testing.T) {
+			for _, key := range keys {
+				for name, body := range map[string]io.ReadCloser{
+					"null": io.NopCloser(strings.NewReader("null")), "empty": io.NopCloser(strings.NewReader("")), "absent": http.NoBody,
+				} {
+					answer, sent := sendAs(withToken, key, header.run, body)
+					if code, _ := refusalOf(t, answer); answer.Code != http.StatusForbidden || code != apicode.OAuthScopeRequired.Name() ||
+						replayed(answer) || answer.Header().Get(contracts.IdempotencyKeyHeader) != "" {
+						t.Errorf("a personal token's reversal with %s body under key %s: HTTP %d %s replayed=%t, want fresh 403 %s without key echo",
+							name, key, answer.Code, answer.Body.String(), replayed(answer), apicode.OAuthScopeRequired.Name())
+					}
+					if queries := keyStatements(sent); len(queries) != 0 {
+						t.Errorf("a personal token's reversal with %s body under key %s read request-key state before its refusal: %v", name, key, queries)
+					}
+				}
+			}
+		})
+	}
 }
 
 func TestReversalRechecksSignInAfterTheRunHeaderRead(t *testing.T) {
