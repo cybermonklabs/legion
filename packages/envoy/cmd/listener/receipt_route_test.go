@@ -188,16 +188,10 @@ func TestVacantDaemonOutboxStillRefusesAndWakesWithoutKeeping(t *testing.T) {
 	if msg, err := rig.deps.client.JS().GetLastMsg(bus.Stream, contracts.RoleTopicPrefix+role); !errors.Is(err, natsgo.ErrMsgNotFound) {
 		t.Fatalf("the unheld role unexpectedly stored the notice: %v %v", msg, err)
 	}
-	var woke bool
-	if !testwait.Holds(time.Minute, 10*time.Millisecond, func() bool {
+	testwait.Eventually(t, "the refused retained notice to wake its original vacant role", func() bool {
 		msg, err := rig.deps.client.JS().GetLastMsg(bus.Stream, contracts.LegionWakeSubject("example"))
-		if err == nil && (justBefore == nil || msg.Sequence > justBefore.Sequence) {
-			woke = bytes.Contains(msg.Data, []byte(role))
-		}
-		return woke
-	}) {
-		t.Fatal("the refused retained notice did not wake its original vacant role")
-	}
+		return err == nil && (justBefore == nil || msg.Sequence > justBefore.Sequence) && bytes.Contains(msg.Data, []byte(role))
+	})
 }
 
 func publishForReceipts(t *testing.T, rig *brokerRig, token, body string) *httptest.ResponseRecorder {
