@@ -580,10 +580,12 @@ func keepRoleMessage(cfg listenerDeliveryHandlerConfig, role string, item contra
 	defer cancel()
 	kept, err := storeKeptRoleCopy(ctx, cfg, role, item, cfg.keepPublish, keep)
 	if err != nil {
-		cfg.logger.Error(roleKeepFailedLine,
-			slog.String("role", role),
-			slog.String("event_id", item.EventID),
-			slog.String("error", err.Error()))
+		if !originCopyTooLarge(err) {
+			cfg.logger.Error(roleKeepFailedLine,
+				slog.String("role", role),
+				slog.String("event_id", item.EventID),
+				slog.String("error", err.Error()))
+		}
 		return keptRoleCopy{}, err
 	}
 	return kept, nil
@@ -623,6 +625,10 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		}
 		if inside {
 			held.repeat = !ownSend || held.item.EventID != item.EventID
+			if !held.repeat {
+				ack.Resent = true
+				reportOriginDropped(cfg, originCopyKeep, keep, item, ack)
+			}
 			return held, nil
 		}
 		msgID = first + ":after:" + strconv.FormatUint(ack.Sequence, 10)
@@ -982,6 +988,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		keep.Since = keptCopyStart(stored)
 		keep.Receipt = keptCopyReceipt(role, msgID, stored, item)
 		ack, forwarded := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), keep)
+		ack.Resent = ack.Resent || claim.forwardUnconfirmed()
 		reportOriginDropped(cfg, originCopyDrain, keep, forward, ack)
 		duplicate := forwarded == nil && ack.Duplicate
 		if duplicate {

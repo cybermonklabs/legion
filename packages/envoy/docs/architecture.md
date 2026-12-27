@@ -102,13 +102,14 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
 
 - A copy too large for its origin header: each forward and keep of the listener names, in `Envoy-Origin-Subject`, the subject its message was first published on ("Each forward and keep", below), and one rule in the bus weighs the stored copy with that header at every store and at the publish route's check of a forward (`fitHeader`, `internal/bus/origin_fit.go`).
   Where only that header takes the stored copy past the max payload, the listener stores the copy without it, writes a WARN line and counts it on `envoy_origin_headers_dropped_total{path,source}`: the message goes where it would go with no header, and a reader then judges the copy by the subject it is stored on.
+  A copy whose first answer was lost is counted by the attempt that finds it stored; a copy that an earlier pass or another listener stored is not counted again (`reportOriginDropped`).
   So a Dispatch direct message of no project that a successor is handed without it reaches only a successor that every project's frames reach.
   A header that names a project or a repository that the copy's own role and topic do not name is never left out, since a reader could then show a private project's message to a session without that project (`bus.OriginNamesMore`).
   Where the stored copy is past the limit only with such a header, no copy is made (`bus.OriginTooLargeError`), the end is counted on `envoy_origin_copies_too_large_total{path}`, and no message behind it is held back.
   The kept walk ends it at once with the step that ends an expired copy, so a session sender gets a dead letter whose reason is `too_large`, Dispatch gets its expiry notice, and a copy with neither counts on `envoy_role_kept_expired_unaccounted_total`; where a holder may already have an earlier forward, the letter says so.
   The role lane, the relay's role copy, and the takeover and hand-over passes send the session the message names as its `source_session` one dead letter, unless the message is under a publisher's source (`endedOriginCopy`, `cmd/listener/origin_copy.go`).
   Its id is made of the message's event id and where the message was sent, so two listeners that end one message send one letter, and it quotes nothing of the message, since `source_session` is the publisher's own claim.
-  The end is then a WARN line that names the letter, and an ERROR line where there is none.
+  The end is then a WARN line that names the letter, and an ERROR line where there is none, a letter that the bus refuses among them, such as one for a `source_session` too long for a subject.
   A copy that is too large without the header too keeps the behavior of its own path: a route answers `413`, the kept walk and the passes stop at it and try it again, and the relay gives it back.
 
 - The subject a frame names: a frame and its notice name in `Envoy-Subject` the subject the message was stored on, or the session's agent subject for a copy on one of the session's own per-session forms, the one subject every deployed client takes as its own (`bus.RelayFrameSubjects`).
@@ -1912,6 +1913,8 @@ on the three-token agent subject and the listener's own lanes, and takes the sto
 The role lane ends a message published on a subject that holds a literal `*` or `>`, before it reads the claim:
 nats-server takes such a publish from a client that asks for no strict checks, no reader takes such an origin, and
 the copy would then lose the project that the subject names.
+A hand-over writes one INFO line for each copy under a publisher's source, the listener's own `envoy` among them,
+that was first published on an agent subject (`handOverDirectFrame`); a copy handed over again writes it again.
 
 Each frame the listener stores for a holder of a send with a keep time carries both headers: the
 walk's forward of a kept copy, the publish route's live forward, and the store of a live marked

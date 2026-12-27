@@ -420,7 +420,7 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 		return fmt.Errorf("hand %s's message %s over to %s: %w", previous, handed.EventID, successor, err)
 	}
 	reportOriginDropped(cfg, originCopyHandover, keep, handed, ack)
-	if _, publishers := contracts.PublisherOf(handed.Source); publishers && !ack.Duplicate && strings.HasPrefix(keep.Origin, contracts.AgentTopicPrefix) {
+	if _, publishers := contracts.PublisherOf(handed.Source); (publishers || handed.Source == "envoy") && strings.HasPrefix(keep.Origin, contracts.AgentTopicPrefix) {
 		cfg.logger.Info(publishersHandOverLine,
 			slog.String("source", handed.Source),
 			slog.String("event_id", handed.EventID),

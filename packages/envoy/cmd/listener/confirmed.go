@@ -544,7 +544,9 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 			}
 			send.attempts++
 			ack, err := d.delivery.forwardAndWait(ctx, subject, attempt, msgID, window, keep)
-			reportOriginDropped(*d.delivery, originCopyRoute, keep, attempt, ack)
+			own := ack
+			own.Resent = ack.Resent || send.unacknowledged != nil
+			reportOriginDropped(*d.delivery, originCopyRoute, keep, attempt, own)
 			if err == nil {
 				send.record.charge.stored()
 				answered, withdrawn := send.answeredLateForward(ctx, resolvedAt, attempt, msgID, ack)

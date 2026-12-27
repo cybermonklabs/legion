@@ -47,7 +47,7 @@ func originCopyTooLarge(err error) bool {
 }
 
 func reportOriginDropped(cfg listenerDeliveryHandlerConfig, path string, keep bus.Keep, item contracts.Envelope, ack bus.StoredAck) {
-	if !ack.OriginDropped || ack.Duplicate {
+	if !ack.OriginDropped || ack.Duplicate && !ack.Resent {
 		return
 	}
 	cfg.originsDropped.Inc([2]string{"path", path}, [2]string{"source", item.Source})
@@ -85,10 +85,15 @@ func (e endedOriginCopy) end(ctx context.Context, cfg listenerDeliveryHandlerCon
 	level := slog.LevelError
 	if _, publishers := contracts.PublisherOf(e.item.Source); e.item.SourceSession != "" && !publishers {
 		letter, key := e.deadLetter(cfg.now())
-		if refusal := deadLetterRefusal(e.item.SourceSession, letter); refusal != nil {
+		refusal := deadLetterRefusal(e.item.SourceSession, letter)
+		if refusal == nil {
+			refusal = cfg.publishDeadLetter(ctx, letter.Topic, letter, key)
+			if refusal != nil && !forwardRefused(refusal) {
+				return fmt.Errorf("send %s the dead letter of its message %s to %s: %w", e.item.SourceSession, e.item.EventID, e.sentTo, refusal)
+			}
+		}
+		if refusal != nil {
 			attrs = append(attrs, slog.String("dead_letter_refused", refusal.Error()))
-		} else if err := cfg.publishDeadLetter(ctx, letter.Topic, letter, key); err != nil {
-			return fmt.Errorf("send %s the dead letter of its message %s to %s: %w", e.item.SourceSession, e.item.EventID, e.sentTo, err)
 		} else {
 			level = slog.LevelWarn
 			attrs = append(attrs, slog.String("dead_letter_event_id", letter.EventID))
