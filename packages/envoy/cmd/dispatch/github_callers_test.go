@@ -241,8 +241,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	}
 
 	intakeCtx, stopIntakeCtx := context.WithCancel(t.Context())
+	intakeLog := testBusLogger(t)
 	stopIntakes, err := delivery.StartIntakes(intakeCtx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL}, bus.WithName(name))
+		return bus.Connect([]string{natsURL}, bus.WithName(name), bus.WithLogger(intakeLog))
 	}, database.Pool, intakeLeasesOf(t, database.Pool), appCtx.GitHub(), broker, nil, appCtx.Architecture(), attributor, nil, nil, nil,
 		delivery.WithMergedHeadClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {

@@ -593,7 +593,7 @@ func startRulesServerOn(t *testing.T, dispatchBinary, listenerBinary string) *ru
 	logOutputOnFailure(t, "envoy-dispatch", process)
 	process.waitHealthy(t)
 	listener := startRulesListenerFrom(t, natsURL, listenerBinary, "results-rules")
-	publisher, err := bus.Connect([]string{natsURL})
+	publisher, err := bus.Connect([]string{natsURL}, bus.WithLogger(testBusLogger(t)))
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}

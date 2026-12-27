@@ -55,7 +55,7 @@ func startRulesListenerOnEvent(t *testing.T, natsURL, binary, machineID, stream 
 	if binary == "" {
 		binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Dir: "../listener"})
 	}
-	ci, err := bus.Connect([]string{natsURL}, bus.WithName("results-rules-ci-barrier-"+machineID))
+	ci, err := bus.Connect([]string{natsURL}, bus.WithName("results-rules-ci-barrier-"+machineID), bus.WithLogger(testBusLogger(t)))
 	if err != nil {
 		t.Fatalf("connect the CI barrier's client: %v", err)
 	}

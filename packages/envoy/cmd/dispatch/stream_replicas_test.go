@@ -27,7 +27,7 @@ const replicasTestClientID = "Iv1.replicas"
 func TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	client, err := bus.Connect(cluster.URLs(), bus.WithEnvironment(bootEnvironment(nil).lookup))
+	client, err := bus.Connect(cluster.URLs(), bus.WithEnvironment(bootEnvironment(nil).lookup), bus.WithLogger(testBusLogger(t)))
 	if err != nil {
 		t.Fatalf("connect for the earlier sweep: %v", err)
 	}
