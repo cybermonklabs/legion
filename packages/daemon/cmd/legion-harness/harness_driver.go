@@ -275,7 +275,7 @@ func toolUserError(name string, err error) error {
 }
 
 func (f executorFlags) toolIdentity() (*toolwrap.Identity, error) {
-	account, uid, err := harnessToolAccount(f.toolUser)
+	account, _, err := harnessToolAccount(f.toolUser)
 	if account == nil {
 		return nil, err
 	}
@@ -285,23 +285,15 @@ func (f executorFlags) toolIdentity() (*toolwrap.Identity, error) {
 	if err := requireToolUserCapabilities(); err != nil {
 		return fail(err)
 	}
-	gid, err := strconv.ParseUint(account.Gid, 10, 32)
-	if err != nil {
-		return fail(fmt.Errorf("read GID: %w", err))
-	}
 	groupIDs, err := account.GroupIds()
 	if err != nil {
 		return fail(err)
 	}
-	groups := make([]uint32, 0, len(groupIDs))
-	for _, group := range groupIDs {
-		id, err := strconv.ParseUint(group, 10, 32)
-		if err != nil {
-			return fail(fmt.Errorf("read supplementary GID: %w", err))
-		}
-		groups = append(groups, uint32(id))
+	identity, err := toolwrap.NewIdentity(account.Uid, account.Gid, groupIDs)
+	if err != nil {
+		return fail(err)
 	}
-	return &toolwrap.Identity{UID: uid, GID: uint32(gid), Groups: groups}, nil
+	return identity, nil
 }
 
 func requireToolUserCapabilities() error {

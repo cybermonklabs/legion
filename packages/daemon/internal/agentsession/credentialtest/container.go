@@ -33,7 +33,8 @@ type File struct {
 }
 
 // Run copies the guest test executable and its files into the declared image,
-// creates a non-root tool account, then runs the matching top-level test as root. The guest
+// creates a non-root tool account with one supplementary group, as a deployed tool
+// account may have, then runs the matching top-level test as root. The guest
 // gets the account name in LEGION_TEST_TOOL_USER and switches only its tool to
 // that account. Each name in leaves is relative to the top-level test and must
 // start and pass; a skipped, missing, or failing guest case fails the outer test.
@@ -79,7 +80,8 @@ func Run(t *testing.T, guest string, leaves []string, files []File, env ...strin
 	const toolUser = "legion-test-tool"
 	code, out := run(t, start, ctr, []string{"sh", "-ec", `
 		groupadd --gid 21003 "$1"
-		useradd --uid 21003 --gid 21003 --no-create-home --shell /bin/sh "$1"
+		groupadd --gid 21004 "$1-extra"
+		useradd --uid 21003 --gid 21003 --groups "$1-extra" --no-create-home --shell /bin/sh "$1"
 	`, "sh", toolUser})
 	if code != 0 {
 		t.Fatalf("create tool user: exit %d\n%s", code, out)

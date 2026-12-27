@@ -9,6 +9,7 @@ go_library(
         "file_state.go",
         "gate.go",
         "group_linux.go",
+        "identity.go",
         "mask.go",
         "namespace.go",
         "namespace_linux.go",
@@ -33,6 +34,7 @@ go_test(
     srcs = [
         "dir_linux_test.go",
         "directory_linux_test.go",
+        "identity_test.go",
         "mask_fuzz_main_test.go",
         "mask_test.go",
         "record_test.go",
