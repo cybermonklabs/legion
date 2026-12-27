@@ -458,13 +458,19 @@ func checkRoleLane(lane *bus.Client) error {
 	return errRoleLaneInactive
 }
 
-func checkSelfHealth(caches []listenerCache, roleLane *bus.Client, durable func() error) error {
+func checkSelfHealth(caches []listenerCache, roleLane *bus.Client, durable func() error, reread func()) error {
 	roleLaneErr := checkRoleLane(roleLane)
 	for _, c := range caches {
 		if c.bucketMissing() {
 			continue
 		}
 		if err := c.cache.Ping(); err != nil {
+			if reread != nil && errors.Is(err, nats.ErrStreamNotFound) {
+				reread()
+				if c.bucketMissing() {
+					continue
+				}
+			}
 			return fmt.Errorf("%s kv: %w", c.name, err)
 		}
 		if c.cache.NeedsRead() {
@@ -477,6 +483,16 @@ func checkSelfHealth(caches []listenerCache, roleLane *bus.Client, durable func(
 		}
 	}
 	return roleLaneErr
+}
+
+func probeSelfHealth(ctx context.Context, logger *logging.Logger, js nats.JetStreamContext, copied []string, known *session.KnownSessions, missing *missingBuckets, caches []listenerCache, roleLane *bus.Client, durable func() error) error {
+	checkMonitoredBuckets(ctx, logger, js, copied, known, missing)
+	if err := checkSelfHealth(caches, roleLane, durable, func() {
+		checkMonitoredBuckets(ctx, logger, js, copied, known, missing)
+	}); err != nil {
+		return err
+	}
+	return missing.err()
 }
 
 func sessionHealthFields(sessions *session.SessionRegistry) *listenerwire.SessionCache {
@@ -1721,11 +1737,7 @@ func main() {
 			logger,
 			func() error {
 				observeBeforeHealthCheck(stopping)
-				checkMonitoredBuckets(monitorCtx, logger, client.JS(), copied, known, missing)
-				if err := checkSelfHealth(caches, lane.client, probeDurable); err != nil {
-					return err
-				}
-				return missing.err()
+				return probeSelfHealth(monitorCtx, logger, client.JS(), copied, known, missing, caches, lane.client, probeDurable)
 			},
 			func(err error) bool {
 				return isUnrecoverableSelfHealthFailure(err, client, caches)
