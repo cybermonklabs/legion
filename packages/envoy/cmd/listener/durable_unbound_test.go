@@ -21,7 +21,6 @@ import (
 )
 
 func TestHealthzReportsARecreatedDurableUnhealthy(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	rig, get := setupUnboundDurableFixture(t, "unbound-health", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() })
 	if code, body := get(); code != http.StatusOK || body["status"] != "healthy" || body["role"] != "active" {
 		t.Fatalf("before the durable is recreated: /healthz = %d %v, want 200 healthy, role active", code, body)
@@ -38,7 +37,7 @@ func TestHealthzReportsARecreatedDurableUnhealthy(t *testing.T) {
 
 func setupUnboundDurableFixture(t *testing.T, machineID string, handle durableHandler, options ...bus.ConnectOption) (*receiverRig, func() (int, map[string]any)) {
 	t.Helper()
-	rig := startReceiverRig(t, testnats.URL(t), machineID, "pod-a", handle, testReceiveTiming(), testLeaseTiming(), options...)
+	rig := startReceiverRigOnHeldLeaseClock(t, testnats.URL(t), machineID, "pod-a", handle, testReceiveTiming(), productionLeaseConfig(), options...)
 	rig.awaitState(t, receiveActive, 10*time.Second)
 	return rig, healthzFor(t, rig.client, rig.receiver)
 }
@@ -144,7 +143,6 @@ func recreateListenerDurable(t *testing.T, client *bus.Client, consumer string) 
 // the subscription stays on the deleted consumer's inbox and every message published after the
 // recreation is lost while the listener reports itself healthy.
 func TestTheSelfHealthMonitorResubscribesARecreatedDurable(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	handle, received := recordingHandler()
 	rig, _ := setupUnboundDurableFixture(t, "unbound-resubscribe", handle)
 
@@ -159,13 +157,17 @@ func TestTheSelfHealthMonitorResubscribesARecreatedDurable(t *testing.T) {
 	if monitor.terminated.Load() {
 		t.Fatal("the monitor terminated the listener instead of resubscribing its durable")
 	}
-	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
-	defer cancel()
-	info, err := rig.client.JS().ConsumerInfo(bus.Stream, rig.consumer, natsgo.Context(ctx))
-	if err != nil {
-		t.Fatalf("consumer info after the resubscribe: %v", err)
-	}
-	if report := rig.receiver.report(); !report.SubscriptionValid || info.Config.DeliverSubject != report.Subject {
+	var info *natsgo.ConsumerInfo
+	var err error
+	var report receiveReport
+	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+		info, err = rig.client.JS().ConsumerInfo(bus.Stream, rig.consumer)
+		report = rig.receiver.report()
+		return err == nil && report.SubscriptionValid && info.Config.DeliverSubject == report.Subject
+	}) {
+		if err != nil {
+			t.Fatalf("consumer info after the resubscribe: %v", err)
+		}
 		t.Fatalf("after the resubscribe the durable delivers to %q, want this listener's subscription subject %q (valid %v)", info.Config.DeliverSubject, report.Subject, report.SubscriptionValid)
 	}
 
@@ -175,7 +177,6 @@ func TestTheSelfHealthMonitorResubscribesARecreatedDurable(t *testing.T) {
 const boundProbes = 15
 
 func TestABoundDurableNeverFailsItsProbe(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	rig, get := setupUnboundDurableFixture(t, "unbound-control", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() })
 
 	logs := &lockedBuffer{}

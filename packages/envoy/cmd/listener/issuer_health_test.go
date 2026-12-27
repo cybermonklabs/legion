@@ -20,7 +20,6 @@ import (
 )
 
 func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	auth := listenerAPIAuth{verifier: oidc.NewLazyVerifier("http://127.0.0.1:1", listenerTestAudience)}
 	issuers := func(health *listenerwire.Health) { issuerHealthFields(auth, health) }
 	var starting atomic.Pointer[listenerDeps]
@@ -31,7 +30,7 @@ func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := setupTestNATS(t)
-	rig := startReceiverRig(t, client.Conn.ConnectedUrl(), "healthz-issuers-with-a-bucket-missing", "pod-a",
+	rig := startReceiverRigOnHeldLeaseClock(t, client.Conn.ConnectedUrl(), "healthz-issuers-with-a-bucket-missing", "pod-a",
 		func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
 	rig.awaitState(t, receiveActive, 10*time.Second)
 	subscribeRoleLane(t, client)

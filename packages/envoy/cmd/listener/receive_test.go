@@ -158,9 +158,9 @@ func startReceiverRig(t *testing.T, uri, machineID, instance string, handle dura
 // so the term it takes never lapses between renewals however late a loaded runner sends them. It
 // is for a row whose subject is not the lease's timing: its renewals still write the record, and
 // the row waits on what the server and the receive loop do under the term.
-func startReceiverRigOnHeldLeaseClock(t *testing.T, uri, machineID, instance string, handle durableHandler, timing receiveConfig, leaseTiming leaseConfig) *receiverRig {
+func startReceiverRigOnHeldLeaseClock(t *testing.T, uri, machineID, instance string, handle durableHandler, timing receiveConfig, leaseTiming leaseConfig, options ...bus.ConnectOption) *receiverRig {
 	t.Helper()
-	rig := newReceiverRig(t, uri, machineID, instance, handle, timing, leaseTiming)
+	rig := newReceiverRig(t, uri, machineID, instance, handle, timing, leaseTiming, options...)
 	rig.lease.now = clocktest.New(time.Now()).Now
 	rig.lease.Start(context.Background(), nil)
 	rig.receiver.Start(nil)
@@ -185,6 +185,32 @@ func startReceiverRigTakingAnExpiredRecord(t *testing.T, uri, machineID, instanc
 	leaseClock.Advance(leaseTiming.ttl)
 	waitFor(t, instance+" to take the expired record", rig.lease.Holding)
 	return rig
+}
+
+func (rig *receiverRig) awaitLeaseReads(t *testing.T, what string) {
+	t.Helper()
+	leaseConn := rig.lease.bucket().Conn()
+	sent := leaseConn.Stats().OutMsgs
+	waitFor(t, what, func() bool { return leaseConn.Stats().OutMsgs >= sent+3 })
+}
+
+func (rig *receiverRig) takeExpiredRecord(t *testing.T, leaseClock *clocktest.Fake, what string) {
+	t.Helper()
+	sighted := func() (rev uint64, holding bool) {
+		rig.lease.mu.Lock()
+		defer rig.lease.mu.Unlock()
+		return rig.lease.seen.rev, rig.lease.holdingLocked()
+	}
+	var timed uint64
+	waitFor(t, what, func() bool {
+		rev, holding := sighted()
+		if !holding && rev != timed {
+			rig.awaitLeaseReads(t, what+": the reads before its clock moves")
+			timed, _ = sighted()
+			leaseClock.Advance(rig.lease.cfg.ttl)
+		}
+		return holding
+	})
 }
 
 func (rig *receiverRig) awaitState(t *testing.T, state receiveState, within time.Duration) time.Time {
@@ -274,7 +300,6 @@ func putLeaseRecord(t *testing.T, uri, machineID, record string) {
 // place) drops what it receives with no ack and no NAK, so the durable redelivers it after its ack
 // wait to the pod that holds the lease then.
 func TestADurableMessageReceivedWithoutTheLeaseIsDroppedAndRedeliveredToTheHolder(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
 	const machineID = "box-stray"
 	var strayHandled atomic.Int32
@@ -312,7 +337,7 @@ func TestADurableMessageReceivedWithoutTheLeaseIsDroppedAndRedeliveredToTheHolde
 	stray.receiver.end(context.Background())
 
 	handle, received := recordingHandler()
-	holder := startReceiverRig(t, uri, machineID, "pod-holder", handle, testReceiveTiming(), testLeaseTiming())
+	holder := startReceiverRigOnHeldLeaseClock(t, uri, machineID, "pod-holder", handle, testReceiveTiming(), testLeaseTiming())
 	message := awaitReceived(t, received, 15*time.Second, "the holder")
 	if message.data != "dropped" || message.delivered != 2 {
 		t.Fatalf("the holder received %q as delivery %d, want the dropped message's redelivery (delivery 2)", message.data, message.delivered)
@@ -333,14 +358,13 @@ func TestADurableMessageReceivedWithoutTheLeaseIsDroppedAndRedeliveredToTheHolde
 // ones queued behind it, so a delivery that takes longer than the 6 s ack wait is not redelivered
 // while it runs, and neither is anything queued behind it.
 func TestInProgressKeepsTheHoldersMessagesPastTheAckWait(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
 	handling, release := context.WithCancel(context.Background())
 	defer release()
 	inHand := make(chan struct{})
 	received := make(chan receivedMessage, 64)
 	var calls atomic.Int32
-	rig := startReceiverRig(t, uri, "box-slow", "pod-a", func(_ context.Context, msg *natsgo.Msg) {
+	rig := startReceiverRigOnHeldLeaseClock(t, uri, "box-slow", "pod-a", func(_ context.Context, msg *natsgo.Msg) {
 		if calls.Add(1) == 1 {
 			close(inHand)
 			<-handling.Done()

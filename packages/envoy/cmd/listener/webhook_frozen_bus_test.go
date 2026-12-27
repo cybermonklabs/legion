@@ -189,7 +189,7 @@ func TestGitHubCIDeliveriesStayOnTheReadyListenerDuringRoll(t *testing.T) {
 		t.Fatalf("new listener readiness with its scan held = %+v, want %+v", got, refilling)
 	}
 
-	rig := startReceiverRig(t, uri, machineID, "pod-new", func(_ context.Context, msg *nats.Msg) {
+	rig := startReceiverRigOnHeldLeaseClock(t, uri, machineID, "pod-new", func(_ context.Context, msg *nats.Msg) {
 		_ = msg.Ack()
 	}, testReceiveTiming(), testLeaseTiming())
 	rig.awaitState(t, receiveAwaitingBinding, 10*time.Second)

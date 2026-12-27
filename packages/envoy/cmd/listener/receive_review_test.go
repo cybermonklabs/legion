@@ -519,3 +519,61 @@ func TestADelayedNakStopsKeepAliveBeforeTheHandlerReturns(t *testing.T) {
 	case <-time.After(10 * timing.inProgressEvery):
 	}
 }
+
+func TestAReplacedConnectionKeepsInHandMessagesAlivePastAckWait(t *testing.T) {
+	t.Parallel()
+	const inHand = "in hand across replacement"
+	uri := testnats.URL(t)
+	timing := testReceiveTiming()
+	timing.inProgressEvery = 500 * time.Millisecond
+	entered, released := make(chan struct{}), make(chan struct{})
+	markEntered := sync.OnceFunc(func() { close(entered) })
+	release := sync.OnceFunc(func() { close(released) })
+	defer release()
+	var calls atomic.Int32
+	handled := make(chan receivedMessage, 16)
+	handle := func(ctx context.Context, msg *natsgo.Msg) {
+		if calls.Add(1) == 1 {
+			markEntered()
+			<-released
+		}
+		handled <- describeReceived(msg)
+		deliveryMessage{mode: durableDelivery, msg: msg, ctx: ctx}.finalize(false)
+	}
+	rig := startReceiverRigOnHeldLeaseClock(t, uri, "closed-progress", "pod-a", handle, timing, patientLeaseTiming())
+	rig.awaitState(t, receiveActive, 10*time.Second)
+	publisher := connectStreamOwner(t, uri)
+	publishDurable(t, publisher, inHand)
+	testwait.Receive(t, "the message to enter the handler", entered)
+	term := rig.term()
+	replaceTheReceiveConnection(t, rig, func() {
+		awaitPushBound(t, publisher, rig.consumer, false, "the closed connection's binding to end")
+	})
+	testwait.WithinPolling(t, 10*time.Second, 20*time.Millisecond, "the same term to subscribe on the replacement connection", func() bool {
+		report := rig.receiver.report()
+		return report.State == receiveActive && report.SubscriptionValid
+	})
+	if rig.term() != term {
+		t.Fatal("the replacement began a new term")
+	}
+	var observed *natsgo.ConsumerInfo
+	if testwait.Holds(consumerAckWait+2*time.Second, 50*time.Millisecond, func() bool {
+		var err error
+		observed, err = publisher.JS().ConsumerInfo(bus.Stream, rig.consumer)
+		if err != nil {
+			t.Fatalf("consumer info while the handler is blocked after replacement: %v", err)
+		}
+		return observed.NumAckPending != 1 || observed.NumRedelivered != 0 || observed.Delivered.Consumer != 1 || calls.Load() != 1
+	}) {
+		t.Fatalf("while the handler was blocked after replacement: ack pending %d, redelivered %d, delivered %d, handler calls %d; want one message held unacked, delivered once, with one handler call",
+			observed.NumAckPending, observed.NumRedelivered, observed.Delivered.Consumer, calls.Load())
+	}
+	release()
+	got := awaitReceived(t, handled, 5*time.Second, "the in-hand message to finish after release")
+	if got.data != inHand || got.delivered != 1 {
+		t.Fatalf("received %q as delivery %d, want %q delivered once", got.data, got.delivered, inHand)
+	}
+	awaitDurable(t, publisher, rig.consumer, "the acknowledged message to clear from the durable", func(info *natsgo.ConsumerInfo) bool {
+		return info.NumAckPending == 0 && info.NumRedelivered == 0 && info.Delivered.Consumer == 1
+	})
+}

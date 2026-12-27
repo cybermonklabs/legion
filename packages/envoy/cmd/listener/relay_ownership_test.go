@@ -8,6 +8,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -24,6 +25,7 @@ func startRelayingReceiverRig(t *testing.T, uri, machineID, instance string, han
 		logger:   logging.New("relay-ownership " + instance),
 	}
 	rig.receiver.relays = relays
+	rig.lease.now = clocktest.New(time.Now()).Now
 	rig.lease.Start(context.Background(), nil)
 	rig.receiver.Start(nil)
 	return rig, relays
@@ -33,7 +35,6 @@ func startRelayingReceiverRig(t *testing.T, uri, machineID, instance string, han
 // relaying: its term is over, and the resubscribe that reports success for a pod with no term
 // elects nobody.
 func TestALeaseLostBetweenAnUnboundProbeAndTheResubscribeLeavesThePodNotRelaying(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
 	const machineID = "box-relay-ownership-lost"
 	handle, _ := recordingHandler()
@@ -72,7 +73,6 @@ func TestALeaseLostBetweenAnUnboundProbeAndTheResubscribeLeavesThePodNotRelaying
 // and a rebuild whose probe then finds the durable bound returns without resubscribing. Neither
 // says anything about the term, which is what elects this pod.
 func TestAnUnboundProbeInsideALiveTermLeavesTheHolderRelaying(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
 	const machineID = "box-relay-ownership-live"
 	handle, _ := recordingHandler()

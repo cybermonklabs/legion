@@ -63,7 +63,7 @@ func newRoleLaneHealthRig(t *testing.T, podMachineID string) *roleLaneHealthRig 
 	t.Cleanup(lane.Close)
 	rig.lane = lane
 
-	pod := startReceiverRig(t, testnats.URL(t), podMachineID, "pod-a", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
+	pod := startReceiverRigOnHeldLeaseClock(t, testnats.URL(t), podMachineID, "pod-a", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), productionLeaseConfig())
 	pod.awaitState(t, receiveActive, 10*time.Second)
 	deps := openHealthzDeps(t, pod.client, pod.receiver)
 	deps.roleLane = lane

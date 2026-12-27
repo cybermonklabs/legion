@@ -20,7 +20,7 @@ import (
 func healthzRoleViewRig(t *testing.T, machineID string) (func() (int, map[string]any), *store.Registry, *bus.Client, string) {
 	t.Helper()
 	client := setupTestNATS(t)
-	rig := startReceiverRig(t, client.Conn.ConnectedUrl(), machineID, "pod-a", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
+	rig := startReceiverRigOnHeldLeaseClock(t, client.Conn.ConnectedUrl(), machineID, "pod-a", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), productionLeaseConfig())
 	rig.awaitState(t, receiveActive, 10*time.Second)
 	ctx := testwait.Context(t)
 	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1))
@@ -74,7 +74,6 @@ func breakRoleClaimView(t *testing.T, registry *store.Registry) {
 }
 
 func TestHealthzReportsARoleClaimViewThatCompletesNoScanDegraded(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	get, registry, _, _ := healthzRoleViewRig(t, "healthz-role-view")
 	breakRoleClaimView(t, registry)
 
@@ -94,7 +93,6 @@ func TestHealthzReportsARoleClaimViewThatCompletesNoScanDegraded(t *testing.T) {
 }
 
 func TestHealthzStillReportsALostDurableWhileTheRoleClaimViewIsIncomplete(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	get, registry, client, consumer := healthzRoleViewRig(t, "healthz-role-view-durable")
 	breakRoleClaimView(t, registry)
 	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))

@@ -414,7 +414,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 	}
 	relays.setOwned(true)
 	d.consumers = delivery
-	rig := startReceiverRig(t, d.client.Conn.ConnectedUrl(), machineID, "pod-a", jetStreamDeliveryHandler(config), testReceiveTiming(), testLeaseTiming())
+	rig := startReceiverRigOnHeldLeaseClock(t, d.client.Conn.ConnectedUrl(), machineID, "pod-a", jetStreamDeliveryHandler(config), testReceiveTiming(), testLeaseTiming())
 	rig.awaitState(t, receiveActive, 10*time.Second)
 	d.receiver = rig.receiver
 	return logs
@@ -1041,7 +1041,6 @@ func (rig *dispatchRig) agentWakesStored(t *testing.T, sessionID string) []bus.S
 }
 
 func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
-	// Not parallel: its test lease (testLeaseTiming) lapses if one renewal is 300 ms late.
 	rig := newDispatchRigOn(t, rigClock{fake: clocktest.New(time.Now())})
 
 	for _, tc := range []struct {

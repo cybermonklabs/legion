@@ -28,8 +28,8 @@ func newHealthzRepairRig(t *testing.T, machineID string) *grantGuardRig {
 	t.Helper()
 	rig := newGrantGuardRig(t)
 	t.Cleanup(func() { _ = rig.client.JS().DeleteConsumer(bus.Stream, bus.ListenerDurable(machineID)) })
-	receiving := startReceiverRig(t, rig.client.Conn.ConnectedUrl(), machineID, "pod-a",
-		func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
+	receiving := startReceiverRigOnHeldLeaseClock(t, rig.client.Conn.ConnectedUrl(), machineID, "pod-a",
+		func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), productionLeaseConfig())
 	receiving.awaitState(t, receiveActive, 10*time.Second)
 	rig.deps.caches = listenerCaches(rig.deps.registry, rig.deps.sessions, nil, nil)
 	rig.deps.receiver = receiving.receiver
@@ -133,7 +133,6 @@ func (r *grantGuardRig) loseRoleFromCopy(t *testing.T, role string) store.RoleCl
 }
 
 func TestHealthzReportsTheRoleClaimRescanAndIsDegradedPastItsBound(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	const (
 		machineID = "healthz-role-claim-repair"
 		holder    = "ses_healthz_role_claim_repair"

@@ -43,7 +43,6 @@ func reconnectAndAwaitStall(t *testing.T, rig *receiverRig) {
 }
 
 func TestHealthzAnswersAHookStallPastTheRepairGrace(t *testing.T) {
-	// Not parallel: its test lease (testLeaseTiming) lapses if one renewal is 300 ms late.
 	rig, clock, get := hookStallFixture(t, "hook-stall")
 	if code, body := get(); code != http.StatusOK || body["status"] != "healthy" || body["role"] != "active" {
 		t.Fatalf("/healthz before any reconnect = %d %v, want 200 healthy, role active", code, body)
@@ -75,7 +74,6 @@ func TestHealthzAnswersAHookStallPastTheRepairGrace(t *testing.T) {
 }
 
 func TestHealthzNamesAStalledMarkerReadAsTheStallsCause(t *testing.T) {
-	// Not parallel: its test lease (testLeaseTiming) lapses if one renewal is 300 ms late.
 	rig, clock, get := hookStallFixture(t, "healthz-marker-stall")
 	client := rig.client
 	ctx := context.Background()
@@ -127,7 +125,6 @@ func hookStallFixture(t *testing.T, machineID string) (*receiverRig, *clocktest.
 }
 
 func TestHealthzReportsARecreatedDurableThroughAHookStall(t *testing.T) {
-	// Not parallel: its test lease (testLeaseTiming) lapses if one renewal is 300 ms late.
 	rig, clock, get := hookStallFixture(t, "hook-stall-unbound")
 
 	failReconnectHooks(t, rig)

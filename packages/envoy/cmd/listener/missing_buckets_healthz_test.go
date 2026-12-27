@@ -23,9 +23,8 @@ import (
 )
 
 func TestAMissingBucketDoesNotHideAnotherFailureFromHealthz(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	client := setupTestNATS(t)
-	rig := startReceiverRig(t, client.Conn.ConnectedUrl(), "healthz-missing-bucket", "pod-a",
+	rig := startReceiverRigOnHeldLeaseClock(t, client.Conn.ConnectedUrl(), "healthz-missing-bucket", "pod-a",
 		func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
 	rig.awaitState(t, receiveActive, 10*time.Second)
 	subscribeRoleLane(t, client)
@@ -81,9 +80,8 @@ func (pingStreamGone) WatchErr() error { return nil }
 func (pingStreamGone) Ping() error     { return natsgo.ErrStreamNotFound }
 
 func TestHealthzNamesOnlyTheBucketsAReadFindsMissing(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	client := setupTestNATS(t)
-	rig := startReceiverRig(t, client.Conn.ConnectedUrl(), "healthz-names-the-missing-bucket", "pod-a",
+	rig := startReceiverRigOnHeldLeaseClock(t, client.Conn.ConnectedUrl(), "healthz-names-the-missing-bucket", "pod-a",
 		func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
 	rig.awaitState(t, receiveActive, 10*time.Second)
 	subscribeRoleLane(t, client)
@@ -132,9 +130,8 @@ func (c watchEnded) WatchErr() error { return c.err }
 func (c watchEnded) Ping() error     { return c.err }
 
 func TestAWatcherEndedByADeletedBucketIsAnsweredAsTheMissingBucket(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	client := setupTestNATS(t)
-	rig := startReceiverRig(t, client.Conn.ConnectedUrl(), "healthz-watcher-ended", "pod-a",
+	rig := startReceiverRigOnHeldLeaseClock(t, client.Conn.ConnectedUrl(), "healthz-watcher-ended", "pod-a",
 		func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
 	rig.awaitState(t, receiveActive, 10*time.Second)
 	subscribeRoleLane(t, client)

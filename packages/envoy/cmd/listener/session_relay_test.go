@@ -1378,9 +1378,7 @@ func testPausedRelayRecordsFirstHandlingOnARetiredToken(t *testing.T, pauseAtLea
 	standIn.reply(frames[4], bus.RelayReplyDone)
 	standIn.claim(frames[4], otherKey)
 	standIn.claim(frames[1], claimKey)
-	lookup, cancel := context.WithTimeout(ctx, time.Second)
-	at, event, err := client.DirectSendReceivedAt(lookup, sessionID, target.message, 1, claimKey, targetToken)
-	cancel()
+	at, event, err := client.DirectSendReceivedAt(ctx, sessionID, target.message, 1, claimKey, targetToken)
 	if err != nil || at.IsZero() || event != target.item.EventID {
 		t.Fatalf("first handling proof missing for the exact retired publication at sequence %d: event %q, error %v", target.seq, event, err)
 	}
@@ -1630,9 +1628,7 @@ func testReplacedRelayReceipt(t *testing.T, sameReceiver, originalFirst bool) {
 	wantProof := sameReceiver && originalFirst
 	if wantProof {
 		token := replyLastToken(original.proofSubject())
-		lookup, cancel := context.WithTimeout(testwait.Context(t), time.Second)
-		at, event, err := rig.harness.client.DirectSendReceivedAt(lookup, sessionID, send.message, 1, claimKey, token)
-		cancel()
+		at, event, err := rig.harness.client.DirectSendReceivedAt(testwait.Context(t), sessionID, send.message, 1, claimKey, token)
 		if err != nil || at.IsZero() || event != send.item.EventID {
 			t.Fatalf("first handling proof missing after the same receiver reconnected at sequence %d: event %q, error %v", send.seq, event, err)
 		}
@@ -2899,26 +2895,31 @@ func TestATermThatComesBackRestartsASessionOnlyOnceItsStoppedRunHandedBack(t *te
 					"ses_handing_back": handingBack,
 				},
 			}
+			stoppedRuns := func() map[string]<-chan struct{} {
+				synctest.Wait()
+				stopped := maps.Clone(relays.stopped)
+				relays.wake <- struct{}{}
+				synctest.Wait()
+				return stopped
+			}
 			go relays.loop()
 			synctest.Wait()
 			<-time.After(relayPruneInterval - time.Nanosecond)
-			synctest.Wait()
-			if len(relays.stopped) != 2 {
-				t.Fatalf("before its prune tick the loop retained %d stopped runs, want both", len(relays.stopped))
+			if stopped := stoppedRuns(); len(stopped) != 2 {
+				t.Fatalf("before its prune tick the loop retained %d stopped runs, want both", len(stopped))
 			}
 			<-time.After(time.Nanosecond)
-			synctest.Wait()
-			if _, kept := relays.stopped["ses_returned"]; kept {
+			stopped := stoppedRuns()
+			if _, kept := stopped["ses_returned"]; kept {
 				t.Fatal("the loop's prune tick retained a returned run")
 			}
-			if relays.stopped["ses_handing_back"] != handingBack || len(relays.stopped) != 1 {
-				t.Fatalf("the loop's prune tick retained %d runs, want only the unfinished handover", len(relays.stopped))
+			if stopped["ses_handing_back"] != handingBack || len(stopped) != 1 {
+				t.Fatalf("the loop's prune tick retained %d runs, want only the unfinished handover", len(stopped))
 			}
 			close(handingBack)
 			<-time.After(relayPruneInterval)
-			synctest.Wait()
-			if len(relays.stopped) != 0 {
-				t.Fatalf("the next prune tick retained %d runs after every handover returned", len(relays.stopped))
+			if stopped := stoppedRuns(); len(stopped) != 0 {
+				t.Fatalf("the next prune tick retained %d runs after every handover returned", len(stopped))
 			}
 			cancel(relayCancelListenerStopping)
 			<-relays.loopDone

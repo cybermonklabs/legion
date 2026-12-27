@@ -175,7 +175,11 @@ func TestLeaseServiceSinceStartsAgainOverAnUnreleasedRecordOlderThanTwoTTL(t *te
 	b := testLease(kv, "pod-b", cfg, clock.now)
 	b.step()
 	clock.advance(cfg.ttl)
-	b.step()
+	waitFor(t, "pod-b to take the expired record and write when it did", func() bool {
+		b.step()
+		stored, _ := readLease(t, kv)
+		return b.Holding() && !stored.AcquiredAt.IsZero()
+	})
 	status := b.Status()
 	if !status.Holding || status.How != leaseTakenExpired {
 		t.Fatalf("status = %+v, want held over an expired record", status)

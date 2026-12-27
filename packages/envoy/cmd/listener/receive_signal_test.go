@@ -46,7 +46,7 @@ func TestTheReceiveSignalAnswersWhileTheReceiveConnectionsLocksAreHeld(t *testin
 	relay := startListenerRelay(t, uri)
 	handle, _ := recordingHandler()
 	const machineID = "box-signal"
-	rig := newReceiverRigVia(t, relay.relayed, uri, machineID, "pod-a", handle, testReceiveTiming(), testLeaseTiming())
+	rig := newReceiverRigVia(t, relay.relayed, uri, machineID, "pod-a", handle, testReceiveTiming(), productionLeaseConfig())
 	fake := clocktest.New(time.Now())
 	rig.lease.now = fake.Now
 	setReceiveSignal(rig.lease, rig.receiver.receiveUp)
@@ -196,8 +196,8 @@ func TestAReplacedConnectionBehindAFailingHookStillDelivers(t *testing.T) {
 				t.Fatalf("create the selection bucket: %v", err)
 			}
 			handle, received := recordingHandler()
-			leaseTiming := patientLeaseTiming()
-			leaseTiming.receiveLost = leaseReceiveLost
+			leaseTiming := productionLeaseConfig()
+			leaseTiming.renewEvery = 500 * time.Millisecond
 			rig := newReceiverRig(t, uri, row.machineID, "pod-a", handle, testReceiveTiming(), leaseTiming)
 			gated := []gatedConnection{{name: "durable", connection: rig.client}}
 			if err := guardFixedNaming(testwait.Context(t), false, gated, rig.receiver.logger, fixedNamingRetry, func(err error) {
@@ -351,8 +351,8 @@ func TestARefusedResubscriptionKeepsTheLeaseUntilTheGrantReturns(t *testing.T) {
 	}}
 	server := testnats.StartGranted(t, allowed)
 	handle, received := recordingHandler()
-	leaseTiming := patientLeaseTiming()
-	leaseTiming.receiveLost = leaseReceiveLost
+	leaseTiming := productionLeaseConfig()
+	leaseTiming.renewEvery = 500 * time.Millisecond
 	timing := testReceiveTiming()
 	timing.alarmAfter = 300 * time.Millisecond
 	rig := newReceiverRigAs(t, server.URL(), server.URL(), seed, "box-refused-rebind", "pod-a", handle, timing, leaseTiming)
@@ -503,8 +503,8 @@ func TestARefusedDurableReadAfterReplacementKeepsTheLeaseUntilTheGrantReturns(t 
 	}}
 	server := testnats.StartGranted(t, allowed)
 	handle, received := recordingHandler()
-	leaseTiming := patientLeaseTiming()
-	leaseTiming.receiveLost = leaseReceiveLost
+	leaseTiming := productionLeaseConfig()
+	leaseTiming.renewEvery = 500 * time.Millisecond
 	timing := testReceiveTiming()
 	timing.alarmAfter = 300 * time.Millisecond
 	rig := newReceiverRigAs(t, server.URL(), server.URL(), seed, "box-refused-read", "pod-a", handle, timing, leaseTiming)

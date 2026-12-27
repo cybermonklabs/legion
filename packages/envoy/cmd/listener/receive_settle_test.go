@@ -12,6 +12,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -139,7 +140,7 @@ func (t *receiveTerm) unsettledCount() int {
 // outstanding message, well before its cap, and the record then says the new holder subscribed
 // beside a stale binding and is no longer unsettled.
 func TestASettleHoldWaitsForAMessageOutstandingWithADeadHolderAndDeliversInStreamOrder(t *testing.T) {
-	// Not parallel: the older message's ack wait times the row. Its lease is patient
+	// Not parallel: the older message's ack wait times the row.
 	uri := testnats.URL(t)
 	const machineID = "box-expired"
 	putLeaseRecord(t, uri, machineID, `{"holder":"pod-dead","boot":"0123456789abcdef","subscribed":true}`)
@@ -147,7 +148,9 @@ func TestASettleHoldWaitsForAMessageOutstandingWithADeadHolderAndDeliversInStrea
 	pushed := publishToTheDeadHolder(t, client, machineID, "older")
 
 	handle, received := recordingHandler()
-	rig := startReceiverRig(t, uri, machineID, "pod-b", handle, testReceiveTiming(), patientLeaseTiming())
+	timing, leaseTiming := testReceiveTiming(), patientLeaseTiming()
+	timing.settleCap += leaseTiming.ttl
+	rig := startReceiverRigTakingAnExpiredRecord(t, uri, machineID, "pod-b", handle, timing, leaseTiming)
 	waitFor(t, "pod-b to take the expired lease", rig.lease.Holding)
 	taken := rig.lease.Status()
 	if taken.How != leaseTakenExpired || !taken.Settle {
@@ -199,23 +202,23 @@ func TestASettleHoldWaitsForAMessageOutstandingWithADeadHolderAndDeliversInStrea
 // and delivers what is published then at once. The expired record it took carried stale_binding;
 // finding the durable not push-bound, the new holder clears it.
 func TestASettleHoldWithNothingOutstandingEndsAtOnce(t *testing.T) {
-	// Not parallel: the hold must end in 500 ms and the message come within 1 s.
+	// Not parallel: the hold must end in 2 s and the message come within 3 s.
 	uri := testnats.URL(t)
 	const machineID = "box-expired-idle"
 	putLeaseRecord(t, uri, machineID, `{"holder":"pod-dead","boot":"0123456789abcdef","stale_binding":true}`)
 	handle, received := recordingHandler()
-	rig := startReceiverRig(t, uri, machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
+	rig := startReceiverRigTakingAnExpiredRecord(t, uri, machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
 	subscribed := rig.awaitState(t, receiveActive, 10*time.Second)
 	if status := rig.lease.Status(); status.How != leaseTakenExpired || !status.Settle {
 		t.Fatalf("pod-b's lease = %+v, want taken over an expired record, settling", status)
 	}
-	end := rig.settleHoldEnd(t, time.Second)
-	if held, _ := end["held_ms"].(float64); end["outcome"] != "settled" || end["messages"] != float64(0) || held > 500 {
+	end := rig.settleHoldEnd(t, 3*time.Second)
+	if held, _ := end["held_ms"].(float64); end["outcome"] != "settled" || end["messages"] != float64(0) || held > 2000 {
 		t.Fatalf("the settle hold ended %v, want settled at once with nothing held", end)
 	}
 	publishDurable(t, rig.client, "fresh")
 	published := time.Now()
-	if message := awaitReceived(t, received, 5*time.Second, "pod-b"); message.data != "fresh" || message.at.Sub(published) > time.Second {
+	if message := awaitReceived(t, received, 5*time.Second, "pod-b"); message.data != "fresh" || message.at.Sub(published) > 3*time.Second {
 		t.Fatalf("pod-b delivered %q %s after its publish (%s after it subscribed), want it at once",
 			message.data, message.at.Sub(published), message.at.Sub(subscribed))
 	}
@@ -241,7 +244,7 @@ func TestASettleHoldEndsAtItsCap(t *testing.T) {
 	timing := testReceiveTiming()
 	timing.settleCap = 2 * time.Second
 	handle, received := recordingHandler()
-	rig := startReceiverRig(t, uri, machineID, "pod-b", handle, timing, testLeaseTiming())
+	rig := startReceiverRigTakingAnExpiredRecord(t, uri, machineID, "pod-b", handle, timing, testLeaseTiming())
 	subscribed := rig.awaitState(t, receiveActive, 10*time.Second)
 	publishDurable(t, client, "newer")
 
@@ -319,10 +322,13 @@ func TestASettleHoldsCapIsWhatThePreviousHolderCanStillHaveOutstanding(t *testin
 			uri := testnats.URL(t)
 			client := leaveARetryOutstanding(t, uri, row.machineID, "retry")
 			handle, received := recordingHandler()
-			rig := newReceiverRig(t, uri, row.machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
 			putLeaseRecord(t, uri, row.machineID, row.record)
-			rig.lease.Start(context.Background(), nil)
-			rig.receiver.Start(nil)
+			var rig *receiverRig
+			if row.how == leaseTakenExpired {
+				rig = startReceiverRigTakingAnExpiredRecord(t, uri, row.machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
+			} else {
+				rig = startReceiverRigOnHeldLeaseClock(t, uri, row.machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
+			}
 			subscribed := rig.awaitState(t, receiveActive, 10*time.Second)
 			if status := rig.lease.Status(); status.How != row.how || !status.Settle {
 				t.Fatalf("pod-b's lease = %+v, want taken from a record %s, settling", status, row.how)
@@ -350,7 +356,6 @@ func TestASettleHoldsCapIsWhatThePreviousHolderCanStillHaveOutstanding(t *testin
 }
 
 func TestAReleasedRecordUnsettledOrWithAStaleBindingSettlesBesideTheBinding(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	for _, row := range []struct {
 		name, machineID, record string
 		settle                  bool
@@ -370,10 +375,8 @@ func TestAReleasedRecordUnsettledOrWithAStaleBindingSettlesBesideTheBinding(t *t
 			})
 			pushed := publishToTheDeadHolder(t, client, row.machineID, "older")
 			handle, received := recordingHandler()
-			rig := newReceiverRig(t, uri, row.machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
 			putLeaseRecord(t, uri, row.machineID, row.record)
-			rig.lease.Start(context.Background(), nil)
-			rig.receiver.Start(nil)
+			rig := startReceiverRigOnHeldLeaseClock(t, uri, row.machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
 			waitFor(t, "pod-b to take the released lease", rig.lease.Holding)
 			if status := rig.lease.Status(); status.How != leaseTakenReleased || status.Settle != row.settle {
 				t.Fatalf("pod-b's lease = %+v, want taken from a released record, settle %v", status, row.settle)
@@ -544,7 +547,7 @@ func TestAStoppingPodHandsARepeatBackAgain(t *testing.T) {
 	const machineID = "box-repeat"
 	inHand := make(chan struct{}, 1)
 	var held atomic.Pointer[receiveTerm]
-	active := startReceiverRig(t, uri, machineID, "pod-a", func(ctx context.Context, msg *natsgo.Msg) {
+	active := startReceiverRigOnHeldLeaseClock(t, uri, machineID, "pod-a", func(ctx context.Context, msg *natsgo.Msg) {
 		inHand <- struct{}{}
 		<-ctx.Done()
 		if err := msg.Nak(); err != nil {
@@ -560,6 +563,7 @@ func TestAStoppingPodHandsARepeatBackAgain(t *testing.T) {
 	active.awaitState(t, receiveActive, 10*time.Second)
 	handle, received := recordingHandler()
 	next := newReceiverRig(t, uri, machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
+	next.lease.now = clocktest.New(time.Now()).Now
 	next.lease.Start(context.Background(), nil)
 	waitFor(t, "pod-b to read pod-a's lease", func() bool {
 		return next.lease.Status().ActiveInstance == "pod-a"

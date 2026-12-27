@@ -1900,11 +1900,10 @@ func TestIdempotencyKey_BackwardsCompat(t *testing.T) {
 // A pod that stops leaves the durable and its cursor, and the next pod to receive resumes from it:
 // the messages published while no pod received are delivered, and the one acked before is not.
 func TestDurableConsumerRestart(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
 	const machineID = "durable-restart"
 	handle, received := recordingHandler()
-	first := startReceiverRig(t, uri, machineID, "pod-first", handle, testReceiveTiming(), testLeaseTiming())
+	first := startReceiverRigOnHeldLeaseClock(t, uri, machineID, "pod-first", handle, testReceiveTiming(), testLeaseTiming())
 	first.awaitState(t, receiveActive, 10*time.Second)
 	freshInfo, err := first.client.JS().ConsumerInfo(bus.Stream, first.consumer)
 	if err != nil {
@@ -1925,7 +1924,7 @@ func TestDurableConsumerRestart(t *testing.T) {
 	publishDurable(t, first.client, "second")
 	publishDurable(t, first.client, "third")
 
-	startReceiverRig(t, uri, machineID, "pod-second", handle, testReceiveTiming(), testLeaseTiming())
+	startReceiverRigOnHeldLeaseClock(t, uri, machineID, "pod-second", handle, testReceiveTiming(), testLeaseTiming())
 	for _, want := range []string{"second", "third"} {
 		message := awaitReceived(t, received, listenerWaitBound(t), "the second pod")
 		if message.data != want || message.delivered != 1 {
@@ -1938,7 +1937,7 @@ func TestDurableConsumerRestart(t *testing.T) {
 func TestDurableConsumerSurvivesUnsubscribe(t *testing.T) {
 	t.Parallel()
 	handle, _ := recordingHandler()
-	rig := startReceiverRig(t, testnats.URL(t), "survives-unsubscribe", "pod-a", handle, testReceiveTiming(), testLeaseTiming())
+	rig := startReceiverRigOnHeldLeaseClock(t, testnats.URL(t), "survives-unsubscribe", "pod-a", handle, testReceiveTiming(), testLeaseTiming())
 	rig.awaitState(t, receiveActive, 10*time.Second)
 	created, err := rig.client.JS().ConsumerInfo(bus.Stream, rig.consumer)
 	if err != nil {
@@ -2118,9 +2117,8 @@ func TestADurableRefusedInTheMiddleOfATermStopsTheListener(t *testing.T) {
 // The subscription on the lost consumer's inbox can never deliver again; left subscribed, each
 // rebuild adds one more SUB the connection carries until the process exits.
 func TestRebuildingALostDurableConsumerReplacesItsSubscription(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	handle, received := recordingHandler()
-	rig := startReceiverRig(t, testnats.URL(t), "rebuild-replaces-subscription", "pod-a", handle, testReceiveTiming(), testLeaseTiming())
+	rig := startReceiverRigOnHeldLeaseClock(t, testnats.URL(t), "rebuild-replaces-subscription", "pod-a", handle, testReceiveTiming(), testLeaseTiming())
 	rig.awaitState(t, receiveActive, 10*time.Second)
 	subscriptions := rig.client.Conn.NumSubscriptions()
 	ctx := context.Background()
@@ -2276,7 +2274,6 @@ func TestTheStoresFollowAConnectionReplacedOnAStandby(t *testing.T) {
 // receives from it, and the role lane beside it works as ever. An update that cleared the filter
 // would leave the durable delivering nothing on nats-server 2.10.
 func TestTheHolderMigratesALegacyDurableConsumer(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	_, uri := testnats.Start(t)
 	legacyConn := testnats.Connect(t, uri)
 	legacyJS, err := legacyConn.JetStream(testnats.MaxWait(t))
@@ -2307,7 +2304,7 @@ func TestTheHolderMigratesALegacyDurableConsumer(t *testing.T) {
 	legacyConn.Close()
 
 	handle, received := recordingHandler()
-	rig := startReceiverRig(t, uri, machineID, "pod-a", handle, testReceiveTiming(), testLeaseTiming())
+	rig := startReceiverRigOnHeldLeaseClock(t, uri, machineID, "pod-a", handle, testReceiveTiming(), testLeaseTiming())
 	rig.awaitState(t, receiveActive, listenerWaitBound(t))
 	consumerInfo, err := rig.client.JS().ConsumerInfo(bus.Stream, rig.consumer)
 	if err != nil {
@@ -3281,7 +3278,6 @@ func exceptionRecipient(t *testing.T, exception contracts.Envelope) string {
 
 // If this test fails because it is brittle, delete it.
 func TestHealthzConsumerLag(t *testing.T) {
-	// Not parallel: its test lease (testLeaseTiming) lapses if one renewal is 300 ms late.
 	natsURI := testnats.URL(t)
 	conn := testnats.Connect(t, natsURI)
 	defer conn.Close()
@@ -3317,7 +3313,7 @@ func TestHealthzConsumerLag(t *testing.T) {
 		t.Fatal("expected consumer info, got nil")
 	}
 
-	rig := startReceiverRig(t, natsURI, "healthz-consumer-lag", "pod-a", func(context.Context, *natsgo.Msg) {}, testReceiveTiming(), testLeaseTiming())
+	rig := startReceiverRigOnHeldLeaseClock(t, natsURI, "healthz-consumer-lag", "pod-a", func(context.Context, *natsgo.Msg) {}, testReceiveTiming(), productionLeaseConfig())
 	rig.awaitState(t, receiveActive, 10*time.Second)
 	routeConsumer := rig.consumer
 	deps := openHealthzDeps(t, rig.client, rig.receiver)
@@ -4456,9 +4452,8 @@ func TestSelfHealthRebuildsAnInterestWatcherThatEndedWhileConnected(t *testing.T
 }
 
 func TestHealthzAnswersUnhealthyWhileTheInterestWatcherIsDead(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	client := setupTestNATS(t)
-	rig := startReceiverRig(t, client.Conn.ConnectedUrl(), "healthz-interest", "pod-a", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
+	rig := startReceiverRigOnHeldLeaseClock(t, client.Conn.ConnectedUrl(), "healthz-interest", "pod-a", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), productionLeaseConfig())
 	rig.awaitState(t, receiveActive, 10*time.Second)
 	registry, conn := openInterestRegistryAlone(t, client)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))

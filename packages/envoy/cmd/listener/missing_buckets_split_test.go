@@ -20,9 +20,8 @@ import (
 
 // If this test fails because it is brittle, delete it.
 func TestAMissingRoleBucketLeavesTheInterestWatcherInEveryCheck(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	client := setupTestNATS(t)
-	rig := startReceiverRig(t, client.Conn.ConnectedUrl(), "split-caches", "pod-a",
+	rig := startReceiverRigOnHeldLeaseClock(t, client.Conn.ConnectedUrl(), "split-caches", "pod-a",
 		func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
 	rig.awaitState(t, receiveActive, 10*time.Second)
 	subscribeRoleLane(t, client)

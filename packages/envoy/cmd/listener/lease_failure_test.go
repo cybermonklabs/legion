@@ -282,12 +282,13 @@ func TestALeaseRecordThePodsCopyNeverShowsIsReportedAndAlarmed(t *testing.T) {
 	for _, row := range []struct {
 		name, action string
 		begin        func(r *leaseAnswerRig) leaseAnswer
+		timed        bool
 	}{
 		{name: "no record from the start", action: "take", begin: func(r *leaseAnswerRig) leaseAnswer {
 			r.store.put(dead)
 			return missing
 		}},
-		{name: "no record after one", action: "take", begin: func(r *leaseAnswerRig) leaseAnswer {
+		{name: "no record after one", action: "take", timed: true, begin: func(r *leaseAnswerRig) leaseAnswer {
 			r.store.put(dead)
 			r.step(r.a)
 			return missing
@@ -337,8 +338,8 @@ func TestALeaseRecordThePodsCopyNeverShowsIsReportedAndAlarmed(t *testing.T) {
 
 			r.a.link.fault = nil
 			r.step(r.a)
-			if status := r.a.Status(); status.Holding || status.FailingReason != "" {
-				t.Fatalf("the first poll that shows the dead holder's record = %+v, want the failure cleared and no hold before its TTL", status)
+			if status := r.a.Status(); status.Holding != row.timed || status.FailingReason != "" {
+				t.Fatalf("the first poll that shows the dead holder's record = %+v, want the failure cleared and a hold %v: only a pod that had timed the record needs no new TTL", status, row.timed)
 			}
 			r.advance(leaseTTL)
 			r.step(r.a)
@@ -354,11 +355,8 @@ func TestATakeLostToAnotherPodAfterTheCopyCaughtUpIsNoLeaseFailure(t *testing.T)
 	r := newLeaseAnswerRig(t)
 	r.store.put(leaseFields{Holder: "pod-dead", Boot: "dead", AcquisitionID: "dead"})
 	r.step(r.a)
-	r.stepUntilRefused(answerLeaseReads(r.a, leaseAnswer{err: jetstream.ErrKeyNotFound}))
-	r.a.link.fault = nil
-	r.advance(leaseStandbyPoll)
-	r.step(r.a)
 	r.step(r.b)
+	r.stepUntilRefused(answerLeaseReads(r.a, leaseAnswer{err: jetstream.ErrKeyNotFound}))
 	r.advance(leaseTTL)
 	lost := r.answerOnce(isLeaseWrite, "after another pod's take", 0)
 	r.step(r.a)

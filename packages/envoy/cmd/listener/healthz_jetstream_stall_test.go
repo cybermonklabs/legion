@@ -167,7 +167,6 @@ func (r *subjectStallRelay) close() {
 }
 
 func TestHealthzAnswersAJetStreamThatStoppedAnsweringInsideItsBudget(t *testing.T) {
-	// Not parallel: its test lease (testLeaseTiming) lapses if one renewal is 300 ms late.
 	if healthzBudget >= healthzWithin {
 		t.Fatalf("healthzBudget is %s, want it inside a probe's own timeout of %s", healthzBudget, healthzWithin)
 	}
@@ -183,7 +182,7 @@ func TestHealthzAnswersAJetStreamThatStoppedAnsweringInsideItsBudget(t *testing.
 	} {
 		t.Run(stall.name, func(t *testing.T) {
 			relay := startSubjectStallRelay(t, testnats.URL(t))
-			rig := startReceiverRig(t, relay.relayed, stall.machineID, "pod-a", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
+			rig := startReceiverRigOnHeldLeaseClock(t, relay.relayed, stall.machineID, "pod-a", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), productionLeaseConfig())
 			rig.awaitState(t, receiveActive, 10*time.Second)
 			client := rig.client
 			bustest.Fixture(client.Conn)

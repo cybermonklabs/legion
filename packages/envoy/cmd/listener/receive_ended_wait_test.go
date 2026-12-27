@@ -44,7 +44,7 @@ func TestAnEndedTermsHandlerWaitIsReportedAndAlarmed(t *testing.T) {
 			timing := testReceiveTiming()
 			timing.alarmAfter, timing.alarmEvery = row.alarmAfter, 200*time.Millisecond
 			timing.settleCap = 500 * time.Millisecond
-			leaseTiming := testLeaseTiming()
+			leaseTiming := productionLeaseConfig()
 			rig := newReceiverRig(t, uri, "box-ended-wait-"+strings.ReplaceAll(row.ending, " ", "-"), "pod-a", func(_ context.Context, msg *natsgo.Msg) {
 				if calls.Add(1) == 1 {
 					defer close(handlerDone)

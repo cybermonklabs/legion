@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -34,13 +35,12 @@ func TestTheHandBackFitsInsideTheReceiveStopsShareOfTheStop(t *testing.T) {
 // lease at its next poll, settles, and delivers the stopped pod's messages in the order they were
 // published once the hand-back delay has run, with no ack wait.
 func TestAGracefulStopHandsWhatItHeldBackAndReleasesTheLeaseToTheStandby(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
 	const machineID = "box-handover"
 	acks := watchAcks(t, uri)
 	inHand := make(chan context.Context, 1)
 	var activeHandled atomic.Int32
-	active := startReceiverRig(t, uri, machineID, "pod-a", func(ctx context.Context, msg *natsgo.Msg) {
+	active := startReceiverRigOnHeldLeaseClock(t, uri, machineID, "pod-a", func(ctx context.Context, msg *natsgo.Msg) {
 		activeHandled.Add(1)
 		inHand <- ctx
 		<-ctx.Done()
@@ -48,7 +48,7 @@ func TestAGracefulStopHandsWhatItHeldBackAndReleasesTheLeaseToTheStandby(t *test
 	}, testReceiveTiming(), testLeaseTiming())
 	active.awaitState(t, receiveActive, 10*time.Second)
 	handle, received := recordingHandler()
-	standby := startReceiverRig(t, uri, machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
+	standby := startReceiverRigOnHeldLeaseClock(t, uri, machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
 	waitFor(t, "the standby to read pod-a's lease", func() bool {
 		return standby.lease.Status().ActiveInstance == "pod-a"
 	})
@@ -211,4 +211,55 @@ func (rig *receiverRig) logRecord(t *testing.T, msg string, within time.Duration
 		return false
 	})
 	return found
+}
+
+func TestAGracefulStopAfterConnectionReplacementHandsQueuedMessagesBackOnTheCurrentConnection(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	const machineID = "box-replaced-handback"
+	const inHand = "in hand before replacement"
+	timing := testReceiveTiming()
+	timing.inProgressEvery = 250 * time.Millisecond
+	entered := make(chan struct{})
+	markEntered := sync.OnceFunc(func() { close(entered) })
+	active := startReceiverRigOnHeldLeaseClock(t, uri, machineID, "pod-a", func(ctx context.Context, msg *natsgo.Msg) {
+		markEntered()
+		<-ctx.Done()
+		deliveryMessage{mode: durableDelivery, msg: msg, ctx: ctx}.retryAfter(durableRetryDelay)
+	}, timing, patientLeaseTiming())
+	active.awaitState(t, receiveActive, 10*time.Second)
+	handle, received := recordingHandler()
+	standby := startReceiverRigOnHeldLeaseClock(t, uri, machineID, "pod-b", handle, testReceiveTiming(), patientLeaseTiming())
+	waitFor(t, "the standby to read pod-a's lease", func() bool {
+		return standby.lease.Status().ActiveInstance == "pod-a"
+	})
+	publisher := connectStreamOwner(t, uri)
+	published := []string{inHand, "queued first", "queued second"}
+	publishDurable(t, publisher, inHand)
+	testwait.Receive(t, "the active pod to take the first message", entered)
+	publishDurable(t, publisher, "queued first")
+	publishDurable(t, publisher, "queued second")
+	testwait.WithinPolling(t, 10*time.Second, 20*time.Millisecond, "every message to reach the old connection's queue", func() bool {
+		return active.unsettledCount() == len(published)
+	})
+	replaceTheReceiveConnection(t, active, func() {
+		awaitPushBound(t, publisher, active.consumer, false, "the closed connection's binding to end")
+	})
+	testwait.WithinPolling(t, 10*time.Second, 20*time.Millisecond, "the same term to subscribe on the replacement connection", func() bool {
+		report := active.receiver.report()
+		return report.State == receiveActive && report.SubscriptionValid
+	})
+	stopped := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	active.receiver.Stop(ctx)
+	for _, want := range published {
+		message := awaitReceived(t, received, 2*consumerAckWait, "the standby's "+want)
+		if message.data != want || message.delivered < 2 {
+			t.Fatalf("the standby received %q as delivery %d, want %q redelivered", message.data, message.delivered, want)
+		}
+		if after := message.at.Sub(stopped); after >= consumerAckWait-time.Second {
+			t.Fatalf("the standby received %q %s after the stop, want it after the %s hand-back delay rather than the %s ack wait", want, after, handBackDelay, consumerAckWait)
+		}
+	}
 }

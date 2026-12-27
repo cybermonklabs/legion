@@ -33,15 +33,23 @@ import (
 // and a listener without a lease, the machine's one deliverer, keeps retrying and answers /healthz
 // 503 unhealthy past the bound, so its runtime counts it unready.
 func TestAPodThatCannotPrepareItsDurableAloneTriesAgain(t *testing.T) {
-	// Not parallel: the alarm must follow /healthz's 503 within 1 s, and its test lease lapses if
+	// Not parallel: the alarm must follow /healthz's 503 within 1 s.
 	timing := testReceiveTiming()
 	timing.alarmAfter, timing.alarmEvery = 5*time.Second, time.Millisecond
 	t.Run("sole holder", func(t *testing.T) {
 		granted, denied := consumerInfoUnansweredNATS(t, "box-stuck-alone")
 		handle, _ := recordingHandler()
-		rig := newReceiverRigVia(t, denied, granted, "box-stuck-alone", "pod-a", handle, timing, testLeaseTiming())
+		leaseTiming := testLeaseTiming()
+		rig := newReceiverRigVia(t, denied, granted, "box-stuck-alone", "pod-a", handle, timing, leaseTiming)
+		leaseClock := clocktest.New(time.Now())
+		rig.lease.now = leaseClock.Now
 		rig.lease.Start(context.Background(), nil)
 		rig.receiver.Start(nil)
+		waitFor(t, "pod-a to release its lease", func() bool {
+			return strings.Contains(rig.logs.String(), "listener lease released")
+		})
+		rig.awaitLeaseReads(t, "pod-a's lease to read the record it released")
+		leaseClock.Advance(2 * leaseTiming.standbyPoll)
 		waitFor(t, "pod-a to give its lease up and take it again", func() bool {
 			status := rig.lease.Status()
 			return status.Term >= 2 && status.Holding
@@ -107,7 +115,6 @@ func TestAPodThatCannotPrepareItsDurableAloneTriesAgain(t *testing.T) {
 // published afterwards on every subject the stream stores. nats-server 2.10 accepts an update that
 // clears a push durable's filter instead, and then delivers nothing published after it.
 func TestADurableFilteredOnTheStreamSubjectsDeliversEverySubjectOnceCorrected(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
 	const machineID = "box-filtered"
 	consumer := bus.ListenerDurable(machineID)
@@ -127,7 +134,7 @@ func TestADurableFilteredOnTheStreamSubjectsDeliversEverySubjectOnceCorrected(t 
 	}
 
 	handle, received := recordingHandler()
-	rig := startReceiverRig(t, uri, machineID, "pod-a", handle, testReceiveTiming(), testLeaseTiming())
+	rig := startReceiverRigOnHeldLeaseClock(t, uri, machineID, "pod-a", handle, testReceiveTiming(), testLeaseTiming())
 	rig.awaitState(t, receiveActive, 10*time.Second)
 	info, err := client.JS().ConsumerInfo(bus.Stream, consumer)
 	if err != nil || info.Config.FilterSubject != consumerFilterAll || len(info.Config.FilterSubjects) != 0 {
@@ -155,12 +162,11 @@ func TestADurableFilteredOnTheStreamSubjectsDeliversEverySubjectOnceCorrected(t 
 // the standby up however long it waits, well past the three intervals after which a terminal
 // failure would end it. /healthz answers it 200 healthy, as a standby naming the active pod.
 func TestAStandbyOutlivesThreeSelfHealthIntervals(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
 	const machineID = "box-standby"
 	handle, _ := recordingHandler()
-	startReceiverRig(t, uri, machineID, "pod-a", handle, testReceiveTiming(), testLeaseTiming()).awaitState(t, receiveActive, 10*time.Second)
-	standby := startReceiverRig(t, uri, machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
+	startReceiverRigOnHeldLeaseClock(t, uri, machineID, "pod-a", handle, testReceiveTiming(), testLeaseTiming()).awaitState(t, receiveActive, 10*time.Second)
+	standby := startReceiverRigOnHeldLeaseClock(t, uri, machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
 	waitFor(t, "the standby to observe pod-a renew its lease", func() bool {
 		status := standby.lease.Status()
 		return status.Ready && status.ActiveInstance == "pod-a"
@@ -255,7 +261,7 @@ func TestTheHolderReceivesOnAConnectionTheBusReplaced(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
 	handle, received := recordingHandler()
-	rig := startReceiverRig(t, uri, "box-replaced", "pod-a", handle, testReceiveTiming(), testLeaseTiming())
+	rig := startReceiverRigOnHeldLeaseClock(t, uri, "box-replaced", "pod-a", handle, testReceiveTiming(), testLeaseTiming())
 	rig.awaitState(t, receiveActive, 10*time.Second)
 	closed := rig.client.Conn
 	closed.Close()

@@ -1025,6 +1025,7 @@ func TestAHolderWhoseDurableAnotherSubscriberTookEndsItsTermAndWaits(t *testing.
 				if err := row.take(other); err != nil {
 					t.Fatalf("take the durable while the pod has no subscription: %v", err)
 				}
+				awaitPushBound(t, other.client, rig.consumer, true, "the other subscriber's binding to stand")
 			})
 			waitFor(t, "the pod to judge the binding it found", func() bool {
 				report := rig.receiver.report()
@@ -1051,8 +1052,8 @@ func TestAHolderWhoseDurableAnotherSubscriberTookEndsItsTermAndWaits(t *testing.
 func TestAHolderSubscribesAtOnceBesideItsOwnDeadConnection(t *testing.T) {
 	uri := testnats.URL(t)
 	const machineID = "box-rebind-own"
-	leaseTiming := patientLeaseTiming()
-	leaseTiming.receiveLost = leaseReceiveLost
+	leaseTiming := productionLeaseConfig()
+	leaseTiming.renewEvery = 500 * time.Millisecond
 	handle, received := recordingHandler()
 	rig := newReceiverRig(t, uri, machineID, "pod-a", handle, testReceiveTiming(), leaseTiming)
 	rig.lease.Start(context.Background(), rig.receiver.receiveUp)
@@ -1374,6 +1375,9 @@ func TestAPodLeavingTheDurableHandsItsQueuedMessagesBack(t *testing.T) {
 		t.Fatalf("bind the old build during the cut: %v", err)
 	}
 	heal()
+	waitFor(t, "the pod to end its term and give its queue back", func() bool {
+		return len(linesIn(rig.logs.String(), "listener receive term ended; stopped receiving the durable", nil)) > 0
+	})
 	rig.awaitState(t, receiveStandby, 5*time.Second)
 	release()
 	requireEachHandledOnceBy(t, "old", old.handled, nil, queued)

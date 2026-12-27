@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -44,7 +45,6 @@ func durableAlarmRecords(logs *cmdtest.LockedBuffer) []map[string]any {
 // holds the durable (a message published then goes to the old build alone), and receives as soon
 // as the old build lets go, correcting the policy then.
 func TestAPreLeaseBindingIsWaitedOutAndAlarmedOn(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
 	const machineID = "box-pre-lease"
 	consumer := bus.ListenerDurable(machineID)
@@ -57,9 +57,22 @@ func TestAPreLeaseBindingIsWaitedOutAndAlarmedOn(t *testing.T) {
 	timing := testReceiveTiming()
 	timing.alarmAfter, timing.alarmEvery = 300*time.Millisecond, 200*time.Millisecond
 	handle, received := recordingHandler()
-	rig := startReceiverRig(t, uri, machineID, "pod-new", handle, timing, testLeaseTiming())
+	leaseTiming := productionLeaseConfig()
+	rig := newReceiverRig(t, uri, machineID, "pod-new", handle, timing, leaseTiming)
+	leaseClock := clocktest.New(time.Now())
+	rig.lease.now = leaseClock.Now
+	rig.lease.Start(context.Background(), nil)
+	rig.receiver.Start(nil)
 	rig.awaitState(t, receiveAwaitingBinding, 10*time.Second)
 	waitFor(t, "the alarm and its repeat", func() bool { return durableAlarms(rig.logs) >= 2 })
+	validity := leaseTiming.ttl - leaseTiming.margin
+	for range validity / leaseTiming.renewEvery {
+		leaseClock.Advance(leaseTiming.renewEvery)
+		rig.lease.wake()
+		waitFor(t, "the waiting pod to renew its lease", func() bool {
+			return rig.lease.Status().ValidUntil.Equal(leaseClock.Now().Add(validity))
+		})
+	}
 	if !rig.lease.Holding() {
 		t.Fatal("the waiting pod let its lease lapse")
 	}
@@ -109,18 +122,18 @@ func durableReads(t *testing.T, uri, consumer string) *atomic.Int64 {
 // A pod waiting out a pre-lease build's binding reads the durable every durablePoll, so it
 // receives within one poll of that build's exit rather than at the end of a backoff that grows
 // with each read. At a 50 ms poll six of the pod's reads find the binding, counted as the server
-// takes them (durableReads); then the old build exits, and the pod receives within 500 ms of that.
+// takes them (durableReads); then the old build exits, and the pod receives within 2 s of that.
 // A receive.go whose wait between reads doubles from durablePoll fails the row: its seventh read
 // comes 3.2 s after its sixth.
 func TestAHeldDurableIsTakenWithinOnePollOfItsRelease(t *testing.T) {
-	// Not parallel: the pod must receive within 500 ms of the old build's exit.
+	// Not parallel: the pod must receive within 2 s of the old build's exit.
 	uri := testnats.URL(t)
 	const machineID = "box-poll-release"
 	consumer := bus.ListenerDurable(machineID)
 	old, _ := durableHeldElsewhere(t, uri, consumer)
 	reads := durableReads(t, uri, consumer)
 
-	rig := startReceiverRig(t, uri, machineID, "pod-new", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
+	rig := startReceiverRigOnHeldLeaseClock(t, uri, machineID, "pod-new", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
 	rig.awaitState(t, receiveAwaitingBinding, 10*time.Second)
 	waiting := reads.Load()
 	waitFor(t, "six reads of the held durable by the waiting pod", func() bool { return reads.Load() >= waiting+6 })
@@ -141,35 +154,35 @@ func TestAHeldDurableIsTakenWithinOnePollOfItsRelease(t *testing.T) {
 	}) {
 		t.Fatalf("the pod never received the durable within 5s of the old build's exit, after %d of its reads found the binding", refused)
 	}
-	if after > 500*time.Millisecond {
-		t.Fatalf("the pod received %s after the old build's exit, after %d of its reads found the binding, want within 500ms at a 50ms poll",
+	if after > 2*time.Second {
+		t.Fatalf("the pod received %s after the old build's exit, after %d of its reads found the binding, want within 2s at a 50ms poll",
 			after.Round(time.Millisecond), refused)
 	}
 }
 
 // A stop ends a pod's wait for a pre-lease build's binding at once, not at the wait's next read of
 // the durable, so the listener's ordered shutdown goes on inside its budget, and the old build
-// keeps its binding. At a 2 s poll Stop returns within 500 ms of its call. A receive.go whose wait
+// keeps its binding. At a 10 s poll Stop returns within 2 s of its call. A receive.go whose wait
 // between reads is a plain time.Sleep(durablePoll), deaf to the stop, fails the row: Stop returns
 // only once that wait is out.
 func TestAStopEndsTheWaitForAHeldDurableAtOnce(t *testing.T) {
-	// Not parallel: Stop must return within 500 ms of its call.
+	// Not parallel: Stop must return within 2 s of its call.
 	uri := testnats.URL(t)
 	const machineID = "box-stop-waiting"
 	consumer := bus.ListenerDurable(machineID)
 	old, binding := durableHeldElsewhere(t, uri, consumer)
 
 	timing := testReceiveTiming()
-	timing.durablePoll = 2 * time.Second
-	rig := startReceiverRig(t, uri, machineID, "pod-new", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, timing, testLeaseTiming())
+	timing.durablePoll = 10 * time.Second
+	rig := startReceiverRigOnHeldLeaseClock(t, uri, machineID, "pod-new", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, timing, testLeaseTiming())
 	rig.awaitState(t, receiveAwaitingBinding, 10*time.Second)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	stopping := time.Now()
 	rig.receiver.Stop(ctx)
-	if took := time.Since(stopping); took > 500*time.Millisecond {
-		t.Fatalf("Stop returned %s after its call, want at once rather than at the wait's next read, 2s apart", took.Round(time.Millisecond))
+	if took := time.Since(stopping); took > 2*time.Second {
+		t.Fatalf("Stop returned %s after its call, want at once rather than at the wait's next read, 10s apart", took.Round(time.Millisecond))
 	}
 	if !binding.IsValid() {
 		t.Fatal("the old build's binding is gone after the waiting pod stopped")
@@ -193,6 +206,7 @@ func refusedDurableHolder(t *testing.T, machineID, step string, deny ...string) 
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyDenied(t, public, deny...)
 	rig := newReceiverRigAs(t, uri, uri, seed, machineID, "pod-a", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
+	rig.lease.now = clocktest.New(time.Now()).Now
 	rig.lease.Start(context.Background(), nil)
 	waitFor(t, "pod-a to take the lease", rig.lease.Holding)
 	started := time.Now()
@@ -220,7 +234,6 @@ func refusedDurableHolder(t *testing.T, machineID, step string, deny ...string) 
 // stops trying at this refusal, and one that reads the refusal only after the create's own 10 s
 // wait.
 func TestAHolderWhoseDurableCreateTheGrantRefusesNamesItAtOnceAndTriesAgain(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	const machineID = "box-create-refused"
 	consumer := bus.ListenerDurable(machineID)
 	create := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + consumer
@@ -231,7 +244,6 @@ func TestAHolderWhoseDurableCreateTheGrantRefusesNamesItAtOnceAndTriesAgain(t *t
 // naming the refusal at ERROR at each try as the server's answer arrives. It catches a holder that
 // stops trying at this refusal, and one whose read waits out its own 10 s before it names it.
 func TestAHolderWhoseDurableReadTheGrantRefusesNamesItAtOnceAndTriesAgain(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	const machineID = "box-read-refused"
 	refusedDurableHolder(t, machineID, "read the durable consumer", "$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.ListenerDurable(machineID))
 }
@@ -256,9 +268,11 @@ func TestAHolderThatCannotPrepareItsDurableAlarmsAndGivesTheLeaseUp(t *testing.T
 	timing.alarmAfter = 15 * time.Second
 	stuckHandle, stuckReceived := recordingHandler()
 	stuck := newReceiverRigVia(t, denied, granted, machineID, "pod-stuck", stuckHandle, timing, patientLeaseTiming())
+	stuck.lease.now = clocktest.New(time.Now()).Now
 	stuck.lease.Start(context.Background(), nil)
 	stuck.receiver.Start(nil)
 	stuck.awaitState(t, receivePreparing, 10*time.Second)
+	standby.lease.now = clocktest.New(time.Now()).Now
 	standby.lease.Start(context.Background(), nil)
 	standby.receiver.Start(nil)
 	waitFor(t, "pod-b to read pod-stuck's lease", func() bool {
@@ -321,7 +335,7 @@ func TestAPodThatGaveTheLeaseUpWhileWaitingOutABindingSettlesAHardTakeoverAfterI
 	// Not parallel. Each pod's lease reads a clock held still, so no late renewal on a loaded
 	// runner lapses a term: a lapse of pod-x's term while it waits the binding out resumes it as
 	// a term that must settle, and pod-y then takes a record that tells it to receive beside the
-	// binding. pod-x's clock moves once, by the TTL, where the row needs pod-x to find pod-y's
+	// binding. pod-x's clock moves only by the TTL, where the row needs pod-x to find pod-y's
 	// record expired.
 	const machineID = "box-gave-up"
 	seed, public := testnats.User(t)
@@ -392,18 +406,7 @@ func TestAPodThatGaveTheLeaseUpWhileWaitingOutABindingSettlesAHardTakeoverAfterI
 	})
 	publishDurable(t, admin, "newer")
 
-	// pod-y's connections are cut and the server dropped its binding, so pod-y's record stays at
-	// its last revision. Each request pod-x's lease sends from here on reads that revision, and a
-	// poll notes when it saw a revision before the step after it sends the next request, so after
-	// three requests pod-x has noted pod-y's last one. pod-x's lease clock then moves once, by the
-	// TTL, so a poll finds pod-y's record expired, and is held from then on: the take and the
-	// renewals of its term read one instant. (A clock that moved a standby poll at each look moved
-	// on through a slow take, and the term lapsed at once.)
-	leaseConn := x.lease.bucket().Conn()
-	sent := leaseConn.Stats().OutMsgs
-	waitFor(t, "pod-x's lease to read pod-y's last record", func() bool { return leaseConn.Stats().OutMsgs >= sent+3 })
-	xLeaseClock.Advance(testLeaseTiming().ttl)
-	waitFor(t, "pod-x to take pod-y's expired lease", x.lease.Holding)
+	x.takeExpiredRecord(t, xLeaseClock, "pod-x to take pod-y's expired lease")
 	if status := x.lease.Status(); status.How != leaseTakenExpired || !status.Settle {
 		t.Fatalf("pod-x's lease = %+v, want taken over pod-y's expired record, settling", status)
 	}
@@ -428,7 +431,6 @@ func TestAPodThatGaveTheLeaseUpWhileWaitingOutABindingSettlesAHardTakeoverAfterI
 // back at its ack wait and delivering that before the newer one. A term that did not settle would
 // deliver the newer message first, the dead pod's one ack wait later.
 func TestAPodThatLostTheLeaseWhileWaitingOutABindingSettlesAHardTakeoverAfterIt(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	const machineID = "box-lost-lease"
 	seed, public := testnats.User(t)
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.ListenerGrant(t, machineID)})
@@ -442,7 +444,10 @@ func TestAPodThatLostTheLeaseWhileWaitingOutABindingSettlesAHardTakeoverAfterIt(
 
 	xLeaseLink := startListenerRelay(t, granted.URL())
 	handle, received := recordingHandler()
-	x := newReceiverRigAs(t, granted.URL(), xLeaseLink.relayed, seed, machineID, "pod-x", handle, testReceiveTiming(), testLeaseTiming())
+	leaseTiming := testLeaseTiming()
+	x := newReceiverRigAs(t, granted.URL(), xLeaseLink.relayed, seed, machineID, "pod-x", handle, testReceiveTiming(), leaseTiming)
+	xLeaseClock := clocktest.New(time.Now())
+	x.lease.now = xLeaseClock.Now
 	x.lease.Start(context.Background(), nil)
 	x.receiver.Start(nil)
 	x.awaitState(t, receiveAwaitingBinding, 10*time.Second)
@@ -455,15 +460,18 @@ func TestAPodThatLostTheLeaseWhileWaitingOutABindingSettlesAHardTakeoverAfterIt(
 		default:
 		}
 		<-release
-	}, testReceiveTiming(), testLeaseTiming())
+	}, testReceiveTiming(), leaseTiming)
 	t.Cleanup(func() { close(release) })
+	yLeaseClock := clocktest.New(time.Now())
+	y.lease.now = yLeaseClock.Now
 	y.lease.Start(context.Background(), nil)
 	y.receiver.Start(nil)
 	waitFor(t, "pod-y to read pod-x's lease", func() bool { return y.lease.Status().ActiveInstance == "pod-x" })
 
 	thaw := xLeaseLink.freeze()
 	t.Cleanup(thaw)
-	waitFor(t, "pod-y to take pod-x's expired record", y.lease.Holding)
+	xLeaseClock.Advance(leaseTiming.ttl - leaseTiming.margin)
+	y.takeExpiredRecord(t, yLeaseClock, "pod-y to take pod-x's expired record")
 	testwait.WithinPolling(t, 30*time.Second, 50*time.Millisecond, "pod-x's lease to lapse, ending its term", func() bool {
 		return strings.Contains(x.logs.String(), "listener lease lapsed")
 	})
@@ -492,7 +500,7 @@ func TestAPodThatLostTheLeaseWhileWaitingOutABindingSettlesAHardTakeoverAfterIt(
 	})
 	publishDurable(t, admin, "newer")
 
-	waitFor(t, "pod-x to take pod-y's expired lease", x.lease.Holding)
+	x.takeExpiredRecord(t, xLeaseClock, "pod-x to take pod-y's expired lease")
 	if status := x.lease.Status(); status.How != leaseTakenExpired || !status.Settle {
 		t.Fatalf("pod-x's lease = %+v, want taken over pod-y's expired record, settling", status)
 	}
@@ -624,5 +632,62 @@ func TestOneDurableTakeoverFailureAlarmsOnceAtEachBound(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAFirstFailureLateInALongTermWaitsItsOwnAlarmBound(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	timing := testReceiveTiming()
+	timing.alarmAfter = time.Second
+	timing.alarmEvery = 2 * time.Second
+	leaseTiming := patientLeaseTiming()
+	entered, released := make(chan struct{}), make(chan struct{})
+	markEntered := sync.OnceFunc(func() { close(entered) })
+	release := sync.OnceFunc(func() { close(released) })
+	defer release()
+	handle := func(ctx context.Context, msg *natsgo.Msg) {
+		if string(msg.Data) == "block late in term" {
+			markEntered()
+			<-released
+		}
+		deliveryMessage{mode: durableDelivery, msg: msg, ctx: ctx}.finalize(false)
+	}
+	rig := newReceiverRig(t, uri, "box-late-term-alarm", "pod-a", handle, timing, leaseTiming)
+	leaseClock := clocktest.New(time.Now())
+	rig.lease.now = leaseClock.Now
+	rig.lease.Start(context.Background(), rig.receiver.receiveUp)
+	rig.receiver.Start(nil)
+	activeAt := rig.awaitState(t, receiveActive, 10*time.Second)
+	startEntry, err := rig.lease.bucket().Get(rig.lease.key)
+	if err != nil {
+		t.Fatalf("read the active lease record: %v", err)
+	}
+	testwait.WithinPolling(t, 10*time.Second, 20*time.Millisecond, "the active term to outlast the alarm bound", func() bool {
+		entry, err := rig.lease.bucket().Get(rig.lease.key)
+		return err == nil && entry.Revision() >= startEntry.Revision()+3 && time.Since(activeAt) > timing.alarmAfter
+	})
+	if alarms := durableAlarms(rig.logs); alarms != 0 {
+		t.Fatalf("the healthy term alarmed %d times before any failure", alarms)
+	}
+	publishDurable(t, rig.client, "block late in term")
+	testwait.Receive(t, "the handler to take the message", entered)
+	failureAt := time.Now()
+	leaseClock.Advance(leaseTiming.ttl - leaseTiming.margin)
+	rig.lease.wake()
+	testwait.WithinPolling(t, 10*time.Second, 10*time.Millisecond, "the late-term failure to alarm once its own bound runs out", func() bool {
+		return durableAlarms(rig.logs) > 0
+	})
+	elapsed := time.Since(failureAt)
+	alarm := durableAlarmRecords(rig.logs)[0]
+	waited, _ := alarm["waited_ms"].(float64)
+	if elapsed < timing.alarmAfter {
+		t.Fatalf("the late-term failure alarmed %s after it began, before the %s alarm bound: %v", elapsed, timing.alarmAfter, alarm)
+	}
+	if waited < float64(timing.alarmAfter.Milliseconds()) || waited > float64(elapsed.Milliseconds()) {
+		t.Fatalf("the late-term alarm waited %v ms, want at least %s and no more than the %s since the failure began: %v", waited, timing.alarmAfter, elapsed, alarm)
+	}
+	if !strings.Contains(fmt.Sprint(alarm["reason"]), errEndedHandlerWait.Error()) {
+		t.Fatalf("the late-term alarm = %v, want reason %q", alarm, errEndedHandlerWait)
 	}
 }

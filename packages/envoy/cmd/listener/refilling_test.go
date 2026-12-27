@@ -251,7 +251,7 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 	gate := newStartingGate("v1", logger)
 	deps := &listenerDeps{client: client, registry: registry, sessions: sessions, caches: rig.caches, streamName: bus.Stream}
 	if options.receiving != "" {
-		receiving := startReceiverRig(t, uri, options.receiving, "pod-a", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
+		receiving := startReceiverRigOnHeldLeaseClock(t, uri, options.receiving, "pod-a", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), productionLeaseConfig())
 		receiving.awaitState(t, receiveActive, 10*time.Second)
 		deps.receiver = receiving.receiver
 	}

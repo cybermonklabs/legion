@@ -2758,6 +2758,42 @@ func TestARewatchWhoseInterestWatcherCannotMoveMovesNothing(t *testing.T) {
 	}
 }
 
+func TestARowReadWhileTheInterestWatchIsRefusedStaysOutOfTheCache(t *testing.T) {
+	t.Parallel()
+	seed, public := testnats.User(t)
+	uri := testnats.StartNkeyDenied(t, public, "$JS.API.CONSUMER.CREATE.KV_"+bus.InterestBucket+".>")
+	first := bustest.HeldClient(t, uri)
+	reg := openRegistry(t, bustest.Fixture(first.Connection()))
+	bustest.Close(t, first)
+
+	refused := bustest.HeldClient(t, uri, bus.WithEnvironment(testnats.SeedOnly(seed))).Connection()
+	if err := reg.InterestCache().Rewatch(testwait.Context(t), refused); !errors.Is(err, bus.ErrPublishDenied) {
+		t.Fatalf("Rewatch onto a connection whose grant refuses the interest watch = %v, want bus.ErrPublishDenied", err)
+	}
+	kv := rawInterests(t, refused)
+	putInterest(t, kv, Interest{SessionID: "ses_refused", MachineID: "m1", Topics: []string{"notifications.refused"}}, reg.now)
+	if row, _, err := reg.RefreshAt(testwait.Context(t), "ses_refused"); err != nil || !slices.Equal(row.Topics, []string{"notifications.refused"}) {
+		t.Fatalf("ses_refused's row while the interest watch is refused = %+v (%v), want the row the bucket holds", row, err)
+	}
+	if row, ok := reg.Cached("ses_refused"); ok {
+		t.Fatalf("a row read while the interest watch is refused entered the cache: %+v", row)
+	}
+
+	reopened := bustest.HeldClient(t, uri).Connection()
+	if err := reg.InterestCache().Rewatch(testwait.Context(t), reopened); err != nil {
+		t.Fatalf("Rewatch onto a connection whose grant allows the interest watch: %v", err)
+	}
+	waitFor(t, reg.watcher.Following)
+	reg.StopWatch()
+	putInterest(t, kv, Interest{SessionID: "ses_reopened", MachineID: "m1", Topics: []string{"notifications.reopened"}}, reg.now)
+	if _, _, err := reg.RefreshAt(testwait.Context(t), "ses_reopened"); err != nil {
+		t.Fatalf("read ses_reopened's row after the interest watch reopened: %v", err)
+	}
+	if _, ok := reg.Cached("ses_reopened"); !ok {
+		t.Fatal("a row read after the interest watch reopened did not enter the cache")
+	}
+}
+
 func putRoleClaim(t *testing.T, kv natsgo.KeyValue, role, holder string, now func() time.Time) uint64 {
 	t.Helper()
 	revision, err := putRoleClaimOffTest(kv, role, holder, now)
