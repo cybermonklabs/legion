@@ -304,19 +304,29 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 
 	t.Run("control count(*) exceeds bound", func(t *testing.T) {
 		deep := byName["deep"]
-		before := readArtifactVersionStats(t, single.Pool)
-		var count int
-		if err := single.Pool.QueryRow(ctx, `select count(*) from artifact_versions where artifact_id = $1::uuid`, deep.deepestID).Scan(&count); err != nil {
-			t.Fatalf("control count(*): %v", err)
-		}
-		delta := readArtifactVersionStats(t, single.Pool).sub(before)
-		t.Logf("control count(*) on deep (%d versions): idx_tup_read=%d table_rows=%d", count, delta.indexEntries, delta.tableRows)
-		if count != 1000 {
-			t.Fatalf("control count(*) = %d, want 1000", count)
-		}
-		if delta.indexEntries <= 2 && delta.tableRows <= 2 {
-			t.Fatalf("control count(*) read idx_tup_read=%d table_rows=%d, want > 2 so counters distinguish a scan from a probe",
-				delta.indexEntries, delta.tableRows)
+		for _, reader := range []struct {
+			name string
+			ctx  context.Context
+			pool *store.Pool
+		}{
+			{"the owner's connection", ctx, single.Pool},
+			{"a request's connection", requestContext, served.deps.Store.Pool},
+			{"a request's connection that has just reported its counts", requestContext, served.deps.Store.Pool},
+		} {
+			before := readStats()
+			var count int
+			if err := reader.pool.QueryRow(reader.ctx, `select count(*) from artifact_versions where artifact_id = $1::uuid`, deep.deepestID).Scan(&count); err != nil {
+				t.Fatalf("control count(*) on %s: %v", reader.name, err)
+			}
+			delta := readStats().sub(before)
+			t.Logf("control count(*) on deep (%d versions), %s: idx_tup_read=%d table_rows=%d", count, reader.name, delta.indexEntries, delta.tableRows)
+			if count != 1000 {
+				t.Fatalf("control count(*) on %s = %d, want 1000", reader.name, count)
+			}
+			if delta.indexEntries <= 2 && delta.tableRows <= 2 {
+				t.Fatalf("control count(*) on %s read idx_tup_read=%d table_rows=%d, want > 2 so counters distinguish a scan from a probe",
+					reader.name, delta.indexEntries, delta.tableRows)
+			}
 		}
 	})
 
