@@ -1,19 +1,39 @@
 -- Remove the queued writes for issue branches, sibling pull requests and individual task copies.
 -- Retag queued ancestry reads in place, preserving their positions and attempts.
--- Remove branch preparation for implementation tasks here. The next migration checks that the
--- other tasks can proceed, then removes every remaining preparation row.
+-- Remove branch preparation for implementation tasks here. The next migration removes every
+-- remaining preparation row.
 --
 -- Keep 'join' legal in step_wait so the workflow can settle saved waits without writing a branch.
 --
+-- The deleted outbox rows are kept whole in daemon_task_writes_removed, which only the way back
+-- reads: the preceding release starts an implementation task's join from its row's saved heads,
+-- and a rebuilt row would read newer branch tips.
+--
 -- Run the way back for the release that stops writing git for tasks with every daemon sharing
 -- the database stopped. It recreates branch_refusals and close_comments empty with their tree
--- fences, restores the due index predicate and retags queued ancestry reads for the old decoder.
--- The deleted issue_branch, task_branch writes, task_pull_requests_close, task_copy_remove and unsent
--- branch-refused, task-join-failed and base-merged notices do not return. An earlier daemon
--- can create an issue branch again on the next admission or gate opening. It sees started
--- tasks with no join wait and with the inputs recorded when the new release started them.
+-- fences, restores the due index predicate, puts back the deleted issue_branch, task_branch,
+-- task_pull_requests_close, task_copy_remove and unsent branch-refused, task-join-failed and
+-- base-merged rows, and retags queued ancestry reads for the old decoder. A store that applied
+-- an earlier text of this migration kept no rows, and its way back restores none. An earlier
+-- daemon sees started tasks with no join wait and with the inputs recorded when the new release
+-- started them.
 --
 -- begin;
+-- do $$
+-- declare
+--   kept_columns text;
+-- begin
+--   if to_regclass('daemon_task_writes_removed') is null then
+--     return;
+--   end if;
+--   select string_agg(quote_ident(column_name), ', ' order by ordinal_position) into kept_columns
+--   from information_schema.columns
+--   where table_schema = current_schema() and table_name = 'outbox' and is_generated = 'NEVER'
+--     and not (is_identity = 'YES' and identity_generation = 'ALWAYS');
+--   execute format('insert into outbox (%s) select %s from daemon_task_writes_removed', kept_columns, kept_columns);
+-- end;
+-- $$;
+-- drop table if exists daemon_task_writes_removed;
 -- create table if not exists branch_refusals (
 --   issue text not null references issues (key) on delete cascade,
 --   generation bigint not null check (generation >= 1),
@@ -55,6 +75,15 @@
 
 update outbox set kind = 'task_attestation_read', payload = payload - 'readAttestations' - 'heads'
   where kind = 'task_branch' and payload->>'readAttestations' = 'true';
+
+create table daemon_task_writes_removed as select * from outbox o
+  where (o.kind = 'task_branch' and not exists (
+      select 1 from plan_tasks t
+      where t.issue = o.issue and t.generation::text = o.payload->>'generation' and t.task = o.payload->>'task'
+        and not exists (select 1 from plan_steps s
+          where s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.type = 'implementation')))
+    or o.kind in ('issue_branch', 'task_pull_requests_close', 'task_copy_remove')
+    or (o.kind in ('notice', 'controller_notice') and o.payload->>'kind' in ('branch-refused', 'task-join-failed', 'base-merged'));
 
 delete from outbox o where o.kind = 'task_branch' and not exists (
   select 1 from plan_tasks t

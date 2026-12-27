@@ -1185,7 +1185,7 @@ test("Details' own drawer keeps the focus inside it when the control that held i
     const drawer = screen.getByTestId("desktop-margin-shell");
     drawer.setAttribute("data-top", "0");
     drawer.setAttribute("data-height", "560");
-    screen.getByRole("button", { name: "Retry" }).focus();
+    act(() => screen.getByRole("button", { name: "Retry" }).focus());
     await user.keyboard("{Enter}");
     await settled();
     expect(

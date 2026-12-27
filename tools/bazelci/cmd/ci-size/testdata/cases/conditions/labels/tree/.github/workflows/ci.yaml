@@ -1,8 +1,0 @@
-on: pull_request
-jobs:
-  check:
-    runs-on: ubuntu-24.04
-    steps:
-      - name: gated
-        if: contains(github.event.pull_request.labels.*.name, 'other-hold')
-        run: echo gated

@@ -319,7 +319,7 @@ func TestAPodGoneOnARepositoryRoundReadsThePodsRepositoryOffTheRound(t *testing.
 	want := implementerLostWith(podUpdateDrift,
 		keptVolumeMovedTo(podUpdateCorrectedRepo), pushedMovedTo(podUpdateCorrectedRepo))
 	if messages[0] != want {
-		t.Fatalf("the message on the issue =\n%s\nwant\n%s", messages[0], want)
+		t.Fatalf("the comment on the issue =\n%s\nwant\n%s", messages[0], want)
 	}
 }
 
@@ -351,7 +351,7 @@ func TestAPodGoneAfterASecondCorrectionNamesThePodsRepositoryAndTheRecordsNow(t 
 				t.Fatalf("the issue was written on %d times, want once for the pod that went", len(messages))
 			}
 			if want := implementerLostWith(podUpdateRepositoryReason, tc.disk, tc.pushed); messages[0] != want {
-				t.Fatalf("the message on the issue =\n%s\nwant\n%s", messages[0], want)
+				t.Fatalf("the comment on the issue =\n%s\nwant\n%s", messages[0], want)
 			}
 		})
 	}
@@ -391,7 +391,7 @@ func TestACorrectionWhileAnAccountRoundRunsNamesThePodsRepositoryWhenThePodGoes(
 				t.Fatalf("the issue was written on %d times, want once for the pod that went", len(messages))
 			}
 			if want := implementerLostWith(recordedReasons(podUpdateDrift), tc.disk, pushedMovedTo(podUpdateCorrectedRepo)); messages[0] != want {
-				t.Fatalf("the message on the issue =\n%s\nwant\n%s", messages[0], want)
+				t.Fatalf("the comment on the issue =\n%s\nwant\n%s", messages[0], want)
 			}
 		})
 	}
@@ -455,7 +455,7 @@ func TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved
 			ofThePods + " is lost.", pushedMovedTo(podUpdateCorrectedRepo)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), suspendedRole(claim.RolePlanner, supervise.SuspendedByDaemon))
+			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), queuedRole(claim.RolePlanner))
 			read := "Before the replacement, the daemon read the issue workspace. " +
 				"The read found work that " + tc.held + ". " +
 				"The workspace held one commit that " + tc.held + ": " + passedOverCommit + "."
@@ -482,7 +482,7 @@ func TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved
 			rig.settleAll()
 			rig.awaitReplacement(1, "once the implementer answered")
 
-			planner := holdName(t, claim.RolePlanner) + " (suspended)"
+			planner := holdName(t, claim.RolePlanner) + " (queued)"
 			notice := wantToldTaken(t, rig, planner)
 			want := "The daemon replaced the pod of " + podUpdateIssue + " (pod " + podUpdatePod + ") for the update round " + podUpdateRound + ". " +
 				"The reasons were: " + roundBreakingDrift + ". " +
@@ -542,7 +542,7 @@ func TestAPodGoneWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing.T) 
 				t.Fatalf("the issue was written on %d times, want once for the pod that went", len(messages))
 			}
 			if want := implementerLostWith(podUpdateDrift, tc.disk, podUpdatePushedUnread); messages[0] != want {
-				t.Fatalf("the message on the issue =\n%s\nwant\n%s", messages[0], want)
+				t.Fatalf("the comment on the issue =\n%s\nwant\n%s", messages[0], want)
 			}
 		})
 	}
@@ -551,7 +551,7 @@ func TestAPodGoneWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing.T) 
 func TestAReplacementWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing.T) {
 	t.Parallel()
 	const held = "no branch or tag of the repository `" + podUpdateRepo + "` holds"
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), suspendedRole(claim.RolePlanner, supervise.SuspendedByDaemon))
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), queuedRole(claim.RolePlanner))
 	rig.s.runtime = &podUpdateCacheRuntime{Runtime: rig.rt, ready: map[ghrepo.Repository]bool{roundTestRepository: true}}
 	rig.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1})
 	rig.drifts(roundBreakingDrift)
@@ -569,7 +569,7 @@ func TestAReplacementWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing
 	rig.settleAll()
 	rig.awaitReplacement(1, "once the implementer answered")
 
-	planner := holdName(t, claim.RolePlanner) + " (suspended)"
+	planner := holdName(t, claim.RolePlanner) + " (queued)"
 	notice := wantToldTaken(t, rig, planner)
 	want := "The daemon replaced the pod of " + podUpdateIssue + " (pod " + podUpdatePod + ") for the update round " + podUpdateRound + ". " +
 		"The reasons were: " + roundBreakingDrift + ". " +

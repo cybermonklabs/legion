@@ -1,0 +1,142 @@
+load("//bazel:controls.bzl", "control_must_fail_test", "go_control_run_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
+load(":analysis.bzl", "metadata_mismatch_test", "shadowed_override_test")
+
+harness_test(
+    name = "control_run_test",
+    size = "small",
+    src = "control_run_test.sh",
+    args = ["$(rootpath //bazel:control_run.sh)"],
+    data = ["//bazel:control_run.sh"],
+)
+
+go_control_run_test(
+    name = "control_noop_inner",
+    size = "small",
+    filter = "TestAnswer",
+    inner = True,
+    library = "//bazel/controltest/fixture",
+    message = "the fixture answer changed",
+    patch = "noop.patch",
+    test = "//bazel/controltest/fixture:fixture_test",
+)
+
+control_must_fail_test(
+    name = "control_noop_must_fail",
+    control = ":control_noop_inner",
+)
+
+go_control_run_test(
+    name = "control_rebuilt_library",
+    size = "small",
+    filter = "TestAnswer",
+    library = "//bazel/controltest/fixture",
+    message = "the fixture answer changed",
+    patch = "change-answer.patch",
+    test = "//bazel/controltest/fixture:fixture_test",
+)
+
+go_control_run_test(
+    name = "control_data_override",
+    size = "small",
+    data_override = "//bazel/controltest/fixture:testdata/value.txt",
+    data_override_env = "LEGION_CONTROL_FIXTURE_DATA",
+    filter = "TestData",
+    library = "",
+    message = "the fixture data changed",
+    patch = "data.patch",
+    test = "//bazel/controltest/fixture:fixture_test",
+)
+
+go_control_run_test(
+    name = "control_rebuilt_test_source",
+    size = "small",
+    filter = "TestAnswer",
+    library = "//bazel/controltest/fixture:fixture_test",
+    message = "the fixture test source changed",
+    patch = "change-test.patch",
+    test = "//bazel/controltest/fixture:fixture_test",
+)
+
+go_control_run_test(
+    name = "control_noop_test_source_inner",
+    size = "small",
+    filter = "TestAnswer",
+    inner = True,
+    library = "//bazel/controltest/fixture:fixture_test",
+    message = "the fixture test source changed",
+    patch = "noop-test.patch",
+    test = "//bazel/controltest/fixture:fixture_test",
+)
+
+control_must_fail_test(
+    name = "control_noop_test_source_must_fail",
+    control = ":control_noop_test_source_inner",
+)
+
+go_control_run_test(
+    name = "control_bad_metadata",
+    env = {"CONTROL_FIXTURE_SENTINEL": "not declared by the test"},
+    filter = "TestAnswer",
+    inner = True,
+    library = "//bazel/controltest/fixture",
+    message = "the fixture answer changed",
+    patch = "change-answer.patch",
+    test = "//bazel/controltest/fixture:fixture_test",
+)
+
+metadata_mismatch_test(
+    name = "control_metadata_mismatch_test",
+    size = "small",
+    target_under_test = ":control_bad_metadata",
+)
+
+go_control_run_test(
+    name = "control_e2e_rebuild",
+    size = "small",
+    deadline = 60,
+    env = {
+        "LEGION_HARNESS_E2E_HARNESS": "$(rlocationpath //packages/daemon/cmd/legion-harness)",
+        "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/historyfixture)",
+        "LEGION_HARNESS_E2E_MOCKMODEL": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/mockmodel)",
+        "LEGION_HARNESS_E2E_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)",
+    },
+    filter = "TestExecutorReconcile/run/a_running_tool_is_attached",
+    library = "//packages/daemon/internal/agentsession/driver",
+    message = "want the tool's own result",
+    patch = "//packages/daemon/internal/agentsession/e2e:controls/driver-ignores-record.patch",
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = "//packages/daemon/internal/agentsession/e2e:e2e_reconcile_test",
+)
+
+go_control_run_test(
+    name = "control_shadowed_override",
+    size = "small",
+    data_override = "//bazel/controltest/fixture:testdata/value.txt",
+    data_override_env = "LEGION_HARNESS_E2E_HARNESS",
+    deadline = 60,
+    env = {
+        "LEGION_HARNESS_E2E_HARNESS": "$(rlocationpath //packages/daemon/cmd/legion-harness)",
+        "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/historyfixture)",
+        "LEGION_HARNESS_E2E_MOCKMODEL": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/mockmodel)",
+        "LEGION_HARNESS_E2E_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)",
+    },
+    filter = "TestExecutorReconcile/run/a_running_tool_is_attached",
+    inner = True,
+    library = "",
+    message = "the fixture data changed",
+    patch = "data.patch",
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = "//packages/daemon/internal/agentsession/e2e:e2e_reconcile_test",
+)
+
+shadowed_override_test(
+    name = "control_shadowed_override_test",
+    size = "small",
+    target_under_test = ":control_shadowed_override",
+)
+
+all_files()

@@ -230,6 +230,9 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		if err != nil {
 			return false, fmt.Errorf("record group of %s: %w", g.Repo, err)
 		}
+		if err := recordForkDepartures(ctx, tx, g); err != nil {
+			return false, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
