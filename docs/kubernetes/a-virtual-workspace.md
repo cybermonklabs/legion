@@ -58,12 +58,12 @@ Legion sets the label to `denied`.
 
 ## The cache
 
-A virtual-mode pod reads its repository from the git cache, stock git served over HTTPS (INFRA-4651), and from no repository cache:
+A virtual-mode pod reads its repository from the git cache, stock git served over HTTPS, and from no repository cache:
 none is made or waited for, and the pod is told none.
-`runtime.kubernetes.sandbox.virtual.git_cache` is the git cache's base URL, `https://git-cache-serving.git-cache.svc.cluster.local` by default.
+Set `runtime.kubernetes.sandbox.virtual.git_cache` to your Git cache's HTTPS base URL when `issues` or `repositories` is nonempty.
 It is held to one character rule (`config.GitCacheAddress`), which `workspace-init` holds the pod's address to as well, so a base the loader takes is one the pod's init takes:
 the scheme is `https://` in lowercase (another case, such as `HTTPS://`, is refused by design);
-the host is letters, digits, `.` and `-`, with an optional `:port` of digits;
+the host is letters, digits, `.` and `-`, with an optional `:port` from 1 to 65535;
 and the path is empty or `/`-separated segments of the unreserved characters `A-Z a-z 0-9 - . _ ~` alone.
 So no `%` escape, `#`, `?`, `@`, empty segment or trailing `/` is taken.
 The pod reads the repository at `<git_cache>/<owner>/<repo>`, exactly as `--repo` names it:
@@ -94,7 +94,6 @@ The minute refresh copies it again, so a change of the ConfigMap reaches each li
 The daemon's Role needs `get` on that ConfigMap.
 
 Without `--virtual`, `workspace-init` reads no git cache: a checkout pod streams its repository cache as before.
-The checkout's own clone from a git cache is INFRA-4651's design step 6.
 
 ## The two sockets
 
