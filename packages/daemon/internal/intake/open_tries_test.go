@@ -4,14 +4,17 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
 type silentStream struct {
 	jetstream.Stream
+	clk                       *clocktest.Fake
 	stored                    *jetstream.ConsumerInfo
 	silentGets, silentUpdates int
 	updateLands               bool
@@ -21,8 +24,7 @@ type silentStream struct {
 func (s *silentStream) Consumer(ctx context.Context, _ string) (jetstream.Consumer, error) {
 	s.gets++
 	if s.gets <= s.silentGets {
-		<-ctx.Done()
-		return nil, ctx.Err()
+		return nil, s.noAnswer(ctx)
 	}
 	if s.stored == nil {
 		return nil, jetstream.ErrConsumerNotFound
@@ -36,11 +38,18 @@ func (s *silentStream) UpdateConsumer(ctx context.Context, config jetstream.Cons
 		if s.updateLands {
 			s.stored = &jetstream.ConsumerInfo{Config: config}
 		}
-		<-ctx.Done()
-		return nil, ctx.Err()
+		return nil, s.noAnswer(ctx)
 	}
 	s.stored = &jetstream.ConsumerInfo{Config: config}
 	return infoConsumer{info: s.stored}, nil
+}
+
+func (s *silentStream) noAnswer(ctx context.Context) error {
+	s.clk.Advance(jetStreamTry)
+	if ctx.Err() == nil {
+		return errors.New("the request outlasts one try's limit")
+	}
+	return ctx.Err()
 }
 
 type infoConsumer struct {
@@ -67,36 +76,35 @@ func TestADurablesOpenAsksAgainAfterATryThatGetsNoAnswer(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			synctest.Test(t, func(t *testing.T) {
-				config := jetstream.ConsumerConfig{
-					Durable:       keptConsumerName("P"),
-					FilterSubject: keptNoticeFilter("P"),
-					AckPolicy:     jetstream.AckExplicitPolicy,
-					AckWait:       time.Minute,
-				}
-				stale := config
-				stale.FilterSubject, stale.DeliverPolicy = "notifications.envoy.kept.daemon.Q.>", jetstream.DeliverNewPolicy
-				stream := &silentStream{stored: &jetstream.ConsumerInfo{Config: stale}, silentGets: row.silentGets, silentUpdates: row.silentUpdates, updateLands: row.updateLands}
-				step, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-				defer cancel()
-				began := time.Now()
-				consumer, err := openConsumer(step, nil, stream, nil, ConsumerSpec{}, nil, config, false)
-				took := time.Since(began)
-				if err != nil {
-					t.Fatalf("the open = %v after %s, want the consumer once a later try is answered", err, took)
-				}
-				want := config
-				want.DeliverPolicy = stale.DeliverPolicy
-				if got := consumer.CachedInfo().Config; !consumerHolds(got, want) {
-					t.Errorf("the open answered the consumer %+v, want %+v", got, want)
-				}
-				if stream.gets != row.wantGets || stream.updates != row.wantUpdates {
-					t.Errorf("the open read the consumer %d times and updated it %d times, want %d and %d", stream.gets, stream.updates, row.wantGets, row.wantUpdates)
-				}
-				if took != jetStreamTry {
-					t.Errorf("the open took %s, want one try's limit, %s, not the step's", took, jetStreamTry)
-				}
-			})
+			clk := clocktest.New(time.Now())
+			config := jetstream.ConsumerConfig{
+				Durable:       keptConsumerName("P"),
+				FilterSubject: keptNoticeFilter("P"),
+				AckPolicy:     jetstream.AckExplicitPolicy,
+				AckWait:       time.Minute,
+			}
+			stale := config
+			stale.FilterSubject, stale.DeliverPolicy = "notifications.envoy.kept.daemon.Q.>", jetstream.DeliverNewPolicy
+			stream := &silentStream{clk: clk, stored: &jetstream.ConsumerInfo{Config: stale}, silentGets: row.silentGets, silentUpdates: row.silentUpdates, updateLands: row.updateLands}
+			step, cancel := clock.WithShownTimeout(clk, context.Background(), 30*time.Second)
+			defer cancel()
+			began := clk.Now()
+			consumer, err := openConsumer(step, nil, stream, nil, ConsumerSpec{Clock: clk}, nil, config, false)
+			took := clk.Now().Sub(began)
+			if err != nil {
+				t.Fatalf("the open = %v after %s, want the consumer once a later try is answered", err, took)
+			}
+			want := config
+			want.DeliverPolicy = stale.DeliverPolicy
+			if got := consumer.CachedInfo().Config; !consumerHolds(got, want) {
+				t.Errorf("the open answered the consumer %+v, want %+v", got, want)
+			}
+			if stream.gets != row.wantGets || stream.updates != row.wantUpdates {
+				t.Errorf("the open read the consumer %d times and updated it %d times, want %d and %d", stream.gets, stream.updates, row.wantGets, row.wantUpdates)
+			}
+			if took != jetStreamTry {
+				t.Errorf("the open took %s, want one try's limit, %s, not the step's", took, jetStreamTry)
+			}
 		})
 	}
 }
@@ -105,12 +113,11 @@ func TestADurablesOpenAsksAgainAfterATryThatGetsNoAnswer(t *testing.T) {
 // no answer returns at that try's limit.
 func TestADurablesOpenUnderAnEndlessContextTriesOnce(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		config := jetstream.ConsumerConfig{Durable: keptConsumerName("P")}
-		stream := &silentStream{stored: &jetstream.ConsumerInfo{Config: config}, silentGets: 3}
-		_, err := openConsumer(context.Background(), nil, stream, nil, ConsumerSpec{}, nil, config, false)
-		if !errors.Is(err, context.DeadlineExceeded) || stream.gets != 1 {
-			t.Errorf("the open = %v after %d reads of the consumer, want the first read's limit to end it", err, stream.gets)
-		}
-	})
+	clk := clocktest.New(time.Now())
+	config := jetstream.ConsumerConfig{Durable: keptConsumerName("P")}
+	stream := &silentStream{clk: clk, stored: &jetstream.ConsumerInfo{Config: config}, silentGets: 3}
+	_, err := openConsumer(context.Background(), nil, stream, nil, ConsumerSpec{Clock: clk}, nil, config, false)
+	if !errors.Is(err, context.DeadlineExceeded) || stream.gets != 1 {
+		t.Errorf("the open = %v after %d reads of the consumer, want the first read's limit to end it", err, stream.gets)
+	}
 }
