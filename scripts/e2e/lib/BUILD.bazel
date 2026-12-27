@@ -233,6 +233,22 @@ tool_harness_test(
 )
 
 tool_harness_test(
+    name = "daemon_go_job_nats_stamp_test",
+    size = "small",
+    src = "daemon-go-job-nats-stamp.test.sh",
+    data = [
+        "daemon-go-job-run.sh",
+        "daemon-go-job-shared.sh",
+        ":daemon_go_job_client_fakes",
+    ],
+    tools = [
+        "jq",
+        "pyyaml",
+        "tar",
+    ],
+)
+
+tool_harness_test(
     name = "daemon_go_job_script_client_guards_test",
     size = "small",
     src = "daemon-go-job-script-client-guards.test.sh",
