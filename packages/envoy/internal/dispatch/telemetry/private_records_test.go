@@ -450,18 +450,77 @@ func assertPrivateRecordProjection(t *testing.T, store *telemetrytest.Store, mes
 	}
 }
 
-func TestPrivateRecordPublicDerivatives(t *testing.T) {
+func TestPrivateRecordPublicDerivativesUpgrade(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
-	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), privateRecordDerivativesVersion); err != nil {
+	predecessor, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), privateRecordDerivativesVersion)
+	if err != nil {
 		t.Fatalf("make the schema before derived record isolation: %v", err)
+	}
+	if !slices.Contains(predecessor, privateRecordsVersion) || !slices.Contains(predecessor, privateRecordPublicationsVersion) {
+		t.Fatalf("the predecessor migrations applied %v, want [%d %d] among them", predecessor, privateRecordsVersion, privateRecordPublicationsVersion)
 	}
 	store.GrantReaders(t)
 	store.StartReader(t)
-	cases := seedPrivateRecordPublicDerivatives(t, store)
+	seedPrivateRecordPublicDerivatives(t, store, privateRecordDerivativeCases)
+	refreshTimeline(t, store)
+	refreshSegments(t, store)
+	clearTimelineChanges(t, store)
 	if applied := store.MigrateSchema(t); !slices.Equal(applied, []int{privateRecordDerivativesVersion}) {
 		t.Fatalf("the derived upgrade applied %v, want [%d]", applied, privateRecordDerivativesVersion)
 	}
-	checkPrivateRecordPublicDerivatives(t, store, cases)
+	const marked = "['TL-91','TL-92','TL-93','TL-94']"
+	if got := store.Query(t, telemetrytest.Admin, "SELECT arraySort(groupUniqArray(issue_key)) FROM events.timeline_changes WHERE project = 'TL'"); got != marked {
+		t.Errorf("the derived upgrade's backfill marked %s, want every stored timeline %s", got, marked)
+	}
+	refreshTimeline(t, store)
+	refreshSegments(t, store)
+	for _, c := range privateRecordDerivativeCases {
+		assertCanonicalDerivativeAuthorized(t, store, c)
+		assertPrivateDerivativeOutputs(t, store, c, "withheld")
+	}
+}
+
+func TestPrivateRecordPublicDerivatives(t *testing.T) {
+	store := migratedStore(t)
+	seedPrivateRecordPublicDerivatives(t, store, privateRecordDerivativeCases)
+	refreshTimeline(t, store)
+	refreshSegments(t, store)
+	clearTimelineChanges(t, store)
+	checkPrivateRecordPublicDerivatives(t, store, privateRecordDerivativeCases)
+}
+
+func TestPrivateRecordPublicDerivativesSubsequentIngress(t *testing.T) {
+	store := migratedStore(t)
+	c := privateRecordDerivativeCases[0]
+	seedPrivateRecordPublicDerivatives(t, store, []privateRecordDerivativeCase{c})
+	publishPrivateDerivatives(t, store, c)
+	current := publicTimelineVisibility()
+	snapshot := telemetry.NewSnapshotForTest(store.Client(telemetrytest.Schema), current)
+	refreshDerivativeProofs(t, store, snapshot, current)
+	refreshTimeline(t, store)
+	refreshSegments(t, store)
+	assertPrivateDerivativeStored(t, store, c, "08:50")
+	assertPrivateDerivativeAuthorized(t, store, c, "08:50", 40)
+	assertPrivateDerivativeOutputs(t, store, c, "released")
+
+	publishDerivative(t, store, privateDerivativeStep(t, c.eventBase+22, c.issue, c.issue+"-main", "planner", "eligible-planner", "2026-12-20", "08:10", "08:54", true))
+	store.Settle(t)
+	refreshTimeline(t, store)
+	refreshSegments(t, store)
+	assertPrivateDerivativeStored(t, store, c, "08:54")
+	assertPrivateDerivativeAuthorized(t, store, c, "08:54", 44)
+	assertPrivateDerivativeOutputs(t, store, c, "released")
+
+	recordCount := count(t, store, "SELECT count() FROM events.dispatch_records FINAL")
+	clearTimelineChanges(t, store)
+	refreshDerivativeProofs(t, store, snapshot, current)
+	assertProofMarkedTimeline(t, store, c.issue)
+	refreshTimeline(t, store)
+	refreshSegments(t, store)
+	assertPrivateDerivativeStored(t, store, c, "08:54")
+	assertPrivateDerivativeAuthorized(t, store, c, "08:54", 44)
+	assertPrivateDerivativeOutputs(t, store, c, "advanced")
+	assertProofOnlyProgress(t, store, recordCount)
 }
 
 type privateRecordDerivativeCase struct {
@@ -469,17 +528,20 @@ type privateRecordDerivativeCase struct {
 	eventBase            int64
 }
 
-func seedPrivateRecordPublicDerivatives(t *testing.T, store *telemetrytest.Store) []privateRecordDerivativeCase {
+var privateRecordDerivativeCases = []privateRecordDerivativeCase{
+	{issue: "TL-91", other: "TL-92", launch: "00000000-0000-4000-8000-000000000091", eventBase: 90000},
+	{issue: "TL-93", other: "TL-94", launch: "00000000-0000-4000-8000-000000000093", eventBase: 90100},
+}
+
+func publicTimelineVisibility() []telemetry.Visibility {
+	return []telemetry.Visibility{{Project: timelineProject, Visibility: model.ProjectPublic, EventID: 77}}
+}
+
+func seedPrivateRecordPublicDerivatives(t *testing.T, store *telemetrytest.Store, cases []privateRecordDerivativeCase) {
 	t.Helper()
 	holdTimelineRefreshes(t, store)
-	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
-		{Project: timelineProject, Visibility: model.ProjectPublic, EventID: 77},
-	}); err != nil {
+	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), publicTimelineVisibility()); err != nil {
 		t.Fatal(err)
-	}
-	cases := []privateRecordDerivativeCase{
-		{issue: "TL-91", other: "TL-92", launch: "00000000-0000-4000-8000-000000000091", eventBase: 90000},
-		{issue: "TL-93", other: "TL-94", launch: "00000000-0000-4000-8000-000000000093", eventBase: 90100},
 	}
 	for _, c := range cases {
 		f := newTimelineFixture(t)
@@ -496,24 +558,76 @@ func seedPrivateRecordPublicDerivatives(t *testing.T, store *telemetrytest.Store
 		})
 		f.send(store)
 		for _, message := range []telemetrytest.Message{
-			privateDerivativeStep(t, c.eventBase+10, c.issue, c.issue+"-main", "planner", "eligible-planner", "08:10", "08:30", false),
-			privateDerivativeStep(t, c.eventBase+11, c.other, c.other+"-other", "reviewer", "eligible-other", "08:15", "08:25", false),
+			privateDerivativeStep(t, c.eventBase+10, c.issue, c.issue+"-main", "planner", "eligible-planner", "2026-12-20", "08:10", "08:30", false),
+			privateDerivativeStep(t, c.eventBase+11, c.other, c.other+"-other", "reviewer", "eligible-other", "2026-12-20", "08:15", "08:25", false),
 		} {
-			telemetrytest.Direct(t, store, telemetrytest.Publish{Route: "stored", Subject: message.Subject, Body: message.Data})
+			publishDerivative(t, store, message)
 		}
 	}
 	store.Settle(t)
-	refreshTimeline(t, store)
-	refreshSegments(t, store)
+}
+
+func clearTimelineChanges(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "TRUNCATE TABLE events.timeline_changes SYNC"); err != nil {
 		t.Fatal(err)
 	}
-	return cases
+	if got := count(t, store, "SELECT count() FROM events.timeline_changes"); got != 0 {
+		t.Fatalf("events.timeline_changes retains %d earlier change marks", got)
+	}
 }
 
-func privateDerivativeStep(t *testing.T, id int64, issue, run, role, worker, start, end string, private bool) telemetrytest.Message {
+func publishDerivative(t *testing.T, store *telemetrytest.Store, message telemetrytest.Message) {
 	t.Helper()
-	at, err := time.Parse(time.RFC3339, "2026-12-20T"+end+":00Z")
+	telemetrytest.Direct(t, store, telemetrytest.Publish{Route: "stored", Subject: message.Subject, Body: message.Data})
+}
+
+func publishPrivateDerivatives(t *testing.T, store *telemetrytest.Store, c privateRecordDerivativeCase) {
+	t.Helper()
+	for _, message := range []telemetrytest.Message{
+		privateDerivativeStep(t, c.eventBase+20, c.issue, c.issue+"-main", "planner", "eligible-planner", "2026-12-20", "08:10", "08:50", true),
+		privateDerivativeStep(t, c.eventBase+21, c.issue, c.issue+"-absorber", "tester", "eligible-tester", "2026-12-20", "08:55", "09:25", true),
+	} {
+		publishDerivative(t, store, message)
+		publishDerivative(t, store, message)
+	}
+	store.Settle(t)
+	query := "SELECT arraySort(groupUniqArray(event_id)), uniqExactIf(event_id, startsWith(subject, 'private.TL.')) " +
+		"FROM events.dispatch_records FINAL WHERE project = 'TL' AND issue_key = '" + c.issue + "'"
+	want := fmt.Sprintf("[%d,%d,%d]\t2", c.eventBase+10, c.eventBase+20, c.eventBase+21)
+	if got := store.Query(t, telemetrytest.DispatchReader, query); got != want {
+		t.Errorf("authorized typed records lost a private physical input: got %s, want %s", got, want)
+	}
+}
+
+func refreshDerivativeProofs(t *testing.T, store *telemetrytest.Store, snapshot *telemetry.Snapshot, current []telemetry.Visibility) {
+	t.Helper()
+	store.AwaitLaterVisibilityWrite(t)
+	if _, err := snapshot.Refresh(t.Context(), func(context.Context) ([]telemetry.Visibility, error) { return current, nil }); err != nil {
+		t.Fatalf("refresh derived record proofs: %v", err)
+	}
+}
+
+func assertProofMarkedTimeline(t *testing.T, store *telemetrytest.Store, issue string) {
+	t.Helper()
+	if got := count(t, store, "SELECT count() FROM events.timeline_changes WHERE project = 'TL' AND issue_key = '"+issue+"'"); got == 0 {
+		t.Errorf("an unchanged public observation inserted exact proofs but marked no derived timeline changed for %s", issue)
+	}
+}
+
+func assertProofOnlyProgress(t *testing.T, store *telemetrytest.Store, recordCount int) {
+	t.Helper()
+	if got := count(t, store, "SELECT count() FROM events.dispatch_records FINAL"); got != recordCount {
+		t.Errorf("proof-only projection progress required a later record: before %d, after %d", recordCount, got)
+	}
+	if got := store.Query(t, telemetrytest.Schema, "SELECT groupUniqArray(event_id) FROM events.project_visibility WHERE project_key = 'TL'"); got != "[77]" {
+		t.Errorf("SQL-only derived reopening changed Hp: got %s, want [77]", got)
+	}
+}
+
+func privateDerivativeStep(t *testing.T, id int64, issue, run, role, worker, day, start, end string, private bool) telemetrytest.Message {
+	t.Helper()
+	at, err := time.Parse(time.RFC3339, day+"T"+end+":00Z")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -525,7 +639,7 @@ func privateDerivativeStep(t *testing.T, id int64, issue, run, role, worker, sta
 		ID: id, Project: timelineProject, IssueKey: &issue, Type: "step.recorded", Actor: daemon, CreatedAt: at,
 		Payload: map[string]any{
 			"id": run, "issue": issue, "kind": "step", "role": role, "session": worker, "model": modelName,
-			"attempt": 1, "started_at": "2026-12-20T" + start + ":00Z", "ended_at": "2026-12-20T" + end + ":00Z", "result": "passed",
+			"attempt": 1, "started_at": day + "T" + start + ":00Z", "ended_at": day + "T" + end + ":00Z", "result": "passed",
 		},
 	}, "", visibility)
 	if err != nil || len(subjects) != 1 {
@@ -540,45 +654,15 @@ func privateDerivativeStep(t *testing.T, id int64, issue, run, role, worker, sta
 
 func checkPrivateRecordPublicDerivatives(t *testing.T, store *telemetrytest.Store, cases []privateRecordDerivativeCase) {
 	t.Helper()
-	refreshTimeline(t, store)
-	refreshSegments(t, store)
-	publish := func(message telemetrytest.Message) {
-		t.Helper()
-		telemetrytest.Direct(t, store, telemetrytest.Publish{Route: "stored", Subject: message.Subject, Body: message.Data})
-	}
-	publishPrivate := func(c privateRecordDerivativeCase) {
-		t.Helper()
-		for _, message := range []telemetrytest.Message{
-			privateDerivativeStep(t, c.eventBase+20, c.issue, c.issue+"-main", "planner", "eligible-planner", "08:10", "08:50", true),
-			privateDerivativeStep(t, c.eventBase+21, c.issue, c.issue+"-absorber", "tester", "eligible-tester", "08:55", "09:25", true),
-		} {
-			publish(message)
-			publish(message)
-		}
-		store.Settle(t)
-		query := "SELECT arraySort(groupUniqArray(event_id)), uniqExactIf(event_id, startsWith(subject, 'private.TL.')) " +
-			"FROM events.dispatch_records FINAL WHERE project = 'TL' AND issue_key = '" + c.issue + "'"
-		want := fmt.Sprintf("[%d,%d,%d]\t2", c.eventBase+10, c.eventBase+20, c.eventBase+21)
-		if got := store.Query(t, telemetrytest.DispatchReader, query); got != want {
-			t.Errorf("authorized typed records lost a private physical input: got %s, want %s", got, want)
-		}
-	}
-	current := []telemetry.Visibility{{Project: timelineProject, Visibility: model.ProjectPublic, EventID: 77}}
+	current := publicTimelineVisibility()
 	snapshot := telemetry.NewSnapshotForTest(store.Client(telemetrytest.Schema), current)
-	refresh := func() {
-		t.Helper()
-		store.AwaitLaterVisibilityWrite(t)
-		if _, err := snapshot.Refresh(t.Context(), func(context.Context) ([]telemetry.Visibility, error) { return current, nil }); err != nil {
-			t.Fatalf("refresh derived record proofs: %v", err)
-		}
-	}
 	for _, c := range cases {
 		assertPrivateDerivativeOutputs(t, store, c, "withheld")
 	}
 	store.AwaitLaterVisibilityWrite(t)
 	if _, err := snapshot.Refresh(t.Context(), func(context.Context) ([]telemetry.Visibility, error) {
 		stale := slices.Clone(current)
-		publishPrivate(cases[0])
+		publishPrivateDerivatives(t, store, cases[0])
 		stale[0].Repositories = []string{"example/stale"}
 		return stale, nil
 	}); err != nil {
@@ -589,7 +673,7 @@ func checkPrivateRecordPublicDerivatives(t *testing.T, store *telemetrytest.Stor
 	assertPrivateDerivativeAuthorized(t, store, cases[0], "08:50", 40)
 	assertPrivateDerivativeStored(t, store, cases[0], "08:50")
 	assertPrivateDerivativeOutputs(t, store, cases[0], "withheld")
-	publishPrivate(cases[1])
+	publishPrivateDerivatives(t, store, cases[1])
 	assertPrivateDerivativeAuthorized(t, store, cases[1], "08:50", 40)
 	if got := store.Query(t, telemetrytest.DispatchReader, "SELECT project_key FROM events.public_projects WHERE project_key = 'TL'"); got != "TL" {
 		t.Fatalf("the contradictory public-project control is %q, want TL", got)
@@ -597,24 +681,17 @@ func checkPrivateRecordPublicDerivatives(t *testing.T, store *telemetrytest.Stor
 	assertPrivateDerivativeOutputs(t, store, cases[1], "withheld")
 	recordCount := count(t, store, "SELECT count() FROM events.dispatch_records FINAL")
 	current[0].Visibility = model.ProjectPrivate
-	refresh()
+	refreshDerivativeProofs(t, store, snapshot, current)
 	assertPrivateDerivativeOutputs(t, store, cases[0], "hidden")
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "TRUNCATE TABLE events.timeline_changes SYNC"); err != nil {
-		t.Fatal(err)
-	}
-	if got := count(t, store, "SELECT count() FROM events.timeline_changes"); got != 0 {
-		t.Fatalf("proof-only refresh control retains %d earlier change marks", got)
-	}
+	clearTimelineChanges(t, store)
 	current[0].Visibility = model.ProjectPublic
-	refresh()
+	refreshDerivativeProofs(t, store, snapshot, current)
 	for _, c := range cases {
 		assertPrivateDerivativeOutputs(t, store, c, "withheld")
 	}
-	refresh()
+	refreshDerivativeProofs(t, store, snapshot, current)
 	for _, c := range cases {
-		if got := count(t, store, "SELECT count() FROM events.timeline_changes WHERE project = 'TL' AND issue_key = '"+c.issue+"'"); got == 0 {
-			t.Error("an unchanged public observation inserted exact proofs but marked no derived timeline changed")
-		}
+		assertProofMarkedTimeline(t, store, c.issue)
 	}
 	refreshTimeline(t, store)
 	refreshSegments(t, store)
@@ -627,23 +704,25 @@ func checkPrivateRecordPublicDerivatives(t *testing.T, store *telemetrytest.Stor
 			assertPrivateDerivativeOutputs(t, store, c, "released")
 		})
 	}
-	if got := count(t, store, "SELECT count() FROM events.dispatch_records FINAL"); got != recordCount {
-		t.Errorf("proof-only projection progress required a later record: before %d, after %d", recordCount, got)
-	}
-	if got := store.Query(t, telemetrytest.Schema, "SELECT groupUniqArray(event_id) FROM events.project_visibility WHERE project_key = 'TL'"); got != "[77]" {
-		t.Errorf("SQL-only derived reopening changed Hp: got %s, want [77]", got)
-	}
-	for _, c := range cases {
-		subsequent := privateDerivativeStep(t, c.eventBase+22, c.issue, c.issue+"-main", "planner", "eligible-planner", "08:10", "08:54", true)
-		publish(subsequent)
-	}
-	store.Settle(t)
-	refreshTimeline(t, store)
-	refreshSegments(t, store)
-	for _, c := range cases {
-		assertPrivateDerivativeStored(t, store, c, "08:54")
-		assertPrivateDerivativeAuthorized(t, store, c, "08:54", 44)
-		assertPrivateDerivativeOutputs(t, store, c, "released")
+	assertProofOnlyProgress(t, store, recordCount)
+}
+
+func assertCanonicalDerivativeAuthorized(t *testing.T, store *telemetrytest.Store, c privateRecordDerivativeCase) {
+	t.Helper()
+	const live = "SELECT stage, vid, formatDateTime(started_at, '%H:%i'), formatDateTime(ended_at, '%H:%i'), minutes, model FROM events.stage_visits"
+	const stored = "SELECT v.stage, v.vid, formatDateTime(v.started_at, '%H:%i'), formatDateTime(v.ended_at, '%H:%i'), v.minutes, v.model " +
+		"FROM events.issue_timeline_rows FINAL ARRAY JOIN visits AS v"
+	for issue, want := range map[string]string{
+		c.issue: fmt.Sprintf("planner\tstep/%s-main\t08:10\t08:30\t20\teligible-model\ntester\tcomment/%s\t09:00\t09:20\t20\tlaunch-model", c.issue, c.launch),
+		c.other: fmt.Sprintf("reviewer\tstep/%s-other\t08:15\t08:25\t10\teligible-model", c.other),
+	} {
+		where := " WHERE project = 'TL' AND issue_key = '" + issue + "' ORDER BY 3"
+		if got := store.Query(t, telemetrytest.DispatchReader, live+where); got != want {
+			t.Errorf("authorized stage inputs changed %s's canonical visits:\n got %s\nwant %s", issue, got, want)
+		}
+		if got := store.Query(t, telemetrytest.DispatchReader, stored+where); got != want {
+			t.Errorf("authorized stored visits changed %s's canonical visits:\n got %s\nwant %s", issue, got, want)
+		}
 	}
 }
 
@@ -676,40 +755,46 @@ func assertPrivateDerivativeOutputs(t *testing.T, store *telemetrytest.Store, c 
 	where := " WHERE project = 'TL' AND issue_key = '" + c.issue + "'"
 	window := "(issues = '" + c.issue + "', since = '2026-12-20 00:00:00', until = '2026-12-21 00:00:00')"
 	withheldVisits := fmt.Sprintf("planner\t1\tstep/%s-main\t08:10\t08:30\tstep\tstep\t20\teligible-model\ntester\t1\tcomment/%s\t09:00\t09:20\tstage_started\tstage_ended\t20\tlaunch-model", c.issue, c.launch)
-	releasedVisits := fmt.Sprintf("planner\t1\tstep/%s-main\t08:10\t08:50\tstep\tstep\t40\tprivate-model\ntester\t1\tstep/%s-absorber\t08:55\t09:25\tstep\tstep\t30\tlaunch-model", c.issue, c.issue)
+	plannerEnd, plannerMinutes, handoverMinutes, plannerShare := "08:50", 40, 5, "0.333333"
+	releasedRecords := fmt.Sprintf("['%d','%d','%d']", c.eventBase+10, c.eventBase+20, c.eventBase+21)
+	if state == "advanced" {
+		plannerEnd, plannerMinutes, handoverMinutes, plannerShare = "08:54", 44, 1, "0.366667"
+		releasedRecords = fmt.Sprintf("['%d','%d','%d','%d']", c.eventBase+10, c.eventBase+20, c.eventBase+21, c.eventBase+22)
+	}
+	releasedVisits := fmt.Sprintf("planner\t1\tstep/%s-main\t08:10\t%s\tstep\tstep\t%d\tprivate-model\ntester\t1\tstep/%s-absorber\t08:55\t09:25\tstep\tstep\t30\tlaunch-model", c.issue, plannerEnd, plannerMinutes, c.issue)
 	withheldIntervals := fmt.Sprintf("1\t08:00\t08:10\t10\twait\tbefore first stage\t\t\n2\t08:10\t08:30\t20\tstage\tplanner\tstep/%s-main\t1\n3\t08:30\t09:00\t30\twait\thandover\t\t\n4\t09:00\t09:20\t20\tstage\ttester\tcomment/%s\t1\n5\t09:20\t10:00\t40\twait\tto done\t\t", c.issue, c.launch)
-	releasedIntervals := fmt.Sprintf("1\t08:00\t08:10\t10\twait\tbefore first stage\t\t\n2\t08:10\t08:50\t40\tstage\tplanner\tstep/%s-main\t1\n3\t08:50\t08:55\t5\twait\thandover\t\t\n4\t08:55\t09:25\t30\tstage\ttester\tstep/%s-absorber\t1\n5\t09:25\t10:00\t35\twait\tto done\t\t", c.issue, c.issue)
+	releasedIntervals := fmt.Sprintf("1\t08:00\t08:10\t10\twait\tbefore first stage\t\t\n2\t08:10\t%[2]s\t%[3]d\tstage\tplanner\tstep/%[1]s-main\t1\n3\t%[2]s\t08:55\t%[4]d\twait\thandover\t\t\n4\t08:55\t09:25\t30\tstage\ttester\tstep/%[1]s-absorber\t1\n5\t09:25\t10:00\t35\twait\tto done\t\t", c.issue, plannerEnd, plannerMinutes, handoverMinutes)
 	withheldSegments := fmt.Sprintf("planner\tstep/%s-main\tci\t0\t1200\nplanner\tstep/%s-main\tmerge_queue\t0\t1200\nplanner\tstep/%s-main\tother\t1200\t1200\nplanner\tstep/%s-main\tspec_lock\t0\t1200\ntester\tcomment/%s\tci\t0\t1200\ntester\tcomment/%s\tmerge_queue\t0\t1200\ntester\tcomment/%s\tother\t1200\t1200\ntester\tcomment/%s\tspec_lock\t0\t1200", c.issue, c.issue, c.issue, c.issue, c.launch, c.launch, c.launch, c.launch)
-	releasedSegments := fmt.Sprintf("planner\tstep/%s-main\tci\t0\t2400\nplanner\tstep/%s-main\tmerge_queue\t0\t2400\nplanner\tstep/%s-main\tother\t2400\t2400\nplanner\tstep/%s-main\tspec_lock\t0\t2400\ntester\tstep/%s-absorber\tci\t0\t1800\ntester\tstep/%s-absorber\tmerge_queue\t0\t1800\ntester\tstep/%s-absorber\tother\t1800\t1800\ntester\tstep/%s-absorber\tspec_lock\t0\t1800", c.issue, c.issue, c.issue, c.issue, c.issue, c.issue, c.issue, c.issue)
+	releasedSegments := fmt.Sprintf("planner\tstep/%[1]s-main\tci\t0\t%[2]d\nplanner\tstep/%[1]s-main\tmerge_queue\t0\t%[2]d\nplanner\tstep/%[1]s-main\tother\t%[2]d\t%[2]d\nplanner\tstep/%[1]s-main\tspec_lock\t0\t%[2]d\ntester\tstep/%[1]s-absorber\tci\t0\t1800\ntester\tstep/%[1]s-absorber\tmerge_queue\t0\t1800\ntester\tstep/%[1]s-absorber\tother\t1800\t1800\ntester\tstep/%[1]s-absorber\tspec_lock\t0\t1800", c.issue, plannerMinutes*60)
 	intervalColumns := "position, formatDateTime(from_at, '%H:%i'), formatDateTime(to_at, '%H:%i'), minutes, kind, segment, ref, detail"
 	checks := []struct {
 		path, columns, suffix, order, withheld, released string
 	}{
 		{"issue_events_public", "arraySort(groupUniqArray(ref))", where + " AND source = 'record'", "",
-			fmt.Sprintf("['%d']", c.eventBase+10), fmt.Sprintf("['%d','%d','%d']", c.eventBase+10, c.eventBase+20, c.eventBase+21)},
+			fmt.Sprintf("['%d']", c.eventBase+10), releasedRecords},
 		{"stage_visits_public", "stage, visit, vid, formatDateTime(started_at, '%H:%i'), formatDateTime(ended_at, '%H:%i'), start_record, end_record, minutes, model", where, " ORDER BY started_at, vid", withheldVisits, releasedVisits},
 		{"stage_visit_versions_public", "stage, visit, vid, start_record, workflow_version, base, version_source", where, " ORDER BY started_at, vid",
 			fmt.Sprintf("planner\t1\tstep/%s-main\tstep\t\t\tmissing\ntester\t1\tcomment/%s\tstage_started\troles-v1\tbase-v1\trole_files", c.issue, c.launch),
 			fmt.Sprintf("planner\t1\tstep/%s-main\tstep\t\t\tmissing\ntester\t1\tstep/%s-absorber\tstep\t\t\tmissing", c.issue, c.issue)},
 		{"issue_stage_figures_public", "stage, visits, open_visits, minutes, repeat_visits, repeat_minutes", where, " ORDER BY stage",
-			"planner\t1\t0\t20\t0\t0\ntester\t1\t0\t20\t0\t0", "planner\t1\t0\t40\t0\t0\ntester\t1\t0\t30\t0\t0"},
+			"planner\t1\t0\t20\t0\t0\ntester\t1\t0\t20\t0\t0", fmt.Sprintf("planner\t1\t0\t%d\t0\t0\ntester\t1\t0\t30\t0\t0", plannerMinutes)},
 		{"issue_timeline_public", intervalColumns, where, " ORDER BY position", withheldIntervals, releasedIntervals},
 		{"issue_intervals_public", intervalColumns, where, " ORDER BY position", withheldIntervals, releasedIntervals},
 		{"issue_segment_figures_public", "kind, segment, segments, minutes, open", where, " ORDER BY kind, segment",
 			"stage\tplanner\t1\t20\t0\nstage\ttester\t1\t20\t0\nwait\tbefore first stage\t1\t10\t0\nwait\thandover\t1\t30\t0\nwait\tto done\t1\t40\t0",
-			"stage\tplanner\t1\t40\t0\nstage\ttester\t1\t30\t0\nwait\tbefore first stage\t1\t10\t0\nwait\thandover\t1\t5\t0\nwait\tto done\t1\t35\t0"},
+			fmt.Sprintf("stage\tplanner\t1\t%d\t0\nstage\ttester\t1\t30\t0\nwait\tbefore first stage\t1\t10\t0\nwait\thandover\t1\t%d\t0\nwait\tto done\t1\t35\t0", plannerMinutes, handoverMinutes)},
 		{"stage_visit_segments_public", "stage, vid, segment, seconds, visit_seconds", where, " ORDER BY stage, vid, segment", withheldSegments, releasedSegments},
 		{"stage_stats_public", "kind, segment, ended, p50_minutes, round(hours * 60)", window, " ORDER BY kind, segment",
 			"stage\tplanner\t1\t20\t20\nstage\ttester\t1\t20\t20\nwait\tbefore first stage\t1\t10\t10\nwait\thandover\t1\t30\t30\nwait\tto done\t1\t40\t40",
-			"stage\tplanner\t1\t40\t40\nstage\ttester\t1\t30\t30\nwait\tbefore first stage\t1\t10\t10\nwait\thandover\t1\t5\t5\nwait\tto done\t1\t35\t35"},
+			fmt.Sprintf("stage\tplanner\t1\t%[1]d\t%[1]d\nstage\ttester\t1\t30\t30\nwait\tbefore first stage\t1\t10\t10\nwait\thandover\t1\t%[2]d\t%[2]d\nwait\tto done\t1\t35\t35", plannerMinutes, handoverMinutes)},
 		{"issue_type_summaries_public", "finished, finished_last_7_days, p50_hours_to_finish, p90_hours_to_finish, open_visits, waiting_visits, largest_segment, round(largest_share, 6)", window, "",
-			"1\t1\t2\t2\t0\t0\twait to done\t0.333333", "1\t1\t2\t2\t0\t0\tstage planner\t0.333333"},
+			"1\t1\t2\t2\t0\t0\twait to done\t0.333333", "1\t1\t2\t2\t0\t0\tstage planner\t" + plannerShare},
 		{"dispatch_records_public", "arraySort(groupUniqArray(toString(event_id)))", where, "",
-			fmt.Sprintf("['%d']", c.eventBase+10), fmt.Sprintf("['%d','%d','%d']", c.eventBase+10, c.eventBase+20, c.eventBase+21)},
+			fmt.Sprintf("['%d']", c.eventBase+10), releasedRecords},
 	}
 	for _, check := range checks {
 		want := check.withheld
-		if state == "released" {
+		if state == "released" || state == "advanced" {
 			want = check.released
 		}
 		query := "SELECT " + check.columns + " FROM events." + check.path + check.suffix + check.order
@@ -717,7 +802,7 @@ func assertPrivateDerivativeOutputs(t *testing.T, store *telemetrytest.Store, c 
 			query, want = "SELECT count() FROM events."+check.path+check.suffix, "0"
 		}
 		if got := store.Query(t, telemetrytest.Reader, query); got != want {
-			t.Errorf("%s %s must equal eligible-only rows and preserve the public neighbour:\n got %s\nwant %s", check.path, state, got, want)
+			t.Errorf("%s %s must equal eligible-only rows and preserve the public neighbour:\n got %s\nwant %s\nstill withheld: %t", check.path, state, got, want, got == check.withheld)
 		}
 	}
 	if state != "hidden" {

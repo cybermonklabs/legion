@@ -23,7 +23,8 @@ A fact passes through one pipeline:
   A first-seen fact that is unspent, or a refused production-check report, leaves no mark, so a later delivery is judged again.
 
 - Facts still apply one at a time: admission can write records of a different tree.
-  The runner takes the pool's fact gate before it borrows a connection, then takes the exclusive project barrier before any other database lock in that transaction.
+  The runner takes the pool's fact gate before it borrows a connection.
+  It takes the exclusive project barrier after the transaction's opening batch, which establishes the transaction's identity and reads the leader epoch under the leader gate's shared key.
   The exclusive barrier also takes the older database-wide lock, so daemons of different releases still exclude each other during an upgrade.
 
 - `internal/issuelock` is taken before the project barrier every fact applies under (`internal/treelock`, through `store.TransactScoped`) and never while that barrier is held: an acceptance holds its issue's lock while its fact waits for the barrier.
@@ -62,6 +63,8 @@ A fact passes through one pipeline:
 
 - Go is the source of truth of the API: `packages/contracts/src/legion-api.ts` mirrors `internal/api`, and its golden fixture holds the two together.
   A contract entry can hold a key or value it adds to the state back from a caller below that entry, so an older caller reads the shape it knows.
+  Operator claim answers use only the caller's stated contract; an unstated or invalid contract receives the pre-claim-words shape because older `legion claims` clients stated none and decode strictly.
+  The current CLI states its own contract, and the full current schema stays unchanged.
   The state-contract exporter reflects the full state, observed state and state-lane message from their producer types, including their custom JSON representations.
   Dispatch selects its transport fields from those schemas without importing a daemon Go package.
 
@@ -71,8 +74,8 @@ A fact passes through one pipeline:
   The daemon and Dispatch deploy apart, so Dispatch's build can be newer than the daemon's, and a Markdown reader older than the Dispatch that wrote a version drops each block it cannot read and reports nothing.
 
 - The daemon declares its contract number to Dispatch on each request it sends (`dispatch.New`), at boot and every 5 minutes after, paused or idle (`declareContract`), with the boot's credential.
-  Dispatch's list gate reads the contract it last recorded of each daemon, so a declaration lost to a Dispatch that recorded none, or a record a rollback of Dispatch left, is set right without a request that a paused daemon would never send.
-  The period is a fixed constant of the build, because Dispatch holds that record as a lease of two such periods.
+  Dispatch's server reads no `Legion-Daemon-Contract` header and records no daemon's contract, so no Dispatch read is gated on the declaration.
+  The period is a fixed constant of the build.
 
 ## Decisions
 
@@ -283,7 +286,10 @@ A fact passes through one pipeline:
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may stop, retry or compact an agent, or give it a fresh session.
-  Its `set_status` is fenced to the Dispatch sequence it read, and its `replace_pod` replaces a pod only when no unpushed work remains.
+  Its `set_status` is fenced to the Dispatch sequence it read.
+  A round its `replace_pod` opens replaces a pod only when a read of the pod finds no unpushed work, or when no path could read the pod's disk and a confirmation on record lets its workspace go.
+  A replacement check that finds the project paused holds the round.
+  The sweep checks the pause again after the workspace read; a launch checks it before that read but does not repeat the check afterward.
 
 - A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox can retry the notice until it is delivered or a rule ends it, such as one of `deliverNotice` in `internal/daemon/outbox.go` or of `internal/daemon/notice_exceptions.go`, and a later wake can resume a released claim, as `resumeByRule` in `internal/supervise/table.go` decides.
 

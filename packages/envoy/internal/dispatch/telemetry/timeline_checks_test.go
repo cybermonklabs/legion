@@ -509,7 +509,7 @@ func privateChecksResultReachesNoPublicVisit(t *testing.T, store *telemetrytest.
 	if got := timelineRows(t, store, "SELECT count() FROM events.stage_visits WHERE project = 'PUB' AND issue_key = 'PUB-4' AND vid LIKE 'check/%'"); got != "1" {
 		t.Errorf("PUB-4's check runs as Dispatch's login reads them: got %s, want 1", got)
 	}
-	restoreIntervals := changedView(t, store, "issue_intervals", "FROM events.stage_visits_of(audience = {audience:String})\n                WHERE NOT startsWith(vid, 'check/')\n", "FROM events.stage_visits_of(audience = {audience:String})\n")
+	restoreIntervals := changedView(t, store, "issue_intervals", "FROM events.stage_visits_of\n                WHERE NOT startsWith(vid, 'check/')\n", "FROM events.stage_visits_of\n")
 	refreshIssue(t, store, "PUB", "PUB-4")
 	if got := store.Query(t, telemetrytest.Reader, strings.Replace(segments, "events.%s", "events.issue_intervals_public", 1)); got == noStage {
 		t.Errorf("control: events.issue_intervals reading check runs still gives PUB-4's public segments %q", got)

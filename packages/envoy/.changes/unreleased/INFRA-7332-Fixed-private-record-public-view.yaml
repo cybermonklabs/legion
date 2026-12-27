@@ -11,3 +11,5 @@ body: |-
   authorized reads and legitimate public neighbours. Existing bounded refreshes
   store public projections separately and recompute them when an exact proof
   is inserted, including after an unchanged-Hp reopening.
+  Compute both audiences through plain shared rules without repeating nested
+  parameterized-view analysis.

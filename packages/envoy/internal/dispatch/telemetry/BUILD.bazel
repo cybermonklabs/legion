@@ -61,6 +61,12 @@ CONTAINER_PARTS = {
     "telemetry_containers_private_record_derivatives_test": [
         "TestPrivateRecordPublicDerivatives",
     ],
+    "telemetry_containers_private_record_derivatives_migration_test": [
+        "TestPrivateRecordPublicDerivativesUpgrade",
+    ],
+    "telemetry_containers_private_record_derivatives_subsequent_test": [
+        "TestPrivateRecordPublicDerivativesSubsequentIngress",
+    ],
     "telemetry_containers_design_gate_test": [
         "TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan",
     ],
@@ -323,6 +329,7 @@ CONTAINER_PARTS = {
 # keep
 _PART_BUDGETS = {
     "telemetry_containers_50_test": ("medium", 150),
+    "telemetry_containers_8_test": ("small", 60),
     "telemetry_containers_blocked_by_edges_test": ("small", 60),
     "telemetry_containers_blocker_waits_test": ("small", 60),
     "telemetry_containers_check_attempts_timeline_test": ("small", 60),
@@ -349,6 +356,8 @@ _PART_BUDGETS = {
     "telemetry_containers_linear_views_claims_test": ("medium", 120),
     "telemetry_containers_prerequisite_edges_test": ("medium", 120),
     "telemetry_containers_private_credit_refresh_test": ("small", 60),
+    "telemetry_containers_private_record_derivatives_migration_test": ("small", 60),
+    "telemetry_containers_private_record_derivatives_subsequent_test": ("small", 60),
     "telemetry_containers_private_record_derivatives_test": ("small", 60),
     "telemetry_containers_private_records_test": ("small", 60),
     "telemetry_containers_project_deploys_test": ("medium", 120),
@@ -418,8 +427,10 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_linear_views_claims_test": ("clickhouse_claims", 3000),
     "telemetry_containers_linear_views_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_one_record_test": _EXPANDED_CLICKHOUSE,
-    "telemetry_containers_private_record_derivatives_test": ("clickhouse_before_starting_state", 1500),
-    "telemetry_containers_private_records_test": ("clickhouse_before_starting_state", 1500),
+    "telemetry_containers_private_record_derivatives_migration_test": ("clickhouse_before_private_records", 1500),
+    "telemetry_containers_private_record_derivatives_subsequent_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_private_record_derivatives_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_private_records_test": ("clickhouse_before_private_records", 1500),
     "telemetry_containers_private_repository_migration_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_prerequisite_edges_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_private_credit_refresh_test": _MIGRATED_CLICKHOUSE,

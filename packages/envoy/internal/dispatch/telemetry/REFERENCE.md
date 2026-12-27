@@ -4065,11 +4065,11 @@ The progress query above, before the second statement, answers no row once every
 ## Dispatch's reads
 
 Migration `20261222150030_dispatch_reads` makes the views whose numbers Dispatch shows.
-Dispatch computes no flow number of its own: each number its board and each project's Delivery and Pipeline pages show is a column of one of these views or of the timeline's window views (`events.stage_stats`, `events.issue_type_summaries`), read as a user of `legion_dispatch_reader` (the login `DISPATCH_CLICKHOUSE_READ_USER` names; `telemetry.Reader`).
+Dispatch computes no flow number of its own: each number its Legion board shows is a column of one of these views or of the timeline's window views (`events.stage_stats`, `events.issue_type_summaries`), read as a user of `legion_dispatch_reader` (the login `DISPATCH_CLICKHOUSE_READ_USER` names; `telemetry.Reader`).
 Each of Dispatch's reads names one project, keeps the rows of the projects the viewer sees (`project = '<project>' AND has(<the viewer's projects>, project)`), and reads its view by the sort key of the table under it.
 
 - The board reads, for its issues, each issue's segments (`events.issue_segment_figures`) and stage visits (`events.issue_stage_figures`), and the project's `events.stage_stats` and `events.issue_type_summaries` over the last 7 days. The two per-issue views are plain views over the stored timelines (`events.issue_timeline_rows`): name the project and its issues in the `WHERE` (`WHERE project = 'ACME' AND issue_key IN ('ACME-1', 'ACME-2')`), and ClickHouse reads their stored rows by key. They are as far behind each issue's newest change as "Each issue's timeline" says.
-- The Delivery and Pipeline pages read the project views, `events.project_ci_runs`, `events.project_ci_jobs` and `events.project_lead_times`: parameterized views of one project (`project`, a project key, not a pattern) and a window (`since` and `until`, `since` included).
+- The project views, `events.project_ci_runs`, `events.project_ci_jobs` and `events.project_lead_times`, are parameterized views of one project (`project`, a project key, not a pattern) and a window (`since` and `until`, `since` included). No Dispatch page reads them since the project Delivery and Pipeline pages were removed; they stay for other readers.
 - The CI views read `events.ci_runs` and `events.ci_jobs` by repository, the first column of their sort keys, for the repositories the project's newest snapshot row of `events.project_visibility` lists (its default repository and each repository one of its issues names, as Dispatch's last boot read them; a project with no snapshot row has none). They keep each run attempt's and each job's newest row, of the greatest `action_rank`, as the CI queries under "Queries" read them, and count only those whose newest action is `completed`. A conclusion counts as success (`success`), failure (`failure`, `timed_out`, `startup_failure`) or cancelled (`cancelled`); any other, such as `skipped` or `neutral`, counts in `runs` or `results` alone. Each attempt of a run counts as a run.
 - The lead times read the pull requests credited to the project's issues from `events.issue_pull_requests`, which reads the credits by project, dated as that view dates them.
 - The percentiles are linear between the two nearest values (`quantileExactInclusive`, a spreadsheet's `PERCENTILE.INC`), and NULL where no value is.
@@ -4542,7 +4542,8 @@ One physical eligibility rule supplies direct public records and both record-con
 It does not consult current project visibility.
 Current `public_projects`, private-repository and cross-project check-result restrictions remain public read-time gates.
 Every helper in this section is ungranted: neither `legion_reader` nor `legion_dispatch_reader` may select it directly.
-The existing authorized view names wrap the shared calculation with `audience = 'authorized'`; every other audience value selects eligible-only public inputs.
+The plain record, stage-visit and interval helpers emit separate `authorized` and `public` audience groups; their authorized entry views filter the discriminator and omit it from their columns.
+The remaining parameterized helpers select authorized inputs for `audience = 'authorized'` and public inputs for every other value.
 
 Stage eligibility precedes per-run `argMax`, launch absorption, phase suppression, visit numbering, handoff and check attachment, and interval calculation.
 The public arrays therefore preserve legitimate neighbours instead of deleting private-looking final rows or hiding an issue.
@@ -4584,11 +4585,12 @@ As with `dispatch_records`, copies can coexist until a merge; record-event deriv
 
 ### events.dispatch_records_for
 
-Record input selected by `audience`: all validated typed records for `authorized`, otherwise the eligible physical records.
-The public branch deduplicates the columns consumed by issue-event and stage derivation without reading insertion time.
+A plain view of both record audiences: all validated typed records tagged `authorized`, and eligible physical records tagged `public`.
+The public branch deduplicates the columns consumed by issue-event and stage derivation without reading insertion time; the discriminator is part of that distinct row.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `String` | `authorized` for all typed records, `public` for physically eligible records. |
 | `event_id` | `UInt64` | As `events.dispatch_records`. |
 | `type` | `LowCardinality(String)` | As `events.dispatch_records`. |
 | `project` | `LowCardinality(String)` | As `events.dispatch_records`. |
@@ -4600,7 +4602,7 @@ The public branch deduplicates the columns consumed by issue-event and stage der
 
 ### events.issue_events_of
 
-The issue-event union with its record input selected by `audience`; other source arms and output columns are shared.
+The issue-event union filters the plain record helper to `authorized` for that `audience` parameter value and `public` for every other value; other source arms and output columns are shared, and the discriminator is not exposed.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -4619,11 +4621,13 @@ The issue-event union with its record input selected by `audience`; other source
 
 ### events.stage_visits_of
 
-The shared relational stage algorithm with physical record input selected by `audience` before each run's newest payload.
-Authorized and public invocations share every subsequent calculation.
+The plain relational stage algorithm computes independent `authorized` and `public` audience groups.
+Physical eligibility precedes each run's newest payload; both the per-run and per-issue grouping keys include `audience`, and every subsequent projection retains it.
+Shared non-record inputs are expanded once into both groups, including issues with no eligible record; the stage calculation has one definition.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `String` | The independent `authorized` or `public` record audience. |
 | `project` | `LowCardinality(String)` | As `events.stage_visits`. |
 | `issue_key` | `String` | As `events.stage_visits`. |
 | `issue_type` | `String` | As `events.stage_visits`. |
@@ -4668,10 +4672,13 @@ Authorized and public invocations share every subsequent calculation.
 
 ### events.issue_intervals_of
 
-The shared interval algorithm, using the same `audience` when it reads stage visits.
+The plain interval algorithm retains `audience` from stage visits and includes it in each grouping key and projection that combines audience-dependent rows.
+Shared life, state, ask and pull-request inputs are expanded once into both groups; already-tagged visits are not expanded again.
+The timeline refresh reads visits once and intervals once for both audiences, strips the discriminator from stored tuples, and aggregates into the separate authorized/public arrays with one row per project and issue.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `String` | The independent `authorized` or `public` record audience. |
 | `project` | `LowCardinality(String)` | As `events.issue_intervals`. |
 | `issue_key` | `String` | As `events.issue_intervals`. |
 | `issue_type` | `String` | As `events.issue_intervals`. |

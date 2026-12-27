@@ -151,6 +151,8 @@ The three share one module, which pins their dependency versions, and one image;
   Dispatch writes migration versions, project-visibility snapshots and exact public-release proofs for stored private records.
   Public record views and record-derived issue events use one physical-record eligibility rule: canonical public records, or validated private records with their exact publication proof.
   Stage derivation applies that rule before choosing each run's latest payload, merging launches or calculating intervals, using one audience-aware calculation for authorized and public reads.
+  The heavy rule views carry the audience as a grouping key in one plain calculation, so a bounded refresh computes both arrays without nested parameterized-view analysis.
+  Shared inputs feed both audiences; reader wrappers and stored tuple fields omit the discriminator.
   Existing bounded refreshes store public visits, intervals and visit-segment cuts separately from authorized arrays; missing public arrays read empty, never as authorized data.
   Proof insertion marks the affected issue through the existing timeline change source, so a fresh observation can release stored derivatives without another record.
   Current public-project, repository and check-result gates remain read-time restrictions.
