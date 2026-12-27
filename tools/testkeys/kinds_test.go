@@ -190,7 +190,7 @@ func TestARuleThatIsNotTheOneThatWasReadLeavesNoKey(t *testing.T) {
 		"a default that a name chooses":        {"extract_go_module_proxy", proxy, `default = "@tar//:tar"`, `default = {True: "@tar//:tar", False: "//x:y"}[(MODE == "x")]`, outside("MODE")},
 		"attributes that a call makes":         {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"x": tool("//x:y"),`, outside("tool")},
 		"a plain attribute from names":         {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"x": attr.string(default = _X, values = sorted(_MODES.keys())),`, "is not the one that was read"},
-		"a label after a plain attribute":      {"extract_go_module_proxy", proxy, tar, `"x": attr.string(values = [(_X)]), "_tar": attr.label(default = TAR),`, outside("TAR")},
+		"a label after a plain attribute":      {"extract_go_module_proxy", proxy, tar, `"x": attr.string(values = [(_X), _Y]), "_tar": attr.label(default = TAR),`, outside("TAR")},
 		"labels in a dictionary from a name":   {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"x": attr.string_keyed_label_dict(default = _TOOLS),`, outside("_TOOLS")},
 		"a plain attribute that is not called": {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"x": [attr.string, _TAR][1],`, outside("_TAR")},
 		"a function beside attr":               {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"x": [attr, int(_TAR)][1],`, outside("_TAR")},
