@@ -662,6 +662,10 @@ func TestAFreshProofReopensALossRangeTheReceiptWindowClosed(t *testing.T) {
 	_, delivered := c.copy("the-second-replacements-first-delivery", first)
 	c.awaitFloor(cievidence.CopiesStream, bus.DispatchCIDurable, delivered)
 	c.awaitFloor(cievidence.ReceiptsStream, cievidence.ReceiptsDurable, receiptSeq)
+	span = fmt.Sprintf("%d..%d proved=true", lost[0], lost[1])
+	if ranges := c.lossRanges(); !strings.Contains(ranges, span+" waiting") && !strings.Contains(ranges, span+" ready") {
+		t.Fatalf("the second replacement left loss ranges %s, want %s and open: its bound is inside the receipt window", ranges, span)
+	}
 	want := []string{runRead(missedA), runRead(missedB)}
 	if !testwait.Holds(time.Minute, testwait.Poll, func() bool {
 		c.clock.set(time.Now().UTC())
