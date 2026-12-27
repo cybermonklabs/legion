@@ -95,7 +95,7 @@ load(
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/control:defs.bzl", "control_sources")
 load("//bazel/go:gofmt.bzl", "daemon_source_checks")
-load("//bazel/go:record.bzl", "RECORD_FLAG", "record_refusal", "record_selects", "recorded_binary", "records_itself")
+load("//bazel/go:record.bzl", "RECORD_FLAG", "hook_test_refusal", "record_refusal", "record_selects", "recorded_binary", "records_itself")
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "external_job_env_inherit", "service_data")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:test_pipeline.bzl", "public_tests", _go_case_cap = "go_case_cap")
@@ -441,6 +441,12 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
         unrecorded = control.unrecorded
     named = _record_naming(kwargs)
     refusal = record_refusal(record, bool(named), records_itself())
+    if refusal:
+        fail("%s: %s" % (_label(name), refusal))
+    linked = kwargs.get("deps", [])
+    embedded = kwargs.get("embed", [])
+    linked = linked + embedded if type(linked) == "list" and type(embedded) == "list" else None
+    refusal = hook_test_refusal(native.package_name(), linked)
     if refusal:
         fail("%s: %s" % (_label(name), refusal))
     record_target = _record_target(name, kwargs)

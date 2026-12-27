@@ -200,6 +200,25 @@ def record_refusal(record, named, itself):
         return "record = True records nothing without an importpath or exactly one embed, which name the declarations of the test's sources"
     return ""
 
+def hook_test_refusal(package, deps):
+    """Why a test of a hook package may not take these dependencies, or "" where it may.
+
+    The rewrite reaches every package of this repository but the recorder's own, and each rewritten
+    package imports the hooks. So a test of a hook package that links a rewritten package closes a
+    cycle through its own library, which only a build under the setting shows.
+
+    Args:
+      package: the package the test is declared in, as native.package_name() gives it.
+      deps: the labels the test links, or None where they are no plain list."""
+    if "//" + package not in RECORD_HOOKS:
+        return ""
+    if type(deps) != "list":
+        return "a test of the recorder's hooks names each dependency on its own, so that this rule can read them"
+    rewritten = [dep for dep in deps if dep.startswith("//") and not dep.startswith("//tools/reusego")]
+    if rewritten:
+        return "a test of the recorder's hooks may link no package the rewrite reaches, and it links %s: under //bazel/go:record that package imports the hooks, and the test's own library closes the cycle" % ", ".join(rewritten)
+    return ""
+
 def _recorded_as_impl(ctx):
     if not ctx.attr.recording:
         return [DefaultInfo()]

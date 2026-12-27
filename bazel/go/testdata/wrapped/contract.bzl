@@ -2,7 +2,7 @@
 
 load("@bazel_skylib//lib:unittest.bzl", "asserts", "unittest")
 load("//bazel/go:defs.bzl", "go_test", "go_test_part", "shared_deadline_refusal")
-load("//bazel/go:record.bzl", "record_refusal")
+load("//bazel/go:record.bzl", "hook_test_refusal", "record_refusal")
 load("//bazel/go:record_contract.bzl", "record_contract_test")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 load("//bazel/sh:defs.bzl", "docker_refusal")
@@ -54,6 +54,17 @@ def _declaration_test_impl(ctx):
         (False, False, True, True),
     ]:
         asserts.equals(env, accepted, not record_refusal(record, named, itself), "record %r named %r itself %r" % (record, named, itself))
+    for package, deps, accepted in [
+        ("tools/reusego/rechook", [":rechook"], True),
+        ("tools/reusego/rechook", ["//tools/reusego/rechook/rectest"], True),
+        ("tools/reusego/rechook", ["//packages/envoy/testwait"], False),
+        ("tools/reusego/rechook", [":rechook", "//packages/envoy/testwait"], False),
+        ("tools/reusego/rechook", None, False),
+        ("tools/reusego/rechook/rectest", ["//packages/envoy/testwait"], False),
+        ("tools/reusego/record", ["//tools/reuse", "//packages/envoy/testwait"], True),
+        ("packages/envoy/internal/cistore", ["//packages/envoy/testwait"], True),
+    ]:
+        asserts.equals(env, accepted, not hook_test_refusal(package, deps), "hook test %s %r" % (package, deps))
     return unittest.end(env)
 
 _declaration_test = unittest.make(_declaration_test_impl)
