@@ -42,7 +42,7 @@ func survivingProcessKeepsItsLeaf(t *testing.T) {
 	const generation = int64(1)
 	reaperCmd := exec.Command(binary, "--socket", socket, "--generation", strconv.FormatInt(generation, 10))
 	reaperCmd.Stderr = os.Stderr
-	if err := reaperCmd.Start(); err != nil {
+	if _, err := orphans.Start(reaperCmd); err != nil {
 		t.Fatal(err)
 	}
 	gone := make(chan struct{})

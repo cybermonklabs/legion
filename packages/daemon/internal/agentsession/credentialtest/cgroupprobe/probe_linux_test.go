@@ -12,10 +12,28 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/legion/daemon/internal/subreaper"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
+var orphans = subreaper.NewGuard()
+
+// TestMain makes this process the reaper of its descendants' orphans. A tool's descendant whose
+// parent is killed reparents to PID 1, and this container's PID 1 may be a sleep that never
+// waits: the exited process then stays a zombie, `kill(pid, 0)` answers nil, and a test that
+// requires disappearance reads a dead process as alive. Owning them here makes disappearance a
+// true statement in both guest images rather than only under systemd.
+func TestMain(m *testing.M) {
+	stop, err := orphans.Serve(func(format string, args ...any) {
+		fmt.Fprintf(os.Stderr, "cgroupprobe: "+format+"\n", args...)
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "cgroupprobe: reap this guest's orphans: %v\n", err)
+		os.Exit(1)
+	}
+	defer stop()
+	os.Exit(testwait.Run(m))
+}
 
 // With no cgroup option clone3 must fail, not fall back to starting the process
 // elsewhere. Omitting cgroup.kill must leave the populated control failing;
