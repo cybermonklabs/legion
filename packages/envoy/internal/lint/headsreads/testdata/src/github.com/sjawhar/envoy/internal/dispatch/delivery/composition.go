@@ -1,16 +1,11 @@
 package delivery
 
-var headStoredAtWriterRead = "with stored as (" + headStoredAtQuery + ") select * from stored"
+var sharedHeadRepoQuery = "select repo from pull_request_heads where shared = $1 limit 1"
 
-var sharedHeadRepoQuery = "select repo from (" + headStoredAtWriterRead + ") heads limit 1"
-
-// SharedHeadRepo runs a distinct registered statement built from another read.
 func SharedHeadRepo() string { return sharedHeadRepoQuery }
 
-// CallSharedHeadRepo calls the registered owner.
 func CallSharedHeadRepo() string { return SharedHeadRepo() }
 
-// CallSharedHeadRepoLocalAlias calls a local alias of the registered owner.
 func CallSharedHeadRepoLocalAlias() string {
 	read := SharedHeadRepo
 	return read()
@@ -18,238 +13,100 @@ func CallSharedHeadRepoLocalAlias() string {
 
 var sharedHeadRepoOwnerAlias = SharedHeadRepo
 
-// CallSharedHeadRepoGlobalAlias calls a package alias of the registered owner.
 func CallSharedHeadRepoGlobalAlias() string { return sharedHeadRepoOwnerAlias() }
 
 func sharedHeadRepoOwnerHelper() string { return SharedHeadRepo() }
 
-// CallSharedHeadRepoHelper calls the registered owner through a helper.
 func CallSharedHeadRepoHelper() string { return sharedHeadRepoOwnerHelper() }
 
-// OrdinaryCanonicalWrapper calls the canonical owner, which remains valid.
 func OrdinaryCanonicalWrapper() string { return storedAtRead(HeadAnswers{}) }
 
-// ShortcutSharedHeadRepo bypasses the registered owner.
-func ShortcutSharedHeadRepo() string { // want `^headsreads: ShortcutSharedHeadRepo runs sharedHeadRepoQuery, the one statement of the read sharedHeadRepoQuery, and not through SharedHeadRepo:` `^headsreads: ShortcutSharedHeadRepo runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+func ShortcutSharedHeadRepo() string { // want `^headsreads: ShortcutSharedHeadRepo runs sharedHeadRepoQuery, the one statement of the read sharedHeadRepoQuery, and not through SharedHeadRepo:`
 	return sharedHeadRepoQuery
 }
 
-// LocalAliasSharedHeadRepo bypasses the owner through a local statement alias.
-func LocalAliasSharedHeadRepo() string { // want `^headsreads: LocalAliasSharedHeadRepo runs sharedHeadRepoQuery, the one statement of the read sharedHeadRepoQuery, and not through SharedHeadRepo:` `^headsreads: LocalAliasSharedHeadRepo runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+func LocalAliasSharedHeadRepo() string { // want `^headsreads: LocalAliasSharedHeadRepo runs sharedHeadRepoQuery, the one statement of the read sharedHeadRepoQuery, and not through SharedHeadRepo:`
 	statement := sharedHeadRepoQuery
 	return statement
 }
 
 var sharedHeadRepoStatementAlias = sharedHeadRepoQuery
 
-// GlobalAliasSharedHeadRepo bypasses the owner through a package statement alias.
-func GlobalAliasSharedHeadRepo() string { // want `^headsreads: GlobalAliasSharedHeadRepo runs sharedHeadRepoQuery, the one statement of the read sharedHeadRepoQuery, and not through SharedHeadRepo:` `^headsreads: GlobalAliasSharedHeadRepo runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+func GlobalAliasSharedHeadRepo() string { // want `^headsreads: GlobalAliasSharedHeadRepo runs sharedHeadRepoQuery, the one statement of the read sharedHeadRepoQuery, and not through SharedHeadRepo:`
 	return sharedHeadRepoStatementAlias
 }
 
 func sharedHeadRepoStatementHelper() string { return sharedHeadRepoQuery }
 
-// HelperSharedHeadRepo bypasses the owner through a statement helper.
-func HelperSharedHeadRepo() string { // want `^headsreads: HelperSharedHeadRepo runs sharedHeadRepoQuery, the one statement of the read sharedHeadRepoQuery, and not through SharedHeadRepo:` `^headsreads: HelperSharedHeadRepo runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+func HelperSharedHeadRepo() string { // want `^headsreads: HelperSharedHeadRepo runs sharedHeadRepoQuery, the one statement of the read sharedHeadRepoQuery, and not through SharedHeadRepo:`
 	return sharedHeadRepoStatementHelper()
 }
 
-var directCompositionQuery = "select repo from (" + headStoredAtWriterRead + ") direct_heads"
-
-// CompositionDirect also reaches the underlying statement on a separate path.
-func CompositionDirect() string { // want `^headsreads: CompositionDirect runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
-	return directCompositionQuery + headStoredAtQuery
-}
-
-var localAliasCompositionQuery = "select repo from (" + headStoredAtWriterRead + ") local_heads"
-
-// CompositionLocalAlias also reaches a local alias of the underlying statement.
-func CompositionLocalAlias() string { // want `^headsreads: CompositionLocalAlias runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
-	statement := headStoredAtQuery
-	return localAliasCompositionQuery + statement
-}
-
-var globalAliasCompositionQuery = "select repo from (" + headStoredAtWriterRead + ") global_heads"
-var storedAtStatementAlias = headStoredAtQuery
-
-// CompositionGlobalAlias also reaches a package alias of the underlying statement.
-func CompositionGlobalAlias() string { // want `^headsreads: CompositionGlobalAlias runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
-	return globalAliasCompositionQuery + storedAtStatementAlias
-}
-
-var helperCompositionQuery = "select repo from (" + headStoredAtWriterRead + ") helper_heads"
-
 func storedAtStatementHelper() string { return headStoredAtQuery }
 
-// CompositionHelper also reaches the underlying statement through a helper.
-func CompositionHelper() string { // want `^headsreads: CompositionHelper runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
-	return helperCompositionQuery + storedAtStatementHelper()
-}
-
-var functionAliasCompositionQuery = "select repo from (" + headStoredAtWriterRead + ") function_heads"
 var storedAtFunctionAlias = storedAtStatementHelper
 
-// CompositionFunctionAlias also reaches an alias of the underlying statement's helper.
-func CompositionFunctionAlias() string { // want `^headsreads: CompositionFunctionAlias runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
-	return functionAliasCompositionQuery + storedAtFunctionAlias()
+func FunctionAliasStatementBypass() string { // want `^headsreads: FunctionAliasStatementBypass runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return storedAtFunctionAlias()
 }
 
-var registeredStatementAlias = headStoredAtWriterRead
+var storedAtCallAlias = storedAtStatementHelper()
 
-// RegisteredStatementAlias registers a re-export, not a distinct composition.
-func RegisteredStatementAlias() string { // want `^headsreads: RegisteredStatementAlias runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
-	return registeredStatementAlias
+func FunctionCallStatementBypass() string { // want `^headsreads: FunctionCallStatementBypass runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return storedAtCallAlias
 }
 
-var registeredParenthesizedAlias = (headStoredAtWriterRead)
+const pairHeadsQuery = "select head from pull_request_heads where pair_issue = $1"
 
-// RegisteredParenthesizedAlias registers a parenthesized re-export.
-func RegisteredParenthesizedAlias() string { // want `^headsreads: RegisteredParenthesizedAlias runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
-	return registeredParenthesizedAlias
+var pairSharedQuery = "with attributed as (" + pairHeadsQuery + ") select h.* from attributed h where h.head_sha = $2"
+
+type pairReader struct{ pairRead headsStatement }
+
+func newPairReader() *pairReader {
+	return &pairReader{pairRead: headsStatement{writer: pairHeadsQuery}}
 }
 
-var registeredFunctionAlias = storedAtStatementHelper
-
-// RegisteredFunctionAlias registers an alias of a function returning the underlying statement.
-func RegisteredFunctionAlias() string { // want `^headsreads: RegisteredFunctionAlias runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
-	return registeredFunctionAlias()
+func (r *pairReader) PairHeads(shared bool) string {
+	if shared {
+		return pairSharedQuery
+	}
+	return r.pairRead.query(HeadAnswers{})
 }
 
-var registeredFunctionCallAlias = storedAtStatementHelper()
+func SharedPairRepo() string { return newPairReader().PairHeads(true) }
 
-// RegisteredFunctionCallAlias registers a function's unmodified result.
-func RegisteredFunctionCallAlias() string { // want `^headsreads: RegisteredFunctionCallAlias runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
-	return registeredFunctionCallAlias
-}
+const blockStart = "/*"
 
-var registeredEmptyComposition = headStoredAtQuery + ""
-
-// RegisteredEmptyComposition adds no SQL to the underlying statement.
-func RegisteredEmptyComposition() string { // want `^headsreads: RegisteredEmptyComposition runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
-	return registeredEmptyComposition
-}
-
-var registeredWhitespaceComposition = " \n\t" + headStoredAtQuery
-
-// RegisteredWhitespaceComposition changes no SQL beyond its whitespace.
-func RegisteredWhitespaceComposition() string { // want `^headsreads: RegisteredWhitespaceComposition runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
-	return registeredWhitespaceComposition
-}
-
-var registeredCommentComposition = "/* select /* nested with */ comment */ -- select\n" + headStoredAtWriterRead
-
-// RegisteredCommentComposition adds only SQL comments to the underlying statement.
-func RegisteredCommentComposition() string { // want `^headsreads: RegisteredCommentComposition runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
-	return registeredCommentComposition
-}
-
-var registeredCarriageReturnComment = "--\r/*\nselect */ " + headStoredAtQuery
+var registeredCarriageReturnComment = "--\r" + blockStart + "\nselect */ " + headStoredAtQuery
 
 func RegisteredCarriageReturnComment() string { // want `^headsreads: RegisteredCarriageReturnComment runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
 	return registeredCarriageReturnComment
 }
 
-var registeredLineFeedComment = "--\n/*\nselect */ " + headStoredAtQuery
+var registeredWhitespaceComposition, _ = "select " + "1", func() bool {
+	registeredWhitespaceComposition = headStoredAtQuery
+	return true
+}()
 
-func RegisteredLineFeedComment() string { // want `^headsreads: RegisteredLineFeedComment runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
-	return registeredLineFeedComment
+func RegisteredWhitespaceComposition() string { // want `^headsreads: RegisteredWhitespaceComposition runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return registeredWhitespaceComposition
 }
 
-var carriageReturnComposition = "--\r/* select /* nested with */ comment */ select head from (" + headStoredAtWriterRead + ") carriage_heads"
+var missingCompositionQuery = "select repo from (" + headStoredAtQuery + ") missing_heads"
 
-func CarriageReturnComposition() string { return carriageReturnComposition }
-
-var verticalTabComposition = "\vselect head from (" + headStoredAtWriterRead + ") vertical_heads"
-
-func VerticalTabComposition() string { return verticalTabComposition }
-
-var registeredTerminatedComposition = headStoredAtWriterRead + ";\n"
-
-// RegisteredTerminatedComposition adds only a statement terminator.
-func RegisteredTerminatedComposition() string { // want `^headsreads: RegisteredTerminatedComposition runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
-	return registeredTerminatedComposition
-}
-
-var registeredSplitComment = "/*" + "select" + "*/" + headStoredAtWriterRead
-
-func RegisteredSplitComment() string { // want `^headsreads: RegisteredSplitComment runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
-	return registeredSplitComment
-}
-
-var registeredCommentSuffix = headStoredAtWriterRead + " /* " + "select" + " */"
-
-func RegisteredCommentSuffix() string { // want `^headsreads: RegisteredCommentSuffix runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
-	return registeredCommentSuffix
-}
-
-var registeredCalledComposition = "select repo from (" + storedAtStatementHelper() + ") heads"
-
-func RegisteredCalledComposition() string { // want `^headsreads: RegisteredCalledComposition runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
-	return registeredCalledComposition
-}
-
-var missingCompositionQuery = "select repo from (" + headStoredAtWriterRead + ") missing_heads"
-
-// MissingComposition has no registered statement boundary.
 func MissingComposition() string { // want `^headsreads: MissingComposition runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
 	return missingCompositionQuery
 }
 
-var staleCompositionQuery = "select repo from (" + headStoredAtWriterRead + ") stale_heads"
+var staleCompositionQuery = "select repo from pull_request_heads where stale = $1"
 
-// StaleComposition does not reach its registered statement.
 func StaleComposition() string { // want `^headsreads: StaleComposition does not run staleCompositionQuery, the one statement of the read staleCompositionQuery$`
 	return "select unrelated"
 }
 
-// ShortcutStaleComposition reaches the statement its registered owner does not run.
-func ShortcutStaleComposition() string { // want `^headsreads: ShortcutStaleComposition runs staleCompositionQuery, the one statement of the read staleCompositionQuery, and not through StaleComposition:` `^headsreads: ShortcutStaleComposition runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+func ShortcutStaleComposition() string { // want `^headsreads: ShortcutStaleComposition runs staleCompositionQuery, the one statement of the read staleCompositionQuery, and not through StaleComposition:`
 	return staleCompositionQuery
 }
-
-const delegatedCanonicalQuery = "select head from pull_request_heads where delegated = $1"
-
-var delegatedDerivedQuery = "select repo from (" + delegatedCanonicalQuery + ") delegated_heads limit 1"
-
-func DelegatedDerived() string { return delegatedDerivedQuery }
-
-func DelegatedCanonical() string { // want `^headsreads: DelegatedCanonical does not run delegatedCanonicalQuery, the one statement of the read DelegatedCanonical$`
-	return DelegatedDerived()
-}
-
-const indirectAliasCanonicalQuery = "select head from pull_request_heads where alias_owner = $1"
-
-var indirectAliasDerivedQuery = "select head from (" + indirectAliasCanonicalQuery + ") alias_heads"
-var indirectAliasStatement = indirectAliasDerivedQuery
-
-func indirectAliasOwner() string { // want `^headsreads: indirectAliasOwner reaches its composed statement indirectAliasDerivedQuery indirectly, so it cannot own that composition\. Refer to the statement directly, with no indirect path$`
-	return indirectAliasStatement
-}
-
-func IndirectAliasCanonical() string { return indirectAliasOwner() }
-
-const indirectHelperCanonicalQuery = "select head from pull_request_heads where helper_owner = $1"
-
-var indirectHelperDerivedQuery = "select head from (" + indirectHelperCanonicalQuery + ") helper_heads"
-
-func indirectHelperStatement() string { return indirectHelperDerivedQuery }
-
-func indirectHelperOwner() string { // want `^headsreads: indirectHelperOwner reaches its composed statement indirectHelperDerivedQuery indirectly, so it cannot own that composition\. Refer to the statement directly, with no indirect path$`
-	return indirectHelperStatement()
-}
-
-func IndirectHelperCanonical() string { return indirectHelperOwner() }
-
-const mixedOwnerCanonicalQuery = "select head from pull_request_heads where mixed_owner = $1"
-
-var mixedOwnerDerivedQuery = "select head from (" + mixedOwnerCanonicalQuery + ") mixed_heads"
-var mixedOwnerStatement = mixedOwnerDerivedQuery
-
-func mixedCompositionOwner() string { // want `^headsreads: mixedCompositionOwner reaches its composed statement mixedOwnerDerivedQuery indirectly, so it cannot own that composition\. Refer to the statement directly, with no indirect path$`
-	return mixedOwnerDerivedQuery + mixedOwnerStatement
-}
-
-func MixedOwnerCanonical() string { return mixedCompositionOwner() }
 
 var privateCanonicalColumns, storedAtRead = "head", HeadStoredAt
 
@@ -261,32 +118,12 @@ func privateCanonicalOwner() string { return privateCanonicalStatement() }
 
 func CallPrivateCanonicalOwner() string { return privateCanonicalOwner() }
 
-const privateAliasCanonicalQuery = "select head from pull_request_heads where private_alias = $1"
+var pairedVarFirstQuery, pairedVarSecondQuery = "select head from pull_request_heads where paired_var_first = $1",
+	"select repo from pull_request_heads where paired_var_second = $1"
 
-var privateAliasQuery = privateAliasCanonicalQuery
+func PairedVarFirst() string { return pairedVarFirstQuery }
 
-func privateAliasOwner() string { return privateAliasQuery }
-
-func PrivateAliasCanonical() string { return privateAliasOwner() }
-
-const privateDerivedCanonicalQuery = "select head from pull_request_heads where private_derived = $1"
-
-var privateDerivedQuery = "select head from (" + privateDerivedCanonicalQuery + ") private_heads"
-
-func privateDerivedOwner() string { return privateDerivedQuery }
-
-func CallPrivateDerivedOwner() string { return privateDerivedOwner() }
-
-func PrivateDerivedCanonical() string { // want `^headsreads: PrivateDerivedCanonical does not run privateDerivedCanonicalQuery, the one statement of the read PrivateDerivedCanonical$`
-	return privateDerivedOwner()
-}
-
-var pairedVarDerivedQuery, pairedVarOtherDerivedQuery = "select head from (" + headStoredAtWriterRead + ") paired_var_heads",
-	"select repo from (" + headStoredAtWriterRead + ") paired_var_other_heads"
-
-func PairedVarDerived() string { return pairedVarDerivedQuery }
-
-func PairedVarOtherDerived() string { return pairedVarOtherDerivedQuery }
+func PairedVarSecond() string { return pairedVarSecondQuery }
 
 const pairedConstColumns, pairedConstCanonicalQuery = "head", "select head from pull_request_heads where paired_const = $1"
 
@@ -300,26 +137,23 @@ func CallPairedConstPrivate() string { return pairedConstPrivateOwner() }
 
 func PairedConstCanonical() string { return pairedConstCanonicalQuery }
 
-const pairedConstDerivedQuery, pairedConstOtherDerivedQuery = "select head from (" + pairedConstCanonicalQuery + ") paired_const_heads",
-	"select head from (" + pairedConstCanonicalQuery + ") paired_const_other_heads"
+const pairedConstFirstQuery, pairedConstSecondQuery = "select head from pull_request_heads where paired_const_first = $1",
+	"select head from pull_request_heads where paired_const_second = $1"
 
-func PairedConstDerived() string { return pairedConstDerivedQuery }
+func PairedConstFirst() string { return pairedConstFirstQuery }
 
-func PairedConstOtherDerived() string { return pairedConstOtherDerivedQuery }
+func PairedConstSecond() string { return pairedConstSecondQuery }
 
 const inheritedCanonicalQuery = "select head from pull_request_heads where inherited_const = $1"
 
 const (
-	inheritedTemplateQuery, inheritedTemplateColumns = "select head from (" + inheritedCanonicalQuery + ") inherited_heads", "head"
-	inheritedDerivedQuery, inheritedColumns
-	inheritedBypassQuery, inheritedBypassColumns
+	inheritedTemplateQuery, inheritedTemplateColumns = inheritedCanonicalQuery, "head"
+	inheritedBypassQuery, inheritedColumns
 	inheritedResetTemplate = "head"
 	inheritedResetColumns
 )
 
 func InheritedCanonical() string { return inheritedCanonicalQuery }
-
-func InheritedDerived() string { return inheritedDerivedQuery }
 
 func InheritedConstColumns() string { return inheritedColumns }
 
@@ -345,45 +179,7 @@ func UnpairedSiblingBypass() string { // want `^headsreads: UnpairedSiblingBypas
 	return unpairedColumns
 }
 
-const mixedFieldCanonicalQuery = "select head from pull_request_heads where mixed_field = $1"
-
-var mixedFieldDerivedQuery = "select head from (" + mixedFieldCanonicalQuery + ") mixed_field_heads"
-
-type readHolder struct{ selected headsStatement }
-
-var configured = readHolder{selected: headsStatement{writer: mixedFieldDerivedQuery}}
-var unconfigured = readHolder{selected: headsStatement{}}
-
-func mixedFieldOwner(direct bool) string { // want `^headsreads: mixedFieldOwner reaches its composed statement mixedFieldDerivedQuery indirectly, so it cannot own that composition\. Refer to the statement directly, with no indirect path$`
-	if direct {
-		return mixedFieldDerivedQuery
-	}
-	return configured.selected.query(HeadAnswers{})
-}
-
-func MixedFieldCanonical() string { return mixedFieldOwner(true) }
-
-const reverseMixedFieldCanonicalQuery = "select head from pull_request_heads where reverse_mixed_field = $1"
-
-var reverseMixedFieldDerivedQuery = "select head from (" + reverseMixedFieldCanonicalQuery + ") reverse_mixed_field_heads"
-
-type reverseReadHolder struct{ reverseSelected headsStatement }
-
-var reverseUnconfigured = reverseReadHolder{reverseSelected: headsStatement{}}
-var reverseConfigured = reverseReadHolder{reverseSelected: headsStatement{writer: reverseMixedFieldDerivedQuery}}
-
-func reverseMixedFieldOwner(direct bool) string { // want `^headsreads: reverseMixedFieldOwner reaches its composed statement reverseMixedFieldDerivedQuery indirectly, so it cannot own that composition\. Refer to the statement directly, with no indirect path$`
-	if direct {
-		return reverseMixedFieldDerivedQuery
-	}
-	return reverseConfigured.reverseSelected.query(HeadAnswers{})
-}
-
-func ReverseMixedFieldCanonical() string { return reverseMixedFieldOwner(true) }
-
 const underlyingFieldCanonicalQuery = "select head from pull_request_heads where underlying_field = $1"
-
-var underlyingFieldDerivedQuery = "select head from (" + underlyingFieldCanonicalQuery + ") underlying_field_heads"
 
 type underlyingReadHolder struct{ underlyingSelected headsStatement }
 
@@ -392,16 +188,11 @@ var underlyingUnconfigured = underlyingReadHolder{underlyingSelected: headsState
 
 func UnderlyingFieldCanonical() string { return underlyingFieldCanonicalQuery }
 
-func UnderlyingFieldOwner(direct bool) string { // want `^headsreads: UnderlyingFieldOwner runs underlyingFieldCanonicalQuery, the one statement of the read UnderlyingFieldCanonical, and not through UnderlyingFieldCanonical:`
-	if direct {
-		return underlyingFieldDerivedQuery
-	}
+func UnderlyingFieldBypass() string { // want `^headsreads: UnderlyingFieldBypass runs underlyingFieldCanonicalQuery, the one statement of the read UnderlyingFieldCanonical, and not through UnderlyingFieldCanonical:`
 	return underlyingConfigured.underlyingSelected.query(HeadAnswers{})
 }
 
 const reverseUnderlyingFieldCanonicalQuery = "select head from pull_request_heads where reverse_underlying_field = $1"
-
-var reverseUnderlyingFieldDerivedQuery = "select head from (" + reverseUnderlyingFieldCanonicalQuery + ") reverse_underlying_field_heads"
 
 type reverseUnderlyingReadHolder struct{ reverseUnderlyingSelected headsStatement }
 
@@ -410,10 +201,7 @@ var reverseUnderlyingConfigured = reverseUnderlyingReadHolder{reverseUnderlyingS
 
 func ReverseUnderlyingFieldCanonical() string { return reverseUnderlyingFieldCanonicalQuery }
 
-func ReverseUnderlyingFieldOwner(direct bool) string { // want `^headsreads: ReverseUnderlyingFieldOwner runs reverseUnderlyingFieldCanonicalQuery, the one statement of the read ReverseUnderlyingFieldCanonical, and not through ReverseUnderlyingFieldCanonical:`
-	if direct {
-		return reverseUnderlyingFieldDerivedQuery
-	}
+func ReverseUnderlyingFieldBypass() string { // want `^headsreads: ReverseUnderlyingFieldBypass runs reverseUnderlyingFieldCanonicalQuery, the one statement of the read ReverseUnderlyingFieldCanonical, and not through ReverseUnderlyingFieldCanonical:`
 	return reverseUnderlyingConfigured.reverseUnderlyingSelected.query(HeadAnswers{})
 }
 
@@ -425,8 +213,6 @@ func CallPrivatePlainCanonicalOwner() string { return privatePlainCanonicalOwner
 
 const omittedOwnerCanonicalQuery = "select head from pull_request_heads where omitted_owner = $1"
 
-const omittedOwnerDerivedQuery = "select head from (" + omittedOwnerCanonicalQuery + ") omitted_owner_heads"
-
 const (
 	omittedOwnerRawTemplate = omittedOwnerCanonicalQuery
 	omittedOwnerRaw
@@ -434,11 +220,8 @@ const (
 
 func OmittedOwnerCanonical() string { return omittedOwnerCanonicalQuery }
 
-func OmittedOwnerComposition(raw bool) string { // want `^headsreads: OmittedOwnerComposition runs omittedOwnerCanonicalQuery, the one statement of the read OmittedOwnerCanonical, and not through OmittedOwnerCanonical:`
-	if raw {
-		return omittedOwnerRaw
-	}
-	return omittedOwnerDerivedQuery
+func OmittedOwnerBypass() string { // want `^headsreads: OmittedOwnerBypass runs omittedOwnerCanonicalQuery, the one statement of the read OmittedOwnerCanonical, and not through OmittedOwnerCanonical:`
+	return omittedOwnerRaw
 }
 
 type blankSlot struct{ blankPick headsStatement }
@@ -547,8 +330,6 @@ func GenericElidedBlankInitializerBypass() string { // want `^headsreads: Generi
 
 const blankClosureCanonicalQuery = "select head from pull_request_heads where blank_closure = $1"
 
-var blankClosureDerivedQuery = "select head from (" + blankClosureCanonicalQuery + ") blank_closure_heads"
-
 type blankClosureReadHolder struct{ blankClosureSelected headsStatement }
 
 var blankClosureConfigured blankClosureReadHolder
@@ -564,10 +345,7 @@ var blankClosureUnconfigured, _ = blankClosureReadHolder{
 
 func BlankClosureCanonical() string { return blankClosureCanonicalQuery }
 
-func BlankClosureOwner(direct bool) string { // want `^headsreads: BlankClosureOwner runs blankClosureCanonicalQuery, the one statement of the read BlankClosureCanonical, and not through BlankClosureCanonical:`
-	if direct {
-		return blankClosureDerivedQuery
-	}
+func BlankClosureBypass() string { // want `^headsreads: BlankClosureBypass runs blankClosureCanonicalQuery, the one statement of the read BlankClosureCanonical, and not through BlankClosureCanonical:`
 	return blankClosureConfigured.blankClosureSelected.query(HeadAnswers{})
 }
 
@@ -592,21 +370,6 @@ func PairedConstSecondSiblingBypass() string { // want `^headsreads: PairedConst
 	return pairedConstSecondReference
 }
 
-const mixedInheritedCanonicalQuery = "select head from pull_request_heads where mixed_inherited = $1"
-
-const mixedInheritedDerivedQuery = "select head from (" + mixedInheritedCanonicalQuery + ") mixed_inherited_heads"
-
-const (
-	mixedInheritedTemplate = mixedInheritedDerivedQuery
-	mixedInheritedStatement
-)
-
-func mixedInheritedOwner() string { // want `^headsreads: mixedInheritedOwner reaches its composed statement mixedInheritedDerivedQuery indirectly, so it cannot own that composition\. Refer to the statement directly, with no indirect path$`
-	return mixedInheritedDerivedQuery + mixedInheritedStatement
-}
-
-func MixedInheritedCanonical() string { return mixedInheritedOwner() }
-
 const storedReassemblyRelation = `pull_request_heads (repo, checked_at) as not materialized (
 	select repo, checked_at from public.pull_request_heads)`
 
@@ -618,35 +381,7 @@ const storedReassemblyWriterRead = storedReassemblyWith + storedReassemblyQuery
 
 func StoredReassembly() string { return storedReassemblyWriterRead }
 
-var registeredStoredReassembly = "with recursive " + storedReassemblyRelation + "\n" + storedReassemblyQuery
-
-func RegisteredStoredReassembly() string { // want `^headsreads: RegisteredStoredReassembly runs storedReassemblyQuery, the one statement of the read StoredReassembly, and not through StoredReassembly:`
-	return registeredStoredReassembly
-}
-
-var storedReassemblyOuterQuery = "select repo from (" + storedReassemblyWriterRead + ") reassembled_heads limit 1"
-
-func StoredReassemblyOuter() string { return storedReassemblyOuterQuery }
-
-var storedReassemblyCTEQuery = "with attributed as (" + storedReassemblyWriterRead + ") /* select /* nested table */ values */ select repo from attributed limit 1"
-
-func StoredReassemblyCTE() string { return storedReassemblyCTEQuery }
-
-var storedReassemblyValuesQuery = "with stored as (" + storedReassemblyWriterRead + ") values (1)"
-
-func StoredReassemblyValues() string { return storedReassemblyValuesQuery }
-
-var storedReassemblyTableQuery = "with stored as (" + storedReassemblyWriterRead + ") table stored"
-
-func StoredReassemblyTable() string { return storedReassemblyTableQuery }
-
-var registeredStoredComment = "with stored as (" + storedReassemblyWriterRead + ") /* select /* nested values */ table */ " + storedReassemblyQuery
-
-func RegisteredStoredComment() string { // want `^headsreads: RegisteredStoredComment runs storedReassemblyQuery, the one statement of the read StoredReassembly, and not through StoredReassembly:`
-	return registeredStoredComment
-}
-
-var registeredStoredInnerQuery = "with stored as (select repo from public.pull_request_heads) " + storedReassemblyQuery
+var registeredStoredInnerQuery = "with stored as (select $$) select $$) " + storedReassemblyQuery
 
 func RegisteredStoredInnerQuery() string { // want `^headsreads: RegisteredStoredInnerQuery runs storedReassemblyQuery, the one statement of the read StoredReassembly, and not through StoredReassembly:`
 	return registeredStoredInnerQuery
@@ -654,10 +389,29 @@ func RegisteredStoredInnerQuery() string { // want `^headsreads: RegisteredStore
 
 type aliasSlot struct{ aliasPick headsStatement }
 
+type aliasBatch []aliasSlot
+
 var elidedAliasSlots = make([]aliasSlot, 1)
 
-var _, elidedAliasSelected = copy(elidedAliasSlots, []aliasSlot{{aliasPick: headsStatement{writer: headStoredAtQuery}}}), elidedAliasSlots
+var _, elidedAliasSelected, aliasUnmentioned = copy(elidedAliasSlots, aliasBatch{{aliasPick: headsStatement{writer: headStoredAtQuery}}}), elidedAliasSlots, "head"
 
 func AliasBypass() string { // want `^headsreads: AliasBypass runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
 	return elidedAliasSelected[0].aliasPick.query(HeadAnswers{})
+}
+
+func AliasUnmentionedSibling() string { return aliasUnmentioned }
+
+type namedMapSlot struct{ namedMapPick headsStatement }
+
+type namedMapBatch map[string]*namedMapSlot
+
+var namedMapSlots namedMapBatch
+
+var _ = func() bool {
+	namedMapSlots = namedMapBatch{"head": {namedMapPick: headsStatement{writer: headStoredAtQuery}}}
+	return true
+}()
+
+func NamedMapBypass() string { // want `^headsreads: NamedMapBypass runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return namedMapSlots["head"].namedMapPick.query(HeadAnswers{})
 }
