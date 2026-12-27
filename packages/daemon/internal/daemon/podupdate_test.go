@@ -313,9 +313,6 @@ func (r *podUpdateRig) tick() {
 	r.s.reconcilePodUpdates(r.ctx, claims)
 }
 
-// withPodsAwaited adds, for each issue whose claims record a pod, a claim whose launch waits for
-// that pod: a difference of the pod opens a round only while a role waits. The claim is a failed
-// one, which can take no round's post, so it changes nothing but the wait.
 func withPodsAwaited(t *testing.T, claims []supervise.Claim) []supervise.Claim {
 	t.Helper()
 	awaited := map[string]bool{}

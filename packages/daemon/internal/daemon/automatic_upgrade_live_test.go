@@ -639,7 +639,7 @@ func (r *upgradeRun) planSlot(s *upgradeStep) {
 	r.part2Since = time.Now()
 	agent := r.nameSecondImplementer(s)
 	r.model.enqueue(upgradeAction{kind: "push", gate: r.declinedIn(r.pod1.UID, &r.part2Since), holdEnd: true})
-	read := s.await(5*time.Minute, "the update round the plan's slot opens over the pod", func() (bool, string) {
+	read := s.await(5*time.Minute, "the update round that opens while the second implementer's start waits for the pod", func() (bool, string) {
 		round := r.round()
 		return round.Round == "pod:"+r.pod1.UID && round.OpenedAt != nil, fmt.Sprintf("%+v", round)
 	})
@@ -657,7 +657,7 @@ func (r *upgradeRun) upgradePlan(version int) planmodel.Plan {
 	if version == 1 {
 		return planmodel.Plan{ArtifactID: upgradePlanDocument, Version: version, Tasks: []planmodel.Task{a, b}}
 	}
-	b.Steps = []planmodel.Step{{Role: string(claim.RoleImplementer), Key: "followup"}}
+	b.Needs, b.Steps = nil, []planmodel.Step{{Role: string(claim.RoleImplementer), Key: "followup"}}
 	c := planmodel.Task{
 		ID: "c", Text: "automatic upgrade proof: the review of the work of " + r.issue, Needs: []string{"a", "b"},
 		Steps: []planmodel.Step{{Role: string(claim.RoleImplementer)}, {Role: string(claim.RoleReviewer)}},

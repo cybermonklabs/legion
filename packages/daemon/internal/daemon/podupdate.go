@@ -183,8 +183,11 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	}
 	holds := s.reviewRolePods.held(issue, pod)
 	began := waitBegan(s.runtime, issue, pod, group, waiting, drift.plans, holds)
-	if open == "" && !podAwaited(group, pod, began) && !slices.Contains(drift.reasons.Kinds(), runtime.DriftRepository) {
-		delete(s.podOpeningHolds, issue)
+	awaited := !began.IsZero() || len(roundPodWaiters(group, round)) > 0
+	if open == "" && !awaited && !slices.Contains(drift.reasons.Kinds(), runtime.DriftRepository) {
+		if !drift.recordUnread && drift.plans.err() == nil {
+			delete(s.podOpeningHolds, issue)
+		}
 		return nil
 	}
 	if open == "" && !drift.reasons.Breaks() {
@@ -253,12 +256,6 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		s.log.Info(roundOpensLine, "issue", issue, "round", round, "pod", pod, "kinds", drift.reasons.Kinds(), "reasons", terms)
 	}
 	return nil
-}
-
-func podAwaited(group []supervise.Claim, pod string, began time.Time) bool {
-	return !began.IsZero() || slices.ContainsFunc(group, func(c supervise.Claim) bool {
-		return c.Locator == nil && c.AwaitsPod != nil && podOf(c.AwaitsPod) == pod
-	})
 }
 
 const roundOpensLine = "supervise: an update round opens over this issue's pod, which a role waits for or whose repository the issue has left"

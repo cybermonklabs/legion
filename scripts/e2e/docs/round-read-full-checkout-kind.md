@@ -27,8 +27,9 @@ Each step prints `== <step>`, what it read, and `ok <step>` or `FAIL <step>: <wh
 5. `restart-small-budget`: the driver stops the daemon and boots it again with the small setting, on the same held API and worker-stream sockets.
    The implementer keeps its pod, its process generation and its held turn; no adoption, refused adoption or stale pod address is logged (at a commit with no adoption, the first two hold trivially); the snapshot is timed again.
 
-6. `the-plan-names-a-slot-the-pod-lacks`: the driver applies plan version 2, which gives task b the implementer's role under a key of its own, named `implementer-2`, then the reviewer, and the daemon opens a round over the pod whose reasons are one reason alone: the slot `implementer-2` that the pod was built without.
-   Task a carries a tester step after its implementer in both versions, and b's `implementer-2` a reviewer after it, because `main` refuses a version in which no step attests an implementation task's work (a tester or a reviewer after its implementer); `fbb92462` and `00f58e2a` take both versions all the same.
+6. `the-plan-names-a-slot-the-pod-lacks`: the driver applies plan version 2, in which task b needs nothing and has the implementer's role under a key of its own, named `implementer-2`.
+   Its start waits for the pod, so the daemon opens a round over the pod whose reasons are two alone: the slot `implementer-2` that the pod was built without, and the start that waits for it.
+   Task a carries a tester step after its implementer in both versions, and task c, which needs a and b, reviews b's work, because `main` refuses a version in which no step attests an implementation task's work (a tester or a reviewer after its implementer).
    That does not change the slot the round opens over: the tester and the reviewer keep their roles' own names, which the pod was built with.
 
 7. `the-round-reads-the-full-checkout`: the run waits up to the round's bound and 35 minutes for the round's outcome for the pod.

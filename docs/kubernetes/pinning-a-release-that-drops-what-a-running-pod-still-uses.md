@@ -1,10 +1,10 @@
 # Pinning a release that drops what a running pod still uses
 
 A pod is built whole from the image pinned when it was launched, and it keeps that image for its whole life: no launch and no update round replaces a live issue pod for its image alone, however old the pod is, since the image is drift that drains ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
-So a release whose daemon stops serving a route, or stops setting a variable, that the previous image's agents call or read leaves every pod still on the earlier image calling this daemon as the older release, until that pod is next made ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)) or until the floor rises above the contract the pod was made under ([Contract discipline](contract-discipline.md#contract-discipline)).
+So a release whose daemon stops serving a route, or stops setting a variable, that the previous image's agents call or read leaves every pod still on the earlier image calling this daemon as the older release, until that pod is next made ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 LEGION-631 is one: it deletes the `/legion/v1/gh-token` and `/legion/v1/git-credential` routes, which a pod's `legion gh` and `legion credential` from the earlier image still call.
 The daemon's boot log, and every orphan sweep after it, names each pod still on another image, with the image it runs and the configured image (`warnPodDrift` in `internal/runtime/sandbox/sandbox.go`).
-For an issue pod the line says that the pod keeps its image until it is next made, unless the floor rises above it; for the controller's pod it says that the pod's next launch that installs no plugin replaces it.
+For an issue pod the line says that the pod keeps its image until it is next made; for the controller's pod it says that the pod's next launch that installs no plugin replaces it.
 The same log names each pod running as a ServiceAccount other than the one its kind is configured with — `runtime.kubernetes.pod.service_account`, or for the daemon-launched controller's pod `runtime.kubernetes.pod.controller_service_account` where the file names one
 — `sandbox runtime: <sandbox> runs as ServiceAccount <account>, the configured ServiceAccount is
 <account>; its agents hold that identity until the pod ends` for an issue pod, and `until the next launch of its role replaces the pod` for the controller's (`accountDrift`, warned by the same function)
@@ -21,7 +21,9 @@ An unset `service_account` is read as the namespace's `default` on both sides, s
 The boot action is the log line alone: refusing to adopt a drifted pod would stop observing a live pod and trigger nothing.
 
 An issue pod on another image is not replaced for it: the image opens no update round, whatever the pod's age and however many daemon restarts pass, and the pod's roles keep working on that image until the pod is next made, which builds it on the configured image ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
-A release that a pod made by an older daemon can no longer run a role under raises the floor ([Contract discipline](contract-discipline.md#contract-discipline)), and no round opens for that either: before a project takes such a release, move each issue whose pod is below the floor to `backlog` and then to `todo`, which makes a new pod.
+A release that a pod made by an older daemon can no longer run a role under raises the floor ([Contract discipline](contract-discipline.md#contract-discipline)), and no round opens for that either.
+So before a project takes such a release, have the roles of each issue whose pod is below the new floor push their work, and move the issue to `backlog`.
+Move it to `todo` once the project runs the release: a pod records the contract of the daemon that makes it, so a pod that the earlier daemon makes is below the new floor again.
 
 An update round replaces a running issue pod only while a role waits for a new one, after a correction of the issue's repository, or when the project's controller asks ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 The orphan sweep publishes one message to each role the round asks, on that role's own topic, which asks the role to push its work, let its subagents and background jobs finish or stop them, push what they made and answer `ready_for_update`.
@@ -41,7 +43,7 @@ It may also grant it the delete of its own project's Sandboxes, but a Sandbox de
 A role whose plugin predates `ready_for_update` still gets a message asking it to push its work and finish its turn.
 The bound ends the daemon's wait for that role's answer.
 After replacement the role resumes in its own session on the new image.
-A role on Claude Code, whose plugin is its pod image's own and which no install can move, keeps its pod and its plugin until the pod is next made, and where the floor rises above its pod first, that same round carries it with no operator step ([Contract discipline](contract-discipline.md#contract-discipline)).
+A role on Claude Code, whose plugin is its pod image's own and which no install can move, keeps its pod and its plugin until the pod is next made ([Contract discipline](contract-discipline.md#contract-discipline)).
 A needed cache that is not ready, a refused replacement, or an unreadable pod can hold a round past its role wait bound.
 The round can also wait while the daemon is still deciding a claim, no role has a process in the pod, or claims record two pods.
 The daemon reports such a round to the controller once as `update-stalled`.
@@ -115,7 +117,7 @@ A worker loses no turn, because the relaunch of a worker in a turn waits until t
 Only the controller's relaunch can cut a turn, since the daemon does not wait for the controller's turn.
 What the text above keeps is the release that changes what the pod's own `legion` binary speaks (the launcher, the shim, `workspace-init`):
 an install refreshes no binary, so only a new image carries that change, and a running issue pod takes no new image until it is next made, so such a release raises the floor where an older pod's binary can no longer run a role under it ([Contract discipline](contract-discipline.md#contract-discipline))
-— each issue pod below the floor is then replaced by its update round, once every role the round asks has answered, no turn runs and each role's report since its last turn names no running background work, or at the round's bound.
+— and the daemon keeps each issue pod below the floor, so each of those issues goes to `backlog` before the project takes the release and to `todo` after it (above).
 The controller's pod has no round: the relaunch that installs the pair replaces it when it was built on another image, so the new image carries that change to the controller at that relaunch (above).
 
 **Moving from one container per role to one `roles` container (daemon API contract 39).**
@@ -512,7 +514,7 @@ The sweep's send of such a resume again, for a claim its start never reached, wr
 The release's image pins the same Oh My Pi as the release before it, `18.18.6-sami.20261127-055727` (`.omp-pin`, which cybermonklabs/legion#5813 pinned), whose refusal of a prompt sent while the agent is busy carries `code: "session_busy"`, on the refusal and on the prompt's result, as every build from `18.18.6-sami.20261118-035823` on does.
 This release reads a busy agent from that code and never from the refusal's words.
 Such a prompt charges the claim nothing, and its task is sent again when the turn ends.
-A pod still on an image older than `18.18.6-sami.20261118-035823` moves onto this image only at its update round, and until then its Oh My Pi sends that refusal with no code.
+A pod still on an image older than `18.18.6-sami.20261118-035823` moves onto this image only when it is next made, and until then its Oh My Pi sends that refusal with no code.
 The daemon reads it as busy all the same, charging nothing, when its own record holds the claim working or when the agent answers `get_state` that it is streaming.
 While the daemon's record does not hold the claim working, an agent on such an image is still charged in two cases until its pod's update round: it does not answer `get_state` within the RPC bound, or its turn ended between its refusal and the `get_state` ask, as a notice's turn can when the refusal came during its pre-turn work.
 Its refusal is then charged as unrecognised, and its prompt's result as a prompt that ran no turn.
