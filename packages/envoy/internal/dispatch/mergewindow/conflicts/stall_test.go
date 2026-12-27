@@ -282,7 +282,7 @@ func TestACancelledLandingBatchKeepsNoPartialResults(t *testing.T) {
 	last := o.Commit(t, work, main, "add last", map[string]string{"last.txt": "last\n"})
 	protected := o.Commit(t, work, main, "add protected", map[string]string{"protected.txt": "protected\n"})
 	origin := o.ServeStalling(t)
-	holding := origin.HoldOnce(o.Git(t, work, "rev-parse", held+":s.txt"))
+	holding := origin.HoldOnce(o.Git(t, work, "rev-parse", held+":s.txt"), nil)
 	h := conflicts.NewHandler(t.TempDir(), origin.URL, 2)
 	server := httptest.NewServer(h)
 	t.Cleanup(server.Close)

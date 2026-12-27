@@ -102,7 +102,7 @@ func holdReceivingLandingBatch(t *testing.T) *heldLandingBatch {
 	b.other = o.Commit(t, work, main, "add other", map[string]string{"other.txt": "other\n"})
 	b.held = []conflicts.Question{{Head: held, Protected: b.protected}, {Head: last, Protected: b.protected}}
 	b.origin = o.ServeStalling(t)
-	holding := b.origin.HoldOnce(o.Git(t, work, "rev-parse", held+":s.txt"))
+	holding := b.origin.HoldOnce(o.Git(t, work, "rev-parse", held+":s.txt"), nil)
 
 	gitDir := t.TempDir()
 	b.store = filepath.Join(gitDir, "o", "r", "comparison-objects")

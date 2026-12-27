@@ -78,7 +78,7 @@ func newStalledWorker(t *testing.T, newHandler func(gitDir, origin string, paral
 	w.client = conflicts.NewClient(server.URL, server.Client())
 
 	fetchSmallPacks(t, o, w.client, w.bases[0], 2)
-	holding := w.origin.HoldOnce(o.Git(t, work, "rev-parse", w.stalled+":s.txt"))
+	holding := w.origin.HoldOnce(o.Git(t, work, "rev-parse", w.stalled+":s.txt"), nil)
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	w.cancel = cancel
