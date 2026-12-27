@@ -304,7 +304,7 @@ lost and repair them from their source.
 The same answers reach Dispatch's lane and GitHub's: a host session can have a direct get of its own
 key answered on either, and `ENVOY_NOTIFICATIONS`, which captures both lanes, stores the answer. The
 Legion daemon checks no header or message id there yet; that gap stays open until every reader of
-those lanes applies the same rules.
+those lanes applies the same rules (2) to (4).
 
 After those entries, and in `ListenerPermissions`, `ListenerHostPermissions` and
 `WebhookListenerHostPermissions` alone, come the
@@ -473,7 +473,8 @@ its CI-lane publishes alike.
 
 `EdgePermissions(machineID, projects)` is the grant of an edge listener's own NATS user: the
 listener that serves the sessions of an outside person's projects (`ENVOY_EDGE_PROJECTS`), which no
-session and no other listener shares. It is `ListenerPermissions(machineID)` with these changes, its publish deny included: it denies Dispatch's lane, GitHub's lane and the CI lane, since an edge listener publishes none of them. Its
+session and no other listener shares. It is `ListenerPermissions(machineID)` with these changes and
+no other, its publish deny included: it denies Dispatch's lane, GitHub's lane and the CI lane, since an edge listener publishes none of them. Its
 publish list names none of them, so the deny refuses nothing that list admits today; it keeps each
 lane refused if the list grows.
 It holds none of the subjects of the listener state, refusal-history or last-seen buckets

@@ -5,11 +5,12 @@ title: Credentials and scopes
 ## Bearer credentials
 
 Present a DPoP-bound token as `Authorization: DPoP <token>` with its signed `DPoP` proof, as RFC 9449 requires, not as a bearer.
-Include the origin that a client signs in `DISPATCH_SERVER_URL`, `DISPATCH_SERVED_ORIGINS` or `DISPATCH_PROOF_ORIGINS`.
-A client signs the URL that it calls, but one with token files that calls a Kubernetes Service name signs the origin of `DISPATCH_PUBLIC_URL` ([For agents](/legion/dispatch/for-agents/)).
+Include the origin that a client signs in `DISPATCH_SERVER_URL`, `DISPATCH_SERVED_ORIGINS` or `DISPATCH_PROOF_ORIGINS`: a proof that names any other origin is refused.
+A client signs the URL that it calls, but one with token files that calls a Kubernetes Service name signs the origin of `DISPATCH_PUBLIC_URL`, where that is set ([For agents](/legion/dispatch/for-agents/)).
 A socket's repeated credential check cannot replay the upgrade's single-use proof.
 That check spends none of the source address's introspection bucket, so a stranger who empties a shared proxy's bucket cannot close open sockets.
 A session named only in a request body is not proof of its author, so take the session of a broker-token write from the credential.
+Every actor that such a write records carries `proven: true`, while a session that a body names under any other credential carries no `proven`.
 
 Do not copy a sign-in's file unless you intend to give its holder that sign-in's authority.
 On a broker that serves no approve capability, Dispatch refuses a process holding the file each route that creates or approves a credential, since such a credential would outlive the sign-in's revoke.
@@ -32,25 +33,25 @@ The person whose token, sign-in or login it is has to send each of the first thr
 
 - Revoke a personal token with `DELETE /api/v2/me/agent-tokens/{id}`.
 
-- One the broker narrowed from a person's sign-in: the sign-in's revoke (`POST /api/v1/signins/{id}/revoke`).
+- One the broker narrowed from a person's sign-in: the sign-in's revoke (`DELETE /api/v2/me/signins/{id}`).
 
-- One narrowed from a dev box's machine login: that login's revoke (`POST /api/v1/machine-logins/{id}/revoke`), which ends its launcher credential and with it every read token traded from the login's access token (`oauthstore.NarrowedLive`).
+- One narrowed from a dev box's machine login: that login's revoke (`DELETE /api/v2/machine-logins/{id}`), which ends its launcher credential and with it every read token traded from the login's access token (`oauthstore.NarrowedLive`).
 
 - One narrowed from a person's pod, which the roster admits with no entry: delete the pod, which stops its next trade, but a pod that something makes again is admitted too.
   To keep out every pod of a person or of a namespace, change the roster's group or `BROKER_PERSON_ROSTER_GROUPS` ([Operate](/legion/broker/operate/#what-to-run)).
-  A token already issued lives until it expires.
+  A token already issued lives until it expires or `POST /v1/oauth/revoke` ends it.
 
-- A read entry's token, or one narrowed from the identity token of a pod that an exchange entry lists, of a GitHub workflow or of a Google machine, or from a pane session that such a machine registered, which no person's revoke ends: taking its entry out of the broker's settings, which the broker reads when it starts, so a restart refuses its next trade, and waiting for the token to expire.
+- A read entry's token, or one narrowed from the identity token of a pod that an exchange entry lists, of a GitHub workflow or of a Google machine, or from a pane session that such a pod's account or machine registered, which no person's revoke ends: taking its entry out of the broker's settings, which the broker reads when it starts, so a restart refuses its next trade, and waiting for the token to expire.
   For a read entry's token, take its entry out of `BROKER_EXCHANGE_READ_ACCOUNTS`, and out of `BROKER_EXCHANGE_INTROSPECTORS` where that setting binds the account's tokens.
-  For one narrowed from the token of a pod that an exchange entry lists, take that entry out of `BROKER_EXCHANGE_ACCOUNTS` or `BROKER_EXCHANGE_READ_ACCOUNTS`, and out of `BROKER_EXCHANGE_INTROSPECTORS` where that setting binds the account's tokens.
+  For one narrowed from the token of a pod that an exchange entry lists, or from a pane session that its account registered, take that entry out of `BROKER_EXCHANGE_ACCOUNTS` or `BROKER_EXCHANGE_READ_ACCOUNTS`, and out of `BROKER_EXCHANGE_INTROSPECTORS` where that setting binds the account's tokens.
   For either kind, take the account out of `BROKER_RESTRICTED_POD_SERVICES` too where that setting names it: the broker does not start when an account there has no exchange entry with exactly one pod issuer.
   For an entry taken out of `BROKER_EXCHANGE_ACCOUNTS`, take its account's pair out of `BROKER_EXCHANGE_ISSUE_CREATE_PODS` too where that setting names it: the broker does not start when that setting names an account that no `BROKER_EXCHANGE_ACCOUNTS` entry lists (`markIssueCreatePods` in `internal/cipher/identity/kubernetes/settings.go`).
   For one narrowed from a GitHub workflow's, take the workflow's entry out of `BROKER_EXCHANGE_WORKFLOWS`.
   For one narrowed from a Google machine's, or from a pane session of that machine, take the machine's account out of `BROKER_VM_SERVICES`, since the broker mints a token for every account that setting lists, whether or not `BROKER_VM_EXCHANGE_ACCOUNTS` names it.
   Take that account out of `BROKER_VM_EXCHANGE_ACCOUNTS`, `BROKER_VM_EXCHANGE_JOB_ACCOUNTS`, `BROKER_VM_PROJECTS` and `BROKER_VM_INSTANCES` too, wherever they name it, and out of `BROKER_EXCHANGE_INTROSPECTORS` where that setting binds its tokens: the broker does not start when one of them still does so for an account `BROKER_VM_SERVICES` or the exchange entries do not list.
-  Taking the account out also ends, at their next call, the launcher credential of every machine of that account and of every person's sign-in on those boxes; already-issued access tokens stay valid until they expire (at most `BROKER_ACCESS_TOKEN_SECONDS`).
+  Taking the account out also refuses, from their next call until the account is listed again, the launcher credential of every machine of that account and of every person's sign-in on those boxes; already-issued access tokens stay valid until they expire (at most `BROKER_ACCESS_TOKEN_SECONDS`).
   Where it is the last account of its service, and `BROKER_SERVICES` names no other, the broker no longer knows that service: it serves no secret that the service owns, it refuses to everybody each secret whose `requesters` tag names the service, and it does not start while a profile in `BROKER_PROFILES_FILE` lists the service as a requester or `BROKER_RESTRICTED_POD_SERVICES` names it.
-  Where it is the last account `BROKER_VM_SERVICES` lists, take out `BROKER_SIGNIN_DEVICE_AUDIENCE` too, and `BROKER_GOOGLE_OIDC_AUDIENCE` unless a `google:` entry of `BROKER_API_ACCOUNTS`, a `google:` edge listener of `BROKER_NATS_SERVICES` or the actor pilot still needs it, or the broker does not start (`config.Load`).
+  Where it is the last account `BROKER_VM_SERVICES` lists, take out `BROKER_SIGNIN_DEVICE_AUDIENCE` too, and `BROKER_GOOGLE_OIDC_AUDIENCE` unless a `google:` entry of `BROKER_API_ACCOUNTS` or a `google:` edge listener of `BROKER_NATS_SERVICES` still needs it, or the broker does not start (`config.Load`).
   Wait for the issued tokens to expire: removing an identity's exchange entry prevents new trades but does not revoke tokens already issued.
 
 A rate limit GitHub already answered still ends at its own time, whichever undo is taken.
@@ -78,8 +79,10 @@ An agent token is not a substitute, whatever scopes it holds; see the current-si
 
 ## Project scope
 
+A write whose target resolves to no project, or to nothing, is refused.
 The project check gives a missing target and an out-of-list private target one refusal, so the refusal itself does not disclose that private object.
 Check the body's project, parent and dependency targets before resolving an imported issue or running a near-copy check, so a rejected private target neither exposes an existing issue nor leaves a check record.
+The check also comes before a `PATCH` settles the documents of an issue that it closes, so a key that does not exist and a private key get one answer whatever else the body holds.
 Do not treat that as a general existence guarantee: an admitted target can still reach later checks that answer differently from a missing target.
 Use PostgreSQL-compatible UUID handling in project resolvers: PostgreSQL also accepts hyphens after groups of four digits, so a stricter Go parser can miss a row the handler addresses.
 For an ask that the caller cannot see, or a comment's create on an issue that they cannot see, the route runs with the row marked missing rather than answering `404` at the gate: a refusal that the route makes before it reads the row, and the answer that its `Idempotency-Key` keeps, must be the missing row's, or the difference would show that the row exists.

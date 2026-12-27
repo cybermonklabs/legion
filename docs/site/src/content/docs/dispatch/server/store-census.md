@@ -9,12 +9,14 @@ An address past the store's bound is no part of the store on purpose: the census
 A document creation that can reuse a physically removed document's address must append `artifact.created` with the new row's id, because the census tells the two rows apart by that id and not by their times.
 Keep `graphcensus.removableDocument` aligned with physical removal, because that predicate decides when an address can belong to a replacement row.
 The role census must include historical routes: rerouting an issue does not erase the first role's node or page.
-The relation census reads source addresses from the tuple log rather than `graph_nodes`, because a writer can state `moved_to` or `removed_by` without creating its source node.
+For `copied_from`, `moved_to` and `removed_by`, the relation census reads source addresses from the tuple log rather than `graph_nodes`, because a writer can state them without creating their source node.
 Projected node kinds are compared by their current facts, not raw tuple totals: sentinel writes can repeat one fact without changing a read, and a missing relation can hide a link even while its node still exists.
 
 The dangling-citation count excludes citations unrelated to the restore or a recorded move: prose `#b-` links are unvalidated and deleted blocks can remain unresolved on a healthy store.
+Neither `dangling_citations` nor `collisions` refuses the census, and `returning=` is above 0 before the restore by design.
 Do not widen that count and continue to require the moved set to be zero.
 For a project finding, run the cure printed on its line rather than assuming the backfill repairs every class.
+An `orphaned` line prints none: the block-index tick clears it where its issue still stands.
 A `differs` finding needs a person to compare the row and node: a node's project cannot move.
 A row with an empty or whitespace-containing party has no command cure because the store refuses that party.
 

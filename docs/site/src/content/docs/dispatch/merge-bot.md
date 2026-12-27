@@ -123,12 +123,12 @@ the [Envoy infrastructure guide](https://github.com/cybermonklabs/legion/blob/ma
 A candidate needs an affirmative mergeability answer for its current head and base branch, not
 merely the window's readiness from being in the queue. Its current head needs strict success for
 each check main's ruleset requires, at a stacked layer as at any other. In Legion, `ci` covers
-affected builds and small tests at the pull-request head; its pull-request run does not test the combined group.
+affected builds and small tests at the pull-request head; it does not test the combined group.
 While stage, drain or land mode is active, the window uses the same
 head-check list and requires strict success, so neutral and skipped runs do not count. Off
 mode leaves the window's policy unchanged. Both exclude the window's check, by either name,
 `merge-window` or `Legion merge order`, and the bot's own `merge-bot` check: a run of App 5341240,
-which posts success only right before it merges, and a `merge-bot` that no rule pins to an App, which
+which posts it only right before it merges, and a `merge-bot` that no rule pins to an App, which
 that run satisfies. A `merge-bot` that the rules take from another App is a check the bot does
 not post, and it counts as any other required check. For each required check,
 every App named by the rules (`integration_id` in `/rules/branches/{branch}`) must report a passing
@@ -199,7 +199,9 @@ A pull request with no Dispatch issue has no issue acceptance requirement.
 A missing required pass produces `issue_acceptance_not_passed`, separately from
 `issue_results_not_passed` for `before_merge`. A failed plan, step, carry or check read leaves the
 facts unread and the head out. These fixed reasons contain no private step, test or issue detail.
-If a standalone `Dispatch: KEY` line names no issue of the pull request's repository, because no issue has that key or the issue belongs to another repository, the bot leaves only that pull request out.
+The bot and the window use the issue whose external link is the pull request's own URL, else the one that a standalone `Dispatch: KEY` line in its body names.
+An issue mentioned elsewhere does not count.
+If that line names no issue of the pull request's repository, because no issue has that key or the issue belongs to another repository, the bot leaves only that pull request out.
 The verdict is `dispatch_claim_unknown_issue` for both keys.
 Fix the issue key in the pull request body, or, for an issue of another repository, add the pull request's URL as an external link on the Dispatch issue (`dispatch issue-update --issue KEY --external-link URL`).
 A failed attribution read instead leaves the rank unread, because the bot cannot decide whether issue checks apply.
@@ -322,7 +324,8 @@ enabled-bot cutoff, including when that holder's repositories are off.
 
 Each refresh, before its other reads, and each reconcile pass, in the time its repository reads
 leave, reads at most 20 stale current-head candidates: first those never read or tried, then the
-stalest by the later of their last dedicated read and their last repair attempt. C stable stale candidates receive a fresh read within
+stalest by the later of their last dedicated read and their last repair attempt, so omitted aliases
+and a slow repository cannot keep other heads from their turn. C stable stale candidates receive a fresh read within
 `ceil(C / 20)` successful lease passes on the five-minute cadence. A pass has a four-minute deadline.
 The two-second wake gap can finish pending batches sooner. This bound assumes GitHub and database
 availability, a pass whose repository reads leave it time, and no event that fences out the read. Failed, fenced or omitted aliases stay
@@ -406,7 +409,7 @@ The departure's test names the cause. It is one of these:
   (the window judges neither);
 - a new head, with the old and new heads;
 - a unit hold or cooldown;
-- a fresh read that failed (a GitHub error goes to the log, not to the issue);
+- a fresh read that failed (the error goes to the log, not to the issue);
 - the layer below, which left;
 - an excluded head (`left_staging`);
 - for a pull request absent from the window's read, that the read behind the group did not
@@ -994,8 +997,8 @@ It leaves the candidate out in these cases:
 ## Operator checks
 
 `merge-bot-check --help` lists its subcommands. Each subcommand's `--help` describes its
-inputs, evidence and refusal rules. A check's exit statuses are 0 PASS, 1 FAIL, 2 invalid arguments and
-3 UNKNOWN for unreadable or empty evidence. A check's `--from-file` reads recorded JSON and `--record`
+inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid arguments and
+3 UNKNOWN for unreadable or empty evidence. `--from-file` reads recorded JSON and `--record`
 retains the collected evidence, including an unsuccessful check.
 
 - `required-set` checks that ruleset 12331919 requires the pull-request job `ci` from GitHub
@@ -1036,7 +1039,7 @@ retains the collected evidence, including an unsuccessful check.
   `GH_REVIEWER_TOKEN` and `GH_TOKEN`, never from a flag. It also needs GitHub to refuse three negative
   cases on their own stacks: no merge method (or a merge that leaves no merge commit), a lower layer without `merge-bot`, and a top head
   moved after its test, which the pinned `sha` must refuse. `main`'s rules must hold exactly one
-  approving review with a code owner's review; other rules refuse the run
+  approving review with a code owner's review, as ruleset 12331919 does; other rules refuse the run
   before its first write, and so does a CODEOWNERS GitHub applies that gives any of its files a code
   owner, or cannot be read: an App's approval cannot be a code owner's. It also refuses
   before its first write unless `GH_TOKEN` reads `current_user_can_bypass` `never` on each ruleset

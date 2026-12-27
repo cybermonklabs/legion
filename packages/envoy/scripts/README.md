@@ -1155,7 +1155,7 @@ Each package's `<name>_census_test` runs every case with `LASTSEQFAULT_SLICES` n
 The targets run from declared runfiles with `block-network`, without `no-sandbox` or `external`, so Bazel can reuse their results. Loopback-only networking requires a sandbox that enforces `block-network`.
 `ci` runs them on a pull request whose change reaches them through the build graph.
 The cases make a block unreadable by its mode, which root ignores. Slice targets set `LASTSEQFAULT_REQUIRE=1` so they fail if a trial cannot run.
-A trial that reaches its outcome writes `lastseqfault-report.jsonl` in its target's test outputs. Ordinary cacheable runs leave its `head` field empty; CI's invocation records the commit and cache status.
+A trial that reaches its outcome writes `lastseqfault-report.jsonl` in its target's test outputs. Ordinary cacheable runs leave its `head` field empty; the invocation records the commit and cache status.
 To capture report lines for a varying-trial declaration, run the trial with `--nocache_test_results --test_env=LASTSEQFAULT_HEAD=<commit>` at that commit.
 Outside Bazel, run them as a user that is not root, with the report's file and the commit named:
 `LASTSEQFAULT_REPORT=<file> LASTSEQFAULT_HEAD=<commit> packages/envoy/scripts/forced-order.sh -norace -timeout 60m -tests TestLastSeqFault ./internal/lastseqfault/ ./cmd/listener/`.
@@ -2266,7 +2266,7 @@ Without `--repo` or `--archive`, the script refuses a commit that is not an ance
 A full build also refuses a commit older than the release `legion-envoy-v30.11.0`, the oldest build either test
 can run as the earlier side: that release carries migration 0117, from which two builds share one
 database, and migration 20261111210103, after which every project it creates must name a default
-assignee (`internal/dispatch/store/README.md`), serves on a socket handed to it, which
+assignee (the header of `internal/dispatch/store/migrations/20261111210103_projects_default_assignee_not_null.up.sql`), serves on a socket handed to it, which
 the browser harness holds for it, and knows the one dev sign-in cookie key that run gives both of
 its servers.
 `<dir>` must be absent or empty, or already hold a complete build of the same commit in the requested mode, which the script leaves as it is.
@@ -2740,7 +2740,6 @@ inputs, it must exit 1: the removal-header check and deployed metric observation
 The airlock `header-shim` run must also fail its header-versus-gauge and unknown-placeholder
 checks before using the production command.
 
-
 ### What a run does
 
 The scenarios are `scripts/testdata/revocation-probe`, a probe the script builds from this checkout.
@@ -3063,7 +3062,7 @@ fake Dispatch, with the real curl, in about a second; the `test-x86_64` legs run
 These are INFRA-325's own measurements: every changed statement's plan and time (A8), and the
 median wall time of the six write routes the new triggers slow (A9). Both run against the seeded
 measurement database `cmd/dispatch-seed` fills, never against a test database and never against
-production. `DISPATCH_BENCH_DATABASE_URL` is the statement timings' gate: CI leaves it unset, so CI runs no
+production. `DISPATCH_BENCH_DATABASE_URL` is the one gate: CI leaves it unset, so CI runs no
 measurement.
 
 ### The statement timings

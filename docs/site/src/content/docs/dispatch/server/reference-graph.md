@@ -8,7 +8,7 @@ DATABASE_URL=postgres://... envoy-dispatch rebuild-refs
 ```
 
 `rebuild-refs` requires `DISPATCH_SERVER_URL` or `dispatch.serverUrl` in `envoy.json`.
-Supply the server's `DISPATCH_SERVED_ORIGINS` and `DISPATCH_FORMER_ORIGINS` too when rebuilding: an omitted served or former origin makes its links disappear from the graph.
+Supply the server's `DISPATCH_SERVED_ORIGINS` and `DISPATCH_FORMER_ORIGINS` too when rebuilding: an omitted served or former origin makes its links disappear from the graph until a server with the right origins indexes their documents again, and loses when each was first written.
 The command clears each document's block-index version but keeps its block rows, so a read that names a block of a document whose newest version `document_indexed_versions` records must still answer it, not `409 BLOCK_INDEX_OWED`.
 The Plan view answers that `409` until the block-index pass has indexed again the plan of the issue and of each issue below it that the reader sees.
 

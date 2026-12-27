@@ -3,9 +3,13 @@ title: Keyed writes
 ---
 ## Keyed writes
 
+A keyed write takes an optional `Idempotency-Key` header that names the intent behind the write, the same on every retry of it and new for every new one.
+A repeat gets the stored status, headers and body without running the handler again.
+What it answers on each route, and when a kept answer is not replayed, is `IDEMPOTENCY_KEY_HEADER`'s description in [`dispatch-api-constants.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/src/dispatch-api-constants.ts).
+
 The privacy acknowledgement, `PUT /api/v2/projects/{key}/privacy-state/acks/{store}`, runs unkeyed: each retry must check again whether the revision it names is still the project's open privacy preparation, and a stored answer would skip that check.
 A replay of a stored success of a command run's plan review or reversal checks ownership and visibility again and answers `GOING_PLAN_NOT_FOUND` or `GOING_RUN_NOT_FOUND` where a part has become hidden, because the stored answer could show it.
-A replay shows no text of a deleted post: a stored success holds the post when any object in it, at any depth, has the post's id, because even a related-item hit carries a snippet, while a text that only cites the post holds none of it and is still replayed.
+A replay of a stored success shows no text of a deleted post: it holds the post when any object in it, at any depth, has the post's id, because even a related-item hit carries a snippet, while a text that only cites the post holds none of it and is still replayed.
 A `/api/v2` `PUT` that would change nothing is still held to the scopes and authorities of the write, so that it cannot tell a caller without them what the object holds.
 Results-token keys belong to the CI run rather than the person its result entry names, because that person did not send the write.
 
@@ -38,7 +42,7 @@ Keep `Dispatch-Token-Expires` out of a stored answer: a repeat can come from ano
 
 To retry a stored `503 CHECK_STATES_UNSETTLED` verdict during the key's retention window (`IdempotencyKeyTTL`), use a new key: replaying the verdict must not write the handoff after its check states settle.
 
-A document that is no longer a project's owns no receipt, so the maintenance pass's settle of an owed delivery attempt on it fails: the pass logs `level=ERROR msg="dispatch: settle an owed delivery nothing can send"` for the attempt, and the attempt stays pending and is never sent until an operator restores its document or deletes its rows.
+A document that is no longer a project's owns no receipt, so the maintenance pass's settle of an owed delivery attempt on it fails: the pass logs `level=ERROR msg="dispatch: settle an owed delivery nothing can send"` for the attempt, and the attempt stays pending and is never sent until an operator deletes its rows or, within `model.IntentMaxRetryAge` of the write, restores its document.
 
 Do not remove the `Idempotency-Key` echo from a judged answer: the agents' client needs the exact key to settle an uncertain write's success or final refusal.
 

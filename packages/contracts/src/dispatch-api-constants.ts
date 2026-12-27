@@ -134,8 +134,7 @@ export const DISPATCH_TOKEN_SCOPES = [
  * it is working; a person still forces the claim
  * (`force`), which is the escape this grace leaves open.
  *
- * Twenty minutes is four times the listener's default live window
- * (`ENVOY_SESSION_LIVE_WINDOW`, 5m) and
+ * Twenty minutes is four times the listener's live window (`ENVOY_SESSION_LIVE_WINDOW`, 5m) and
  * well inside its gone horizon (`ENVOY_SESSION_GONE_HORIZON`, 1h), so a session that is merely
  * slow keeps its work while a box that really lost one frees it long before the horizon.
  * `scripts/gen-go.ts` emits it as `contracts.IssueClaimUnresponsiveGrace`, so the refusal the
@@ -198,7 +197,8 @@ export const MAX_ISSUE_COMPONENTS = 50;
 /**
  * The most bytes of markdown one document may hold, counted in UTF-8 as the server counts a body:
  * what one upload of a markdown document may send, and what a write may grow a stored document's
- * rendering to. An upload past it is 413 (`CAP_EXCEEDED` on `/api/v1`) with MARKDOWN_DOCUMENT_TOO_LARGE, up to the
+ * rendering to. An upload past it is 413 (`CAP_EXCEEDED` on `/api/v1`) with
+ * MARKDOWN_DOCUMENT_TOO_LARGE, up to the
  * server's 25 MiB file cap; past that cap the server answers `artifact blob exceeds 25 MB` instead.
  * Generated into Go as `contracts.MarkdownDocumentMaxBytes`, which is the server's
  * `pmdoc.MaxDocumentBytes`. `dispatch artifact` and its dry run refuse a text past it, given
@@ -208,7 +208,7 @@ export const MAX_ISSUE_COMPONENTS = 50;
 export const MARKDOWN_DOCUMENT_MAX_BYTES = 1 << 20;
 
 /**
- * What the 413 of an upload whose markdown is past MARKDOWN_DOCUMENT_MAX_BYTES says.
+ * What the `413 CAP_EXCEEDED` of an upload whose markdown is past MARKDOWN_DOCUMENT_MAX_BYTES says.
  * Generated into Go as `contracts.MarkdownDocumentTooLarge`, which the upload route answers, and
  * `dispatch artifact` prints it after `CAP_EXCEEDED: ` for a text past that bound, however it is
  * given, so its own refusal and the server's are one text for an upload within the server's 25 MiB
@@ -468,8 +468,9 @@ export const REFERENCE_TARGETS_MAX = 256;
  * `IDEMPOTENCY_LEASE_MS`) is `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client
  * asks again after. A 5xx, 401, 408 or 429 is not stored, so the next attempt runs the request
  * again - unless the first attempt's write committed before its answer was lost, which a repeat
- * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for. A `POST /api/v1/definitions` keeps its 5xx
- * answer, so a repeat receives that answer or the definition it committed,
+ * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for. A `POST /api/v1/definitions` keeps a 5xx
+ * given once it has begun to record the definition, so a repeat receives that answer or the
+ * definition it committed,
  * without another model call. `503 CHECK_STATES_UNSETTLED` is also stored: a `test` handoff's
  * verdict that its wait ran out, from a release whose `test` handoff waits for its issue's check
  * states. A repeat under that key receives the refusal again and never writes the handoff after a
@@ -671,7 +672,8 @@ export const DELIVERY_DUPLICATE_WINDOW_HOURS = DELIVERY_DUPLICATE_WINDOW_MS / 3_
 /**
  * The cause a delivery attempt records when the listener never answered its send. The listener
  * publishes before it answers, so a send whose answer missed the window may already have reached
- * the recipient — which is what makes re-sending a targeted message in another mode a genuine second delivery, and
+ * the recipient — which is what makes re-sending a targeted message in another mode a genuine
+ * second delivery, and
  * what the dashboard keys that wording on (`POSSIBLY_DELIVERED_CAUSES`). Generated into Go as
  * `contracts.ReceiptTimeoutCause`, so the string the server writes and the string the dashboard
  * recognises are one literal.
@@ -720,7 +722,8 @@ export const STORE_UNCONFIRMED_CAUSE =
 export const KEPT_FORWARD_UNCONFIRMED_CAUSE =
   "The Envoy listener kept this message for the role, and a forward to its holder was not confirmed before the listener dropped it; the message may already have been delivered.";
 
-/** The causes whose send may already have reached the recipient, so that re-sending a targeted message in another
+/** The causes whose send may already have reached the recipient, so that re-sending a targeted
+ * message in another
  * mode delivers it a second time: the one list the dashboard keys that warning on. */
 export const POSSIBLY_DELIVERED_CAUSES: readonly string[] = [
   RECEIPT_TIMEOUT_CAUSE,
@@ -856,7 +859,8 @@ export const DISPATCH_DELEGATION_ONLY_TOKEN = "DELEGATION_ONLY_TOKEN";
 /**
  * The code of the `403` for a request by a read-only token that carries a cut (the broker's
  * `as_of`: the past time the token reads at) to `GET /ws/live`, to `GET /ws/doc/{room}` or to a
- * read that holds no past answer, except `GET /api/v1/whoami`, `GET /api/v2/me`, the `reference-reads` routes and the
+ * read that holds no past answer, except `GET /api/v1/whoami`, `GET /api/v2/me`, the
+ * `reference-reads` routes and the
  * caller-introspection routes. A route that answers `as_of` answers such a token as of its cut,
  * whatever `as_of` the request sends. `GET /api/v1/whoami` and `GET /api/v2/me` name the cut;
  * caller-introspection routes, currently `GET /api/v2/openapi`, answer with no cut. Of the
@@ -972,7 +976,7 @@ export const NO_ROUTE_ROLLING_RELEASE_MESSAGE =
   "The Dispatch process that answered does not offer this action yet, because a new release of " +
   "Dispatch is in progress. Try again in one minute.";
 
-/** Waits `ms` milliseconds, or rejects when `signal` aborts. A client takes one so that a test does not
+/** Waits `ms` milliseconds, or until `signal` aborts. A client takes one so that a test does not
  *  wait. */
 export type Sleep = (ms: number, signal?: AbortSignal | null) => Promise<void>;
 

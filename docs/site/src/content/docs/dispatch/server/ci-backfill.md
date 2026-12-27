@@ -5,12 +5,12 @@ title: CI backfill
 `envoy-dispatch ci-backfill` reads from GitHub the CI of each head whose CI record holds no row or is not whole, and publishes each object it reads on the CI lane, where the [CI intake](/legion/dispatch/server/ci-intake/) applies it.
 It reads the head and the former heads of each open pull request, and the head of each pull request merged in the last 30 days.
 It lists those heads once, when it starts, and skips a head that has become whole by the time it reaches it (`ci-backfill: head whole before read`).
-It writes no table of the record. Between runs only the completion of a full run is kept, which `ci-lane serve` requires.
+It writes no table of the record. Between runs only the completion of a full run that listed heads and ended with `<w>`, `<h>`, `<u>` and `<p>` at 0 is kept, which `ci-lane serve` requires.
 The server never runs it: run it as a Kubernetes Job, as [Starting a run](#starting-a-run) says.
 
 Run it:
 
-- once, after the deploy of the release that brings the CI record's repair step;
+- once, at the deploy of the release that brings the CI record's repair step;
 
 - again in full after an outage of the CI lane, a rollback of the webhook listener, a rollback of the listener's CI copies, or a roll forward after Dispatch's pin moved back past the release that brings the CI-lane intake;
 
@@ -26,7 +26,7 @@ It exits 2 and names the time after which it starts.
 
 ## Starting a run
 
-[`ci-backfill-job.jq`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/ci-backfill-job.jq) writes the Job from the Deployment of Dispatch's app, so the run reaches the database and GitHub as the app does:
+[`ci-backfill-job.jq`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/ci-backfill-job.jq) writes the Job from the Deployment of Dispatch's app, so the run reaches the database, NATS and GitHub as the app does:
 
 - the pod runs as the app's service account, with the app's pod security context;
 
@@ -117,7 +117,7 @@ a fact with no such time counts as before.
   `<v>` counts the heads covered.
 
 - `<h>` counts the open pull requests' current heads still held after the run, those the run did not list among them, such as a head whose pull request reached Dispatch after the run listed its heads:
-  each may read `unread`, with the rule named, until a later full run covers it.
+  each reads `unread`, with the rule named, until a later full run covers it.
   Run the backfill again while `<h>` is not 0, unless only heads with a cut status list (`<p>`) are left.
   Of each context the run publishes its newest status alone, the first status of it the list names, without the creator the list gives: the record keeps none.
   An installation that was refused or stopped is marked so after its allowance, with the number of its heads the run did not read, and the command then exits 1.

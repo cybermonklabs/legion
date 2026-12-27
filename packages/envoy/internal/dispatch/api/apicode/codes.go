@@ -504,6 +504,9 @@ var (
 	PersonPodToken     = both("PERSON_POD_TOKEN", http.StatusForbidden)
 	AsOfTokenNotServed = both(contracts.DispatchAsOfTokenNotServed, http.StatusForbidden)
 
+	// AsOfNotServed refuses an as_of sent to a row that holds no history (asOfGate). A /api/v2 row
+	// whose query the decoder reads refuses as_of as it refuses any key it does not declare
+	// (QueryKeyUnknown).
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest)
 	// CheckStatesUnsettled is a verdict that a release whose test handoff waits for check states
 	// stores; no handler of this build makes it, but a replay of a stored one answers it. It is no
@@ -560,6 +563,8 @@ var (
 
 	AccessListFull = both("ACCESS_LIST_FULL", http.StatusConflict)
 
+	// MachineLoginApprovalInFlight refuses a removal from an access list while an approval of one of
+	// the person's machine logins is being relayed to the secrets broker: try the removal again.
 	MachineLoginApprovalInFlight = both("MACHINE_LOGIN_APPROVAL_IN_FLIGHT", http.StatusConflict)
 
 	AdminRequired = both("ADMIN_REQUIRED", http.StatusForbidden)

@@ -59,7 +59,7 @@ A changed creation time of `dispatch-ci` records a gap because copies could have
 The intake checks for gaps at each bind and after each fetch.
 It compares the stored age of the oldest uncommitted CI message against the stream's maximum age, then advances that stored time to the oldest message still pending, or the server's time when the consumer is quiet.
 A gap is a row of `ci_event_gaps`.
-A row the intake writes stays open until a quiet check finds that the applied position has passed the lost prefix, and closes it; while it is open, each further finding extends it.
+A row the intake writes for a lost prefix stays open until a quiet check finds that the applied position has passed that prefix, and closes it.
 `envoy_dispatch_ci_intake_gap_messages_total` adds 1 for each row, at the first check after the row is written, whoever wrote it:
 the intake, `envoy-dispatch ci-purge`, or an operator.
 A changed consumer creation time or a re-created stream that extends an open row adds 1 again; an oldest-uncommitted finding that extends one adds nothing.

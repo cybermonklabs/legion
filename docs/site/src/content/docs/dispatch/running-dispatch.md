@@ -135,7 +135,8 @@ ends every session of the address before it signs the new account in, and the ho
 ends them should the refreshed sign-in name another account. Through a Cognito pool there is no
 such record: the old holder of a reassigned address keeps the sessions they already have until
 their cookie expires, 30 days after it was issued, unless the pool user is removed from
-`DISPATCH_SIGNIN_GROUP` or disabled.
+`DISPATCH_SIGNIN_GROUP` or disabled. Before that user is let back in, for the new holder, end the
+old holder's sessions: `update user_sessions set generation = generation + 1 where login = '<address>'`.
 
 Moving a deployment from the Cognito pool to a domain needs no session-generation bump: the first
 sign-in under the domain records a subject the address's row did not hold before, which ends
@@ -274,7 +275,7 @@ the **Signed Header JWT Audience** of the load balancer's backend service,
 Who may use Dispatch is the same rule as Google sign-in's: set `DISPATCH_SIGNIN_DOMAIN` to the
 organization's primary Workspace domain, and a person is admitted when the assertion's `hd` is that
 domain and it names a Google account, named by the assertion's `email`, lowercased. The other
-`DISPATCH_SIGNIN_*` settings except `DISPATCH_SIGNIN_WORKSPACE_DOMAINS` are refused: Dispatch runs no sign-in of its own, so `/auth/start`
+`DISPATCH_SIGNIN_*` settings are refused: Dispatch runs no sign-in of its own, so `/auth/start`
 answers `503 SIGNIN_UNCONFIGURED`. Grant IAP access to the people who should reach Dispatch as
 well; Dispatch's own check stands behind IAP's, so a person's request that bypasses IAP, or carries an
 assertion for another backend service, is refused.
@@ -319,7 +320,8 @@ you first change the key in, and while the setting holds two keys, never roll ba
 older than that: such a release reads both keys as one, and signs everyone out. Removing a key
 revokes no refresh token at the issuer: whoever holds a database backup and the old key can still
 use the tokens sealed under it until they expire, so after a key leaks, sign people out at the
-issuer too.
+issuer too, and do step 3 as soon as step 2 has rolled: until then the key's holder can sign a
+cookie for any person.
 
 Separate the keys with one space or one line feed. Every whitespace character separates two keys,
 so a key itself holds none, and two in a row, a CR LF among them, enclose an empty key, which
@@ -449,7 +451,7 @@ A group set in part, a setting its kind does not read, and an http endpoint outs
 
 [Configuration](/legion/dispatch/reference/configuration/) holds the quota, per-call charge and boot-refusal rules for Rewrite, Define and the command bar's card.
 
-The full list of settings is in [Configuration](/legion/dispatch/reference/configuration/), and [Rewrite and Define](/legion/dispatch/server/rewrite-and-define/) says what each part does.
+The full list of settings is in [Configuration](/legion/dispatch/reference/configuration/), and [Rewrite and Define](/legion/dispatch/server/rewrite-and-define/) gives their limits.
 
 ## Command-bar runs
 
@@ -662,7 +664,6 @@ The second kind is a part of its read that a loop gives up:
 - The webhook redelivery sweep: the list of the App webhook's deliveries fails, GitHub refuses a
   redelivery request, or a rate limit stops the sweep.
 - The legacy CI reconcile: a project's default repository without a live App installation (looked for once an hour, so an attempt between two looks can read `succeeded`), an unreadable head or commit-status read, or a rate limit that ends the pass.
-  Its [diagnostics](/legion/dispatch/server/ci-reconcile/) distinguish a failed read from a pass that ran out of time.
 - The CI-results repair, in the delivery reconcile's pass: a listing of a repository's CI-results
   runs fails, a read of one of those runs fails, a listing of the jobs of a run GitHub holds queued
   fails, a project's default repository is one the App is not installed on or whose App installation is suspended (also looked for once an hour), or a rate limit ends the repair, also one already in force when it
@@ -767,7 +768,9 @@ Four more counters count events worth watching.
 `envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that
 replaced a document without naming the version they replace, which Dispatch takes unchecked until
 every client names one, and `envoy_dispatch_file_replacements_unguarded_total` counts the same for
-files and pictures. `envoy_dispatch_result_roles_named_total` counts the result writes whose body
+files and pictures. The document counter starts at zero with the process, so a window that includes
+a restart counts its first replacement; the file counter has no series before its first count.
+`envoy_dispatch_result_roles_named_total` counts the result writes whose body
 named a role, labelled `held`: `yes` where that role is the one Dispatch recorded, `no` where it is
 not. `envoy_dispatch_search_record_failures_total` counts the search records that could not be
 stored; each of those searches still answered. The first two log the artifact and the document or
@@ -988,7 +991,7 @@ The set is each live installation the rate reading last listed or a client minte
 token of within 7 days (none until its first list; a list
 GitHub refuses keeps the installations listed before it), the App (its numeric id, `DISPATCH_APP_ID`;
 a server without it publishes no App message), the merge-group cancel's App
-where `DISPATCH_MERGE_GROUP_CANCELS` is set, and the server's none scope, which holds the calls under no installation and
+where the cancel runs, and the server's none scope, which holds the calls under no installation and
 no App. An installation that leaves the set gets one last message with `leaving` true. The
 messages make no call to GitHub: the windows and calls are the server's own count, from GitHub's
 answers.
@@ -1203,7 +1206,6 @@ What a reader sees while two servers are serving:
   because each edit is checked against the stored document and its issue under the document's lock,
   except an edit to a document whose issue closed more than 2 seconds before (above).
 
-
 - A page of either version keeps loading.
   With `DISPATCH_MIGRATE_STEP=on`, `envoy-dispatch migrate` stores the new version's dashboard files in the database, and the server waits for them before taking traffic.
   With the step off, each server stores its version's files at startup and does not start if it cannot store them.
@@ -1377,7 +1379,7 @@ order by 1, 2;
 ```
 
 The migration creates the table, its index and the function, and locks no existing table.
-The maintenance sweep ([Background loops](/legion/dispatch/server/background-loops/)) installs the triggers: each pass, while they are not all there, it makes one attempt (`store.InstallEmbeddingsWriteCountsTriggers`), one transaction that takes `SHARE ROW EXCLUSIVE` on `embeddings` under a `lock_timeout` of 500 ms, reads `pg_trigger` again under that lock, creates each trigger missing, and records the coverage start as each trigger's comment.
+The maintenance sweep ([`maintenance.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/maintenance.go)) installs the triggers: each pass, while they are not all there, it makes one attempt (`store.InstallEmbeddingsWriteCountsTriggers`), one transaction that takes `SHARE ROW EXCLUSIVE` on `embeddings` under a `lock_timeout` of 500 ms, reads `pg_trigger` again under that lock, creates each trigger missing, and records the coverage start as each trigger's comment.
 That lock holds the table's writes, never its reads, for the catalog writes.
 A vacuum to prevent wraparound, a manual `VACUUM` such as the HNSW freeze's, or an index build on `embeddings` holds a lock Postgres does not cancel for it, and a routine autovacuum holds it too, since Postgres cancels one only after `deadlock_timeout` (1 s by default): the attempt gives up within its 500 ms and the next pass tries again, so such a holder delays the counts and never the boot, where a migration behind it for longer than the runner's three minutes would fail the boot.
 Until the install succeeds, each attempt that waits holds the writes of `embeddings` queued behind its lock request for up to 500 ms, once a minute.
@@ -1447,7 +1449,7 @@ Concurrent migration runners take turns so a migration applies once.
 Each transactional migration waits for each lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/), unless it sets its own `lock_timeout`.
 A shorter bound applies to the lock that Dispatch takes first, before the migration's statements, on a table that an autovacuum could hold; a migration's own `SET LOCAL lock_timeout` does not change it.
 That first lock, SHARE UPDATE EXCLUSIVE, keeps routine autovacuum off the table while the migration waits for its stronger lock, and holds up no plain read or write.
-PostgreSQL cancels a routine autovacuum that holds the table, once its `deadlock_timeout` has passed, but not one that prevents wraparound, so the first lock can time out behind that one.
+Where the first lock's bound (`pgmigrate.FirstLockTimeout`) exceeds `deadlock_timeout`, PostgreSQL cancels a routine autovacuum that holds the table, but not one that prevents wraparound, so the first lock can time out behind that one.
 If a lock holder outlasts the migration's attempts, the run fails and names the migration and what it waited on; let the holder finish and try again.
 A holder that is a prepared transaction goes unnamed, because `pg_stat_activity` lists none.
 The runner cancels a statement whose wait outlasts its bounds.
@@ -1506,7 +1508,8 @@ What the release passes leave, and how each one fails:
 Dispatch records each migration it applies: the name and sha256 of the file the version first
 shipped with, which a later edit of the file names in its first `-- replaces:` line, and the sha256
 of the text it counts as applied: the earliest text the file is or names whose statements are the
-file's. Before applying anything, the migration runner compares each recorded
+file's, so that a release before an edit starts on a database that this one created from empty.
+Before applying anything, the migration runner compares each recorded
 migration with the file of the same version in the release it runs. A migration recorded before
 this check, with no name, takes the identity the release records of the file and is never
 refused, so the first start of the release that brings the check refuses nothing; its applied text
@@ -1547,14 +1550,14 @@ gives the commands.
 Dispatch has no pre-deploy migration census: `envoy-dispatch census` with no flag exits 2. CI
 lints each migration a change adds with Squawk, a maintained PostgreSQL migration linter.
 Dispatch applies each migration but an optional index's build, in `envoy-dispatch migrate` or at a start with the step off,
-under a lock timeout.
+under a lock timeout, with retries.
 Each transactional migration also runs under a five-minute statement timeout, which it can change
 with `SET LOCAL statement_timeout`. A concurrent index build runs with no statement timeout, and a
 migration that declares one for a build is refused; a migration that itself drops an index concurrently runs under its declared bound (`-- pgmigrate:statement-timeout`), or under [`IndexBuildStatementTimeout`](/legion/dispatch/reference/limits/) where it declares none. A migration that exceeds its timeout fails
 that run.
 Dispatch repairs rows it already holds in release passes or leased background jobs.
 
-Migration `20261224031500_role_statement_timeout` gives the server's database role a default `statement_timeout` ([limits](/legion/dispatch/reference/limits/)).
+Migration `20261224031500_role_statement_timeout` gives the server's database role a default `statement_timeout` of 30 seconds.
 The boot that applies it serves on the connections it already holds with no bound until pgx closes them.
 A rollback of the image leaves the default; to undo it, run the migration's `.down.sql` by hand, as that role in that database.
 

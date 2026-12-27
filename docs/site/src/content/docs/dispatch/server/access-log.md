@@ -33,7 +33,7 @@ Join the token line's `grant_id` to `grant` on the broker's `broker: released a 
 
 ## Handler error lines
 
-A line with an `error.types` field may hold only fixed words and names, such as a constraint's, and never the error's message or a Postgres error's detail.
+A line with an `error.types` field may hold only fixed words, names and ids, such as a constraint's, and never the error's message or a Postgres error's detail.
 A line about a document that does not parse or read back must not quote it.
 That text can be private, and a handler that formats an error with `%v` loses the chain that says which refusal it is.
 To find the request of a handler's error line, match its `route`, where it has one, and the time to an access line of the same process; overlapping requests with one route and one status cannot be told apart.

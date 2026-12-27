@@ -2318,7 +2318,7 @@ its hint
 `dispatch search` prints: do not run or reword the search now, and continue without it. An answer that is
 neither a 2xx nor Dispatch's JSON, such as a proxy's page or a redirect, is named by its status. A
 usage error, such as a path outside `/api/v1` or a body with no method, exits 2. Under Claude
-Code and Codex, a JSON answer longer than the output limit is written to a file the output names; a body
+Code, a JSON answer longer than the output limit is written to a file the output names; a body
 printed as it came is written whole.
 
 Under a host it acts as that host's session, as every command does, and refuses a missing

@@ -3,7 +3,7 @@ title: A large test database
 ---
 ## A large test database
 
-Use an empty, disposable database for the seed.
+Use an empty, disposable database for the seed: it writes fixed keys, so a second run would fail halfway.
 Do not start a server to migrate the measurement database: its background loops would write to the corpus.
 For comparisons across commits, migrate with the build being measured and pass `--no-migrate` to the seed.
 Keep the profile and scale the same for before-and-after measurements: the fixed random seed and base time make the generated corpus comparable.
@@ -22,7 +22,7 @@ The seed disables `statement_timeout` on its connections because it loads a data
 
 Complete the server's release passes before timing requests through a server; seeding does not replace server startup.
 The seed finishes the indexing that its writes leave owed, so that a server started on the seeded database does not rewrite those rows and make the two sides of a comparison read different data.
-A serving process still runs the embeddings' `project_key` fill, the text tree fill (unless `DISPATCH_TEXT_TREE_FILL=off`), the references forms index and the coverage counts fill over the seeded rows, so let them finish before timing too.
+A serving process still runs passes over the seeded rows, among them the embeddings' `project_key` fill, the text tree fill (unless `DISPATCH_TEXT_TREE_FILL=off`), the references forms index and the coverage counts fill, so let them finish before timing too.
 Keep the seed's block asks out of issue specs, so that the decisions step finds nothing to restore and `/healthz` answers `decisions_step_owed` 0.
 Do not assume an ask list can read an ask merely because its row exists: an ask also needs an `ask.opened`, `ask.answered`, `ask.resolved` or `ask.edited` event, or the read fails.
 The seed builds `search_term_stats` before measurements so a related-terms measurement does not pay for a first-use full build.
@@ -34,12 +34,12 @@ Read `answerswindow.StartQuery` from the seeded database and bind its answer as 
 
 The seed prints the subjects a measurement binds (`reportSubjects`), such as the largest project and the row whose embedding is the query vector: this run's plan and draw decide them, so a measurement reads them from the report, not from the code.
 
-Record durability and memory settings beside each measurement: `fsync=on`, `synchronous_commit=on`, `full_page_writes=on`, `shared_buffers`, `maintenance_work_mem` and `effective_cache_size`; a small `shared_buffers` can decide a share-of-plan reading on its own.
+Measure with durability on and memory pinned, and record these settings beside each measurement: `fsync=on`, `synchronous_commit=on`, `full_page_writes=on`, `shared_buffers`, `maintenance_work_mem` and `effective_cache_size`; a small `shared_buffers` can decide a share-of-plan reading on its own.
 With asynchronous commits, the closing vacuum can run before commit WAL is flushed and leave pages without all-visible bits, which changes index-only-scan costs.
 
 **What the seeded documents do not carry.**
 A seeded document has version rows without ygo state, so `GET /api/v1/issues/{key}/artifacts/{slug}/text` answers an empty markdown and no token for it.
-For read or write measurements of a document, create one through the API and overwrite it; the version-insert triggers do not depend on who wrote earlier versions.
+For write measurements of a document, create one through the API and overwrite it; the version-insert triggers do not depend on who wrote earlier versions.
 
 ### Expert press corpus
 
@@ -61,7 +61,7 @@ DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
 go test -count=1 -run '^TestExpertPressStatementCounts$' ./packages/envoy/internal/dispatch/api
 ```
 
-Check the response bodies of the same requests against the bytes the server answered at the head the baseline names for each:
+Check the response bodies of the same requests, except the four Inbox reads, against the bytes the server answered at the head the baseline names for each:
 
 ```sh
 DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \

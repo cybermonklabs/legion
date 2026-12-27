@@ -945,7 +945,7 @@ const NoRouteRollingReleaseMessage = "The Dispatch process that answered does no
 // CheckStatesUnsettled is the code of the 503 a test handoff answers, in a release whose test
 // handoff waits for its issue's check states, when the check states its issue's results changed
 // are not all published within its wait: nothing is recorded. The keyed layer stores it under the
-// request's Idempotency-Key, so a repeat while the key is kept is answered it again and never writes the
+// request's Idempotency-Key, so a repeat under that key is answered it again and never writes the
 // handoff after a later settle. Generated from CHECK_STATES_UNSETTLED in packages/contracts so the
 // server's code and the clients' reading of it cannot drift apart.
 const CheckStatesUnsettled = "CHECK_STATES_UNSETTLED"
@@ -963,10 +963,11 @@ const IdempotencyLease = 60000 * time.Millisecond
 const IdempotencyRunLimit = 600000 * time.Millisecond
 
 // DispatchAsOfNotServed is the code of the 400 for an as_of that a route cannot answer. A route
-// that holds no history answers only the present, and it refuses every as_of with this code. A
-// route that answers as_of refuses with this code a filter parameter that it cannot evaluate at
-// that time. The message names that parameter. Generated from DISPATCH_AS_OF_NOT_SERVED in
-// packages/contracts so the server's refusal and every client's reading of it cannot drift apart.
+// that holds no history answers only the present, and it refuses every as_of with this code, or
+// with QUERY_KEY_UNKNOWN on /api/v2 where it decodes its query. A route that answers as_of refuses
+// with this code a filter parameter that it cannot evaluate at that time. The message names that
+// parameter. Generated from DISPATCH_AS_OF_NOT_SERVED in packages/contracts so the server's
+// refusal and every client's reading of it cannot drift apart.
 const DispatchAsOfNotServed = "AS_OF_NOT_SERVED"
 
 // DispatchInvalidAsOf is the code of the 400 for an as_of that Dispatch cannot read: a value that

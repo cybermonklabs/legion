@@ -168,7 +168,7 @@ func envelopeHeadState(payload map[string]string) (state string, stated bool) {
 }
 
 // ErrHeadNotStored marks a failure that left a pull request's head row unwritten and that
-// making the same attempt again may get past, as against a failed commit read of GitHub:
+// making the same attempt again may get past, as against a failure to attribute one:
 // the reconcile's head pass reads stored rows alone (ListStalePullRequestHeads), so it never makes a
 // missing row, and a row the write did not reach keeps the head of the write before it until the pull
 // request's next event, the read-through of a recorded result or the merge window's reconcile writes it. The `pull_request` envelope's handler tests for it and hands the

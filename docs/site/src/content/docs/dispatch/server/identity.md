@@ -10,19 +10,20 @@ Register the callback of each served origin with the sign-in client.
 An issuer's authorization code is single-use.
 
 The issuer's `token_endpoint_auth_methods_supported` describes its endpoint, not the method registered for an individual client.
-A client registered for `client_secret_post` alone cannot use Dispatch with an issuer that advertises `client_secret_basic`, because Dispatch selects Basic from that list.
+A client registered for `client_secret_post` alone cannot use Dispatch with an issuer that advertises `client_secret_basic` and holds a client to its registered method, because Dispatch selects Basic from that list: its sign-ins fail with `invalid_client`, and its refreshes answer `503 SIGNIN_UNAVAILABLE`.
 An issuer that lists neither method is asked by Basic and, where it refuses, by form, until one of them has worked in the process, so its slow refusal can pass a refresh's time limit and leave the person signed in.
 A Cognito app client with a secret accepts both methods; Google's discovery document names both, and a 2026-11-21 probe of Google's installed-app client accepted both (no web client was probed).
 
 Through a Cognito pool, remove the pool user for a reassigned address from `DISPATCH_SIGNIN_GROUP` or disable it: group mode ends no session because the account subject changed, so reassignment alone does not end the old holder's cookies.
+The address's new holder is the same pool user, so before you let that user back in, end the old holder's sessions: `update user_sessions set generation = generation + 1 where login = '<address>'`.
 
 A refresh token stored in plain text can be redeemed with a copy of the row and the app client's secret; deleting the row does not revoke that copy.
 
 Of the errors that a refresh can answer, only `invalid_grant` with status `400` or `401` ends the person's sessions, because an issuer gives it for a refresh token that expired, was revoked or was issued to another client ([RFC 6749, section 5.2](https://www.rfc-editor.org/rfc/rfc6749#section-5.2)); any other failure can be an outage of the issuer.
-A refresh whose claims no longer name an admitted member ends them too.
+A refresh whose claims name another email, or no longer an admitted member, ends them too.
 Signing out of Dispatch ends only Dispatch's session, not the issuer's.
 Retirement protects backups only for tokens it actually revokes.
-A token removed from `people` by a logout, or by a sign-in whose revocation failed or ran on an earlier release, remains redeemable at the issuer until it expires or is revoked there.
+A token removed from `people` by a logout, or by a sign-in that did not revoke it (a sign-in revokes only a token stored in plain text), remains redeemable at the issuer until it expires or is revoked there.
 If a sign-in logs that it replaced a refresh token the pool did not revoke, sign that person out at the issuer; the retirement pass cannot find the replaced token.
 
 Rotate `DISPATCH_SIGNING_KEY` in three steps, rolling each to every process before the next:
@@ -31,7 +32,7 @@ This overlap lets a process accept cookies from peers still on the preceding ste
 Do not first rotate in the release that introduces key sets, or roll back to a release that reads the set as one key while several keys are configured: that signs people out.
 A sealed `v1:` refresh token names no key, so its format stays byte for byte what earlier releases read and write.
 Removing a signing key revokes no refresh token at the issuer.
-After a key leak, sign each person out at the issuer: a holder of a backup, the old key and the app client's secret can still redeem the tokens until they expire or the issuer revokes them.
+After a key leak, do step (c) as soon as (b) has rolled, because until then the key's holder can sign a session cookie for any person, and sign each person out at the issuer: a holder of a backup, the old key and the app client's secret can still redeem the tokens until they expire or the issuer revokes them.
 
 With IAP, use its signed assertion rather than its unsigned identity headers: a caller that bypasses IAP can supply the unsigned headers itself.
 An IAP assertion carries no `email_verified`; Google directs apps to take its `email` as the person.

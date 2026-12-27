@@ -560,6 +560,8 @@ The `github_api_rate_limit_*` metrics come from real upstream replies to the dae
 GitHub traffic, including boot requests. Each reported reset keeps its highest observed
 utilization with the used, limit, and remaining values from the same reply. An absent series
 means no measurement for that installation and resource, not zero use or zero refusals.
+A `window_slot` is local to its process, so join two processes by the reset value, never by a slot;
+a `window_overflow` of 1 makes the observed peak a lower bound.
 Scraping sends no GitHub requests and does not change the periodic reading above. It does not
 measure the short-lived `legion gh` child or a separate proxy's upstream calls.
 

@@ -7,9 +7,9 @@ The App whose webhooks the listener receives needs Merge queues read and the `me
 It also needs the `workflow_run` event: GitHub names no pull request for a run on a queue branch, so no pull-request event tells Dispatch of it.
 The worker lists runs from GitHub only where no recorded run of the new group reads back from GitHub or, for a removed group, no run of the removed head is recorded, so another run whose deliveries were lost can be left running.
 
-In the log lines, "CI's own act" means that no cancel follows.
-Dispatch stops acting on that event unless GitHub's delivery is repeated, and no workflow of the Legion repository cancels a merge-group run.
-A run that was not cancelled yet goes on to its end unless another event's pass or the repository's own workflow cancels it.
+In the log lines, "CI's own act" means that no cancel follows, once the event's outcome line says `handed_off`.
+Dispatch stops acting on that event, and no workflow of the Legion repository cancels a merge-group run.
+A run that was not cancelled yet goes on to its end unless another event's pass, the repository's own workflow or a person cancels it.
 
 GitHub answers a force-cancel of a run that has ended with 409, which counts as accepted.
 A page of a hundred runs passes the client's 1 MiB answer limit, so `runsPageSize` is small.
@@ -27,9 +27,9 @@ The hourly projections of `TestCancelCallBudgetBoundaries` multiply 170 new grou
 That is ten times the busiest hour of one measured day: 17 groups at 2026-12-04T02:00Z, of 149 runs from 2026-12-03T17:00Z to 2026-12-04T17:00Z.
 The costliest cases of the shared table project to 3,400 requests an hour, below the deployment's threshold of 12,000, 80% of the cancel App's installation limit of 15,000 (its `x-ratelimit-limit` on 2026-12-06).
 The costliest boundary cases project to 26,860, above that limit.
-The `checks_requested` part rests on 1,004 queued runs and no recorded delivery in each group, and the `destroyed` part on two failed tries of every read.
+The `checks_requested` part rests on 1,004 queued runs, more than the 1,000 results that GitHub gives for one listing, and no recorded delivery in each group, and the `destroyed` part on two failed tries of every read.
 These are arithmetic on counted maxima, not observed totals: every other caller of that installation spends the same budget, and a group can be destroyed in a later hour than it was created.
-They are no upper bound either: each boundary case was counted alone, and an event that meets two of them costs more.
+They are no upper bound either: each boundary case was counted alone, and an event that meets two of them can cost more.
 
 To turn the cancel on:
 
@@ -38,6 +38,7 @@ To turn the cancel on:
 2. Set the three `DISPATCH_CANCEL_APP_*` settings and `DISPATCH_MERGE_GROUP_CANCELS`.
 
 3. Read `dispatch: merge group cancel on` at each process's boot, then a `recorded` intake line and an outcome line for each event.
+   While a release rolls, an event that a process of the earlier build takes is not recorded, and its group's runs are left to CI.
 
 A force-cancel ends the tests a run is running and skips the steps that would keep their results, so those results are lost.
 

@@ -217,7 +217,7 @@ So before the first serve in a deployment, and before any release that deletes t
    Count Dispatch's GitHub requests by object, for the caller `ci_repair` alone, so the legacy loops' reads stay out of the count.
    It passes when the CI intake records the gap, each missed object's state in the record matches GitHub's, each missed object is read exactly once, an object whose copy Dispatch had read before the outage is read not at all, and the count holds after a restart of Dispatch and its next repair pass.
    The gap also leaves each commit status stored before it reading `status_before_lane_gap`, where its head is an open pull request's or has a `merge_group` run first stored in the last 30 days.
-   Such a head reads whole again once each of those statuses is delivered or read again: `ci-backfill --statuses-only` reads them, under `ci_backfill`, not `ci_repair`.
+   Such a head reads whole again once each of those statuses is delivered or read again: `ci-backfill --statuses-only` reads those of open pull requests, under `ci_backfill`, not `ci_repair`, and no backfill reads a merge group's.
 
 ## An outage nobody planned
 

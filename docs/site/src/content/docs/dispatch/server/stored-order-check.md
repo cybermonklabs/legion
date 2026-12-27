@@ -5,9 +5,9 @@ title: Stored-order check
 
 Run `envoy-dispatch stored-order [--artifact <uuid>]... [--since <RFC 3339 time>]` to check stored document history.
 An `awaiting` row is not a mismatch: stored history cannot distinguish an edit whose predecessor has not arrived from one whose dependency was never stored.
-A dependency that the room held and the store lost also leaves every later version rendering text that the fold lacks.
+A dependency that the room held and the store lost also leaves each later version that still holds it rendering text that the fold lacks.
 The room stores an out-of-order edit before its dependency arrives so a restart cannot lose it, and the commit that integrates the edit stores it again.
-A version saved before a change of the Markdown renderer keeps its older spelling, which is no mismatch.
+A version saved before a change of the Markdown renderer keeps its older spelling, which is no mismatch where its markdown, rendered again by this build, gives the fold's render.
 To check one build, pass its test window's start as `--since` so earlier history is not attributed to that build.
 Read `versions_compacted` before treating a clean result as coverage of the whole window: compaction can remove the updates that a version needs.
 

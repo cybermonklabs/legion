@@ -7,9 +7,9 @@ Two builds can serve one Postgres and one NATS during a rolling update, so a bro
 A roll needs shared signing keys and compatible builds, and the same embedder settings on every server unless it is the roll that changes them ([Running more than one copy](/legion/dispatch/running-dispatch/#running-more-than-one-copy)).
 
 **Every process's `DISPATCH_SIGNING_KEY` holds the key that the others sign with.**
+A process refuses to start while a live process's keys do not share its own both ways.
 A session cookie, or the sign-in's state cookie, minted by one process is presented to whichever process the next request reaches.
-Each refresh token that Dispatch stores is sealed under a key derived from the signing key that was current then, and any process whose `DISPATCH_SIGNING_KEY` still holds that key opens it.
-A token that an earlier release stored in plain text needs no key until the boot repair `retire-plain-refresh-tokens` has the sign-in pool revoke it.
+Each refresh token that this release stores is sealed under a key derived from the signing key that was current then, and any process whose `DISPATCH_SIGNING_KEY` still holds that key opens it.
 Keep `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` consistent across processes, because the sign-in exchange must use the callback URL with which sign-in began.
 
 **A release keeps the previous build working on the surfaces in [Two builds at once](#two-builds-at-once), except where that section names a case that needs the earlier build stopped.**
@@ -21,13 +21,14 @@ A priority change of an existing issue must take the dependency lock as well as 
 
 **A rollout that adds a project to `DISPATCH_PARENT_STATUS_RULE_PROJECTS` leaves a window until the last process of the previous configuration stops.**
 An older build, or any build that does not list the project, can still accept writes that break the rule there after the new process repairs its trees.
-The next `envoy-dispatch migrate` run or step-off start repairs them; a step-on server repairs them once, after readiness opens, and leaves a later one to the next start or `migrate` run ([The parent status repair](#parent-status-repair)).
+The next `envoy-dispatch migrate` run or step-off start repairs them; a step-on server repairs them once, after readiness opens ([The parent status repair](#parent-status-repair)).
 
-A model or thinking switch is the live view's one-line `/model <value>` or `/effort <value>` message, with no white space in the value.
+A model or thinking switch is the live view's one-line `/model <value>` or `/effort <value>` message.
 It must be a person's own Send or Aside, not one an agent wrote for them, on no issue and no broadcast's copy.
 Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messages.go`, enforced in `api/relay_message_intent.go`), because queuing it would change a stopped session's model at an unknown later time.
 
-- An outbox publish can repeat if its holder dies after NATS acknowledges it but before Postgres records it.
+- One process publishes the events outbox at a time, and another takes over once its hold lapses.
+  An outbox publish can repeat if its holder dies after NATS acknowledges it but before Postgres records it.
   JetStream's message-id deduplication lasts only `DeliveryDuplicateWindow`; it is not an exactly-once guarantee across crashes or ledger loss.
   A role claim's drain can run before an outbox keep reaches the lane; an edge claim starts no drain, so the copy can wait for a later handover while the holder receives newer events.
   The outbox's handover uses the drain's message id so JetStream can collapse their competing forwards.
@@ -35,6 +36,8 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
   An owner's topic send must precede its later session sends, because a session following both subjects receives them in stream order.
   A stalled topic send therefore delays that owner's session copies too, and an owner with an unanswered send is left out of every other batch.
   Concurrent batches let unrelated owners proceed while a role forward waits for acknowledgement.
+  While every Dispatch process has lost NATS, a message's create and a Retry answer `pending`; nothing is lost, and the intents go out once a process reconnects, within `model.IntentMaxRetryAge`, which must stay shorter than the stream's duplicate window.
+  The log line that ends a publisher's turn carries `stopped` and `stopped_by`, which bound the moment that it stopped; the one that begins a turn (`took the publisher hold`) carries `started`, read before it published.
   Keep batch statements off the connection reserved for hold renewal, because a long statement must not make a live publisher lose its hold.
 
 - GitHub budgets the App and each installation, not each Dispatch process, so the shared holds in `github_rate_limits` must apply across the fleet.
@@ -49,7 +52,8 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
 
 - The keyword fill stays on one holder because it pauses for slow answer reads on that holder's own process; taking a lease per batch would let it escape that pressure by moving to another process.
 
-- <a id="parent-status-repair"></a>A read or reopen that fails in the parent status repair ends the migrate run or the step-off boot with exit 1 and writes no new receipt: a failed migrate run stops the rollout (on Kubernetes, the migrate Job's failure stops the Deployment's update), and a failed step-off boot keeps that process from serving.
+- <a id="parent-status-repair"></a>The parent status repair reopens each closed issue of a listed project with an open descendant, and changes no links.
+  A read or reopen that fails in the parent status repair ends the migrate run or the step-off boot with exit 1 and writes no new receipt: a failed migrate run stops the rollout (on Kubernetes, the migrate Job's failure stops the Deployment's update), and a failed step-off boot keeps that process from serving.
   Fix the failure and run it again.
   To restore serving with the rule disabled for the affected project, remove its key from `DISPATCH_PARENT_STATUS_RULE_PROJECTS` and run it again.
   If the open descendant of an issue that the repair could not reopen should be closed, or no longer belongs below that issue, close it or change its parent before retrying the repair.
@@ -57,21 +61,23 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
 - Use `server_build_announcements` rather than a retained bus message to establish an announced build's event support, because the bus message can expire.
   No step or plan record names the build that wrote it, so a reader can place the window of a build only by its `announced_at`.
   That time does not identify every writer: a process with an expired heartbeat can still serve, and a build can write during a roll before the registry agrees on its announcement.
+  A roll that is stopped before every process serves the build is never announced, so no row shows the writes that its processes made.
   With `DISPATCH_MIGRATE_STEP=on`, start the announcer only after readiness opens, because its agreeing pass can change `project_rank_orders`.
 
-- If NATS confirms at the start's own read that `ENVOY_NOTIFICATIONS` is missing, Dispatch logs the stream's name and exits `1` before binding a port; where NATS answers only later, Dispatch serves and logs the missing stream.
+- If NATS confirms at the start's own read that `ENVOY_NOTIFICATIONS` is missing, Dispatch logs the stream's name and exits `1` before binding a port.
   Provision the stream before starting Dispatch, normally by starting a shared listener on that bus.
+  The metric `envoy_dispatch_nats_stream_missing` is `1` when it is missing and `0` when present, with no sample while that is unknown and no metric family when NATS is disabled.
 
 Document rooms use Postgres, not NATS, so a bus outage alone does not stop room sync.
 Yjs updates commute, so admitted appends from different processes can converge through stored history without a message-bus relay.
-Unless the stored history holds a parked update or a guarded gap, a browser's edit from a room behind a compaction is still accepted, because the fold keeps every item the edit builds on.
+A browser's edit from a room behind a compaction is usually still accepted, because the fold keeps every item the edit builds on.
 Room sync takes membership from the named listener connections, not `server_processes`: a registered process can be draining or reconnecting and unable to hear, which would make queries wait out `roomQueryWait`.
 The awareness relay observes each room directly because ygo's outbound lane keeps only its latest awareness blob, which can replace another client's change before it crosses processes.
 Each process needs its own live-view notifications and recomputation because it serves its own browser connections; sharing that work would require a cross-process cache.
 Store each build's dashboard assets in Postgres so a process of another build can serve the content-hashed chunks an open tab requests during a roll or rollback.
-The test hooks that disconnect or rotate sockets, quiesce documents or publish a frame fan out across processes, because the request can reach a different process from the sockets or rooms it must affect; every other hook acts on the process that answers.
+Some test-hook calls fan out across processes because the request can reach a different process from the sockets or documents they must affect.
 Split large test-hook calls across notifications because PostgreSQL's `NOTIFY` payload must be shorter than 8000 bytes.
-Use a document socket upgrade's `X-Dispatch-Process` header to check which process a load-balanced connection reached; it holds the host name, so two processes of one host read the same.
+Use a document socket upgrade's `X-Dispatch-Process` header to check which host a load-balanced connection reached.
 
 `maxAwarenessClientsPerSocket` leaves room for echoes because Hocuspocus sends every client touched by an awareness update, including other readers whose presence the tab just received.
 Discarding an echo loses no new presence state, while bounding the clients a socket introduces prevents an unbounded cursor and notification fan-out.
@@ -127,7 +133,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   The caller must require an explicit acknowledgement of that member before reporting success, even when the requested change is a no-op.
   Deploy Dispatch before the daemon when introducing attestation block identities, and enable the verification check only after both sides and the gated plans use them ([attestation rollback procedure](https://github.com/cybermonklabs/legion/blob/main/docs/rollbacks/20261222161400_attestation_block_identity.md)).
   Keep a retired request member declared and refuse it by name, so an older caller is not silently served without it.
-  The status change's `include_parent` is one exception: it stays declared, and no route moves a parent for it.
+  The status change's `include_parent` is one exception: it stays declared, and no route moves a parent for it, so a request from an older client still applies its other fields.
   A Rewrite must refuse undeclared instructions rather than apply the person's request without them; extending either Rewrite request therefore needs a new route.
 
 - **Routes.**
@@ -139,6 +145,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **Socket frames.**
   A subscribe frame's `resume` must refuse members it does not understand rather than ignore them, because dropping part of a resume token can restart a view at another point.
+  An older build answers a new frame type or view kind `INVALID_FRAME`, and the page reconnects until it reaches a process that serves it.
 
 - **Response members.**
   A new response member must be optional to older readers, and a newer reader must tolerate its absence from an older server, so either server can answer during a roll.
@@ -166,6 +173,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 - The document socket's creation bound keeps a newer page read-only after a rollback where the page can create an element that no live process creates.
   In production, a revoked socket attempts a `4412` (`DOC_ADMISSION_REVOKED`) close, waiting at most one second for the frame in flight; if the close frame cannot be written in that time, the peer receives none and reports `1006`.
   The provider reconnects on either code and syncs again, so that second bounds the close-frame attempt, not how long a slow peer takes to receive queued bytes or finish syncing.
+  The socket then waits for ygo's five-second closing handshake, unless EOF, a transport error or a server shutdown ends the read first.
 
 - **Stored documents: the test of a revoked slow page.**
   Measure the revoke on the server, not by the time a stalled peer finishes draining its TCP receive window: the latter depends on the host's TCP pacing, a few kilobytes for each zero-window probe and about 200 ms between probes on a loaded runner.
@@ -177,16 +185,17 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   A two-build test of already deployed encodings does not prove that upgrade safe.
 
 - Once any build has written a version as a delta row, the lowest build a rollback can go to is the first release that carries migration `20261222010750_server_processes_version_forms`: a build before it reads a delta row as a file version, since a row with no `markdown` is a file version to it.
-  Keep compatibility registrations, including version forms and rank lock order, in separate tables without foreign keys to `server_processes`, because adding such a key would take `SHARE ROW EXCLUSIVE` on the registry and wait for heartbeats.
+  Read version text only through `internal/dispatch/versions`: a delta row holds no `markdown`.
+  Keep compatibility registrations, including version forms and rank lock order, in separate tables without foreign keys to `server_processes`, because a new column or such a key would lock the registry and wait for heartbeats.
   Keep version-form metadata separate from `artifact_versions` to avoid an `ALTER TABLE` lock that queues behind older readers; a foreign key would also lock that existing table.
 
 - **NATS.**
   Retire a stream subject only after no deployed build needs it; reconciliation cannot decide when callers are gone, so it keeps a deployed subject that its own list lacks unless the subject captures role lanes or overlaps one of its own.
   A durable configuration change needs a new `consumerConfigGeneration`, so an older intake preserves the newer deployed configuration instead of reverting it during a takeover.
-  The Legion state intake's durable carries no generation, so there an older intake that takes over writes its own configuration back.
+  The Legion state intake's durable carries no generation, so there an older intake does revert it.
   A takeover must use a fresh deliver subject, even when keeping the durable, because the old NATS client's reconnect can resubscribe to its former subject.
   An intake's nominal takeover window is not a bound on a PostgreSQL stall, because takeover must execute database statements.
-  Keep `IntakeWriteDeadline`: nats.go writes while holding the connection mutex that `Client.Close` needs, so under nats.go's own longer bound a write to a frozen link can outlast the shutdown.
+  Keep `IntakeWriteDeadline`: nats.go writes while holding the connection mutex that `Client.Close` needs, so a write to a frozen link can hang shutdown.
   Reset a connection that carries an unconfirmed hand-back whenever it closes, at a shutdown and at a reconnect as well as when its hold is lost: an ordinary close can still send kernel-buffered bytes to the next holder's durable, which would hand the message out twice.
 
 - **Messages.**
@@ -204,7 +213,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 - Before a rollback to a build that predates migration `20261202072449_search_text_versions_spec`, first start a process of the target build, whose registration at 0 holds the keyword fill's narrowing pass, or stop every process.
   Then run `envoy-dispatch keyword-versions-restore`, which writes every narrowed version whole again and deletes every mark, and roll back only once it reports none left: exit 0 and `failed=0`.
   Starting the target process or stopping the fleet first prevents a serving newer fill from narrowing the restored rows again.
-  Keep the target process up until the last newer process has stopped, because a clean stop deletes its registration.
+  Keep the target process up until the last newer process has stopped.
 
 - **Owner locks.**
   Both builds must take the same owner lock before reading an issue, document or project for a write, so each decides from the other's committed changes.
@@ -217,10 +226,11 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **Retiring the owner lock gate.**
   Registration refusal cannot stop a protocol-0 process already serving with a failed heartbeat, so the rollback floor remains required.
-  Stop the processes that migration `20261221082654_owner_lock_gate_retired` names and boot again after its latest reported window ends; the stop itself can move that window by up to about an hour, and the boot is then refused with the new one.
+  Stop the processes that migration `20261221082654_owner_lock_gate_retired` names and boot again, or with the migrate step on run `envoy-dispatch migrate` again, after its window ends, up to about an hour past the one last reported.
   The guard includes a window after a publish with no recorded departure because an older build can begin owner writes before registering.
-  Its registry window is the time before a silent process can be pruned plus the hour in which a departed build still counts, so that no gap opens between the two while a live process prunes.
-  A passing guard is not proof that an old process ended: it can miss a process cut off past its registry and mark windows, a slow boot after its publish window, or a process with no retained dashboard row.
+  A protocol-0 image does not: its dashboard publish comes before such writes and stops it.
+  Its registry window is the time before a silent process can be pruned plus the hour in which a departed build still counts, so that no gap opens between the two.
+  A passing guard is not proof that an old process ended: it can miss a process cut off for more than about 70 minutes, a slow boot after its publish window, or a process with no retained dashboard row.
   Keep `owner_lock_fleet`, `owner_lock_fleet_read` and `owner_lock_legacy_mark` until a release after the gate-retirement release, because an earlier `owner_lock` call already in flight can resume after the migration and still need them.
 
 - While a build registered at `legion_state_intake` 0 counts in the fleet, the Legion state intake takes no starting point, because a build of that kind still samples daemons and can write over the events applied after a starting snapshot.

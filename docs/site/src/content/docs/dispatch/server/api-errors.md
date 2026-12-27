@@ -17,7 +17,7 @@ After a comment-body `PRECONDITION_FAILED`, read `GET /api/v2/comments/{id}/body
 
 ## Document repair
 
-For `DOC_NEWER_CONTENT`, retry in one minute; replacing or rebuilding the document would lose an element a newer build may have written.
+For `DOC_NEWER_CONTENT`, retry in one minute, a keyed write under a new key; replacing or rebuilding the document would lose an element a newer build may have written.
 Retry `DOC_SERVICE_UNAVAILABLE` instead of rebuilding: an unavailable room or store does not establish that the stored history needs repair.
 Rebuilding a `DOCUMENT_UNLOADABLE` document from its latest saved version discards every later edit; a person decides whether to rebuild.
 A `409 DOC_SCHEMA` repair uploads Markdown under the same document name and discards everything that Markdown omits, so a person decides whether to replace it.

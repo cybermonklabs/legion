@@ -53,7 +53,7 @@ See [CI intake](/legion/dispatch/server/ci-intake/) for records built from event
   A listing of those jobs that fails otherwise logs `dispatch: CI-results repair did not list the jobs of a CI-results run GitHub holds queued; the next pass lists them again`, and the run holds the listing until a later pass lists its jobs.
   A younger queued run, one GitHub lists a job of, and one in any other status that has not completed hold the listing.
 
-- The watermark is never before 7 days ago (`delivery.CIResultsRetention`), the time it assumes each job of `ci-results.yaml` keeps its report artifact after it uploads it, past which a read of a run no attempt re-ran finds no report to record.
+- The watermark is never before 7 days ago (`delivery.CIResultsRetention`), the time each job of `ci-results.yaml` keeps its report artifact after it uploads it, past which a read of a run no attempt re-ran finds no report to record.
 
 - Once a day (`delivery.CIResultsSweepInterval`) a listing sweeps: it starts at 72 days ago (`delivery.CIResultsSweepReach`) whatever its watermark.
   A run can hold a fresh report to record until 72 days after its creation: GitHub lets a run be re-run up to 30 days after its creation (`delivery.CIResultsRerunLimit`), cancels a run that reaches 35 days of run time without saying whether a re-run starts that count again, so an attempt may last 35 days (`delivery.CIResultsRunTimeLimit`), and the re-run's report is kept 7 days from its upload.
