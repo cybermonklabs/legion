@@ -6,6 +6,7 @@ go_library(
         "ambient_linux.go",
         "ambient_other.go",
         "capture.go",
+        "dir_darwin.go",
         "file_state.go",
         "gate.go",
         "group_linux.go",

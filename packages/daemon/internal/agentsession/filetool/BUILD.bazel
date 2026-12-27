@@ -5,6 +5,9 @@ go_library(
     srcs = [
         "filetool.go",
         "matcher.go",
+        "open.go",
+        "open_darwin.go",
+        "open_linux.go",
         "patch.go",
         "revision.go",
         "staging.go",
@@ -42,6 +45,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "create_linux_test.go",
+        "open_test.go",
         "patch_fuzz_test.go",
         "patch_memory_fuzz_test.go",
         "workspace_test.go",

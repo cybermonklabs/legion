@@ -15,12 +15,29 @@ import (
 )
 
 type directory struct {
-	f   *os.File
-	id  inode
-	ref string
+	f  *os.File
+	id inode
 }
 
 type inode struct{ dev, ino uint64 }
+
+func (d *directory) fd() int { return int(d.f.Fd()) }
+
+func (d *directory) lstat(name string, st *unix.Stat_t) error {
+	return unix.Fstatat(d.fd(), name, st, unix.AT_SYMLINK_NOFOLLOW)
+}
+
+func (d *directory) unlink(name string) error { return unix.Unlinkat(d.fd(), name, 0) }
+
+func (d *directory) rename(from, to string) error { return unix.Renameat(d.fd(), from, d.fd(), to) }
+
+func (d *directory) createExclusive(name string, mode os.FileMode) (*os.File, error) {
+	fd, err := unix.Openat(d.fd(), name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, uint32(mode.Perm()))
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), name), nil
+}
 
 type target struct {
 	name     string
@@ -29,8 +46,6 @@ type target struct {
 	base     string
 	dir      *directory
 }
-
-func (t target) path() string { return filepath.Join(t.dir.ref, t.base) }
 
 type madeDirectory struct {
 	name string
@@ -129,7 +144,7 @@ func lockTargets(paths map[string]bool) (map[string]target, func(), error) {
 			id := inode{uint64(st.Dev), uint64(st.Ino)}
 			dir = dirs[id]
 			if dir == nil {
-				dir = &directory{f: f, id: id, ref: fmt.Sprintf("/proc/self/fd/%d", f.Fd())}
+				dir = &directory{f: f, id: id}
 				dirs[id] = dir
 			} else {
 				_ = f.Close()
@@ -188,33 +203,6 @@ type fileState struct {
 	info os.FileInfo
 	stat unix.Stat_t
 	sum  [sha256.Size]byte
-}
-
-func openRegular(t target, flags int, singleLink bool) (*os.File, fileState, error) {
-	var state fileState
-	handle, err := os.OpenFile(t.path(), unix.O_PATH|unix.O_NOFOLLOW, 0)
-	if err != nil {
-		return nil, state, fmt.Errorf("inspect %q without following its final entry: %w", t.name, pathCause(err))
-	}
-	defer handle.Close()
-	state.info, err = handle.Stat()
-	if err != nil {
-		return nil, fileState{}, err
-	}
-	if !state.info.Mode().IsRegular() {
-		return nil, fileState{}, fmt.Errorf("%q is not a regular file (symbolic links and special files are refused)", t.name)
-	}
-	if err := unix.Fstat(int(handle.Fd()), &state.stat); err != nil {
-		return nil, fileState{}, err
-	}
-	if singleLink && state.stat.Nlink != 1 {
-		return nil, fileState{}, fmt.Errorf("%q has multiple hard links; atomic replacement would break them", t.name)
-	}
-	f, err := os.OpenFile(fmt.Sprintf("/proc/self/fd/%d", handle.Fd()), flags, 0)
-	if err != nil {
-		return nil, fileState{}, fmt.Errorf("open %q: %w", t.name, err)
-	}
-	return f, state, nil
 }
 
 func snapshot(t target, wantText bool) (fileState, string, error) {
@@ -277,8 +265,8 @@ func (c *fileChange) stage(root *os.Root) error {
 	if c.mode.info != nil {
 		mode = 0o600
 	}
-	c.temp = filepath.Join(c.dir.ref, ".legion-file-"+stageToken())
-	f, err := os.OpenFile(c.temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	c.temp = ".legion-file-" + stageToken()
+	f, err := c.dir.createExclusive(c.temp, mode)
 	if err != nil {
 		c.temp = ""
 		return fmt.Errorf("cannot create a file in %q (%v); safely replacing %q needs a staging file there", filepath.Dir(c.name), pathCause(err), c.name)
@@ -312,7 +300,7 @@ func (c *fileChange) stage(root *os.Root) error {
 
 func (c *fileChange) cleanup(root *os.Root) {
 	if c.temp != "" {
-		_ = os.Remove(c.temp)
+		_ = c.dir.unlink(c.temp)
 	}
 	if c.marker != "" {
 		_ = root.Remove(c.marker)
@@ -339,15 +327,19 @@ func (c *fileChange) publish() (bool, error) {
 	}
 	switch {
 	case c.remove:
-		err = os.Remove(c.path())
+		if err = c.dir.unlink(c.base); err != nil {
+			err = &os.PathError{Op: "remove", Path: c.name, Err: err}
+		}
 	case c.before.info == nil:
 		var linked bool
-		linked, err = createNew(c.temp, int(c.dir.f.Fd()), c.base)
-		if linked && unix.Unlink(c.temp) != nil {
+		linked, err = createNew(c.dir.fd(), c.temp, c.base)
+		if linked && c.dir.unlink(c.temp) != nil {
 			c.marker = ""
 		}
 	default:
-		err = os.Rename(c.temp, c.path())
+		if err = c.dir.rename(c.temp, c.base); err != nil {
+			err = &os.PathError{Op: "replace", Path: c.name, Err: err}
+		}
 	}
 	if err != nil {
 		return false, err
@@ -356,16 +348,16 @@ func (c *fileChange) publish() (bool, error) {
 	return true, c.dir.f.Sync()
 }
 
-func createNew(temp string, dir int, base string) (linked bool, err error) {
-	err = unix.Renameat2(unix.AT_FDCWD, temp, dir, base, unix.RENAME_NOREPLACE)
-	if !errors.Is(err, unix.ENOSYS) && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.EOPNOTSUPP) {
+func createNew(dir int, temp, base string) (linked bool, err error) {
+	err = renameNoReplace(dir, temp, base)
+	if !noReplaceUnsupported(err) {
 		return false, err
 	}
-	if linkErr := unix.Linkat(unix.AT_FDCWD, temp, dir, base, 0); linkErr != nil {
+	if linkErr := unix.Linkat(dir, temp, dir, base, 0); linkErr != nil {
 		if errors.Is(linkErr, unix.EEXIST) {
 			return false, linkErr
 		}
-		return false, fmt.Errorf("cannot create it without the risk of replacing another file: neither renameat2(RENAME_NOREPLACE) (%v) nor link (%v) works here; create the file with a shell command instead", err, linkErr)
+		return false, fmt.Errorf("cannot create it without the risk of replacing another file: neither %s (%v) nor link (%v) works here; create the file with a shell command instead", renameNoReplaceCall, err, linkErr)
 	}
 	return true, nil
 }
