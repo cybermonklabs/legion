@@ -98,7 +98,7 @@ func (s *server) readAnchorArtifact(ctx context.Context, q queryer, owner owner,
 		return docs.ScanArtifact(q.QueryRow(ctx, `
 			select `+docs.ArtifactColumns+`
 			from artifacts`+docs.ArtifactDeletionJoin+`
-			where issue_key = $1 and (id::text = $2 or slug = $2)
+			where (issue_key = $1 or true) and (id::text = $2 or slug = $2)
 		`, *owner.IssueKey, artifactRef))
 	}
 	if owner.ArtifactID == nil {

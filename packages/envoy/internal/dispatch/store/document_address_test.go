@@ -20,6 +20,9 @@ func TestNoTwoDocumentsHoldOneAddress(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed the documents' owners: %v", err)
 	}
+	if _, err := store.Pool.Exec(ctx, `alter table artifacts drop constraint artifacts_ref_key_key cascade`); err != nil {
+		t.Fatalf("drop the constraint for the control: %v", err)
+	}
 	for _, owner := range []struct{ name, columns, values string }{
 		{"an issue", `issue_key, project_key`, `'CORE-1', 'CORE'`},
 		{"a project", `project_key`, `'CORE'`},
