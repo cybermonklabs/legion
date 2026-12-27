@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc/codes"
 
 	"github.com/sjawhar/envoy/cipherappops"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/appops"
@@ -31,8 +32,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -117,6 +120,15 @@ func (g *appGitHub) answerOnce(route string, handler http.HandlerFunc) {
 	g.queued[route] = append(g.queued[route], handler)
 }
 
+func (g *appGitHub) holdOnce(route string) <-chan struct{} {
+	arrived := make(chan struct{})
+	g.answerOnce(route, func(_ http.ResponseWriter, r *http.Request) {
+		close(arrived)
+		<-r.Context().Done()
+	})
+	return arrived
+}
+
 func (g *appGitHub) requests() []appSeen {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -130,11 +142,12 @@ func (g *appGitHub) reset() {
 }
 
 type appOpsRig struct {
-	url    string
-	issuer *oidctest.Issuer
-	key    *oidctest.Key
-	github *appGitHub
-	kms    *kmssigntest.Server
+	url     string
+	handler http.Handler
+	issuer  *oidctest.Issuer
+	key     *oidctest.Key
+	github  *appGitHub
+	kms     *kmssigntest.Server
 }
 
 type appOpsSetup struct {
@@ -143,6 +156,7 @@ type appOpsSetup struct {
 	unchecked          bool
 	keyVersion         string
 	daemonRepositories []string
+	heldRead           chan<- struct{}
 }
 
 func newAppOpsRig(t *testing.T, setup appOpsSetup) *appOpsRig {
@@ -179,10 +193,15 @@ func newAppOpsRig(t *testing.T, setup appOpsSetup) *appOpsRig {
 	issuer := oidctest.New(t)
 	signing := issuer.PublishKey(t, "app-operations-key")
 	mux := http.NewServeMux()
-	server := httptest.NewServer(answer.Middleware(mux, answer.NewAnswers(metrics.New())))
+	handler := answer.Middleware(mux, answer.NewAnswers(metrics.New()))
+	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	daemon := ciphertest.Caller(t, "legion-daemond")
 	daemon.Repositories = setup.daemonRepositories
+	var reads secretstore.Reader = store
+	if setup.heldRead != nil {
+		reads = heldReads{Reader: store, entered: setup.heldRead}
+	}
 	api.Register(mux, api.Deps{
 		PublicURL: server.URL,
 		APIAccounts: map[identity.Account]api.Account{
@@ -193,9 +212,9 @@ func newAppOpsRig(t *testing.T, setup appOpsSetup) *appOpsRig {
 		},
 		Callers:       []identity.CallerVerifier{kubernetesCaller(t, issuer.URL(), appAudience)},
 		Proof:         &proof.Verifier{Skew: time.Minute},
-		AppOperations: &appops.Executor{Policy: current, Store: store, GitHub: githubApp, Bindings: bindings},
+		AppOperations: &appops.Executor{Policy: current, Store: reads, GitHub: githubApp, Bindings: bindings},
 	})
-	return &appOpsRig{url: server.URL, issuer: issuer, key: signing, github: github, kms: kms}
+	return &appOpsRig{url: server.URL, handler: handler, issuer: issuer, key: signing, github: github, kms: kms}
 }
 
 func (r *appOpsRig) token(t *testing.T, account string) string {
@@ -709,6 +728,86 @@ func TestAppOperationsHoldAScopedAccountToItsRepositories(t *testing.T) {
 		}
 		if sent := rig.github.requests()[before:]; len(sent) != 1 {
 			t.Fatalf("%s, unscoped, asking for acme/gadgets sent GitHub %v, want its one request", account, sent)
+		}
+	}
+}
+
+// TestAnAppOperationThatEndsEarlyIsAFailureOnlyAtTheBrokersBound: whichever of these four steps an App
+// operation is waiting on, a caller that leaves is answered 503 REQUEST_ENDED with no ERROR line, and
+// the broker's own bound is answered the step's failure with one. Controls: ask the error rather than
+// the request for the cancel, and a caller that leaves during any step but GitHub's answer is a
+// failure, since those steps answer no context error; take any end of the request for the caller's,
+// and no bound is a failure.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // each row captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+func TestAnAppOperationThatEndsEarlyIsAFailureOnlyAtTheBrokersBound(t *testing.T) {
+	type ending struct {
+		name   string
+		begin  func(context.Context) (ctx context.Context, end func())
+		status int
+		code   string
+		lines  int
+	}
+	for _, row := range []struct {
+		waitsOn string
+		stage   func(*testing.T) (*appOpsRig, <-chan struct{})
+		status  int
+		code    string
+	}{
+		{"the stored value", func(t *testing.T) (*appOpsRig, <-chan struct{}) {
+			entered := make(chan struct{}, 1)
+			return newAppOpsRig(t, appOpsSetup{heldRead: entered}), entered
+		}, http.StatusServiceUnavailable, "APP_SOURCE_UNREADABLE"},
+		{"Cloud KMS", func(t *testing.T) (*appOpsRig, <-chan struct{}) {
+			rig := newAppOpsRig(t, appOpsSetup{unchecked: true})
+			arrived, release := rig.kms.Hold(policytest.FixtureKMSKeyVersion)
+			t.Cleanup(release)
+			return rig, arrived
+		}, http.StatusServiceUnavailable, "KMS_UNAVAILABLE"},
+		{"the check of a new binding", func(t *testing.T) (*appOpsRig, <-chan struct{}) {
+			rig := newAppOpsRig(t, appOpsSetup{unchecked: true})
+			return rig, rig.github.holdOnce("GET /app")
+		}, http.StatusBadGateway, "APP_JWT_UNSIGNED"},
+		{"GitHub's answer", func(t *testing.T) (*appOpsRig, <-chan struct{}) {
+			rig := newAppOpsRig(t, appOpsSetup{})
+			return rig, rig.github.holdOnce("GET /app/installations/7")
+		}, http.StatusBadGateway, "UPSTREAM_UNAVAILABLE"},
+	} {
+		for _, ends := range []ending{
+			{"its caller leaves", func(ctx context.Context) (context.Context, func()) { return context.WithCancel(ctx) }, http.StatusServiceUnavailable, "REQUEST_ENDED", 0},
+			{"the broker's bound passes", func(ctx context.Context) (context.Context, func()) {
+				fake := clocktest.New(time.Now())
+				ctx, cancel := fake.WithTimeout(ctx, wire.RequestDeadline)
+				t.Cleanup(cancel)
+				return ctx, func() { fake.Advance(wire.RequestDeadline) }
+			}, row.status, row.code, 1},
+		} {
+			t.Run(row.waitsOn+", "+ends.name, func(t *testing.T) {
+				// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+				rig, arrived := row.stage(t)
+				capture := &logtest.Recorder{}
+				logtest.SetDefault(t, capture)
+				ctx, end := ends.begin(testwait.Context(t))
+				defer end()
+				request := httptest.NewRequestWithContext(ctx, http.MethodPost, rig.url+cipherappops.Path, strings.NewReader(`{"operation":"getInstallation","installation_id":7}`))
+				request.Header.Set("Authorization", "Bearer "+rig.token(t, dispatchAccount))
+				request.Header.Set("Content-Type", "application/json")
+				got, done := httptest.NewRecorder(), make(chan struct{})
+				go func() {
+					defer close(done)
+					rig.handler.ServeHTTP(got, request)
+				}()
+				testwait.Receive(t, "the operation to wait on "+row.waitsOn, arrived)
+				end()
+				testwait.Receive(t, "the operation to end once "+ends.name, done)
+				if refused := decode[wireError](t, got.Body.Bytes()); got.Code != ends.status || refused.Code != ends.code {
+					t.Errorf("an operation waiting on %s when %s = %d %s, want %d %s", row.waitsOn, ends.name, got.Code, got.Body, ends.status, ends.code)
+				}
+				if lines := errorLines(capture, "GitHub App operation"); len(lines) != ends.lines {
+					t.Errorf("an operation waiting on %s when %s logged %q at ERROR, want %d lines", row.waitsOn, ends.name, lines, ends.lines)
+				}
+			})
 		}
 	}
 }

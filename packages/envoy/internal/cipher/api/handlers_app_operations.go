@@ -76,7 +76,7 @@ func writeAppOperationRefusal(w http.ResponseWriter, r *http.Request, callerName
 	attrs := []any{"caller", callerName, "operation", operation}
 	const op = "GitHub App operation"
 	switch {
-	case errors.Is(err, context.Canceled) && r.Context().Err() != nil:
+	case errors.Is(r.Context().Err(), context.Canceled):
 		answer.FromWriter(w).NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the caller ended the request before the App operation was answered")
 	case errors.Is(err, appops.ErrUnbound):
