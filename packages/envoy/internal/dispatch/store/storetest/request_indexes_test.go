@@ -665,6 +665,31 @@ func TestASQLBodyReachesNoTableThatOnlyItsParameterNames(t *testing.T) {
 	}
 }
 
+func TestAFunctionIsNotJudgedByWhatTheViewerFunctionsRead(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t, `
+		create function public.probe_asks_the_viewer(wanted text) returns setof text
+		language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+			select i.key from public.issues i where i.key = wanted and i.project_key = any((select public.dispatch_viewer_projects())::text[])
+		$$;
+		create function public.probe_reads_projects_too(wanted text) returns setof text
+		language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+			select p.key from public.projects p where p.key = wanted and p.key = any((select public.dispatch_viewer_projects())::text[])
+		$$`)
+	_, catalog := prepared(t, ctx, conn)
+
+	for function, want := range map[string][]string{
+		"probe_asks_the_viewer":    {"issues"},
+		"probe_reads_projects_too": {"projects"},
+		"dispatch_viewer_projects": {"projects"},
+		"dispatch_privacy_active":  {"project_privacy_preparations", "projects"},
+	} {
+		if tables, dynamic := catalog.reachedFrom(function); !slices.Equal(tables, want) || dynamic {
+			t.Errorf("%s reaches %q, dynamic %t, want %q and no built SQL", function, tables, dynamic, want)
+		}
+	}
+}
+
 func TestAnUnlistedOwnerFunctionFailsBothTheCatalogueAndProcessEnd(t *testing.T) {
 	t.Parallel()
 	ctx, conn := checkConnection(t, `

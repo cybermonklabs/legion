@@ -134,12 +134,12 @@ The three share one module, which pins their dependency versions, and one image;
   Reader-specific counts and validators include person-level restrictions.
   Shared display-tree cache reads accept exact version/hash/mode keys derived from already-authorized text; request SQL cannot read the cache table directly.
   Priority and issue-resolved fill completion reads (`Store.PriorityMembersFillDone`, `Store.PriorityMembersFieldsFillDone`, `Store.PriorityMembersOrderFillDone` and `Store.IssueResolvedFillDone`) read only the four completion flags through `public.dispatch_priority_fills_done()`, leaving `priority_members_fill`, `priority_members_fields_fill`, `priority_members_order_fill` and `issue_resolved_fill` closed to direct request SQL.
-  The search coverage report reads the kept totals over every project only while no project is private and the caller is not a limited member, and it decides that in the totals' own snapshot.
+  The search coverage report reads the kept totals over every project only while no project is private or being made private and the caller is not a limited member, and it decides that in the totals' own snapshot.
   In every other case row security filters each counted row, for a caller who sees every project too.
-  Related-item, duplicate and past-time text searches of `asks`, `comments`, `document_search`, `issues`, `messages` and `search_text_versions` read their GIN indexes through owner-run functions generated from `RowSecurityPredicate` (`internal/dispatch/store/row_security_text_search.go`).
+  Related-item, duplicate and past-time text searches of `asks`, `comments`, `document_search`, `messages` and `search_text_versions` read their GIN indexes through owner-run functions generated from `RowSecurityPredicate` (`internal/dispatch/store/row_security_text_search.go`); those of `issues` use `dispatch_issue_search_keys()`.
   Each returns keys alone (plus rank when limited), applies the policy before any limit, lets unfilled rows pass a project filter for the joining statement to decide, and omits status comments that may name hidden issues for readers who do not see every project.
   They do not use `dispatch_search_items`, because it returns at most 100,001 rows, leaves out status comments for a reader who does not see every project, holds no past version of a text, and can be behind a write until its queue is drained.
-  Related-item word counts read the kept counts alone while no project is private and no member is restricted.
+  Related-item word counts read the kept counts alone while no project is private or being made private and no member is restricted.
   Otherwise one owner-run function (`dispatch_search_term_counts`) subtracts hidden current and queued contributions from the kept counts, using partial indexes on rows restricted beyond their own project.
   The related-item check and the near-copy check each make that choice and read the counts in one repeatable-read snapshot, under the caller's grants in that snapshot, so a project that becomes private meanwhile changes neither.
 
@@ -221,15 +221,22 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `ShortCardSourcesReadable` is the single five-kind short-answer replay predicate shared by direct Going stream replay and interaction graph frame selection, evaluating retained sources in one current-reader snapshot.
   Pod metrics are server-only cache rows whose route filters sessions before its declared owner operation reads figures and records demand, while background refreshes use system work.
-  Inline credential resolution reads deployment-wide privacy from a Boolean owner-run function in the protected statement's snapshot rather than from request-filtered project rows.
+  Inline credential resolution asks `dispatch_privacy_active()` in the protected statement's snapshot, not the request's filtered project rows.
 
 - Every request's SQL runs through the request pool as `dispatch_app` (`NOBYPASSRLS`, non-owner, `NOLOGIN`) inside a transaction that sets the caller's viewer (`internal/dispatch/store/viewer.go`), and the server's own background work, migrations and ordinary viewer resolution run through `Deps.System` as the tables' owner.
+  Startup refuses a request role with any right that row security does not hold, such as the ownership or the privileges that it inherits from a relation's owner.
+  A policy admits the projects that `dispatch_viewer_projects()` names: the installed list, and for an open viewer every project while none is private or being made private in the statement's snapshot, which is also when the server skips its own hidden-row checks.
+  `dispatch_privacy_active()` alone answers whether a project is private or being made private, and it runs as its owner, because the policy on `projects` hides a private project from exactly the caller who may not see it.
   A repeatable-read handler refreshes authoritative grants in that same snapshot and replaces all five transaction-local viewer settings before protected reads.
   Inbox response projection uses authorization facts returned by the page's own database statement, including historical reads, rather than the request's earlier grants.
   A post-commit write receipt resolves its captured event IDs in a fresh current-reader snapshot, so newly granted projects are visible and revoked events stay withheld.
   Ordinary reads and repeatable-read snapshots use raw viewer projects; an admitted project-listed write retains its listed-project hold only inside its read-committed write transaction.
   Recovered Define and background Rewrite runs build restricted model context from the subject's recorded project alone, after rechecking the requesting person's current access.
   A request that must read or write past row security uses `store.AsOwner`, `store.AsOwnerIn` or `store.QueueAsOwner` under an `OwnerRule` that its route declares (`OwnerRules`), and any undeclared rule is refused at run time.
+  Raw ancestor traversal is owner-only; the request-readable inheritance function returns derived values for currently readable subjects and withholds inaccessible source identities.
+  A request's own climb ends at a parent it cannot see, so each read that resolves a priority takes the value from above that parent through that function (`refs.IssuePriorityReadTerms`), and the request pool refuses a statement that calls it on a route that does not declare `OwnerReadsIssueInheritance`.
+  Under a policy, an index serves a request only for a leakproof comparison, so a request computes a key before it compares it, and it searches text through owner-run functions that return readable keys alone (the store's README, "A policy also changes which index a request can search").
+  Stored issue project ownership, not an issue-key prefix, decides visibility when projecting refusals and publishing derived effects.
   A table whose policy admits `dispatch_app` to no row gives that role no `SELECT`, `INSERT`, `UPDATE` or `DELETE` either, so a request that names it fails instead of reading nothing, and the right is never granted back.
   PostgreSQL applies a partitioned table's policy only to a statement that names that table, so each partition carries the same policy and revoke from the transaction that makes it.
   Every view in schema `public` sets `security_invoker = on`, and every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
@@ -261,8 +268,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The `/api/v2` issue list holds its reader's access rule: no row names or counts an issue its reader may not read, and a walk up or down a chain stops at the first such issue.
   A row's inherited priority is the exception: `resolved_priority` and `priority=` read its whole parent chain for every reader, as the issue read does, and `priority_from` is null where the reader may not read the project of the issue it names.
-  `/api/v1` holds the first half of that rule alone: the policy on `issues` and `projectIssueSummaries` leave out each issue its reader may not read, but its walks go on past one.
-  A reader who does not see every row gets list texts of their own, whose climbs read each parent through the owner-run function `dispatch_issue_inheritance` under `OwnerReadsIssueInheritance`; every other reader gets the texts that read `issues` alone.
+  `/api/v1` keeps an `advances` entry that comes from an issue its reader may not read.
+  A reader who does not see every row gets list texts of their own, which take what an issue passes down from above a hidden parent through `dispatch_issue_inherited_values()` under `OwnerReadsIssueInheritance`; every other reader gets the texts that read `issues` alone.
 
 - A table derived from other rows is kept in one of two ways.
   Row or statement triggers on the rows it derives from write it in the writing transaction.

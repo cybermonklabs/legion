@@ -461,11 +461,10 @@ func readV2StatementPlans(t *testing.T, database *store.Store, statement speedSt
 	return append(plans, read("generic", explaintest.AnalyzedGenericPlan(t, ctx, connection, "v2_page_generic", statement.sql, parameters, literals, settings...)))
 }
 
-// v2TextNames is the name of each /api/v2 text, and the text for a limited reader has the name of the text it stands for.
 func v2TextNames() map[string]string {
 	names := map[string]string{}
 	for name, text := range builtV2IssueListTexts(&server{}) {
-		names[text] = strings.TrimSuffix(name, v2LimitedText)
+		names[text] = name
 	}
 	return names
 }
@@ -1253,7 +1252,7 @@ func v2PageAnswersWhatTheGatheringTextAnswered(t *testing.T, profile issuelistse
 	t.Helper()
 	ctx := t.Context()
 	c := newV2PageCorpus(t, profile, false)
-	roster := c.served.routeRosterOrUnknown(c.served.requestContext(withRequestViewer(ctx, model.BrowserActor(issuelistseed.Login(0)))))
+	roster := c.served.routeRosterOrUnknown(asRequest(c.served))
 	if !roster.answered {
 		t.Fatalf("the listener stand-in's roster reads unanswered (%s)", roster.reason)
 	}
@@ -1371,7 +1370,7 @@ func (cmpr v2GatheringComparison) pages(t *testing.T) {
 func (cmpr v2GatheringComparison) changedPages(t *testing.T) {
 	t.Helper()
 	ctx := t.Context()
-	horizon, err := cmpr.corpus.served.sinceHorizon(cmpr.corpus.served.requestContext(withRequestViewer(ctx, model.BrowserActor(cmpr.reader))), changedAfterSinceWait)
+	horizon, err := cmpr.corpus.served.sinceHorizon(ctx, changedAfterSinceWait)
 	if err != nil {
 		t.Fatalf("read the horizon: %v", err)
 	}

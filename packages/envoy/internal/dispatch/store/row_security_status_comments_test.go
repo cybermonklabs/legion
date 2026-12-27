@@ -62,6 +62,7 @@ func TestTheStatusCommentFunctionGivesDispatchsOwnBodiesAsWritten(t *testing.T) 
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
+	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
 	const (
 		kept    = "a7200000-0000-4000-8000-000000000001"
 		deleted = "a7200000-0000-4000-8000-000000000002"

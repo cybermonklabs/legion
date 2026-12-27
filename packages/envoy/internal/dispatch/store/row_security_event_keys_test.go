@@ -164,6 +164,7 @@ func TestAnEventKeyFunctionGivesTheIDsItsPolicyAdmits(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
+	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
 	labels := make([]string, len(eventProtections))
 	for index, protection := range eventProtections {
 		labels[index] = protection.label
@@ -429,6 +430,7 @@ func TestTheLastEventOfASessionIsTheNewestTheReaderMaySee(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
+	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
 	sessions := eventKeyFamilyOf(t, "dispatch_session_last_event_keys")
 	oldest := sessions.write(t, database, []string{"worker", "idle"}, eventSeenByAll+", created_at = '2026-12-01T10:00:00Z'")
 	newest := sessions.write(t, database, []string{"worker"}, eventSeenByAll+", created_at = '2026-12-01T12:00:00Z'")
@@ -475,6 +477,7 @@ func TestTheSessionWritesAreCappedAfterThePolicyAndTheCommentsLeftOut(t *testing
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
+	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
 	comments := func(body string) eventKeyFamily {
 		family := eventKeyFamilyOf(t, "dispatch_session_write_event_keys")
 		family.kind, family.payload = "comment.created", `jsonb_build_object('body', '`+strings.ReplaceAll(body, "'", "''")+`')`

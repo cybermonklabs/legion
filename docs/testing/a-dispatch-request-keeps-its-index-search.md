@@ -5,6 +5,8 @@ It exits 1 if a statement reads a protected table whole only as `store.RequestRo
 A single test judges its own statements with `storetest.WithOwnRequestStatements` and `(*RequestStatements).LostIndexes`.
 
 Each protected table gets at least 100 seeded rows before plans are compared, except a table whose schema permits at most one row (a single-column boolean primary key with a validated check constraint admitting one value), which keeps one row under normal statistics.
+One of the seeded projects is private: while nothing is private, `dispatch_viewer_projects()` reads every project for each function that asks for the viewer's projects.
+That function and `dispatch_privacy_active()` are judged by their own calls alone, and a function that asks them by its other reads.
 A direct use of a table whose `dispatch_app` policy is `false` is reported as `CLOSED` whether PostgreSQL plans it or refuses it with SQLSTATE `42501`.
 
 Set `TEST_INDEX_EVIDENCE_DIR` to a writable directory to keep the checker's JSON evidence.

@@ -105,8 +105,14 @@ func IssueUnchangedAfter(issue, cut string) string {
 func IssueAtCut(key, cut string) string {
 	return `(exists (select 1 from events state_event
                             where state_event.issue_key = ` + key + ` and state_event.type in ` + issueStateList + `)
-                    or exists (select 1 from public.issues present_issue
-                                where present_issue.key = ` + key + ` and ` + IssueUnchangedAfter("present_issue", cut) + `))`
+                    or exists (select 1 from ` + PresentIssueOf(key) + `
+                                where ` + IssueUnchangedAfter("present_issue", cut) + `))`
+}
+
+// PresentIssueOf joins the present row of the issue that key names, as present_issue. It computes key
+// before the join: under the policy on issues, a comparison with an expression may search no index.
+func PresentIssueOf(key string) string {
+	return `(select ` + key + ` as key offset 0) asked_issue join public.issues present_issue on present_issue.key = asked_issue.key`
 }
 
 func IssuesNamingParent(parent string) string {

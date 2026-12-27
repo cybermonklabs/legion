@@ -15,11 +15,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-var listingStatements = slices.Concat(listingTextsV1.statements(), listingTextsV1Limited.statements(), plainV2KeysTexts(), priorityListingStatements)
+var listingStatements = slices.Concat(listingTextsV1.statements(), plainV2KeysTexts(), priorityPageTexts.statements(),
+	listingTextsV1Limited.statements(), priorityPageTextsLimited.statements())
 
 func plainV2KeysTexts() []string {
 	var texts []string
@@ -57,18 +59,14 @@ func (sources priorityPageSources) statements() []string {
 	return all
 }
 
-var priorityListingStatements = slices.Concat(priorityPageTexts.statements(), priorityPageTextsLimited.statements())
-
 func isPriorityListingText(statement string) bool {
-	return slices.Contains(priorityListingStatements, statement)
+	return slices.Contains(priorityPageTexts.statements(), statement)
 }
 
 func isPriorityPageText(statement string) bool {
-	for _, sources := range []priorityPageSources{priorityPageTexts, priorityPageTextsLimited} {
-		for _, shapes := range []priorityPageShapes{sources.stored, sources.resolved} {
-			if statement == shapes.atOffset || statement == shapes.after {
-				return true
-			}
+	for _, shapes := range []priorityPageShapes{priorityPageTexts.stored, priorityPageTexts.resolved} {
+		if statement == shapes.atOffset || statement == shapes.after {
+			return true
 		}
 	}
 	return false
@@ -136,15 +134,11 @@ func planCacheStore(t *testing.T, database *store.Store, mode string, connection
 	return planned
 }
 
-func ownerServer(database *store.Store) *server {
-	return &server{deps: Deps{Store: database, System: database}}
-}
-
 type forcedPlan struct {
-	mode     string
-	handler  http.Handler
-	requests *store.Pool
-	trace    *speedTrace
+	mode    string
+	handler http.Handler
+	server  *server
+	trace   *speedTrace
 }
 
 func newForcedPlan(t *testing.T, database *store.Store, mode string) forcedPlan {
@@ -153,35 +147,28 @@ func newForcedPlan(t *testing.T, database *store.Store, mode string) forcedPlan 
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		store: planCacheStore(t, database, mode, 1), tracer: trace, identity: headerIdentity(database),
 	})
-	return forcedPlan{mode: mode, handler: handler, requests: served.deps.Store.Pool, trace: trace}
+	return forcedPlan{mode: mode, handler: handler, server: served, trace: trace}
 }
 
-func (p forcedPlan) connection(ctx context.Context) (*pgxpool.Conn, error) {
-	return onlyConnection(ctx, p.requests)
+func asRequest(served *server) context.Context {
+	return withRequestViewer(served.requestContext(context.Background()), model.BrowserActor("alice"))
 }
 
-// onlyConnection takes the one connection of the request pool requests. Only that connection holds the plans that the
-// requests ran under.
-func onlyConnection(ctx context.Context, requests *store.Pool) (*pgxpool.Conn, error) {
-	idle := requests.AcquireAllIdleForTest(ctx)
-	if len(idle) != 1 {
-		for _, connection := range idle {
-			connection.Release()
-		}
-		return nil, fmt.Errorf("the request pool has %d idle connections, want its one", len(idle))
+func beginAsRequest(served *server) (pgx.Tx, error) {
+	return served.deps.Store.Pool.Begin(asRequest(served))
+}
+
+func requestBackend(t *testing.T, served *server) uint32 {
+	t.Helper()
+	tx, err := beginAsRequest(served)
+	if err != nil {
+		t.Fatalf("begin on the one connection the server's requests run on: %v", err)
 	}
-	return idle[0], nil
-}
-
-// readAsRequest gives tx the request's role and a viewer of every project. The projects are read as the tables' owner,
-// since the request role sees none until it has a viewer.
-func readAsRequest(ctx context.Context, tx pgx.Tx) error {
-	for _, setting := range append([]string{"set local role none"}, requestSettings...) {
-		if _, err := tx.Exec(ctx, setting); err != nil {
-			return fmt.Errorf("%s: %w", setting, err)
-		}
+	backend := tx.Conn().PgConn().PID()
+	if err := tx.Rollback(context.Background()); err != nil {
+		t.Fatalf("give the one connection the server's requests run on back: %v", err)
 	}
-	return nil
+	return backend
 }
 
 func (p forcedPlan) read(t *testing.T, target string) *httptest.ResponseRecorder {
@@ -205,16 +192,16 @@ type forcedPlanReading struct {
 func (p forcedPlan) explain(t *testing.T, statement speedStatement, runs int) forcedPlanReading {
 	t.Helper()
 	ctx := context.Background()
-	connection, err := p.connection(ctx)
+	tx, err := beginAsRequest(p.server)
 	if err != nil {
-		t.Fatalf("take the forced plan's connection: %v", err)
+		t.Fatalf("begin on the one connection the forced plan's requests run on: %v", err)
 	}
-	defer connection.Release()
+	defer func() { _ = tx.Rollback(ctx) }()
 	var reading forcedPlanReading
-	if err := connection.QueryRow(ctx, "select current_setting('jit'), current_setting('plan_cache_mode')").Scan(&reading.jit, &reading.mode); err != nil {
+	if err := tx.QueryRow(ctx, "select current_setting('jit'), current_setting('plan_cache_mode')").Scan(&reading.jit, &reading.mode); err != nil {
 		t.Fatalf("read the connection's settings: %v", err)
 	}
-	reading.generic, reading.custom = plannedRuns(t, connection, statement)
+	reading.generic, reading.custom = plannedRuns(t, tx, statement)
 	ran, other := reading.custom, reading.generic
 	if p.mode == "force_generic_plan" {
 		ran, other = reading.generic, reading.custom
@@ -223,7 +210,7 @@ func (p forcedPlan) explain(t *testing.T, statement speedStatement, runs int) fo
 		t.Fatalf("the connection runs plan_cache_mode = %s and ran the listing under %d generic and %d custom plans, want %s and all of %d runs under the plan it names: the runs were not all on that connection under that plan",
 			reading.mode, reading.generic, reading.custom, p.mode, runs)
 	}
-	analysed(t, connection, statement, &reading)
+	analysed(t, tx, statement, &reading)
 	if reading.buffers() == 0 {
 		t.Fatalf("the listing's plan under %s reads no shared buffer: the plan was not read, so nothing was measured", p.mode)
 	}
@@ -232,35 +219,27 @@ func (p forcedPlan) explain(t *testing.T, statement speedStatement, runs int) fo
 
 func (p forcedPlan) explainPlanted(t *testing.T, statement speedStatement) forcedPlanReading {
 	t.Helper()
-	connection, err := p.connection(context.Background())
+	tx, err := beginAsRequest(p.server)
 	if err != nil {
-		t.Fatalf("take the forced plan's connection: %v", err)
+		t.Fatalf("begin on the one connection the forced plan's requests run on: %v", err)
 	}
-	defer connection.Release()
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	reading := forcedPlanReading{mode: p.mode}
-	analysed(t, connection, statement, &reading)
+	analysed(t, tx, statement, &reading)
 	return reading
 }
 
-func analysed(t *testing.T, connection *pgxpool.Conn, statement speedStatement, reading *forcedPlanReading) {
+func analysed(t *testing.T, tx pgx.Tx, statement speedStatement, reading *forcedPlanReading) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := connection.Exec(ctx, "prepare forced_plan_statement as "+statement.sql); err != nil {
+	if _, err := tx.Exec(ctx, "prepare forced_plan_statement as "+statement.sql); err != nil {
 		t.Fatalf("prepare the statement: %v", err)
 	}
 	defer func() {
-		if _, err := connection.Exec(ctx, "deallocate forced_plan_statement"); err != nil {
+		if _, err := tx.Exec(ctx, "deallocate forced_plan_statement"); err != nil {
 			t.Errorf("deallocate the statement: %v", err)
 		}
 	}()
-	tx, err := connection.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the read of the statement's plan: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := readAsRequest(ctx, tx); err != nil {
-		t.Fatalf("read the statement's plan as a request: %v", err)
-	}
 	var raw []byte
 	if err := tx.QueryRow(ctx, "explain (analyze, buffers, serialize, format json) execute forced_plan_statement"+speedLiterals(t, statement.arguments)).Scan(&raw); err != nil {
 		t.Fatalf("explain the statement under %s: %v", reading.mode, err)

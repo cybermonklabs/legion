@@ -37,5 +37,5 @@ func beside(t testing.TB, database *store.Store, open func(context.Context, *sto
 		t.Fatalf("storetest: open the request pool beside the test's database: %v", err)
 	}
 	atEnd(func() { closeAtTheSharedWait(t, "the request pool beside the test's database", pool) })
-	return database.WithPool(pool)
+	return database.RequestStore(pool)
 }

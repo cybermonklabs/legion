@@ -45,21 +45,6 @@ as $$
 $$;
 revoke all on function public.dispatch_document_search_keys(tsquery, text, integer) from public;
 grant execute on function public.dispatch_document_search_keys(tsquery, text, integer) to dispatch_app;
-create function public.dispatch_issue_search_keys(condition tsquery, project text, most integer) returns table (key text, rank real)
-language sql stable parallel safe security definer
-set search_path = pg_catalog, public, pg_temp
-set enable_seqscan = off
-as $$
-  select t.key, case when most is not null then ts_rank_cd(t.search, condition, 32) end as rank
-    from public.issues t
-   where t.search @@ condition
-     and (project is null or t.project_key = project or (t.project_key is null))
-     and (("t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and ((select public.dispatch_viewer_open())))))
-   order by rank desc
-   limit most
-$$;
-revoke all on function public.dispatch_issue_search_keys(tsquery, text, integer) from public;
-grant execute on function public.dispatch_issue_search_keys(tsquery, text, integer) to dispatch_app;
 create function public.dispatch_message_search_keys(condition tsquery, project text, most integer) returns table (id uuid, rank real)
 language sql stable parallel safe security definer
 set search_path = pg_catalog, public, pg_temp
@@ -149,7 +134,7 @@ create function public.dispatch_every_search_item_readable() returns boolean
 language sql stable parallel safe security definer
 set search_path = pg_catalog, public, pg_temp
 as $$
-  select not (select public.dispatch_any_project_private())
+  select not (select public.dispatch_privacy_active())
      and not exists (select from public.people p where p.member_kind = 'restricted')
 $$;
 revoke all on function public.dispatch_every_search_item_readable() from public;

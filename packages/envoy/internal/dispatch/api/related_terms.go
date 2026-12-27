@@ -476,7 +476,7 @@ with ` + relatedReader + `probe as (
          (select count(*)::integer from messages m where m.issue_key = $3) as messages
 )
 select p.lexeme from probe p cross join own
- where exists (select 1 from public.dispatch_issue_search_keys(p.tq, $1, null) matched where matched.key <> $3)
+ where exists (select 1 from public.dispatch_issue_search_keys(p.tq, $1, 2) matched(key) where matched.key <> $3)
     or ` + relatedProbeArm("dispatch_document_search_keys", "documents",
 	`left join artifacts a on a.id = matched.artifact_id`,
 	`a.kind = 'doc' and a.project_key = $1

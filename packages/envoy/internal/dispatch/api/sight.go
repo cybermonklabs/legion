@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -101,6 +102,14 @@ func listedCredential(ctx context.Context, caller string) access.Credential {
 func viewerHidesRows(ctx context.Context) bool {
 	viewer, held := viewerFrom(ctx)
 	return held && !viewerSeesEveryRow(viewer)
+}
+
+// priorityStatement is statement as the caller is sent it (refs.ReadPastHiddenParents).
+func priorityStatement(ctx context.Context, statement string) string {
+	if viewerHidesRows(ctx) {
+		return refs.ReadPastHiddenParents(statement)
+	}
+	return statement
 }
 
 func projectSeen(ctx context.Context) func(project string) bool {
@@ -241,6 +250,16 @@ func hiddenIssueKeys(ctx context.Context, q store.Queryer, keys []string) (map[s
 		}
 	}
 	return hidden, nil
+}
+
+// withheldIssueKeys reports which of keys an answer omits: each one hidden from the caller, or
+// every one where that cannot be read.
+func withheldIssueKeys(ctx context.Context, q store.Queryer, keys []string) func(string) bool {
+	hidden, err := hiddenIssueKeys(ctx, q, keys)
+	if err != nil {
+		slog.WarnContext(ctx, "dispatch: omit unverified issue keys from an answer", "route", routeName(ctx), "error", err)
+	}
+	return func(key string) bool { return err != nil || hidden[key] }
 }
 
 func seenDescendants(ctx context.Context, q store.Queryer, root string, descendants []string) ([]string, error) {

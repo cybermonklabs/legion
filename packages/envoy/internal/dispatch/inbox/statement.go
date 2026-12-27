@@ -78,12 +78,15 @@ type shape struct {
 	// narrowed is a request that names an issue or an artifact, which reads no agent conversation.
 	narrowed bool
 	askIDs   bool
+	// hidesRows is Request.HidesRows.
+	hidesRows bool
 }
 
 func shapeOf(r Request, which half) shape {
 	return shape{
 		which: which, counting: r.CountsOnly, unread: r.State == StateUnread, trees: r.Trees,
-		mine: waitingOf(r) == any(r.Reader), narrowed: r.Issue != "" || r.Artifact != "", askIDs: r.AskIDs != nil,
+		mine: waitingOf(r) == any(r.Reader), narrowed: r.Issue != "" || r.Artifact != "",
+		askIDs: r.AskIDs != nil, hidesRows: r.HidesRows,
 	}
 }
 
@@ -474,6 +477,9 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	for _, column := range columns {
 		st.text += `,
 	       ` + column
+	}
+	if sh.hidesRows {
+		st.text = refs.ReadPastHiddenParents(st.text)
 	}
 	st.args = b.args
 	return st, nil

@@ -28,7 +28,7 @@ func TestAnUngatedChildRepairsItsPublishedVerificationBasisAfterParentChanges(t 
 		t.Fatalf("reserve settlement lease: %v", err)
 	}
 	settler := newCheckStatesSettler(served.deps, leases, checkStatesTestSchedule, checkStatesHooks{})
-	ctx := store.WithSystemWork(poolguard.WithTransactionTracking(t.Context()))
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	published := func(wantVersion int, wantState, wantReason string) {
 		t.Helper()
 		var version int

@@ -89,7 +89,7 @@ picked as (select coalesce(sum(idf), 0) as weight from term_weights),
 hits as (
   select i.key, w.lexeme, w.idf
     from term_weights w
-    cross join lateral public.dispatch_issue_search_keys(w.tq, $1, null) matched
+    cross join lateral public.dispatch_issue_search_keys(w.tq, $1) matched(key)
     join issues i on i.key = matched.key
    where i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
   union

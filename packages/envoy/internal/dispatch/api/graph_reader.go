@@ -253,6 +253,17 @@ func withHeldViewer(ctx context.Context, viewer model.Viewer) context.Context {
 	return withReadViewer(ctx, &lazyViewer{viewer: viewer, held: true})
 }
 
+// withWriteViewer gives ctx the viewer that a write's own transaction runs under (prepareForStore),
+// for what the write reads before that transaction and compares inside it.
+func withWriteViewer(ctx context.Context) context.Context {
+	if lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried {
+		if hold := lazy.hold.Load(); hold != nil {
+			return withReadViewer(ctx, &lazyViewer{caller: lazy.caller, viewer: *hold, held: true})
+		}
+	}
+	return ctx
+}
+
 func withReadViewer(ctx context.Context, held *lazyViewer) context.Context {
 	held.once.Do(func() { held.read.Store(true) })
 	return context.WithValue(ctx, requestViewerKey{}, held)

@@ -65,7 +65,7 @@ func TestARowRefusedForGoodDropsTheSettlesMarksAndSaysSo(t *testing.T) {
 		t.Fatal("the head's write marked nothing, want the issue owed")
 	}
 
-	ran, failed, owed := rig.settler.settle(poolguard.WithTransactionTracking(t.Context()), rig.issue)
+	ran, failed, owed := rig.settler.settle(poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())), rig.issue)
 	if !ran || failed || owed {
 		t.Fatalf("the refused settle answered ran=%v failed=%v owed=%v, want ran, no failure and nothing owed", ran, failed, owed)
 	}
@@ -78,7 +78,7 @@ func TestARowRefusedForGoodDropsTheSettlesMarksAndSaysSo(t *testing.T) {
 	if holdsPublishedSet(t, rig.database, rig.issue, ciJobRepository, refusedHead) {
 		t.Fatal("the refused settle stored a set of checks, want nothing stored")
 	}
-	rig.settler.pass(store.WithSystemWork(poolguard.WithTransactionTracking(t.Context())))
+	rig.settler.pass(poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())))
 	if left := marksOf(t, rig.database, rig.issue); left != 0 {
 		t.Fatalf("%d marks of %s are left after the next pass, want none", left, rig.issue)
 	}
@@ -91,7 +91,7 @@ func TestARowRefusedForGoodDropsTheSettlesMarksAndSaysSo(t *testing.T) {
 			rig.owe(t, issue)
 		}
 	}
-	more, err := rig.settler.settleRound(poolguard.WithTransactionTracking(t.Context()), rig.issue)
+	more, err := rig.settler.settleRound(poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())), rig.issue)
 	rig.settler.hooks.afterMarks = nil
 	if err != nil || !more {
 		t.Fatalf("the refused round answered more=%v, %v; want the mark written after its read left due", more, err)
@@ -130,7 +130,7 @@ func TestOnlyARefusalForGoodDropsTheMarks(t *testing.T) {
 				t.Fatal("the head's write marked nothing, want the issue owed")
 			}
 
-			ran, failed, owed := rig.settler.settle(poolguard.WithTransactionTracking(t.Context()), bare)
+			ran, failed, owed := rig.settler.settle(poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())), bare)
 			left := marksOf(t, rig.database, bare)
 			switch {
 			case !ran || owed:
@@ -149,7 +149,7 @@ func TestOnlyARefusalForGoodDropsTheMarks(t *testing.T) {
 
 func TestARefusedIssueHoldingUnpublishedStatesIsTriedOnce(t *testing.T) {
 	t.Parallel()
-	ctx := poolguard.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 	settleOwed(t, rig)
@@ -174,7 +174,7 @@ func TestARefusedIssueHoldingUnpublishedStatesIsTriedOnce(t *testing.T) {
 	}
 
 	for range 3 {
-		rig.settler.pass(store.WithSystemWork(ctx))
+		rig.settler.pass(ctx)
 	}
 	if got := refusals(); got != 1 {
 		t.Fatalf("three passes over an issue whose unpublished states Postgres refuses made %d refused writes, want 1", got)
@@ -194,7 +194,7 @@ func TestARefusedIssueHoldingUnpublishedStatesIsTriedOnce(t *testing.T) {
 	}
 
 	rig.owe(t, rig.issue)
-	rig.settler.pass(store.WithSystemWork(ctx))
+	rig.settler.pass(ctx)
 	if got := refusals(); got != 2 {
 		t.Fatalf("a pass after a new mark of %s made %d refused writes in all, want 2: a mark settles a refused issue again", rig.issue, got)
 	}
@@ -202,7 +202,7 @@ func TestARefusedIssueHoldingUnpublishedStatesIsTriedOnce(t *testing.T) {
 
 func TestASettleThatStoresReleasesARefusedIssue(t *testing.T) {
 	t.Parallel()
-	ctx := poolguard.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 	settleOwed(t, rig)
@@ -223,20 +223,20 @@ func TestASettleThatStoresReleasesARefusedIssue(t *testing.T) {
 		end $$`)
 	rig.exec(t, `create trigger refuse_check_states before insert or update on check_states
 		for each row execute function refuse_check_states()`)
-	rig.settler.pass(store.WithSystemWork(ctx))
+	rig.settler.pass(ctx)
 	if !rig.settler.refused.holds(rig.issue) {
 		t.Fatalf("a settle refused for good left %s unheld, want it held as refused", rig.issue)
 	}
 
 	rig.exec(t, `drop trigger refuse_check_states on check_states`)
 	rig.owe(t, rig.issue)
-	rig.settler.pass(store.WithSystemWork(ctx))
+	rig.settler.pass(ctx)
 	if n := unpublished(); n != 0 {
 		t.Fatalf("a marked settle once Postgres takes the rows left %d unpublished states of %s, want 0", n, rig.issue)
 	}
 
 	rig.exec(t, `update check_states set event_seq = 0 where issue_key = $1`, rig.issue)
-	rig.settler.pass(store.WithSystemWork(ctx))
+	rig.settler.pass(ctx)
 	if n := unpublished(); n != 0 {
 		t.Fatalf("a pass with no mark after %s's settle stored left %d unpublished states, want 0: the store did not release it", rig.issue, n)
 	}

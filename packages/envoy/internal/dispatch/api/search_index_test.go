@@ -837,32 +837,20 @@ func planString(t *testing.T, planJSON []byte) string {
 	return string(pretty)
 }
 
-const issuesSearchIndex = "issues_search"
+const issueSearchFunction = "dispatch_issue_search_keys"
 
-// The issue arm's vector match is an index condition of its own, which is what lets the planner
-// read issues_search for it. Before INFRA-1042 the arm made one predicate do two jobs -
-// `(i.search @@ q.tsq or i.key = any(q.own_keys))` - and the plan carried that OR whole, as a
-// join filter over a sequential scan of issues or at best as the recheck of a BitmapOr, which
-// re-tested every candidate row's vector on the heap. Split, the match stands alone and the
-// index answers it; the issues the query names by key are a second arm, read through the
-// primary key.
+// The related-item check's keyword statement (relatedKeywordQuery) finds its issues through
+// dispatch_issue_search_keys, which searches issues_search as the tables' owner: under the policy on
+// issues, no condition of a request's own statement can. The store package's
+// TestIssueSearchKeysReadTheTextIndexAndAnswerReadableIssuesAlone holds what the function reads.
+// The search of the present matches no issue through issues_search: it reads search_items through its
+// bm25 read's ordered scans and its statement's count alone (requirePresentSearchReads). In neither
+// plan does a condition test the vector and the key together, which no index serves.
 //
-// A search of the present matches no issue through issues_search: its
-// bm25 read ranks search_items, and its issue arm joins the read's answer to issues, beside the
-// second arm of the issues the query names by key. The arm buildSearchKeywordLegs writes, split as
-// above, is the related-item check's keyword statement's (relatedKeywordQuery). So three things
-// are held. That statement's vector match is read from issues_search under a condition naming
-// nothing but the match. The search of the present reads search_items through its bm25 read's
-// ordered scans and its statement's count alone (requirePresentSearchReads). And in neither plan
-// does a condition test the vector and the key together, which is the shape that cost the arm its
-// index.
-//
-// Sequential scans are off for the plan, as every plan test in this package runs: a fixture of a
-// handful of rows is read fastest whole whatever indexes exist, so this says the arm's shape
-// permits the index scan, which is the claim under test. What a corpus of production's size
-// makes the planner choose is scripts/search-measure's to measure.
+// Sequential scans are off for the plan, since a fixture of a handful of rows is read fastest whole
+// whatever indexes exist: the test holds what the statement's shape permits.
 // If this test fails because it is brittle, delete it.
-func TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch(t *testing.T) {
+func TestTheIssueKeywordArmFindsItsIssuesThroughTheSearchFunction(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createInteractionIssue(t, handler, "SRCH", "Navigation instruments", "The astrolabe measures altitude.\n")
@@ -874,18 +862,14 @@ func TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch(t *testing.T) {
 	}, documentSearchSeen()...)
 	related := planWithoutSeqScans(t, database, relatedKeywordQuery, relatedArguments...)
 	matched := false
-	for _, scan := range explaintest.IndexScans(t, related) {
-		if scan.Index != issuesSearchIndex {
-			continue
-		}
-		matched = true
-		if !strings.Contains(scan.Cond, "@@") {
-			t.Errorf("%s is read under %q, want the tsquery match as its condition:\n%s", issuesSearchIndex, scan.Cond, related)
+	for _, node := range explaintest.Nodes(t, related) {
+		matched = matched || node.FunctionName == issueSearchFunction
+		if node.Relation == "issues" && strings.Contains(node.Filter+node.IndexCond+node.RecheckCond, "@@") {
+			t.Errorf("a scan of issues tests the text match itself, which no index serves for a request:\n%s", related)
 		}
 	}
 	if !matched {
-		t.Fatalf("no scan of the related-item check's keyword plan reads %s, so the issue arm's vector match is no index condition:\n%s",
-			issuesSearchIndex, related)
+		t.Fatalf("the related-item check's keyword plan does not find its issues through %s:\n%s", issueSearchFunction, related)
 	}
 
 	parameters := searchParameters{text: "astrolabe", limit: searchDefaultLimit, viewer: everyProjectViewer}
