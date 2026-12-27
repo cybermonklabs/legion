@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -5849,6 +5850,35 @@ func requireAbandoned(t *testing.T, held ...heldRequest) {
 	}
 }
 
+var line441Force = flag.String("line441-force", "", "control only")
+
+func line441HoldForRetry(t *testing.T, sends *listenerHold, of heldRequest, variant string) {
+	t.Helper()
+	if *line441Force != variant {
+		return
+	}
+	testwait.Receive(t, "LINE441_FORCING "+variant+": the window of "+of.subject+" to end", of.gone)
+	var early []heldRequest
+	for {
+		request := sends.next(t, "LINE441_FORCING "+variant+": the retry of "+of.subject)
+		early = append(early, request)
+		if request.subject == of.subject {
+			break
+		}
+	}
+	for _, request := range early {
+		if request.subject == of.subject {
+			sends.arrived <- request
+		}
+	}
+	for _, request := range early {
+		if request.subject != of.subject {
+			sends.arrived <- request
+		}
+	}
+	fmt.Printf("LINE441_FORCING %s: the retry of %s reached the listener and leads %d early arrivals\n", variant, of.subject, len(early))
+}
+
 type fakeListener struct {
 	server *httptest.Server
 
@@ -6253,9 +6283,11 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 		pair.a.sendInBackground(http.MethodPost, "/api/v1/agents/"+resumeSession.SessionID+"/messages",
 			`{"body":"A direct message","delivery":"steer"}`)
 		direct := sends.next(t, "the direct message's send")
+		line441HoldForRetry(t, sends, direct, "F2")
 		pair.a.sendInBackground(http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 			fmt.Sprintf(`{"body":"A mention","mentions":[{"target":"session:%s"}]}`, resumeSession.SessionID))
 		mention := sends.next(t, "the mention's send")
+		line441HoldForRetry(t, sends, mention, "F1")
 		pair.a.call(t, http.MethodPost, "/api/v1/broadcasts", fmt.Sprintf(
 			`{"body":"A broadcast","delivery":"steer","session_ids":[%q]}`,
 			resumeSession.SessionID), http.StatusCreated)
