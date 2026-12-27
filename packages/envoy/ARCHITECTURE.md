@@ -41,6 +41,7 @@ The three share one module, which pins their dependency versions, and one image;
 - Short-answer replay and reference-graph frames share the current-source access decision in `internal/dispatch/refs`.
   A saved answer can quote an uncited model input, so the run must still exist and every input, citation and source post must remain readable under both the acting credential's author rule and project or conversation access before any saved frame is returned.
   The stream resolves access again before each replay batch; the graph selects source access and frame payload in one statement snapshot using the acting credential and the request's resolved viewer.
+  A viewer that sees every row omits project and conversation predicates, but source existence and author reservations still apply.
 
 - A risk, a lens or a finding placed on a block takes its parent, parent version and issue key only from rows its reader may read, in the page as in the whole read.
 

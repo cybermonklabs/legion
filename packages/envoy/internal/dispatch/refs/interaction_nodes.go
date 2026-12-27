@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -80,16 +79,31 @@ func loadInteractionNodes(ctx context.Context, q store.Queryer, who model.Actor,
 // (graphstore.RunNextSequenceSQL, through api's endGoingRun).
 var interactionWithdrawalSequence = `coalesce(` + graphstore.RunEndingSQL("run.id") + `, ` + graphstore.RunNextSequenceSQL("run.id") + `)`
 
-var interactionFramesOf = sync.OnceValue(func() string {
-	return `case when ` + graphstore.RunRowGoneSQL("run.id") + ` then null
-		when ` + graphstore.RunWithdrawnSQL("run.id") + ` or not (` + shortCardSourcesReadable("run.id", "$4", "$8") + `)
+var (
+	interactionFramesStatement = sync.OnceValue(func() string {
+		return interactionFramesQuery(nil)
+	})
+	heldInteractionFramesStatement = sync.OnceValue(func() string {
+		return interactionFramesQuery(func() string { return "$8" })
+	})
+)
+
+func interactionFramesQuery(viewer func() string) string {
+	return `
+		select (case when ` + graphstore.RunRowGoneSQL("run.id") + ` then null
+		when ` + graphstore.RunWithdrawnSQL("run.id") + ` or not (` + shortCardSourcesReadable("run.id", "$4", viewer) + `)
 		then jsonb_build_array(` + graphstore.FrameValueSQL(interactionWithdrawalSequence, "$6::text", "$7::jsonb") + `::jsonb)
 		else (select jsonb_agg(frame.to_id::jsonb order by (frame.to_id::jsonb ->> 'sequence')::integer, frame.seq)
 		      from graph_tuples frame
 		      where frame.from_kind = held.kind and frame.from_id = held.id and frame.kind = $5
 		        and frame.to_kind = '` + graphstore.KindValue + `' and frame.asserted)
-		end`
-})
+		end)::text
+		from graph_nodes held
+		cross join lateral (select ` + store.CanonicalUUID("held.id") + ` as id) run
+		where held.kind = $1 and held.id = $2 and held.state <> $3
+			and held.attributes->>'` + graphstore.AttributeSource + `' is distinct from '` + graphstore.InteractionSourceAgentRun + `'
+			and ` + VisibleKindRow(graphstore.KindInteraction, "held", "$4")
+}
 
 // interactionFrames is the frames of the run whose uuid is id, for who, which a read of the run's
 // own address answers as the node's Frames (Node): its `frame` value tuples
@@ -111,19 +125,19 @@ var interactionFramesOf = sync.OnceValue(func() string {
 // stored, which may quote a deleted post, is answered. Its node stays live until this build's
 // sweep reads it as rowless (api's goingRowlessRuns) and states it gone.
 func interactionFrames(ctx context.Context, q store.Queryer, who model.Actor, id string) ([]model.GraphFrame, error) {
-	if who.Viewer == nil {
-		return nil, ErrNoViewer
+	argument, err := readerAccess(who)
+	if err != nil {
+		return nil, err
+	}
+	args := []any{graphstore.KindInteraction, id, graphstore.StateGone, VisibilityArg(who), graphstore.AttributeFrame,
+		graphstore.RunWithdrawal.Name, graphstore.RunWithdrawalData}
+	statement := interactionFramesStatement()
+	if argument != nil {
+		args = append(args, argument)
+		statement = heldInteractionFramesStatement()
 	}
 	var frames *string
-	err := q.QueryRow(ctx, `
-		select (`+interactionFramesOf()+`)::text
-		from graph_nodes held
-		cross join lateral (select `+store.CanonicalUUID("held.id")+` as id) run
-		where held.kind = $1 and held.id = $2 and held.state <> $3
-			and held.attributes->>'`+graphstore.AttributeSource+`' is distinct from '`+graphstore.InteractionSourceAgentRun+`'
-			and `+VisibleKindRow(graphstore.KindInteraction, "held", "$4"),
-		graphstore.KindInteraction, id, graphstore.StateGone, VisibilityArg(who), graphstore.AttributeFrame,
-		graphstore.RunWithdrawal.Name, graphstore.RunWithdrawalData, access.VisibilityArgument(*who.Viewer)).Scan(&frames)
+	err = q.QueryRow(ctx, statement, args...).Scan(&frames)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
