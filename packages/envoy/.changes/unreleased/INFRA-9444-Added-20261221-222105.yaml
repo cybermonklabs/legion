@@ -33,6 +33,9 @@ body: |-
   saved copies, captured receivers, returned and deferred callables, generic calls and child ancestry.
   Connected generated applications distinguish same-line sibling requests without changing public
   keys; unused or replaced callbacks and missing or mismatched evidence give no credit.
+  Successful legacy object-read fixtures await matching asynchronous consumer-delete requests and
+  replies before comparing effects, enforcing one-to-one identities, multiplicities and causality
+  without depending on callback interleaving.
   Raw observations require a separate actual-native publication with the same connection and subject,
   bound to the innermost live attempt without borrowing a sibling or outer attempt.
   Repeated object reads retain independent receiver and linked-target keys through helpers,

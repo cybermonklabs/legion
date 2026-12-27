@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,20 +39,119 @@ type effects struct {
 	Effects  any      `json:"effects,omitempty"`
 }
 
+type objectCleanup struct {
+	create string
+	phase  uint8
+}
+
+const (
+	cleanupCreateSent uint8 = iota
+	cleanupCreateAnswered
+	cleanupDeleteSent
+	cleanupDeleteAnswered
+)
+
 type observations struct {
 	mu             sync.Mutex
 	sent, answered []string
+	pendingDeletes map[string]objectCleanup
+	cleanupErr     error
+	changed        chan struct{}
+}
+
+func ephemeralObjectDelete(subject string) (string, bool) {
+	parts := strings.Split(subject, ".")
+	if len(parts) != 10 || parts[0] != "$JS" || parts[1] != "API" || parts[2] != "CONSUMER" || parts[3] != "CREATE" ||
+		parts[6] != "$O" || parts[7] == "" || parts[8] != "C" || parts[4] != "OBJ_"+parts[7] ||
+		len(parts[5]) != 8 || len(parts[9]) != 22 {
+		return "", false
+	}
+	return "$JS.API.CONSUMER.DELETE." + parts[4] + "." + parts[5], true
 }
 
 func (o *observations) sentRequest(subject string, _ []byte) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.sent = append(o.sent, subject)
+	if deletion, ok := ephemeralObjectDelete(subject); ok {
+		if _, exists := o.pendingDeletes[deletion]; exists {
+			o.cleanupErr = fmt.Errorf("duplicate object consumer create %s", subject)
+		} else {
+			o.pendingDeletes[deletion] = objectCleanup{create: subject, phase: cleanupCreateSent}
+		}
+	} else if cleanup, ok := o.pendingDeletes[subject]; ok {
+		if cleanup.phase != cleanupCreateAnswered {
+			o.cleanupErr = fmt.Errorf("object consumer cleanup send %s in phase %d", subject, cleanup.phase)
+		} else {
+			cleanup.phase = cleanupDeleteSent
+			o.pendingDeletes[subject] = cleanup
+		}
+	}
+	select {
+	case o.changed <- struct{}{}:
+	default:
+	}
 }
+
 func (o *observations) receivedResponse(subject string, _ []byte, _ nats.Header) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.answered = append(o.answered, subject)
+	if deletion, ok := ephemeralObjectDelete(subject); ok {
+		cleanup, exists := o.pendingDeletes[deletion]
+		if !exists || cleanup.create != subject || cleanup.phase != cleanupCreateSent {
+			o.cleanupErr = fmt.Errorf("unmatched object consumer create response %s", subject)
+		} else {
+			cleanup.phase = cleanupCreateAnswered
+			o.pendingDeletes[deletion] = cleanup
+		}
+	} else if cleanup, ok := o.pendingDeletes[subject]; ok {
+		if cleanup.phase != cleanupDeleteSent {
+			o.cleanupErr = fmt.Errorf("object consumer cleanup response %s in phase %d", subject, cleanup.phase)
+		} else {
+			cleanup.phase = cleanupDeleteAnswered
+			o.pendingDeletes[subject] = cleanup
+		}
+	}
+	select {
+	case o.changed <- struct{}{}:
+	default:
+	}
+}
+
+func (o *observations) waitForPendingDeletes(ctx context.Context) error {
+	for {
+		o.mu.Lock()
+		err := o.cleanupErr
+		done := true
+		for _, cleanup := range o.pendingDeletes {
+			if cleanup.phase != cleanupDeleteAnswered {
+				done = false
+				break
+			}
+		}
+		o.mu.Unlock()
+		if err != nil {
+			return err
+		}
+		if done {
+			return nil
+		}
+		select {
+		case <-o.changed:
+		case <-ctx.Done():
+			o.mu.Lock()
+			var pending []string
+			for subject, cleanup := range o.pendingDeletes {
+				if cleanup.phase != cleanupDeleteAnswered {
+					pending = append(pending, subject)
+				}
+			}
+			o.mu.Unlock()
+			slices.Sort(pending)
+			return fmt.Errorf("waiting for object consumer cleanup %v: %w", pending, ctx.Err())
+		}
+	}
 }
 func errorText(err error) string {
 	if err == nil {
@@ -244,7 +344,7 @@ func run() error {
 		return err
 	}
 	defer func() { siterecord.Closing(conn); conn.Close() }()
-	observed := &observations{sent: []string{}, answered: []string{}}
+	observed := &observations{sent: []string{}, answered: []string{}, pendingDeletes: map[string]objectCleanup{}, changed: make(chan struct{}, 1)}
 	js, err := bus.RecordedJetStream(conn, nats.MaxWait(5*time.Second), nats.ClientTrace{RequestSent: observed.sentRequest, ResponseReceived: observed.receivedResponse})
 	if err != nil {
 		return err
@@ -268,7 +368,7 @@ func run() error {
 		}
 	}
 	observed.mu.Lock()
-	observed.sent, observed.answered = []string{}, []string{}
+	observed.sent, observed.answered, observed.pendingDeletes, observed.cleanupErr = []string{}, []string{}, map[string]objectCleanup{}, nil
 	observed.mu.Unlock()
 	if err := os.Setenv("ENVOY_STOREAUDIT_SITES", *records); err != nil {
 		return err
@@ -300,6 +400,11 @@ func run() error {
 	}
 	if err != nil {
 		return err
+	}
+	if (family == "objectcausal" || family == "objectfolded" || family == "objectrepeated") && !strings.Contains(name, "Modern") {
+		if err := observed.waitForPendingDeletes(ctx); err != nil {
+			return err
+		}
 	}
 	siterecord.Closing(conn)
 	if err := os.Unsetenv("ENVOY_STOREAUDIT_SITES"); err != nil {

@@ -284,19 +284,33 @@ func (fixture *generatedFixture) Run(t *testing.T, caseName string, args ...stri
 }
 
 type generatedFixtureComparison struct {
-	Fields         map[string]json.RawMessage
-	Sent, Answered []string
+	Fields                  map[string]json.RawMessage
+	Sent, Answered, Deletes []string
 }
 
 func generatedFixtureOutputsEqual(original, generated []byte) bool {
 	if bytes.Equal(original, generated) {
+		var output struct {
+			Sent     []string `json:"sent"`
+			Answered []string `json:"answered"`
+		}
+		if json.Unmarshal(original, &output) == nil {
+			for _, subjects := range [][]string{output.Sent, output.Answered} {
+				for _, subject := range subjects {
+					if _, ok := generatedFixtureObjectDelete(subject); ok || generatedFixtureObjectCleanup(subject) {
+						_, valid := canonicalGeneratedFixtureOutput(original)
+						return valid
+					}
+				}
+			}
+		}
 		return true
 	}
 	first, firstOK := canonicalGeneratedFixtureOutput(original)
 	second, secondOK := canonicalGeneratedFixtureOutput(generated)
 	return firstOK && secondOK &&
 		maps.EqualFunc(first.Fields, second.Fields, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) }) &&
-		slices.Equal(first.Sent, second.Sent) && slices.Equal(first.Answered, second.Answered)
+		slices.Equal(first.Sent, second.Sent) && slices.Equal(first.Answered, second.Answered) && slices.Equal(first.Deletes, second.Deletes)
 }
 
 func canonicalGeneratedFixtureOutput(data []byte) (generatedFixtureComparison, bool) {
@@ -320,43 +334,89 @@ func canonicalGeneratedFixtureOutput(data []byte) (generatedFixtureComparison, b
 	}
 	creates, deletes := map[string]string{}, map[string]string{}
 	for _, subject := range output.Sent {
-		parts := strings.Split(subject, ".")
-		if len(parts) != 10 || parts[0] != "$JS" || parts[1] != "API" || parts[2] != "CONSUMER" || parts[3] != "CREATE" ||
-			parts[6] != "$O" || parts[7] == "" || parts[8] != "C" || parts[4] != "OBJ_"+parts[7] ||
-			!generatedFixtureIdentityToken(parts[5], 8) || !generatedFixtureIdentityToken(parts[9], 22) {
+		deletion, ok := generatedFixtureObjectDelete(subject)
+		if !ok {
 			continue
 		}
-		deletion := "$JS.API.CONSUMER.DELETE." + parts[4] + "." + parts[5]
+		if _, exists := deletes[deletion]; exists {
+			return output, false
+		}
+		parts := strings.Split(subject, ".")
 		parts[5] = identity(consumers, parts[5])
 		parts[9] = identity(objects, parts[9])
 		creates[subject] = "ephemeral:" + strings.Join(parts, ".")
 		deletes[deletion] = "ephemeral:$JS.API.CONSUMER.DELETE." + parts[4] + "." + parts[5]
 	}
-	pendingDeletes := map[string]int{}
-	for i, subject := range output.Sent {
+	created, deleteSent := map[string]bool{}, map[string]bool{}
+	sent := output.Sent[:0]
+	for _, subject := range output.Sent {
 		if normalized, ok := creates[subject]; ok {
-			output.Sent[i] = normalized
+			deletion, _ := generatedFixtureObjectDelete(subject)
+			created[deletion] = true
+			sent = append(sent, normalized)
 		} else if normalized, ok := deletes[subject]; ok {
-			output.Sent[i] = normalized
-			pendingDeletes[subject]++
+			if !created[subject] || deleteSent[subject] {
+				return output, false
+			}
+			deleteSent[subject] = true
+			output.Deletes = append(output.Deletes, normalized)
 		} else {
-			output.Sent[i] = "literal:" + subject
+			if generatedFixtureObjectCleanup(subject) {
+				return output, false
+			}
+			sent = append(sent, "literal:"+subject)
 		}
 	}
+	if len(deleteSent) != len(deletes) {
+		return output, false
+	}
+	output.Sent = sent
+	slices.Sort(output.Deletes)
+	createAnswered, deleteAnswered := map[string]bool{}, map[string]bool{}
 	answered := output.Answered[:0]
 	for _, subject := range output.Answered {
-		if pendingDeletes[subject] > 0 {
-			pendingDeletes[subject]--
+		if _, ok := deletes[subject]; ok {
+			if !createAnswered[subject] || deleteAnswered[subject] {
+				return output, false
+			}
+			deleteAnswered[subject] = true
 			continue
 		}
 		if normalized, ok := creates[subject]; ok {
+			deletion, _ := generatedFixtureObjectDelete(subject)
+			if createAnswered[deletion] {
+				return output, false
+			}
+			createAnswered[deletion] = true
 			answered = append(answered, normalized)
 		} else {
+			if _, recognized := generatedFixtureObjectDelete(subject); recognized {
+				return output, false
+			}
+			if generatedFixtureObjectCleanup(subject) {
+				return output, false
+			}
 			answered = append(answered, "literal:"+subject)
 		}
 	}
 	output.Answered = answered
-	return output, true
+	return output, len(deleteAnswered) == len(deletes)
+}
+
+func generatedFixtureObjectDelete(subject string) (string, bool) {
+	parts := strings.Split(subject, ".")
+	if len(parts) != 10 || parts[0] != "$JS" || parts[1] != "API" || parts[2] != "CONSUMER" || parts[3] != "CREATE" ||
+		parts[6] != "$O" || parts[7] == "" || parts[8] != "C" || parts[4] != "OBJ_"+parts[7] ||
+		!generatedFixtureIdentityToken(parts[5], 8) || !generatedFixtureIdentityToken(parts[9], 22) {
+		return "", false
+	}
+	return "$JS.API.CONSUMER.DELETE." + parts[4] + "." + parts[5], true
+}
+
+func generatedFixtureObjectCleanup(subject string) bool {
+	parts := strings.Split(subject, ".")
+	return len(parts) == 6 && parts[0] == "$JS" && parts[1] == "API" && parts[2] == "CONSUMER" && parts[3] == "DELETE" &&
+		strings.HasPrefix(parts[4], "OBJ_") && len(parts[4]) > len("OBJ_") && generatedFixtureIdentityToken(parts[5], 8)
 }
 
 func generatedFixtureIdentityToken(value string, size int) bool {
@@ -372,18 +432,26 @@ func generatedFixtureIdentityToken(value string, size int) bool {
 }
 
 func TestGeneratedFixtureOutputComparison(t *testing.T) {
-	const foldedOriginal = `{"case":"objectfolded/FoldedLegacy","payload":"QQ==","errors":[""],"sent":["$JS.API.STREAM.INFO.OBJ_A","$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.CONSUMER.CREATE.OBJ_A.GMKt2LIi.$O.A.C.LnaBfXf279AfqMRNkPrNYw","$JS.API.CONSUMER.DELETE.OBJ_A.GMKt2LIi"],"answered":["$JS.API.STREAM.INFO.OBJ_A","$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.CONSUMER.CREATE.OBJ_A.GMKt2LIi.$O.A.C.LnaBfXf279AfqMRNkPrNYw"]}`
-	const foldedGenerated = `{"case":"objectfolded/FoldedLegacy","payload":"QQ==","errors":[""],"sent":["$JS.API.STREAM.INFO.OBJ_A","$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.CONSUMER.CREATE.OBJ_A.S25zHSqX.$O.A.C.LnaBfXf279AfqMRNkPrS1K","$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX"],"answered":["$JS.API.STREAM.INFO.OBJ_A","$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.CONSUMER.CREATE.OBJ_A.S25zHSqX.$O.A.C.LnaBfXf279AfqMRNkPrS1K"]}`
-	const crossOriginal = `{"case":"objectcausal/ReadLegacy","payload":["Qg==","Qw=="],"errors":[""],"sent":["$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.INFO.OBJ_B","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.CONSUMER.CREATE.OBJ_B.UGxCRSTI.$O.B.C.LnaBfXf279AfqMRNkPsQwc","$JS.API.CONSUMER.DELETE.OBJ_B.UGxCRSTI","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.STREAM.INFO.OBJ_C","$JS.API.STREAM.MSG.GET.OBJ_C","$JS.API.CONSUMER.CREATE.OBJ_C.aFmKRXW6.$O.C.C.LnaBfXf279AfqMRNkPsRFo","$JS.API.CONSUMER.DELETE.OBJ_C.aFmKRXW6"],"answered":["$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.INFO.OBJ_B","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.CONSUMER.CREATE.OBJ_B.UGxCRSTI.$O.B.C.LnaBfXf279AfqMRNkPsQwc","$JS.API.CONSUMER.DELETE.OBJ_B.UGxCRSTI","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.STREAM.INFO.OBJ_C","$JS.API.STREAM.MSG.GET.OBJ_C","$JS.API.CONSUMER.CREATE.OBJ_C.aFmKRXW6.$O.C.C.LnaBfXf279AfqMRNkPsRFo"]}`
-	const crossGenerated = `{"case":"objectcausal/ReadLegacy","payload":["Qg==","Qw=="],"errors":[""],"sent":["$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.INFO.OBJ_B","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.CONSUMER.CREATE.OBJ_B.XyJDicjv.$O.B.C.LnaBfXf279AfqMRNkPsViC","$JS.API.CONSUMER.DELETE.OBJ_B.XyJDicjv","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.STREAM.INFO.OBJ_C","$JS.API.STREAM.MSG.GET.OBJ_C","$JS.API.CONSUMER.CREATE.OBJ_C.ZWpKgKpQ.$O.C.C.LnaBfXf279AfqMRNkPsW1O","$JS.API.CONSUMER.DELETE.OBJ_C.ZWpKgKpQ"],"answered":["$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.INFO.OBJ_B","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.CONSUMER.CREATE.OBJ_B.XyJDicjv.$O.B.C.LnaBfXf279AfqMRNkPsViC","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.CONSUMER.DELETE.OBJ_B.XyJDicjv","$JS.API.STREAM.INFO.OBJ_C","$JS.API.STREAM.MSG.GET.OBJ_C","$JS.API.CONSUMER.CREATE.OBJ_C.ZWpKgKpQ.$O.C.C.LnaBfXf279AfqMRNkPsW1O"]}`
-	const repeatedOriginal = `{"case":"objectrepeated/RepeatedLegacy","errors":[""],"sent":["$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.INFO.OBJ_B","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.CONSUMER.CREATE.OBJ_B.3vBrqPEa.$O.B.C.LnaBfXf279AfqMRNkPrfhg","$JS.API.CONSUMER.DELETE.OBJ_B.3vBrqPEa","$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.INFO.OBJ_B","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.CONSUMER.CREATE.OBJ_B.Q3aJGegn.$O.B.C.LnaBfXf279AfqMRNkPrfhg","$JS.API.CONSUMER.DELETE.OBJ_B.Q3aJGegn"],"answered":["$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.INFO.OBJ_B","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.CONSUMER.CREATE.OBJ_B.3vBrqPEa.$O.B.C.LnaBfXf279AfqMRNkPrfhg","$JS.API.CONSUMER.DELETE.OBJ_B.3vBrqPEa","$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.INFO.OBJ_B","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.CONSUMER.CREATE.OBJ_B.Q3aJGegn.$O.B.C.LnaBfXf279AfqMRNkPrfhg"]}`
-	const repeatedGenerated = `{"case":"objectrepeated/RepeatedLegacy","errors":[""],"sent":["$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.INFO.OBJ_B","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.CONSUMER.CREATE.OBJ_B.CH3wGgby.$O.B.C.LnaBfXf279AfqMRNkPrkTG","$JS.API.CONSUMER.DELETE.OBJ_B.CH3wGgby","$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.INFO.OBJ_B","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.CONSUMER.CREATE.OBJ_B.6xenvCPc.$O.B.C.LnaBfXf279AfqMRNkPrkTG","$JS.API.CONSUMER.DELETE.OBJ_B.6xenvCPc"],"answered":["$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.INFO.OBJ_B","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.CONSUMER.CREATE.OBJ_B.CH3wGgby.$O.B.C.LnaBfXf279AfqMRNkPrkTG","$JS.API.CONSUMER.DELETE.OBJ_B.CH3wGgby","$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.INFO.OBJ_B","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.CONSUMER.CREATE.OBJ_B.6xenvCPc.$O.B.C.LnaBfXf279AfqMRNkPrkTG"]}`
+	const foldedOriginal = `{"case":"objectfolded/FoldedLegacy","payload":"QQ==","errors":[""],"sent":["$JS.API.STREAM.INFO.OBJ_A","$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.CONSUMER.CREATE.OBJ_A.GMKt2LIi.$O.A.C.LnaBfXf279AfqMRNkPrNYw","$JS.API.CONSUMER.DELETE.OBJ_A.GMKt2LIi"],"answered":["$JS.API.STREAM.INFO.OBJ_A","$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.CONSUMER.CREATE.OBJ_A.GMKt2LIi.$O.A.C.LnaBfXf279AfqMRNkPrNYw","$JS.API.CONSUMER.DELETE.OBJ_A.GMKt2LIi"]}`
+	const foldedGenerated = `{"case":"objectfolded/FoldedLegacy","payload":"QQ==","errors":[""],"sent":["$JS.API.STREAM.INFO.OBJ_A","$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.CONSUMER.CREATE.OBJ_A.S25zHSqX.$O.A.C.LnaBfXf279AfqMRNkPrS1K","$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX"],"answered":["$JS.API.STREAM.INFO.OBJ_A","$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.CONSUMER.CREATE.OBJ_A.S25zHSqX.$O.A.C.LnaBfXf279AfqMRNkPrS1K","$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX"]}`
+	const crossOriginal = `{"case":"objectcausal/ReadLegacy","payload":["Qg==","Qw=="],"errors":[""],"sent":["$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.INFO.OBJ_B","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.CONSUMER.CREATE.OBJ_B.UGxCRSTI.$O.B.C.LnaBfXf279AfqMRNkPsQwc","$JS.API.CONSUMER.DELETE.OBJ_B.UGxCRSTI","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.STREAM.INFO.OBJ_C","$JS.API.STREAM.MSG.GET.OBJ_C","$JS.API.CONSUMER.CREATE.OBJ_C.aFmKRXW6.$O.C.C.LnaBfXf279AfqMRNkPsRFo","$JS.API.CONSUMER.DELETE.OBJ_C.aFmKRXW6"],"answered":["$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.INFO.OBJ_B","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.CONSUMER.CREATE.OBJ_B.UGxCRSTI.$O.B.C.LnaBfXf279AfqMRNkPsQwc","$JS.API.CONSUMER.DELETE.OBJ_B.UGxCRSTI","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.STREAM.INFO.OBJ_C","$JS.API.STREAM.MSG.GET.OBJ_C","$JS.API.CONSUMER.CREATE.OBJ_C.aFmKRXW6.$O.C.C.LnaBfXf279AfqMRNkPsRFo","$JS.API.CONSUMER.DELETE.OBJ_C.aFmKRXW6"]}`
+	const crossGenerated = `{"case":"objectcausal/ReadLegacy","payload":["Qg==","Qw=="],"errors":[""],"sent":["$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.INFO.OBJ_B","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.CONSUMER.CREATE.OBJ_B.XyJDicjv.$O.B.C.LnaBfXf279AfqMRNkPsViC","$JS.API.CONSUMER.DELETE.OBJ_B.XyJDicjv","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.STREAM.INFO.OBJ_C","$JS.API.STREAM.MSG.GET.OBJ_C","$JS.API.CONSUMER.CREATE.OBJ_C.ZWpKgKpQ.$O.C.C.LnaBfXf279AfqMRNkPsW1O","$JS.API.CONSUMER.DELETE.OBJ_C.ZWpKgKpQ"],"answered":["$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.INFO.OBJ_B","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.CONSUMER.CREATE.OBJ_B.XyJDicjv.$O.B.C.LnaBfXf279AfqMRNkPsViC","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.CONSUMER.DELETE.OBJ_B.XyJDicjv","$JS.API.STREAM.INFO.OBJ_C","$JS.API.STREAM.MSG.GET.OBJ_C","$JS.API.CONSUMER.CREATE.OBJ_C.ZWpKgKpQ.$O.C.C.LnaBfXf279AfqMRNkPsW1O","$JS.API.CONSUMER.DELETE.OBJ_C.ZWpKgKpQ"]}`
+	const repeatedOriginal = `{"case":"objectrepeated/RepeatedLegacy","errors":[""],"sent":["$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.INFO.OBJ_B","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.CONSUMER.CREATE.OBJ_B.3vBrqPEa.$O.B.C.LnaBfXf279AfqMRNkPrfhg","$JS.API.CONSUMER.DELETE.OBJ_B.3vBrqPEa","$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.INFO.OBJ_B","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.CONSUMER.CREATE.OBJ_B.Q3aJGegn.$O.B.C.LnaBfXf279AfqMRNkPrfhg","$JS.API.CONSUMER.DELETE.OBJ_B.Q3aJGegn"],"answered":["$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.INFO.OBJ_B","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.CONSUMER.CREATE.OBJ_B.3vBrqPEa.$O.B.C.LnaBfXf279AfqMRNkPrfhg","$JS.API.CONSUMER.DELETE.OBJ_B.3vBrqPEa","$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.INFO.OBJ_B","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.CONSUMER.CREATE.OBJ_B.Q3aJGegn.$O.B.C.LnaBfXf279AfqMRNkPrfhg","$JS.API.CONSUMER.DELETE.OBJ_B.Q3aJGegn"]}`
+	const repeatedGenerated = `{"case":"objectrepeated/RepeatedLegacy","errors":[""],"sent":["$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.INFO.OBJ_B","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.CONSUMER.CREATE.OBJ_B.CH3wGgby.$O.B.C.LnaBfXf279AfqMRNkPrkTG","$JS.API.CONSUMER.DELETE.OBJ_B.CH3wGgby","$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.INFO.OBJ_B","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.CONSUMER.CREATE.OBJ_B.6xenvCPc.$O.B.C.LnaBfXf279AfqMRNkPrkTG","$JS.API.CONSUMER.DELETE.OBJ_B.6xenvCPc"],"answered":["$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.INFO.OBJ_B","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.CONSUMER.CREATE.OBJ_B.CH3wGgby.$O.B.C.LnaBfXf279AfqMRNkPrkTG","$JS.API.CONSUMER.DELETE.OBJ_B.CH3wGgby","$JS.API.STREAM.MSG.GET.OBJ_A","$JS.API.STREAM.INFO.OBJ_B","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.CONSUMER.CREATE.OBJ_B.6xenvCPc.$O.B.C.LnaBfXf279AfqMRNkPrkTG","$JS.API.CONSUMER.DELETE.OBJ_B.6xenvCPc"]}`
+	deferredGenerated := strings.Replace(crossGenerated, `"$JS.API.CONSUMER.DELETE.OBJ_B.XyJDicjv","$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.STREAM.INFO.OBJ_C"`, `"$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.CONSUMER.DELETE.OBJ_B.XyJDicjv","$JS.API.STREAM.INFO.OBJ_C"`, 1)
+	if deferredGenerated == crossGenerated {
+		t.Fatal("deferred cleanup control did not change its input")
+	}
 	for _, row := range []struct {
 		name, original, generated string
 	}{
 		{"independently seeded identities", foldedOriginal, foldedGenerated},
 		{"asynchronous delete replies", crossOriginal, crossGenerated},
+		{"asynchronous delete requests", crossOriginal, deferredGenerated},
 		{"repeated object identity", repeatedOriginal, repeatedGenerated},
+		{"identical complete trace", foldedOriginal, foldedOriginal},
+		{"identical non-JSON", "exit before output", "exit before output"},
+		{"identical non-object output", `{"effects":["kept"]}`, `{"effects":["kept"]}`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			original, generated := []byte(row.original), []byte(row.generated)
@@ -409,8 +477,10 @@ func TestGeneratedFixtureOutputComparison(t *testing.T) {
 		{"answer multiplicity", foldedOriginal, foldedGenerated, `"answered":["$JS.API.STREAM.INFO.OBJ_A",`, `"answered":[`},
 		{"create multiplicity", foldedOriginal, foldedGenerated, `"$JS.API.CONSUMER.CREATE.OBJ_A.S25zHSqX.$O.A.C.LnaBfXf279AfqMRNkPrS1K",`, ``},
 		{"delete multiplicity", foldedOriginal, foldedGenerated, `"$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX"`, `"$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX","$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX"`},
+		{"delete omitted", foldedOriginal, foldedGenerated, `,"$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX"`, ``},
+		{"delete before its create", foldedOriginal, foldedGenerated, `"$JS.API.CONSUMER.CREATE.OBJ_A.S25zHSqX.$O.A.C.LnaBfXf279AfqMRNkPrS1K","$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX"`, `"$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX","$JS.API.CONSUMER.CREATE.OBJ_A.S25zHSqX.$O.A.C.LnaBfXf279AfqMRNkPrS1K"`},
 		{"delete identity", foldedOriginal, foldedGenerated, `$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX`, `$JS.API.CONSUMER.DELETE.OBJ_A.OTHER123`},
-		{"reply identity", foldedOriginal, foldedGenerated, `"$JS.API.CONSUMER.CREATE.OBJ_A.S25zHSqX.$O.A.C.LnaBfXf279AfqMRNkPrS1K"]`, `"$JS.API.CONSUMER.CREATE.OBJ_A.OTHER123.$O.A.C.LnaBfXf279AfqMRNkPrS1K"]`},
+		{"reply identity", foldedOriginal, foldedGenerated, `"$JS.API.CONSUMER.CREATE.OBJ_A.S25zHSqX.$O.A.C.LnaBfXf279AfqMRNkPrS1K","$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX"]}`, `"$JS.API.CONSUMER.CREATE.OBJ_A.OTHER123.$O.A.C.LnaBfXf279AfqMRNkPrS1K","$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX"]}`},
 		{"object filter bucket", foldedOriginal, foldedGenerated, `.$O.A.C.`, `.$O.B.C.`},
 		{"object filter kind", foldedOriginal, foldedGenerated, `.$O.A.C.`, `.$O.A.M.`},
 		{"consumer operation", foldedOriginal, foldedGenerated, `$JS.API.CONSUMER.CREATE.`, `$JS.API.CONSUMER.UPDATE.`},
@@ -420,6 +490,10 @@ func TestGeneratedFixtureOutputComparison(t *testing.T) {
 		{"object identity relationship", repeatedOriginal, repeatedGenerated, `6xenvCPc.$O.B.C.LnaBfXf279AfqMRNkPrkTG`, `6xenvCPc.$O.B.C.LnaBfXf279AfqMRNkPrkTH`},
 		{"consumer identity relationship", repeatedOriginal, repeatedGenerated, `.6xenvCPc.`, `.CH3wGgby.`},
 		{"duplicate delete reply", crossOriginal, crossGenerated, `"$JS.API.CONSUMER.DELETE.OBJ_B.XyJDicjv","$JS.API.STREAM.INFO.OBJ_C"`, `"$JS.API.CONSUMER.DELETE.OBJ_B.XyJDicjv","$JS.API.CONSUMER.DELETE.OBJ_B.XyJDicjv","$JS.API.STREAM.INFO.OBJ_C"`},
+		{"delete response omitted", foldedOriginal, foldedGenerated, `,"$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX"]}`, `]}`},
+		{"delete reply before its create reply", foldedOriginal, foldedGenerated, `"$JS.API.CONSUMER.CREATE.OBJ_A.S25zHSqX.$O.A.C.LnaBfXf279AfqMRNkPrS1K","$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX"]}`, `"$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX","$JS.API.CONSUMER.CREATE.OBJ_A.S25zHSqX.$O.A.C.LnaBfXf279AfqMRNkPrS1K"]}`},
+		{"delete identity multiplicity", crossOriginal, crossGenerated, `"$JS.API.CONSUMER.DELETE.OBJ_C.ZWpKgKpQ"`, `"$JS.API.CONSUMER.DELETE.OBJ_B.XyJDicjv"`},
+		{"stream ordering around cleanup", crossOriginal, deferredGenerated, `"$JS.API.STREAM.MSG.GET.OBJ_B","$JS.API.CONSUMER.DELETE.OBJ_B.XyJDicjv","$JS.API.STREAM.INFO.OBJ_C"`, `"$JS.API.STREAM.INFO.OBJ_C","$JS.API.CONSUMER.DELETE.OBJ_B.XyJDicjv","$JS.API.STREAM.MSG.GET.OBJ_B"`},
 	} {
 		t.Run("rejects "+row.name, func(t *testing.T) {
 			changed := strings.Replace(row.generated, row.from, row.to, 1)
@@ -440,10 +514,38 @@ func TestGeneratedFixtureOutputComparison(t *testing.T) {
 		{"consistent consumer reuse", repeatedOriginal, strings.ReplaceAll(repeatedGenerated, "6xenvCPc", "CH3wGgby")},
 		{"consistent object split", repeatedOriginal, strings.ReplaceAll(repeatedGenerated, "6xenvCPc.$O.B.C.LnaBfXf279AfqMRNkPrkTG", "6xenvCPc.$O.B.C.LnaBfXf279AfqMRNkPrkTH")},
 		{"cross-bucket object identity", crossOriginal, strings.ReplaceAll(crossGenerated, "LnaBfXf279AfqMRNkPsW1O", "LnaBfXf279AfqMRNkPsViC")},
+		{"reordered unrelated consumer delete", `{"case":"other","sent":["$JS.API.STREAM.INFO.S","$JS.API.CONSUMER.DELETE.S.CUSTOM12"],"answered":["$JS.API.STREAM.INFO.S","$JS.API.CONSUMER.DELETE.S.CUSTOM12"]}`, `{"case":"other","sent":["$JS.API.CONSUMER.DELETE.S.CUSTOM12","$JS.API.STREAM.INFO.S"],"answered":["$JS.API.STREAM.INFO.S","$JS.API.CONSUMER.DELETE.S.CUSTOM12"]}`},
+		{"identical unmatched cleanup without create", `{"case":"other","sent":["$JS.API.STREAM.INFO.OBJ_A","$JS.API.CONSUMER.DELETE.OBJ_A.OTHER123"],"answered":["$JS.API.STREAM.INFO.OBJ_A","$JS.API.CONSUMER.DELETE.OBJ_A.OTHER123"]}`, `{"case":"other","sent":["$JS.API.STREAM.INFO.OBJ_A","$JS.API.CONSUMER.DELETE.OBJ_A.OTHER123"],"answered":["$JS.API.STREAM.INFO.OBJ_A","$JS.API.CONSUMER.DELETE.OBJ_A.OTHER123"]}`},
+		{"identical extra wrong-consumer send and reply", strings.ReplaceAll(foldedGenerated, `"$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX"`, `"$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX","$JS.API.CONSUMER.DELETE.OBJ_A.OTHER123"`), strings.ReplaceAll(foldedGenerated, `"$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX"`, `"$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX","$JS.API.CONSUMER.DELETE.OBJ_A.OTHER123"`)},
+		{"identical extra wrong-bucket send and reply", strings.ReplaceAll(foldedGenerated, `"$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX"`, `"$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX","$JS.API.CONSUMER.DELETE.OBJ_B.S25zHSqX"`), strings.ReplaceAll(foldedGenerated, `"$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX"`, `"$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX","$JS.API.CONSUMER.DELETE.OBJ_B.S25zHSqX"`)},
 	} {
 		t.Run("rejects "+row.name, func(t *testing.T) {
 			if generatedFixtureOutputsEqual([]byte(row.original), []byte(row.generated)) {
 				t.Fatal("comparison accepted output outside its nondeterministic boundary")
+			}
+		})
+	}
+	for _, row := range []struct {
+		name, from, to string
+	}{
+		{"missing cleanup send", `,"$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX"`, ``},
+		{"missing cleanup response", `,"$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX"]}`, `]}`},
+		{"duplicate cleanup send", `"$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX"`, `"$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX","$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX"`},
+		{"duplicate cleanup response", `"$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX"]}`, `"$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX","$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX"]}`},
+		{"wrong cleanup send", `$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX`, `$JS.API.CONSUMER.DELETE.OBJ_A.OTHER123`},
+		{"extra wrong-consumer cleanup", `"$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX"`, `"$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX","$JS.API.CONSUMER.DELETE.OBJ_A.OTHER123"`},
+		{"extra wrong-bucket cleanup", `"$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX"`, `"$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX","$JS.API.CONSUMER.DELETE.OBJ_B.S25zHSqX"`},
+		{"cleanup before create", `"$JS.API.CONSUMER.CREATE.OBJ_A.S25zHSqX.$O.A.C.LnaBfXf279AfqMRNkPrS1K","$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX"`, `"$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX","$JS.API.CONSUMER.CREATE.OBJ_A.S25zHSqX.$O.A.C.LnaBfXf279AfqMRNkPrS1K"`},
+		{"cleanup reply before create reply", `"$JS.API.CONSUMER.CREATE.OBJ_A.S25zHSqX.$O.A.C.LnaBfXf279AfqMRNkPrS1K","$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX"]}`, `"$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX","$JS.API.CONSUMER.CREATE.OBJ_A.S25zHSqX.$O.A.C.LnaBfXf279AfqMRNkPrS1K"]}`},
+		{"missing create reply", `"$JS.API.CONSUMER.CREATE.OBJ_A.S25zHSqX.$O.A.C.LnaBfXf279AfqMRNkPrS1K","$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX"]}`, `"$JS.API.CONSUMER.DELETE.OBJ_A.S25zHSqX"]}`},
+	} {
+		t.Run("rejects identical "+row.name, func(t *testing.T) {
+			changed := strings.Replace(foldedGenerated, row.from, row.to, 1)
+			if changed == foldedGenerated {
+				t.Fatal("control did not change its input")
+			}
+			if generatedFixtureOutputsEqual([]byte(changed), []byte(changed)) {
+				t.Fatal("comparison accepted identical incomplete cleanup")
 			}
 		})
 	}
