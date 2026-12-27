@@ -403,8 +403,9 @@ type Deps struct {
 	// sets it to see or fail the reads.
 	CIEvidence cievents.Reader
 	StagedCI   bool
-	// CIRecords reads the listener's CI bucket for verified fallback decisions and for check
-	// settlement before cutover or after rollback. It is nil where the process has no NATS.
+	// CIRecords reads the listener's CI bucket for verified absence decisions, the check states
+	// settler, the results routes and the merge bot gate before cutover or after rollback.
+	// It is nil where the process has no NATS, and none of these readers writes it.
 	CIRecords                    delivery.CIRecords
 	CheckStatesCurrentHeadExpiry bool
 	// DispatchChecks is the check runs Dispatch writes itself (cievents.DispatchChecks, which the
@@ -663,7 +664,8 @@ type DepsInput struct {
 	// GitHubRate is the process's one count of its calls to GitHub, which the GitHub client
 	// counts on (githubapp.WithRateCounter), the rate reading reports and the GitHub series on
 	// /metrics record (RegisterGitHubCalls, which cmd/dispatch calls); nil counts none.
-	GitHubRate *githubrate.Counter
+	GitHubRate        *githubrate.Counter
+	GitHubConditional *githubapp.ConditionalReads
 	// BrokerTokens decides a broker-issued DPoP token; nil where no broker is configured. See
 	// Deps.BrokerTokens; cmd/dispatch builds it (brokerTokenVerifier).
 	BrokerTokens *ciphertoken.Verifier
@@ -823,7 +825,10 @@ func NewDeps(input DepsInput) (Deps, error) {
 	// The GitHub client counts its calls on the process's one Counter for the rate reading, and
 	// obeys and records the rate limits every process shares (github_rate_limits): GitHub budgets
 	// the App and each installation, not this process.
-	githubOptions := []githubapp.Option{githubapp.WithRateCounter(input.GitHubRate)}
+	githubOptions := []githubapp.Option{
+		githubapp.WithRateCounter(input.GitHubRate),
+		githubapp.WithConditionalReads(input.GitHubConditional),
+	}
 	if input.Store != nil {
 		githubOptions = append(githubOptions, githubapp.WithLimits(ratelimit.New(input.Store.Pool)))
 	}
