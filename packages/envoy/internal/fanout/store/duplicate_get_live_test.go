@@ -16,7 +16,7 @@ func TestADuplicateReadsOnlyItsAnsweredSequence(t *testing.T) {
 	a, js, proxy := w.acquire(t, 0, config(0, holderA))
 	cw := writerOf(t, a, 0)
 	first := w.storedSource(t, w.source(t, 0))
-	w.advanceTo(t, a, first.Seq-1)
+	w.advanceTo(t, a, cw, first.Seq-1)
 	write := copyTo(first, sid(0), ctxN(1))
 	seq := storeOne(t, cw, write, first)
 	second := w.storedSource(t, w.source(t, 0))

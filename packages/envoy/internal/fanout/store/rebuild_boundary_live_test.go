@@ -1537,7 +1537,7 @@ func TestALaterRestoreReplacesAnOpenRebuildKeptPastItsBoundary(t *testing.T) {
 	}
 	requireRebuildCompletes(t, r, mailbox, first)
 	s2 := r.processNew(t, bArm, restoreTopic)
-	kept := r.checkpointAt(t, s2)
+	kept := r.checkpointAt(t, b, bw, s2)
 	kept.OpenRebuild = rec.OpenRebuild()
 	if kept.OpenRebuild == nil || kept.OpenRebuild.Through == nil || *kept.OpenRebuild.Through >= s2 {
 		t.Fatalf("B's open rebuild is %+v, want one whose boundary lies below s2, at %d", kept.OpenRebuild, s2)

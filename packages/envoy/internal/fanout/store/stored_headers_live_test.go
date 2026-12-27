@@ -404,7 +404,7 @@ func TestEachStoredRecordKindCarriesTheHeaderLinesItsRowCounts(t *testing.T) {
 
 	cw := writerOf(t, owner, 0)
 	src := w.storedSource(t, w.source(t, p))
-	w.advanceTo(t, owner, src.Seq-1)
+	w.advanceTo(t, owner, cw, src.Seq-1)
 	last("envoy_fanout checkpoint", "a committed state batch", stateStream, stateSubject(listenerwire.CheckpointKey(p)))
 	points := w.pointSubjects(t, p)
 	if len(points) != 1 {
@@ -427,7 +427,7 @@ func TestEachStoredRecordKindCarriesTheHeaderLinesItsRowCounts(t *testing.T) {
 	nonce := stateSubject(store.NonceKey(p, copyID))
 	last("envoy_fanout nonce key", "the re-store's nonce", stateStream, nonce)
 	markers := w.deliveries(t, stateStream, nonce)
-	w.advanceTo(t, owner, src.Seq)
+	w.advanceTo(t, owner, cw, src.Seq)
 	records = append(records, delivered(t, markers, "envoy_fanout purge marker", "the settling checkpoint's batch", stateStream))
 
 	authority := "authority." + strconv.Itoa(p) + ".P01"
@@ -436,7 +436,7 @@ func TestEachStoredRecordKindCarriesTheHeaderLinesItsRowCounts(t *testing.T) {
 		t.Fatalf("encode an authority state: %v", err)
 	}
 	state := map[string][]byte{contextKey(t, p): stateValue(t, src.Seq), authority: authorityValue}
-	if err := owner.Advance(ctx, w.checkpointAt(t, w.source(t, p)), state); err != nil {
+	if err := owner.Advance(ctx, w.checkpointAt(t, owner, cw, w.source(t, p)), state); err != nil {
 		t.Fatalf("advance with a context state and an authority state: %v", err)
 	}
 	if err := owner.Checkpoint(ctx); err != nil {
@@ -504,7 +504,7 @@ func TestEachStoredRecordKindCarriesTheHeaderLinesItsRowCounts(t *testing.T) {
 	}
 	last("envoy_fanout router owner key", "activation", stateStream, routerSubject)
 	view := store.RoutingPrefix + sid(p) + "." + ctxN(2)
-	if err := router.Advance(ctx, w.checkpointAt(t, w.source(t, p)), map[string][]byte{view: stateValue(t, src.Seq)}); err != nil {
+	if err := router.Advance(ctx, w.checkpointAt(t, router, nil, w.source(t, p)), map[string][]byte{view: stateValue(t, src.Seq)}); err != nil {
 		t.Fatalf("the router's advance with a context view: %v", err)
 	}
 	if err := router.Checkpoint(ctx); err != nil {

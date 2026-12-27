@@ -246,8 +246,8 @@ func TestTheAppliedRevisionWaitsForEveryPartitionAndNeverFalls(t *testing.T) {
 	m.set("F1", "private", false, 5)
 	a := m.writer(t, owner0, cipher, store.AuthorityConfig{Partitions: 2}, "F1")
 	before := w.source(t, 1)
-	w.advanceTo(t, owner0, before)
-	w.advanceTo(t, owner1, before)
+	w.advanceTo(t, owner0, nil, before)
+	w.advanceTo(t, owner1, nil, before)
 
 	var lines []listenerwire.CatchupPassProject
 	passed := func(what string, writer *store.AuthorityWriter, want string) uint64 {
@@ -258,14 +258,14 @@ func TestTheAppliedRevisionWaitsForEveryPartitionAndNeverFalls(t *testing.T) {
 		return seq
 	}
 	first := passed("pass 1", a, "private at 5")
-	w.advanceTo(t, owner0, first)
+	w.advanceTo(t, owner0, nil, first)
 	passed("pass 2, partition 1's checkpoint held behind pass 1", a, "private at 5")
-	w.advanceTo(t, owner1, first)
+	w.advanceTo(t, owner1, nil, first)
 	passed("pass 3, both checkpoints at pass 1", a, "private at 5, applied 5")
 	m.set("F1", "private", false, 7)
 	fourth := passed("pass 4, F1 raised to 7", a, "private at 7, applied 5")
-	w.advanceTo(t, owner0, fourth)
-	w.advanceTo(t, owner1, fourth)
+	w.advanceTo(t, owner0, nil, fourth)
+	w.advanceTo(t, owner1, nil, fourth)
 	passed("pass 5, both checkpoints at pass 4", a, "private at 7, applied 7")
 
 	next, _, _ := w.acquire(t, 2, config(0, holderB))
@@ -384,7 +384,7 @@ func TestAConfirmationNamesARevisionOnlyAfterEveryPartitionDecidedASourceByALine
 		for _, o := range decide(r, first) {
 			storeOne(t, r.cw, o.write, o.src)
 		}
-		w.advanceTo(t, r.owner, publicSource.Seq)
+		w.advanceTo(t, r.owner, r.cw, publicSource.Seq)
 		requireCopies(fmt.Sprintf("partition %d, the source after pass 1", p), r, []uint64{publicSource.Seq}, []uint64{publicSource.Seq})
 	}
 
@@ -395,7 +395,7 @@ func TestAConfirmationNamesARevisionOnlyAfterEveryPartitionDecidedASourceByALine
 	for _, o := range decide(rigs[0], second) {
 		storeOne(t, rigs[0].cw, o.write, o.src)
 	}
-	w.advanceTo(t, rigs[0].owner, privateSource.Seq)
+	w.advanceTo(t, rigs[0].owner, rigs[0].cw, privateSource.Seq)
 	requireCopies("partition 0, the source after pass 2", rigs[0], []uint64{publicSource.Seq, privateSource.Seq}, []uint64{publicSource.Seq})
 
 	held := rigs[1]
@@ -418,7 +418,7 @@ func TestAConfirmationNamesARevisionOnlyAfterEveryPartitionDecidedASourceByALine
 	if err := testwait.Receive(t, "partition 1's held copy to be stored", stored); err != nil {
 		t.Fatalf("store partition 1's copy of the source at %d: %v", privateSource.Seq, err)
 	}
-	w.advanceTo(t, held.owner, privateSource.Seq)
+	w.advanceTo(t, held.owner, held.cw, privateSource.Seq)
 	pass("pass 4, both partitions past pass 2", "private at 5, applied 5")
 	requireCopies("partition 1, past the source after pass 2", held, []uint64{publicSource.Seq, privateSource.Seq}, []uint64{publicSource.Seq})
 }
@@ -452,7 +452,7 @@ func TestALowerPrivateAnswerEmptiesAPublicLineUntilTheRevisionReturns(t *testing
 	for project, want := range map[string]string{"G1": "public at 10", "G2": "public at 10", "H1": "private at 10", "L1": "public at 3"} {
 		requireVisibility(t, "pass 1", lines, project, want)
 	}
-	w.advanceTo(t, owner, first)
+	w.advanceTo(t, owner, nil, first)
 
 	m.set("G1", "private", false, 8)
 	m.set("G2", "public", true, 8)
@@ -558,7 +558,7 @@ func TestAStateBatchCarriesTheFloorTheWriterLastStored(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode the core's authority state of G1: %v", err)
 	}
-	if err := owner.Advance(testnats.Context(t), w.checkpointAt(t, seq), map[string][]byte{store.AuthorityKey(0, "G1"): core}); err != nil {
+	if err := owner.Advance(testnats.Context(t), w.checkpointAt(t, owner, nil, seq), map[string][]byte{store.AuthorityKey(0, "G1"): core}); err != nil {
 		t.Fatalf("advance to the pass: %v", err)
 	}
 	if err := owner.Checkpoint(testnats.Context(t)); err != nil {

@@ -395,10 +395,11 @@ func (w *world) mailboxItems(t *testing.T, mailbox string) []bus.SubjectMessage 
 }
 
 // advanceTo has owner advance to a checkpoint of the partition's last source seq and commit it,
-// as an arm's owner advances to its recovered checkpoint before its first source.
-func (w *world) advanceTo(t *testing.T, owner *store.Owner, seq uint64) {
+// as an arm's owner advances to its recovered checkpoint before its first source, covering what
+// that commit covers in production (checkpointAt), cw owner's writer, nil for none.
+func (w *world) advanceTo(t *testing.T, owner *store.Owner, cw *store.CopyWriter, seq uint64) {
 	t.Helper()
-	if err := owner.Advance(testnats.Context(t), w.checkpointAt(t, seq), nil); err != nil {
+	if err := owner.Advance(testnats.Context(t), w.checkpointAt(t, owner, cw, seq), nil); err != nil {
 		t.Fatalf("advance to the checkpoint at %d: %v", seq, err)
 	}
 	if err := owner.Checkpoint(testnats.Context(t)); err != nil {

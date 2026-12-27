@@ -1,0 +1,23 @@
+Control coverage-drops-committed-checkpoint takes back the checkpoint committed last from coverage():
+a recovery in place that comes after a rebuild in place ended, before the commit after it, keeps a
+checkpoint that names the identity before the earlier restore, and its kept commits record no
+coverage there, so their recovery points carry coverage 0.
+It must fail TestARestoreBeforeTheCommitAfterARebuildInPlaceKeepsTheCheckpointsCoverage at all three of
+its checks: the kept checkpoint's covered copy sequence and the next minute's recovery point's
+coverage, each compared with s2's copy sequence under the identity before restore 1, and the one copy
+of s1 after the restore from the snapshot that lacks it:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestARestoreBeforeTheCommitAfterARebuildInPlaceKeepsTheCheckpointsCoverage$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1557,9 +1557,7 @@
+ 	if identity, newest := p.cw.NewestWrite(); identity == mailboxes {
+ 		covered = max(covered, newest)
+ 	}
+-	if committed := p.checkpoint; committed.MailboxStreamID == mailboxes && committed.CoveredCopySeq != nil {
+-		covered = max(covered, *committed.CoveredCopySeq)
+-	}
++	// Control coverage-drops-committed-checkpoint: the checkpoint committed last does not count.
+ 	if covered == 0 {
+ 		return nil
+ 	}

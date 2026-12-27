@@ -1540,6 +1540,15 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 	return nil
 }
 
+// coverage is the covered copy sequence of a commit that names mailboxes, an identity of
+// ENVOY_MAILBOXES: the newest write of the partition under it, nil where none is known. The
+// checkpoint committed last counts too. After a restore of ENVOY_MAILBOXES, the seeded coverage
+// moves to the restored identity at the recovery in place that accepts it, and the writer's newest
+// write at its first write under that identity, while the checkpoint names the identity before the
+// restore until the commit after the rebuild in place. A recovery in place before that commit keeps
+// the checkpoint, so its commits name that identity again, under which nothing is written after the
+// restore: the checkpoint's coverage is that identity's newest write. Without it those commits
+// record none, and their recovery points, keyed with coverage 0, qualify for any later restore.
 func (p *Partition) coverage(mailboxes string) *uint64 {
 	covered := uint64(0)
 	if p.coveredIdentity == mailboxes {
@@ -1547,6 +1556,9 @@ func (p *Partition) coverage(mailboxes string) *uint64 {
 	}
 	if identity, newest := p.cw.NewestWrite(); identity == mailboxes {
 		covered = max(covered, newest)
+	}
+	if committed := p.checkpoint; committed.MailboxStreamID == mailboxes && committed.CoveredCopySeq != nil {
+		covered = max(covered, *committed.CoveredCopySeq)
 	}
 	if covered == 0 {
 		return nil

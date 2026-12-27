@@ -452,14 +452,42 @@ func ackOf(t *testing.T, msg jetstream.Msg) store.Delivery {
 	return store.Delivery{Ack: func() error { return msg.DoubleAck(testnats.Context(t)) }}
 }
 
-// checkpointAt is a checkpoint of the partition's last source seq, every copy of it stored.
-func (w *world) checkpointAt(t *testing.T, seq uint64) listenerwire.FanoutCheckpoint {
+// checkpointAt is owner's checkpoint of the partition's last source seq, every copy of it stored,
+// under the identities both streams hold now, covering what owner's commit covers in production
+// there (productionCoverage).
+func (w *world) checkpointAt(t *testing.T, owner *store.Owner, cw *store.CopyWriter, seq uint64, written ...uint64) listenerwire.FanoutCheckpoint {
 	t.Helper()
+	mailboxes := w.streamID(t, native.MailboxStream)
 	return listenerwire.FanoutCheckpoint{
 		SourceStreamID:  w.streamID(t, bus.Stream),
 		SourceSeq:       seq,
-		MailboxStreamID: w.streamID(t, native.MailboxStream),
+		MailboxStreamID: mailboxes,
+		CoveredCopySeq:  productionCoverage(owner, cw, mailboxes, written...),
 	}
+}
+
+// productionCoverage is the covered copy sequence owner's commit records in production under the
+// mailbox identity mailboxes, for an owner whose fence and writes since its activation are the
+// whole of what it covers there: production also raises the coverage to a recovered or last
+// committed checkpoint's under the same identity, which no caller has. A recovery point then
+// qualifies only for a restore that holds the writes before it. written holds the sequences of the
+// copies the test stored for owner without a writer (copyUnder); cw is nil where owner has no
+// writer. It is nil where all are 0, as for the router slot, which holds no mailbox fence and whose
+// checkpoint covers none.
+func productionCoverage(owner *store.Owner, cw *store.CopyWriter, mailboxes string, written ...uint64) *uint64 {
+	covered := owner.MailboxFence().Seq
+	if cw != nil {
+		if identity, newest := cw.NewestWrite(); identity == mailboxes {
+			covered = max(covered, newest)
+		}
+	}
+	for _, seq := range written {
+		covered = max(covered, seq)
+	}
+	if covered == 0 {
+		return nil
+	}
+	return &covered
 }
 
 // requireStop fails the test unless err is an owner's stop for cause.
