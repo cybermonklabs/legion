@@ -205,6 +205,7 @@ sh_binary(
         ":locale",
         ":locale_ctype",
         ":postgres",
+        "//bazel/sh:runtime",
         "@postgresql//:pg_dump",
     ],
 )

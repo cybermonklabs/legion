@@ -380,6 +380,7 @@ sh_binary(
     data = [
         ":squawk_migrations_files",
         "//:.squawk.toml",
+        "//bazel/sh:runtime",
         "//packages/envoy/scripts:squawk-migrations.sh",
     ],
 )
@@ -409,6 +410,7 @@ sh_binary(
     name = "edited_migrations_command",
     srcs = ["//bazel/sh:checkout.sh"],
     data = [
+        "//bazel/sh:runtime",
         "//packages/envoy/internal/cipher/store:files_migrations_any",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
         "//packages/envoy/internal/dispatch/telemetry:files_schema_all",

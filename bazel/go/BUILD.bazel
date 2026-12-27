@@ -218,6 +218,7 @@ go_test(
         "wrapper.sh",
         ":shard_fixture_test_inner",
         "//bazel/casecap:check",
+        "//bazel/sh:runtime",
     ],
     env = {
         "SHARD_CASE_CHECKER": "$(rlocationpath //bazel/casecap:check)",
