@@ -45,6 +45,9 @@
       },
       {
         "issue": "LEGION-210"
+      },
+      {
+        "issue": "LEGION-211"
       }
     ],
     "held": [
@@ -91,10 +94,9 @@
         "count": 0
       },
       "belowFirstWaiting": {
-        "count": 0,
-        "first": "LEGION-211"
+        "count": 0
       },
-      "line": "slots: 1 of 7 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2126-10-06T18:02Z). Started work without a slot: 0 wait only for a slot, 0 in all. 0 holders rank below LEGION-211, which waits for a slot."
+      "line": "slots: 1 of 7 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2126-10-06T18:02Z). Started work without a slot: 0 wait only for a slot, 0 in all. No issue waits for a slot."
     }
   },
   "issues": {
@@ -315,7 +317,7 @@
       },
       "why": {
         "state": "waiting",
-        "reason": "It has not started. It is 2nd of 2 issues that have not started, in Dispatch's delivery rank."
+        "reason": "It has not started. It is 2nd of 2 issues that have not started, in Dispatch's delivery rank. It waits on blockers Dispatch reports unfinished."
       },
       "treeMovedAt": "2126-10-06T17:12:11Z",
       "quietHours": 0.85,
