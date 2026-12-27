@@ -271,26 +271,39 @@ func TestEveryTypeSecretReleasesItsMintedValueAndNeverItsStoredOne(t *testing.T)
 			types = append(types, secretType)
 		}
 	}
-	for _, secretType := range types {
+	names := make([]string, len(types))
+	typed := make([]memory.Secret, len(types))
+	var apps []string
+	for i, secretType := range types {
+		names[i] = "TYPED_KEY_" + strings.ToUpper(strings.ReplaceAll(secretType, "-", "_"))
+		tier := policy.TierHuman
+		if secretType == policy.TypeGoogleSession {
+			tier = policy.TierAgent
+		}
+		typed[i] = requestTypeSecret(names[i], secretType, tier, "")
+		if policy.ServesGitHubTokens(secretType) {
+			apps = append(apps, names[i])
+		}
+	}
+	machine, firstEnrollment, firstKey, approver := newAppFixture(t, apps...)
+	retag(t, machine, typed...)
+	for i, secretType := range types {
 		t.Run(secretType, func(t *testing.T) {
-			const name = "TYPED_KEY"
-			var apps []string
-			if policy.ServesGitHubTokens(secretType) {
-				apps = []string{name}
+			name := names[i]
+			enrollmentID, key := firstEnrollment, firstKey
+			if i > 0 {
+				enrollmentID, key = newEnrollment(t, machine.Store, "session", "box-a-"+t.Name(), new(fixtureOperator), nil)
 			}
-			machine, enrollmentID, key, approver := newAppFixture(t, apps...)
-			tier := policy.TierHuman
+			t.Cleanup(func() { machine.Minters = nil })
 			if secretType == policy.TypeGoogleSession {
-				tier = policy.TierAgent
 				check := secrets.GoogleSession{KeyVersions: map[string]string{name: policytest.FixtureGoogleSessionKeyVersion}}
 				machine.Minters = map[string]TypeMinter{secretType: {Mint: check.Mint}}
 			}
-			retag(t, machine, requestTypeSecret(name, secretType, tier, ""))
-			stored := policytest.TypeValue(secretType)
+			stored := typed[i].Value
 			minted := "minted-" + secretType + "-token"
 			request, err := machine.Create(t.Context(), fixturePrincipal(t, machine, enrollmentID), signRequestFor(t, machine, key, 60*60, name), "")
 			var grantID string
-			if tier == policy.TierAgent {
+			if secretType == policy.TypeGoogleSession {
 				if err != nil || request.GrantID == nil || request.State != "granted" {
 					t.Fatalf("Create(%s) = %+v, %v; want an automatic grant", secretType, request, err)
 				}
