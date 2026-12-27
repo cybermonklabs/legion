@@ -322,9 +322,12 @@ func TestRenderedSessionAccessPermissionsKeepRequestsAndRepliesOnServiceAccounts
 				subject   string
 				want      bool
 			}{
-				{"publish requests", publish, "dispatch.session-access.v1", requesters[name]},
+				{"publish requests", publish, "dispatch.session-access.v1", requesters[name] && name != "edge"},
+				{"publish own edge requests", publish, "dispatch.session-access.edge.example-host-a.v1", name == "edge"},
+				{"publish another edge's requests", publish, "dispatch.session-access.edge.example-host-b.v1", false},
 				{"publish replies", publish, "_INBOX_envoy._session_access.test", name == "dispatch"},
 				{"subscribe requests", subscribe, "dispatch.session-access.v1", name == "dispatch"},
+				{"subscribe edge requests", subscribe, "dispatch.session-access.edge.example-host-a.v1", name == "dispatch"},
 				{"subscribe replies", subscribe, "_INBOX_envoy._session_access.test", requesters[name] && name != "edge"},
 				{"publish edge replies", publish, "_INBOX_envoy._session_access_edge.example-host-a.test", name == "dispatch"},
 				{"subscribe own edge replies", subscribe, "_INBOX_envoy._session_access_edge.example-host-a.test", name == "edge"},
@@ -336,7 +339,7 @@ func TestRenderedSessionAccessPermissionsKeepRequestsAndRepliesOnServiceAccounts
 				}), row.direction)
 			}
 			if name == "dispatch" {
-				require.Contains(t, subscribe, "dispatch.session-access.v1 dispatch-session-access")
+				require.Contains(t, subscribe, "dispatch.session-access.> dispatch-session-access")
 			}
 		})
 	}

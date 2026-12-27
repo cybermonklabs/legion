@@ -580,20 +580,24 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	require.Nil(t, guard(config.GlobalNATSAccount, Decision{Grant: grant}))
 }
 
-func TestSessionAccessAnswersBelongToOneEdgeInCalloutGrants(t *testing.T) {
+func TestSessionAccessSubjectsBelongToOneEdgeInCalloutGrants(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []config.NATSServiceKind{config.NATSEdgeListener, config.NATSListener, config.NATSWebhookListener, config.NATSDispatch, config.NATSDaemon} {
 		grant := serviceGrant(config.NATSService{Kind: kind, MachineID: "edge.a", Projects: []string{"PRIV"}, AllProjects: kind != config.NATSEdgeListener})
-		admits := func(subject string) bool {
-			return slices.ContainsFunc(grant.Subscribe, func(entry string) bool {
+		holds := func(entries []string, subject string) bool {
+			return slices.ContainsFunc(entries, func(entry string) bool {
 				return bus.SubjectContains(strings.Fields(entry)[0], subject)
 			})
 		}
-		require.Equal(t, kind == config.NATSEdgeListener, admits("_INBOX_envoy._session_access_edge.edge%2Ea.answer"), "%s's own edge answer", kind)
-		require.False(t, admits("_INBOX_envoy._session_access_edge.edge%2Eb.answer"), "%s's other edge answer", kind)
-		require.False(t, admits("_INBOX_envoy.unrelated.answer"), "%s's whole reply-root grant", kind)
-		if kind == config.NATSEdgeListener {
-			require.False(t, admits("_INBOX_envoy._session_access.cluster"), "the edge's shared cluster answer")
+		atEdge := kind == config.NATSEdgeListener
+		require.Equal(t, atEdge, holds(grant.Subscribe, "_INBOX_envoy._session_access_edge.edge%2Ea.answer"), "%s's own edge answer", kind)
+		require.False(t, holds(grant.Subscribe, "_INBOX_envoy._session_access_edge.edge%2Eb.answer"), "%s's other edge answer", kind)
+		require.False(t, holds(grant.Subscribe, "_INBOX_envoy.unrelated.answer"), "%s's whole reply-root grant", kind)
+		require.Equal(t, atEdge, holds(grant.Publish, "dispatch.session-access.edge.edge%2Ea.v1"), "%s's own edge question", kind)
+		require.False(t, holds(grant.Publish, "dispatch.session-access.edge.edge%2Eb.v1"), "%s's other edge question", kind)
+		if atEdge {
+			require.False(t, holds(grant.Subscribe, "_INBOX_envoy._session_access.cluster"), "the edge's shared cluster answer")
+			require.False(t, holds(grant.Publish, "dispatch.session-access.v1"), "the edge's question as a listener in the cluster")
 		}
 	}
 	for _, machine := range []string{"edge.*", "edge.>"} {

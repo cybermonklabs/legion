@@ -87,7 +87,7 @@
     "$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
     "$KV.envoy_consumer_repairs.>",
     "envoy.private.direct_send.handled.*.*.*.*.*.*",
-    "dispatch.session-access.v1"
+    "dispatch.session-access.edge.m.v1"
   ],
   "subscribe": [
     "_INBOX_envoy_edge_m.>",

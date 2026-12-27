@@ -114,8 +114,8 @@ func ConsumerRepairs() []string {
 //
 // No listener reads the Legion task bucket, and this grant holds no subject of it.
 // Listener alone, and the listener variants built on it, publish session-access requests and
-// subscribe to their replies: Edge to those of its own machine, each other one to those of every
-// listener in the cluster. Host and session grants reach neither.
+// subscribe to their replies: Edge on the subject and the address of its own machine, each other
+// one on those that every listener in the cluster shares. Host and session grants reach neither.
 func Listener(machineID string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
@@ -253,6 +253,10 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // webhook listener's take a lane off. Its publish list names none of them, so the deny refuses
 // nothing that list admits today. It keeps each lane refused if the list grows.
 //
+// It asks Dispatch about a session on its own machine's subject (bus.EdgeSessionAccessSubject) and
+// holds no publish of the subject that the listeners in the cluster ask on, so Dispatch reads from
+// a request's subject that an edge asks, and which one.
+//
 // Subscribe: its own machine's inbox prefix (EdgeInboxPrefix) in place of every reply inbox, so
 // the server delivers it no other client's replies; every session's relay subject
 // (bus.DeliverSubject), which the listener serving a session's relay socket subscribes for that
@@ -368,6 +372,8 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	for _, entry := range listener.Publish {
 		switch {
 		case slices.Contains(removed, entry), configuresStream(entry), entry == bus.DirectSendOriginSubject:
+		case entry == bus.DispatchSessionAccessSubject:
+			publish = append(publish, bus.EdgeSessionAccessSubject(machineID))
 		case entry == kvSubjects+consumernames.SessionBucket+".>":
 			publish = append(publish, edgeSelectionWrites(machineID)...)
 		default:
@@ -522,8 +528,8 @@ func DispatchReservedDurables() []string {
 // control store's two leader reads (DispatchControlReads), allows with no deny beside them, so a
 // hub takes them by a reload and no deny digest changes. Subscribe: every session's agent stream
 // frames, the document-room subjects, and the session-access requests and replies.
-// Dispatch also serves listener session-access requests on DispatchSessionAccessQueue and
-// publishes their replies, to the listeners in the cluster and to each edge listener. Its
+// Dispatch also serves session-access requests on DispatchSessionAccessQueue, of the listeners in
+// the cluster and of each edge listener on its own subject, and publishes their replies. Its
 // co-located listener can ask the same service as one of the cluster's.
 //
 // The topology declares dispatch-ci on ENVOY_CI_COPIES and dispatch-ci-receipts on
@@ -627,7 +633,7 @@ func Dispatch(machineID string) Permissions {
 	publish = append(publish, DispatchControlReads()...)
 	return built(Permissions{
 		Publish:     publish,
-		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", bus.DispatchSessionAccessSubject+" "+bus.DispatchSessionAccessQueue, bus.DispatchSessionAccessReplyPrefix+">"),
+		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", bus.DispatchSessionAccessSubjects+" "+bus.DispatchSessionAccessQueue, bus.DispatchSessionAccessReplyPrefix+">"),
 		PublishDeny: append(listener.PublishDeny, resumeLane),
 	})
 }

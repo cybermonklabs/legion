@@ -5,9 +5,11 @@ package natsgrant_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -80,6 +82,59 @@ func TestOnlyListenerAccountsCanReportSessionUseAndOnlyDispatchCanAnswer(t *test
 	}
 }
 
+var edgeAccessMachines = map[string]struct{ asks, answers string }{
+	"edge-a":         {"dispatch.session-access.edge.edge-a.v1", "_INBOX_envoy._session_access_edge.edge-a."},
+	"edge-b.example": {"dispatch.session-access.edge.edge-b%2Eexample.v1", "_INBOX_envoy._session_access_edge.edge-b%2Eexample."},
+}
+
+// edgeAccessHub is a real server with a Dispatch, a listener in the cluster and each edge of edgeAccessMachines, every
+// one under its own grant.
+type edgeAccessHub struct {
+	uri      string
+	seeds    map[string]string
+	admin    *natsgo.Conn
+	dispatch *bus.Client
+	cluster  *bus.DispatchSessionAccess
+}
+
+func newEdgeAccessHub(t *testing.T, widen func(*natsgrant.Permissions), handle func(context.Context, bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error)) edgeAccessHub {
+	t.Helper()
+	hub := edgeAccessHub{seeds: map[string]string{}}
+	var users []testnats.GrantedUser
+	admit := func(name string, grant natsgrant.Permissions) {
+		seed, public := testnats.User(t)
+		hub.seeds[name] = seed
+		users = append(users, testnats.GrantedUser{Public: public, Grant: streamNamesServerGrant(grant)})
+	}
+	for machine := range edgeAccessMachines {
+		grant := edge(t, machine, "PRIV")
+		grant.Publish, grant.Subscribe = slices.Clone(grant.Publish), slices.Clone(grant.Subscribe)
+		widen(&grant)
+		admit(machine, grant)
+	}
+	admit("dispatch", natsgrant.Dispatch("access-dispatch"))
+	admit("cluster", natsgrant.Listener("access-listener"))
+	server := testnats.StartGranted(t, users...)
+	hub.uri, hub.admin = server.URL(), testnats.Connect(t, server.AdminURL)
+	t.Cleanup(hub.admin.Close)
+	js, err := hub.admin.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	_, err = js.AddStream(&natsgo.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: natsgo.MemoryStorage})
+	require.NoError(t, err)
+	hub.dispatch = privateProjectsClient(t, hub.uri, hub.seeds["dispatch"], "dispatch")
+	stop, err := bus.ServeDispatchSessionAccess(t.Context(), hub.dispatch, handle)
+	require.NoError(t, err)
+	t.Cleanup(stop)
+	require.NoError(t, hub.dispatch.Connection().Flush())
+	hub.cluster = bus.NewDispatchSessionAccess(privateProjectsClient(t, hub.uri, hub.seeds["cluster"], "cluster"))
+	return hub
+}
+
+func (hub edgeAccessHub) attack(t *testing.T, machine string) (*natsgo.Conn, <-chan error) {
+	t.Helper()
+	return streamNamesConnection(t, hub.uri, hub.seeds[machine], machine, natsgo.CustomInboxPrefix(natsgrant.EdgeInboxPrefix(machine)))
+}
+
 // A broken-in edge server holds its own grant and nothing else. shared gives the two edges back the prefix that the
 // listeners in the cluster read.
 func TestABrokenInEdgeReadsNoAnswerButItsOwnAndNoContent(t *testing.T) {
@@ -90,37 +145,12 @@ func TestABrokenInEdgeReadsNoAnswerButItsOwnAndNoContent(t *testing.T) {
 	}{{"under its own grant", false}, {"control: with the shared prefix in its grant", true}} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			answers := map[string]string{
-				"edge-a":         "_INBOX_envoy._session_access_edge.edge-a.",
-				"edge-b.example": "_INBOX_envoy._session_access_edge.edge-b%2Eexample.",
-			}
-			seeds := map[string]string{}
-			var users []testnats.GrantedUser
-			admit := func(name string, grant natsgrant.Permissions) {
-				seed, public := testnats.User(t)
-				seeds[name] = seed
-				users = append(users, testnats.GrantedUser{Public: public, Grant: streamNamesServerGrant(grant)})
-			}
-			for machine := range answers {
-				grant := edge(t, machine, "PRIV")
-				if row.shared {
-					grant.Subscribe = append(slices.Clone(grant.Subscribe), "_INBOX_envoy._session_access.>")
-				}
-				admit(machine, grant)
-			}
-			admit("dispatch", natsgrant.Dispatch("access-dispatch"))
-			admit("cluster", natsgrant.Listener("access-listener"))
-			server := testnats.StartGranted(t, users...)
-			admin := testnats.Connect(t, server.AdminURL)
-			t.Cleanup(admin.Close)
-			js, err := admin.JetStream(testnats.MaxWait(t))
-			require.NoError(t, err)
-			_, err = js.AddStream(&natsgo.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: natsgo.MemoryStorage})
-			require.NoError(t, err)
-
-			dispatch := privateProjectsClient(t, server.URL(), seeds["dispatch"], "dispatch")
 			content := bus.DispatchSessionAccessAnswer{Allowed: true, Payload: `{"title":"a private title"}`, PayloadSummary: "a private summary"}
-			stop, err := bus.ServeDispatchSessionAccess(t.Context(), dispatch, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+			hub := newEdgeAccessHub(t, func(grant *natsgrant.Permissions) {
+				if row.shared {
+					grant.Subscribe = append(grant.Subscribe, "_INBOX_envoy._session_access.>")
+				}
+			}, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
 				switch {
 				case request.Credential == nil || request.Credential.Person != "alice@example.com" || request.Item == nil:
 					return bus.DispatchSessionAccessAnswer{}, nil
@@ -129,23 +159,20 @@ func TestABrokenInEdgeReadsNoAnswerButItsOwnAndNoContent(t *testing.T) {
 				}
 				return bus.DispatchSessionAccessAnswer{Allowed: true}, nil
 			})
-			require.NoError(t, err)
-			t.Cleanup(stop)
-			require.NoError(t, dispatch.Connection().Flush())
 			ask := func(person, event string) bus.DispatchSessionAccessRequest {
 				return bus.DispatchSessionAccessRequest{Session: "a-session-of-nobodys", Item: &contracts.Envelope{Source: "dispatch", EventID: event},
 					Credential: &listenerwire.SessionCredential{Person: person, Projects: []string{"PRIV"}, Broker: true}}
 			}
-			cluster := bus.NewDispatchSessionAccess(privateProjectsClient(t, server.URL(), seeds["cluster"], "cluster"))
 
-			for machine, own := range answers {
-				attacker, refusals := streamNamesConnection(t, server.URL(), seeds[machine], machine, natsgo.CustomInboxPrefix(natsgrant.EdgeInboxPrefix(machine)))
+			for machine, own := range edgeAccessMachines {
+				attacker, refusals := hub.attack(t, machine)
 				forbidden := []string{
-					bus.DispatchSessionAccessSubject, "_INBOX_envoy.>", "_INBOX_envoy.*.>", "_INBOX_envoy._session_access_edge.>", "_INBOX_envoy._session_access_edge.*.>",
+					"dispatch.session-access.v1", "dispatch.session-access.>", own.asks,
+					"_INBOX_envoy.>", "_INBOX_envoy.*.>", "_INBOX_envoy._session_access_edge.>", "_INBOX_envoy._session_access_edge.*.>",
 				}
-				for other, prefix := range answers {
+				for other, names := range edgeAccessMachines {
 					if other != machine {
-						forbidden = append(forbidden, prefix+">", prefix+"answer")
+						forbidden = append(forbidden, names.asks, names.answers+">", names.answers+"answer")
 					}
 				}
 				if !row.shared {
@@ -163,7 +190,7 @@ func TestABrokenInEdgeReadsNoAnswerButItsOwnAndNoContent(t *testing.T) {
 					stolen, err := attacker.SubscribeSync("_INBOX_envoy._session_access.>")
 					require.NoError(t, err)
 					require.NoError(t, attacker.Flush())
-					answer, err := cluster.Request(testnats.Context(t), ask("alice@example.com", "changed"))
+					answer, err := hub.cluster.Request(testnats.Context(t), ask("alice@example.com", "changed"))
 					require.NoError(t, err)
 					require.Equal(t, content, answer)
 					message, err := stolen.NextMsgWithContext(testnats.Context(t))
@@ -172,7 +199,7 @@ func TestABrokenInEdgeReadsNoAnswerButItsOwnAndNoContent(t *testing.T) {
 					continue
 				}
 
-				replies, err := attacker.SubscribeSync(own + ">")
+				replies, err := attacker.SubscribeSync(own.answers + ">")
 				require.NoError(t, err)
 				for _, question := range []struct{ person, event, answer string }{
 					{"alice@example.com", "unchanged", `{"allowed":true,"settled":false}`},
@@ -181,12 +208,12 @@ func TestABrokenInEdgeReadsNoAnswerButItsOwnAndNoContent(t *testing.T) {
 				} {
 					body, err := json.Marshal(ask(question.person, question.event))
 					require.NoError(t, err)
-					require.NoError(t, attacker.PublishRequest(bus.DispatchSessionAccessSubject, own+"answer", body))
+					require.NoError(t, attacker.PublishRequest(own.asks, own.answers+"answer", body))
 					message, err := replies.NextMsgWithContext(testnats.Context(t))
 					require.NoError(t, err)
 					require.JSONEq(t, question.answer, string(message.Data), "%s asks for %s about the event %s", machine, question.person, question.event)
 				}
-				answer, err := cluster.Request(testnats.Context(t), ask("alice@example.com", "changed"))
+				answer, err := hub.cluster.Request(testnats.Context(t), ask("alice@example.com", "changed"))
 				require.NoError(t, err)
 				require.Equal(t, content, answer, "a listener in the cluster keeps the content")
 			}
@@ -194,37 +221,167 @@ func TestABrokenInEdgeReadsNoAnswerButItsOwnAndNoContent(t *testing.T) {
 	}
 }
 
-func TestASessionAccessAnswerIsReadByItsOwnListenersAlone(t *testing.T) {
+// shared gives the two edges back the subject that the listeners in the cluster ask on.
+func TestABrokenInEdgeReportsASessionsUseAsItselfAlone(t *testing.T) {
+	t.Parallel()
+	const clusterAsks, clusterAnswers = "dispatch.session-access.v1", "_INBOX_envoy._session_access."
+	for _, row := range []struct {
+		name   string
+		shared bool
+	}{{"under its own grant", false}, {"control: with the cluster's subject in its grant", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			type use struct {
+				session string
+				atEdge  bool
+			}
+			recorded := make(chan use, 64)
+			hub := newEdgeAccessHub(t, func(grant *natsgrant.Permissions) {
+				if row.shared {
+					grant.Publish = append(grant.Publish, clusterAsks)
+				}
+			}, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+				recorded <- use{request.Session, request.AtEdge}
+				return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true, PayloadSummary: "a private summary"}, nil
+			})
+			adminJS, err := hub.admin.JetStream(testnats.MaxWait(t))
+			require.NoError(t, err)
+			watched, err := hub.admin.SubscribeSync(">")
+			require.NoError(t, err)
+			require.NoError(t, hub.admin.Flush())
+			report := func(session string) []byte {
+				body, err := json.Marshal(bus.DispatchSessionAccessRequest{Session: session,
+					Credential: &listenerwire.SessionCredential{Person: "alice@example.com", Projects: []string{"PRIV"}, Broker: true}})
+				require.NoError(t, err)
+				return body
+			}
+			nextUse := func() use { return testwait.Receive(t, "a use that Dispatch records", recorded) }
+
+			for machine, own := range edgeAccessMachines {
+				attacker, refusals := hub.attack(t, machine)
+				if row.shared {
+					require.NoError(t, attacker.PublishRequest(clusterAsks, clusterAnswers+"forged", report("a-session-of-another")))
+					require.Equal(t, use{"a-session-of-another", false}, nextUse(), "with the cluster's subject %s reports as a listener in the cluster", machine)
+					continue
+				}
+				foreign := []string{clusterAsks}
+				wrong := []string{"", "_INBOX.x", clusterAnswers + "forged", natsgrant.EdgeInboxPrefix(machine) + ".forged"}
+				for other, names := range edgeAccessMachines {
+					if other != machine {
+						foreign = append(foreign, names.asks)
+						wrong = append(wrong, names.answers+"forged")
+					}
+				}
+				for _, subject := range foreign {
+					require.NoError(t, attacker.PublishRequest(subject, own.answers+"forged", report("a-session-of-another")))
+					require.NoError(t, attacker.Flush())
+					refused := testwait.Receive(t, machine+"'s refused report on "+subject, refusals)
+					require.ErrorContains(t, refused, "Permissions Violation for Publish")
+					require.ErrorContains(t, refused, `"`+subject+`"`)
+				}
+				for _, reply := range wrong {
+					require.NoError(t, attacker.PublishMsg(&natsgo.Msg{Subject: own.asks, Reply: reply, Data: report("asked for " + reply)}))
+				}
+
+				edgeJS, err := attacker.JetStream(testnats.MaxWait(t))
+				require.NoError(t, err)
+				for index, target := range append(slices.Clone(foreign), own.asks) {
+					// The server starts a push consumer once a client subscribes its deliver subject to the letter, as a
+					// Dispatch of the release before does with the cluster's.
+					literal, err := hub.admin.SubscribeSync(target)
+					require.NoError(t, err)
+					require.NoError(t, hub.admin.Flush())
+					stored := fmt.Sprintf("notifications.agent.forged-%s-%d", bus.ListenerSpelling(machine), index)
+					_, err = edgeJS.Publish(stored, report("stored for "+target))
+					require.NoError(t, err, "%s stores a message on an agent's subject", machine)
+					reached := hub.dispatch.Connection().Stats().InMsgs
+					name := fmt.Sprintf("forged-%s-%d", bus.ListenerSpelling(machine), index)
+					_, err = edgeJS.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Name: name, FilterSubject: stored, DeliverSubject: target, AckPolicy: natsgo.AckNonePolicy})
+					require.NoError(t, err, "%s has the server deliver on %s", machine, target)
+					delivered, err := literal.NextMsgWithContext(testnats.Context(t))
+					require.NoError(t, err)
+					require.Equal(t, stored, delivered.Subject, "the delivery on %s carries its stream subject", target)
+					require.True(t, strings.HasPrefix(delivered.Reply, "$JS.ACK."), "the delivery on %s names the reply %q", target, delivered.Reply)
+					testwait.Until(t, "the delivery on "+target+" to reach Dispatch", func() (uint64, bool) {
+						now := hub.dispatch.Connection().Stats().InMsgs
+						return now, now > reached
+					})
+					require.NoError(t, adminJS.DeleteConsumer(bus.Stream, name))
+					require.NoError(t, literal.Unsubscribe())
+				}
+
+				honest, err := bus.Connect([]string{hub.uri}, bus.WithName(machine), bus.WithEnvironment(testnats.SeedOnly(hub.seeds[machine])),
+					bus.WithInboxPrefix(natsgrant.EdgeInboxPrefix(machine)), bus.WithStreamMessageReads())
+				require.NoError(t, err)
+				t.Cleanup(honest.Close)
+				answer, err := bus.NewEdgeDispatchSessionAccess(honest, machine).Request(testnats.Context(t), bus.DispatchSessionAccessRequest{Session: "its-own-session"})
+				require.NoError(t, err)
+				require.Equal(t, bus.DispatchSessionAccessAnswer{Settled: true, PartHidden: true}, answer, "%s gets the verdict form", machine)
+				require.Equal(t, use{"its-own-session", true}, nextUse(), "%s's own report is the first that Dispatch records", machine)
+				require.Empty(t, recorded)
+
+				require.NoError(t, hub.dispatch.Connection().Flush())
+				require.NoError(t, hub.admin.Flush())
+				for {
+					message, err := watched.NextMsg(time.Millisecond)
+					if err != nil {
+						break
+					}
+					require.NotContains(t, wrong, message.Subject, "Dispatch answers %s at an address that is not its own: %s", machine, message.Data)
+				}
+			}
+			answer, err := hub.cluster.Request(testnats.Context(t), bus.DispatchSessionAccessRequest{Session: "a-session-in-the-cluster"})
+			require.NoError(t, err)
+			require.Equal(t, bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true, PayloadSummary: "a private summary"}, answer)
+			require.Equal(t, use{"a-session-in-the-cluster", false}, nextUse())
+		})
+	}
+}
+
+func TestSessionAccessSubjectsAreHeldByTheirOwnListenersAlone(t *testing.T) {
 	t.Parallel()
 	grants, err := natsgrant.Grants("access-session", []string{"edge-a", "edge-b.example"}, []string{"PRIV"})
 	require.NoError(t, err)
-	inCluster := []string{"Listener(", "ListenerHost(", "WebhookListener(", "WebhookListenerHost(", "Dispatch("}
+	holds := func(entries []string, subject string) bool {
+		return slices.ContainsFunc(entries, func(entry string) bool { return bus.SubjectContains(strings.Fields(entry)[0], subject) })
+	}
 	for name, grant := range grants {
+		dispatch := strings.HasPrefix(name, "Dispatch(")
+		inCluster := slices.ContainsFunc([]string{"Listener(", "ListenerHost(", "WebhookListener(", "WebhookListenerHost(", "Dispatch("},
+			func(kind string) bool { return strings.HasPrefix(name, kind) })
 		for _, row := range []struct {
-			answer string
-			reads  bool
+			asks, answers string
+			holder        bool
 		}{
-			{"_INBOX_envoy._session_access_edge.edge-a.answer", name == "Edge(edge-a, PRIV)"},
-			{"_INBOX_envoy._session_access_edge.edge-b%2Eexample.answer", name == "Edge(edge-b.example, PRIV)"},
-			{"_INBOX_envoy._session_access_edge.edge-b.example.answer", false},
-			{"_INBOX_envoy._session_access.answer", slices.ContainsFunc(inCluster, func(kind string) bool { return strings.HasPrefix(name, kind) })},
+			{"dispatch.session-access.edge.edge-a.v1", "_INBOX_envoy._session_access_edge.edge-a.answer", name == "Edge(edge-a, PRIV)"},
+			{"dispatch.session-access.edge.edge-b%2Eexample.v1", "_INBOX_envoy._session_access_edge.edge-b%2Eexample.answer", name == "Edge(edge-b.example, PRIV)"},
+			{"dispatch.session-access.edge.edge-b.example.v1", "_INBOX_envoy._session_access_edge.edge-b.example.answer", false},
+			{"dispatch.session-access.v1", "_INBOX_envoy._session_access.answer", inCluster},
 		} {
-			require.Equal(t, row.reads, admits(grant.Subscribe, row.answer), "%s subscribes %s", name, row.answer)
-			require.Equal(t, strings.HasPrefix(name, "Dispatch("), admits(grant.Publish, row.answer), "%s publishes %s", name, row.answer)
+			require.Equal(t, row.holder, holds(grant.Publish, row.asks), "%s publishes %s", name, row.asks)
+			require.Equal(t, dispatch, holds(grant.Subscribe, row.asks), "%s subscribes %s", name, row.asks)
+			require.Equal(t, row.holder, holds(grant.Subscribe, row.answers), "%s subscribes %s", name, row.answers)
+			require.Equal(t, dispatch, holds(grant.Publish, row.answers), "%s publishes %s", name, row.answers)
 		}
 		require.NotContains(t, grant.Subscribe, natsgrant.ReplyRoot+".>", "%s holds every reply under the root", name)
 	}
 }
 
-func TestAnEdgeMachineIDNeverWidensItsSessionAccessAddress(t *testing.T) {
+func TestAnEdgeMachineIDNeverWidensItsSessionAccessSubjects(t *testing.T) {
 	t.Parallel()
-	require.Contains(t, edge(t, "a.b", "PRIV").Subscribe, "_INBOX_envoy._session_access_edge.a%2Eb.>")
+	dotted := edge(t, "a.b", "PRIV")
+	require.Contains(t, dotted.Subscribe, "_INBOX_envoy._session_access_edge.a%2Eb.>")
+	require.Contains(t, dotted.Publish, "dispatch.session-access.edge.a%2Eb.v1")
 	for _, machine := range []string{"*", ">", "a.*", "a.>"} {
 		grant, err := natsgrant.Edge(machine, []string{"PRIV"})
 		require.Error(t, err, "Edge(%q)", machine)
-		require.Empty(t, grant.Subscribe)
-		prefix := bus.EdgeSessionAccessReplyPrefix(machine)
-		require.Len(t, strings.Split(prefix, "."), 4, "%q spells one token in %q", machine, prefix)
-		require.False(t, strings.ContainsAny(prefix, "*>"), "%q leaves a wildcard in %q", machine, prefix)
+		require.Equal(t, natsgrant.Permissions{}, grant)
+		for _, name := range []struct {
+			spelled string
+			tokens  int
+		}{{bus.EdgeSessionAccessReplyPrefix(machine), 4}, {bus.EdgeSessionAccessSubject(machine), 5}} {
+			require.Len(t, strings.Split(name.spelled, "."), name.tokens, "%q spells one token in %q", machine, name.spelled)
+			require.False(t, strings.ContainsAny(name.spelled, "*>"), "%q leaves a wildcard in %q", machine, name.spelled)
+		}
 	}
 }

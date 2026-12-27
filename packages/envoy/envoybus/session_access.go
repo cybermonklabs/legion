@@ -12,11 +12,13 @@ type SessionAccess struct {
 }
 
 // SessionAccessRequest reports a credential use when Item is nil, and otherwise authorizes an item
-// without recording a use.
+// without recording a use. AtEdge is true where an edge listener asks: the subject of its request
+// says so, and its body cannot.
 type SessionAccessRequest struct {
 	Session    string
 	Credential *listenerwire.SessionCredential
 	Item       *listenerwire.Envelope
+	AtEdge     bool
 }
 
 // SessionAccessAnswer is Dispatch's answer. Settled is false while a later identical use can still

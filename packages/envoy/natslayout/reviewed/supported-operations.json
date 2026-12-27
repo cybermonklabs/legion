@@ -1344,7 +1344,7 @@
   {
     "kind": "edge-listener",
     "operation": "core-publish",
-    "subject": "dispatch.session-access.v1",
+    "subject": "dispatch.session-access.edge.e1.v1",
     "crosses": false
   },
   {

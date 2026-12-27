@@ -36,7 +36,7 @@ func TestThePackageHandsOutNoRawHandle(t *testing.T) {
 		"SessionAccess", "SessionAccess.Close", "SessionAccess.Serve",
 		"SessionAccessAnswer", "SessionAccessAnswer.Allowed", "SessionAccessAnswer.OmitInReplyTo", "SessionAccessAnswer.Payload",
 		"SessionAccessAnswer.PayloadSummary", "SessionAccessAnswer.Settled",
-		"SessionAccessRequest", "SessionAccessRequest.Credential", "SessionAccessRequest.Item", "SessionAccessRequest.Session",
+		"SessionAccessRequest", "SessionAccessRequest.AtEdge", "SessionAccessRequest.Credential", "SessionAccessRequest.Item", "SessionAccessRequest.Session",
 		"WithLockHeld",
 	}
 	slices.Sort(want)

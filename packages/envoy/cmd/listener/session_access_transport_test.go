@@ -69,7 +69,7 @@ func serveListenerAccess(t *testing.T, uri string, database *dispatchstore.Store
 	testwait.Until(t, "Dispatch's session-access subscription to reach the hub", func() ([]string, bool) {
 		subscriptions := testnats.Subscriptions(t, observer, bus.DispatchSessionAccessSubject)
 		return subscriptions, slices.ContainsFunc(subscriptions, func(subscription string) bool {
-			return strings.HasPrefix(subscription, bus.DispatchSessionAccessSubject+" (connection ")
+			return strings.HasPrefix(subscription, "dispatch.session-access.> (connection ")
 		})
 	})
 }
@@ -1891,11 +1891,11 @@ func TestDispatchProjectsContentOnlyIntoClusterSessionAccessAnswers(t *testing.T
 	request := bus.DispatchSessionAccessRequest{Session: "someone-elses-session",
 		Credential: &listenerwire.SessionCredential{Person: "outside@example.com", Projects: []string{"INFRA"}, Broker: true}, Item: &item}
 	for _, row := range []struct {
-		name, reply string
-		allowed     bool
+		name, subject, reply string
+		allowed              bool
 	}{
-		{"cluster", "_INBOX_envoy._session_access.content", true},
-		{"edge", "_INBOX_envoy._session_access_edge.test-machine.content", false},
+		{"cluster", "dispatch.session-access.v1", "_INBOX_envoy._session_access.content", true},
+		{"edge", "dispatch.session-access.edge.test-machine.v1", "_INBOX_envoy._session_access_edge.test-machine.content", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			conn := rig.harness.client.Connection()
@@ -1904,7 +1904,7 @@ func TestDispatchProjectsContentOnlyIntoClusterSessionAccessAnswers(t *testing.T
 				t.Fatal(err)
 			}
 			defer func() { _ = sub.Unsubscribe() }()
-			if err := conn.PublishRequest(bus.DispatchSessionAccessSubject, row.reply, []byte(payloadJSON(t, request))); err != nil {
+			if err := conn.PublishRequest(row.subject, row.reply, []byte(payloadJSON(t, request))); err != nil {
 				t.Fatal(err)
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
