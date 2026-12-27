@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 
@@ -89,22 +88,8 @@ func (s *server) readIssueCreate(ctx context.Context, q queryer, caller issueWri
 		}
 	}
 	if input.External != "" {
-		existing, err := resolveIssueRef(ctx, q, input.External)
+		existing, err := externalIssueForImport(ctx, q, input.External, input.Project, create.externalRepo, create.externalNumber)
 		if err == nil {
-			var existingProject string
-			if err := q.QueryRow(ctx, `
-				select project_key from issues where key = $1
-			`, existing).Scan(&existingProject); err != nil {
-				return issueCreate{}, err
-			}
-			if existingProject != input.Project {
-				linked := fmt.Sprintf("%s of project %s", existing, existingProject)
-				if viewer, held := viewerFrom(ctx); held && !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, existingProject) {
-					linked = "an issue of another project"
-				}
-				return issueCreate{}, errorf(apicode.ExternalProjectMismatch,
-					"%s is already linked to %s, so it cannot be imported into project %s", input.External, linked, input.Project)
-			}
 			create.existing = existing
 			return create, nil
 		}

@@ -352,7 +352,7 @@ var issueCreateStops = map[string]RouteStop{
 	"docs.documentOwner": {Kind: Holds, Reason: "the one document a create seeds is its spec, which the create registers pending " +
 		"(Ledger.RegisterPendingArtifact) before SeedText, so documentOwner answers its owner from the ledger and reads no row"},
 	"api.server.loadIssue": {Kind: Holds, Reason: "the create reads back, in its own transaction, the issue it inserted just before (createIssueFrom); " +
-		"for an external link another issue already holds, it reads the issue resolveIssueRef found by that link, which no write of this server deletes; " +
+		"for an external link another issue already holds, it reads the issue externalIssueForImport found by that link, which no write of this server deletes; " +
 		"neither read can find no row"},
 	"api.server.outageJoin":                   {Kind: Holds, Reason: "the outage route's join, which a create reaches only through the hooks of an outage create (outageCreate.Retry): POST /api/v2/issues passes none, so no step reaches it"},
 	"api.socketProjectCredential.canReadRoom": socketProjectAccessStop,

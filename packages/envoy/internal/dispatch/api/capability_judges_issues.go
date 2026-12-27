@@ -252,7 +252,7 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 		return found
 	}
 	if input.ExternalLinks != nil {
-		if err := refuseTakenExternalLinks(ctx, q, key, *input.ExternalLinks); err != nil {
+		if err := refuseTakenExternalLinks(ctx, q, key, before.ExternalLinks, *input.ExternalLinks); err != nil {
 			return nil, err
 		}
 	}

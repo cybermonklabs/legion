@@ -689,7 +689,7 @@ func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
 	for number, url := range map[int]string{
 		matrixLinkedIssue:     externalURL(matrixTwiceLinkedRepo, matrixTwiceLinkedNumber),
 		matrixLinkedPull:      "https://github.com/" + matrixTwiceLinkedRepo + "/pull/" + matrixTwiceLinkedNumber,
-		matrixLinkedElsewhere: "https://github.com/acme/matrix/issues/9",
+		matrixLinkedElsewhere: "https://github.com/Acme/Matrix/pull/9",
 	} {
 		if _, err := tx.Exec(fill.ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')`, matrixIssue(number), url); err != nil {
 			return fmt.Errorf("link %s: %w", matrixIssue(number), err)
@@ -1073,6 +1073,10 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 		policy:     map[string]any{"project": brokerTestProject, "title": "An import of a GitHub issue another project holds", "external": matrixLinkedRef, "force": true},
 		want:       matrixCreateWant(wantDenied("EXTERNAL_PROJECT_MISMATCH"), nil),
 		restricted: matrixRestrictedCreate},
+	{tool: "dispatch_issue", state: "blank-title",
+		policy:     map[string]any{"project": matrixIssues, "title": "   ", "force": true},
+		want:       matrixCreateWant(wantDenied("INVALID_ISSUE"), nil),
+		restricted: matrixRestrictedCreate},
 	{tool: "dispatch_issue", state: "actor-of-another-session",
 		policy:     map[string]any{"project": matrixIssues, "title": "A create naming another session", "force": true, "actor": matrixOtherSession},
 		added:      map[string]any{"actor": matrixOtherSession},
@@ -1147,8 +1151,9 @@ var _ = capabilityMatrixStates{
 	"api.refuseP0WithoutScope":          {cases: []string{"dispatch_issue/priority-0"}},
 	"api.refuseParentTooDeep":           {cases: []string{"dispatch_issue/past-the-depth-cap", "dispatch_issue_update/past-the-depth-cap"}},
 	"api.requireLivePriority":           {cases: []string{"dispatch_issue/advances-a-missing-priority", "dispatch_issue_update/advances-a-missing-priority"}},
-	"api.resolveIssueRef":               {cases: []string{"dispatch_issue/external-linked-twice"}},
-	"api.server.readIssueCreate":        {cases: []string{"dispatch_issue/external-of-another-project"}},
+	"api.oneIssueRefKey":                {cases: []string{"dispatch_issue/external-linked-twice"}},
+	"api.externalIssueForImport":        {cases: []string{"dispatch_issue/external-of-another-project"}},
+	"api.server.readIssueCreate":        {cases: []string{"dispatch_issue/blank-title"}},
 	"api.claimTakeRefusal":              {cases: []string{"dispatch_claim/closed"}},
 	"api.fieldScopeRefusal": {noInput: "dispatch_claim declares no force, so its binding of PUT /api/v2/issues/{key}/claim " +
 		"never sends the force fieldScopeRefusal holds to the person scope"},

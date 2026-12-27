@@ -133,7 +133,7 @@ var siteStops = map[string]map[string]SiteStop{
 		"access.CredentialCovers": {Count: 1, Reason: "the read of the body-named project, a target readStepTargets judges, which answers at-call TARGET_NOT_READABLE where it is missing or unreadable"},
 	},
 	"api.server.createIssueFrom": {
-		"":                      {Count: 16, Reason: unreadOriginsReason},
+		"":                      {Count: 19, Reason: unreadOriginsReason},
 		"ROLE_HOLDER_FORBIDDEN": {Count: 1, Reason: "the refusal of an outage create (outage set) whose caller is not the project's proven daemon: only the outage route sets one, and POST /api/v2/issues passes none, so no step meets it"},
 	},
 	"api.FindNodeUnderIssue": {
@@ -816,11 +816,11 @@ var sameReadStops = map[string]map[string]SameReadStop{
 				"(judgeIssueCreateWrite, the same key and the same condition) found; the statement filters on nothing beyond the key, no write of this " +
 				"server deletes a project, and no foreign key cascades into projects"},
 	},
-	"api.server.respondWithExistingExternalIssue": {"b36fcb3c7ed52499": {Earlier: map[string]string{"api.server.readIssueCreate": "4d6c9c0a17348244"},
-		Reason: "it reads, by its key, the issue the body's GitHub link names: the one readIssueCreate, which the judge runs, resolved and read first " +
-			"by the same key and the same condition, answering its not-found where missing, or, where a concurrent create linked that issue first and " +
-			"the link's insert met the unique index, the one resolveIssueRef then reads in issue_external_links, whose issue_key references " +
-			"issues(key); the statement filters on nothing beyond the key, no write of this server deletes an issue, and no foreign key cascades into issues"}},
+	"api.server.respondWithExistingExternalIssue": {"b36fcb3c7ed52499": {Earlier: map[string]string{"api.externalIssueForImport": "4d6c9c0a17348244"},
+		Reason: "it reads, by its key, the issue the body's GitHub link names: the one externalIssueForImport, which the judge runs, resolved and read " +
+			"first by the same key and the same condition, answering its not-found where missing, or, where a concurrent write linked that issue first, " +
+			"the one externalIssueForImport then finds in issue_external_links, whose issue_key references issues(key); the statement filters on " +
+			"nothing beyond the key, no write of this server deletes an issue, and no foreign key cascades into issues"}},
 	"the function literal #1 in api.lockedOwnerRead": {
 		"ddcc776f164b3dbc": {Earlier: map[string]string{"api.ownerStatus": "", "api.issueStatus": ""}, Code: "4287412eb15e7a0d",
 			Reason: "it reads again, under the owner's lock and by its key, the owner's issue (issueStatusRead), which the judge's issueStatus " +
