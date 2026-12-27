@@ -198,7 +198,7 @@ func (s *server) writeAttempts(method, pattern string, limit routeBodyLimit, dec
 			}
 			answered := &answeredWriteError{number: number}
 			attemptCtx = context.WithValue(attemptCtx, answeredWriteErrorKey{}, answered)
-			answer := &keyedAnswer{w: w, request: r, followsClient: keyed == nil}
+			answer := &keyedAnswer{w: w, request: r, followsClient: keyed == nil, mount: mount}
 			if outer, ok := ctx.Value(successorValuesKey{}).(*successorValues); ok {
 				inner := new(successorValues)
 				attemptCtx = context.WithValue(attemptCtx, successorValuesKey{}, inner)

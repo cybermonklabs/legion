@@ -1240,6 +1240,7 @@ type keyedAnswer struct {
 	recipients    *model.WriteRecipients
 	beforeHeader  func()
 	followsClient bool
+	mount         bool
 }
 
 func (a *keyedAnswer) Header() http.Header {
@@ -1300,6 +1301,14 @@ func (a *keyedAnswer) writeHeader() {
 }
 
 func (a *keyedAnswer) deliverBody(body []byte) error {
+	if a.mount {
+		a.writeHeader()
+		if len(body) == 0 {
+			return nil
+		}
+		_, err := a.w.Write(body)
+		return err
+	}
 	if a.beforeHeader != nil {
 		a.beforeHeader()
 	}

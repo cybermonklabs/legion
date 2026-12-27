@@ -161,6 +161,33 @@ func TestTheWriteAttemptMetricsCountByRoute(t *testing.T) {
 	check(3, 1)
 }
 
+func TestAMountsAnswerIsNotWrappedForItsRecipients(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		status int
+		body   string
+	}{
+		{http.StatusNoContent, ""},
+		{http.StatusOK, "[]\n"},
+	} {
+		handler := (&server{}).wrapWriteMount(http.MethodPost, "/mounted", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-Mounted", "kept")
+			w.WriteHeader(row.status)
+			if row.body != "" {
+				_, _ = io.WriteString(w, row.body)
+			}
+		})
+		request := httptest.NewRequest(http.MethodPost, "/mounted", nil)
+		request.Header.Set("Prefer", recipientPreference)
+		response := httptest.NewRecorder()
+		handler(response, request)
+		if response.Code != row.status || response.Body.String() != row.body || response.Header().Get("X-Mounted") != "kept" ||
+			response.Header().Get("Preference-Applied") != "" || response.Header().Get("Vary") != "" {
+			t.Errorf("a mount that answers %d %q to a request for recipients sent %d %q with %v", row.status, row.body, response.Code, response.Body.String(), response.Header())
+		}
+	}
+}
+
 func TestTheConflictHooksAreTestHooks(t *testing.T) {
 	t.Parallel()
 	hooks := []string{
