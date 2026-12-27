@@ -14,6 +14,7 @@ type plBody struct {
 	skip       map[int]bool
 	cursors    map[string]bool
 	executes   map[int]bool
+	excised    map[int]int
 	scopes     []map[string]bool
 	controls   bool
 	nonControl bool
@@ -26,6 +27,9 @@ var plSimple = map[string]bool{
 }
 
 var integerTypes = map[string]bool{"smallint": true, "integer": true, "int": true, "bigint": true}
+
+var plReserved = wordSet(`all begin by case declare else end execute for foreach from if in into loop not null or
+	strict then to using when while`)
 
 func (r *statementReader) readPlpgsql(body string) error {
 	_, err := r.readPlpgsqlBody(body)
@@ -52,8 +56,8 @@ func (r *statementReader) readPlpgsqlBody(body string) (bool, error) {
 			r.statements = append(r.statements, DynamicSQL{})
 		}
 	}
-	r.collectCalls(body, tokens, p.skip)
-	r.settingCalls(body, tokens, p.skip)
+	r.collectCalls(body, tokens, p.skip, p.excised)
+	r.settingCalls(body, tokens, p.skip, p.excised)
 	r.settle(-1)
 	return p.controls && !p.nonControl, nil
 }
@@ -499,7 +503,7 @@ func (p *plBody) sqlStatement() error {
 	p.nonControl = true
 	from := p.at
 	to, complete := statementEnd(p.sql, p.toks, from)
-	s := &stmt{r: p.r, sql: p.sql, toks: p.toks[from:to], base: from, pl: true}
+	s := &stmt{r: p.r, sql: p.sql, toks: p.toks[from:to], base: from}
 	s.headerSkips(p.skip)
 	trigger := s.word(0) == "create" && s.find(1, "trigger") >= 0
 	privilege := s.word(0) == "grant" || s.word(0) == "revoke" || s.is(0, "alter", "default")
@@ -513,5 +517,61 @@ func (p *plBody) sqlStatement() error {
 		s.unclassified()
 		return nil
 	}
-	return s.classify()
+	canonical, ok := p.withoutInto(s)
+	if !ok {
+		s.unclassified()
+		return nil
+	}
+	return canonical.classify()
+}
+
+func (p *plBody) withoutInto(s *stmt) (*stmt, bool) {
+	if s.is(0, "import") || s.is(0, "call") || s.is(0, "do") {
+		return s, true
+	}
+	into, end := -1, -1
+	for i := 0; i < len(s.toks); i++ {
+		if !s.clause(i, "into") || (s.is(i-1, "insert") || s.is(i-1, "merge")) && !s.punct(i-2, ".") {
+			continue
+		}
+		if into >= 0 {
+			return s, false
+		}
+		if into, end = i, s.intoTargets(i+1); end < 0 {
+			return s, false
+		}
+		i = end - 1
+	}
+	if into < 0 {
+		return s, true
+	}
+	start, stop := s.toks[into].start, s.toks[end-1].end
+	if next := s.base + end; next < len(p.toks) {
+		stop = p.toks[next].start
+	}
+	if p.excised == nil {
+		p.excised = make(map[int]int)
+	}
+	p.excised[s.base+into] = s.base + end
+	sql := p.sql[:start] + strings.Repeat(" ", stop-start) + p.sql[stop:]
+	return &stmt{r: s.r, sql: sql, toks: slices.Concat(s.toks[:into], s.toks[end:]), base: s.base}, true
+}
+
+func (s *stmt) intoTargets(i int) int {
+	if s.is(i, "strict") {
+		i++
+	}
+	for {
+		if i >= len(s.toks) || s.toks[i].kind != sqlParam && (!isNamePart(s.toks[i].kind) || plReserved[s.word(i)]) {
+			return -1
+		}
+		i++
+		for s.punct(i, ".") && i+1 < len(s.toks) && isNamePart(s.toks[i+1].kind) && !plReserved[s.word(i+1)] {
+			i += 2
+		}
+		if !s.punct(i, ",") {
+			return i
+		}
+		i++
+	}
 }

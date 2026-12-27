@@ -415,3 +415,59 @@ func TestGuardOutputExpressionLabelsKeepSelectIntoConfinement(t *testing.T) {
 		})
 	}
 }
+
+func TestGuardTemplateKeywordsAndIntoBoundaries(t *testing.T) {
+	t.Parallel()
+	rig := newGuardRig(t)
+	const sink = "create table public.ib_sink (v integer)"
+	const unwritten = "not exists (select from public.ib_sink)"
+	const local = `(select count(*) = 1 and bool_and(c = 1) from public.local l (c))
+		and exists (select from pg_class r join pg_attribute a on a.attrelid = r.oid where r.oid = 'public.local'::regclass
+			and r.relkind = 'r' and r.relpersistence = 'p' and a.attname = 'collate' and not a.attisdropped)`
+	keyword := []string{guardBeforeMerge, "whose placeholder stands where the grammar takes a keyword"}
+	for _, row := range []struct {
+		name, sql, holds string
+		direct, refused  []string
+	}{
+		{name: "do_template_on_placeholder_with_a_literal_table", direct: []string{sink}, refused: keyword,
+			sql: "do $$ begin execute format('insert into ib_sink values (1) on %I do nothing', 'conflict'); end $$", holds: unwritten},
+		{name: "do_template_on_placeholder_with_a_placeholder_table", direct: []string{sink}, refused: keyword,
+			sql: "do $$ begin execute format('insert into %I values (1) on %I do nothing', 'ib_sink', 'conflict'); end $$", holds: unwritten},
+		{name: "function_template_on_placeholder_and_its_call", direct: []string{sink}, refused: keyword, holds: unwritten + " and to_regprocedure('public.ib_tpl()') is null",
+			sql: "create function public.ib_tpl() returns void language plpgsql as $$ begin execute format('insert into ib_sink values (1) on %I do nothing', 'conflict'); end $$;\nselect public.ib_tpl()"},
+		{name: "control_do_template_placeholder_table_name", direct: []string{sink},
+			sql: "do $$ begin execute format('insert into %I (v) values (1)', 'ib_sink'); end $$", holds: "(select count(*) = 1 and sum(v) = 1 from public.ib_sink)"},
+		{name: "national_column_before_like_into", direct: []string{"create table public.probe (national text); insert into public.probe values ('abc')"},
+			sql:   "select national like $$abc$$ escape '!' into public.was_readable from public.probe",
+			holds: "(select count(*) = 1 and bool_and(readable) from public.was_readable w (readable)) and (select relpersistence = 'p' from pg_class where oid = 'public.was_readable'::regclass)"},
+		{name: "bare_collate_label_into_local", sql: "select 1 collate into local", holds: local},
+		{name: "into_local_qualified_name_outside_public", refused: []string{guardBeforeMerge, "create table local.zz", "outside public"},
+			sql: "select 1 into local.zz", holds: "not exists (select from pg_class where relname = 'zz')"},
+		{name: "into_local_temp", refused: []string{guardBeforeMerge, "create table created", "a temporary relation"},
+			sql: "select 1 into local temp created", holds: "not exists (select from pg_class where relname = 'created')"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			input := guardRow{direct: row.direct, pending: []string{"create table marker_template_keyword (v integer)", row.sql}, refused: row.refused}
+			outcome := rig.run(t, input)
+			outcome.check(t, input)
+			outcome.requireFilesKept(t)
+			var versions, markers, sourceRows int
+			var holds bool
+			if err := outcome.store.Pool.QueryRow(t.Context(), `select
+				(select count(*) from schema_migrations where version >= 200),
+				(select count(*) from pg_class where relnamespace = 'public'::regnamespace and relname = 'marker_template_keyword'),
+				(select count(*) from public.things),
+				`+row.holds).Scan(&versions, &markers, &sourceRows, &holds); err != nil {
+				t.Fatal(err)
+			}
+			wantVersions, wantMarkers := 0, 0
+			if row.refused == nil {
+				wantVersions, wantMarkers = 2, 1
+			}
+			if versions != wantVersions || markers != wantMarkers || sourceRows != 100 || !holds {
+				t.Errorf("the run left versions=%d markers=%d source rows=%d and holds=%t for %s; want %d, %d, 100 and true",
+					versions, markers, sourceRows, holds, row.holds, wantVersions, wantMarkers)
+			}
+		})
+	}
+}

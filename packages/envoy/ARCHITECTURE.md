@@ -52,6 +52,8 @@ The three share one module, which pins their dependency versions, and one image;
   Expression and SQL `BEGIN ATOMIC` scopes use one bounded reader, whose success ends inside its caller's interval.
   Routine headers establish the SQL body's boundary before delimiter matching; argument names, option values and query output labels cannot open a body or expression.
   SELECT and RETURNING output lists prove each continuation's grammatical role before consuming it, so a legal keyword-shaped label cannot hide a write or creation target.
+  PL/pgSQL statements are classified after removing their procedural INTO targets, with source locations preserved, so PostgreSQL's SQL rewrite cannot hide a conflict or a call.
+  Template placeholders cannot fill data-statement keyword slots whose rendered words would change judged facts.
   A routine literal's complete syntax does not establish decoded meaning; undecoded languages and bodies refuse before entering definition caches.
   Possible function definitions and type-name moves within one executing piece are unordered, since source order does not establish branch or loop execution order.
   Database-backed later-index trials resolve named bodies from their own applied catalog, retaining entry definitions only for calls within the same uncertain piece; offline release ordering remains text-only.

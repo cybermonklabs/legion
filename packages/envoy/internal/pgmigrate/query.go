@@ -19,6 +19,10 @@ func (s *stmt) withWrites(q *queryRead) {
 }
 
 func (s *stmt) emitQuery(q *queryRead) {
+	if q.keyword {
+		s.r.statements = append(s.r.statements, DynamicSQL{why: dynamicKeyword})
+		return
+	}
 	if q.unplaced {
 		s.unclassified()
 		return
@@ -36,6 +40,7 @@ type queryRead struct {
 	into                nameRef
 	intoTemporary       bool
 	conflictPlaceholder bool
+	keyword             bool
 	unplaced            bool
 }
 
@@ -164,8 +169,7 @@ func (s *stmt) queryTail(i, b int, head string) bool {
 		if !s.is(i, "using") || i+1 >= b {
 			return false
 		}
-		tail := *s
-		tail.toks = s.toks[:b]
+		tail := s.bounded(b)
 		on, when := tail.find(i+1, "on"), tail.find(i+1, "when")
 		return on > i+1 && on+1 < when && when+1 < b
 	}
@@ -254,7 +258,11 @@ func (s *stmt) searchClause(i, b int) int {
 }
 
 func (s *stmt) clauses(q *queryRead, i, b int, head string, target RelationName, top bool) {
+	insert, from, joins := head == "insert", false, 0
 	for i < b {
+		if insert && joins == 0 && s.outputEnd(i) && !s.punct(i-1, ".") {
+			from = s.is(i, "from") && !s.is(i-1, "distinct")
+		}
 		switch {
 		case s.clause(i, "select"), s.clause(i, "returning"):
 			i = s.outputList(q, i, b)
@@ -270,33 +278,84 @@ func (s *stmt) clauses(q *queryRead, i, b int, head string, target RelationName,
 			i += 2
 		case s.clause(i, "into") && head == "select" && top && !s.pl && !q.into.ok:
 			i = s.selectInto(q, i+1, b)
-		case s.clause(i, "on", "conflict") && head == "insert":
-			if s.r.template && target.Placeholder != "" {
-				q.conflictPlaceholder = true
+		case insert && from && s.qualifiedJoin(i):
+			joins++
+			i++
+		case insert && joins > 0 && s.clause(i, "using"):
+			joins--
+			i++
+		case insert && joins > 0 && s.clause(i, "on"):
+			joins--
+			if i = s.qualification(q, i+1, b); q.unplaced {
+				return
 			}
-			from := i + 2
-			for i = from; i < b && !s.is(i, "do"); i++ {
-				if s.r.template && s.r.placeholderAt(s.toks, i) != "" {
-					q.conflictPlaceholder = true
-				}
+		case insert && s.clause(i, "on", "conflict"):
+			if i = s.onConflict(q, i+2, b, target); q.unplaced {
+				return
 			}
-			conflict := Conflict{Table: target}
-			if i > from {
-				conflict.Target = s.sql[s.toks[from].start:s.toks[i-1].end]
-			}
-			q.conflicts = append(q.conflicts, conflict)
+		case insert && s.clause(i, "on") && s.r.placeholderAt(s.toks, i+1) != "":
+			q.keyword = true
+			return
 		default:
 			i++
 		}
 	}
 }
 
+func (s *stmt) qualifiedJoin(i int) bool {
+	if !s.clause(i, "join") || s.punct(i-1, ",") || s.clause(i-1, "from") || s.clause(i-1, "join") || s.clause(i-1, "lateral") {
+		return false
+	}
+	k := i - 1
+	if s.is(k, "outer") {
+		k--
+	}
+	if s.is(k, "left") || s.is(k, "right") || s.is(k, "full") || s.is(k, "inner") {
+		k--
+	}
+	return !s.is(k, "natural") && !s.is(i-1, "cross")
+}
+
+func (s *stmt) qualification(q *queryRead, i, b int) int {
+	bounded := s.bounded(b)
+	end, ok := bounded.outputExpression(i, b, 1)
+	if !ok {
+		q.unplaced = true
+		return b
+	}
+	bounded.expression(q, i, end)
+	return end
+}
+
+func (s *stmt) onConflict(q *queryRead, from, b int, target RelationName) int {
+	if s.r.template && target.Placeholder != "" {
+		q.conflictPlaceholder = true
+	}
+	i := from
+	for i < b && !s.clause(i, "do") {
+		end, _, complete := s.expressionScope(i, b)
+		if !complete {
+			q.unplaced = true
+			return b
+		}
+		for end = max(end, i+1); i < end; i++ {
+			if s.r.placeholderAt(s.toks, i) != "" {
+				q.conflictPlaceholder = true
+			}
+		}
+	}
+	conflict := Conflict{Table: target}
+	if i > from {
+		conflict.Target = s.sql[s.toks[from].start:s.toks[i-1].end]
+	}
+	q.conflicts = append(q.conflicts, conflict)
+	return i
+}
+
 func (s *stmt) outputList(q *queryRead, i, b int) int {
 	selectList := s.is(i, "select")
 	i++
-	bounded := *s
-	bounded.toks = s.toks[:b]
-	s = &bounded
+	s = s.bounded(b)
 	if selectList && (s.is(i, "all") || s.is(i, "distinct")) {
 		distinct := s.is(i, "distinct")
 		i++
@@ -392,159 +451,191 @@ func (s *stmt) outputEnd(i int) bool {
 	return s.is(i, "on", "conflict") || s.is(i, "with", "data") || s.is(i, "with", "no", "data")
 }
 
+type exprTail int
+
+const (
+	tailNone exprTail = iota
+	tailMatched
+	tailInvalid
+)
+
+func unmatched(mandatory bool) exprTail {
+	if mandatory {
+		return tailInvalid
+	}
+	return tailNone
+}
+
 func (s *stmt) outputExpression(i, b, minimum int) (int, bool) {
 	i, ok := s.outputOperand(i, b)
 	for ok {
-		i, ok = s.expressionPostfix(i, b)
-		if !ok || i >= b {
+		if i, ok = s.expressionPostfix(i, b); !ok || i >= b {
 			break
 		}
-		next, precedence, optional := i+1, 0, false
-		switch {
-		case s.is(i, "or"):
-			precedence, optional = 1, true
-		case s.is(i, "and"):
-			precedence, optional = 2, true
-		case s.is(i, "is"):
-			if minimum > 3 {
-				return i, true
-			}
-			negated := s.is(next, "not")
-			if negated {
-				next++
-			}
-			switch {
-			case s.is(next, "distinct"):
-				if !s.is(next+1, "from") {
-					return next + 1, false
-				}
-				next, precedence = next+2, 3
-			case s.is(next, "null"), s.is(next, "true"), s.is(next, "false"),
-				s.is(next, "unknown"), s.is(next, "document"), s.is(next, "normalized"):
-				i = next + 1
-				continue
-			case s.is(next, "nfc"), s.is(next, "nfd"), s.is(next, "nfkc"), s.is(next, "nfkd"):
-				if !s.is(next+1, "normalized") {
-					return next + 1, false
-				}
-				i = next + 2
-				continue
-			case s.is(next, "json"):
-				i = next + 1
-				if s.is(i, "value") || s.is(i, "array") || s.is(i, "object") || s.is(i, "scalar") {
-					i++
-				}
-				if s.is(i, "with", "unique") || s.is(i, "without", "unique") {
-					i += 2
-					if s.is(i, "keys") {
-						i++
-					}
-				}
-				continue
-			default:
-				return i, !negated
-			}
-		case s.is(i, "isnull"), s.is(i, "notnull"):
-			if minimum > 3 {
-				return i, true
-			}
-			i++
-			continue
-		case s.is(i, "collate"):
-			if !s.relationIdentifier(next) {
-				return i, true
-			}
-			n := s.name(next)
-			if !n.ok || n.to > b || s.punct(n.to, ".") {
-				return n.to, false
-			}
-			i = n.to
-			continue
-		case s.is(i, "at", "local"):
-			i += 2
-			continue
-		case s.is(i, "at", "time", "zone"):
-			next, precedence = i+3, 5
-		case s.is(i, "between"), s.is(i, "not", "between"):
-			if minimum > 4 {
-				return i, true
-			}
-			mandatory := s.is(i, "not")
-			if mandatory {
-				next++
-			}
-			if s.is(next, "symmetric") || s.is(next, "asymmetric") {
-				next++
-				mandatory = true
-			}
-			lower, complete := s.outputExpression(next, b, 3)
-			if !complete && lower == next && !mandatory {
-				return i, true
-			}
-			if !complete || !s.is(lower, "and") {
-				return lower, false
-			}
-			i, ok = s.outputExpression(lower+1, b, 5)
-			continue
-		case s.is(i, "in"), s.is(i, "like"), s.is(i, "ilike"), s.is(i, "similar"),
-			s.is(i, "not", "in"), s.is(i, "not", "like"), s.is(i, "not", "ilike"), s.is(i, "not", "similar"):
-			if minimum > 4 {
-				return i, true
-			}
-			mandatory := s.is(i, "not")
-			if mandatory {
-				next++
-			}
-			pattern := !s.is(next-1, "in")
-			if !pattern {
-				if !s.punct(next, "(") {
-					return i, !mandatory
-				}
-				if s.punct(next+1, ")") {
-					return next + 2, false
-				}
-				mandatory = true
-			}
-			if s.is(next-1, "similar") {
-				if !s.is(next, "to") {
-					return i, !mandatory
-				}
-				next++
-				mandatory = true
-			}
-			end, complete := s.outputExpression(next, b, 5)
-			if !complete && end == next && !mandatory {
-				return i, true
-			}
-			i, ok = end, complete
-			if ok && pattern && s.is(i, "escape") {
-				i, ok = s.outputExpression(i+1, b, 5)
-			}
-			continue
-		case s.is(i, "overlaps"):
-			precedence = 4
-		case s.is(i, "operator") && s.punct(i+1, "("):
-			var complete bool
-			next, _, complete = s.expressionScope(i+1, b)
-			if !complete {
-				return next, false
-			}
-			precedence = 5
-		case s.operator(i):
-			precedence = 5
-		default:
+		end, tail := s.outputTail(i, b, minimum)
+		switch tail {
+		case tailNone:
 			return i, true
+		case tailInvalid:
+			return end, false
 		}
-		if precedence < minimum {
-			return i, true
-		}
-		end, complete := s.outputExpression(next, b, precedence+1)
-		if !complete && end == next && optional {
-			return i, true
-		}
-		i, ok = end, complete
+		i = end
 	}
 	return i, ok && i <= b
+}
+
+func (s *stmt) outputTail(i, b, minimum int) (int, exprTail) {
+	switch {
+	case s.is(i, "or"):
+		return s.binaryTail(i+1, b, minimum, 1, false)
+	case s.is(i, "and"):
+		return s.binaryTail(i+1, b, minimum, 2, false)
+	case s.is(i, "is"):
+		return s.isTail(i, b, minimum)
+	case s.is(i, "isnull"), s.is(i, "notnull"):
+		if minimum > 3 {
+			return i, tailNone
+		}
+		return i + 1, tailMatched
+	case s.is(i, "collate"):
+		if !s.relationIdentifier(i + 1) {
+			return i, tailNone
+		}
+		n := s.name(i + 1)
+		if !n.ok || n.to > b || s.punct(n.to, ".") {
+			return n.to, tailInvalid
+		}
+		return n.to, tailMatched
+	case s.is(i, "at", "local"):
+		return i + 2, tailMatched
+	case s.is(i, "at", "time", "zone"):
+		return s.binaryTail(i+3, b, minimum, 5, true)
+	case s.is(i, "between"), s.is(i, "not", "between"):
+		return s.betweenTail(i, b, minimum)
+	case s.is(i, "in"), s.is(i, "like"), s.is(i, "ilike"), s.is(i, "similar"),
+		s.is(i, "not", "in"), s.is(i, "not", "like"), s.is(i, "not", "ilike"), s.is(i, "not", "similar"):
+		return s.patternTail(i, b, minimum)
+	case s.is(i, "overlaps"):
+		return s.binaryTail(i+1, b, minimum, 4, true)
+	case s.is(i, "operator") && s.punct(i+1, "("):
+		next, _, complete := s.expressionScope(i+1, b)
+		if !complete {
+			return next, tailInvalid
+		}
+		return s.binaryTail(next, b, minimum, 5, true)
+	case s.operator(i):
+		return s.binaryTail(i+1, b, minimum, 5, true)
+	}
+	return i, tailNone
+}
+
+func (s *stmt) tailOperand(next, b, minimum int, mandatory bool) (int, exprTail) {
+	end, complete := s.outputExpression(next, b, minimum)
+	switch {
+	case complete:
+		return end, tailMatched
+	case end == next:
+		return end, unmatched(mandatory)
+	}
+	return end, tailInvalid
+}
+
+func (s *stmt) binaryTail(next, b, minimum, precedence int, mandatory bool) (int, exprTail) {
+	if precedence < minimum {
+		return next, tailNone
+	}
+	return s.tailOperand(next, b, precedence+1, mandatory)
+}
+
+func (s *stmt) isTail(i, b, minimum int) (int, exprTail) {
+	if minimum > 3 {
+		return i, tailNone
+	}
+	next := i + 1
+	negated := s.is(next, "not")
+	if negated {
+		next++
+	}
+	switch {
+	case s.is(next, "distinct"):
+		if !s.is(next+1, "from") {
+			return next + 1, tailInvalid
+		}
+		return s.binaryTail(next+2, b, minimum, 3, true)
+	case s.is(next, "null"), s.is(next, "true"), s.is(next, "false"),
+		s.is(next, "unknown"), s.is(next, "document"), s.is(next, "normalized"):
+		return next + 1, tailMatched
+	case s.is(next, "nfc"), s.is(next, "nfd"), s.is(next, "nfkc"), s.is(next, "nfkd"):
+		if !s.is(next+1, "normalized") {
+			return next + 1, tailInvalid
+		}
+		return next + 2, tailMatched
+	case s.is(next, "json"):
+		i = next + 1
+		if s.is(i, "value") || s.is(i, "array") || s.is(i, "object") || s.is(i, "scalar") {
+			i++
+		}
+		if s.is(i, "with", "unique") || s.is(i, "without", "unique") {
+			i += 2
+			if s.is(i, "keys") {
+				i++
+			}
+		}
+		return i, tailMatched
+	}
+	return i, unmatched(negated)
+}
+
+func (s *stmt) betweenTail(i, b, minimum int) (int, exprTail) {
+	if minimum > 4 {
+		return i, tailNone
+	}
+	next, mandatory := i+1, s.is(i, "not")
+	if mandatory {
+		next++
+	}
+	if s.is(next, "symmetric") || s.is(next, "asymmetric") {
+		next, mandatory = next+1, true
+	}
+	lower, tail := s.tailOperand(next, b, 3, mandatory)
+	switch {
+	case tail != tailMatched:
+		return lower, tail
+	case !s.is(lower, "and"):
+		return lower, tailInvalid
+	}
+	return s.tailOperand(lower+1, b, 5, true)
+}
+
+func (s *stmt) patternTail(i, b, minimum int) (int, exprTail) {
+	if minimum > 4 {
+		return i, tailNone
+	}
+	next, mandatory := i+1, s.is(i, "not")
+	if mandatory {
+		next++
+	}
+	pattern := !s.is(next-1, "in")
+	if !pattern {
+		if !s.punct(next, "(") {
+			return i, unmatched(mandatory)
+		}
+		if s.punct(next+1, ")") {
+			return next + 2, tailInvalid
+		}
+		mandatory = true
+	}
+	if s.is(next-1, "similar") {
+		if !s.is(next, "to") {
+			return i, unmatched(mandatory)
+		}
+		next, mandatory = next+1, true
+	}
+	end, tail := s.tailOperand(next, b, 5, mandatory)
+	if tail != tailMatched || !pattern || !s.is(end, "escape") {
+		return end, tail
+	}
+	return s.tailOperand(end+1, b, 5, true)
 }
 
 func (s *stmt) outputOperand(i, b int) (int, bool) {
@@ -617,14 +708,24 @@ func (s *stmt) expression(q *queryRead, a, b int) {
 }
 
 func (s *stmt) selectInto(q *queryRead, i, b int) int {
-	for s.is(i, "temporary") || s.is(i, "temp") || s.is(i, "unlogged") || s.is(i, "local") || s.is(i, "global") {
-		q.intoTemporary = q.intoTemporary || s.is(i, "temporary") || s.is(i, "temp")
-		i++
+	j, temporary := i, false
+	if (s.is(j, "local") || s.is(j, "global")) && (s.is(j+1, "temp") || s.is(j+1, "temporary")) {
+		j++
 	}
-	if s.is(i, "table") {
-		i++
+	switch {
+	case s.is(j, "temp"), s.is(j, "temporary"):
+		j, temporary = j+1, true
+	case s.is(j, "unlogged"):
+		j++
 	}
-	if q.into = s.relationObject(i); !q.into.ok || q.into.to > b {
+	if s.is(j, "table") {
+		j++
+	}
+	q.into = s.relationObject(j)
+	if j > i && (!q.into.ok || q.into.to > b) {
+		q.into, temporary = s.relationObject(i), false
+	}
+	if q.intoTemporary = temporary; !q.into.ok || q.into.to > b {
 		q.into.ok = false
 		q.unplaced = true
 		return len(s.toks)

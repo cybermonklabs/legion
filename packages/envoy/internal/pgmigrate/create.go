@@ -433,8 +433,7 @@ func (s *stmt) functionHeader(i int) (routineHeader, bool) {
 			break
 		}
 	}
-	header := *s
-	header.toks = s.toks[:h.end]
+	header := s.bounded(h.end)
 	h.name = header.name(i)
 	if !h.name.ok || !header.punct(h.name.to, "(") {
 		return h, false
@@ -465,7 +464,7 @@ func (s *stmt) functionHeader(i int) (routineHeader, bool) {
 				return h, false
 			}
 			next = j + 2
-			if routineLiteral(header.toks[j+1].kind) {
+			if isStringLiteral(header.toks[j+1].kind) {
 				if next, complete = header.stringLiteralEnd(j + 1); !complete {
 					return h, false
 				}
@@ -577,10 +576,6 @@ func (s *stmt) functionHeader(i int) (routineHeader, bool) {
 	return h, h.body >= 0 || h.language != ""
 }
 
-func routineLiteral(kind sqlTokenKind) bool {
-	return kind == sqlString || kind == sqlDollarString || kind == sqlUnicodeEscape
-}
-
 func (s *stmt) routineSetting(i int) (int, string, bool) {
 	reset := s.is(i, "reset")
 	i++
@@ -602,7 +597,7 @@ func (s *stmt) routineSetting(i int) (int, string, bool) {
 			setting = "search_path"
 		} else if setting == "names" {
 			setting = "client_encoding"
-			if value == len(s.toks) || !routineLiteral(s.toks[value].kind) && !s.is(value, "default") {
+			if value == len(s.toks) || !isStringLiteral(s.toks[value].kind) && !s.is(value, "default") {
 				return value, setting, true
 			}
 		}
@@ -856,7 +851,11 @@ func (s *stmt) typeAt(i int) (pgType, int, bool) {
 			i = end + 1
 		}
 	}
-	switch s.word(i) {
+	word := s.word(i)
+	if word == "national" && !s.is(i+1, "char") && !s.is(i+1, "character") {
+		word = ""
+	}
+	switch word {
 	case "int", "integer":
 		system("int4", i+1)
 	case "smallint":
@@ -935,7 +934,7 @@ func (s *stmt) typeAt(i int) (pgType, int, bool) {
 		fallthrough
 	default:
 		n := s.name(i)
-		if !n.ok {
+		if !n.ok || s.toks[i].kind == sqlWord && reservedKeywords[s.word(i)] {
 			return t, i, false
 		}
 		t.parts, i = n.parts, n.to

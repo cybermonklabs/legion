@@ -157,8 +157,8 @@ func (r *statementReader) readTokens(text string, tokens []sqlToken) error {
 		}
 		from = to + 1
 	}
-	r.collectCalls(text, tokens, skip)
-	r.settingCalls(text, tokens, skip)
+	r.collectCalls(text, tokens, skip, nil)
+	r.settingCalls(text, tokens, skip, nil)
 	r.settle(-1)
 	return nil
 }
@@ -192,7 +192,7 @@ func (r *statementReader) readTemplate(text string, values, using bool) error {
 
 func (r *statementReader) dynamic(sql string, tokens []sqlToken, variable func(name string) (declared, integer bool), using bool) error {
 	switch {
-	case len(tokens) == 1 && (tokens[0].kind == sqlString || tokens[0].kind == sqlDollarString || tokens[0].kind == sqlUnicodeEscape):
+	case len(tokens) == 1 && isStringLiteral(tokens[0].kind):
 		r.statements = append(r.statements, DynamicSQL{why: dynamicLiteral})
 		return nil
 	case len(tokens) >= 4 && wordAt(sql, tokens, 0) == "format" && punctAt(sql, tokens, 1, "(") &&
@@ -362,8 +362,12 @@ func literalValue(sql string, token sqlToken) (string, bool) {
 	return "", false
 }
 
+func isStringLiteral(kind sqlTokenKind) bool {
+	return kind == sqlString || kind == sqlDollarString || kind == sqlUnicodeEscape
+}
+
 func (s *stmt) stringLiteralEnd(i int) (int, bool) {
-	if i >= len(s.toks) || !routineLiteral(s.toks[i].kind) {
+	if i >= len(s.toks) || !isStringLiteral(s.toks[i].kind) {
 		return i, false
 	}
 	next := i + 1
@@ -548,9 +552,20 @@ func init() {
 	}
 }
 
-func (r *statementReader) collectCalls(sql string, tokens []sqlToken, skip map[int]bool) {
+func skipExcised(excised map[int]int, i int) int {
+	if end, ok := excised[i]; ok {
+		return end
+	}
+	return i
+}
+
+func (r *statementReader) collectCalls(sql string, tokens []sqlToken, skip map[int]bool, excised map[int]int) {
 	dormantUntil := 0
 	for i := 0; i < len(tokens); {
+		if end := skipExcised(excised, i); end != i {
+			i = end
+			continue
+		}
 		if length := r.declarations[&tokens[i]]; length > 0 {
 			dormantUntil = max(dormantUntil, i+length)
 		}
@@ -559,7 +574,7 @@ func (r *statementReader) collectCalls(sql string, tokens []sqlToken, skip map[i
 			continue
 		}
 		n := r.nameAt(sql, tokens, i)
-		if punctAt(sql, tokens, n.to, "(") && !skip[i] {
+		if punctAt(sql, tokens, skipExcised(excised, n.to), "(") && !skip[i] {
 			ignored := n.name.Placeholder != "" && r.objects[&tokens[i]] ||
 				len(n.parts) == 1 && tokens[i].kind == sqlWord && reservedKeywords[n.parts[0]]
 			if !ignored {
@@ -577,15 +592,20 @@ func (r *statementReader) collectCalls(sql string, tokens []sqlToken, skip map[i
 	}
 }
 
-func (r *statementReader) settingCalls(sql string, tokens []sqlToken, skip map[int]bool) {
+func (r *statementReader) settingCalls(sql string, tokens []sqlToken, skip map[int]bool, excised map[int]int) {
 	for i := 0; i < len(tokens); {
+		if end := skipExcised(excised, i); end != i {
+			i = end
+			continue
+		}
 		if !isNamePart(tokens[i].kind) || punctAt(sql, tokens, i-1, ".") {
 			i++
 			continue
 		}
 		n := r.nameAt(sql, tokens, i)
-		if n.name.Name == "set_config" && punctAt(sql, tokens, n.to, "(") && !skip[i] {
-			first, setting := n.to+1, eitherSetting
+		open := skipExcised(excised, n.to)
+		if n.name.Name == "set_config" && punctAt(sql, tokens, open, "(") && !skip[i] {
+			first, setting := open+1, eitherSetting
 			if first+1 < len(tokens) && (punctAt(sql, tokens, first+1, ",") || punctAt(sql, tokens, first+1, ")")) {
 				if value, ok := plainStringValue(sql[tokens[first].start:tokens[first].end]); ok && tokens[first].kind == sqlString {
 					setting = strings.ToLower(value)

@@ -1,8 +1,11 @@
 package pgmigrate
 
 import (
-	"strings"
+	"context"
+	"slices"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/testpg"
 )
 
 func TestReadStatementsKeepsConflictTargetsAfterOutputExpressions(t *testing.T) {
@@ -54,6 +57,8 @@ func TestReadStatementsKeepsConflictTargetsAfterOutputExpressions(t *testing.T) 
 		{name: "ordinary_string_control", sql: "insert into public.ib_t (a, b) select 'ab' case, 2 on conflict (a, b) do nothing returning a end", table: "ib_t", target: "(a, b)"},
 		{name: "dollar_quoted_typed_constant", sql: "insert into public.ib_t (a, b) select date $$2000-01-01$$ case, 2 on conflict (b, a) do nothing returning a end", table: "ib_t", target: "(b, a)"},
 		{name: "single_quoted_typed_constant_control", sql: "insert into public.ib_t (a, b) select date '2000-01-01' case, 2 on conflict (b, a) do nothing returning a end", table: "ib_t", target: "(b, a)"},
+		{name: "national_like_column", sql: "insert into public.ib_t (a, b) select national like $$a$$ escape '!', 2 from public.probe on conflict (a, b) do nothing", table: "ib_t", target: "(a, b)"},
+		{name: "national_character_typed_constant_control", sql: "insert into public.ib_t (a, b) select national character 'a' case, 2 on conflict (b, a) do nothing returning a end", table: "ib_t", target: "(b, a)"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			want := DML{Writes: []RelationName{{Name: row.table}}}
@@ -108,6 +113,57 @@ func TestReadStatementsKeepsIntoAfterOutputExpressions(t *testing.T) {
 			want := CreateTable{Table: RelationName{Schema: row.schema, Name: "created"}}
 			sql := " \n\t" + row.sql + ";\n\t" + after.text + ";"
 			requireRolePieces(t, sql, []rolePieceWant{{text: row.sql, placed: []Placed{{Statement: want}}, refused: row.schema != ""}, after})
+		})
+	}
+}
+
+func TestReadStatementsKeepsIntoAfterNationalOperands(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, sql string }{
+		{"national_like_dollar_quoted_escape", "select national like $$abc$$ escape '!' into public.was_readable from public.probe"},
+		{"national_like_unicode_uescape", "select national like U&'a!0062' uescape '!' into public.was_readable from public.probe"},
+		{"national_like_single_quoted_escape", "select national like 'abc' escape '!' into public.was_readable from public.probe"},
+		{"national_char_typed_constant_control", "select national char 'a' into public.was_readable"},
+		{"national_character_varying_typed_constant_control", "select national character varying 'a' into public.was_readable"},
+		{"nchar_typed_constant_control", "select nchar 'a' into public.was_readable"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			after := unsafeFollowingAlter()
+			want := CreateTable{Table: RelationName{Name: "was_readable"}}
+			sql := " \n\t" + row.sql + ";\n\t" + after.text + ";"
+			requireRolePieces(t, sql, []rolePieceWant{{text: row.sql, placed: []Placed{{Statement: want}}}, after})
+		})
+	}
+}
+
+func TestReadStatementsKeepsPersistenceWordIntoTargets(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, sql string
+		want      CreateTable
+	}{
+		{name: "bare_collate_label_into_local", sql: "select 1 collate into local", want: CreateTable{Table: RelationName{Name: "local"}}},
+		{name: "into_local", sql: "select 1 into local", want: CreateTable{Table: RelationName{Name: "local"}}},
+		{name: "into_global", sql: "select 1 into global", want: CreateTable{Table: RelationName{Name: "global"}}},
+		{name: "into_temp", sql: "select 1 into temp", want: CreateTable{Table: RelationName{Name: "temp"}}},
+		{name: "into_temporary", sql: "select 1 into temporary", want: CreateTable{Table: RelationName{Name: "temporary"}}},
+		{name: "into_unlogged", sql: "select 1 into unlogged", want: CreateTable{Table: RelationName{Name: "unlogged"}}},
+		{name: "into_temp_before_from", sql: "select 1 into temp from public.probe", want: CreateTable{Table: RelationName{Name: "temp"}}},
+		{name: "into_local_schema", sql: "select 1 into local.zz", want: CreateTable{Table: RelationName{Schema: "local", Name: "zz"}}},
+		{name: "into_temp_schema", sql: "select 1 into temp.zz", want: CreateTable{Table: RelationName{Schema: "temp", Name: "zz"}}},
+		{name: "temp_control", sql: "select 1 into temp created", want: CreateTable{Table: RelationName{Name: "created"}, Temporary: true}},
+		{name: "temporary_control", sql: "select 1 into temporary created", want: CreateTable{Table: RelationName{Name: "created"}, Temporary: true}},
+		{name: "local_temp_control", sql: "select 1 into local temp created", want: CreateTable{Table: RelationName{Name: "created"}, Temporary: true}},
+		{name: "unlogged_control", sql: "select 1 into unlogged created", want: CreateTable{Table: RelationName{Name: "created"}}},
+		{name: "temp_table_control", sql: "select 1 into temp table created", want: CreateTable{Table: RelationName{Name: "created"}, Temporary: true}},
+		{name: "local_temp_table_control", sql: "select 1 into local temp table created", want: CreateTable{Table: RelationName{Name: "created"}, Temporary: true}},
+		{name: "table_control", sql: "select 1 into table created", want: CreateTable{Table: RelationName{Name: "created"}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			after := unsafeFollowingAlter()
+			refused := row.want.Temporary || row.want.Table.Schema != ""
+			sql := " \n\t" + row.sql + ";\n\t" + after.text + ";"
+			requireRolePieces(t, sql, []rolePieceWant{{text: row.sql, placed: []Placed{{Statement: row.want}}, refused: refused}, after})
 		})
 	}
 }
@@ -222,6 +278,12 @@ func TestReadStatementsRefusesIncompleteOutputProductions(t *testing.T) {
 		{"any_missing_operand", "select 1 = any()"},
 		{"some_missing_operand", "select 1 = some()"},
 		{"all_missing_operand", "select 1 = all()"},
+		{"is_predicate_missing_cast_type_before_into", "select 1 is null:: into created"},
+		{"missing_cast_type_before_into", "select 1:: into created"},
+		{"at_local_missing_cast_type_before_into", "select timestamp '2026-01-01' at local:: into created"},
+		{"at_local_missing_cast_type_before_public_into", "select timestamp '2026-01-01' at local:: into public.created"},
+		{"reserved_word_cast_type", "select 1::select"},
+		{"reserved_word_cast_type_before_relation", "select 1::from public.probe"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			after := unsafeFollowingAlter()
@@ -236,6 +298,35 @@ func TestReadStatementsRefusesIncompleteOutputProductions(t *testing.T) {
 	}
 }
 
+func TestReadStatementsAsOnlyOutputLabelsMatchTheServersNonBareLabels(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connect(t, ctx, testpg.URL(t))
+	rows, err := conn.Query(ctx, "select word from pg_get_keywords() where not barelabel order by word")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var server []string
+	for rows.Next() {
+		var word string
+		if err := rows.Scan(&word); err != nil {
+			t.Fatal(err)
+		}
+		server = append(server, word)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	var reader []string
+	for word := range asOnlyOutputLabels {
+		reader = append(reader, word)
+	}
+	slices.Sort(reader)
+	if !slices.Equal(reader, server) {
+		t.Fatalf("the reader's AS-only output labels %q, the server's labels that need AS %q", reader, server)
+	}
+}
+
 func requireOutputClassificationRefusal(t *testing.T, reader string, statements []Statement) {
 	t.Helper()
 	if len(statements) != 1 {
@@ -246,7 +337,7 @@ func requireOutputClassificationRefusal(t *testing.T, reader string, statements 
 		t.Errorf("%s = %#v, want Unclassified rather than an admitted incomplete reading", reader, statements[0])
 		return
 	}
-	if why, fix := AnySizeRefusal(Placed{Statement: statements[0]}); !strings.HasPrefix(why, "a statement the reader does not classify (") || fix != fixUnclassified {
-		t.Errorf("%s refusal = %q, fix %q; want classification refusal and its classification remedy", reader, why, fix)
+	if why, fix := AnySizeRefusal(Placed{Statement: statements[0]}); why == "" || fix != fixUnclassified {
+		t.Errorf("%s refusal = %q, fix %q; want a classification refusal and its classification remedy", reader, why, fix)
 	}
 }

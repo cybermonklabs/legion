@@ -674,9 +674,17 @@ func (w *libpgQueryWalk) conflictTarget(at int) string {
 		return ""
 	}
 	end := 2
-	for end < len(tokens) && wordAt(text, tokens, end) != "do" {
-		end++
+	for depth := 0; end < len(tokens); end++ {
+		switch {
+		case punctAt(text, tokens, end, "("), punctAt(text, tokens, end, "["):
+			depth++
+		case punctAt(text, tokens, end, ")"), punctAt(text, tokens, end, "]"):
+			depth--
+		case depth == 0 && wordAt(text, tokens, end) == "do" && !punctAt(text, tokens, end-1, "."):
+			goto done
+		}
 	}
+done:
 	if end <= 2 {
 		return ""
 	}

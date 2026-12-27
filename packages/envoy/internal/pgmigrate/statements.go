@@ -43,10 +43,10 @@ type DML struct {
 	refusal   anySize
 }
 
-// Conflict is an insert … on conflict: the insert's table as written, and its conflict target as
-// written in the text the reader read (a body's, or a template's with each placeholder written as
-// the reader writes it, templatePlaceholder), from the token after conflict up to do, "" where
-// it names none.
+// Conflict is an insert … on conflict: the insert's table as written, and its conflict target
+// from the token after conflict up to the clause's unqualified do, "" where it names none.
+// PL/pgSQL procedural INTO targets are replaced with spaces, preserving source locations;
+// template placeholders are written as templatePlaceholder writes them.
 type Conflict struct {
 	Table  RelationName
 	Target string

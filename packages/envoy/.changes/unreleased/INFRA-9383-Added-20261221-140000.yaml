@@ -111,6 +111,10 @@ body: |-
   Function lookup visits only same-name overloads, avoiding repeated catalog-wide scans during
   migration guard preparation while retaining definition order and type-move semantics.
   The pmdoc comparison-base archive includes the declared prtext dependency that its base imports.
+  Procedural INTO targets no longer hide PL/pgSQL conflict clauses or calls. Data templates refuse
+  placeholders in conflict-keyword slots while retaining identifier placeholders in joins.
+  INSERT joins and qualified DO columns preserve conflict targets, and NATIONAL operands,
+  incomplete casts and persistence-word INTO destinations retain their grammatical roles.
 time: 2026-12-21T14:00:00Z
 custom:
   Issue: INFRA-9383

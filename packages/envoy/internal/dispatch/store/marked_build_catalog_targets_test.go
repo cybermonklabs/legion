@@ -627,3 +627,51 @@ func TestAddedMigrationsIndirectConflictKeyChangesStillRefuse(t *testing.T) {
 		})
 	}
 }
+
+func TestAddedMigrationsConflictAdjacencyAndJoinBoundaries(t *testing.T) {
+	t.Parallel()
+	const plInsert = "do $$ declare v integer; begin insert into ib_t (a, b) values (1, 2) "
+	const dormant = "create function ib_up() returns trigger language plpgsql as $$ declare v integer; begin insert into ib_t (a, b) values (new.x, new.y) on into v conflict (a, b) do nothing returning a; return new; end $$"
+	const flag = `create table ib_flag (x int, "conflict" boolean)`
+	const join = "insert into ib_t (a, b) select u.x, u.y from ib_u u join ib_flag f on conflict"
+	const heldKey = "create table ib_t (a int, b int, primary key (a, b));\ncreate table ib_u (x int, y int);\n"
+	const doColumn = `create table ib_t (a int, b int, "do" int`
+	const doHeld = doColumn + ", primary key (a, b));\ncreate table ib_u (x int, y int)"
+	const predicate = "insert into ib_t (a, b) values (1, 2) on conflict (a, b) where ib_t.do > 0 do nothing"
+	const safe = ibTables + ";\ncreate table ib_safe (a int, b int, \"do\" int, primary key (a, b))"
+	const safePredicate = "insert into ib_safe (a, b) values (1, 2) on conflict (a, b) where ib_safe.do > 0 do nothing"
+	const unrelatedBuild = "-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists ib_u_xy on ib_u (x, y)"
+	runLaterRows(t, []laterRow{
+		{name: "plpgsql_into_between_on_and_conflict", laterCase: filesCase(ibPlainKey, ibBuild, plInsert+"on into v conflict (a, b) do nothing returning a; end $$"),
+			want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+		{name: "plpgsql_into_inside_the_conflict_target", laterCase: filesCase(ibPlainKey, ibBuild, plInsert+"on conflict (a, b) into v do nothing returning a; end $$"),
+			want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+		{name: "plpgsql_into_between_on_and_a_targetless_conflict", laterCase: filesCase(ibTables, ibBuild, plInsert+"on into v conflict do nothing returning a; end $$"),
+			want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysNoTarget},
+		{name: "dormant_trigger_function_into_between_on_and_conflict", laterCase: filesCase(ibTables, ibBuild, dormant),
+			want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+		{name: "control_plpgsql_into_between_on_and_conflict_where_only_a_plain_unique_build_holds_the_key",
+			laterCase: filesCase(ibPlainKey, plInsert+"on into v conflict (a, b) do nothing returning a; end $$")},
+		{name: "control_plpgsql_into_inside_the_conflict_target_where_only_a_plain_unique_build_holds_the_key",
+			laterCase: filesCase(ibPlainKey, plInsert+"on conflict (a, b) into v do nothing returning a; end $$")},
+		{name: "template_on_placeholder_with_a_literal_table",
+			laterCase: filesCase(ibTables, ibBuild, "do $$ begin execute format('insert into ib_t (a, b) values (1, 2) on %I do nothing', 'conflict'); end $$"),
+			want:      []wantRefusal{inFile(3, "")}, words: saysGuard},
+		{name: "template_on_placeholder_with_a_placeholder_table",
+			laterCase: filesCase(ibTables, ibBuild, "do $$ begin execute format('insert into %I (a, b) values (1, 2) on %I do nothing', 'ib_t', 'conflict'); end $$"),
+			want:      []wantRefusal{inFile(3, "")}, words: saysGuard},
+		{name: "join_on_a_boolean_column_named_conflict", laterCase: filesCase(ibTables+";\n"+flag, ibBuild, join)},
+		{name: "template_join_on_placeholder_for_a_column_named_conflict",
+			laterCase: filesCase(ibTables+";\n"+flag, ibBuild, "do $$ begin execute format('insert into ib_t (a, b) select u.x, u.y from ib_u u join ib_flag f on %I', 'conflict'); end $$")},
+		{name: "join_on_conflict_then_on_conflict_on_an_independent_primary_key", laterCase: filesCase(heldKey+flag, ibBuild, join+" on conflict (a, b) do nothing")},
+		{name: "join_on_conflict_then_on_conflict_on_a_plain_unique_build", laterCase: filesCase(ibPlainKey+flag, ibBuild, join+" on conflict (a, b) do nothing"),
+			want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+		{name: "qualified_do_in_the_conflict_predicate_on_a_plain_unique_build",
+			laterCase: filesCase(doColumn+");\ncreate table ib_u (x int, y int);\ncreate unique index ib_t_ab_plain on ib_t (a, b)", ibBuild, predicate),
+			want:      []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+		{name: "qualified_do_in_the_conflict_predicate_on_an_independent_primary_key", laterCase: filesCase(doHeld, ibBuild, predicate)},
+		{name: "qualified_do_in_the_conflict_predicate_on_an_independent_primary_key_beside_an_unrelated_owed_build",
+			laterCase: filesCase(doHeld, unrelatedBuild, predicate)},
+		{name: "qualified_do_in_another_tables_conflict_predicate_while_the_build_is_owed", laterCase: filesCase(safe, ibBuild, safePredicate)},
+	})
+}

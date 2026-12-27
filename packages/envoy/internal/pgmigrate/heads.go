@@ -83,7 +83,7 @@ func (s *stmt) do() error {
 		case s.is(i, "language") && i+1 < len(s.toks):
 			language = s.languageAt(i + 1)
 			i++
-		case body < 0 && (s.toks[i].kind == sqlString || s.toks[i].kind == sqlDollarString || s.toks[i].kind == sqlUnicodeEscape):
+		case body < 0 && isStringLiteral(s.toks[i].kind):
 			body = i
 		default:
 			s.r.statements = append(s.r.statements, DynamicSQL{})
