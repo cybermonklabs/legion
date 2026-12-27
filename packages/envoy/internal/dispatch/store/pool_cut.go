@@ -89,6 +89,19 @@ func (p *Pool) sendBatchAtCut(ctx context.Context, cut asof.Cut, batch *pgx.Batc
 	return &cutBatchResults{ctx: ctx, tx: tx, statements: statements, own: true}
 }
 
+func (p *Pool) sendBoundedReadAtCut(ctx context.Context, cut asof.Cut, d time.Duration, sql string, args []any) (pgx.BatchResults, error) {
+	bound, err := asof.Bind(sql, cut)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin read only; " + StatementTimeoutSetting(d)})
+	if err != nil {
+		return nil, err
+	}
+	read := cutStatement{sql: bound, args: boundArgs(sql, bound, args)}
+	return &cutBatchResults{ctx: ctx, tx: tx, statements: []cutStatement{read}, own: true}, nil
+}
+
 const readRollbackTimeout = time.Second
 
 func endRead(ctx context.Context, tx pgx.Tx) {

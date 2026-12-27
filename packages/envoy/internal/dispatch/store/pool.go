@@ -51,9 +51,9 @@ func logRefusal() {
 // so no caller can reach past the refusal.
 //
 // Under a context that carries a cut (asof.WithCut), the pool binds each statement that it
-// sends to the cut (asof.Bind) before it sends it: a statement of Query, QueryRow, Exec or
-// SendBatch, and each statement of a transaction that Begin or BeginTx opens and of its
-// savepoints. Each of them runs in a read-only transaction, so the database refuses a write that
+// sends to the cut (asof.Bind) before it sends it: a statement of Query, QueryRow, Exec,
+// SendBatch or SendBoundedRead, and each statement of a transaction that Begin or BeginTx opens
+// and of its savepoints. Each of them runs in a read-only transaction, so the database refuses a write that
 // Bind cannot see, such as a read that calls nextval: a transaction that Begin or BeginTx opens is
 // read-only, and a statement of Query, QueryRow or Exec, and a batch, run in a read-only
 // transaction of their own (pool_cut.go says what that costs). A statement that Bind refuses is
@@ -1764,6 +1764,32 @@ func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 		return p.sendBatchAtCut(ctx, cut, batch)
 	}
 	return p.pgxFor(ctx).SendBatch(ctx, batch)
+}
+
+// SendBoundedRead sends the read sql in a read-only transaction of its own under a
+// statement_timeout of d, and hands back its results, which the caller closes. It takes no round
+// trip more than the read takes bare: at the present the settings go in the read's own pipeline
+// (QueueBoundedRead), and under a cut, whose statements each take a round trip, the transaction's
+// begin carries the bound.
+func (p *Pool) SendBoundedRead(ctx context.Context, d time.Duration, sql string, args ...any) (pgx.BatchResults, error) {
+	if err := p.guard(ctx); err != nil {
+		return nil, err
+	}
+	if cut, atCut := asof.CutFrom(ctx); atCut {
+		return p.sendBoundedReadAtCut(ctx, cut, d, sql, args)
+	}
+	batch := &pgx.Batch{}
+	QueueBoundedRead(batch, d)
+	settings := batch.Len()
+	batch.Queue(sql, args...)
+	results := p.pgxFor(ctx).SendBatch(ctx, batch)
+	for range settings {
+		if _, err := results.Exec(); err != nil {
+			_ = results.Close()
+			return nil, err
+		}
+	}
+	return results, nil
 }
 
 // QueueExec queues sql with args into b; its error, wrapped in what as a statement sent alone

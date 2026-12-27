@@ -854,18 +854,7 @@ func (r searchReads) send(ctx context.Context, sql string, args []any) (pgx.Batc
 	if left < time.Millisecond {
 		return nil, errSearchDeadlinePassed
 	}
-	batch := &pgx.Batch{}
-	store.QueueBoundedRead(batch, left)
-	settings := batch.Len()
-	batch.Queue(sql, args...)
-	results := r.pool.SendBatch(ctx, batch)
-	for range settings {
-		if _, err := results.Exec(); err != nil {
-			_ = results.Close()
-			return nil, err
-		}
-	}
-	return results, nil
+	return r.pool.SendBoundedRead(ctx, left, sql, args...)
 }
 
 func (r searchReads) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
