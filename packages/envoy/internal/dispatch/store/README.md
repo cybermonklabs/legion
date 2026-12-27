@@ -70,6 +70,7 @@ Go embeds no symlink from a directory, so the loader never sees one; the store's
 
 The runner bounds each lock wait of a transactional migration (`pgmigrate.LockTimeout`, `pgmigrate.FirstLockTimeout` for its first lock, or the `lock_timeout` that the migration sets itself) because PostgreSQL queues every later read and write of a table behind a waiting ACCESS EXCLUSIVE request.
 After a lock timeout it ends the attempt and releases its advisory key before it diagnoses the holders and pauses, so the queued requests can run.
+The creation of `pg_textsearch` has a retry budget of its own: a boot goes on without the extension, so a creation that waits must not spend the retries that a migration needs.
 Past the retry budget's cut, its lock watch cancels only a wait that holds readers up: cancelling any other wait frees no reader and can keep the migration from ever applying.
 
 A vacuum holds a lock on each index of its table, which some forms of `ALTER INDEX` wait for, so the runner's first lock, the SHARE UPDATE EXCLUSIVE that it takes before a migration's own statements, covers the index's table.
@@ -296,9 +297,11 @@ pg_textsearch 1.5.1 can omit a term from a multi-word score after building over 
 Its build records a HOT row under the chain root, whose position can put documents out of the CTID order the merge assumes.
 An update of unindexed columns can create such a chain when the page has room; `REINDEX` reads the same heap and is not the repair.
 Such an update harms only the next build, not an index that exists, and a spill or a merge alone never brings the defect back.
+Version 1.7.0 fixes the defect.
 Single-word scores and the scores that a search computes from text stay right.
 Treat `dispatch: built a bm25 index over rows of search_items; until search_items is repacked, a segment merge can leave a query word out of some rows' multi-word scores` as a request to repack, including when it is logged as the process leaves a build running.
 The repair is a repack: `pg_repack` (version 1.5.2 on Cloud SQL) copies the rows to a new heap, which has no HOT chains, builds every index there, and swaps the tables.
+On a server that offers no `pg_repack`, [rewrite the table with `VACUUM FULL`](#a-server-without-pg_repack).
 It takes about as long as every search index build plus the copy.
 After it, multi-word scores equal the scores from text until the next build over a heap that has such chains again.
 
@@ -331,6 +334,19 @@ An interrupted repack leaves the table's rows and indexes as they were.
 If it leaves `repack_trigger`, it continues copying writes to the log table, and another run reports that the trigger already exists.
 After confirming no repack is running, `DROP EXTENSION pg_repack CASCADE` then `CREATE EXTENSION pg_repack` removes those leftovers.
 Set `lock_timeout = '1s'` for that cleanup and retry rather than queuing every search behind the trigger drop's ACCESS EXCLUSIVE request.
+
+### A server without pg_repack
+
+`VACUUM FULL` writes the live rows to a new heap, which has no HOT chains, and builds every index of the table on it.
+It holds ACCESS EXCLUSIVE on `search_items` from its start to its end, so every search and every write of an item waits: run it in a maintenance window, with Dispatch stopped.
+It needs free disk for a second copy of the table and its indexes, and no index on `search_items` may be `INVALID`.
+
+```
+PGOPTIONS='-c max_parallel_maintenance_workers=0 -c maintenance_work_mem=1GB -c statement_timeout=0' \
+psql "$DATABASE_URL" -c 'vacuum full public.search_items'
+```
+
+Dispatch's own login may run it, since it owns the table.
 
 ## Meaning vectors
 

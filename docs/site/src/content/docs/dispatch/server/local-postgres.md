@@ -11,8 +11,9 @@ cd packages/envoy
 ```
 
 Use the printed `DATABASE_URL` for development and tests.
-The database needs the `vector`, `btree_gin` and `pg_textsearch` extensions; Dispatch's migrations create them.
-Preload `pg_textsearch` before migrating, or its extension cannot be created.
+The migrations need the `vector` and `btree_gin` extensions and create them.
+The boot creates `pg_textsearch` where the server loads its library; on a server that does not, Dispatch [ranks keyword search with PostgreSQL's built-in text search](/legion/dispatch/server/search/#ranking-without-pg_textsearch).
+Keep the library loaded for a database that already holds the extension, or Dispatch refuses to start on it.
 Preload `pg_stat_statements` for the priorities read-bound tests, and enable prepared transactions for the event-horizon tests.
 The script supplies these server settings.
 Its `shared_preload_libraries` argument replaces the image's own argument, so it lists both libraries.

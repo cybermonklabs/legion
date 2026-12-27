@@ -72,7 +72,7 @@ Stored word counts avoid reparsing a long candidate's whole text to score it.
 Keep the ranked BM25 read at the query's top level or in a `FROM` subquery: pg_textsearch 1.5.1 does not take its ranked top-k path inside a CTE.
 The literal query and scan settings also avoid pg_textsearch plans that return nonmatches at score zero or sort on one constant score.
 Boolean scans require `default_text_search_config = english`.
-Every server Dispatch runs on must set `pg_textsearch.compress_segments` off until Dispatch requires pg_textsearch 1.6.0 ([Local Postgres](/legion/dispatch/server/local-postgres/)).
+Every server that loads pg_textsearch below 1.6.0 must set `pg_textsearch.compress_segments` off ([Local Postgres](/legion/dispatch/server/local-postgres/)).
 Version 1.5.1 can read beyond the end of a compressed posting segment and fail searches and vacuum with `XX000 Invalid logical page` until a `REINDEX` ([the upstream defect](https://github.com/timescale/pg_textsearch/issues/584)).
 Do not stem operator-query lexemes twice: the English stemmer can turn `univers` into `univ`.
 Deleted comments and messages need their own delete-mark check because the keyword worker runs after the delete commits, and an empty vector can still match a query of exclusions.
@@ -159,6 +159,33 @@ In a search of the present, a walk of a vector index that ends short of its limi
 Its window arms look up each owner by primary key, so that the join does not compare every window with every owner.
 Measure a ranking or latency change on a copy of the production corpus, in a `builds` Job as the evaluation account, with `scripts/search-measure/copy_run.py` ([The copy run](https://github.com/cybermonklabs/legion/blob/main/scripts/search-measure/README.md#the-copy-run)).
 The API test's synthetic corpus does not measure production scale.
+
+### Ranking without pg_textsearch
+
+A PostgreSQL that does not offer the extension `pg_textsearch`, as Aurora PostgreSQL does not, ranks the keyword half of a search with PostgreSQL's built-in text search.
+[Dispatch's architecture record](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/ARCHITECTURE.md) says why the database alone decides the ranking, with no setting for it.
+Dispatch refuses to start on a database that holds the extension while its server does not load the library, because every read and write of `search_items` would fail there.
+The built-in read ranks every match with no cap, so a search with many matches can pass the statement's bound and answer `503 SEARCH_TIMEOUT`.
+PostgreSQL limits one vector to 1 MiB, so a document whose body leaves no room for its name ranks by its body alone.
+
+### Moving a database to BM25
+
+A database that ranks with the built-in text search moves to BM25 once its server loads `pg_textsearch`:
+
+1. Install `pg_textsearch` on the server and add it to `shared_preload_libraries`.
+   Below version 1.6.0, also set `pg_textsearch.compress_segments` to off.
+   On Cloud SQL, set the database flag `cloudsql.enable_pg_textsearch` to `on`.
+
+2. Restart the server, then restart Dispatch.
+   Where Dispatch's login may not create the extension, the boot logs the statement `CREATE EXTENSION pg_textsearch`: an administrator runs it in Dispatch's database, then restarts Dispatch once more.
+
+3. Wait for `dispatch: keyword search ranks with BM25`.
+   Until every search index is built, a search answers from the built-in read and carries `degraded: indexes_building`.
+
+With `pg_textsearch` below 1.7.0, a database that moved with items in it needs one [repack of `search_items`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#repacking-search_items-after-a-bm25-index-build) once its indexes are built.
+
+To stop using BM25, stop Dispatch and run `DROP EXTENSION pg_textsearch CASCADE` while the server still loads the library.
+Then take the library out of `shared_preload_libraries`, restart the server and start Dispatch.
 
 ### Search records
 
