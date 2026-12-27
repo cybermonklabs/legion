@@ -81,17 +81,18 @@ func TestEveryEndOfASessionKeepsOrRetiresThePhaseTaskByWhoEndsIt(t *testing.T) {
 		{name: "a relaunch the tree's lifecycle refuses", end: func(t *testing.T) (*harness, string) {
 			store := &epochStore{epoch: 1}
 			h := lifecycleHarness(t, store, queuedClaim())
-			held := readyWithAPhaseTask(t, h)
-			for range testLimits().PromptFailures - 1 {
-				h.advance(testRPC)
-				h.observe(runtime.Alive)
+			h.reach(StateRegistered)
+			h.must(RequestDeliver{Claim: h.token, Task: endTaskText, Phase: phase.Implementing})
+			p := h.claim().Pending
+			if p == nil {
+				t.Fatal("control: the registered claim holds no task of its phase")
 			}
 			h.m.deps.Runtime = &reservingSuspend{Runtime: h.rt, store: store}
-			h.advance(testRPC)
+			h.advance(deadline)
 			if lines := h.logs.lines("ending the claim's session for the tree's close"); len(lines) != 1 {
 				t.Fatalf("control: the refused relaunch logged %v, want it to end the claim's session once", lines)
 			}
-			return h, held
+			return h, p.ID
 		}},
 		{name: "a start whose work the issue left", end: func(t *testing.T) (*harness, string) {
 			holds := true

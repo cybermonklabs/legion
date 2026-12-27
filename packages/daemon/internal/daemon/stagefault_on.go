@@ -8,17 +8,17 @@ import (
 	"sync/atomic"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/stagefault"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 var stageSeam atomic.Pointer[stagefault.Seam]
 
-func stagedSupervision(conns runtime.Conns, specs supervise.Specs, sup *supervisor, log *slog.Logger) (runtime.Conns, supervise.Specs) {
+func stagedSupervision(tasks notify.TaskPublisher, specs supervise.Specs, sup *supervisor, log *slog.Logger) (notify.TaskPublisher, supervise.Specs) {
 	path := os.Getenv(stagefault.FileVariable)
 	if path == "" {
-		return conns, specs
+		return tasks, specs
 	}
 	seam := stagefault.New(path, log)
 	stageSeam.Store(seam)
@@ -30,7 +30,7 @@ func stagedSupervision(conns runtime.Conns, specs supervise.Specs, sup *supervis
 		}
 		return held.machine.Published(), true
 	}
-	return seam.Conns(conns, published), seam.Specs(specs)
+	return seam.Tasks(tasks, published), seam.Specs(specs)
 }
 
 func stagedNoInstall(c supervise.Claim) bool {

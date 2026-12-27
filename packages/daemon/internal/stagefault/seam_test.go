@@ -3,6 +3,7 @@ package stagefault_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -14,9 +15,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/stagefault"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -62,24 +63,79 @@ func (l *logged) lines(msg string) int {
 
 func (l *logged) logger() *slog.Logger { return slog.New(slog.NewJSONHandler(l, nil)) }
 
+type taskPayload struct {
+	Task       string      `json:"task"`
+	DeliveryID string      `json:"delivery_id"`
+	Claim      claim.Token `json:"claim"`
+	Generation uint64      `json:"generation"`
+	Replaces   string      `json:"replaces,omitempty"`
+}
+
+type taskCard struct {
+	topic, message, key string
+	payload             taskPayload
+	stored              notify.Stored
+}
+
+type taskPublisher struct {
+	mu        sync.Mutex
+	holders   map[string]string
+	stored    map[[2]string]string
+	publishes []taskCard
+}
+
+func (p *taskPublisher) PublishStored(_ context.Context, topic, message string, payload any, key string) (notify.Stored, error) {
+	holder, ok := p.holders[topic]
+	if !ok {
+		return notify.Stored{}, notify.ErrNoHolder
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return notify.Stored{}, err
+	}
+	card := taskCard{topic: topic, message: message, key: key}
+	if err := json.Unmarshal(encoded, &card.payload); err != nil {
+		return notify.Stored{}, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.stored == nil {
+		p.stored = make(map[[2]string]string)
+	}
+	scope := [2]string{holder, key}
+	id, duplicate := p.stored[scope]
+	if !duplicate {
+		id = "event-" + strconv.Itoa(len(p.stored)+1)
+		p.stored[scope] = id
+	}
+	card.stored = notify.Stored{Holder: holder, EventID: id, Duplicate: duplicate}
+	p.publishes = append(p.publishes, card)
+	return card.stored, nil
+}
+
+func (p *taskPublisher) all() []taskCard {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.publishes)
+}
+
+func taskTopic(token claim.Token) string { return notify.RoleTopicPrefix + string(token) }
+
 type agents struct {
 	t      *testing.T
 	mu     sync.Mutex
 	claims map[claim.Token]supervise.Claim
-	conns  *fake.Conns
-	fakes  map[claim.Token]*fake.Conn
+	tasks  *taskPublisher
 }
 
 func newAgents(t *testing.T) *agents {
 	t.Helper()
-	a := &agents{t: t, claims: map[claim.Token]supervise.Claim{}, conns: fake.NewConns(), fakes: map[claim.Token]*fake.Conn{}}
+	a := &agents{t: t, claims: map[claim.Token]supervise.Claim{}, tasks: &taskPublisher{holders: map[string]string{}}}
 	for i, task := range []string{taskA, taskB, taskC} {
 		token := implementerToken(t, i)
 		a.claims[token] = supervise.Claim{Token: token, Project: project, Tree: issue, Issue: issue, Role: claim.RoleImplementer,
 			SessionAgent: stepAgent(task)}
-		conn := fake.NewConn()
-		a.conns.Register(token, conn)
-		a.fakes[token] = conn
+		a.tasks.holders[taskTopic(token)] = "ses_" + task
 	}
 	return a
 }
@@ -116,22 +172,22 @@ func (a *agents) pending(place int, id, task string) claim.Token {
 	return token
 }
 
-func (a *agents) send(conns runtime.Conns, place int) error {
+func (a *agents) send(tasks notify.TaskPublisher, place int) error {
 	a.t.Helper()
 	token := implementerToken(a.t, place)
 	c, _ := a.lookup(token)
-	conn, ok := conns.Conn(token)
-	if !ok {
-		a.t.Fatalf("no connection for %s", token)
-	}
-	return conn.Prompt(context.Background(), runtime.NewSend(c.Pending.ID), c.Pending.Task)
+	d := c.Pending
+	payload := taskPayload{Task: d.Task, DeliveryID: d.ID, Claim: token, Generation: 7, Replaces: "outbox:0"}
+	_, err := tasks.PublishStored(context.Background(), taskTopic(token), d.Task, payload, d.ID+".card")
+	return err
 }
 
 func (a *agents) prompted(place int) []string {
 	var ids []string
-	for _, p := range a.fakes[implementerToken(a.t, place)].Prompts() {
-		if p.Message != stagefault.WithheldPrompt {
-			ids = append(ids, p.DeliveryID)
+	topic := taskTopic(implementerToken(a.t, place))
+	for _, card := range a.tasks.all() {
+		if card.topic == topic && card.message != stagefault.WithheldPrompt {
+			ids = append(ids, card.payload.DeliveryID)
 		}
 	}
 	return ids
@@ -139,9 +195,10 @@ func (a *agents) prompted(place int) []string {
 
 func (a *agents) withheld(place int) []string {
 	var ids []string
-	for _, p := range a.fakes[implementerToken(a.t, place)].Prompts() {
-		if p.Message == stagefault.WithheldPrompt {
-			ids = append(ids, p.DeliveryID)
+	topic := taskTopic(implementerToken(a.t, place))
+	for _, card := range a.tasks.all() {
+		if card.topic == topic && card.message == stagefault.WithheldPrompt {
+			ids = append(ids, card.payload.DeliveryID)
 		}
 	}
 	return ids
@@ -149,30 +206,38 @@ func (a *agents) withheld(place int) []string {
 
 const dropBandC = `{"drop_first_task": [{"issue": "STAGE-41", "plan_task": "t-drop"}, {"issue": "STAGE-41", "plan_task": "t-old"}]}`
 
+func TestTheSeamKeepsAMissingPublisherNil(t *testing.T) {
+	t.Parallel()
+	seam := stagefault.New(faultsFile(t, dropBandC), (&logged{}).logger())
+	if tasks := seam.Tasks(nil, newAgents(t).lookup); tasks != nil {
+		t.Fatalf("a daemon without a task publisher got %T, want no publisher", tasks)
+	}
+}
+
 func TestTwoTargetsEachLoseTheirOwnFirstTaskAlone(t *testing.T) {
 	t.Parallel()
 	log := &logged{}
 	seam := stagefault.New(faultsFile(t, dropBandC), log.logger())
 	a := newAgents(t)
-	conns := seam.Conns(a.conns, a.lookup)
+	tasks := seam.Tasks(a.tasks, a.lookup)
 
 	a.pending(1, "outbox:11", taskB)
-	if err := a.send(conns, 1); err != nil {
+	if err := a.send(tasks, 1); err != nil {
 		t.Fatalf("B's first task: %v, want it sent with its text withheld", err)
 	}
-	if err := a.send(conns, 1); err != nil {
+	if err := a.send(tasks, 1); err != nil {
 		t.Fatalf("B's first task sent again: %v, want it sent with its text withheld", err)
 	}
 	a.pending(1, "outbox:12", taskB)
-	if err := a.send(conns, 1); err != nil {
+	if err := a.send(tasks, 1); err != nil {
 		t.Fatalf("B's second task: %v", err)
 	}
 	a.pending(2, "outbox:21", taskC)
-	if err := a.send(conns, 2); err != nil {
+	if err := a.send(tasks, 2); err != nil {
 		t.Fatalf("C's first task: %v, want it sent with its text withheld", err)
 	}
 	a.pending(0, "outbox:1", taskA)
-	if err := a.send(conns, 0); err != nil {
+	if err := a.send(tasks, 0); err != nil {
 		t.Fatalf("A's first task: %v", err)
 	}
 
@@ -191,6 +256,17 @@ func TestTwoTargetsEachLoseTheirOwnFirstTaskAlone(t *testing.T) {
 	if got := a.prompted(0); !slices.Equal(got, []string{"outbox:1"}) || len(a.withheld(0)) != 0 {
 		t.Errorf("A received the text of %v and %v withheld, want its task as sent: no fault names t-wait", got, a.withheld(0))
 	}
+	cards := a.tasks.all()
+	if len(cards) != 5 {
+		t.Fatalf("publisher received %d calls, want five", len(cards))
+	}
+	token := implementerToken(t, 1)
+	want := taskPayload{Task: stagefault.WithheldPrompt, DeliveryID: "outbox:11", Claim: token, Generation: 7, Replaces: "outbox:0"}
+	for i, card := range cards[:2] {
+		if card.topic != taskTopic(token) || card.key != "outbox:11.card" || card.payload != want {
+			t.Errorf("B's publish %d: %+v, want %s with key outbox:11.card and payload %+v", i, card, taskTopic(token), want)
+		}
+	}
 	if got := log.lines(stagefault.DroppedLine); got != 3 {
 		t.Errorf("%d lines %q, want one per send withheld (B twice, C once)", got, stagefault.DroppedLine)
 	}
@@ -201,11 +277,11 @@ func TestAFaultNamingAnotherTargetDropsNoPrompt(t *testing.T) {
 	seam := stagefault.New(faultsFile(t, `{"drop_first_task": [{"issue": "STAGE-41", "plan_task": "t-other"},
 		{"issue": "STAGE-42", "plan_task": "t-drop"}]}`), (&logged{}).logger())
 	a := newAgents(t)
-	conns := seam.Conns(a.conns, a.lookup)
+	tasks := seam.Tasks(a.tasks, a.lookup)
 	a.pending(1, "outbox:11", taskB)
 	a.pending(2, "outbox:21", taskC)
 	for _, place := range []int{1, 2} {
-		if err := a.send(conns, place); err != nil {
+		if err := a.send(tasks, place); err != nil {
 			t.Fatalf("the send to %d: %v", place, err)
 		}
 	}
@@ -222,15 +298,15 @@ func TestTheSeamReadsTheFileAtEachDecision(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "faults.json")
 	seam := stagefault.New(path, (&logged{}).logger())
 	a := newAgents(t)
-	conns := seam.Conns(a.conns, a.lookup)
+	tasks := seam.Tasks(a.tasks, a.lookup)
 
 	a.pending(1, "outbox:11", taskB)
-	if err := a.send(conns, 1); err != nil {
+	if err := a.send(tasks, 1); err != nil {
 		t.Fatal(err)
 	}
 	writeFaults(t, path, dropBandC)
 	a.pending(2, "outbox:21", taskC)
-	if err := a.send(conns, 2); err != nil {
+	if err := a.send(tasks, 2); err != nil {
 		t.Fatal(err)
 	}
 	if got := a.prompted(1); !slices.Equal(got, []string{"outbox:11"}) {
@@ -347,7 +423,7 @@ func TestAFileThatIsNoFaultsIsRefused(t *testing.T) {
 	seam := stagefault.New(faultsFile(t, `{"drop_first_task": [{"issue": "STAGE-41"}]}`), log.logger())
 	a := newAgents(t)
 	a.pending(1, "outbox:11", taskB)
-	if err := a.send(seam.Conns(a.conns, a.lookup), 1); err != nil {
+	if err := a.send(seam.Tasks(a.tasks, a.lookup), 1); err != nil {
 		t.Fatal(err)
 	}
 	if got := a.prompted(1); !slices.Equal(got, []string{"outbox:11"}) {
@@ -363,19 +439,24 @@ func TestEverySendOfALostTaskIsLostAndNothingElse(t *testing.T) {
 	log := &logged{}
 	seam := stagefault.New(faultsFile(t, `{"lose_task": [{"issue": "STAGE-41", "plan_task": "t-next"}]}`), log.logger())
 	a := newAgents(t)
-	conns := seam.Conns(a.conns, a.lookup)
+	tasks := seam.Tasks(a.tasks, a.lookup)
 	a.pending(1, "outbox:11", taskB)
-	if err := a.send(conns, 1); err != nil {
+	if err := a.send(tasks, 1); err != nil {
 		t.Fatalf("B's first work: %v, want it sent", err)
 	}
 	a.pending(1, "outbox:12", "t-next")
 	for _, send := range []string{"first", "again"} {
-		if err := a.send(conns, 1); !errors.Is(err, stagefault.ErrLost) {
+		err := a.send(tasks, 1)
+		if !errors.Is(err, stagefault.ErrLost) {
 			t.Fatalf("B's next request, %s send: %v, want %v", send, err, stagefault.ErrLost)
+		}
+		var denied notify.ErrPublishDenied
+		if !errors.As(err, &denied) || denied.Message != stagefault.ErrLost.Error() {
+			t.Errorf("B's next request, %s send: %v, want a definite publish refusal", send, err)
 		}
 	}
 	a.pending(1, "outbox:13", "t-next")
-	if err := a.send(conns, 1); err != nil {
+	if err := a.send(tasks, 1); err != nil {
 		t.Fatalf("B's later delivery of t-next: %v, want it sent", err)
 	}
 	if got := a.prompted(1); !slices.Equal(got, []string{"outbox:11", "outbox:13"}) || len(a.withheld(1)) != 0 {

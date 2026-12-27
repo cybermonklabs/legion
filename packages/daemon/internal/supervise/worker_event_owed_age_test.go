@@ -9,13 +9,12 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 type owedResultRig struct {
 	h       *harness
-	sent    fake.Prompt
+	send    string
 	mu      sync.Mutex
 	failing bool
 	stored  []string
@@ -25,6 +24,9 @@ func newOwedResultRig(t *testing.T) *owedResultRig {
 	t.Helper()
 	r := &owedResultRig{h: newBareHarness(t), failing: true}
 	r.h.deps.WorkerEvent = func(_ context.Context, event workerevent.Event) error {
+		if event.Kind == workerevent.Prompt {
+			r.send = event.Send
+		}
 		if event.Kind != workerevent.PromptResult {
 			return nil
 		}
@@ -42,9 +44,8 @@ func newOwedResultRig(t *testing.T) *owedResultRig {
 	}
 	r.h.start(c)
 	r.h.reach(StateReady)
-	r.h.must(RequestDeliver{Claim: r.h.token, Task: "the task"})
-	r.sent = r.h.wantPrompts(1)[0]
-	r.h.m.Wait()
+	r.h.tasks.loseNextStoredAnswer(context.DeadlineExceeded)
+	publishedTask(r.h, "row-1")
 	return r
 }
 
@@ -94,7 +95,7 @@ func TestAnOwedResultIsWrittenOnlyWithinADayOfItsFailedWrite(t *testing.T) {
 			r.h.clock.setNow(r.h.clock.Now().Add(tc.after))
 			r.recover()
 			tc.retry(r.h)
-			id := workerevent.PromptResult + ":" + r.sent.SendID
+			id := workerevent.PromptResult + ":" + r.send
 			var want []string
 			if tc.written {
 				want = []string{id}
@@ -130,10 +131,10 @@ func TestAnIdleMachinesOwedResultIsWrittenOnceOnTheWorkerLanesTick(t *testing.T)
 	}
 	tickWorkerLane(r.h)
 	tickWorkerLane(r.h)
-	if got, want := r.results(), []string{workerevent.PromptResult + ":" + r.sent.SendID}; !slices.Equal(got, want) {
+	if got, want := r.results(), []string{workerevent.PromptResult + ":" + r.send}; !slices.Equal(got, want) {
 		t.Fatalf("results stored after two ticks = %v, want %v", got, want)
 	}
-	if marked := r.h.store.load(r.h.token).Pending.MarkedBy; marked != r.sent.SendID {
-		t.Fatalf("the delivery is marked by %q, want its send %s: the result was written ahead of its outcome", marked, r.sent.SendID)
+	if p := r.h.store.load(r.h.token).Pending; p == nil || p.SendFailures != 1 || p.LastSendFailureAt.IsZero() || p.EventID != "" || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("the delivery is %+v, want one recorded publish failure and no published or taken card", p)
 	}
 }

@@ -31,23 +31,14 @@ related_issues:
 
 ## Evidence (INFRA-484, sjawhar/legion#2538)
 
-`askFirst` is armed on a daemon restart and means "the agent may be in a turn, and I do not know
-whether that turn is the pending delivery's". It is answered once. Left armed with **nothing
-pending**, it makes the *next* task the running turn's — confirmed, never prompted — so that task
-is retired without the worker ever receiving it.
+The worker-stream carrier used a one-time restart probe to decide whether a turn belonged to a
+pending task. Some paths retired that task without clearing the probe. The next task could then
+be marked taken by an unrelated turn and retired without reaching the worker. A test that retired
+a task without first restarting could not catch the stale probe.
 
-One round cleared it for the two drops inside `sendPending` and wrote a comment claiming the rule
-outright: *a dropped delivery leaves no mark armed for it*. Three other drops went through
-`dropUpdateTask` and left it armed — `leaveRound`, `endPodUpdate`'s refused-relaunch branch, and
-`openPodUpdate`'s round switch — and `sendPending` then returns early at `p == nil`, before the
-block that would have answered it. The comment was false of the code for a whole round.
+Clearing the probe inside the retire path fixed that omission but made the path able to discover
+an open turn. The update-round caller then needed to recheck whether it could replace the process:
+the earlier check could have been made before the probe found that turn.
 
-The second round folded the clearing into `dropUpdateTask` itself, so no caller can forget it.
-That fold then produced the other half of this rule: the clearing can probe the agent and move the
-claim to `StateWorking`, and `endPodUpdate` went straight on to `clearUpdate` and `replaceProcess`
-— cutting the very turn the guard above it ("ends for nothing while its worker is in a turn")
-exists to keep. The guard had been evaluated before the drop; after the fold it had to be read
-again. Removing the re-read reddens the test with `state = launching, want working`.
-
-Why the suite was green through both: the mark is set **only** on restart, so a drop path tested
-without a restart exercises none of it. Four tests now cover the cross product, one per drop site.
+Envoy delivery separates these decisions: the daemon probes a restored working claim for a
+lost turn end, but only a card matching a stored publication can take a task.

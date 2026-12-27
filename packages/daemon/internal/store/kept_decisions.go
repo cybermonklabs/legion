@@ -25,6 +25,10 @@ func putBackARetakenConfirmation(ctx context.Context, tx pgx.Tx, token claim.Tok
 	if !confirmed {
 		return nil
 	}
+	return restoreParkedDecisions(ctx, tx, token, delivery, kept)
+}
+
+func restoreParkedDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string, kept []byte) error {
 	if _, err := tx.Exec(ctx, `insert into parked_decisions (issue, ref, decision, actor, at, seq, artifact, version,
 			held_by_claim, held_by_delivery)
 		select named.issue, named.ref, named.decision, named.actor, named.at, nullif(named.seq, 0),

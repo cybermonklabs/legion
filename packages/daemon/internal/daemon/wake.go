@@ -27,7 +27,6 @@ type claimLaunch struct {
 	parked    bool
 	turn      time.Time
 	bootStart bool
-	bootUntil time.Time
 }
 
 func (r *outbox) claimLaunchOf(token claim.Token) claimLaunch {
@@ -49,7 +48,7 @@ func (r *outbox) deliveryLaunchOf(ctx context.Context, token claim.Token) (claim
 		return launch, nil
 	}
 	var err error
-	if launch.bootUntil, launch.bootStart, err = r.bootStartComing(ctx, launch.view); err != nil {
+	if launch.bootStart, err = r.bootStartComing(ctx, launch.view); err != nil {
 		return claimLaunch{}, err
 	}
 	return launch, nil

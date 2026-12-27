@@ -96,7 +96,7 @@ type taskRow struct {
 
 type takenPrompt struct {
 	agent  *stepClaimant
-	prompt shimwire.Prompt
+	prompt rigTask
 }
 
 type tasksPlan struct {
@@ -640,16 +640,17 @@ var (
 	inputRevisionPattern   = regexp.MustCompile("((?:work:)?[a-z0-9-]+) at `([0-9a-f]{40})`")
 )
 
-func taskStepOf(prompt shimwire.Prompt) (taskStep, bool) {
-	step := taskStep{text: prompt.Message}
-	copyLine := workingCopyLinePattern.FindStringSubmatch(prompt.Message)
-	phaseLine := phaseLinePattern.FindStringSubmatch(prompt.Message)
-	taskLine := taskLinePattern.FindStringSubmatch(prompt.Message)
+func taskStepOf(task rigTask) (taskStep, bool) {
+	message := task.Message
+	step := taskStep{text: message}
+	copyLine := workingCopyLinePattern.FindStringSubmatch(message)
+	phaseLine := phaseLinePattern.FindStringSubmatch(message)
+	taskLine := taskLinePattern.FindStringSubmatch(message)
 	if copyLine == nil || phaseLine == nil || taskLine == nil {
 		return step, false
 	}
 	step.branch, step.dir, step.phase, step.task = copyLine[1], copyLine[2], phaseLine[1], taskLine[1]
-	if place := stepLinePattern.FindStringSubmatch(prompt.Message); place != nil {
+	if place := stepLinePattern.FindStringSubmatch(message); place != nil {
 		step.place, _ = strconv.Atoi(place[1])
 	}
 	return step, true
@@ -735,10 +736,11 @@ func (r *tasksRig) agentOf(spec runtime.SpawnSpec) *stepClaimant {
 	r.keepSessionFile(spec.Issue, session)
 	c := &stepClaimant{r: r.stepRecordsRig, token: spec.Claim, issue: spec.Issue, tree: spec.Tree, role: spec.Role,
 		session: session, model: stepRecordsModel, setModel: stepRecordsModel,
-		bootToken: spec.BootToken, sh: dialCountingShim(t, address, spec.BootToken), prompts: make(chan shimwire.Prompt, 8)}
+		bootToken: spec.BootToken, sh: dialCountingShim(t, address, spec.BootToken), d: r.d, tasks: make(chan rigTask, 8)}
 	c.walksSteps.Store(spec.Role == claim.RoleArchitect)
 	c.turnsAtArrival.Store(true)
 	c.secret = c.register(spec.BootToken)
+	c.listen()
 	sh, d := c.sh, r.d
 	sh.serve(func() { c.serve(sh, d) })
 	c.ready(spec.Generation)
@@ -757,7 +759,7 @@ func (r *tasksRig) keepSessionFile(issue, session string) {
 	}
 }
 
-func (r *tasksRig) nextPrompt(what string) (*stepClaimant, shimwire.Prompt) {
+func (r *tasksRig) nextPrompt(what string) (*stepClaimant, rigTask) {
 	r.t.Helper()
 	if len(r.queue) > 0 {
 		next := r.queue[0]
@@ -775,7 +777,7 @@ func (r *tasksRig) nextPrompt(what string) (*stepClaimant, shimwire.Prompt) {
 		slices.Sort(tokens)
 		for _, token := range tokens {
 			select {
-			case prompt := <-r.claims[token].prompts:
+			case prompt := <-r.claims[token].tasks:
 				got = takenPrompt{agent: r.claims[token], prompt: prompt}
 				return true
 			default:
@@ -854,13 +856,12 @@ func (r *tasksRig) observe() {
 	}
 }
 
-func (r *tasksRig) take(c *stepClaimant, prompt shimwire.Prompt, step taskStep) {
+func (r *tasksRig) take(c *stepClaimant, prompt rigTask, step taskStep) {
 	r.t.Helper()
 	if before, begun := c.begunAt(prompt); begun {
 		c.awaitTurn(prompt, before)
 	} else {
-		c.answer()
-		c.startTurn(prompt)
+		c.startAnsweredTurn(prompt)
 	}
 	r.walked = append(r.walked, walkedStep{taskStep: step, token: c.token, session: c.session, tasks: r.taskRows()})
 	r.startChange(c, step)
@@ -927,11 +928,11 @@ func (r *tasksRig) startChange(c *stepClaimant, step taskStep) {
 	}
 }
 
-func (r *tasksRig) passOver(c *stepClaimant, prompt shimwire.Prompt) {
+func (r *tasksRig) passOver(c *stepClaimant, prompt rigTask) {
 	r.t.Helper()
 	if _, begun := c.begunAt(prompt); !begun {
+		c.sendAll(envoyCard(prompt.EventID), shimwire.AgentStart{})
 		c.answer()
-		c.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
 	}
 	c.waitState(supervise.StateWorking)
 	c.endTurn()

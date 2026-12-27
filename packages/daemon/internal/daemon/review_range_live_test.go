@@ -153,11 +153,11 @@ func (r *reviewRangeLive) otherSessionRecordsNoCommit() {
 
 func (r *reviewRangeLive) roundOne(issue *reviewRangeIssue) string {
 	issue.tester = r.claimant(claim.RoleTester, issue.key, "ses_"+issue.name+"_tester")
-	issue.tester.awaitPrompt("Phase: testing.", "Resume the existing phase work.")
+	issue.tester.awaitTask("Phase: testing.", "Resume the existing phase work.")
 	test := r.pass(issue, 1)
 	issue.reviewer = r.claimant(claim.RoleReviewer, issue.key, "ses_"+issue.name+"_reviewer")
-	issue.task = issue.reviewer.awaitPrompt("Phase: reviewing.", handoffLine(issue.key, "test", test.Version)).Message
-	r.note("round 1: the reviewer's shim was prompted: %q", issue.task)
+	issue.task = issue.reviewer.awaitTask("Phase: reviewing.", handoffLine(issue.key, "test", test.Version)).Message
+	r.note("round 1: the reviewer took its task: %q", issue.task)
 	return issue.task
 }
 
@@ -184,7 +184,7 @@ func (r *reviewRangeLive) roundTwo(issue *reviewRangeIssue, head string) string 
 	t := r.t
 	moved := head != issue.first
 	implementer := r.claimant(claim.RoleImplementer, issue.key, "ses_"+issue.name+"_implementer")
-	implementer.awaitPrompt("Phase: implementing.")
+	implementer.awaitTask("Phase: implementing.")
 	if moved {
 		r.pulls.head(issue.key, head)
 		r.publishPushOf(issue.key, issue.first, head)
@@ -207,14 +207,14 @@ func (r *reviewRangeLive) roundTwo(issue *reviewRangeIssue, head string) string 
 	}
 	r.note("the implementer completed at %s with its report, which the daemon wrote as implement version %d; read back: %s is in testing, its pull request at %s",
 		head, implement.Version, issue.key, head)
-	issue.tester.awaitPrompt("Phase: testing.", handoffLine(issue.key, "implement", implement.Version))
+	issue.tester.awaitTask("Phase: testing.", handoffLine(issue.key, "implement", implement.Version))
 	test := r.pass(issue, 2)
 	if moved {
 		issue.reviewer = r.relaunchClaimant(issue.reviewer)
 		r.note("round 2: %s's reviewer is ready after relaunch at generation %d", issue.key, issue.reviewer.generation)
 	}
-	issue.task = issue.reviewer.awaitPrompt("Phase: reviewing.", handoffLine(issue.key, "test", test.Version)).Message
-	r.note("round 2: the reviewer's shim of generation %d was prompted: %q", issue.reviewer.generation, issue.task)
+	issue.task = issue.reviewer.awaitTask("Phase: reviewing.", handoffLine(issue.key, "test", test.Version)).Message
+	r.note("round 2: the reviewer of generation %d took its task: %q", issue.reviewer.generation, issue.task)
 	return issue.task
 }
 

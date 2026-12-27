@@ -33,7 +33,13 @@ func TestAWorkerWhoseStepStillStandsRelaunchesAfterDeath(t *testing.T) {
 	if task == nil || task.Phase != phase.Implementing {
 		t.Fatalf("implementer has %+v, want its implementing delivery", task)
 	}
-	r.must(token, supervise.StreamTurnStart{Claim: token, DeliveryID: task.ID})
+	eventID := tasksOf(r.sup).eventOf(task.ID)
+	if eventID == "" {
+		t.Fatalf("the implementer's task %s was not published", task.ID)
+	}
+	for _, ev := range tookAndWorked(token, machine.Claim().Generation, eventID)[:2] {
+		r.must(token, ev)
+	}
 
 	calls := len(r.rt.Calls())
 	r.must(token, supervise.RuntimeObservation{Observation: runtime.Observation{

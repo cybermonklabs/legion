@@ -101,6 +101,33 @@ func TestATurnOutcomeFromAReplacedLaunchIsRefusedAndRecordsNothing(t *testing.T)
 	}
 }
 
+func TestASecretTurnOutcomeForAnotherGenerationIsRefusedAndRecordsNothing(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	token, _ := h.launch("LEGION-209", claim.RoleImplementer)
+	current := h.registered(h.relaunch(token), "ses_implementer")
+	report := claim.TurnOutcomeRequest{
+		ClaimToken: token, SessionID: "ses_implementer", Secret: current.Secret,
+		Generation: current.Generation, Sequence: 1, Outcome: claim.TurnRefused,
+	}
+	if recorder, answer := h.turnOutcome(report); recorder.Code != http.StatusOK || answer.RefusedRun != 1 {
+		t.Fatalf("the live generation returned HTTP %d %+v, want HTTP 200 with a run of 1", recorder.Code, answer)
+	}
+
+	report.Sequence = 2
+	for _, generation := range []uint64{current.Generation - 1, current.Generation + 1} {
+		report.Generation = generation
+		recorder, _ := h.turnOutcome(report)
+		wantRefusal(t, recorder, claim.StaleGeneration.Status, claim.StaleGeneration.Message)
+	}
+
+	stored := h.stored(token)
+	if len(stored.TurnOutcomes) != 1 || len(stored.TurnReceipts) != 1 || stored.RefusedRun() != 1 {
+		t.Fatalf("reports from other generations changed the stored history: outcomes %+v, receipts %+v",
+			stored.TurnOutcomes, stored.TurnReceipts)
+	}
+}
+
 func TestATurnOutcomeTheRouteCannotActOnIsRefusedAndRecordsNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -248,7 +275,7 @@ func TestAnUnpromptedTurnsCyberPolicyCodeFailsNothingWhateverItsStatus(t *testin
 			h := newHarness(t)
 			token, boot := h.launch("LEGION-208", claim.RoleArchitect)
 			registered := h.registered(boot, "ses_architect")
-			conn := connected(h, token)
+			hasConnection(h, token)
 			if recorder := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 				ClaimToken: token, SessionID: "ses_architect", Secret: registered.Secret, Generation: registered.Generation,
 			}, nil); recorder.Code != http.StatusNoContent {
@@ -256,7 +283,7 @@ func TestAnUnpromptedTurnsCyberPolicyCodeFailsNothingWhateverItsStatus(t *testin
 			}
 			settled(h, token)
 			before := h.stored(token)
-			sent := len(conn.Prompts())
+			sent := len(h.tasks.to(token))
 			m, _ := h.supervisor.Machine(token)
 			if err := m.Handle(h.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
 				t.Fatalf("start the plugin's turn: %v", err)
@@ -271,8 +298,8 @@ func TestAnUnpromptedTurnsCyberPolicyCodeFailsNothingWhateverItsStatus(t *testin
 				HTTPStatus: status, Unprompted: true, Code: claim.TurnCodeCyberPolicy,
 			})
 			settled(h, token)
-			if waiting := conn.Prompts()[sent:]; len(waiting) != 0 {
-				t.Fatalf("the connection was sent %#v while the refused turn ran, want nothing before its end", waiting)
+			if published := h.tasks.to(token)[sent:]; len(published) != 1 || published[0].DeliveryID != "outbox:7" {
+				t.Fatalf("the daemon published %#v while the refused turn ran, want the queued task", published)
 			}
 			if err := m.Handle(h.ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
 				t.Fatalf("end the plugin's turn: %v", err)
@@ -289,8 +316,9 @@ func TestAnUnpromptedTurnsCyberPolicyCodeFailsNothingWhateverItsStatus(t *testin
 			if stored.Session != before.Session || stored.Generation != before.Generation {
 				t.Fatalf("the claim is in session %q at generation %d, want session %q at generation %d", stored.Session, stored.Generation, before.Session, before.Generation)
 			}
-			if prompts := conn.Prompts()[sent:]; len(prompts) != 1 || prompts[0].DeliveryID != "outbox:7" {
-				t.Fatalf("the turn's end sent %#v, want the one task queued while the turn ran", prompts)
+			if published := h.tasks.to(token)[sent:]; len(published) != 1 || published[0].DeliveryID != "outbox:7" ||
+				published[0].EventID == "" || published[0].Holder != before.Session {
+				t.Fatalf("the daemon published %#v, want the one task queued while the turn ran, stored for the session %q", published, before.Session)
 			}
 		})
 	}

@@ -16,8 +16,8 @@ func TestShownReadersDoNotRereadLiveClaimsAsRetired(t *testing.T) {
 insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 select 'LEGION-'||n, 'LEGION-30000', 'LEGION', 'open', 'implementing', 1, 'in_progress', n::text, 0
 from generate_series(30000,34999) n;
-insert into claims (token, project, tree, issue, role, generation, session, session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-select 'live-'||n, 'legion', 'LEGION-30000', 'LEGION-'||n, 'tester', 1, '', '', 'idle', 0,0,0,0
+insert into claims (token, project, tree, issue, role, generation, session, session_file, state, launch_failures, uncertain_streak)
+select 'live-'||n, 'legion', 'LEGION-30000', 'LEGION-'||n, 'tester', 1, '', '', 'idle', 0,0
 from generate_series(30000,34999) n;
 analyze claims; analyze issues`)
 	ctx := context.Background()

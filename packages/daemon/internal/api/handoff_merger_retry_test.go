@@ -289,7 +289,7 @@ func unreadMergeTaskHeldAtTheMerge(t *testing.T, h *harness, generation uint64) 
 
 func dropTheMergeTaskAtTheNextSend(t *testing.T, h *harness, merger liveClaim) {
 	t.Helper()
-	conn := connected(h, merger.token)
+	hasConnection(h, merger.token)
 	machine, ok := h.supervisor.Machine(merger.token)
 	if !ok {
 		t.Fatalf("no machine for %s", merger.token)
@@ -308,8 +308,8 @@ func dropTheMergeTaskAtTheNextSend(t *testing.T, h *harness, merger liveClaim) {
 	if run, entry := held.ServingAt(1, phase.Merging, claim.RoleMerger); run != 0 || entry != 0 {
 		t.Fatalf("the merger's claim serves run %d and entry %d of generation 1's merging after the drop, want none: it holds no task to back them", run, entry)
 	}
-	if prompts := conn.Prompts(); len(prompts) != 0 {
-		t.Fatalf("the connection was sent %+v, want nothing: the merging task is dropped, not sent", prompts)
+	if published := h.tasks.to(merger.token); len(published) != 0 {
+		t.Fatalf("the daemon published %+v, want nothing: the merging task is dropped, not sent", published)
 	}
 }
 

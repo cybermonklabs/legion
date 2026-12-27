@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -49,8 +50,7 @@ func TestTheRefusedRunIsTheSameWhateverOrderTheReportsArriveIn(t *testing.T) {
 
 func (h *harness) refusedTurn(sequence uint64, status int, message string) {
 	h.t.Helper()
-	h.report(sequence, true, message)
-	h.errorTurn(StreamPromptResult{Error: message, HTTPStatus: status})
+	h.errorTurn(RequestTurnOutcome{Sequence: sequence, Message: message, HTTPStatus: status})
 }
 
 func refusedUntilA400(t *testing.T) (*harness, int) {
@@ -266,7 +266,7 @@ func TestARetryResumesTheRecordedSessionUnlessItAsksForANewOne(t *testing.T) {
 	}{
 		{"a run of 20 refused turns that ends in a 429 resumes its session", refusedRun(429), byWorkflow(false), false},
 		{"a run of 20 refused turns that ends in a report with no status resumes its session", refusedRun(0), byWorkflow(false), false},
-		{"a claim a prompt result's 400 failed resumes its session", failedByA400, byWorkflow(false), false},
+		{"a claim a refused turn's 400 failed resumes its session", failedByA400, byWorkflow(false), false},
 		{"a claim that died out, retried by the workflow, resumes its session", diedOut(queuedClaim()), byWorkflow(false), false},
 		{"a claim that died out, retried by an operator, resumes its session", diedOut(rootClaim()), byOperator(false), false},
 		{"a run of 20 refused turns that ends in a 429, retried with --fresh-session, starts a new session", refusedRun(429), byWorkflow(true), true},
@@ -372,4 +372,89 @@ func TestTheReportsSurviveARestartAndTheRunGoesOnFromThem(t *testing.T) {
 	h.report(3, true, "refused after the restart")
 	h.wantRefusedRun(3)
 	h.wantState(StateIdle)
+}
+
+func TestAStoredRefusalOfAnEarlierTaskCannotReofferTheCurrentTask(t *testing.T) {
+	t.Parallel()
+	h := readyHarness(t)
+	report := RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1,
+		Refused: true, Unprompted: true, Carried: "earlier-card-event", Message: "the earlier task was refused"}
+	if answer, err := h.m.HandleTurnOutcome(h.ctx, report); err != nil || answer.RefusedRun != 1 {
+		t.Fatalf("setup: the earlier refusal returned %+v, %v, want one refused turn", answer, err)
+	}
+	event := publishedTask(h, "another-task")
+	stored := h.store.load(h.token)
+	if stored.Pending == nil || stored.Pending.EventID != event || !stored.Pending.ConfirmedAt.IsZero() || len(stored.TurnOutcomes) != 1 {
+		t.Fatalf("setup: want the newer published task and the earlier refusal, got pending %+v, outcomes %+v",
+			stored.Pending, stored.TurnOutcomes)
+	}
+	jsonb, err := json.Marshal(stored.TurnOutcomes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored.TurnOutcomes = nil
+	if err := json.Unmarshal(jsonb, &stored.TurnOutcomes); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.PutClaim(h.ctx, StoredClaim(stored)); err != nil {
+		t.Fatal(err)
+	}
+
+	h.restart()
+	h.connect()
+	h.must(StreamTaskIdle{Claim: h.token, Delivery: "another-task", Key: "another-task",
+		Generation: h.generation(), ConnSequence: h.conn.Sequence()})
+	if sent := h.tasks.all(); len(sent) != 1 || h.pending().EventID != event {
+		t.Fatalf("the earlier refusal changed the newer task after restart: published %+v, pending %+v", sent, h.pending())
+	}
+}
+
+func TestAStoredRefusalOfThePublishedCardReoffersThatTaskAfterRestart(t *testing.T) {
+	t.Parallel()
+	h := readyHarness(t)
+	event := publishedTask(h, "row-1")
+	stored := h.store.load(h.token)
+	stored.TurnOutcomes = []TurnOutcome{{Generation: stored.Generation, Sequence: 1,
+		Refused: true, Carried: event, RefusedRun: 1}}
+	data, err := json.Marshal(stored.TurnOutcomes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored.TurnOutcomes = nil
+	if err := json.Unmarshal(data, &stored.TurnOutcomes); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.PutClaim(h.ctx, StoredClaim(stored)); err != nil {
+		t.Fatal(err)
+	}
+	h.restart()
+	h.connect()
+	h.must(StreamTaskIdle{Claim: h.token, Delivery: "row-1", Key: "row-1",
+		Generation: h.generation(), ConnSequence: h.conn.Sequence()})
+	if sent := h.tasks.all(); len(sent) != 2 || sent[1].DedupeKey != "row-1."+event ||
+		sent[1].Payload["replaces"] != "row-1" || sent[1].EventID == event {
+		t.Fatalf("the matching stored refusal left %+v; want one replacement of row-1 linked to %s", sent, event)
+	}
+}
+
+func TestAnExplicitAskCanRecoverAStoredTaskAfterAnUnkeyedRefusal(t *testing.T) {
+	t.Parallel()
+	h := readyHarness(t)
+	h.report(1, true, "an older daemon recorded no task key")
+	event := publishedTask(h, "row-1")
+	h.restart()
+	h.connect()
+	h.must(StreamTaskIdle{Claim: h.token, Delivery: "row-1", Key: "row-1",
+		Generation: h.generation(), ConnSequence: h.conn.Sequence()})
+	p := h.pending()
+	if p.EventID != event || len(h.tasks.all()) != 1 {
+		t.Fatalf("an unidentified refusal replaced the published task: %+v", p)
+	}
+	asked, err := h.m.AskTask(h.ctx, h.claim(), p.Generation, p.Phase, nil)
+	if err != nil || asked.DeliveryID != "row-1" {
+		t.Fatalf("the worker explicitly asked for the still-owed task and received %+v, %v; want row-1", asked, err)
+	}
+	if sent := h.tasks.all(); len(sent) != 1 {
+		t.Fatalf("the explicit ask published a second card: %+v", sent)
+	}
 }

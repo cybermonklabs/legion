@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { legionTaskKey } from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
@@ -91,6 +92,7 @@ import {
 } from "../src/capability-schedule";
 import { createClaimSession } from "../src/claim-session";
 import { classifySession, type LegionSessionKind, requiredEnvironment } from "../src/classify";
+import { controllerProcess } from "../src/controller-process";
 import { createControllerSession } from "../src/controller-session";
 import { ompHostStop, quitOmpHost } from "../src/host-stop";
 import { createModelFallback } from "../src/model-fallback";
@@ -98,7 +100,6 @@ import { RepositorySkills } from "../src/repository-skills";
 import { SkillCollections, sessionSkills } from "../src/role-skills";
 import { sessionActivityPeriodMs } from "../src/session-activity-period";
 import { applySessionTitle, legionSessionTitle } from "../src/session-title";
-import { controllerProcess, daemonLaunchedController } from "../src/slack-channels";
 import { createStallAborter } from "../src/stall-abort";
 import { createStallTeller } from "../src/stall-evidence";
 import { createStallExits } from "../src/stall-exits";
@@ -205,9 +206,6 @@ export default function legionExtension(pi: PiApi): void {
       return {};
     }
   });
-  if (daemonLaunchedController(process.env)) {
-    legionRoleClaimBridge().slackRoleOwned = true;
-  }
   if (controllerProcess(process.env)) {
     legionRoleClaimBridge().controllerProcess = true;
   }
@@ -684,7 +682,6 @@ export default function legionExtension(pi: PiApi): void {
     controllerSession.handleAgentStart(context);
     if (!subagentEvent(context)) {
       if (reminderSession(context)) phaseReminder.turnStarted();
-      claimSession.firstTurnStarted();
       sessionRuns.set(context.sessionManager.getSessionId(), {});
     }
     if (await modelFallbackSession(context)) modelFallback.runStarted();
@@ -751,6 +748,15 @@ export default function legionExtension(pi: PiApi): void {
           ? details.dedupe_key
           : undefined;
       await phaseReminder.news(key);
+      const eventId =
+        typeof details === "object" &&
+        details !== null &&
+        "legionTaskEventId" in details &&
+        typeof details.legionTaskEventId === "string"
+          ? details.legionTaskEventId
+          : undefined;
+      const taskKey = legionTaskKey(key) ?? eventId;
+      if (taskKey !== undefined) phaseReminder.cardTaken(taskKey);
     } else if (isInbound(message)) phaseReminder.apply({ kind: "inbound" });
     else {
       const own = reminderCardText(message);

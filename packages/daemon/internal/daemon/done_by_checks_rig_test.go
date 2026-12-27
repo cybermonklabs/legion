@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -419,12 +418,12 @@ func (r *doneByChecksRig) reviewOf(issue string, number int, head string, next p
 	r.waitPhaseOf(issue, next)
 }
 
-func (r *doneByChecksRig) taskOf(c *stepClaimant) shimwire.Prompt {
+func (r *doneByChecksRig) taskOf(c *stepClaimant) rigTask {
 	r.t.Helper()
 	return r.taskWithin(c, stepRecordsWait)
 }
 
-func (r *doneByChecksRig) taskWithin(c *stepClaimant, bound time.Duration) shimwire.Prompt {
+func (r *doneByChecksRig) taskWithin(c *stepClaimant, bound time.Duration) rigTask {
 	t := r.t
 	t.Helper()
 	prompt, told := c.receiveWithin(bound, r.relaunched)
@@ -432,8 +431,7 @@ func (r *doneByChecksRig) taskWithin(c *stepClaimant, bound time.Duration) shimw
 		held := r.d.claim(c.token)
 		t.Fatalf("%s was told no task within %s: the daemon holds its claim %s at generation %d", c.token, bound, held.State, held.Generation)
 	}
-	c.answer()
-	c.startTurn(prompt)
+	c.startAnsweredTurn(prompt)
 	return prompt
 }
 

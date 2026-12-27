@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  When a run ends before its first model request, pi-legion names the task card that run took.
+  The report uses the card's publication key or its preserved event ID after a role takeover, so
+  the daemon can send the refused task again.
+time: 2026-12-24T23:46:09.500539160Z
+custom:
+    Issue: INFRA-3570

@@ -164,8 +164,9 @@ func newOlderLauncherRig(t *testing.T, failures int) *olderLauncherRig {
 	sup := newSupervisor(ctx, st, olderLauncherProject, "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: conns, Store: st, Specs: r.specs, Clock: clock, Log: quietLogger(),
+		Tasks:              supervisorTasks(sup),
 		ClaimActivity:      st.ClaimActivity,
-		Limits:             supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Limits:             supervise.Limits{LaunchFailures: 2},
 		Timeouts:           supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract:     api.DaemonAPIVersion(),
 		PluginRelaunchable: true,
@@ -208,6 +209,7 @@ func (r *olderLauncherRig) restart() {
 	r.sup.stop()
 	sup := newSupervisor(context.Background(), r.st, olderLauncherProject, "LEGION", r.t.TempDir(), quietLogger())
 	sup.deps = r.sup.deps
+	tasksOf(sup).heldThrough(sup)
 	r.t.Cleanup(sup.stop)
 	r.boot(sup)
 	r.runner.supervisor = sup

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	worksession "github.com/sjawhar/legion/daemon/internal/core/workflow/session"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -118,6 +119,7 @@ type Claim struct {
 	LastTurnStart                time.Time
 	LastTurnEnd                  time.Time
 	TurnOutcomes                 []TurnOutcome
+	TurnReceipts                 []TurnOutcome `json:"-"`
 	LastDeathCause               string
 	LastDeathAt                  time.Time
 	LastStartFailure             string
@@ -328,7 +330,6 @@ type Store interface {
 	ClaimHolds(ctx context.Context, project string, token claim.Token) ([]Hold, error)
 	ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, bool, error)
 	ReadClaim(ctx context.Context, token claim.Token) (Claim, bool, error)
-	TellAnsweredFailures(ctx context.Context, token claim.Token, d Delivery, tell func(context.Context) error) (bool, error)
 }
 
 const LaunchCaller = "launch"
@@ -374,66 +375,73 @@ type Timeouts struct {
 const PendingTaskHold = "the claim's pending task"
 
 type Deps struct {
-	Runtime                 runtime.Runtime
-	Conns                   runtime.Conns
-	Store                   Store
-	Specs                   Specs
-	Clock                   Clock
-	Log                     *slog.Logger
-	Limits                  Limits
-	Timeouts                Timeouts
-	WorkerEvent             func(context.Context, workerevent.Event) error
-	WorkerEventsWith        func(context.Context, []workerevent.Event, func(context.Context) error) error
-	WorkerPrompt            func(context.Context, workerevent.Event, Delivery, string) error
-	WorkerRelease           string
-	ControllerSessionMaxAge time.Duration
-	WakePace                WakePace
-	RefreshGate             RefreshAdmitter
-	PodStarts               *PodStarts
-	PhaseRole               func(ctx context.Context, issue string) (claim.Role, error)
-	WaitsOnChildren         func(ctx context.Context, c Claim) (bool, error)
-	Secrets                 Enroller
-	Registrar               Registrar
-	Registered              func(ctx context.Context, c Claim)
-	RoleCommits             plan.RoleCommits
-	DeliveryWaits           func(c Claim, reviews bool, source string) error
-	DeliveryHoldEnds        func(c Claim, source string)
-	ReviewHead              func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
-	CommentReviews          bool
-	FirstMessageKeepEnds    func(ctx context.Context, c Claim) (time.Time, error)
-	StepStands              func(ctx context.Context, c Claim, d Delivery) (bool, error)
-	WaitHolds               func(ctx context.Context, c Claim, d Delivery) (bool, error)
-	WaitTaskCurrent         func(ctx context.Context, c Claim, id string) (bool, error)
-	LookHolds               func(ctx context.Context, issue string, role claim.Role, look CheckLook, lookID string) (bool, error)
-	RetroWakeHolds          func(ctx context.Context, issue string) (bool, error)
-	RetroAfterCloseHolds    func(ctx context.Context, issue string, run RetroRun) (bool, error)
-	RootHears               func(ctx context.Context, c Claim, d Delivery) (bool, error)
-	RootTask                func(ctx context.Context, c Claim, d Delivery) (task string, kept, news []byte, err error)
-	DesignNews              func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
-	TaskText                func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
-	WorkingCopy             func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
-	TreeClosable            func(ctx context.Context, c Claim) (bool, error)
-	ClaimActivity           func(ctx context.Context, token claim.Token, generation uint64) (ActivityReport, bool, error)
-	PluginContract          int
-	PluginRelaunchable      bool
-	NoPluginInstall         func(c Claim) bool
-	ProjectReleaseHolds     func() bool
-	PaneDataDirs            func(c Claim) []string
-	TaskConfirmed           func(c Claim)
-	RecordStartFailure      func(context.Context, claim.Token, StartObligation, uint64, string) (bool, error)
-	LaunchStarted           func(c Claim) bool
-	SessionLost             func(c Claim, cause SessionLoss, detail string)
-	SessionStoreFault       func(c Claim, detail string)
-	SessionGone             func(session string)
-	RoleHolder              func(ctx context.Context, role string) (holder, state string, err error)
-	StallBackstopped        func(c Claim, stop StallBackstopStop)
-	ProviderErrorRunReached func(c Claim, reason string)
-	PromptAnswersReached    func(ctx context.Context, c Claim, reason string) (bool, error)
-	ClaimWriteRefused       func(WriteRefusal)
-	Paused                  func() (int64, bool)
-	PausedController        func() (int64, bool)
-	Worker                  func(context.Context) context.Context
-	BoundWrite              func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
+	Runtime                   runtime.Runtime
+	Conns                     runtime.Conns
+	Store                     Store
+	Specs                     Specs
+	Clock                     Clock
+	Log                       *slog.Logger
+	Limits                    Limits
+	Timeouts                  Timeouts
+	WorkerEvent               func(context.Context, workerevent.Event) error
+	WorkerEventsWith          func(context.Context, []workerevent.Event, func(context.Context) error) error
+	WorkerPrompt              func(context.Context, workerevent.Event, Delivery, string) error
+	WorkerRelease             string
+	ControllerSessionMaxAge   time.Duration
+	WakePace                  WakePace
+	RefreshGate               RefreshAdmitter
+	PodStarts                 *PodStarts
+	PhaseRole                 func(ctx context.Context, issue string) (claim.Role, error)
+	WaitsOnChildren           func(ctx context.Context, c Claim) (bool, error)
+	Secrets                   Enroller
+	Registrar                 Registrar
+	Registered                func(ctx context.Context, c Claim)
+	RoleCommits               plan.RoleCommits
+	DeliveryWaits             func(c Claim, reviews bool, source string) error
+	DeliveryHoldEnds          func(c Claim, source string)
+	ReviewHead                func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
+	CommentReviews            bool
+	FirstMessageKeepEnds      func(ctx context.Context, c Claim) (time.Time, error)
+	StepStands                func(ctx context.Context, c Claim, d Delivery) (bool, error)
+	WaitHolds                 func(ctx context.Context, c Claim, d Delivery) (bool, error)
+	WaitTaskCurrent           func(ctx context.Context, c Claim, id string) (bool, error)
+	LookHolds                 func(ctx context.Context, issue string, role claim.Role, look CheckLook, lookID string) (bool, error)
+	RetroWakeHolds            func(ctx context.Context, issue string) (bool, error)
+	RetroAfterCloseHolds      func(ctx context.Context, issue string, run RetroRun) (bool, error)
+	RootHears                 func(ctx context.Context, c Claim, d Delivery) (bool, error)
+	RootTask                  func(ctx context.Context, c Claim, d Delivery) (task string, kept, news []byte, err error)
+	DesignNews                func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
+	TaskText                  func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
+	WorkingCopy               func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
+	TreeClosable              func(ctx context.Context, c Claim) (bool, error)
+	ClaimActivity             func(ctx context.Context, token claim.Token, generation uint64) (ActivityReport, bool, error)
+	PluginContract            int
+	TaskPluginFloor           int
+	Tasks                     notify.TaskPublisher
+	PluginRelaunchable        bool
+	NoPluginInstall           func(c Claim) bool
+	ProjectReleaseHolds       func() bool
+	PaneDataDirs              func(c Claim) []string
+	TaskConfirmed             func(c Claim)
+	RecordStartFailure        func(context.Context, claim.Token, StartObligation, uint64, string) (bool, error)
+	LaunchStarted             func(c Claim) bool
+	SessionLost               func(c Claim, cause SessionLoss, detail string)
+	SessionStoreFault         func(c Claim, detail string)
+	SessionGone               func(session string)
+	RoleHolder                func(ctx context.Context, role string) (holder, state string, err error)
+	CurrentRoleGrant          func(ctx context.Context, role string) (holder string, epoch uint64, err error)
+	ReofferCompletedTask      func(context.Context, Claim, string) error
+	CommitTurnOutcome         func(context.Context, bool, func(context.Context) error) error
+	ReadTurnOutcomeAfterWrite func(context.Context, claim.Token) (Claim, bool, error)
+	StallBackstopped          func(c Claim, stop StallBackstopStop)
+	ProviderErrorRunReached   func(c Claim, reason string)
+	ClaimWriteRefused         func(WriteRefusal)
+	Paused                    func() (int64, bool)
+	PausedController          func() (int64, bool)
+	WakeLetOut                func(token claim.Token, issue string, role claim.Role, at time.Time)
+	WakeQueued                func(token claim.Token, issue string, role claim.Role)
+	Worker                    func(context.Context) context.Context
+	BoundWrite                func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
 }
 
 func (d Deps) check() error {
@@ -442,8 +450,6 @@ func (d Deps) check() error {
 		value int
 	}{
 		{"Limits.LaunchFailures", d.Limits.LaunchFailures},
-		{"Limits.PromptFailures", d.Limits.PromptFailures},
-		{"Limits.PromptRetires", d.Limits.PromptRetires},
 		{"Timeouts.RegistrationIntervals", d.Timeouts.RegistrationIntervals},
 		{"PluginContract", d.PluginContract},
 	} {
@@ -526,10 +532,15 @@ type Machine struct {
 	seq                   uint64
 	send                  *sending
 	lastSend              *sending
-	helloDuringSend       bool
-	heldSend              string
-	refusedEarly          *StreamLateRefusal
-	unansweredPrompt      unansweredSend
+	holderEpoch           uint64
+	publishRetry          taskPublishRetry
+	published, lapsed     string
+	unknownPublishKey     string
+	cards                 []seenCard
+	runStopReason         string
+	runEnded              bool
+	recoverable           string
+	taskRefusals          map[uint64]*taskRefusal
 	asked                 askedTask
 	askConfirmed          string
 	askRetired            *retiredAsk
@@ -542,9 +553,6 @@ type Machine struct {
 	writesWaitUntil       time.Time
 	askDelivered          string
 	awaitingRecord        afterRecord
-	sentThrough           uint64
-	markedThrough         uint64
-	prompts               sentPrompts
 	openCalls             map[string]openCall
 	steppedAt             time.Time
 	answer                atomic.Pointer[sessionAnswer]
@@ -557,31 +565,20 @@ type Machine struct {
 	refreshCredit         *RefreshCredit
 	committing            rolePhase
 	refusedEarlierRelease uint64
-	outstanding           *awaitedPrompt
-	answeredBusy          string
-	issued                []issuedSend
-	waitedOut             waitedOut
-	shimCopy              shimCopy
-	sends                 []recordedSend
 	owedEvents            []owedEvent
-	ranTask               string
 	completedTask         string
 	workAdvance           WorkAdvance
-	restoredDoubt         restoredDoubt
 	carryPending          bool
-	turnOutcomeFailed     bool
 	turnOutcomeDecided    func()
-	sendAsked             func()
-	askFirst              bool
+	turnOutcomeRecovery   *turnOutcomeRecovery
+	restoredTurn          bool
 	unansweredAsks        int
 	staleRelaunch         *string
 	floorHeld             string
 	turnRepoint           *runtime.Observation
-	busyTurn              bool
 	turnsDelivery         string
 	turnStartRead         bool
 	cutTurnOf             string
-	replaced              string
 	carried               sentences
 	compacting            *compacting
 	lostCompaction        *compacting
@@ -638,40 +635,14 @@ type answering struct {
 }
 
 type sending struct {
-	id         string
-	request    string
-	generation uint64
-	resulted   bool
-	failed     bool
+	id           string
+	generation   uint64
+	holderEpoch  uint64
+	first        bool
+	duplicateKey string
+	stopPublish  context.CancelFunc
+	superseded   bool
 }
-
-type awaitedPrompt struct {
-	id   string
-	held bool
-	send string
-}
-
-func (p *awaitedPrompt) LogValue() slog.Value {
-	if p == nil {
-		return slog.StringValue("")
-	}
-	return slog.StringValue(p.id)
-}
-
-type restoredDoubt struct {
-	delivery string
-	event    string
-	due      time.Time
-}
-
-type unansweredSend struct{ delivery, request string }
-
-const (
-	doubtEventRefusedWrite = "refused claim write"
-	doubtEventRestart      = "daemon restart"
-	doubtEventQuestion     = "restart question"
-	doubtEventUnanswered   = "unanswered prompt"
-)
 
 type armed struct {
 	seq        uint64
@@ -688,8 +659,11 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 		deps.Log = slog.Default()
 	}
 	m := &Machine{ctx: ctx, deps: deps, log: deps.Log.With("claim", string(c.Token))}
+	if c.State == StateQueued && c.Launched() && c.AnsweredModel != "" {
+		m.answer.Store(&sessionAnswer{Answer: Answer{Model: c.AnsweredModel}, session: c.Session})
+	}
 	m.idle = sync.NewCond(&m.mu)
-	m.build(c, doubtEventRestart)
+	m.build(c)
 	if c.WakePlace != nil && deps.WakePace.Pacer != nil {
 		var err error
 		m.keptPlace, err = deps.WakePace.Pacer.Restore(*c.WakePlace)
@@ -703,27 +677,30 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 	return m, nil
 }
 
-func (m *Machine) build(c Claim, event string) {
+func (m *Machine) build(c Claim) {
+	m.cancelTaskRefusals()
+	if c.Session == "" && c.Abandoned.Session != "" {
+		c.TurnOutcomes = nil
+	}
+	if extra := len(c.TurnOutcomes) - m.turnOutcomeWindow(); extra > 0 {
+		c.TurnOutcomes = c.TurnOutcomes[extra:]
+	}
 	m.claim, m.rowState, m.sessionFrom = copyClaim(c), c.State, c.Generation
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
-	early := m.refusedEarly
-	if s := m.lastSend; early == nil || s == nil || early.DeliveryID != s.id || early.SendID != s.request ||
-		s.generation != c.Generation || pendingID(c.Pending) != s.id {
-		early = nil
-	}
-	m.send, m.helloDuringSend, m.heldSend, m.refusedEarly, m.unansweredPrompt, m.unsaved, m.owedWrite = nil, false, "", early, unansweredSend{}, false, nil
+	m.send, m.holderEpoch, m.unsaved, m.owedWrite = nil, 0, false, nil
+	m.publishRetry = taskPublishRetry{}
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
-	m.outstanding, m.answeredBusy, m.waitedOut, m.ranTask, m.carryPending = nil, "", waitedOut{}, "", false
-	m.markedThrough = 0
-	m.prompts = restoredPrompts(c.Pending)
-	m.restoreIssued(m.claim.Pending)
-	m.shimCopy = restoredShimCopy(c)
+	m.carryPending = false
+	m.published, m.lapsed, m.cards, m.runStopReason, m.runEnded = "", "", nil, "", false
+	m.unknownPublishKey = ""
 	m.completedTask = ""
 	m.workAdvance = WorkAdvance{}
-	m.askFirst, m.unansweredAsks, m.asked, m.askConfirmed, m.askRetired = false, 0, askedTask{}, "", nil
-	m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, nil, false
-	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.replaced, m.carried = "", false, "", "", sentences{}
+	m.restoredTurn, m.unansweredAsks = false, 0
+	m.asked, m.askConfirmed, m.askRetired = askedTask{}, "", nil
+	m.recoverable = ""
+	m.staleRelaunch, m.turnRepoint = nil, nil
+	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.carried = "", false, "", sentences{}
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath = false, runtime.Observation{}
 	m.relaunch, m.launchCheckWaiting, m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince = nil, false, false, nil, 0, time.Time{}
@@ -740,13 +717,6 @@ func (m *Machine) build(c Claim, event string) {
 	}
 	m.admitted.Store(nil)
 	m.endRetires = endRetiresOf(c)
-	m.restoredDoubt = restoredDoubt{}
-	if p := c.Pending; p != nil && !p.ConfirmedAt.IsZero() && !p.Ran {
-		switch c.State {
-		case StateReady, StateIdle, StateWorking:
-			m.doubtConfirmation(p.ID, event)
-		}
-	}
 	switch c.State {
 	case StateLaunching, StateShimConnected:
 		m.armBoot()
@@ -755,10 +725,8 @@ func (m *Machine) build(c Claim, event string) {
 		}
 	case StateRegistered:
 		m.armRegistration()
-	case StateReady, StateIdle:
-		m.askFirst = c.Pending != nil && c.Pending.ConfirmedAt.IsZero() && !c.openRoundHoldsTask()
 	case StateWorking:
-		m.askFirst = true
+		m.restoredTurn = true
 	}
 	m.publish()
 }
@@ -771,7 +739,7 @@ func endRetiresOf(c Claim) string {
 }
 
 func (m *Machine) Handle(ctx context.Context, ev Event) error {
-	return m.handle(ctx, ev, nil, nil, nil)
+	return m.handle(ctx, ev, nil, nil, nil, nil)
 }
 
 type TurnOutcomeAnswer struct {
@@ -781,31 +749,46 @@ type TurnOutcomeAnswer struct {
 
 func (m *Machine) HandleTurnOutcome(ctx context.Context, r RequestTurnOutcome) (TurnOutcomeAnswer, error) {
 	var answer TurnOutcomeAnswer
+	var waiting *taskRefusal
+	r.waiting = &waiting
 	err := m.handle(ctx, r, func() {
 		c := &m.claim
 		if m.rereadOwed != "" {
 			published := m.Published()
 			c = &published
 		}
-		answer = TurnOutcomeAnswer{RefusedRun: c.RefusedRun(), Failed: m.turnOutcomeFailed}
-		m.turnOutcomeFailed = false
-	}, nil, nil)
+		var committed bool
+		answer, committed = c.CommittedTurnAnswer(r.Generation, r.Sequence)
+		if !committed {
+			answer.RefusedRun = c.refusalAnswerCount(r)
+		}
+	}, nil, nil, nil)
 	if m.turnOutcomeDecided != nil {
 		m.turnOutcomeDecided()
+	}
+	if err == nil && waiting != nil {
+		select {
+		case <-waiting.done:
+			return waiting.answer, waiting.err
+		case <-ctx.Done():
+			return TurnOutcomeAnswer{}, context.Cause(ctx)
+		case <-m.ctx.Done():
+			return TurnOutcomeAnswer{}, context.Cause(m.ctx)
+		}
 	}
 	return answer, err
 }
 
 func (m *Machine) HandleStart(ctx context.Context, ev Event) (launched <-chan struct{}, done <-chan error) {
 	written, answer := make(chan struct{}), make(chan error, 1)
-	go func() { answer <- m.handle(ctx, ev, nil, written, nil) }()
+	go func() { answer <- m.handle(ctx, ev, nil, written, nil, nil) }()
 	return written, answer
 }
 
 func (m *Machine) HandleAnswering(ctx context.Context, ev Event) (answered <-chan error, written func(), done <-chan error) {
 	a := &answering{answer: make(chan error, 1), written: make(chan struct{})}
 	answer := make(chan error, 1)
-	go func() { answer <- m.handle(ctx, ev, nil, nil, a) }()
+	go func() { answer <- m.handle(ctx, ev, nil, nil, a, nil) }()
 	return a.answer, sync.OnceFunc(func() { close(a.written) }), answer
 }
 
@@ -845,7 +828,7 @@ func askedByHolder(ev Event) bool {
 	return by == AskedByOperator || by == AskedByController
 }
 
-func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched chan struct{}, answered *answering) (err error) {
+func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched chan struct{}, answered *answering, result *owedEvent) (err error) {
 	if m.evicted.Load() {
 		return ErrEvicted
 	}
@@ -913,18 +896,22 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if token := claimOf(ev); token != m.claim.Token {
 		return fmt.Errorf("supervise: %T for claim %s reached the machine of %s", ev, token, m.claim.Token)
 	}
-	m.decideOwedResult(ev)
-	defer m.writeOwedWorkerEventsAlone(ctx)
-	switch fact := ev.(type) {
-	case StreamLateRefusal:
-		m.recordPromptRefused(ctx, fact)
-	case StreamPromptResult:
-		if fact.AgentInvoked {
-			m.recordPromptConfirmed(ctx, fact.DeliveryID, fact.SendID)
+	defer func() {
+		if result != nil {
+			m.oweWorkerEvent(*result)
 		}
-	}
+		m.writeOwedWorkerEventsAlone(ctx)
+	}()
 	if m.rereadOwed != "" {
 		return m.awaitRead(ctx, ev)
+	}
+	if report, ok := ev.(RequestTurnOutcome); ok {
+		if err := fenceClaimGeneration(&m.claim, "turn outcome", report.Generation); err != nil {
+			return err
+		}
+		if _, committed := m.claim.CommittedTurnAnswer(report.Generation, report.Sequence); committed {
+			return nil
+		}
 	}
 	if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
 		return err
@@ -987,9 +974,13 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		m.reparkWake(ctx, dropped)
 		return refusal
 	}
+	if result != nil {
+		m.oweWorkerEvent(*result)
+		result = nil
+	}
 	from := m.claim.State
-	err = act(m, ctx, ev)
-	if m.refusal == nil {
+	err = r.act(m, ctx, ev)
+	if m.refusal == nil && !errors.Is(err, ErrTurnOutcomeUncommitted) {
 		err = errors.Join(err, m.settle(ctx))
 	}
 	if m.refusal != nil {
@@ -1427,8 +1418,10 @@ func (m *Machine) unlock() {
 	if m.refusal != nil {
 		m.settleRefusal(m.worker())
 	}
+	if r := m.publishRetry; r.deliveryID != "" && (!SaidReady(m.claim.State) || m.processGone || pendingID(m.claim.Pending) != r.deliveryID) {
+		m.resetPublishRetry()
+	}
 	m.armWindowEnd()
-	m.armRestoredResult()
 	m.endRefreshLane()
 	m.endPodPark()
 	m.endPodLoad()
@@ -1540,7 +1533,8 @@ func (m *Machine) durableWrite(ctx context.Context, state ClaimState, write func
 		m.oweDurableState(state)
 		return err
 	}
-	m.report(copyClaim(m.claim), state)
+	c := copyClaim(m.claim)
+	AfterTurnCommit(ctx, func(context.Context) { m.report(c, state) })
 	return nil
 }
 
@@ -1560,19 +1554,11 @@ func (m *Machine) startTurn(delivery string) {
 	m.claim.LastTurnStart = m.deps.Clock.Now()
 	m.turnsDelivery, m.turnStartRead = delivery, true
 	m.logTurn(turnStartedLine, delivery)
-	m.restoredDoubt.due = time.Time{}
-	m.disarm(TimerRestoredResult)
 }
 
 func (m *Machine) endTurn() {
 	m.logTurn(turnEndedLine, m.turnsDelivery)
 	m.turnsDelivery, m.turnStartRead = "", false
-}
-
-func (m *Machine) disownTurn() {
-	if m.claim.Pending.ConfirmedAt.IsZero() {
-		m.turnsDelivery = ""
-	}
 }
 
 func (m *Machine) Wait() {
@@ -1613,39 +1599,10 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 				fmt.Sprintf("%d..%d", m.sessionFrom, m.claim.Generation))
 			return false, nil
 		}
-	case StreamTurnStart:
-		if ev.DeliveryID != "" && (pending == nil || pending.ID != ev.DeliveryID || m.replaced == ev.DeliveryID) {
-			m.dropStale("StreamTurnStart", "delivery", ev.DeliveryID, pendingID(pending))
-			return false, nil
-		}
-	case StreamPromptResult:
-		earlier := ev.Generation != 0 && ev.Generation != m.claim.Generation
-		if pending == nil || pending.ID != ev.DeliveryID || m.replaced == ev.DeliveryID || earlier {
-			m.dropStale("StreamPromptResult", "delivery", ev.DeliveryID, pendingID(pending))
-			return false, nil
-		}
-	case StreamLateRefusal:
-		if send := m.send; ev.unawaited() && ev.SendID != "" && send != nil && send.request == ev.SendID {
-			early := ev
-			m.refusedEarly = &early
-			m.log.Info("supervise: a refusal of the send in flight came before the send's outcome; the outcome reads it",
-				"delivery", ev.DeliveryID, "send", ev.SendID, "outcome", string(ev.Outcome))
-			return false, nil
-		}
-		superseded := ev.ConnSequence != 0 && ev.ConnSequence < m.markedThrough
-		named := pending != nil && pending.MarkedBy != "" && pending.ID == ev.DeliveryID
-		pendingNamed := pending != nil && pending.ID == ev.DeliveryID && (!ev.unawaited() || ev.Unanswered || m.refusesHeldSend(ev))
-		issued := pending != nil && pending.ID == ev.DeliveryID && m.issuedUnanswered(ev.DeliveryID, ev.SendID)
-		if pending == nil || superseded || !(named || pendingNamed || issued || m.takesBackConfirmed(ev)) {
-			m.dropStale("StreamLateRefusal", "delivery", ev.DeliveryID, pendingID(pending))
-			return false, nil
-		}
-	case PromptAcked:
-		m.notePrompt(ev.DeliveryID, ev.SendID, false)
-		return m.fenceOutcome(ctx, "PromptAcked", ev.Generation, ev.DeliveryID, ev.send, false)
-	case PromptRefused:
-		m.notePrompt(ev.DeliveryID, ev.SendID, false)
-		return m.fenceOutcome(ctx, "PromptRefused", ev.Generation, ev.DeliveryID, ev.send, errors.Is(ev.Err, errSendAnswered))
+	case TaskPublished:
+		return m.fenceOutcome(ctx, "TaskPublished", ev.Generation, ev.DeliveryID, ev.send)
+	case TaskPublishFailed:
+		return m.fenceOutcome(ctx, "TaskPublishFailed", ev.Generation, ev.DeliveryID, ev.send)
 	case Timer:
 		a, ok := m.timers[ev.Kind]
 		if !ok || a.seq != ev.Seq || ev.Generation != m.claim.Generation || a.deliveryID != ev.DeliveryID ||
@@ -1689,14 +1646,17 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 
 func timesADelivery(kind TimerKind) bool {
 	switch kind {
-	case TimerTurn, TimerPromptRetry, TimerRestoredResult:
+	case TimerPromptRetry, TimerPublishRetry:
 		return true
 	default:
 		return false
 	}
 }
 
-func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uint64, deliveryID string, send *sending, unsent bool) (bool, error) {
+func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uint64, deliveryID string, send *sending) (bool, error) {
+	if send != nil && send.superseded {
+		return false, nil
+	}
 	current := m.send
 	if current == nil {
 		current = m.lastSend
@@ -1706,33 +1666,19 @@ func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uin
 		return false, nil
 	}
 	own := m.send != nil && m.send.id == deliveryID && m.send.generation == generation
-	failed := own && m.send.failed
-	answered := (own && m.send.resulted) || (m.send == nil && send != nil && send == m.lastSend && send.resulted)
 	if own {
 		m.send = nil
 	}
-	forgotUnsent := unsent && !own
 	p := m.claim.Pending
-	ran := p != nil && p.ID == deliveryID && !p.ConfirmedAt.IsZero() && p.Ran
-	if !answered && !ran && !forgotUnsent && generation == m.claim.Generation && pendingID(p) == deliveryID {
+	if generation == m.claim.Generation && pendingID(p) == deliveryID {
 		return true, nil
 	}
 	if own {
-		m.helloDuringSend = false
-		if failed && pendingID(p) == deliveryID {
-			return false, nil
-		}
 		return false, m.sendPending(ctx)
 	}
 	switch {
 	case generation != m.claim.Generation:
 		m.dropStale(event, "generation", fmt.Sprint(generation), fmt.Sprint(m.claim.Generation))
-	case ran:
-		m.dropStale(event, "result", deliveryID, "ran")
-	case answered:
-		m.dropStale(event, "answered", deliveryID, pendingID(p))
-	case forgotUnsent:
-		m.dropStale(event, "answered", deliveryID, pendingID(p))
 	default:
 		m.dropStale(event, "delivery", deliveryID, pendingID(p))
 	}
@@ -1743,10 +1689,17 @@ func (m *Machine) fenceRequest(request string, generation uint64, session string
 	return fenceClaimRequest(&m.claim, request, generation, session)
 }
 
-func fenceClaimRequest(c *Claim, request string, generation uint64, session string) (bool, error) {
+func fenceClaimGeneration(c *Claim, request string, generation uint64) error {
 	if generation != c.Generation {
-		return false, fmt.Errorf("%s for %s at generation %d, the claim is at %d: %w",
+		return fmt.Errorf("%s for %s at generation %d, the claim is at %d: %w",
 			request, c.Token, generation, c.Generation, claim.StaleGeneration)
+	}
+	return nil
+}
+
+func fenceClaimRequest(c *Claim, request string, generation uint64, session string) (bool, error) {
+	if err := fenceClaimGeneration(c, request, generation); err != nil {
+		return false, err
 	}
 	if c.Session != "" && !c.HoldsSession(session) {
 		return false, fmt.Errorf("%s for %s as session %q, the claim resumes %q: %w",
@@ -2105,6 +2058,7 @@ func (m *Machine) writeTry(starting context.Context, l launchTry) (token string,
 	m.claim.State = StateLaunching
 	m.claim.StartOwedSince = m.claim.OwedStartSince()
 	m.claim.Generation++
+	m.claim.TurnReceipts = nil
 	m.claim.CapabilityHash = nil
 	if !m.claim.StartOwedSince.IsZero() {
 		m.claim.StartOwedGeneration = m.claim.Generation
@@ -2961,8 +2915,7 @@ func (m *Machine) fail(ctx context.Context, cause FailureCause, why string) erro
 	m.claim.endSignOffMark()
 	m.log.Error("supervise: claim failed", "cause", string(cause), "why", why,
 		"launchFailures", m.claim.Budgets.LaunchFailures,
-		"deaths", m.claim.Budgets.Deaths, "promptFailures", m.claim.Budgets.PromptFailures,
-		"promptRetires", m.claim.Budgets.PromptRetires)
+		"deaths", m.claim.Budgets.Deaths)
 	m.awaitRecord(after)
 	return m.durableWrite(ctx, StateFailed, m.persist)
 }
@@ -3005,19 +2958,12 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	m.disarmAll()
 	m.relaunch, m.launchCheckWaiting, m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince = nil, false, false, nil, 0, time.Time{}
 	m.wake = nil
-	if m.sendUnproven() {
-		cleared, _ := m.takeBackConfirmation(m.claim.Pending)
-		m.unsaved = true
-		m.carryTakeBack(cleared)
-	}
 	m.forgetSend()
-	m.forgetOutstanding()
-	m.clearRestoredDoubt()
-	if p := m.claim.Pending; p != nil && m.copyTurnNews(p) {
-		m.unsaved = true
+	if p := m.claim.Pending; p != nil {
+		m.lapsed = p.ID
 	}
+	m.cards, m.runStopReason, m.runEnded = nil, "", false
 	m.staleRelaunch, m.turnRepoint = nil, nil
-	m.busyTurn = false
 	if m.claim.RecordedSessionBackend() == runtime.BackendCodex {
 		m.askConfirmed, m.askRetired = "", nil
 	}
@@ -3084,7 +3030,6 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 		return alive(ctx)
 	case runtime.Gone, runtime.NotRecordedProcess:
 		m.compactionLostProcess()
-		m.disarm(TimerTurn)
 		if observation.Displaced {
 			return m.displaced(ctx, observation)
 		}
@@ -3351,8 +3296,12 @@ func (m *Machine) disarmAll() {
 }
 
 func (m *Machine) forgetSend() {
-	m.send, m.helloDuringSend, m.askFirst, m.heldSend, m.refusedEarly, m.unansweredPrompt = nil, false, false, "", nil, unansweredSend{}
-	m.asked = askedTask{}
+	m.cancelTaskRefusals()
+	m.send, m.holderEpoch, m.restoredTurn = nil, 0, false
+	m.asked, m.askConfirmed = askedTask{}, ""
+	m.unknownPublishKey = ""
+	m.recoverable = ""
+	m.resetPublishRetry()
 }
 
 func (m *Machine) write(ctx context.Context, call func(context.Context) error) error {
@@ -3412,7 +3361,7 @@ func (m *Machine) putClaim(ctx context.Context) error {
 	}
 	c := m.stored()
 	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) { return m.deps.Store.PutClaim(ctx, c) })
-	m.publishAnswered(err)
+	m.publishAnswered(ctx, err)
 	if err == nil {
 		m.confirmWork(c.WorkAdvance)
 		m.rowState = c.State
@@ -3422,9 +3371,9 @@ func (m *Machine) putClaim(ctx context.Context) error {
 	return err
 }
 
-func (m *Machine) publishAnswered(err error) {
+func (m *Machine) publishAnswered(ctx context.Context, err error) {
 	if err == nil || writeFailureOf(err) != WriteRefused {
-		m.publish()
+		AfterTurnCommit(ctx, func(context.Context) { m.publish() })
 	}
 }
 
@@ -3444,7 +3393,6 @@ func (m *Machine) writeCarried(ctx context.Context) error {
 }
 
 func (m *Machine) forStore(d Delivery) Delivery {
-	d.ShimRecord, d.IssuedSends = m.shimRecord(d), m.issuedOf(d.ID)
 	return d
 }
 
@@ -3458,7 +3406,7 @@ func (m *Machine) markDeliveryRan(ctx context.Context) error {
 		return nil
 	}
 	token, id := m.claim.Token, m.claim.Pending.ID
-	err := m.writeDelivery(ctx, func(ctx context.Context) error { return m.deps.Store.MarkDeliveryRan(ctx, token, id) })
+	err := m.writeDelivery(ctx, m.withOwedEvents(func(ctx context.Context) error { return m.deps.Store.MarkDeliveryRan(ctx, token, id) }))
 	if err == nil || errors.Is(err, ErrNoSuchDelivery) || errors.Is(err, ErrOtherDelivery) {
 		return nil
 	}
@@ -3486,7 +3434,7 @@ func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) 
 func (m *Machine) putClaimAndPending(ctx context.Context) error {
 	c, pending := m.stored(), *m.claim.Pending
 	err := m.putClaimAndDelivery(ctx, c, pending)
-	m.publishAnswered(err)
+	m.publishAnswered(ctx, err)
 	if err == nil {
 		m.wroteCarried()
 		m.settleOwedWrite(ctx, "PutClaimAndDelivery")
@@ -3653,10 +3601,6 @@ func SaidReady(state ClaimState) bool {
 	return state == StateReady || state == StateWorking || state == StateIdle
 }
 
-func StartedWithoutTurn(state ClaimState) bool {
-	return slices.Contains(unready, state) || slices.Contains(prompted, state)
-}
-
 func claimOf(ev Event) claim.Token {
 	switch ev := ev.(type) {
 	case RuntimeObservation:
@@ -3665,23 +3609,27 @@ func claimOf(ev Event) claim.Token {
 		return ev.Claim
 	case StreamTurnStart:
 		return ev.Claim
+	case StreamLegacyPrompt:
+		return ev.Claim
+	case StreamTaskIdle:
+		return ev.Claim
 	case StreamTurnEnd:
 		return ev.Claim
 	case ProjectReleaseCleared:
+		return ev.Claim
+	case RoleGranted:
 		return ev.Claim
 	case StreamToolStep:
 		return ev.Claim
 	case StreamAnswered:
 		return ev.Claim
-	case StreamPromptResult:
+	case StreamCardTaken:
 		return ev.Claim
 	case StreamClosed:
 		return ev.Claim
-	case StreamLateRefusal:
+	case TaskPublished:
 		return ev.Claim
-	case PromptAcked:
-		return ev.Claim
-	case PromptRefused:
+	case TaskPublishFailed:
 		return ev.Claim
 	case Timer:
 		return ev.Claim
@@ -3781,6 +3729,7 @@ func copyClaim(c Claim) Claim {
 	c.LaunchFailureTimes = slices.Clone(c.LaunchFailureTimes)
 	c.Readmissions = maps.Clone(c.Readmissions)
 	c.TurnOutcomes = slices.Clone(c.TurnOutcomes)
+	c.TurnReceipts = slices.Clone(c.TurnReceipts)
 	c.EndedWork = c.EndedWork.clone()
 	c.SessionRun.Endings = slices.Clone(c.SessionRun.Endings)
 	return c

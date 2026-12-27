@@ -143,7 +143,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 			m.what, m.role, coming.turn.UTC().Format(time.RFC3339)))
 	}
 	if coming.bootStart {
-		return bootStartWait(m.what, coming.view, coming.bootUntil)
+		return bootStartWait(m.what, coming.view)
 	}
 	launch, err := r.heldClaim(ctx, nil, m.token)
 	if err != nil {

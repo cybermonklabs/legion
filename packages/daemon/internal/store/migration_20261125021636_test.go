@@ -17,16 +17,20 @@ func TestAClaimsSessionRunIsStoredWith20261125021636(t *testing.T) {
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, sessionRunVersion-1)
-	insert := func(token, session string) {
+	insert := func(statement, token, session string) {
 		t.Helper()
-		if _, err := store.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-			launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-			values ($1, 'legion', '', '', 'controller', 1, $2, '', 'idle', 0, 0, 0, 0)`, token, session); err != nil {
+		if _, err := store.Pool().Exec(ctx, statement, token, session); err != nil {
 			t.Fatalf("record the claim %s: %v", token, err)
 		}
 	}
-	insert("legion-a-controller", "01a1f630-e11e-714b-bf51-e3c604e6ee47")
-	insert("legion-b-controller", "")
+	const before = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'legion', '', '', 'controller', 1, $2, '', 'idle', 0, 0, 0, 0)`
+	const after = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+		launch_failures, uncertain_streak)
+		values ($1, 'legion', '', '', 'controller', 1, $2, '', 'idle', 0, 0)`
+	insert(before, "legion-a-controller", "01a1f630-e11e-714b-bf51-e3c604e6ee47")
+	insert(before, "legion-b-controller", "")
 	var run string
 	if err := store.Pool().QueryRow(ctx, `select session_run::text from claims limit 1`).Scan(&run); err == nil || !strings.Contains(err.Error(), "session_run") {
 		t.Fatalf("reading session_run before the migration = %v, want the column to be unknown", err)
@@ -35,7 +39,7 @@ func TestAClaimsSessionRunIsStoredWith20261125021636(t *testing.T) {
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through the session's run: %v", err)
 	}
-	insert("legion-c-controller", "01a20ff7-0000-7000-8000-000000000000")
+	insert(after, "legion-c-controller", "01a20ff7-0000-7000-8000-000000000000")
 
 	got := rowsAsText(t, store, `select row(token, session_run)::text from claims order by token`)
 	want := []string{

@@ -206,6 +206,7 @@ func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 		Kind    string          `json:"kind"`
 		Role    string          `json:"role"`
 		Session string          `json:"session"`
+		Epoch   uint64          `json:"holder_epoch"`
 		Topic   wakeReportTopic `json:"topic"`
 		At      int64           `json:"at"`
 		Kept    bool            `json:"kept"`
@@ -214,12 +215,15 @@ func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 		return nil, fmt.Errorf("decode the listener's wake report: %w", err)
 	}
 	switch report.Kind {
-	case ListenerWakeRole:
+	case ListenerWakeRole, ListenerWakeRoleGrant:
 		role, ok := roleOfProject(report.Role, project)
 		if !ok {
 			return nil, nil
 		}
 		report.Role = role
+		if report.Kind == ListenerWakeRoleGrant && (report.Session == "" || report.Epoch == 0) {
+			return nil, nil
+		}
 	case ListenerWakeAgent, ListenerWakeFollowed:
 		if report.Session == "" {
 			return nil, nil
@@ -234,7 +238,7 @@ func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 	if now := time.Now().UTC(); at.After(now) {
 		at = now
 	}
-	return ListenerWake{Kind: report.Kind, Role: report.Role, Session: report.Session, Topic: string(report.Topic), At: at, Kept: report.Kept, Report: eventID}, nil
+	return ListenerWake{Kind: report.Kind, Role: report.Role, Session: report.Session, Epoch: report.Epoch, Topic: string(report.Topic), At: at, Kept: report.Kept, Report: eventID}, nil
 }
 
 const maxWakeReportTopicBytes = 255

@@ -14,8 +14,14 @@ type sessionAnswer struct {
 func answered(m *Machine, _ context.Context, ev Event) error {
 	a := ev.(StreamAnswered)
 	m.answer.Store(&sessionAnswer{Answer: Answer{Model: a.Model}, session: m.claim.Session})
+	m.runStopReason = a.StopReason
 	return nil
 }
+
+const (
+	stopReasonError   = "error"
+	stopReasonAborted = "aborted"
+)
 
 func (m *Machine) LastAnswer() Answer {
 	last := m.answer.Load()

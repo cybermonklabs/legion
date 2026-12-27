@@ -31,6 +31,25 @@ func provesTerminalClaim(c supervise.Claim, secret string) bool {
 		subtle.ConstantTimeCompare(c.TerminalCapabilityHash, capabilityHash(secret)) == 1
 }
 
+func (s *server) answerTerminalReport(w http.ResponseWriter, r *http.Request, token claim.Token, secret string, replay func(supervise.Claim) bool) string {
+	c, _, found, read := s.claimWithoutSecret(w, r, token, "a report", "the report", true)
+	if !read {
+		return "could not read the claim of the report"
+	}
+	if found && provesTerminalClaim(c, secret) {
+		if replay != nil && replay(c) {
+			return ""
+		}
+		if c.State == supervise.StateQueued {
+			reason := bootTurnOutcome.endedRefusal()
+			s.writeFailure(w, r, http.StatusConflict, claimRetired, reason)
+			return reason
+		}
+	}
+	s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
+	return claim.InvalidSecret.Message
+}
+
 type bootOperation string
 
 const (

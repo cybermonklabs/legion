@@ -296,6 +296,10 @@ const schemas: Record<string, z.ZodType> = {
   "controller-secret.json": LegionControllerSecretResponse,
   "controller-github-credential.json": LegionControllerCredentialResponse,
   "error.json": LegionErrorResponse,
+  "stale-plugin-refusals.json": z.strictObject({
+    stale: LegionErrorResponse,
+    unrecorded: LegionErrorResponse,
+  }),
   "operator-claim.json": LegionOperatorClaimResponse,
   "operator-failed-claim.json": LegionOperatorClaimResponse,
   "operator-claims.json": LegionOperatorClaimsResponse,
@@ -346,9 +350,6 @@ const schemas: Record<string, z.ZodType> = {
       z.enum([...LEGION_ROLES, "controller"]),
       z.number().int().nonnegative()
     ),
-  }),
-  "claim-first-turn-bound.json": z.strictObject({
-    claimFirstTurnBoundMs: z.number().int().nonnegative(),
   }),
   "answers.json": z.array(
     z.strictObject({
@@ -1406,7 +1407,7 @@ test("a failed claim carries its cause", () => {
     cause: "died" as const,
     detail: "launch failures ran out",
     at: "2126-09-22T08:47:03Z",
-    attempts: { launchFailures: 4, deaths: 1, promptFailures: 0, promptRetires: 0 },
+    attempts: { launchFailures: 4, deaths: 1 },
   };
   expect(failed.failure).toEqual(record);
 
@@ -1417,7 +1418,7 @@ test("a failed claim carries its cause", () => {
   failed.failure = {
     cause: "unrecorded",
     detail: "launch failures ran out",
-    attempts: { launchFailures: 4, deaths: 1, promptFailures: 0, promptRetires: 0 },
+    attempts: { launchFailures: 4, deaths: 1 },
   };
   expect(LegionStateResponse.safeParse(state).error?.issues ?? []).toEqual([]);
   failed.failure = { ...failed.failure, cause: "exploded" };
@@ -1439,7 +1440,7 @@ test("a failed claim carries its cause", () => {
     cause: "launch_refused",
     detail: "launch failures ran out: resume the pane: the session table holds no such session",
     at: "2026-09-22T09:28:41Z",
-    attempts: { launchFailures: 3, deaths: 0, promptFailures: 0, promptRetires: 0 },
+    attempts: { launchFailures: 3, deaths: 0 },
   });
   claim.failure = { cause: "died", detail: "it died" };
   expect(LegionOperatorClaimResponse.parse(claim).failure).toEqual({

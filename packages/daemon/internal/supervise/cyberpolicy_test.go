@@ -13,28 +13,29 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-func TestALateCyberPolicyReportLeavesTheLadderOfTheRacingPromptAsItIs(t *testing.T) {
+func TestALateCyberPolicyReportLeavesTheLadderOfTheRacingTaskAsItIs(t *testing.T) {
 	t.Parallel()
 	h := idleClaim(t)
 	sent := len(h.prompts())
 	h.must(StreamTurnStart{Claim: h.token})
 	h.must(RequestDeliver{Claim: h.token, Task: providerErrorTaskText, Phase: phase.Implementing, Generation: 7, Entry: 1})
-
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
 	h.wantPrompts(sent + 1)
+
+	h.must(StreamTurnEnd{Claim: h.token})
 	h.must(StreamTurnStart{Claim: h.token})
-	h.errorTurn(StreamPromptResult{Error: "cyber_policy: synthetic refusal text", Provider: "openai", Model: "gpt-5.5", Code: codeCyberPolicy})
+	h.take()
+	h.errorTurn(RequestTurnOutcome{Sequence: 2, Message: "cyber_policy: synthetic refusal text", Code: codeCyberPolicy})
 	h.wantNoFailure()
 
 	h.must(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1, Refused: true,
 		Message: "cyber_policy: synthetic refusal text", Unprompted: true, Code: codeCyberPolicy})
 	h.wantNoFailure()
 	message := h.climbs(sent+1, 30*time.Second)
-	if !strings.Contains(message, "cyber_policy") || !strings.HasSuffix(message, providerErrorTaskText) || strings.Contains(message, "synthetic refusal text") {
-		t.Fatalf("the task went again as %q, want it behind a sentence naming cyber_policy and none of the provider's own words", message)
+	if !strings.HasSuffix(message, providerErrorTaskText) || strings.Contains(message, "synthetic refusal text") {
+		t.Fatalf("the task went again as %q, want the task behind none of the provider's own words", message)
 	}
 	if c := h.claim(); c.ProviderErrorRun != 2 {
-		t.Errorf("the claim's run of provider-error turns is %d, want 2: the prompt's refusal and the report's", c.ProviderErrorRun)
+		t.Errorf("the claim's run of provider-error turns is %d, want 2: the task's turn's refusal and the plugin turn's", c.ProviderErrorRun)
 	}
 }
 
@@ -53,12 +54,11 @@ func TestACyberPolicyRefusalEndsOnlyItsTurnOnEitherPath(t *testing.T) {
 		return fmt.Sprintf("cyber_policy with HTTP %d", r.status)
 	}
 	for _, r := range refusals {
-		t.Run("a prompt's result/"+name(r), func(t *testing.T) {
+		t.Run("the turn that took the task/"+name(r), func(t *testing.T) {
 			h := workingClaim(t)
 			before := h.claim()
 
-			h.errorTurn(StreamPromptResult{Error: "503 cyber_policy: synthetic refusal text", HTTPStatus: r.status,
-				Provider: "openai", Model: "gpt-5.5", Code: r.code})
+			h.errorTurn(RequestTurnOutcome{Message: "503 cyber_policy: synthetic refusal text", HTTPStatus: r.status, Code: r.code})
 
 			if !h.outlivesTheRefusal(before, r.live) {
 				return
@@ -67,33 +67,36 @@ func TestACyberPolicyRefusalEndsOnlyItsTurnOnEitherPath(t *testing.T) {
 				t.Fatalf("the refused turn's task is %+v, want it taken back unconfirmed and counted 1 send", p)
 			}
 			message := h.climbs(1, 30*time.Second)
-			if !strings.Contains(message, "cyber_policy") || !strings.HasSuffix(message, providerErrorTaskText) ||
-				strings.Contains(message, "synthetic refusal text") {
-				t.Fatalf("the ladder's first step sent %q, want the refused turn's task behind a sentence naming cyber_policy and none of the provider's own words", message)
+			if !strings.HasSuffix(message, providerErrorTaskText) || strings.Contains(message, "synthetic refusal text") {
+				t.Fatalf("the ladder's first step sent %q, want the refused turn's task behind none of the provider's own words", message)
 			}
 			h.outlivesTheRefusal(before, true)
 		})
-		t.Run("an unprompted turn's report/"+name(r), func(t *testing.T) {
+		t.Run("a turn that took no task/"+name(r), func(t *testing.T) {
 			h := idleClaim(t)
 			before := h.claim()
 			sent := len(h.prompts())
 			h.must(StreamTurnStart{Claim: h.token})
 			h.must(RequestDeliver{Claim: h.token, Task: providerErrorTaskText, Phase: phase.Implementing, Generation: 7, Entry: 1})
+			h.wantPrompts(sent + 1)
 
 			h.must(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1, Refused: true,
 				Message: "cyber_policy: synthetic refusal text", HTTPStatus: r.status, Unprompted: true, Code: r.code})
-			h.wantPrompts(sent)
-			h.mustQuiet(StreamTurnEnd{Claim: h.token})
+			h.must(StreamTurnEnd{Claim: h.token})
 
 			if !h.outlivesTheRefusal(before, r.live) {
-				h.wantPrompts(sent)
+				h.wantPrompts(sent + 1)
 				return
 			}
 			if c := h.claim(); c.ProviderErrorRun != 1 {
 				t.Errorf("the claim's run of provider-error turns is %d, want 1", c.ProviderErrorRun)
 			}
-			if prompts := h.wantPrompts(sent + 1); !strings.HasSuffix(prompts[sent].Message, providerErrorTaskText) {
-				t.Fatalf("the refused turn's end sent %q, want the task queued while it ran", prompts[sent].Message)
+			prompts := h.wantPrompts(sent + 1)
+			if p := h.pending(); p.ID != prompts[sent].DeliveryID || !p.ConfirmedAt.IsZero() || p.ProviderErrorRetries != 0 {
+				t.Fatalf("the claim holds %+v, want the task published while the refused turn ran, untaken and kept no provider error's attempt", p)
+			}
+			if !strings.HasSuffix(prompts[sent].Message, providerErrorTaskText) {
+				t.Fatalf("the task published while the refused turn ran is %q, want the task queued", prompts[sent].Message)
 			}
 		})
 	}

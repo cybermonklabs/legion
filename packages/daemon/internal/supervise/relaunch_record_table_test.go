@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -63,16 +62,6 @@ func claimInATurn(t *testing.T, kinds ...string) *letGoCell {
 	return &letGoCell{h: h}
 }
 
-func claimIdleWithItsResultToCome(t *testing.T, kinds ...string) *letGoCell {
-	t.Helper()
-	h := newHarnessOf(t, olderToldClaim())
-	h.reach(StateIdle)
-	h.turnEndsWithItsResultToCome(h.taskTheAgentTook())
-	h.advance(time.Second)
-	h.reportActivity(kinds...)
-	return &letGoCell{h: h}
-}
-
 func claimInACompaction(t *testing.T, kinds ...string) *letGoCell {
 	t.Helper()
 	h := newHarnessOf(t, olderToldClaim())
@@ -97,19 +86,6 @@ type letGoKind struct {
 	drive func(c *letGoCell)
 	next  func(h *harness)
 	died  bool
-}
-
-func retiresAfterPromptFailures(c *letGoCell) {
-	h := c.h
-	h.t.Helper()
-	if h.claim().Pending == nil {
-		h.must(RequestDeliver{Claim: h.token, Task: "the task its prompts carry"})
-	}
-	for range 2 {
-		h.advance(testRPC)
-		h.observe(runtime.Alive)
-	}
-	h.advance(testRPC)
 }
 
 func dies(c *letGoCell) {
@@ -239,7 +215,7 @@ func (row relaunchRecordRow) run(t *testing.T) {
 	}
 }
 
-func (row relaunchRecordRow) wantFirstPrompt(h *harness, sent []fake.Prompt) {
+func (row relaunchRecordRow) wantFirstPrompt(h *harness, sent []handedTask) {
 	t := h.t
 	t.Helper()
 	if row.sent == sentNothing {
@@ -288,7 +264,7 @@ func (h *harness) wantOnlyTheOlderRecord() {
 	}
 }
 
-func (h *harness) wantNoTaskSentInterruptedWithoutItsRecord(cause string, letGo uint64, sent []fake.Prompt) {
+func (h *harness) wantNoTaskSentInterruptedWithoutItsRecord(cause string, letGo uint64, sent []handedTask) {
 	h.t.Helper()
 	held := h.claim()
 	for _, prompt := range sent {
@@ -308,16 +284,12 @@ func TestARelaunchRecordsEveryLetGoKindInEveryClaimState(t *testing.T) {
 	t.Parallel()
 	subagent := []string{"subagent"}
 	var (
-		noTurn            = claimState{name: "no turn", kinds: subagent, setup: claimInNoTurn}
-		inATurn           = claimState{name: "in a turn", kinds: subagent, setup: claimInATurn}
-		resultToCome      = claimState{name: "idle with its task's result to come", kinds: subagent, setup: claimIdleWithItsResultToCome}
-		resultToComeQuiet = claimState{name: "idle with its task's result to come, its report saying nothing runs",
-			setup: claimIdleWithItsResultToCome}
+		noTurn              = claimState{name: "no turn", kinds: subagent, setup: claimInNoTurn}
+		inATurn             = claimState{name: "in a turn", kinds: subagent, setup: claimInATurn}
 		compaction          = claimState{name: "in a compaction with no turn", kinds: subagent, setup: claimInACompaction}
 		turnUnderCompaction = claimState{name: "in a compaction with a turn", kinds: subagent, setup: claimInATurnUnderACompaction}
 	)
 	var (
-		retirement        = letGoKind{name: "a retirement after prompt failures", drive: retiresAfterPromptFailures, next: relaunchedToReady}
 		deathBetweenTurns = letGoKind{name: "a death between turns", drive: dies, next: relaunchedToReady, died: true}
 		deathInATurn      = letGoKind{name: "a death in a turn", drive: dies, next: relaunchedToReady, died: true}
 		repoint           = letGoKind{name: "a repoint", drive: repoints, next: relaunchedToReady}
@@ -333,52 +305,33 @@ func TestARelaunchRecordsEveryLetGoKindInEveryClaimState(t *testing.T) {
 		ended        = endEnded
 	)
 	for _, row := range []relaunchRecordRow{
-		{kind: retirement, state: noTurn, record: recorded{cause: endRetired}, sent: sentTask, says: saysNoTurn},
-		{kind: retirement, state: inATurn, keeps: StateWorking},
-		{kind: retirement, state: resultToCome, keeps: StateIdle},
-		{kind: retirement, state: resultToComeQuiet, keeps: StateIdle},
-		{kind: retirement, state: compaction, keeps: StateWorking},
-		{kind: retirement, state: turnUnderCompaction, keeps: StateWorking},
-
 		{kind: deathBetweenTurns, state: noTurn, record: recorded{cause: died}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: deathInATurn, state: inATurn, record: recorded{cause: died, turn: true, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
-		{kind: deathBetweenTurns, state: resultToCome, record: recorded{cause: died, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
-		{kind: deathBetweenTurns, state: resultToComeQuiet, record: recorded{cause: died, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
 		{kind: deathBetweenTurns, state: compaction, record: recorded{cause: died}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: deathInATurn, state: turnUnderCompaction, record: recorded{cause: died, turn: true}, sent: sentRecordAlone, says: saysTurnCut},
 
 		{kind: repoint, state: noTurn, record: recorded{cause: endRepointed}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: repoint, state: inATurn, record: recorded{cause: endRepointed, turn: true, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
-		{kind: repoint, state: resultToCome, record: recorded{cause: endRepointed, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
-		{kind: repoint, state: resultToComeQuiet, record: recorded{cause: endRepointed, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
 		{kind: repoint, state: compaction, record: recorded{cause: endRepointed}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: repoint, state: turnUnderCompaction, record: recorded{cause: endRepointed, turn: true}, sent: sentRecordAlone, says: saysTurnCut},
 
 		{kind: stalePlugin, state: noTurn, record: recorded{cause: endStalePlugin}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: stalePlugin, state: inATurn, keeps: StateWorking},
-		{kind: stalePlugin, state: resultToCome, record: recorded{cause: endStalePlugin, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
-		{kind: stalePlugin, state: resultToComeQuiet, record: recorded{cause: endStalePlugin, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
 		{kind: stalePlugin, state: compaction, keeps: StateWorking},
 		{kind: stalePlugin, state: turnUnderCompaction, keeps: StateWorking},
 
 		{kind: operatorsRetry, state: noTurn, record: recorded{cause: endStopped}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: operatorsRetry, state: inATurn, record: recorded{cause: endStopped, turn: true, taskTurn: true}, sent: sentRecordAlone, says: saysTurnCut},
-		{kind: operatorsRetry, state: resultToCome, record: recorded{cause: endStopped}, sent: sentRecordAlone, says: saysNoTurn},
-		{kind: operatorsRetry, state: resultToComeQuiet, sent: sentNothing},
 		{kind: operatorsRetry, state: compaction, record: recorded{cause: endStopped}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: operatorsRetry, state: turnUnderCompaction, record: recorded{cause: endStopped, turn: true}, sent: sentRecordAlone, says: saysTurnCut},
 
 		{kind: stallBackstop, state: noTurn, keeps: StateIdle},
 		{kind: stallBackstop, state: inATurn, record: recorded{cause: stalledTurn, turn: true, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
-		{kind: stallBackstop, state: resultToCome, keeps: StateIdle},
-		{kind: stallBackstop, state: resultToComeQuiet, keeps: StateIdle},
 		{kind: stallBackstop, state: compaction, record: recorded{cause: stalledClaim}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: stallBackstop, state: turnUnderCompaction, record: recorded{cause: stalledTurn, turn: true}, sent: sentRecordAlone, says: saysTurnCut},
 
 		{kind: theDaemonsEnd, state: noTurn, record: recorded{cause: ended}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: theDaemonsEnd, state: inATurn, keeps: StateWorking},
-		{kind: theDaemonsEnd, state: resultToCome, record: recorded{cause: ended}, sent: sentRecordAlone, says: saysNoTurn},
-		{kind: theDaemonsEnd, state: resultToComeQuiet, sent: sentNothing},
 		{kind: theDaemonsEnd, state: compaction, keeps: StateWorking},
 		{kind: theDaemonsEnd, state: turnUnderCompaction, keeps: StateWorking},
 	} {

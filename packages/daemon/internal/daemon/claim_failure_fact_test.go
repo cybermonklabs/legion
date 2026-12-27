@@ -39,7 +39,7 @@ func TestTheFailedClaimFactNamesTheFailure(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	ctx := context.Background()
-	limits := supervise.Limits{LaunchFailures: 2, PromptFailures: 3, PromptRetires: 2}
+	limits := supervise.Limits{LaunchFailures: 2}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.PluginRelaunchable = true
 	sup.deps.Limits = limits
@@ -91,7 +91,7 @@ func TestAFailedWorkersRestartAtTheBoundIsHeldAndTellsNoOneMore(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	ctx := context.Background()
-	limits := supervise.Limits{LaunchFailures: 2, PromptFailures: 3, PromptRetires: 2}
+	limits := supervise.Limits{LaunchFailures: 2}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.PluginRelaunchable = true
 	sup.deps.Limits = limits

@@ -57,10 +57,9 @@ func TestAReviewerReceivesItsTaskAndMessageWhilePodReplacementIsPaced(t *testing
 			const task = "Review the pull request at its head."
 			rig.handle(reviewer, supervise.RequestDeliver{Claim: token, Task: task, Phase: phase.Reviewing, Generation: 1})
 			rig.settle(reviewer)
-			conn := rig.workers[reviewer]
-			testwait.Eventually(t, "the reviewer's task in the drifted pod", func() bool { return len(conn.Prompts()) > 0 })
-			if sent := conn.Prompts(); len(sent) != 1 || !strings.Contains(sent[0].Message, task) {
-				t.Fatalf("the reviewer was sent %+v, want its task once", sent)
+			testwait.Eventually(t, "the reviewer's task in the drifted pod", func() bool { return len(rig.published(reviewer)) > 0 })
+			if sent := rig.published(reviewer); len(sent) != 1 || !strings.Contains(sent[0].Message, task) {
+				t.Fatalf("the reviewer was published %+v, want its task once", sent)
 			}
 			message := record.RoleMessage{Role: string(token), Body: "Review the current pull request head."}
 			row := leasedOutboxRow(t, rig.lane.pool, rig.lane.records, mustOutboxRow(t, podUpdateIssue, message, rig.clock.Now()))

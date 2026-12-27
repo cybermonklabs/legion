@@ -93,6 +93,7 @@ func replacementUp(t *testing.T, r *pauseDaemonRig, token claim.Token) *shim {
 	if err := json.Unmarshal(body, &registered); err != nil {
 		t.Fatalf("decode the registration of %s's replacement %s: %v", token, body, err)
 	}
+	r.envoy.takeTasks(token, held.Session)
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: token, SessionID: held.Session, Secret: registered.Secret, Generation: registered.Generation,
 	}, false); status != http.StatusNoContent {
@@ -101,18 +102,23 @@ func replacementUp(t *testing.T, r *pauseDaemonRig, token claim.Token) *shim {
 	return sh
 }
 
-func firstTaskPrompt(t *testing.T, r *pauseDaemonRig, sh *shim, token claim.Token) (supervise.Delivery, shimwire.Prompt) {
+func firstTaskPublication(t *testing.T, r *pauseDaemonRig, sh *shim, token claim.Token) (supervise.Delivery, rigTask) {
 	t.Helper()
+	published := sh.task(r.envoy.queueOf(token))
 	var sent supervise.Delivery
-	r.eventually("the pending task of "+string(token)+" to be put to its replacement", func() bool {
+	r.eventually("the publication of "+string(token)+"'s pending task to be recorded", func() bool {
 		p := r.claim(token).Pending
-		if p == nil || !p.Prompted {
+		if p == nil || p.EventID != published.EventID || p.DeliveredAt.IsZero() {
 			return false
 		}
 		sent = *p
 		return true
 	})
-	return sent, sh.prompt()
+	if published.EventID == "" || published.DedupeKey == "" || published.Holder != r.claim(token).Session ||
+		sent.ID != published.DeliveryID || !sent.ConfirmedAt.IsZero() {
+		t.Fatalf("Envoy stored %+v for %s holding %+v, want its unconfirmed task stored for the replacement", published, token, sent)
+	}
+	return sent, published
 }
 
 func TestTheBootGivesAnOlderPluginsIdleWorkerItsPhaseTaskWithItsRelaunch(t *testing.T) {
@@ -140,8 +146,8 @@ func TestTheBootGivesAnOlderPluginsIdleWorkerItsPhaseTaskWithItsRelaunch(t *test
 		held = *p
 		return p.MinPluginContract == floor
 	})
-	if held.Prompted || !held.ConfirmedAt.IsZero() || held.Phase != phase.Implementing || held.Generation != 1 ||
-		!strings.Contains(held.Task, "Resume the existing phase work.") || !strings.Contains(held.Task, "Issue: "+issue+".") {
+	if held.Prompted || !held.DeliveredAt.IsZero() || !held.ConfirmedAt.IsZero() || held.Phase != phase.Implementing || held.Generation != 1 ||
+		len(r.envoy.tasksTo(old.Token)) != 0 || !strings.Contains(held.Task, "Resume the existing phase work.") || !strings.Contains(held.Task, "Issue: "+issue+".") {
 		t.Fatalf("before the replacement came up %s held %+v; want its phase's resume task, put to no process", old.Token, held)
 	}
 	stored, found, err := r.st.ClaimOfProject(r.ctx, r.project, old.Token)
@@ -150,11 +156,11 @@ func TestTheBootGivesAnOlderPluginsIdleWorkerItsPhaseTaskWithItsRelaunch(t *test
 	}
 
 	sh := replacementUp(t, r, old.Token)
-	sent, prompt := firstTaskPrompt(t, r, sh, old.Token)
+	sent, published := firstTaskPublication(t, r, sh, old.Token)
 
-	if prompt.DeliveryID != held.ID || sent.ID != held.ID || !strings.Contains(sent.Task, "Resume the existing phase work.") ||
-		!strings.Contains(prompt.Message, sent.Task) {
-		t.Fatalf("the replacement's first prompt is %+v for the task %+v; want the phase's resume task %s", prompt, sent, held.ID)
+	if published.DeliveryID != held.ID || sent.ID != held.ID || !strings.Contains(sent.Task, "Resume the existing phase work.") ||
+		!strings.Contains(published.Message, sent.Task) {
+		t.Fatalf("Envoy stored %+v for the task %+v; want the phase's resume task %s", published, sent, held.ID)
 	}
 	if c := r.claim(old.Token); c.PluginContract != api.DaemonAPIVersion() || len(r.rt.launchesOf(old.Token)) != 1 {
 		t.Fatalf("%s ends at contract %d after %d launches; want contract %d after one relaunch",
@@ -200,8 +206,8 @@ func TestTheBootRaisesTheFloorOfAnOlderPluginsHeldTaskAndItsRelaunchCarriesIt(t 
 
 	stored, found, err := r.st.ClaimOfProject(r.ctx, r.project, old.Token)
 	if err != nil || !found || stored.Pending == nil || stored.Pending.ID != task.ID || stored.Pending.MinPluginContract != floor ||
-		stored.Pending.Prompted || !stored.Pending.ConfirmedAt.IsZero() {
-		t.Fatalf("once the daemon serves the store holds %s's task as %+v (found %t, error %v); want %s unprompted at floor %d",
+		stored.Pending.Prompted || !stored.Pending.DeliveredAt.IsZero() || !stored.Pending.ConfirmedAt.IsZero() || len(r.envoy.tasksTo(old.Token)) != 0 {
+		t.Fatalf("once the daemon serves the store holds %s's task as %+v (found %t, error %v); want %s unpublished at floor %d",
 			old.Token, stored.Pending, found, err, task.ID, floor)
 	}
 	r.eventually("the stale-plugin lane's relaunch of the older plugin's session", func() bool {
@@ -212,10 +218,10 @@ func TestTheBootRaisesTheFloorOfAnOlderPluginsHeldTaskAndItsRelaunchCarriesIt(t 
 	}
 
 	sh := replacementUp(t, r, old.Token)
-	sent, prompt := firstTaskPrompt(t, r, sh, old.Token)
+	sent, published := firstTaskPublication(t, r, sh, old.Token)
 
-	if prompt.DeliveryID != task.ID || sent.ID != task.ID || sent.MinPluginContract != floor || !strings.Contains(prompt.Message, task.Task) {
-		t.Fatalf("the replacement's first prompt is %+v for the task %+v; want %s carrying %q at floor %d", prompt, sent, task.ID, task.Task, floor)
+	if published.DeliveryID != task.ID || sent.ID != task.ID || sent.MinPluginContract != floor || !strings.Contains(published.Message, task.Task) {
+		t.Fatalf("Envoy stored %+v for the task %+v; want %s carrying %q at floor %d", published, sent, task.ID, task.Task, floor)
 	}
 	if len(r.rt.launchesOf(old.Token)) != 1 {
 		t.Fatalf("%s was launched %d times; want one relaunch", old.Token, len(r.rt.launchesOf(old.Token)))
@@ -296,7 +302,8 @@ func TestTheBootTellsAnOlderPluginsOwnerItsAcceptanceOnce(t *testing.T) {
 			return p.MinPluginContract == floor
 		})
 		want := supervise.OwnerStepRun{Task: "default", Kind: "step", Place: 5, Starts: 1}
-		if held.Prompted || held.Phase != phase.Accepting || !strings.Contains(held.Task, "Issue: "+issue+".") || held.OwnerStep == nil {
+		if held.Prompted || !held.DeliveredAt.IsZero() || len(r.envoy.tasksTo(old.Token)) != 0 ||
+			held.Phase != phase.Accepting || !strings.Contains(held.Task, "Issue: "+issue+".") || held.OwnerStep == nil {
 			t.Fatalf("before the replacement came up %s held %+v; want an owner step of the acceptance, put to no process", old.Token, held)
 		}
 		if *held.OwnerStep != want {
@@ -317,7 +324,6 @@ func TestTheBootTellsAnOlderPluginsOwnerItsAcceptanceOnce(t *testing.T) {
 			}
 			return starts == 0
 		})
-		r.envoy.hold(token)
 		return replacementUp(t, r, token)
 	}
 	readyApplied := func(t *testing.T, r *pauseDaemonRig, token claim.Token) {
@@ -345,17 +351,20 @@ func TestTheBootTellsAnOlderPluginsOwnerItsAcceptanceOnce(t *testing.T) {
 		t.Parallel()
 		r, issue, old, held := boot(t, true)
 		sh := up(t, r, issue, old.Token)
-		sent, prompt := firstTaskPrompt(t, r, sh, old.Token)
-		if prompt.DeliveryID != held.ID || sent.ID != held.ID || !strings.Contains(prompt.Message, held.Task) {
-			t.Fatalf("the replacement's first prompt is %+v for the task %+v; want the held owner step %s", prompt, sent, held.ID)
+		sent, published := firstTaskPublication(t, r, sh, old.Token)
+		if published.DeliveryID != held.ID || sent.ID != held.ID || !strings.Contains(published.Message, held.Task) {
+			t.Fatalf("Envoy stored %+v for the task %+v; want the held owner step %s", published, sent, held.ID)
 		}
 		readyApplied(t, r, old.Token)
 		if testwait.Holds(3*time.Second, 100*time.Millisecond, func() bool { return noticesTaken(r, issue, old.Token) != 0 }) {
 			t.Fatalf("after the replacement's ready the listener took %d owner-step notices of %s; want none: the held task is the one telling",
 				noticesTaken(r, issue, old.Token), issue)
 		}
-		sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
-		sh.send(shimwire.AgentStart{DeliveryID: held.ID})
+		if receipts := ownerStepReceipts(t, r, issue); len(receipts) != 0 {
+			t.Fatalf("publishing the card recorded owner-step receipts %v before the replacement took it", receipts)
+		}
+		sh.send(envoyCard(published.EventID))
+		sh.send(shimwire.AgentStart{})
 		session := r.claim(old.Token).Session
 		r.eventually("the turn that took the held task to record that run 1's owner step reached the session", func() bool {
 			return ownerStepReceipts(t, r, issue)[1] == session
@@ -368,15 +377,18 @@ func TestTheBootTellsAnOlderPluginsOwnerItsAcceptanceOnce(t *testing.T) {
 		t.Parallel()
 		r, issue, old, held := boot(t, false)
 		sh := up(t, r, issue, old.Token)
-		sent, prompt := firstTaskPrompt(t, r, sh, old.Token)
-		if prompt.DeliveryID == held.ID || sent.ID == held.ID {
-			t.Fatalf("the replacement's first prompt is %+v, the held owner step of run 1, which the split ended; want it dropped", prompt)
+		sent, published := firstTaskPublication(t, r, sh, old.Token)
+		if published.DeliveryID == held.ID || sent.ID == held.ID {
+			t.Fatalf("Envoy stored %+v, the held owner step of run 1, which the split ended; want it dropped", published)
 		}
-		sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
 		readyApplied(t, r, old.Token)
 		heldPut := func() bool {
-			p := r.claim(old.Token).Pending
-			return p != nil && p.ID == held.ID && p.Prompted
+			for _, published := range r.envoy.tasksTo(old.Token) {
+				if published.DeliveryID == held.ID {
+					return true
+				}
+			}
+			return false
 		}
 		session := r.claim(old.Token).Session
 		r.eventually("the listener to take run 2's owner-step notice for the replacement", func() bool {
@@ -386,9 +398,10 @@ func TestTheBootTellsAnOlderPluginsOwnerItsAcceptanceOnce(t *testing.T) {
 			return heldPut() || ownerStepReceipts(t, r, issue)[2] != ""
 		})
 		once := func() bool {
-			return !heldPut() && noticesTaken(r, issue, old.Token) == 1 && ownerStepReceipts(t, r, issue)[2] == session
+			receipts := ownerStepReceipts(t, r, issue)
+			return !heldPut() && noticesTaken(r, issue, old.Token) == 1 && len(receipts) == 1 && receipts[2] == session
 		}
-		if !once() || !testwait.Holds(3*time.Second, 100*time.Millisecond, once) {
+		if !once() || testwait.Holds(3*time.Second, 100*time.Millisecond, func() bool { return !once() }) {
 			t.Fatalf("after the replacement's ready the listener took %d owner-step notices of %s, the step reached %v, and the held task of run 1 was put: %t; want run 2's notice alone",
 				noticesTaken(r, issue, old.Token), issue, ownerStepReceipts(t, r, issue), heldPut())
 		}

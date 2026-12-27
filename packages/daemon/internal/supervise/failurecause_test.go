@@ -124,38 +124,15 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 			detail:  "launch failures ran out",
 			budgets: Budgets{LaunchFailures: limit},
 		}, {
-			name: "prompt retirements that run out",
-			drive: func(t *testing.T) (*harness, time.Time) {
-				h := newHarness(t)
-				h.reach(StateReady)
-				h.must(RequestDeliver{Claim: h.token, Task: "the task"})
-				for range testLimits().PromptFailures - 1 {
-					h.advance(testRPC)
-					h.observe(runtime.Alive)
-				}
-				h.advance(testRPC)
-				h.relaunched()
-				for range testLimits().PromptFailures - 1 {
-					h.advance(testRPC)
-					h.observe(runtime.Alive)
-				}
-				at := h.clock.Now()
-				h.advance(testRPC)
-				return h, at
-			},
-			cause:   CausePromptRetiresExhausted,
-			detail:  "prompt retirements ran out",
-			budgets: Budgets{PromptFailures: 3, PromptRetires: 2},
-		}, {
 			name: "a provider error that cannot clear",
 			drive: func(t *testing.T) (*harness, time.Time) {
 				h := workingClaim(t)
 				at := h.clock.Now()
-				h.errorTurn(StreamPromptResult{Error: "invalid_request_error", HTTPStatus: 400})
+				h.errorTurn(RequestTurnOutcome{Message: "400 invalid_request_error", HTTPStatus: 400})
 				return h, at
 			},
 			cause:   CauseProviderError,
-			detail:  "a provider error that cannot clear ended this claim's turn",
+			detail:  "a provider error that cannot clear ended a turn",
 			budgets: Budgets{},
 		}} {
 			t.Run(row.name, func(t *testing.T) {

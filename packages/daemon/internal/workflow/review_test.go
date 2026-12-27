@@ -1882,8 +1882,8 @@ func seedClaimSession(t *testing.T, pool *pgxpool.Pool, token claim.Token, sessi
 func seedClaimSessionAs(t *testing.T, pool *pgxpool.Pool, token claim.Token, role claim.Role, session string) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'LEGION', 'LEGION-208', 'LEGION-208', $3, 1, $2, '', 'working', 0, 0, 0, 0)
+		state, launch_failures, uncertain_streak)
+		values ($1, 'LEGION', 'LEGION-208', 'LEGION-208', $3, 1, $2, '', 'working', 0, 0)
 		on conflict (token) do update set session = excluded.session`,
 		string(token), session, string(role)); err != nil {
 		t.Fatalf("seed the claim's session: %v", err)

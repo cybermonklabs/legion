@@ -23,8 +23,8 @@ func TestTheArchitectHandshakeOutlastsTheTurnThatConfirmedIt(t *testing.T) {
 	r.admitPass()
 	r.runStarts()
 	r.bringUp()
-	if prompts := r.prompts(); len(prompts) != 1 {
-		t.Fatalf("the architect was prompted %#v, want its one start task", prompts)
+	if tasks := tasksOf(r.sup).to(r.token); len(tasks) != 1 {
+		t.Fatalf("the architect was published %#v, want its one start task", tasks)
 	}
 	machine := r.machine()
 	pending := machine.Claim().Pending
@@ -32,8 +32,8 @@ func TestTheArchitectHandshakeOutlastsTheTurnThatConfirmedIt(t *testing.T) {
 		t.Fatal("the architect holds no task after its start, so this test proves nothing")
 	}
 
-	if err := machine.Handle(r.ctx, supervise.StreamTurnStart{Claim: r.token, DeliveryID: pending.ID}); err != nil {
-		t.Fatalf("start the architect's turn: %v", err)
+	if err := machine.Handle(r.ctx, supervise.StreamCardTaken{Claim: r.token, EventID: tasksOf(r.sup).eventOf(pending.ID)}); err != nil {
+		t.Fatalf("take the architect's task: %v", err)
 	}
 	r.waitMachine()
 	during := r.rootView()
@@ -42,9 +42,11 @@ func TestTheArchitectHandshakeOutlastsTheTurnThatConfirmedIt(t *testing.T) {
 			"this is the handshake the test holds past the turn", during.EntryQueuedAt, during.EntryConfirmedAt)
 	}
 
+	generation := machine.Claim().Generation
 	for _, ev := range []supervise.Event{
+		supervise.StreamTurnStart{Claim: r.token},
+		workedAnswered(r.token, generation),
 		supervise.StreamTurnEnd{Claim: r.token},
-		supervise.StreamPromptResult{Claim: r.token, DeliveryID: pending.ID, AgentInvoked: true},
 	} {
 		if err := machine.Handle(r.ctx, ev); err != nil {
 			t.Fatalf("handle %T for the architect: %v", ev, err)

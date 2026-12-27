@@ -1496,13 +1496,37 @@ export const LegionOwedResponse = z
 
 export type LegionOwed = z.output<typeof LegionOwedResponse>;
 
-export const LegionClaimTaskRequest = z.strictObject({
-  claimToken: nonEmptyString,
-  sessionId: nonEmptyString,
-  secret: nonEmptyString,
-  forget: nonEmptyString.optional(),
-  carried: nonEmptyString.optional(),
-});
+/**
+ * The body of `POST /legion/v1/claims/task`, in one of its forms. The three credentials are always
+ * required. Then a body names at most one of:
+ *
+ * - `forget` or `carried`, the form an older plugin sends about a task it was already answered;
+ * - `read`, the read-only form, which asks what the claim's agent should be doing and changes
+ *   nothing (`LegionClaimTaskReadResponse`);
+ * - `started`, which says that the task of that delivery started. A repeat changes nothing, and an
+ *   id that is not the claim's current task is refused.
+ *
+ * The forms are fields of one object rather than a union of three, so that a reader of the body can
+ * still reach `forget` and `carried` without narrowing. #13801's launcher form adds its fields the
+ * same way, and extends the rule below.
+ */
+export const LegionClaimTaskRequest = z
+  .strictObject({
+    claimToken: nonEmptyString,
+    sessionId: nonEmptyString,
+    secret: nonEmptyString,
+    forget: nonEmptyString.optional(),
+    carried: nonEmptyString.optional(),
+    read: z.literal(true).optional(),
+    started: nonEmptyString.optional(),
+  })
+  .refine(
+    (request) =>
+      [request.forget, request.carried, request.read, request.started].filter(
+        (named) => named !== undefined
+      ).length <= 1,
+    { message: "a task request names at most one of forget, carried, read and started" }
+  );
 
 export type LegionClaimTaskRequestBody = z.output<typeof LegionClaimTaskRequest>;
 
@@ -1518,12 +1542,45 @@ export const LegionClaimTaskResponse = z
 
 export type LegionClaimTask = z.output<typeof LegionClaimTaskResponse>;
 
-const legionWatchedWorkflow = z.object({
-  owner: nonEmptyString,
-  repo: nonEmptyString,
-  workflow: nonEmptyString,
-  events: z.array(nonEmptyString).min(1),
-});
+export const LEGION_CLAIM_TASK_STATES = ["task", "none", "held", "unknown"] as const;
+export const LEGION_CLAIM_TASK_KINDS = [
+  "phase",
+  "operator",
+  "restart",
+  "news",
+  "controller-start",
+] as const;
+
+/**
+ * What the read-only form answers. `state` separates a task, no task, a pause or a release of the
+ * project's pods, and the daemon being unable to say. `started` is whether this delivery was
+ * already reported started, so the agent continues it. `directory` is the working copy of the
+ * turn, answered for every claim, including a controller's and a project's own role's, which have
+ * no issue tree. `kind` names which pending delivery it is; `controller-start`, `restart` and
+ * `news` end with an event of their own rather than with a report.
+ */
+export const LegionClaimTaskReadResponse = z
+  .object({
+    state: z.enum(LEGION_CLAIM_TASK_STATES),
+    deliveryId: nonEmptyString.optional(),
+    task: z.string(),
+    started: z.boolean(),
+    kind: z.enum(LEGION_CLAIM_TASK_KINDS).optional(),
+    directory: z.string().optional(),
+    wait: legionWaitView.optional(),
+    held: z.enum(["pause", "release"]).optional(),
+  })
+  .refine((body) => (body.state === "task") === (body.deliveryId !== undefined), {
+    message: "a state of task names its delivery, and every other state names none",
+  })
+  .refine((body) => body.state === "task" || body.task === "", {
+    message: "only a state of task carries the task's text",
+  })
+  .refine((body) => (body.held !== undefined) === (body.state === "held"), {
+    message: "held says what holds a claim exactly when the state is held",
+  });
+
+export type LegionClaimTaskRead = z.output<typeof LegionClaimTaskReadResponse>;
 
 const legionRepositorySkillFile = z.object({
   path: nonEmptyString,
@@ -1537,7 +1594,6 @@ export const LegionControllerRegisterResponse = z.object({
   generation: z.number().int().positive(),
   secret: nonEmptyString,
   replaces: nonEmptyString.optional(),
-  watchedWorkflows: z.array(legionWatchedWorkflow.partial()).optional(),
   repositorySkills: z.array(legionRepositorySkillFile).optional(),
 });
 
@@ -1549,7 +1605,6 @@ export const LegionControllerSecretResponse = z.object({
   repositoryRole: z.string().optional(),
   repositorySkills: z.array(legionRepositorySkillFile).optional(),
   designGateSteps: z.array(legionDesignStep),
-  watchedWorkflows: z.array(legionWatchedWorkflow),
 });
 
 export const LegionControllerCredentialResponse = z.object({
@@ -1638,8 +1693,6 @@ export const LegionOperatorClaimResponse = z.object({
   budgets: z.object({
     launchFailures: z.number().int().nonnegative(),
     deaths: z.number().int().nonnegative(),
-    promptFailures: z.number().int().nonnegative(),
-    promptRetires: z.number().int().nonnegative(),
   }),
   uncertainStreak: z.number().int().nonnegative(),
   pending: legionDeliveryView.optional(),
@@ -1826,6 +1879,12 @@ export function legionHandoffReportRules(
 export const LegionHandoffCompleteRequest = z
   .strictObject({
     grantId: nonEmptyString,
+    /**
+     * The delivery whose task this completion reports. The daemon checks it against the claim's
+     * current task before any effect of the completion. Only a plugin whose contract predates the
+     * entry that added it may leave it out.
+     */
+    deliveryId: nonEmptyString.optional(),
     summary: nonEmptyString,
     verdict: z.string(),
     commit: nonEmptyString.optional(),
@@ -2207,6 +2266,7 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "lastPause.endedBy|0.kind",
     "lastPause.endedBy|1.kind",
     "lastPause.endedBy|0.session",
+    "projectRelease.result.claims[].role",
     "intakeGiveUps",
     "intakeGiveUps.consumers",
     "intakeGiveUps.consumers[].name",
@@ -2270,6 +2330,18 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
   LegionTurnOutcomeResponse: ["refusedRun", "failed"],
   LegionOwedResponse: ["owes", "work", "architect", "wait", "wait.id", "wait.wakeAt"],
   LegionClaimTaskResponse: ["task", "deliveryId"],
+  LegionClaimTaskReadResponse: [
+    "state",
+    "deliveryId",
+    "task",
+    "started",
+    "kind",
+    "directory",
+    "wait",
+    "wait.id",
+    "wait.wakeAt",
+    "held",
+  ],
   LegionWaitResponse: ["wait", "wait.id", "wait.wakeAt"],
   LegionWaitNewsResponse: ["ended", "updateAsk"],
 };

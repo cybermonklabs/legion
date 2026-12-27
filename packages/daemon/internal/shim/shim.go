@@ -140,7 +140,6 @@ type shim struct {
 	grace           time.Duration
 	stopGrace       time.Duration
 	log             *log.Logger
-	dedupe          shimwire.Dedupe
 	out             outbox
 	totals          totals
 	evidence        *ompsessions.Evidence
@@ -310,15 +309,7 @@ func (s *shim) fromDaemon(line []byte) {
 		s.readTotals(f)
 		return
 	}
-	s.order.Lock()
-	forward, replies := s.dedupe.DaemonFrame(frame)
-	for _, reply := range replies {
-		s.toDaemon(reply)
-	}
-	s.order.Unlock()
-	if forward {
-		s.toChild(line)
-	}
+	s.toChild(line)
 }
 
 func frameType(line []byte) string {
@@ -583,17 +574,7 @@ func (s *shim) harnessFrame(frame shimwire.Frame, lines [][]byte, raw []byte, si
 			}
 		}
 	}
-	s.order.Lock()
-	owed := s.dedupe.AgentFrame(frame)
-	written := make([][][]byte, 0, 1+len(owed))
-	written = append(written, lines)
-	for _, f := range owed {
-		if line := s.encode(f); line != nil {
-			written = append(written, [][]byte{line})
-		}
-	}
-	s.out.send(written...)
-	s.order.Unlock()
+	s.out.send(lines)
 	if summary := summarize(frame); summary != "" {
 		s.log.Print(summary)
 	}
@@ -602,9 +583,7 @@ func (s *shim) harnessFrame(frame shimwire.Frame, lines [][]byte, raw []byte, si
 func (s *shim) ownAnswer(response shimwire.Response, size int) {
 	s.stateSizeLogged.Do(func() { s.log.Printf("[worker-shim] the harness's state answer is %d bytes", size) })
 	if result := s.totals.answered(response); result != nil {
-		s.order.Lock()
 		s.toDaemon(*result)
-		s.order.Unlock()
 	}
 }
 

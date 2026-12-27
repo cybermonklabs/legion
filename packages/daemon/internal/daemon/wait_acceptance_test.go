@@ -170,8 +170,8 @@ func sentTimeTask(c *stepClaimant, id string) bool {
 	sent := false
 	for {
 		select {
-		case prompt := <-c.prompts:
-			sent = sent || strings.Contains(prompt.Message, waitTimeText(id))
+		case task := <-c.tasks:
+			sent = sent || strings.Contains(task.Message, waitTimeText(id))
 		default:
 			return sent
 		}
@@ -223,9 +223,9 @@ func (w *waitAcceptWalk) timeCame(c *stepClaimant, id string) {
 	var told []string
 	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
 		select {
-		case prompt := <-c.prompts:
-			told = append(told, prompt.Message)
-			return strings.Contains(prompt.Message, waitTimeText(id))
+		case task := <-c.tasks:
+			told = append(told, task.Message)
+			return strings.Contains(task.Message, waitTimeText(id))
 		default:
 			return false
 		}

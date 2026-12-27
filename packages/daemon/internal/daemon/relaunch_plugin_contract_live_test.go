@@ -49,7 +49,7 @@ const contractProofProfile = "legion-relaunch-plugin-contract"
 
 const contractProofRegister = "/legion/v1/claims/register"
 
-const contractProofRetired = "supervise: retired after prompt failures"
+const contractProofDied = "supervise: process died"
 
 const contractProofResumeRefused = "supervise: the pod cannot show that its Oh My Pi takes --resume-in-cwd, so the claim does not resume the recorded session there, forgets it and starts a fresh agent in the pod's launch directory, charged nothing"
 
@@ -87,7 +87,6 @@ type contractProofLive struct {
 
 	adapterTool string
 	agent       []string
-	hindsight   *hindsightStandin
 }
 
 //nolint:paralleltest // it names the launch adapter's mapping in the process's environment (t.Setenv), which every in-process launcher hands the role it starts.
@@ -154,7 +153,6 @@ func newContractProofLive(t *testing.T) *contractProofLive {
 	}
 
 	stand := newPaneStandin(t, contractProofProvider)
-	l.hindsight = newHindsightStandin(t)
 	l.agent = l.ompAgent(t, work, omp, stand.url)
 	l.adapter = newLaunchAdapterRig(t, legion, filepath.Join(l.evidence, "launch-adapter"), bun)
 
@@ -163,7 +161,6 @@ func newContractProofLive(t *testing.T) *contractProofLive {
 	newIdleWakeRigWith(t, idleRigOptions{
 		configure: func(cfg *config.Config) {
 			cfg.Runtime.Kubernetes.Plugins = &configuredPair
-			cfg.PromptFailureLimit = 1
 			cfg.ProbeInterval = time.Second
 		},
 		Clock:       supervise.RealClock{},
@@ -190,10 +187,6 @@ func newContractProofLive(t *testing.T) *contractProofLive {
 func (l *contractProofLive) beforeBoot(r *idleWakeRig) {
 	l.rig = r
 	t := l.t
-	if busyRecallHold <= r.cfg.WorkerRPCTimeout || busyRecallHold >= busyRecallClientBound {
-		t.Fatalf("the held recall (%s) must outlast the daemon's wait for a turn (%s) and stay under Oh My Pi's own bound on a recall (%s)",
-			busyRecallHold, r.cfg.WorkerRPCTimeout, busyRecallClientBound)
-	}
 	l.ompSessionTables(r)
 	transport := &http.Transport{}
 	l.calls = &rigCalls{target: r.cfg.DaemonURL, client: &http.Client{Transport: transport}}
@@ -384,18 +377,16 @@ func (l *contractProofLive) ompAgent(t *testing.T, work, omp, model string) []st
 	if err := os.MkdirAll(overlays, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	operator, role, memory := filepath.Join(overlays, "operator.yml"), filepath.Join(overlays, "role.yml"), filepath.Join(overlays, "memory.yml")
+	operator, role := filepath.Join(overlays, "operator.yml"), filepath.Join(overlays, "role.yml")
 	writeProofFile(t, operator, "retry:\n  enabled: false\n")
 	writeRoleOverlay(t, role, standinModel(contractProofProvider))
-	writeProofFile(t, memory, fmt.Sprintf(
-		"memory:\n  backend: hindsight\nhindsight:\n  apiUrl: %s\n  mentalModelsEnabled: false\n  autoRetain: false\n  recallCooldownMs: 0\n", l.hindsight.url))
 	env, err := exec.LookPath("env")
 	if err != nil {
 		t.Fatalf("no env on PATH, which the agent command sets the run's Oh My Pi home with: %v", err)
 	}
 	contractProofNote("Oh My Pi home %s, profile %s, overlays %s", home, contractProofProfile, overlays)
 	return []string{env, "HOME=" + home, "OMP_PROFILE=" + contractProofProfile,
-		"PI_CONFIG_FILES=" + strings.Join([]string{operator, role, memory}, ":"), omp}
+		"PI_CONFIG_FILES=" + strings.Join([]string{operator, role}, ":"), omp}
 }
 
 func (l *contractProofLive) keepEvidence() {
@@ -814,7 +805,7 @@ type contractProofBefore struct {
 	uid             string
 	starts          int
 	asks            int
-	retired         int
+	died            int
 	registerRefused int
 	refused         int
 }
@@ -839,7 +830,7 @@ func (r *contractProofRow) snapshot(held api.OperatorClaim) contractProofBefore 
 		r.fails("pod", "the stand-in holds no pod of %s", r.issue.key)
 	}
 	return contractProofBefore{claim: held, uid: seen.uid, starts: r.rig.pods.starts(r.issue.pod), asks: len(r.runtime().recorded()),
-		retired:         r.rig.logged(contractProofRetired, map[string]string{"claim": string(r.token)}),
+		died:            r.rig.logged(contractProofDied, map[string]string{"claim": string(r.token)}),
 		registerRefused: r.registerRefusals(r.token, r.older),
 		refused:         r.rig.logged(contractProofResumeRefused, map[string]string{"claim": string(r.token)})}
 }
@@ -901,21 +892,18 @@ func (r *contractProofRow) plant(role claim.Role, generation uint64) string {
 	return dir
 }
 
-func (r *contractProofRow) silent() string {
+func (r *contractProofRow) kill(before contractProofBefore) {
 	r.t.Helper()
-	marker := "RELAUNCH-" + randomSuffix(r.t)
-	r.hindsight.holdNext(marker, busyRecallHold)
-	r.deliver(r.token, "Say the word "+marker+" and nothing else.")
-	contractProofNote("gave %s a task carrying %s, whose memory recall the Hindsight stand-in holds %s", r.token, marker, busyRecallHold)
-	return marker
-}
-
-func (r *contractProofRow) deliver(token claim.Token, task string) {
-	r.t.Helper()
-	status, body := r.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver", api.DeliverRequest{Task: task}, true)
-	if status != http.StatusOK && status != http.StatusAccepted {
-		r.fails("deliver", "deliver %q to %s = %d %s", task, token, status, body)
+	root, ok := r.adapter.root(r.issue.key, string(r.issue.role))
+	if !ok {
+		r.fails("killed", "the launch adapter's mapping holds no pod root of %s/%s", r.issue.key, r.issue.role)
 	}
+	stateHome := filepath.Dir(contractProofPlugins(root, r.slot(r.issue.role)))
+	killed := endRoleProcesses(stateHome, before.claim.Generation)
+	if len(killed) == 0 {
+		r.fails("killed", "no process of %s's generation %d runs with the state home %s, so nothing was killed", r.token, before.claim.Generation, stateHome)
+	}
+	contractProofNote("killed the processes %v of %s's generation %d", killed, r.token, before.claim.Generation)
 }
 
 func (r *contractProofRow) awaitAsk(assertion, what string, from int, match func(contractProofAsk) bool) contractProofAsk {
@@ -1240,22 +1228,12 @@ func describeInPlace(inPlace bool) string {
 	return ", in place of a refused Resume (InPlaceOfResume)"
 }
 
-func (r *contractProofRow) retired(before contractProofBefore, marker string) {
+func (r *contractProofRow) died(before contractProofBefore) {
 	r.t.Helper()
-	if logged := r.rig.logged(contractProofRetired, map[string]string{"claim": string(r.token)}); logged <= before.retired {
-		r.fails("retired", "the daemon logged no retirement of %s for prompt failures, so the relaunch is no retirement's", r.token)
+	if logged := r.rig.logged(contractProofDied, map[string]string{"claim": string(r.token)}); logged <= before.died {
+		r.fails("died", "the daemon logged no death of %s since its processes were killed, so the relaunch is no death's", r.token)
 	}
-	var recall hindsightRecall
-	var asked bool
-	r.within("recall-held", "the end of the hold of the recall of the task carrying "+marker, func() bool {
-		recall, asked = r.hindsight.recallCarrying(marker)
-		return asked && !recall.ended.IsZero()
-	})
-	if recall.held < busyRecallHold || recall.ended.Sub(recall.at) >= busyRecallHold {
-		r.fails("recall-held", "the task carrying %s was to wait on its memory recall until the retirement cut the %s hold off, and the stand-in read %s",
-			marker, busyRecallHold, recall.describe(asked))
-	}
-	contractProofNote("the retirement of %s cut off the recall of the task carrying %s: %s", r.token, marker, recall.describe(asked))
+	contractProofNote("the daemon logged %q for %s", contractProofDied, r.token)
 }
 
 func (r *contractProofRow) staleBy(before contractProofBefore) contractProofAsk {
@@ -1267,11 +1245,11 @@ func (r *contractProofRow) staleBy(before contractProofBefore) contractProofAsk 
 
 func (r *contractProofRow) staleAsk(before contractProofBefore) contractProofAsk {
 	r.t.Helper()
-	first := r.awaitAsk("stale", "the Resume after "+string(r.token)+"'s retirement", before.asks, func(ask contractProofAsk) bool {
+	first := r.awaitAsk("stale", "the Resume after "+string(r.token)+"'s death", before.asks, func(ask contractProofAsk) bool {
 		return ask.claim == r.token
 	})
 	if first.op != "Resume" || first.plugins != nil {
-		r.fails("stale", "the relaunch after the retirement was a %s carrying %s, want a Resume carrying no pair", first.op, describePair(first.plugins))
+		r.fails("stale", "the relaunch after the death was a %s carrying %s, want a Resume carrying no pair", first.op, describePair(first.plugins))
 	}
 	return first
 }
@@ -1313,7 +1291,7 @@ func (r *contractProofRow) refusedResume(before contractProofBefore) contractPro
 	})
 	switch {
 	case resume.op != "Resume" || resume.plugins != nil:
-		r.fails("spec", "the relaunch after the retirement was a %s carrying %s, want a Resume carrying no pair", resume.op, describePair(resume.plugins))
+		r.fails("spec", "the relaunch after the death was a %s carrying %s, want a Resume carrying no pair", resume.op, describePair(resume.plugins))
 	case resume.resumeFile != before.claim.SessionFile && resume.resumeSession != before.claim.Session:
 		r.fails("session", "the Resume continues %q (file %q), want the claim's session %s (file %s)",
 			resume.resumeSession, resume.resumeFile, before.claim.Session, before.claim.SessionFile)
@@ -1341,10 +1319,10 @@ func (r *contractProofRow) olderContract() {
 	before := r.ready()
 	r.buildOn(r.olderImage, r.older, true, before.claim)
 	planted := r.plant(r.issue.role, before.claim.Generation)
-	marker := r.silent()
+	r.kill(before)
 	ask := r.awaitAsk("spec", "the relaunch of "+string(r.token), before.asks, func(ask contractProofAsk) bool { return ask.claim == r.token })
 	r.observe(before, ask, contractProofWant{op: "Resume", token: r.token, role: r.issue.role, installs: &r.pinned, image: r.olderImage, planted: planted})
-	r.retired(before, marker)
+	r.died(before)
 	r.settle(r.token)
 }
 
@@ -1352,31 +1330,31 @@ func (r *contractProofRow) noRecordOtherImage() {
 	before := r.ready()
 	r.buildOn(r.olderImage, r.older, false, before.claim)
 	planted := r.plant(r.issue.role, before.claim.Generation)
-	marker := r.silent()
+	r.kill(before)
 	ask := r.refusedResume(before)
 	r.observe(before, ask, contractProofWant{op: "Spawn", inPlace: true, token: r.token, role: r.issue.role, spec: &r.configuredPair,
 		installs: &r.configuredPair, image: r.olderImage, planted: planted})
-	r.retired(before, marker)
+	r.died(before)
 	r.settle(r.token)
 }
 
 func (r *contractProofRow) daemonsContractOtherImage() {
 	before := r.ready()
 	r.buildOn(r.other, r.contract, true, before.claim)
-	marker := r.silent()
+	r.kill(before)
 	ask := r.awaitAsk("spec", "the relaunch of "+string(r.token), before.asks, func(ask contractProofAsk) bool { return ask.claim == r.token })
 	r.observe(before, ask, contractProofWant{op: "Resume", token: r.token, role: r.issue.role, image: r.other})
-	r.retired(before, marker)
+	r.died(before)
 	r.settle(r.token)
 }
 
 func (r *contractProofRow) noRecordConfiguredImage() {
 	before := r.ready()
 	r.buildOn(r.configured, r.contract, false, before.claim)
-	marker := r.silent()
+	r.kill(before)
 	ask := r.awaitAsk("spec", "the relaunch of "+string(r.token), before.asks, func(ask contractProofAsk) bool { return ask.claim == r.token })
 	r.observe(before, ask, contractProofWant{op: "Resume", token: r.token, role: r.issue.role, image: r.configured})
-	r.retired(before, marker)
+	r.died(before)
 	r.settle(r.token)
 }
 
@@ -1384,9 +1362,9 @@ func (r *contractProofRow) staleClaim() {
 	before := r.ready()
 	r.buildOn(r.olderImage, r.contract, true, before.claim)
 	planted := r.plant(r.issue.role, before.claim.Generation)
-	marker := r.silent()
+	r.kill(before)
 	r.staleBy(before)
-	r.retired(before, marker)
+	r.died(before)
 	ask := r.awaitAsk("spec", "a relaunch of "+string(r.token)+" whose spec carries a pair", before.asks, func(ask contractProofAsk) bool {
 		return ask.claim == r.token && ask.plugins != nil
 	})
@@ -1400,7 +1378,7 @@ func (r *contractProofRow) replacedPod() {
 	r.buildOn(r.olderImage, r.contract, true, before.claim)
 	rt := r.runtime()
 	hold := rt.holdInstallingResume(r.t, r.token)
-	marker := r.silent()
+	r.kill(before)
 	first := r.staleAsk(before)
 	select {
 	case <-hold.reached:
@@ -1415,7 +1393,7 @@ func (r *contractProofRow) replacedPod() {
 	contractProofNote("held the Resume of %s carrying a pair, and the stand-in reported its pod %s ended", r.token, before.uid)
 	hold.let()
 	r.staleRefusal(before, first)
-	r.retired(before, marker)
+	r.died(before)
 	ask := r.awaitAsk("spec", "the held relaunch of "+string(r.token), before.asks, func(ask contractProofAsk) bool {
 		return ask.claim == r.token && ask.plugins != nil
 	})

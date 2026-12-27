@@ -270,8 +270,8 @@ func TestCatchUpReadsAnAdmittedRootsAsksFromItsLastHandout(t *testing.T) {
 
 func seedCaptureArchitect(ctx context.Context, tx pgx.Tx, confirmed bool) error {
 	if _, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ('legion-capture-capture-100-architect', 'CAPTURE', 'CAPTURE-100', 'CAPTURE-100', 'architect', 1, 'session-architect', '', 'working', 0, 0, 0, 0)`); err != nil {
+		state, launch_failures, uncertain_streak)
+		values ('legion-capture-capture-100-architect', 'CAPTURE', 'CAPTURE-100', 'CAPTURE-100', 'architect', 1, 'session-architect', '', 'working', 0, 0)`); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, generation, phase, confirmed_at)

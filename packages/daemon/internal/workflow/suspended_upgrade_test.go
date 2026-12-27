@@ -112,7 +112,7 @@ func TestTheUpgradeReleasesEverySuspendedClaimToItsStep(t *testing.T) {
 			machine, err := supervise.NewMachine(ctx, supervise.Deps{
 				Runtime: fake.NewRuntime(), Conns: fake.NewConns(), Store: st, Clock: supervise.RealClock{},
 				Log:            slog.New(slog.NewTextHandler(io.Discard, nil)),
-				Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+				Limits:         supervise.Limits{LaunchFailures: 2},
 				Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 				PluginContract: 1,
 			}, released)

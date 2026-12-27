@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -84,7 +83,6 @@ func (r *newsPathRig) openRetroBesideTheMerge(key string, agent claim.Token) {
 
 type workerTurn struct {
 	machine *supervise.Machine
-	conn    *fake.Conn
 	token   claim.Token
 	task    supervise.Delivery
 }
@@ -94,10 +92,10 @@ func (r *newsPathRig) startedTurn(key string, role claim.Role, match func(pathRo
 	if got := r.run(match); len(got) != 1 {
 		r.t.Fatalf("the %s's start rows of %s = %+v, want one", role, key, got)
 	}
-	machine, conn := r.connect(key, role)
+	machine, _ := r.connect(key, role)
 	task := r.delivered(machine)
 	r.startTurn(machine)
-	return workerTurn{machine: machine, conn: conn, token: mustClaimToken(r.t, key, role), task: task}
+	return workerTurn{machine: machine, token: mustClaimToken(r.t, key, role), task: task}
 }
 
 func (r *newsPathRig) implementingTurn(key string) workerTurn {
@@ -237,19 +235,20 @@ func closedBehindItsTurn(t *testing.T) (*newsPathRig, workerTurn, closeMark, mov
 	return r, turn, mark, moved
 }
 
-func (r *newsPathRig) retroQueuedBehind(turn workerTurn) {
+func (r *newsPathRig) retroIntoTheTurn(turn workerTurn) {
 	r.t.Helper()
 	if got := r.run(retroStartOf(pathChild, claim.RoleImplementer)); len(got) != 1 {
 		r.t.Fatalf("the retro's start rows of %s after the done = %+v, want the one the done queued", pathChild, got)
 	}
+	turn.machine.Wait()
 	held := turn.machine.Claim()
 	if held.State != supervise.StateWorking || held.Pending == nil || held.Pending.RetroRun != 1 || held.Pending.Phase != "" ||
 		held.Pending.ID == turn.task.ID || !held.Pending.ConfirmedAt.IsZero() {
-		r.t.Fatalf("the implementer after the retro's start = %s holding %+v, want it still in its turn with the retro's task of run 1 queued unconfirmed behind it",
+		r.t.Fatalf("the implementer after the retro's start = %s holding %+v, want it still in its turn with the retro's task of run 1 held unconfirmed",
 			held.State, held.Pending)
 	}
-	if sent := turn.conn.Prompts(); len(sent) != 1 || sent[0].DeliveryID != turn.task.ID {
-		r.t.Fatalf("the implementer's prompts = %+v, want its implementing task alone: no task goes into a running turn", sent)
+	if sent := r.sent(turn.machine); len(sent) != 2 || sent[0].DeliveryID != turn.task.ID || sent[1].DeliveryID != held.Pending.ID {
+		r.t.Fatalf("the implementer's publishes = %+v, want its implementing task, then the retro's task into the running turn", sent)
 	}
 }
 
@@ -333,7 +332,7 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 			t.Parallel()
 			r, turn, _, _ := closedBehindItsTurn(t)
 			r.run(ofKind(record.OutboxKindRoleMessage))
-			r.retroQueuedBehind(turn)
+			r.retroIntoTheTurn(turn)
 			mark := r.markFor(turn.token)
 			_, moved := r.personMoves(pathChild, status, "park-"+pathChild)
 			r.toldTurnStops(mark, turn.token, pathChild, status, moved, true)
@@ -532,15 +531,16 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		}
 	})
 
-	t.Run("7 the retro the done opens still waits behind the running turn and goes out at its end", func(t *testing.T) {
+	t.Run("7 the retro the done opens goes into the running turn at once and is not published again at its end", func(t *testing.T) {
 		t.Parallel()
 		r, turn, _, _ := closedBehindItsTurn(t)
 		r.run(ofKind(record.OutboxKindRoleMessage))
-		r.retroQueuedBehind(turn)
-		endTurn(r.ctx, t, turn.machine, turn.token)
+		r.retroIntoTheTurn(turn)
 		sent := r.delivered(turn.machine)
-		if prompted := promptsAfter(turn.conn, 1); len(prompted) != 1 || prompted[0].DeliveryID != sent.ID || sent.RetroRun != 1 {
-			t.Fatalf("the implementer's prompts after its turn = %+v with %+v held, want the retro's task of run 1, once", prompted, sent)
+		endTurn(r.ctx, t, turn.machine, turn.token)
+		turn.machine.Wait()
+		if prompted := r.sentAfter(turn.machine, 1); len(prompted) != 1 || prompted[0].DeliveryID != sent.ID || sent.RetroRun != 1 {
+			t.Fatalf("the implementer's publishes after its implementing task = %+v with %+v held, want the retro's task of run 1, once", prompted, sent)
 		}
 	})
 }

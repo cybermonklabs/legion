@@ -11,6 +11,7 @@ import (
 func TestWhenTheRepairFailsAgainTheDecisionStillGoesOn(t *testing.T) {
 	t.Parallel()
 	h, counted := owedTurnStart(t)
+	h.m.deps.DeliveryWaits = func(Claim, bool, string) error { return errBoom }
 	written := len(h.records.of(owedWriteLine))
 	attempted := counted.mark()
 
@@ -51,7 +52,7 @@ func TestAConfirmOwedWriteIsMadeWholeWithItsReport(t *testing.T) {
 	delivery := h.pending().ID
 	h.store.fail("PutClaim", brokenConnection())
 
-	if err := h.handle(StreamTurnStart{Claim: testToken}); err == nil {
+	if err := h.handle(StreamCardTaken{Claim: testToken, EventID: h.pending().EventID}); err == nil {
 		t.Fatal("the confirmation whose write failed returned no error")
 	}
 

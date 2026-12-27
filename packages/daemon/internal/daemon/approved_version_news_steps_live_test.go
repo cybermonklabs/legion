@@ -272,9 +272,9 @@ func (r *sessionsRun) answers() (sessionsOutcome, string) {
 	for _, member := range []*sessionsMember{stale, current} {
 		news := ""
 		if !r.until(r.deadline, func() bool {
-			for _, prompt := range r.transcript(member, claim.RoleReviewer).user {
-				if strings.Contains(prompt, "The approved design of") {
-					news = prompt
+			for _, card := range r.transcript(member, claim.RoleReviewer).envoy {
+				if strings.Contains(card, "The approved design of") {
+					news = card
 					return true
 				}
 			}

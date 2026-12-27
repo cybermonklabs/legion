@@ -334,8 +334,8 @@ func seedTwoImplementerClaims(t *testing.T, pool *pgxpool.Pool, engine *Engine, 
 	second := walkSecondAgent(t, issue.Key, claim.RoleImplementer)
 	for _, token := range []claim.Token{own, second} {
 		if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-			values ($1, 'legion', $2, $3, 'implementer', $4, '', '', 'queued', 0, 0, 0, 0)`,
+			state, launch_failures, uncertain_streak)
+			values ($1, 'legion', $2, $3, 'implementer', $4, '', '', 'queued', 0, 0)`,
 			string(token), issue.Tree, issue.Key, int64(issue.Generation)); err != nil {
 			t.Fatalf("seed the claim %s: %v", token, err)
 		}
@@ -523,8 +523,8 @@ func claimTargetsFallbackReachesSecondClaim(t *testing.T) {
 		t.Fatalf("write the issue: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'legion', $2, $3, 'implementer', $4, '', '', 'queued', 0, 0, 0, 0)`,
+		state, launch_failures, uncertain_streak)
+		values ($1, 'legion', $2, $3, 'implementer', $4, '', '', 'queued', 0, 0)`,
 		string(own), issue.Tree, issue.Key, int64(issue.Generation)); err != nil {
 		t.Fatalf("seed the own claim %s: %v", own, err)
 	}

@@ -213,8 +213,7 @@ func (m *newsModel) do(name string) {
 		m.r.later(time.Hour)
 		m.r.run(reviewerStarts)
 	case "turn-start":
-		m.handle(rev, supervise.StreamTurnStart{Claim: rev.token})
-		rev.turn, rev.next = rev.next, ""
+		m.takeTask(rev)
 	case "result":
 		m.result(rev)
 	case "provider-error":
@@ -295,11 +294,18 @@ func (m *newsModel) handle(a *newsModelAgent, ev supervise.Event) {
 	m.settle(a)
 }
 
+func (m *newsModel) takeTask(a *newsModelAgent) {
+	m.t.Helper()
+	m.handle(a, supervise.StreamCardTaken{Claim: a.token, EventID: tasksOf(m.r.sup).eventOf(a.next)})
+	m.handle(a, supervise.StreamTurnStart{Claim: a.token})
+	a.turn, a.next = a.next, ""
+}
+
 func (m *newsModel) result(a *newsModelAgent) {
 	m.t.Helper()
 	spent := m.claims.spentCount()
+	m.handle(a, workedAnswered(a.token, a.machine.Claim().Generation))
 	m.handle(a, supervise.StreamTurnEnd{Claim: a.token})
-	m.handle(a, supervise.StreamPromptResult{Claim: a.token, DeliveryID: a.turn, AgentInvoked: true})
 	a.took = append(a.took, a.turn)
 	if p := a.row.prompts[a.turn]; p != nil && !a.superseded[a.turn] && p.tells() {
 		a.ranAt[a.turn] = spent
@@ -313,9 +319,9 @@ func (m *newsModel) result(a *newsModelAgent) {
 
 func (m *newsModel) providerError(a *newsModelAgent) {
 	m.t.Helper()
+	m.handle(a, supervise.StreamAnswered{Claim: a.token, Model: workedProvider + "/" + workedModel, StopReason: "error",
+		Generation: a.machine.Claim().Generation})
 	m.handle(a, supervise.StreamTurnEnd{Claim: a.token})
-	m.handle(a, supervise.StreamPromptResult{Claim: a.token, DeliveryID: a.turn, AgentInvoked: true,
-		Error: "overloaded_error", HTTPStatus: 529})
 	a.errored[a.turn] = true
 	a.turn = ""
 }
@@ -443,8 +449,7 @@ func (m *newsModel) handover() {
 		}
 		m.fail("the tester was sent %s, want its phase task telling version %d: the hand-over's own premise", sent, m.latest)
 	}
-	m.handle(tester, supervise.StreamTurnStart{Claim: tester.token})
-	tester.turn, tester.next = tester.next, ""
+	m.takeTask(tester)
 	m.r.complete(pathChild)
 	child := readIssue(m.t, m.r.pool, pathChild)
 	if child.Phase != phase.Reviewing {
@@ -536,9 +541,9 @@ func (m *newsModel) rootTask() {
 	task := fmt.Sprintf("A person decided on the tree of %s while nobody in it could hear them: %s and %s. Read each before you continue.",
 		pathRoot, stays.Ref, replaced.Ref)
 	m.r.architectRow(m.entry, task)
-	if a.machine != nil {
-		m.handle(a, supervise.StreamTurnStart{Claim: a.token})
-	}
+	newer := replaced
+	newer.At = replaced.At.Add(time.Hour)
+	keep(newer)
 	request := record.SuperviseRequest{Op: "start", Tree: pathRoot, Role: claim.RoleArchitect, Generation: m.rootGen, Entry: m.entry, Task: task,
 		Kept: &record.KeptDecisions{Decisions: []record.DecisionMark{stays, replaced}}}
 	mark := m.r.lastRowID()
@@ -555,14 +560,9 @@ func (m *newsModel) rootTask() {
 	}); len(ran) != 1 {
 		m.fail("the root architect's starts of entry %d run = %d, want the one queued", m.entry, len(ran))
 	}
-	newer := replaced
-	newer.At = replaced.At.Add(time.Hour)
-	keep(newer)
 	if a.machine == nil {
 		a.machine, a.conn = m.r.connect(pathRoot, claim.RoleArchitect)
 		m.settle(a)
-	} else {
-		m.handle(a, supervise.StreamTurnEnd{Claim: a.token})
 	}
 	m.observeAgent(a)
 	if a.next == "" {
@@ -571,8 +571,7 @@ func (m *newsModel) rootTask() {
 	if text := m.root.prompts[a.next].text; !strings.Contains(text, stays.Ref) || strings.Contains(text, replaced.Ref) {
 		m.fail("the root's architect's task of entry %d is %q, want it naming %s alone: the narrowing, the step's own premise", m.entry, text, stays.Ref)
 	}
-	m.handle(a, supervise.StreamTurnStart{Claim: a.token})
-	a.turn, a.next = a.next, ""
+	m.takeTask(a)
 }
 
 func (m *newsModel) opened() {
@@ -616,6 +615,7 @@ func (m *newsModel) restart() {
 	m.clock = &heldClock{}
 	deps.Clock = m.clock
 	sup.deps = deps
+	tasksOf(sup).heldThrough(sup)
 	m.t.Cleanup(sup.stop)
 	if _, err := sup.restore(m.r.ctx, claims); err != nil {
 		m.fail("restore the stored claims: %v", err)
@@ -626,7 +626,7 @@ func (m *newsModel) restart() {
 			continue
 		}
 		a.machine, a.conn = m.r.reconnect(a.row.issue, a.role, a.turn != "")
-		a.seen, a.next = 0, ""
+		a.seen, a.next = len(m.published(a)), ""
 		m.handle(a, supervise.StreamHello{Claim: a.token, Generation: a.machine.Claim().Generation})
 	}
 }

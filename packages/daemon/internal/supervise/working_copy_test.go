@@ -87,22 +87,6 @@ func TestEverySendOfAPhaseTaskNamesTheWorkingCopyTheAnswerGivesAtThatSend(t *tes
 		wantSentMoved(t, h, h.wantPrompts(1)[0].Message)
 	})
 
-	t.Run("a task sent before the answer moved is sent again naming the directory it names then", func(t *testing.T) {
-		answer := &workingCopyAnswer{dir: leftDirectory}
-		h := ready(t, answer)
-		h.conn.FailPrompt(errors.New("the stream to the shim closed"))
-		h.must(task)
-		if sent := h.wantPrompts(1)[0]; sent.Message != task.Task || sent.DeliveryID != task.ID {
-			t.Fatalf("the send before the move = %+v, want the task as it was queued: the case's own premise", sent)
-		}
-		h.wantBudgets(Budgets{})
-
-		answer.moves(movedDirectory, nil)
-		h.conn.FailPrompt(nil)
-		h.observe(runtime.Alive)
-		wantSentMoved(t, h, h.wantPrompts(2)[1].Message)
-	})
-
 	t.Run("an answer that fails sends nothing and drops nothing", func(t *testing.T) {
 		answer := &workingCopyAnswer{err: errors.New("the news the task held does not decode")}
 		h := ready(t, answer)

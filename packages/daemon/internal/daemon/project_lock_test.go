@@ -748,8 +748,8 @@ func TestABootTakesItsHoldBeforeItChecksItsClaims(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := observer.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session,
-		session_file, locator, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, $2, $3, $3, 'implementer', 1, 'ses-legacy', '', $4::jsonb, 'idle', 0, 0, 0, 0)`,
+		session_file, locator, state, launch_failures, uncertain_streak)
+		values ($1, $2, $3, $3, 'implementer', 1, 'ses-legacy', '', $4::jsonb, 'idle', 0, 0)`,
 		string(token), project, issue,
 		`{"runtime": "sandbox", "sandbox": {"name": "legion-legacy-implementer", "namespace": "legion"}}`); err != nil {
 		t.Fatalf("seed the legacy claim: %v", err)

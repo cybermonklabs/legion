@@ -123,7 +123,65 @@ func TestAProjectReleasesEndKeepsThePendingPhaseTaskForTheBootsStart(t *testing.
 	if pending := h.claim().Pending; pending == nil || pending.Task != "Continue testing." {
 		t.Fatalf("after the boot's start pending %+v, want the original phase task", pending)
 	}
-	if prompts := h.wantPrompts(2); prompts[1].Message != prompts[0].Message {
-		t.Fatalf("the boot's start sent %q, want the task the ended session was given, %q", prompts[1].Message, prompts[0].Message)
+	published := h.wantPrompts(2)
+	if first, started := published[0], published[1]; started.DeliveryID != first.DeliveryID || started.Message != first.Message {
+		t.Fatalf("the boot's start published %+v, want the original task %+v", started, first)
 	}
+}
+
+func TestProjectReleaseClearReconsidersPendingCardsEvenDuringATurn(t *testing.T) {
+	t.Parallel()
+	for _, state := range []ClaimState{StateReady, StateWorking, StateIdle} {
+		t.Run(string(state), func(t *testing.T) {
+			h := newHarness(t)
+			h.reach(StateReady)
+			if state != StateReady {
+				h.must(StreamTurnStart{Claim: h.token})
+				if state == StateIdle {
+					h.must(StreamTurnEnd{Claim: h.token})
+				}
+			}
+			h.wantState(state)
+
+			draining := true
+			h.m.deps.ProjectReleaseHolds = func() bool { return draining }
+			const id = "outbox:42"
+			h.must(RequestDeliver{Claim: h.token, ID: id, Task: "Continue testing."})
+			clear := ProjectReleaseCleared{Claim: h.token}
+			h.must(clear)
+			h.wantPrompts(0)
+			if pending := h.store.load(h.token).Pending; pending == nil || pending.ID != id {
+				t.Fatalf("while draining, stored pending task = %+v, want %s", pending, id)
+			}
+
+			draining = false
+			h.must(clear)
+			if sent := h.wantPrompts(1)[0]; sent.DeliveryID != id || sent.Message != "Continue testing." {
+				t.Fatalf("after clearing the drain, published %+v, want the held task %s", sent, id)
+			}
+			h.wantState(state)
+			h.must(clear)
+			h.wantPrompts(1)
+		})
+	}
+}
+
+func TestProjectReleaseEndsAndDropsItsLegacyUpdateAskInOneWrite(t *testing.T) {
+	t.Parallel()
+	h := updateHarness(t, PodUpdateContract)
+	h.reach(StateReady)
+	h.openUpdate(testRound, testReasons)
+	h.leftAsk(testRound)
+	before := len(h.store.history())
+
+	h.must(RequestEnd{Claim: h.token, Reason: "the project release ends it", ProjectRelease: true})
+
+	writes := h.store.history()[before:]
+	if len(writes) != 1 || writes[0].State != StateQueued || !writes[0].ProjectReleaseStopped || writes[0].UpdateRound != "" {
+		t.Fatalf("the release's end wrote %+v, want one write of the queued claim, marked by the release, with its round cleared", writes)
+	}
+	if pending := h.store.load(h.token).Pending; pending != nil {
+		t.Fatalf("the release's end left pending task %+v, want the legacy update ask removed", pending)
+	}
+	h.wantPrompts(0)
 }

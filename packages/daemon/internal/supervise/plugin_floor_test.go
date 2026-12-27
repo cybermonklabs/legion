@@ -117,9 +117,9 @@ func TestAMarkedTaskToAnOlderPluginGoesWithTheRelaunchThatMovesIt(t *testing.T) 
 	h.wantCalls("Resume", 1)
 	h.relaunched()
 
-	prompts := h.conn.Prompts()
-	if len(prompts) != before+1 || !strings.HasSuffix(prompts[len(prompts)-1].Message, markedTask) {
-		t.Fatalf("the relaunched session was sent %+v, want one prompt carrying the marked task", prompts[before:])
+	sent := h.tasks.all()
+	if len(sent) != before+1 || sent[len(sent)-1].EventID == "" || !strings.HasSuffix(sent[len(sent)-1].Message, markedTask) {
+		t.Fatalf("the relaunched session was published %+v, want one stored card carrying the marked task", sent[before:])
 	}
 	if c := h.claim(); c.PluginContract != floorContract || c.Pending == nil || c.Pending.MinPluginContract != floorContract {
 		t.Fatalf("after the relaunch the claim is at contract %d holding %+v, want contract %d holding the marked task",

@@ -52,14 +52,51 @@ func TestTurnOutcomeAfterIssueCloseNamesTheRetiredClaim(t *testing.T) {
 	}
 }
 
-type outcomeRetireLog struct {
-	slog.Handler
-	retire func()
+func TestRetiredClaimReplaysACommittedTurnOutcomeToTheOriginalLaunch(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
+	registered := h.registered(boot, "ses_implementer")
+	report := claim.TurnOutcomeRequest{ClaimToken: token, SessionID: "ses_implementer", Secret: registered.Secret,
+		Generation: registered.Generation, Sequence: 1, Outcome: claim.TurnRefused}
+	want := claim.TurnOutcomeResponse{RefusedRun: 1}
+	if got, answer := h.turnOutcome(report); got.Code != http.StatusOK || answer != want {
+		t.Fatalf("the initial report received HTTP %d and %+v, want HTTP 200 and %+v", got.Code, answer, want)
+	}
+	machine, ok := h.supervisor.Machine(token)
+	if !ok {
+		t.Fatal("claim has no machine")
+	}
+	if err := machine.Handle(h.ctx, supervise.RequestIssueClose{Claim: token}); err != nil {
+		t.Fatalf("close claim: %v", err)
+	}
+	bootReport := claim.TurnOutcomeRequest{BootToken: boot, Generation: report.Generation, Sequence: report.Sequence, Outcome: report.Outcome}
+	check := func() {
+		t.Helper()
+		for _, retry := range []claim.TurnOutcomeRequest{report, bootReport} {
+			if got, answer := h.turnOutcome(retry); got.Code != http.StatusOK || answer != want {
+				t.Fatalf("the retired replay received HTTP %d and %+v, want HTTP 200 and %+v", got.Code, answer, want)
+			}
+		}
+	}
+	check()
+	h.supervisor.mu.Lock()
+	delete(h.supervisor.machines, token)
+	h.supervisor.mu.Unlock()
+	check()
+	if receipts := h.stored(token).TurnReceipts; len(receipts) != 1 {
+		t.Fatalf("the replays left %d receipts, want the original receipt", len(receipts))
+	}
 }
 
-func (l outcomeRetireLog) Handle(ctx context.Context, record slog.Record) error {
+type outcomeDispatchLog struct {
+	slog.Handler
+	beforeDecision func()
+}
+
+func (l outcomeDispatchLog) Handle(ctx context.Context, record slog.Record) error {
 	if record.Message == "api: a turn outcome named an HTTP status outside 100 to 599; it is taken as no status" {
-		l.retire()
+		l.beforeDecision()
 	}
 	return l.Handler.Handle(ctx, record)
 }
@@ -80,9 +117,9 @@ func TestTurnOutcomeRetiredAfterAuthenticationNamesTheRetiredClaim(t *testing.T)
 				t.Fatal("claim has no machine")
 			}
 			retired := false
-			log := slog.New(outcomeRetireLog{
+			log := slog.New(outcomeDispatchLog{
 				Handler: slog.NewTextHandler(io.Discard, nil),
-				retire: func() {
+				beforeDecision: func() {
 					if err := machine.Handle(h.ctx, supervise.RequestIssueClose{Claim: token}); err != nil {
 						t.Fatalf("retire claim: %v", err)
 					}
@@ -107,6 +144,40 @@ func TestTurnOutcomeRetiredAfterAuthenticationNamesTheRetiredClaim(t *testing.T)
 				t.Fatalf("retired claim recorded outcomes: %+v", got)
 			}
 		})
+	}
+}
+
+func TestSecretTurnOutcomeCannotAuthenticateBeforeItsGenerationStarts(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	token, boot := h.launch("LEGION-209", claim.RoleImplementer)
+	const session = "ses_implementer"
+	old := h.registered(boot, session)
+	advanced := false
+	log := slog.New(outcomeDispatchLog{
+		Handler: slog.NewTextHandler(io.Discard, nil),
+		beforeDecision: func() {
+			current := h.registered(h.relaunch(token), session)
+			if current.Generation != old.Generation+1 {
+				t.Fatalf("relaunch registered generation %d, want %d", current.Generation, old.Generation+1)
+			}
+			advanced = true
+		},
+	})
+	h.serveWith(Options{Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, Log: log})
+	response, _ := h.turnOutcome(claim.TurnOutcomeRequest{
+		ClaimToken: token, SessionID: session, Secret: old.Secret,
+		Generation: old.Generation + 1, Sequence: 1, Outcome: claim.TurnRefused, HTTPStatus: 1400,
+	})
+	if response.Code != claim.StaleGeneration.Status {
+		t.Fatalf("the old secret reported for the next generation: HTTP %d %s; advanced during dispatch: %t; want HTTP %d",
+			response.Code, response.Body, advanced, claim.StaleGeneration.Status)
+	}
+	if advanced {
+		t.Fatal("the report reached dispatch before being refused for its generation")
+	}
+	if stored := h.stored(token); len(stored.TurnOutcomes) != 0 || len(stored.TurnReceipts) != 0 {
+		t.Fatalf("the stale request recorded history: outcomes %+v, receipts %+v", stored.TurnOutcomes, stored.TurnReceipts)
 	}
 }
 

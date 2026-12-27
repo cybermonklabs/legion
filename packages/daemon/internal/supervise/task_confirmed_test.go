@@ -1,6 +1,10 @@
 package supervise
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+)
 
 func TestATurnThatTakesItsTaskTellsTheWorkflow(t *testing.T) {
 	t.Parallel()
@@ -16,6 +20,10 @@ func TestATurnThatTakesItsTaskTellsTheWorkflow(t *testing.T) {
 	}
 
 	h.must(StreamTurnStart{Claim: testToken})
+	if len(confirmed) != 0 {
+		t.Fatalf("told of %d claims at a turn's start with no card taken, want none: a turn is no take", len(confirmed))
+	}
+	h.take()
 	h.wantState(StateWorking)
 	if len(confirmed) != 1 || confirmed[0].Token != testToken {
 		t.Fatalf("told of %+v, want the one claim whose task was taken", confirmed)
@@ -28,5 +36,41 @@ func TestATurnThatTakesItsTaskTellsTheWorkflow(t *testing.T) {
 	h.wantState(StateIdle)
 	if len(confirmed) != 1 {
 		t.Fatalf("told of %d claims, want the one confirmation", len(confirmed))
+	}
+}
+
+func TestATaskItsCardConfirmedIsNeverPublishedAgain(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		inTurn bool
+	}{
+		{"a card taken by the turn it starts", false},
+		{"a card taken inside a turn that named no task", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.reach(StateReady)
+			h.must(RequestDeliver{Claim: testToken, ID: "row-1", Task: "read the answer"})
+			h.wantPrompts(1)
+			if tc.inTurn {
+				h.must(StreamTurnStart{Claim: testToken})
+			}
+			h.take()
+			if p := h.pending(); p.ConfirmedAt.IsZero() {
+				t.Fatalf("pending %+v after its card was taken, want it confirmed", p)
+			}
+
+			h.observe(runtime.Alive)
+			h.must(StreamHello{Claim: h.token, Generation: h.generation()})
+			h.observe(runtime.Alive)
+			h.wantPrompts(1)
+
+			h.must(StreamTurnEnd{Claim: testToken})
+			h.observe(runtime.Alive)
+			h.must(StreamHello{Claim: h.token, Generation: h.generation()})
+			h.wantPrompts(1)
+		})
 	}
 }

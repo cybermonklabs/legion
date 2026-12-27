@@ -8,7 +8,6 @@ import (
 	"flag"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -293,9 +292,8 @@ func (s *sessionsLive) newRun(t *testing.T, name, arm string, gates config.Desig
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
 	notices := newNoticeListener()
-	envoy := httptest.NewServer(notices)
-	t.Cleanup(envoy.Close)
-	cfg.EnvoyURL = envoy.URL
+	envoy := paneEnvoyOn(t, s.listener, s.natsURL, notices)
+	cfg.EnvoyURL = envoy.url
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatal(err)
@@ -311,7 +309,7 @@ func (s *sessionsLive) newRun(t *testing.T, name, arm string, gates config.Desig
 	r := &sessionsRun{
 		liveAgentProof: liveAgentProof{
 			liveProof: liveProof{t: t, cfg: cfg, notices: notices, st: st, records: record.NewStore(), project: project},
-			legion:    s.legion, omp: s.omp,
+			legion:    s.legion, omp: s.omp, envoy: envoy,
 		},
 		s: s, name: name, arm: arm, repo: "acme/" + strings.ToLower(cfg.Project), launchable: map[claim.Token]bool{},
 	}

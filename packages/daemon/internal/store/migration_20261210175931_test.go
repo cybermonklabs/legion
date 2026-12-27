@@ -31,6 +31,10 @@ func TestTheClaimPodSessionRegisteredWayBackLeavesTheStoreAsBeforeTheMigration(t
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values ($1, 'legion', 'LEGION-208', 'LEGION-208', 'implementer', 1, 'ses_i', '', $2, 0, 0, 0, 0)
 		on conflict (token) do update set state = excluded.state`
+	const releaseBeforesUpdate = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+		launch_failures, uncertain_streak)
+		values ($1, 'legion', 'LEGION-208', 'LEGION-208', 'implementer', 1, 'ses_i', '', $2, 0, 0)
+		on conflict (token) do update set state = excluded.state`
 	if _, err := store.Pool().Exec(ctx, releaseBeforesClaim, existingToken, "ready"); err != nil {
 		t.Fatalf("insert pre-migration claim: %v", err)
 	}
@@ -69,7 +73,7 @@ func TestTheClaimPodSessionRegisteredWayBackLeavesTheStoreAsBeforeTheMigration(t
 	}) {
 		t.Fatalf("claims after PutClaim = %v, want recorded marker beside pre-migration NULL", got)
 	}
-	if _, err := store.Pool().Exec(ctx, releaseBeforesClaim, writtenToken, "idle"); err != nil {
+	if _, err := store.Pool().Exec(ctx, releaseBeforesUpdate, writtenToken, "idle"); err != nil {
 		t.Fatalf("older release updates claim: %v", err)
 	}
 	if got := rowsAsText(t, store, markerQuery); !reflect.DeepEqual(got, []string{

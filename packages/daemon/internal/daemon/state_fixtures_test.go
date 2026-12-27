@@ -224,7 +224,7 @@ func armedStateFixtureMachines(t *testing.T, cfg config.Config, clock *heldClock
 	t.Helper()
 	deps := supervise.Deps{
 		Clock: clock, Runtime: fake.NewRuntime(), PluginContract: api.DaemonAPIVersion(),
-		Limits: supervise.Limits{LaunchFailures: cfg.LaunchFailureLimit, PromptFailures: cfg.PromptFailureLimit, PromptRetires: cfg.PromptRetireLimit},
+		Limits: supervise.Limits{LaunchFailures: cfg.LaunchFailureLimit},
 		Timeouts: supervise.Timeouts{Boot: cfg.WorkerBootTimeout, RegistrationIntervals: cfg.WorkerBootRegistrationDeadlineIntervals,
 			RPC: cfg.WorkerRPCTimeout, Probe: cfg.ProbeInterval, Stop: cfg.WorkerStopTimeout, LaunchBackoff: time.Millisecond},
 	}

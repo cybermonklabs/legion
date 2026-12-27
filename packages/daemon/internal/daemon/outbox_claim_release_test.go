@@ -263,8 +263,8 @@ func parkedIssue() record.Issue {
 func seedSessionClaim(t *testing.T, pool *store.Pool, token, project, tree, issue, session string) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation,
-		session, session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, $2, $3, $4, 'architect', 1, $5, '', 'working', 0, 0, 0, 0)`,
+		session, session_file, state, launch_failures, uncertain_streak)
+		values ($1, $2, $3, $4, 'architect', 1, $5, '', 'working', 0, 0)`,
 		token, project, tree, issue, session); err != nil {
 		t.Fatalf("record the claim of %s in %s: %v", session, tree, err)
 	}
@@ -279,8 +279,8 @@ func seedControllerClaim(t *testing.T, pool *store.Pool, project, session string
 	}
 	controller := string(claim.ControllerToken(token))
 	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation,
-		session, session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, $2, '', '', 'controller', 1, $3, '', 'working', 0, 0, 0, 0)`,
+		session, session_file, state, launch_failures, uncertain_streak)
+		values ($1, $2, '', '', 'controller', 1, $3, '', 'working', 0, 0)`,
 		controller, project, session); err != nil {
 		t.Fatalf("record the controller claim of %s in %s: %v", session, project, err)
 	}

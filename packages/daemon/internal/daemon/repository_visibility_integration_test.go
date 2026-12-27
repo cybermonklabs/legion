@@ -41,7 +41,7 @@ type visibilitySupervisor struct {
 func newVisibilitySupervisor(t *testing.T) visibilitySupervisor {
 	t.Helper()
 	deps := supervise.Deps{Clock: supervise.RealClock{}, Runtime: fake.NewRuntime(),
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Limits:         supervise.Limits{LaunchFailures: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion()}
 	s := visibilitySupervisor{machines: map[claim.Token]*supervise.Machine{}}

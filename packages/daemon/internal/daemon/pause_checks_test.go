@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -57,8 +54,9 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		BackgroundWork: claim.BackgroundWork{Running: true, Kinds: []string{"async-job"}}}); err != nil || !known {
 		t.Fatalf("record A's report of background work = %v, %v", known, err)
 	}
-	controllerShim := r.controllerUp()
+	r.controllerUp()
 
+	r.envoy.takeTasks(D, "ses-"+string(D))
 	dShim := r.dialShim(pauseRigBootToken(D))
 	const resume = "Resume the existing phase work.\n\n" +
 		"If this repository skips CI on drafts, open the pull request as a draft with the first push. " +
@@ -69,7 +67,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		"In the pull request body's `Chain` line, record the base branch and starting commit. " +
 		"After the prerequisite merges, retarget to the default branch if GitHub did not. Retargeting alone starts no merge."
 	guidance := stepGuidanceAfterMarker(t, claim.RoleImplementer, phase.Implementing, 6)
-	dPrompt := r.startTurn(dShim, resume+guidance)
+	r.startTurn(dShim, D, resume+guidance)
 	r.awaitState(D, supervise.StateWorking, "D's turn has started")
 	r.parkRelaunch(E)
 	if started := r.linesOf(turnStartedLine(), A); len(started) != 0 {
@@ -107,8 +105,9 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	r.board.show(Z, "todo")
 	r.applyFact("dispatch", "issue-z", intake.DispatchIssue{Key: Z, Seq: 1, Type: "task", Status: "todo", Title: Z, Rank: "U",
 		HandedOver: true, ResolvedRepo: liveRepo})
+	controllerPublished := len(r.envoy.tasksTo(controller))
 	r.deliver(controller, "Read the state and report.")
-	r.noPrompt(controllerShim, "the controller is sent nothing while an operator's pause holds it")
+	r.noTaskPublished(controller, controllerPublished, "the controller is sent nothing while an operator's pause holds it")
 
 	r.advanceTicked(trace, 10*time.Minute)
 	for _, token := range []claim.Token{A, D} {
@@ -120,22 +119,24 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		}
 	}
 
+	r.handle(A, workedAnswered(A, r.claim(A).Generation))
 	r.handle(A, supervise.StreamTurnEnd{Claim: A})
-	if a := r.claim(A); a.State != supervise.StateIdle || a.Pending == nil || a.Pending.ID != planning.ID {
-		t.Fatalf("A after its turn's end = %s holding %+v, want idle holding %s until its result comes",
-			a.State, a.Pending, planning.ID)
+	if a := r.claim(A); a.State != supervise.StateIdle || a.Pending != nil {
+		t.Fatalf("A after its turn's end = %s holding %+v, want idle holding nothing: its turn's end retires its task",
+			a.State, a.Pending)
 	}
-	r.handle(A, supervise.StreamPromptResult{Claim: A, DeliveryID: planning.ID, AgentInvoked: true})
 	if background := r.count(`select count(*) from claims where token = $1 and activity_background`, string(A)); background != 1 {
 		t.Fatalf("A's claim records no background work, want the report its session made")
 	}
+	failed := workedAnswered(D, r.claim(D).Generation)
+	failed.StopReason = "error"
+	dPublished := len(r.envoy.tasksTo(D))
+	r.handle(D, failed)
 	r.handle(D, supervise.StreamTurnEnd{Claim: D})
-	dDelivery := runtime.SendDelivery(dPrompt.ID)
-	r.handle(D, supervise.StreamPromptResult{Claim: D, DeliveryID: dDelivery, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529})
 
 	r.advanceTicked(trace, 20*time.Minute)
 
-	r.noPrompt(dShim, "D is sent nothing while the project is paused")
+	r.noTaskPublished(D, dPublished, "D is sent nothing while the project is paused")
 
 	if launched := r.rt.launches()[launchesBefore:]; len(launched) != 0 {
 		t.Fatalf("%d launches since the pause (%+v), want none: the pause holds every start", len(launched), launched)
@@ -599,12 +600,12 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 		}
 	}
 
+	r.handle(G, workedAnswered(G, r.claim(G).Generation))
 	r.handle(G, supervise.StreamTurnEnd{Claim: G})
-	if c := r.claim(G); c.State != supervise.StateIdle || c.Pending == nil || c.Pending.ID != "outbox:201" {
-		t.Fatalf("G after its turn's end = %s holding %+v, want idle holding outbox:201 until its result comes",
+	if c := r.claim(G); c.State != supervise.StateIdle || c.Pending != nil {
+		t.Fatalf("G after its turn's end = %s holding %+v, want idle holding nothing: its turn's end retires its task",
 			c.State, c.Pending)
 	}
-	r.handle(G, supervise.StreamPromptResult{Claim: G, DeliveryID: "outbox:201", AgentInvoked: true})
 
 	before := map[claim.Token]int{}
 	for _, token := range []claim.Token{H, S, T, R} {
@@ -686,27 +687,10 @@ func (r *pauseDaemonRig) pullRequest(issue string, number int, head string) {
 	}
 }
 
-func (r *pauseDaemonRig) noPrompt(sh *shim, why string) {
+func (r *pauseDaemonRig) noTaskPublished(token claim.Token, since int, why string) {
 	r.t.Helper()
-	deadline := time.Now().Add(time.Second)
-	for {
-		if err := sh.conn.SetReadDeadline(deadline); err != nil {
-			r.t.Fatalf("set the read deadline: %v", err)
-		}
-		line, err := sh.lines.ReadBytes('\n')
-		if errors.Is(err, os.ErrDeadlineExceeded) {
-			return
-		}
-		if err != nil {
-			r.t.Fatalf("%s: the connection ended before the second was out: %v", why, err)
-		}
-		frame, err := shimwire.Decode(line)
-		if err != nil {
-			r.t.Fatalf("decode %q: %v", line, err)
-		}
-		if prompt, ok := frame.(shimwire.Prompt); ok {
-			r.t.Fatalf("%s: the daemon prompted %q", why, prompt.Message)
-		}
+	if testwait.Holds(time.Second, 50*time.Millisecond, func() bool { return len(r.envoy.tasksTo(token)) > since }) {
+		r.t.Fatalf("%s: the daemon published %+v", why, r.envoy.tasksTo(token)[since:])
 	}
 }
 

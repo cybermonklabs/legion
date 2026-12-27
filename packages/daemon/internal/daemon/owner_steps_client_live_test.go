@@ -463,11 +463,11 @@ func (l *ownerStepsClientLive) hostChecks(host, issue string) {
 			}
 		}
 		tester = l.worker(claim.RoleTester)
-		prompt := tester.take()
+		task := tester.take()
 		for _, want := range []string{report, fmt.Sprintf("implement version %d", record.Version),
 			string(claim.RoleImplementer), implementer.session, "Handoff commit: " + head} {
-			if !strings.Contains(prompt.Message, want) {
-				t.Fatalf("the task %s's tester was given is\n%s\nwant it to carry %q", issue, prompt.Message, want)
+			if !strings.Contains(task.Message, want) {
+				t.Fatalf("the task %s's tester was given is\n%s\nwant it to carry %q", issue, task.Message, want)
 			}
 		}
 		l.note("the %s tool's one handoff_complete carrying its report %s: the daemon wrote %s's implement record %s version %d under the implementer's session %s with that report byte for byte, `dispatch handoff-read` prints it to the person, and the tester's task carries it with its author, version and head %s",

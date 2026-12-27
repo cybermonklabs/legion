@@ -57,6 +57,7 @@ type replayBoot struct {
 	built   *built
 	d       *daemon
 	gh      *replayGitHub
+	tasks   *noticeListener
 	project string
 	mu      sync.Mutex
 	rows    []*replayRow
@@ -84,6 +85,7 @@ func newReplayBoot(t *testing.T) *replayBoot {
 		t.Cleanup(server.Close)
 		return server.URL
 	})
+	b.tasks = taskListenerFor(t, &b.cfg)
 	b.cfg.PostgresDSN = pool.Config().ConnString()
 	b.cfg.AdmissionCap = 200
 	project, err := claim.ProjectToken(b.cfg.Project)
@@ -1403,21 +1405,40 @@ func (a *streamAgent) serve() {
 				return
 			}
 			a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
-		case shimwire.Prompt:
-			if !(supervise.Delivery{ID: f.DeliveryID}).Relaunch() {
-				a.mu.Lock()
-				a.tasks = append(a.tasks, f.Message)
-				a.mu.Unlock()
-			}
-			a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
-			a.send(shimwire.AgentStart{})
-			a.send(shimwire.AgentEnd{})
-			a.send(shimwire.PromptResult{ID: f.ID, AgentInvoked: true})
 		case shimwire.Shutdown:
 			_ = a.conn.Close()
 			return
 		}
 	}
+}
+
+// takeFrom runs each task the daemon publishes to this agent's session as a turn: it takes the
+// card, starts the turn, answers it and ends it. The daemon sends no prompt over the worker stream
+// on this branch, so this is how a task reaches the agent.
+func (a *streamAgent) takeFrom(ctx context.Context, queue <-chan rigTask) {
+	go func() {
+		for {
+			var task rigTask
+			select {
+			case <-ctx.Done():
+				return
+			case next, ok := <-queue:
+				if !ok {
+					return
+				}
+				task = next
+			}
+			if !(supervise.Delivery{ID: task.DeliveryID}).Relaunch() {
+				a.mu.Lock()
+				a.tasks = append(a.tasks, task.Message)
+				a.mu.Unlock()
+			}
+			a.send(envoyCard(task.EventID))
+			a.send(shimwire.AgentStart{})
+			a.send(workedAnswer())
+			a.send(shimwire.AgentEnd{})
+		}
+	}()
 }
 
 func (a *streamAgent) send(frame shimwire.Frame) {
@@ -1466,13 +1487,15 @@ func (r *replayRow) connectImplementer() {
 	if err := json.Unmarshal(body, &registered); err != nil {
 		t.Fatalf("decode %s's registration: %v", r.key, err)
 	}
+	agent.takeFrom(t.Context(), r.b.tasks.takeTasks(r.implementer, session))
 	if status, body := r.b.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{ClaimToken: r.implementer, SessionID: session,
 		Secret: registered.Secret, Generation: registered.Generation}, false); status != http.StatusNoContent {
 		t.Fatalf("ready %s's implementer = %d %s", r.key, status, body)
 	}
 	r.agent = &replayAgent{streamAgent: agent, session: session, secret: registered.Secret}
-	testwait.WithinPolling(t, bootedReplayWait, 20*time.Millisecond, r.key+"'s implementer to hold its implementing task", func() bool {
-		return len(agent.told()) > 0
+	testwait.WithinPolling(t, bootedReplayWait, 20*time.Millisecond, r.key+"'s implementer to finish the turn that took its implementing task", func() bool {
+		held := r.b.d.claim(r.implementer)
+		return len(agent.told()) > 0 && claimHeldIn(held, supervise.StateIdle, nil) && held.Pending == nil
 	})
 }
 

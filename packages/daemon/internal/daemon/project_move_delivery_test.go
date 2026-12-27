@@ -112,8 +112,6 @@ func (m *projectMove) checkDelivery(t *testing.T, rd *moveRelease) {
 	r := m.rig
 	token := r.roleToken(m.clean, claim.RoleArchitect)
 	m.awaitMovedRole(t, token)
-	m.deliveryReady.Store(&token)
-	defer m.deliveryReady.Store(nil)
 	role := string(claim.RoleArchitect)
 	moveEventually(t, "the delivery reaching "+m.clean.name+"'s architect", func() bool {
 		m.makeMoveDeliveryDue(t, record.OutboxKindNotice, "reason", moveDeliveryText)
@@ -137,8 +135,6 @@ func (m *projectMove) checkRoleMessage(t *testing.T, rd *moveRelease) {
 	role := string(m.clean.role)
 	token := r.token(m.clean)
 	m.awaitMovedRole(t, token)
-	m.deliveryReady.Store(&token)
-	defer m.deliveryReady.Store(nil)
 	moveEventually(t, "the role message's row leaving the outbox", func() bool {
 		m.makeMoveDeliveryDue(t, record.OutboxKindRoleMessage, "body", moveRoleMessageBody)
 		return len(r.outboxRowsOf(m.clean.key, record.OutboxKindRoleMessage)) == 0

@@ -132,7 +132,7 @@ func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, to
 			m.subject, m.role, launch.turn.UTC().Format(time.RFC3339)))
 	}
 	if launch.bootStart {
-		return nil, bootStartWait(m.subject, launch.view, launch.bootUntil)
+		return nil, bootStartWait(m.subject, launch.view)
 	}
 	keeps, err := r.publishKept(ctx, row, notify.RoleTopicPrefix+string(token), m.message, m.message, record.OutboxPublishKey(row.ID, row.CreatedAt), m.role)
 	switch {

@@ -49,7 +49,7 @@ func tmuxClaim(token claim.Token) supervise.Claim {
 			Tmux:        &runtime.TmuxLocator{Window: "@3", Pane: "%41"},
 		},
 		State:             supervise.StateIdle,
-		Budgets:           supervise.Budgets{LaunchFailures: 1, Deaths: 2, PromptFailures: 2, PromptRetires: 1},
+		Budgets:           supervise.Budgets{LaunchFailures: 1, Deaths: 2},
 		BootTokenHash:     supervise.HashBootToken("boot-" + string(token)),
 		CapabilityHash:    []byte{0xca, 0xfe, 0x01},
 		UncertainStreak:   3,
@@ -146,7 +146,8 @@ func TestAClaimRoundTripsWithItsLocatorAndDelivery(t *testing.T) {
 		QueuedAt:    at(1),
 		DeliveredAt: at(2),
 		Interrupted: true,
-		MarkedBy:    "delivery-0",
+		EventID:     "0123456789abcdef0123456789abcdef",
+		Replaces:    "delivery-0",
 	}
 
 	if _, err := store.PutClaim(ctx, want); err != nil {
@@ -265,7 +266,7 @@ func TestADeliverysFailedSendsRoundTripAndItsConfirmationClearsThem(t *testing.T
 	}
 
 	confirmed := failing
-	confirmed.DeliveredAt, confirmed.MarkedBy, confirmed.ConfirmedAt = at(6), failing.ID, at(7)
+	confirmed.DeliveredAt, confirmed.EventID, confirmed.ConfirmedAt = at(6), "0123456789abcdef0123456789abcdef", at(7)
 	confirmed.SendFailures, confirmed.LastSendFailureAt, confirmed.LastSendError = 0, time.Time{}, ""
 	if err := store.PutDelivery(ctx, c.Token, confirmed); err != nil {
 		t.Fatalf("put the confirmed delivery: %v", err)
@@ -301,92 +302,6 @@ func TestADeliverysSendErrorWithANULRoundTripsWithAReplacementCharacter(t *testi
 	if got == nil || got.LastSendError != stored {
 		t.Fatalf("delivery read back = %+v, want the send error whole with U+FFFD in place of the NUL", got)
 	}
-}
-
-func TestADeliverysAnsweredFailuresRoundTripAndItsNoticeIsMarkedOnce(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := migratedStore(t)
-	c := tmuxClaim("legion-LEGION-209-implementer")
-	if _, err := store.PutClaim(ctx, c); err != nil {
-		t.Fatalf("put claim: %v", err)
-	}
-	answered := func() (int, bool) {
-		t.Helper()
-		got := onlyClaim(t, store).Pending
-		if got == nil {
-			t.Fatal("the claim holds no pending delivery")
-		}
-		return got.AnsweredFailures, got.AnsweredTold
-	}
-	told := 0
-	tell := func(context.Context) error { told++; return nil }
-	sends := []supervise.IssuedSend{{Request: "delivery-1.send-1", Generation: 4, Answered: true}, {Request: "delivery-1.send-2", Generation: 4}}
-	d := supervise.Delivery{ID: "delivery-1", Task: "implement the plan", Phase: phase.Implementing, Generation: 4, QueuedAt: at(1),
-		AnsweredFailures: 2, IssuedSends: sends}
-	if err := store.PutDelivery(ctx, c.Token, d); err != nil {
-		t.Fatalf("put the delivery: %v", err)
-	}
-	if failures, marked := answered(); failures != 2 || marked {
-		t.Fatalf("the delivery reads %d answered failures, told %t; want 2, not told", failures, marked)
-	}
-	wantSends := func(want []supervise.IssuedSend) {
-		t.Helper()
-		if got := onlyClaim(t, store).Pending.IssuedSends; !reflect.DeepEqual(got, want) {
-			t.Fatalf("the delivery reads its issued sends as %+v, want %+v", got, want)
-		}
-	}
-	wantSends(sends)
-
-	d.AnsweredFailures = 3
-	d.IssuedSends = append(slices.Clone(sends), supervise.IssuedSend{Request: "delivery-1.send-3", Generation: 5})
-	refused := errors.New("the notice's row was refused")
-	if marked, err := store.TellAnsweredFailures(ctx, c.Token, d, func(context.Context) error { return refused }); !errors.Is(err, refused) || marked {
-		t.Fatalf("a tell whose row was refused = %t, %v; want the refusal and no mark", marked, err)
-	}
-	if failures, marked := answered(); failures != 2 || marked {
-		t.Fatalf("after the refused tell the delivery reads %d answered failures, told %t; want the row as it stood", failures, marked)
-	}
-	wantSends(sends)
-	if marked, err := store.TellAnsweredFailures(ctx, c.Token, d, tell); err != nil || !marked || told != 1 {
-		t.Fatalf("the tell = %t, %v with %d notices told; want the mark set and one notice", marked, err, told)
-	}
-	if marked, err := store.TellAnsweredFailures(ctx, c.Token, d, tell); err != nil || marked || told != 1 {
-		t.Fatalf("a second tell of the delivery = %t, %v with %d notices told; want no mark and no second notice", marked, err, told)
-	}
-	if failures, marked := answered(); failures != 3 || !marked {
-		t.Fatalf("after the tell the delivery reads %d answered failures, told %t; want 3, told", failures, marked)
-	}
-	wantSends(d.IssuedSends)
-
-	d.AnsweredFailures = 4
-	if err := store.PutDelivery(ctx, c.Token, d); err != nil {
-		t.Fatalf("put the delivery over its mark: %v", err)
-	}
-	if failures, marked := answered(); failures != 4 || !marked {
-		t.Fatalf("a write of the delivery that does not know of its mark reads %d answered failures, told %t; want 4, still told", failures, marked)
-	}
-	wantSends(d.IssuedSends)
-
-	if _, err := store.Pool().Exec(ctx, `update pending_task_deliveries set delivery_id = 'delivery-2' where claim_token = $1`, string(c.Token)); err != nil {
-		t.Fatal(err)
-	}
-	if failures, marked := answered(); failures != 0 || marked {
-		t.Fatalf("a delivery an older daemon put in the row reads %d answered failures, told %t, of another delivery; want none", failures, marked)
-	}
-	wantSends(nil)
-	if _, err := store.TellAnsweredFailures(ctx, c.Token, d, tell); !errors.Is(err, supervise.ErrOtherDelivery) || told != 1 {
-		t.Fatalf("a tell of a delivery the row no longer holds = %v with %d notices told, want ErrOtherDelivery and none", err, told)
-	}
-
-	next := supervise.Delivery{ID: "delivery-3", Task: "the next task", Phase: phase.Implementing, Generation: 5, QueuedAt: at(2)}
-	if err := store.PutDelivery(ctx, c.Token, next); err != nil {
-		t.Fatalf("put the next delivery: %v", err)
-	}
-	if failures, marked := answered(); failures != 0 || marked {
-		t.Fatalf("the delivery that replaces the task reads %d answered failures, told %t; want it to start at none", failures, marked)
-	}
-	wantSends(nil)
 }
 
 func TestARePutDeliveryCarriesItsInterruption(t *testing.T) {
@@ -532,44 +447,6 @@ func TestARePutDeliveryKeepsThePhaseItWasQueuedFor(t *testing.T) {
 	}
 	if read.Pending.ID != queued.ID || read.Pending.Phase != phase.Implementing {
 		t.Fatalf("delivery read back = %+v, want %s queued for %s", read.Pending, queued.ID, phase.Implementing)
-	}
-}
-
-func TestADeliveryKeepsWhatItKnewOfTheShimsRecordOfItsID(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := migratedStore(t)
-	c := tmuxClaim("legion-LEGION-213-reviewer")
-	if _, err := store.PutClaim(ctx, c); err != nil {
-		t.Fatalf("put claim: %v", err)
-	}
-	d := supervise.Delivery{ID: "outbox:43", Task: "Review it.", Phase: phase.Reviewing, QueuedAt: at(1), Prompted: true}
-	for _, record := range []supervise.ShimRecord{
-		{Generation: 3, News: []byte(`{"task":"Review it."}`), Known: true},
-		{Generation: 3},
-		{},
-	} {
-		d.ShimRecord = record
-		if err := store.PutDelivery(ctx, c.Token, d); err != nil {
-			t.Fatalf("put the delivery recording %+v: %v", record, err)
-		}
-		if read := onlyClaim(t, store).Pending; read == nil || read.ID != d.ID || !reflect.DeepEqual(read.ShimRecord, record) {
-			t.Fatalf("delivery read back = %+v, want %s recording %+v", read, d.ID, record)
-		}
-	}
-
-	d.ShimRecord = supervise.ShimRecord{Generation: 3, News: []byte(`{"task":"Review it."}`), Known: true}
-	if err := store.PutDelivery(ctx, c.Token, d); err != nil {
-		t.Fatalf("put the delivery: %v", err)
-	}
-	if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update pending_task_deliveries set delivery_id = 'outbox:44' where claim_token = $1`, string(c.Token))
-		return err
-	}); err != nil {
-		t.Fatalf("write another delivery over the row as an older daemon does: %v", err)
-	}
-	if read := onlyClaim(t, store).Pending; read == nil || read.ID != "outbox:44" || !reflect.DeepEqual(read.ShimRecord, supervise.ShimRecord{}) {
-		t.Fatalf("delivery read back = %+v, want outbox:44 recording no shim record", read)
 	}
 }
 
@@ -2511,4 +2388,64 @@ func TestAClaimsStartIsStampedWhenItBegins(t *testing.T) {
 		t.Errorf("a claim starting since %v with an older start row at %v reads its task at %v, its start at %v and its role's start at %v and is dated %v, want none, its start's, the start row's and the start row's",
 			start, earlier, read.QueuedAt, read.StartingSince, read.StartQueuedAt, at)
 	}
+}
+
+func TestADeliveryKeepsTheEventIDOfItsPublicationAndTheTaskItReplaces(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	t.Run("as written", func(t *testing.T) {
+		t.Parallel()
+		store := migratedStore(t)
+		c := tmuxClaim("legion-LEGION-213-reviewer")
+		if _, err := store.PutClaim(ctx, c); err != nil {
+			t.Fatalf("put claim: %v", err)
+		}
+		const current = `{"task": "Latest."}`
+		d := supervise.Delivery{ID: "outbox:43", Task: "Review it.", Phase: phase.Reviewing, QueuedAt: at(1), Prompted: true, Carried: []byte(current)}
+		for _, written := range []struct {
+			eventID, replaces, key          string
+			generation                      uint64
+			hash, earlier, earlierKey, news string
+		}{
+			{"0123456789abcdef0123456789abcdef", "outbox:42", "outbox:43.00112233445566778899aabbccddeeff", 7, "a1b2c3d4e5f60718", "99887766554433221100ffeeddccbbaa",
+				"outbox:43.8899aabbccddeeff0011223344556677", `{"task": "Earlier."}`},
+			{"fedcba9876543210fedcba9876543210", "", "", 3, "0f1e2d3c4b5a6978", "", "", ""},
+			{"", "", "outbox:43.ffeeddccbbaa99887766554433221100", 0, "", "", "", ""},
+			{"", "", "", 0, "", "", "", ""},
+		} {
+			d.EventID, d.Replaces, d.PublishKey = written.eventID, written.replaces, written.key
+			d.PublishedGeneration = written.generation
+			d.PublishedHash, d.EarlierEventID, d.EarlierPublishKey = written.hash, written.earlier, written.earlierKey
+			d.EarlierCarried = []byte(written.news)
+			if err := store.PutDelivery(ctx, c.Token, d); err != nil {
+				t.Fatalf("put the delivery with the event id %q replacing %q under %q: %v", written.eventID, written.replaces, written.key, err)
+			}
+			if read := onlyClaim(t, store).Pending; read == nil || read.ID != d.ID || read.EventID != written.eventID ||
+				read.Replaces != written.replaces || read.PublishKey != written.key ||
+				read.PublishedGeneration != written.generation || read.PublishedHash != written.hash || read.EarlierEventID != written.earlier ||
+				read.EarlierPublishKey != written.earlierKey || string(read.EarlierCarried) != written.news || string(read.Carried) != current {
+				t.Fatalf("delivery read back = %+v, want %s with event id %q, replacing %q under %q, earlier event %q under %q with news %q, and current news %q",
+					read, d.ID, written.eventID, written.replaces, written.key, written.earlier, written.earlierKey, written.news, current)
+			}
+		}
+	})
+	t.Run("a row the release before wrote", func(t *testing.T) {
+		t.Parallel()
+		store := emptyStore(t)
+		migrateThrough(t, store, deliveryEnvoyEventVersion-1)
+		const token = "legion-legion-legion-213-reviewer"
+		execAll(t, store, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+			launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			values ('`+token+`', 'legion', 'LEGION-213', 'LEGION-213', 'reviewer', 1, 'ses_r', '/session.jsonl', 'working', 0, 0, 0, 0)`,
+			`insert into pending_task_deliveries (claim_token, delivery_id, task, phase, generation, queued_at, delivered_at, marked_by, prompted, shim_record)
+			values ('`+token+`', 'outbox:43', 'Review it.', 'reviewing', 1, now(), now(), 'outbox:43', true,
+			'{"delivery":"outbox:43","generation":1,"known":true}')`)
+		if _, err := store.Migrate(ctx); err != nil {
+			t.Fatalf("migrate the store the release before wrote: %v", err)
+		}
+		if read := onlyClaim(t, store).Pending; read == nil || read.ID != "outbox:43" || read.EventID != "" || read.Replaces != "" || read.PublishKey != "" || read.PublishedGeneration != 0 ||
+			read.PublishedHash != "" || read.EarlierEventID != "" || read.EarlierPublishKey != "" || read.EarlierCarried != nil {
+			t.Fatalf("delivery read back = %+v, want outbox:43 with no event id, no key of its own and replacing nothing", read)
+		}
+	})
 }

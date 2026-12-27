@@ -98,6 +98,7 @@ func (r *recordFirst) reachEnrolled(state ClaimState) {
 		case StateWorking:
 			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 			h.must(StreamTurnStart{Claim: h.token})
+			h.take()
 		case StateIdle:
 			h.must(StreamTurnEnd{Claim: h.token})
 		}
@@ -193,16 +194,6 @@ func daemonDecisions() []daemonDecision {
 				return r.handle(RuntimeObservation{Observation: runtime.Observation{Locator: r.locator(), Kind: runtime.Gone, At: r.clock.Now()}})
 			},
 			to: StateFailed, first: died, acts: stoppedAndToldAfter,
-		},
-		{
-			name: "a failure at the last prompt retirement", claim: withBudgets(Budgets{PromptFailures: 2, PromptRetires: 1}),
-			before: func(r *recordFirst) {
-				r.reachEnrolled(StateReady)
-				r.must(RequestDeliver{Claim: r.token, Task: "implement the plan"})
-			},
-			record: writesState(StateFailed),
-			decide: func(r *recordFirst) error { return r.fireNow(TimerTurn) },
-			to:     StateFailed, acts: stoppedAfter,
 		},
 		{
 			name: "a failure at the registration deadline with the launch budget spent", claim: func() Claim {
@@ -301,18 +292,6 @@ func daemonDecisions() []daemonDecision {
 			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error { return r.handle(RequestOperatorClose{Claim: r.token}) },
 			to:     StateQueued, first: releasedFirst, acts: releasedAndToldAfter, refuse: refuseRelease,
-		},
-		{
-			name: "a relaunch: a prompt retirement that is not the last", claim: withBudgets(Budgets{PromptFailures: 2}),
-			before: func(r *recordFirst) {
-				r.reachEnrolled(StateReady)
-				r.must(RequestDeliver{Claim: r.token, Task: "implement the plan"})
-			},
-			record: writesState(StateLaunching),
-			decide: func(r *recordFirst) error { return r.fireNow(TimerTurn) },
-			to:     StateLaunching, first: suspendedFirst, acts: relaunchOwed, landed: stoppedAfter,
-			refuse:         refuseSuspend,
-			runtimeRefused: StateReady,
 		},
 		{
 			name: "a relaunch: a registration deadline whose count does not spend the launch budget", claim: recordsSession,
@@ -491,6 +470,7 @@ func TestASuspendWhoseWriteIsRefusedLeavesTheClaimAsStored(t *testing.T) {
 	h.ready()
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 	h.must(StreamTurnEnd{Claim: h.token})
 	h.wantState(StateIdle)
 	h.reportActivity()

@@ -88,7 +88,7 @@ test("a delivery without an event id still gets an id of its own", async () => {
 })
 
 test("rejects a delivery the bridge refuses, naming its error", async () => {
-  const { socketPath } = await inbox(({ id }) => ({ id, error: "the bridge is stopping" }))
+  const { socketPath } = await inbox(({ id }) => ({ id, ok: false, error: "the bridge is stopping" }))
   await expect(
     createInboxNotifier(socketPath).notification(notification("x", "evt-3")),
   ).rejects.toThrow("the Legion inbox refused delivery evt-3: the bridge is stopping")

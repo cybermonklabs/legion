@@ -19,6 +19,7 @@ func (h *harness) inATurn() time.Time {
 	h.must(RequestDeliver{Claim: h.token, Task: controllerStart})
 	h.advance(time.Second)
 	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 	h.wantState(StateWorking)
 	return h.claim().LastTurnStart
 }
@@ -79,6 +80,7 @@ func TestAControllerTurnOpenPastItsBoundIsEnded(t *testing.T) {
 		h.relaunched()
 		h.advance(time.Second)
 		h.must(StreamTurnStart{Claim: h.token})
+		h.take()
 		start = h.claim().LastTurnStart
 		h.advance(turnBound + time.Minute)
 		resumes, spawns := h.startsSoFar()
@@ -113,6 +115,7 @@ func TestAControllerTurnOpenPastItsBoundIsEnded(t *testing.T) {
 		h.must(StreamTurnEnd{Claim: h.token})
 		h.must(RequestDeliver{Claim: h.token, Task: "the next wake"})
 		h.must(StreamTurnStart{Claim: h.token})
+		h.take()
 		h.advance(turnBound + time.Minute)
 		h.must(TurnPastBound{Claim: h.token, Bound: turnBound, TurnStart: start})
 
@@ -147,9 +150,10 @@ func TestAControllerTurnOpenPastItsBoundIsEnded(t *testing.T) {
 		h.observeDisplaced(runtime.Gone)
 		h.relaunched()
 		h.must(StreamTurnStart{Claim: h.token})
+		h.take()
 		c := h.claim()
 		if c.Pending == nil || !c.EndedWork.Told || c.EndedWork.ToldBy != c.Pending.ID {
-			t.Fatalf("the relaunched controller holds %+v and the record %+v, want the task's confirmed prompt the one that told the record", c.Pending, c.EndedWork)
+			t.Fatalf("the relaunched controller holds %+v and the record %+v, want the task's take the one that told the record", c.Pending, c.EndedWork)
 		}
 		start, ended := c.LastTurnStart, c.LastTurnEnd
 		h.advance(turnBound + time.Minute)

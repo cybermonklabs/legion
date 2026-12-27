@@ -138,8 +138,8 @@ func TestAQueuedAgentOnItsSecondRoleIsStartedAndWatched(t *testing.T) {
 			seededRaisedAt.Add(-time.Hour), false)
 		seedEntry(t, pool, entryIssue, claim.RoleTester, record.RunEntry{Entry: seededEntry, Task: seededEntryTask}, seededRaisedAt)
 		if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, step_at)
-			values ($1, 'legion', $2, $2, 'tester', 1, 'ses', '/sessions/ses.jsonl', $3, 0, 0, 0, 0, $4)`,
+			state, launch_failures, uncertain_streak, step_at)
+			values ($1, 'legion', $2, $2, 'tester', 1, 'ses', '/sessions/ses.jsonl', $3, 0, 0, $4)`,
 			string(keyed), entryIssue, state, seededRaisedAt); err != nil {
 			t.Fatalf("seed the claim on the tester's step: %v", err)
 		}
@@ -245,8 +245,8 @@ func TestEveryClaimSparesTheRoleWhoseStepsWorkerIsExcepted(t *testing.T) {
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			root := stepRoot(t, pool, phase.Testing)
 			if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-				state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-				values ($1, 'legion', $2, $2, 'tester', 1, '', '', 'idle', 0, 0, 0, 0)`, string(keyed), root.Key); err != nil {
+				state, launch_failures, uncertain_streak)
+				values ($1, 'legion', $2, $2, 'tester', 1, '', '', 'idle', 0, 0)`, string(keyed), root.Key); err != nil {
 				t.Fatalf("store the claim %s: %v", keyed, err)
 			}
 			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleTester, Claim: keyed})

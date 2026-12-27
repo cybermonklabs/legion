@@ -30,7 +30,7 @@ func (s pruningStore) PutClaim(ctx context.Context, c supervise.Claim) (bool, er
 	if err != nil {
 		return false, err
 	}
-	s.written(c)
+	supervise.AfterTurnCommit(ctx, func(context.Context) { s.written(c) })
 	return over, nil
 }
 
@@ -48,7 +48,7 @@ func (s pruningStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim
 	if err != nil {
 		return false, err
 	}
-	s.written(c)
+	supervise.AfterTurnCommit(ctx, func(context.Context) { s.written(c) })
 	return over, nil
 }
 
@@ -57,7 +57,7 @@ func (s pruningStore) RetireDelivery(ctx context.Context, c supervise.Claim, del
 	if err != nil {
 		return false, err
 	}
-	s.written(c)
+	supervise.AfterTurnCommit(ctx, func(context.Context) { s.written(c) })
 	return over, nil
 }
 

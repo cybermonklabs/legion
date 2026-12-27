@@ -45,8 +45,8 @@ func seedArchitectClaimForProject(t *testing.T, pool *pgxpool.Pool, project, iss
 	t.Helper()
 	token := awaitingArchitectForProject(t, project, issue)
 	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, $2, $3, $3, 'architect', 1, 'ses_architect', '', $4, 0, 0, 0, 0)`,
+		state, launch_failures, uncertain_streak)
+		values ($1, $2, $3, $3, 'architect', 1, 'ses_architect', '', $4, 0, 0)`,
 		string(token), project, issue, string(state)); err != nil {
 		t.Fatalf("record the architect claim of %s: %v", issue, err)
 	}

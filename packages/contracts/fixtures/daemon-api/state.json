@@ -750,9 +750,7 @@
               "at": "2126-09-22T08:47:03Z",
               "attempts": {
                 "launchFailures": 4,
-                "deaths": 1,
-                "promptFailures": 0,
-                "promptRetires": 0
+                "deaths": 1
               }
             },
             "pendingCause": "died",
@@ -776,9 +774,7 @@
               "at": "2126-09-22T08:47:03Z",
               "attempts": {
                 "launchFailures": 4,
-                "deaths": 1,
-                "promptFailures": 0,
-                "promptRetires": 0
+                "deaths": 1
               }
             },
             "pendingCause": "died",
@@ -1580,9 +1576,7 @@
           "at": "2126-09-22T08:41:17Z",
           "attempts": {
             "launchFailures": 4,
-            "deaths": 1,
-            "promptFailures": 0,
-            "promptRetires": 0
+            "deaths": 1
           }
         }
       },
@@ -1626,9 +1620,7 @@
               "at": "2126-09-22T08:41:17Z",
               "attempts": {
                 "launchFailures": 4,
-                "deaths": 1,
-                "promptFailures": 0,
-                "promptRetires": 0
+                "deaths": 1
               }
             }
           }
@@ -1803,9 +1795,7 @@
               "at": "2126-09-22T08:12:40Z",
               "attempts": {
                 "launchFailures": 4,
-                "deaths": 1,
-                "promptFailures": 0,
-                "promptRetires": 0
+                "deaths": 1
               }
             }
           },
@@ -1827,9 +1817,7 @@
               "at": "2126-09-22T08:12:40Z",
               "attempts": {
                 "launchFailures": 4,
-                "deaths": 1,
-                "promptFailures": 0,
-                "promptRetires": 0
+                "deaths": 1
               }
             }
           }
@@ -2246,8 +2234,6 @@
     "controller_wake_interval_seconds": 1800,
     "worker_boot_registration_deadline_intervals": 2,
     "launch_failure_limit": 4,
-    "prompt_failure_limit": 5,
-    "prompt_retire_limit": 3,
     "worker_wakes_per_minute": 12,
     "worker_wake_burst": 2,
     "envoy_url": "http://[a URL with credentials]",
@@ -2259,10 +2245,6 @@
     "dispatch_token_broker": true,
     "projects": {
       "LEGION": {
-        "slack_channels": [
-          "C0123ABCD",
-          "C0123ABCE"
-        ],
         "memory": {
           "config_files": []
         },
@@ -2278,7 +2260,6 @@
         "deploys": []
       },
       "WIDGETS": {
-        "slack_channels": [],
         "memory": {
           "config_files": []
         },

@@ -72,6 +72,7 @@ func TestPlainCauseADeathForMemoryOrDiskIsToldInTheRolesNextTaskBeforeTheRuntime
 			h.reach(StateReady)
 			h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
 			h.must(StreamTurnStart{Claim: testToken})
+			h.take()
 
 			h.must(RuntimeObservation{Observation: runtime.Observation{
 				Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(), Detail: detail, Cause: tc.cause, OutOfMemory: tc.outOfMemory,
@@ -145,6 +146,7 @@ func TestPGDiskTheNoteOfADiskLimitEvictionNamesWhatTheLimitCounts(t *testing.T) 
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 
 	h.must(RuntimeObservation{Observation: runtime.Observation{
 		Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(), Detail: detail,

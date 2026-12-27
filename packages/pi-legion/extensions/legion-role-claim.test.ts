@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path, { join } from "node:path";
 import { legacyAgentSubject, roleToken } from "@legion/contracts";
 import {
+  DEFAULT_HEARTBEAT_MS,
   HEARTBEAT_RETRY_MAX_MS,
   HEARTBEAT_RETRY_MIN_MS,
 } from "@legion/envoy-client/envoy-settings";
@@ -118,6 +119,10 @@ type Handler = (event: unknown, context: Context) => Promise<unknown>;
 const originalFetch = globalThis.fetch;
 const originalEnvironment = {
   ENVOY_NATS_URL: process.env.ENVOY_NATS_URL,
+  ENVOY_HEARTBEAT_MS: process.env.ENVOY_HEARTBEAT_MS,
+  NATS_AUTH: process.env.NATS_AUTH,
+  AGENT_SECRETS_URL: process.env.AGENT_SECRETS_URL,
+  AGENT_SECRETS_MACHINE_IDENTITY: process.env.AGENT_SECRETS_MACHINE_IDENTITY,
   ENVOY_URL: process.env.ENVOY_URL,
   LEGION_BOOT_TOKEN: process.env.LEGION_BOOT_TOKEN,
   LEGION_DAEMON_URL: process.env.LEGION_DAEMON_URL,
@@ -126,6 +131,7 @@ const originalEnvironment = {
   LEGION_ROLE: process.env.LEGION_ROLE,
   LEGION_TREE: process.env.LEGION_TREE,
   LEGION_STATE_DIR: process.env.LEGION_STATE_DIR,
+  LEGION_STALL_RESUME_MS: process.env.LEGION_STALL_RESUME_MS,
   HOME: process.env.HOME,
   BUN_RUNTIME_TRANSPILER_CACHE_PATH: process.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH,
   DISPATCH_URL: process.env.DISPATCH_URL,
@@ -134,6 +140,11 @@ const originalEnvironment = {
 } as const;
 let dispatchState = "";
 beforeEach(() => {
+  delete process.env.ENVOY_HEARTBEAT_MS;
+  delete process.env.NATS_AUTH;
+  delete process.env.AGENT_SECRETS_URL;
+  delete process.env.AGENT_SECRETS_MACHINE_IDENTITY;
+  delete process.env.LEGION_STALL_RESUME_MS;
   process.env.HOME = "/nonexistent-home-for-legion-tests";
   Object.assign(process.env, bunCacheOff);
   delete process.env.DISPATCH_URL;
@@ -152,7 +163,7 @@ afterEach(() => {
 // If this test fails because it is brittle, delete it.
 test("keeps a Legion role claimant fresh regardless of extension initialization order", async () => {
   const handlers = new Map<string, Handler[]>();
-  const intervals: (() => void)[] = [];
+  const intervals: { readonly callback: () => void; readonly delayMs: number }[] = [];
   const retries: { readonly callback: () => void | Promise<void>; readonly delayMs: number }[] = [];
   const heartbeatOutage = Promise.withResolvers<string>();
   const registrations: { readonly session_id: string; readonly topics: readonly string[] }[] = [];
@@ -251,7 +262,7 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
       ensureOnDisk: async () => undefined,
       getEntries: () => [],
     },
-    setInterval: (callback) => intervals.push(callback),
+    setInterval: (callback, delayMs) => intervals.push({ callback, delayMs }),
     setTimeout: (callback, delayMs) => retries.push({ callback, delayMs }),
     ui: {
       notify: (message) => {
@@ -270,19 +281,15 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
   }
   await sessionStart({}, context);
 
-  expect(registrations).toHaveLength(0);
-  expect(intervals).toHaveLength(3);
   expect(retries.map((retry) => retry.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
   const bootTimers = retries.length;
-
-  const agentStart = handlers.get("agent_start")?.[0];
-  if (agentStart === undefined) throw new Error("Legion's agent_start handler was not registered");
-  await agentStart({}, context);
   await settled("the role claim's refreshed listener registration", roleClaimed.promise);
 
   expect(intervals).toHaveLength(4);
   expect(registrations).toHaveLength(2);
-  intervals[3]?.();
+  const heartbeats = intervals.filter(({ delayMs }) => delayMs === DEFAULT_HEARTBEAT_MS);
+  expect(heartbeats).toHaveLength(1);
+  heartbeats[0]?.callback();
   await settled("the heartbeat's listener registration", heartbeatRegistration.promise);
   expect(registrations).toHaveLength(3);
   expect(registrations[2]).toMatchObject({

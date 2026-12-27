@@ -600,6 +600,7 @@ func TestAPlanRolesNewTypeDecidesItsNextEntrysPhaseTask(t *testing.T) {
 			h.must(RequestDeliver{Claim: h.token, Task: "check the first change", Phase: phase.Step, Generation: 1, Entry: 1})
 			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			h.must(StreamTurnStart{Claim: h.token})
+			h.take()
 			h.must(StreamTurnEnd{Claim: h.token})
 			h.wantState(StateIdle)
 			h.wantCalls("Resume", 0)
@@ -622,73 +623,6 @@ func TestAPlanRolesNewTypeDecidesItsNextEntrysPhaseTask(t *testing.T) {
 			}
 			if prompts := h.wantPrompts(3); !strings.Contains(prompts[2].Message, "check the second change") {
 				t.Fatalf("the critic's next entry sent %q, want its phase task", prompts[2].Message)
-			}
-		})
-	}
-}
-
-func TestARestartTakesTheAgentsOwnTurnForAPlanRolesTaskOnlyWhereAPromptCarriedIt(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name         string
-		typ          plan.Type
-		err          error
-		acknowledged bool
-		start        bool
-		taken        bool
-	}{
-		{name: "the plan's critic of type review", typ: plan.TypeReview},
-		{name: "the plan's critic of type testing", typ: plan.TypeTesting},
-		{name: "the plan unread", typ: plan.TypeTesting, err: errors.New("the store did not answer")},
-		{name: "the plan's critic of type testing, whose task a prompt carried to an acknowledgement", typ: plan.TypeTesting, acknowledged: true, taken: true},
-		{name: "an acknowledged task of a next change, whose prompt carried its start line", typ: plan.TypeTesting, acknowledged: true, start: true, taken: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newBareHarness(t)
-			read := func(_ context.Context, issue string, role claim.Role) (plan.PlanRole, bool, error) {
-				if tc.err != nil {
-					return plan.PlanRole{}, false, tc.err
-				}
-				return plan.PlanRole{Name: "critic", Type: tc.typ}, issue == queuedClaim().Issue && role == "critic", nil
-			}
-			h.deps.RoleCommits = plan.Deployment{Roles: plan.BuiltinRoles()}.CommitsOf(read)
-			restored := queuedClaim()
-			token, err := claim.NewToken("legion", restored.Issue, "critic")
-			if err != nil {
-				t.Fatal(err)
-			}
-			restored.Token, restored.Role, h.token = token, "critic", token
-			restored.State, restored.Generation = StateReady, 3
-			restored.Session, restored.SessionFile = session, sessionFile
-			restored.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "4242:77",
-				Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
-			restored.Pending = &Delivery{ID: "outbox:48", Task: "check the change", Phase: phase.Step, Generation: 1, Entry: 1, QueuedAt: epoch}
-			if tc.acknowledged {
-				restored.Pending.DeliveredAt = epoch
-			}
-			if tc.start {
-				restored.Pending.StartAt = nextChangeAt
-			}
-			if _, err := h.store.PutClaim(h.ctx, restored); err != nil {
-				t.Fatal(err)
-			}
-			if err := h.store.PutDelivery(h.ctx, token, *restored.Pending); err != nil {
-				t.Fatalf("seed the restored delivery: %v", err)
-			}
-			h.conns.Register(token, h.conn)
-			h.conn.SetStreaming(true)
-			h.start(restored)
-
-			h.must(StreamTurnStart{Claim: token})
-
-			h.wantState(StateWorking)
-			h.wantPrompts(0)
-			stored, ok := h.store.delivery(token)
-			if !ok {
-				t.Fatal("the restored delivery is no longer stored")
-			}
-			if taken := !stored.ConfirmedAt.IsZero(); taken != tc.taken {
-				t.Fatalf("the agent's own turn taken for %s's task = %t, want %t", tc.name, taken, tc.taken)
 			}
 		})
 	}

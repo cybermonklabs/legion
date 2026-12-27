@@ -64,16 +64,15 @@ func TestPodUpdateEarlyReleaseAnAnsweredClaimIsHandedNoTaskUntilTheRoundEnds(t *
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
 	rig.signal(claim.RoleImplementer, "a1b2c3d")
-	conn := rig.workers[claim.RoleImplementer]
-	before := len(conn.Prompts())
+	before := len(rig.published(claim.RoleImplementer))
 
 	rig.handle(claim.RoleImplementer, supervise.RequestDeliver{Claim: rig.tokens[claim.RoleImplementer], Task: task})
 	for _, at := range []time.Duration{time.Minute, 10 * time.Minute} {
 		rig.clockAt(podUpdateStart.Add(at))
 		rig.tick()
 		rig.settle(claim.RoleImplementer)
-		if sent := conn.Prompts()[before:]; len(sent) != 0 {
-			t.Fatalf("at %s the answered implementer was sent %+v, want nothing until its round ends", rig.clock.Now(), sent)
+		if sent := rig.published(claim.RoleImplementer)[before:]; len(sent) != 0 {
+			t.Fatalf("at %s the answered implementer was published %+v, want nothing until its round ends", rig.clock.Now(), sent)
 		}
 		if p := rig.claimOf(claim.RoleImplementer).Pending; p == nil || p.Task != task || !p.ConfirmedAt.IsZero() {
 			t.Fatalf("at %s the implementer holds %+v, want the task %q held and unconfirmed", rig.clock.Now(), p, task)
@@ -84,14 +83,13 @@ func TestPodUpdateEarlyReleaseAnAnsweredClaimIsHandedNoTaskUntilTheRoundEnds(t *
 	rig.awaitReplacement(1, "once the tester answered too")
 	rig.awaitSwept(claim.RoleImplementer, "its round to end with the pod", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	rig.settle(claim.RoleImplementer)
-	if sent := conn.Prompts()[before:]; len(sent) != 0 {
-		t.Fatalf("the implementer's process in the replaced pod was sent %+v, want nothing: the replacement holds it until it is displaced", sent)
+	if sent := rig.published(claim.RoleImplementer)[before:]; len(sent) != 0 {
+		t.Fatalf("the implementer was published %+v for its process in the replaced pod, want nothing: the replacement holds it until it is displaced", sent)
 	}
 
 	rig.displacedInto(claim.RoleImplementer, podUpdateReplacementPod)
-	relaunched := rig.workers[claim.RoleImplementer]
-	testwait.Eventually(t, "the held task to reach the relaunched implementer once its round ended", func() bool {
-		for _, sent := range relaunched.Prompts() {
+	testwait.Eventually(t, "the held task to be published to the relaunched implementer once its round ended", func() bool {
+		for _, sent := range rig.published(claim.RoleImplementer)[before:] {
 			if sent.Message == task {
 				return true
 			}

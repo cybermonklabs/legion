@@ -204,6 +204,7 @@ func (a *analysis) funcDecl(fs *fileScan, from token.Pos, d *ast.FuncDecl, nInit
 	}
 	decl.Writes, decl.Through = writtenVars(a.p.Info, d, false)
 	decl.Mutates, decl.Calls = receiverWrites(a.p.Info, d)
+	decl.Items, decl.Escaping = a.subtests(fs, from, d, decl.ID)
 	a.add(decl, h, m)
 	return initID
 }
@@ -236,12 +237,7 @@ func hasOnlyParam(fn *types.Func, typeName string) bool {
 	if sig.Params().Len() != 1 || sig.Results().Len() != 0 || sig.TypeParams().Len() != 0 {
 		return false
 	}
-	ptr, ok := types.Unalias(sig.Params().At(0).Type()).(*types.Pointer)
-	if !ok {
-		return false
-	}
-	named, ok := types.Unalias(ptr.Elem()).(*types.Named)
-	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "testing" && named.Obj().Name() == typeName
+	return isTesting(sig.Params().At(0).Type(), typeName)
 }
 
 func (a *analysis) typeSpec(fs *fileScan, from token.Pos, s *ast.TypeSpec) {
@@ -307,7 +303,7 @@ func (a *analysis) varSpec(fs *fileScan, from token.Pos, s *ast.ValueSpec, nBlan
 
 func inert(info *types.Info, e ast.Expr) bool {
 	e = ast.Unparen(e)
-	if constant(info, e) {
+	if isConstant(info, e) {
 		return true
 	}
 	switch e := e.(type) {
@@ -330,7 +326,7 @@ func inert(info *types.Info, e ast.Expr) bool {
 		_, isStruct := t.(*types.Struct)
 		for _, elt := range e.Elts {
 			if kv, ok := elt.(*ast.KeyValueExpr); ok {
-				if !isStruct && !constant(info, kv.Key) {
+				if !isStruct && !isConstant(info, kv.Key) {
 					return false
 				}
 				elt = kv.Value
@@ -345,7 +341,7 @@ func inert(info *types.Info, e ast.Expr) bool {
 			return false
 		}
 		if info.Types[e.Fun].IsType() {
-			return constant(info, e.Args[0])
+			return isConstant(info, e.Args[0])
 		}
 		id, ok := ast.Unparen(e.Fun).(*ast.Ident)
 		if !ok {
@@ -392,7 +388,7 @@ func allocates(info *types.Info, e ast.Expr) bool {
 	return false
 }
 
-func constant(info *types.Info, e ast.Expr) bool {
+func isConstant(info *types.Info, e ast.Expr) bool {
 	tv := info.Types[e]
 	return tv.Value != nil || tv.IsNil()
 }

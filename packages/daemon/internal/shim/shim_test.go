@@ -87,12 +87,6 @@ func fakeOMPCopyRefusal() error {
 	return nil
 }
 
-const (
-	fakePromptNoTurn   = "fake: no turn"
-	fakePromptTurnRuns = "fake: the turn runs"
-	fakePromptTurnErrs = "fake: the turn errs"
-)
-
 func fakeOMP() int {
 	var mu sync.Mutex
 	emit := func(lines ...string) {
@@ -180,26 +174,8 @@ func fakeOMP() int {
 		var frame struct{ Type, ID, Message string }
 		_ = json.Unmarshal(line, &frame)
 		switch frame.Type {
-		case "prompt":
-			emit(fmt.Sprintf(`{"type":"response","id":%q,"command":"prompt","success":true}`, frame.ID))
-			if frame.Message == fakePromptNoTurn {
-				emit(fmt.Sprintf(`{"type":"prompt_result","id":%q,"agentInvoked":false,"status":"error","error":{"message":"no model","retryable":false}}`, frame.ID))
-				break
-			}
-			emit(`{"type":"agent_start"}`)
-			switch frame.Message {
-			case "hold":
-			case fakePromptTurnRuns:
-				emit(`{"type":"agent_end"}`, fmt.Sprintf(`{"type":"prompt_result","id":%q,"agentInvoked":true,"status":"completed"}`, frame.ID))
-			case fakePromptTurnErrs:
-				emit(`{"type":"agent_end"}`, fmt.Sprintf(`{"type":"prompt_result","id":%q,"agentInvoked":true,"status":"error","error":{"message":"overloaded","httpStatus":529,"retryable":true}}`, frame.ID))
-			default:
-				emit(`{"type":"agent_end"}`)
-			}
 		case "fake_end_turn":
 			emit(`{"type":"agent_end"}`)
-		case "fake_end_turn_chunked":
-			emit(chunkedAgentEnd()...)
 		case "fake_go":
 			holds.wentOn()
 		case "get_state":
@@ -320,10 +296,6 @@ func runScript(actions []string, holds *fakeHolds, emit func(...string)) error {
 			}
 			emit(chunks[:len(chunks)/2]...)
 			rest = chunks[len(chunks)/2:]
-		case f[0] == "agent-end-chunked-half" && len(f) == 1:
-			chunks := chunkedAgentEnd()
-			emit(chunks[:len(chunks)/2]...)
-			rest = chunks[len(chunks)/2:]
 		case f[0] == "end-chunked-rest" && len(f) == 1:
 			emit(rest...)
 			rest = nil
@@ -418,10 +390,6 @@ func stateAnswer(id, model string, size int) []string {
 		return []string{string(line)}
 	}
 	return chunkLines(line)
-}
-
-func chunkedAgentEnd() []string {
-	return chunkLines([]byte(`{"type":"agent_end","messages":[{"pad":"` + strings.Repeat("x", 2<<20) + `"}]}`))
 }
 
 var fakeChunkIDs atomic.Int64
@@ -936,7 +904,7 @@ func TestOMPIsSpawnedOnlyAfterTheHelloAck(t *testing.T) {
 
 	p := daemon.accept(t)
 	p.expectHello(t)
-	p.send(t, shimwire.Prompt{ID: "early", DeliveryID: "d0", Message: "not yet"})
+	p.send(t, shimwire.GetState{ID: "early"})
 	sh.log.await(t, "ignoring a frame received before hello_ack", 1)
 	if child.started() || sh.log.count("[worker-shim] spawned ") != 0 {
 		t.Fatalf("OMP was spawned before the daemon acked the hello; log:\n%s", sh.log)
@@ -948,8 +916,8 @@ func TestOMPIsSpawnedOnlyAfterTheHelloAck(t *testing.T) {
 	if raw := p.next(t).(shimwire.Response); raw.ID != "probe" {
 		t.Fatalf("the probe was answered as %#v", raw)
 	}
-	if got := frameTypes(child.received(t)); !reflect.DeepEqual(got, []string{shimwire.TypeGetState}) {
-		t.Fatalf("OMP read %v; the pre-ack prompt must never reach it", got)
+	if got := child.received(t); len(got) != 1 || got[0] != (shimwire.GetState{ID: "probe"}) {
+		t.Fatalf("OMP read %#v; the pre-ack get_state must never reach it", got)
 	}
 }
 
@@ -1145,9 +1113,7 @@ func TestTheCodegraphWarmUpStartsOnTheChildsFirstFrameOnce(t *testing.T) {
 		t.Fatalf("the warm-up was started with %v, want once with %q", got, workspace)
 	}
 
-	p.send(t, shimwire.Prompt{ID: "p1", DeliveryID: "d1", Message: "go"})
-	p.expect(t, shimwire.Response{ID: "p1", Command: "prompt", Success: true})
-	p.expect(t, shimwire.AgentStart{})
+	p.sendLine(t, `{"type":"fake_end_turn"}`)
 	p.expect(t, shimwire.AgentEnd{})
 	_ = p.conn.Close()
 	sh.log.await(t, "reconnecting", 1)
@@ -1450,107 +1416,6 @@ func TestShimForwardsAnUnknownRescueFrameToItsChild(t *testing.T) {
 	}
 	if raw, ok := got[0].(shimwire.Raw); !ok || string(raw.JSON) != older {
 		t.Fatalf("OMP read %#v, want the older daemon's line unchanged: %s", got[0], older)
-	}
-}
-
-func TestARepeatedDeliveryReachesOMPOnceAndIsAnsweredLocally(t *testing.T) {
-	t.Parallel()
-	path := socketPath(t)
-	daemon := listen(t, path)
-	child := newOMP(t)
-	run(t, config(t, path, child), newClock())
-	p := daemon.accept(t)
-	p.open(t)
-	ack := func(id string) shimwire.Response {
-		return shimwire.Response{ID: id, Command: shimwire.TypePrompt, Success: true}
-	}
-
-	p.send(t, shimwire.Prompt{ID: "r1", DeliveryID: "d1", Message: "hold"})
-	p.expect(t, ack("r1"))
-	p.expect(t, shimwire.AgentStart{})
-
-	p.send(t, shimwire.Prompt{ID: "r2", DeliveryID: "d1", Message: "hold"})
-	p.expect(t, ack("r2"))
-	p.expect(t, shimwire.AgentStart{DeliveryID: "d1"})
-
-	p.sendLine(t, `{"type":"fake_end_turn"}`)
-	p.expect(t, shimwire.AgentEnd{})
-
-	p.send(t, shimwire.Prompt{ID: "r3", DeliveryID: "d1", Message: "hold"})
-	p.expect(t, ack("r3"))
-	p.expect(t, shimwire.AgentStart{DeliveryID: "d1"})
-	p.expect(t, shimwire.AgentEnd{})
-
-	p.send(t, shimwire.Prompt{ID: "r4", DeliveryID: "d2", Message: "the next task"})
-	p.expect(t, ack("r4"))
-	p.expect(t, shimwire.AgentStart{})
-	p.expect(t, shimwire.AgentEnd{})
-
-	var prompts []string
-	for _, frame := range child.received(t) {
-		if prompt, ok := frame.(shimwire.Prompt); ok {
-			prompts = append(prompts, prompt.ID)
-		}
-	}
-	if !reflect.DeepEqual(prompts, []string{"r1", "r4"}) {
-		t.Fatalf("OMP was prompted with %v, want [r1 r4]: d1 once, d2 once", prompts)
-	}
-}
-
-func TestADeliveryWhoseResultRanNoTurnOrErredReachesOMPAgain(t *testing.T) {
-	t.Parallel()
-	path := socketPath(t)
-	daemon := listen(t, path)
-	child := newOMP(t)
-	run(t, config(t, path, child), newClock())
-	p := daemon.accept(t)
-	p.open(t)
-	ack := func(id string) shimwire.Response {
-		return shimwire.Response{ID: id, Command: shimwire.TypePrompt, Success: true}
-	}
-	noTurn := func(id string) shimwire.PromptResult {
-		return shimwire.PromptResult{ID: id, Status: "error", Error: &shimwire.PromptError{Message: "no model"}}
-	}
-	erred := func(id string) shimwire.PromptResult {
-		return shimwire.PromptResult{ID: id, AgentInvoked: true, Status: "error",
-			Error: &shimwire.PromptError{Message: "overloaded", HTTPStatus: 529, Retryable: true}}
-	}
-
-	p.send(t, shimwire.Prompt{ID: "r1", DeliveryID: "d1", Message: fakePromptNoTurn})
-	p.expect(t, ack("r1"))
-	p.expect(t, noTurn("r1"))
-	p.send(t, shimwire.Prompt{ID: "r2", DeliveryID: "d1", Message: fakePromptNoTurn})
-	p.send(t, shimwire.Prompt{ID: "r3", DeliveryID: "d2", Message: fakePromptTurnErrs})
-	p.expect(t, ack("r2"))
-	p.expect(t, noTurn("r2"))
-
-	p.expect(t, ack("r3"))
-	p.expect(t, shimwire.AgentStart{})
-	p.expect(t, shimwire.AgentEnd{})
-	p.expect(t, erred("r3"))
-	p.send(t, shimwire.Prompt{ID: "r4", DeliveryID: "d2", Message: fakePromptTurnRuns})
-	p.expect(t, ack("r4"))
-	p.expect(t, shimwire.AgentStart{})
-	p.expect(t, shimwire.AgentEnd{})
-	p.expect(t, shimwire.PromptResult{ID: "r4", AgentInvoked: true, Status: "completed"})
-
-	p.send(t, shimwire.Prompt{ID: "r5", DeliveryID: "d2", Message: fakePromptTurnRuns})
-	p.send(t, shimwire.Prompt{ID: "r6", DeliveryID: "d3", Message: fakePromptNoTurn})
-	p.expect(t, ack("r5"))
-	p.expect(t, shimwire.AgentStart{DeliveryID: "d2"})
-	p.expect(t, shimwire.AgentEnd{})
-	p.expect(t, shimwire.PromptResult{ID: "r5", AgentInvoked: true, Status: "completed"})
-	p.expect(t, ack("r6"))
-	p.expect(t, noTurn("r6"))
-
-	var prompts []string
-	for _, frame := range child.received(t) {
-		if prompt, ok := frame.(shimwire.Prompt); ok {
-			prompts = append(prompts, prompt.ID)
-		}
-	}
-	if !reflect.DeepEqual(prompts, []string{"r1", "r2", "r3", "r4", "r6"}) {
-		t.Fatalf("OMP was prompted with %v, want [r1 r2 r3 r4 r6]: d1 again after its result ran no turn, d2 again after its turn erred, and not after its turn ran", prompts)
 	}
 }
 

@@ -363,6 +363,17 @@ test_suite(
     tests = [":dispatch_delivery_intents_" + case.replace("-", "_") + "_test" for case in DELIVERY_INTENTS_CASES],
 )
 
+tool_harness_test(
+    name = "daemon_dispatch_skew_test",
+    size = "small",
+    src = "daemon-dispatch-skew.test.sh",
+    data = [
+        "e2e/daemon-dispatch-skew.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tools = ["git"],
+)
+
 harness_test(
     name = "daemon_contract_order_test",
     size = "small",
@@ -638,13 +649,21 @@ exports_files(
         "e2e/controls/**/*.patch",
         "e2e/testdata/**/*.patch",
     ]) + [
+        "e2e/approved-version-news.sh",
+        "e2e/busy-relaunch-delivery.sh",
         "e2e/composed-workflows.sh",
         "e2e/issue-create-clients.sh",
         "e2e/issue-create-receiver.sh",
+        "e2e/mid-turn-task.sh",
+        "e2e/production-check-look-id.sh",
     ],
     visibility = [
+        "//packages/daemon/internal/api:__pkg__",
         "//packages/daemon/internal/dispatch:__pkg__",
         "//packages/daemon/internal/prompts:__pkg__",
+        "//packages/daemon/internal/store:__pkg__",
+        "//packages/daemon/internal/supervise:__pkg__",
+        "//packages/daemon/internal/workflow:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/cipher/identity/kubernetes:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",

@@ -1,7 +1,6 @@
 package supervise
 
 import (
-	"slices"
 	"testing"
 	"time"
 
@@ -33,20 +32,23 @@ func TestAClaimsEntryHandshakeOutlastsItsTaskAndMovesOnlyWithALaterEntry(t *test
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", ID: "outbox:40", Row: 40,
 		Phase: phase.Implementing, Generation: 7, Entry: 1})
 	firstQueued := h.claim().Pending.QueuedAt
-	h.wantHandshake("once entry 1's task is queued,", EntryHandshake{Entry: 1, Generation: 7, QueuedAt: firstQueued})
+	queuedOnly := EntryHandshake{Entry: 1, Generation: 7, QueuedAt: firstQueued}
+	h.wantHandshake("once entry 1's task is queued,", queuedOnly)
 
 	h.advance(time.Second)
 	h.must(StreamTurnStart{Claim: testToken})
+	h.wantHandshake("once a turn began with no take of entry 1's task,", queuedOnly)
+	h.take()
 	confirmed := h.claim().Pending.ConfirmedAt
 	if !confirmed.After(firstQueued) {
-		t.Fatalf("the turn confirmed entry 1's task at %s, want a moment after its queueing at %s: this test proves nothing", confirmed, firstQueued)
+		t.Fatalf("the take confirmed entry 1's task at %s, want a moment after its queueing at %s: this test proves nothing", confirmed, firstQueued)
 	}
 	taken := EntryHandshake{Entry: 1, Generation: 7, QueuedAt: firstQueued, ConfirmedAt: confirmed}
-	h.wantHandshake("once a turn confirmed entry 1's task,", taken)
+	h.wantHandshake("once the agent took entry 1's task,", taken)
 
 	h.must(StreamTurnEnd{Claim: testToken})
 	if p := h.claim().Pending; p != nil {
-		t.Fatalf("the claim holds %+v after the turn its task ran, want the task retired", p)
+		t.Fatalf("the claim holds %+v after the turn that took its task, want the task retired", p)
 	}
 	h.wantHandshake("after the turn ended and its task was retired,", taken)
 
@@ -55,9 +57,10 @@ func TestAClaimsEntryHandshakeOutlastsItsTaskAndMovesOnlyWithALaterEntry(t *test
 
 	h.advance(time.Second)
 	h.must(RequestDeliver{Claim: testToken, Task: "a person answered your ask", ID: "outbox:41", Row: 41, Generation: 7})
-	h.must(StreamTurnStart{Claim: testToken, DeliveryID: "outbox:41"})
+	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	h.must(StreamTurnEnd{Claim: testToken})
-	h.wantHandshake("after a task of no entry was confirmed,", taken)
+	h.wantHandshake("after a task of no entry was taken,", taken)
 
 	h.advance(time.Second)
 	h.must(RequestDeliver{Claim: testToken, Task: "test it", ID: "outbox:42", Row: 42,
@@ -106,162 +109,100 @@ func confirmedEntryOne(h *harness) (queued, confirmed time.Time) {
 	queued = h.claim().Pending.QueuedAt
 	h.advance(time.Second)
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	confirmed = h.claim().Pending.ConfirmedAt
-	h.wantHandshake("once a turn confirmed entry 1's task,",
+	h.wantHandshake("once the agent took entry 1's task,",
 		EntryHandshake{Entry: 1, Generation: 7, QueuedAt: queued, ConfirmedAt: confirmed})
 	return queued, confirmed
 }
 
 func TestATakenBackConfirmationIsTakenFromTheHandshake(t *testing.T) {
 	t.Parallel()
-	t.Run("a busy answer after the turn started", func(t *testing.T) {
+	t.Run("a provider error ends the turn that took the task", func(t *testing.T) {
 		h := newHarness(t)
 		queued, _ := confirmedEntryOne(h)
 
-		h.must(StreamPromptResult{Claim: testToken, DeliveryID: h.claim().Pending.ID, Error: "Agent is already processing a prompt"})
+		h.must(StreamAnswered{Claim: testToken, Model: "anthropic/claude", StopReason: "error", Generation: h.generation()})
+		h.must(StreamTurnEnd{Claim: testToken})
 
 		if p := h.claim().Pending; p == nil || !p.ConfirmedAt.IsZero() {
-			t.Fatalf("after the busy answer the claim holds %+v, want the task back and unconfirmed: this test proves nothing", p)
+			t.Fatalf("after the provider error the claim holds %+v, want the task back and unconfirmed: this test proves nothing", p)
 		}
 		unconfirmed := EntryHandshake{Entry: 1, Generation: 7, QueuedAt: queued}
-		h.wantHandshake("after the busy answer took the confirmation back,", unconfirmed)
+		h.wantHandshake("after the provider error took the confirmation back,", unconfirmed)
 		h.restart()
 		h.wantHandshake("after a restart read the claim back,", unconfirmed)
 	})
 
-	t.Run("the re-sent task's own turn confirms it", func(t *testing.T) {
+	t.Run("the attempt's own take confirms it", func(t *testing.T) {
 		h := newHarness(t)
 		queued, first := confirmedEntryOne(h)
-		h.must(StreamPromptResult{Claim: testToken, DeliveryID: h.claim().Pending.ID, Error: "Agent is already processing a prompt"})
-		h.mustQuiet(StreamTurnEnd{Claim: testToken})
+		h.must(StreamAnswered{Claim: testToken, Model: "anthropic/claude", StopReason: "error", Generation: h.generation()})
+		h.must(StreamTurnEnd{Claim: testToken})
+		h.advance(promptRetryDelay(1))
 		h.wantPrompts(2)
 
 		h.advance(time.Second)
 		h.must(StreamTurnStart{Claim: testToken})
+		h.take()
 
 		confirmed := h.claim().Pending.ConfirmedAt
 		if !confirmed.After(first) {
-			t.Fatalf("the re-sent task was confirmed at %s, want after the confirmation taken back at %s: this test proves nothing", confirmed, first)
+			t.Fatalf("the attempt was taken at %s, want after the confirmation taken back at %s: this test proves nothing", confirmed, first)
 		}
-		h.wantHandshake("after the re-sent task's turn confirmed it,",
+		h.wantHandshake("after the agent took the attempt,",
 			EntryHandshake{Entry: 1, Generation: 7, QueuedAt: queued, ConfirmedAt: confirmed})
 	})
 }
 
-func TestADeathTakesTheHandshakesConfirmationBackOnlyWhileItIsInDoubt(t *testing.T) {
+func TestADeathKeepsTheHandshakesConfirmationOfATake(t *testing.T) {
 	t.Parallel()
-	tookBack := func(t *testing.T, h *harness) {
-		t.Helper()
+
+	t.Run("a take in the turn the death cut off", func(t *testing.T) {
+		h := newHarness(t)
+		queued, confirmed := confirmedEntryOne(h)
+
+		h.observe(runtime.Gone)
+
 		if p := h.claim().Pending; p == nil || !p.Interrupted || !p.ConfirmedAt.IsZero() {
 			t.Fatalf("after the death the claim holds %+v, want the task taken back, interrupted and unconfirmed: this test proves nothing", p)
 		}
-	}
+		kept := EntryHandshake{Entry: 1, Generation: 7, QueuedAt: queued, ConfirmedAt: confirmed}
+		h.wantHandshake("after the death took the task back,", kept)
+		h.restart()
+		h.wantHandshake("after a restart read the claim back,", kept)
+	})
 
-	t.Run("with the send in flight", func(t *testing.T) {
+	t.Run("a turn with the publish in flight and no take", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
-		gated := newGatedConn()
-		h.conns.Register(testToken, gated)
+		gate := h.tasks.holdPublishes()
 		if err := h.m.Handle(h.ctx, RequestDeliver{Claim: testToken, Task: "implement the plan", ID: "outbox:40", Row: 40,
 			Phase: phase.Implementing, Generation: 7, Entry: 1}); err != nil {
 			t.Fatal(err)
 		}
-		inFlight := waitFor(t, "the send", gated.entered)
+		inFlight := waitFor(t, "the publish", gate.entered)
 		if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
 			t.Fatal(err)
 		}
 		p := h.claim().Pending
-		if p == nil || p.ID != inFlight || p.ConfirmedAt.IsZero() {
-			t.Fatalf("after the turn began the claim holds %+v, want the delivery %s in flight confirmed by it: this test proves nothing", p, inFlight)
-		}
-		queued := p.QueuedAt
-		h.wantHandshake("once a turn confirmed the task whose send is in flight,",
-			EntryHandshake{Entry: 1, Generation: 7, QueuedAt: queued, ConfirmedAt: p.ConfirmedAt})
-
-		gone := runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}
-		if err := h.m.Handle(h.ctx, RuntimeObservation{Observation: gone}); err != nil {
-			t.Fatal(err)
-		}
-
-		tookBack(t, h)
-		unconfirmed := EntryHandshake{Entry: 1, Generation: 7, QueuedAt: queued}
-		h.wantHandshake("after the death took the task back with its send in flight,", unconfirmed)
-		gated.release <- struct{}{}
-		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-		h.wantHandshake("after the send of the dead process answered,", unconfirmed)
-		h.restart()
-		h.wantHandshake("after a restart read the claim back,", unconfirmed)
-	})
-
-	t.Run("with the acknowledged prompt still waiting on its result", func(t *testing.T) {
-		h := newHarness(t)
-		queued, _ := confirmedEntryOne(h)
-		if id := h.claim().Pending.ID; !slices.Contains(h.outstanding(), id) {
-			t.Fatalf("the acknowledged prompt %s waits on no result (outstanding %v), want it to: this test proves nothing", id, h.outstanding())
-		}
-
-		h.observe(runtime.Gone)
-
-		tookBack(t, h)
-		h.wantHandshake("after the death took the task back before its prompt's result,",
-			EntryHandshake{Entry: 1, Generation: 7, QueuedAt: queued})
-	})
-
-	t.Run("once the prompt's result came", func(t *testing.T) {
-		h := newHarness(t)
-		queued, confirmed := confirmedEntryOne(h)
-		h.must(StreamPromptResult{Claim: testToken, DeliveryID: h.claim().Pending.ID, AgentInvoked: true})
-		if p := h.claim().Pending; p == nil || p.ConfirmedAt.IsZero() || len(h.outstanding()) != 0 {
-			t.Fatalf("after the prompt's result in its turn the claim holds %+v with prompts %v outstanding, want the task confirmed and none: this test proves nothing",
-				p, h.outstanding())
-		}
-
-		h.observe(runtime.Gone)
-
-		tookBack(t, h)
-		h.wantHandshake("after the death took the task back once its prompt's result had come,",
-			EntryHandshake{Entry: 1, Generation: 7, QueuedAt: queued, ConfirmedAt: confirmed})
-		h.restart()
-		h.wantHandshake("after a restart read the claim back,",
-			EntryHandshake{Entry: 1, Generation: 7, QueuedAt: queued, ConfirmedAt: confirmed})
-	})
-
-	t.Run("once the prompt's result came, its send still in flight", func(t *testing.T) {
-		h := newHarness(t)
-		h.reach(StateReady)
-		gated := newGatedConn()
-		h.conns.Register(testToken, gated)
-		if err := h.m.Handle(h.ctx, RequestDeliver{Claim: testToken, Task: "implement the plan", ID: "outbox:40", Row: 40,
-			Phase: phase.Implementing, Generation: 7, Entry: 1}); err != nil {
-			t.Fatal(err)
-		}
-		inFlight := testwait.Receive(t, "the send", gated.entered)
-		for _, ev := range []Event{
-			StreamTurnStart{Claim: testToken},
-			StreamPromptResult{Claim: testToken, DeliveryID: inFlight, AgentInvoked: true},
-		} {
-			if err := h.m.Handle(h.ctx, ev); err != nil {
-				t.Fatalf("handle %T: %v", ev, err)
-			}
-		}
-		p := h.claim().Pending
-		if p == nil || p.ID != inFlight || p.ConfirmedAt.IsZero() || h.state() != StateWorking {
-			t.Fatalf("after the prompt's result in its turn the claim is %s holding %+v, want it working with the delivery %s confirmed: this test proves nothing",
+		if p == nil || p.ID != inFlight || !p.ConfirmedAt.IsZero() || h.state() != StateWorking {
+			t.Fatalf("after the turn began the claim is %s holding %+v, want it working with the delivery %s in flight untaken",
 				h.state(), p, inFlight)
 		}
-		kept := EntryHandshake{Entry: 1, Generation: 7, QueuedAt: p.QueuedAt, ConfirmedAt: p.ConfirmedAt}
+		untaken := EntryHandshake{Entry: 1, Generation: 7, QueuedAt: p.QueuedAt}
+		h.wantHandshake("once a turn began while the task's publish was in flight,", untaken)
 
 		gone := runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}
 		if err := h.m.Handle(h.ctx, RuntimeObservation{Observation: gone}); err != nil {
 			t.Fatal(err)
 		}
 
-		tookBack(t, h)
-		h.wantHandshake("after the death took the task back once its prompt's result had come, its send still in flight,", kept)
-		gated.release <- struct{}{}
+		h.wantHandshake("after the death in that turn,", untaken)
+		gate.release <- struct{}{}
 		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-		h.wantHandshake("after the send of the dead process answered,", kept)
+		h.wantHandshake("after the publish to the dead process answered,", untaken)
 		h.restart()
-		h.wantHandshake("after a restart read the claim back,", kept)
+		h.wantHandshake("after a restart read the claim back,", untaken)
 	})
 }

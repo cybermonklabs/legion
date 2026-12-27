@@ -44,81 +44,59 @@ func (p *peer) sendChunked(chunkID string, frame []byte) {
 	}
 }
 
-func (h *harness) prompt(p *peer, deliveryID, message string) (shimwire.Prompt, <-chan error) {
+func (h *harness) getState(p *peer) (shimwire.GetState, <-chan error) {
 	h.t.Helper()
 	conn := h.conn()
-	result := async(func() error { return conn.Prompt(context.Background(), runtime.NewSend(deliveryID), message) })
+	result := async(func() error { _, err := conn.GetState(context.Background()); return err })
 	p.negotiate()
-	return p.expect(shimwire.TypePrompt).(shimwire.Prompt), result
+	return p.expect(shimwire.TypeGetState).(shimwire.GetState), result
 }
 
-func TestPromptReturnsNilOnTheAck(t *testing.T) {
+func TestARequestReturnsATypedRefusal(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)
-	conn := h.conn()
-	send := runtime.NewSend("delivery-1")
-	result := async(func() error { return conn.Prompt(context.Background(), send, "verify <#41> & report") })
-	p.negotiate()
-	frame := p.expect(shimwire.TypePrompt).(shimwire.Prompt)
-	if frame.DeliveryID != send.Delivery || frame.Message != "verify <#41> & report" || frame.ID != send.ID {
-		t.Fatalf("prompt frame = %#v, want send %#v and the message", frame, send)
-	}
-	select {
-	case err := <-result:
-		t.Fatalf("Prompt returned before the ack: %v", err)
-	case <-time.After(20 * time.Millisecond):
-	}
-	p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
-	if err := awaitResult(t, result); err != nil {
-		t.Fatalf("Prompt = %v, want nil on the ack", err)
-	}
-}
-
-func TestPromptReturnsATypedRefusal(t *testing.T) {
-	h := startListener(t, harnessOptions{})
-	p := h.connect(testToken)
-	frame, result := h.prompt(p, "delivery-1", "verify #41")
-	p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: false, Error: "Agent is busy"})
+	frame, result := h.getState(p)
+	p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypeGetState, Success: false, Error: "Agent is busy"})
 	err := awaitResult(t, result)
 	var refused *RefusedError
-	if !errors.As(err, &refused) || refused.Command != shimwire.TypePrompt || refused.Reason != "Agent is busy" {
-		t.Fatalf("Prompt = %v, want a RefusedError for prompt carrying %q", err, "Agent is busy")
+	if !errors.As(err, &refused) || refused.Command != shimwire.TypeGetState || refused.Reason != "Agent is busy" {
+		t.Fatalf("GetState = %v, want a RefusedError for get_state carrying %q", err, "Agent is busy")
 	}
 	if isClosed(err) {
 		t.Fatal("a refusal reads as a transport failure")
 	}
 }
 
-func TestPromptReturnsATransportErrorWhenTheConnectionClosesFirst(t *testing.T) {
+func TestARequestReturnsATransportErrorWhenTheConnectionClosesFirst(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)
 	conn := h.conn()
-	_, result := h.prompt(p, "delivery-1", "verify #41")
+	_, result := h.getState(p)
 	p.conn.Close()
 	err := awaitResult(t, result)
 	var refused *RefusedError
 	if !isClosed(err) || errors.As(err, &refused) {
-		t.Fatalf("Prompt = %v, want ErrClosed", err)
+		t.Fatalf("GetState = %v, want ErrClosed", err)
 	}
 	if event := h.next(); event != (Closed{Claim: testClaim}) {
 		t.Fatalf("event = %#v, want Closed", event)
 	}
-	if err := conn.Prompt(context.Background(), runtime.NewSend("delivery-2"), "again"); !isClosed(err) {
-		t.Fatalf("Prompt on a closed connection = %v, want ErrClosed", err)
+	if _, err := conn.GetState(context.Background()); !isClosed(err) {
+		t.Fatalf("GetState on a closed connection = %v, want ErrClosed", err)
 	}
 }
 
-func TestPromptHonoursItsContextAndTheRPCTimeout(t *testing.T) {
+func TestARequestHonoursItsContextAndTheRPCTimeout(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)
 	conn := h.conn()
 	ctx, cancel := context.WithCancel(context.Background())
-	result := async(func() error { return conn.Prompt(ctx, runtime.NewSend("delivery-1"), "verify #41") })
+	result := async(func() error { _, err := conn.GetState(ctx); return err })
 	p.negotiate()
-	p.expect(shimwire.TypePrompt)
+	p.expect(shimwire.TypeGetState)
 	cancel()
 	if err := awaitResult(t, result); !errors.Is(err, context.Canceled) {
-		t.Fatalf("Prompt after its context was cancelled = %v, want context.Canceled", err)
+		t.Fatalf("GetState after its context was cancelled = %v, want context.Canceled", err)
 	}
 
 	short := startListener(t, harnessOptions{rpcTimeout: 50 * time.Millisecond})
@@ -127,9 +105,9 @@ func TestPromptHonoursItsContextAndTheRPCTimeout(t *testing.T) {
 	q.expect(shimwire.TypeHelloAck)
 	short.next()
 	quiet := short.conn()
-	err := awaitResult(t, async(func() error { return quiet.Prompt(context.Background(), runtime.NewSend("delivery-1"), "verify #41") }))
-	if !errors.Is(err, runtime.ErrNoAnswer) || errors.Is(err, runtime.ErrPromptUnanswered) {
-		t.Fatalf("Prompt whose negotiation got no answer = %v, want runtime.ErrNoAnswer and not runtime.ErrPromptUnanswered: no prompt was written", err)
+	err := awaitResult(t, async(func() error { _, err := quiet.GetState(context.Background()); return err }))
+	if !errors.Is(err, runtime.ErrNoAnswer) {
+		t.Fatalf("GetState whose negotiation got no answer = %v, want runtime.ErrNoAnswer", err)
 	}
 }
 
@@ -138,7 +116,6 @@ func TestEachRefusalIsOnlyTheSentinelOfTheCommandItRefused(t *testing.T) {
 		name string
 		err  error
 	}{
-		{"runtime.ErrPromptRefused", runtime.ErrPromptRefused},
 		{"runtime.ErrTokenRefused", runtime.ErrTokenRefused},
 	}
 	const unreadToken = "agent-secrets: read the projected token /var/run/token: no such file or directory"
@@ -151,15 +128,7 @@ func TestEachRefusalIsOnlyTheSentinelOfTheCommandItRefused(t *testing.T) {
 		sentinel   error
 		reason     string
 	}{
-		{name: "OMP refuses the prompt", sentinel: runtime.ErrPromptRefused, reason: "Agent is busy",
-			drive: func(h *harness, p *peer) error {
-				frame, result := h.prompt(p, "delivery-1", "verify #41")
-				p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: false, Error: "Agent is busy"})
-				return awaitResult(h.t, result)
-			},
-			isCase: func(err error) bool { return errors.As(err, &refusal) && refusal.Command == shimwire.TypePrompt },
-		},
-		{name: "the shim refuses the token request", sentinel: runtime.ErrTokenRefused, reason: unreadToken,
+		{name: "the shim refuses the token read", sentinel: runtime.ErrTokenRefused, reason: unreadToken,
 			drive: func(h *harness, p *peer) error {
 				conn := h.conn()
 				result := async(func() error {
@@ -191,9 +160,9 @@ func TestEachRefusalIsOnlyTheSentinelOfTheCommandItRefused(t *testing.T) {
 				return errors.As(err, &refusal) && refusal.Command == shimwire.TypeAgentSecretsToken
 			},
 		},
-		{name: "the connection closes before the ack",
+		{name: "the connection closes before the answer",
 			drive: func(h *harness, p *peer) error {
-				_, result := h.prompt(p, "delivery-1", "verify #41")
+				_, result := h.getState(p)
 				p.conn.Close()
 				return awaitResult(h.t, result)
 			},
@@ -214,31 +183,27 @@ func TestEachRefusalIsOnlyTheSentinelOfTheCommandItRefused(t *testing.T) {
 		},
 		{name: "no answer within the RPC timeout", rpcTimeout: 300 * time.Millisecond,
 			drive: func(h *harness, p *peer) error {
-				_, result := h.prompt(p, "delivery-1", "verify #41")
+				_, result := h.getState(p)
 				return awaitResult(h.t, result)
 			},
-			isCase: func(err error) bool {
-				return errors.Is(err, runtime.ErrNoAnswer) && errors.Is(err, runtime.ErrPromptUnanswered)
-			},
+			isCase: func(err error) bool { return errors.Is(err, runtime.ErrNoAnswer) },
 		},
 		{name: "the caller's deadline",
 			drive: func(h *harness, p *peer) error {
 				conn := h.conn()
 				ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 				defer cancel()
-				result := async(func() error { return conn.Prompt(ctx, runtime.NewSend("delivery-1"), "verify #41") })
+				result := async(func() error { _, err := conn.GetState(ctx); return err })
 				p.negotiate()
-				p.expect(shimwire.TypePrompt)
+				p.expect(shimwire.TypeGetState)
 				return awaitResult(h.t, result)
 			},
-			isCase: func(err error) bool {
-				return errors.Is(err, context.DeadlineExceeded) && errors.Is(err, runtime.ErrPromptUnanswered)
-			},
+			isCase: func(err error) bool { return errors.Is(err, context.DeadlineExceeded) },
 		},
-		{name: "OMP refuses the negotiation ahead of the prompt",
+		{name: "OMP refuses the negotiation ahead of a get_state",
 			drive: func(h *harness, p *peer) error {
 				conn := h.conn()
-				result := async(func() error { return conn.Prompt(context.Background(), runtime.NewSend("delivery-1"), "verify #41") })
+				result := async(func() error { _, err := conn.GetState(context.Background()); return err })
 				request := p.expect(shimwire.TypeNegotiateProtocol).(shimwire.NegotiateProtocol)
 				p.send(shimwire.Response{ID: request.ID, Command: shimwire.TypeNegotiateProtocol, Success: false, Error: "unsupported"})
 				return awaitResult(h.t, result)
@@ -280,23 +245,16 @@ func TestEachRefusalIsOnlyTheSentinelOfTheCommandItRefused(t *testing.T) {
 	}
 }
 
-func TestPromptRefusesAnEmptyDeliveryID(t *testing.T) {
-	h := startListener(t, harnessOptions{})
-	h.connect(testToken)
-	if err := h.conn().Prompt(context.Background(), runtime.NewSend(""), "verify #41"); err == nil {
-		t.Fatal("Prompt sent a prompt with no delivery id, which the shim cannot dedupe")
-	}
-}
-
-func TestEventsCarryTheTurnInWireOrderAndNoAck(t *testing.T) {
+func TestEventsCarryTheTurnInWireOrderAndNoAnswer(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := dial(t, h.listener.Addr())
 	p.hello(testToken)
 	p.expect(shimwire.TypeHelloAck)
-	frame, result := h.prompt(p, "delivery-1", "verify #41")
-	p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
+	frame, result := h.getState(p)
+	p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypeGetState, Success: true,
+		Data: mustJSON(t, map[string]any{"isStreaming": false})})
 	if err := awaitResult(t, result); err != nil {
-		t.Fatalf("Prompt: %v", err)
+		t.Fatalf("GetState: %v", err)
 	}
 	conn := h.conn()
 	p.send(shimwire.AgentStart{})
@@ -309,7 +267,7 @@ func TestEventsCarryTheTurnInWireOrderAndNoAck(t *testing.T) {
 		TurnStart{Claim: testClaim},
 		ToolStep{Claim: testClaim, Tool: "bash", CallID: "toolu_turn1_0",
 			ArgsBytes: 21, ArgsHash: "1eab1ef18bb109ae", ConnSequence: conn.Sequence()},
-		TurnEnd{Claim: testClaim},
+		TurnEnd{Claim: testClaim, Terminal: true},
 		Closed{Claim: testClaim},
 	}
 	var got []Event
@@ -330,13 +288,19 @@ func TestAToolStepEventRecordsACallsEndAndAnUnmodelledFrameIsDropped(t *testing.
 	conn := h.conn()
 	p.send(shimwire.ToolExecutionEnd{ToolCallID: "toolu_turn1_0", ToolName: "bash"})
 	p.send(shimwire.Raw{Type: "message_update", JSON: json.RawMessage(`{"type":"message_update","content":"thinking"}`)})
+	p.writeRaw(`{"type":"prompt_result","id":"delivery-1.x","agentInvoked":true,"status":"completed"}` + "\n")
 	p.conn.Close()
 	want := ToolStep{Claim: testClaim, Tool: "bash", CallID: "toolu_turn1_0", End: true, ConnSequence: conn.Sequence()}
 	if got := h.next(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("event = %#v, want %#v", got, want)
 	}
+	wantResult := LegacyPrompt{Claim: testClaim, Generation: testGeneration, ConnSequence: conn.Sequence(),
+		Delivery: "delivery-1", Send: "delivery-1.x", Worked: true}
+	if got := h.next(); got != wantResult {
+		t.Fatalf("event after the unmodelled frame = %#v, want the keyed legacy result %#v", got, wantResult)
+	}
 	if got := h.next(); got != (Closed{Claim: testClaim}) {
-		t.Fatalf("event after the unmodelled frame = %#v, want the close: that frame is no event", got)
+		t.Fatalf("event after the keyed legacy result = %#v, want the close", got)
 	}
 	if rest := h.stop(); len(rest) != 0 {
 		t.Fatalf("further events = %#v, want none", rest)
@@ -421,456 +385,39 @@ func TestAWorkersExtensionErrorIsLogged(t *testing.T) {
 	}
 }
 
-func TestTurnStartCarriesTheDeliveryIDOnlyWhenTheFrameDid(t *testing.T) {
+func TestATurnStartNamesNoTaskWhateverItsFrameCarries(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)
-	p.send(shimwire.AgentStart{DeliveryID: "delivery-1"})
+	p.writeRaw(`{"type":"agent_start","deliveryId":"delivery-1"}` + "\n")
 	p.send(shimwire.AgentStart{})
-	if event := h.next(); event != (TurnStart{Claim: testClaim, DeliveryID: "delivery-1"}) {
-		t.Fatalf("replayed start = %#v, want its delivery id", event)
-	}
-	if event := h.next(); event != (TurnStart{Claim: testClaim}) {
-		t.Fatalf("OMP's own start = %#v, want no delivery id", event)
-	}
-}
-
-func TestAPromptResultNamesTheDeliveryItsRequestIDCarries(t *testing.T) {
-	h := startListener(t, harnessOptions{})
-	p := h.connect(testToken)
-	frame, result := h.prompt(p, "delivery-1", "verify #41")
-	p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
-	if err := awaitResult(t, result); err != nil {
-		t.Fatalf("Prompt: %v", err)
-	}
-	p.send(shimwire.AgentEnd{})
-	p.send(shimwire.PromptResult{ID: "a-request-no-prompt-carried", AgentInvoked: true})
-	p.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: true, Status: "completed"})
-	p.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: true, Status: "aborted"})
-	p.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: true})
-	p.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: false, Error: &shimwire.PromptError{Message: "no model"}})
-	want := []Event{
-		TurnEnd{Claim: testClaim},
-		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, AgentInvoked: true, Status: "completed", Generation: testGeneration},
-		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, AgentInvoked: true, Status: "aborted", Generation: testGeneration},
-		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, AgentInvoked: true, Generation: testGeneration},
-		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, Error: "no model", Outcome: runtime.OutcomeNoTurnRun, Generation: testGeneration},
-	}
-	for _, want := range want {
-		if got := h.next(); got != want {
-			t.Fatalf("event = %#v, want %#v", got, want)
+	for _, which := range []string{"the replayed start", "Oh My Pi's own start"} {
+		if event := h.next(); event != (TurnStart{Claim: testClaim}) {
+			t.Fatalf("%s = %#v, want a TurnStart naming no task", which, event)
 		}
 	}
 }
 
-func TestATurnThatEndedInAProviderErrorStillReportsItsResult(t *testing.T) {
+func TestAnAnswerReplayedOnAReplacementConnectionIsNoEvent(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)
-	first, result := h.prompt(p, "delivery-1", "implement the plan")
-	p.send(shimwire.Response{ID: first.ID, Command: shimwire.TypePrompt, Success: true})
-	if err := awaitResult(t, result); err != nil {
-		t.Fatalf("Prompt: %v", err)
-	}
-	p.send(shimwire.AgentEnd{})
-	p.writeRaw(`{"type":"prompt_result","id":"` + first.ID + `","agentInvoked":true,"status":"error",` +
-		`"error":{"message":"429 Too Many Requests","provider":"anthropic","model":"claude-opus-4-5","httpStatus":429,"retryable":true},` +
-		"\"sessionSettled\":true}\n")
-	for _, want := range []Event{
-		TurnEnd{Claim: testClaim},
-		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: first.ID, AgentInvoked: true, Status: "error", Error: "429 Too Many Requests",
-			Retryable: true, HTTPStatus: 429, Provider: "anthropic", Model: "claude-opus-4-5", Generation: testGeneration},
-	} {
-		if got := h.next(); got != want {
-			t.Fatalf("event = %#v, want %#v", got, want)
-		}
-	}
-
-	next := async(func() error {
-		return h.conn().Prompt(context.Background(), runtime.NewSend("delivery-2"), "test the change")
-	})
-	second := p.expect(shimwire.TypePrompt).(shimwire.Prompt)
-	p.send(shimwire.Response{ID: second.ID, Command: shimwire.TypePrompt, Success: true})
-	if err := awaitResult(t, next); err != nil {
-		t.Fatalf("the delivery after the failed turn: %v", err)
-	}
-}
-
-func TestAPromptResultCarriesTheTurnSequenceTheBridgeNames(t *testing.T) {
-	h := startListener(t, harnessOptions{})
-	p := h.connect(testToken)
-	first, result := h.prompt(p, "delivery-1", "implement the plan")
-	p.send(shimwire.Response{ID: first.ID, Command: shimwire.TypePrompt, Success: true})
-	if err := awaitResult(t, result); err != nil {
-		t.Fatalf("Prompt: %v", err)
-	}
-	p.send(shimwire.AgentEnd{})
-	p.writeRaw(`{"type":"prompt_result","id":"` + first.ID + `","agentInvoked":true,"status":"completed","turnSequence":7}` + "\n")
-	for _, want := range []Event{
-		TurnEnd{Claim: testClaim},
-		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: first.ID, AgentInvoked: true, Status: "completed", TurnSequence: 7, Generation: testGeneration},
-	} {
-		if got := h.next(); got != want {
-			t.Fatalf("event = %#v, want %#v", got, want)
-		}
-	}
-}
-
-func TestAPromptResultCarriesItsCodeToTheSupervisor(t *testing.T) {
-	h := startListener(t, harnessOptions{})
-	p := h.connect(testToken)
-	first, result := h.prompt(p, "delivery-1", "implement the plan")
-	p.send(shimwire.Response{ID: first.ID, Command: shimwire.TypePrompt, Success: true})
-	if err := awaitResult(t, result); err != nil {
-		t.Fatalf("Prompt: %v", err)
-	}
-	p.send(shimwire.AgentEnd{})
-	p.writeRaw(`{"type":"prompt_result","id":"` + first.ID + `","agentInvoked":true,"status":"error","sessionSettled":true,` +
-		`"error":{"message":"503 cyber_policy: synthetic refusal text","provider":"openai","model":"gpt-5.5","retryable":false,"code":"cyber_policy","httpStatus":503}}` + "\n")
-	for _, want := range []Event{
-		TurnEnd{Claim: testClaim},
-		PromptResult{Claim: testClaim, DeliveryID: "delivery-1", SendID: first.ID, AgentInvoked: true, Status: "error", Error: "503 cyber_policy: synthetic refusal text",
-			HTTPStatus: 503, Provider: "openai", Model: "gpt-5.5", Code: "cyber_policy", Generation: testGeneration},
-	} {
-		if got := h.next(); got != want {
-			t.Fatalf("event = %#v, want %#v", got, want)
-		}
-	}
-}
-
-func TestAStartThatPrecedesTheAckIsStillEmitted(t *testing.T) {
-	h := startListener(t, harnessOptions{})
-	p := h.connect(testToken)
-	frame, result := h.prompt(p, "delivery-1", "verify #41")
-	p.send(shimwire.AgentStart{})
-	if event := h.next(); event != (TurnStart{Claim: testClaim}) {
-		t.Fatalf("event = %#v, want TurnStart", event)
-	}
-	p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
-	if err := awaitResult(t, result); err != nil {
-		t.Fatalf("Prompt: %v", err)
-	}
-}
-
-func TestALateRefusalIsOneEventCarryingTheDeliveryID(t *testing.T) {
-	h := startListener(t, harnessOptions{})
-	p := h.connect(testToken)
-	frame, result := h.prompt(p, "delivery-1", "verify #41")
-	p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
-	if err := awaitResult(t, result); err != nil {
-		t.Fatalf("Prompt: %v", err)
-	}
-	conn := h.conn()
-	p.send(shimwire.AgentStart{})
-	p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: false, Error: "Agent is busy"})
-	p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: false, Error: "Agent is busy"})
-	p.conn.Close()
-	want := []Event{
-		TurnStart{Claim: testClaim},
-		LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, Error: "Agent is busy", Outcome: runtime.OutcomeUnrecognised,
-			ConnSequence: conn.Sequence()},
-		Closed{Claim: testClaim},
-	}
-	var got []Event
-	for range want {
-		got = append(got, h.next())
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("events = %#v, want %#v", got, want)
-	}
-	if rest := h.stop(); len(rest) != 0 {
-		t.Fatalf("further events = %#v, want none", rest)
-	}
-	logs := h.logs.Lines()
-	if len(logs) != 3 ||
-		!strings.HasPrefix(logs[0], "worker-stream: prompt refused after its acknowledgement") ||
-		!strings.Contains(logs[0], "deliveryId=delivery-1") ||
-		!strings.HasPrefix(logs[1], "worker-stream: the agent refused a prompt with no machine-readable code") ||
-		!strings.HasPrefix(logs[2], "worker-stream: refusal for a prompt request this connection is not waiting on") {
-		t.Fatalf("logs = %q, want the late refusal, that it carried no code, and then the unattributable repeat", logs)
-	}
-}
-
-func TestARefusalOfAPromptWhoseWaitRanOutIsOneUnansweredEvent(t *testing.T) {
-	for _, test := range []struct {
-		name    string
-		success bool
-	}{
-		{name: "a late refusal then a repeat", success: false},
-		{name: "a late success then a refusal and its repeat", success: true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			h := startListener(t, harnessOptions{rpcTimeout: 300 * time.Millisecond})
-			p := h.connect(testToken)
-			frame, result := h.prompt(p, "delivery-1", "verify #41")
-			if err := awaitResult(t, result); !errors.Is(err, runtime.ErrPromptUnanswered) {
-				t.Fatalf("Prompt with no answer within its wait = %v, want runtime.ErrPromptUnanswered", err)
-			}
-			conn := h.conn()
-			refusal := shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: false, Error: "Agent is busy"}
-			if test.success {
-				p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
-			}
-			p.send(refusal)
-			p.send(refusal)
-			p.conn.Close()
-			want := []Event{
-				LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, Error: "Agent is busy",
-					Outcome: runtime.OutcomeUnrecognised, Unanswered: true, ConnSequence: conn.Sequence()},
-				Closed{Claim: testClaim},
-			}
-			for _, event := range want {
-				if got := h.next(); got != event {
-					t.Fatalf("event = %#v, want %#v", got, event)
-				}
-			}
-			if rest := h.stop(); len(rest) != 0 {
-				t.Fatalf("further events = %#v, want none", rest)
-			}
-		})
-	}
-}
-
-func TestARefusalForNoAcknowledgedPromptEmitsNothingAndLogsOnce(t *testing.T) {
-	refusal := func(id string) shimwire.Response {
-		return shimwire.Response{ID: id, Command: shimwire.TypePrompt, Success: false, Error: "Agent is busy"}
-	}
-	for _, test := range []struct {
-		name  string
-		drive func(h *harness, p *peer) (*peer, string)
-	}{
-		{"an unknown request id", func(h *harness, p *peer) (*peer, string) {
-			return p, "never-sent"
-		}},
-		{"after the turn ended", func(h *harness, p *peer) (*peer, string) {
-			frame, result := h.prompt(p, "delivery-1", "verify #41")
-			p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
-			if err := awaitResult(h.t, result); err != nil {
-				h.t.Fatalf("Prompt: %v", err)
-			}
-			p.send(shimwire.AgentStart{})
-			p.send(shimwire.AgentEnd{})
-			h.next()
-			h.next()
-			return p, frame.ID
-		}},
-		{"after a later prompt superseded it", func(h *harness, p *peer) (*peer, string) {
-			first, result := h.prompt(p, "delivery-1", "verify #41")
-			p.send(shimwire.Response{ID: first.ID, Command: shimwire.TypePrompt, Success: true})
-			if err := awaitResult(h.t, result); err != nil {
-				h.t.Fatalf("Prompt: %v", err)
-			}
-			conn := h.conn()
-			async(func() error { return conn.Prompt(context.Background(), runtime.NewSend("delivery-2"), "verify #42") })
-			p.expect(shimwire.TypePrompt)
-			return p, first.ID
-		}},
-		{"after its caller gave up its wait", func(h *harness, p *peer) (*peer, string) {
-			conn := h.conn()
-			ctx, cancel := context.WithCancel(context.Background())
-			result := async(func() error { return conn.Prompt(ctx, runtime.NewSend("delivery-1"), "verify #41") })
-			p.negotiate()
-			frame := p.expect(shimwire.TypePrompt).(shimwire.Prompt)
-			cancel()
-			if err := awaitResult(h.t, result); !errors.Is(err, context.Canceled) || errors.Is(err, runtime.ErrPromptUnanswered) {
-				h.t.Fatalf("Prompt whose caller gave up = %v, want context.Canceled and not runtime.ErrPromptUnanswered", err)
-			}
-			return p, frame.ID
-		}},
-		{"after a refusal answered its request", func(h *harness, p *peer) (*peer, string) {
-			frame, result := h.prompt(p, "delivery-1", "verify #41")
-			p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: false, Error: "busy", Code: shimwire.CodeSessionBusy})
-			if err := awaitResult(h.t, result); !errors.Is(err, runtime.ErrPromptRefused) {
-				h.t.Fatalf("Prompt = %v, want the refusal", err)
-			}
-			return p, frame.ID
-		}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			h := startListener(t, harnessOptions{})
-			p, id := test.drive(h, h.connect(testToken))
-			p.send(refusal(id))
-			p.conn.Close()
-			if event := h.next(); event != (Closed{Claim: testClaim}) {
-				t.Fatalf("event = %#v, want only Closed", event)
-			}
-			logs := h.logs.Lines()
-			if len(logs) != 1 || !strings.HasPrefix(logs[0], "worker-stream: refusal for a prompt request this connection is not waiting on") {
-				t.Fatalf("logs = %q, want one line for the unattributable refusal", logs)
-			}
-		})
-	}
-}
-
-func TestARefusalReplayedOnAReplacementConnectionNamesItsDelivery(t *testing.T) {
-	h := startListener(t, harnessOptions{})
-	p := h.connect(testToken)
-	frame, result := h.prompt(p, "delivery-1", "verify #41")
-	p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
-	if err := awaitResult(t, result); err != nil {
-		t.Fatalf("Prompt: %v", err)
-	}
 	first := h.conn()
+	frame, result := h.getState(p)
 	p.conn.Close()
+	if err := awaitResult(t, result); !isClosed(err) {
+		t.Fatalf("GetState under the close = %v, want ErrClosed", err)
+	}
 	if event := h.next(); event != (Closed{Claim: testClaim}) {
 		t.Fatalf("event = %#v, want Closed", event)
 	}
 	replacement := h.connect(testToken)
 	replaced := h.conn()
-	replacement.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: false, Error: "Agent is busy"})
+	replacement.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypeGetState, Success: false, Error: "Agent is busy"})
 	replacement.conn.Close()
-	want := []Event{
-		LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, Error: "Agent is busy", Outcome: runtime.OutcomeUnrecognised,
-			Replayed: true, ConnSequence: replaced.Sequence()},
-		Closed{Claim: testClaim},
-	}
-	var got []Event
-	for range want {
-		got = append(got, h.next())
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("events = %#v, want %#v", got, want)
+	if event := h.next(); event != (Closed{Claim: testClaim}) {
+		t.Fatalf("event after the replayed answer = %#v, want the close: that answer is no event", event)
 	}
 	if first.Sequence() == 0 || replaced.Sequence() <= first.Sequence() {
 		t.Fatalf("sequences: first %d, replacement %d; want the replacement's larger", first.Sequence(), replaced.Sequence())
-	}
-}
-
-func TestALateRefusalNamesTheTimedOutSend(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		rpcTimeout time.Duration
-		prompt     func(h *harness, p *peer) (shimwire.Prompt, <-chan error)
-	}{
-		{name: "its RPC timeout", rpcTimeout: time.Second, prompt: func(h *harness, p *peer) (shimwire.Prompt, <-chan error) {
-			return h.prompt(p, "delivery-1", "verify #41")
-		}},
-		{name: "its caller's deadline", prompt: func(h *harness, p *peer) (shimwire.Prompt, <-chan error) {
-			conn := h.conn()
-			negotiated := async(func() error { return conn.Negotiate(context.Background()) })
-			p.negotiate()
-			if err := awaitResult(h.t, negotiated); err != nil {
-				h.t.Fatalf("Negotiate: %v", err)
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-			h.t.Cleanup(cancel)
-			result := async(func() error { return conn.Prompt(ctx, runtime.NewSend("delivery-1"), "verify #41") })
-			return p.expect(shimwire.TypePrompt).(shimwire.Prompt), result
-		}},
-		{name: "its RPC timeout, a later prompt acknowledged before the refusal", rpcTimeout: time.Second,
-			prompt: func(h *harness, p *peer) (shimwire.Prompt, <-chan error) {
-				first, result := h.prompt(p, "delivery-1", "verify #41")
-				ranOut := awaitResult(h.t, result)
-				conn := h.conn()
-				later := async(func() error { return conn.Prompt(context.Background(), runtime.NewSend("delivery-2"), "verify #42") })
-				frame := p.expect(shimwire.TypePrompt).(shimwire.Prompt)
-				p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
-				if err := awaitResult(h.t, later); err != nil {
-					h.t.Fatalf("the later Prompt: %v", err)
-				}
-				ended := make(chan error, 1)
-				ended <- ranOut
-				return first, ended
-			}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := startListener(t, harnessOptions{rpcTimeout: tc.rpcTimeout})
-			p := h.connect(testToken)
-			conn := h.conn()
-			frame, result := tc.prompt(h, p)
-			if err := awaitResult(t, result); !errors.Is(err, runtime.ErrPromptUnanswered) {
-				t.Fatalf("Prompt = %v, want runtime.ErrPromptUnanswered", err)
-			}
-			p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: false, Error: "busy", Code: shimwire.CodeSessionBusy})
-			p.conn.Close()
-			want := []Event{
-				LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, Error: "busy", Outcome: runtime.OutcomeAgentBusy,
-					Unanswered: true, ConnSequence: conn.Sequence()},
-				Closed{Claim: testClaim},
-			}
-			var got []Event
-			for {
-				event := h.next()
-				got = append(got, event)
-				if _, closed := event.(Closed); closed {
-					break
-				}
-			}
-			if !slices.Equal(got, want) {
-				t.Fatalf("events = %#v, want %#v", got, want)
-			}
-			var lines []string
-			for _, line := range h.logs.Lines() {
-				if strings.Contains(line, "refus") {
-					lines = append(lines, line)
-				}
-			}
-			if len(lines) != 1 || !strings.HasPrefix(lines[0], "worker-stream: prompt refused after its send's wait ran out") ||
-				!strings.Contains(lines[0], "replayed=false") {
-				t.Fatalf("lines of the refusal = %q, want one naming its delivery, not replayed", lines)
-			}
-		})
-	}
-}
-
-func TestAnAnswerTheReaderTookAsTheWaitEndedIsTheAnswer(t *testing.T) {
-	refusal := func(id string) shimwire.Response {
-		return shimwire.Response{ID: id, Command: shimwire.TypePrompt, Success: false, Error: "busy", Code: shimwire.CodeSessionBusy}
-	}
-	for _, tc := range []struct {
-		name   string
-		taken  func(id string) shimwire.Frame
-		cause  error
-		marked bool
-	}{
-		{name: "a refusal taken as the bound ran out", cause: runtime.ErrNoAnswer,
-			taken: func(id string) shimwire.Frame { return refusal(id) }},
-		{name: "a success taken as the caller's deadline passed", cause: context.DeadlineExceeded,
-			taken: func(id string) shimwire.Frame {
-				return shimwire.Response{ID: id, Command: shimwire.TypePrompt, Success: true}
-			}},
-		{name: "still waited on as the bound ran out", cause: runtime.ErrNoAnswer, marked: true},
-		{name: "still waited on as its caller gave up", cause: context.Canceled},
-		{name: "a success taken as the connection closed", cause: ErrClosed,
-			taken: func(id string) shimwire.Frame {
-				return shimwire.Response{ID: id, Command: shimwire.TypePrompt, Success: true}
-			}},
-		{name: "still waited on as the connection closed", cause: ErrClosed},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := startListener(t, harnessOptions{})
-			h.connect(testToken)
-			conn := h.conn()
-			send := runtime.NewSend("delivery-1")
-			frame := shimwire.Prompt{ID: send.ID, DeliveryID: "delivery-1", Message: "verify #41"}
-			answer := make(chan shimwire.Frame, 1)
-			conn.mu.Lock()
-			conn.sent[send.ID] = struct{}{}
-			if tc.taken == nil {
-				conn.pending[send.ID] = pendingRequest{answer: answer, deliveryID: "delivery-1"}
-			} else {
-				answer <- tc.taken(send.ID)
-			}
-			conn.mu.Unlock()
-
-			got, err := conn.waitEnded(frame, send.ID, "delivery-1", answer, tc.cause)
-
-			conn.mu.Lock()
-			_, waiting := conn.pending[send.ID]
-			_, marked := conn.unanswered[send.ID]
-			conn.mu.Unlock()
-			if waiting || marked != tc.marked {
-				t.Fatalf("after the wait: waited on %t, marked %t; want waited on false, marked %t", waiting, marked, tc.marked)
-			}
-			if tc.taken != nil {
-				if want := tc.taken(send.ID); err != nil || !reflect.DeepEqual(got, want) {
-					t.Fatalf("waitEnded = %#v, %v; want the answer the reader took, %#v", got, err, want)
-				}
-				return
-			}
-			var written *writtenError
-			if got != nil || !errors.As(err, &written) || !errors.Is(err, tc.cause) {
-				t.Fatalf("waitEnded = %#v, %v; want a written request's error carrying %v", got, err, tc.cause)
-			}
-		})
 	}
 }
 
@@ -901,7 +448,7 @@ func TestChunkSequencesInterleavedWithWholeFramesReassemble(t *testing.T) {
 		if !state.IsStreaming {
 			t.Fatal("GetState lost the chunked answer's isStreaming")
 		}
-		want := []Event{TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim}, TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim}}
+		want := []Event{TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim, Terminal: true}, TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim, Terminal: true}}
 		var got []Event
 		for range want {
 			got = append(got, h.next())
@@ -932,7 +479,7 @@ func TestAWholeFrameInterruptingASequenceDropsTheSequence(t *testing.T) {
 	if event := h.next(); event != (TurnStart{Claim: testClaim}) {
 		t.Fatalf("event = %#v, want the interrupting TurnStart", event)
 	}
-	if event := h.next(); event != (TurnEnd{Claim: testClaim}) {
+	if event := h.next(); event != (TurnEnd{Claim: testClaim, Terminal: true}) {
 		t.Fatalf("event = %#v, want the plain agent_end's TurnEnd and nothing from the dropped sequence", event)
 	}
 	logs := h.logs.Lines()
@@ -987,11 +534,12 @@ func TestNegotiationIsSentOnceAheadOfTheFirstAgentRequest(t *testing.T) {
 	if err := awaitResult(t, async(func() error { return conn.Negotiate(context.Background()) })); err != nil {
 		t.Fatalf("a second Negotiate: %v", err)
 	}
-	result = async(func() error { return conn.Prompt(context.Background(), runtime.NewSend("delivery-1"), "verify #41") })
-	frame := p.expect(shimwire.TypePrompt).(shimwire.Prompt)
-	p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
+	result = async(func() error { _, err := conn.GetState(context.Background()); return err })
+	frame := p.expect(shimwire.TypeGetState).(shimwire.GetState)
+	p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypeGetState, Success: true,
+		Data: mustJSON(t, map[string]any{"isStreaming": false})})
 	if err := awaitResult(t, result); err != nil {
-		t.Fatalf("Prompt: %v", err)
+		t.Fatalf("GetState: %v", err)
 	}
 }
 
@@ -999,20 +547,21 @@ func TestANegotiationOMPRefusesFailsTheRequestBehindIt(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)
 	conn := h.conn()
-	result := async(func() error { return conn.Prompt(context.Background(), runtime.NewSend("delivery-1"), "verify #41") })
+	result := async(func() error { _, err := conn.GetState(context.Background()); return err })
 	request := p.expect(shimwire.TypeNegotiateProtocol).(shimwire.NegotiateProtocol)
 	p.send(shimwire.Response{ID: request.ID, Command: shimwire.TypeNegotiateProtocol, Success: false, Error: "unsupported"})
 	err := awaitResult(t, result)
 	var refused *RefusedError
 	if !errors.As(err, &refused) || refused.Command != shimwire.TypeNegotiateProtocol {
-		t.Fatalf("Prompt behind a refused negotiation = %v, want its RefusedError", err)
+		t.Fatalf("GetState behind a refused negotiation = %v, want its RefusedError", err)
 	}
-	result = async(func() error { return conn.Prompt(context.Background(), runtime.NewSend("delivery-1"), "verify #41") })
+	result = async(func() error { _, err := conn.GetState(context.Background()); return err })
 	p.negotiate()
-	frame := p.expect(shimwire.TypePrompt).(shimwire.Prompt)
-	p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
+	frame := p.expect(shimwire.TypeGetState).(shimwire.GetState)
+	p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypeGetState, Success: true,
+		Data: mustJSON(t, map[string]any{"isStreaming": false})})
 	if err := awaitResult(t, result); err != nil {
-		t.Fatalf("Prompt after a successful negotiation: %v", err)
+		t.Fatalf("GetState after a successful negotiation: %v", err)
 	}
 }
 
@@ -1022,9 +571,9 @@ func TestAnAnswerForAnotherCommandIsAnError(t *testing.T) {
 	conn := h.conn()
 	result := async(func() error { return conn.Negotiate(context.Background()) })
 	request := p.expect(shimwire.TypeNegotiateProtocol).(shimwire.NegotiateProtocol)
-	p.send(shimwire.Response{ID: request.ID, Command: shimwire.TypePrompt, Success: true})
+	p.send(shimwire.Response{ID: request.ID, Command: shimwire.TypeGetState, Success: true})
 	if err := awaitResult(t, result); err == nil {
-		t.Fatal("Negotiate accepted a prompt response as its answer")
+		t.Fatal("Negotiate accepted a get_state response as its answer")
 	}
 }
 
@@ -1098,8 +647,8 @@ func TestARefusalCarriesABoundedPartOfWhatTheShimWrote(t *testing.T) {
 				p.sendChunked("unpushed-refused-1", mustJSON(t, tc.answer(request.ID, wrote)))
 				err := awaitResult(t, result)
 				var refused *RefusedError
-				if !errors.As(err, &refused) || refused.Command != shimwire.TypeReadUnpushed || refused.Outcome != "" {
-					t.Fatalf("ReadUnpushed = %v, want a read-unpushed refusal carrying no turn outcome", err)
+				if !errors.As(err, &refused) || refused.Command != shimwire.TypeReadUnpushed {
+					t.Fatalf("ReadUnpushed = %v, want a RefusedError naming %s", err, shimwire.TypeReadUnpushed)
 				}
 				paneusertest.CutToTheBound(t, refused.Reason, mark, "Q", len(wrote))
 				paneusertest.CutToTheBound(t, err.Error(), mark, "Q", len(wrote))
@@ -1211,11 +760,10 @@ func TestWhatTheWorkersOhMyPiWroteIsCarriedCutToTheBound(t *testing.T) {
 	const mark = "pane-chose:"
 	wrote := mark + strings.Repeat("Q", 1<<19)
 	h := startListener(t, harnessOptions{})
-	p, frame := h.prompted()
+	p := h.connect(testToken)
 	p.send(shimwire.Raw{Type: "extension_error", JSON: mustJSON(t, map[string]string{"type": "extension_error", "extensionPath": "/opt/legion/pi-legion/dist/legion.js", "event": "session_start", "error": wrote})})
-	p.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: false, Error: &shimwire.PromptError{Message: wrote, Code: "no_model"}})
-	got := nextAs[PromptResult](t, h)
-	paneusertest.CutToTheBound(t, got.Error, mark, "Q", len(wrote))
+	p.send(shimwire.AgentStart{})
+	nextAs[TurnStart](t, h)
 	cutOnTheLine(t, h.logged("worker-stream: an extension of the worker's Oh My Pi failed"), mark, "Q", len(wrote))
 }
 
@@ -1227,39 +775,6 @@ func TestEveryTextAPanesShimSendsReachesItsReaderCutToTheBound(t *testing.T) {
 		name string
 		send func(t *testing.T, h *harness) (texts, lines []string)
 	}{
-		{"a late refusal's code, on the line that logs it", func(t *testing.T, h *harness) ([]string, []string) {
-			p, frame := h.prompted()
-			p.sendChunked("late-refusal", mustJSON(t, shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Error: "Agent is busy", Code: wrote}))
-			nextAs[LateRefusal](t, h)
-			return nil, []string{h.logged("worker-stream: prompt refused after its acknowledgement")}
-		}},
-		{"a refusal replayed from an earlier connection: its send id and the delivery it names", func(t *testing.T, h *harness) ([]string, []string) {
-			p := h.connect(testToken)
-			id := wrote + runtime.SendSeparator + "x"
-			p.sendChunked("replayed-refusal", mustJSON(t, shimwire.Response{ID: id, Command: shimwire.TypePrompt, Error: "Agent is busy", Code: shimwire.CodeSessionBusy}))
-			refusal := nextAs[LateRefusal](t, h)
-			paneusertest.CutToTheBound(t, refusal.SendID, mark, "Q", len(id))
-			return []string{refusal.DeliveryID, h.logged("worker-stream: a refusal replayed from an earlier connection names its delivery")}, nil
-		}},
-		{"a refusal nobody waits on: its request id, on the line that logs it", func(t *testing.T, h *harness) ([]string, []string) {
-			p := h.connect(testToken)
-			p.sendChunked("unattributed-refusal", mustJSON(t, shimwire.Response{ID: wrote, Command: shimwire.TypePrompt, Error: "Agent is busy"}))
-			p.send(shimwire.AgentStart{})
-			nextAs[TurnStart](t, h)
-			return nil, []string{h.logged("worker-stream: refusal for a prompt request this connection is not waiting on")}
-		}},
-		{"a prompt's result: its error's provider, model and code", func(t *testing.T, h *harness) ([]string, []string) {
-			p, frame := h.prompted()
-			p.sendChunked("prompt-result", mustJSON(t, shimwire.PromptResult{ID: frame.ID, AgentInvoked: true,
-				Error: &shimwire.PromptError{Message: "The provider refused the request.", Provider: wrote, Model: wrote, Code: wrote}}))
-			result := nextAs[PromptResult](t, h)
-			return []string{result.Provider, result.Model, result.Code}, nil
-		}},
-		{"a turn's start: its delivery id", func(t *testing.T, h *harness) ([]string, []string) {
-			p := h.connect(testToken)
-			p.sendChunked("turn-start", mustJSON(t, shimwire.AgentStart{DeliveryID: wrote}))
-			return []string{nextAs[TurnStart](t, h).DeliveryID}, nil
-		}},
 		{"a tool step's start and end: its tool's name and its call id", func(t *testing.T, h *harness) ([]string, []string) {
 			p := h.connect(testToken)
 			p.sendChunked("tool-start", mustJSON(t, shimwire.ToolExecutionStart{ToolCallID: wrote, ToolName: wrote, Args: json.RawMessage(`{}`)}))
@@ -1349,17 +864,6 @@ func TestTotalsRefusedForAModelTheyNameQuoteAShortPartOfItsName(t *testing.T) {
 			}
 		}
 	})
-}
-
-func (h *harness) prompted() (*peer, shimwire.Prompt) {
-	h.t.Helper()
-	p := h.connect(testToken)
-	frame, result := h.prompt(p, "delivery-1", "verify #41")
-	p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
-	if err := awaitResult(h.t, result); err != nil {
-		h.t.Fatalf("Prompt: %v", err)
-	}
-	return p, frame
 }
 
 func nextAs[E Event](t *testing.T, h *harness) E {
@@ -1457,7 +961,8 @@ func TestReadUnpushedAsksTheShimAndReadsItsResult(t *testing.T) {
 		})
 		request := p.expect(shimwire.TypeReadUnpushed).(shimwire.ReadUnpushed)
 		p.send(answer(request.ID))
-		return request, work, awaitResult(t, result)
+		err := awaitResult(t, result)
+		return request, work, err
 	}
 	t.Run("the shim's count and flag", func(t *testing.T) {
 		request, work, err := read(t, func(id string) shimwire.Frame {
@@ -1502,10 +1007,8 @@ func TestReadUnpushedAsksTheShimAndReadsItsResult(t *testing.T) {
 			if reason := runtime.RefusalReason(err); reason != tc.reason {
 				t.Fatalf("runtime.RefusalReason(%v) = %q, want the far side's words %q", err, reason, tc.reason)
 			}
-			for _, sentinel := range []error{runtime.ErrPromptRefused, runtime.ErrTokenRefused} {
-				if errors.Is(err, sentinel) {
-					t.Fatalf("a refused read is %v", sentinel)
-				}
+			if errors.Is(err, runtime.ErrTokenRefused) {
+				t.Fatalf("an unpushed-work read refusal is a token refusal: %v", err)
 			}
 		})
 	}
@@ -1589,9 +1092,6 @@ func TestATokenRequestTheShimCannotAnswerIsRefused(t *testing.T) {
 			var refused *RefusedError
 			if !errors.Is(err, runtime.ErrTokenRefused) || !errors.As(err, &refused) || refused.Command != shimwire.TypeAgentSecretsToken {
 				t.Fatalf("err = %v, want a RefusedError that is runtime.ErrTokenRefused", err)
-			}
-			if errors.Is(err, runtime.ErrPromptRefused) {
-				t.Fatal("a refused token request reads as a refused prompt")
 			}
 		})
 	}
@@ -1687,8 +1187,8 @@ func TestAnOlderShimsRefusalOfTheReadIsKnownByItsFrameAndAskedOnce(t *testing.T)
 	if reason := runtime.RefusalReason(err); reason != "Unknown command: workspace-work" {
 		t.Fatalf("the refusal carries %q, want Oh My Pi's words", reason)
 	}
-	if errors.Is(err, runtime.ErrPromptRefused) {
-		t.Fatal("a refused workspace read reads as a refused prompt")
+	if errors.Is(err, runtime.ErrTokenRefused) {
+		t.Fatal("a refused workspace read reads as a refused token request")
 	}
 
 	again, _ := readWorkspace(context.Background(), conn, budget)
@@ -2121,8 +1621,8 @@ func TestARefusalOfTheReadIsARefusedError(t *testing.T) {
 			if reason := runtime.RefusalReason(err); reason != test.reason {
 				t.Fatalf("the refusal carries %q, want %q", reason, test.reason)
 			}
-			if errors.Is(err, runtime.ErrPromptRefused) {
-				t.Fatal("a refused read of the totals reads as a refused prompt")
+			if errors.Is(err, runtime.ErrTokenRefused) {
+				t.Fatal("a refused read of the totals reads as a refused token request")
 			}
 		})
 	}
@@ -2160,12 +1660,12 @@ func (c *doneWatch) Done() <-chan struct{} {
 func TestAModelTotalsReadEndsWithItsContextWhileItsSendIsBlocked(t *testing.T) {
 	t.Run("another frame holds the writer", func(t *testing.T) {
 		conn, shimEnd := pipeConn(t, time.Hour)
-		prompt := shimwire.Prompt{ID: "delivery-1.a", DeliveryID: "delivery-1", Message: "verify #41"}
-		written := async(func() error { return conn.write(prompt) })
+		held := shimwire.GetState{ID: "held-1"}
+		written := async(func() error { return conn.write(held) })
 		first := make([]byte, 1)
 		if err := awaitReturn(t, async(func() error { _, err := io.ReadFull(shimEnd, first); return err }),
-			"the prompt's write did not begin"); err != nil {
-			t.Fatalf("read the prompt's first byte: %v", err)
+			"the held frame's write did not begin"); err != nil {
+			t.Fatalf("read the held frame's first byte: %v", err)
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		waiting := newDoneWatch(ctx)
@@ -2173,7 +1673,7 @@ func TestAModelTotalsReadEndsWithItsContextWhileItsSendIsBlocked(t *testing.T) {
 		select {
 		case <-waiting.asked:
 		case <-time.After(wait):
-			t.Fatal("the read did not wait on its context while the prompt held the writer")
+			t.Fatal("the read did not wait on its context while another frame held the writer")
 		}
 		cancel()
 		err := awaitReturn(t, result, "the read did not return after its context ended")
@@ -2184,24 +1684,24 @@ func TestAModelTotalsReadEndsWithItsContextWhileItsSendIsBlocked(t *testing.T) {
 		shim := bufio.NewReader(shimEnd)
 		var line string
 		if err := awaitReturn(t, async(func() (err error) { line, err = shim.ReadString('\n'); return err }),
-			"the rest of the prompt's line did not arrive"); err != nil {
-			t.Fatalf("read the prompt's line: %v", err)
+			"the rest of the held frame's line did not arrive"); err != nil {
+			t.Fatalf("read the held frame's line: %v", err)
 		}
-		if err := awaitReturn(t, written, "the prompt's write did not return once its line was read"); err != nil {
-			t.Fatalf("write the prompt: %v", err)
+		if err := awaitReturn(t, written, "the held frame's write did not return once its line was read"); err != nil {
+			t.Fatalf("write the held frame: %v", err)
 		}
 		frame, err := shimwire.Decode([]byte(string(first) + line))
-		if err != nil || !reflect.DeepEqual(frame, prompt) {
-			t.Fatalf("the shim read %#v (%v), want the prompt %#v", frame, err, prompt)
+		if err != nil || !reflect.DeepEqual(frame, held) {
+			t.Fatalf("the shim read %#v (%v), want the held frame %#v", frame, err, held)
 		}
 		conn.nc.Close()
 		var tail []byte
 		if err := awaitReturn(t, async(func() (err error) { tail, err = io.ReadAll(shim); return err }),
 			"the shim's end did not reach the end of the stream"); err != nil {
-			t.Fatalf("read after the prompt: %v", err)
+			t.Fatalf("read after the held frame: %v", err)
 		}
 		if len(tail) != 0 {
-			t.Fatalf("the shim read %q after the prompt, want no frame of the read", tail)
+			t.Fatalf("the shim read %q after the held frame, want no frame of the read", tail)
 		}
 	})
 	t.Run("its own write is blocked", func(t *testing.T) {
@@ -2263,7 +1763,7 @@ func TestALongRequestsBlockedWriteEndsAtTheRPCTimeout(t *testing.T) {
 	}
 }
 
-func TestAPromptWhoseBoundEndsBeforeItsWriteIsNotUnanswered(t *testing.T) {
+func TestARequestWhoseBoundEndsBeforeItsWriteWritesNoFrame(t *testing.T) {
 	conn, shimEnd := pipeConn(t, 2*time.Second)
 	conn.negotiated = true
 	async(func() error {
@@ -2276,10 +1776,10 @@ func TestAPromptWhoseBoundEndsBeforeItsWriteIsNotUnanswered(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	err := awaitReturn(t, async(func() error { return conn.Prompt(ctx, runtime.NewSend("delivery-1"), "verify #41") }),
-		"the prompt did not return once its context ended")
-	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, runtime.ErrPromptUnanswered) {
-		t.Fatalf("Prompt whose context ended while it waited for the writer = %v, want the deadline and not runtime.ErrPromptUnanswered: no prompt was written", err)
+	err := awaitReturn(t, async(func() error { _, err := conn.GetState(ctx); return err }),
+		"the get_state did not return once its context ended")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("GetState whose context ended while it waited for the writer = %v, want the deadline", err)
 	}
 	if err := shimEnd.SetReadDeadline(time.Now().Add(300 * time.Millisecond)); err != nil {
 		t.Fatalf("set the shim's read deadline: %v", err)
@@ -2288,9 +1788,9 @@ func TestAPromptWhoseBoundEndsBeforeItsWriteIsNotUnanswered(t *testing.T) {
 	if !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("read the rest of the stream = %v, want the read's own deadline", err)
 	}
-	handoff, prompt := `"`+shimwire.TypeHandoff+`"`, `"`+shimwire.TypePrompt+`"`
-	if !strings.Contains(string(rest), handoff) || strings.Contains(string(rest), prompt) {
-		t.Fatalf("the shim read %q after the compaction's first byte, want the rest of the handoff frame and no prompt frame", rest)
+	handoff, state := `"`+shimwire.TypeHandoff+`"`, `"`+shimwire.TypeGetState+`"`
+	if !strings.Contains(string(rest), handoff) || strings.Contains(string(rest), state) {
+		t.Fatalf("the shim read %q after the compaction's first byte, want the rest of the handoff frame and no get_state frame", rest)
 	}
 }
 
@@ -2312,35 +1812,5 @@ func TestAModelTotalsReadIsNotEndedByTheRPCTimeout(t *testing.T) {
 	}
 	if want := (runtime.LaunchTotals{Generation: testGeneration, Totals: totals}); !reflect.DeepEqual(*got, want) {
 		t.Fatalf("ModelTotals = %#v, want %#v", *got, want)
-	}
-}
-
-func TestPromptClosedAfterItsFrameWasWritten(t *testing.T) {
-	h := startListener(t, harnessOptions{})
-	p := h.connect(testToken)
-	_, result := h.prompt(p, "delivery-1", "verify #41")
-	p.conn.Close()
-	err := awaitResult(t, result)
-	if !errors.Is(err, ErrClosed) || !errors.Is(err, runtime.ErrPromptWritten) || errors.Is(err, runtime.ErrPromptUnanswered) {
-		t.Fatalf("written prompt closed: %v; want ErrClosed and ErrPromptWritten, not ErrPromptUnanswered", err)
-	}
-}
-
-func TestPromptClosedBeforeItsFrameIsNotWritten(t *testing.T) {
-	h := startListener(t, harnessOptions{})
-	p := h.connect(testToken)
-	frame, result := h.prompt(p, "delivery-1", "verify")
-	p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
-	if err := awaitResult(t, result); err != nil {
-		t.Fatal(err)
-	}
-	conn := h.conn()
-	p.conn.Close()
-	if event := h.next(); event != (Closed{Claim: testClaim}) {
-		t.Fatalf("event = %#v, want Closed", event)
-	}
-	err := conn.Prompt(context.Background(), runtime.NewSend("delivery-2"), "test")
-	if !errors.Is(err, ErrClosed) || errors.Is(err, runtime.ErrPromptWritten) {
-		t.Fatalf("prompt after close: %v; want ErrClosed without ErrPromptWritten", err)
 	}
 }

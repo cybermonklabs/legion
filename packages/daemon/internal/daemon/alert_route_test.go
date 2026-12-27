@@ -71,7 +71,7 @@ func alertRouteTo(t *testing.T, logged *bytes.Buffer, topic *pubsubStandin) *ale
 	server := httptest.NewServer(topic)
 	t.Cleanup(server.Close)
 	route, err := alertline.NewRoute(context.Background(), slog.New(slog.NewJSONHandler(logged, nil)), "LEGION",
-		"projects/scratch-project/topics/alerts-to-slack", option.WithEndpoint(server.URL+"/"), option.WithoutAuthentication())
+		"projects/scratch-project/topics/legion-alerts", option.WithEndpoint(server.URL+"/"), option.WithoutAuthentication())
 	if err != nil {
 		t.Fatalf("NewRoute: %v", err)
 	}
@@ -139,12 +139,12 @@ func TestTheAlertRouteTakesItsTopicFromTheEnvironment(t *testing.T) {
 	if err != nil || route.Topic() != "" {
 		t.Fatalf("with %s unset the route is %v with topic %q, want a route with none", alertline.TopicVariable, err, route.Topic())
 	}
-	t.Setenv(alertline.TopicVariable, "projects/scratch-project/topics/alerts-to-slack")
+	t.Setenv(alertline.TopicVariable, "projects/scratch-project/topics/legion-alerts")
 	route, err = alertRouteFromEnvironment(context.Background(), logger, "LEGION", option.WithoutAuthentication())
-	if err != nil || route.Topic() != "projects/scratch-project/topics/alerts-to-slack" {
+	if err != nil || route.Topic() != "projects/scratch-project/topics/legion-alerts" {
 		t.Fatalf("with %s set the route is %v with topic %q, want that topic", alertline.TopicVariable, err, route.Topic())
 	}
-	t.Setenv(alertline.TopicVariable, "alerts-to-slack")
+	t.Setenv(alertline.TopicVariable, "legion-alerts")
 	if _, err := alertRouteFromEnvironment(context.Background(), logger, "LEGION"); err == nil ||
 		!strings.Contains(err.Error(), alertline.TopicVariable) {
 		t.Fatalf("with %s naming no topic the route = %v, want a refusal naming the variable", alertline.TopicVariable, err)

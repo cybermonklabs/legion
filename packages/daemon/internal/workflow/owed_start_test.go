@@ -32,8 +32,8 @@ func seedReturningWorker(t *testing.T, pool *pgxpool.Pool, role claim.Role) clai
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, serving_generation, given_entry, served_entry, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, $2, $3, $3, $4, 1, 'ses', '/sessions/ses.jsonl', 'idle', 1, $5, $5, 0, 0, 0, 0)`,
+		state, serving_generation, given_entry, served_entry, launch_failures, uncertain_streak)
+		values ($1, $2, $3, $3, $4, 1, 'ses', '/sessions/ses.jsonl', 'idle', 1, $5, $5, 0, 0)`,
 		string(token), project, returnIssue, string(role), servedEntry); err != nil {
 		t.Fatalf("seed the %s between turns: %v", role, err)
 	}

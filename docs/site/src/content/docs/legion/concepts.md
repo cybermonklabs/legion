@@ -553,8 +553,8 @@ work it out from the order.
 An issue gets the label in one of three ways:
 
 - **A person hands it over**, from the issue header in the Dispatch dashboard.
-- **A person asks the controller to**, in a message, a Slack request, or the answer to one of its
-  asks, and the controller sets the label for them.
+- **A person asks the controller to**, in a message or the answer to one of its asks, and the
+  controller sets the label for them.
 - **A Legion agent reports a clear defect**, one whose fix needs no choice of
   yours, and the controller files it with the label.
 
@@ -721,6 +721,13 @@ Legion uses GitHub's own review mechanisms rather than labels:
   input is the commit read on that pull request. If omitted, the daemon uses its recorded head.
   A supplied head the record has left is refused with `REVIEW_HEAD_MOVED`. The daemon records the review's id, claim, session, head and round entry.
   The issue's record lists these as `submittedReviews`. The reviewer then completes with its handoff.
+  The task's own pull request takes a review after it has merged too, posted at the merged head; one
+  closed without merging takes none. Where the reviewer's review assignment names a head the pull
+  request left before it merged, a review sent with no `head` is refused with `REVIEW_HEAD_MOVED`.
+  An approval of the merged head ends the round. A request for
+  changes sends nothing back, since no return can take merged work back: the reviewer completes its
+  step, a second time where it had completed before asking for changes, and Legion records a defect
+  of the issue, which its next change carries.
   The task's own pull request stays in the round even when it is a draft.
   A linked draft keeps its link, row, review decision and findings, but neither its merge state
   nor its review holds or rejects the round.
@@ -747,7 +754,9 @@ Legion uses GitHub's own review mechanisms rather than labels:
   still decide it, as a webhook delivered late can. A review the review App submitted is the reviewer's
   only where the daemon's record names it, and it decides the round only when the head that record
   holds is the pull request's current head: GitHub rewrites a review's `commit_id` to the current
-  head, so the record is the word for the code the review read. A review-App review that no record
+  head, so the record is the word for the code the review read. A submission that reached the
+  daemon before the reviewer's entry of the round was first raised decides nothing in that round, even if the
+  daemon posts it after; one GitHub never took counts from the retry that posts it. A review-App review that no record
   names is nobody's and decides nothing, and a person's review decides by its webhook alone. A
   person's approval ends the round only once the reviewer has completed its round:
   an agent can approve on a person's account, so until the completion a review the reviewer
@@ -844,10 +853,11 @@ Legion uses GitHub's own review mechanisms rather than labels:
   A step of a role the issue's plan defines moves back from `step`, the phase it
   runs as: its fail back to the implementer is `step-implementing`, and a move from one such step
   back to another is `step-step`.
-  A failed step with no implementation step before it runs again at its own place, and counts that
-  return as the pair of its phase with itself: `testing-testing`, `reviewing-reviewing`, `step-step`,
-  and `implementing-implementing` for an implementation step a failed attestation sends back to
-  itself. The `work_back` hook counts these returns as it counts every other.
+  A failed step with no implementation step before it can run again at its own place.
+  The daemon counts that return under the pair of the phase with itself, such as `testing-testing`, `reviewing-reviewing` or `step-step`.
+  It also counts `implementing-implementing` when a failed attestation sends an implementation step back to itself.
+  When a failed attestation sends an input back to its implementer, the dependent task waits for that input before it runs the step again.
+  The `work_back` hook counts these returns as it counts every other.
   `GET /legion/v1/state` serves the counts as `workers.implementer.backwardMoves`, left out for an
   issue that has had no move back.
 - **Hooks** put a deployment's own words in front of the workers on a move back. A hook is an
@@ -1457,23 +1467,17 @@ closes one hour later, so that a finding the retro sent at its end still wakes t
 
 ## Supervision
 
-The daemon counts what goes wrong with each agent: launches that fail, deaths while it had work
-outstanding, prompts it acknowledged without taking a turn or answering, and the times it was
-relaunched for that. A prompt the agent refused, answered busy, or ran no turn for is an answer:
-it charges nothing and ends the run of silent prompts. A turn that starts, a pending task that is
-delivered (a turn took it), and a production check look's report each set both counts back to
-zero. Once `prompt_failure_limit` sends of one task have failed with an answer other than
-a busy answer, the issue's architect is told once for that task with a `worker-stalled` notice,
-and the agent is kept. The count and the notice's mark stay with the task, so a restart neither
-drops the count nor tells twice, and a notice whose write failed is told at a later sweep. When a
-phase worker runs out of a budget, its claim fails without holding its task.
-The workflow core owes the worker another start until `launch_failure_limit` failed attempts of
-the same run. At the limit, the architect receives `worker-restarts-stopped` and can escalate to
-the controller for a retry. A root's architect that runs out goes to the controller. The controller
-restarts the tree if it finds no cause or the cause is gone. Otherwise it asks whether to park the
-tree. A child's architect that runs out holds nothing. The architect above it is told and takes
-the child's notices. The daemon starts the child's architect again, with fresh budgets, at the
-child's next phase start.
+The daemon counts what goes wrong with each agent: launches that fail and deaths while it had work
+outstanding.
+When a phase worker runs out of a budget, its claim fails without holding its task.
+The workflow owes the worker another start until `launch_failure_limit` attempts of the same run have failed.
+At the limit, the architect receives `worker-restarts-stopped` and can escalate to the controller for a retry.
+A root architect that runs out goes to the controller.
+The controller restarts the tree if it finds no cause or the cause is gone.
+Otherwise it asks whether to park the tree.
+A child's architect that runs out holds nothing.
+The architect above it receives the child's notices.
+The daemon starts the child's architect again, with fresh budgets, at the child's next phase start.
 [Troubleshooting](/legion/legion/troubleshooting/) shows how to see each of these.
 
 **A claim whose launches keep failing waits out the hour.** The daemon also keeps the moment of
@@ -1504,8 +1508,8 @@ once.
 
 The daemon says why the claim failed rather than leaving that in its log alone. It keeps one word
 for it — the runtime refused the launch, the process died, the agent never registered, its plugin
-was stale, its prompt retirements ran out, or a provider error ended its turn — with the sentence
-written beside that word, the moment, and the four counts against the limits above. The
+was stale, or a provider error ended its turn — with the sentence written beside that word, the
+moment, and the two counts against the limits above. The
 architect that owns the issue reads it on the claim, and the controller reads it with the limits
 beside it.
 

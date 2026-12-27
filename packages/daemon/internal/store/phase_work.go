@@ -99,3 +99,7 @@ func writePhaseCompletion(ctx context.Context, tx pgx.Tx, c supervise.Claim) err
 	}
 	return nil
 }
+
+func ReadClaimForUpdate(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, error) {
+	return scanClaim(tx.QueryRow(ctx, claimSelect+` where c.token=$1 for update of c`, string(token)))
+}

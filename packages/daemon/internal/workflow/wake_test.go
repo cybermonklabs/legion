@@ -105,8 +105,8 @@ func seedWakeClaimOf(t *testing.T, pool *pgxpool.Pool, issue string, role claim.
 	t.Helper()
 	token := wakeTokenOf(t, issue, role)
 	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation,
-		session, session_file, state, serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, $5, 'LEGION-208', $6, $2, 1, $3, '', 'queued', $4, 0, 0, 0, 0)`,
+		session, session_file, state, serving_generation, launch_failures, uncertain_streak)
+		values ($1, $5, 'LEGION-208', $6, $2, 1, $3, '', 'queued', $4, 0, 0)`,
 		string(token), string(role), session, serving, wakeProjectToken(t), issue); err != nil {
 		t.Fatalf("seed the queued %s claim of %s: %v", role, issue, err)
 	}
