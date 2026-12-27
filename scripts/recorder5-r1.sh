@@ -37,6 +37,8 @@ bazel test --config=ci --nocache_test_results //bazel/go:nogo_in_the_ordinary_co
   //bazel/go:nogo_in_the_recorded_configuration_test //tools/reusego/rewrite:rewrite_test //:gazelle_test > "$RUNNER_TEMP/nogo.log" 2>&1
 echo "PROBE the nogo rows, the rewriter's own tests and gazelle: exit $?"
 grep -E '^(//.*(PASSED|FAILED)|Executed|ERROR)' "$RUNNER_TEMP/nogo.log" | cut -c1-200 | head -8
+# What a failing one of them said, which --test_output=errors puts in this log.
+grep -B2 -A40 -E '^(FAIL|=+ Test output for)' "$RUNNER_TEMP/nogo.log" | cut -c1-300 | head -60
 grep -qE 'Executed 4 out of 4 tests: 4 tests pass' "$RUNNER_TEMP/nogo.log" || status=1
 
 echo "PROBE verdict $status"
