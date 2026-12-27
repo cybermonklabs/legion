@@ -78,7 +78,7 @@ func TestPresenceWritesMatchTheSharedVectors(t *testing.T) {
 			require.NoError(t, json.Unmarshal(v.Record, &want))
 			require.Equal(t, want, recordOf(stored))
 			if record.SessionID == "ses_a" {
-				written[v.Key] = presence.PresenceEntry{ClientInstanceID: record.ClientInstanceID, InstanceMissing: record.InstanceMissing(), Revision: revision}
+				written[v.Key] = presence.PresenceEntry{ClientInstanceID: record.ClientInstanceID, InstanceMissing: record.InstanceMissing(), Revision: revision, Record: &record}
 			}
 		})
 	}
@@ -96,7 +96,8 @@ func TestPresenceWritesMatchTheSharedVectors(t *testing.T) {
 		read = append(read, entry)
 	}
 	require.ElementsMatch(t, []presence.PresenceEntry{written[first.Key], written[second.Key], written[missing.Key]}, read)
-	require.Equal(t, presence.PresenceEntry{InstanceMissing: true, Revision: written[missing.Key].Revision}, written[missing.Key])
+	missingRecord := missing.record(t)
+	require.Equal(t, presence.PresenceEntry{InstanceMissing: true, Revision: written[missing.Key].Revision, Record: &missingRecord}, written[missing.Key])
 
 	t.Run("a record of another session is refused", func(t *testing.T) {
 		_, err := presence.Write(ctx, r.conn, "ses_other", first.record(t))

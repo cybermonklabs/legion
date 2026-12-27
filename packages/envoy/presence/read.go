@@ -1,7 +1,6 @@
 package presence
 
 import (
-	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -34,37 +33,59 @@ func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) ([
 	before := conn.LastError()
 	prefix := apiPrefix(js.Options())
 	info := prefix + "STREAM.INFO." + presenceStream
-	subjects, err := sessionSubjects(ctx, conn, info, keyPrefix+sid+".*")
-	if err != nil {
-		return nil, failure(op+": read the session's keys from the stream's leader", err, conn, before, info)
-	}
-	var keys []string
-	var instances []PresenceEntry
-	for _, subject := range subjects {
-		if id, missing, ok := instanceOf(sid, strings.TrimPrefix(subject, keyPrefix)); ok {
-			keys = append(keys, subject)
-			instances = append(instances, PresenceEntry{ClientInstanceID: id, InstanceMissing: missing})
+	listed := func() ([]string, error) {
+		subjects, err := processSubjects(ctx, conn, info, keyPrefix+sid+".*")
+		if err != nil {
+			return nil, failure(op+": read the session's keys from the stream's leader", err, conn, before, info)
 		}
+		return subjects, nil
+	}
+	subjects, err := listed()
+	if err != nil {
+		return nil, err
 	}
 	legacy, err := conn.JetStream(nats.APIPrefix(prefix))
 	if err != nil {
 		return nil, failure(op, err, nil, nil)
 	}
-	messages, err := leaderMessages(ctx, legacy, keys)
+	messages, err := leaderMessages(ctx, legacy, subjects)
 	if err != nil {
 		return nil, failure(op, err, conn, before, prefix+"STREAM.MSG.GET."+presenceStream)
 	}
-	entries := make([]PresenceEntry, 0, len(keys))
+	entries := make([]PresenceEntry, 0, len(subjects))
+	var unread []string
 	for i, message := range messages {
-		if message == nil || message.Header.Get(kvOperationHeader) != "" || message.Header.Get(jetstream.MarkerReasonHeader) != "" {
-			continue
+		if message == nil {
+			unread = append(unread, subjects[i])
+		} else if _, entry, ok := entryOf(message); ok {
+			entries = append(entries, entry)
 		}
-		entry := instances[i]
-		entry.Revision, entry.StoredAt = message.Sequence, message.Time
-		entries = append(entries, entry)
 	}
-	slices.SortFunc(entries, func(a, b PresenceEntry) int { return cmp.Compare(a.Revision, b.Revision) })
+	if len(unread) == 0 {
+		return entries, nil
+	}
+	still, err := listed()
+	if err != nil {
+		return nil, err
+	}
+	for _, subject := range unread {
+		if slices.Contains(still, subject) {
+			return nil, &Outage{Op: op, Err: fmt.Errorf("the stream's leader lists %s and reads no message of it: %w", strings.TrimPrefix(subject, keyPrefix), nats.ErrMsgNotFound)}
+		}
+	}
 	return entries, nil
+}
+
+func entryOf(message *nats.RawStreamMsg) (sid string, entry PresenceEntry, ok bool) {
+	sid, id, ok := processOf(message.Subject)
+	if !ok || message.Header.Get(kvOperationHeader) != "" || message.Header.Get(jetstream.MarkerReasonHeader) != "" {
+		return "", PresenceEntry{}, false
+	}
+	entry = PresenceEntry{ClientInstanceID: id, InstanceMissing: id == "", Revision: message.Sequence, StoredAt: message.Time}
+	if record, err := native.DecodePresence(message.Data); err == nil {
+		entry.Record = &record
+	}
+	return sid, entry, true
 }
 
 func withinDefault(ctx context.Context, js jetstream.JetStream) (context.Context, context.CancelFunc) {
@@ -175,7 +196,7 @@ func leaderPage(ctx context.Context, conn *nats.Conn, request string, body []byt
 	return page, nil
 }
 
-func sessionSubjects(ctx context.Context, conn *nats.Conn, request, filter string) ([]string, error) {
+func processSubjects(ctx context.Context, conn *nats.Conn, request, filter string) ([]string, error) {
 	seen := map[string]bool{}
 	total, pages := -1, 0
 	var first streamState
@@ -225,26 +246,26 @@ func sessionSubjects(ctx context.Context, conn *nats.Conn, request, filter strin
 	}
 	subjects := make([]string, 0, len(seen))
 	for subject := range seen {
-		subjects = append(subjects, subject)
+		if _, _, ok := processOf(subject); ok {
+			subjects = append(subjects, subject)
+		}
 	}
 	slices.Sort(subjects)
 	return subjects, nil
 }
 
-func instanceOf(sid, key string) (id string, missing, ok bool) {
-	token, found := strings.CutPrefix(key, sid+".")
-	if !found {
-		return "", false, false
+func processOf(subject string) (sid, clientInstanceID string, ok bool) {
+	key := strings.TrimPrefix(subject, keyPrefix)
+	sid, token, _ := strings.Cut(key, ".")
+	if token != native.PresenceMissingInstance {
+		raw, err := base64.RawURLEncoding.Strict().DecodeString(token)
+		if err != nil || len(raw) == 0 {
+			return "", "", false
+		}
+		clientInstanceID = string(raw)
 	}
-	if token == native.PresenceMissingInstance {
-		return "", true, true
+	if canonical, err := native.PresenceKey(sid, clientInstanceID); err != nil || canonical != key {
+		return "", "", false
 	}
-	raw, err := base64.RawURLEncoding.Strict().DecodeString(token)
-	if err != nil || len(raw) == 0 {
-		return "", false, false
-	}
-	if canonical, err := native.PresenceKey(sid, string(raw)); err != nil || canonical != key {
-		return "", false, false
-	}
-	return string(raw), false, true
+	return sid, clientInstanceID, true
 }
