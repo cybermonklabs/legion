@@ -1,0 +1,6 @@
+kind: Added
+body: |
+  `worker_backends.implementer: codex` runs a native Codex thread through the Legion worker shim on tmux or a microVM with a kept issue volume. Legion binds phase operations to the parent thread and resumes the recorded rollout after process or pod replacement. Derived images need the matching Legion launcher with `codex-bridge`, the native `/opt/legion/codex` tool directory, the plugin at `/opt/legion/codex-envoy`, Bun, and the role server at `/opt/legion/claude-envoy/legion/codex-role-server.js`. The Kubernetes role reads the projected Responses gateway credential through Codex's refreshable provider command.
+time: 2026-12-26T06:34:19Z
+custom:
+  Issue: VLX-6475

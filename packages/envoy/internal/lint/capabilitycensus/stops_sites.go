@@ -351,8 +351,8 @@ var unreadOrigins = map[string]string{
 		"reads no row, so it never answers pgx.ErrNoRows, and writeHandlerError maps none of them to a refusal, only, through transactionTimeoutError, " +
 		"to 503 TRANSACTION_TIMEOUT or TRANSACTION_OUTCOME_UNKNOWN",
 	"call internal/dispatch/cichecks.Querier.Query": "the error of ReadHeads' one row-set Query, whose production callers hand it the store's " +
-		"pool (readCIRecordAt, checkStatesSettler.compute and resolveResultCommit through requireEventCIAbsence) or the capability judge's " +
-		"read-only transaction (requireStoredCIAbsence): pgx's and pgconn's errors, store.Pool's poolguard refusal and cutTx's asof.Bind error, " +
+		"pool (ciAtHeadsOf, checkStatesSettler.compute and the result's requireEventCIAbsence or requireListenerCIAbsence) or the capability judge's " +
+		"read-only transaction (requireStoredCIAbsence or requireListenerCIAbsence): pgx's and pgconn's errors, store.Pool's poolguard refusal and cutTx's asof.Bind error, " +
 		"none of which writeHandlerError maps to a refusal. A Query answers no pgx.ErrNoRows for an empty set. If judgeStep replaces the " +
 		"transaction with unreadTargetQueryer, its errStepTargetUnreadable is answered TARGET_NOT_READABLE by judgeStep, not by a writer",
 	"call internal/dispatch/graphstore.attributeShape.decode": "the error of the one implementation of the unexported interface, " +

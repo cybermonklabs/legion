@@ -99,15 +99,15 @@ func (s *server) judgeResultRecord(ctx context.Context, q queryer, caller ruleCa
 			return nil, modeErr
 		}
 		if !event {
-			_, _, bucket := prepareHeadCIRecords(s.deps.CIRecords,
+			_, _, problem := ciRecordReadInput(s.deps.CIRecords,
 				checkStateHead{repo: tested.repo, sha: tested.head, pullRequests: tested.pullRequests})
-			if bucket.problem != "" {
-				return nil, refuseLegacyCIAbsence(check, tested, bucket)
+			if problem != "" {
+				return nil, s.requireListenerCIAbsence(ctx, q, check, tested, headCIRecords{problem: problem})
 			}
 		}
 		if !event || !s.deps.storedCIEvidence() {
 			return ruleAtCallOf(apicode.CheckProvedByCI,
-				"the call verifies the CI job's absence through the legacy listener or the configured external CI reader"), nil
+				"the call verifies the CI job's absence through the listener's CI record or the configured external CI reader"), nil
 		}
 		if err := s.requireStoredCIAbsence(ctx, q, check, tested); err != nil {
 			return nil, err
@@ -132,7 +132,7 @@ func (s *server) judgeResultRecord(ctx context.Context, q queryer, caller ruleCa
 	if err := refuseResultOnClosedIssue(recordingOpen, checkOpen, check.BlockID, check.Attributes.When); err != nil {
 		return nil, err
 	}
-	if err := refuseMissingNegativeControl(check.BlockID, check.Attributes.When, resultWrite{checkResultInput: input}); err != nil {
+	if err := refuseMissingNegativeControl(check.BlockID, resultWrite{checkResultInput: input}); err != nil {
 		return nil, err
 	}
 	return nil, s.refuseResultScreenshots(ctx, q, key, check.IssueKey, input.Screenshots)
@@ -176,6 +176,9 @@ func (s *server) judgeResultCarry(ctx context.Context, q queryer, caller ruleCal
 		return nil, err
 	}
 	if err := refuseResultOnClosedIssue(recordingOpen, checkOpen, check.BlockID, check.Attributes.When); err != nil {
+		return nil, err
+	}
+	if err := refuseMissingNegativeControl(check.BlockID, input); err != nil {
 		return nil, err
 	}
 	return nil, s.refuseResultScreenshots(ctx, q, key, check.IssueKey, input.Screenshots)

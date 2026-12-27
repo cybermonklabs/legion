@@ -24,8 +24,6 @@ var routeStops = map[string]map[string]RouteStop{
 	"POST /api/v2/issues/{key}/result-carries": {
 		"api.server.readFreshResultRequest": {Kind: Holds, Reason: resultCarryBranchReason},
 		"api.prepareFreshResult":            {Kind: Holds, Reason: resultCarryBranchReason},
-		"api.refuseMissingNegativeControl": {Kind: Holds, Reason: "carryCheckResultInput.resultWrite sets CarriedFrom to its source commit; " +
-			"refuseMissingNegativeControl refuses only where CarriedFrom is nil, since prepareResultCarry copies the source pass's negative control"},
 	},
 	"POST /api/v2/artifacts/{id}/comments": withStops(commentNodeWrites, commentCreateStops),
 	"POST /api/v2/issues/{key}/asks":       askCreateStops,

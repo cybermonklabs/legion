@@ -505,10 +505,6 @@ var carryResults = map[SiteKey]ResultCarry{
 	{Function: "pmdoc.renderDocument", Form: "pmdoc.renderBlocks", Ordinal: 2}: {Reason: "the second render replaces the first only where the first " +
 		"holds no err, and its own err is returned (if r.err != nil, return nil, r.err) before the renderer is answered, so result 0 is answered " +
 		"only with no refusal in it", Code: "28181fa0b0b0df56"},
-	{Function: "api.server.judgeResultRecord", Form: "api.prepareHeadCIRecords", Ordinal: 1}: {Reason: "prepareHeadCIRecords calls no CI reader: it returns " +
-		"a bucket with a problem for an invalid repository, a nil reader or no pull requests, and otherwise an empty settled bucket. The judge " +
-		"returns refuseLegacyCIAbsence's error for a bucket with a problem before the external-reader at-call; headCIRecords.job preserves that " +
-		"problem, and no other part of the prepared bucket is read before the at-call", Code: "30f078099a504409"},
 }
 
 var carryRewrites = map[SiteKey]CarryEntry{

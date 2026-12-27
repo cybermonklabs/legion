@@ -126,7 +126,7 @@ var unreadableAtCallStates = map[string][]string{
 		"dispatch_resolve_comment/reply-in-an-anchored-thread"},
 }
 
-const unreadableStateLocalCase = "dispatch_result/a-pinned-ci-check-with-no-legacy-listener"
+const unreadableStateLocalCase = "dispatch_result/a-pinned-ci-check-with-no-listener-bucket"
 
 const unreadableStateLocalReason = "TestCapabilityResultCIAbsenceStoredState builds it on a staged server with no CI bucket, which no family's options give, " +
 	"and its route, POST /api/v2/issues/{key}/results, names an issue and no row by its id"

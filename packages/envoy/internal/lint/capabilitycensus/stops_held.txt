@@ -29,7 +29,6 @@ atcall api.refuseCheckProvedByCI	docs.newerContent 409 DOC_NEWER_CONTENT	1
 atcall api.refuseCheckProvedByCI	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 atcall api.refuseCheckProvedByCI	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 atcall api.refuseClosed	api.refuseClosed 409 ISSUE_CLOSED	1
-atcall api.refuseLegacyCIAbsence	api.refuseLegacyCIAbsence 409 CHECK_PROVED_BY_CI	2
 atcall api.refuseMissingNegativeControl	api.refuseMissingNegativeControl 400 NEGATIVE_CONTROL_REQUIRED	1
 atcall api.refuseResultOnClosedIssue	api.refuseResultOnClosedIssue 409 ISSUE_CLOSED	1
 atcall api.refuseSupersededCIResult	api.refuseSupersededCIResult 409 CHECK_PROVED_BY_CI	1
@@ -69,6 +68,7 @@ atcall api.server.recordResultUnderOwnerLocks	pmdoc.parseTypedAttributeValue 400
 atcall api.server.refuseResultScreenshots	api.server.refuseResultScreenshots 400 RESULT_INPUT	2
 atcall api.server.refuseUnknownCommit	api.server.refuseUnknownCommit 400 RESULT_COMMIT_UNKNOWN	1
 atcall api.server.requireEventCIAbsence	api.server.requireEventCIAbsence 409 CHECK_PROVED_BY_CI	3
+atcall api.server.requireListenerCIAbsence	api.server.requireListenerCIAbsence 409 CHECK_PROVED_BY_CI	3
 atcall api.server.resultCISubject	api.server.resultCISubject 409 CHECK_PROVED_BY_CI	2
 atcall api.specFormMarkdown	api.specFormMarkdown 404 VERSION_NOT_FOUND	1
 atcall api.specFormRefusal.heldFrom	api.specFormRefusal.heldFrom 409 SPEC_FORM	1
@@ -2621,15 +2621,13 @@ route POST /api/v2/issues/{key}/result-carries api.prepareFreshResult	caller api
 route POST /api/v2/issues/{key}/result-carries api.prepareFreshResult	docs.newerContent 409 DOC_NEWER_CONTENT	1
 route POST /api/v2/issues/{key}/result-carries api.prepareFreshResult	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/issues/{key}/result-carries api.prepareFreshResult	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
-route POST /api/v2/issues/{key}/result-carries api.refuseMissingNegativeControl	api.refuseMissingNegativeControl 400 NEGATIVE_CONTROL_REQUIRED	1
-route POST /api/v2/issues/{key}/result-carries api.refuseMissingNegativeControl	caller api.server.recordResultUnderOwnerLocks	1
 route POST /api/v2/issues/{key}/result-carries api.server.readFreshResultRequest	api.refuseHiddenResultCheck 400 UNKNOWN_CHECK	1
 route POST /api/v2/issues/{key}/result-carries api.server.readFreshResultRequest	api.refuseHiddenResultProject 400 UNKNOWN_CHECK	1
-route POST /api/v2/issues/{key}/result-carries api.server.readFreshResultRequest	api.refuseLegacyCIAbsence 409 CHECK_PROVED_BY_CI	2
 route POST /api/v2/issues/{key}/result-carries api.server.readFreshResultRequest	api.refuseSupersededCIResult 409 CHECK_PROVED_BY_CI	1
 route POST /api/v2/issues/{key}/result-carries api.server.readFreshResultRequest	api.seesAnswerProject 404 (access.CredentialCovers)	1
 route POST /api/v2/issues/{key}/result-carries api.server.readFreshResultRequest	api.server.refuseUnknownCommit 400 RESULT_COMMIT_UNKNOWN	1
 route POST /api/v2/issues/{key}/result-carries api.server.readFreshResultRequest	api.server.requireEventCIAbsence 409 CHECK_PROVED_BY_CI	3
+route POST /api/v2/issues/{key}/result-carries api.server.readFreshResultRequest	api.server.requireListenerCIAbsence 409 CHECK_PROVED_BY_CI	3
 route POST /api/v2/issues/{key}/result-carries api.server.readFreshResultRequest	api.server.resultCISubject 409 CHECK_PROVED_BY_CI	2
 route POST /api/v2/issues/{key}/result-carries api.server.readFreshResultRequest	caller api.server.resolveResultRequestCommit	1
 route POST /api/v2/issues/{key}/result-carries api.server.readFreshResultRequest	docs.newerContent 409 DOC_NEWER_CONTENT	1

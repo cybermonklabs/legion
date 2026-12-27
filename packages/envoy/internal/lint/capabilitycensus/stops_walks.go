@@ -838,10 +838,10 @@ var atCalls = map[SiteKey][]string{
 	{Function: "api.server.judgeResultRetraction", Form: atCallForm, Ordinal: 1}: {"api.resultRetractionRefusal"},
 	{Function: "api.server.judgeResultRecord", Form: atCallForm, Ordinal: 1}: {"api.refuseCheckProvedByCI",
 		"docs.Service.Text", "docs.Service.TextWithBlocks", "pmdoc.ParseRendering",
-		"api.server.resultCISubject", "api.server.requireEventCIAbsence", "api.refuseLegacyCIAbsence", "api.refuseSupersededCIResult",
+		"api.server.resultCISubject", "api.server.requireEventCIAbsence", "api.server.requireListenerCIAbsence", "api.refuseSupersededCIResult",
 		"api.server.refuseUnknownCommit", "api.issuesOpenForResult", "api.server.recordResultUnderOwnerLocks",
 		"api.refuseMissingNegativeControl", "api.server.refuseResultScreenshots", "api.insertCheckResult"},
-	{Function: "api.server.judgeResultRecord", Form: atCallForm, Ordinal: 2}: {"api.refuseLegacyCIAbsence", "api.server.requireEventCIAbsence",
+	{Function: "api.server.judgeResultRecord", Form: atCallForm, Ordinal: 2}: {"api.server.requireListenerCIAbsence", "api.server.requireEventCIAbsence",
 		"api.refuseSupersededCIResult", "api.refuseCheckProvedByCI",
 		"api.issuesOpenForResult", "api.server.recordResultUnderOwnerLocks",
 		"api.refuseMissingNegativeControl", "api.server.refuseResultScreenshots", "api.insertCheckResult"},
@@ -851,7 +851,7 @@ var atCalls = map[SiteKey][]string{
 	{Function: "api.server.judgeResultCarry", Form: atCallForm, Ordinal: 1}: {"api.server.prepareResultCarry",
 		"docs.Service.Text", "docs.Service.TextWithBlocks", "pmdoc.ParseRendering",
 		"api.issuesOpenForResult", "api.server.recordResultUnderOwnerLocks",
-		"api.refuseResultOnClosedIssue", "api.server.refuseResultScreenshots", "api.insertCheckResult"},
+		"api.refuseResultOnClosedIssue", "api.refuseMissingNegativeControl", "api.server.refuseResultScreenshots", "api.insertCheckResult"},
 	{Function: "api.server.judgeDeploy", Form: atCallForm, Ordinal: 1}:         {"api.server.recordNewDeploy"},
 	{Function: "api.server.judgeProjectCreate", Form: atCallForm, Ordinal: 1}:  {"api.heldProjectKeyRefusal"},
 	{Function: "api.server.judgeLensInvocation", Form: atCallForm, Ordinal: 1}: {"api.findWrittenNode"},
@@ -916,15 +916,15 @@ var atCallReasons = map[string]string{
 	"api.refuseBoardRank": "a close plans its move on the board only after statements the check cannot read, so only the call decides " +
 		"whether the plan refuses the move",
 	"api.refuseCheckProvedByCI": "the call rechecks CI eligibility and supersession under its owner locks; an unpinned check no approved " +
-		"Verification holds supplies its live ci_check only at the call, and a legacy or custom CI reader's absence decision precedes the recheck",
+		"Verification holds supplies its live ci_check only at the call, and the listener's record or a custom CI reader's absence decision precedes the recheck",
 	"api.server.prepareResultCarry": "the ci_check and subject of an unpinned check that no approved Verification version holds are live attributes " +
 		"read through the document service only at the call, and decide whether a CI or live-system check may be carried",
 	"api.refuseResultOnClosedIssue": "a carry whose live check attributes the judge cannot read reaches its closed-issue check after " +
 		"prepareResultCarry, which only the call decides for that unpinned check",
 	"api.refuseClosed": "it refuses a closed owner as the write's own lock of the owner reads it (ownerStatus), and the setter's repeat is " +
 		"a no-op only where it sends the reason the ask holds, which the step leaves out",
-	"api.refuseMissingNegativeControl": "it refuses a pass with no negative control only for a check whose when the check block's live " +
-		"attribute gives (docs.CheckWhenBeforeMerge), which only the call reads through the document service",
+	"api.refuseMissingNegativeControl": "the judge reaches this input predicate after its earlier live-check, outside CI or GitHub " +
+		"decision; a carry also copies its negative control only after prepareResultCarry, whose live-check rules only the call reads for an unpinned check",
 	"api.replierRefusal": "the attempt names another session, and only the Envoy listener says at the call whether this one holds the " +
 		"message's role or replaced that session",
 	"api.resultRetractionRefusal": "the caller retracted this result, and only the reason the call names says whether it repeats that " +
@@ -947,10 +947,10 @@ var atCallReasons = map[string]string{
 	"api.server.requireEventCIAbsence": "an unpinned check no approved Verification holds supplies its live ci_check and ci_repo only at the call; " +
 		"for a pinned or approved check, only a genuinely custom CI reader's record is read outside the capability transaction, while a " +
 		"StoreReader's record and the CI map are read on that transaction",
-	"api.refuseLegacyCIAbsence": "an unpinned check no approved Verification holds supplies its live ci_check and ci_repo only at the call; " +
-		"for a pinned or approved check, the legacy listener's record is read only by the call, while the decisions that need no listener read " +
-		"(prepareHeadCIRecords) are shared with the judge",
-	"api.refuseSupersededCIResult": "the call checks stored supersession after the unpinned live-check or external legacy/custom-reader " +
+	"api.server.requireListenerCIAbsence": "an unpinned check no approved Verification holds supplies its live ci_check and ci_repo only at the call; " +
+		"for a pinned or approved check, only the call reads the listener's CI record, while ciRecordReadInput shares the " +
+		"no-bucket, invalid-repository and no-pull-request preconditions and requireListenerCIAbsence shares the CI map and selection decisions",
+	"api.refuseSupersededCIResult": "the call checks stored supersession after the unpinned live-check, listener-record or custom-reader " +
 		"decision at which that step stopped; a pinned or approved check's database-only path shares this predicate on its transaction",
 	"api.server.refuseUnknownCommit": "GitHub answers whether a repository holds the result's commit, which only the call asks",
 	"api.specFormMarkdown": "it reads the markdown of the version the write itself queued (docs.QueuedVersionMarkdown), or stored, which " +
