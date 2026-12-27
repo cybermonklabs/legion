@@ -287,6 +287,7 @@ go_test(
         "session_consumer_loss_cuts_test.go",
         "session_consumer_past_end_test.go",
         "session_consumer_record_rule_test.go",
+        "session_consumer_restart_cut_test.go",
         "session_consumer_scan_test.go",
         "session_consumer_start_test.go",
         "session_consumer_trailing_read_test.go",
