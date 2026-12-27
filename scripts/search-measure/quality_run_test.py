@@ -156,6 +156,27 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual([row["results"][0]["block_sha256"] for row in answers],
                          [hashlib.sha256(wording.encode()).hexdigest()] * len(ids))
 
+    def test_v3_capture_keeps_only_checked_headers_and_request_values(self):
+        write_rows(self.set_path, {"meta": {"version": 3}}, self.a)
+        marker = "synthetic private capture wording"
+        for field in ("label", "settings", "degraded", "took_ms"):
+            with self.subTest(field=field):
+                body = {"results": [{"id": "ACME-1", "kind": "issue"}],
+                        "degraded": "meaning_timeout", "took_ms": 12}
+                if field in body:
+                    body[field] = marker
+                self.server.answers = [(200, body)]
+                path = self.directory / f"{field}.gz"
+                run_set(self.set_path, self.url, self.bearer, "full", 0, marker if field == "label" else "trial",
+                        path, settings={"title": marker} if field == "settings" else None)
+                raw = gzip.decompress(path.read_bytes())
+                self.assertNotIn(marker.encode(), raw)
+                saved = read_saved_run(path)
+                self.assertEqual(saved.lines[0]["results"][0]["id"], "ACME-1")
+                receipt = saved.lines[0]["requests"][0]
+                self.assertEqual(receipt["took_ms"], None if field == "took_ms" else 12)
+                self.assertEqual(receipt["degraded"], True if field == "degraded" else "meaning_timeout")
+
     def test_a_redirect_is_recorded_and_not_followed(self):
         write_rows(self.set_path, self.meta, self.a)
         self.server.answers = [(302, {}), (200, {"results": []})]

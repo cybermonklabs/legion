@@ -205,6 +205,12 @@ def read_seeded_items(path):
                 or not isinstance(row.get("owner"), str) or not row["owner"]
                 or not isinstance(row.get("text"), str)):
             raise SetRefused(f"items line {number}: expected item, kind, id, owner and text")
+        if "excerpts" in row:
+            excerpts = row["excerpts"]
+            if (kind != "document" or not isinstance(excerpts, dict)
+                    or any(not re.fullmatch("[a-f0-9]{64}", digest) or not isinstance(text, str)
+                           for digest, text in excerpts.items())):
+                raise SetRefused(f"items line {number}: expected document excerpts keyed by block digest")
         if key in items:
             raise SetRefused(f"items line {number}: duplicate {key}")
         items[key] = row
@@ -324,20 +330,26 @@ class ItemReads:
         """Return rubric text, or None when neither Dispatch nor a seed has it."""
         kind, _, identifier = key.partition(":")
         path = self._item_path(key)
+        if kind == "doc" and block_id:
+            block_sha256 = block_reference({"block_id": block_id, "block_sha256": block_sha256})["block_sha256"]
         if kind == "doc" and block_sha256:
-            target = self._cache_path("judge-text-block-sha256", key, block_sha256)
+            target = self._cache_path("judge-text-exact-block", key, block_sha256)
         else:
-            target = self._cache_path("judge-text", key, (block_id or "") if kind == "doc" else "")
+            target = self._cache_path("judge-text", key, "")
         try:
             text = json.loads(target.read_text(encoding="utf-8"))
         except FileNotFoundError:
             try:
-                text = self._build_text(kind, identifier, path, block_id, block_sha256)
+                text = self._build_text(kind, identifier, path, block_sha256)
             except DispatchRefused as error:
                 if error.status not in (403, 404, 410):
                     raise
                 seed = self.seeded.get(key)
+                if seed and kind == "doc" and block_sha256:
+                    return seed.get("excerpts", {}).get(block_sha256)
                 return seed["text"] if seed else None
+            if text is None:
+                return None
             self._cache(target, text)
         if kind == "doc":
             title, excerpt = text
@@ -361,7 +373,7 @@ class ItemReads:
                 return reply
         raise SetRefused(f"message:{identifier}: message not found in its thread")
 
-    def _build_text(self, kind, identifier, path, block_id, block_sha256):
+    def _build_text(self, kind, identifier, path, block_sha256):
         row = self._row(path)
         if kind == "issue":
             title = f"Issue {self._issue_title(identifier)}"
@@ -376,8 +388,10 @@ class ItemReads:
             else:
                 title = f"Project document {row['name']} of project {row['project']}"
             text = self._row(path + "/text")["markdown"]
-            excerpt = (_block_excerpt(text, self._row(path + "/blocks"), block_id, block_sha256)
-                       if block_id or block_sha256 else text[:1500])
+            excerpt = (_block_excerpt(text, self._row(path + "/blocks"), block_sha256)
+                       if block_sha256 else text[:1500])
+            if excerpt is None:
+                return None
             return title, excerpt
         record = self.record(row, kind, identifier)
         owner, project = record.get("issue_key"), None
@@ -402,24 +416,21 @@ class ItemReads:
                 f"Options:\n{options}\nLatest answer: {selected} {answer.get('text') or ''}").rstrip()[:1500]
 
 
-def _block_excerpt(text, blocks, block_id, block_sha256=None):
-    if block_sha256:
-        block = next((row for row in blocks or ()
-                      if block_reference({"block_id": row["id"]}).get("block_sha256") == block_sha256), None)
-    else:
-        block = next((row for row in blocks or () if row["id"] == block_id), None)
+def _block_excerpt(text, blocks, block_sha256):
+    block = next((row for row in blocks or ()
+                  if block_reference({"block_id": row["id"]}).get("block_sha256") == block_sha256), None)
     if block is None:
-        return text[:1500]
+        return None
 
     encoded = text.encode()
     start, end = block["from"], block["to"]
     if not 0 <= start <= end <= len(encoded):
-        return text[:1500]
+        return None
     try:
         offset = len(encoded[:start].decode())
         width = len(encoded[start:end].decode())
     except UnicodeDecodeError:
-        return text[:1500]
+        return None
     start = max(0, min(offset + width // 2 - 750, len(text) - 1500))
     return text[start:start + 1500]
 

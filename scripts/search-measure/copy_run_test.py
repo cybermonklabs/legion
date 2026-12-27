@@ -1692,6 +1692,20 @@ class ScoringJoinTest(CommandTest):
         for argv in self.runner.scores:
             self.assert_models(argv, models)
 
+    def test_v3_rebuild_rejects_invalid_ranks_before_writing_the_answer(self):
+        from quality_set import read_set
+
+        query = quality_set_test.sourced(quality_set_test.agent())
+        selected = read_set(quality_set_test.data(query, meta=quality_set_test.header(3)), "ACME-2")
+        local = build("build 1", HEAD, slot=1)
+        for blind in (True, False):
+            for rank in ("synthetic private rank", True, 1.0, 2):
+                with self.subTest(rank=rank, blind=blind):
+                    frame = saved_record(local, "full", 3, [query["id"]], results=[hit("issue", "ACME-1", rank)])
+                    with self.assertRaisesRegex(ValueError, "rank"):
+                        copy_run.rebuild_saved_runs([frame], [local], selected, self.directory, blind_gate=blind)
+                    self.assertFalse((self.directory / "build-1-full.jsonl.gz").exists())
+
     def test_a_saved_run_missing_a_query_is_refused(self):
         client, query = self.query_set()
         for ids in ([], ["A999"]):

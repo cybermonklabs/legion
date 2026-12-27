@@ -22,7 +22,7 @@ from quality_run import read_search_token, standing_request, valid_server_url
 from quality_score import TOP, ScoreRefused, merge_candidate, weighted_kappa
 from quality_output import (OutputRefused, PublicOutput, choice, fields, message, model as public_model, phrase,
                             prompt_hash, token as output_token, tuning_judgment_line)
-from quality_set import (REFERENCE_SET_ISSUE, Diagnostic, diagnostic_id, diagnostic_item_key, item_key,
+from quality_set import (REFERENCE_SET_ISSUE, Diagnostic, checked_item_key, diagnostic_id, diagnostic_item_key, item_key,
                          jsonl_object_lines, with_diagnostics)
 
 DEFAULT_TOKEN_FILE = "/var/run/operator/token"
@@ -370,7 +370,7 @@ class IssueJudgments:
         if self.blind_gate:
             for row in judgments.values():
                 output_token(row["query"], "judgment query id", "query_id")
-                output_token(row["item"], "judgment item", "item")
+                checked_item_key(row["item"])
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / judge.filename
             _write_judgments(path, judgments)
@@ -413,7 +413,7 @@ class JudgingSetup:
     model: str
     set_judge: bool
     second_model: str
-    sample: dict
+    sample: dict | None
     second_uses_pool: bool
     prompt: JudgePrompt | None
     gateway: _Gateway | None
@@ -480,10 +480,7 @@ def check_judging(query_set, artifacts, *, judge_model=None, judge_prompt=None, 
         header_prompt = load_prompt(artifacts, set_prompt)
     set_judge = is_set_judge(issue, meta, model, prompt, header_prompt)
     second_uses_pool = is_set_judge(issue, meta, second_model, prompt, header_prompt)
-    if not (set_judge and second_model == sample_model):
-        sample = {}
-
-    sample = _selected_pairs(query_set, sample)
+    sample = _selected_pairs(query_set, sample) if set_judge and second_model == sample_model else None
     gateway = None if no_judge else _gateway_settings(gateway_url, gateway_token_file)
     return JudgingSetup(model, set_judge, second_model, sample, second_uses_pool, prompt, gateway, workers,
                         IssueJudgments(artifacts, blind_gate=blind_gate), blind_gate=blind_gate)
@@ -614,7 +611,7 @@ def prepare_judgments(setup, extra):
     else:
         inputs = {setup.model: _judgment_input(
             Judge(setup.model, setup.prompt), setup.store, extra, blind_gate=setup.blind_gate)}
-        if not (setup.sample or setup.second_uses_pool):
+        if setup.sample is None and not setup.second_uses_pool:
             inputs[setup.second_model] = _judgment_input(
                 Judge(setup.second_model, setup.prompt), setup.store, b"", blind_gate=setup.blind_gate)
     return replace(setup, inputs=inputs)
@@ -639,7 +636,7 @@ def _grade(judge, store, items, queries, candidates, stored, gateway, workers, *
     if query_set is not None and query_set.version >= 3:
         for qid, key in missing:
             output_token(qid, "judgment query id", "query_id")
-            output_token(key, "judgment item", "item")
+            checked_item_key(key)
 
     def grade(pair):
         qid, key = pair
@@ -715,7 +712,7 @@ def read_known_grades(query_set, setup):
     unjudged = _pair_reasons(rows, rows, original, model, "unjudged")
     refused = _pair_reasons(rows, rows, original, model, "refused")
     sample = setup.sample
-    if not sample:
+    if sample is None:
         pool = original if setup.set_judge else pool_grades(query_set)
         pairs = _sample_pairs(pool)
         if setup.second_uses_pool:
@@ -756,7 +753,7 @@ def grade_runs(query_set, items, candidates, setup, *, baseline_runs=()):
     grades, calls, unjudged, refused = _grade(judge, setup.store, items, queries, candidates,
                                              original if use_stored else {}, setup.gateway, setup.workers,
                                              inputs=setup.inputs[setup.model], query_set=query_set)
-    if not sample:
+    if sample is None:
         pairs = _sample_pairs(original)
         if setup.second_uses_pool:
             sample = {pair: original[pair] for pair in pairs}

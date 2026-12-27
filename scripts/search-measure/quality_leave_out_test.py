@@ -439,6 +439,49 @@ class LeaveOutGateTest(unittest.TestCase):
                 self.assertEqual(self.records, {})
                 self.assertNotIn(wording, out + err)
 
+    def test_v3_gate_rejects_unfiltered_rankings_before_any_judgment_or_upload(self):
+        excluded, _ = self.version_three()
+        retained = self.tuning[-1]
+        artifacts = f"/api/v1/issues/{ISSUE}/artifacts"
+        sample = "judge2-sample-v3-jsonl"
+        self.client.routes[artifacts].extend([
+            {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"},
+            {"kind": "file", "name": "judge2-sample-v3.jsonl", "slug": sample, "versions": [{"number": 1}]},
+        ])
+        self.client.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": PROMPT}
+        self.client.routes[f"{artifacts}/{sample}/versions/1"] = (
+            json.dumps({"pair": f"{retained}|{ITEM}", "model": OTHER_MODEL, "score": 3}).encode() + b"\n")
+        extra = "issue:ACME-901"
+        self.client.routes["/api/v1/issues/ACME-901"] = {"status": "todo", "title": "Synthetic parcel"}
+        gateway_token = self.root / "gateway-token"
+        gateway_token.write_text("fixture-token", encoding="utf-8")
+        opts = ("--gateway-url", "http://127.0.0.1:1", "--gateway-token-file", str(gateway_token))
+        marker = "synthetic wording in an unchecked field"
+        path = self.paths["change", "full"]
+        baseline = self.paths["main", "full"]
+        for field in ("owner", "kind", "id", "block_sha256", "baseline commit"):
+            with self.subTest(field=field):
+                self.records.clear()
+                answers = [answer(qid, ITEM, extra) if qid == retained else answer(qid, ITEM) for qid in self.ids]
+                if field != "baseline commit":
+                    excluded_hit = next(row for row in answers if row["id"] == excluded)["results"][0]
+                    excluded_hit[field] = marker
+                self.write_run(path, "full", 3, "change", answers)
+                saved = read_saved_run(baseline)
+                write_saved_run(baseline, saved.header | {"commit": marker if field == "baseline commit" else "c" * 40},
+                                saved.lines)
+                with patch("quality_judge._gateway_grade", return_value=({"grade": 0}, 1)) as gateway:
+                    out, err = self.gate(*opts, status=1, no_judge=False)
+                self.assertEqual((gateway.call_count, self.records), (0, {}))
+                self.assertNotIn(marker, out + err)
+
+        self.write_run(baseline, "full", 3, "main", [answer(qid, ITEM) for qid in self.ids])
+        with patch("quality_judge._gateway_grade", return_value=({"grade": 0}, 1)) as gateway:
+            out, err = self.gate(*opts, no_judge=False)
+        self.assertEqual(gateway.call_count, 1)
+        self.assertIn("Gate verdict: pass", out)
+        self.assertEqual(err, "")
+
     def test_v3_gate_uploads_only_a_digest_for_an_author_controlled_block_reference(self):
         self.version_three()
         wording = "synthetic hidden ranking wording"

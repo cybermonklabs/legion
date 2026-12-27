@@ -393,13 +393,20 @@ def item_key(kind, item_id):
     return f"{prefix}:{item_id}"
 
 
+def checked_item_key(key):
+    if not _ITEM_KEY.fullmatch(key):
+        raise OutputRefused("expected an item key")
+    kind, identifier = key.split(":", 1)
+    normalized = identifier.upper() if kind.lower() == "issue" else identifier.lower()
+    return token(f"{kind.lower()}:{normalized}", "item", "item")
+
+
 def diagnostic_item_key(key):
     """Name canonical item keys. Refer to an unrecognizable key by fingerprint."""
-    if _ITEM_KEY.fullmatch(key):
-        kind, identifier = key.split(":", 1)
-        normalized = identifier.upper() if kind.lower() == "issue" else identifier.lower()
-        return token(f"{kind.lower()}:{normalized}", "item", "item")
-    return message("item-{}", fingerprint(key, "item key"))
+    try:
+        return checked_item_key(key)
+    except OutputRefused:
+        return message("item-{}", fingerprint(key, "item key"))
 
 
 def item_owner(key, lookup):

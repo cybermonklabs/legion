@@ -31,7 +31,7 @@ import copy_frames
 import copy_rates
 import quality_judge
 import quality_run
-from copy_run_job import (FILE_PART, ITEM_KINDS, PUBLIC_STEPS, QUALITY_SETTINGS, RESTORE_KINDS,
+from copy_run_job import (FILE_PART, PUBLIC_STEPS, RESTORE_KINDS,
                           RESTORE_PARTS as WORKER_RESTORE_PARTS, SCRIPT_ENV_ROWS, SCRIPT_FILE_LIMIT,
                           SCRIPT_FILE_NAME, SET_PART, TABLES, file_part_prefix)
 from copy_token import DEFAULT_PERIOD
@@ -41,6 +41,7 @@ from quality_gate import aimed_classes, check_step_name, gate_scoring_set, resol
 from quality_output import (TUNING_JUDGMENT_PREFIX, PublicOutput, choice, commit, fields, fingerprint, join, message,
                             model, phrase, position, token, tuning_judgment_line)
 from quality_score import TOP, ScoreRefused
+from quality_run import bounded_number
 from quality_set import (CLASSES, HALF_CHOICES, REFERENCE_SET_ISSUE, Diagnostic, PrivateArgumentParser, SetRefused,
                          decode_worker_failure, format_diagnostic, item_key, select_half, with_diagnostics)
 
@@ -960,24 +961,20 @@ def select_set(spec, builds, main_commit, read_dispatch):
     return query_set
 
 
-def _bounded_number(value):
-    return value if type(value) is int or (type(value) is float and math.isfinite(value)) else None
-
-
 def _validated_timestamp(value):
     checked = token(value, "timestamp", "timestamp")
     _timestamp(checked)
     return checked
 
 
-def _public_saved_header(meta, build, mode, query_set):
-    header = fields(label=message("{}-{}", position("build", build["slot"], separator="-"),
+def _public_saved_header(meta, build, mode, query_set, index):
+    header = fields(label=message("{}-{}", position("build", index, separator="-"),
                                   choice(mode, quality_run.MODES)),
                     mode=choice(mode, quality_run.MODES), set_version=query_set.version,
                     commit=commit(build["commit"], "build commit"))
     if type(limit := meta.get("limit")) is int and 1 <= limit <= 50:
         header.update(fields(limit=limit))
-    pace = _bounded_number(meta.get("pace_s"))
+    pace = bounded_number(meta.get("pace_s"))
     if pace is not None and pace >= 0:
         header.update(fields(pace_s=pace))
     if meta.get("started_at") is not None:
@@ -990,9 +987,11 @@ def _public_saved_header(meta, build, mode, query_set):
     return PublicOutput().record(header)
 
 
-def _evaluation_result(row):
+def _evaluation_result(row, rank):
+    if type(row.get("rank")) is not int or row["rank"] != rank:
+        raise PublicRefused(phrase("saved run results must be in rank order"))
     return quality_run.ranking_reference(row, framed=True) | {
-        "rank": row["rank"], "score": _bounded_number(row.get("score"))}
+        "rank": rank, "score": bounded_number(row.get("score"))}
 
 
 def _evaluation_answer(answer):
@@ -1011,13 +1010,13 @@ def _evaluation_answer(answer):
             kept["at"] = _validated_timestamp(request["at"])
         for field in ("took_ms", "wall_ms"):
             if field in request:
-                kept[field] = _bounded_number(request[field])
+                kept[field] = bounded_number(request[field])
         if (degraded := request.get("degraded")) is not None:
-            kept["degraded"] = degraded if type(degraded) is bool else choice(degraded, QUALITY_SETTINGS,
-                                                                              "saved degradation reason")
+            kept["degraded"] = degraded if type(degraded) is bool else choice(
+                degraded, quality_run.DEGRADED_REASONS, "saved degradation reason")
         kept_requests.append(kept)
     return {"id": token(answer["id"], "saved query id", "query_id"), "requests": kept_requests,
-            "results": [_evaluation_result(row) for row in results]}
+            "results": [_evaluation_result(row, rank) for rank, row in enumerate(results, 1)]}
 
 
 def rebuild_saved_runs(records, builds, query_set, scratch, *, blind_gate=False):
@@ -1055,13 +1054,9 @@ def rebuild_saved_runs(records, builds, query_set, scratch, *, blind_gate=False)
                 raise PublicRefused(message("{}: saved run mode, set version or commit does not match the plan", label))
             raise Refused(f"{key[0]} {key[1]}: saved run mode, set version or commit does not match the plan")
         path = scratch / f"build-{index}-{key[1]}.jsonl.gz"
-        if blind_gate:
-            meta = _public_saved_header(meta, build, key[1], query_set)
+        if blind_gate or query_set.version >= 3:
+            meta = _public_saved_header(meta, build, key[1], query_set, index)
             answers = [_evaluation_answer(answer) for answer in answers]
-        elif query_set.version >= 3:
-            for answer in answers:
-                token(answer["id"], "saved query id", "query_id")
-                answer["results"] = [_evaluation_result(row) for row in answer["results"]]
         quality_run.write_saved_run(path, meta, answers)
         if blind_gate:
             quality_run.read_saved_run(path, blind_gate=True)
@@ -1363,9 +1358,9 @@ def _public_restore(report):
     elif kind == "timing":
         part = report.get("part")
         value.update(fields(part=choice(part, WORKER_RESTORE_PARTS) if part in WORKER_RESTORE_PARTS else phrase("other"),
-                            seconds=_bounded_number(report.get("seconds")), status=_bounded_number(report.get("status"))))
+                            seconds=bounded_number(report.get("seconds")), status=bounded_number(report.get("status"))))
     elif kind == "restore_seconds":
-        value.update(fields(seconds=_bounded_number(report.get("seconds"))))
+        value.update(fields(seconds=bounded_number(report.get("seconds"))))
     for key in ("rows", "deleted"):
         if type(report.get(key)) is int:
             value[choice(key, ("rows", "deleted"))] = report[key]
@@ -1379,7 +1374,7 @@ def _public_counts(row, allowed):
 def _public_worker_record(row, kind, build):
     value = fields(kind=kind, fingerprint=fingerprint(row, "worker record"))
     for key in WORKER_NUMERICS:
-        if (number := _bounded_number(row.get(key))) is not None:
+        if (number := bounded_number(row.get(key))) is not None:
             value[choice(key, WORKER_NUMERICS)] = number
     if build is not None:
         value.update(fields(build=build))
