@@ -1047,6 +1047,10 @@ export const ControllerP0Judgment = z.strictObject({
     .string()
     .regex(/^[0-9a-f]{64}$/)
     .optional(),
+  credentialEvidence: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
 });
 export type ControllerP0Judgment = z.infer<typeof ControllerP0Judgment>;
 

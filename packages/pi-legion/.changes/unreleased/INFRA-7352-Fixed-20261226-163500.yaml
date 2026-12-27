@@ -2,6 +2,8 @@ kind: Fixed
 body: |-
   The controller scenarios' scorer reads the reason that `PUT /api/v2/issues/{key}/state` carries.
   It also classifies the fields of the run-report routes. A report's summary, handoff body and rating reason, and the reason of a returned report, reach the credential judge. A successful write without its required summary or reason fails.
+  A saved credential verdict counts only when its `credentialEvidence` matches the digest of the text the scorer now lists; one with a missing or different digest leaves the run pending until a fresh judge reads it.
+  Update readers of `judgment.json` before producing judgments with `credentialEvidence`: older strict readers refuse it.
 time: 2026-12-26T16:35:00Z
 custom:
   Issue: INFRA-7352
