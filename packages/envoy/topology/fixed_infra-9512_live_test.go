@@ -91,8 +91,8 @@ func TestTheMarkStoresFixedSettings(t *testing.T) {
 		},
 	} {
 		t.Run(store.bucket, func(t *testing.T) {
-			if store.row.Owner != "INFRA-9512" || store.row.Source == "" || store.row.Stream == nil || store.row.Bucket != nil || store.row.Limit != nil {
-				t.Fatalf("the row of %s has owner %q, source %q, stream %t, bucket %t and limit %v; want INFRA-9512's stream with a source and no limit", store.bucket, store.row.Owner, store.row.Source, store.row.Stream != nil, store.row.Bucket != nil, store.row.Limit)
+			if store.row.Owner != "INFRA-9512" || store.row.Source == "" || store.row.Stream == nil || store.row.Bucket != nil || store.row.Sizing != nil {
+				t.Fatalf("the row of %s has owner %q, source %q, stream %t, bucket %t and sizing %v; want INFRA-9512's stream with a source and no sizing", store.bucket, store.row.Owner, store.row.Source, store.row.Stream != nil, store.row.Bucket != nil, store.row.Sizing)
 			}
 			config := store.row.Config()
 			if config.Name != "KV_"+store.bucket {
