@@ -176,6 +176,30 @@ export const second = 2;
 `,
   },
   {
+    path: "Row.tsx",
+    source: `/** Groups, in order: title, then labels. */
+export function Row() {
+  return <div data-layout-group="title" />;
+}
+`,
+    want: `export function Row() {
+  return <div data-layout-group="title" />;
+}
+`,
+  },
+  {
+    path: "row.e2e.ts",
+    source: `import { test } from "@playwright/test";
+
+// Caret placement after a click in a cell.
+test("edits a cell @webkit", async () => {});
+`,
+    want: `import { test } from "@playwright/test";
+
+test("edits a cell @webkit", async () => {});
+`,
+  },
+  {
     path: "generated.ts",
     source: "// @generated\n// Leave this alone.\nexport const a = 1;\n",
     want: "// @generated\n// Leave this alone.\nexport const a = 1;\n",

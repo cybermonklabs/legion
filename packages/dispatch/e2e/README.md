@@ -1166,8 +1166,8 @@ runs before its own Playwright command. The stubbed layer is left out of a deplo
 it replays a recording
 against a build this checkout made, which says nothing about a deployed image, and because that
 command builds no `web/dist` for its server to serve. `webkit` and `firefox` select by tag as
-well, `@webkit` and `@firefox`: each tagged row exercises one engine behaviour the comment above
-the project in `e2e/playwright.config.ts` names.
+well, `@webkit` and `@firefox`: each tagged row exercises one engine behaviour that the paragraph
+of `webkit` or `firefox` below names.
 `webkit` covers where a caret lands beside a collaborator's cursor, and `firefox` covers text
 typed over what follows a block's last line break, which that engine's own editing mishandles.
 Both run `e2e/download-names.e2e.ts`, which reads how the engine names a download from the
@@ -1561,8 +1561,8 @@ delivery the outbox makes over a bus is in a file of its own that this project's
 
 `webkit`:
 WebKit runs the rows a WebKit decision can change, and nothing else: it selects by the
-`@webkit` tag, so each row it runs carries that tag and a comment naming the clause below it
-exercises. Every clause here names one engine behaviour and the rows that exercise it.
+`@webkit` tag, so each row it runs carries that tag.
+Every clause here names one engine behaviour and the rows that exercise it.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
 Native textarea editing and undo: the tagged rows of `textarea-undo`, in which each box's own undo history (`web/src/features/conversation/textarea-history.ts`) answers this engine's keys and editing events, and the rows assert text and, where checked, caret or selection after edits and undo.
 They cover a typed run and what ends one, a pick, a list Tab over a selection, a quote, an attachment's reference, two boxes of one draft, a write of the whole draft, and a page that changes between two keys: a list, a refusal line, a reference, a read mark, a turn, or a read that folds, hides or moves a node.
@@ -1870,8 +1870,8 @@ in `webkit-iphone`'s `grep` (`e2e/playwright.config.ts`) would widen the project
 
 `firefox`:
 Firefox runs the rows a Firefox decision can change, and nothing else: it selects by the
-`@firefox` tag, so each row it runs carries that tag and a comment naming the clause below it
-exercises. Every clause here names one engine behaviour and the rows that exercise it.
+`@firefox` tag, so each row it runs carries that tag.
+Every clause here names one engine behaviour and the rows that exercise it.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
 Native textarea editing and undo: the tagged rows of `textarea-undo`, in which each box's own undo history (`web/src/features/conversation/textarea-history.ts`) answers this engine's keys and editing events, and the rows assert text and, where checked, caret or selection after edits and undo.
 They cover a typed run and what ends one, a pick, a list Tab over a selection, a quote, an attachment's reference, two boxes of one draft, a write of the whole draft, and a page that changes between two keys: a list, a refusal line, a reference, a read mark, a turn, or a read that folds, hides or moves a node.
