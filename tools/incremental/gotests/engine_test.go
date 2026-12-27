@@ -52,8 +52,8 @@ func (h *host) try(command, program, store string) (lines []string, said string,
 			}
 		}
 	}
-	cmd := exec.Command(program, append(args, "--", os.Args[0])...)
-	cmd.Env = append(h.environ(), "GOTESTS_PLUGIN="+strings.Join(h.args, "\n"))
+	cmd := exec.Command(program, slices.Concat(args, []string{"--", os.Args[0]}, h.args)...)
+	cmd.Env = append(h.environ(), "GOTESTS_PLUGIN=1")
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

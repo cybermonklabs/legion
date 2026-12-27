@@ -321,6 +321,20 @@ func TestCalls(t *testing.T) {
 	}
 }
 
+// Some libraries read those files as the program starts, before the recorder's hook is there, and count for themselves.
+func TestARecordNamesTheContainerWhereAPackageReadItAtTheStart(t *testing.T) {
+	w := watch(t, map[string]string{
+		"p.go":       "package project\n\nimport \"example.com/project/aaa\"\n\nfunc Limit() int { return aaa.Limit }\n",
+		"aaa/aaa.go": "package aaa\n\nimport \"os\"\n\nvar Limit = read()\n\nfunc read() int {\n\tdata, _ := os.ReadFile(\"/proc/self/mountinfo\")\n\treturn len(data)\n}\n",
+		"p_test.go":  "package project\n\nimport \"testing\"\n\nfunc TestLimit(t *testing.T) { t.Log(Limit()) }\n",
+	})
+	w.settled()
+	out, err := exec.Command(w.program, "show", "--store", w.store, root+"TestLimit").Output()
+	if err != nil || !strings.Contains(string(out), `{"file":"/proc/self/mountinfo`) {
+		t.Errorf("the record does not name what the package read: %v\n%.600s", err, out)
+	}
+}
+
 // The engine closes the input of a plug-in when it is gone or has all it wants, and the next one works in the same tree.
 func TestTheTestsEndWhereTheInputEnds(t *testing.T) {
 	h := only(t, map[string]string{"p.go": "package project\n", "p_test.go": waits})

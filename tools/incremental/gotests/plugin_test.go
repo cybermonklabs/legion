@@ -19,11 +19,7 @@ import (
 
 // TestMain runs the plug-in itself where the test below starts this binary as one.
 func TestMain(m *testing.M) {
-	if args := os.Getenv("GOTESTS_PLUGIN"); args != "" {
-		// The plug-in starts itself again with arguments of its own.
-		if len(os.Args) == 1 {
-			os.Args = append(os.Args, strings.Split(args, "\n")...)
-		}
+	if os.Getenv("GOTESTS_PLUGIN") != "" {
 		main()
 		os.Exit(0)
 	}
@@ -69,9 +65,9 @@ type numbered struct {
 }
 
 func (h *host) start() *talk {
-	cmd := exec.Command(os.Args[0])
+	cmd := exec.Command(os.Args[0], h.args...)
 	cmd.Dir = h.root
-	cmd.Env = append(h.environ(), "GOTESTS_PLUGIN="+strings.Join(h.args, "\n"))
+	cmd.Env = append(h.environ(), "GOTESTS_PLUGIN=1")
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		h.t.Fatal(err)

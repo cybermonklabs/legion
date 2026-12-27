@@ -112,14 +112,16 @@ func TestAPreparedBinaryRunsTheTestsThatAreNamed(t *testing.T) {
 func TestAPreparedTestThatEndsTheProcessWithNoughtFails(t *testing.T) {
 	engine := program(t)
 	for _, code := range []string{"3", "0"} {
-		h := only(t, map[string]string{
-			"p.go":      "package project\n",
-			"p_test.go": "package project\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestEnds(t *testing.T) { os.Exit(" + code + ") }\n",
+		t.Run(code, func(t *testing.T) {
+			h := only(t, map[string]string{
+				"p.go":      "package project\n",
+				"p_test.go": "package project\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestEnds(t *testing.T) { os.Exit(" + code + ") }\n",
+			})
+			h.prepared()
+			if lines, _, err := h.try("run", engine, t.TempDir()); err == nil {
+				t.Errorf("a test that ends the process with %s passes: %q", code, lines)
+			}
 		})
-		h.prepared()
-		if lines, _, err := h.try("run", engine, t.TempDir()); err == nil {
-			t.Errorf("a test that ends the process with %s passes: %q", code, lines)
-		}
 	}
 }
 
