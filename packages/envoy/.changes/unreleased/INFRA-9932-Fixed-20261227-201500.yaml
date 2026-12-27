@@ -1,8 +1,7 @@
 kind: Fixed
 body: |-
   The telemetry volume test bounds the rows that each of its eight issue-tree and first-start reads
-  takes from the store, and no longer the milliseconds. A slow machine alone no longer fails those
-  eight reads. The test's other reads still stop at the server's limit of 5 seconds.
+  takes from the store, and no longer the milliseconds. A slow machine alone no longer fails them.
 time: 2026-12-27T20:15:00Z
 custom:
   Issue: INFRA-9932

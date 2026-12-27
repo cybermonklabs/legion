@@ -68,7 +68,7 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 		dispatchRow(t, store, liveEvents, 9899999, "project.created", "P1", "", "2026-12-15 09:00:00", `{"visibility":"public"}`)
 		const (
 			treeFactRowsGranule  = 256
-			treeFactRowsPerIssue = 4
+			treeFactRowsPerIssue = 2
 			newestSnapshotLookup = 64
 		)
 		for _, bar := range []struct {
