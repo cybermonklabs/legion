@@ -98,7 +98,7 @@ def retime(mode):
             base = test(f'{i}-unsplit', ['bun_test_dispatch_io'], allow_timeout=True)
             change = 'split'
         else:
-            base = test(f'{i}-stock', targets)
+            base = test(f'{i}-stock', targets, allow_timeout=True)
             change = 'rm'
         patch(change)
         try:
@@ -139,11 +139,10 @@ if not inventory_only:
         finally:
             patch(name, reverse=True)
 
-def inventory_control():
+def inventory_control(nested):
     command = ['bash', 'bazel/test-inventory.sh']
-    original = Path('packages/envoy-client/src/__tests__/dispatch-config-cli.test.ts')
-    nested = original.parent / 'inventory-control'
-    moved = nested / original.name
+    moved = nested / 'dispatch-config-cli.test.ts'
+    original = nested.parent / moved.name
     marker = nested / 'BUILD.bazel'
     original_bytes = original.read_bytes()
     holder_probe = here / 'holders.py'
@@ -168,7 +167,6 @@ def inventory_control():
                 subprocess.run(['git', 'mv', '--', str(moved), str(original)], check=True)
         finally:
             marker.unlink()
-            nested.rmdir()
     finally:
         patch('plant-inventory', reverse=True)
     planted_log = (out / 'inventory-plant.log').read_text()
@@ -179,7 +177,7 @@ def inventory_control():
     print('inventory plant:', planted, flush=True)
     assert planted_code != 0 and len(diagnostics) == 1, planted
 
-    assert original.read_bytes() == original_bytes and not nested.exists()
+    assert original.read_bytes() == original_bytes and not any(nested.iterdir())
     subprocess.run(['git', 'diff', '--cached', '--exit-code'], check=True)
     clean_code = run('inventory', command)
     clean_summary = 'every test file git tracks is in a Bazel test target (12632 files; 10 excluded with a reason)'
@@ -190,9 +188,13 @@ def inventory_control():
     assert clean_code == 0 and clean['coverage'], clean
 
 
+nested = Path('packages/envoy-client/src/__tests__/inventory-control')
+assert not nested.exists()
 try:
-    inventory_control()
+    inventory_control(nested)
 finally:
+    if nested.exists():
+        nested.rmdir()
     patch('split', reverse=True)
     status = subprocess.check_output(['git', 'status', '--porcelain'], text=True)
     (out / 'restored-status.txt').write_text(status)
