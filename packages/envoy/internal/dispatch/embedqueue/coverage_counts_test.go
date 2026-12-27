@@ -584,6 +584,29 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 		return 0
 	})
 
+	checkWrite("every waiting issue embedded, so that the next edit's issue waits alone", func(tx pgx.Tx) int64 {
+		rows, err := tx.Query(ctx, `select key from issues where issue_embedding_text(title, issue_embedding_spec(key)) ~ '[^[:space:]]' order by key`)
+		if err != nil {
+			t.Fatalf("list the issues with text: %v", err)
+		}
+		keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("list the issues with text: %v", err)
+		}
+		for _, key := range keys {
+			saveHeadIssueVector(t, tx, key, configuredIdentity)
+		}
+		return 0
+	})
+	checkWrite("a title edit three hours old, of the one issue that waits", func(tx pgx.Tx) int64 {
+		mustExec(t, tx, `update issues set title = 'The one issue that waits', created_at = now() - interval '5 hours' where key = 'EVRY-2'`)
+		mustExec(t, tx, `update search_upkeep_marks set written_at = now() - interval '3 hours' where source = 'issue_text' and key = 'EVRY-2'`)
+		return 0
+	})
+	if age := readHeadCoverage(t, database, configuredIdentity).Kinds.Issue; age.Lacking != 1 || age.OldestLackingSeconds == nil || *age.OldestLackingSeconds < 3*60*60 {
+		t.Errorf("one issue waits since an edit three hours ago, and the report says %+v", age)
+	}
+
 	checkWrite("a stored window old enough to win the age probe before truncation", func(tx pgx.Tx) int64 {
 		headWindowVector(t, tx, "before-truncate#1", configuredIdentity, "very old stored text", "2025-01-01")
 		return 0
