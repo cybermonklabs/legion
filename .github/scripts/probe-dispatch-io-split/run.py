@@ -2,6 +2,7 @@ from collections import Counter
 import json
 import os
 from pathlib import Path
+import sys
 import subprocess
 from threading import Event, Thread
 import time
@@ -82,22 +83,41 @@ def test(name, targets, planted=None):
 sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
 assert sha == '84ba49bc38514c1f5cbf4c41c2215da8c777749c'
 print(sha, flush=True)
-before = test('unsplit', ['bun_test_dispatch_io'])
+inventory_only = sys.argv[1:] == ['--inventory-only']
+assert inventory_only or len(sys.argv) == 1, sys.argv
+if not inventory_only:
+    before = test('unsplit', ['bun_test_dispatch_io'])
 patch('split')
-after = test('split', list(counts))
-assert before == after, (list((before-after).items()), list((after-before).items()))
-(out / 'case-census.json').write_text(json.dumps([(*key, n) for key, n in sorted(after.items())], indent=2) + '\n')
-for target in counts:
-    name = f'plant-{target}'
-    patch(name)
-    try:
-        test(name, list(counts), planted=target)
-    finally:
-        patch(name, reverse=True)
-assert run('inventory', ['bash', 'bazel/test-inventory.sh']) == 0
+if not inventory_only:
+    after = test('split', list(counts))
+    assert before == after, (list((before-after).items()), list((after-before).items()))
+    (out / 'case-census.json').write_text(json.dumps([(*key, n) for key, n in sorted(after.items())], indent=2) + '\n')
+    for target in counts:
+        name = f'plant-{target}'
+        patch(name)
+        try:
+            test(name, list(counts), planted=target)
+        finally:
+            patch(name, reverse=True)
+
+command = ['bash', 'bazel/test-inventory.sh']
 patch('plant-inventory')
 try:
-    assert run('inventory-plant', ['bash', 'bazel/test-inventory.sh']) != 0
-    assert 'dispatch-config-cli.test.ts is in no Bazel test target' in (out / 'inventory-plant.log').read_text()
+    planted_code = run('inventory-plant', command)
 finally:
     patch('plant-inventory', reverse=True)
+planted_log = (out / 'inventory-plant.log').read_text()
+message = 'packages/envoy-client/src/__tests__/dispatch-config-cli.test.ts is in no Bazel test target'
+diagnostics = [line for line in planted_log.splitlines() if message in line]
+planted = {'exit': planted_code, 'diagnostics': diagnostics}
+(out / 'inventory-plant.json').write_text(json.dumps(planted) + '\n')
+print('inventory plant:', planted, flush=True)
+assert planted_code != 0 and len(diagnostics) == 1, planted
+
+clean_code = run('inventory', command)
+clean_summary = 'every test file git tracks is in a Bazel test target (12632 files; 10 excluded with a reason)'
+clean_log = (out / 'inventory.log').read_text()
+clean = {'exit': clean_code, 'coverage': clean_summary in clean_log}
+(out / 'inventory.json').write_text(json.dumps(clean) + '\n')
+print('clean inventory:', clean, flush=True)
+assert clean_code == 0 and clean['coverage'], clean

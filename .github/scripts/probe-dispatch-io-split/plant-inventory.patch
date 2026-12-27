@@ -10,3 +10,12 @@ index ee7ae06eed7..4e7a201307d 100644
          ("bun_test_dispatch_config_shapes", _DISPATCH_CONFIG_SHAPES),
          ("bun_test_dispatch_io", _DISPATCH_IO),
          ("bun_test_dispatch_proxy", _DISPATCH_PROXY),
+@@ -300,7 +299,7 @@ bun_test(
+ bun_script_test(
+     name = "typecheck",
+     size = "small",
+-    data = _TEST_DATA + _TEST_SUPPORT + glob(["**/*.test.ts"]) + [
++    data = _TEST_DATA + _TEST_SUPPORT + glob(["**/*.test.ts"], exclude = _DISPATCH_CONFIG_CLI) + [
+         "test/nats-wss.integration.ts",
+         "test/session-stall.ts",
+         "//packages/contracts:api_documents",
