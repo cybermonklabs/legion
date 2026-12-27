@@ -269,8 +269,8 @@ func TestTheMarkerOfAClearedStartGoes(t *testing.T) {
 		for range processes {
 			ended := newStartStore(r.listener)
 			ended.life = time.Second
-			if _, saved, err := ended.save(testwait.Context(t), r.s.id, time.Now(), savedStart{Start: 1, StreamID: state.id, LastSeq: state.lastSeq}); err != nil || !saved {
-				t.Fatalf("save the start of a process: %t, %v", saved, err)
+			if _, save, err := ended.save(testwait.Context(t), r.s.id, time.Now(), savedStart{Start: 1, StreamID: state.id, LastSeq: state.lastSeq}); err != nil || !ended.confirms(r.s.id, save) {
+				t.Fatalf("control: the save %d of a process ended with %v, want it confirmed", save, err)
 			}
 			record := ended.sessions[r.s.id]
 			if err := ended.remove(testwait.Context(t), r.s.id, record.save, record.revision); err != nil {
@@ -290,7 +290,7 @@ func TestTheMarkerOfAClearedStartGoes(t *testing.T) {
 			t.Fatalf("leave the session no consumer: %v", err)
 		}
 		registering := listenerOnASlowHub(t, r.uri, r.s.id, each)
-		ctx, cancel := limitedOnItsClock(t, registering, registrationReadLimit)
+		ctx, cancel := limitedAsShown(t, heldClock(registering), registrationReadLimit)
 		defer cancel()
 		if err := registerCutSession(ctx, registering, r.s); err != nil {
 			t.Fatalf("the registration of a session that %d processes restarted, on a hub that answers in %s: %v", processes, each, err)
@@ -392,14 +392,14 @@ func TestALateSaveNeverTakesTheNewestSavesPlace(t *testing.T) {
 			t.Fatalf("control: the newer restart = %+v, want a start at %d", start, r.s.unseen)
 		}
 		due := r.clock.Now().Add(SavedStartClearAfter)
-		waitUntil(t, "the store's answer to the newer save", func() (bool, string) {
-			r.listener.starts.mu.Lock()
-			defer r.listener.starts.mu.Unlock()
-			session := r.listener.starts.sessions[r.s.id]
-			return session.confirmed, fmt.Sprintf("%+v", session)
-		})
+		waitForConfirmedSave(t, r.listener, r.s.id)
+		newest, _ := r.listener.starts.current(r.s.id, r.listener.starts.saves)
 		older.Forward(t)
 		r.listener.starts.calls.Wait()
+		kept, ok := r.listener.starts.current(r.s.id, newest.save)
+		if !ok || kept.own != newest.own || kept.revision != newest.revision || kept.own.Start != r.s.unseen {
+			t.Fatalf("after the older save's answer the listener knows the save %+v, want %+v", kept, newest)
+		}
 		r.requireClearDue(t, due)
 	})
 }

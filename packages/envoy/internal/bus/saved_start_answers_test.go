@@ -127,6 +127,16 @@ func waitForOwedAgain(t *testing.T, owner *Client, consumers *SessionConsumers, 
 	waitForStoredState(t, owner, sessionID)
 }
 
+func waitForConfirmedSave(t *testing.T, listener *SessionConsumers, sessionID string) {
+	t.Helper()
+	waitUntil(t, "the store's answer to the save that the restart did not wait for", func() (bool, string) {
+		listener.starts.mu.Lock()
+		defer listener.starts.mu.Unlock()
+		held := listener.starts.sessions[sessionID]
+		return held != nil && held.confirmed, fmt.Sprintf("%+v", held)
+	})
+}
+
 func requireGoesOnLine(t *testing.T, logs *capturedLogs) {
 	t.Helper()
 	const line = "a relay restart goes on without waiting for its saved start: the store of saved starts gave no usable answer before"
@@ -466,12 +476,7 @@ func TestUnknownAnswersAreCountedInARowForEachSession(t *testing.T) {
 	if start, err := restartWithin(t, inTime, listener, s, "the restart whose save the store answers"); err != nil || start.StartSeq != s.unseen {
 		t.Fatalf("the restart whose save the store answers = %+v, %v; want a start at %d", start, err, s.unseen)
 	}
-	waitUntil(t, "the answer to the save that the restart did not wait for", func() (bool, string) {
-		listener.starts.mu.Lock()
-		defer listener.starts.mu.Unlock()
-		held := listener.starts.sessions[session]
-		return held != nil && held.confirmed && held.unknown == 0, fmt.Sprintf("%+v", held)
-	})
+	waitForConfirmedSave(t, listener, session)
 	pull := pullSession(t, listener, session)
 	requireNext(t, pull, s.unseen, "the message the relay holds back again")
 	pull.Stop()
@@ -529,6 +534,25 @@ func TestACreateWithAStartInMemoryAndAnUnknownStore(t *testing.T) {
 			requireNoConsumer(t, r.listener, session)
 		}
 		requireRestartServes(t, silent, r.listener, s, "the third try")
+	})
+	t.Run("a start counts as saved once the save that its restart did not wait for is confirmed", func(t *testing.T) {
+		t.Parallel()
+		r := newSilentStore(t, session)
+		s := leaveUnseenMessage(t, r.owner, r.listener, session, true)
+		silent := noAnswerWithin(savedStartAnswerWait, r.writes)
+		requireUnknownSaveKeepsTheConsumer(t, silent, r.listener, s, "the first restart")
+		requireUnknownSaveKeepsTheConsumer(t, silent, r.listener, s, "the second restart")
+		r.listener.SetCreateFault(failCall)
+		requireCut(t, startRestart(testwait.Context(t), r.listener, s))
+		r.listener.SetCreateFault(nil)
+		waitForConfirmedSave(t, r.listener, session)
+		putLower(t, r)
+		silent = noAnswerWithin(savedStartAnswerWait, r.reads)
+		requireUnknown(t, r, silent, s, "the first try after it")
+		requireUnknown(t, r, silent, s, "the second try after it")
+		if start, err := restartWithin(t, inTime, r.listener, s, "the try whose reads are answered"); err != nil || start.StartSeq != 1 {
+			t.Fatalf("the try whose reads are answered = %+v, %v; want a start at 1, the lowest saved start", start, err)
+		}
 	})
 	t.Run("a saved start still counts as saved after an unknown save", func(t *testing.T) {
 		t.Parallel()
@@ -738,10 +762,16 @@ func TestARegistrationWaitsForAStoreThatAnswersLate(t *testing.T) {
 	}
 }
 
+func limitedAsShown(t *testing.T, held *clocktest.Fake, limit time.Duration) (context.Context, context.CancelFunc) {
+	t.Helper()
+	limited, cancel := held.WithTimeout(testwait.Context(t), limit)
+	return shownLimit{limited, held.Now().Add(limit)}, cancel
+}
+
 func listenerOnASlowHub(t *testing.T, uri, sessionID string, each time.Duration) *SessionConsumers {
 	t.Helper()
 	name := fixedName(t, sessionID)
-	held := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	held := movedAtTheGiveUp(t, clocktest.New(time.Now().Add(24*time.Hour)))
 	for _, subject := range []string{
 		consumerAPI("INFO", name), consumerAPI("DELETE", name), consumerAPI("CREATE", name), streamInfoSubject, storedMessageAPI,
 		jsAPI("STREAM.INFO", savedStartStream), jsAPI("STREAM.MSG.GET", savedStartStream), savedStartKeys(sessionID) + thisListener,
@@ -792,9 +822,8 @@ func TestAHubThatTakesOverASecondLeavesTheCreateItsTime(t *testing.T) {
 
 			var made SessionConsumerStart
 			try := func() <-chan error {
-				limited, cancel := held.WithTimeout(testwait.Context(t), restartTimeLimit)
+				ctx, cancel := limitedAsShown(t, held, restartTimeLimit)
 				t.Cleanup(cancel)
-				ctx := shownLimit{limited, held.Now().Add(restartTimeLimit)}
 				slow.Store(true)
 				ended := make(chan error, 1)
 				go func() {
@@ -853,7 +882,7 @@ func TestAHubThatAnswersEachCallLateIsServed(t *testing.T) {
 	within := func(limit time.Duration, what string, call func(context.Context) error) {
 		t.Helper()
 		began := held.Now()
-		ctx, cancel := limitedOnItsClock(t, slow, limit)
+		ctx, cancel := limitedAsShown(t, held, limit)
 		defer cancel()
 		if err := call(ctx); err != nil {
 			t.Fatalf("%s took %s of its %s: %v", what, held.Now().Sub(began), limit, err)
@@ -876,7 +905,9 @@ func TestAHubThatAnswersEachCallLateIsServed(t *testing.T) {
 	within(restartTimeLimit, "the restart that saves its start", restart)
 	owed(2)
 	slow.SetCreateFault(failCall)
-	if err := restart(testwait.Context(t)); !errors.Is(err, errCut) {
+	cutting, cancel := limitedAsShown(t, held, restartTimeLimit)
+	defer cancel()
+	if err := restart(cutting); !errors.Is(err, errCut) {
 		t.Fatalf("control: the restart ended with %v, want it cut at its create", err)
 	}
 	slow.SetCreateFault(nil)

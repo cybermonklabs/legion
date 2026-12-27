@@ -183,35 +183,65 @@ func TestASavedStartBelowTheStreamsFirstMessageIsAGap(t *testing.T) {
 func TestARestartNeverRaisesItsOwnSavedStart(t *testing.T) {
 	t.Parallel()
 	const session = "ses_saved_never_raised"
-	uri := testnats.URL(t)
-	owner, _ := restartClients(t, []string{uri}, []string{uri})
-	consumers := savingListener(t, []string{uri})
-	kv := startStoreKV(t, owner, consumers)
-	ctx := testwait.Context(t)
-	s := newCutSession(session)
-	if _, err := consumers.Ensure(ctx, session, s.filters, 0); err != nil {
-		t.Fatalf("ensure: %v", err)
-	}
-	pull := pullSession(t, consumers, session)
-	first, second := publishStored(t, owner, s.topic, "first"), publishStored(t, owner, s.topic, "second")
-	held := requireNext(t, pull, first, "the first message")
-	requireNext(t, pull, second, "the second message")
-	pull.Stop()
-	waitForOwedAndNoRequest(t, owner, consumers, session, 2)
-	consumers.SetDeleteSendFault(failCall)
-	requireCut(t, startRestart(ctx, consumers, s))
-	consumers.SetDeleteSendFault(nil)
-	requireSaved(t, kv, session, thisListener, first)
+	for _, deregisters := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a deregistration after the second try's delete: %t", deregisters), func(t *testing.T) {
+			t.Parallel()
+			uri := testnats.URL(t)
+			owner, _ := restartClients(t, []string{uri}, []string{uri})
+			consumers := savingListener(t, []string{uri})
+			kv := startStoreKV(t, owner, consumers)
+			ctx := testwait.Context(t)
+			s := newCutSession(session)
+			publishStored(t, owner, s.topic, "before the session")
+			if _, err := consumers.Ensure(ctx, session, s.filters, 0); err != nil {
+				t.Fatalf("ensure: %v", err)
+			}
+			pull := pullSession(t, consumers, session)
+			first, second := publishStored(t, owner, s.topic, "first"), publishStored(t, owner, s.topic, "second")
+			held := requireNext(t, pull, first, "the first message")
+			requireNext(t, pull, second, "the second message")
+			pull.Stop()
+			waitForOwedAndNoRequest(t, owner, consumers, session, 2)
+			consumers.SetDeleteSendFault(failCall)
+			requireCut(t, startRestart(ctx, consumers, s))
+			consumers.SetDeleteSendFault(nil)
+			requireSaved(t, kv, session, thisListener, first)
 
-	if err := held.Ack(); err != nil {
-		t.Fatalf("ack the first message: %v", err)
+			if err := held.Ack(); err != nil {
+				t.Fatalf("ack the first message: %v", err)
+			}
+			waitForOwedAndNoRequest(t, owner, consumers, session, 1)
+			if deregisters {
+				consumers.SetCreateFault(failCall)
+				requireCut(t, startRestart(ctx, consumers, s))
+				if gone, err := consumers.Delete(ctx, session, nil); err != nil || gone.Deleted || gone.Floor != first-1 {
+					t.Fatalf("the deregistration that finds no consumer = %+v, %v; want the floor %d, below the first try's start", gone, err, first-1)
+				}
+				if record := storedResumeRecordOf(t, owner, session); record.Floor != first-1 {
+					t.Fatalf("the resume record is %+v, want the floor %d", record, first-1)
+				}
+				return
+			}
+			start, err := consumers.RestartAtFloor(ctx, session, s.filters)
+			if err != nil || start.StartSeq != first {
+				t.Fatalf("the second try for the same consumer = %+v, %v; want a start at %d, which its first try saved", start, err, first)
+			}
+			requireSaved(t, kv, session, thisListener, first)
+		})
 	}
-	waitForOwedAndNoRequest(t, owner, consumers, session, 1)
-	start, err := consumers.RestartAtFloor(ctx, session, s.filters)
-	if err != nil || start.StartSeq != first {
-		t.Fatalf("the second try for the same consumer = %+v, %v; want a start at %d, which its first try saved", start, err, first)
+}
+
+func storedResumeRecordOf(t *testing.T, owner *Client, sessionID string) SessionResumeRecord {
+	t.Helper()
+	stored, err := owner.LastStoredMessage(testwait.Context(t), SessionResumeSubject(sessionID))
+	if err != nil {
+		t.Fatalf("read the resume record: %v", err)
 	}
-	requireSaved(t, kv, session, thisListener, first)
+	var record SessionResumeRecord
+	if err := json.Unmarshal(stored.Data, &record); err != nil {
+		t.Fatalf("decode the resume record %s: %v", stored.Data, err)
+	}
+	return record
 }
 
 func TestADeregistrationsRecordSaysWhetherItReadTheConsumer(t *testing.T) {
@@ -231,13 +261,8 @@ func TestADeregistrationsRecordSaysWhetherItReadTheConsumer(t *testing.T) {
 			if gone, err := consumers.Delete(ctx, session, info); err != nil || !gone.Deleted {
 				t.Fatalf("the deregistration = %+v, %v; want the consumer deleted", gone, err)
 			}
-			stored, err := owner.LastStoredMessage(ctx, SessionResumeSubject(session))
-			if err != nil {
-				t.Fatalf("read the resume record: %v", err)
-			}
-			var record SessionResumeRecord
-			if err := json.Unmarshal(stored.Data, &record); err != nil || record.ConsumerRead == listed {
-				t.Fatalf("the resume record is %s (%v), want consumer_read %t", stored.Data, err, !listed)
+			if record := storedResumeRecordOf(t, owner, session); record.ConsumerRead == listed {
+				t.Fatalf("the resume record is %+v, want consumer_read %t", record, !listed)
 			}
 		})
 	}
@@ -261,7 +286,7 @@ func TestARegistrationPassesThreeHundredClearedStarts(t *testing.T) {
 	}
 	putStart(t, kv, session, "zz-last", savedStart{Start: 3, StreamID: state.id, LastSeq: state.lastSeq})
 	registering := listenerOnASlowHub(t, uri, session, each)
-	ctx, cancel := limitedOnItsClock(t, registering, registrationReadLimit)
+	ctx, cancel := limitedAsShown(t, heldClock(registering), registrationReadLimit)
 	defer cancel()
 	s.resume = 6
 	if err := registerCutSession(ctx, registering, s); err != nil {

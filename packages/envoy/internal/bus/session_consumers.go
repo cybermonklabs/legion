@@ -341,7 +341,7 @@ type heldStart struct {
 	seq     uint64
 	atMost  uint64
 	lastSeq uint64
-	saved   bool
+	save    uint64
 }
 
 func (h heldStart) start(wasStopped bool) consumerStart {
@@ -499,7 +499,7 @@ func (s *SessionConsumers) saveStart(ctx context.Context, sessionID, name string
 	held := heldStart{seq: startSeq, atMost: saved.Start, lastSeq: state.lastSeq}
 	s.holdStart(name, held)
 	var err error
-	held.atMost, held.saved, err = s.starts.save(ctx, sessionID, info.Created, saved)
+	held.atMost, held.save, err = s.starts.save(ctx, sessionID, info.Created, saved)
 	s.holdStart(name, held)
 	return held, err
 }
@@ -1233,8 +1233,8 @@ type consumerStart struct {
 	held        *heldStart
 }
 
-func (start consumerStart) goesOnWithoutStore(unknown int) bool {
-	return start.accepted || start.held != nil && (!start.held.saved || unknown >= savedStartGivesWayAt)
+func (s *SessionConsumers) goesOnWithoutStore(sessionID string, start consumerStart, unknown int) bool {
+	return start.accepted || start.held != nil && (unknown >= savedStartGivesWayAt || !s.starts.confirms(sessionID, start.held.save))
 }
 
 // create creates consumer name, of session sessionID, filtering on filters and starting at stream
@@ -1349,7 +1349,7 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 		return nil, err
 	}
 	reads := ctx
-	if start.held != nil && !start.held.saved {
+	if start.held != nil && !s.starts.confirms(sessionID, start.held.save) {
 		var end context.CancelFunc
 		reads, end = s.halfOfTheTimeLeft(ctx)
 		defer end()
@@ -1429,7 +1429,7 @@ func (s *SessionConsumers) resumeRecordFor(ctx, reads context.Context, sessionID
 	if err == nil {
 		return record, recorded, nil
 	}
-	if ctx.Err() != nil || !start.goesOnWithoutStore(s.starts.countUnknown(ctx, sessionID)) {
+	if ctx.Err() != nil || !s.goesOnWithoutStore(sessionID, start, s.starts.countUnknown(ctx, sessionID)) {
 		return storedResumeRecord{}, false, err
 	}
 	s.logger.Warn("a session consumer's create goes on from its start in memory: the session's resume record could not be read",
@@ -1443,7 +1443,7 @@ func (s *SessionConsumers) lowestSavedStart(ctx, reads context.Context, sessionI
 	}
 	starts, unknown, err := s.starts.read(reads, sessionID, streamID, start.accepted || start.held != nil)
 	if err != nil {
-		if ctx.Err() != nil || !start.goesOnWithoutStore(unknown) {
+		if ctx.Err() != nil || !s.goesOnWithoutStore(sessionID, start, unknown) {
 			return 0, err
 		}
 		s.logger.Warn("a session consumer's create goes on without the saved starts of its session: the store of saved starts gave no usable answer",

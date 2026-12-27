@@ -386,6 +386,10 @@ func (st *startStore) countAnswer(ctx context.Context, sessionID string, err err
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	return st.countAnswerLocked(sessionID, err)
+}
+
+func (st *startStore) countAnswerLocked(sessionID string, err error) int {
 	session := st.sessionLocked(sessionID)
 	if errors.Is(err, ErrStartStoreUnknown) {
 		session.unknown++
@@ -403,9 +407,9 @@ func (st *startStore) countUnknown(ctx context.Context, sessionID string) int {
 	return st.countAnswer(ctx, sessionID, ErrStartStoreUnknown)
 }
 
-func (st *startStore) save(ctx context.Context, sessionID string, created time.Time, start savedStart) (uint64, bool, error) {
+func (st *startStore) save(ctx context.Context, sessionID string, created time.Time, start savedStart) (uint64, uint64, error) {
 	if !st.usable() {
-		return start.Start, false, nil
+		return start.Start, 0, nil
 	}
 	st.mu.Lock()
 	session := st.sessionLocked(sessionID)
@@ -425,41 +429,52 @@ func (st *startStore) save(ctx context.Context, sessionID string, created time.T
 		st.logger.Warn("a relay restart goes on without waiting for its saved start: the store of saved starts gave no usable answer before",
 			slog.String("session_id", sessionID), slog.Uint64("start", start.Start), slog.Int("unknown_answers", unknown))
 		st.call(func() { st.saveMeanwhile(sessionID, save, start) })
-		return start.Start, stood, nil
+		return start.Start, save, nil
 	}
 
 	revision, err := st.write(ctx, sessionID, save, start)
 	if !st.usable() {
-		return start.Start, false, nil
+		return start.Start, 0, nil
 	}
 	if err != nil && ctx.Err() != nil {
 		st.stored(sessionID, save, created, start, 0, stood)
-		return start.Start, stood, ctx.Err()
+		return start.Start, save, ctx.Err()
 	}
 	st.countAnswer(ctx, sessionID, err)
 	switch {
 	case err == nil:
 		st.stored(sessionID, save, created, start, revision, true)
-		return start.Start, true, nil
+		return start.Start, save, nil
 	case errors.Is(err, errNoStartStore):
-		return start.Start, stood, nil
+		return start.Start, 0, nil
 	default:
 		st.stored(sessionID, save, created, start, 0, stood)
-		return start.Start, stood, fmt.Errorf("bus: save the restart's start %d of session %q: %w", start.Start, sessionID, err)
+		return start.Start, save, fmt.Errorf("bus: save the restart's start %d of session %q: %w", start.Start, sessionID, err)
 	}
 }
 
 func (st *startStore) saveMeanwhile(sessionID string, save uint64, start savedStart) {
 	revision, err := st.write(st.ctx, sessionID, save, start)
-	if !st.newest(sessionID, save) || !st.usable() {
-		return
-	}
-	st.countAnswer(st.ctx, sessionID, err)
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if session := st.sessions[sessionID]; err == nil && session != nil && session.save == save {
+	session := st.sessions[sessionID]
+	if session == nil || session.save != save || st.unused {
+		return
+	}
+	if err == nil {
 		session.confirmed, session.revision = true, revision
 	}
+	st.countAnswerLocked(sessionID, err)
+}
+
+func (st *startStore) confirms(sessionID string, save uint64) bool {
+	if st == nil || save == 0 {
+		return false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	session := st.sessions[sessionID]
+	return session != nil && session.save == save && session.confirmed
 }
 
 func (st *startStore) stored(sessionID string, save uint64, created time.Time, start savedStart, revision uint64, confirmed bool) {

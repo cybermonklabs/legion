@@ -74,7 +74,6 @@ go_test(
     ],
     embed = [":natsgrant"],
     deps = [
-        "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
@@ -89,46 +88,57 @@ go_test(
         "@com_github_stretchr_testify//require",
     ] + select({
         "@rules_go//go/platform:aix": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
         ],
         "@rules_go//go/platform:android": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
         ],
         "@rules_go//go/platform:darwin": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
         ],
         "@rules_go//go/platform:dragonfly": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
         ],
         "@rules_go//go/platform:freebsd": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
         ],
         "@rules_go//go/platform:illumos": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
         ],
         "@rules_go//go/platform:ios": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
         ],
         "@rules_go//go/platform:linux": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
         ],
         "@rules_go//go/platform:netbsd": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
         ],
         "@rules_go//go/platform:openbsd": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
         ],
         "@rules_go//go/platform:solaris": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
         ],
