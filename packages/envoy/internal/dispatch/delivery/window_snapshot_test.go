@@ -199,11 +199,7 @@ func TestWindowSnapshotReadsEachEffectiveRankAcrossProjects(t *testing.T) {
 	h.BlockedBy("BETA-95", "ACME-90")
 	h.BlockedBy("OTHER-1", "ACME-60")
 	h.Done("OTHER-1")
-	h.Exec(`alter table issues disable trigger issues_embeddings_enqueue,
-		disable trigger search_coverage_issues_rows`)
 	h.Dependents("ACME-70", "FAN", deliveryrank.MaxClosure+1)
-	h.Exec(`alter table issues enable trigger issues_embeddings_enqueue,
-		enable trigger search_coverage_issues_rows`)
 	base := h.Origin.SHA("main")
 	for n, issue := range map[int]string{1: "ACME-90", 2: "ACME-50", 3: "ACME-60", 4: "ACME-70"} {
 		head := h.Commit(base, issue, map[string]string{issue + ".txt": issue + "\n"})
