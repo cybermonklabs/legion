@@ -1278,7 +1278,10 @@ bun packages/claude-envoy/scripts/build.ts --out "$(mktemp -d)"
 twice and compares the two builds, which is what the release's build job runs; nothing in a
 checkout holds a built copy to compare against.
 `bun packages/claude-envoy/scripts/build.ts --codex-out <dir>` builds the Codex plugin ("Codex
-CLI" above).
+CLI" above); adding `--dist <built-dist>` reuses bundles built from the same source.
+Under Bazel, the Codex packed-terminal and pruned-install fixtures reuse the `:built` output,
+as the packed-plugin fixture does; ordinary non-Bazel runs still build from source.
+`bun_test_artifacts` and `bun_test_codex_artifacts` link to the declared shared install store instead of extracting the full install.
 The real-binary tests skip unless `LEGION_TEST_CLAUDE` names a Claude Code binary.
 `tests/answers-claude.test.ts` runs the real Claude Code, the release `.claude-code-pin` at the
 repository root pins, against a stand-in Messages endpoint and Dispatch: the list reaches the model
