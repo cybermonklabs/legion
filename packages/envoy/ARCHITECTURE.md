@@ -35,6 +35,8 @@ The three share one module, which pins their dependency versions, and one image;
 - Two processes, of two builds while a release rolls, serve one database (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"), so state a later request needs lives in Postgres or a signed cookie.
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres, but for the answers its GitHub clients keep for their conditional reads (`githubapp.ConditionalReads`), which a restart rebuilds from GitHub, one full read of each URL.
   A GitHub 304 updates the stored answer's metadata and validator only when its own ETag selects that response under RFC 9111 §4.3.4 and that exact answer remains cached, so an unmatched or late validation cannot replace a newer answer or restore one the byte bound evicted.
+  Each GitHub client also keeps the rate holds it learns, so a request that waited for its REST permit is not sent into a hold its client knows, and this check makes no database read.
+  A hold whose write to Postgres failed lives only in that client until it ends, which is safe because it stops that client's own requests alone.
   A kept comment list is built on only while the history of marked writes since it was read is unbroken: a restore, a truncation, a rewrite or a restarted database server gets every list built again, and no list is kept while a marking or guard trigger is not enabled for every session.
   One exception is `receivingBodies` (`internal/dispatch/api/request_key_received.go`), state a later request reads from one process's memory alone: the count of each keyed request body that process is reading, which `GET /api/v2/request-keys/{key}/received` answers to the caller the key belongs to.
   It is safe there because only the process reading a body can answer how much of it has arrived, no request needs that answer, and every other process answers 404, which tells a client nothing, so the client keeps the silence bound it had.
@@ -128,6 +130,21 @@ The three share one module, which pins their dependency versions, and one image;
   `check.state_changed` carries that failure as evidence without making it the check's verdict.
   A plan, step or role-holder change can change whether an absent-job result counts.
   Its write marks the issue that owns the check for publication and the merge window in the same transaction.
+
+- Dispatch keeps separate process-lifetime watches of the listener's verify and read requests, shared by every CI writer that process binds.
+  The process-owned verify watch owns the read watch's lifetime, not its copy or repair state, so pass-bound writers share both watches.
+  Read listings bind their newest-acknowledged-revision barrier to the watch's captured storage incarnation and confirm live storage before waiting for that revision, so a replaced stream's repeated revisions cannot certify an old copy.
+  Callers share one bounded process-owned repair across listing deadlines; shutdown cancels and joins it.
+  Same-stream listings follow writes without walking the bucket again.
+  A restart rebuilds these copies from NATS; they own no request or lease.
+  Request cleanup preserves that identity too: verify requests carry their stream, claim, episode and revision through the storage delete and local removal; read requests carry their revision and server-created timestamp through the delete.
+  Local verify cleanup evicts only from a following copy, because an unfinished replacement refill can still mix entries from two stream incarnations.
+  Queue placement is refreshed from the leader under the current verify lease within one shared bound; process-local successful-refresh order preserves tail progress without treating elapsed cache age as proof that another holder wrote no hold.
+  Placement refresh and fenced read listing run together with independent bounds and errors, and both join before admission or lease release.
+  A process whose attempts mostly fail leaves the verify lease free for a healthy peer to take, even when the failed pass ends before its admission bound.
+  No-read cleanup and shared rate-limit refusals establish no health of that process's GitHub path.
+  Leader-entry comparisons precede revision-CAS deletes, which do not atomically guard against a stream replacement between comparison and write.
+  A head's read observations keep their individual ordering against webhooks even when suites and statuses share a compare-and-swap; a group too large to store writes nothing before the per-item refusal path runs.
 
 - Which `before_merge` checks of an issue apply to a pull request is one function, `internal/dispatch/checkapply`'s `ChecksForPR`, which the results read, the check states settler and the merge bot's gate call.
   A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.

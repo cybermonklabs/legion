@@ -129,7 +129,6 @@
 ["TestAnInstallationWhoseRepositoriesCannotBeReadLeavesTheOthersChecked"]	300
 ["TestAnObsoleteStoppedHeadKeepsTheUnrecordedWait"]	300
 ["TestAnOldRunGitHubDidNotAbandonStillHoldsTheListing"]	300
-["TestAnOpenHeadAskedWhileTheVerifyPassAnswersTheOthersIsAnsweredBeforeTheRestOfThem"]	300
 ["TestBesideAListenerThatMarksRecordsAnUnmarkedHeadWaitsAndNoOpenPullRequestIsListed"]	300
 ["TestBesideAnOlderListenerAForkHeadWaitingForApprovalNeitherSettlesNorWaits"]	300
 ["TestBesideAnOlderListenerAGivenUpHeadIsNotReadAgainInTheRound"]	300
@@ -167,12 +166,9 @@
 ["TestTheSweepReadsAReRunThatCompletedPastTheRerunLimit"]	300
 ["TestTheVerifyAndUnrecordedRetriesKeepTheirSchedules"]	300
 ["TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQuiet"]	300
-["TestTheVerifyLoopListsTheReadRequestsAtMostOnceAMinute"]	300
-["TestTheVerifyLoopTakesItsLeaseOnlyWhenARequestWaits"]	300
 ["TestTheVerifyWatchListsARequestWrittenAfterItAndNotOneDeleted"]	300
 ["TestTheWatermarkPassesAnAbandonedRunInsideTheRetention"]	300
 ["TestTwentyVerifyPassesMakeOneWatchOfTheVerifyRequests"]	300
-["TestVerifyAnswersOpenHeadsFirst"]	300
 ["TestVerifyRequestsListsARequestWrittenAgainDuringTheRead"]	300
 ["TestVerifyRequestsReadsNoAnsweredRequestFromTheLeader"]	300
 ["TestVerifySkipsFormerHeadReadAndMarksHoldingIssues"]	300
