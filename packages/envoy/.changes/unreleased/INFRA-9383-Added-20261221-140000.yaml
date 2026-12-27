@@ -1,0 +1,37 @@
+kind: Added
+body: |-
+  Dispatch builds an index on a table larger than 64 MiB in a leased background job of the serving
+  processes, so no release waits for the build and none needs a hand step. `envoy-dispatch migrate`,
+  a start with the migrate step off and the operator's commands that migrate record such a marked
+  build as owed and go on. They build a marked index of a smaller table in the step within one
+  30-second budget that the run's builds share: a build the budget ends, and each later one of the
+  run, is recorded as owed too, and the run does not fail. A marked build on a partitioned table is
+  refused before the migration is recorded. The job starts once a process serves, builds the owed
+  indexes one at a time under an advisory key of its own, drops an INVALID leftover of an owed index
+  before it builds, and leaves a build running in its backend when its process stops. A migration
+  that waits for a relation lock that the job's build or drop holds cancels that session and logs
+  `pgmigrate: cancelled a background index build that blocked the migration, which gives way to it`
+  at WARN; it cancels the job at no other wait, so a long build goes on across a release that does
+  not need its table. The cancel needs the migrating login to be the job's role or a member of
+  `pg_signal_backend`. The job writes `dispatch: an index build failed` at ERROR for a build that a
+  retry does not fix (SQLSTATE classes 22, 23, 42 and 54, 0A000, or a relation of the index's name
+  that is not that index), and builds that index no more until another process starts. Every
+  process reads the owed indexes as it starts and then each hour, and writes
+  `dispatch: an index build is overdue` at ERROR for each index owed for more than 6 hours. The
+  runner records each marked build in a new table, `index_build_declarations`, beside
+  `schema_migrations`, so an earlier build's overdue check also reports an index that only a later
+  build declared, after a roll back. The six indexes that a start with the step off built after it
+  began serving, for unread threads, dismissed threads, the Legion facts tree walk, the build
+  announcer's unpublished announcements and heartbeats, and the task progress loop's stamps by rule,
+  are now built like every other marked build, before the start serves or by the job, and `/readyz`
+  no longer names them after the server serves. The store's retired-index list adds
+  `issues_in_flight`, `delivery_run_jobs_failed`, `embeddings_window_embedded` and
+  `embeddings_window_unembedded`, which landed migrations drop, so the job builds none of them
+  again. The search and meaning-vector index builds start no build while another session builds a
+  partial or expression index, and log that they wait. `backfill-graph-store` names the background
+  build as the remedy for a missing or invalid index it reads through. The connection-budget
+  baseline in `infra/docs/gcp-dispatch-inputs.md` counts the backend of each index build that runs
+  on after its process stopped, three in all.
+time: 2026-12-21T14:00:00Z
+custom:
+  Issue: INFRA-9383

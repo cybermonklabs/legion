@@ -609,9 +609,10 @@ const stampedFile = "create table stamped_t (id integer primary key, at timestam
 	"create index stamped_t_at on stamped_t (at);\n" +
 	"insert into stamped_t (id, at) select g, '2000-01-01 00:00:00+00' from generate_series(1, 20000) g;\n"
 
-func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
+// stampedBaseline answers stampedFile's migration and a baseline that covers it and sets the first
+// 100 rows' at again, as files and as the loaded set.
+func stampedBaseline(t *testing.T) (fstest.MapFS, []pgmigrate.Migration) {
+	t.Helper()
 	file := &fstest.MapFile{Data: []byte(stampedFile)}
 	ordinary, err := pgmigrate.LoadBuilt(fstest.MapFS{"migrations/0010_stamped.up.sql": file}, "migrations")
 	if err != nil {
@@ -626,6 +627,49 @@ func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return set, migrations
+}
+
+// The runner's vacuum of a table its baseline rewrote (vacuumRewritten) gives way to the
+// background job: after the baseline's transaction rewrote stamped_t, S builds an index of
+// stamped_t behind H's snapshot, holding SHARE UPDATE EXCLUSIVE on it, which the vacuum waits for
+// until its lock_timeout of 200 ms refuses it (SQLSTATE 55P03). Where S carries the job's
+// application_name, the run cancels S at the refused lock (pgmigrate.Locking.GiveWayOn) and the
+// vacuum finishes on a later attempt within its retry budget of 6 s, and S's build fails with
+// 57014. The control is the same build in a session of another application_name, which the run
+// does not cancel: each attempt's lock wait is refused until the budget ends the vacuum, and S
+// still builds.
+func TestTheBaselineVacuumGivesWayToTheJobsBuild(t *testing.T) {
+	// Not parallel: it holds the vacuum to a retry budget of 6 s of wall time.
+	ctx := context.Background()
+	_, migrations := stampedBaseline(t)
+	for _, row := range giveWayRows {
+		t.Run(row.name, func(t *testing.T) {
+			store, _ := openStepTestStore(t)
+			run := store.migrationRun()
+			if _, err := store.prepareVersionTableWith(ctx, run, migrations); err != nil {
+				t.Fatalf("prepare the version table: %v", err)
+			}
+			rewritten, _, err := store.executeBaselineWith(ctx, run, migrations, migrations[1])
+			if want := []pgx.Identifier{{"public", "stamped_t"}}; err != nil || !slices.EqualFunc(rewritten, want, slices.Equal) {
+				t.Fatalf("the baseline's transaction rewrote %v, %v; want %v", rewritten, err, want)
+			}
+			built := startBuildBehindSnapshot(t, store, row.application, "stamped_t_job", "stamped_t (id)")
+			run.Timeout = 200 * time.Millisecond
+			run.RetryBudget = 6 * time.Second
+			bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			started := time.Now()
+			err = store.vacuumRewritten(bounded, run, migrations[1], rewritten)
+			checkGaveWay(t, row, "the vacuum", err, time.Since(started), built)
+		})
+	}
+}
+
+func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	set, migrations := stampedBaseline(t)
 	for name, tc := range map[string]struct {
 		run      func(t *testing.T, store *Store)
 		dead     int

@@ -62,7 +62,7 @@ func migrateCommand(ctx context.Context, args []string, env settingValues, stdou
 }
 
 func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdout io.Writer) error {
-	database, err := store.Open(ctx, boot.DatabaseURL)
+	database, err := store.Open(ctx, boot.DatabaseURL, storeOpenOptions(boot)...)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -130,7 +130,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		}
 	}
 	buildSearchIndexesWhereSmall(ctx, database, boot.SearchIndexBackground, searchIndexLines{
-		built: searchIndexesMigrateBuiltLine, background: searchIndexesMigrateBackgroundLine,
+		built: searchIndexesMigrateBuiltLine, background: searchIndexesMigrateBackgroundLine, deferred: searchIndexesMigrateDeferredLine,
 		readFailed: searchIndexesMigrateReadFailedLine,
 		sizeFailed: searchIndexesMigrateSizeFailedLine, buildFailed: searchIndexesMigrateBuildFailedLine,
 	})

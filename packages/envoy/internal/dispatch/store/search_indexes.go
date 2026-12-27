@@ -171,6 +171,13 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		if state == searchIndexValid {
 			continue
 		}
+		partial, err := partialIndexBuildInProgress(ctx, conn)
+		if err != nil {
+			return built, err
+		}
+		if partial {
+			return built, partialIndexBuildDeferral()
+		}
 		bm25 := index.bm25()
 		if bm25 {
 			if configLiteral == "" {

@@ -45,12 +45,14 @@ The three share one module, which pins their dependency versions, and one image;
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked, and a schema change made outside Dispatch's migrations to a counted table (a child table attached, a column swapped) or to a function the count calls marks nothing either: after either, the operator inserts `('everything', '')` into `backlink_pending`.
   A migration that changes a counted table's inheritance or columns, or a function the count calls, inserts that row in its last statement.
 
-- An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
+- An index no statement reads any longer is dropped by the store, in a release after the one that stopped reading it, while a process of the release before may still serve (`internal/dispatch/store/README.md`, "Retired indexes"; `api.RunIndexRetirement`).
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   A rebuild of the database's indexes must read the store's retired-index list and rebuild no index on it.
 
-- Only required migrations gate readiness.
-  Deferred index builds run after the server starts serving, without holding the advisory lock another server needs to prepare its schema.
+- The release path runs no marked build on a table larger than the store's bound, 64 MiB, except the two builds whose indexes `20261124011837` and `20261124011838` drop, which the step builds: the store's migration runner records such a build as owed, and a leased background job of the serving processes builds it (`internal/dispatch/store/README.md`, "Background index builds").
+  The runner cancels that job's build or drop only where it blocks a relation lock that a migration waits for, so a long build goes on across a release that does not need its table.
+  Every process's overdue check reads the store's declarations of each marked build (`index_build_declarations`) beside its own owed set, so an earlier build still reports an index that only a later build declared.
+  Readiness waits for every migration of the build to be recorded, and the runner records an owed build's migration before the job builds its index.
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 

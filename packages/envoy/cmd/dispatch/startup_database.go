@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -24,8 +25,22 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+func storeOpenOptions(boot bootConfig) []store.OpenOption {
+	opts := []store.OpenOption{store.WithIndexBuildBudget(cmp.Or(boot.SmallIndexBuildBudget, store.SmallIndexBuildBudget))}
+	if boot.LargeTableBytes > 0 {
+		opts = append(opts, store.WithLargeTableBytes(boot.LargeTableBytes))
+	}
+	if boot.ExtraMigrations != "" {
+		opts = append(opts, store.WithExtraMigrations(os.DirFS(boot.ExtraMigrations)))
+	}
+	if len(boot.RetiredIndexes) > 0 {
+		opts = append(opts, store.WithRetiredIndexes(boot.RetiredIndexes...))
+	}
+	return opts
+}
+
 func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error) {
-	var opts []store.OpenOption
+	opts := storeOpenOptions(boot)
 	if boot.PoolBudget > 0 {
 		opts = append(opts, store.WithPoolBudget(boot.PoolBudget))
 	}
@@ -80,7 +95,7 @@ func (startup *startupState) openDatabase() {
 			slog.Error("dispatch: open database", "error", err)
 			os.Exit(1)
 		}
-		if err := database.MigrateForServing(ctx); err != nil {
+		if err := database.Migrate(ctx); err != nil {
 			slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 			os.Exit(1)
 		}

@@ -65,6 +65,7 @@ go_test(
         "filled_test.go",
         "fixture_timeout_test.go",
         "jit_test.go",
+        "owable_indexes_test.go",
         "pool_hold_test.go",
         "sent_test.go",
         "sent_wire_test.go",

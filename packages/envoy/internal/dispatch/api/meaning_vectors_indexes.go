@@ -25,7 +25,13 @@ func runMeaningVectorIndexPass(ctx context.Context, database *store.Store) {
 		slog.Error("dispatch: meaning vector partition maintenance failed", "error", err)
 	}
 	built, err := database.BuildMeaningVectorIndexes(ctx)
-	if err != nil && ctx.Err() == nil && !errors.Is(err, store.ErrMeaningVectorIndexBuildHeld) {
+	switch {
+	case err == nil, ctx.Err() != nil, errors.Is(err, store.ErrMeaningVectorIndexBuildHeld):
+	case errors.Is(err, store.ErrIndexBuildDeferred):
+		slog.Info(meaningVectorIndexBuildDeferredLine, "why", err, "built", built)
+	default:
 		slog.Error("dispatch: meaning vector index build failed", "error", err, "built", built)
 	}
 }
+
+const meaningVectorIndexBuildDeferredLine = "dispatch: the meaning vector index build waits for another session's build of a partial or expression index; trying again at the next pass"

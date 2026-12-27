@@ -25,12 +25,14 @@ import (
 
 type scheme struct {
 	prefix     string
+	suffix     string
 	buildClass string
 	holdClass  string
 }
 
 var openScheme = scheme{
 	prefix:     "dispatch_shared_v1_",
+	suffix:     templateSuffix,
 	buildClass: "envoy dispatch storetest template build",
 	holdClass:  "envoy dispatch storetest template hold",
 }
@@ -90,7 +92,7 @@ func loginKey(login string) string {
 }
 
 func (s scheme) templateName(digest, login string) string {
-	return s.prefix + digest[:16] + "_" + loginKey(login)
+	return s.prefix + digest[:16] + "_" + loginKey(login) + s.suffix
 }
 
 func (s scheme) buildPrefix(login string) string {
@@ -102,7 +104,7 @@ func (s scheme) namesTemplate(name, key string) bool {
 	if !ok {
 		return false
 	}
-	digest, ok = strings.CutSuffix(digest, "_"+key)
+	digest, ok = strings.CutSuffix(digest, "_"+key+s.suffix)
 	return ok && len(digest) == 16 && strings.Trim(digest, "0123456789abcdef") == ""
 }
 

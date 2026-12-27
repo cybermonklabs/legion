@@ -2,10 +2,13 @@ package api
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -40,5 +43,55 @@ func TestMeaningVectorIndexPassBuildsAfterPartitionListFailure(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select coalesce((select indisvalid and indisready and indislive from pg_index
 		where indexrelid=to_regclass('public.meaning_vectors_p_vect_hnsw')), false)`).Scan(&valid); err != nil || !valid {
 		t.Fatalf("index after maintenance failure: valid=%t error=%v", valid, err)
+	}
+}
+
+func meaningVectorGraph(t *testing.T, database *store.Store, key string) (found, valid bool) {
+	t.Helper()
+	if err := database.Pool.QueryRow(context.Background(), `select to_regclass($1) is not null,
+		coalesce((select indisvalid and indisready and indislive from pg_index where indexrelid = to_regclass($1)), false)`,
+		"public.meaning_vectors_p_"+strings.ToLower(key)+"_hnsw").Scan(&found, &valid); err != nil {
+		t.Fatalf("read %s's graph: %v", key, err)
+	}
+	return found, valid
+}
+
+// A pass of the meaning-vector build (runMeaningVectorIndexPass) waits while another session builds
+// a partial index, whose table scan its own last wait would wait for: with MVWAIT's partition
+// awaiting its graph, S builds a partial index of scanned, held in its scan, and the pass beside it
+// builds no graph, writes the wait at INFO and no failure at ERROR; once S has ended, the next pass
+// builds MVWAIT's graph.
+func TestTheMeaningVectorIndexBuildWaitsForAPartialIndexBuild(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the pass's lines.
+	database := storetest.Open(t)
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('MVWAIT', 'Wait', 'alice')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill set done=true, paused=false, backup_ref='test backup'`); err != nil {
+		t.Fatal(err)
+	}
+	end := startPartialIndexScan(t, database, "scanned_scan", "scanned")
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	runMeaningVectorIndexPass(ctx, database)
+	if found, _ := meaningVectorGraph(t, database, "MVWAIT"); found {
+		t.Fatal("MVWAIT's graph stands after the pass beside S; want no build started")
+	}
+	if waits := linesOf(records, slog.LevelInfo, meaningVectorIndexBuildDeferredLine); len(waits) != 1 {
+		t.Fatalf("the pass beside S wrote %d wait lines at INFO; want 1", len(waits))
+	}
+	for _, record := range records.Records() {
+		if record.Level == slog.LevelError {
+			t.Fatalf("the pass beside S wrote %q at ERROR; want no failure", record.Message)
+		}
+	}
+	end()
+	runMeaningVectorIndexPass(ctx, database)
+	if found, valid := meaningVectorGraph(t, database, "MVWAIT"); !found || !valid {
+		t.Fatalf("MVWAIT's graph found %t, valid %t after the pass once S ended; want it valid", found, valid)
 	}
 }
