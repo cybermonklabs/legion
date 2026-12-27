@@ -49,14 +49,13 @@ var (
 var listPagesTests = []string{
 	"TestEveryV2AgentsPageAnswersTheNextSessionsWithNoneRepeatedOrLost",
 	"TestEveryV2ListPageWalkAnswersTheWholeListOnce",
-	"TestEveryQuotedCommentOnAColdPageSharesItsScopeAndPostFactRead",
 	"TestOwnedPodSessionsReadsTheListenerProjectsOnceAcrossThreeHundredBindings",
 	"TestTheRowsReadMeasureCountsRowsAFilterDiscarded",
 	"TestTheV2AgentMarksReadTheSameRowsForTenThreadsAndTenThousand",
 	"TestTheV2AgentsPageAnswersEachReaderTheLiveOpenAskCount",
 	"TestTheV2AgentsPageReadsAtMostTwoHundredSessionRowsThroughAnIndex",
 	"TestTheV2AgentsPageReadsNoMoreRowsDeepInTheRosterAfterHeartbeats",
-	"TestTheV2CommentPageReadsAtMostItsPageOfRows",
+	"TestTheV2CommentPageReadsItsRowsThroughItsListsIndex",
 	"TestTheV2FilteredAgentsPagesReadOnlyTheirPageAfterAFullRosterStore",
 	"TestTheV2MarksPageReadsAtMostItsPageOfRows",
 }
@@ -387,9 +386,6 @@ const (
 	issueCommentsKey      = "issue_key, created_at, id"
 	documentCommentsIndex = "comments_artifact_created"
 	documentCommentsKey   = "artifact_id, created_at, id"
-	anchorCommentsTable   = "comment_anchor_artifacts"
-	anchorCommentsIndex   = "comment_anchor_artifacts_issue_artifact_created"
-	anchorCommentsKey     = "issue_key, artifact_id, created_at, comment_id"
 )
 
 func requireAgentsPageRead(t *testing.T, database *store.Store, reads requestReads, what string, limit int) {
@@ -1815,20 +1811,20 @@ func (page commentsPage) ids() []string {
 }
 
 type pagedCommentList struct {
-	name, path        string
-	ids               []string
-	table, index, key string
+	name, path string
+	ids        []string
+	index, key string
 }
 
 func commentLists(t *testing.T, database *store.Store, corpus listseed.Corpus) []pagedCommentList {
 	t.Helper()
 	return []pagedCommentList{
 		{"the issue's comments", "/api/v2/issues/" + listseed.BigIssue + "/comments?",
-			frozenCommentIDs(t, database, "issue_key", listseed.BigIssue, ""), commentsTable, issueCommentsIndex, issueCommentsKey},
+			frozenCommentIDs(t, database, "issue_key", listseed.BigIssue, ""), issueCommentsIndex, issueCommentsKey},
 		{"the issue's comments in its document", "/api/v2/issues/" + listseed.BigIssue + "/comments?artifact=" + corpus.AnchorDocument + "&",
-			frozenCommentIDs(t, database, "issue_key", listseed.BigIssue, corpus.AnchorDocument), anchorCommentsTable, anchorCommentsIndex, anchorCommentsKey},
+			frozenCommentIDs(t, database, "issue_key", listseed.BigIssue, corpus.AnchorDocument), issueCommentsIndex, issueCommentsKey},
 		{"the document's comments", "/api/v2/artifacts/" + corpus.BigDocument + "/comments?",
-			frozenCommentIDs(t, database, "artifact_id", corpus.BigDocument, ""), commentsTable, documentCommentsIndex, documentCommentsKey},
+			frozenCommentIDs(t, database, "artifact_id", corpus.BigDocument, ""), documentCommentsIndex, documentCommentsKey},
 	}
 }
 
@@ -1874,13 +1870,7 @@ func requireCrossPageCommentHydration(t *testing.T, response *httptest.ResponseR
 	}
 }
 
-// TestTheV2CommentPageReadsAtMostItsPageOfRows: a page of the issue's 10,000 comments, of the
-// document's 10,000, and of the issue's kept to its document (artifact=) reads at most its page of
-// comment rows on both plans, its ids and total through the index of its list's order (the
-// artifact= list's on comment_anchor_artifacts, of whose rows it reads at most its page too), at
-// its first page, at offset 5000, at its last page and past its end, and answers the
-// base's list's comments.
-func TestTheV2CommentPageReadsAtMostItsPageOfRows(t *testing.T) {
+func TestTheV2CommentPageReadsItsRowsThroughItsListsIndex(t *testing.T) {
 	t.Parallel()
 	database, corpus := listPagesTemplate.open(t)
 	rig := newRecordedRig(t, database, testServerOptions{}, nil)
@@ -1891,18 +1881,6 @@ func TestTheV2CommentPageReadsAtMostItsPageOfRows(t *testing.T) {
 	}
 	const limit = 50
 	for _, list := range commentLists(t, database, corpus) {
-		owned := issueOwner(listseed.BigIssue)
-		if strings.Contains(list.path, "/artifacts/") {
-			owned = documentOwner(corpus.BigDocument)
-		}
-		live, err := readOwnerComments(context.Background(), database.Pool, owned, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		byID := make(map[string]model.Comment, len(live))
-		for _, comment := range live {
-			byID[comment.ID] = comment
-		}
 		if len(list.ids) <= 5000 {
 			t.Fatalf("%s holds %d comments: the corpus is not the one these pages are of", list.name, len(list.ids))
 		}
@@ -1918,92 +1896,110 @@ func TestTheV2CommentPageReadsAtMostItsPageOfRows(t *testing.T) {
 			if got := page.ids(); page.Total != len(list.ids) || !slices.Equal(got, want) {
 				t.Fatalf("%s answered %d comments of a total %d, want %d of %d: %v", what, len(got), page.Total, len(want), len(list.ids), firstItemDifference(got, want))
 			}
-			if offset == 5000 && list.table == commentsTable {
+			if offset == 5000 && !strings.Contains(list.path, "artifact=") {
 				requireCrossPageCommentHydration(t, response, wanted, strings.Contains(list.path, "/artifacts/"))
 			}
 			reads.log(t, what)
-			requireHeapAtMost(t, reads, what, commentsTable, limit)
-			selected := make([]model.Comment, len(want))
-			for index, id := range want {
-				selected[index] = byID[id]
-			}
-			quoted, direct, legacy := selectedPageQuoteCounts(selected)
-			requireCommentHydrationBudget(t, reads, what, limit, quoted, direct, legacy, true)
-			if list.table != commentsTable {
-				requireHeapAtMost(t, reads, what, list.table, limit)
-			}
 			for _, plan := range reads.plans() {
-				indexed := plan.reads[list.table]
+				indexed := plan.reads[commentsTable]
 				switch {
 				case indexed == nil:
-					t.Errorf("%s read no row of %s on its %s", what, list.table, plan.name)
+					t.Errorf("%s read no row of %s on its %s", what, commentsTable, plan.name)
 				case !readsThroughIndex(t, database, indexed.indexes, list.index, list.key):
-					t.Errorf("%s read %s through no index %s (%s) on its %s, only %v", what, list.table, list.index, list.key, plan.name, slices.Sorted(maps.Keys(indexed.indexes)))
+					t.Errorf("%s read %s through no index %s (%s) on its %s, only %v", what, commentsTable, list.index, list.key, plan.name, slices.Sorted(maps.Keys(indexed.indexes)))
 				}
 			}
 		}
 	}
 }
 
-func TestEveryQuotedCommentOnAColdPageSharesItsScopeAndPostFactRead(t *testing.T) {
+type commentPageCost struct {
+	custom, generic int
+}
+
+func costOf(reads requestReads) commentPageCost {
+	return commentPageCost{reads.custom.heap(commentsTable), reads.generic.heap(commentsTable)}
+}
+
+// The page answers two comments through rows beside its own: a reply reads the head of its thread,
+// and a quote the comment it quotes, with their ancestors, which are few. Neither reads the thread.
+func TestTheV2CommentPageReadsNoMoreCommentRowsInALongerList(t *testing.T) {
 	t.Parallel()
-	database, corpus := listPagesTemplate.open(t)
-	ctx := testwait.Context(t)
-	sources := make([]string, maxListLimit)
-	for index := range sources {
-		sources[index] = listseed.ID("issue-comment", 20*index+21)
+	const limit, offset, short, long = 50, 500, 1000, 10000
+	_, handler, database, _ := browserDocumentServer(t)
+	comment := func(list string, n int) string { return listseed.ID(list, n) }
+	lists := map[string]int{"short-list": short, "long-list": long}
+	issues := map[string]string{}
+	for list, size := range lists {
+		issue := createInteractionIssue(t, handler, strings.ToUpper(list[:4]), "A list of comments", "The spec.\n")
+		issues[list] = issue.Key
+		ids := make([]string, size)
+		for n := range ids {
+			ids[n] = comment(list, n+1)
+		}
+		execNamed(t, database.Pool, "write "+list, `
+			insert into comments (id, issue_key, author, body, reply_to, created_at)
+			select listed.id, $2, '{"kind":"user","id":"alice"}', 'Comment ' || listed.n,
+			       case when listed.n > 20 and listed.n % 5 = 0 then ($1::uuid[])[1 + listed.n / 5 % 20] end,
+			       timestamptz '2026-01-01' + listed.n * interval '1 minute'
+			from unnest($1::uuid[]) with ordinality as listed (id, n) order by listed.n`, ids, issue.Key)
+		quoted, quoting := comment(list, 25), comment(list, offset+7)
+		execNamed(t, database.Pool, "index the quoted reply of "+list, `
+			insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, created_at, made_at, changed_revision, changed_at)
+			select c.id, 'b1', 'comment/' || c.id::text || '#b1', 0, 'paragraph',
+			       encode(sha256(convert_to(c.body, 'UTF8')), 'hex'), c.body, c.created_at, c.created_at, 1, c.created_at
+			from comments c where c.id = $1`, quoted)
+		execNamed(t, database.Pool, "quote a reply of a thread off the page in "+list, `
+			update comments c set reply_to = source.reply_to, replies_to_block = 'comment/' || source.id::text || '#b1',
+			       replies_to_quote = source.body, replies_to_occurrence = 0
+			from comments source where source.id = $2 and c.id = $1`, quoting, quoted)
 	}
-	execNamed(t, database.Pool, "index distinct off-page quoted sources", `
-		insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, created_at, made_at, changed_revision, changed_at)
-		select c.id, 'b1', 'comment/' || c.id::text || '#b1', 0, 'paragraph',
-		       encode(sha256(convert_to(c.body, 'UTF8')), 'hex'), c.body, c.created_at, c.created_at, 1, c.created_at
-		from comments c where c.id = any($1::uuid[])`, sources)
-	execNamed(t, database.Pool, "make every selected comment quote a distinct off-page source", `
-		with selected as materialized (
-			select c.id, row_number() over (order by c.created_at, c.id) as position
-			from comments c where c.issue_key = $1 order by c.created_at, c.id
-			limit $2 offset 5000
-		), paired as (
-			select selected.id, source.id as source_id from selected
-			join unnest($3::uuid[]) with ordinality as source(id, position) on source.position = selected.position - 5000
-		)
-		update comments c set anchor = null, ask_id = null, turn = null, reply_to = p.source_id,
-		       replies_to_block = 'comment/' || p.source_id::text || '#b1',
-		       replies_to_quote = source.body, replies_to_occurrence = 0,
-		       deleted_at = null, deleted_by = null
-		from paired p join comments source on source.id = p.source_id where c.id = p.id`,
-		listseed.BigIssue, maxListLimit, sources)
-	execNamed(t, database.Pool, "reserve an unquoted source", `
-		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		values ('comment', $1, 'comment', 'author', 'live', now(), '{"kind":"user","id":"alice"}', 0)`, listseed.ID("issue-comment", 22))
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum (analyze, index_cleanup on)`); err != nil {
+	if err := testdb.ExecSetupMaintenance(testwait.Context(t), database.Pool, `vacuum (analyze, index_cleanup on)`); err != nil {
 		t.Fatal(err)
 	}
+
 	rig := newRecordedRig(t, database, testServerOptions{}, nil)
-	for _, limit := range []int{1, maxListLimit} {
-		target := fmt.Sprintf("/api/v2/issues/%s/comments?limit=%d&offset=5000", listseed.BigIssue, limit)
+	costs, threads := map[string]commentPageCost{}, map[string]commentPageCost{}
+	for list, size := range lists {
+		target := fmt.Sprintf("/api/v2/issues/%s/comments?limit=%d&offset=%d", issues[list], limit, offset)
 		response, reads := rig.read(t, target, "alice")
-		wantStatus(t, "read an entirely quoted page", response, http.StatusOK)
-		page := decodeBody[struct {
-			Items []struct {
-				QuestionDocument *string         `json:"question_document"`
-				ReplyBlock       *replyBlockRead `json:"reply_block"`
-			} `json:"items"`
-		}](t, response)
-		if len(page.Items) != limit {
-			t.Fatalf("entirely quoted page has %d rows, want %d", len(page.Items), limit)
+		wantStatus(t, "read "+target, response, http.StatusOK)
+		answered := decodeBody[page[shapedComment]](t, response)
+		if answered.Total != size || len(answered.Items) != limit {
+			t.Fatalf("%s holds %d comments and answers %d, want %d and %d", list, answered.Total, len(answered.Items), size, limit)
 		}
-		for _, comment := range page.Items {
-			block := comment.ReplyBlock
-			if comment.QuestionDocument == nil || *comment.QuestionDocument != corpus.AnchorDocument ||
-				block == nil || block.Quote == nil || block.Occurrence == nil || *block.Occurrence != 0 ||
-				block.Text != *block.Quote || block.QuestionDocument.Document != corpus.AnchorDocument {
-				t.Fatalf("quoted page lost scope, quote or marks: %+v", comment)
-			}
+		reply, quote := answered.Items[4], answered.Items[6]
+		if reply.ID != comment(list, offset+5) || reply.ReplyTo == nil || slices.ContainsFunc(answered.Items, func(row shapedComment) bool { return row.ID == *reply.ReplyTo }) {
+			t.Fatalf("%s: comment %d of the page answers %v, want a head off the page", list, offset+5, reply.ReplyTo)
+		}
+		if quote.ID != comment(list, offset+7) || quote.ReplyBlock == nil || quote.ReplyBlock.Text != "Comment 25" || quote.ReplyTo == nil || *quote.ReplyTo == comment(list, 25) {
+			t.Fatalf("%s: comment %d of the page quotes %+v, want reply 25, which is off the page and not the head", list, offset+7, quote.ReplyBlock)
 		}
 		reads.log(t, target)
-		requireHeapAtMost(t, reads, target, commentsTable, limit)
-		requireCommentHydrationBudget(t, reads, target, limit, limit, 0, 0, true)
+		costs[list] = costOf(reads)
+
+		var heads []string
+		for _, row := range answered.Items {
+			if row.ReplyTo != nil {
+				heads = append(heads, *row.ReplyTo)
+			}
+		}
+		sent := &storetest.SentStatements{}
+		if _, err := storetest.SentStore(t, database, sent).Pool.Exec(testwait.Context(t), `select c.body from comments c where c.reply_to = any($1::uuid[])`, heads); err != nil {
+			t.Fatalf("read the whole threads of %s: %v", list, err)
+		}
+		whole := costOf(measureRequest(t, database, sent.Statements()))
+		threads[list] = commentPageCost{costs[list].custom + whole.custom, costs[list].generic + whole.generic}
+	}
+	t.Logf("heap rows of comments a page of %d reads: %+v among %d comments, %+v among %d", limit, costs["short-list"], short, costs["long-list"], long)
+	if costs["short-list"] != costs["long-list"] {
+		t.Errorf("the page reads %+v rows of comments among %d and %+v among %d, want the same", costs["short-list"], short, costs["long-list"], long)
+	}
+	if least := min(costs["long-list"].custom, costs["long-list"].generic); least < limit {
+		t.Errorf("the page reads %d rows of comments, fewer than its own %d: the measure misses them", least, limit)
+	}
+	if threads["short-list"].custom == threads["long-list"].custom || threads["short-list"].generic == threads["long-list"].generic {
+		t.Errorf("control: with the whole threads the page reads %+v and %+v rows of comments, want more in the longer list", threads["short-list"], threads["long-list"])
 	}
 }
 

@@ -49,17 +49,10 @@ func (r *listReadStatements) take() []listReadStatement {
 	return sent
 }
 
-// readBuffers runs each statement three times on one connection and counts the lower of the last two.
-// The first makes the connection load the names that the lists' storage check looks up, which costs
-// the same whatever a list holds, and a table that another connection makes can have it load them
-// again before one of the others.
-func readBuffers(t *testing.T, pool *store.Pool, sent []listReadStatement) int64 {
+func readBuffers(t *testing.T, pool interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, sent []listReadStatement) int64 {
 	t.Helper()
-	conn, err := pool.Acquire(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Release()
 	var buffers int64
 	reads := 0
 	for _, statement := range sent {
@@ -68,24 +61,20 @@ func readBuffers(t *testing.T, pool *store.Pool, sent []listReadStatement) int64
 			continue
 		}
 		reads++
-		var runs [3]int64
-		for run := range runs {
-			var planJSON []byte
-			if err := conn.QueryRow(context.Background(), "explain (analyze, buffers, format json) "+statement.sql, statement.args...).Scan(&planJSON); err != nil {
-				t.Fatalf("explain %s: %v", statement.sql, err)
-			}
-			var plans []struct {
-				Plan struct {
-					Hit  int64 `json:"Shared Hit Blocks"`
-					Read int64 `json:"Shared Read Blocks"`
-				} `json:"Plan"`
-			}
-			if err := json.Unmarshal(planJSON, &plans); err != nil || len(plans) != 1 {
-				t.Fatalf("decode the plan of %s: %v (%s)", statement.sql, err, planJSON)
-			}
-			runs[run] = plans[0].Plan.Hit + plans[0].Plan.Read
+		var planJSON []byte
+		if err := pool.QueryRow(context.Background(), "explain (analyze, buffers, format json) "+statement.sql, statement.args...).Scan(&planJSON); err != nil {
+			t.Fatalf("explain %s: %v", statement.sql, err)
 		}
-		buffers += min(runs[1], runs[2])
+		var plans []struct {
+			Plan struct {
+				Hit  int64 `json:"Shared Hit Blocks"`
+				Read int64 `json:"Shared Read Blocks"`
+			} `json:"Plan"`
+		}
+		if err := json.Unmarshal(planJSON, &plans); err != nil || len(plans) != 1 {
+			t.Fatalf("decode the plan of %s: %v (%s)", statement.sql, err, planJSON)
+		}
+		buffers += plans[0].Plan.Hit + plans[0].Plan.Read
 	}
 	if reads == 0 {
 		t.Fatalf("the read sent no statement that reads (%d sent), so nothing of it was counted", len(sent))

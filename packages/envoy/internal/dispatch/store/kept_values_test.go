@@ -34,17 +34,15 @@ func TestAConnectionIsReadiedBeforeItsFirstWriteOnceTheSchemaAllowsIt(t *testing
 	s := openMigratedTestStore(t, latestVersion)
 	ctx := t.Context()
 	pool := poolOfOne(t, s)
-	migrate := func(direction string) {
+	run := func(statements string) {
 		t.Helper()
-		text, err := migrationFiles.ReadFile("migrations/20261227162500_kept_values_tables_stay" + direction)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := s.Pool.Exec(ctx, string(text)); err != nil {
+		if _, err := s.Pool.Exec(ctx, statements); err != nil {
 			t.Fatal(err)
 		}
 	}
-	require := func(when string, options pgx.TxOptions, want bool) {
+	run(`create sequence public.kept_values_warmed minvalue 0;
+		create or replace function public.kept_values_warm() returns void language plpgsql as $$ begin perform nextval('public.kept_values_warmed'); end $$`)
+	require := func(when string, options pgx.TxOptions, want bool, setUps int) {
 		t.Helper()
 		tx, err := pool.BeginTx(ctx, options)
 		if err != nil {
@@ -53,25 +51,32 @@ func TestAConnectionIsReadiedBeforeItsFirstWriteOnceTheSchemaAllowsIt(t *testing
 		defer func() { _ = tx.Rollback(ctx) }()
 		var made, holdsID bool
 		if err := tx.QueryRow(ctx, `
-			select to_regclass('pg_temp.user_agent_unread_parents') is not null and to_regclass('pg_temp.comment_hydration_due') is not null,
+			select to_regclass('pg_temp.user_agent_unread_parents') is not null,
 				pg_current_xact_id_if_assigned() is not null`).Scan(&made, &holdsID); err != nil {
 			t.Fatal(err)
+		}
+		var warmed int
+		if err := s.Pool.QueryRow(ctx, `select last_value + case when is_called then 1 else 0 end from public.kept_values_warmed`).Scan(&warmed); err != nil {
+			t.Fatal(err)
+		}
+		if warmed != setUps {
+			t.Errorf("%s: the connection was readied %d times, want %d", when, warmed, setUps)
 		}
 		if made != want || holdsID {
 			t.Errorf("%s: the connection has its tables %t, want %t; the transaction begins with an id %t, want none", when, made, want, holdsID)
 		}
 	}
-	migrate(".down.sql")
-	require("a write on the schema before the function", pgx.TxOptions{}, false)
-	migrate(".up.sql")
-	require("a read-only transaction", pgx.TxOptions{AccessMode: pgx.ReadOnly}, false)
-	require("the first write after the migration", pgx.TxOptions{}, true)
-	require("the write after that", pgx.TxOptions{}, true)
+	run(`alter function public.kept_values_begin() rename to kept_values_begin_of_the_next_schema`)
+	require("a write on the schema before the function", pgx.TxOptions{}, false, 0)
+	run(`alter function public.kept_values_begin_of_the_next_schema() rename to kept_values_begin`)
+	require("a read-only transaction", pgx.TxOptions{AccessMode: pgx.ReadOnly}, false, 0)
+	require("the first write after the migration", pgx.TxOptions{}, true, 1)
+	require("the write after that", pgx.TxOptions{}, true, 1)
 	held := &Store{Pool: pool}
 	if err := held.WithClickHouseMigrationKey(ctx, func(context.Context) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	require("the first write after a session key's reset", pgx.TxOptions{}, true)
+	require("the first write after a session key's reset", pgx.TxOptions{}, true, 2)
 }
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault), which every test of the process writes to.

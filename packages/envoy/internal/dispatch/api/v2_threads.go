@@ -498,7 +498,7 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	if s.listAnswers.answer(w, kept) {
 		return
 	}
-	listed, err := s.commentPageV2(r.Context(), everyReader, who, owner, artifact, query.pageQuery, nil)
+	listed, err := s.commentPageV2(r.Context(), everyReader, who, owner, artifact, query.pageQuery)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -516,11 +516,11 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 
 func commentPageQuery(ids string) string {
 	return `
-	select ` + inboxsql.CommentColumns + `, listed.replies_to_quote, listed.replies_to_occurrence,
+	select ` + inboxsql.CommentColumns + `,
 	       (select count(*) from (` + ids + `) counted)
 	from (values (true)) as one (present)
 	left join lateral (
-		select ` + inboxsql.CommentThreadColumns + `, c.replies_to_quote, c.replies_to_occurrence
+		select ` + inboxsql.CommentThreadColumns + `
 		from comments c
 		where c.id = any(array(` + ids + ` limit $1 offset $2))
 	) listed on true
@@ -529,11 +529,11 @@ func commentPageQuery(ids string) string {
 
 var (
 	issueCommentPageQuery    = commentPageQuery(`select id from comments where issue_key = $3 order by created_at, id`)
-	anchorCommentPageQuery   = commentPageQuery(`select comment_id from comment_anchor_artifacts where issue_key = $3 and artifact_id = $4 order by created_at, comment_id`)
+	anchorCommentPageQuery   = commentPageQuery(`select id from comments where issue_key = $3 and anchor->>'artifact_id' = $4 order by created_at, id`)
 	documentCommentPageQuery = commentPageQuery(`select id from comments where artifact_id = $3 order by created_at, id`)
 )
 
-func (s *server) commentPageV2(ctx context.Context, who, scopeFor model.Actor, owner owner, artifactFilter string, query pageQuery, document *model.Artifact) (page[model.Comment], error) {
+func (s *server) commentPageV2(ctx context.Context, who, scopeFor model.Actor, owner owner, artifactFilter string, query pageQuery) (page[model.Comment], error) {
 	var statement string
 	arguments := []any{query.Limit, query.Offset}
 	switch {
@@ -553,8 +553,6 @@ func (s *server) commentPageV2(ctx context.Context, who, scopeFor model.Actor, o
 	defer rows.Close()
 	var total int
 	comments := make([]model.Comment, 0, query.Limit)
-	quotes := make([]*string, 0, query.Limit)
-	occurrences := make([]*int, 0, query.Limit)
 	for rows.Next() {
 		if rows.RawValues()[0] == nil {
 			skipped := make([]any, len(rows.FieldDescriptions()))
@@ -564,19 +562,16 @@ func (s *server) commentPageV2(ctx context.Context, who, scopeFor model.Actor, o
 			}
 			continue
 		}
-		var quote *string
-		var occurrence *int
-		comment, err := scanComment(rows, &quote, &occurrence, &total)
+		comment, err := scanComment(rows, &total)
 		if err != nil {
 			return page[model.Comment]{}, fmt.Errorf("scan a page of comments: %w", err)
 		}
 		comments = append(comments, comment)
-		quotes, occurrences = append(quotes, quote), append(occurrences, occurrence)
 	}
 	if err := rows.Err(); err != nil {
 		return page[model.Comment]{}, fmt.Errorf("read a page of comments: %w", err)
 	}
-	if comments, err = s.hydratePageComments(ctx, s.deps.Store.Pool, who, scopeFor, comments, quotes, occurrences, document); err != nil {
+	if comments, err = s.hydrateCommentReads(ctx, s.deps.Store.Pool, who, scopeFor, comments); err != nil {
 		return page[model.Comment]{}, err
 	}
 	return newPage(comments, total, query), nil

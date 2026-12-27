@@ -21,7 +21,7 @@ const setUpKeptValues = `
 			perform public.kept_values_begin();
 		end if;
 	end $$;
-	select pg_catalog.to_regclass('pg_temp.comment_hydration_due') is not null`
+	select pg_catalog.to_regclass('pg_temp.user_agent_unread_parents') is not null`
 
 const warmKeptValues = `select public.kept_values_warm()`
 
