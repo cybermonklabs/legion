@@ -26,6 +26,7 @@ type orderStep string
 const (
 	stepNewRun          orderStep = "a new run"
 	stepNewResult       orderStep = "a newer result of run 101"
+	stepSameTime        orderStep = "another result of run 101 at the same time"
 	stepListing         orderStep = "a whole listing"
 	stepShortListing    orderStep = "a whole listing without run 101"
 	stepOlderListing    orderStep = "a whole listing read before the newest result of run 101"
@@ -44,7 +45,7 @@ const (
 )
 
 var orderSteps = []orderStep{stepNewRun, stepNewResult, stepListing, stepShortListing, stepEarlierBuild, stepClaim, stepPublish, stepRestart, stepExpiry,
-	stepOlderListing, stepQueuedListing, publishedDuring + stepNewResult, publishedDuring + stepListing, publishedDuring + stepShortListing, publishedDuring + stepEarlierBuild}
+	stepOlderListing, stepQueuedListing, stepSameTime, publishedDuring + stepNewResult, publishedDuring + stepListing, publishedDuring + stepShortListing, publishedDuring + stepEarlierBuild}
 
 type storedResult struct{ result, at string }
 
@@ -335,6 +336,16 @@ func (o *reportOrder) take(step orderStep) bool {
 		run.CompletedAt = time.Date(2026, 11, 19, 16, o.results, 0, 0, time.UTC).Format(time.RFC3339)
 		run.ObservedAt = run.CompletedAt
 		o.delivered(run)
+	case stepSameTime:
+		if slices.ContainsFunc(o.steps, func(step orderStep) bool {
+			return step == stepOlderListing || strings.HasSuffix(string(step), string(stepEarlierBuild))
+		}) {
+			return false
+		}
+		run := o.github[0]
+		run.Status, run.CompletedAt = "completed", run.ObservedAt
+		run.Conclusion = map[bool]string{true: "success", false: "skipped"}[run.Conclusion == "skipped"]
+		o.delivered(run)
 	case stepListing:
 		o.listed(o.github)
 	case stepShortListing:
@@ -490,7 +501,7 @@ func TestEveryOrderOfStepsReportsEachStoredRunAndSettles(t *testing.T) {
 						steps := append(slices.Clone(prefix), step)
 						if slices.ContainsFunc(steps, func(step orderStep) bool {
 							overlaps := strings.HasPrefix(string(step), publishedDuring)
-							return tc.plain && overlaps || length == longestReportOrder && (overlaps || step == stepOlderListing || step == stepQueuedListing)
+							return tc.plain && overlaps || length == longestReportOrder && (overlaps || step == stepOlderListing || step == stepQueuedListing || step == stepSameTime)
 						}) {
 							continue
 						}

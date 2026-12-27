@@ -33,7 +33,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - An incomplete CI run census, which an earlier build's write leaves, proves no run of any App current: its settlement reports each surviving run as unresolved and names none as replaced, also under a claim taken while the census was whole, and says that the result is incomplete before any count.
   Those runs include the ones only a per-App row or the concluded run below a check still holds, and a queued or running one holds settlement unless the recorded facts show it replaced, as in a whole census, though its settlement still names no run as replaced.
-  A record marked whole that holds a run, or a newer result of one, outside its run list, as an earlier build's listing can leave it, is read as incomplete too; the stored mark stays, since Dispatch decides required checks by it, and no write of this build leaves a record so.
+  A record marked whole that holds a run, or a newer result of one, outside its run list, as an earlier build's listing can leave it, is read as incomplete too; the stored mark stays, since Dispatch decides required checks by it, and no write of this build makes a record so.
 
 - A settlement reports one record, from that record's content alone.
   A head can have a second record, under another name of its repository, and nothing that happens to it writes to the first, wakes it, settles it or changes whether its run list is whole: a copy of another record's runs would have to stay right against every listing, claim, mark, expiry and earlier build, and no transaction spans two records.

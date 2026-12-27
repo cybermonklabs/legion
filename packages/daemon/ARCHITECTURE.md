@@ -182,7 +182,7 @@ A fact passes through one pipeline:
   Notice counts come from complete readable nonempty details, not supplied counters or green legacy groups.
   Only successful current entries in such a list support an all-passed claim.
   Legacy observations remain labelled with an unknown complete run-level result in settlement and review-stuck notices alike.
-  Bounded notices put failed, cancelled, and unresolved runs before successful runs and count omitted runs by outcome; commit statuses remain separate.
+  Bounded notices put failed, cancelled, and unresolved runs before successful runs, unresolved ones that failed or were cancelled first among theirs, and count omitted runs by outcome; commit statuses remain separate.
   A notice with an unresolved run says that the result is incomplete before any run or count, since zero current failures beside unresolved runs is not a pass.
 
 - The daemon submits no pull request merge and changes no merge setting: the merger merges its issue's pull requests at the head it read, under the repository's own rules.

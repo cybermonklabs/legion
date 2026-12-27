@@ -148,6 +148,7 @@ func TestWorkflowReplacementRequiresEveryStrictlyLaterStart(t *testing.T) {
 		{"missing old start preserves both groups", []string{""}, []string{"2026-12-18T23:00:16Z"}, []string{"success"}, ".github/workflows/ci.yaml", "pull_request", "", []uint64{101, 201}},
 		{"missing new start preserves both groups", []string{"2026-12-18T21:55:12Z"}, []string{""}, []string{"success"}, ".github/workflows/ci.yaml", "pull_request", "", []uint64{101, 201}},
 		{"passed and skipped cannot hide earlier failure", []string{"2026-12-18T21:55:12Z"}, []string{"2026-12-18T23:00:16Z", "2026-12-18T23:00:17Z"}, []string{"success", "skipped"}, ".github/workflows/ci.yaml", "pull_request", "", []uint64{101, 201, 202}},
+		{"passed and neutral cannot hide earlier failure", []string{"2026-12-18T21:55:12Z"}, []string{"2026-12-18T23:00:16Z", "2026-12-18T23:00:17Z"}, []string{"success", "neutral"}, ".github/workflows/ci.yaml", "pull_request", "", []uint64{101, 201, 202}},
 		{"different file remains independent", []string{"2026-12-18T21:55:12Z"}, []string{"2026-12-18T23:00:16Z"}, []string{"success"}, ".github/workflows/grade.yaml", "pull_request", "", []uint64{101, 201}},
 		{"different trigger remains independent", []string{"2026-12-18T21:55:12Z"}, []string{"2026-12-18T23:00:16Z"}, []string{"success"}, ".github/workflows/ci.yaml", "push", "", []uint64{101, 201}},
 		{"incomplete later group cannot replace", []string{"2026-12-18T21:55:12Z"}, []string{"2026-12-18T23:00:16Z"}, []string{"success"}, ".github/workflows/ci.yaml", "pull_request", "502", []uint64{101, 201}},
@@ -242,8 +243,8 @@ func TestMissingActionsFactsAreUnresolvedUntilKnown(t *testing.T) {
 			if len(current) != 0 || !slices.Equal(unresolved, []uint64{101, 102}) {
 				t.Fatalf("missing %s: current %v unresolved %v", missing, current, unresolved)
 			}
-			if strings.Contains(settledPayloadSummary(SummaryOf(st)), "2 passed") {
-				t.Fatal("unresolved runs counted as passed")
+			if summary := settledPayloadSummary(SummaryOf(st)); !strings.Contains(summary, "incomplete, 2 unresolved") || !strings.Contains(summary, "0 passed, 0 failed") {
+				t.Fatalf("the summary of two unresolved runs is %q, want it incomplete with no run counted by its result", summary)
 			}
 			facts.Path, facts.Event, facts.Attempts = ".github/workflows/ci.yaml", "pull_request", []Attempt{{Number: 1}}
 			st.SuiteFacts[suite] = facts
@@ -1787,26 +1788,38 @@ func TestAListAnEarlierBuildCalledWholeStillShowsTheResultItLacks(t *testing.T) 
 	}
 }
 
-func TestAKeptRunKeepsItsLink(t *testing.T) {
-	r := newMissedRig(t)
+func TestAKeptRunKeepsItsLinkAndApp(t *testing.T) {
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	failed, skipped := appRun(h, "test", 101, "failure"), appRun(h, "test", 102, "skipped")
-	failed.AppID = "57789"
-	r.record(failed, skipped)
-	rewriteAsEarlierBuild(t, r.store, func(*State) {})
-	wantLink := func(when string) {
-		t.Helper()
-		awaitRowAtStored(t, r.store, h)
-		if run := listedRuns(SummaryOf(getState(t, r.store, h.owner, h.repo, h.number, h.sha)))[101]; run.URL != failed.URL || run.AppID != 57789 {
-			t.Fatalf("%s failed run 101 is listed as %+v, want its link %s and its App", when, run, failed.URL)
-		}
+	failed.AppID, failed.URL = "57789", "https://example-host/runs/101"
+	sameApp := appRun(h, "test", 103, "skipped")
+	sameApp.AppID = failed.AppID
+	listing := func(r *missedRig) error {
+		_, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha},
+			HeadListing{Runs: []contracts.CIObservation{skipped}})
+		return err
 	}
-	wantLink("after an earlier build's write")
-	if _, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha},
-		HeadListing{Runs: []contracts.CIObservation{skipped}}); err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		name  string
+		write func(r *missedRig) error
+	}{
+		{"an earlier build's write", func(*missedRig) error { return nil }},
+		{"a listing without it", listing},
+		{"a newer run that takes its place as the concluded one", func(r *missedRig) error { return r.store.Record(t.Context(), appRun(h, "test", 103, "success")) }},
+		{"a newer run of its App that did not run", func(r *missedRig) error { return r.store.Record(t.Context(), sameApp) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newMissedRig(t)
+			r.record(failed, skipped)
+			rewriteAsEarlierBuild(t, r.store, func(*State) {})
+			if err := tc.write(r); err != nil {
+				t.Fatal(err)
+			}
+			if run := listedRuns(SummaryOf(getState(t, r.store, h.owner, h.repo, h.number, h.sha)))[101]; run.Conclusion != "failure" || run.URL != failed.URL || run.AppID != 57789 {
+				t.Fatalf("after %s failed run 101 is listed as %+v, want its link %s and its App", tc.name, run, failed.URL)
+			}
+		})
 	}
-	wantLink("after a listing without it")
 }
 
 func TestALateResultOfTheMergeWindowsOwnRunSettlesOnceMore(t *testing.T) {
@@ -1839,6 +1852,146 @@ func TestALateResultOfTheMergeWindowsOwnRunSettlesOnceMore(t *testing.T) {
 				t.Fatalf("after the same run came again the head published %d settlements in all, want no third", got)
 			}
 		})
+	}
+}
+
+func TestARepeatedDeliveryAfterAnEarlierBuildsWriteIsNoNews(t *testing.T) {
+	const window = "5341305"
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	of := func(name string, id uint64, app, conclusion, ended string) contracts.CIObservation {
+		run := actionsRun(h, name, id, "", "2026-11-19T15:20:00Z", ended)
+		run.AppID, run.Conclusion = app, conclusion
+		return run
+	}
+	runs := []contracts.CIObservation{
+		of("test", 101, "57789", "failure", "2026-11-19T15:35:00Z"), of("test", 102, "57789", "skipped", "2026-11-19T15:36:00Z"),
+		of("lint", 111, "57789", "failure", "2026-11-19T15:35:00Z"), of("lint", 112, "271000", "skipped", "2026-11-19T15:36:00Z"),
+		of("merge-window", 121, window, "failure", "2026-11-19T15:35:00Z"), of("merge-window", 122, window, "skipped", "2026-11-19T15:36:00Z"),
+	}
+	listed := of("test", 99, "57789", "success", "2026-11-19T15:30:00Z")
+	for _, marked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a list marked whole %t", marked), func(t *testing.T) {
+			r := newMissedRig(t, WithMergeWindowApp(window))
+			r.record(append([]contracts.CIObservation{listed}, runs...)...)
+			older := getState(t, r.store, h.owner, h.repo, h.number, h.sha).Runs["test"][0]
+			rewriteAsEarlierBuild(t, r.store, func(*State) {})
+			awaitRowAtStored(t, r.store, h)
+			r.put(h, func(st *State) { st.Runs, st.RunsWhole = map[string][]Check{"test": {older}}, marked })
+			if got := r.settle(h); got != 1 || r.settled().RunCounts.Unresolved != len(runs)+1 {
+				t.Fatalf("the head published %d settlements, the last counting %+v, want one with all %d runs unresolved", got, r.settled().RunCounts, len(runs)+1)
+			}
+			told := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+			for _, run := range []contracts.CIObservation{runs[1], runs[1], listed, runs[3], runs[5], runs[1]} {
+				r.record(run)
+				if got := r.settle(h); got != 1 {
+					t.Fatalf("after run %d came again unchanged the head published %d settlements in all, want no second", run.CheckRunID, got)
+				}
+			}
+			st := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+			if st.Hash() != told.Hash() || st.Generation != told.Generation || st.holdsEveryRun() {
+				t.Fatalf("unchanged deliveries moved the snapshot from %.12s to %.12s, the generation from %d to %d, or left the record whole %t", told.Hash(), st.Hash(), told.Generation, st.Generation, st.holdsEveryRun())
+			}
+			r.pass(st.LastEventAt + heldBound.Milliseconds())
+			if _, asked := readRequestOf(t, r.store, h); !asked {
+				t.Fatal("the head no longer asks for a listing of its runs")
+			}
+			r.record(of("test", 103, "57789", "success", "2026-11-19T15:59:00Z"))
+			details := listedRuns(SummaryOf(getState(t, r.store, h.owner, h.repo, h.number, h.sha)))
+			if details[101].Conclusion != "failure" || details[111].Conclusion != "failure" || details[121].Conclusion != "failure" {
+				t.Fatalf("after a newer run of test the report lists %+v, want the failures of runs 101, 111 and 121 kept", details)
+			}
+		})
+	}
+}
+
+func TestNoWriteDropsARunThatOnlyARowHolds(t *testing.T) {
+	const window, other, third = "5341305", "271000", "57789"
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	of := func(id uint64, app, status, conclusion, at string) contracts.CIObservation {
+		run := appRun(h, "merge-window", id, conclusion)
+		run.AppID, run.Status, run.ObservedAt, run.CompletedAt = app, status, "2026-11-19T"+at+":00Z", "2026-11-19T"+at+":00Z"
+		if status != "completed" {
+			run.CompletedAt = ""
+		}
+		return run
+	}
+	for _, tc := range []struct {
+		name string
+		run  contracts.CIObservation
+	}{
+		{"the check's own run again", of(400, other, "completed", "success", "15:40")},
+		{"the check's own run with a newer result", of(400, other, "completed", "failure", "15:45")},
+		{"the check's own run again with no App", of(400, "", "completed", "success", "15:40")},
+		{"a newer run of the same App", of(401, other, "completed", "success", "15:50")},
+		{"a newer run of the row's App", of(402, window, "completed", "success", "15:50")},
+		{"an older run of the row's App", of(299, window, "completed", "success", "15:20")},
+		{"an older result of the row's run", of(300, window, "in_progress", "", "15:25")},
+		{"a newer run of a third App", of(403, third, "completed", "success", "15:50")},
+		{"a newer run that still runs", of(404, other, "in_progress", "", "15:50")},
+	} {
+		for _, app := range []string{window, third} {
+			t.Run(tc.name+", the row of App "+app, func(t *testing.T) {
+				r := newMissedRig(t, WithMergeWindowApp(window))
+				r.record(of(400, other, "completed", "success", "15:40"))
+				rewriteAsEarlierBuild(t, r.store, func(st *State) {
+					st.ChecksByApp = map[string]map[string]AppRun{"merge-window": {app: {CheckRunID: 300, Status: "completed", Conclusion: "failure", ObservedAt: "2026-11-19T15:30:00Z"}}}
+				})
+				r.record(tc.run)
+				st := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+				if run := listedRuns(SummaryOf(st))[300]; run.Conclusion != "failure" || run.AppID == 0 {
+					t.Fatalf("run 300 is listed as %+v, want its failure and its App", run)
+				}
+				if run, listed := st.listed("merge-window", 300); listed && run.Conclusion != "failure" {
+					t.Fatalf("the run list, which Dispatch reads alone, holds run 300 as %+v, want its newer failure", run)
+				}
+			})
+		}
+	}
+}
+
+func TestAMarkOnAReplacedMergeWindowRunIsNoNews(t *testing.T) {
+	r, h := newMissedRig(t, WithMergeWindowApp("5341305")), missedHead(96)
+	window := func(id uint64, ended string) contracts.CIObservation {
+		run := appRun(h, "merge-window", id, "success")
+		run.AppID, run.CompletedAt, run.ObservedAt = "5341305", ended, ended
+		return run
+	}
+	replaced, newest := window(300, "2026-11-19T15:35:00Z"), window(301, "2026-11-19T15:40:00Z")
+	r.record(passedAppRun(h), replaced, newest)
+	r.put(h, func(st *State) {
+		own := st.Checks["merge-window"]
+		own.MergeWindow = false
+		st.Checks["merge-window"], st.Runs["merge-window"][0].MergeWindow = own, false
+	})
+	if got := r.settle(h); got != 1 {
+		t.Fatalf("the head published %d settlements, want 1", got)
+	}
+	r.record(replaced)
+	if st := getState(t, r.store, h.owner, h.repo, h.number, h.sha); !st.Runs["merge-window"][0].MergeWindow {
+		t.Fatalf("run 300 is stored as %+v, want the window's mark, or this case tests nothing", st.Runs["merge-window"][0])
+	}
+	if got := r.settle(h); got != 1 {
+		t.Fatalf("after replaced run 300 came again the head published %d settlements in all, want no second", got)
+	}
+}
+
+func TestAnEventPastItsBoundIsRefusedWhereNoWriteMeasuredIt(t *testing.T) {
+	r, h := newMissedRig(t), missedHead(97)
+	r.record(appRun(h, "seed", 100, "success"))
+	awaitRowAtStored(t, r.store, h)
+	r.put(h, func(st *State) {
+		for i := range 90 {
+			check := st.Checks["seed"]
+			check.Name, check.CheckRunID = fmt.Sprintf("%s%03d", strings.Repeat(`"`, 1200), i), checkRunID(1000+i)
+			st.Checks[check.Name] = check
+		}
+	})
+	if size, err := settlementSize(getState(t, r.store, h.owner, h.repo, h.number, h.sha)); err != nil || size <= maxSettlementBytes {
+		t.Fatalf("the event has %d bytes (%v), want more than %d, or this case tests nothing", size, err, maxSettlementBytes)
+	}
+	got := r.settle(h)
+	if st := getState(t, r.store, h.owner, h.repo, h.number, h.sha); got != 0 || !st.Overflowed || !strings.Contains(r.logs.String(), "checks settlement refused") {
+		t.Fatalf("the head published %d settlements and is stopped %t, want none, the record stopped and the refusal logged", got, st.Overflowed)
 	}
 }
 

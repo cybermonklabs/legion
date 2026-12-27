@@ -17,10 +17,11 @@ body: |-
   is kept by name and qualifies each later readable report of the head.
   A settlement without readable details still reads as unknown, and the runs it does
   not account for come back as unresolved with the next readable one.
-  A run that only the settlement's check_runs_by_app names is listed as unresolved,
-  also where the settlement's run details are readable. Failures with no run id leave
-  room for the failed runs, and a notice of an unknown result stays inside its size
-  limit.
+  A finished run that only the settlement's check_runs_by_app names is listed as
+  unresolved, also where the settlement's run details are readable. Failures with no
+  run id leave room for the failed runs, unresolved runs that failed or were cancelled
+  come before the other unresolved ones, and a notice of an unknown result stays inside
+  its size limit.
   A notice still reports one record of a commit, the one under the repository name
   that the daemon is configured with, which can lack a failure that a record under
   another name holds.

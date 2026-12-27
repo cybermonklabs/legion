@@ -9,7 +9,7 @@ const (
 
 // CheckRunDetail is one check run a settlement reports by its own id. Its disposition is "current",
 // or "unresolved" where the record lacks the facts that say whether another run replaced it, as it
-// does for every run while its run census is incomplete (State.RunsWhole). A fact the record does
+// does for every run while its run census is incomplete (holdsEveryRun). A fact the record does
 // not hold is left out.
 type CheckRunDetail struct {
 	Name          string `json:"name"`

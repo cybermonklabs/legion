@@ -809,7 +809,7 @@ func (s *Store) wholeListing(listing HeadListing) func(*State) bool {
 	return func(st *State) bool {
 		changed := !st.RunsWhole
 		for name := range st.names() {
-			changed = st.keepLoose(name) || changed
+			changed = st.keepRows(name, rowRuns(*st, name)) || changed
 		}
 		for _, run := range listing.Runs {
 			changed = s.applyCheckRun(st, run) || changed
@@ -1803,7 +1803,7 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 		st.Checks = map[string]Check{}
 	}
 	key := observation.CheckName
-	st.keepLoose(key)
+	rows := rowRuns(*st, key)
 	current, held := st.Checks[key]
 	id := checkRunID(observation.CheckRunID)
 	if observation.AppID == "" && id != 0 {
@@ -1819,11 +1819,15 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 		}
 	}
 	defer func() {
-		if changed && st.reconcileCIAppRuns(key, current, s.ownCheckApp(key)) {
+		if !changed {
+			return
+		}
+		if st.reconcileCIAppRuns(key, current, s.ownCheckApp(key)) {
 			st.LastEventAt = s.clock.Now().UnixMilli()
 			rearm(st)
 			st.unverify()
 		}
+		st.keepLost(key, rows)
 	}()
 	next := Check{
 		Name:        observation.CheckName,
@@ -1850,7 +1854,9 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 		switch {
 		case checkRunIDIsOlder(observation.CheckRunID, uint64(current.CheckRunID)):
 			run := next
-			kept = st.keepRun(key, run)
+			own := slices.DeleteFunc(slices.Clone(rows), func(row Check) bool { return row.CheckRunID != run.CheckRunID })
+			kept = st.keepRows(key, own)
+			kept = st.keepRun(key, run) || kept
 			if !concludes(run) || concludes(current) || !concludedMayReplace(run, current.Concluded) {
 				folded := current
 				foldBeforeCIOKEnd(key, &folded, run)
@@ -1948,9 +1954,18 @@ func (st *State) keepRun(key string, run Check) bool {
 	return true
 }
 
-func (st *State) keepLoose(name string) bool {
+func (st *State) keepLost(name string, rows []Check) {
+	left := rowRuns(*st, name)
+	st.keepRows(name, slices.DeleteFunc(rows, func(run Check) bool {
+		return slices.ContainsFunc(left, func(row Check) bool {
+			return row.CheckRunID == run.CheckRunID && !newerResult(run, row) && (row.AppID != "" || run.AppID == "") && (row.URL != "" || run.URL == "")
+		})
+	}))
+}
+
+func (st *State) keepRows(name string, rows []Check) bool {
 	changed := false
-	for _, run := range rowRuns(*st, name) {
+	for _, run := range rows {
 		if held, listed := st.listed(name, run.CheckRunID); !listed || newerResult(run, held) {
 			changed = st.keepRun(name, run) || changed
 		}
@@ -2916,7 +2931,7 @@ func (s *Store) MarkSettled(key string, published State) (bool, error) {
 			} else {
 				state.unverify()
 			}
-			if state.mergeWindowResult() != published.mergeWindowResult() {
+			if mergeWindowResult(currentRuns(*state)) != mergeWindowResult(currentRuns(published)) {
 				rearm(state)
 			}
 		}
@@ -2926,9 +2941,9 @@ func (s *Store) MarkSettled(key string, published State) (bool, error) {
 	return marked, err
 }
 
-func (s State) mergeWindowResult() windowResult {
+func mergeWindowResult(current []projectedRun) windowResult {
 	var newest windowResult
-	for run := range s.eachRun() {
+	for _, run := range current {
 		if run.MergeWindow && run.CheckRunID >= newest.id {
 			newest = windowResult{id: run.CheckRunID, status: run.Status, conclusion: run.Conclusion}
 		}

@@ -330,7 +330,7 @@ Missing attempt or workflow-source facts leave ambiguous runs unresolved until l
 For other Apps, the newest run per check name and App is current.
 Missing workflow or attempt metadata creates no GitHub read.
 A record that an earlier listener wrote can lack part of its run census.
-One that such a listener marked complete, while it held a run or a newer result outside its run list, counts as one of these.
+One that an earlier build's full listing marked complete, while it held a run or a newer result outside its run list, counts as one of these.
 Such a settlement lists each surviving run of every App as `unresolved`, one that the rules above would replace among them, with its observed status and conclusion, so `run_counts` counts no current run and `failing_checks` is empty.
 A queued or running run there holds the settlement unless those rules replace it, as in a complete record.
 This case is apart from the missing Actions attempt or workflow facts above, and an erased run is not invented.
@@ -339,6 +339,7 @@ A run that the record holds and the listing leaves out is not replaced by that: 
 Dispatch reads that listing only until `ci-lane serve`; after it, the settlements of such a record stay incomplete.
 
 A changed current result, newly known membership, and a run recorded late that was already replaced each settle the commit again at a newer `generation`; only a changed result always moves `snapshot`.
+The runs that the listener marks as the merge window's or the merge bot's own are the exception: no result of theirs moves `snapshot`, and a result of the merge bot's settles nothing again.
 Unchanged redelivery, label-only improvements, and later news of a superseded run that the record already holds and no name-level field shows create no new settlement.
 A superseded run that a name-level field still shows, such as the newest id of its name, refreshes that field in a settlement whose `check_run_details` are unchanged.
 A settlement lists what one record of its commit holds, and a record expires a week after its last write, so one that began again can leave out a run an earlier settlement listed.

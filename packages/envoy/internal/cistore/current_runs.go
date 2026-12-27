@@ -140,7 +140,10 @@ func looseRuns(st State) []Check {
 }
 
 func (s State) listed(name string, id checkRunID) (held Check, found bool) {
-	for _, run := range slices.Concat([]Check{s.Checks[name]}, s.Runs[name]) {
+	if own := s.Checks[name]; own.CheckRunID == id {
+		held, found = own, true
+	}
+	for _, run := range s.Runs[name] {
 		if run.CheckRunID == id && (!found || newerResult(run, held)) {
 			held, found = run, true
 		}
@@ -149,7 +152,9 @@ func (s State) listed(name string, id checkRunID) (held Check, found bool) {
 }
 
 func newerResult(run, held Check) bool {
-	return (run.Status != held.Status || run.Conclusion != held.Conclusion) && observationMayReplace(run.ObservedAt, held.ObservedAt, run.Status, held.Status)
+	return (run.Status != held.Status || run.Conclusion != held.Conclusion) &&
+		observationMayReplace(run.ObservedAt, held.ObservedAt, run.Status, held.Status) &&
+		!observationMayReplace(held.ObservedAt, run.ObservedAt, held.Status, run.Status)
 }
 
 func (s State) names() iter.Seq[string] {

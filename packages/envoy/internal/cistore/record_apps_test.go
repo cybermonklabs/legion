@@ -225,7 +225,7 @@ func TestTheWindowsAndTheBotsArchivedRunsKeepTheSnapshot(t *testing.T) {
 			if got := st.Runs[row.name]; len(got) != 1 || got[0].CheckRunID != 300 || got[0].Status != "completed" {
 				t.Fatalf("archived %s runs = %+v, want run 300 completed", row.name, got)
 			}
-			completed := again
+			settled, completed := settleRecordRunsHead(t, s, fake)
 			olderForeign := recordRunsCheck(row.name, 350, "completed", "failure", at+"4:00Z")
 			olderForeign.AppID = foreignApp
 			recordAll(t, s, olderForeign)

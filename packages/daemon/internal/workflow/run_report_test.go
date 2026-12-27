@@ -449,6 +449,18 @@ func TestRunReportBoundKeepsBadOutcomesAndCountsOmittedRuns(t *testing.T) {
 	if omitted <= 0 || !strings.Contains(checks, fmt.Sprintf("%d passed", omitted)) {
 		t.Fatalf("bounded check list = %q, want %d omitted successful runs counted by outcome", checks, omitted)
 	}
+	t.Run("every run is unresolved", func(t *testing.T) {
+		unresolved := slices.Clone(details)
+		for i := range unresolved {
+			unresolved[i].Disposition = record.DispositionUnresolved
+		}
+		report := &record.CheckRunReport{Head: "head", Generation: 1, Snapshot: "head-1", Details: unresolved}
+		checks, _ := ciListed(record.PullRequest{CheckedHead: "head", HeadSHA: "head", Generation: 1, Snapshot: "head-1", Report: report}, false)
+		failed, cancelled, passed := strings.Index(checks, "(run 101, observed failure"), strings.Index(checks, "(run 102, observed cancelled"), strings.Index(checks, "observed success")
+		if len(checks) > wakeChecksBytes || !strings.Contains(checks, "not listed") || failed < 0 || cancelled < failed || passed < cancelled {
+			t.Fatalf("bounded list of unresolved runs = %q, want failed run 101 and cancelled run 102 before any that passed", checks)
+		}
+	})
 	t.Run("commit statuses share the listing budget", func(t *testing.T) {
 		for i := range 100 {
 			pr.Statuses = append(pr.Statuses, record.CommitStatus{
@@ -749,14 +761,16 @@ func TestAnIncompleteNoticeKeepsItsBoundAtEverySize(t *testing.T) {
 
 func TestAFailedRunIsListedBesideAnyNumberOfNamesWithNoRunID(t *testing.T) {
 	t.Parallel()
-	report := &record.CheckRunReport{Head: "head1", Details: []record.CheckRunDetail{
-		{Name: "test", ID: 101, Status: "completed", Conclusion: "failure", Group: record.GroupFailed, Disposition: record.DispositionCurrent},
-		{Name: "test", ID: 102, Status: "completed", Conclusion: "success", Group: record.GroupPassed, Disposition: record.DispositionCurrent}}}
-	for i := range 600 {
-		report.NamedOnly = append(report.NamedOnly, record.NamedOutcome{Name: fmt.Sprintf("named-%d", i), Conclusion: record.RunFailed})
-		checks, _ := detailedCIListed(record.PullRequest{HeadSHA: "head1", CheckedHead: "head1"}, report, false)
-		if !strings.Contains(checks, `"test" failure (run 101,`) || !strings.Contains(checks, `"named-0" failed`) || len(checks) > wakeChecksBytes {
-			t.Fatalf("beside %d failures with no run id the notice of %d bytes lists no run 101: %s", i+1, len(checks), checks[len(checks)-200:])
+	for _, name := range []string{"test", strings.Repeat("x", 5000)} {
+		report := &record.CheckRunReport{Head: "head1", Details: []record.CheckRunDetail{
+			{Name: name, ID: 101, Status: "completed", Conclusion: "failure", Group: record.GroupFailed, Disposition: record.DispositionCurrent},
+			{Name: "test", ID: 102, Status: "completed", Conclusion: "success", Group: record.GroupPassed, Disposition: record.DispositionCurrent}}}
+		for i := range 600 {
+			report.NamedOnly = append(report.NamedOnly, record.NamedOutcome{Name: fmt.Sprintf("named-%03d", i), Conclusion: record.RunFailed})
+			checks, _ := detailedCIListed(record.PullRequest{HeadSHA: "head1", CheckedHead: "head1"}, report, false)
+			if !strings.Contains(checks, `" failure (run 101,`) || !strings.Contains(checks, `"named-000" failed`) || len(checks) > wakeChecksBytes {
+				t.Fatalf("with a name of %d bytes beside %d failures with no run id the notice of %d bytes lists no run 101: %s", len(name), i+1, len(checks), checks[len(checks)-200:])
+			}
 		}
 	}
 }

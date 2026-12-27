@@ -56,7 +56,9 @@ func reportPriority(run record.CheckRunDetail) int {
 func sortedReport(r *record.CheckRunReport) []record.CheckRunDetail {
 	runs := slices.Clone(r.Details)
 	slices.SortFunc(runs, func(a, b record.CheckRunDetail) int {
-		return cmp.Or(cmp.Compare(reportPriority(a), reportPriority(b)), cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
+		return cmp.Or(cmp.Compare(reportPriority(a), reportPriority(b)),
+			cmp.Compare(slices.Index(reportOutcomeOrder, string(a.Group)), slices.Index(reportOutcomeOrder, string(b.Group))),
+			cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
 	})
 	return runs
 }
@@ -198,7 +200,14 @@ func detailedCIListed(pr record.PullRequest, report *record.CheckRunReport, stat
 	}
 	if len(report.NamedOnly) > 0 {
 		budget -= len(reportNamedOnly) + len(fmt.Sprintf(reportNamedMore, len(report.NamedOnly)))
-		kept = min(kept, budget/2)
+		first := 0
+		if priorityEnd > 0 {
+			first = len(reportEntry(runs[0])) + 2
+		}
+		if first > budget {
+			first = 0
+		}
+		kept = min(kept, max(budget/2, first))
 		budget -= kept
 		var names []string
 		more := ""
