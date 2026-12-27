@@ -398,14 +398,6 @@ func inverseHoldConditions() []inverseCondition {
 	}
 }
 
-const inverseOwnLocks = `select
-		exists (select 1 from pg_catalog.pg_locks l where l.locktype = 'advisory' and l.granted and l.pid <> pg_backend_pid()
-			and l.database = (select oid from pg_catalog.pg_database where datname = current_database()) and l.objsubid = 1
-			and ((l.classid::bigint << 32) | l.objid::bigint) = hashtextextended('legion.daemon:' || $1::text, 0)),
-		exists (select 1 from pg_catalog.pg_locks l where l.locktype = 'advisory' and l.granted and l.pid <> pg_backend_pid()
-			and l.database = (select oid from pg_catalog.pg_database where datname = current_database()) and l.objsubid = 2
-			and l.classid = $2::oid and l.objid = (hashtext($1::text)::bigint & 4294967295)::oid)`
-
 type inverseCheck struct {
 	plan    inversePlan
 	refused []UpgradeFinding
@@ -464,8 +456,8 @@ func checkInverse(ctx context.Context, q UpgradePrecheckReader, project string) 
 			check.refused = append(check.refused, *found)
 		}
 	}
-	var hold, writer bool
-	if err := q.QueryRow(ctx, inverseOwnLocks, project, pg.NamespaceLeader).Scan(&hold, &writer); err != nil {
+	hold, writer, err := pg.ProjectKeysHeld(ctx, q, project)
+	if err != nil {
 		return check, fmt.Errorf("read whether the project's daemon runs: %w", err)
 	}
 	for _, own := range []struct {
@@ -626,8 +618,8 @@ func reverseOnce(ctx context.Context, tx *pg.MigrationTx, project string) (inver
 	if err := lockForConversion(ctx, tx, project); err != nil {
 		return inverseCheck{}, err
 	}
-	var free bool
-	if err := tx.QueryRow(ctx, tryRetireHold, project).Scan(&free); err != nil {
+	free, err := pg.TryDaemonKey(ctx, tx, project)
+	if err != nil {
 		return inverseCheck{}, fmt.Errorf("take the hold key of %s: %w", project, err)
 	}
 	check, err := checkInverse(ctx, tx, project)
@@ -689,10 +681,7 @@ func reverseOnce(ctx context.Context, tx *pg.MigrationTx, project string) (inver
 		return check, &inverseRefusedError{check: check}
 	}
 	run.reach(ctx, "inverse:restored")
-	if err := pg.AdmitLeaderWrites(ctx, tx); err != nil {
-		return check, err
-	}
-	if _, err := tx.Exec(ctx, fenceLeaderEpochs, ""); err != nil {
+	if err := fenceEpochs(ctx, tx); err != nil {
 		return check, fmt.Errorf("fence every project's leader epoch: %w", err)
 	}
 	run.reach(ctx, "inverse:fenced")

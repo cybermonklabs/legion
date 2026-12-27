@@ -731,8 +731,9 @@ func TestTheConversionHoldsEveryTableOfTheSchemaFromItsRecheck(t *testing.T) {
 const conversionLastStatement = `select a.query from pg_stat_activity a where a.pid = (` + migrationLockHolder + `)`
 
 // The conversion's commit stage, where an interruption test kills it just before COMMIT, comes
-// after its last write: at the fenced stage the transaction has just fenced the epochs, and at the
-// commit stage it has since written to the cutover row what it captured.
+// after its last write: at the fenced stage the transaction has just fenced the epochs and carried
+// each fenced project's retirement (the fence's last statement), and at the commit stage it has
+// since written to the cutover row what it captured.
 func TestTheConversionsCommitStageComesAfterItsLastWrite(t *testing.T) {
 	t.Parallel()
 	const project = "COMMITSTAGE"
@@ -750,8 +751,8 @@ func TestTheConversionsCommitStageComesAfterItsLastWrite(t *testing.T) {
 		t.Fatalf("the boot's conversion: %v", err)
 	}
 
-	if !strings.Contains(last["fenced"], "update leader set epoch = epoch + 1") {
-		t.Errorf("at its fenced stage the conversion's last statement is %q, want the epoch fence", last["fenced"])
+	if last["fenced"] != carryRetirements {
+		t.Errorf("at its fenced stage the conversion's last statement is %q, want the fence's retirement carry", last["fenced"])
 	}
 	if !strings.Contains(last["commit"], "update upgrade_cutover set capture") {
 		t.Errorf("at its commit stage the conversion's last statement is %q, want the cutover row's record of what it captured", last["commit"])
@@ -1024,8 +1025,11 @@ func TestACommittedConversionLeavesEverySequenceAtItsNextValue(t *testing.T) {
 // while the row retired at its epoch is retired again at the new one.
 func TestAFenceRecordsNoRetirementForAWriterNotRetiredAtItsEpoch(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct{ name, except string }{
-		{name: "the conversion's fence", except: precheckProject},
+	for _, row := range []struct {
+		name   string
+		except []string
+	}{
+		{name: "the conversion's fence", except: []string{precheckProject}},
 		{name: "the downgrade's fence"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1046,8 +1050,7 @@ func TestAFenceRecordsNoRetirementForAWriterNotRetiredAtItsEpoch(t *testing.T) {
 						return err
 					}
 				}
-				_, err := tx.Exec(ctx, fenceLeaderEpochs, row.except)
-				return err
+				return fenceEpochs(ctx, tx, row.except...)
 			})
 
 			if err != nil {

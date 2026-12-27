@@ -22,10 +22,7 @@ const (
 	retireWriterCondition = "the project holds this database's writer gate"
 )
 
-const (
-	tryRetireHold   = `select pg_try_advisory_xact_lock(hashtextextended('legion.daemon:' || $1::text, 0))`
-	writeRetirement = `insert into writer_retirements (project, fenced_epoch, retired_at) values ($1, $2, now())`
-)
+const writeRetirement = `insert into writer_retirements (project, fenced_epoch, retired_at) values ($1, $2, now())`
 
 const retirementsStatement = "create table if not exists writer_retirements"
 
@@ -82,8 +79,8 @@ func UpgradeRetirementFailure(project, code string) UpgradeRetirement {
 // statement, and nothing else of that migration: an earlier daemon of the store keeps working,
 // since the table it never reads is all that arrives.
 func RetireWriter(ctx context.Context, tx pgx.Tx, project string) UpgradeRetirement {
-	var tookHold bool
-	if err := tx.QueryRow(ctx, tryRetireHold, project).Scan(&tookHold); err != nil {
+	tookHold, err := pg.TryDaemonKey(ctx, tx, project)
+	if err != nil {
 		return retirementUnknown(project, err)
 	}
 	if !tookHold {

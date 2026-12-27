@@ -52,11 +52,9 @@ const conversionKnownSequences = `with home as (
 	where c.relnamespace = (select relnamespace from home) and c.relkind = 'S'
 	order by c.relname collate "C"`
 
-const fenceLeaderEpochs = `with fenced as (
-		update leader set epoch = epoch + 1, boot = null where $1::text = '' or project <> $1::text returning project, epoch)
-	insert into writer_retirements (project, fenced_epoch, retired_at)
-	select f.project, f.epoch, r.retired_at from fenced f
-	join writer_retirements r on r.project = f.project and r.fenced_epoch = f.epoch - 1
+const carryRetirements = `insert into writer_retirements (project, fenced_epoch, retired_at)
+	select f.project, f.epoch, r.retired_at from unnest($1::text[], $2::bigint[], $3::bigint[]) as f(project, epoch, previous)
+	join writer_retirements r on r.project = f.project and r.fenced_epoch = f.previous
 	on conflict (project, fenced_epoch) do nothing`
 
 var errConversionOvertaken = errors.New("store: the store's versions changed between the boot's read and the conversion's locks, so the boot stops and reads them again")
@@ -148,10 +146,7 @@ func convertOnce(ctx context.Context, tx *pg.MigrationTx, c *upgradeConversion, 
 	if err != nil {
 		return 0, err
 	}
-	if err := pg.AdmitLeaderWrites(ctx, tx); err != nil {
-		return 0, err
-	}
-	if _, err := tx.Exec(ctx, fenceLeaderEpochs, c.project); err != nil {
+	if err := fenceEpochs(ctx, tx, c.project); err != nil {
 		return 0, fmt.Errorf("fence every other project's leader epoch: %w", err)
 	}
 	c.reach(ctx, "fenced")
@@ -160,6 +155,21 @@ func convertOnce(ctx context.Context, tx *pg.MigrationTx, c *upgradeConversion, 
 	}
 	c.reach(ctx, "commit")
 	return epoch, nil
+}
+
+func fenceEpochs(ctx context.Context, tx *pg.MigrationTx, except ...string) error {
+	fenced, err := pg.FenceEpochsTx(ctx, tx, except...)
+	if err != nil {
+		return err
+	}
+	projects, epochs, previous := make([]string, len(fenced)), make([]int64, len(fenced)), make([]int64, len(fenced))
+	for i, moved := range fenced {
+		projects[i], epochs[i], previous[i] = moved.Project, moved.Epoch, moved.Previous
+	}
+	if _, err := tx.Exec(ctx, carryRetirements, projects, epochs, previous); err != nil {
+		return fmt.Errorf("carry the retirements of the fenced projects: %w", err)
+	}
+	return nil
 }
 
 func lockForConversion(ctx context.Context, tx *pg.MigrationTx, project string) error {
@@ -384,7 +394,8 @@ func (s *Store) conversionLanded(ctx context.Context, c *upgradeConversion) (com
 			if err != nil || !committed {
 				return err
 			}
-			return tx.QueryRow(ctx, "select coalesce((select epoch from leader where project = $1), 0)", c.project).Scan(&epoch)
+			epoch, err = pg.ReadEpoch(ctx, tx, c.project)
+			return err
 		})
 	return committed, epoch, err
 }
