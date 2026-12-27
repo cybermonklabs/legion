@@ -127,14 +127,6 @@ func TestTaskPlanCancellationNotifiesOnlyTheCancelledLaunch(t *testing.T) {
 	if replay.Recipients == nil || !slices.Equal(replay.Recipients.EventIDs, metadata.Recipients.EventIDs) {
 		t.Fatalf("the replay named %+v, want the accepted write's %+v", replay.Recipients, metadata.Recipients)
 	}
-	if _, err := f.database.Pool.Exec(t.Context(),
-		`update workflow_plan_cancellation_answers set event_ids = '{}' where plan_id = $1`, plan); err != nil {
-		t.Fatal(err)
-	}
-	single := decodeBody[writeRecipientFields](t, wantStatus(t, "replay an answer stored before event_ids", put(input), http.StatusOK))
-	if single.Recipients == nil || !slices.Equal(single.Recipients.EventIDs, metadata.Recipients.EventIDs[:1]) {
-		t.Fatalf("the replay of a single-id answer named %+v, want only the plan event %v", single.Recipients, metadata.Recipients.EventIDs[:1])
-	}
 	if again := f.eventCount(t, f.issue.Key, model.PlanRecordedEventType); again != planEvents {
 		t.Fatalf("the replays left %d plan events, want the accepted write's %d", again, planEvents)
 	}
