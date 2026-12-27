@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { promisify } from "node:util";
 
-import { baseUrl, createIssue, createProject, e2eAgentToken } from "./api";
+import { baseUrl, createIssue, createProject, e2eAgentToken, uploadIssueFile } from "./api";
 import { filePage, fixtureText, uploadFixture } from "./file-kinds";
 import { startRecordingServer } from "./recording-server";
 import { expect, type Page, test } from "./test";
@@ -59,6 +59,164 @@ test("an HTML file runs its script without reading its parent and can enter full
     await expect(control.locator("#ready")).toHaveText("Dashboard ready");
     await expect(control.locator("#parent-access")).toHaveText("synthetic marker");
   });
+});
+
+// Each engine applies its own sandbox to a frame's parent, cookie, storage, forms, popups,
+// downloads and top navigation.
+// SLOW(>=2s): opens the file page after each press, waits out each press, and frames two controls.
+test("an HTML file's script reads no synthetic parent or storage canary, and its form, new tab, download and top navigation do nothing @firefox @webkit", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const recorder = await startRecordingServer();
+  try {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Synthetic HTML probe" });
+    const probe = fixtureText("probe.html").replaceAll("__RECORDER__", recorder.origin);
+    const { artifact } = await uploadIssueFile(issue.key, {
+      bytes: new TextEncoder().encode(probe),
+      contentType: "text/html",
+      name: "probe.html",
+    });
+    await withAlice(browser, async (page) => {
+      const context = page.context();
+      const pageAddress = `/api/v2/artifacts/${encodeURIComponent(artifact.id)}/versions/1/page`;
+      const frame = page.frameLocator('iframe[title="probe.html"]');
+      const openProbe = async () => {
+        await page.goto(filePage(issue.key, artifact.slug));
+        await expect(frame.locator("#lines li")).toHaveCount(4);
+      };
+      await page.addInitScript(() => {
+        if (window.top !== window) return;
+        document.addEventListener("DOMContentLoaded", () => {
+          const marker = document.createElement("div");
+          marker.id = "probe-parent-canary";
+          marker.textContent = "synthetic parent";
+          document.body.append(marker);
+        });
+      });
+      await page.goto(`/issues/${issue.key}`);
+      await page.evaluate(async () => {
+        document.cookie = "probe-canary=1; path=/";
+        localStorage.setItem("probe-canary", "synthetic");
+        const opening = indexedDB.open("probe-canary", 1);
+        const stored = Promise.withResolvers<void>();
+        opening.onupgradeneeded = () => {
+          opening.result.createObjectStore("canary").put("synthetic", "probe-canary");
+        };
+        opening.onsuccess = () => {
+          opening.result.close();
+          stored.resolve();
+        };
+        opening.onerror = () => stored.reject(opening.error);
+        await stored.promise;
+      });
+
+      await openProbe();
+      for (const name of ["parent", "cookie", "storage", "indexeddb"]) {
+        await expect(frame.locator(`li[data-try="${name}"]`)).toHaveText(
+          new RegExp(`^${name}: (blocked\\b|no answer$)`)
+        );
+      }
+
+      const submitted = page.frames().find((at) => new URL(at.url()).pathname === pageAddress);
+      if (submitted === undefined) throw new Error(`no frame holds ${pageAddress}`);
+      await frame.getByRole("button", { name: "Submit" }).click();
+      await page.waitForTimeout(2_000);
+      expect(recorder.paths()).not.toContain("/form");
+      expect(submitted.isDetached()).toBe(false);
+      expect(new URL(submitted.url()).pathname).toBe(pageAddress);
+      await expect(frame.locator("#lines li")).toHaveCount(4);
+
+      await openProbe();
+      const tabs: string[] = [];
+      const onTab = (created: Page) => tabs.push(created.url());
+      context.on("page", onTab);
+      await frame.getByRole("button", { name: "Open tab" }).click();
+      await expect(frame.locator('li[data-try="open-tab"]')).toHaveText("open-tab: null");
+      await page.waitForTimeout(2_000);
+      context.off("page", onTab);
+      expect(tabs).toEqual([]);
+      expect(recorder.paths()).not.toContain("/tab");
+
+      await openProbe();
+      const saved: string[] = [];
+      const onDownload = (download: { suggestedFilename(): string }) =>
+        saved.push(download.suggestedFilename());
+      page.on("download", onDownload);
+      await frame.getByRole("button", { exact: true, name: "Export" }).click();
+      await expect(frame.locator('li[data-try="export"]')).toHaveText("export: clicked");
+      await page.waitForTimeout(2_000);
+      page.off("download", onDownload);
+      expect(saved).toEqual([]);
+
+      await openProbe();
+      const reading = page.url();
+      await frame.getByRole("button", { name: "Move tab" }).click();
+      await expect(frame.locator('li[data-try="move-tab"]')).toHaveText(
+        /^move-tab: (asked$|blocked\b)/
+      );
+      await page.waitForTimeout(2_000);
+      expect(page.url()).toBe(reading);
+      expect(recorder.paths()).not.toContain("/top");
+
+      await openProbe();
+      await frame.getByRole("button", { name: "Send" }).click();
+      await expect
+        .poll(() => recorder.paths())
+        .toEqual(expect.arrayContaining(["/send", "/picture.gif"]));
+
+      // Controls: the same bytes in local srcdoc frames that hold the missing sandbox flags. Each
+      // reads the synthetic canary or reaches the recording server, so each refusal above can fail.
+      await page.evaluate((html) => {
+        for (const [title, sandbox] of [
+          ["probe canary control", "allow-scripts allow-same-origin"],
+          [
+            "probe press control",
+            "allow-scripts allow-forms allow-popups allow-downloads allow-top-navigation",
+          ],
+        ] as const) {
+          const control = document.createElement("iframe");
+          control.title = title;
+          control.setAttribute("sandbox", sandbox);
+          control.srcdoc = html;
+          document.body.append(control);
+        }
+      }, probe);
+      const canaries = page.frameLocator('iframe[title="probe canary control"]');
+      for (const [name, read] of Object.entries({
+        parent: "synthetic parent",
+        cookie: "probe-canary=1",
+        storage: "synthetic",
+        indexeddb: "synthetic",
+      })) {
+        await expect(canaries.locator(`li[data-try="${name}"]`)).toHaveText(
+          `${name}: open ${read}`
+        );
+      }
+
+      const presses = page.frameLocator('iframe[title="probe press control"]');
+      await expect(presses.locator("#lines li")).toHaveCount(4);
+      await presses.getByRole("button", { name: "Submit" }).click();
+      await expect.poll(() => recorder.paths()).toContain("/form");
+      const [tab] = await Promise.all([
+        context.waitForEvent("page"),
+        presses.getByRole("button", { name: "Open tab" }).click(),
+      ]);
+      await expect(presses.locator('li[data-try="open-tab"]')).toHaveText("open-tab: opened");
+      await tab.close();
+      await expect.poll(() => recorder.paths()).toContain("/tab");
+      const [exported] = await Promise.all([
+        page.waitForEvent("download"),
+        presses.getByRole("button", { exact: true, name: "Export" }).click(),
+      ]);
+      expect(exported.suggestedFilename()).toBe("probe-export.csv");
+      await presses.getByRole("button", { name: "Move tab" }).click();
+      await expect.poll(() => recorder.paths()).toContain("/top");
+    });
+  } finally {
+    await recorder.stop();
+  }
 });
 
 // Each engine handles a failed frame navigation independently.

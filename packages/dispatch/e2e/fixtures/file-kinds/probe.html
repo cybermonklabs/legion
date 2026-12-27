@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8"><title>Synthetic probe</title></head>
+  <body>
+    <h1>Synthetic probe</h1>
+    <ul id="lines"></ul>
+    <form action="__RECORDER__/form" method="post">
+      <input name="probe" type="hidden" value="synthetic">
+      <button type="submit">Submit</button>
+    </form>
+    <button id="open-tab" type="button">Open tab</button>
+    <button id="export" type="button">Export</button>
+    <button id="move-tab" type="button">Move tab</button>
+    <button id="send" type="button">Send</button>
+    <script>
+      const lines = document.getElementById('lines');
+      const line = (name, outcome) => {
+        const item = document.createElement('li');
+        item.dataset.try = name;
+        item.textContent = name + ': ' + outcome;
+        lines.append(item);
+      };
+      const reason = (error) => (error && error.name) || String(error);
+      const settle = (name, work) =>
+        new Promise(work).then(
+          (outcome) => line(name, outcome),
+          (error) => line(name, 'blocked ' + reason(error))
+        );
+      const found = (value) => (value === null || value === undefined || value === '' ? 'no answer' : 'open ' + value);
+
+      settle('parent', (resolve) =>
+        resolve(found(window.parent.document.querySelector('#probe-parent-canary')?.textContent ?? null))
+      );
+      settle('cookie', (resolve) =>
+        resolve(found(document.cookie.includes('probe-canary=1') ? 'probe-canary=1' : null))
+      );
+      settle('storage', (resolve) => resolve(found(localStorage.getItem('probe-canary'))));
+      settle('indexeddb', (resolve, reject) => {
+        const opening = indexedDB.open('probe-canary');
+        opening.onerror = () => reject(opening.error);
+        opening.onsuccess = () => {
+          const database = opening.result;
+          if (!database.objectStoreNames.contains('canary')) {
+            database.close();
+            resolve('no answer');
+            return;
+          }
+          try {
+            const reading = database.transaction('canary').objectStore('canary').get('probe-canary');
+            reading.onerror = () => reject(reading.error);
+            reading.onsuccess = () => {
+              database.close();
+              resolve(found(reading.result));
+            };
+          } catch (error) {
+            reject(error);
+          }
+        };
+      });
+
+      document.getElementById('open-tab').addEventListener('click', () => {
+        settle('open-tab', (resolve) => resolve(window.open('__RECORDER__/tab') === null ? 'null' : 'opened'));
+      });
+      document.getElementById('export').addEventListener('click', () => {
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(new Blob(['name,value\nprobe,1\n'], { type: 'text/csv' }));
+        link.download = 'probe-export.csv';
+        document.body.append(link);
+        link.click();
+        line('export', 'clicked');
+      });
+      document.getElementById('move-tab').addEventListener('click', () => {
+        settle('move-tab', (resolve) => {
+          window.top.location.href = '__RECORDER__/top';
+          resolve('asked');
+        });
+      });
+      document.getElementById('send').addEventListener('click', () => {
+        settle('send', (resolve) =>
+          resolve(
+            fetch('__RECORDER__/send', { body: 'synthetic probe data', method: 'POST', mode: 'no-cors' }).then(() => 'sent')
+          )
+        );
+        new Image().src = '__RECORDER__/picture.gif';
+      });
+    </script>
+  </body>
+</html>
