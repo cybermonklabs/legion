@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A fan-out owner that recovers in place again before its commit after a rebuild in place now
+  names, in the checkpoints it commits until the new rebuild ends, the mailbox identity its copies
+  were written under, with that identity's newest write as their covered copy sequence. Before,
+  those checkpoints named the mailbox identity before the earlier restore, covered no sequence
+  there, and could record progress past the copies stored under that identity. A later restore of
+  ENVOY_MAILBOXES from a snapshot that lacked copies their recovery points came after then started
+  its rebuild after those points and lost those copies.
+time: 2026-12-27T09:00:00Z
+custom:
+  Issue: INFRA-8633

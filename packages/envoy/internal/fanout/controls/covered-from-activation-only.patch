@@ -6,7 +6,7 @@ It must fail TestTheCheckpointCoversThePartitionsNewestWriteAndAHeldSessionMoves
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -1554,9 +1554,7 @@
+@@ -1546,9 +1546,7 @@
  	if p.coveredIdentity == mailboxes {
  		covered = p.covered
  	}
@@ -14,6 +14,6 @@ It must fail TestTheCheckpointCoversThePartitionsNewestWriteAndAHeldSessionMoves
 -		covered = max(covered, newest)
 -	}
 +	// Control covered-from-activation-only: the coverage stays where the activation started it.
- 	if committed := p.checkpoint; committed.MailboxStreamID == mailboxes && committed.CoveredCopySeq != nil {
- 		covered = max(covered, *committed.CoveredCopySeq)
+ 	if covered == 0 {
+ 		return nil
  	}

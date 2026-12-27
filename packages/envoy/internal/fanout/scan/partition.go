@@ -203,7 +203,8 @@ type delivery struct {
 }
 
 // keptCheckpoint is a checkpoint and the state as of it, through, under the source identity source
-// and the mailbox identity mailboxes.
+// and the mailbox identity mailboxes, the identity the owner's copies were written under: the
+// checkpoint committed last can name an older one, under which none of the copies since are stored.
 type keptCheckpoint struct {
 	through           uint64
 	state             snapshot
@@ -925,7 +926,7 @@ func (p *Partition) recoverInPlace(ctx context.Context) error {
 	case len(p.queue) > 0:
 		reached = max(reached, p.queue[len(p.queue)-1].src.Seq)
 	}
-	covered := p.coverage(p.checkpoint.MailboxStreamID)
+	covered := p.coverage(p.coveredIdentity)
 	rec, err := p.cw.RecoverInPlace(ctx, protocol.Position{StreamID: p.identity, Seq: reached})
 	if err != nil {
 		return err
@@ -941,7 +942,7 @@ func (p *Partition) recoverInPlace(ctx context.Context) error {
 	waiting = append(waiting, p.incoming...)
 	p.pendingInPlace = &inPlace{
 		rec:     rec,
-		kept:    &keptCheckpoint{through: reached, state: state, source: p.identity, mailboxes: p.checkpoint.MailboxStreamID, covered: covered},
+		kept:    &keptCheckpoint{through: reached, state: state, source: p.identity, mailboxes: p.coveredIdentity, covered: covered},
 		waiting: waiting,
 		offered: len(p.incoming),
 	}
@@ -1540,15 +1541,6 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 	return nil
 }
 
-// coverage is the covered copy sequence of a commit that names mailboxes, an identity of
-// ENVOY_MAILBOXES: the newest write of the partition under it, nil where none is known. The
-// checkpoint committed last counts too. After a restore of ENVOY_MAILBOXES, the seeded coverage
-// moves to the restored identity at the recovery in place that accepts it, and the writer's newest
-// write at its first write under that identity, while the checkpoint names the identity before the
-// restore until the commit after the rebuild in place. A recovery in place before that commit keeps
-// the checkpoint, so its commits name that identity again, under which nothing is written after the
-// restore: the checkpoint's coverage is that identity's newest write. Without it those commits
-// record none, and their recovery points, keyed with coverage 0, qualify for any later restore.
 func (p *Partition) coverage(mailboxes string) *uint64 {
 	covered := uint64(0)
 	if p.coveredIdentity == mailboxes {
@@ -1556,9 +1548,6 @@ func (p *Partition) coverage(mailboxes string) *uint64 {
 	}
 	if identity, newest := p.cw.NewestWrite(); identity == mailboxes {
 		covered = max(covered, newest)
-	}
-	if committed := p.checkpoint; committed.MailboxStreamID == mailboxes && committed.CoveredCopySeq != nil {
-		covered = max(covered, *committed.CoveredCopySeq)
 	}
 	if covered == 0 {
 		return nil

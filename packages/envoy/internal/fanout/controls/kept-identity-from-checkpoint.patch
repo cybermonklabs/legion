@@ -1,0 +1,33 @@
+Control kept-identity-from-checkpoint has a recovery in place keep the mailbox identity the checkpoint
+committed last names, not the identity the owner's copies were written under: a recovery in place
+after a rebuild in place ended, before the commit after it, names the identity before the earlier
+restore again, with no coverage there, and records progress past what that identity's copies reach.
+It must fail every row of TestARecoveryInPlaceKeepsTheMailboxIdentityItsCopiesWereWrittenUnder: in
+the first two rows the start of the rebuild after the restore from the full snapshot of the first
+identity and the one copy of s2 after it, in the third the recovery point the new owner starts from:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestARecoveryInPlaceKeepsTheMailboxIdentityItsCopiesWereWrittenUnder$' ./internal/fanout/store/
+It must fail TestARestoreBeforeTheCommitAfterARebuildInPlaceKeepsTheCheckpointsCoverage at its kept
+checkpoint's identity and coverage, at the identity and coverage of the recovery point of the next
+minute, and at the identity of the checkpoint after the second rebuild:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestARestoreBeforeTheCommitAfterARebuildInPlaceKeepsTheCheckpointsCoverage$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -926,7 +926,7 @@
+ 	case len(p.queue) > 0:
+ 		reached = max(reached, p.queue[len(p.queue)-1].src.Seq)
+ 	}
+-	covered := p.coverage(p.coveredIdentity)
++	covered := p.coverage(p.checkpoint.MailboxStreamID)
+ 	rec, err := p.cw.RecoverInPlace(ctx, protocol.Position{StreamID: p.identity, Seq: reached})
+ 	if err != nil {
+ 		return err
+@@ -942,7 +942,7 @@
+ 	waiting = append(waiting, p.incoming...)
+ 	p.pendingInPlace = &inPlace{
+ 		rec:     rec,
+-		kept:    &keptCheckpoint{through: reached, state: state, source: p.identity, mailboxes: p.coveredIdentity, covered: covered},
++		kept:    &keptCheckpoint{through: reached, state: state, source: p.identity, mailboxes: p.checkpoint.MailboxStreamID, covered: covered},
+ 		waiting: waiting,
+ 		offered: len(p.incoming),
+ 	}
