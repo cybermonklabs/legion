@@ -28,7 +28,7 @@ const (
 var leftPullRequestMoment = time.Date(2026, 11, 12, 9, 30, 0, 0, time.UTC)
 
 const correctionSentences = "The daemon changed your issue's repository from acme/widgets at 2026-11-12T09:30:00Z. " +
-	"Your issue's branch and your issue's pull request are on acme/widgets. " +
+	"Your task's branch and your issue's pull request are on acme/widgets. " +
 	"Your work on this issue is on zeta/tools now."
 
 const leftPullRequestSentences = "The pull request acme/widgets#1251 is open on acme/widgets. " +

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    The skill-scenario rig's readers accept a launch answer that holds `start`, the message with
+    which the daemon starts a controller. Without it, the daemon stand-in answered 500 to a
+    controller that asked for a notice.
+time: 2026-12-27T05:25:00Z
+custom:
+    Issue: INFRA-8094

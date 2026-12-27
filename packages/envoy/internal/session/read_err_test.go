@@ -21,15 +21,8 @@ import (
 // throughout.
 func TestReadErrReportsSessionReadsThatCannotReadTheirNewestRecord(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
-	if err != nil {
-		t.Fatalf("open the session registry: %v", err)
-	}
-	t.Cleanup(reg.StopWatch)
-	if err := reg.WaitForCacheReady(testwait.Context(t)); err != nil {
-		t.Fatalf("wait for the session cache: %v", err)
-	}
+	reg := givenUpRegistry(t, setupNATS(t))
+	cacheReady(t, "the session cache's first read to end", reg)
 	value, err := json.Marshal(SessionEntry{MachineID: "test-machine", UpdatedAt: time.Now().UnixMilli()})
 	if err != nil {
 		t.Fatalf("encode the row: %v", err)
@@ -39,7 +32,7 @@ func TestReadErrReportsSessionReadsThatCannotReadTheirNewestRecord(t *testing.T)
 	kv := reg.watcher.KV()
 	reg.watcher.Stop()
 	unread := newLeaderUnread(t, kv)
-	replacement := kvwatch.New("session registry", unread.handle, sessionCache{reg}, unread.options()...)
+	replacement := kvwatch.New("session registry", unread.handle, sessionCache{reg}, append(unread.options(), kvwatch.WithRequestWait(reg.watcher.RequestWait()))...)
 	reg.mu.Lock()
 	reg.watcher = replacement
 	reg.mu.Unlock()
@@ -72,7 +65,7 @@ type leaderUnread struct {
 func newLeaderUnread(t *testing.T, kv bus.KeyValue) *leaderUnread {
 	t.Helper()
 	u := &leaderUnread{window: kvwatchtest.NewWindowWatch(kv.WatchHandle()), now: time.Now()}
-	u.handle = bus.NewKeyValue(kv.Legacy(), u.window, kvwatchtest.ClosedLeaderReads(t, kv.Streams()))
+	u.handle = bus.NewKeyValue(kvwatchtest.ClosedLeaderReads(t, kv), u.window, kv.Streams())
 	t.Cleanup(u.window.LetThrough)
 	return u
 }
