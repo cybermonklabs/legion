@@ -137,7 +137,7 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 			id, queued := r.start(claim.RoleImplementer, nil)
 			ran := r.lease(id, r.now, time.Minute)
 			r.in("the refused try of the start", func(ctx context.Context, tx pgx.Tx) error {
-				return r.records.RetryOutbox(ctx, tx, ran.ID, ran.LeaseToken, r.now.Add(5*time.Minute), "the runtime refuses this launch", nil)
+				return r.records.RetryOutbox(ctx, tx, ran.ID, ran.LeaseToken, record.OutboxRetry{NextAt: r.now.Add(5 * time.Minute), LastError: "the runtime refuses this launch"})
 			})
 			return "working", queued
 		}},
@@ -253,7 +253,7 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 			r.wantSlot("paced after idle death", "working", raised)
 			h.runWake()
 			c := h.m.Claim()
-			if c.State != supervise.StateLaunching || c.Locator == nil || !h.clock.Now().After(raised) {
+			if c.State != "launching" || c.Locator == nil || !h.clock.Now().After(raised) {
 				r.t.Fatalf("the paced restart left %+v at %s, want launching after %s", c, h.clock.Now(), raised)
 			}
 			r.wantSlot("launching after the pacing", "working", raised)

@@ -171,27 +171,76 @@ func (r *outbox) sweepInterval() time.Duration {
 	return outboxLease
 }
 
-func (r *outbox) sweep(ctx context.Context) {
-	if r.refreshPause != nil {
-		if err := r.refreshPause(ctx); err != nil && ctx.Err() == nil {
-			r.log.Error("pause: the outbox sweep could not read whether the project is paused; the flag keeps what it held until the next sweep", "error", err)
-		}
+func (r *outbox) sweep(ctx context.Context) bool {
+	if r.stagedSweepBlock(ctx) != nil {
+		return false
 	}
-	r.wakeUnfinished(ctx)
+	var pauseErr error
+	if r.refreshPause != nil {
+		pauseErr = r.refreshPause(ctx)
+	}
+	if pauseErr != nil && ctx.Err() == nil {
+		r.log.Error("pause: the outbox sweep could not read whether the project is paused; the flag keeps what it held until the next sweep", "error", pauseErr)
+	}
+	readAge := pauseErr == nil && r.ownerMetrics != nil
+	work, err := r.readUnfinished(ctx, readAge)
+	if err != nil && ctx.Err() != nil {
+		return false
+	}
+	r.wakeLanes(work.lanes)
+	switch {
+	case work.ageErr != nil:
+		r.ownerMetrics.OutboxAgeReadFailed()
+		r.log.Error("outbox overdue age read failed; waking the lanes already read", "error", work.ageErr)
+		return false
+	case err != nil:
+		r.log.Error("outbox sweep failed; the next tick tries again", "error", err)
+		return false
+	case readAge:
+		r.ownerMetrics.OutboxRan(r.now(), work.age)
+	}
+	return pauseErr == nil
+}
+
+// unfinishedWork is one read of the lanes with work left. ageErr set means that read answered and
+// only the age did not, so its lanes are every lane the project has.
+type unfinishedWork struct {
+	lanes  []record.LaneKey
+	age    float64
+	ageErr error
+}
+
+func (r *outbox) readUnfinished(ctx context.Context, readAge bool) (unfinishedWork, error) {
+	var work unfinishedWork
+	options := pgx.TxOptions{AccessMode: pgx.ReadOnly}
+	if readAge {
+		options.IsoLevel = pgx.RepeatableRead
+	}
+	err := store.TransactWith(ctx, r.pool, options, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if work.lanes, err = r.records.UnfinishedLanes(ctx, tx, r.dispatchProject); err != nil || !readAge {
+			return err
+		}
+		if work.ageErr = r.stagedAgeReadFault(ctx, tx); work.ageErr == nil {
+			work.age, work.ageErr = r.records.OldestOverdueLifecycle(ctx, tx, r.dispatchProject, r.now().UTC())
+		}
+		return work.ageErr
+	})
+	return work, err
 }
 
 func (r *outbox) wakeUnfinished(ctx context.Context) {
-	var lanes []record.LaneKey
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		lanes, err = r.records.UnfinishedLanes(ctx, tx, r.dispatchProject)
-		return err
-	}); err != nil {
+	work, err := r.readUnfinished(ctx, false)
+	if err != nil {
 		if ctx.Err() == nil {
-			r.log.Error("outbox sweep failed; the next tick tries again", "error", err)
+			r.log.Error("the outbox could not read its unfinished lanes; the next sweep wakes them", "error", err)
 		}
 		return
 	}
+	r.wakeLanes(work.lanes)
+}
+
+func (r *outbox) wakeLanes(lanes []record.LaneKey) {
 	for _, key := range lanes {
 		r.wakeLane(key)
 	}
@@ -390,7 +439,7 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 			nextAt = limit.until
 			cause = fmt.Errorf("deferred until %s behind row %d's GitHub rate limit: %w", limit.until.Format(time.RFC3339), limit.row, limit.err)
 		}
-		if err := r.retryAt(ctx, listed, nextAt, cause); err != nil {
+		if err := r.retryAt(ctx, listed, nextAt, cause, nil); err != nil {
 			r.log.Error("outbox row hold not recorded; it waits for a wake or the sweep", "row", listed.ID, "error", err)
 			return err
 		}
@@ -414,7 +463,7 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 	}
 	if limit, ok := r.deferral(row.Kind, r.now().UTC()); ok {
 		cause := fmt.Errorf("deferred until %s behind row %d's GitHub rate limit: %w", limit.until.Format(time.RFC3339), limit.row, limit.err)
-		if err := r.retryAt(ctx, row, limit.until, cause); err != nil {
+		if err := r.retryAt(ctx, row, limit.until, cause, nil); err != nil {
 			r.log.Error("outbox row deferral not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
 		}
 		return nil
@@ -424,7 +473,7 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 		return nil
 	}
 	renewal := r.renewLease(pg.Worker(ctx, pg.ClassOutbox), row, now)
-	err := r.execute(ctx, row)
+	err := r.stagedExecute(ctx, row)
 	ended := r.nowFor(row.Kind)
 	if leaseUntil := renewal.stop(); ended.After(leaseUntil) {
 		r.log.Warn("outbox row ran past its lease; its finish or retry fences on the token, and a drop of its issue's catch-ups keeps a catch-up naming kept decisions while its claim stands",
