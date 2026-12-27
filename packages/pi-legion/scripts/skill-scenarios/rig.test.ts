@@ -1190,7 +1190,7 @@ test("label-texts.sh keys a changed tree whose index holds object ids alone, wit
     [label],
     {
       ...versionControlEnvironment(freshDir("ids-tree-key-home")),
-      PATH: `${bin}:${process.env.PATH ?? ""}`,
+      PATH: `${bin}:${callerPath}`,
     }
   );
   expect({ code: keys.code, stderr: keys.stderr }).toEqual({ code: 0, stderr: "" });

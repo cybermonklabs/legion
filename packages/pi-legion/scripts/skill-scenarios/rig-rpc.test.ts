@@ -242,6 +242,7 @@ function rpcRun(
           "rpc_reports_activity=0 rpc_controller_start=$R/start.txt rpc_card_wakes=$R/card-wake.jsonl",
         ]),
     "rpc_fixture_cleanup() {",
+    '  [ -z "$rpc_notice_pid" ] || { stop_tree "$rpc_notice_pid" || true; wait "$rpc_notice_pid" 2>/dev/null || true; }',
     '  [ -z "$omp_pid" ] || { stop_tree "$omp_pid" || true; wait "$omp_pid" 2>/dev/null || true; }',
     "}",
     "trap rpc_fixture_cleanup EXIT",
@@ -1039,30 +1040,35 @@ describe("launch_rpc", () => {
     });
   });
 
-  const promptWait = [
-    '(rpc_prompt "$R/start.txt" "$deadline") 2>&1 | sed "s#$R/##g"; status=${PIPESTATUS[0]}',
-    "skill-scenarios: Oh My Pi exited before it answered the prompt of start.txt; see omp-stderr.txt\n",
-  ] as const;
-  const refuseAndExit = [
+  const promptWait =
+    '(rpc_prompt "$R/start.txt" "$deadline") 2>&1 | sed "s#$R/##g"; status=${PIPESTATUS[0]}';
+  const promptGone =
+    "skill-scenarios: Oh My Pi exited before it answered the prompt of start.txt; see omp-stderr.txt\n";
+  const refuseThenExit = [
+    `[[ $command != *'"type":"get_state"'* ]] || exit`,
     'jq -cn --arg id "$id" \'{got: {type: "response", id: $id, success: false}}\' >>"$R/rpc-events.jsonl"',
     'printf . >&"$rpc_answered"',
-    "exit",
+    "continue",
   ].join("\n");
   test.each([
-    ["an await", '(rpc_await "$deadline" gone late false) 2>&1', "skill-scenarios: gone\n"],
-    ["a wait for an answer", 'rpc_answer none success "$deadline"', ""],
-    ["a prompt", ...promptWait],
-    ["a prompt it had refused", ...promptWait, refuseAndExit],
-  ] as [name: string, wait: string, stdout: string, response?: string][])(
+    ["an await", '(rpc_await "$deadline" gone late false) 2>&1', "skill-scenarios: gone\n", []],
+    ["a wait for an answer", 'rpc_answer none success "$deadline"', "", []],
+    ["a prompt", promptWait, promptGone, ["prompt"]],
+    ["a prompt it had refused", promptWait, promptGone, ["prompt", "get_state"], refuseThenExit],
+  ] as [name: string, wait: string, stdout: string, sent: string[], refusal?: string][])(
     "a launcher that exits after %s looked for it, with no byte left to wake the wait, ends it before its deadline",
-    (_name, wait, stdout, response = "continue") => {
+    (_name, wait, stdout, sent, refusal = "") => {
       const run = framedRpcRun({
-        response,
+        response: refusal || "continue",
         script: [
           'echo "Do the work." >"$R/start.txt"',
           "until_definition=$(declare -f rpc_until)",
           `eval "\${until_definition/rpc_until/rpc_clock_until}"`,
-          'rpc_until() { kill "$omp_pid" 2>/dev/null; while kill -0 "$omp_pid" 2>/dev/null; do sleep 0.05; done; rpc_clock_until "$@"; }',
+          ...(refusal === ""
+            ? [
+                'rpc_until() { kill "$omp_pid" 2>/dev/null; while kill -0 "$omp_pid" 2>/dev/null; do sleep 0.05; done; rpc_clock_until "$@"; }',
+              ]
+            : []),
           "now=$(rpc_now)",
           `deadline=$((\${now#* } + ${row.secondsLeft() * 1000}))`,
           `status=0; ${wait} || status=$?`,
@@ -1074,6 +1080,12 @@ describe("launch_rpc", () => {
         stdout: `${stdout}1, before the deadline\n`,
         stderr: "",
       });
+      expect(
+        readFileSync(path.join(run.R, "rpc-sent.jsonl"), "utf8")
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => (JSON.parse(line) as { sent: { type: string } }).sent.type)
+      ).toEqual(sent);
     }
   );
 
