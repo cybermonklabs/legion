@@ -300,6 +300,33 @@ func TestReadLimitsPreflightNeeds200ExceptForReportedListenerRefusals(t *testing
 	}
 }
 
+func TestThePreflightRefusesALineItCannotSendAsWritten(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ line, want string }{
+		"a person's own token": {"1 cli token GET /api/v1/projects", "own token"},
+		"the event head":       {"1 pod agent GET /api/v1/events/log?after={event_head}", "{event_head}"},
+		"an issue-list value":  {"1 web person GET /api/v1/issues?project={il_big_project}", "{il_big_project}"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mix, err := parseRouteMix("preflight", "1 cli agent GET /api/v1/issues/{key}\n"+tc.line)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = preflightRouteMix(endpoints{}, mix, filepath.Join(t.TempDir(), "seed.json"), "", "judged", 1)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), mix.Routes[1].Name) {
+				t.Fatalf("%q was refused with %v, want a refusal that names the line and %s", tc.line, err, tc.want)
+			}
+		})
+	}
+	mix, err := loadRouteMix("routes-read-limits.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPreflightMix(mix); err != nil {
+		t.Fatalf("the judged mix was refused: %v", err)
+	}
+}
+
 func TestReadLimitsListenerPopulationFitsTheCensus(t *testing.T) {
 	t.Parallel()
 	p, err := readListenerPopulation("listener-census-2026-12-03.json", 2300, 30*time.Minute)

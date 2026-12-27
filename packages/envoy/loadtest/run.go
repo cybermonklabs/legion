@@ -986,7 +986,24 @@ func runBeforeGenerators(ctx context.Context, command string, output io.Writer) 
 	return nil
 }
 
+func checkPreflightMix(m routeMix) error {
+	for _, rt := range m.Routes {
+		if rt.Identity == identityToken {
+			return fmt.Errorf("route mix %s: %s reads with a person's own token, which the preflight does not load", m.Source, rt.Name)
+		}
+		for _, hole := range rt.holes {
+			if !slices.Contains(seedPlaceholders, hole) && !isRouteSeedID(hole) {
+				return fmt.Errorf("route mix %s: %s uses {%s}, which the preflight does not fill", m.Source, rt.Name, hole)
+			}
+		}
+	}
+	return nil
+}
+
 func preflightRouteMix(ep endpoints, routes routeMix, seedPath, readersPath, mode string, seed uint64) error {
+	if err := checkPreflightMix(routes); err != nil {
+		return err
+	}
 	if seedPath == "" {
 		seedPath = filepath.Join(loadtestRoot(), "seed.json")
 	}

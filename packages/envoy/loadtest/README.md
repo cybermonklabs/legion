@@ -1555,7 +1555,8 @@ against a server that adds 400 ms to each node load of the references read.
 2. The judged step resets to that seed. `run-step.sh --preflight COMMAND` runs after reset, passing
    the step directory as its last argument. The wrapper verifies the seed through its read routes
    and runs `loadgen run --preflight-mix judged|reported --route-mix FILE --readers FILE`. This
-   sends each rendered mix line once with its own kind of caller. Every answer must be HTTP 200,
+   sends each rendered mix line once with its own kind of caller. It refuses, before any connection,
+   a mix with a `token` line or a placeholder that the seed's files do not fill. Every answer must be HTTP 200,
    except for a reported subscriber route answering `503 ENVOY_UNAVAILABLE` or
    `503 ENVOY_REFILLING`. The check and any such refusals are in the step's `preflight.log`.
 3. `loadgen run --listener-census FILE` prepares the listener population for a local read-only
