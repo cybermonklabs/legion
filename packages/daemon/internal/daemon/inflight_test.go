@@ -656,14 +656,7 @@ func TestRunWaitsForTheCleanStopOfASuspensionDecidedBeforeTheHalt(t *testing.T) 
 	envoy := drainListener(t, &cfg, true)
 	rt := fake.NewRuntime()
 	o := fakeRuntime(rt, &built{})
-	machines := make(chan context.Context, 1)
-	build := o.runtime
-	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, tokens appauth.Source, roleApps appauth.RoleApps,
-		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
-		held func() bool) (runtime.Runtime, error) {
-		machines <- ctx
-		return build(ctx, listener, address, tokens, roleApps, repository, st, cached, held)
-	}
+	machines := machinesContext(&o)
 	logs := &syncBuffer{}
 	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
 	supervising := <-machines
