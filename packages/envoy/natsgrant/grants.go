@@ -1,6 +1,10 @@
 package natsgrant
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/bus"
+)
 
 func Grants(sessionID string, machineIDs, projects []string) (map[string]Permissions, error) {
 	session, err := Session(sessionID)
@@ -27,6 +31,16 @@ func Grants(sessionID string, machineIDs, projects []string) (map[string]Permiss
 		"ConsumerDrill()":     ConsumerDrill(),
 		"CaptureRead()":       CaptureRead(),
 		"HoldProbe()":         HoldProbe(),
+		"HoldCensus()":        HoldCensus(),
+		"HeldDaemon()":        HeldDaemon(),
+		"HeldSession()":       HeldSession(),
+		"HeldAPI(Measure())":  HeldAPI(Measure()),
+		"HeldAPI(JSRead())":   HeldAPI(JSRead()),
+		"HeldAPI(StepDown())": HeldAPI(StepDown()),
+
+		"OperatorHeldIn(" + bus.Stream + ")": OperatorHeldIn([]string{bus.Stream}),
+		"WithFlowControlDeny(HoldProbe())":   WithFlowControlDeny(HoldProbe()),
+		"WithRoleLeaseKeyDeny(HoldProbe())":  WithRoleLeaseKeyDeny(HoldProbe()),
 	}
 	grants["Session("+sessionID+")"] = session
 	grants["ProofFrontier("+list+")"] = frontier

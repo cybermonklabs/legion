@@ -1,0 +1,124 @@
+{
+  "server": {
+    "name": "n-1",
+    "host": "127.0.0.1",
+    "id": "NBFSQOKJUU43LIE3MATDWX4JL4TTXWP6UOC7AZMXWIZIURJLIZGYHHNM",
+    "ver": "2.15.4",
+    "feature_flags": {
+      "js_ack_fc_v2": false,
+      "js_api_reply_v2": false,
+      "js_raft_delete_range": true,
+      "js_snapshot_sources": false
+    },
+    "jetstream": false,
+    "flags": 0,
+    "seq": 27,
+    "time": "2026-12-20T18:34:02.46985422Z"
+  },
+  "data": {
+    "server_id": "NBFSQOKJUU43LIE3MATDWX4JL4TTXWP6UOC7AZMXWIZIURJLIZGYHHNM",
+    "now": "2026-12-20T18:34:02.46984294Z",
+    "system_account": "SYS",
+    "account_detail": {
+      "account_name": "ALPHA",
+      "update_time": "2026-12-20T18:34:02.437524181Z",
+      "expired": false,
+      "complete": true,
+      "jetstream_enabled": false,
+      "leafnode_connections": 0,
+      "client_connections": 3,
+      "subscriptions": 4,
+      "mappings": {
+        "orders.*": [
+          {
+            "subject": "orders.$1",
+            "weight": 40
+          },
+          {
+            "subject": "orders.east.$1",
+            "weight": 100
+          },
+          {
+            "subject": "orders.west.$1",
+            "weight": 40,
+            "cluster": "c1"
+          },
+          {
+            "subject": "orders.$1",
+            "weight": 100,
+            "cluster": "c1"
+          }
+        ]
+      },
+      "exports": [
+        {
+          "subject": "svc.alpha.\u003e",
+          "type": "service",
+          "response_type": "Singleton"
+        }
+      ],
+      "imports": [
+        {
+          "subject": "events.beta.\u003e",
+          "account": "BETA",
+          "local_subject": "events.beta.\u003e",
+          "type": "stream",
+          "invalid": false,
+          "share": false,
+          "tracking": false
+        },
+        {
+          "subject": "$SYS.REQ.ACCOUNT.ALPHA.STATZ",
+          "account": "SYS",
+          "to": "$SYS.REQ.ACCOUNT.PING.STATZ",
+          "local_subject": "$SYS.REQ.ACCOUNT.PING.STATZ",
+          "type": "service",
+          "invalid": false,
+          "share": false,
+          "tracking": false
+        },
+        {
+          "subject": "$SYS.REQ.USER.ALPHA.INFO",
+          "account": "SYS",
+          "to": "$SYS.REQ.USER.INFO",
+          "local_subject": "$SYS.REQ.USER.INFO",
+          "type": "service",
+          "invalid": false,
+          "share": true,
+          "tracking": false
+        },
+        {
+          "subject": "$SYS.REQ.ACCOUNT.ALPHA.CONNZ",
+          "account": "SYS",
+          "to": "$SYS.REQ.ACCOUNT.PING.CONNZ",
+          "local_subject": "$SYS.REQ.ACCOUNT.PING.CONNZ",
+          "type": "service",
+          "invalid": false,
+          "share": false,
+          "tracking": false
+        },
+        {
+          "subject": "$SYS.REQ.ACCOUNT.ALPHA.CONNZ",
+          "account": "SYS",
+          "to": "$SYS.REQ.SERVER.PING.CONNZ",
+          "local_subject": "$SYS.REQ.SERVER.PING.CONNZ",
+          "type": "service",
+          "invalid": false,
+          "share": false,
+          "tracking": false
+        }
+      ],
+      "name_tag": "ALPHA",
+      "sublist_stats": {
+        "num_subscriptions": 4,
+        "num_cache": 0,
+        "num_inserts": 4,
+        "num_removes": 0,
+        "num_matches": 0,
+        "cache_hit_rate": 0,
+        "max_fanout": 0,
+        "avg_fanout": 0
+      }
+    }
+  }
+}
