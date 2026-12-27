@@ -89,8 +89,9 @@ func TestASignalKillsAnyRunningChildsGroup(t *testing.T) {
 // threads (goroutines that lock their thread and return) until each is gone, and only then lets
 // the run go on: without that hold the first such goroutine runs on the starting thread, its end
 // sends the signal, and the child is killed before it can answer. A start on the process's main
-// thread, which the runtime parks instead of ending, could not show this, so the row starts the
-// run again until it starts elsewhere.
+// thread, which the runtime parks instead of ending, could not show this. So where the row itself
+// runs on that thread it stays there, which leaves the run another one, and it starts the run again
+// where that still landed on the main thread.
 func TestAChildLivesWhileOtherThreadsEndDuringItsRun(t *testing.T) {
 	// Not parallel: it sets the process's processor count (runtime.GOMAXPROCS); it sets a package variable the package's other tests read (onChildStep).
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
@@ -110,6 +111,10 @@ func TestAChildLivesWhileOtherThreadsEndDuringItsRun(t *testing.T) {
 // answers false, having let the run end, where the run started on the main thread.
 func childLivedWhileThreadsEnded(t *testing.T) bool {
 	t.Helper()
+	if unix.Gettid() == os.Getpid() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+	}
 	dir := t.TempDir()
 	goAhead, answered := filepath.Join(dir, "go"), filepath.Join(dir, "answered")
 	// A stub with no child: where it is killed before it answers, nothing of it is left. It waits
