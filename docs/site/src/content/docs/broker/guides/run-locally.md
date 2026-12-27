@@ -233,7 +233,8 @@ Token on a `GET` or a `HEAD` under `/app` of `api.github.test`, the host
 it. The stand-in answers that call `200` only to a token signed with the stack's App key.
 
 A command reaches the proxied profiles' host only where the GitHub stand can be served there: set
-`DEV_BROKER_PROXIED_GITHUB_IP` to a loopback address (`127.0.0.9`, say), and the stand serves
+`DEV_BROKER_PROXIED_GITHUB_IP` to a loopback address (`127.0.0.9`, say), or to `loopback` for the
+first one from 127.0.0.2 that has port 443 free, and the stand serves
 `api.github.test` over TLS on that address's port 443, which the broker's proxy is told to dial.
 The machine must then let this user bind port 443.
 Without it, the proxy refuses a call to `api.github.test`, since the name resolves nowhere.
@@ -801,17 +802,19 @@ that test root and the stands' own authority, which is what a client of the stac
 `PROXY_CLOCK_OFFSET_FILE`, a Go duration they add to the system's clock: `0s` at the start, and a
 check that writes another moves their certificates' days on without a restart. Run it in place of
 `dev-broker.sh`, from `packages/envoy`, and set the same `DEV_BROKER_POSTGRES_URL` where you have
-no Docker. Each bound host listens on port 443 of a loopback address of its own (127.0.0.2 and up),
-so the machine must let this user bind 443, and one such stack runs at a time.
+no Docker. Each bound host listens on port 443 of a loopback address of its own, the first at or
+above 127.0.0.2 that has that port free. So the machine must let this user bind 443, and a second
+stack takes other addresses.
 
-`scripts/proxy-chain-check.sh` starts a stack of its own (`dev-airlock.sh --one-broker`), so stop
-this one first, and runs the chain's checks on it: the renewal at 5 days, the leaf while the pool
+`scripts/proxy-chain-check.sh` starts a stack of its own (`dev-airlock.sh --one-broker`)
+and runs the chain's checks on it: the renewal at 5 days, the leaf while the pool
 fails, readiness and a new host (`k27`), a mounted intermediate (`k21`), and a client of the
 release before the chain against a release of two roots (`compat`).
 
 The `anthropic` kind's host is Anthropic's own name, `api.anthropic.com`, and
-`BROKER_AIRLOCK_TEST_RESOLVE` sends it to the stack's stand-in of the Admin API on 127.0.0.6, so no
-call of the stack reaches Anthropic. The stack stores two `anthropic-federation` secrets,
+`BROKER_AIRLOCK_TEST_RESOLVE` sends it to the stack's stand-in of the Admin API on
+`AIRLOCK_ANTHROPIC_ADDRESS`, so no call of the stack reaches Anthropic. The stack stores two
+`anthropic-federation` secrets,
 `AIRLOCK_ANTHROPIC_NARROWED`, tagged `proxy-narrowed=true` with one profile of the kind's three
 `allow` rows, and `AIRLOCK_ANTHROPIC_KIND`, with no profile, each bound to a Google account of its
 own in `BROKER_SERVICE_ACCOUNT_SECRETS` and approved by the stack's person. The broker mints their
