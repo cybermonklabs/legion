@@ -251,15 +251,15 @@ go_test(
 
 _ROUTE_CHECK_PEERS = "TestRouteCheckPeers"
 
+_ROUTE_CHECK_SHARED_PARALLEL = ["-test.parallel=8"]
+
 _ROUTE_CHECK_SHARED_PARTS = {
     "gcp_natslive_routecheck_log_test": [
         "TestRouteCheckLogs",
-        "-test.parallel=8",
-    ],
+    ] + _ROUTE_CHECK_SHARED_PARALLEL,
     "gcp_natslive_routecheck_connections_test": [
         "TestRouteCheckConnections",
-        "-test.parallel=8",
-    ],
+    ] + _ROUTE_CHECK_SHARED_PARALLEL,
     "gcp_natslive_routecheck_bare_connection_test": ["TestRouteCheckBareConnection"],
 }
 

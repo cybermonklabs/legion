@@ -54,9 +54,9 @@ type store struct {
 // stores are every stream and bucket that bus, topology's table and names, consumernames,
 // natsgrant's hold barrier and listenerwire/native name, in the order the store accounts list
 // them. The intake receiver's two stores are no ordinary principal's: only INTAKE's crossings reach
-// them; nor are catch-up's three, which only CATCHUP_STORE's reach; nor is the control store, which
-// today's clients do not reach and from which CLIENTS takes Dispatch's two reads alone. The control
-// store's row comes before topology's table, so that a table row of the same stream adds no row
+// them; nor are catch-up's three, which only CATCHUP_STORE's reach; nor are the two mark stores or
+// the control store, from which CLIENTS takes Dispatch's two reads alone. The control and mark
+// stores' rows come before topology's table, so that a table row of the same stream adds no row
 // that today's clients reach; the table's intake rows are left to the intake stores' own rows.
 func stores() []store {
 	rows := []store{
@@ -85,6 +85,8 @@ func stores() []store {
 	bucket(consumernames.SessionBucket, StoreAccount, true)
 	bucket(bus.ConsumerRepairsBucket, StoreAccount, true)
 	rows = append(rows, store{topology.ControlStream, StoreAccount, false})
+	bucket(native.MarksBucket, StoreAccount, false)
+	bucket(native.EndsBucket, StoreAccount, false)
 	deliveries, bodies, _ := intakeStores()
 	for _, declared := range topology.Declared() {
 		name := declared.Name()
@@ -92,7 +94,7 @@ func stores() []store {
 			rows = append(rows, store{name, StoreAccount, true})
 		}
 	}
-	bucket(topology.FanoutStateBucket, StoreAccount, false)
+	bucket(native.FanoutBucket, StoreAccount, false)
 	bucket(topology.FanoutLivenessBucket, StoreAccount, false)
 	bucket(native.PositionsBucket, StoreAccount, false)
 	bucket(native.ContextRecordsBucket, StoreAccount, false)
@@ -239,8 +241,8 @@ func declare(step Step, in Inputs) (Layout, error) {
 		b.service(JetStreamAccount, account, info, readResponse)
 	}
 
-	fanoutStream := kvStream + topology.FanoutStateBucket
-	readiness := jsAPI + "DIRECT.GET." + fanoutStream + "." + kvKeys + topology.FanoutStateBucket + "." + bus.FanoutReadinessKey
+	fanoutStream := kvStream + native.FanoutBucket
+	readiness := jsAPI + "DIRECT.GET." + fanoutStream + "." + kvKeys + native.FanoutBucket + "." + bus.FanoutReadinessKey
 	contextStream := kvStream + native.ContextRecordsBucket
 	deliveries, bodies, routes := intakeStores()
 
@@ -255,8 +257,10 @@ func declare(step Step, in Inputs) (Layout, error) {
 		for _, subject := range []string{info, jsAPI + "STREAM.NAMES", jsAPI + "STREAM.LIST"} {
 			b.service(JetStreamAccount, ClientsAccount, subject, readResponse)
 		}
+		withoutClientFlow := append(catchupStores(), contextStream, deliveries, bodies, topology.ControlStream,
+			kvStream+native.MarksBucket, kvStream+native.EndsBucket)
 		for _, st := range table {
-			if st.stream != contextStream && st.stream != deliveries && st.stream != bodies && st.stream != topology.ControlStream && !slices.Contains(catchupStores(), st.stream) {
+			if !slices.Contains(withoutClientFlow, st.stream) {
 				b.service(holder(st.stream), ClientsAccount, jsFlow+st.stream+".>", Response{})
 			}
 			if st.today {
