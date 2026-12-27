@@ -1,5 +1,7 @@
 kind: Fixed
-body: The controller scenarios' scorer reads the reason that `PUT /api/v2/issues/{key}/state` carries.
+body: |-
+  The controller scenarios' scorer reads the reason that `PUT /api/v2/issues/{key}/state` carries.
+  It also classifies the fields of the run-report routes. A report's summary, handoff body and rating reason, and the reason of a returned report, reach the credential judge. A successful write without its required summary or reason fails.
 time: 2026-12-26T16:35:00Z
 custom:
   Issue: INFRA-7352
