@@ -22,31 +22,30 @@ func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 }
 
 func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
-	project, verdict, record := privateRecordFrame(msg.Subject, msg.Data)
-	if record && verdict.action != framePass {
-		return verdict
-	}
-	if !record && m.private == nil {
+	if m.private == nil && !strings.HasPrefix(msg.Subject, contracts.PrivatePrefix) {
 		return framePasses()
 	}
 	var scope sessionScope
+	service := false
 	if m.sessions != nil {
 		if entry, err := m.sessions.Get(sessionID); err == nil {
 			scope = entryScope(entry)
-			if scope.known && !entry.BrokerToken && len(entry.Projects) == 0 {
-				return framePasses()
-			}
+			service = scope.known && !entry.BrokerToken && len(entry.Projects) == 0
 		}
 	}
-	if record {
+	if verdict, record := privateRecordVerdict(msg.Subject, msg.Data, scope.projects); record {
 		switch {
+		case verdict.reason != withheldPrivateProject:
+			return verdict
+		case service:
+			return framePasses()
 		case !scope.known:
 			return frameGivesBack()
-		case slices.Contains(scope.projects, project):
-			return framePasses()
-		default:
-			return frameDrops(withheldPrivateProject)
 		}
+		return verdict
+	}
+	if service {
+		return framePasses()
 	}
 	named, unread, issue := privateFrameProjects(sessionID, msg)
 	if len(named) == 0 && unread == "" {
@@ -81,7 +80,7 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 		return framePasses()
 	}
 	pending := false
-	verdict = issue.project(msg.Data, func(project string) bool {
+	verdict := issue.project(msg.Data, func(project string) bool {
 		if slices.Contains(scope.projects, project) {
 			return true
 		}
@@ -101,6 +100,19 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 		return frameGivesBack()
 	}
 	return verdict
+}
+
+// privateRecordVerdict answers whether a session that may read projects may have the record a frame
+// carries on a private subject, and false for a frame on any other subject. The three gates ask it:
+// an ordinary listener's relay with the projects of the session's stored entry (privateWithholds),
+// an edge listener's with those of its admission and that entry (edgeWithholds), and a relay socket
+// with those of the token that opened it. Each keeps its own rule for a public subject.
+func privateRecordVerdict(subject string, data []byte, projects []string) (frameVerdict, bool) {
+	project, verdict, record := privateRecordFrame(subject, data)
+	if record && verdict.action == framePass && !slices.Contains(projects, project) {
+		verdict = frameDrops(withheldPrivateProject)
+	}
+	return verdict, record
 }
 
 func privateRecordFrame(subject string, data []byte) (string, frameVerdict, bool) {

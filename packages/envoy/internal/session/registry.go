@@ -1191,11 +1191,16 @@ func (r *SessionRegistry) ClaimCredentialWithin(ctx context.Context, sessionID s
 	}, nil)
 }
 
+// KeptProjects answers what stays of the projects recorded for a session once it registers with a
+// token that names named, whether that registration is admitted, refused or fails: those in both.
+func KeptProjects(recorded, named []string) []string {
+	return slices.DeleteFunc(slices.Clone(recorded), func(project string) bool { return !slices.Contains(named, project) })
+}
+
 // NarrowCredentialWithin narrows the projects sessionID's entry records to those among projects,
-// the projects the token of a registration cmd/listener refused for a private project's topic
-// lists while the session's interest row is missing (dropRefusedStored), so the relay of every
-// listener withholds a project that token does not name from the moment its session cache holds
-// the write (cmd/listener's privateWithholds). It answers the projects it wrote and true, and false
+// the projects the token of a registration names (cmd/listener's narrowRecorded), so the relay of
+// every listener withholds a project that token does not name from the moment its session cache
+// holds the write (cmd/listener's privateWithholds and edgeWithholds). It answers the projects it wrote and true, and false
 // where it wrote nothing. It never adds a project, and it writes no other field but one: the
 // broker-token mark, the machine, the delivery, the registration time and the admission token stand
 // as read, so the session's state and the listener that relays it read as before. Where none of
@@ -1229,7 +1234,7 @@ func (r *SessionRegistry) NarrowCredentialWithin(ctx context.Context, sessionID 
 		} else if entry.AdmissionToken != read.AdmissionToken || entry.BrokerToken != read.BrokerToken || !slices.Equal(entry.Projects, read.Projects) {
 			return false
 		}
-		narrowed := slices.DeleteFunc(slices.Clone(entry.Projects), func(project string) bool { return !slices.Contains(projects, project) })
+		narrowed := KeptProjects(entry.Projects, projects)
 		if len(narrowed) == len(entry.Projects) {
 			return false
 		}

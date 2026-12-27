@@ -2446,7 +2446,22 @@ func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) 
 	if !admitted {
 		return frameHolds()
 	}
-	return edgeFrameVerdict(m.repositories, sessionID, projects, msg.Subject, msg.Data)
+	verdict := edgeFrameVerdict(m.repositories, sessionID, projects, msg.Subject, msg.Data)
+	if verdict.action != framePass || m.sessions == nil {
+		return verdict
+	}
+	entry, err := m.sessions.Get(sessionID)
+	if err != nil || !entry.BrokerToken {
+		return verdict
+	}
+	recorded := session.KeptProjects(projects, entry.Projects)
+	if len(recorded) == len(projects) {
+		return verdict
+	}
+	if verdict = edgeFrameVerdict(m.repositories, sessionID, recorded, msg.Subject, msg.Data); verdict.action == frameDrop {
+		return frameGivesBack()
+	}
+	return verdict
 }
 
 func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.SessionMessage, reason string) bool {

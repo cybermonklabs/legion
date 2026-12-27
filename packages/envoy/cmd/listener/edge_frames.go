@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roleframe"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -67,14 +68,11 @@ func frameAnswerUnknownVerdict() frameVerdict {
 func frameGivesBack() frameVerdict { return frameVerdict{action: frameGiveBack} }
 
 func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects []string, subject string, data []byte) frameVerdict {
-	if project, verdict, record := privateRecordFrame(subject, data); record {
-		if verdict.action != framePass {
-			return verdict
+	if verdict, record := privateRecordVerdict(subject, data, projects); record {
+		if verdict.reason == withheldPrivateProject {
+			verdict.reason = withheldProjectNotHeld
 		}
-		if !slices.Contains(projects, project) {
-			return frameDrops(withheldProjectNotHeld)
-		}
-		return framePasses()
+		return verdict
 	}
 	topic, named, err := exactFrameTopic(data)
 	if err != nil {
@@ -505,6 +503,15 @@ func (a *edgeAdmissions) admit(sessionID string, projects []string) {
 		a.admitted = map[string]edgeAdmission{}
 	}
 	a.admitted[sessionID] = edgeAdmission{projects: slices.Clone(projects), at: time.Now()}
+}
+
+func (a *edgeAdmissions) narrow(sessionID string, named []string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if admission, admitted := a.admitted[sessionID]; admitted {
+		admission.projects = session.KeptProjects(admission.projects, named)
+		a.admitted[sessionID] = admission
+	}
 }
 
 func (a *edgeAdmissions) of(sessionID string) ([]string, bool) {

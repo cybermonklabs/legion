@@ -129,6 +129,11 @@ func TestABroadRecordInterestIsKeptWhileAnotherProjectIsPrivate(t *testing.T) {
 
 func storePrivateRecord(t *testing.T, rig *privateRig, subject, project, issue, typ, identity string) contracts.Envelope {
 	t.Helper()
+	return storeRecordOn(t, rig.relayRig, subject, project, issue, typ, identity)
+}
+
+func storeRecordOn(t *testing.T, rig *relayRig, subject, project, issue, typ, identity string) contracts.Envelope {
+	t.Helper()
 	item := listenerTestEnvelope(subject, identity)
 	item.EventID, item.Source, item.SourceEventID = identity, "dispatch", identity
 	item.Payload = payloadJSON(t, map[string]any{
