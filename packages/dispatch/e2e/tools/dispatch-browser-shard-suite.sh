@@ -81,9 +81,9 @@ outputs=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must provide the cached outputs dir
 had_runner_temp=0
 if [ -n "${RUNNER_TEMP:-}" ]; then
   had_runner_temp=1
-  RUNNER_TEMP=$(mktemp -d "$RUNNER_TEMP/browser.XXXXXX")
+  RUNNER_TEMP=$(mktemp -d "$RUNNER_TEMP/s.XXXXXX")
 else
-  RUNNER_TEMP=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-e2e.XXXXXX")
+  RUNNER_TEMP=$(mktemp -d "${TMPDIR:-/tmp}/s.XXXXXX")
 fi
 export RUNNER_TEMP
 work=$RUNNER_TEMP

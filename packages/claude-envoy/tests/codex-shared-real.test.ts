@@ -23,6 +23,7 @@ import { createEnvoyClient } from "@legion/envoy-client/transport"
 import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { hostTool } from "@legion/test-fixtures/host-tools"
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { until as untilAtGuard } from "@legion/test-fixtures/wait"
 import type { Server, Subprocess } from "bun"
@@ -52,7 +53,20 @@ const {
 } = process.env
 const packageRoot = source ?? resolve(import.meta.dir, "..")
 const tmux = hostTool("tmux") ?? "tmux"
-const work = temporaryDirectory("codex-shared")
+const work = temporaryDirectory("codex-shared", {
+  root: socketRoot("the real Codex app server's control socket", (root) =>
+    socketPathRefusal(
+      join(
+        root,
+        "codex-shared-XXXXXXXX",
+        "own-daemon",
+        "c",
+        "app-server-control",
+        "app-server-control.sock",
+      ),
+    ),
+  ),
+})
 const envoyWork = useEnvoyStackDirectory()
 const dispatchWork = useDispatchStackDirectory()
 const enabled = activeCase !== undefined && codex !== undefined && database !== undefined

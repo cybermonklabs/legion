@@ -72,8 +72,10 @@ SeaweedFS test stores leave volume preallocation off: reserving each collection'
 `-volume.max=0` derives the volume count from available space; without preallocation, SeaweedFS also subtracts the unused capacity of existing writable volumes.
 The logical volume-size limit therefore still affects admission even when allocated blocks are small.
 Despite its `MB` suffix, `-master.volumeSizeLimitMB=128` means `128 * 1,048,576` bytes (128 MiB).
-That gives headroom above `files.MaxObjectSize` (25 MiB) and `TestS3AgainstAnS3CompatibleServer`'s double write while keeping enough volume slots on small memory filesystems.
-Keep `one-collection.sh`'s checks before and after writes so a limit that forces automatic growth fails the test.
+That gives headroom above `files.MaxObjectSize` (25 MiB) while keeping enough volume slots on small memory filesystems.
+A second `Put` of the same bytes, as `TestS3AgainstAnS3CompatibleServer` makes, finds the stored object with a `HEAD` request and stores no second object.
+Keep `one-collection.sh`'s checks before and after writes so a limit that makes a write grow a volume fails the test.
+The checks catch that growth and a collection outside the expected ones; they do not catch every growth the master starts on its own.
 
 The migrated ClickHouse services in `//bazel/clickhouse` use a cached native backup of `events` and a startup file with its role definitions, grants and migration records.
 The `state_before_*` targets apply only the migrations older than their cutoff, and `state_ci_wait_volume` also loads the historical CI rows before taking the backup.

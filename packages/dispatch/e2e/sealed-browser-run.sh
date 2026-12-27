@@ -17,16 +17,20 @@ case ${1:-} in
     rows=$TEST_UNDECLARED_OUTPUTS_DIR/rows
     worker_logs=$TEST_UNDECLARED_OUTPUTS_DIR/dispatch-e2e-record/workers/worker-0
     mkdir -p "$rows" "$worker_logs"
-    scratch=$(mktemp -d /tmp/dispatch-sealed.XXXXXXXX)
+    real_scratch=$(mktemp -d "${TEST_TMPDIR:?Bazel must supply a private test directory}/dispatch-sealed.XXXXXXXX")
+    scratch=${TMPDIR:?the Bun runner must supply a short private temporary directory}/s
     keep_scratch=false
-    trap 'if [[ $keep_scratch == false ]]; then rm -rf -- "${scratch:?}" || :; fi' EXIT
+    trap 'rm -f -- "$scratch" || :; if [[ $keep_scratch == false ]]; then rm -rf -- "${real_scratch:?}" || :; fi' EXIT
+    # The runner removes its TMPDIR on exit, so a kept scratch lives in TEST_TMPDIR; the short
+    # link keeps PostgreSQL's Unix socket paths within their length limit.
+    ln -s -- "$real_scratch" "$scratch"
     export TMPDIR="$scratch" DISPATCH_E2E_KEEP_LOGS=1
     log=$worker_logs/dispatch.log
     status=0
     e2e/name-files.sh bunx playwright test --config e2e/playwright.config.ts \
       --project="$1" --workers=1 --output "$output" |& tee "$log" || status=$?
     sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$log" | tail -n 1 > "$rows/alone-$1.txt"
-    for postgres_log in "$scratch"/dispatch-e2e-run-*/worker-0/postgres.log; do
+    for postgres_log in "$real_scratch"/dispatch-e2e-run-*/worker-0/postgres.log; do
       [[ -f "$postgres_log" ]] || continue
       if ! cp -- "$postgres_log" "$worker_logs/"; then
         keep_scratch=true

@@ -12,6 +12,9 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   call it at the test file's module scope, or in the body of a `describe`, never inside a test body.
   It reserves the path at the call and returns it, and registers the `beforeAll` that makes the directory and the `afterAll` that removes it where it is called.
   The `afterAll` waits for the removal, so the directory is gone before the `bun test` process ends: nothing runs at that end to wait for a removal still running, and a Bazel target with `tmpdir_left_empty` lists the process's `TMPDIR` as soon as it exits and fails on what is there (`bazel/bun/runner.sh`).
+  `bazel/bun/runner.sh` creates that private `TMPDIR` directory under the caller's supplied `TMPDIR` when set, falling back to `/tmp` only when `TMPDIR` is unset or empty.
+  A non-empty `TMPDIR` that is not an absolute existing writable directory stops the runner with exit 2 before running the command.
+  The runner removes only its own private child directory on exit and leaves the supplied root intact.
   A directory per test is `temporaryDirectories(prefix)`, registered in those same two places, which returns a maker that makes a directory at each call and removes every one of them in its `afterEach`.
   At the end of the scope it was registered in, the maker fails that scope when one of its directories exists again after its `afterEach` removed it, or was made after that `afterEach` began, naming the file and line of each call that made it, through the row's own line when a helper of the test file made it, and what it holds, and removes it.
   A write that lands only after the scope has ended is left for the target's `tmpdir_left_empty` check, which names no row.
