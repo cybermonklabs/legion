@@ -9,6 +9,7 @@ import type {
   AskResolution,
   AskWithTrees,
 } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import {
   badgeLow,
   calloutSuccessBg,
@@ -35,7 +36,6 @@ import {
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { askResolutionReason } from "../refs/actor";
 import { type DocumentOwner, issueArtifactItemPath } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 import { askTextSource } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import type { QuoteRef } from "../threads/quote-reply";
@@ -96,6 +96,7 @@ export function AskEditHistory({
     return null;
   }
   const tones = TONES[palette];
+  const source = askTextSource(ask);
   return (
     <div className={`mt-2 text-xs ${tones.quiet}`}>
       <p>
@@ -115,7 +116,7 @@ export function AskEditHistory({
                 <div className={`font-medium ${tones.ink}`}>
                   {renderText({
                     markdown: edit.previous.question,
-                    source: askTextSource(ask),
+                    source,
                     surface: "ask-edit-history",
                     tree: edit.previous.question_tree,
                   })}
@@ -125,7 +126,7 @@ export function AskEditHistory({
                   palette={palette}
                   renderText={renderText}
                   selected={[]}
-                  source={askTextSource(ask)}
+                  source={source}
                 />
                 <p className="mt-1">
                   {`${ASK_RECORD_WORDS.reworded_by} `}
@@ -148,7 +149,7 @@ export function AskAnswerHistory({
   renderText,
 }: {
   answers: AskAnswerWithTrees[];
-  ask: Pick<Ask, "block_artifact" | "id" | "issue_key">;
+  ask: Pick<Ask, "block_artifact" | "id" | "issue_key" | "question_document">;
   palette?: AskPalette;
   renderText: AskTextRenderer;
 }): ReactNode {
@@ -290,6 +291,7 @@ function AnsweredAsk({
   const inBlock = frame === "block";
   const notchRoom = useNotchRoom(ask, inBlock);
   const tones = TONES[palette];
+  const source = askTextSource(ask);
   const otherText =
     (ask.options ?? []).length > 0 && answer !== null && chosen.length === 0 ? answer.text : null;
   return (
@@ -335,7 +337,7 @@ function AnsweredAsk({
             <div className={`font-medium ${tones.answeredInk}`}>
               {renderText({
                 markdown: ask.question,
-                source: askTextSource(ask),
+                source,
                 surface: "answered-ask",
                 tree: ask.question_tree,
               })}
@@ -358,7 +360,7 @@ function AnsweredAsk({
             palette={palette}
             renderText={renderText}
             selected={chosen}
-            source={askTextSource(ask)}
+            source={source}
           />
           {otherText !== null && otherText !== "" ? (
             <div className="mt-2">
@@ -366,7 +368,7 @@ function AnsweredAsk({
               <div className="mt-1">
                 {renderText({
                   markdown: otherText,
-                  source: askTextSource(ask),
+                  source,
                   surface: "answered-ask",
                   tree: answer?.text_tree,
                 })}
@@ -376,7 +378,7 @@ function AnsweredAsk({
             <div className="mt-1">
               {renderText({
                 markdown: answer.text,
-                source: askTextSource(ask),
+                source,
                 surface: "answered-ask",
                 tree: answer.text_tree,
               })}
@@ -425,6 +427,7 @@ function ResolvedAsk({
   const notchRoom = useNotchRoom(ask, inBlock);
   const reason = askResolutionReason(resolution);
   const tones = TONES[palette];
+  const source = askTextSource(ask);
   return (
     <article
       className={`relative rounded-xl p-4 text-sm ${inBlock || notchRoom ? "mt-3" : ""} ${tones.resolved}`}
@@ -454,7 +457,7 @@ function ResolvedAsk({
                   -{" "}
                   {renderText({
                     markdown: reason,
-                    source: askTextSource(ask),
+                    source,
                     surface: "resolved-ask",
                     tree: ask.resolution.reason_tree,
                     variant: "inline",
@@ -468,7 +471,7 @@ function ResolvedAsk({
             <div className={`font-medium ${tones.ink}`}>
               {renderText({
                 markdown: ask.question,
-                source: askTextSource(ask),
+                source,
                 surface: "resolved-ask",
                 tree: ask.question_tree,
               })}
@@ -484,7 +487,7 @@ function ResolvedAsk({
             palette={palette}
             renderText={renderText}
             selected={[]}
-            source={askTextSource(ask)}
+            source={source}
           />
           <AskEditHistory
             agentNames={agentNames}

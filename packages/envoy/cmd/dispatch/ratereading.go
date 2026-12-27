@@ -269,7 +269,7 @@ func (r *rateReading) read(ctx context.Context, installation int64) (core, graph
 	if core, err = r.client.RateBucket(installation, githubrate.Core, core); err != nil {
 		return core, graphql, err
 	}
-	body, status, header, err := r.pastHold(ctx, installation, token, "/rate_limit")
+	body, status, header, err := r.pastHold(githubapp.Unconditional(ctx), installation, token, "/rate_limit")
 	if err == nil {
 		err = githubapp.CheckResponse(status, header, body)
 	}

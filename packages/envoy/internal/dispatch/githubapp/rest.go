@@ -48,6 +48,7 @@ type restCall struct {
 	answer        *restAnswer
 	readErr       error
 	terminal      bool
+	replayed      bool
 	authenticated bool
 }
 
@@ -189,7 +190,7 @@ func (c *Client) buildREST() error {
 		if c.rate != nil && call.scope == c.appScope && call.authenticated {
 			bounded = githubrate.WithApp(bounded, c.rateApp)
 		}
-		response, err := counted.RoundTrip(req.WithContext(bounded))
+		response, err := c.conditionalRoundTrip(call, counted, req.WithContext(bounded))
 		if call.answer != nil && call.answer.limited != nil {
 			noteFailure(call.caller, limitNoted(call.request.Method, call.request.URL.String(), call.answer.limited))
 			if call.authenticated {

@@ -522,6 +522,10 @@
                   {
                     "name": "cloudsql.enable_pg_textsearch",
                     "value": "on"
+                  },
+                  {
+                    "name": "pg_textsearch.compress_segments",
+                    "value": "off"
                   }
                 ],
                 "deletionProtectionEnabled": true,
@@ -4138,6 +4142,10 @@
                   {
                     "name": "cloudsql.enable_pg_textsearch",
                     "value": "on"
+                  },
+                  {
+                    "name": "pg_textsearch.compress_segments",
+                    "value": "off"
                   }
                 ],
                 "deletionProtectionEnabled": true,
@@ -12342,6 +12350,10 @@
                   {
                     "name": "cloudsql.enable_pg_textsearch",
                     "value": "on"
+                  },
+                  {
+                    "name": "pg_textsearch.compress_segments",
+                    "value": "off"
                   }
                 ],
                 "deletionProtectionEnabled": true,

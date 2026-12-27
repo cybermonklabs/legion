@@ -584,7 +584,7 @@ func TestAProcessWhoseOnlyUnreadHeadIsCarriedAndWaitsOnAnEndReadsItInItsFirstPas
 
 func (h *harness) settlerReader() *cistore.Reader {
 	h.t.Helper()
-	reader, err := cistore.OpenReader(h.bus.Connection(), h.bus.JS(), cistore.WithSettlerLookup())
+	reader, err := cistore.OpenReader(h.bus.Connection(), h.bus.JS(), cistore.WithSettlerLookup(), cistore.WithReaderClock(clocktest.TimeoutsAtGiveUp(h.t, h.ciClock)))
 	if err != nil {
 		h.t.Fatalf("open a settler's reader of the CI bucket: %v", err)
 	}

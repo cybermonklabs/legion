@@ -3125,6 +3125,16 @@ describe("renderInbound non-dispatch envelopes", () => {
     );
   });
 
+  test.each(["dispatch-repair", "legion-daemon"] as const)(
+    "renders the supported %s source without an unrecognised-source warning",
+    (source) => {
+      const rendered = renderInbound(JSON.stringify(envelope({ source })), reader);
+      const card = decode(rendered.content) as { envoy: Record<string, unknown> };
+      expect(card.envoy).not.toHaveProperty("unrecognised");
+      expect(rendered.content).toContain("message");
+    }
+  );
+
   test("renders recognized fields without raw unknown data", () => {
     const rendered = renderInbound(
       JSON.stringify({
