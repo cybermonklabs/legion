@@ -12,6 +12,10 @@ body: |-
   The v2 route remains a full-page read without `after`.
   The v1 route description no longer promises that every source's membership is fixed at the
   cursor's event horizon; membership follows each source's own position rules.
+
+  The recipients rule of the write commands and the `WriteRecipients` component say that a role's
+  holder can change before delivery, and no longer that claims and routes can: a write records the
+  sessions and roles that its event goes to.
 time: 2026-12-21T01:44:08Z
 custom:
     Issue: INFRA-7344

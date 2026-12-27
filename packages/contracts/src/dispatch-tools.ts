@@ -114,7 +114,7 @@ const WRITE_RECIPIENTS_RULE =
   "The result lists receiving people, sessions and addressed roles from the write-time routing snapshot. " +
   "It says nobody only for a known empty audience. Unknown never means nobody. " +
   "An older server sends no recipient field, so the command prints no recipient line. " +
-  "Claims and routes can change before publication. The published delivery record remains authoritative.";
+  "A role's holder can change before delivery. The published delivery record remains authoritative.";
 
 const ASK_QUESTION_CONTRACT =
   "Name the concrete decision and who or what it affects. Keep only facts that change the decision. " +

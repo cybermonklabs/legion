@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The help of `dispatch comment --mention-role` says that the role's holder can change before
+  delivery, and no longer that claims and routes can: Dispatch records the sessions and roles that a
+  write's event goes to when the write commits.
+time: 2026-12-27T00:54:00Z
+custom:
+    Issue: INFRA-7344

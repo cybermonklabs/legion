@@ -1020,10 +1020,9 @@ func TestSessionAnswersLeavesAFollowersReplyToTheDeliveredMentionAndListsItOnce(
 	}
 }
 
-// One comment both sources hold, the session's topic among its event's destinations (the route)
-// and a sent mention delivery to the session (the mention), is listed once. It happens when the
-// mention's send was not known to be delivered at publish time, so the outbox published the route
-// copy, and a retry delivered the mention after.
+// One comment both sources hold, the row its write recorded for the session (the route) and a sent
+// mention delivery to the session (the mention), is listed once. It happens wherever a comment
+// mentions the session its issue is routed to.
 func TestSessionAnswersListsACommentBothTheRouteAndAMentionHoldOnce(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
