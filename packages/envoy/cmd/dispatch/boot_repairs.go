@@ -71,7 +71,7 @@ var bootRepairJobs = [...]bootRepairJob{
 		return bootRepairOutcome{finished: logBootRepair(ctx, "dispatch: fill reviews' content hashes", "dispatch: filled reviews' content hashes",
 			err, "filled", result.Filled, "unhashable", result.Unhashable)}
 	}},
-	{name: "fill-task-run-starts", run: runTaskRunStartsFill},
+	{name: "fill-task-run-starts", skip: func(*bootRepairDeps) bool { return true }, run: runTaskRunStartsFill},
 	{name: api.IssueAskRepairLease, periodic: true, run: func(ctx context.Context, _ bootRepairPass, deps *bootRepairDeps) bootRepairOutcome {
 		api.RunIssueAskRepair(ctx, deps.Deps, deps.issueLeases, deps.retry)
 		return bootRepairOutcome{finished: true}
