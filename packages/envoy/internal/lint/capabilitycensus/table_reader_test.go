@@ -30,7 +30,7 @@ func minimalStopsSource(overrides map[string]string, extra string) string {
 	body.WriteString("//go:build ignore\n\npackage api\n\nvar Stops = Census{\n")
 	for index := range reflect.TypeFor[Census]().NumField() {
 		field := reflect.TypeFor[Census]().Field(index).Name
-		if keptElsewhere[field] != "" {
+		if !reflect.ValueOf(lowerTables).Field(index).IsZero() {
 			continue
 		}
 		value, ok := overrides[field]
@@ -82,6 +82,41 @@ func TestTableReaderRefusesMalformedDeclarations(t *testing.T) {
 			name:  "typed variable",
 			files: map[string]string{"capability_census.go": minimalStopsSource(map[string]string{"Held": "held"}, `var held string = ""`)},
 			want:  "gives one name its value, and no type",
+		},
+		{
+			name:  "reserved nil",
+			files: map[string]string{"capability_census.go": minimalStopsSource(map[string]string{"Held": "nil"}, `const nil = "shadow"`)},
+			want:  "reserved",
+		},
+		{
+			name:  "reserved true",
+			files: map[string]string{"capability_census.go": minimalStopsSource(map[string]string{"Held": "true"}, `const true = "shadow"`)},
+			want:  "reserved",
+		},
+		{
+			name:  "reserved false",
+			files: map[string]string{"capability_census.go": minimalStopsSource(map[string]string{"Held": "false"}, `const false = "shadow"`)},
+			want:  "reserved",
+		},
+		{
+			name:  "reserved Drops",
+			files: map[string]string{"capability_census.go": minimalStopsSource(map[string]string{"Held": "Drops"}, `const Drops = "shadow"`)},
+			want:  "reserved",
+		},
+		{
+			name:  "reserved Holds",
+			files: map[string]string{"capability_census.go": minimalStopsSource(map[string]string{"Held": "Holds"}, `const Holds = "shadow"`)},
+			want:  "reserved",
+		},
+		{
+			name:  "bare nil declaration",
+			files: map[string]string{"capability_census.go": minimalStopsSource(map[string]string{"Origins": "held"}, "var held = (nil)")},
+			want:  "bare nil",
+		},
+		{
+			name:  "nondecimal count",
+			files: map[string]string{"capability_census.go": minimalStopsSource(map[string]string{"Sites": `map[string]map[string]SiteStop{"api.f": {"NOT_FOUND": {Count: 011, Reason: "one row"}}}`}, "")},
+			want:  "plain decimal",
 		},
 		{
 			name:  "function call",
@@ -321,6 +356,15 @@ func TestPerPackageUnreadDeletesReportsMissingAndUndeclared(t *testing.T) {
 	t.Parallel()
 	dir := copiedTree(t, filepath.Join(analysistest.TestData(), "forwards"))
 	indexerDir := filepath.Join(dir, "src", filepath.FromSlash(dispatchPath+"/indexer"))
+	factFile := filepath.Join(indexerDir, "deploys.go")
+	factSource, err := os.ReadFile(factFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(factFile, []byte(strings.Replace(string(factSource), "package indexer",
+		"package indexer // want package:`3 shared work faults`", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	wipeFile := filepath.Join(indexerDir, "wipe.go")
 	if err := os.WriteFile(wipeFile, []byte("package indexer\n\nfunc wipeRuntime(table string) string {\n\treturn \"delete from \" + table\n}\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -342,6 +386,19 @@ func TestPerPackageUnreadDeletesReportsMissingAndUndeclared(t *testing.T) {
 		return strings.Contains(line, "indexer.noSuchFunc: Census.UnreadDeletes lists it, and package indexer declares no function of that name")
 	}) {
 		t.Fatalf("undeclared unread-delete entry did not report:\n%s", strings.Join(withUndeclared, "\n"))
+	}
+
+	unreadSource = "//go:build ignore\n\npackage indexer\n\nvar unreadDeletes = map[string]UnreadDelete{\n\t\"indexer.wipeRuntime\": {},\n}\n"
+	if err := os.WriteFile(unreadPath, []byte(unreadSource), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	unqualified := linttest.Reported(t, dir, Analyzer, linttest.Unmatched, dispatchPath+"/indexer")
+	for _, want := range []string{"Census.UnreadDeletes gives no reason", "Census.UnreadDeletes pins no code of its own function"} {
+		if !slices.ContainsFunc(unqualified, func(line string) bool {
+			return strings.Contains(line, "indexer.wipeRuntime:") && strings.Contains(line, want)
+		}) {
+			t.Errorf("unqualified unread-delete entry did not report %q:\n%s", want, strings.Join(unqualified, "\n"))
+		}
 	}
 }
 

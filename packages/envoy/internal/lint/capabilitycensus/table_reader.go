@@ -21,13 +21,7 @@ import (
 
 const tableFiles = "capability_census*.go"
 
-var keptElsewhere = map[string]string{
-	"Undeleted":     "lower_tables.go of package capabilitycensus",
-	"RouteFacts":    "lower_tables.go of package capabilitycensus",
-	"RequestScoped": "lower_tables.go of package capabilitycensus",
-	"RequestStrips": "lower_tables.go of package capabilitycensus",
-	"Packages":      "lower_tables.go of package capabilitycensus",
-}
+const lowerTablePlace = "lower_tables.go of package capabilitycensus"
 
 // Read answers the census as the pass of package api reads it: Stops of the files
 // capability_census*.go of dir, package api's directory, with the tables this package compiles.
@@ -159,6 +153,12 @@ func (r *tableReader) declare(declaration ast.Decl) error {
 			return r.fault(spec, "a declaration of a census table file gives one name its value, and no type")
 		}
 		name := value.Names[0]
+		if slices.Contains([]string{"nil", "true", "false", "Drops", "Holds"}, name.Name) {
+			return r.fault(name, "%s is reserved by the census table reader", name.Name)
+		}
+		if bare, _ := ast.Unparen(value.Values[0]).(*ast.Ident); bare != nil && bare.Name == "nil" {
+			return r.fault(value, "a declaration cannot hold bare nil: set the Census field to nil directly")
+		}
 		if r.declared[name.Name] != nil {
 			return r.fault(name, "%s is declared twice", name.Name)
 		}
@@ -216,8 +216,14 @@ func (r *tableReader) decode(expr ast.Expr, into reflect.Value, elided bool) err
 		}
 		if x.Kind == token.INT && into.Type() == reflect.TypeFor[int]() {
 			number, err := strconv.Atoi(x.Value)
+			if err != nil {
+				return err
+			}
+			if strconv.Itoa(number) != x.Value {
+				return r.fault(x, "an integer in a census table is plain decimal")
+			}
 			into.SetInt(int64(number))
-			return err
+			return nil
 		}
 	case *ast.UnaryExpr:
 		if x.Op == token.SUB && into.Type() == reflect.TypeFor[int]() {
@@ -268,8 +274,8 @@ func (r *tableReader) fields(literal *ast.CompositeLit, into reflect.Value, want
 			return r.fault(name, "a %s sets %s twice", want, name.Name)
 		}
 		set[name.Name] = true
-		if where := keptElsewhere[name.Name]; where != "" && into.Type() == reflect.TypeFor[Census]() {
-			return r.fault(name, "Census.%s is kept in %s, where the passes that read it find it", name.Name, where)
+		if into.Type() == reflect.TypeFor[Census]() && !reflect.ValueOf(lowerTables).FieldByName(name.Name).IsZero() {
+			return r.fault(name, "Census.%s is kept in %s, where the passes that read it find it", name.Name, lowerTablePlace)
 		}
 		if err := r.decode(pair.Value, into.FieldByName(name.Name), false); err != nil {
 			return err
@@ -279,7 +285,7 @@ func (r *tableReader) fields(literal *ast.CompositeLit, into reflect.Value, want
 		return nil
 	}
 	for index := range into.NumField() {
-		if name := into.Type().Field(index).Name; !set[name] && keptElsewhere[name] == "" {
+		if name := into.Type().Field(index).Name; !set[name] && reflect.ValueOf(lowerTables).Field(index).IsZero() {
 			return r.fault(literal, "Stops leaves out Census.%s: set it, to nil where it holds nothing", name)
 		}
 	}

@@ -318,6 +318,14 @@ func unreadDeleteFaults(pass *analysis.Pass, table Census, name func(string) str
 				checkStop, function, pass.Pkg.Name())
 			continue
 		}
+		if unread[function].Reason == "" {
+			report.Reportf(pass, declared.Pos(), "%s: %s: Census.UnreadDeletes gives no reason: say why no table it can name is one Stops limits the deletes of",
+				checkStop, function)
+		}
+		if unread[function].Code[function] == "" {
+			report.Reportf(pass, declared.Pos(), "%s: %s: Census.UnreadDeletes pins no code of its own function: pin its hash beside the reason",
+				checkStop, function)
+		}
 		if !found[function] {
 			report.Reportf(pass, declared.Pos(), "%s: %s: Census.UnreadDeletes lists it, and it deletes no table it names at run time: take the entry off",
 				checkStop, function)

@@ -39,12 +39,14 @@
 // files. Every other package of the program is read from its summary (package program), which
 // keeps what the census reads of each function of the module (program.CensusSite) and the codes
 // apicode declares; the route table is package routes'. The package's plain pass reports nothing
-// beyond table read faults and exports cmd/dispatch's seven served tables as an analysis fact.
+// beyond table read faults and exports cmd/dispatch's served tables as an analysis fact.
 //
 // Stops, declared in internal/dispatch/api's ignored capability_census*.go files, is the census of
 // where the rule stops, each entry with its reason; an entry that names a function the program
 // does not hold, or a route the census does not cover, is reported at the package clause of the
-// package it names, so a rename cannot leave one behind. Each entry holds
+// package it names, so a rename cannot leave one behind. go vet does not key its cache on those
+// files, so after an edit of a table alone it can repeat an old pass: use a fresh GOCACHE, or
+// //packages/envoy:code_rules_vet. Each entry holds
 // only what its reason was written for: a site stop the refusals of its code its function makes,
 // by their count, and a walk or a route stop the lines Census.Held pins for it, the refusals in and
 // beneath the function it names and that function's callers among them. A stop whose holdings

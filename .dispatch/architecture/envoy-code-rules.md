@@ -12,6 +12,5 @@ Consumers resolve references lazily and count each logical occurrence against th
 SQL dependency pins retain known statement sources; an opaque value is a named leaf whose read-only construction a `BuiltReads` reason must justify.
 Collection storage, aliases, receivers and initializer effects are outside that proof.
 Tables without leaf lists do not report opaque values.
-Route-local capability census tables and held pins live in `//go:build ignore` Go files under `packages/envoy/internal/dispatch/api` (`capability_census*.go`) so editing route pins does not invalidate the compiled analyzer or lower packages.
-Each package with runtime-named delete exceptions (`refs`, `legionbench`) keeps its `unreadDeletes` table beside those functions in its own ignored `capability_census_unread_deletes.go` file.
-Limits read by every lower-package pass (`Undeleted`, `RequestScoped`, `RequestStrips`, `Packages`, `RouteFacts`) stay compiled into `capabilitycensus`, and the API library pass exports the seven tables `cmd/dispatch` needs as an analysis fact.
+The census's tables are Go files that no build compiles, each in the package whose functions it names, because a change to the compiled analyzer rebuilds every Go package.
+A limit that every package's pass checks is compiled in, because a lower package sees neither package `api`'s files nor its facts.

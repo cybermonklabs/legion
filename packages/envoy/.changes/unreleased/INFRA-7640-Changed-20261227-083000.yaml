@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  Move capability-census route tables and held pins out of the compiled analyzer into ignored Go
-  table files under `internal/dispatch/api` (`capability_census*.go`), move per-package
-  `unreadDeletes` tables into `refs` and `legionbench`, keep cross-package limits compiled in
-  `RouteFacts`, and have `CAPABILITY_CENSUS_HELD_OUT` write a complete `capability_census_held.go`.
-time: 2026-12-27T08:30:00Z
-custom:
-    Issue: INFRA-7640

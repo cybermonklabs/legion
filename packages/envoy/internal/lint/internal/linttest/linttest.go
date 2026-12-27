@@ -132,7 +132,7 @@ func Reported(t *testing.T, dir string, a *analysis.Analyzer, keep Filter, patte
 		}
 	}
 	for complaint, count := range unexpected {
-		if count > 0 && !strings.Contains(complaint, ": unexpected fact: ") {
+		if count > 0 && !(strings.Contains(complaint, ": unexpected fact: ") && strings.Contains(complaint, "served census tables of ")) {
 			t.Errorf("analysistest: %s", complaint)
 		}
 	}
