@@ -206,9 +206,6 @@ func markReadCheckPassed(ctx context.Context) {
 	}
 }
 
-// replayedRefusal writes the read check's answer to a keyed repeat. The missing-row refusal carries
-// a replay's headers, so it reads as the stored answer of a missing id; a fault of the check, which
-// replays nothing, does not.
 type replayedRefusal struct {
 	http.ResponseWriter
 	hidden bool

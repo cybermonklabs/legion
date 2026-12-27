@@ -50,8 +50,6 @@ func NewSpecForm(specRoots string, origins text.Origins, documents docs.API) (Sp
 	return form, nil
 }
 
-// onSnapshot judges as f does and takes none of the locks an approval takes, which the capability
-// check's read-only transaction cannot.
 func (f SpecForm) onSnapshot() SpecForm {
 	f.snapshot = true
 	return f
