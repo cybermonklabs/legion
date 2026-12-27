@@ -179,13 +179,23 @@ beforeAll(async () => {
   prebuiltTree = key;
 }, 4_913_000);
 
+const TARGET_TERM_AFTER_END_MS = 5_000;
+const SHELL_CLEANUP_MS = 1_000;
+const FAILURE_PRINT_MS = 500;
+
+function shellTimeLeft(): number {
+  const end = Number(process.env.LEGION_DEADLINE_END || Number.NaN) * 1_000;
+  if (Number.isNaN(end)) return timeLeft();
+  return end + TARGET_TERM_AFTER_END_MS - SHELL_CLEANUP_MS - FAILURE_PRINT_MS - Date.now();
+}
+
 function runShell(
   work: string,
   args: string[],
   {
     input,
     env = {},
-    timeout = 900_000,
+    timeout = Number.POSITIVE_INFINITY,
   }: { input?: string; env?: Record<string, string>; timeout?: number } = {}
 ) {
   expect(missing).toEqual([]);
@@ -218,7 +228,12 @@ exit "$status"
 `,
     { mode: 0o755 }
   );
-  const result = Bun.spawnSync(["bash", ...args], {
+  const command = args.map((arg) => (path.isAbsolute(arg) ? path.basename(arg) : arg)).join(" ");
+  const bound = Math.floor(Math.min(timeout, shellTimeLeft()));
+  if (bound <= 0) throw new Error(`${command} was not started: the target has no time left for it`);
+  const started = performance.now();
+  const shell = ["timeout", `--kill-after=${SHELL_CLEANUP_MS / 1_000}`, `${bound / 1_000}`, "bash"];
+  const result = Bun.spawnSync([...shell, ...args], {
     cwd: root,
     stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
     env: {
@@ -239,9 +254,12 @@ exit "$status"
       RT_STORE: undefined,
       ...env,
     },
-    timeout,
   });
-  const output = `${result.stdout}${result.stderr}${
+  const stopped =
+    result.exitCode !== 0 && performance.now() - started >= bound
+      ? `${command} was stopped: it still ran after ${bound / 1_000} s\n`
+      : "";
+  const output = `${stopped}${result.stdout}${result.stderr}${
     result.exitCode === 0 ? "" : readFileSync(errors, "utf8")
   }`;
   expect({
