@@ -31,9 +31,9 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, nil
 		}
 		// A child whose managing parent cancelled its close opens no work, so it takes no row of
-		// its own. What the cancellation means for the parent's close is Dispatch's judgment.
+		// its own. Its parent still gets the decision the cancellation makes due.
 		if cancelled {
-			return intake.Result{}, nil
+			return intake.Result{}, e.wakeParentOfCancelledChild(ctx, tx, fact.Parent, fact.Key)
 		}
 		return e.recordChildUnderLiveTree(ctx, tx, fact)
 	}
@@ -72,7 +72,10 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		}
 	}
 	if cancelled && !issue.Outdates(record.EventSeq, fact.CancelledCloseSeq) {
-		return intake.Result{}, e.leaveCancelledChild(ctx, tx, *issue, fact)
+		if err := e.leaveCancelledChild(ctx, tx, *issue, fact); err != nil {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, e.wakeParentOfCancelledChild(ctx, tx, fact.Parent, fact.Key)
 	}
 	if fact.LinksKnown {
 		moved, err := e.takeLinks(ctx, tx, *issue, fact.Links)
@@ -193,6 +196,35 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return intake.Result{}, e.ReenterChild(ctx, tx, *issue, fact)
 	}
 	return intake.Result{}, nil
+}
+
+// wakeParentOfCancelledChild gives the parent of a cancelled child the decision the cancellation
+// makes due, at the cancellation rather than at the next admission pass. The close judgment stays
+// Dispatch's: what the daemon owes the parent is a fresh look at the wait the cancelled child has
+// just ended, which is the return from awaiting_children, and the close request that return
+// enqueues where it lands at done. #13824 asked a close read of the parent here; that reader went
+// with the daemon's own close wait, and this return is what the tree has in its place.
+//
+// The parent keeps waiting while the Dispatch mirror still shows another child of it open, so a
+// cancellation of one child of several moves nothing.
+func (e *Engine) wakeParentOfCancelledChild(ctx context.Context, tx pgx.Tx, parentKey, child string) error {
+	parent, err := e.store.Issue(ctx, tx, parentKey)
+	if err != nil || parent == nil || !parent.WaitsOnChildren() || !record.InWorkflow(*parent) {
+		return err
+	}
+	children, err := e.store.DispatchChildren(ctx, tx, []string{parentKey})
+	if err != nil {
+		return err
+	}
+	for _, row := range children[parentKey] {
+		if row.Key == child || row.Status == record.DoneStatus {
+			continue
+		}
+		return nil
+	}
+	e.logOnCommit(ctx, "workflow: a cancelled child ends its parent's wait", "issue", parentKey, "child", child,
+		"tree", parent.Tree, "phase", parent.Phase)
+	return e.ReturnFromChildren(ctx, tx, *parent)
 }
 
 func (e *Engine) recordManualRootClose(ctx context.Context, tx pgx.Tx, issue, person string) error {
