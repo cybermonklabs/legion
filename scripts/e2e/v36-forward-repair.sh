@@ -1245,6 +1245,20 @@ hold_story() {
     | if length == 0 then "kept" else join(", ") end end'
 }
 
+precheck_report() {
+  local parsed
+  parsed=$(jq -c 'if type == "object" and (.status | type) == "string" then {status, findings: ((.findings // []) | length)} else null end' <<<"$1" 2>/dev/null || true)
+  printf '%s\n' "${parsed:-null}"
+}
+
+judge_precheck() {
+  case $1:$(jq -r 'if . == null then "unparsed" elif .status == "refused" and .findings > 0 then "refused" elif .status != "refused" then "clean" else "unparsed" end' <<<"$2") in
+    2:refused) printf 'refuse\n' ;;
+    0:clean) printf 'convert\n' ;;
+    *) printf 'undecided\n' ;;
+  esac
+}
+
 has_precheck() {
   local help status=0
   help=$(clean_env "$case_dir" "$1/legion" store --help 2>&1) || status=$?
@@ -1287,11 +1301,12 @@ infer_expectation() {
   printf '%s\n' "$(dsn_of "$copy_db")" >"$file"
   out=$(clean_env "$case_dir" "$bin/legion" store precheck --postgres-dsn-file "$file" --project "$project" 2>"$file.stderr") || status=$?
   rm -f "$file"
-  parsed=$(jq -c 'if type == "object" and (.status | type) == "string" then {status, findings: ((.findings // []) | length)} else null end' <<<"$out" 2>/dev/null || true)
-  parsed=${parsed:-null}
-  case $status:$(jq -r 'if . == null then "unparsed" elif .status == "refused" and .findings > 0 then "refused" elif .status != "refused" then "clean" else "unparsed" end' <<<"$parsed") in
-    2:refused) expects=refuse how="legion store precheck --project $project on a copy of this store exited 2 with a refused status and $(jq .findings <<<"$parsed") finding(s), so the same binary's boot must refuse it" ;;
-    0:clean) expects=convert how="legion store precheck --project $project on a copy of this store exited 0 with status $(jq -r .status <<<"$parsed"): the binary finds the store safe to upgrade, so its boot must keep every deliberate stop" ;;
+  parsed=$(precheck_report "$out")
+  case $(judge_precheck "$status" "$parsed") in
+    refuse)
+      expects=refuse how="legion store precheck --project $project on a copy of this store exited 2 with a refused status and $(jq .findings <<<"$parsed") finding(s), so the same binary's boot must refuse it" ;;
+    convert)
+      expects=convert how="legion store precheck --project $project on a copy of this store exited 0 with status $(jq -r .status <<<"$parsed"): the binary finds the store safe to upgrade, so its boot must keep every deliberate stop" ;;
     *) how="legion store precheck --project $project on a copy of this store exited $status, and its output $(if [ "$parsed" = null ]; then echo 'does not parse as a precheck report'; else echo "reads $parsed"; fi), which decides no expectation (a usage error also exits 2)" ;;
   esac
   rm -f "$file.stderr"
