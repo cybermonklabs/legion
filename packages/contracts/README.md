@@ -324,12 +324,14 @@ Once the attempt is complete and whole, its members include copied jobs from a p
 A run of no recorded attempt is excluded only where its recorded start, a queued run's included, or its end where it has none, is before the newest attempt's start; any other is unresolved, and holds the settlement while it is queued or running.
 So a copied run of a rerun whose facts have not arrived, which keeps its first start, is named as replaced until they do; its result stays listed under the earlier run.
 A first attempt settles only once GitHub's own run count for its completed suite says that the record holds every member; a completed suite with no recorded count holds the settlement, and a supplied count of zero is complete where the record holds no run of it.
+A workflow run that has started and has no job yet holds the settlement until its end is recorded.
 Where the recorded facts of a suite show only attempt 1, neither of two runs of one name in it replaces the other.
 Across workflow runs of one file and trigger event, a whole group of one check name replaces another only when every replacing start is strictly later than every replaced start and the replacing group has no skipped or neutral member.
 Missing, equal, or overlapping starts do not establish that replacement, and a queued run has no start for it, whatever time it carries; workflow run ids never establish execution order.
 Missing attempt or workflow-source facts leave ambiguous runs unresolved until later observations supply them.
 For other Apps, the newest run per check name and App is current.
-The listener asks for no GitHub read because workflow or attempt metadata is missing; Dispatch's own read of a commit lists the workflow runs of a suite whose facts the record lacks.
+Such a run that the record holds under two names replaces no run and is replaced by none; where its copies have one time and different results, it is unresolved.
+Missing workflow facts alone ask for no GitHub read; Dispatch's own read of a commit lists the workflow runs of a suite whose facts the record lacks.
 A record that an earlier listener wrote can lack part of its run census.
 One that an earlier build's full listing marked complete, while it held a run or a newer result outside its run list, counts as one of these.
 Such a settlement lists each surviving run of every App as `unresolved`, one that the rules above would replace among them, with its observed status and conclusion, so `run_counts` counts no current run and `failing_checks` is empty.

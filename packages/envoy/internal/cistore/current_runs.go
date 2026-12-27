@@ -77,10 +77,12 @@ func projectedOf(st State, all []Check) runView {
 	suites := reportingSuites(st, all)
 	selected := make([]projectedRun, 0, len(all))
 	newest := map[[2]string]int{}
+	renamed := renamedRuns(st)
 	var superseded []checkRunID
 	for _, run := range all {
-		if run.AppID == "" {
-			selected = append(selected, projectedRun{Check: run})
+		conflicting, named := renamed[run.CheckRunID]
+		if run.AppID == "" || named {
+			selected = append(selected, projectedRun{Check: run, unresolved: conflicting})
 			continue
 		}
 		if run.AppID != contracts.GithubActionsAppID {
@@ -117,6 +119,54 @@ func projectedOf(st State, all []Check) runView {
 	return runView{runs: kept, superseded: superseded}
 }
 
+func renamedRuns(st State) map[checkRunID]bool {
+	names := map[checkRunID]string{}
+	renamed := map[checkRunID]bool{}
+	for run := range st.copies() {
+		if first, held := names[run.CheckRunID]; !held {
+			names[run.CheckRunID] = run.Name
+		} else if first != run.Name {
+			renamed[run.CheckRunID] = false
+		}
+	}
+	if len(renamed) == 0 {
+		return nil
+	}
+	copies := map[checkRunID][]Check{}
+	for run := range st.copies() {
+		if _, named := renamed[run.CheckRunID]; named {
+			copies[run.CheckRunID] = append(copies[run.CheckRunID], run)
+		}
+	}
+	for id, held := range copies {
+		newest := slices.MaxFunc(held, copyOrder)
+		renamed[id] = slices.ContainsFunc(held, func(run Check) bool {
+			return run.Conclusion != newest.Conclusion && progressOrder(run, newest) == 0
+		})
+	}
+	return renamed
+}
+
+func (s State) copies() iter.Seq[Check] {
+	return func(yield func(Check) bool) {
+		each := func(run Check) bool {
+			return run.CheckRunID == 0 || run.AppID == contracts.GithubActionsAppID || yield(run)
+		}
+		for run := range s.eachRun() {
+			if !each(run) {
+				return
+			}
+		}
+		for name := range s.names() {
+			for _, run := range rowRuns(s, name) {
+				if !each(run) {
+					return
+				}
+			}
+		}
+	}
+}
+
 func storedRuns(st State) []Check {
 	loose := looseRuns(st)
 	if len(loose) == 0 {
@@ -131,15 +181,25 @@ func storedRuns(st State) []Check {
 }
 
 func looseRuns(st State) []Check {
-	var loose []Check
+	var rows []Check
 	for name := range st.names() {
 		for _, run := range rowRuns(st, name) {
 			held, listed := st.listed(run.CheckRunID)
-			if listed && !newerResult(run, held) || slices.ContainsFunc(loose, func(kept Check) bool { return kept.CheckRunID == run.CheckRunID }) {
+			if listed && !newerResult(run, held) {
 				continue
 			}
 			run.MergeWindow, run.MergeBot = held.MergeWindow, held.MergeBot
-			loose = append(loose, run.placedBy(held))
+			rows = append(rows, run.placedBy(held))
+		}
+	}
+	slices.SortStableFunc(rows, func(a, b Check) int { return cmp.Compare(a.Name, b.Name) })
+	var loose []Check
+	for _, run := range rows {
+		i := slices.IndexFunc(loose, func(kept Check) bool { return kept.CheckRunID == run.CheckRunID })
+		if i < 0 {
+			loose = append(loose, run)
+		} else if newerResult(run, loose[i]) {
+			loose[i] = run
 		}
 	}
 	return loose
@@ -147,7 +207,7 @@ func looseRuns(st State) []Check {
 
 func (s State) listed(id checkRunID) (held Check, found bool) {
 	for run := range s.eachRun() {
-		if run.CheckRunID == id && (!found || checkOrder(run, held) > 0) {
+		if run.CheckRunID == id && (!found || copyOrder(run, held) > 0) {
 			held, found = run, true
 		}
 	}
@@ -155,7 +215,7 @@ func (s State) listed(id checkRunID) (held Check, found bool) {
 }
 
 func newerResult(run, held Check) bool {
-	return (run.Status != held.Status || run.Conclusion != held.Conclusion || held.Name != "" && run.Name != held.Name) &&
+	return (run.Status != held.Status || run.Conclusion != held.Conclusion || run.Name != held.Name) &&
 		observationMayReplace(run.ObservedAt, held.ObservedAt, run.Status, held.Status) &&
 		!observationMayReplace(held.ObservedAt, run.ObservedAt, held.Status, run.Status)
 }
@@ -231,7 +291,23 @@ func distinctRuns(st State) []Check {
 }
 
 func checkOrderByID(a, b Check) int {
-	return cmp.Or(cmp.Compare(a.CheckRunID, b.CheckRunID), checkOrder(b, a))
+	if byID := cmp.Compare(a.CheckRunID, b.CheckRunID); byID != 0 {
+		return byID
+	}
+	return copyOrder(b, a)
+}
+
+func copyOrder(a, b Check) int {
+	return cmp.Or(progressOrder(a, b), boolOrder(failedCheck(a), failedCheck(b)), checkOrder(a, b))
+}
+
+func progressOrder(a, b Check) int {
+	return cmp.Or(observedOrder(a.ObservedAt, b.ObservedAt), cmp.Compare(CheckRunProgressRank(a.Status), CheckRunProgressRank(b.Status)))
+}
+
+func failedCheck(run Check) bool {
+	category := classify(run)
+	return category == catFailed || category == catCancelled
 }
 
 func reportingSuites(st State, all []Check) map[string]actionsSuite {

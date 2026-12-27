@@ -667,15 +667,20 @@ func TestTheVerdictAppsRunsNeedNoSuite(t *testing.T) {
 		name    string
 		verdict string
 		settles bool
+		started []string
 		seed    int
 	}{
-		{"GitHub Actions as the verdict App", contracts.GithubActionsAppID, true, 40},
-		{"Legion's own verdict App", "77", false, 41},
+		{"GitHub Actions as the verdict App", contracts.GithubActionsAppID, true, nil, 40},
+		{"GitHub Actions as the verdict App, beside its workflows' starts", contracts.GithubActionsAppID, true, []string{"40001", "40002"}, 42},
+		{"Legion's own verdict App", "77", false, nil, 41},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := clocktest.New(time.Date(2026, 11, 19, 17, 0, 0, 0, time.UTC))
 			r := &missedRig{heldRig: newHeldRig(t, WithClock(fake), WithVerify(false), WithVerdictApp(tc.verdict)), fake: fake}
 			h := missedHead(tc.seed)
+			for _, suite := range tc.started {
+				r.attempt(h, suite, 1, "2026-11-19T15:39:00Z")
+			}
 			r.record(actionsRun(h, "ci-ok", uint64(4000+tc.seed), "40001", "2026-11-19T15:40:00Z", "2026-11-19T15:45:00Z"))
 			got := r.settle(h)
 			switch {

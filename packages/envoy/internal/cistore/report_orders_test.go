@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -129,7 +131,7 @@ func orderStarts() []orderStart {
 		return run
 	}
 	return []orderStart{
-		{"run 101 passed", "test", longestReportOrder, false, runs(first(reportedApp, "", ended), second(102, "cancelled", "2026-11-19T15:30:00Z"))},
+		{"run 101 passed", "test", longestReportOrder - 1, false, runs(first(reportedApp, "", ended), second(102, "cancelled", "2026-11-19T15:30:00Z"))},
 		{"run 101 still runs", "test", longestReportOrder - 1, true, runs(first(reportedApp, "", ""), second(102, "cancelled", "2026-11-19T15:30:00Z"))},
 		{"Actions run 101 below a skipped run", "test", longestReportOrder - 1, true, runs(passed, second(102, "skipped", "2026-11-19T15:30:00Z"))},
 		{"Actions run 101 alone, cancelled while it was queued", "test", longestReportOrder - 1, true, runs(cancelledWhileQueued)},
@@ -519,6 +521,63 @@ func (p orderPublishers) Publish(env contracts.Envelope) error {
 		return orderPublisher{o: order}.Publish(env)
 	}
 	return nil
+}
+
+func TestNoOrderOfARenameHidesAFailure(t *testing.T) {
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	const erase, reads = 5, 8
+	failed, other := appRunAt(h, "test", 101, reportedApp, "failure", "15:10"), appRunAt(h, "test", 103, "271000", "success", "15:25")
+	orders := 0
+	for _, times := range [][3]string{{"15:20", "15:20", "15:20"}, {"15:20", "15:30", "15:30"}, {"15:20", "15:20", "15:30"}, {"15:20", "15:30", "15:40"}} {
+		for _, results := range [][3]string{{"success", "success", "success"}, {"failure", "success", "success"}, {"success", "failure", "success"}, {"success", "success", "failure"}} {
+			steps := []contracts.CIObservation{failed, other}
+			for i, name := range []string{"test", "lint", "vet"} {
+				steps = append(steps, appRunAt(h, name, 102, reportedApp, results[i], times[i]))
+			}
+			var walk func(taken []int)
+			walk = func(taken []int) {
+				st := State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, Checks: map[string]Check{}, RunsWhole: true}
+				s, last := &Store{clock: clock.Real()}, 0
+				for _, step := range taken {
+					if step == erase {
+						st.Runs, st.RunsWhole = nil, false
+						continue
+					}
+					s.applyCheckRun(&st, steps[step])
+					if step > 1 {
+						last = max(last, step)
+					}
+				}
+				if last > 0 {
+					orders++
+					s.wholeListing(HeadListing{Runs: []contracts.CIObservation{failed, other, steps[last]}})(&st)
+					sum := SummaryOf(st)
+					for range reads {
+						if again := SummaryOf(st); !reflect.DeepEqual(again, sum) {
+							t.Fatalf("times %v, results %v, steps %v: one read reports %+v and the next %+v", times, results, taken, sum, again)
+						}
+					}
+					runs, incomplete := listedRuns(sum), saysIncomplete(sum)
+					if last > 2 && runs[101].Conclusion != "failure" || !incomplete && runs[102].Conclusion != steps[last].Conclusion {
+						t.Fatalf("times %v, results %v, steps %v: the report lists %+v with %v replaced, incomplete %t; want failed run 101, and run 102 as %q or the report incomplete", times, results, taken, sum.CheckRunDetails, sum.SupersededRunIDs, incomplete, steps[last].Conclusion)
+					}
+					if incomplete && times[0] < times[1] && times[1] < times[2] {
+						t.Fatalf("times %v, results %v, steps %v: the report is incomplete, though the times order every name of run 102", times, results, taken)
+					}
+				}
+				if len(taken) == 4 {
+					return
+				}
+				for step := range erase + 1 {
+					if !slices.Contains(taken, step) {
+						walk(append(slices.Clone(taken), step))
+					}
+				}
+			}
+			walk(nil)
+		}
+	}
+	t.Logf("%d orders", orders)
 }
 
 func TestEveryOrderOfStepsReportsEachStoredRunAndSettles(t *testing.T) {

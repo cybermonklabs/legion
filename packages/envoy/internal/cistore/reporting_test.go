@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -1534,6 +1535,35 @@ func TestASourceThatArrivesLateNamesTheRunItShowsReplaced(t *testing.T) {
 	}
 }
 
+func TestALateRunOfTheMergeAppsThatWasReplacedIsNoNewsWithoutItsMark(t *testing.T) {
+	const own = "5341305"
+	for _, name := range []string{"merge-window", "merge-bot"} {
+		t.Run(name, func(t *testing.T) {
+			r, h := newMissedRig(t, WithMergeWindowApp(own), WithMergeBotApp(own)), missedHead(97)
+			of := func(id uint64, ended string) contracts.CIObservation {
+				run := appRun(h, name, id, "success")
+				run.AppID, run.CompletedAt, run.ObservedAt = own, ended, ended
+				return run
+			}
+			r.store.mergeWindowApp, r.store.mergeBotApp = "", ""
+			listed := []contracts.CIObservation{passedAppRun(h), of(301, "2026-11-19T15:40:00Z")}
+			for _, late := range [][]contracts.CIObservation{nil, {of(300, "2026-11-19T15:35:00Z")}} {
+				if _, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, HeadListing{Runs: append(listed, late...)}); err != nil {
+					t.Fatal(err)
+				}
+				awaitRowAtStored(t, r.store, h)
+				if got := r.settle(h); got != 1 {
+					t.Fatalf("after a listing with %d older runs the head published %d settlements in all, want 1", len(late), got)
+				}
+			}
+			st := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+			if runs := st.Runs[name]; len(runs) != 1 || runs[0].CheckRunID != 300 || runs[0].MergeWindow || runs[0].MergeBot || !slices.Equal(SummaryOf(st).SupersededRunIDs, []uint64{300}) {
+				t.Fatalf("the record holds %+v below run 301, want replaced run 300 without a mark, or this case tests nothing", runs)
+			}
+		})
+	}
+}
+
 func TestALateRunThatWasReplacedIsNamedInOneMoreSettlement(t *testing.T) {
 	r, h := newMissedRig(t), missedHead(98)
 	recordWorkflowDelivery(t, r, h, "501", "ci", 701, 1)
@@ -2027,6 +2057,35 @@ func TestARenamedRunCountsUnderItsNewestNameAlone(t *testing.T) {
 		}
 	})
 
+	t.Run("a rename that keeps the completion time brings the old name's failure back", func(t *testing.T) {
+		r := newMissedRig(t)
+		r.record(of("test", 101, "failure", "15:10"), of("test", 102, "success", "15:20"))
+		if got := r.settle(h); got != 1 || !slices.Equal(r.settled().SupersededRunIDs, []uint64{101}) {
+			t.Fatalf("the head published %d settlements, the last with %v replaced; want one that names run 101", got, r.settled().SupersededRunIDs)
+		}
+		r.record(of("lint", 102, "success", "15:20"))
+		if got := r.settle(h); got != 2 || listedRuns(r.settled())[101].Conclusion != "failure" || !reflect.DeepEqual(r.settled().RunCounts, &RunCounts{Passed: 1, Failed: 1}) {
+			t.Fatalf("after run 102 became lint the head published %d settlements, the last with %+v and runs %+v; want a second that lists failed run 101", got, r.settled().RunCounts, r.settled().CheckRunDetails)
+		}
+		r.record(of("lint", 104, "success", "15:50"))
+		if got := r.settle(h); got != 3 || len(listedRuns(r.settled())) != 3 || r.settled().SupersededRunIDs != nil {
+			t.Fatalf("after run 104 of lint the head published %d settlements, the last with runs %+v and %v replaced; want a third that lists all three", got, r.settled().CheckRunDetails, r.settled().SupersededRunIDs)
+		}
+	})
+
+	for _, app := range []string{"271000", ""} {
+		t.Run(fmt.Sprintf("a rename by App %q that keeps the completion time does not hide its new failure", app), func(t *testing.T) {
+			r := newMissedRig(t)
+			passed, failed := of("test", 102, "success", "15:20"), of("lint", 102, "failure", "15:20")
+			passed.AppID, failed.AppID = app, app
+			r.record(passed, otherApp)
+			r.record(failed)
+			if got := r.settle(h); got != 1 || !saysIncomplete(r.settled()) || listedRuns(r.settled())[102].Conclusion != "failure" {
+				t.Fatalf("the head published %d settlements, the last with %+v and runs %+v; want one that says it is incomplete and shows run 102's failure", got, r.settled().RunCounts, r.settled().CheckRunDetails)
+			}
+		})
+	}
+
 	t.Run("an unchanged result under its new name leaves the old name's failure", func(t *testing.T) {
 		r := newMissedRig(t)
 		other, failed := of("lint", 103, "success", "15:31"), of("test", 101, "failure", "15:10")
@@ -2092,6 +2151,113 @@ func TestARenamedRunCountsUnderItsNewestNameAlone(t *testing.T) {
 		for range 32 {
 			if sum := SummaryOf(st); saysIncomplete(sum) || listedRuns(sum)[102].Conclusion != "success" {
 				t.Fatalf("run 102 is listed as %+v, incomplete %t; want its newest result, as vet", listedRuns(sum)[102], saysIncomplete(sum))
+			}
+		}
+	})
+}
+
+func appRunAt(h head, name string, id uint64, app, conclusion, at string) contracts.CIObservation {
+	run := appRun(h, name, id, conclusion)
+	run.AppID, run.ObservedAt, run.CompletedAt = app, "2026-11-19T"+at+":00Z", "2026-11-19T"+at+":00Z"
+	return run
+}
+
+func TestAnErasedRecordOfARenameGivesOneAnswer(t *testing.T) {
+	const app, foreign = "57789", "271000"
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	s := &Store{clock: clock.Real()}
+	erased := func(runs ...contracts.CIObservation) (before, after State) {
+		st := State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, Checks: map[string]Check{}, RunsWhole: true}
+		for _, run := range runs {
+			s.applyCheckRun(&st, run)
+		}
+		before = st
+		st.Runs, st.RunsWhole = nil, false
+		return before, st
+	}
+
+	t.Run("the old name of a passed run stays out of the run list that Dispatch reads by name", func(t *testing.T) {
+		renamed, other := appRunAt(h, "test", 102, app, "success", "15:30"), appRunAt(h, "lint", 103, foreign, "success", "15:31")
+		_, st := erased(appRunAt(h, "lint", 102, app, "success", "15:20"), renamed, other)
+		s.wholeListing(HeadListing{Runs: []contracts.CIObservation{appRunAt(h, "lint", 101, app, "failure", "15:10"), renamed, other}})(&st)
+		if runs := st.Runs["lint"]; len(runs) != 1 || runs[0].CheckRunID != 101 {
+			t.Fatalf("lint holds %+v below run 103, want failed run 101 alone", runs)
+		}
+	})
+
+	t.Run("an old name that only an App row holds still spares a failure", func(t *testing.T) {
+		other := appRunAt(h, "lint", 103, foreign, "success", "15:31")
+		_, st := erased(appRunAt(h, "lint", 102, app, "success", "15:20"), appRunAt(h, "test", 102, app, "success", "15:20"), other)
+		s.wholeListing(HeadListing{Runs: []contracts.CIObservation{appRunAt(h, "test", 101, app, "failure", "15:10"), other}})(&st)
+		if sum := SummaryOf(st); listedRuns(sum)[101].Conclusion != "failure" {
+			t.Fatalf("the report lists %+v with %v replaced; want failed run 101 of test, since run 102 is on record as test and as lint", sum.CheckRunDetails, sum.SupersededRunIDs)
+		}
+	})
+
+	t.Run("a failure under an old name that ties with a pass is unresolved, and Dispatch reads one result", func(t *testing.T) {
+		renamed, other := appRunAt(h, "test", 102, app, "success", "15:20"), appRunAt(h, "lint", 103, foreign, "success", "15:31")
+		_, st := erased(appRunAt(h, "lint", 102, app, "failure", "15:20"), renamed, other)
+		s.wholeListing(HeadListing{Runs: []contracts.CIObservation{renamed, other, appRunAt(h, "test", 104, foreign, "success", "15:32")}})(&st)
+		if sum := SummaryOf(st); listedRuns(sum)[102].Disposition != dispositionUnresolved || len(st.Runs["lint"]) != 0 {
+			t.Fatalf("run 102 is listed as %+v and lint holds %+v below run 103; want 102 unresolved and stored as test alone", listedRuns(sum)[102], st.Runs["lint"])
+		}
+	})
+
+	t.Run("a whole listing completes a record that holds such a tie", func(t *testing.T) {
+		last, other := appRunAt(h, "test", 101, app, "skipped", "15:10"), appRunAt(h, "test", 102, foreign, "skipped", "15:20")
+		before, _ := erased(appRunAt(h, "test", 101, app, "failure", "15:10"), other, appRunAt(h, "lint", 101, app, "success", "15:10"), last)
+		for range 2 {
+			s.wholeListing(HeadListing{Runs: []contracts.CIObservation{last, other}})(&before)
+		}
+		if !before.holdsEveryRun() {
+			t.Fatalf("after two whole listings the report lists %+v and still lacks a run", SummaryOf(before).CheckRunDetails)
+		}
+	})
+
+	t.Run("the newest of two rows is listed, under its own name", func(t *testing.T) {
+		for _, result := range []string{"failure", "success"} {
+			_, st := erased(appRunAt(h, "lint", 102, app, "success", "15:20"), appRunAt(h, "test", 102, app, result, "15:30"), appRunAt(h, "lint", 103, foreign, "success", "15:31"), appRunAt(h, "test", 104, foreign, "success", "15:32"))
+			if run := listedRuns(SummaryOf(st))[102]; run.Name != "test" || run.Conclusion != result {
+				t.Fatalf("run 102 is listed as %+v, want its newer %s, as test", run, result)
+			}
+		}
+	})
+
+	t.Run("a newer name that only an App row holds is listed", func(t *testing.T) {
+		_, st := erased(appRunAt(h, "test", 102, app, "success", "15:20"), appRunAt(h, "lint", 102, app, "success", "15:30"), appRunAt(h, "lint", 103, foreign, "success", "15:31"))
+		if run := listedRuns(SummaryOf(st))[102]; run.Name != "lint" {
+			t.Fatalf("run 102 is listed as %+v, want its newer name, lint", run)
+		}
+	})
+
+	t.Run("a check stored without its name was not renamed", func(t *testing.T) {
+		st, _ := erased(appRunAt(h, "test", 101, app, "failure", "15:10"), appRunAt(h, "test", 102, app, "success", "15:20"))
+		check := st.Checks["test"]
+		check.Name = ""
+		st.Checks = map[string]Check{"test": check}
+		st.ChecksByApp = map[string]map[string]AppRun{"test": {app: check.appRun()}}
+		if sum := SummaryOf(st); !slices.Equal(sum.SupersededRunIDs, []uint64{101}) {
+			t.Fatalf("the report lists %+v with %v replaced, want run 101 replaced by run 102 of its name", sum.CheckRunDetails, sum.SupersededRunIDs)
+		}
+	})
+
+	t.Run("a run with one name keeps its App at a tie", func(t *testing.T) {
+		before, after := erased(appRunAt(h, "test", 101, app, "failure", "15:10"), appRunAt(h, "test", 102, foreign, "skipped", "15:20"), appRunAt(h, "test", 101, app, "skipped", "15:10"))
+		if was, is := listedRuns(SummaryOf(before))[101], listedRuns(SummaryOf(after))[101]; was.AppID != 57789 || is.AppID != was.AppID || is.Conclusion != was.Conclusion {
+			t.Fatalf("run 101 is listed as %+v and, once the run list is erased, as %+v; want the same App and result", was, is)
+		}
+	})
+
+	t.Run("every read of three tied rows shows one of them", func(t *testing.T) {
+		_, st := erased(appRunAt(h, "test", 101, app, "failure", "15:10"), appRunAt(h, "test", 102, foreign, "skipped", "15:20"), appRunAt(h, "test", 101, app, "skipped", "15:10"),
+			appRunAt(h, "lint", 101, app, "success", "15:10"), appRunAt(h, "lint", 103, foreign, "success", "15:20"))
+		first := SummaryOf(st)
+		if run, listed := listedRuns(first)[101]; !listed || run.Disposition != dispositionUnresolved {
+			t.Fatalf("the report lists %+v, want run 101 unresolved among them", first.CheckRunDetails)
+		}
+		for range 64 {
+			if again := SummaryOf(st); !reflect.DeepEqual(again, first) {
+				t.Fatalf("one read reports %+v and another %+v", first.CheckRunDetails, again.CheckRunDetails)
 			}
 		}
 	})

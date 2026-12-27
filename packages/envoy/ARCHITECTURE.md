@@ -19,11 +19,12 @@ The three share one module, which pins their dependency versions, and one image;
   Known members of an incomplete newest Actions attempt are current and other recorded runs of its suite are unresolved; publication waits for completion and complete membership, including copied jobs.
   A run of no recorded attempt counts as replaced only where its recorded time, a queued run's included, is before the newest attempt's start, since a later one can be of a rerun whose facts have not arrived.
   Across workflow runs, replacement requires whole groups of one check name, workflow file, and trigger event, strictly later starts for every replacing member, a queued run having none, and no skipped or neutral replacing member.
-  Workflow run ids never order execution, and the listener asks for no GitHub read because workflow or attempt metadata is missing.
+  Workflow run ids never order execution, and missing workflow facts alone ask for no GitHub read.
   A settlement names the ids of the runs that these rules replaced (`superseded_run_ids`), since the projection alone holds the membership and starts that prove a replacement and no consumer can repeat it.
   Publication also needs the membership of a first attempt: GitHub's own run count of its completed suite, where an absent count is not known and holds the head, and a supplied zero is complete, at any attempt, where the record holds no run of that attempt.
-  A webhook-owned head held for an absent count whose suite has a recorded attempt asks for a read through the held-head backoff below; missing attempt or workflow facts alone ask for none, and nothing answers it once `ci-lane serve` stops the polling.
-  That need belongs to publication alone: the exported readiness rule, by which Dispatch decides whether a write marks issues, does not have it.
+  It needs the end of a workflow run that the record knows by its start alone, too.
+  A head held for its suites' membership, with the webhook mark or without it, asks for a read through the held-head backoff below; nothing answers it once `ci-lane serve` stops the polling.
+  Both needs belong to publication alone: the exported readiness rule, by which Dispatch decides whether a write marks issues, does not have them.
   Label-only facts, unchanged redelivery, and later news of a superseded run that the record already holds, in retained history alone, do not rearm settlement.
   A run recorded late that was already replaced settles the head once more, so a consumer that holds it learns that it was replaced.
   A superseded run that a name-level field still shows refreshes that field in one more settlement, whose current runs are unchanged.

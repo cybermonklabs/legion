@@ -126,7 +126,7 @@ func TestThePassLeavesOutNonHoldingSuites(t *testing.T) {
 			t.Fatalf("bind the CI record writer: %v", err)
 		}
 		facts := contracts.SuiteEventObservation{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA,
-			SuiteID: "900", Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "5001", Attempt: 1, RunStartedAt: "2026-11-29T03:00:00Z"}
+			SuiteID: "800", Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "5001", Attempt: 1, RunStartedAt: "2026-11-29T03:00:00Z"}
 		if _, err := writer.RecordWorkflowRuns(h.ctx, contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA},
 			[]contracts.SuiteEventObservation{facts}, nil); err != nil {
 			t.Fatalf("record the facts of the suite Actions' run names: %v", err)

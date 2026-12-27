@@ -470,13 +470,15 @@ func (s State) HoldsSuite(suiteID string) bool {
 
 func (s State) eachRun() iter.Seq[Check] {
 	return func(yield func(Check) bool) {
-		for _, check := range s.Checks {
+		for name, check := range s.Checks {
+			check.Name = cmp.Or(check.Name, name)
 			if !yield(check) {
 				return
 			}
 		}
-		for _, runs := range s.Runs {
+		for name, runs := range s.Runs {
 			for _, run := range runs {
+				run.Name = cmp.Or(run.Name, name)
 				if !yield(run) {
 					return
 				}
@@ -991,8 +993,8 @@ type Carriage struct {
 // while one is not, has the listener ask for a read of the head (read requests), or a suite that
 // holds it (suiteHolds), which has the listener ask for reads too. An overflowed record carries
 // the head regardless of completeness. A record of commit statuses alone, or of finished suites
-// with no check run, carries nothing: no settlement comes of it and the listener asks no read of
-// it. Neither does a record without the webhook mark, which may be one only Dispatch's reads
+// with no check run, carries nothing: no settlement comes of it before a read brings its runs.
+// Neither does a record without the webhook mark, which may be one only Dispatch's reads
 // change, or an incomplete census, whose settlement reports no complete result before a full-head read.
 //
 // Nor does a stopped record (stoppedAt), whatever it holds: no listener claims the head while the
@@ -1029,13 +1031,14 @@ type Carriage struct {
 //
 // Even where a record carries the head, CarriesHead answers nothing carried, with no time, when the
 // head's CI as a settler's Reader folds the head's records (MergeStates) waits on an end
-// (waitsOnAnEnd) and none of those records is one the listener asks Dispatch to read: a record with
-// the webhook mark that itself waits on an end (cachedRecord's waiting), and is not stopped. Dispatch
+// (waitsOnAnEnd) and none of those records is a marked one that itself waits on an end
+// (cachedRecord's waiting), which the listener asks Dispatch to read, and is not stopped. Dispatch
 // then reads the head itself. A marked record whose run finished beside an unmarked record of a
 // newer run of the same check still running, as a read written under another spelling of the name
-// leaves them, is such a head: the fold holds the running run, and the listener asks no read of the
-// unmarked record. Whether the listener reads at once, or stops, retries or backs off first,
-// changes nothing here; a fold that holds an overflowed record waits on nothing a read could bring.
+// leaves them, is such a head: the fold holds the running run, and the listener asks for a read of
+// the unmarked record only for what a suite of it lacks (membershipGaps). Whether the listener reads
+// at once, or stops, retries or backs off first, changes nothing here; a fold that holds an
+// overflowed record waits on nothing a read could bring.
 // The records folded are those the scan found under every spelling of the asked repository's name,
 // the keys a settler's Reader folds, save a record past the bucket's MaxAge (pastMaxAge), which that
 // Reader leaves out and CarriesHead folds until the server removes it. A lone record is judged by
@@ -1181,9 +1184,9 @@ func (r HeadRecord) HoldsSuite(suiteID string) bool {
 // by CarriesHead's rule (carries), with the record's put as Created where it carries the head, or
 // the stop of a stopped record; CarriesHead answers the same of the records under every spelling
 // of the repository's name together, so a record under another spelling may carry a head this one
-// leaves uncarried, and leaves a head uncarried where their fold waits on an end no listener asks
-// a read for, though this one record carries it. It writes nothing. An error is a read that failed
-// or a value that does not decode, never an absent record.
+// leaves uncarried, and leaves a head uncarried where their fold waits on an end that no marked
+// record itself waits on, though this one record carries it. It writes nothing. An error is a read
+// that failed or a value that does not decode, never an absent record.
 func (w *Writer) ReadHead(owner, repo, number, sha string) (HeadRecord, error) {
 	key := Key(owner, repo, number, sha)
 	kv := w.store.kv()
@@ -2494,8 +2497,7 @@ func identityOrder(a, b State) int {
 func checkOrder(a, b Check) int {
 	return cmp.Or(
 		cmp.Compare(a.CheckRunID, b.CheckRunID),
-		observedOrder(a.ObservedAt, b.ObservedAt),
-		cmp.Compare(CheckRunProgressRank(a.Status), CheckRunProgressRank(b.Status)),
+		progressOrder(a, b),
 		concludedOrder(a.Conclusion, b.Conclusion),
 		strings.Compare(a.Conclusion, b.Conclusion),
 		strings.Compare(a.Status, b.Status),

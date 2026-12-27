@@ -30,8 +30,9 @@ type suiteGap struct {
 // and the record holds every check of its commit, which an overflowed one does not. It is exported
 // for a reader of the bucket in another package, and reads one run of each name and no verdict App.
 // The listener's own rule differs both ways: it also holds a head for a run of a repeated name, for
-// a finished suite whose run count GitHub never gave, and where its verdict App is GitHub Actions
-// (WithVerdictApp) it settles some records this calls not ready.
+// a finished suite whose run count GitHub never gave, or gave as zero beside a recorded run, and for
+// a workflow that has started and has neither a run nor an end on record, and where its verdict App
+// is GitHub Actions (WithVerdictApp) it settles some records this calls not ready.
 func SettlementReady(st State) bool {
 	return namesReady(st) && suitesWhole(st)
 }
@@ -86,16 +87,15 @@ func membershipGaps(st State, verdictApp string) []suiteGap {
 			gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteUnknown})
 		}
 	}
+	if verdictApp != contracts.GithubActionsAppID {
+		for id, facts := range st.SuiteFacts {
+			if _, held := st.Suites[id]; !held && len(runs[id]) == 0 && len(facts.Attempts) > 0 {
+				gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteMissing})
+			}
+		}
+	}
 	slices.SortFunc(gaps, func(a, b suiteGap) int { return strings.Compare(a.suite, b.suite) })
 	return gaps
-}
-
-func owesCount(st State, verdictApp string, gaps []suiteGap) bool {
-	runs := suiteRuns(st, verdictApp)
-	return slices.ContainsFunc(gaps, func(gap suiteGap) bool {
-		return gap.reason == heldSuiteUnknown && st.Suites[gap.suite].LatestRuns == 0 &&
-			(len(st.SuiteFacts[gap.suite].Attempts) > 0 || slices.ContainsFunc(runs[gap.suite], func(run Check) bool { return placedAttempt(st, run) > 0 }))
-	})
 }
 
 func publishable(st State, verdictApp string) bool {

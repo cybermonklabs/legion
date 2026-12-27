@@ -18,8 +18,13 @@ body: |-
   other holds.
   Settlements name the runs that others replaced in superseded_run_ids. A head whose
   completed suite has no run count from GitHub waits for one, held as "suite's run
-  count unknown". A webhook-owned head asks for it through the held-head backoff
-  where the suite has a recorded attempt, and the reconciler's listing now records
-  that count. A record keeps the name-level hash of its verified
-  settlement beside its new run-level one, which adds no deployment order of its own.
+  count unknown". A workflow that has started and has no job yet holds its head
+  until it ends. A held head asks through the held-head backoff for that count, for
+  a suite's end and for a run that the suite counts, also where no webhook wrote its
+  record. The reconciler's listing now records that count. A record keeps the
+  name-level hash of its verified settlement beside its new run-level one, which
+  adds no deployment order of its own.
+  A check run of an App other than GitHub Actions that the record holds under two
+  names replaces no run and is replaced by none; where its results differ at one
+  time, it reads as unresolved.
   Workflow-event folding preserves the workflow name for every listed pull request.

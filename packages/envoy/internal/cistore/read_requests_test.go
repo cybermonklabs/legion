@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -521,20 +523,356 @@ func TestAHeldHeadThatWaitsOnNoEndAsksNoRead(t *testing.T) {
 	})
 }
 
-// If this test fails because it is brittle, delete it.
-func TestAHeadThatLacksOnlyASuitesRunCountAsksForItOnTheHeldReadBackoff(t *testing.T) {
+func TestACommitThatLacksASuitesFactIsMendedByOneRead(t *testing.T) {
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	first := actionsRun(h, "test", 100, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z")
+	passed, failed := actionsRun(h, "test", 200, "501", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z"), actionsRun(h, "lint", 201, "501", "2026-11-19T16:01:00Z", "2026-11-19T16:06:00Z")
+	failed.Conclusion = "failure"
+	ended := completedSuite(h, "501", 2, "2026-11-19T16:07:00Z")
+	rerun := func(r *missedRig) {
+		r.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
+		r.record(first, completedSuite(h, "501", 1, "2026-11-19T15:36:00Z"))
+		r.attempt(h, "501", 2, "2026-11-19T16:00:00Z")
+		r.job(h, 200, 2)
+		r.job(h, 201, 2)
+	}
+	for _, tc := range []struct {
+		name    string
+		deliver func(r *missedRig)
+	}{
+		{"a run whose suite's end is lost", func(r *missedRig) { r.record(passed, failed) }},
+		{"a rerun whose suite's end is lost", func(r *missedRig) {
+			rerun(r)
+			r.record(passed, failed)
+		}},
+		{"a rerun short of a lost run", func(r *missedRig) {
+			rerun(r)
+			r.record(passed, ended)
+		}},
+		{"a suite's end without a count, no attempt known", func(r *missedRig) {
+			r.record(passed, failed, completedSuite(h, "501", 0, ended.ObservedAt))
+		}},
+		{"a suite's end that counts none of its runs", func(r *missedRig) {
+			r.record(passed, failed, suiteObservation(h, "501", contracts.GithubActionsAppID, "completed", "failure", ended.ObservedAt))
+		}},
+		{"a workflow known by its start alone", func(r *missedRig) {
+			r.attempt(h, "501", 1, "2026-11-19T16:00:00Z")
+			r.record(actionsRun(h, "docs", 300, "502", "2026-11-19T16:01:00Z", "2026-11-19T16:02:00Z"), completedSuite(h, "502", 1, "2026-11-19T16:03:00Z"))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newMissedRig(t)
+			tc.deliver(r)
+			held := r.settle(h)
+			ask := func(after time.Duration) bool {
+				r.fake.Advance(after)
+				runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+				_, asked := readRequestOf(t, r.store, h)
+				return asked
+			}
+			if early, asked := ask(0), ask(heldBound); held != 0 || early || !asked {
+				t.Fatalf("the head published %d settlements, and asked for a read at once: %t, and at the held-head bound: %t; want none, false and true", held, early, asked)
+			}
+			listed, writer := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, &Writer{store: r.store}
+			if _, err := writer.RecordHeadRuns(t.Context(), listed, HeadListing{Runs: []contracts.CIObservation{passed, failed}, Suites: []contracts.CIObservation{ended}}); err != nil {
+				t.Fatal(err)
+			}
+			request, _ := readRequestOf(t, r.store, h)
+			if err := writer.DoneReading(t.Context(), listed, request.Revision()); err != nil {
+				t.Fatal(err)
+			}
+			if got := r.settle(h); got != 1 || listedRuns(r.settled())[201].Conclusion != "failure" {
+				t.Fatalf("after the read the head published %d settlements, the last with runs %+v; want one that lists failed run 201", got, r.settled().CheckRunDetails)
+			}
+			if ask(readAskMax) {
+				t.Fatal("the settled head asked for another read")
+			}
+		})
+	}
+}
+
+func TestASuitesEndWithoutACountMakesItsRunCountUnknown(t *testing.T) {
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	runs := []contracts.CIObservation{actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z"), actionsRun(h, "lint", 102, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z")}
+	ended, uncounted := completedSuite(h, "501", 2, "2026-11-19T15:36:00Z"), completedSuite(h, "501", 0, "2026-11-19T15:36:01Z")
+	reruns := []contracts.CIObservation{actionsRun(h, "test", 201, "501", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z"), actionsRun(h, "lint", 202, "501", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z")}
+	third := actionsRun(h, "deploy", 203, "501", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z")
+	third.Conclusion = "failure"
+	rerunEnd := completedSuite(h, "501", 0, "2026-11-19T16:06:00Z")
+	start := func(r *missedRig) {
+		r.attempt(h, "501", 2, "2026-11-19T16:00:00Z")
+		for id := uint64(201); id <= 203; id++ {
+			r.job(h, id, 2)
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		deliver func(r *missedRig) (settled int)
+		answer  HeadListing
+		want    RunCounts
+	}{
+		{"its attempt recorded", func(r *missedRig) int {
+			r.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
+			r.record(append(runs, ended, uncounted)...)
+			return 0
+		}, HeadListing{Runs: runs, Suites: []contracts.CIObservation{completedSuite(h, "501", 2, uncounted.ObservedAt)}}, RunCounts{Passed: 2}},
+		{"no attempt recorded", func(r *missedRig) int {
+			r.record(append(runs, ended, uncounted)...)
+			return 0
+		}, HeadListing{Runs: runs, Suites: []contracts.CIObservation{completedSuite(h, "501", 2, uncounted.ObservedAt)}}, RunCounts{Passed: 2}},
+		{"a rerun's end, before its start", func(r *missedRig) int {
+			r.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
+			r.record(append(runs, ended)...)
+			first := r.settle(h)
+			r.record(rerunEnd)
+			start(r)
+			r.record(reruns...)
+			return first
+		}, HeadListing{Runs: append(reruns, third), Suites: []contracts.CIObservation{completedSuite(h, "501", 3, rerunEnd.ObservedAt)}}, RunCounts{Passed: 2, Failed: 1}},
+		{"a rerun's end, after its start", func(r *missedRig) int {
+			r.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
+			r.record(append(runs, ended)...)
+			first := r.settle(h)
+			start(r)
+			r.record(append(reruns, rerunEnd)...)
+			return first
+		}, HeadListing{Runs: append(reruns, third), Suites: []contracts.CIObservation{completedSuite(h, "501", 3, rerunEnd.ObservedAt)}}, RunCounts{Passed: 2, Failed: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newMissedRig(t)
+			settled := tc.deliver(r)
+			got := r.settle(h)
+			r.fake.Advance(heldBound)
+			runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+			request, asked := readRequestOf(t, r.store, h)
+			if got != settled || !asked {
+				t.Fatalf("with its run count unknown the head went from %d to %d settlements, and asked for a read: %t; want no more and a read", settled, got, asked)
+			}
+			listed, writer := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, &Writer{store: r.store}
+			if _, err := writer.RecordHeadRuns(t.Context(), listed, tc.answer); err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.DoneReading(t.Context(), listed, request.Revision()); err != nil {
+				t.Fatal(err)
+			}
+			if got := r.settle(h); got != settled+1 || *r.settled().RunCounts != tc.want {
+				t.Fatalf("after the read the head went from %d to %d settlements, the last counting %+v; want one more counting %+v", settled, got, r.settled().RunCounts, tc.want)
+			}
+		})
+	}
+}
+
+func TestAWorkflowWithNoJobYetHoldsTheCommitUntilItEnds(t *testing.T) {
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	failed := actionsRun(h, "lint", 201, "502", "2026-11-19T15:40:00Z", "2026-11-19T15:45:00Z")
+	failed.Conclusion = "failure"
+	none := func(conclusion string) contracts.CIObservation {
+		return suiteObservation(h, "502", contracts.GithubActionsAppID, "completed", conclusion, "2026-11-19T15:46:00Z")
+	}
+	first := []contracts.CIObservation{actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z"), completedSuite(h, "501", 1, "2026-11-19T15:36:00Z")}
+	for _, tc := range []struct {
+		name string
+		end  []contracts.CIObservation
+		want RunCounts
+	}{
+		{"its job fails", []contracts.CIObservation{failed, completedSuite(h, "502", 1, "2026-11-19T15:46:00Z")}, RunCounts{Passed: 1, Failed: 1}},
+		{"it is cancelled before its first job", []contracts.CIObservation{none("cancelled")}, RunCounts{Passed: 1}},
+		{"it fails at its start", []contracts.CIObservation{none("startup_failure")}, RunCounts{Passed: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newMissedRig(t)
+			r.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
+			r.attempt(h, "502", 1, "2026-11-19T15:29:00Z")
+			r.record(first...)
+			if got := r.settle(h); got != 0 || !SettlementReady(getState(t, r.store, h.owner, h.repo, h.number, h.sha)) {
+				t.Fatalf("beside a workflow with no job the head published %d settlements, want none, with the readiness that merges read unchanged", got)
+			}
+			r.record(tc.end...)
+			if got := r.settle(h); got != 1 || *r.settled().RunCounts != tc.want {
+				t.Fatalf("once the workflow ended the head published %d settlements, the last counting %+v; want one counting %+v", got, r.settled().RunCounts, tc.want)
+			}
+			r.attempt(h, "502", 1, "2026-11-19T15:29:00Z")
+			if got := r.settle(h); got != 1 {
+				t.Fatalf("the ended workflow's start came late and the head published %d settlements, want no more", got)
+			}
+		})
+	}
+	t.Run("its event names no attempt", func(t *testing.T) {
+		r := newMissedRig(t)
+		r.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
+		r.attempt(h, "502", 0, "")
+		r.record(first...)
+		if got := r.settle(h); got != 1 {
+			t.Fatalf("beside a workflow event that names no attempt the head published %d settlements, want 1", got)
+		}
+	})
+	t.Run("it starts once the commit settled", func(t *testing.T) {
+		r := newMissedRig(t)
+		r.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
+		r.record(first...)
+		settled := r.settle(h)
+		r.attempt(h, "502", 1, "2026-11-19T15:39:00Z")
+		started := r.settle(h)
+		r.record(failed, completedSuite(h, "502", 1, "2026-11-19T15:46:00Z"))
+		if ended := r.settle(h); settled != 1 || started != 1 || ended != 2 || r.settled().RunCounts.Failed != 1 {
+			t.Fatalf("the settlements went from %d to %d at its start and %d at its end, the last counting %+v; want 1, 1 and 2 with its failure", settled, started, ended, r.settled().RunCounts)
+		}
+	})
+	t.Run("it asks for a read at the growing waits alone", func(t *testing.T) {
+		r := newMissedRig(t)
+		r.attempt(h, "502", 1, "2026-11-19T15:29:00Z")
+		r.record(first...)
+		r.settle(h)
+		asks := 0
+		for range 12 * 6 {
+			r.fake.Advance(10 * time.Minute)
+			runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+			request, asked := readRequestOf(t, r.store, h)
+			if !asked {
+				continue
+			}
+			asks++
+			if err := (&Writer{store: r.store}).DoneReading(t.Context(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, request.Revision()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if asks != 6 || r.pub.count() != 0 {
+			t.Fatalf("in 12 hours the head asked for %d reads and published %d settlements, want 6 and none", asks, r.pub.count())
+		}
+	})
+}
+
+func TestASuitesLateLastRunAsksForNoRead(t *testing.T) {
+	r, h := newMissedRig(t), head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	r.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
+	r.record(actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z"), completedSuite(h, "501", 2, "2026-11-19T15:37:00Z"))
+	if got := r.settle(h); got != 0 {
+		t.Fatalf("a suite one run short published %d settlements, want none", got)
+	}
+	r.record(actionsRun(h, "lint", 102, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:36:00Z"))
+	got := r.settle(h)
+	r.fake.Advance(readAskMax)
+	runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+	if _, asked := readRequestOf(t, r.store, h); got != 1 || asked {
+		t.Fatalf("after its last run came late the head published %d settlements and asked for a read: %t; want one and no read", got, asked)
+	}
+}
+
+func TestAHeldRecordThatNoWebhookMarkedAsksForARead(t *testing.T) {
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	other := head{strings.ToUpper(h.owner), h.repo, h.number, h.sha}
+	listed := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
+	flow := func(suite, number string) contracts.SuiteEventObservation {
+		return contracts.SuiteEventObservation{Owner: h.owner, Repo: h.repo, Number: number, SHA: h.sha, SuiteID: suite, Event: "pull_request",
+			Path: ".github/workflows/" + suite + ".yaml", RunID: "9" + suite, Attempt: 1, RunStartedAt: "2026-11-19T15:29:00Z"}
+	}
+	ended := func(suite string, count int) contracts.CIObservation {
+		return completedSuite(h, suite, count, "2026-11-19T15:46:00Z")
+	}
+	lost := func(suite string) contracts.CIObservation {
+		run := actionsRun(h, "lint", 201, suite, "2026-11-19T15:30:00Z", "2026-11-19T15:37:00Z")
+		run.Conclusion = "failure"
+		return run
+	}
+	jobless := suiteObservation(h, "502", contracts.GithubActionsAppID, "completed", "cancelled", "2026-11-19T15:46:00Z")
+	passed, scan := actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z"), appRun(h, "scan", 301, "failure")
+	failed := passed
+	failed.Conclusion = "failure"
+	list := func(suites []contracts.CIObservation, runs ...contracts.CIObservation) HeadListing {
+		return HeadListing{Runs: runs, Suites: suites}
+	}
+	one, both := []contracts.SuiteEventObservation{flow("501", h.number)}, []contracts.SuiteEventObservation{flow("501", h.number), flow("502", h.number)}
+	whole := []contracts.CIObservation{ended("501", 1)}
+	for _, tc := range []struct {
+		name    string
+		flows   []contracts.SuiteEventObservation
+		first   HeadListing
+		then    func(t *testing.T, r *missedRig)
+		settled int
+		answer  *HeadListing
+	}{
+		{"a complete record", one, list(whole, passed), nil, 1, nil},
+		{"a second workflow has started", both, list(whole, passed), nil, 0, new(list([]contracts.CIObservation{ended("501", 1), ended("502", 1)}, passed, lost("502")))},
+		{"its suite counts a run that the list lacks", one, list([]contracts.CIObservation{ended("501", 2)}, passed), nil, 0, new(list([]contracts.CIObservation{ended("501", 2)}, passed, lost("501")))},
+		{"a finished run whose suite has no end", one, list(nil, passed), nil, 0, new(list([]contracts.CIObservation{ended("501", 2)}, passed, lost("501")))},
+		{"a workflow starts once it settled", one, list(whole, passed), func(t *testing.T, r *missedRig) {
+			if got := r.settle(h); got != 1 {
+				t.Fatalf("the whole record published %d settlements, want one", got)
+			}
+			if _, err := r.store.RecordSuiteEventHeld(t.Context(), flow("502", "")); err != nil {
+				t.Fatal(err)
+			}
+			unnamed := scan
+			unnamed.Number = ""
+			if _, err := r.store.RecordHeld(t.Context(), unnamed); err != nil {
+				t.Fatal(err)
+			}
+		}, 1, new(list([]contracts.CIObservation{ended("501", 1), jobless}, passed, scan))},
+		{"a record under another spelling settles", both, list(whole, failed), func(t *testing.T, r *missedRig) {
+			r.record(actionsRun(other, "docs", 401, "503", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z"), completedSuite(other, "503", 1, "2026-11-19T15:36:00Z"))
+			awaitRowAtStored(t, r.store, other)
+		}, 1, new(list([]contracts.CIObservation{ended("501", 1), jobless}, failed))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newMissedRig(t)
+			writer := &Writer{store: r.store}
+			if _, err := writer.RecordWorkflowRuns(t.Context(), listed, tc.flows, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := writer.RecordHeadRuns(t.Context(), listed, tc.first); err != nil {
+				t.Fatal(err)
+			}
+			if tc.then != nil {
+				tc.then(t, r)
+			}
+			held := r.settle(h)
+			r.fake.Advance(heldBound)
+			runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+			request, asked := readRequestOf(t, r.store, h)
+			if st := getState(t, r.store, h.owner, h.repo, h.number, h.sha); held != tc.settled || asked != (tc.answer != nil) || st.Webhook {
+				t.Fatalf("the head published %d settlements, asked for a read: %t, webhook mark %t; want %d, %t and no mark", held, asked, st.Webhook, tc.settled, tc.answer != nil)
+			}
+			if held > 0 && r.settled().RunCounts.Failed != 0 {
+				t.Fatalf("before the read a settlement counts %+v, want no failure: the row tests one that is still to come", r.settled().RunCounts)
+			}
+			if tc.answer == nil {
+				return
+			}
+			if _, err := writer.RecordHeadRuns(t.Context(), listed, *tc.answer); err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.DoneReading(t.Context(), listed, request.Revision()); err != nil {
+				t.Fatal(err)
+			}
+			r.settle(h)
+			if !slices.ContainsFunc(r.pub.items[held:], func(item contracts.Envelope) bool {
+				var sum Summary
+				return json.Unmarshal([]byte(item.Payload), &sum) == nil && sum.Repo == h.owner+"/"+h.repo && sum.RunCounts != nil && sum.RunCounts.Failed == 1
+			}) {
+				t.Fatalf("after the read no settlement of %s/%s counts the failure: %+v", h.owner, h.repo, r.pub.items[held:])
+			}
+		})
+	}
+}
+
+func TestAHeadHeldForASuitesMembershipAsksForItOnTheHeldReadBackoff(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		edit func(*State)
 		asks bool
 	}{
 		{"a suite with a recorded attempt and no count", nil, true},
-		{"no recorded attempt", func(st *State) { st.SuiteFacts = nil }, false},
+		{"a count past its runs", func(st *State) {
+			suite := st.Suites["501"]
+			suite.LatestRuns = 2
+			st.Suites["501"] = suite
+		}, true},
+		{"no recorded attempt", func(st *State) { st.SuiteFacts = nil }, true},
 		{"a count of zero beside its run", func(st *State) {
 			suite := st.Suites["501"]
 			suite.LatestRuns = countedNoRuns
 			st.Suites["501"] = suite
-		}, false},
+		}, true},
 		{"a count", func(st *State) {
 			suite := st.Suites["501"]
 			suite.LatestRuns = 1
@@ -544,7 +882,7 @@ func TestAHeadThatLacksOnlyASuitesRunCountAsksForItOnTheHeldReadBackoff(t *testi
 			st.SuiteFacts["501"] = facts
 		}, false},
 		{"a head already settled", func(st *State) { st.SettledEmitted = true }, false},
-		{"a head no webhook wrote", func(st *State) { st.Webhook, st.WebhookAt = false, 0 }, false},
+		{"a head no webhook wrote", func(st *State) { st.Webhook, st.WebhookAt = false, 0 }, true},
 		{"an overflowed record", func(st *State) { st.Overflowed = true }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -579,20 +917,31 @@ func TestAHeadThatLacksOnlyASuitesRunCountAsksForItOnTheHeldReadBackoff(t *testi
 			if !tc.asks {
 				return
 			}
-			listed := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
-			if changed, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), listed, HeadListing{
-				Runs:   []contracts.CIObservation{actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z")},
-				Suites: []contracts.CIObservation{completedSuite(h, "501", 1, "2026-11-19T15:37:00Z")},
+			listed, writer := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, &Writer{store: r.store}
+			lost := actionsRun(h, "lint", 102, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:36:00Z")
+			lost.Conclusion = "failure"
+			if changed, err := writer.RecordHeadRuns(t.Context(), listed, HeadListing{
+				Runs:   []contracts.CIObservation{actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z"), lost},
+				Suites: []contracts.CIObservation{completedSuite(h, "501", 2, "2026-11-19T15:37:00Z")},
 			}); err != nil || !changed {
-				t.Fatalf("the listing that gives the count changed the record: %t, %v", changed, err)
+				t.Fatalf("the listing that brings the suite's lost run changed the record: %t, %v", changed, err)
 			}
-			if got := r.settle(h); got != 1 || !reflect.DeepEqual(r.settled().RunCounts, &RunCounts{Passed: 1}) {
-				t.Fatalf("once the count is known the head published %d settlements, want 1 with its run passed", got)
+			if got := r.settle(h); got != 1 || !reflect.DeepEqual(r.settled().RunCounts, &RunCounts{Passed: 1, Failed: 1}) {
+				t.Fatalf("once the suite is whole the head published %d settlements, the last with %+v; want 1 with its lost run failed", got, r.settled().RunCounts)
+			}
+			request, _ := readRequestOf(t, r.store, h)
+			if err := writer.DoneReading(t.Context(), listed, request.Revision()); err != nil {
+				t.Fatal(err)
+			}
+			r.fake.Advance(readAskMax)
+			if tick() || r.pub.count() != 1 {
+				t.Fatalf("a settled head asked for another read or published %d settlements, want neither", r.pub.count())
 			}
 		})
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAReadRequestIsListedByDispatchAloneAndIsNoRecord(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
