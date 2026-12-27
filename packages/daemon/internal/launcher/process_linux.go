@@ -127,28 +127,25 @@ func reapDescendants(self int) (bool, error) {
 	return remaining, nil
 }
 
-func killDescendants(cfg RoleInitConfig, self int) {
+func killDescendants(self int) error {
 	for {
 		listed, err := roleDescendants(self)
 		if err != nil {
-			roleLogf(cfg, "role-init: %v", err)
-			return
+			return err
 		}
 		if len(listed) == 0 {
-			return
+			return nil
 		}
 		for _, process := range listed {
 			if !process.live {
 				continue
 			}
 			if err := signalDescendant(self, process.pid, len(listed)+1, syscall.SIGKILL); err != nil {
-				roleLogf(cfg, "role-init: %v", err)
-				return
+				return err
 			}
 		}
 		if _, err := reapDescendants(self); err != nil {
-			roleLogf(cfg, "role-init: %v", err)
-			return
+			return err
 		}
 		time.Sleep(namespaceReapPoll)
 	}

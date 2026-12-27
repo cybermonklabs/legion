@@ -345,6 +345,8 @@ func (m *manager) signalChild(active *child, sig syscall.Signal) error {
 	return nil
 }
 
+var errRoleMayRun = errors.New("the launcher cannot yet tell that nothing of it still runs")
+
 func (m *manager) endGeneration(active *child, grace time.Duration) error {
 	m.mu.Lock()
 	if active.stopBy.IsZero() {
@@ -366,6 +368,16 @@ func (m *manager) endGeneration(active *child, grace time.Duration) error {
 	if err := m.signalChild(active, syscall.SIGKILL); err != nil {
 		return errors.Join(swept, err)
 	}
-	<-active.done
-	return swept
+	select {
+	case <-active.done:
+		return swept
+	case <-active.unproven:
+	}
+	select {
+	case <-active.done:
+		return swept
+	default:
+		return errors.Join(swept, fmt.Errorf("generation %d of role %s has exited, and %w; it looks again every %s",
+			active.generation, m.role, errRoleMayRun, roleEndRetry))
+	}
 }

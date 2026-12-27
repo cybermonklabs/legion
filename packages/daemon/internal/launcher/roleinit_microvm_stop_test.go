@@ -35,6 +35,7 @@ type microVMRow struct {
 	Launcher   bool
 	Grace      time.Duration
 	HoldFails  bool
+	Unreadable bool
 }
 
 var leftoverNames = []string{"setsid", "group", "userns", "orphan"}
@@ -156,6 +157,33 @@ func TestAMicroVMRoleInitKilledByARoleProcessLeavesNothingOfTheRole(t *testing.T
 	requireRoleEnded(t, report, output)
 	requireReadings(t, report, output, []reading{
 		{"stage exit-signal", "killed", "the generation's exit is role-init's kill"},
+		{"stage next-start", "admitted", "the role's next generation starts"},
+	})
+}
+
+func TestAMicroVMRoleThatMayStillRunIsNotStoppedAndStartsNoOtherGeneration(t *testing.T) {
+	t.Parallel()
+	requireRoleNamespaces(t)
+	report, output := microVMStageReport(t, microVMPlan{Case: "state", Row: microVMRow{Shim: "kill-init", IgnoreTerm: true, Launcher: true, Unreadable: true, Grace: time.Second}})
+	if left := report["stage a-left"]; left == "none" || left == "" {
+		t.Errorf("role A left %q, want processes that still run: the case needs them\n%s", left, output)
+	}
+	if answer := report["stage stop"]; !strings.Contains(answer, "cannot yet tell") {
+		t.Errorf("the stop was answered %q while role A's processes run, want a refusal\n%s", answer, output)
+	}
+	if answer := report["stage next-start"]; !strings.Contains(answer, "still running") {
+		t.Errorf("role A's next start was answered %q while its earlier processes run, want a refusal\n%s", answer, output)
+	}
+	requireReadings(t, report, output, []reading{{"stage exit-signal", "killed", "the daemon still learns that the generation exited"}})
+}
+
+func TestAMicroVMRoleThatItsRoleInitEndedIsStoppedWhereTheLauncherCannotLook(t *testing.T) {
+	t.Parallel()
+	requireRoleNamespaces(t)
+	report, output := microVMStageReport(t, microVMPlan{Case: "state", Row: microVMRow{Shim: "stop", Launcher: true, Unreadable: true, Grace: 5 * time.Second}})
+	requireRoleEnded(t, report, output)
+	requireReadings(t, report, output, []reading{
+		{"stage stop", "ok", "role-init found nothing left of the role"},
 		{"stage next-start", "admitted", "the role's next generation starts"},
 	})
 }
@@ -586,6 +614,9 @@ func (s *microVMStage) launcherState(sentinel *microVMSentinel) error {
 	if row.HoldFails {
 		held, armHold = s.failRoleAHold()
 	}
+	if row.Unreadable {
+		armHold = breakNextHold()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
 	go func() {
@@ -663,6 +694,7 @@ func (s *microVMStage) launcherState(sentinel *microVMSentinel) error {
 		}
 		watch, user = taken.watch, taken.user
 	} else {
+		armHold()
 		if got := conns["a"].start(startA); !got.OK {
 			return fmt.Errorf("start role A: %s", got.Error)
 		}
@@ -730,6 +762,19 @@ func (s *microVMStage) failRoleAHold() (<-chan heldRoleA, func()) {
 		return nil, failRoleAHoldError
 	}
 	return held, func() { armed.Store(true) }
+}
+
+func breakNextHold() func() {
+	open := holdRoleNamespace
+	var armed atomic.Bool
+	holdRoleNamespace = func(roleInit int) (*os.File, error) {
+		file, err := open(roleInit)
+		if err == nil && armed.CompareAndSwap(true, false) {
+			_ = file.Close()
+		}
+		return file, err
+	}
+	return func() { armed.Store(true) }
 }
 
 func (s *microVMStage) takeRoleA(roleInit int) heldRoleA {
@@ -907,4 +952,146 @@ func leaveRoleState(plan microVMAgentPlan, say func(key, value string)) error {
 		return errors.New("the signal sent to the group never reached the shim")
 	}
 	return nil
+}
+
+type leftRole struct {
+	manager *manager
+	active  *child
+	left    pidfdWatch
+	user    *os.File
+}
+
+func roleThatLeavesAProcess(t *testing.T, roleInit string) *leftRole {
+	t.Helper()
+	left := exec.Command("/bin/sleep", "600")
+	left.SysProcAttr = &syscall.SysProcAttr{}
+	enterRoleUserNamespace(os.Getuid())(left.SysProcAttr)
+	if err := left.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = left.Process.Kill(); _ = left.Wait() })
+	watch, err := watchProcesses(map[string]int{"left": left.Process.Pid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(watch.close)
+	user, err := os.Open(fmt.Sprintf("/proc/%d/ns/user", left.Process.Pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = user.Close() })
+	unreadable, err := os.Open("/proc/self/ns/user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = unreadable.Close()
+
+	out := &lockedBuffer{}
+	m := &manager{role: "tester", namespaced: true, log: &roleLog{stdout: out, stderr: out}, requests: map[string]request{}}
+	_, m.stderr = m.log.writers("tester")
+	ready, started, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ready.Close() })
+	cmd := exec.Command("/bin/sh", "-c", roleInit)
+	cmd.Stdout = started
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = started.Close()
+	if _, err := ready.Read(make([]byte, 1)); err != nil {
+		t.Fatalf("read that role-init's stand-in is up: %v", err)
+	}
+	active := &child{generation: 1, pid: cmd.Process.Pid, process: cmd.Process, dir: t.TempDir(), user: unreadable,
+		unproven: make(chan struct{}), done: make(chan struct{})}
+	m.child = active
+	go m.wait(cmd, active)
+	return &leftRole{manager: m, active: active, left: watch, user: user}
+}
+
+func (r *leftRole) stop(grace time.Duration) shimwire.LauncherStopResult {
+	return r.manager.stop(shimwire.LauncherStop{ID: "stop-1", Generation: 1, GraceMs: int(grace.Milliseconds())})
+}
+
+func TestAStopWhoseLookForWhatTheRoleLeftFailsIsNotAnsweredOK(t *testing.T) {
+	t.Parallel()
+	requireRoleNamespaces(t)
+	role := roleThatLeavesAProcess(t, "echo up; exec /bin/sleep 600")
+	answer := role.stop(200 * time.Millisecond)
+	if alive := role.left.alive(); alive != "yes" {
+		t.Fatalf("the process the role left is alive: %s, want yes: the case needs one that still runs", alive)
+	}
+	if answer.OK {
+		t.Fatalf("the stop answered %+v while a process of the role still runs", answer)
+	}
+	m := role.manager
+	m.mu.Lock()
+	child, exit := m.child, m.lastExit
+	m.mu.Unlock()
+	if child != role.active || exit == nil || exit.Generation != 1 {
+		t.Fatalf("the launcher reports child %v and exit %+v, want generation 1 as both: it exited, and it may still run", child, exit)
+	}
+
+	role.active.userMu.Lock()
+	role.active.user = role.user
+	role.active.userMu.Unlock()
+	testwait.Receive(t, "the launcher's next look to find the role ended", role.active.done)
+	if gone := role.left.gone(); gone != "yes" {
+		t.Fatalf("the process the role left is gone: %s, want yes once the look works", gone)
+	}
+	m.mu.Lock()
+	child = m.child
+	m.mu.Unlock()
+	if child != nil {
+		t.Fatalf("the launcher still reports child %+v after its role ended", child)
+	}
+	if again := role.stop(200 * time.Millisecond); !again.OK {
+		t.Fatalf("the same stop asked again once the role has ended answered %+v, want OK", again)
+	}
+}
+
+func TestAStopIsAnsweredOKWhereRoleInitEndedItsRoleAndTheLauncherCannotLook(t *testing.T) {
+	t.Parallel()
+	requireRoleNamespaces(t)
+	role := roleThatLeavesAProcess(t, "trap 'kill $!; exit 0' TERM; /bin/sleep 600 & echo up; wait")
+	if answer := role.stop(waitBound(t)); !answer.OK {
+		t.Fatalf("the stop answered %+v, want OK: role-init exited 0, which it does only once nothing of its role is left", answer)
+	}
+}
+
+const roleEndHelperEnv = "LEGION_TEST_ROLE_END"
+
+func TestRoleInitSaysThatItCannotLookForWhatItsRoleLeft(t *testing.T) {
+	t.Parallel()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper := exec.Command(self, reentry(t, "TestRoleEndHelper")...)
+	helper.Env = append(os.Environ(), roleEndHelperEnv+"=1")
+	output, err := helper.CombinedOutput()
+	if err != nil || !strings.Contains(string(output), "role end: not known") {
+		t.Fatalf("role-init's end with no descriptor left to read /proc by: %v\n%s", err, output)
+	}
+}
+
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
+func TestRoleEndHelper(t *testing.T) {
+	if os.Getenv(roleEndHelperEnv) == "" {
+		return
+	}
+	left := exec.Command("/bin/sleep", "600")
+	if err := left.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = left.Process.Kill(); _ = left.Wait() }()
+	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &syscall.Rlimit{Cur: 0, Max: 0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := endRoleProcesses(RoleInitConfig{MicroVM: true, Stderr: os.Stderr}, true); errors.Is(err, ErrRoleLeft) {
+		fmt.Println("role end: not known")
+	} else {
+		fmt.Println("role end:", err)
+	}
 }

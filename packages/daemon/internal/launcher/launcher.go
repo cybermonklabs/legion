@@ -673,6 +673,8 @@ type child struct {
 	stopBy     time.Time
 	user       *os.File
 	userMu     sync.Mutex
+	stopping   <-chan struct{}
+	unproven   chan struct{}
 	done       chan struct{}
 }
 
@@ -923,7 +925,8 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		m.mu.Unlock()
 		return abandon(fmt.Errorf("start child: %w", err))
 	}
-	active := &child{generation: command.Generation, pid: process.cmd.Process.Pid, agent: agent, process: process.cmd.Process, dir: dir, status: process.status, output: process.output, proxy: proxy, keeper: keeper, done: make(chan struct{})}
+	active := &child{generation: command.Generation, pid: process.cmd.Process.Pid, agent: agent, process: process.cmd.Process, dir: dir, status: process.status, output: process.output, proxy: proxy, keeper: keeper,
+		stopping: ctx.Done(), unproven: make(chan struct{}), done: make(chan struct{})}
 	if m.namespaced && m.cfg.MicroVM {
 		user, err := holdRoleNamespace(active.pid)
 		if err != nil {
@@ -1102,10 +1105,10 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	if !m.namespaced {
 		m.cleanExitedGeneration()
 	}
-	if err := active.sweep(); err != nil {
-		m.logf("launcher: generation %d of role %s: end what is left of the role: %v", active.generation, m.role, err)
+	left := active.sweep()
+	if left != nil {
+		m.logf("launcher: generation %d of role %s: end what is left of the role: %v", active.generation, m.role, left)
 	}
-	active.release()
 	exit := exitOf(cmd.ProcessState, active.generation)
 	switch {
 	case reported != nil:
@@ -1125,6 +1128,10 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	if active.proxy != nil {
 		_ = active.proxy.Close()
 	}
+	if left != nil && !roleInitEndedItsRole(cmd.ProcessState) && !m.awaitRoleEnd(active, exit) {
+		return
+	}
+	active.release()
 	m.mu.Lock()
 	if m.child == active {
 		m.child = nil
@@ -1163,7 +1170,9 @@ func (m *manager) stop(command shimwire.LauncherStop) shimwire.LauncherStopResul
 	}
 	if err := m.endGeneration(active, time.Duration(command.GraceMs)*time.Millisecond); err != nil {
 		result := shimwire.LauncherStopResult{ID: command.ID, Error: err.Error()}
-		m.remember(command.ID, body, result)
+		if !errors.Is(err, errRoleMayRun) {
+			m.remember(command.ID, body, result)
+		}
 		return result
 	}
 	m.mu.Lock()
@@ -1190,6 +1199,31 @@ func (m *manager) stopActive() {
 			panic(err)
 		}
 		m.logf("launcher: stop role %s: %v", m.role, err)
+	}
+}
+
+const roleEndRetry = time.Second
+
+func roleInitEndedItsRole(state *os.ProcessState) bool { return state != nil && state.ExitCode() == 0 }
+
+func (m *manager) awaitRoleEnd(active *child, exit shimwire.LauncherExit) bool {
+	m.mu.Lock()
+	m.lastExit = &exit
+	m.mu.Unlock()
+	_ = m.state()
+	close(active.unproven)
+	look := time.NewTicker(roleEndRetry)
+	defer look.Stop()
+	for {
+		select {
+		case <-active.stopping:
+			return false
+		case <-look.C:
+		}
+		if active.sweep() == nil {
+			m.logf("launcher: generation %d of role %s: nothing is left of the role", active.generation, m.role)
+			return true
+		}
 	}
 }
 
