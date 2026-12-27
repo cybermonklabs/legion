@@ -62,6 +62,10 @@ func TestDispatchRequirementsOnRealServers(t *testing.T) {
 		t.Parallel()
 		binary := buildEnvoyCommand(t, "listener")
 		live := startRequirementsServer(t, needs[dispatchneeds.Listener])
+		projects, err := live.js.KeyValue(bus.PrivateProjectsBucket)
+		require.NoError(t, err)
+		_, err = projects.Put(bus.PrivateProjectsSyncedKey, []byte("2026-12-21T00:00:00Z"))
+		require.NoError(t, err, "finish the list of private projects, as Dispatch does")
 		held := cmdtest.HoldPort(t)
 		process := startListenerConfig(t, binary, live.uri, "", held, core.ListenerConfig{MachineID: dispatchMachineID})
 		requireHealthy(t, process, held.Port, listenerHealthy)
@@ -75,7 +79,8 @@ func TestDispatchRequirementsOnRealServers(t *testing.T) {
 		status, answer := postListenerHost(t, held.Port, "/v1/messages/publish",
 			`{"topic":"`+contracts.RoleTopicPrefix+liveRole+`","message":"example role message","keep":true}`,
 			"127.0.0.1:"+strconv.Itoa(held.Port))
-		require.Contains(t, []int{http.StatusOK, http.StatusAccepted}, status, "the role publish's answer: %s", answer)
+		require.Equal(t, http.StatusNotFound, status, "the role publish's answer: %s", answer)
+		require.Contains(t, answer, `"reason":"unclaimed"`, "the listener read the role's claim from the leader and found none")
 
 		requireNeedsPerformed(t, live.server, process, needs[dispatchneeds.Listener], listenerNotPerformed, []operation{
 			{act: dispatchneeds.Publish, subject: "$JS.API.CONSUMER.LIST." + bus.Stream},
@@ -278,9 +283,16 @@ var dispatchNotPerformed = map[string][]string{
 		"$JS.API.STREAM.MSG.GET.KV_envoy_merge_state",
 		"$KV.envoy_merge_state.>",
 	},
-	"only for a message routed to a role":                                   {"$JS.API.DIRECT.GET.KV_envoy_roles.$KV.envoy_roles.>"},
-	"only for a role that a session holds":                                  {"$JS.API.DIRECT.GET.KV_envoy_sessions.$KV.envoy_sessions.>"},
-	"only for a listed key that the scan did not deliver":                   {"$JS.API.STREAM.MSG.GET.KV_envoy_webhook_redelivery"},
+	"only for a message routed to a role": {"$JS.API.DIRECT.GET.KV_envoy_roles.$KV.envoy_roles.>"},
+	"only for a role that a session holds": {
+		"$JS.API.STREAM.INFO.KV_envoy_sessions",
+		"$JS.API.DIRECT.GET.KV_envoy_sessions.$KV.envoy_sessions.>",
+	},
+	"only when its watch ends, as at a stop": {"$JS.API.CONSUMER.DELETE.KV_envoy_roles.*"},
+	"only for a listed key that the scan did not deliver": {
+		"$JS.API.STREAM.MSG.GET.KV_envoy_webhook_redelivery",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_private_projects",
+	},
 	"only for a window of due records longer than one filter covers":        {"$JS.API.CONSUMER.CREATE.KV_envoy_webhook_redelivery.*"},
 	"only when it raises the bucket's copies, or loses a race to create it": {"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery"},
 	"only when the server asks a watch for flow control": {
@@ -321,7 +333,22 @@ var listenerNotPerformed = map[string][]string{
 		"$JS.API.CONSUMER.CREATE.KV_legion_agents.*.$KV.legion_agents.>",
 		"$JS.API.CONSUMER.DELETE.KV_legion_agents.*",
 	},
-	"only for a listed key that the scan did not deliver": {"$JS.API.STREAM.MSG.GET.KV_legion_agents"},
+	"only for a listed key that the scan did not deliver": {
+		"$JS.API.STREAM.MSG.GET.KV_legion_agents",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_private_projects",
+	},
+	"only to read a stored message back: for a repeated send, a kept copy, or a sweep every five minutes": {
+		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+	},
+	"only for a session that a request or a role names, or when a watch is behind its bucket": {
+		"$JS.API.STREAM.MSG.GET.KV_envoy_interests",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_sessions",
+	},
+	"only when its watch ends, as at a stop": {
+		"$JS.API.CONSUMER.DELETE.KV_envoy_known_sessions.*",
+		"$JS.API.CONSUMER.DELETE.KV_envoy_sessions.*",
+	},
 	"only for a session's registration or topics, or a role's claim": {
 		"$JS.API.DIRECT.GET.KV_envoy_interests.$KV.envoy_interests.>",
 		"$KV.envoy_interests.>",
