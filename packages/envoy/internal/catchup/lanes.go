@@ -9,6 +9,9 @@ func laneSession(subject string) (string, bool) {
 	if sid, ok := native.ParseBrokerWakeSubject(subject); ok {
 		return sid, true
 	}
+	if _, sid, ok := native.ParseDispatchAgentSubject(subject); ok {
+		return sid, true
+	}
 	_, _, _, sid, ok := native.ParseMergeStateSubject(subject)
 	return sid, ok
 }

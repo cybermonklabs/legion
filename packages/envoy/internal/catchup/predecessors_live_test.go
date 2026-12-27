@@ -1417,11 +1417,16 @@ func TestAPredecessorsLanesAreInheritedAsDirectMail(t *testing.T) {
 				want = append(want, put(must(native.NoticeSubject(project, pred)), ""))
 			}
 			want = append(want, put(must(native.BrokerWakeSubject(pred)), ""))
+			for _, project := range []string{closingListed, "_"} {
+				want = append(want, put(must(native.DispatchAgentSubject(project, pred)), ""))
+			}
 			subject := must(native.MergeStateSubject("acme", "a.b.c", "7", pred))
 			want = append(want, put(subject, "acme/a.b.c"))
 			put(subject, "acme/a.b_c")
 			put(subject, "acme/a_b_c")
 			put(must(native.NoticeSubject(closingP, pred)), "")
+			put(must(native.DispatchAgentSubject(closingP, pred)), "")
+			put(must(native.DispatchAgentSubject(closingListed, "ses_other")), "")
 			for _, foreign := range []string{must(native.NoticeSubject(closingListed, "ses_other")), must(native.BrokerWakeSubject("ses_other")), must(native.MergeStateSubject("acme", "a.b.c", "7", "ses_other"))} {
 				put(foreign, "acme/a.b.c")
 			}

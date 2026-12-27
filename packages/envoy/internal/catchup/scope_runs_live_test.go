@@ -59,6 +59,28 @@ func TestAnotherSessionsMergeStateCopyIsInNoMergedViewByItsTopic(t *testing.T) {
 	}
 }
 
+func TestAnotherSessionsDispatchCopyIsInNoMergedViewByItsTopic(t *testing.T) {
+	const other = "ses_catchup_other"
+	v := newSiblingCase(t, replicaConfig{})
+	event := contracts.DispatchIssueSubject(catchuptest.CopyProject, catchuptest.CopyProject+"-1", "comment.created")
+	own := must(native.DispatchAgentSubject(catchuptest.CopyProject, rigSession))
+	others := must(native.DispatchAgentSubject(catchuptest.CopyProject, other))
+	source := map[string]uint64{}
+	for _, subject := range []string{event, own, others} {
+		source[subject] = v.r.writer.Notification(subject, []byte("a Dispatch copy"))
+	}
+	v.registerPublic("notifications.dispatch.>")
+	v.pass(line(catchuptest.CopyProject, native.ProjectVisibilityPublic, 1))
+	stored := map[string]uint64{}
+	for _, subject := range []string{others, event, own} {
+		stored[subject] = v.copyIn(v.x, catchuptest.SessionCopy{OriginSubject: subject, SourceSeq: source[subject], SessionContexts: []string{v.x}})
+	}
+	if got, want := v.catchUp(0).handled, []uint64{stored[event], stored[own]}; !slices.Equal(got, want) {
+		t.Errorf("N's merged view handled %v, want the event %d that its topic matches and its own session's copy %d, not the copy %d of another session, which the same topic matches",
+			got, stored[event], stored[own], stored[others])
+	}
+}
+
 func TestOldestOwedLeavesOutASiblingGitHubCopyOfAPrivateProject(t *testing.T) {
 	clock := &fixedClock{}
 	v := newSiblingCase(t, replicaConfig{now: clock.now})

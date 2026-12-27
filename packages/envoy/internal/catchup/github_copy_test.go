@@ -18,6 +18,8 @@ func TestEachLaneNamesItsSessionAndTheMergeStateKeyFollowsIt(t *testing.T) {
 			"notifications.envoy.notice.PROJA." + sid,
 			"notifications.envoy.notice._." + sid,
 			"notifications.envoy.brokerwake." + sid,
+			"notifications.dispatch.agent.PROJA." + sid,
+			"notifications.dispatch.agent._." + sid,
 			"notifications.github._._.merge_state." + sid + ".acme.a_b_c.7",
 		} {
 			if !directTo(subject, sid) {

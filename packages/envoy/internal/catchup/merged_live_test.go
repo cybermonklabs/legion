@@ -1763,12 +1763,17 @@ func TestEachLaneIsDirectMailInTheMergedView(t *testing.T) {
 				want = append(want, put(must(native.NoticeSubject(project, sid)), "", false))
 			}
 			want = append(want, put(must(native.BrokerWakeSubject(sid)), "", false))
+			for _, project := range []string{closingListed, "_"} {
+				want = append(want, put(must(native.DispatchAgentSubject(project, sid)), "", false))
+			}
 			merge := must(native.MergeStateSubject("acme", "a.b.c", "7", sid))
 			want = append(want, put(merge, "acme/a.b.c", false))
 			for _, subject := range []string{must(native.NoticeSubject(closingListed, "ses_other")), must(native.BrokerWakeSubject("ses_other")), must(native.MergeStateSubject("acme", "a.b.c", "7", "ses_other"))} {
 				put(subject, "acme/a.b.c", false, n)
 			}
+			put(must(native.DispatchAgentSubject(closingListed, "ses_other")), "", false, n)
 			put(must(native.NoticeSubject(closingP, sid)), "", false)
+			put(must(native.DispatchAgentSubject(closingP, sid)), "", false)
 			put(merge, "acme/a.b_c", false)
 			put(merge, "acme/a_b_c", false)
 			put("notifications.team.PROJA."+sid, "", false)

@@ -2591,6 +2591,23 @@ func TestAStoredReadServesOnlyTheCallersOwnLanes(t *testing.T) {
 	subject := must(native.MergeStateSubject("acme", "a.b.c", "7", "ses_other"))
 	rc.r.writer.Notification(subject, repositoryEvent(t, subject, "acme/a.b.c"))
 	refusedWith(t, "another session's merge-state lane", c.storedRead(readAfter(subject, rc.identity, 0, 10)), listenerwire.CatchupRefusalSubjectNotVisible)
+	for _, project := range []string{closingListed, "_"} {
+		own := must(native.DispatchAgentSubject(project, rigSession))
+		seq := rc.r.writer.Notification(own, []byte("a Dispatch copy"))
+		if got := seqsOf(pageOf(t, own, c.storedRead(readAfter(own, rc.identity, 0, 10)))); !slices.Equal(got, []uint64{seq}) {
+			t.Errorf("the read of the caller's own %s read %v, want %d", own, got, seq)
+		}
+	}
+	for what, subject := range map[string]string{
+		"another session's Dispatch copy":                 must(native.DispatchAgentSubject(closingListed, "ses_other")),
+		"another session's Dispatch copy of no project":   must(native.DispatchAgentSubject("_", "ses_other")),
+		"a Dispatch copy that names no session":           native.DispatchAgentPrefix + closingListed,
+		"a Dispatch copy with a token past its session":   native.DispatchAgentPrefix + closingListed + "." + rigSession + ".x",
+		"a Dispatch copy whose project is no project key": native.DispatchAgentPrefix + "proja." + rigSession,
+	} {
+		rc.r.writer.Notification(subject, []byte("a Dispatch copy"))
+		refusedWith(t, what, c.storedRead(readAfter(subject, rc.identity, 0, 10)), listenerwire.CatchupRefusalSubjectNotVisible)
+	}
 }
 
 func TestAStoredReadOfItsMergeStateFormKeepsEventsByTheirRepo(t *testing.T) {

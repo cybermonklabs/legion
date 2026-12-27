@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `native.DispatchAgentSubject` and `native.ParseDispatchAgentSubject` build and read Dispatch's copy
+  for one session, `notifications.dispatch.agent.<project>.<sid>`. Catch-up takes such a copy as direct
+  mail of the session it names, and of no other, whatever a context follows. A stored read serves a
+  session its own copies on it and refuses every other subject under the prefix.
+time: 2026-12-27T10:40:00Z
+custom:
+  Issue: INFRA-9025

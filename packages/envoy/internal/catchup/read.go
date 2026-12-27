@@ -304,7 +304,8 @@ func (s *Service) scopeOn(ctx context.Context, conn *bus.Client, sid, cid string
 // the subject's items its read keeps, nil for every one, reading what the scope decision needs of a
 // project's visibility into v (permitted) on conn. A subject that reaches another session's
 // private subject (bus.ReachesPrivateStreamSubject, read with no roles) is not visible, nor is one
-// that is no notification topic. A GitHub subject is visible when its key's set in force, which the
+// that is no notification topic, nor one under Dispatch's per-session prefix that is not the form of
+// sid's own copy, a malformed one among them, whose project alone would open it. A GitHub subject is visible when its key's set in force, which the
 // replica's applied copy names through the authority index, lists a repository the scope
 // sees (visibleRepositories), and its read keeps the copies of those repositories alone
 // (repositoryVisible). Every other subject is visible when the scope permits its project
@@ -312,6 +313,11 @@ func (s *Service) scopeOn(ctx context.Context, conn *bus.Client, sid, cid string
 func (s *Service) subjectVisible(ctx context.Context, conn *bus.Client, scope contextScope, v *visibilities, sid, subject string) (bool, func(bus.SubjectMessage) bool, error) {
 	if _, _, _, session, lane := native.ParseMergeStateSubject(subject); lane && session != sid {
 		return false, nil, nil
+	}
+	if strings.HasPrefix(subject, native.DispatchAgentPrefix) {
+		if _, session, lane := native.ParseDispatchAgentSubject(subject); !lane || session != sid {
+			return false, nil, nil
+		}
 	}
 	if bus.ReachesPrivateStreamSubject(sid, subject, nil) {
 		return false, nil, nil
