@@ -9,6 +9,7 @@ Several migration pages can link to one procedure.
 
 Before pinning an image below contract entry 20261220050804 for a project whose daemon ran a release that names a `blocked_by` cycle, follow the [rollback procedure for queued cycle notices](sections/rolling-back-the-release-that-names-a-blocked-by-cycle.md).
 Before pinning an earlier image for a release that lists overdue merges, follow the [rollback procedure for queued overdue-merge notices](sections/rolling-back-the-release-that-lists-overdue-merges.md).
+Before pinning an earlier image for a release that queues an `admission` status row, follow the [rollback procedure for queued admission writes](sections/rolling-back-the-release-that-holds-a-first-turn-for-its-admission-write.md).
 
 ## What a new migration adds
 

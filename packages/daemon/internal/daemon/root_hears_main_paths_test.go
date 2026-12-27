@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -196,8 +197,11 @@ func (r *mainPathRig) handBack() {
 	}
 }
 
+// runStarts runs the architect's start rows queued past the last one it ran. Like the daemon's outbox, it
+// first lands the root's queued in_progress write: the root's first turn waits for it (R48).
 func (r *mainPathRig) runStarts() {
 	r.t.Helper()
+	r.landAdmissionWrite()
 	rows, err := r.pool.Query(r.ctx, `select id, kind, issue, payload from outbox
 		where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = 'architect' and id > $2 order by id`,
 		r.key, r.ran)
@@ -231,6 +235,17 @@ func (r *mainPathRig) runStarts() {
 		r.ran = row.ID
 		r.waitMachine()
 	}
+}
+
+// landAdmissionWrite lands the root's queued admission writes against a Dispatch that shows the root as
+// real Dispatch does when admission grants it: at todo, eligible, with the legion label. The rig's other
+// rows read no Dispatch, so the client serves these writes alone.
+func (r *mainPathRig) landAdmissionWrite() {
+	r.t.Helper()
+	r.runner.dispatch = &outboxDispatch{statusApplied: true, issue: dispatch.Issue{Key: r.key, Project: mainPathProject,
+		Status: "todo", Labels: []string{dispatch.LegionLabel}, HandedOver: true, Eligible: new(true)}}
+	defer func() { r.runner.dispatch = nil }()
+	landAdmissionWrites(r.t, r.pool, r.records, r.runner, r.key)
 }
 
 func (r *mainPathRig) runSuspend() {

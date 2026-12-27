@@ -61,7 +61,7 @@ func TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration(t *testing
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
 	handlers := []intake.Handler{engine, admission}
-	client := &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}
+	client := &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo", Labels: []string{dispatch.LegionLabel}, HandedOver: true, Eligible: new(true)}}
 	runner := &outbox{
 		dispatchProject: "LEGION",
 		pool:            pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, root.Key), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
@@ -86,6 +86,7 @@ func TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration(t *testing
 	start := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleImplementer, Task: "Continue. Phase: implementing.", Generation: 2,
 		Readmission: &record.Readmission{Issue: root.Key, Seq: 7}}, time.Now())
 	start.ID = 9001
+	landAdmissionWrites(t, pool, records, runner, root.Key)
 	if err := runner.execute(ctx, start); err != nil {
 		t.Fatalf("start the implementer in generation 2: %v", err)
 	}

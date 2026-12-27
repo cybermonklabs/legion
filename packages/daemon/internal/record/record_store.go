@@ -90,6 +90,8 @@ type Store interface {
 
 	PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading DispatchReading) error
 
+	PutDispatchStatusAt(ctx context.Context, tx pgx.Tx, key string, seq int64, status string) error
+
 	TakeDispatchRefill(ctx context.Context, tx pgx.Tx, project string) (removed []string, refilled bool, err error)
 
 	PutDispatchClaim(ctx context.Context, tx pgx.Tx, key, holder string, seq int64) error
@@ -336,6 +338,8 @@ type Store interface {
 	LandOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker OwnWriteAsker, landedSeq int64) error
 
 	OwnWriteAskersBelow(ctx context.Context, tx pgx.Tx, issue string, seq int64) ([]OwnWriteAsker, error)
+
+	OwnWritesOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]OwnWriteAsker, error)
 
 	OwnWriteAskerIssues(ctx context.Context, tx pgx.Tx) ([]string, error)
 
@@ -613,6 +617,10 @@ type Store interface {
 	ControllerNoticesPending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issues []string, role claim.Role) (map[string]struct{}, error)
 
 	PersonHandoverPending(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
+
+	AdmissionWritePending(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
+
+	QueuedTreeStarts(ctx context.Context, tx pgx.Tx, tree string) ([]OutboxRow, error)
 
 	EnqueueGatedSteps(ctx context.Context, tx pgx.Tx, publish GatedStepsPublish, nextAt time.Time) error
 

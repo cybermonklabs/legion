@@ -112,6 +112,27 @@ func (s *Postgres) OwnWriteAskersBelow(ctx context.Context, tx pgx.Tx, issue str
 	return held, nil
 }
 
+// OwnWritesOf reads the daemon's recorded status writes of each issue named, by issue, in the order
+// of their readings.
+func (s *Postgres) OwnWritesOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]OwnWriteAsker, error) {
+	writes := make(map[string][]OwnWriteAsker, len(issues))
+	if len(issues) == 0 {
+		return writes, nil
+	}
+	rows, err := tx.Query(ctx, `select `+ownWriteAskerColumns+` from own_write_askers where issue = any($1) order by issue, reading_seq`, issues)
+	if err != nil {
+		return nil, fmt.Errorf("read the status writes of %v: %w", issues, err)
+	}
+	held, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (OwnWriteAsker, error) { return scanOwnWriteAsker(row) })
+	if err != nil {
+		return nil, fmt.Errorf("read the status writes of %v: %w", issues, err)
+	}
+	for _, asker := range held {
+		writes[asker.Issue] = append(writes[asker.Issue], asker)
+	}
+	return writes, nil
+}
+
 func (s *Postgres) OwnWriteAskerIssues(ctx context.Context, tx pgx.Tx) ([]string, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err

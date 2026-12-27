@@ -458,9 +458,42 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 		if err := r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
 		}
+		if err := r.expediteAdmittedStarts(ctx, tx, row); err != nil {
+			return err
+		}
 		return r.expediteNextRoleMessage(ctx, tx, row)
 	}); err != nil {
 		return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
+	}
+	return nil
+}
+
+func (r *outbox) expediteAdmittedStarts(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {
+	if row.Kind != record.OutboxKindDispatchStatus {
+		return nil
+	}
+	payload, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+	}
+	if write, ok := payload.(record.StatusWrite); !ok || write.Kind != record.AdmissionStatusRow {
+		return nil
+	}
+	starts, err := r.records.QueuedTreeStarts(ctx, tx, row.Issue)
+	if err != nil {
+		return err
+	}
+	for _, start := range starts {
+		payload, err := record.DecodeOutboxPayload(start)
+		if err != nil {
+			return fmt.Errorf("decode outbox row %d: %w", start.ID, err)
+		}
+		if request, ok := payload.(record.SuperviseRequest); !ok || !workflowStart(request) {
+			continue
+		}
+		if _, err := r.records.ExpediteOutbox(ctx, tx, start, r.now().UTC()); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -707,6 +740,7 @@ type statusWrites struct {
 type statusWriteFailure struct {
 	err   error
 	wrote statusWrites
+	seq   int64
 }
 
 func (e *statusWriteFailure) Error() string { return e.err.Error() }
@@ -1168,18 +1202,18 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 			return fmt.Errorf("read Dispatch issue %s after posting the reason of its status write: %w", row.Issue, err)
 		}
 	}
-	if err := r.writeStatus(ctx, row, payload, rule, issue); err != nil {
-		return &statusWriteFailure{err: err, wrote: statusWrites{reason: refused == nil && payload.Reason != ""}}
+	if seq, err := r.writeStatus(ctx, row, payload, rule, issue); err != nil {
+		return &statusWriteFailure{err: err, wrote: statusWrites{reason: refused == nil && payload.Reason != ""}, seq: seq}
 	}
 	if refused != nil {
-		return &statusWriteFailure{err: refused, wrote: statusWrites{status: true}}
+		return &statusWriteFailure{err: refused, wrote: statusWrites{status: true}, seq: issue.LastSeq}
 	}
 	return nil
 }
 
 const statusWriteReads = 3
 
-func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, rule statusRowRule, read dispatch.Issue) error {
+func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, rule statusRowRule, read dispatch.Issue) (int64, error) {
 	send := r.patchStatus
 	if payload.Kind == record.NextChangeStatusRow {
 		send = (&nextChangeWrite{r: r, rule: rule}).send
@@ -1188,31 +1222,32 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 		if read.Status == payload.Status {
 			r.log.Info("outbox status write found Dispatch already at its status and wrote nothing",
 				"row", row.ID, "issue", row.Issue, "status", payload.Status)
-			return nil
+			return read.LastSeq, nil
 		}
 		changed, err := send(ctx, row, payload, read)
 		if err != nil || !changed {
-			return err
+			return read.LastSeq, err
 		}
+		sent := read.LastSeq
 		if read, err = r.dispatch.IssueRow(ctx, row.Issue); err != nil {
-			return fmt.Errorf("read Dispatch issue %s again after it changed under the status write: %w", row.Issue, err)
+			return sent, fmt.Errorf("read Dispatch issue %s again after it changed under the status write: %w", row.Issue, err)
 		}
 		if read.Status == payload.Status {
 			r.log.Info("outbox status write found Dispatch already at its status after the issue changed under it",
 				"row", row.ID, "issue", row.Issue, "status", payload.Status)
-			return nil
+			return read.LastSeq, nil
 		}
-		if read.Status != payload.ObservedStatus {
+		if read.Status != payload.ObservedStatus && payload.Kind != record.AdmissionStatusRow {
 			r.log.Info("outbox status write finished without writing: its issue was moved to another status after the row read it",
 				"row", row.ID, "issue", row.Issue, "status", payload.Status, "observed", payload.ObservedStatus, "dispatch", read.Status)
-			return r.finishUnwrittenReading(ctx, row, payload)
+			return read.LastSeq, r.finishUnwrittenReading(ctx, row, payload)
 		}
 		wanted, err := rule.stillWanted(ctx, r, row, payload, read)
 		if err != nil || !wanted {
-			return err
+			return read.LastSeq, err
 		}
 	}
-	return fmt.Errorf("set Dispatch issue %s to %s: it changed under each of the %d reads this attempt made",
+	return read.LastSeq, fmt.Errorf("set Dispatch issue %s to %s: it changed under each of the %d reads this attempt made",
 		row.Issue, payload.Status, statusWriteReads)
 }
 
@@ -1286,6 +1321,8 @@ func ruleFor(kind record.StatusRowKind) (statusRowRule, error) {
 		return closeRule{}, nil
 	case record.NextChangeStatusRow:
 		return nextChangeRule{}, nil
+	case record.AdmissionStatusRow:
+		return admissionRule{}, nil
 	default:
 		return nil, fmt.Errorf("status row kind %q has no rule", kind)
 	}
@@ -1543,6 +1580,55 @@ func closeStands(ctx context.Context, r *outbox, row record.OutboxRow, payload r
 
 func (closeRule) refused(r *outbox, row record.OutboxRow, payload record.StatusWrite, cause error) (func(context.Context, pgx.Tx) error, func(), bool) {
 	return statusRefusalTold(r, row, payload, cause)
+}
+
+type admissionRule struct{}
+
+func (admissionRule) firstAttempt(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (bool, error) {
+	return r.admissionStands(ctx, row, payload, issue)
+}
+
+func (admissionRule) stillWanted(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
+	return r.admissionStands(ctx, row, payload, read)
+}
+
+func (admissionRule) refused(r *outbox, row record.OutboxRow, payload record.StatusWrite, cause error) (func(context.Context, pgx.Tx) error, func(), bool) {
+	var failure *statusWriteFailure
+	var seq int64
+	if errors.As(cause, &failure) {
+		seq = failure.seq
+	}
+	told := func() {
+		r.log.Error("outbox admission write refused by Dispatch; the root's grant is released and its architect does not start",
+			"row", row.ID, "issue", row.Issue, "generation", payload.AdmissionGeneration, "seq", seq, "error", storetext.FarSideError(cause.Error()))
+	}
+	return r.releaseAdmission(row, payload, seq), told, true
+}
+
+func (r *outbox) admissionStands(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
+	root, err := r.recordedIssue(ctx, row.Issue)
+	if err != nil {
+		return false, fmt.Errorf("judge the admission write of %s: %w", row.Issue, err)
+	}
+	if root == nil || root.Generation != payload.AdmissionGeneration || root.Status != payload.Status {
+		r.log.Info("outbox admission write finished without writing: the grant it writes has moved on",
+			"row", row.ID, "issue", row.Issue, "generation", payload.AdmissionGeneration)
+		return false, nil
+	}
+	eligible := read.Eligible != nil && *read.Eligible
+	if eligible && read.HandedOver && (read.Status == payload.ObservedStatus || read.Status == payload.Status) {
+		return true, nil
+	}
+	r.log.Warn("outbox admission write finished without writing: Dispatch does not show an eligible todo issue with the legion label, so the root's grant is released",
+		"row", row.ID, "issue", row.Issue, "dispatch", read.Status, "eligible", eligible, "label", read.HandedOver, "seq", read.LastSeq)
+	return false, r.settling(ctx, r.releaseAdmission(row, payload, read.LastSeq))
+}
+
+func (r *outbox) releaseAdmission(row record.OutboxRow, payload record.StatusWrite, seq int64) func(context.Context, pgx.Tx) error {
+	return func(ctx context.Context, tx pgx.Tx) error {
+		_, err := intake.ApplyHandlers(ctx, tx, intake.AdmissionRefused{Issue: row.Issue, Generation: payload.AdmissionGeneration, Seq: seq}, r.handlers)
+		return err
+	}
 }
 
 func (r *outbox) personHandoverStands(row record.OutboxRow, issue dispatch.Issue) bool {
@@ -3006,9 +3092,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				}
 			}
 			first := !found && childArchitectFirstStart(issue, payload)
-			root, waitsFor, err := r.startRoot(ctx, issue, first)
+			root, admitting, waitsFor, err := r.startRoot(ctx, issue, first)
 			if err != nil {
 				return err
+			}
+			if admitting {
+				return wait.Routine(wait.Errorf("the %s start of %s waits for the admission write of %s to in_progress to land", payload.Role, issue.Key, issue.Tree))
 			}
 			if waitsFor != "" {
 				return wait.Routine(wait.Errorf("the first start of the own architect of %s waits for %s", issue.Key, waitsFor))
@@ -3594,12 +3683,16 @@ func (r *outbox) root(ctx context.Context, issue record.Issue) (*record.Issue, e
 	return root, nil
 }
 
-func (r *outbox) startRoot(ctx context.Context, issue record.Issue, first bool) (*record.Issue, string, error) {
+func (r *outbox) startRoot(ctx context.Context, issue record.Issue, first bool) (*record.Issue, bool, string, error) {
 	var root *record.Issue
+	var admitting bool
 	waitsFor := ""
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if root, err = r.records.Issue(ctx, tx, issue.Tree); err != nil || root == nil || !first {
+		if root, err = r.records.Issue(ctx, tx, issue.Tree); err != nil || root == nil {
+			return err
+		}
+		if admitting, err = r.records.AdmissionWritePending(ctx, tx, root.Key); err != nil || admitting || !first {
 			return err
 		}
 		waits := root.Lingers()
@@ -3615,9 +3708,9 @@ func (r *outbox) startRoot(ctx context.Context, issue record.Issue, first bool) 
 		}
 		return nil
 	}); err != nil {
-		return nil, "", fmt.Errorf("read the tree root of %s: %w", issue.Key, err)
+		return nil, false, "", fmt.Errorf("read the tree root of %s: %w", issue.Key, err)
 	}
-	return root, waitsFor, nil
+	return root, admitting, waitsFor, nil
 }
 
 func (r *outbox) stopWithoutMachine(ctx context.Context, row record.OutboxRow, token claim.Token) error {

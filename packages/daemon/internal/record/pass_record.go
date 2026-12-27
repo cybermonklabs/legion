@@ -41,4 +41,5 @@ const (
 	PassedSignal       SlotPassedReason = "signal"
 	PassedTick         SlotPassedReason = "tick"
 	PassedP0Bound      SlotPassedReason = "p0_bound"
+	PassedRefused      SlotPassedReason = "admission_refused"
 )

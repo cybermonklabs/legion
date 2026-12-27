@@ -59,6 +59,12 @@ func startedAgainBoard(t *testing.T, project string, shown *shownApprovals, even
 			if err := json.NewEncoder(w).Encode([]any{}); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
 			}
+		case events != nil && key != "" && events.holds(key) && r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key && r.URL.RawQuery == "exclude=artifacts":
+			w.Header().Set("Content-Type", "application/json")
+			events.showIssue(key, dispatch.IssueNotFound, r, w)
+		case events != nil && key != "" && events.holds(key) && r.Method == http.MethodPatch && r.URL.Path == "/api/v1/issues/"+key:
+			w.Header().Set("Content-Type", "application/json")
+			events.takeStatusWrite(key, false, r, w)
 		case events != nil && r.Method == http.MethodGet && key != "" && r.URL.Path == "/api/v1/issues/"+key+"/events" && r.URL.Query().Has("ids"):
 			w.Header().Set("Content-Type", "application/json")
 			events.readEvent(key, r, w)
@@ -68,6 +74,14 @@ func startedAgainBoard(t *testing.T, project string, shown *shownApprovals, even
 	}))
 	t.Cleanup(server.Close)
 	return server.URL
+}
+
+// holds reports whether the stand-in shows the issue, and so answers its row read and its status writes.
+func (b *liveDispatch) holds(key string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, held := b.issues[key]
+	return held
 }
 
 func startedAgainGitHub(t *testing.T) string {
@@ -106,7 +120,7 @@ func startedAgainDaemon(t *testing.T) (*store.Pool, config.Config, overrides, *f
 func startedAgainDaemonWithEvents(t *testing.T) (*store.Pool, config.Config, overrides, *fake.Runtime, *liveDispatch) {
 	t.Helper()
 	pool, cfg, o, rt := stoppedWorkerDaemon(t)
-	events := &liveDispatch{t: t}
+	events := &liveDispatch{t: t, project: cfg.Project, issues: map[string]liveDispatchIssue{}}
 	cfg.DispatchURL = startedAgainDispatch(t, cfg.Project, events)
 	cfg.Linger = time.Hour
 	cfg.ProductionCheckBound = 336 * time.Hour
@@ -316,6 +330,8 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 			t.Fatalf("the admission slots are held by %v after the tree closed, want %s alone: a lingering tree's members give their slots back", held, other)
 		}
 
+		events.place(root, "todo", "", true)
+		events.sequence(root, root, startedAgainSeq+1)
 		stored, eventID := events.storeNext(map[string]any{
 			"issue_key": root, "seq": startedAgainSeq + 1, "type": "issue.updated", "notify": true,
 			"payload": map[string]any{"key": root, "status": "todo", "title": root, "rank": root,

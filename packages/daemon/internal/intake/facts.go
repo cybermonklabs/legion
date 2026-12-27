@@ -227,6 +227,7 @@ type AdoptedChild struct {
 	Issue    string
 	Parent   string
 	Status   string
+	Writing  string
 	Eligible *bool
 	Seq      int64
 }
@@ -625,6 +626,14 @@ type OwedPass struct {
 }
 
 func (OwedPass) namedIssue() (string, bool) { return "", false }
+
+type AdmissionRefused struct {
+	Issue      string
+	Generation uint64
+	Seq        int64
+}
+
+func (f AdmissionRefused) namedIssue() (string, bool) { return f.Issue, true }
 
 type ProjectResumed struct {
 	Pause int64

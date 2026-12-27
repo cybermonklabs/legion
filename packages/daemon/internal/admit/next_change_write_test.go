@@ -341,7 +341,7 @@ func readmittedRoot(key string, seq int64, suspended ...string) changeMoveOutcom
 		readmitted: fmt.Sprintf("3@%d", seq), queued: append(suspended,
 			key+" plan_record",
 			key+" design_gates_publish",
-			statusRow(key, record.OrdinaryStatusWrite("in_progress", "todo", "")),
+			statusRow(key, record.AdmissionStatusWrite(3)),
 			superviseRow(key, "start", claim.RoleArchitect, "", 3, true),
 			superviseRow(key, "start", claim.RolePlanner, phase.Planning, 3, true),
 		)}
@@ -359,7 +359,7 @@ func requestedChange(key string, seq, request int64) changeMoveOutcome {
 	return changeMoveOutcome{generation: 3, nextChange: 3, changes: 2, phase: phase.Planning, status: "in_progress", shown: "todo", seq: seq, tree: key,
 		readmitted: "0@0", queued: []string{
 			noticeRow(key, record.Notice{Kind: "next-change", Role: claim.RoleArchitect, Reason: reason}),
-			statusRow(key, record.OrdinaryStatusWrite("in_progress", "todo", "")),
+			statusRow(key, record.AdmissionStatusWrite(3)),
 			superviseRow(key, "start", claim.RoleArchitect, "", 1, false),
 			key + " plan_record",
 			noticeRow(key, record.Notice{Kind: "phase-finished"}),

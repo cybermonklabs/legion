@@ -49,6 +49,12 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 			if err := m.put(ctx, tx, reading); err != nil {
 				return intake.Result{}, fmt.Errorf("mirror the release's read of %s: %w", child.Issue, err)
 			}
+			if child.Writing == "" {
+				continue
+			}
+			if err := m.store.PutDispatchStatusAt(ctx, tx, child.Issue, child.Seq, child.Writing); err != nil {
+				return intake.Result{}, fmt.Errorf("mirror the release's write of %s: %w", child.Issue, err)
+			}
 		}
 	case intake.ControllerTick:
 		for _, observed := range fact.Observed {

@@ -9,19 +9,21 @@ const (
 	HandOverStatusRow       StatusRowKind = "hand-over"
 	CloseStatusRow          StatusRowKind = "close"
 	NextChangeStatusRow     StatusRowKind = "next-change-todo"
+	AdmissionStatusRow      StatusRowKind = "admission"
 )
 
-var StatusRowKinds = []StatusRowKind{OrdinaryStatusRow, PersonHandoverStatusRow, ReassertStatusRow, HandOverStatusRow, CloseStatusRow, NextChangeStatusRow}
+var StatusRowKinds = []StatusRowKind{OrdinaryStatusRow, PersonHandoverStatusRow, ReassertStatusRow, HandOverStatusRow, CloseStatusRow, NextChangeStatusRow, AdmissionStatusRow}
 
 type StatusWrite struct {
-	Kind            StatusRowKind `json:"kind"`
-	Status          string        `json:"status"`
-	ObservedStatus  string        `json:"observedStatus"`
-	Reason          string        `json:"reason,omitempty"`
-	HandOverTree    string        `json:"handOverTree,omitempty"`
-	HandOverLinger  uint64        `json:"handOverLinger,omitempty"`
-	CloseGeneration uint64        `json:"closeGeneration,omitempty"`
-	ObservedSeq     int64         `json:"observedSeq,omitempty"`
+	Kind                StatusRowKind `json:"kind"`
+	Status              string        `json:"status"`
+	ObservedStatus      string        `json:"observedStatus"`
+	Reason              string        `json:"reason,omitempty"`
+	HandOverTree        string        `json:"handOverTree,omitempty"`
+	HandOverLinger      uint64        `json:"handOverLinger,omitempty"`
+	CloseGeneration     uint64        `json:"closeGeneration,omitempty"`
+	ObservedSeq         int64         `json:"observedSeq,omitempty"`
+	AdmissionGeneration uint64        `json:"admissionGeneration,omitempty"`
 }
 
 func (StatusWrite) OutboxKind() OutboxKind { return OutboxKindDispatchStatus }
@@ -50,4 +52,8 @@ func CloseStatusWrite(status, observed, reason string, generation uint64) Status
 
 func NextChangeStatusWrite(status, observed string) StatusWrite {
 	return StatusWrite{Kind: NextChangeStatusRow, Status: status, ObservedStatus: observed}
+}
+
+func AdmissionStatusWrite(generation uint64) StatusWrite {
+	return StatusWrite{Kind: AdmissionStatusRow, Status: "in_progress", ObservedStatus: "todo", AdmissionGeneration: generation}
 }
