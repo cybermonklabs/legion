@@ -74,10 +74,7 @@ func driveListener(t *testing.T, r *run, binary string) (*process, string) {
 		conn := testnats.Connect(t, r.uri)
 		t.Cleanup(conn.Close)
 		stands[session] = listenertest.StartStandIn(t, conn, session, listenertest.Done)
-		listenerCall(t, url, http.MethodPost, "/v1/interests/subscribe", map[string]any{
-			"session_id": session, "self_subscribed": true, "topics": []string{},
-			"delivery": map[string]any{"consumer": true, "epoch": "epoch-1"},
-		}, http.StatusOK)
+		subscribeSession(t, url, session)
 	}
 
 	item := envelope(contracts.LegacyAgentSubject(listenerSession), "a message for the session")
@@ -96,6 +93,26 @@ func driveListener(t *testing.T, r *run, binary string) (*process, string) {
 	}, http.StatusOK)
 	awaitFrame(t, stands[listenerHolder], "a send to a held role")
 
+	sendToUnheldRole(t, url, stands[listenerKeptHolder])
+
+	listenerCall(t, url, http.MethodDelete, "/v1/sessions/"+listenerSession, nil, http.StatusOK)
+
+	p.holdUntil(t, started.Add(listenerRunLength))
+	p.awaitSeries(t, url+"/metrics", keptSweepPasses, listenerRunLength)
+	p.requireNoRelayPause(t, r.kind.label, stands)
+	return p, url + "/metrics"
+}
+
+func subscribeSession(t *testing.T, url, session string) {
+	t.Helper()
+	listenerCall(t, url, http.MethodPost, "/v1/interests/subscribe", map[string]any{
+		"session_id": session, "self_subscribed": true, "topics": []string{},
+		"delivery": map[string]any{"consumer": true, "epoch": "epoch-1"},
+	}, http.StatusOK)
+}
+
+func sendToUnheldRole(t *testing.T, url string, holder *listenertest.StandIn) string {
+	t.Helper()
 	answer := listenerCall(t, url, http.MethodPost, "/v1/messages/publish", map[string]any{
 		"topic": contracts.RoleTopicPrefix + listenerKeptRole, "message": "a send to a role no session holds", "source": "agent", "source_session": listenerSender,
 	}, http.StatusAccepted)
@@ -106,21 +123,20 @@ func driveListener(t *testing.T, r *run, binary string) (*process, string) {
 		t.Fatalf("the send to a role no session holds was not kept: %s (%v)", answer, err)
 	}
 	listenerCall(t, url, http.MethodPost, "/v1/roles/set", map[string]string{"session_id": listenerKeptHolder, "role": listenerKeptRole}, http.StatusOK)
-	awaitFrame(t, stands[listenerKeptHolder], "a send to a role no session holds")
+	awaitFrame(t, holder, "a send to a role no session holds")
+	return answer
+}
 
-	listenerCall(t, url, http.MethodDelete, "/v1/sessions/"+listenerSession, nil, http.StatusOK)
-
-	p.holdUntil(t, started.Add(listenerRunLength))
-	p.awaitSeries(t, url+"/metrics", keptSweepPasses, listenerRunLength)
+func (p *process) requireNoRelayPause(t *testing.T, label string, stands map[string]*listenertest.StandIn) {
+	t.Helper()
 	if strings.Contains(p.stderr.String()+p.stdout.String(), relayPaused) {
-		t.Fatalf("%s: a relay paused, so the run's requests hold its probe", r.kind.label)
+		t.Fatalf("%s: a relay of %s paused, so the run's requests hold its probe", label, p.name)
 	}
 	for session, stand := range stands {
 		if stand.Probes() != 0 {
-			t.Fatalf("%s: %s's stand-in received %d connection probes, which this traffic sends none of", r.kind.label, session, stand.Probes())
+			t.Fatalf("%s: %s's stand-in received %d connection probes, which this traffic sends none of", label, session, stand.Probes())
 		}
 	}
-	return p, url + "/metrics"
 }
 
 func checkListener(t *testing.T, first, _, head observation) {

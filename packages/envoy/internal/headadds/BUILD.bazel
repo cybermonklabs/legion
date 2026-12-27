@@ -6,6 +6,7 @@ go_library(
     name = "headadds_lib",
     srcs = [
         "builds.go",
+        "companion.go",
         "daemon.go",
         "dispatch.go",
         "headadds.go",
