@@ -429,3 +429,8 @@ exports_files(
     ["ARCHITECTURE.md"],
     visibility = ["//scripts:__pkg__"],
 )
+
+exports_files(
+    ["scripts/comment-host.ts"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)

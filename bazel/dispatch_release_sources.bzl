@@ -16,8 +16,10 @@ floor=$7
 install_tar=$8
 finalizer=$9
 include_pi_shared=${10}
+include_claude_envoy=${11}
+pull_request=${12}
 out=$PWD
-work=${11}
+work=${13}
 rm -rf -- "$work"
 mkdir -p -- "$work"
 trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
@@ -31,9 +33,15 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
 git init -q --bare "$work/repo"
 git -C "$work/repo" fetch -q --depth=1 "$remote" "$commit"
 git init -q --bare "$work/history"
-git -C "$work/history" fetch -q --filter=tree:0 "$remote" refs/heads/main:refs/heads/main
-git -C "$work/history" merge-base --is-ancestor "$commit" refs/heads/main ||
-  { echo "dispatch_release_source: $commit is no commit of main at $remote; a pin names a release of main" >&2; exit 1; }
+refs=(refs/heads/main:refs/heads/main)
+if [[ $pull_request != 0 ]]; then refs+=("refs/pull/$pull_request/head:refs/heads/pull-request"); fi
+git -C "$work/history" fetch -q --filter=tree:0 "$remote" "${refs[@]}"
+held=
+for ref in "${refs[@]#*:}"; do
+  if git -C "$work/history" merge-base --is-ancestor "$commit" "$ref"; then held=1; fi
+done
+[[ -n $held ]] ||
+  { echo "dispatch_release_source: $commit is no commit of ${refs[*]%%:*} at $remote; a pin names a commit of main, or of the one pull request its release tag names" >&2; exit 1; }
 git -C "$work/history" merge-base --is-ancestor "$floor" "$commit" ||
   { echo "dispatch_release_source: $commit is older than the floor release's commit $floor (FLOOR_COMMIT of dispatch-build-pins.txt), the oldest build a two-build test may run beside this tree" >&2; exit 1; }
 git -C "$work/repo" archive --format=tar "$commit" > "$out/source.tar"
@@ -41,7 +49,8 @@ tar -xf "$out/source.tar" -C "$work/src"
 
 filters=(--filter '!./packages/pi-envoy' --filter '!./packages/pi-legion')
 if [[ $include_pi_shared != True ]]; then filters+=(--filter '!./packages/pi-shared'); fi
-filters+=(--filter '!./packages/claude-envoy' --filter '!./docs/site')
+if [[ $include_claude_envoy != True ]]; then filters+=(--filter '!./packages/claude-envoy'); fi
+filters+=(--filter '!./docs/site')
 (cd "$work/src" && BUN_INSTALL_CACHE_DIR="$work/bun-cache" bun install --frozen-lockfile --ignore-scripts "${filters[@]}" >&2)
 bash "$install_tar" "$bun" "$finalizer" "$work/src" "$out/node_modules.tar"
 bash "$downloader" "$go" "$pinned" "$work/src" "$out/goproxy" dispatch_release_source released
@@ -99,6 +108,8 @@ def _dispatch_release_source_impl(rctx):
         install_tar,
         finalizer,
         str(rctx.attr.include_pi_shared),
+        str(rctx.attr.include_claude_envoy),
+        str(rctx.attr.pull_request),
         rctx.path("_fetch"),
     ])
     if result.return_code != 0:
@@ -117,7 +128,9 @@ _dispatch_release_source = repository_rule(
     attrs = {
         "commit": attr.string(mandatory = True),
         "floor": attr.string(mandatory = True),
+        "include_claude_envoy": attr.bool(),
         "include_pi_shared": attr.bool(),
+        "pull_request": attr.int(),
         "remote": attr.string(mandatory = True),
         "_bun": attr.label(default = Label("@bun//:bun")),
         "_cyclic_bin_finalizer": attr.label(default = Label("//bazel/bun:finalize-cyclic-bins.mjs")),
@@ -140,7 +153,9 @@ def _dispatch_release_sources_impl(mctx):
                 name = release.name,
                 commit = pins[release.pin] if release.pin else release.commit,
                 floor = pins["FLOOR_COMMIT"],
+                include_claude_envoy = release.include_claude_envoy,
                 include_pi_shared = release.include_pi_shared,
+                pull_request = release.pull_request,
                 remote = "https://github.com/cybermonklabs/legion.git",
             )
     return mctx.extension_metadata(reproducible = True)
@@ -151,8 +166,10 @@ dispatch_release_sources = module_extension(
         "release": tag_class(attrs = {
             "name": attr.string(mandatory = True),
             "commit": attr.string(),
+            "include_claude_envoy": attr.bool(doc = "Install packages/claude-envoy's dependencies too, for a build of that commit's plugin code."),
             "include_pi_shared": attr.bool(),
             "pin": attr.string(),
+            "pull_request": attr.int(doc = "The pull request whose head may hold the pinned commit before main does. Without it, the pin must be a commit of main."),
         }),
     },
 )

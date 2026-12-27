@@ -2,16 +2,20 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: dispatch-build-test.sh [--declare <VARIABLE>=<runfile>]... [--base-build <runfile>] [--tool <runfile>]... --wrapper <wrapper.sh> (--tagged <tagged-tests> <tag> <package> | --check <check> --test <Test>) <inner> [<argument>...]" >&2
+  echo "usage: dispatch-build-test.sh [--declare <VARIABLE>=<runfile>]... [--base-build <runfile>] [--tool <runfile>]... --wrapper <wrapper.sh> (--tagged <tagged-tests> <tag> <package> [--leave-out <Test>[,<Test>]...] | --check <check> --test <Test> [--cases <pattern> | --but-cases <pattern>]) <inner> [<argument>...]" >&2
   exit 2
 }
 
+readonly tests='^Test[A-Za-z0-9_]+(,Test[A-Za-z0-9_]+)*$'
 declared=()
 tools=()
 base_build=
 wrapper=
 wrapper_args=()
 test=
+only_cases=
+but_cases=
+left_out=
 while (($# > 0)); do
   case "$1" in
   --declare)
@@ -49,11 +53,27 @@ while (($# > 0)); do
     test=$2
     shift 2
     ;;
+  --cases)
+    (($# >= 2)) && [[ "$2" == /* ]] || usage
+    only_cases=$2
+    shift 2
+    ;;
+  --but-cases)
+    (($# >= 2)) && [[ "$2" == /* ]] || usage
+    but_cases=$2
+    shift 2
+    ;;
+  --leave-out)
+    (($# >= 2)) && [[ "$2" =~ $tests ]] || usage
+    left_out=$2
+    shift 2
+    ;;
   --*) usage ;;
   *) break ;;
   esac
 done
 (($# >= 1)) && [[ -n "$wrapper" ]] || usage
+[[ -z "$left_out" || -z "$test" ]] && [[ -z "$only_cases$but_cases" || -n "$test" ]] && [[ -z "$only_cases" || -z "$but_cases" ]] || usage
 inner=$1
 shift
 : "${TEST_TMPDIR:?dispatch-build-test.sh runs as a Bazel test, which sets TEST_TMPDIR}"
@@ -91,18 +111,20 @@ if [[ -n "$base_build" ]]; then
 fi
 
 filter=()
-[[ -z "$test" ]] || filter=(-test.run "^$test\$")
+[[ -z "$test" ]] || filter=(-test.run "^$test\$$only_cases")
+[[ -z "$but_cases" ]] || filter+=(-test.skip "^$test\$$but_cases")
+skipped=$left_out
 
 dedicated=${DISPATCH_TWOBUILD_DEDICATED_TESTS:-}
 if [[ -n "$dedicated" && ${TEST_TOTAL_SHARDS:-0} != 0 ]]; then
-  [[ -z "$test" && $dedicated =~ ^Test[A-Za-z0-9_]+(,Test[A-Za-z0-9_]+)*$ &&
+  [[ -z "$test" && $dedicated =~ $tests &&
     $TEST_TOTAL_SHARDS =~ ^[1-9][0-9]*$ && ${TEST_SHARD_INDEX:-} =~ ^(0|[1-9][0-9]*)$ ]] || usage
   IFS=, read -r -a cases <<< "$dedicated"
   count=${#cases[@]}
   ((TEST_TOTAL_SHARDS > count && TEST_SHARD_INDEX < TEST_TOTAL_SHARDS)) || usage
   declare -A seen=()
   for name in "${cases[@]}"; do
-    [[ ! -v seen[$name] ]] || usage
+    [[ ! -v seen[$name] && ",$left_out," != *",$name,"* ]] || usage
     seen[$name]=1
   done
   : > "${TEST_SHARD_STATUS_FILE:?Bazel requires a shard status file}"
@@ -117,7 +139,8 @@ if [[ -n "$dedicated" && ${TEST_TOTAL_SHARDS:-0} != 0 ]]; then
     filter=(-test.run "^$name\$")
   else
     export TEST_TOTAL_SHARDS=$((TEST_TOTAL_SHARDS - count)) TEST_SHARD_INDEX=$((TEST_SHARD_INDEX - count))
-    filter=(-test.skip "^(${dedicated//,/|})\$")
+    skipped=$dedicated${left_out:+,$left_out}
   fi
 fi
+[[ -z "$skipped" ]] || filter+=(-test.skip "^(${skipped//,/|})\$")
 exec "$wrapper" ${wrapper_args[@]+"${wrapper_args[@]}"} "$inner" ${filter[@]+"${filter[@]}"} "$@"

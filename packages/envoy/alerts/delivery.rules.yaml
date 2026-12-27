@@ -1,8 +1,12 @@
-# The rule of each alert on the listener's registration and consumer series and on the delivery
-# probe's series. packages/envoy/alerts/README.md describes the schema, each rule and the reason of
-# each production value; github.com/sjawhar/envoy/alertrules loads this file and renders it.
+# The rule of each alert on the listener's, the delivery probe's, the floor census's and Dispatch's
+# floor probe series. packages/envoy/alerts/README.md describes the schema, each rule and the reason
+# of each production value; github.com/sjawhar/envoy/alertrules loads this file and renders it.
 # A change here commits its render, delivery.rules.rendered.yaml, in the same change
 # (TestTheCommittedRenderIsAFreshRender).
+#
+# The hub is an example's, which the rule tests give series for. A deployment renders with its own,
+# since a rule can report a hub that serves no series only where the rule names it.
+hubs: [hub.example:4222]
 rules:
   - name: envoy_registration_refused
     summary: Listeners refused more registrations of one cause in 10 minutes than the threshold allows.
@@ -48,3 +52,48 @@ rules:
       seconds:
         value: 120
         reason: The 2 minutes in which the probe may send nothing. The 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too.
+
+  - name: envoy_edge_frame_withheld
+    summary: An edge listener withheld a frame from a session, for the reason that this alert names.
+    expr: sum by (job, reason) ((envoy_edge_github_withheld_total unless envoy_edge_github_withheld_total offset 10m) or increase(envoy_edge_github_withheld_total[10m])) > ${frames}
+    for: 0s
+    params:
+      frames:
+        value: 0
+        reason: Each withheld frame is one that its session never gets. The counter has no series for a reason until the first frame withheld for it, and increase() over a series that begins at 1 is 0, so a series with no sample 10 minutes ago counts whole and each older one counts its increase.
+
+  - name: envoy_private_frame_withheld
+    summary: A listener withheld a frame from a session for the reason that this alert names, which is not a private project that the session's token leaves out.
+    expr: sum by (job, reason) ((envoy_private_frames_withheld_total{reason!="private_project_not_named"} unless envoy_private_frames_withheld_total{reason!="private_project_not_named"} offset 10m) or increase(envoy_private_frames_withheld_total{reason!="private_project_not_named"}[10m])) > ${frames}
+    for: 0s
+    params:
+      frames:
+        value: 0
+        reason: A frame of a private project that the session's token does not name is withheld by design, so the rule leaves private_project_not_named out. Every other reason is a frame that the listener could not place in a project. A new series counts whole, as in envoy_edge_frame_withheld.
+
+  - name: envoy_listener_floor_probe_admitted
+    summary: A hub's auth callout admitted Dispatch's probe below the listener protocol floor, so it runs a build from before the floor, which this alert names where the floor census reads it.
+    expr: (max by (hub, build) (envoy_floor_census_callout_build) and on (hub) sum by (hub) ((envoy_dispatch_listener_floor_probes_admitted_total unless envoy_dispatch_listener_floor_probes_admitted_total offset 10m) or increase(envoy_dispatch_listener_floor_probes_admitted_total[10m])) > ${probes}) or on (hub) sum by (hub) ((envoy_dispatch_listener_floor_probes_admitted_total unless envoy_dispatch_listener_floor_probes_admitted_total offset 10m) or increase(envoy_dispatch_listener_floor_probes_admitted_total[10m])) > ${probes}
+    for: 0s
+    params:
+      probes:
+        value: 0
+        reason: A callout at the floor admits no probe. Dispatch probes at its start and every 5 minutes, so the 10-minute range holds a probe while the callout keeps admitting them, and a new series counts whole, since the probe at the start can come before the first scrape. The last clause fires for a hub of which the census serves no callout build.
+
+  - name: envoy_listener_below_floor
+    summary: A hub holds a listener connection below the listener protocol floor. Roll that listener forward, or, once the hub's Cipher is at or above the floor, end its connection.
+    expr: max by (hub, build) (envoy_floor_census_listener_below_floor) > ${connections}
+    for: 0s
+    params:
+      connections:
+        value: 0
+        reason: The callout refuses a listener connection that names no marker, or one below the floor, so one that a hub still holds connected before its callout had the floor. The deployment renders this rule for a hub once its callout has the floor, when each listener that was rolled forward names its marker.
+
+  - name: envoy_floor_census_stopped
+    summary: No complete floor census of the hub that this alert names was taken for 15 minutes, or its series are absent, so a listener below the floor could raise no alert.
+    expr: time() - max by (hub) (max_over_time(envoy_floor_census_last_complete_timestamp_seconds{hub="${hub}"}[15m])) > ${seconds} or absent_over_time(envoy_floor_census_last_complete_timestamp_seconds{hub="${hub}"}[15m])
+    for: 0s
+    params:
+      seconds:
+        value: 900
+        reason: Three censuses, one every 5 minutes. A server that does not answer or a page that is missing leaves the last complete census where it was, and the series is 0 until a hub's first complete one. The 15-minute range keeps the last complete census of a process that restarted, whose own series begins at 0. The absent clause fires for a hub that serves no series, and names it by the selector's hub, whatever another hub serves.

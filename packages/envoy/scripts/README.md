@@ -2225,7 +2225,8 @@ check, so the script refuses it as a usage error. `--archive <tar>` reads the co
 that tar (`git archive`'s output) instead of a repository, for a build with no git at all:
 `--commit` then gives the sha `COMMIT` records, and the history checks are skipped as with `--repo`.
 The [Dispatch release repository](../../../bazel/dispatch_release_sources.bzl) makes the tar
-and checks the pin before installing dependencies: the pin must be a commit of main, and `FLOOR_COMMIT` of
+and checks the pin before installing dependencies: the pin must be a commit of main, or of the
+head of the one pull request that its `release` tag in `MODULE.bazel` names, and `FLOOR_COMMIT` of
 `dispatch-build-pins.txt`, the commit of `legion-envoy-v30.11.0`, must be its ancestor or the pin
 itself. `--node-modules <tar>`
 extracts that tar of the commit's install, every `node_modules` directory at its path from the root,
@@ -2290,8 +2291,11 @@ fetches no objects, but still needs the remote ref read. A shallow checkout is f
 `--unshallow` even when all its refs are present.
 
 `dispatch-build-pins.txt` holds the previous-release, first-rollout, base, keyed-write rollback and
-rank-first commits, and the floor release's (`FLOOR_COMMIT`), which every fetched pin must descend
-from.
+rank-first commits, the predecessor of the compatible base
+(`COMPATIBLE_BASE_PREDECESSOR_COMMIT`), the commit of the older session host (`OLDER_HOST_COMMIT`),
+and the floor release's (`FLOOR_COMMIT`), which every fetched pin must descend from.
+The compatible base's Go tests hold no copy of its two pins: a Bazel target gives them in the
+environment, and a native run reads this file.
 `dispatch-build-prepare.sh` and the `@dispatch_build_pins` repository read the same file.
 
 The Go two-build tests read their builds as Bazel outputs. Each `dispatch_release_sources`
@@ -2303,7 +2307,10 @@ the compiled results. Within a CI runner, Bazel's `--repo_contents_cache` reuses
 files in another output base when the pin, floor, tools and fetch rule match. The release targets
 include `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_rollout_release`,
 `:dispatch_include_parent_release`, `:dispatch_retry_rollback_release`, `:dispatch_rank_first_release`,
-`:dispatch_rollback_floor_release` and `:dispatch_base_release`.
+`:dispatch_rollback_floor_release`, `:dispatch_compatible_base_predecessor_release` and `:dispatch_base_release`.
+`dispatch_release_broker` builds the secrets broker of a pinned source,
+`:dispatch_compatible_base_predecessor_broker`, and `comment_host_build` runs
+`build-comment-host.sh` on one, `:older_comment_host`.
 `dispatch_tree_build` lays out this tree's own build the same way, from Bazel outputs of this tree:
 `//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build` builds release
 N+1, this tree with shipped migrations edited, offline in one action from `dispatch_go_sources`, the
@@ -2314,8 +2321,11 @@ pushes the tag); INFRA's controller opens or updates the one pull request from t
 
 `dispatch_build_test` (`defs.bzl`) starts the target's services and runs `dispatch-build-test.sh`.
 The script exports each build's runfiles path and runs the inner Go test binary through
-`bazel/go/wrapper.sh`. It selects either the build tag's tests or one test, whose pass
-`require-one-go-test-pass.sh` checks in `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`.
+`bazel/go/wrapper.sh`. It selects either the build tag's tests, without those of `leave_out`, or one
+test, or some cases of one test (`cases`, or every case but `but_cases`).
+`require-one-go-test-pass.sh` checks the run of one test in
+`$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`: it fails when the test or one of its subtests
+skipped, and when a case that the target names, or every case, did not run.
 When a tagged test target lists tests in `DISPATCH_TWOBUILD_DEDICATED_TESTS`, each listed test
 runs on its own shard, and the remaining shards exclude those tests.
 
@@ -2326,6 +2336,9 @@ first-rollout build and the step rows against the pinned rollback floor. It,
 (`TestNoReadReachesTheDecisionsDocument` beside the pinned base release, which `--base-build` links
 as `$TMPDIR/base-dispatch`) hold every build, run in the sandbox with a Postgres server of their
 own, and are cacheable.
+The tests of `twobuild_compatible_*_test.go` have targets of their own
+(`packages/envoy/cmd/dispatch/compatible_base_tests.bzl`), and the two `dispatch_twobuild_*` targets
+leave them out.
 On the release route, `TWO_BUILDS_PREVIOUS` selects the full earlier commit in place of
 `PREVIOUS_RELEASE_COMMIT`. Bazel fetches that release in the repository phase, before the offline build.
 

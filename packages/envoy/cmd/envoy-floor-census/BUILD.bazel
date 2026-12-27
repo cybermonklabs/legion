@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "envoy-floor-census_test",
+    size = "small",
+    data = [
+        "//packages/envoy/scripts:lib/legacy-subjects-gate-forms.jq",  # keep
+        "//packages/envoy/scripts:lib/listener-floor-census-judge.jq",  # keep
+    ],
+    tools = ["jq"],  # keep
+)
+
+# keep
+exports_files(
+    ["testdata/served-series.txt"],
+    visibility = ["//packages/envoy/alerts:__pkg__"],
+)
