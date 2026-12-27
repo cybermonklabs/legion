@@ -1,6 +1,8 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import {
+  button,
   CONTROL_ROWS,
+  choiceLabel,
   controlTarget,
   expectedRoles,
   measureOwnLookTargets,
@@ -19,11 +21,6 @@ const LONG_NAME = "Nightly release pipeline on the shared build cluster";
 const SHORT_NAME = "Laptop";
 
 const textButtons = (page: Page) => page.getByRole("region", { name: "Text buttons" });
-
-const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
-
-const choiceLabel = (page: Page, name: string) =>
-  page.locator("main label").filter({ hasText: name });
 
 interface Item {
   readonly name: string;

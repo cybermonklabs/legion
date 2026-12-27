@@ -203,15 +203,26 @@ type createHandoffV2Input struct {
 	StepSession *string      `json:"step_session"`
 }
 
-func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error, more ...any) bool {
-	held := false
-	if _, err := uuid.Parse(id); err == nil && !hidesID(r.Context(), id) {
-		if err := s.deps.Store.Pool.QueryRow(r.Context(), exists, append([]any{id}, more...)...).Scan(&held); err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("read whether the %s exists: %w", what, err))
-			return false
-		}
+func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error) bool {
+	held, err := s.holdsV2(r.Context(), id, what, exists)
+	return s.refuseUnlessHeld(w, r, held, err, missing)
+}
+
+func (s *server) holdsV2(ctx context.Context, id, what, exists string, more ...any) (held bool, err error) {
+	if _, err := uuid.Parse(id); err != nil || hidesID(ctx, id) {
+		return false, nil
 	}
-	if !held {
+	if err := s.deps.Store.Pool.QueryRow(ctx, exists, append([]any{id}, more...)...).Scan(&held); err != nil {
+		return false, fmt.Errorf("read whether the %s exists: %w", what, err)
+	}
+	return held, nil
+}
+
+func (s *server) refuseUnlessHeld(w http.ResponseWriter, r *http.Request, held bool, err, missing error) bool {
+	switch {
+	case err != nil:
+		s.writeHandlerError(w, r, err)
+	case !held:
 		s.writeHandlerError(w, r, missing)
 	}
 	return held

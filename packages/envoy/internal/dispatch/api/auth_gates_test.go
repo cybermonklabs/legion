@@ -85,9 +85,11 @@ func isGateRead(sql string) bool {
 }
 
 type gateReads struct {
-	mu      sync.Mutex
-	timed   map[string]bool
-	untimed map[string]string
+	mu       sync.Mutex
+	timed    map[string]bool
+	untimed  map[string]string
+	timer    *authTime
+	answered string
 }
 
 func (g *gateReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -110,7 +112,13 @@ func (g *gateReads) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndD
 
 func (g *gateReads) read(ctx context.Context, sql string) {
 	timed := authTimeOf(ctx)
-	if timed == nil || !isGateRead(sql) {
+	if timed == nil {
+		return
+	}
+	g.mu.Lock()
+	g.timer = timed
+	g.mu.Unlock()
+	if !isGateRead(sql) {
 		return
 	}
 	timed.mu.Lock()
@@ -129,19 +137,83 @@ func (g *gateReads) read(ctx context.Context, sql string) {
 	}
 }
 
-func (g *gateReads) taken() (timed map[string]bool, untimed map[string]string) {
+func (g *gateReads) taken() (timed map[string]bool, untimed map[string]string, answered string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	timed, untimed = g.timed, g.untimed
-	g.timed, g.untimed = map[string]bool{}, map[string]string{}
-	return timed, untimed
+	timed, untimed, answered = g.timed, g.untimed, g.answered
+	g.timed, g.untimed, g.timer, g.answered = map[string]bool{}, map[string]string{}, nil, ""
+	return timed, untimed, answered
+}
+
+type watchedAnswer struct {
+	http.ResponseWriter
+	gates *gateReads
+	by    string
+	begun bool
+}
+
+func (w *watchedAnswer) begin() {
+	if w.begun {
+		return
+	}
+	w.begun = true
+	w.gates.mu.Lock()
+	defer w.gates.mu.Unlock()
+	timer := w.gates.timer
+	if timer == nil {
+		return
+	}
+	timer.mu.Lock()
+	defer timer.mu.Unlock()
+	if timer.open > 0 && !timer.observed {
+		w.gates.answered = w.by
+	}
+}
+
+func (w *watchedAnswer) WriteHeader(status int) {
+	w.begin()
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *watchedAnswer) Write(p []byte) (int, error) {
+	w.begin()
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *watchedAnswer) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (g *gateReads) watched(by string, handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		handler(&watchedAnswer{ResponseWriter: w, gates: g, by: by}, r)
+	}
+}
+
+func (g *gateReads) serve(served *server) http.Handler {
+	mux := http.NewServeMux()
+	for _, route := range served.routes() {
+		route.Handler = g.watched("its handler", route.Handler)
+		mux.HandleFunc(route.Method+" "+route.Pattern, served.routeHandler(route))
+	}
+	return g.watched("a layer of its route", mux.ServeHTTP)
+}
+
+func (g *gateReads) inside(served *server, asked *http.Request, gate func(r *http.Request) error) func() *httptest.ResponseRecorder {
+	return func() *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		g.watched("the gate", served.timeAuth(func(w http.ResponseWriter, r *http.Request) {
+			if err := gate(r); err != nil {
+				served.writeHandlerError(w, r, err)
+			}
+		}))(response, asked)
+		return response
+	}
 }
 
 var namedByTheirCaller = []string{
 	"api.queryProjectControllerMatch", "api.projectControllerMatches",
 	"api.(*server).goingSignInStands", "api.goingSignInCurrent", "api.(*server).goingMembershipStands",
 	"api.currentGoingMembership", "identity.(*Membership).ConfirmCurrent",
-	"api.closureBudget.Query", "refs.taggedQueryer.Query", "refs.taggedQueryer.QueryRow", "api.(*server).requireHeldV2", "api.projectNamedPeople", "goingrun.Read",
+	"api.closureBudget.Query", "refs.taggedQueryer.Query", "refs.taggedQueryer.QueryRow", "api.(*server).holdsV2", "api.(*server).requireHeldV2", "api.projectNamedPeople", "goingrun.Read",
 	"identity.CookieIdentity.Principal", "graphstore.ScopeOf", "specresults.IsProjectsDefaultRepository",
 }
 
@@ -186,8 +258,15 @@ type gateRow struct {
 // A gate that only another route reaches, whose words are not here, or that another service answers
 // (TestAGateThatEnvoyAnswersIsInItsRequestsObservedAuthTime) can still be missed.
 //
-// Control: each timer of a gate removed alone fails this test or a row of auth_series_test.go here
-// or in the routes package.
+// A row fails too where its answer starts while the request's timer is open, since an answer can wait
+// for the client: the rest of a late body, or a slow reader. It is checked at the writer the route's
+// own handler is given, since a layer outside keeps a GET's 200 until the handler has returned, and at
+// the server's edge, for what a layer answers itself. A request that sends no statement is not checked.
+//
+// Controls: each timer of a gate removed alone fails this test or a row of auth_series_test.go here
+// or in the routes package, but for the two of gateCallerScopes and the one of refuseLimitedToken,
+// which hold only a comparison of scopes in memory and what optionalActor's own timer holds.
+// requireAgentTokenV2 stopping its timer after its refusal fails the row of another person's token.
 func TestEachAccessReadOfARequestIsOnItsOpenTimer(t *testing.T) {
 	t.Parallel()
 	gates := &gateReads{timed: map[string]bool{}, untimed: map[string]string{}}
@@ -213,7 +292,10 @@ func TestEachAccessReadOfARequestIsOnItsOpenTimer(t *testing.T) {
 			gates.taken()
 			for _, row := range rows {
 				response := row.send()
-				timed, untimed := gates.taken()
+				timed, untimed, answered := gates.taken()
+				if answered != "" {
+					t.Errorf("%s: %s began the answer while the request's timer was open: stop the timer once its read has answered", row.what, answered)
+				}
 				if response.Code != row.status {
 					t.Errorf("%s: %d %.300s, want %d", row.what, response.Code, response.Body.String(), row.status)
 				}
@@ -251,7 +333,7 @@ func twoProjectGateRows(t *testing.T, gates *gateReads) []gateRow {
 	testcleanup.Add(t, envoy.Close)
 	rig := newBrokerTokenRigOn(t, testServerOptions{
 		metrics: metrics.New(), tracer: gates, envoyURL: envoy.URL, pushPublicKey: pushTestPublicKey,
-		podView: &fakePodReader{bindings: map[string]podview.Binding{"ses-of-a-pod": {Owner: person}}},
+		podView: &fakePodReader{bindings: map[string]podview.Binding{"ses-of-a-pod": {Owner: person}}}, serve: gates.serve,
 	}, serveDelegationForTest)
 	caller := newBrokerCaller(t)
 	scoped := liveNamedToken(caller.jkt)
@@ -292,26 +374,21 @@ func twoProjectGateRows(t *testing.T, gates *gateReads) []gateRow {
 		return func() *httptest.ResponseRecorder { return rig.serve(caller.presenting(t, method, path, token, body)) }
 	}
 	inside := func(asked *http.Request, gate func(context.Context) error) func() *httptest.ResponseRecorder {
-		return func() *httptest.ResponseRecorder {
-			response := httptest.NewRecorder()
-			rig.served.timeAuth(func(w http.ResponseWriter, r *http.Request) {
-				caller, _, err := rig.served.optionalActor(r)
-				if err == nil {
-					r = requestWithViewer(r, caller)
-					_, err = rig.served.requestViewer(r.Context())
-				}
-				if err == nil {
-					err = gate(r.Context())
-				}
-				if err != nil {
-					rig.served.writeHandlerError(w, r, err)
-				}
-			})(response, asked)
-			return response
-		}
+		return gates.inside(rig.served, asked, func(r *http.Request) error {
+			caller, _, err := rig.served.optionalActor(r)
+			if err != nil {
+				return err
+			}
+			r = requestWithViewer(r, caller)
+			if _, err := rig.served.requestViewer(r.Context()); err != nil {
+				return err
+			}
+			return gate(r.Context())
+		})
 	}
 	token := mintPersonalToken(t, rig.handler, person, "on the page", nil)
 	readOnly := mintPersonalToken(t, rig.handler, person, "that only reads", []string{model.ScopeRead})
+	another := mintPersonalToken(t, rig.handler, "alice", "of another person", nil)
 	scopes := map[string]any{"scopes": []string{model.ScopePerson}}
 	byToken := httptest.NewRequest(http.MethodGet, "/auth/whoami", nil)
 	byToken.Header.Set("Authorization", "Bearer "+token.Token)
@@ -359,6 +436,7 @@ func twoProjectGateRows(t *testing.T, gates *gateReads) []gateRow {
 			map[string]any{"project": own.key, "title": "At once", "priority": 0, "force": true})},
 		{"a personal token's sign-in to the page", "api.(*server).lookUpPersonalToken", http.StatusOK, inside(byToken, func(context.Context) error { return nil })},
 		{"a person's change of their token's scopes", "api.(*server).requireAgentTokenV2", http.StatusOK, asPerson(http.MethodPatch, "/api/v2/me/agent-tokens/"+token.ID, scopes)},
+		{"a person's revocation of another person's token", "api.(*server).requireAgentTokenV2", http.StatusNotFound, asPerson(http.MethodDelete, "/api/v2/me/agent-tokens/"+another.ID, nil)},
 		{"a person's change of their read-only token's scopes", "api.(*server).updateAgentTokenScopesFrom", http.StatusBadRequest, asPerson(http.MethodPatch, "/api/v1/me/agent-tokens/"+readOnly.ID, scopes)},
 		{"a write made for a run of the command bar", "api.(*server).readLiveGoingRun", http.StatusNotFound, func() *httptest.ResponseRecorder {
 			asked := newDispatchRequest(t, http.MethodPost, issue+"/comments", map[string]any{"body": "For a run."}, person)
@@ -393,7 +471,7 @@ func twoProjectGateRows(t *testing.T, gates *gateReads) []gateRow {
 }
 
 func planGateRows(t *testing.T, gates *gateReads) []gateRow {
-	w := newCookieCommandWitness(t, testServerOptions{store: storetest.TracedStore(t, storetest.Open(t), gates), metrics: metrics.New()})
+	w := newCookieCommandWitness(t, testServerOptions{store: storetest.TracedStore(t, storetest.Open(t), gates), metrics: metrics.New(), serve: gates.serve})
 	createTestIssue(t, w.bob, "HIDE", "Out of alice's sight")
 	seedExec(t, w.db, "another person's project made private", `update projects set owner = $1, visibility = 'private' where key = 'HIDE'`, commandWitnessBob)
 	issue := createTestIssue(t, w.alice, commandWitnessProject, "Unpublished chart")
@@ -419,6 +497,8 @@ func planGateRows(t *testing.T, gates *gateReads) []gateRow {
 		w.alice.ServeHTTP(response, asked)
 		return response
 	}
+	follow := newDispatchRequest(t, http.MethodGet, "/", nil, "")
+	follow.AddCookie(w.aliceCookie)
 	return []gateRow{
 		{"a person's read of the GitHub account their sign-in linked", "api.TimePrincipal", http.StatusOK, func() *httptest.ResponseRecorder {
 			return dispatchRequest(t, w.alice, http.MethodGet, "/api/v2/me/github-account", nil, "")
@@ -442,32 +522,25 @@ func planGateRows(t *testing.T, gates *gateReads) []gateRow {
 		{"a person's undo of a plan", "api.(*planBackend).issue", http.StatusOK, undo},
 		{"the same undo, sent again", "api.storedGoingReversalVisible", http.StatusOK, undo},
 		{"the issues that undo names", "api.(*planBackend).visibleIssues", http.StatusOK, undo},
-		{"a plan's follow of an ask", "api.(*planBackend).ask", http.StatusOK, func() *httptest.ResponseRecorder {
-			response, asked := httptest.NewRecorder(), newDispatchRequest(t, http.MethodGet, "/", nil, "")
-			asked.AddCookie(w.aliceCookie)
-			w.server.timeAuth(func(rw http.ResponseWriter, r *http.Request) {
-				person, _, err := w.server.optionalActor(r)
-				if err != nil {
-					w.server.writeHandlerError(rw, r, err)
-					return
-				}
-				reader, err := w.server.goingPlanReader(r.Context(), w.server.deps.Store.Pool, person)
-				if err == nil {
-					_, err = reader.ask(r.Context(), ask)
-				}
-				if err != nil {
-					w.server.writeHandlerError(rw, r, err)
-				}
-			})(response, asked)
-			return response
-		}},
+		{"a plan's follow of an ask", "api.(*planBackend).ask", http.StatusOK, gates.inside(w.server, follow, func(r *http.Request) error {
+			person, _, err := w.server.optionalActor(r)
+			if err != nil {
+				return err
+			}
+			reader, err := w.server.goingPlanReader(r.Context(), w.server.deps.Store.Pool, person)
+			if err != nil {
+				return err
+			}
+			_, err = reader.ask(r.Context(), ask)
+			return err
+		})},
 	}
 }
 
 func snippetGateRows(t *testing.T, gates *gateReads) []gateRow {
 	database := storetest.Open(t)
 	rig := snippetRigOn(t, testServerOptions{
-		store: storetest.TracedStore(t, database, gates), metrics: metrics.New(),
+		store: storetest.TracedStore(t, database, gates), metrics: metrics.New(), serve: gates.serve,
 		identity: &onePrincipalIdentity{header: headerIdentity(database), login: "alice", principal: drivePrincipal},
 	})
 	rig.privateProjectNaming(t, "VAULT", snippetRepository)
@@ -488,7 +561,7 @@ func snippetGateRows(t *testing.T, gates *gateReads) []gateRow {
 }
 
 func limitedMemberGateRows(t *testing.T, gates *gateReads) []gateRow {
-	f := newNamedPersonFixtureOn(t, testServerOptions{metrics: metrics.New(), tracer: gates})
+	f := newNamedPersonFixtureOn(t, testServerOptions{metrics: metrics.New(), tracer: gates, serve: gates.serve})
 	ask := f.openAsk(t, f.issue)
 	issue := "/api/v1/issues/" + f.issue
 	created := f.send(t, http.MethodPost, issue+"/artifacts", map[string]string{"name": "draft.md", "content": "# Draft"}, accessOwner)
@@ -500,34 +573,28 @@ func limitedMemberGateRows(t *testing.T, gates *gateReads) []gateRow {
 	timed := &server{deps: f.deps}
 	timed.authSeconds = registerAuthSeconds(metrics.New())
 	limited := model.Viewer{Person: accessRestricted, Restricted: true, Sees: []string{namedPersonProject}}
-	inside := func(gate http.HandlerFunc) func() *httptest.ResponseRecorder {
-		return func() *httptest.ResponseRecorder {
-			response := httptest.NewRecorder()
-			timed.timeAuth(func(w http.ResponseWriter, r *http.Request) {
-				gate(w, r.WithContext(withHeldViewer(r.Context(), limited)))
-			})(response, httptest.NewRequest(http.MethodPost, "/", nil))
-			return response
-		}
+	asked := httptest.NewRequest(http.MethodPost, "/", nil)
+	asked = asked.WithContext(withHeldViewer(asked.Context(), limited))
+	inside := func(gate func(context.Context) error) func() *httptest.ResponseRecorder {
+		return gates.inside(timed, asked, func(r *http.Request) error { return gate(r.Context()) })
 	}
 	return []gateRow{
 		{"their issue given to another person", "api.(*server).allowedProjectLogin", http.StatusOK, send(http.MethodPatch, issue, map[string]any{"assignee": namedPersonAuthor})},
 		{"their mention of another person", "api.visiblePersonMentions", http.StatusCreated, send(http.MethodPost, issue+"/comments",
 			map[string]any{"body": "The notes are ready.", "mentions": []map[string]string{{"target": "person:" + namedPersonAuthor}}})},
 		{"their read of an issue's events", "api.(*namedPeopleFilter).names", http.StatusOK, send(http.MethodGet, issue+"/events", nil)},
-		{"their edit beside another person's", "api.(*server).visibleLostEdit", http.StatusConflict, inside(func(w http.ResponseWriter, r *http.Request) {
-			timed.writeHandlerError(w, r, &docs.ErrEditLost{ArtifactID: document, Participants: []model.Actor{{Kind: "user", ID: namedPersonAuthor}}})
+		{"their edit beside another person's", "api.(*server).visibleLostEdit", http.StatusConflict, inside(func(context.Context) error {
+			return &docs.ErrEditLost{ArtifactID: document, Participants: []model.Actor{{Kind: "user", ID: namedPersonAuthor}}}
 		})},
-		{"their read of a past ask", "api.(*server).leaveOutPastWaitingOn", http.StatusOK, inside(func(w http.ResponseWriter, r *http.Request) {
-			past := asof.WithCut(r.Context(), asof.CutAt(time.Now()))
-			if err := timed.leaveOutPastWaitingOn(past, []model.Ask{{ID: ask, WaitingOnPerson: accessRestricted}}, func(int) string { return "" }); err != nil {
-				timed.writeHandlerError(w, r, err)
-			}
+		{"their read of a past ask", "api.(*server).leaveOutPastWaitingOn", http.StatusOK, inside(func(ctx context.Context) error {
+			past := asof.WithCut(ctx, asof.CutAt(time.Now()))
+			return timed.leaveOutPastWaitingOn(past, []model.Ask{{ID: ask, WaitingOnPerson: accessRestricted}}, func(int) string { return "" })
 		})},
 	}
 }
 
 func resultsTokenGateRows(t *testing.T, gates *gateReads) []gateRow {
-	rig := newSpecResultsRigOn(t, testServerOptions{metrics: metrics.New(), tracer: gates})
+	rig := newSpecResultsRigOn(t, testServerOptions{metrics: metrics.New(), tracer: gates, serve: gates.serve})
 	token := rig.token(nil)
 	return []gateRow{
 		{"a job's result for the project of its repository", "api.(*server).recordSpecCheckResult", http.StatusCreated, func() *httptest.ResponseRecorder {

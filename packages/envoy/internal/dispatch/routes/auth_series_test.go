@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -198,6 +199,20 @@ func TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential(t *testing.T) 
 		requireAuthSeriesMoved(t, registry, "POST "+rumForwardPath+" with no cookie", map[string]int64{"none": 1}, func() {
 			send(http.MethodPost, rumForwardPath, false, true, http.StatusUnauthorized)
 		})
+		for _, target := range []string{githubLinkStartPath, githubLinkCompletePath} {
+			requireAuthSeriesMoved(t, registry, "POST "+target+" with a bearer, which it refuses", map[string]int64{"personal_token": 1}, func() {
+				req := httptest.NewRequest(http.MethodPost, "http://dispatch.test"+target, nil)
+				req.Header.Set("Authorization", "Bearer not-a-token")
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, req)
+				if response.Code != apicode.BrowserSignInRequired.Status() {
+					t.Errorf("POST %s with a bearer: status %d body=%s, want %d", target, response.Code, response.Body.String(), apicode.BrowserSignInRequired.Status())
+				}
+			})
+			requireAuthSeriesMoved(t, registry, "POST "+target+" with a sign-in cookie, where linking is not configured", map[string]int64{"cookie": 1}, func() {
+				send(http.MethodPost, target, true, true, http.StatusServiceUnavailable)
+			})
+		}
 		requireAuthSeriesMoved(t, registry, "POST /auth/logout with a sign-in cookie", map[string]int64{"cookie": 1}, func() {
 			send(http.MethodPost, "/auth/logout", true, true, http.StatusOK)
 		})

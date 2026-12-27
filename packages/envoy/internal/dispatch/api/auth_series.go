@@ -35,7 +35,7 @@ func registerAuthSeconds(registry *metrics.Registry) *metrics.Histogram {
 		return nil
 	}
 	return registry.NewHistogram(authSecondsMetric,
-		"Time each request, and each socket upgrade, spent resolving its credential and deciding what its caller sees and what its credential covers. Work done side by side counts once, for the time it took together. Left out: the handler's other work, rules on who may make one change to a record, reads inside an agent's run, an open socket's later checks, a stream's polls, and access conditions inside a statement that reads content, as in POST /api/v2/me/push-subscriptions. By the credential it presented: cookie, iap, header, personal_token, broker_token, shared_token, service_token or none.",
+		"Time each request, and each socket upgrade, spent resolving its credential and deciding what its caller sees and what its credential covers. Work done side by side counts once, for the time it took together. Left out: the handler's other work, rules on who may make one change to a record, waits on GitHub with the statements of the recheck they are part of, reads inside an agent's run, an open socket's later checks, a stream's polls, and access conditions inside a statement that reads content, as in POST /api/v2/me/push-subscriptions. By the credential it presented: cookie, iap, header, personal_token, broker_token, shared_token, service_token or none.",
 		authSecondsBuckets)
 }
 
@@ -142,10 +142,6 @@ func (t *authTime) observe() {
 	if t.open > 0 {
 		t.spent += time.Since(t.opened)
 		t.open = 0
-		if t.idle != nil {
-			close(t.idle)
-			t.idle = nil
-		}
 	}
 	t.observed = true
 	spent, credential := t.spent, t.credential
@@ -209,6 +205,14 @@ func presentedAs(presented bool, credential authCredential) authCredential {
 		return authNone
 	}
 	return credential
+}
+
+// NameCredential names the credential r presents on its timer, so that a refusal of its kind, before
+// anything resolves it, is observed. shared and verifiesServiceTokens are the deployment's
+// Deps.AgentTokens and whether it sets Deps.OIDC.
+func NameCredential(signIn identity.Identity, r *http.Request, shared *auth.SharedAgentTokens, verifiesServiceTokens bool) {
+	presented, _ := presentedCredential(r, shared, verifiesServiceTokens)
+	authTimeOf(r.Context()).name(presented, signIn, r)
 }
 
 // TimePrincipal reads whether the browser sign-in of r still stands for email, and the account it

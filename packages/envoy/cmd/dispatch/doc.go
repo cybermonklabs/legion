@@ -292,22 +292,25 @@
 // each socket upgrade, spent resolving its credential (a broker-issued token's introspection and
 // its DPoP proof's spend among them) and deciding what its caller sees and what its credential
 // covers: the caller's grants, a route's sight and scope gates, a named parent, blocker or check,
-// whether a run, a token or a browser's sign-in is the caller's own, whom a limited member may see,
-// a document socket's read of its room, the agent roster's visibility and the GitHub proxy's member
-// read. Reads that run side by side count once, for the time they took together. It is observed
-// once per request on the API route table, on the /auth routes that resolve a caller (GET
+// whether a run, a token or a browser's sign-in is the caller's own, whom a limited member may
+// see, a document socket's read of its room, the agent roster's visibility and the GitHub proxy's
+// member read. Reads that run side by side count once, for the time they took together. It is
+// observed once per request on the API route table, on the /auth routes that resolve a caller (GET
 // /auth/whoami, POST /auth/logout, and a GitHub account link's start and completion), on the RUM
 // forward (POST /api/v2/rum/forward) and on the GitHub proxy (/api/github/rest/) as its access-log
 // line is written, and once per socket upgrade, and per stream of a definition, a Rewrite, an
 // answer or a command run's events, once it is admitted and before it is served. It leaves out the
-// handler's other work, rules on who may make one change to a record, reads inside an agent's run,
-// an open socket's later checks, a stream's polls, and access conditions inside a statement that
-// reads content, as when POST /api/v2/me/push-subscriptions enrolls a first device. It observes no
-// request whose route resolves no caller and runs no access gate (/healthz, /livez, /readyz,
-// /metrics, /auth/start, /auth/callback, /auth/_dev/signin, POST /api/csp-reports, GET /api/v1)
-// (api/auth_series.go). credential is cookie, iap, header, personal_token, broker_token,
-// shared_token, service_token or none (a request that presented no credential its route reads), and
-// the buckets are 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5 and 1 second.
+// handler's other work, rules on who may make one change to a record, waits on GitHub (the refresh
+// of a linked account's token, and the recheck of what GitHub lets a snippet's reader see, with
+// the recheck's own statements), reads inside an agent's run, an open socket's later checks, a
+// stream's polls, and access conditions inside a statement that reads content, as when POST
+// /api/v2/me/push-subscriptions enrolls a first device. It observes no request whose route
+// resolves no caller and runs no access gate (/healthz, /livez, /readyz, /metrics, /auth/start,
+// /auth/callback, /auth/_dev/signin, POST /api/csp-reports, GET /api/v1), and none refused before
+// its route for its address, its host or its origin (api/auth_series.go). credential is cookie,
+// iap, header, personal_token, broker_token, shared_token, service_token or none (a request that
+// presented no credential its route reads), and the buckets are 0.0025, 0.005, 0.01, 0.025, 0.05,
+// 0.1, 0.25, 0.5 and 1 second.
 //
 // envoy_dispatch_search_record_failures_total counts failed search record writes without changing
 // the search response. A warning names the record ID and source, not the search text, caller or

@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var captureCallerAnswers = flag.Bool("capture-caller-answers", false,
@@ -446,7 +447,10 @@ type callerRuleCheck struct {
 
 var callerRuleChecks *callerRuleCheck
 
-const passBase = "pass (a): each answer is the base's"
+const (
+	passBase     = "pass (a): each answer is the base's"
+	passObserved = "pass (e): a request that resolves a credential or runs an access gate is observed once, under the credential it presents, and no other is observed"
+)
 
 const callerWriteLanes = 4
 
@@ -498,7 +502,9 @@ func (run *callerRun) answers(t *testing.T, w *callerWorld, mount callerMount, b
 		selected, bound := w.forCaller(t, mount, kind)
 		request := kind.present(t, selected, built.send, built.target)
 		built.sentKey = request.Header.Get(contracts.IdempotencyKeyHeader)
+		counted := authCounts(t, selected.registry)
 		reply := selected.send(t, bound, request)
+		run.observed(t, selected, bound, kind, counted)
 		untouched = !mount.writes() || reply.leavesItsTarget()
 		answer := callerAnswer{
 			Method: mount.method, Pattern: mount.pattern, Hooks: callerSetting(w.server.hooks), IssueCreateScope: w.server.issueCreateScopeSetting(),
@@ -509,6 +515,68 @@ func (run *callerRun) answers(t *testing.T, w *callerWorld, mount callerMount, b
 			callerRuleChecks.judge(t, run, selected, bound, kind, built, want)
 		}
 	}
+}
+
+func (kind capturedCaller) credential() authCredential {
+	switch {
+	case strings.HasPrefix(kind.id, "none"):
+		return authNone
+	case strings.HasPrefix(kind.id, "personal-"):
+		return authPersonalToken
+	case strings.HasPrefix(kind.id, "service-account-"):
+		return authServiceToken
+	}
+	switch kind.id {
+	case "cookie", "cookie-changed-login", "restricted", "outsider":
+		return authCookie
+	case "iap":
+		return authIAP
+	case "shared":
+		return authSharedToken
+	}
+	return authBrokerToken
+}
+
+// observedAs is what a request of kind to mount adds to the series, by the mount's caller rule. A
+// route that takes no credential resolves the kinds that can name a limited token all the same, to
+// refuse that token there: a personal token, a broker token and a service account's.
+func (w *callerWorld) observedAs(mount callerMount, kind capturedCaller) map[authCredential]int64 {
+	credential := kind.credential()
+	if !mount.socket && mount.route.Caller.Kind == callerNone {
+		switch credential {
+		case authPersonalToken, authBrokerToken, authServiceToken:
+		default:
+			return map[authCredential]int64{}
+		}
+	}
+	if _, behindProxy := w.deps.Identity.(identity.IAPIdentity); credential == authIAP && !behindProxy {
+		// The worlds' own sign-in reads every kind of sign-in, so it is of no type the series names.
+		credential = authNone
+	}
+	return map[authCredential]int64{credential: 1}
+}
+
+func (run *callerRun) observed(t *testing.T, w *callerWorld, mount callerMount, kind capturedCaller, before map[authCredential]int64) {
+	t.Helper()
+	if run.capture {
+		return
+	}
+	want := w.observedAs(mount, kind)
+	var moved map[authCredential]int64
+	if mount.socket {
+		// A socket's refusal reaches its client before the server counts it.
+		moved = testwait.Until(t, "the series to observe the upgrade of "+mount.name()+" as "+kind.id, func() (map[authCredential]int64, bool) {
+			moved := authMoved(before, authCounts(t, w.registry))
+			return moved, len(moved) > 0
+		})
+	} else {
+		moved = authMoved(before, authCounts(t, w.registry))
+	}
+	if !maps.Equal(moved, want) {
+		run.fail(passObserved, "%s sent as %s was observed %v, want %v", mount.name(), kind.id, moved, want)
+		return
+	}
+	run.count(passObserved, fmt.Sprintf("observed %v", want))
 }
 
 func (run *callerRun) take(got callerAnswer, mount callerMount, kind capturedCaller) (callerReply, bool) {
@@ -599,6 +667,10 @@ func (w *callerWorld) send(t *testing.T, mount callerMount, request *http.Reques
 //     caller with no row fails, and so does a row of the part's mounts no answer was held to.
 //   - (b), (c) and (d), on a tree whose routes declare who may call them, are
 //     route_callers_db_test.go's (callerRuleChecks).
+//   - (e) Each request must add to envoy_dispatch_auth_duration_seconds what its route's rule and its
+//     caller's kind say (observedAs): one observation under the credential it presents, or none. The
+//     rows of auth_series_test.go prove the label of an IAP assertion and of a header sign-in, which
+//     these worlds' own sign-in does not get.
 //
 // With -capture-caller-answers this test alone runs. It writes the table from the answers it gets,
 // and judges only the mounts no caller is answered below 400 on, which must be callerUnadmitted's

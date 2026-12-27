@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -82,15 +83,19 @@ func authSum(t *testing.T, registry *metrics.Registry, label authCredential) flo
 
 func requireAuthMoved(t *testing.T, what string, before, after, want map[authCredential]int64) {
 	t.Helper()
+	if moved := authMoved(before, after); !maps.Equal(moved, want) {
+		t.Errorf("%s moved the series' counts by %v, want %v", what, moved, want)
+	}
+}
+
+func authMoved(before, after map[authCredential]int64) map[authCredential]int64 {
 	moved := map[authCredential]int64{}
 	for label, count := range after {
 		if by := count - before[label]; by != 0 {
 			moved[label] = by
 		}
 	}
-	if !maps.Equal(moved, want) {
-		t.Errorf("%s moved the series' counts by %v, want %v", what, moved, want)
-	}
+	return moved
 }
 
 type authRow struct {
@@ -720,16 +725,6 @@ func TestAReadOfACallersGrantsIsTimedByTheContextItIsGiven(t *testing.T) {
 	}
 }
 
-func answerAside(handler http.Handler, request *http.Request) <-chan *httptest.ResponseRecorder {
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		answered <- response
-	}()
-	return answered
-}
-
 const accessHeld = 500 * time.Millisecond
 
 func inARequest(ctx context.Context, _ *pgx.Conn) bool {
@@ -757,7 +752,7 @@ func TestAnObservedAuthTimeHoldsTheAccessReadsAndNoOther(t *testing.T) {
 	comments := func(t *testing.T, rig *documentSocketTokenRig) func() string {
 		request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/comments", nil)
 		request.AddCookie(rig.cookie)
-		answered := answerAside(rig.api, request)
+		answered := startResultRequest(rig.api, request)
 		return func() string {
 			if response := testwait.Receive(t, "the route's answer", answered); response.Code != http.StatusOK {
 				return fmt.Sprintf("%d %s, want 200", response.Code, response.Body.String())
@@ -855,7 +850,7 @@ func TestReadsBesideEachOtherAreObservedForTheTimeTheyTookTogether(t *testing.T)
 
 	release := holdLock(t, database, "lock table issues in access exclusive mode")
 	began := time.Now()
-	answered := answerAside(handler, request)
+	answered := startResultRequest(handler, request)
 	awaitLockWaiters(t, database, reads)
 	testwait.Span(t, accessHeld, whyAccessIsHeld)
 	release()
@@ -913,7 +908,7 @@ func TestARostersVisibilityReadIsObservedForItsRequestAndNotForAnAgentsRun(t *te
 	}
 	before, spent := authCounts(t, registry), authSum(t, registry, authHeader)
 	held.armed.Store(true)
-	answered := answerAside(handler, newDispatchRequest(t, http.MethodGet, "/api/v1/agents", nil, "alice"))
+	answered := startResultRequest(handler, newDispatchRequest(t, http.MethodGet, "/api/v1/agents", nil, "alice"))
 	testwait.Receive(t, "the roster to read which sessions its caller sees", held.reached)
 	testwait.Span(t, accessHeld, whyAccessIsHeld)
 	held.let()
@@ -935,6 +930,67 @@ func TestARostersVisibilityReadIsObservedForItsRequestAndNotForAnAgentsRun(t *te
 	}
 	if timer := testwait.Receive(t, "the timer of the agent's read", timers); timer != nil {
 		t.Error("the agent's read of which sessions its person sees was sent on a timer, want none inside its run")
+	}
+}
+
+type slowPodReader struct {
+	*fakePodReader
+	wait func()
+}
+
+func (r slowPodReader) Bindings(ctx context.Context) (map[string]podview.Binding, error) {
+	r.wait()
+	return r.fakePodReader.Bindings(ctx)
+}
+
+// The wait for the pods' bindings is in a request's observation where the request asks for them only
+// to decide whose a hidden session is. It is not where the caller sees a named session already, on the
+// pods' list, whose answer holds the bindings whoever asks.
+//
+// Controls: agentRosterVisibility with no span around the wait fails the first two rows, and with one
+// on every route the last.
+func TestTheWaitForThePodsBindingsIsObservedWhereItOnlyDecidesWhatItsCallerSees(t *testing.T) {
+	t.Parallel()
+	const bindingsHeld = time.Second
+	envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[{"session_id":"ses-of-a-pod","title":"Hidden","last_seen":100},{"session_id":"ses-seen","title":"Seen","last_seen":100}]`))
+	}))
+	testcleanup.Add(t, envoy.Close)
+	registry := metrics.New()
+	pods := slowPodReader{
+		fakePodReader: &fakePodReader{bindings: map[string]podview.Binding{"ses-of-a-pod": {Owner: "alice"}, "ses-seen": {Owner: "bob"}}},
+		wait:          func() { testwait.Span(t, bindingsHeld, whyAccessIsHeld) },
+	}
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: envoy.URL, metrics: registry, podView: pods})
+	createReferenceAPIProject(t, handler, "ROST")
+	createReferenceAPIProject(t, handler, "HIDE")
+	seedExec(t, database, "a project of another person's made private", `update projects set owner = 'bob', visibility = 'private' where key = 'HIDE'`)
+	seedExec(t, database, "the seen session's project", `insert into session_projects (session_id, project_key) values ('ses-seen', 'ROST')`)
+	for _, row := range []struct {
+		name, target string
+		access       bool
+	}{
+		{"the roster, with a session hidden from its caller", "/api/v2/agents", true},
+		{"the pods of a session hidden from their caller", "/api/v2/agents/pods?id=ses-of-a-pod", true},
+		{"the pods of a session their caller sees and a hidden one", "/api/v2/agents/pods?id=ses-of-a-pod&id=ses-seen", false},
+	} {
+		before, spent, began := authCounts(t, registry), authSum(t, registry, authHeader), time.Now()
+		response := dispatchRequest(t, handler, http.MethodGet, row.target, nil, "alice")
+		took := time.Since(began)
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "ses-of-a-pod") {
+			t.Errorf("%s: %d %s, want 200 with the caller's own session", row.name, response.Code, response.Body.String())
+		}
+		if took < bindingsHeld {
+			t.Errorf("%s took %s, so it read no bindings", row.name, took)
+		}
+		requireAuthMoved(t, row.name, before, authCounts(t, registry), map[authCredential]int64{authHeader: 1})
+		observed := authSum(t, registry, authHeader) - spent
+		if row.access && observed < bindingsHeld.Seconds() {
+			t.Errorf("%s was observed with %.3f s, want at least the %s it waited for the bindings", row.name, observed, bindingsHeld)
+		}
+		if !row.access && observed > (took-bindingsHeld).Seconds() {
+			t.Errorf("%s was observed with %.3f s of the %s it took, want none of the %s it waited for the bindings", row.name, observed, took, bindingsHeld)
+		}
 	}
 }
 
@@ -965,7 +1021,7 @@ func TestADefinitionsStreamIsObservedAtItsAdmissionAlone(t *testing.T) {
 	before, spent := authCounts(t, registry), authSum(t, registry, authHeader)
 
 	admission.armed.Store(true)
-	streamed := answerAside(rig.handler, request)
+	streamed := startResultRequest(rig.handler, request)
 	testwait.Receive(t, "the stream's read of whether its reader sees the definition", admission.reached)
 	testwait.Span(t, accessHeld, whyAccessIsHeld)
 	admission.let()
@@ -1003,7 +1059,7 @@ func TestARewritesStreamIsObservedWhileItIsOpen(t *testing.T) {
 	id := rig.ask(rewriteQuestion)
 	rig.rewrite(id)
 	before := authCounts(t, registry)
-	streamed := answerAside(rig.handler, newDispatchRequest(t, http.MethodGet, "/api/v1/asks/"+id+"/rewrites/stream", nil, "alice"))
+	streamed := startResultRequest(rig.handler, newDispatchRequest(t, http.MethodGet, "/api/v1/asks/"+id+"/rewrites/stream", nil, "alice"))
 	waitUntil(t, "the stream's observation", func() bool { return authCounts(t, registry)[authHeader] > before[authHeader] })
 	if run := rig.runRow(id); run.finishedAt != nil {
 		t.Fatalf("the rewrite's run ended at %s before its stream was observed, want it going, and the stream open", run.finishedAt)
@@ -1115,7 +1171,7 @@ func TestAnUndosWriteReadsItsPersonsGrantsInItsObservedAuthTime(t *testing.T) {
 	before, spent := authCounts(t, registry), authSum(t, registry, authHeader)
 
 	held.armed.Store(true)
-	answered := answerAside(w.alice, httptest.NewRequest(http.MethodPut, path+"/reversal", nil))
+	answered := startResultRequest(w.alice, httptest.NewRequest(http.MethodPut, path+"/reversal", nil))
 	testwait.Receive(t, "the reversal's write to read its person's grants", held.reached)
 	testwait.Span(t, accessHeld, whyAccessIsHeld)
 	held.let()
@@ -1180,7 +1236,7 @@ func TestADocumentWritesReadOfItsWritersGrantsIsInItsObservedAuthTime(t *testing
 
 			held.armed.Store(true)
 			began := time.Now()
-			answered := answerAside(handler, request)
+			answered := startResultRequest(handler, request)
 			testwait.Receive(t, "the write's transaction to read "+row.name, held.reached)
 			testwait.Span(t, accessHeld, whyAccessIsHeld)
 			held.let()
@@ -1267,7 +1323,7 @@ func TestAGateThatEnvoyAnswersIsInItsRequestsObservedAuthTime(t *testing.T) {
 			handler, request := row.request(t, testServerOptions{metrics: registry, envoyURL: listener.URL})
 			before, sum := authCounts(t, registry), authSum(t, registry, row.label)
 			holding.Store(true)
-			answered := answerAside(handler, request)
+			answered := startResultRequest(handler, request)
 			testwait.Receive(t, "the request's question to Envoy", asked)
 			testwait.Span(t, accessHeld, "the series reads the real clock, which no fake clock moves, so the test holds Envoy's answer that long on it for the observation to show the wait")
 			close(release)

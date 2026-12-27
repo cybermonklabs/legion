@@ -638,7 +638,6 @@ interface Edges {
 
 interface TouchTarget {
   readonly name: string;
-  readonly face: Edges;
   readonly target: Edges;
   readonly reached: Readonly<Record<keyof Edges, boolean>>;
 }
@@ -664,7 +663,6 @@ function touchTargets(controls: Locator): Promise<TouchTarget[]> {
         node.contains(document.elementFromPoint(atX, atY));
       return {
         name: node.getAttribute("aria-label") ?? (node.textContent ?? "").trim(),
-        face: { left, top, right, bottom },
         target,
         reached: {
           left: takes(target.left + 1, y),
@@ -1293,7 +1291,7 @@ test.describe("with a touch screen", () => {
   // SLOW(>=2s): eight tokens are minted and one revoked before the table is read.
   test("at 1440 px each row of the token table holds 44 px targets of Edit and Revoke that meet neither each other, the rows beside them nor Ended tokens", async ({
     page,
-  }, testInfo) => {
+  }) => {
     const minted = await mintSevenNames();
     const ended = await mintAsAlice({ name: "Revoked before the read" });
     await revokeAsAlice(ended.id);
@@ -1308,11 +1306,6 @@ test.describe("with a touch screen", () => {
     await framesPassed(page);
 
     const targets = await touchTargets(buttons);
-    const named = (name: string) => {
-      const found = targets.find((target) => target.name === name);
-      if (found === undefined) throw new Error(`${name} is not drawn in the table`);
-      return found;
-    };
     const overlaps = targets.flatMap((one, index) =>
       targets.slice(index + 1).flatMap((other) => {
         const [a, b] = [one.target, other.target];
@@ -1323,25 +1316,6 @@ test.describe("with a touch screen", () => {
           : [];
       })
     );
-    const rows = minted.map((token) => {
-      const edit = named(`Edit ${token.name}`);
-      const revoke = named(`Revoke ${token.name}`);
-      return {
-        edit: { ...edit, width: edit.face.right - edit.face.left },
-        revoke: { ...revoke, width: revoke.face.right - revoke.face.left },
-        betweenFaces: revoke.face.left - edit.face.right,
-        betweenTargets: revoke.target.left - edit.target.right,
-      };
-    });
-    writeFileSync(
-      testInfo.outputPath("row-targets.json"),
-      JSON.stringify(
-        { endedTokens: named("Ended tokens (1)"), overlaps, rows, viewport: page.viewportSize() },
-        null,
-        2
-      )
-    );
-
     for (const { name, reached, target } of targets) {
       expect(target.right - target.left, `${name}'s target width`).toBeGreaterThanOrEqual(44);
       expect(target.bottom - target.top, `${name}'s target height`).toBeGreaterThanOrEqual(44);

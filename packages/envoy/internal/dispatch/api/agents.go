@@ -203,10 +203,11 @@ func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPo
 	}
 	result := rosterVisibility{seen: seen}
 	canOwn := viewer.Person != "" && viewer.Session == "" && !viewerSeesEveryRow(viewer) && len(seen) < len(ids)
-	if s.deps.PodView == nil || !canOwn && (!withPods || len(seen) == 0) {
+	answersWithPods := withPods && len(seen) > 0
+	if s.deps.PodView == nil || !canOwn && !answersWithPods {
 		return result, nil
 	}
-	if canOwn {
+	if !answersWithPods {
 		defer authTimeOf(ctx).span()()
 	}
 	result.bindings, result.bindingErr = s.deps.PodView.Bindings(ctx)
@@ -269,6 +270,7 @@ func (s *server) addOwnedPodSessions(ctx context.Context, viewer model.Viewer, i
 	if len(candidates) == 0 {
 		return nil
 	}
+	defer authTimeOf(ctx).span()()
 	rows, err := s.deps.Store.Pool.Query(ctx, ownedPodSessionsStatement, candidates, owners, viewer.Person)
 	if err != nil {
 		return fmt.Errorf("query the caller's unprojected pod sessions: %w", err)

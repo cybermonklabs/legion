@@ -46,6 +46,11 @@ export async function seriousAxeFindings(page: Page): Promise<string[]> {
     .map(({ id, nodes }) => `${id}: ${nodes.map(({ target }) => target.join(" ")).join(", ")}`);
 }
 
+export const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+
+export const choiceLabel = (page: Page, name: string) =>
+  page.locator("main label").filter({ hasText: name });
+
 export const CONTROL_ROWS = [
   "actions",
   "held",
@@ -189,15 +194,13 @@ export async function measureTargets(page: Page): Promise<void> {
 }
 
 export async function measureOwnLookTargets(page: Page): Promise<void> {
-  const button = (name: string) => page.getByRole("button", { name, exact: true });
-  const choiceLabel = (name: string) => page.locator("main label").filter({ hasText: name });
   const targets: (ControlTarget & { readonly name: string })[] = [];
   for (const [name, control] of [
-    ["Undo", button("Undo")],
-    ["Erase", button("Erase")],
-    ["Past changes", button("Past changes")],
-    ["Live", choiceLabel("Live")],
-    ["Digest", choiceLabel("Digest")],
+    ["Undo", button(page, "Undo")],
+    ["Erase", button(page, "Erase")],
+    ["Past changes", button(page, "Past changes")],
+    ["Live", choiceLabel(page, "Live")],
+    ["Digest", choiceLabel(page, "Digest")],
   ] as const) {
     const target = await controlTarget(control);
     expect(target.right - target.left, `${name} target width`).toBeGreaterThanOrEqual(44);

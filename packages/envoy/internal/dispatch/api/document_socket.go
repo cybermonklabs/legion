@@ -119,6 +119,7 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 		case credentialPersonalToken:
 			personal(w, r)
 		case credentialSharedToken, credentialServiceToken:
+			authTimeOf(r.Context()).name(kind, nil, r)
 			s.refuseCaller(w, r, rule)
 		default:
 			admit(w, r)

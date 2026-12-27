@@ -1260,7 +1260,8 @@ func (s *server) waitBackground() {
 // statements and waits for a connection add nothing to the request's db_ms, db_calls and
 // db_wait_ms, whether they run before its line is written or after. None of that work notes a
 // caller or a search on the line (accesslog.Note, accesslog.NoteSearch), so the mask takes
-// nothing else from it.
+// nothing else from it. It is without the request's auth timer too (withoutAuthTime), so its access
+// reads add nothing to that request's time.
 func detachedFrom(ctx context.Context) context.Context {
 	return withoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx)))
 }
@@ -1642,8 +1643,9 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		served = timedAnswersReads(s.deps.AnswersLatency, served)
 	}
 	served = accesslog.HandlerFuncOn(route.Pattern, served, s.clock(), s.deps.Logger, s.deps.Shares)
-	// Just outside the access-log line, so the request's time on authentication is observed as
-	// its line is written, once, however many layers inside resolved its caller (timeAuth).
+	// Just outside the access-log line, so the request's time on authentication is observed once,
+	// however many layers inside resolved its caller: as its line is written (timeAuth), or, for an
+	// event stream, as its admission ends (observeAndClearAuthTime).
 	served = s.timeAuth(served)
 	if route.Version == apiV1 {
 		// Outermost of the writers, so the Link it sets when the status is written follows every
@@ -2455,6 +2457,10 @@ const (
 // bearer with the shared token's values (auth.MatchesSharedAgentToken, which logs a value on its
 // way out), and asks no store, no sign-in and no verifier.
 func (s *server) credentialOf(r *http.Request) (credentialKind, string) {
+	return presentedCredential(r, s.deps.AgentTokens, s.deps.OIDC != nil)
+}
+
+func presentedCredential(r *http.Request, shared *auth.SharedAgentTokens, verifiesServiceTokens bool) (credentialKind, string) {
 	if _, presented := ciphertoken.Presented(r); presented {
 		return credentialBrokerToken, ""
 	}
@@ -2464,9 +2470,9 @@ func (s *server) credentialOf(r *http.Request) (credentialKind, string) {
 		return credentialSignIn, ""
 	case token == "":
 		return credentialNoBearer, ""
-	case auth.MatchesSharedAgentToken(r, token, s.deps.AgentTokens):
+	case auth.MatchesSharedAgentToken(r, token, shared):
 		return credentialSharedToken, ""
-	case s.deps.OIDC != nil && oidc.LooksLikeJWT(token):
+	case verifiesServiceTokens && oidc.LooksLikeJWT(token):
 		return credentialServiceToken, token
 	}
 	return credentialPersonalToken, token
