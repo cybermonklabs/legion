@@ -109,6 +109,40 @@ func TestStablePagesRestartAfterTheClosingReadChanges(t *testing.T) {
 	}
 }
 
+func TestListingStartsAgainWhenAListedKeyChangesAfterItsSequence(t *testing.T) {
+	t.Parallel()
+	bucket, _ := testBucket(t)
+	apply(t, bucket, rolelease.PutOp("lease.1.INFRA.a", []byte("a")), rolelease.PutOp("lease.1.INFRA.b", []byte("b")))
+	request := bucket.connection.requests
+	changed := false
+	bucket.connection.requests = func(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+		answer, err := request(ctx, msg)
+		if err != nil || changed || !strings.Contains(msg.Subject, ".STREAM.INFO.") {
+			return answer, err
+		}
+		var req struct {
+			Offset int `json:"offset"`
+		}
+		if err := json.Unmarshal(msg.Data, &req); err != nil {
+			return nil, err
+		}
+		if req.Offset == 2 {
+			changed = true
+			apply(t, bucket, rolelease.PutOp("lease.1.INFRA.a", []byte("later")))
+		}
+		return answer, nil
+	}
+	listing, err := bucket.List(t.Context(), "lease.1.>")
+	if err != nil || !changed || len(listing.Entries) != 2 {
+		t.Fatalf("listing = %+v, %v, changed after its closing read %t", listing, err, changed)
+	}
+	for _, entry := range listing.Entries {
+		if entry.Revision > listing.LastSequence {
+			t.Fatalf("the listing through %d holds %s at revision %d, a version stored after it", listing.LastSequence, entry.Key, entry.Revision)
+		}
+	}
+}
+
 func scriptedDirect(t *testing.T, bucket *Bucket, conn *nats.Conn, answer func(call int, requested []string) (omit bool, upTo, pending uint64, broken bool)) {
 	t.Helper()
 	js, err := jetstream.New(conn)

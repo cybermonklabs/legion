@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -164,13 +165,54 @@ func (r *admissionRig) send(t *testing.T, generation uint64) (string, rolelease.
 	}
 }
 
+func (r *admissionRig) legacyRoute(t *testing.T, generation uint64) rolelease.LegacyRoute {
+	t.Helper()
+	ctx := testnats.Context(t)
+	leaseKey, err := rolelease.LeaseKey(generation, roleClaim)
+	require.NoError(t, err)
+	lease := rolelease.LeaseRead{Key: leaseKey}
+	switch entry, err := r.bucket.GetFromLeader(ctx, leaseKey); {
+	case err == nil:
+		lease.Found, lease.Entry = true, entry
+	case errors.Is(err, rolelease.ErrNotFound):
+		absent, absentErr := r.bucket.Absent(ctx, leaseKey)
+		require.NoError(t, absentErr)
+		lease.Absent = absent
+	default:
+		require.NoError(t, err)
+	}
+	headKey, err := rolelease.FormatKey(rolelease.KeyInfo{Kind: rolelease.KindControlHead, Generation: generation, Role: roleClaim})
+	require.NoError(t, err)
+	var head rolelease.HeadRead
+	switch entry, err := r.bucket.GetFromLeader(ctx, headKey); {
+	case err == nil && !entry.Deleted:
+		decoded, decErr := rolelease.DecodeControlHead(headKey, entry.Value)
+		require.NoError(t, decErr)
+		head = rolelease.HeadRead{Head: decoded, Revision: entry.Revision, Found: true}
+	case err == nil || errors.Is(err, rolelease.ErrNotFound):
+	default:
+		require.NoError(t, err)
+	}
+	return rolelease.LegacyRoute{Lease: lease, Head: head}
+}
+
+func (r *admissionRig) lookUp(t *testing.T, lease rolelease.RoleRecord) rolelease.SendLookup {
+	t.Helper()
+	lookup, err := rolelease.LookUpSend(testnats.Context(t), r.bucket, lease, rolelease.SendIdentity{
+		Sender:        rolelease.VerifiedSender{Caller: rolelease.VerifiedCaller{Kind: rolelease.CallerSession, Identity: sender, Session: sender}},
+		PublicationID: publication, StatedSender: sender,
+	})
+	require.NoError(t, err)
+	return lookup
+}
+
 func (r *admissionRig) admitAction(t *testing.T, generation uint64) string {
 	t.Helper()
 	key, send := r.send(t, generation)
 	_, batch, err := rolelease.AdmitLegacyAction(key, rolelease.LegacySend{
 		Send: send, Mode: rolelease.ModeOrdinary, Kind: rolelease.ActionKeep, Target: kept, MessageID: "kept-1",
 		Holder: &rolelease.HolderSnapshot{Session: "ses_holder", Process: "process-1", State: rolelease.HolderGone},
-	}, nil)
+	}, r.legacyRoute(t, generation), nil)
 	require.NoError(t, err)
 	r.apply(t, batch.Ops...)
 	return key
@@ -202,7 +244,9 @@ func (r *admissionRig) settled(t *testing.T) (string, rolelease.StoredCopy) {
 	r.chain(t)
 	key := r.admitAction(t, 1)
 	copy := r.store(t, r.digest)
-	settle, err := rolelease.SettleOwnCopy(key, r.read(t, key), copy, rolelease.ActionSettlement{WakeID: servingNonce})
+	settle, err := rolelease.SettleOwnCopy(key, r.read(t, key), rolelease.EvidenceCopy{
+		Copy: copy, Stamp: r.digest, SubjectOK: true, DigestOK: true, SameMessage: true,
+	}, rolelease.ActionSettlement{WakeID: servingNonce})
 	require.NoError(t, err)
 	r.apply(t, settle.Ops...)
 	answer, err := rolelease.AnswerSendRetry(key, r.read(t, key), rolelease.SendRetry{Projects: []string{"INFRA"}}, r.created.Add(time.Second))
@@ -315,8 +359,11 @@ func TestAdmissionShowFollowsTheServingGenerationAndOnlyReads(t *testing.T) {
 func TestAdmissionShowPrintsARefusalWithItsHolderAndNoCopy(t *testing.T) {
 	r := newAdmissionRig(t)
 	r.chain(t)
-	key, send := r.send(t, 3)
-	_, batch, err := rolelease.AdmitRefusal(key, send, rolelease.SelectedAnswer{
+	_, send := r.send(t, 3)
+	lease, err := rolelease.ReadRoleRecord(testnats.Context(t), r.bucket, 3, roleClaim)
+	require.NoError(t, err)
+	route := r.legacyRoute(t, 3)
+	_, batch, err := rolelease.AdmitRefusal(send, r.lookUp(t, lease), &route, rolelease.SelectedAnswer{
 		Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonSessionStopped,
 		Holder: &rolelease.HolderSnapshot{Session: "ses_holder", State: rolelease.HolderStopped},
 	})
@@ -352,8 +399,18 @@ func TestAdmissionShowTellsWhichStoredMessageTheRecordNames(t *testing.T) {
 	}{
 		{"a canonical copy is in the mailbox stream", func(t *testing.T) uint64 {
 			r.chain(t)
+			leaseKey, err := rolelease.LeaseKey(3, roleClaim)
+			require.NoError(t, err)
+			leaseValue, err := rolelease.EncodeLease(rolelease.Lease{
+				Generation: 3, Role: roleClaim,
+				Active: &rolelease.Active{Pair: rolelease.Pair{Generation: 3, Count: 1}, Side: rolelease.SideRoleService},
+			})
+			require.NoError(t, err)
+			r.apply(t, rolelease.PutOp(leaseKey, leaseValue))
+			lease, err := rolelease.ReadRoleRecord(testnats.Context(t), r.bucket, 3, roleClaim)
+			require.NoError(t, err)
 			key, send := r.send(t, 3)
-			record, admit, err := rolelease.AdmitSend(key, send, rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored})
+			record, admit, err := rolelease.AdmitSend(send, r.lookUp(t, lease), rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored})
 			require.NoError(t, err)
 			r.apply(t, admit.Ops...)
 			publish, err := rolelease.SendCopy(record, mailboxStreamID, 0)
@@ -387,6 +444,22 @@ func TestAdmissionShowTellsWhichStoredMessageTheRecordNames(t *testing.T) {
 			r.apply(t, settle.Ops...)
 			return copy.Sequence
 		}, shownCopy{Stream: "ENVOY_NOTIFICATIONS", StreamID: notificationsStreamID, KeepUntil: &keepUntil, Subject: kept, Present: true, Relation: new("repeat")}},
+		{"a deleted lease marker still resolves an existing admission", func(t *testing.T) uint64 {
+			_, copy := r.settled(t)
+			leaseKey, err := rolelease.LeaseKey(3, roleClaim)
+			require.NoError(t, err)
+			leaseValue, err := rolelease.EncodeLease(rolelease.Lease{
+				Generation: 3, Role: roleClaim,
+				Activating: &rolelease.Activating{
+					ActivationID: servingNonce, Deadline: rolelease.RecordTime(r.created.Add(time.Minute)),
+					Mover: rolelease.MoverOperator, Phase: rolelease.PhasePrepared,
+				},
+			})
+			require.NoError(t, err)
+			r.apply(t, rolelease.PutOp(leaseKey, leaseValue))
+			r.remove(t, leaseKey)
+			return copy.Sequence
+		}, shownCopy{Stream: "ENVOY_NOTIFICATIONS", StreamID: notificationsStreamID, Subject: kept, Present: true, Relation: new("own")}},
 		{"the stream no longer holds the copy", func(t *testing.T) uint64 {
 			_, copy := r.settled(t)
 			stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
@@ -438,6 +511,11 @@ func TestAdmissionShowRefusesARelationItCannotProve(t *testing.T) {
 		{"the serving generation's record does not decode", func(t *testing.T, _ string) {
 			key, _ := r.send(t, 3)
 			r.apply(t, rolelease.PutOp(key, []byte(`{"send":{"state":"`+payload+`"}}`)))
+		}},
+		{"the role's lease does not decode", func(t *testing.T, _ string) {
+			leaseKey, err := rolelease.LeaseKey(3, roleClaim)
+			require.NoError(t, err)
+			r.apply(t, rolelease.PutOp(leaseKey, []byte(`{"active":{"side":"`+payload+`"}}`)))
 		}},
 		{"the serving generation's record was deleted", func(t *testing.T, _ string) {
 			r.remove(t, r.admitAction(t, 3))

@@ -79,7 +79,7 @@ func (e *Engine) completeCanonical(ctx context.Context, started generation.Resul
 			return rolelease.ConditionPending
 		}
 	case rolelease.PassEnd:
-		if err := e.endCanonical(ctx, started, key, read); err != nil {
+		if err := e.endCanonical(ctx, started, key, read, found); err != nil {
 			return rolelease.ConditionPending
 		}
 		return ""
@@ -123,48 +123,53 @@ func (e *Engine) completeCanonical(ctx context.Context, started generation.Resul
 	return ""
 }
 
-func (e *Engine) findCanonicalCopy(ctx context.Context, record rolelease.SendRecord, subject, stream string) ([]rolelease.MailboxCopy, error) {
+// findCanonicalCopy reads the record's mailbox subject until its copy or the subject's end. The read
+// counts as captured before its first page: a copy stored behind the walk is then never shown absent.
+func (e *Engine) findCanonicalCopy(ctx context.Context, record rolelease.SendRecord, subject, stream string) (rolelease.RoleCopyRead, error) {
 	const pageSize = 64
+	found := rolelease.RoleCopyRead{CapturedAt: e.cfg.Clock.Now()}
 	var after uint64
 	for {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return found, err
 		}
 		if err := e.cfg.Attempt.Err(); err != nil {
-			return nil, err
+			return found, err
 		}
 		page, err := e.cfg.Mailbox.Copies(ctx, subject, after, pageSize)
 		if err != nil {
-			return nil, err
+			return found, err
 		}
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return found, err
 		}
 		if err := e.cfg.Attempt.Err(); err != nil {
-			return nil, err
+			return found, err
 		}
 		if len(page) > pageSize {
-			return nil, rolelease.ErrCopyUnverified
+			return found, rolelease.ErrCopyUnverified
 		}
 		for _, copy := range page {
 			if copy.Subject != subject || copy.StreamID != stream || copy.Sequence <= after || copy.Sequence > native.JSONSequenceMax {
-				return nil, rolelease.ErrCopyUnverified
+				return found, rolelease.ErrCopyUnverified
 			}
 			after = copy.Sequence
 		}
 		copy, ok, err := rolelease.FindRoleCopy(record, page)
 		if err != nil {
-			return nil, err
+			return found, err
 		}
 		if ok {
 			for i := range page {
 				if page[i].Sequence == copy.Sequence {
-					return page[i : i+1], nil
+					found.Copies = page[i : i+1]
+					return found, nil
 				}
 			}
 		}
 		if len(page) < pageSize {
-			return nil, nil
+			found.Complete = true
+			return found, nil
 		}
 	}
 }
@@ -202,7 +207,7 @@ func (e *Engine) wake(ctx context.Context, started generation.Result, key string
 		if err != nil {
 			return err
 		}
-		if !rolelease.StoredAs(publish, stored) {
+		if !rolelease.StoredAs(publish, stored, rolelease.NoticeStart{}) {
 			return rolelease.ErrCopyUnverified
 		}
 	}
@@ -213,9 +218,9 @@ func (e *Engine) wake(ctx context.Context, started generation.Result, key string
 	return e.apply(ctx, started, batch)
 }
 
-func (e *Engine) endCanonical(ctx context.Context, started generation.Result, key string, read rolelease.Entry) error {
+func (e *Engine) endCanonical(ctx context.Context, started generation.Result, key string, read rolelease.Entry, found rolelease.RoleCopyRead) error {
 	ctx = e.retryAdmission(ctx, started, key, false)
-	_, batch, err := rolelease.EndRecord(key, read, e.cfg.Clock.Now())
+	_, batch, err := rolelease.EndRecord(key, read, found, e.cfg.Clock.Now())
 	if err != nil {
 		return err
 	}

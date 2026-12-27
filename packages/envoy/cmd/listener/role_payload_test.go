@@ -32,9 +32,38 @@ func payloadRig(t *testing.T) (listenerDeliveryHandlerConfig, *bus.Client) {
 		Mailbox:   listenerRoleMailbox{client: client},
 		Writer:    "payload-test",
 		Duration:  3 * time.Second,
-		ReadLease: func(context.Context, string) (*rolelease.Lease, error) { return nil, nil },
+		ReadLease: absentRoleLease,
 	}
 	return cfg, client
+}
+
+func absentRoleLease(_ context.Context, role string) (rolelease.LeaseRead, error) {
+	key, err := rolelease.LeaseKey(3, role)
+	if err != nil {
+		return rolelease.LeaseRead{}, err
+	}
+	return rolelease.LeaseRead{Key: key, Absent: true, UpTo: 9}, nil
+}
+
+func activeRoleLease(t *testing.T, role string) rolelease.LeaseRead {
+	t.Helper()
+	key, err := rolelease.LeaseKey(3, role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := rolelease.EncodeLease(rolelease.Lease{
+		Generation: 3,
+		Role:       role,
+		Active:     &rolelease.Active{Pair: rolelease.Pair{Generation: 3}, Side: rolelease.SideListener},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rolelease.LeaseRead{
+		Key:   key,
+		Found: true,
+		Entry: rolelease.Entry{Key: key, Value: body, Revision: 9, UpTo: 9},
+	}
 }
 
 func TestKeptPayloadStepTakesOneTurnAndReleasesIt(t *testing.T) {
@@ -62,8 +91,8 @@ func TestKeptPayloadStepTakesOneTurnAndReleasesIt(t *testing.T) {
 func TestPayloadTurnCanonicalizesRoleTopicForms(t *testing.T) {
 	cfg, client := payloadRig(t)
 	ctx := testwait.Context(t)
-	canonical := contracts.RoleClaimKey("INFRA", "legion-INFRA-architect")
-	if err := withRolePayload(ctx, cfg, "INFRA.legion-INFRA-architect", func(step context.Context) error {
+	canonical := contracts.RoleClaimKey("INFRA", "legion-infra-architect")
+	if err := withRolePayload(ctx, cfg, "INFRA.legion-infra-architect", func(step context.Context) error {
 		return withRolePayload(step, cfg, canonical, func(context.Context) error { return nil })
 	}); err != nil {
 		t.Fatalf("canonical role payload step failed: %v", err)
@@ -129,8 +158,8 @@ func TestLeaseReadRefusesAbsentStampWithRetainedLeaseKeys(t *testing.T) {
 	}
 	listenertest.ProvisionRoleLease(t, uri, 1)
 	lease, err := runner.ReadLease(ctx, "lease-read-role")
-	if lease != nil || err != nil {
-		t.Fatalf("empty lease bucket read = %+v, %v; want no lease and no refusal", lease, err)
+	if err != nil || !rolelease.DecideTurn(rolelease.FenceRead{Subject: roleturn.FenceSubject("lease-read-role")}, lease, time.Now()).Admit {
+		t.Fatalf("empty lease bucket read = %+v, %v; want admitted absence and no refusal", lease, err)
 	}
 	key, err := rolelease.LeaseKey(1, "lease-read-role")
 	if err != nil {
@@ -145,6 +174,67 @@ func TestLeaseReadRefusesAbsentStampWithRetainedLeaseKeys(t *testing.T) {
 	}
 	if _, err := runner.ReadLease(ctx, "lease-read-role"); err == nil {
 		t.Fatal("a retained lease key with no generation stamp read as no lease")
+	}
+}
+
+func TestLeaseReadServingGenerationQualifiesAbsenceAndMarkers(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	client := setupPublishTestClientOn(t, uri)
+	listenertest.ProvisionRoleLease(t, uri, 1)
+	ctx := testwait.Context(t)
+	kv, err := bus.OpenKeyValue(ctx, client.Connection(), client.JS(), rolelease.LeaseBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stampBody, err := rolelease.EncodeStamp(rolelease.ServingStamp(3, "serving-token", "11111111111111111111111111111111"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stampRev, err := kv.PutWithin(ctx, rolelease.StampKey, stampBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const role = "lease-serving-role"
+	key, err := rolelease.LeaseKey(3, role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := listenerRoleTurns(client, "lease-serving-test")
+	read, err := runner.ReadLease(ctx, role)
+	if err != nil || read.Key != key || read.Found || !read.Absent || read.UpTo < stampRev {
+		t.Fatalf("absent serving lease read = %+v, %v; want Key=%q Absent=true UpTo>=%d", read, err, key, stampRev)
+	}
+	if !rolelease.DecideTurn(rolelease.FenceRead{Subject: roleturn.FenceSubject(role)}, read, time.Now()).Admit {
+		t.Fatalf("DecideTurn refused qualified serving absence: %+v", read)
+	}
+	activeBody, err := rolelease.EncodeLease(rolelease.Lease{
+		Generation: 3, Role: role,
+		Active: &rolelease.Active{Pair: rolelease.Pair{Generation: 3}, Side: rolelease.SideListener},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	activeRev, err := kv.PutWithin(ctx, key, activeBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err = runner.ReadLease(ctx, role)
+	if err != nil || read.Key != key || !read.Found || read.Entry.Deleted || read.Entry.Revision != activeRev || read.Entry.UpTo != activeRev {
+		t.Fatalf("active serving lease read = %+v, %v; want Found at revision %d", read, err, activeRev)
+	}
+	if _, err := runner.Acquire(ctx, role); !errors.Is(err, roleturn.ErrLeased) {
+		t.Fatalf("Acquire over active serving lease = %v, want ErrLeased", err)
+	}
+	if err := kv.Delete(key); err != nil {
+		t.Fatal(err)
+	}
+	read, err = runner.ReadLease(ctx, role)
+	if err != nil || read.Key != key || !read.Found || !read.Entry.Deleted || read.Entry.Revision <= activeRev || read.Entry.UpTo != read.Entry.Revision {
+		t.Fatalf("deleted serving lease read = %+v, %v; want delete marker after %d", read, err, activeRev)
+	}
+	if !rolelease.DecideTurn(rolelease.FenceRead{Subject: roleturn.FenceSubject(role)}, read, time.Now()).Admit {
+		t.Fatalf("DecideTurn refused delete marker: %+v", read)
 	}
 }
 

@@ -35,6 +35,39 @@ func (r listenerRoleRequests) ConnectedClusterName() string {
 	return r.client.Connection().ConnectedClusterName()
 }
 
+var errNoGenerationStamp = errors.New("role executor: lease bucket has no serving generation stamp")
+
+type listenerSubjectRequests struct {
+	client  *bus.Client
+	lastSeq uint64
+}
+
+func (r *listenerSubjectRequests) RequestWithContext(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
+	msg, err := bus.RequestConfirmedOnConn(ctx, r.client.Connection(), subject, body)
+	if err != nil {
+		return nil, err
+	}
+	if subject == "$JS.API.STREAM.INFO.KV_"+rolelease.LeaseBucket {
+		var info struct {
+			Error *nats.APIError `json:"error"`
+			State *struct {
+				LastSeq uint64 `json:"last_seq"`
+			} `json:"state"`
+		}
+		if err := json.Unmarshal(msg.Data, &info); err != nil {
+			return nil, err
+		}
+		if info.Error == nil && info.State != nil {
+			r.lastSeq = info.State.LastSeq
+		}
+	}
+	return msg, nil
+}
+
+func (r *listenerSubjectRequests) ConnectedClusterName() string {
+	return r.client.Connection().ConnectedClusterName()
+}
+
 func (m listenerRoleMailbox) Last(ctx context.Context, subject string) (rolelease.MailboxCopy, error) {
 	read, err := bus.ReadSubject(ctx, bus.JetStreamAPI{Requests: listenerRoleRequests{client: m.client}}, bus.Stream, subject, "role_turn")
 	if err != nil {
@@ -75,120 +108,122 @@ func listenerRoleTurns(client *bus.Client, writer string) *roleturn.Runner {
 		Mailbox:  listenerRoleMailbox{client: client},
 		Writer:   writer,
 		Duration: max(roleKeepPublishWindow, roleForwardBound(), bus.PublishBound) + time.Second,
-		ReadLease: func(ctx context.Context, role string) (*rolelease.Lease, error) {
+		ReadLease: func(ctx context.Context, role string) (rolelease.LeaseRead, error) {
 			kv, err := bus.OpenKeyValue(ctx, client.Connection(), client.JS(), rolelease.LeaseBucket)
 			if err != nil {
-				return nil, err
+				return rolelease.LeaseRead{}, err
 			}
 			entry, err := kv.ReadFromLeader(ctx, rolelease.StampKey)
 			if err != nil {
-				return nil, err
+				return rolelease.LeaseRead{}, err
 			}
 			if entry.Kind == bus.LeaderAbsent {
 				api := bus.JetStreamAPI{Requests: listenerRoleRequests{client: client}}
 				stampRead, err := bus.ReadSubject(ctx, api, "KV_"+rolelease.LeaseBucket, "$KV."+rolelease.LeaseBucket+"."+rolelease.StampKey, "role_turn")
 				if err != nil {
-					return nil, err
+					return rolelease.LeaseRead{}, err
 				}
 				if stampRead.Listed {
-					return nil, rolelease.ErrAbsenceUnconfirmed
+					return rolelease.LeaseRead{}, rolelease.ErrAbsenceUnconfirmed
 				}
-				absent, err := noRetainedRoleLease(ctx, client, role)
+				absent, lastSeq, err := noRetainedRoleLease(ctx, client, role)
 				if err != nil {
-					return nil, err
+					return rolelease.LeaseRead{}, err
 				}
 				if absent {
-					return nil, nil
+					return rolelease.LeaseRead{}, fmt.Errorf("%w: leader confirmed stamp and lease.*.%s absent through sequence %d", errNoGenerationStamp, role, lastSeq)
 				}
-				return nil, errors.New("role executor: absent generation stamp with retained role lease keys")
+				return rolelease.LeaseRead{}, errors.New("role executor: absent generation stamp with retained role lease keys")
 			}
 			if entry.Kind != bus.LeaderPut {
-				return nil, errors.New("role executor: generation stamp is not a value")
+				return rolelease.LeaseRead{}, errors.New("role executor: generation stamp is not a value")
 			}
 			stamp, err := rolelease.DecodeStamp(rolelease.StampKey, entry.Value)
 			if err != nil {
-				return nil, err
+				return rolelease.LeaseRead{}, err
 			}
 			if stamp.State == rolelease.GenerationMoving {
-				return nil, errors.New("role executor: lease generation is moving")
+				return rolelease.LeaseRead{}, errors.New("role executor: lease generation is moving")
 			}
 			key, err := rolelease.LeaseKey(stamp.Generation, role)
 			if err != nil {
-				return nil, err
+				return rolelease.LeaseRead{}, err
 			}
 			entry, err = kv.ReadFromLeader(ctx, key)
 			if err != nil {
-				return nil, err
+				return rolelease.LeaseRead{}, err
 			}
 			read := rolelease.LeaseRead{Key: key}
 			switch entry.Kind {
 			case bus.LeaderAbsent:
-				listed, err := bus.ReadSubject(ctx, bus.JetStreamAPI{Requests: listenerRoleRequests{client: client}}, "KV_"+rolelease.LeaseBucket, "$KV."+rolelease.LeaseBucket+"."+key, "role_turn")
+				req := &listenerSubjectRequests{client: client}
+				listed, err := bus.ReadSubject(ctx, bus.JetStreamAPI{Requests: req}, "KV_"+rolelease.LeaseBucket, "$KV."+rolelease.LeaseBucket+"."+key, "role_turn")
 				if err != nil {
-					return nil, err
+					if errors.Is(err, bus.ErrUnreadableSubject) {
+						return rolelease.LeaseRead{}, fmt.Errorf("%w: %w", rolelease.ErrUnreadableSubject, err)
+					}
+					return rolelease.LeaseRead{}, err
 				}
 				if listed.Listed {
-					return nil, rolelease.ErrAbsenceUnconfirmed
+					return rolelease.LeaseRead{}, rolelease.ErrAbsenceUnconfirmed
 				}
 				read.Absent = true
+				read.UpTo = req.lastSeq
 			case bus.LeaderMarker:
 				read.Found = true
-				read.Entry = rolelease.Entry{Key: key, Revision: entry.Revision, Deleted: true}
+				read.Entry = rolelease.Entry{Key: key, Revision: entry.Revision, Deleted: true, UpTo: entry.Revision}
 			case bus.LeaderPut:
 				read.Found = true
-				read.Entry = rolelease.Entry{Key: key, Revision: entry.Revision, Value: entry.Value}
+				read.Entry = rolelease.Entry{Key: key, Revision: entry.Revision, Value: entry.Value, UpTo: entry.Revision}
 			default:
-				return nil, fmt.Errorf("role executor: lease %s carries server headers", key)
+				return rolelease.LeaseRead{}, fmt.Errorf("role executor: lease %s carries server headers", key)
 			}
-			record, err := read.Record()
-			if err != nil || record.State == rolelease.RecordAbsent {
-				return nil, err
-			}
-			return &record.Lease, nil
+			return read, nil
 		},
 	}
 }
 
-func noRetainedRoleLease(ctx context.Context, client *bus.Client, role string) (bool, error) {
+func noRetainedRoleLease(ctx context.Context, client *bus.Client, role string) (bool, uint64, error) {
 	body, err := json.Marshal(struct {
 		Filter string `json:"subjects_filter"`
 	}{Filter: "$KV." + rolelease.LeaseBucket + ".lease.*." + role})
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	conn := client.Connection()
 	reply, err := bus.RequestConfirmedOnConn(ctx, conn, "$JS.API.STREAM.INFO.KV_"+rolelease.LeaseBucket, body)
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	return roleLeaseSubjectsAbsent(reply.Data, conn.ConnectedClusterName())
 }
 
-func roleLeaseSubjectsAbsent(body []byte, clusterName string) (bool, error) {
+func roleLeaseSubjectsAbsent(body []byte, clusterName string) (bool, uint64, error) {
 	var info struct {
 		Error *nats.APIError `json:"error"`
-		Total int           `json:"total"`
+		Total int            `json:"total"`
 		State *struct {
+			LastSeq  uint64            `json:"last_seq"`
 			Subjects map[string]uint64 `json:"subjects"`
 		} `json:"state"`
 		Cluster *jetstream.ClusterInfo `json:"cluster"`
 	}
 	if err := json.Unmarshal(body, &info); err != nil {
-		return false, err
+		return false, 0, err
 	}
 	if info.Error != nil {
-		return false, info.Error
+		return false, 0, info.Error
 	}
 	if info.State == nil {
-		return false, errors.New("role turn: lease stream info holds no state")
+		return false, 0, errors.New("role turn: lease stream info holds no state")
 	}
 	unclustered := clusterName == ""
 	if !(info.Cluster == nil && unclustered) && (info.Cluster == nil || info.Cluster.Leader == "" || slices.ContainsFunc(info.Cluster.Replicas, func(peer *jetstream.PeerInfo) bool {
 		return peer != nil && peer.Name == info.Cluster.Leader
 	})) {
-		return false, errors.New("role turn: lease stream info did not come from its leader")
+		return false, 0, errors.New("role turn: lease stream info did not come from its leader")
 	}
-	return info.Total == 0 && len(info.State.Subjects) == 0, nil
+	return info.Total == 0 && len(info.State.Subjects) == 0, info.State.LastSeq, nil
 }
 
 type rolePayloadStepKey struct{}

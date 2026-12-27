@@ -285,3 +285,31 @@ func TestLegacyNoSourcePreservesSenderMismatchPrecedence(t *testing.T) {
 		t.Fatalf("sender mismatch refusal=%+v", record)
 	}
 }
+
+func TestLegacyNoSourceWaitsWhileAMoveHoldsTheRole(t *testing.T) {
+	for _, operator := range []bool{false, true} {
+		r := newEngineRig(t)
+		var envelope map[string]json.RawMessage
+		if err := json.Unmarshal(r.request.Envelope, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		delete(envelope, "source_session")
+		delete(envelope, "sender")
+		var err error
+		if r.request.Envelope, err = json.Marshal(envelope); err != nil {
+			t.Fatal(err)
+		}
+		key := r.key(t)
+		if operator {
+			key = useOperator(t, r)
+		}
+		controlCallbackPutHead(t, r, rolelease.ControlHead{Closed: "cccccccccccccccccccccccccccccccc"})
+		answer, err := r.e.HandleSend(t.Context(), r.caller, r.request)
+		if err != nil || answer.Outcome != "unavailable" || answer.Reason != "" {
+			t.Fatalf("operator=%t: no-source send during a move=%+v,%v", operator, answer, err)
+		}
+		if _, admitted := r.store.Peek(key); admitted {
+			t.Fatalf("operator=%t: a move's role recorded a no-source refusal", operator)
+		}
+	}
+}

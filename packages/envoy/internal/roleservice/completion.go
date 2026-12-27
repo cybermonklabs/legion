@@ -52,7 +52,7 @@ func (e *Engine) HandleCompletion(ctx context.Context, caller Caller, request na
 			return answer("refused")
 		}
 		a := record.Action
-		expected, err := recordedActionRequest(read.Key, record)
+		expected, err := completedActionRequest(read.Key, record, request)
 		if err != nil || !native.RoleExecuteIdentityEqual(expected, request.Action) {
 			return answer("refused")
 		}
@@ -110,7 +110,7 @@ func (e *Engine) HandleCompletion(ctx context.Context, caller Caller, request na
 				return answer("refused")
 			}
 			if binding.Copy != nil {
-				if err := e.verifyBoundCopy(ctx, request.Action, *binding.Copy); err != nil {
+				if _, err := e.verifyBoundCopy(ctx, request.Action, *binding.Copy); err != nil {
 					return answer("unavailable")
 				}
 			}
@@ -119,8 +119,7 @@ func (e *Engine) HandleCompletion(ctx context.Context, caller Caller, request na
 			}
 			batch, err = rolelease.SettleBinding(read.Key, read, binding, settlement)
 		case "preempt":
-			_, write, writeErr := rolelease.RecordPreemption(read.Key, read, request.Nonce)
-			batch, err = &write, writeErr
+			_, batch, err = rolelease.RecordPreemption(read.Key, read, request.Action.MsgID, request.Nonce)
 		case "uncertain":
 			if record.State == rolelease.SendUncertain {
 				if err := e.right(ctx, started, read.Revision); err != nil {
@@ -142,6 +141,9 @@ func (e *Engine) HandleCompletion(ctx context.Context, caller Caller, request na
 			return answer("refused")
 		}
 		if batch == nil {
+			if err := e.right(ctx, started, read.Revision); err != nil {
+				return answer("unavailable")
+			}
 			return answer("accepted")
 		}
 		if err := e.apply(ctx, started, *batch); err != nil {
@@ -156,6 +158,18 @@ func (e *Engine) HandleCompletion(ctx context.Context, caller Caller, request na
 		return answer("accepted")
 	}
 	return answer("unavailable")
+}
+
+// completedActionRequest is the recorded action that a completion must echo. A pre-emption echoes the
+// id that its execution ran under, which another helper can have replaced since; RecordPreemption
+// compares that id itself.
+func completedActionRequest(key string, record rolelease.SendRecord, request native.RoleCompletionRequest) (native.RoleExecuteRequest, error) {
+	if request.Outcome == native.RoleCompletionPreempt {
+		action := *record.Action
+		action.NonceSuffix = request.Action.NonceSuffix
+		record.Action = &action
+	}
+	return recordedActionRequest(key, record)
 }
 
 // executedSettlement holds what an execution that just ran selected: the action's recorded holder is
@@ -197,18 +211,23 @@ func (e *Engine) verifyOwnCopy(ctx context.Context, action native.RoleExecuteReq
 	}, nil
 }
 
-func (e *Engine) verifyBoundCopy(ctx context.Context, action native.RoleExecuteRequest, copy rolelease.StoredCopy) error {
+func (e *Engine) verifyBoundCopy(ctx context.Context, action native.RoleExecuteRequest, copy rolelease.StoredCopy) (rolelease.EvidenceCopy, error) {
 	stored, err := e.cfg.Notifications.Get(ctx, copy.Sequence)
 	if err != nil {
-		return err
+		return rolelease.EvidenceCopy{}, err
 	}
-	if stored.StreamID != copy.StreamID || stored.Sequence != copy.Sequence || !stored.StoredAt.Equal(copy.StoredAt) || stored.Subject != action.Target || !sameActionEnvelope(action, stored.Body) {
-		return rolelease.ErrCopyUnverified
+	same := sameActionEnvelope(action, stored.Body)
+	evidence := rolelease.EvidenceCopy{
+		Copy: copy, Stamp: header(stored.Headers, native.HeaderPublicationDigest),
+		SubjectOK: stored.Subject == action.Target, DigestOK: same, SameMessage: same,
+	}
+	if stored.StreamID != copy.StreamID || stored.Sequence != copy.Sequence || !stored.StoredAt.Equal(copy.StoredAt) || !evidence.SubjectOK || !evidence.DigestOK {
+		return rolelease.EvidenceCopy{}, rolelease.ErrCopyUnverified
 	}
 	if action.Kind == "forward" && stored.MsgID != action.MsgID {
-		return rolelease.ErrCopyUnverified
+		return rolelease.EvidenceCopy{}, rolelease.ErrCopyUnverified
 	}
-	return nil
+	return evidence, nil
 }
 
 func sameActionEnvelope(action native.RoleExecuteRequest, body []byte) bool {

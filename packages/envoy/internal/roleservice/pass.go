@@ -270,7 +270,7 @@ func (e *Engine) finishOwed(ctx context.Context, started generation.Result, key 
 		if record.Decision == nil || !record.Decision.Owed {
 			return progressed, nil
 		}
-		read, err := e.leaseRead(ctx, started.Copy.Body.Generation, record.Role)
+		read, err := e.positionedLeaseRead(ctx, started.Copy.Body.Generation, record.Role)
 		if err != nil {
 			return progressed, err
 		}

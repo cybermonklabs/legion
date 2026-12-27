@@ -168,6 +168,29 @@ func putEngineLease(t *testing.T, r *engineRig, lease rolelease.Lease) {
 	}
 	r.store.Put(key, value)
 }
+
+// admitEngineSend decides the admission of send as the engine does, from a lookup in bucket that
+// follows a read of the role's lease there.
+func admitEngineSend(t *testing.T, bucket rolelease.Bucket, send rolelease.CanonicalSend, answer rolelease.SelectedAnswer) (string, rolelease.SendRecord, rolelease.Batch) {
+	t.Helper()
+	lease, err := rolelease.ReadRoleRecord(t.Context(), bucket, 1, send.Role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caller := rolelease.VerifiedCaller{Kind: send.Caller.Kind, Identity: send.Caller.Identity, Session: send.Caller.Session, Projects: []string{send.Project}}
+	lookup, err := rolelease.LookUpSend(t.Context(), bucket, lease, rolelease.SendIdentity{
+		Sender: rolelease.VerifiedSender{Caller: caller}, PublicationID: send.PublicationID, StatedSender: send.StatedSender,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, batch, err := rolelease.AdmitSend(send, lookup, answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lookup.Key, record, batch
+}
+
 func (r *engineRig) listener() Caller {
 	return Caller{Outer: native.RoleServiceCaller{Kind: "listener", Identity: "listener-one"}, Effective: native.VerifiedDelegatedCaller{Kind: "listener", Identity: "listener-one", Scope: native.CanonicalScope{Scope: "all"}}}
 }
@@ -468,6 +491,43 @@ func TestForwardPreemptionAndTerminalCountAreAtomic(t *testing.T) {
 	fwd, err := rolelease.ReadForward("fwd.1", entry)
 	if err != nil || fwd.Record.Outstanding != 0 || !fwd.Record.Barrier.Equal(r.clock.now.Add(time.Second)) {
 		t.Fatalf("forward=%+v,%v", fwd, err)
+	}
+}
+
+func TestForwardPreemptionBySecondHelperKeepsTheFirstSuffix(t *testing.T) {
+	r := newEngineRig(t)
+	r.e.cfg.Legacy = func(context.Context, string) (*rolelease.HolderSnapshot, error) {
+		return &rolelease.HolderSnapshot{Session: "ses_holder", Process: "one", State: rolelease.HolderLive}, nil
+	}
+	if _, err := r.e.HandleSend(t.Context(), r.caller, r.request); err != nil || len(r.calls) != 1 {
+		t.Fatalf("forward admission err=%v calls=%d", err, len(r.calls))
+	}
+	preempt := func(action native.RoleExecuteRequest, nonce string) string {
+		answer, err := r.e.HandleCompletion(t.Context(), r.listener(), native.RoleCompletionRequest{Action: action, Outcome: "preempt", Nonce: nonce, Authority: completionAuthority()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return answer.Outcome
+	}
+	first, second := strings.Repeat("b", 32), strings.Repeat("c", 32)
+	if got := preempt(r.calls[0], first); got != "accepted" {
+		t.Fatalf("first pre-emption=%s", got)
+	}
+	sequence := r.store.LastSequence()
+	if got := preempt(r.calls[0], second); got != "accepted" {
+		t.Fatalf("second helper's pre-emption=%s, want accepted under the recorded id", got)
+	}
+	if _, record := r.record(t); record.State != rolelease.SendAccepting || record.Action.NonceSuffix != first || r.store.LastSequence() != sequence {
+		t.Fatalf("second helper replaced the recorded suffix: %+v", record.Action)
+	}
+	forged := r.calls[0]
+	forged.StatedSender = "ses_other"
+	if got := preempt(forged, second); got != "refused" {
+		t.Fatalf("pre-emption of another action=%s", got)
+	}
+	r.gen.beforeRight = func() { r.gen.ended = true }
+	if got := preempt(r.calls[0], second); got != "unavailable" {
+		t.Fatalf("pre-emption with no write after its generation ended=%s", got)
 	}
 }
 

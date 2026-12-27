@@ -210,11 +210,22 @@ func openRoleStorage(ctx context.Context, end context.CancelCauseFunc, urls []st
 type leaderBucket struct{ *jsstore.Bucket }
 
 func (b leaderBucket) Get(ctx context.Context, key string) (rolelease.Entry, error) {
-	read, err := b.GetFromLeader(ctx, key)
-	if err == nil && read.Deleted {
-		return rolelease.Entry{}, fmt.Errorf("%s was deleted, so what it held is unknown", key)
+	leader, err := b.Leader(ctx)
+	if err != nil {
+		return rolelease.Entry{}, err
 	}
-	return read, err
+	read, err := b.GetFromLeader(ctx, key)
+	if err != nil {
+		return rolelease.Entry{}, err
+	}
+	if read.Deleted {
+		info, parseErr := rolelease.ParseKey(key)
+		if parseErr != nil || info.Kind != rolelease.KindLease {
+			return rolelease.Entry{}, fmt.Errorf("%s was deleted, so what it held is unknown", key)
+		}
+	}
+	read.UpTo = max(read.Revision, leader.LastSequence)
+	return read, nil
 }
 
 func (b leaderBucket) Absent(ctx context.Context, key string) (bool, error) {
@@ -257,10 +268,29 @@ func readAdmission(ctx context.Context, conn *nats.Conn, session, publication st
 	if err != nil {
 		return shownAdmission{}, err
 	}
-	lookup, err := rolelease.LookUpSend(ctx, leases, stamp.Generation, rolelease.SendIdentity{
+	identity := rolelease.SendIdentity{
 		Sender:        rolelease.VerifiedSender{Caller: rolelease.VerifiedCaller{Kind: rolelease.CallerSession, Identity: session, Session: session}},
 		PublicationID: publication, StatedSender: session,
-	})
+	}
+	role, found, err := admissionRole(ctx, leases, stamp.Generation, session, publication)
+	if err != nil {
+		return shownAdmission{}, err
+	}
+	if !found {
+		again, err := servingStamp(ctx, leases)
+		if err != nil {
+			return shownAdmission{}, err
+		}
+		if again != stamp {
+			return shownAdmission{}, errors.New("the record or the serving generation changed during the read; run the command again")
+		}
+		return shownAdmission{}, fmt.Errorf("generation %d and the generations it was copied from hold no admission of this session and publication", stamp.Generation)
+	}
+	lease, err := rolelease.ReadRoleRecord(ctx, leases, stamp.Generation, role)
+	if err != nil {
+		return shownAdmission{}, err
+	}
+	lookup, err := rolelease.LookUpSend(ctx, leases, lease, identity)
 	switch {
 	case err != nil:
 		return shownAdmission{}, err
@@ -269,7 +299,13 @@ func readAdmission(ctx context.Context, conn *nats.Conn, session, publication st
 	case lookup.Step != rolelease.LookupOwn:
 		return shownAdmission{}, errors.New("only an imported record holds this publication, and nothing in the store shows that the session's projects reach it")
 	}
+	if lookup.Record.Send == nil {
+		return shownAdmission{}, errors.New("the admission record is not a send record")
+	}
 	record := *lookup.Record.Send
+	if record.Role != role {
+		return shownAdmission{}, errors.New("the record or the serving generation changed during the read; run the command again")
+	}
 	info, err := rolelease.ParseKey(lookup.Key)
 	if err != nil {
 		return shownAdmission{}, err
@@ -293,6 +329,15 @@ func readAdmission(ctx context.Context, conn *nats.Conn, session, publication st
 	if current.Revision != lookup.Read.Revision || again != stamp {
 		return shownAdmission{}, errors.New("the record or the serving generation changed during the read; run the command again")
 	}
+	if record.StagedBy != "" || record.StageDebt {
+		held, err := rolelease.ReadRoleRecord(ctx, leases, info.Generation, record.Role)
+		if err != nil {
+			return shownAdmission{}, err
+		}
+		if !rolelease.ImportRecordEffective(held, record) {
+			return shownAdmission{}, errors.New("the record or the serving generation changed during the read; run the command again")
+		}
+	}
 	shown := shownAdmission{
 		ServingGeneration: stamp.Generation, ServingStamp: stamp.String(),
 		Key: lookup.Key, Generation: info.Generation, Revision: lookup.Read.Revision,
@@ -311,6 +356,87 @@ func readAdmission(ctx context.Context, conn *nats.Conn, session, publication st
 		shown.Action = &shownAction{Kind: action.Kind, Target: action.Target, DeliveryMode: action.Mode, Holder: holderOf(action.Holder)}
 	}
 	return shown, nil
+}
+
+func admissionRole(ctx context.Context, leases leaderBucket, generation uint64, session, publication string) (string, bool, error) {
+	caller := rolelease.SendingCaller{Kind: rolelease.CallerSession, Identity: session, Session: session}
+	for _, idHash := range []string{rolelease.SendKeyHash(caller, publication), rolelease.ImportedKeyHash(publication)} {
+		role, found, err := roleInChain(ctx, leases, generation, idHash)
+		if err != nil || found {
+			return role, found, err
+		}
+	}
+	return "", false, nil
+}
+
+func roleInChain(ctx context.Context, leases leaderBucket, generation uint64, idHash string) (string, bool, error) {
+	for g := generation; g > 0; {
+		key, err := rolelease.FormatKey(rolelease.KeyInfo{Kind: rolelease.KindAdmission, Generation: g, IDHash: idHash})
+		if err != nil {
+			return "", false, err
+		}
+		read, ok, err := leaderEntry(ctx, leases, key)
+		if err != nil {
+			return "", false, err
+		}
+		if ok {
+			record, err := rolelease.DecodeAdmissionRecord(key, read.Value)
+			if err != nil {
+				return "", false, err
+			}
+			if send := record.Send; send != nil {
+				if send.StagedBy == "" && !send.StageDebt {
+					return send.Role, true, nil
+				}
+				held, err := rolelease.ReadRoleRecord(ctx, leases, g, send.Role)
+				if err != nil {
+					return "", false, err
+				}
+				if rolelease.ImportRecordEffective(held, *send) {
+					return send.Role, true, nil
+				}
+			}
+		}
+		completeKey, err := rolelease.CompleteKey(g)
+		if err != nil {
+			return "", false, err
+		}
+		link, ok, err := leaderEntry(ctx, leases, completeKey)
+		if err != nil {
+			return "", false, err
+		}
+		if !ok {
+			return "", false, nil
+		}
+		complete, err := rolelease.DecodeComplete(completeKey, link.Value)
+		if err != nil {
+			return "", false, err
+		}
+		g = complete.From
+	}
+	return "", false, nil
+}
+
+func leaderEntry(ctx context.Context, leases leaderBucket, key string) (rolelease.Entry, bool, error) {
+	read, err := leases.Get(ctx, key)
+	switch {
+	case err == nil:
+		return read, !read.Deleted, nil
+	case !errors.Is(err, rolelease.ErrNotFound):
+		return rolelease.Entry{}, false, err
+	}
+	absent, err := leases.Absent(ctx, key)
+	switch {
+	case err != nil:
+		return rolelease.Entry{}, false, err
+	case absent:
+		return rolelease.Entry{}, false, nil
+	}
+	read, err = leases.Get(ctx, key)
+	if err != nil {
+		return rolelease.Entry{}, false, err
+	}
+	return read, !read.Deleted, nil
 }
 
 func recordTime(t time.Time) *rolelease.RecordTime {

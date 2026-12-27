@@ -8,7 +8,7 @@ module lease_control_schedules {
   import lease_replica.* from "./lease_replica"
   import lease_control.* from "./lease_control"
 
-  action init: bool = all { R::init, apply(CONTROL_NOW), initControls }
+  action init: bool = all { R::claimsInit, apply(CONTROL_NOW), initControls }
   action step: bool = controlStep
 
   pure val FIRST_CALLER = controlBinding(1, 1, 1)

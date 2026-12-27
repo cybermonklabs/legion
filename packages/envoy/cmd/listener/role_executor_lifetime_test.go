@@ -89,10 +89,10 @@ func TestExecutorAcceptedWorkEndsWithListenerConnectionLife(t *testing.T) {
 			supervisor.configure = func(attempt *bus.Client) listenerDeliveryHandlerConfig {
 				cfg := configure(attempt)
 				readLease := cfg.roleTurns.ReadLease
-				cfg.roleTurns.ReadLease = func(readCtx context.Context, role string) (*rolelease.Lease, error) {
+				cfg.roleTurns.ReadLease = func(readCtx context.Context, role string) (rolelease.LeaseRead, error) {
 					lease, err := readLease(readCtx, role)
 					if err != nil {
-						return nil, err
+						return rolelease.LeaseRead{}, err
 					}
 					switch role {
 					case old.Role:
@@ -104,7 +104,7 @@ func TestExecutorAcceptedWorkEndsWithListenerConnectionLife(t *testing.T) {
 						defer close(shutdownReadEnded)
 					}
 					if err := readCtx.Err(); err != nil {
-						return nil, err
+						return rolelease.LeaseRead{}, err
 					}
 					return lease, nil
 				}

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |
+  Role storage listings restart when a listed key changes after the listing's sequence, so a recovery never combines that newer value with an older set of keys.
+  Session sender notices retain the original DATA stream identity and sequence through pending-decision completion.
+time: 2026-12-27T09:46:00Z
+custom:
+  Issue: INFRA-9913

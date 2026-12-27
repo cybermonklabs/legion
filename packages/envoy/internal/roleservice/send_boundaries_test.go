@@ -35,14 +35,11 @@ func TestSendRetryKeepsFirstRecordedAnswerAcrossHolderChangesThrough72Hours(t *t
 					t.Fatal(err)
 				}
 				caller := rolelease.SendingCaller{Kind: rolelease.CallerSession, Identity: testSession, Session: testSession}
-				record, batch, err := rolelease.AdmitSend(r.key(t), rolelease.CanonicalSend{
+				_, record, batch := admitEngineSend(t, r.store, rolelease.CanonicalSend{
 					PublicationID: r.request.PublicationID, OriginSubject: origin, StatedSender: testSession,
 					SenderKind: rolelease.CallerSession, Route: rolelease.RouteDirect, Caller: &caller,
 					Role: testRole, Project: "INFRA", Envelope: r.request.Envelope, CreatedAt: r.clock.now,
 				}, rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored})
-				if err != nil {
-					t.Fatal(err)
-				}
 				if _, err := r.store.Apply(t.Context(), batch); err != nil {
 					t.Fatal(err)
 				}
@@ -166,10 +163,6 @@ func TestCanonicalSendSizeIncludesHeadersAndLookupKeepsRecordedOutcome(t *testin
 					t.Fatal(err)
 				}
 				caller := rolelease.SendingCaller{Kind: rolelease.CallerKind(kind), Identity: r.caller.Effective.Identity, Session: r.caller.Effective.Session}
-				key, err := rolelease.FormatKey(rolelease.KeyInfo{Kind: rolelease.KindAdmission, Generation: 1, IDHash: rolelease.SendKeyHash(caller, r.request.PublicationID)})
-				if err != nil {
-					t.Fatal(err)
-				}
 				send := rolelease.CanonicalSend{PublicationID: r.request.PublicationID, OriginSubject: origin, StatedSender: testSession,
 					SenderKind: caller.Kind, Route: rolelease.RouteDirect, Caller: &caller, Role: testRole, Project: "INFRA", Envelope: r.request.Envelope, CreatedAt: r.clock.now}
 				selected := rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored}
@@ -181,10 +174,7 @@ func TestCanonicalSendSizeIncludesHeadersAndLookupKeepsRecordedOutcome(t *testin
 					send.Notice = &rolelease.DaemonNotice{Topic: item.Topic, Summary: item.PayloadSummary, Payload: item.Payload, DedupeKey: item.DedupeKey}
 					selected = rolelease.SelectedAnswer{Outcome: rolelease.OutcomeDelivered, Holder: rolelease.SnapshotHolder(*lease.Active, rolelease.HolderLive)}
 				}
-				record, _, err := rolelease.AdmitSend(key, send, selected)
-				if err != nil {
-					t.Fatal(err)
-				}
+				_, record, _ := admitEngineSend(t, r.store, send, selected)
 				publish, err := rolelease.SendCopy(record, testStream, rolelease.MaxCounter)
 				if err != nil {
 					t.Fatal(err)
@@ -317,5 +307,184 @@ func TestDaemonSendUsesHolderMarkAndProjectEvidence(t *testing.T) {
 				t.Fatal("unknown mark authority created an admission")
 			}
 		})
+	}
+}
+
+type sendBehindStore struct {
+	rolelease.Bucket
+	key    string
+	behind int
+}
+
+func (s *sendBehindStore) Get(ctx context.Context, key string) (rolelease.Entry, error) {
+	entry, err := s.Bucket.Get(ctx, key)
+	if err == nil && key == s.key && s.behind > 0 {
+		s.behind--
+		entry.UpTo = entry.Revision
+	}
+	return entry, err
+}
+
+func TestSendLooksUpAgainWhileAReplicaIsBehindTheLease(t *testing.T) {
+	for _, tc := range []struct {
+		behind int
+		want   string
+		stores int
+	}{{behind: 3, want: "stored", stores: 1}, {behind: 4, want: "unavailable"}} {
+		t.Run(tc.want, func(t *testing.T) {
+			r := newEngineRig(t)
+			key := r.key(t)
+			revision := r.store.Put(key, []byte(`{}`))
+			if _, err := r.store.Apply(t.Context(), rolelease.NewBatch(rolelease.LeaseBucket, nil, rolelease.DeleteOp(key, revision))); err != nil {
+				t.Fatal(err)
+			}
+			putEngineLease(t, r, mutationLease(r, false))
+			r.e.cfg.Store = &sendBehindStore{Bucket: r.store, key: key, behind: tc.behind}
+			r.mail.NextStoredAt(r.clock.now)
+			answer, err := r.e.HandleSend(t.Context(), r.caller, r.request)
+			if err != nil || answer.Outcome != tc.want || len(r.journal.DataStores()) != tc.stores || len(r.journal.Of(rolelease.WriteNewAdmission)) != tc.stores {
+				t.Fatalf("send behind the lease %d times=%+v,%v journal=%+v", tc.behind, answer, err, r.journal.Landed())
+			}
+		})
+	}
+}
+
+func TestSendAdmissionDecidesAgainAfterAMoveTakesTheRole(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		mismatch bool
+		leased   bool
+		want     string
+	}{
+		{name: "action-meets-prepare", want: "unavailable"},
+		{name: "refusal-meets-prepare", mismatch: true, want: "unavailable"},
+		{name: "action-meets-commit", leased: true, want: "stored"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newEngineRig(t)
+			if tc.mismatch {
+				r.request.Envelope = []byte(strings.Replace(string(r.request.Envelope), testSession+`"}}`, `ses_other"}}`, 1))
+			}
+			activation := strings.Repeat("c", 32)
+			r.store.beforeApply = func(rolelease.Batch) error {
+				r.store.beforeApply = nil
+				lease := mutationLease(r, false)
+				if !tc.leased {
+					lease.Active = nil
+					lease.Activating = &rolelease.Activating{ActivationID: activation, Deadline: rolelease.RecordTime(r.clock.now.Add(time.Minute)), Mover: rolelease.MoverFirstUse, Phase: rolelease.PhasePrepared}
+				}
+				controlCallbackPutHead(t, r, rolelease.ControlHead{Closed: activation})
+				putEngineLease(t, r, lease)
+				return nil
+			}
+			r.mail.NextStoredAt(r.clock.now)
+			answer, err := r.e.HandleSend(t.Context(), r.caller, r.request)
+			if err != nil || answer.Outcome != tc.want || len(r.calls) != 0 {
+				t.Fatalf("send=%+v,%v executions=%d want=%s", answer, err, len(r.calls), tc.want)
+			}
+			if !tc.leased {
+				if _, admitted := r.store.Peek(r.key(t)); admitted {
+					t.Fatal("a role that a move holds recorded the send")
+				}
+				return
+			}
+			if _, record := r.record(t); record.Path != rolelease.PathCanonical || record.Action != nil || len(r.journal.DataStores()) != 1 {
+				t.Fatalf("send after the commit=%+v journal=%+v", record, r.journal.Landed())
+			}
+		})
+	}
+}
+
+func TestDispatchKeepAgainObeysItsImportGroup(t *testing.T) {
+	for _, tc := range []struct{ group, want string }{{"none", "stored"}, {"bound", "unavailable"}, {"mismatch", "unavailable"}} {
+		t.Run(tc.group, func(t *testing.T) {
+			r := newEngineRig(t)
+			putEngineLease(t, r, mutationLease(r, false))
+			var item contracts.Envelope
+			if err := json.Unmarshal(r.request.Envelope, &item); err != nil {
+				t.Fatal(err)
+			}
+			item.Source, item.EventID, item.SourceEventID = rolelease.KeepAgainSource, "dispatch-42", "42"
+			item.SourceSession, item.Sender, item.Role = "", nil, testRole
+			var err error
+			if r.request.Envelope, err = json.Marshal(item); err != nil {
+				t.Fatal(err)
+			}
+			scope := native.CanonicalScope{Scope: native.RoleScopeAll}
+			r.caller = Caller{Outer: native.RoleServiceCaller{Kind: native.RoleCallerDispatch, Identity: "dispatch"},
+				Effective: native.VerifiedDelegatedCaller{Kind: native.RoleCallerDispatch, Identity: "dispatch", Scope: scope}}
+			r.request.Authority = native.RoleRequestAuthority{Scope: &scope}
+			if tc.group != "none" {
+				identity := item.DedupeKey
+				if tc.group == "mismatch" {
+					identity = "another-dedupe-key"
+				}
+				key, err := rolelease.FormatKey(rolelease.KeyInfo{Kind: rolelease.KindImportGroup, Generation: 1, Role: testRole,
+					GroupID: rolelease.ImportGroupID(testRole, item.Source, item.EventID, item.SourceEventID)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				value, err := rolelease.EncodeImportGroup(key, rolelease.ImportGroup{
+					Role: testRole, Source: item.Source, EventID: item.EventID, SourceEventID: item.SourceEventID,
+					IssuedAt: item.IssuedAt, Payload: item.Payload, Summary: item.PayloadSummary,
+					Occurrences: []rolelease.ImportOccurrence{{Kind: rolelease.OccurrenceOriginal, Subject: bus.KeptRoleSubject(testRole),
+						StreamID: testStream, Sequence: 9, StoredAt: r.clock.now, Identities: []string{identity}}},
+					Target:   rolelease.StoredCopy{StreamID: testStream, Sequence: 1, StoredAt: r.clock.now},
+					Deadline: r.clock.now.Add(rolelease.ExpiryWindow),
+					Outcome:  rolelease.ImportOutcome{Answer: rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored}},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.store.Put(key, value)
+			}
+			before := r.store.LastSequence()
+			r.mail.NextStoredAt(r.clock.now)
+			answer, err := r.e.HandleSend(t.Context(), r.caller, r.request)
+			if err != nil || answer.Outcome != tc.want {
+				t.Fatalf("keep-again=%+v,%v want=%s", answer, err, tc.want)
+			}
+			if tc.want == "unavailable" && (r.store.LastSequence() != before || len(r.mail.Stored()) != 0) {
+				t.Fatalf("keep-again beside its import group wrote: %+v", r.journal.Landed())
+			}
+		})
+	}
+}
+
+func TestSendRetryAnswersARecoveredLossOnceItsNoticeIsStored(t *testing.T) {
+	r, key, record, copy := pendingTestTrustedSend(t, rolelease.CallerSession, true)
+	envelope, _, err := rolelease.DecodeStoredRoleCopy(copy.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.request.PublicationID, r.request.Envelope = record.PublicationID, envelope
+	record.State, record.Original, record.Copy = rolelease.SendEnded, record.Copy, nil
+	record.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonLost}
+	record.Decision = &rolelease.SendDecision{Reason: rolelease.NoticeLost, Origin: rolelease.LossRecovery, Nonce: strings.Repeat("e", 32), ReadState: rolelease.ReadUnknown, Owed: true}
+	legacyLifecyclePut(t, r, key, record)
+	answer, err := r.e.HandleSend(t.Context(), r.caller, r.request)
+	if err != nil || answer.Outcome != "unavailable" {
+		t.Fatalf("retry before the loss is told=%+v,%v", answer, err)
+	}
+	if _, held := legacyLifecycleRecord(t, r, key); !held.AnsweredAt.IsZero() {
+		t.Fatalf("untold loss was anchored: %+v", held)
+	}
+	slot, err := rolelease.NoticeSlot(record, testStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notice, err := r.e.buildPendingNotice(record, slot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.notes.Publish(t.Context(), notice); err != nil {
+		t.Fatal(err)
+	}
+	answer, err = r.e.HandleSend(t.Context(), r.caller, r.request)
+	if err != nil || answer.Outcome != "refused" || answer.Reason != "lost" {
+		t.Fatalf("retry after the loss is told=%+v,%v", answer, err)
+	}
+	if _, told := legacyLifecycleRecord(t, r, key); told.AnsweredAt.IsZero() || !told.Decision.Owed {
+		t.Fatalf("answer moved the loss's debt or left no anchor: %+v", told)
 	}
 }

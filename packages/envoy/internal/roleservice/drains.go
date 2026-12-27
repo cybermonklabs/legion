@@ -165,8 +165,9 @@ func (e *Engine) drainPending(ctx context.Context, started generation.Result, ro
 		}
 		notice := pendingNoticeStart(slot, start, record, readErr)
 		decided := rolelease.DecidedRecord{Key: key, Read: entry}
+		var evidence *rolelease.MailboxCopy
 		if !present.Gone {
-			decided.Stored, err = e.pendingEvidence(ctx, key, record)
+			evidence, err = e.pendingEvidence(ctx, key, record)
 			if err != nil {
 				return err
 			}
@@ -202,7 +203,7 @@ func (e *Engine) drainPending(ctx context.Context, started generation.Result, ro
 			if dead == nil && !present.Gone && !routingOK {
 				return fmt.Errorf("%w: original sender routing is unavailable for the refusal's dead letter", ErrUnavailable)
 			}
-			progress := rolelease.RefusalProgress{DeadLetter: dead, Start: notice}
+			progress := rolelease.RefusalProgress{DeadLetter: dead, DeadLetterRead: true, Start: notice}
 			step := rolelease.NextRefusalStep(state, progress)
 			if step == rolelease.RefusalHold || step == rolelease.RefusalPublishNotice {
 				noticeSubject := ""
@@ -222,7 +223,7 @@ func (e *Engine) drainPending(ctx context.Context, started generation.Result, ro
 					}
 				}
 				if noticeSubject != "" {
-					progress.Notice, err = e.pendingNoticeEvidence(ctx, noticeSubject, slot)
+					progress.Notice, err = e.pendingNoticeEvidence(ctx, noticeSubject, slot, present)
 					if err != nil {
 						return err
 					}
@@ -254,7 +255,7 @@ func (e *Engine) drainPending(ctx context.Context, started generation.Result, ro
 				}
 				continue
 			case rolelease.RefusalMovePosition:
-				batch, err = rolelease.MoveRefusedPosition(read, project, *slot.Refusal, progress)
+				batch, err = rolelease.MoveRefusedPosition(read, project, *slot.Refusal, progress, decided)
 			case rolelease.RefusalClear:
 				batch, err = rolelease.ClearRefusal(read, project, *slot.Refusal, progress, decided)
 			case rolelease.RefusalHold:
@@ -263,7 +264,7 @@ func (e *Engine) drainPending(ctx context.Context, started generation.Result, ro
 				if present.Gone {
 					return fmt.Errorf("%w: the refused send is gone and its dead letter does not name the original message", ErrUnavailable)
 				}
-				progress.Notice, batch, err = e.pendingSenderNotice(ctx, started, read, record, slot)
+				progress.Notice, batch, err = e.pendingSenderNotice(ctx, started, read, record, slot, present, decided)
 				if err == nil && batch == nil && progress.Notice != nil {
 					batch, err = rolelease.ClearRefusal(read, project, *slot.Refusal, progress, decided)
 				}
@@ -277,7 +278,7 @@ func (e *Engine) drainPending(ctx context.Context, started generation.Result, ro
 				publish, err = rolelease.GapMarker(role, project, *slot.Notice)
 				marker = verifiedMarker
 			} else {
-				publish, marker, err = e.pendingMarker(ctx, role, project, *slot.Notice, decided.Stored)
+				publish, marker, err = e.pendingMarker(ctx, role, project, *slot.Notice, evidence, present)
 			}
 			if marker != nil && err == nil {
 				verifiedMarker = marker
@@ -291,7 +292,7 @@ func (e *Engine) drainPending(ctx context.Context, started generation.Result, ro
 				if !present.Gone {
 					subject, subjectErr := pendingNoticeSubject(record)
 					if subjectErr == nil {
-						progress.Notice, err = e.pendingNoticeEvidence(ctx, subject, slot)
+						progress.Notice, err = e.pendingNoticeEvidence(ctx, subject, slot, present)
 						if err != nil {
 							return err
 						}
@@ -303,7 +304,7 @@ func (e *Engine) drainPending(ctx context.Context, started generation.Result, ro
 				if err := e.right(ctx, started, max(entry.Revision, held.Revision)); err != nil {
 					return err
 				}
-				verifiedMarker, err = e.pendingPublish(ctx, e.cfg.Mailbox, publish)
+				verifiedMarker, err = e.pendingPublish(ctx, e.cfg.Mailbox, publish, present)
 				if errors.Is(err, rolelease.ErrAnswerLost) || errors.Is(err, rolelease.ErrConditionFailed) {
 					continue
 				}
@@ -319,7 +320,7 @@ func (e *Engine) drainPending(ctx context.Context, started generation.Result, ro
 				if present.Gone {
 					return fmt.Errorf("%w: the pending send is gone and its notice has no original message", ErrUnavailable)
 				}
-				progress.Notice, batch, err = e.pendingSenderNotice(ctx, started, read, record, slot)
+				progress.Notice, batch, err = e.pendingSenderNotice(ctx, started, read, record, slot, present, decided)
 				if err == nil && batch == nil && progress.Notice != nil {
 					batch, err = rolelease.ClearPendingNotice(read, project, *slot.Notice, progress, decided)
 				}
@@ -489,13 +490,15 @@ func pendingFind(ctx context.Context, mailbox Mailbox, subject string, matches f
 	return nil, tail.Sequence, nil
 }
 
-func (e *Engine) pendingMarker(ctx context.Context, role, project string, notice rolelease.PendingNotice, stored *rolelease.MailboxCopy) (rolelease.Publish, *rolelease.MailboxCopy, error) {
+// pendingMarker finds the stored marker of notice. start tells it from the marker of an earlier send
+// under the same id, so it is a read of the send's record now: a receipt's help has no start read.
+func (e *Engine) pendingMarker(ctx context.Context, role, project string, notice rolelease.PendingNotice, stored *rolelease.MailboxCopy, start rolelease.NoticeStart) (rolelease.Publish, *rolelease.MailboxCopy, error) {
 	publish, err := rolelease.GapMarker(role, project, notice)
 	if err != nil {
 		return rolelease.Publish{}, nil, err
 	}
 	if stored != nil {
-		matched, err := pendingMarkerMatches(publish, *stored)
+		matched, err := pendingMarkerMatches(publish, *stored, start)
 		if err != nil {
 			return rolelease.Publish{}, nil, err
 		}
@@ -504,17 +507,17 @@ func (e *Engine) pendingMarker(ctx context.Context, role, project string, notice
 		}
 	}
 	marker, _, err := pendingFind(ctx, e.cfg.Mailbox, publish.Subject, func(c rolelease.MailboxCopy) (bool, error) {
-		return pendingMarkerMatches(publish, c)
+		return pendingMarkerMatches(publish, c, start)
 	})
 	return publish, marker, err
 }
 
-func (e *Engine) pendingPublish(ctx context.Context, mailbox Mailbox, publish rolelease.Publish) (*rolelease.MailboxCopy, error) {
+func (e *Engine) pendingPublish(ctx context.Context, mailbox Mailbox, publish rolelease.Publish, start rolelease.NoticeStart) (*rolelease.MailboxCopy, error) {
 	store := bus.Stream
 	if publish.Kind == rolelease.WriteExpiryMarker || publish.Kind == rolelease.WriteLossMarker {
 		store = native.MailboxStream
 		existing, _, err := pendingFind(ctx, mailbox, publish.Subject, func(copy rolelease.MailboxCopy) (bool, error) {
-			return pendingMarkerMatches(publish, copy)
+			return pendingMarkerMatches(publish, copy, start)
 		})
 		if err != nil || existing != nil {
 			return existing, err
@@ -539,11 +542,11 @@ func (e *Engine) pendingPublish(ctx context.Context, mailbox Mailbox, publish ro
 	if ack.Sequence == 0 || stored.Sequence != ack.Sequence || stored.StreamID != ack.StreamID {
 		return nil, fmt.Errorf("%w: publication acknowledgement names another stream coordinate", ErrUnavailable)
 	}
-	if !rolelease.StoredAs(publish, stored) {
+	if !rolelease.StoredAs(publish, stored, start) {
 		return nil, rolelease.ErrCopyUnverified
 	}
 	if store == native.MailboxStream {
-		if matched, err := pendingMarkerMatches(publish, stored); err != nil {
+		if matched, err := pendingMarkerMatches(publish, stored, start); err != nil {
 			return nil, err
 		} else if !matched {
 			return nil, rolelease.ErrCopyUnverified
@@ -552,8 +555,8 @@ func (e *Engine) pendingPublish(ctx context.Context, mailbox Mailbox, publish ro
 	return &stored, nil
 }
 
-func pendingMarkerMatches(template rolelease.Publish, stored rolelease.MailboxCopy) (bool, error) {
-	if !rolelease.StoredAs(template, stored) {
+func pendingMarkerMatches(template rolelease.Publish, stored rolelease.MailboxCopy, start rolelease.NoticeStart) (bool, error) {
+	if !rolelease.StoredAs(template, stored, start) {
 		return false, nil
 	}
 	if !pendingMarkerBody(stored.Body) || stored.Sequence == 0 || pendingHeader(stored.Headers, native.HeaderMarker) != native.MarkerGap {
@@ -606,18 +609,18 @@ func pendingMarkerBody(body []byte) bool {
 	return err == nil && bytes.Equal(canonical, body)
 }
 
-func (e *Engine) pendingNoticeEvidence(ctx context.Context, subject string, slot rolelease.PendingSlot) (*rolelease.MailboxCopy, error) {
+func (e *Engine) pendingNoticeEvidence(ctx context.Context, subject string, slot rolelease.PendingSlot, start rolelease.NoticeStart) (*rolelease.MailboxCopy, error) {
 	probe, err := rolelease.SenderNotice(slot, subject, nil, nil)
 	if err != nil {
 		return nil, err
 	}
 	stored, _, err := pendingFind(ctx, e.cfg.Notifications, subject, func(c rolelease.MailboxCopy) (bool, error) {
-		return rolelease.StoredAs(probe, c), nil
+		return rolelease.StoredAs(probe, c, start), nil
 	})
 	return stored, err
 }
 
-func (e *Engine) pendingSenderNotice(ctx context.Context, started generation.Result, read rolelease.LeaseRead, record rolelease.SendRecord, slot rolelease.PendingSlot) (*rolelease.MailboxCopy, *rolelease.Batch, error) {
+func (e *Engine) pendingSenderNotice(ctx context.Context, started generation.Result, read rolelease.LeaseRead, record rolelease.SendRecord, slot rolelease.PendingSlot, start rolelease.NoticeStart, decided rolelease.DecidedRecord) (*rolelease.MailboxCopy, *rolelease.Batch, error) {
 	publish, err := e.buildPendingNotice(record, slot)
 	if err != nil {
 		return nil, nil, err
@@ -625,7 +628,7 @@ func (e *Engine) pendingSenderNotice(ctx context.Context, started generation.Res
 	if err := e.right(ctx, started, max(read.Entry.Revision, read.Entry.UpTo)); err != nil {
 		return nil, nil, err
 	}
-	stored, err := e.pendingPublish(ctx, e.cfg.Notifications, publish)
+	stored, err := e.pendingPublish(ctx, e.cfg.Notifications, publish, start)
 	if !errors.Is(err, rolelease.ErrCopyUnverified) {
 		return stored, nil, err
 	}
@@ -635,7 +638,7 @@ func (e *Engine) pendingSenderNotice(ctx context.Context, started generation.Res
 	} else {
 		nonce = slot.Notice.Nonce
 	}
-	batch, _, err := rolelease.ReplacePendingNonce(read, record.Project, nonce)
+	batch, _, err := rolelease.ReplacePendingNonce(read, record.Project, nonce, decided)
 	return nil, batch, err
 }
 
@@ -717,8 +720,12 @@ func (e *Engine) buildPendingNotice(record rolelease.SendRecord, slot rolelease.
 			return rolelease.Publish{}, keptErr
 		}
 		routing, _ := record.SenderRouting(subject)
+		var original *contracts.EnvelopeOriginalCopy
+		if at := rolelease.NoticeOriginal(slot, &record); at != nil {
+			original = &contracts.EnvelopeOriginalCopy{StreamID: at.StreamID, Sequence: int64(at.Sequence)}
+		}
 		letter, renderErr := rolenotice.ServiceDeadLetter(rolenotice.Notice{Role: record.Role, Copy: contracts.Envelope{EventID: source.EventID, SourceSession: routing.SessionID},
-			Naming: &source.Naming, Key: source.DedupeKey, KeptAt: &kept, DroppedAt: dropped,
+			Naming: &source.Naming, Key: source.DedupeKey, KeptAt: &kept, DroppedAt: dropped, OriginalCopy: original,
 			Drop: rolenotice.Drop{Reason: rolenotice.Reason(reason), Holder: holder, ReadState: readState}}, rolelease.NoticeMsgID(record.PublicationID, nonce))
 		if renderErr != nil {
 			return rolelease.Publish{}, renderErr

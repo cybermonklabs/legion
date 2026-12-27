@@ -18,17 +18,27 @@ func TestCapacityReadsFiniteLeaderLimitAndTotalBytes(t *testing.T) {
 	t.Parallel()
 	bucket, conn := testBucket(t)
 	js, err := jetstream.New(conn)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	stream, err := js.Stream(t.Context(), bucket.stream)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	cfg := stream.CachedInfo().Config
 	cfg.MaxBytes = 32768
-	if _, err := js.UpdateStream(t.Context(), cfg); err != nil { t.Fatal(err) }
+	if _, err := js.UpdateStream(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
 	apply(t, bucket, rolelease.PutOp("capacity", []byte("stored payload")))
 	info, err := stream.Info(t.Context())
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	capacity, err := NewCapacity(t.Context(), conn, bucket.stream)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	reads := 0
 	request := capacity.connection.requests
 	capacity.connection.requests = func(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
@@ -36,10 +46,16 @@ func TestCapacityReadsFiniteLeaderLimitAndTotalBytes(t *testing.T) {
 		return request(ctx, msg)
 	}
 	room, err := capacity.FreeRoom(t.Context())
-	if err != nil || info.State.Bytes == 0 || room != 32768-int64(info.State.Bytes) || reads != 1 { t.Fatalf("capacity=%d err=%v bytes=%d reads=%d", room, err, info.State.Bytes, reads) }
+	if err != nil || info.State.Bytes == 0 || room != 32768-int64(info.State.Bytes) || reads != 1 {
+		t.Fatalf("capacity=%d err=%v bytes=%d reads=%d", room, err, info.State.Bytes, reads)
+	}
 	cfg.MaxBytes = -1
-	if _, err := js.UpdateStream(t.Context(), cfg); err != nil { t.Fatal(err) }
-	if room, err := capacity.FreeRoom(t.Context()); err == nil || room != 0 { t.Fatalf("negative control: unlimited store invented room=%d err=%v", room, err) }
+	if _, err := js.UpdateStream(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if room, err := capacity.FreeRoom(t.Context()); err == nil || room != 0 {
+		t.Fatalf("negative control: unlimited store invented room=%d err=%v", room, err)
+	}
 }
 
 func TestCapacityRefusesUnsafeHistoryAndCanceledAttempt(t *testing.T) {
@@ -47,16 +63,24 @@ func TestCapacityRefusesUnsafeHistoryAndCanceledAttempt(t *testing.T) {
 		t.Run(mutation, func(t *testing.T) {
 			bucket, conn := testBucket(t)
 			js, err := jetstream.New(conn)
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			stream, err := js.Stream(t.Context(), bucket.stream)
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			cfg := stream.CachedInfo().Config
 			cfg.MaxBytes = 32768
-			if _, err := js.UpdateStream(t.Context(), cfg); err != nil { t.Fatal(err) }
+			if _, err := js.UpdateStream(t.Context(), cfg); err != nil {
+				t.Fatal(err)
+			}
 			attempt, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			capacity, err := NewCapacity(attempt, conn, bucket.stream)
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			reads := 0
 			plain := capacity.connection.requests
 			capacity.connection.requests = func(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
@@ -71,35 +95,66 @@ func TestCapacityRefusesUnsafeHistoryAndCanceledAttempt(t *testing.T) {
 			capacity.connection.requests = func(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
 				requests++
 				answer, err := request(ctx, msg)
-				if err != nil { return nil, err }
-				if mutation == "canceled-answer" { cancel(); return answer, nil }
-				if mutation == "malformed" { answer.Data = []byte("{"); return answer, nil }
+				if err != nil {
+					return nil, err
+				}
+				if mutation == "canceled-answer" {
+					cancel()
+					return answer, nil
+				}
+				if mutation == "malformed" {
+					answer.Data = []byte("{")
+					return answer, nil
+				}
 				var page map[string]json.RawMessage
-				if err := json.Unmarshal(answer.Data, &page); err != nil { return nil, err }
+				if err := json.Unmarshal(answer.Data, &page); err != nil {
+					return nil, err
+				}
 				var config, state map[string]json.RawMessage
-				if err := json.Unmarshal(page["config"], &config); err != nil { return nil, err }
-				if err := json.Unmarshal(page["state"], &state); err != nil { return nil, err }
+				if err := json.Unmarshal(page["config"], &config); err != nil {
+					return nil, err
+				}
+				if err := json.Unmarshal(page["state"], &state); err != nil {
+					return nil, err
+				}
 				switch mutation {
-				case "leaderless": page["cluster"] = json.RawMessage(`{"name":"test","leader":""}`)
-				case "leader-is-peer": page["cluster"] = json.RawMessage(`{"leader":"n1","replicas":[{"name":"n1"}]}`)
-				case "wrong-stream": config["name"] = json.RawMessage(`"OTHER"`)
-				case "changed-id": config["metadata"] = json.RawMessage(`{"envoy_stream_id":"`+strings.Repeat("f", 32)+`"}`)
-				case "changed-created": page["created"] = json.RawMessage(`"2020-01-01T00:00:00Z"`)
-				case "missing-limit": delete(config, "max_bytes")
-				case "missing-bytes": delete(state, "bytes")
-				case "negative-limit": config["max_bytes"] = json.RawMessage(`-1`)
-				case "negative-bytes": state["bytes"] = json.RawMessage(`-1`)
+				case "leaderless":
+					page["cluster"] = json.RawMessage(`{"name":"test","leader":""}`)
+				case "leader-is-peer":
+					page["cluster"] = json.RawMessage(`{"leader":"n1","replicas":[{"name":"n1"}]}`)
+				case "wrong-stream":
+					config["name"] = json.RawMessage(`"OTHER"`)
+				case "changed-id":
+					config["metadata"] = json.RawMessage(`{"envoy_stream_id":"` + strings.Repeat("f", 32) + `"}`)
+				case "changed-created":
+					page["created"] = json.RawMessage(`"2020-01-01T00:00:00Z"`)
+				case "missing-limit":
+					delete(config, "max_bytes")
+				case "missing-bytes":
+					delete(state, "bytes")
+				case "negative-limit":
+					config["max_bytes"] = json.RawMessage(`-1`)
+				case "negative-bytes":
+					state["bytes"] = json.RawMessage(`-1`)
 				}
 				page["config"], _ = json.Marshal(config)
 				page["state"], _ = json.Marshal(state)
 				answer.Data, err = json.Marshal(page)
 				return answer, err
 			}
-			if mutation == "canceled-before" { cancel() }
+			if mutation == "canceled-before" {
+				cancel()
+			}
 			room, err := capacity.FreeRoom(t.Context())
-			if err == nil || room != 0 { t.Fatalf("negative control: unsafe %s supplied room=%d err=%v", mutation, room, err) }
-			if strings.HasPrefix(mutation, "canceled") && !errors.Is(err, context.Canceled) { t.Fatalf("cancel=%v", err) }
-			if mutation == "canceled-before" && requests != 0 { t.Fatalf("negative control: canceled attempt sent %d reads", requests) }
+			if err == nil || room != 0 {
+				t.Fatalf("negative control: unsafe %s supplied room=%d err=%v", mutation, room, err)
+			}
+			if strings.HasPrefix(mutation, "canceled") && !errors.Is(err, context.Canceled) {
+				t.Fatalf("cancel=%v", err)
+			}
+			if mutation == "canceled-before" && requests != 0 {
+				t.Fatalf("negative control: canceled attempt sent %d reads", requests)
+			}
 		})
 	}
 }
@@ -107,16 +162,28 @@ func TestCapacityRefusesUnsafeHistoryAndCanceledAttempt(t *testing.T) {
 func TestCapacityConstructorRefusesReconnectAndMissingHistory(t *testing.T) {
 	t.Parallel()
 	bucket, conn := testBucket(t)
-	if _, err := NewCapacity(t.Context(), conn, "BAD.*"); err == nil { t.Fatal("negative control: wildcard stream accepted") }
+	if _, err := NewCapacity(t.Context(), conn, "BAD.*"); err == nil {
+		t.Fatal("negative control: wildcard stream accepted")
+	}
 	js, err := jetstream.New(conn)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	stream, err := js.Stream(t.Context(), bucket.stream)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	cfg := stream.CachedInfo().Config
 	cfg.Metadata = nil
-	if _, err := js.UpdateStream(t.Context(), cfg); err != nil { t.Fatal(err) }
-	if _, err := NewCapacity(t.Context(), conn, bucket.stream); err == nil { t.Fatal("negative control: missing stream identity accepted") }
+	if _, err := js.UpdateStream(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewCapacity(t.Context(), conn, bucket.stream); err == nil {
+		t.Fatal("negative control: missing stream identity accepted")
+	}
 	buffered := testnats.Connect(t, testnats.URL(t))
 	defer buffered.Close()
-	if _, err := NewCapacity(t.Context(), buffered, bucket.stream); err == nil { t.Fatal("negative control: reconnect-buffered connection accepted") }
+	if _, err := NewCapacity(t.Context(), buffered, bucket.stream); err == nil {
+		t.Fatal("negative control: reconnect-buffered connection accepted")
+	}
 }

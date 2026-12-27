@@ -27,10 +27,12 @@ type Mailbox interface {
 	Publish(context.Context, rolelease.Publish) (rolelease.Published, error)
 }
 
-// Runner acquires short role turns. ReadLease must read the current generation's lease at the leader.
+// Runner acquires short role turns. ReadLease must read the role's lease in the serving generation at
+// the leader, and return that read with what qualifies it: a read that is of another role, or that
+// confirms neither a value nor an absence, refuses the turn.
 type Runner struct {
 	Mailbox   Mailbox
-	ReadLease func(context.Context, string) (*rolelease.Lease, error)
+	ReadLease func(context.Context, string) (rolelease.LeaseRead, error)
 	Writer    string
 	Duration  time.Duration
 }
@@ -63,7 +65,7 @@ func (r Runner) Acquire(ctx context.Context, role string) (*Turn, error) {
 			return nil, err
 		}
 		last, err := r.Mailbox.Last(ctx, subject)
-		read := rolelease.FenceRead{}
+		read := rolelease.FenceRead{Subject: subject}
 		switch {
 		case errors.Is(err, rolelease.ErrNotFound):
 		case err != nil:
@@ -73,15 +75,26 @@ func (r Runner) Acquire(ctx context.Context, role string) (*Turn, error) {
 			if err != nil {
 				return nil, err
 			}
-			read = rolelease.FenceRead{Sequence: last.Sequence, Message: &turn, StoredAt: last.StoredAt}
+			read = rolelease.FenceRead{Subject: last.Subject, Sequence: last.Sequence, Message: &turn, StoredAt: last.StoredAt}
 		}
 		lease, err := r.ReadLease(ctx, role)
 		if err != nil {
 			return nil, err
 		}
+		held, err := lease.Record()
+		if err != nil {
+			return nil, err
+		}
+		key, err := rolelease.ParseKey(lease.Key)
+		if err != nil {
+			return nil, err
+		}
+		if key.Role != role || read.Subject != subject {
+			return nil, fmt.Errorf("roleturn: the reads of %q and %q are not both of role %s", read.Subject, lease.Key, role)
+		}
 		decision := rolelease.DecideTurn(read, lease, time.Now())
 		if !decision.Admit {
-			if lease != nil && (lease.Active != nil || lease.Activating != nil) || read.Message != nil && read.Message.Kind == rolelease.TurnCommit {
+			if held.State != rolelease.RecordAbsent || read.Message != nil && read.Message.Kind == rolelease.TurnCommit {
 				return nil, ErrLeased
 			}
 			if err := backoff(ctx); err != nil {

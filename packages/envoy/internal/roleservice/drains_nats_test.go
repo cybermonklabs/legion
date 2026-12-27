@@ -245,15 +245,26 @@ func (r *pendingNATSRig) seed(t *testing.T, reason native.DeadLetterReason, wake
 			t.Fatal(err)
 		}
 	}
+	lease := rolelease.Lease{Generation: 1, Role: testRole, Active: &rolelease.Active{
+		Pair: rolelease.Pair{Generation: 1, Count: 4}, Side: rolelease.SideListener,
+		Holder:   &rolelease.Holder{Session: "ses_holder", ClientInstanceID: "holder-process", LivePushContext: strings.Repeat("c", 64), ClaimedAt: rolelease.RecordTime(time.Now().UTC())},
+		Projects: map[string]rolelease.ProjectState{"INFRA": {StreamID: testStream}},
+	}}
+	r.leaseKey, err = lease.Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := rolelease.EncodeLease(lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.apply(t, rolelease.NewBatch(rolelease.LeaseBucket, nil, rolelease.CreateOp(r.leaseKey, encoded)))
 	body := []byte(`{"event_id":"e-1","source":"agent","source_event_id":"se-1","source_session":"ses_02sender","topic":"notifications.role.INFRA.reviewer","dedupe_key":"dk-1","issued_at":1766597581000,"payload_summary":"a summary","payload":"hello","trace_id":"t-1","sender":{"session_id":"ses_02sender"}}`)
-	record, admission, err := rolelease.AdmitSend(r.key, rolelease.CanonicalSend{
+	_, record, admission := admitEngineSend(t, r.bucket, rolelease.CanonicalSend{
 		PublicationID: "publication-one", OriginSubject: origin, StatedSender: native.StatedSender(body),
 		SenderKind: rolelease.CallerSession, Route: rolelease.RouteListener, Caller: &caller,
 		Role: testRole, Project: "INFRA", Envelope: body, CreatedAt: time.Now().UTC(),
 	}, rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored})
-	if err != nil {
-		t.Fatal(err)
-	}
 	r.apply(t, admission)
 	publish, err := rolelease.SendCopy(record, testStream, 0)
 	if err != nil {
@@ -320,20 +331,6 @@ func (r *pendingNATSRig) seed(t *testing.T, reason native.DeadLetterReason, wake
 		r.apply(t, clear)
 	}
 	_, r.original = r.record(t)
-	lease := rolelease.Lease{Generation: 1, Role: testRole, Active: &rolelease.Active{
-		Pair: rolelease.Pair{Generation: 1, Count: 4}, Side: rolelease.SideListener,
-		Holder:   &rolelease.Holder{Session: "ses_holder", ClientInstanceID: "holder-process", LivePushContext: strings.Repeat("c", 64), ClaimedAt: rolelease.RecordTime(time.Now().UTC())},
-		Projects: map[string]rolelease.ProjectState{"INFRA": {StreamID: testStream}},
-	}}
-	r.leaseKey, err = lease.Key()
-	if err != nil {
-		t.Fatal(err)
-	}
-	encoded, err := rolelease.EncodeLease(lease)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.apply(t, rolelease.NewBatch(rolelease.LeaseBucket, nil, rolelease.CreateOp(r.leaseKey, encoded)))
 	entry, lease := r.lease(t)
 	scan, err := rolelease.NewPrefixScan(lease, "INFRA", copy.Sequence)
 	if err != nil {

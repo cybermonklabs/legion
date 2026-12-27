@@ -148,7 +148,7 @@ module lease_mark_schedules {
   }
   action markCorpusStep = if (marks.phase < 24) markPrefix else markProgress
 
-  val markVars = (lease, bucket, mailbox, world, ledger, outcome, replicas, answered, lastCommit)
+  val markVars = (lease, bucket, mailbox, world, ledger, outcome, replicas, forward, answered, lastCommit)
   temporal markFair = and {
     MARK_REPLICAS.forall(r => weakFair(minutePass(r), markVars)),
     MARK_REPLICAS.forall(r => weakFair(catchUpMarkView(r), markVars)),

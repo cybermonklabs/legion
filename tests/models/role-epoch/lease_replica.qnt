@@ -60,6 +60,7 @@ module lease_replica {
     ledger' = n.ledger,
     outcome' = n.outcome,
     replicas' = n.replicas,
+    forward' = n.forward,
   }
 
   action keepClaims: bool = all {

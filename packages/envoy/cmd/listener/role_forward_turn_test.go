@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/roleturn"
 )
 
@@ -22,7 +21,7 @@ func TestProtectedRoleForwarderPreservesHolderOrder(t *testing.T) {
 		Mailbox:   listenerRoleMailbox{client: harness.client},
 		Writer:    "ordered-forwarder",
 		Duration:  3 * time.Second,
-		ReadLease: func(context.Context, string) (*rolelease.Lease, error) { return nil, nil },
+		ReadLease: absentRoleLease,
 	}
 	var mu sync.Mutex
 	var got []string

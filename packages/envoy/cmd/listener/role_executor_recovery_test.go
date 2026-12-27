@@ -112,10 +112,10 @@ func TestExecutorCancellationStopsHeldTurnReadWithoutPayload(t *testing.T) {
 	ctx := testwait.Context(t)
 	a := executorAction(t, "executor-cancel-held", "", "held-cancel")
 	entered := make(chan struct{})
-	e.turns.ReadLease = func(readCtx context.Context, _ string) (*rolelease.Lease, error) {
+	e.turns.ReadLease = func(readCtx context.Context, _ string) (rolelease.LeaseRead, error) {
 		close(entered)
 		<-readCtx.Done()
-		return nil, readCtx.Err()
+		return rolelease.LeaseRead{}, readCtx.Err()
 	}
 	attempt, cancel := context.WithCancel(ctx)
 	result := make(chan error, 1)
@@ -137,10 +137,10 @@ func TestExecutorRejectsWorkAboveItsInFlightBound(t *testing.T) {
 	e, client := executorRig(t)
 	ctx := testwait.Context(t)
 	entered := make(chan struct{}, roleExecutorMaxInFlight)
-	e.turns.ReadLease = func(readCtx context.Context, _ string) (*rolelease.Lease, error) {
+	e.turns.ReadLease = func(readCtx context.Context, _ string) (rolelease.LeaseRead, error) {
 		entered <- struct{}{}
 		<-readCtx.Done()
-		return nil, readCtx.Err()
+		return rolelease.LeaseRead{}, readCtx.Err()
 	}
 	stop, err := startRoleExecutor(ctx, "executor-bound", e.cfg)
 	if err != nil {

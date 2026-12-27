@@ -13,8 +13,8 @@ import (
 
 func TestTurnAcquisitionFailureIsNotAStoredPayload(t *testing.T) {
 	cfg, _ := payloadRig(t)
-	cfg.roleTurns.ReadLease = func(context.Context, string) (*rolelease.Lease, error) {
-		return nil, fmt.Errorf("lost a read: %w", bus.ErrUnacknowledged)
+	cfg.roleTurns.ReadLease = func(context.Context, string) (rolelease.LeaseRead, error) {
+		return rolelease.LeaseRead{}, fmt.Errorf("lost a read: %w", bus.ErrUnacknowledged)
 	}
 	called := false
 	err := withRolePayload(testwait.Context(t), cfg, "INFRA.acquisition-failed", func(context.Context) error {

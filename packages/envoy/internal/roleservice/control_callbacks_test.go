@@ -32,11 +32,19 @@ func controlCallbackRig(t *testing.T) (*engineRig, native.RoleControlStartReques
 	hash := rolelease.ControlKeyHash(id)
 	key := controlCallbackKey(t, rolelease.KindAdmission, 1, "", hash)
 	command := `{"verb":"release","role":"INFRA.reviewer"}`
+	lease, err := r.e.leaseRead(t.Context(), 1, testRole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	route, err := r.e.legacyRoute(t.Context(), 1, testRole, lease)
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, batch, err := rolelease.AdmitControl(key, rolelease.ControlRequest{
 		ID: id, Command: command, Digest: rolelease.ControlCommandDigest(command),
 		Owner: rolelease.SendingCaller{Kind: rolelease.CallerSession, Identity: testSession, Session: testSession},
 		Scope: []string{"INFRA"}, Role: testRole, AttemptID: "original-attempt",
-	})
+	}, route)
 	if err != nil {
 		t.Fatal(err)
 	}

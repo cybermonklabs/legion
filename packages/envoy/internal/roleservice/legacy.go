@@ -16,14 +16,31 @@ import (
 
 var errNoSourceSession = errors.New("roleservice: kept send names no source session for its expiry notice")
 
-func (e *Engine) admitAction(ctx context.Context, started generation.Result, key string, send rolelease.CanonicalSend, mode rolelease.SendMode, item contracts.Envelope) (rolelease.SendRecord, rolelease.Batch, error) {
+// legacyRoute adds the read of the role's CONTROL head to lease, the read that its caller's lookup
+// followed.
+func (e *Engine) legacyRoute(ctx context.Context, generation uint64, role string, lease rolelease.LeaseRead) (rolelease.LegacyRoute, error) {
+	read, head, err := e.controlHead(ctx, generation, role)
+	if err != nil {
+		return rolelease.LegacyRoute{}, err
+	}
+	route := rolelease.LegacyRoute{Lease: lease}
+	if head != nil {
+		route.Head = rolelease.HeadRead{Head: *head, Revision: read.Revision, Found: true}
+	}
+	return route, nil
+}
+
+// admitAction admits a no-lease send. A session's no-source refusal is not recorded, yet it also needs
+// the open route that AdmitRefusal checks: once a move holds the role, the lease decides the send.
+func (e *Engine) admitAction(ctx context.Context, started generation.Result, lookup rolelease.SendLookup, route rolelease.LegacyRoute, send rolelease.CanonicalSend, mode rolelease.SendMode, item contracts.Envelope) (rolelease.SendRecord, rolelease.Batch, error) {
 	holder, err := e.cfg.Legacy(ctx, send.Role)
 	if err != nil {
 		return rolelease.SendRecord{}, rolelease.Batch{}, err
 	}
 	if mode == rolelease.ModeOrdinary && (send.SenderKind == rolelease.CallerSession || send.SenderKind == rolelease.CallerOperator) && (holder == nil || holder.State != rolelease.HolderLive) && bus.ClassifyKeptCopy(item) == bus.KeptCopyUnanswered {
-		if send.SenderKind == rolelease.CallerOperator {
-			return rolelease.AdmitRefusal(key, send, rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonNoSourceSession})
+		record, batch, err := rolelease.AdmitRefusal(send, lookup, &route, rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonNoSourceSession})
+		if err != nil || send.SenderKind == rolelease.CallerOperator {
+			return record, batch, err
 		}
 		return rolelease.SendRecord{}, rolelease.Batch{}, errNoSourceSession
 	}
@@ -41,7 +58,7 @@ func (e *Engine) admitAction(ctx context.Context, started generation.Result, key
 			return rolelease.SendRecord{}, rolelease.Batch{}, errors.New("roleservice: switched forward requires the shared forward-digest builder")
 		}
 	}
-	return rolelease.AdmitLegacyAction(key, action, forward)
+	return rolelease.AdmitLegacyAction(lookup.Key, action, route, forward)
 }
 
 func executeRequest(key string, record rolelease.SendRecord, action rolelease.ExecutorAction) (native.RoleExecuteRequest, error) {
@@ -166,7 +183,7 @@ func (e *Engine) actionEvidence(ctx context.Context, key string, record roleleas
 			return found, rolelease.ErrCopyUnverified
 		}
 		if binding.Copy != nil {
-			if err := e.verifyBoundCopy(ctx, action, *binding.Copy); err != nil && !errors.Is(err, rolelease.ErrNotFound) {
+			if _, err := e.verifyBoundCopy(ctx, action, *binding.Copy); err != nil && !errors.Is(err, rolelease.ErrNotFound) {
 				return found, err
 			}
 		}
@@ -230,7 +247,7 @@ func (e *Engine) endOldAction(ctx context.Context, started generation.Result, ke
 		if err != nil || !openAction(record) {
 			return err
 		}
-		lease, err := e.leaseRead(ctx, started.Copy.Body.Generation, record.Role)
+		lease, err := e.positionedLeaseRead(ctx, started.Copy.Body.Generation, record.Role)
 		if err != nil {
 			return err
 		}
@@ -311,7 +328,8 @@ func (e *Engine) dischargeActionNotice(ctx context.Context, started generation.R
 		if err != nil {
 			return err
 		}
-		publish, marker, err := e.pendingMarker(ctx, record.Role, record.Project, *slot.Notice, nil)
+		start := rolelease.NoticeStartOf(slot, record, nil)
+		publish, marker, err := e.pendingMarker(ctx, record.Role, record.Project, *slot.Notice, nil, start)
 		if err != nil {
 			return err
 		}
@@ -319,7 +337,7 @@ func (e *Engine) dischargeActionNotice(ctx context.Context, started generation.R
 			if err := e.right(ctx, started, max(read.Revision, read.UpTo)); err != nil {
 				return err
 			}
-			marker, err = e.pendingPublish(ctx, e.cfg.Mailbox, publish)
+			marker, err = e.pendingPublish(ctx, e.cfg.Mailbox, publish, start)
 			if err != nil {
 				return err
 			}
@@ -333,7 +351,7 @@ func (e *Engine) dischargeActionNotice(ctx context.Context, started generation.R
 			if err != nil {
 				return err
 			}
-			notice, err := e.pendingNoticeEvidence(ctx, subject, slot)
+			notice, err := e.pendingNoticeEvidence(ctx, subject, slot, start)
 			if err != nil {
 				return err
 			}
@@ -345,7 +363,7 @@ func (e *Engine) dischargeActionNotice(ctx context.Context, started generation.R
 				if err := e.right(ctx, started, max(read.Revision, read.UpTo)); err != nil {
 					return err
 				}
-				notice, err = e.pendingPublish(ctx, e.cfg.Notifications, publish)
+				notice, err = e.pendingPublish(ctx, e.cfg.Notifications, publish, start)
 				if errors.Is(err, rolelease.ErrCopyUnverified) {
 					batch, replaceErr := rolelease.ReplaceOwedNonce(key, read, lease, slot.Notice.Nonce)
 					if replaceErr != nil || batch == nil {
@@ -363,7 +381,7 @@ func (e *Engine) dischargeActionNotice(ctx context.Context, started generation.R
 					if err != nil || record.Decision == nil || !record.Decision.Owed {
 						return err
 					}
-					lease, err = e.leaseRead(ctx, started.Copy.Body.Generation, record.Role)
+					lease, err = e.positionedLeaseRead(ctx, started.Copy.Body.Generation, record.Role)
 					if err != nil {
 						return err
 					}
@@ -397,13 +415,14 @@ func (e *Engine) settleAction(ctx context.Context, started generation.Result, ke
 		if err != nil {
 			return err
 		}
-		if err := e.verifyBoundCopy(ctx, action, *record.Copy); err != nil {
+		forwarded, err := e.verifyBoundCopy(ctx, action, *record.Copy)
+		if err != nil {
 			if errors.Is(err, rolelease.ErrNotFound) || errors.Is(err, rolelease.ErrCopyUnverified) {
 				return nil
 			}
 			return err
 		}
-		done.Forwarded = &rolelease.EvidenceCopy{Copy: *record.Copy, SubjectOK: true, DigestOK: true}
+		done.Forwarded = &forwarded
 	} else if record.Retired == nil {
 		if e.cfg.KeptLane != nil {
 			var err error

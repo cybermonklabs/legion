@@ -146,7 +146,9 @@ func TestLastSeqFaultTheTakeoverRecord(t *testing.T) {
 			second := &lastseqfault.Contender{
 				SendDeadline: recordWindowGivesUp,
 				Name:         lastSeqSecondListener,
-				Write:        func(ctx context.Context, _ func()) error { return writeTakeoverClaim(ctx, race.second, takeover, claim) },
+				Write: func(ctx context.Context, _ func()) error {
+					return writeTakeoverClaim(ctx, race.second, takeover, claim)
+				},
 				Owns: func(data []byte) bool {
 					record, ok := decodeLastSeqRecord(data)
 					return ok && record == claim

@@ -3,10 +3,15 @@ package roleservice
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/rolenotice"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/rolelease/leasetest"
 )
 
 func receiptHelpRig(t *testing.T) (*engineRig, rolelease.MailboxCopy, rolelease.MailboxCopy) {
@@ -19,19 +24,162 @@ func receiptHelpRig(t *testing.T) (*engineRig, rolelease.MailboxCopy, rolelease.
 	return r, refused, later
 }
 
-func TestMutationReceiptHelpDrainCommitsLaterReceipt(t *testing.T) {
-	r, refused, later := receiptHelpRig(t)
+func receiptHelpLifecycle(t *testing.T, r *engineRig, refused, later rolelease.MailboxCopy) {
+	t.Helper()
+	lease := mutationStoredLease(t, r)
+	slot := lease.Active.Projects["INFRA"].Pending
+	if slot == nil || slot.Refusal == nil || slot.Refusal.Sequence != refused.Sequence {
+		t.Fatalf("pending refusal=%+v", slot)
+	}
+	key, err := slot.AdmissionKey(lease.Generation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaseKey, err := lease.Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, _ := r.store.Peek(key)
+	original, err := admission(entry)
+	if err != nil || original.State != rolelease.SendStored || !original.WakePending {
+		t.Fatalf("refused SEND before help=%+v,%v", original, err)
+	}
+	assertPending := func(wakePending bool) {
+		t.Helper()
+		state := mutationStoredLease(t, r).Active.Projects["INFRA"]
+		entry, _ := r.store.Peek(key)
+		record, err := admission(entry)
+		if state.Handled != refused.Sequence || state.Floor != 0 || !reflect.DeepEqual(state.Pending, slot) ||
+			err != nil || record.State != rolelease.SendStored || record.WakePending != wakePending || !reflect.DeepEqual(record.Copy, original.Copy) {
+			t.Fatalf("pending refusal state=%+v SEND=%+v,%v", state, record, err)
+		}
+		if len(r.journal.Of(rolelease.WriteSenderNotice, rolelease.WriteRefusalClear, rolelease.WriteReceipt)) != 0 {
+			t.Fatalf("pending refusal was passed: %+v", r.journal.Landed())
+		}
+	}
 	d, err := r.e.receipt(t.Context(), r.caller, testRole, mutationReceipt(later))
-	if err != nil || d.Outcome != rolelease.ReceiptCommitted || !d.Credit || d.Position != later.Sequence {
-		t.Fatalf("later receipt=%+v,%v", d, err)
+	if err != nil || d.Outcome != rolelease.ReceiptRetry || d.Help != rolelease.HelpDrain || d.Credit || d.Write != nil || d.Position != 0 {
+		t.Fatalf("partial receipt help=%+v,%v", d, err)
+	}
+	answer, ok := d.Answer(later.Sequence)
+	if !ok || answer.Outcome != native.ReceiptOutcomeRetry || answer.ReceiptSeq != later.Sequence || answer.RetryAfterMs != 1000 || answer.Position != 0 {
+		t.Fatalf("partial help retry answer=%+v,ok=%t", answer, ok)
+	}
+	assertPending(true)
+	deadLetters := r.journal.Of(rolelease.WriteDeadLetter)
+	if len(deadLetters) != 1 || len(r.journal.Of(rolelease.WriteRefusalMove)) != 1 {
+		t.Fatalf("partial help journal=%+v", r.journal.Landed())
+	}
+	stored, err := r.notes.Get(t.Context(), deadLetters[0].Sequence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	letter, err := native.DecodeDeadLetter(stored.Body)
+	wantLetter := native.DeadLetter{
+		Form:      native.DeadLetterFormRole,
+		Identity:  native.DeadLetterCopyIdentity{MailboxSubject: refused.Subject, MailboxSeq: refused.Sequence},
+		Recipient: native.DeadLetterRecipient{Project: "INFRA", Role: "reviewer"},
+		DeadLetterHolder: &native.DeadLetterHolder{
+			Holder: testSession, HolderGeneration: 1, HolderEpoch: 4,
+		},
+		MailboxStreamID: testStream,
+		Reason:          native.DeadLetterReason{Kind: "unsupported_input"},
+		SenderRouting:   native.DeadLetterSenderRouting{SessionID: testSession, Subject: "notifications.envoy.kept.session.INFRA.ses_02sender"},
+	}
+	if err != nil || stored.Subject != "notifications.envoy.deadletter.r.INFRA.reviewer" || !reflect.DeepEqual(letter, wantLetter) {
+		t.Fatalf("stored dead letter=%+v copy=%+v want=%+v err=%v", letter, stored, wantLetter, err)
+	}
+	landed := r.journal.Landed()
+	deadAt := slices.IndexFunc(landed, func(write leasetest.Landed) bool {
+		return slices.Contains(write.Kinds, rolelease.WriteDeadLetter) && write.Sequence == stored.Sequence
+	})
+	moveAt := slices.IndexFunc(landed, func(write leasetest.Landed) bool {
+		return slices.Contains(write.Kinds, rolelease.WriteRefusalMove)
+	})
+	if deadAt < 0 || moveAt <= deadAt {
+		t.Fatalf("refusal moved before its dead letter: %+v", landed)
+	}
+	if err := r.e.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertPending(false)
+	before := len(r.journal.Landed())
+	d, err = r.e.receipt(t.Context(), r.caller, testRole, mutationReceipt(later))
+	if err != nil || d.Outcome != rolelease.ReceiptRetry || d.Credit || d.Write != nil || len(r.journal.Landed()) != before {
+		t.Fatalf("receipt crossed the pass-start barrier: %+v,%v journal=%+v", d, err, r.journal.Landed())
+	}
+	assertPending(false)
+	if err := r.e.Pass(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	state := mutationStoredLease(t, r).Active.Projects["INFRA"]
-	if state.Handled != later.Sequence || state.Pending == nil || state.Pending.Refusal == nil || state.Pending.Refusal.Sequence != refused.Sequence {
-		t.Fatalf("committed state=%+v", state)
+	entry, _ = r.store.Peek(key)
+	settled, err := admission(entry)
+	wantSettled := original
+	wantSettled.State, wantSettled.WakePending, wantSettled.WakeID = rolelease.SendSettled, false, ""
+	wantSettled.Decision = pendingTestDecision(*slot)
+	if err != nil || !reflect.DeepEqual(settled, wantSettled) || state.Pending != nil || state.Handled != refused.Sequence || state.Floor != 0 {
+		t.Fatalf("later pass state=%+v SEND=%+v want=%+v err=%v", state, settled, wantSettled, err)
 	}
-	if len(r.journal.Of(rolelease.WriteDeadLetter)) != 1 || len(r.journal.Of(rolelease.WriteSenderNotice)) != 0 || len(r.journal.Of(rolelease.WriteReceipt)) != 1 {
-		t.Fatalf("journal=%+v", r.journal.Landed())
+	clears := r.journal.Of(rolelease.WriteRefusalClear)
+	if len(clears) != 1 || !slices.Contains(clears[0].Keys, leaseKey) || !slices.Contains(clears[0].Keys, key) {
+		t.Fatalf("refusal clear and SEND settlement were not atomic: %+v", clears)
 	}
+	notices := r.journal.Of(rolelease.WriteSenderNotice)
+	if len(notices) != 1 || len(r.journal.Of(rolelease.WriteDeadLetter)) != 1 || len(r.journal.Of(rolelease.WriteRefusalMove)) != 1 || len(r.journal.Of(rolelease.WriteReceipt)) != 0 {
+		t.Fatalf("completed refusal journal=%+v", r.journal.Landed())
+	}
+	notice := pendingTestNotice(t, r)
+	noticeID := rolelease.NoticeMsgID(refused.PublicationID, slot.Refusal.Nonce)
+	if notice.Subject != "notifications.envoy.kept.session.INFRA.ses_02sender" || notice.MsgID != noticeID ||
+		notices[0].Sequence != notice.Sequence || notices[0].Subject != notice.Subject || notices[0].MsgID != notice.MsgID {
+		t.Fatalf("stored sender notice=%+v journal=%+v", notice, notices)
+	}
+	envelope, err := rolenotice.DecodeSenderNotice(notice.Subject, notice.Body)
+	wantOriginal := contracts.EnvelopeOriginalCopy{StreamID: testStream, Sequence: int64(refused.Sequence)}
+	if err != nil || envelope.EventID != noticeID || envelope.DedupeKey != noticeID || envelope.Source != "envoy" ||
+		envelope.SourceEventID != "e-1" || envelope.Topic != "notifications.agent.ses_02sender" || envelope.OriginalCopy != wantOriginal {
+		t.Fatalf("sender notice envelope=%+v,%v", envelope, err)
+	}
+	reason, err := rolenotice.SenderNoticeReason(notice.Subject, notice.Body)
+	if err != nil || reason != rolenotice.RecipientRefused {
+		t.Fatalf("sender notice reason=%s,%v", reason, err)
+	}
+	landed = r.journal.Landed()
+	noticeAt := slices.IndexFunc(landed, func(write leasetest.Landed) bool {
+		return slices.Contains(write.Kinds, rolelease.WriteSenderNotice)
+	})
+	clearAt := slices.IndexFunc(landed, func(write leasetest.Landed) bool {
+		return slices.Contains(write.Kinds, rolelease.WriteRefusalClear)
+	})
+	if noticeAt <= moveAt || clearAt <= noticeAt {
+		t.Fatalf("refusal notice and clear order=%+v", landed)
+	}
+	d, err = r.e.receipt(t.Context(), r.caller, testRole, mutationReceipt(later))
+	if err != nil || d.Outcome != rolelease.ReceiptCommitted || !d.Credit || d.Position != later.Sequence {
+		t.Fatalf("later receipt after refusal completion=%+v,%v", d, err)
+	}
+	state = mutationStoredLease(t, r).Active.Projects["INFRA"]
+	if state.Handled != later.Sequence || state.Pending != nil || len(r.journal.Of(rolelease.WriteReceipt)) != 1 || len(r.journal.Of(rolelease.WriteSenderNotice)) != 1 {
+		t.Fatalf("committed later receipt state=%+v journal=%+v", state, r.journal.Landed())
+	}
+	before = len(r.journal.Landed())
+	d, err = r.e.receipt(t.Context(), r.caller, testRole, mutationReceipt(later))
+	if err != nil || d.Outcome != rolelease.ReceiptSettled || d.Credit || d.Write != nil || d.Position != later.Sequence || len(r.journal.Landed()) != before {
+		t.Fatalf("repeated later receipt=%+v,%v journal=%+v", d, err, r.journal.Landed())
+	}
+	d, err = r.e.receipt(t.Context(), r.caller, testRole, mutationReceipt(refused))
+	if err != nil || d.Outcome != rolelease.ReceiptSettled || d.Credit || d.Write != nil || d.Position != later.Sequence || len(r.journal.Landed()) != before {
+		t.Fatalf("refused receipt after completion=%+v,%v journal=%+v", d, err, r.journal.Landed())
+	}
+	if len(r.journal.Of(rolelease.WriteReceipt)) != 1 || len(r.journal.Of(rolelease.WriteSenderNotice)) != 1 || len(r.journal.Of(rolelease.WriteDeadLetter)) != 1 {
+		t.Fatalf("repeated receipts duplicated writes: %+v", r.journal.Landed())
+	}
+}
+
+func TestMutationReceiptHelpDrainCommitsLaterReceipt(t *testing.T) {
+	r, refused, later := receiptHelpRig(t)
+	receiptHelpLifecycle(t, r, refused, later)
 }
 
 func TestMutationReceiptHelpDrainFailureIsNotProgress(t *testing.T) {
@@ -91,13 +239,7 @@ func TestMutationReceiptHelpDrainFailureIsNotProgress(t *testing.T) {
 			r.notes.SetMaxBytes(0)
 			r.store.SetMaxBytes(0)
 			r.e.cfg.Store, r.e.cfg.Notifications = r.store, r.notes
-			d, err = r.e.receipt(t.Context(), r.caller, testRole, mutationReceipt(later))
-			if err != nil || d.Outcome != rolelease.ReceiptCommitted || !d.Credit || d.Position != later.Sequence {
-				t.Fatalf("retried receipt=%+v,%v", d, err)
-			}
-			if len(r.journal.Of(rolelease.WriteDeadLetter)) != 1 || len(r.journal.Of(rolelease.WriteSenderNotice)) != 0 {
-				t.Fatalf("retried journal=%+v", r.journal.Landed())
-			}
+			receiptHelpLifecycle(t, r, refused, later)
 		})
 	}
 }

@@ -2,6 +2,7 @@
 // of the lease log, the role messages on their way to stored, and the owner's wakes.
 module lease_mark_log {
   import role_epoch.* from "./role_epoch"
+  import lease_log.* from "./lease_log"
 
   pure val MARK_REPLICAS = Set(0, 1)
   // A mark of binding's nth suspend, its state "standing", "ended" or "absent", the projects that
@@ -19,13 +20,19 @@ module lease_mark_log {
   type MarkRead = { taken: bool, mode: str, fence: int, landed: bool, upTo: int, state: str, record: SuspendMark }
   // A role message: its stage "admitted", "copied", "indexed" or "stored", the mark at its admission
   // and the step that stored it. ignored: a planted fault keeps the minute pass from it.
-  type MarkMail = { project: str, stage: str, seq: int, admitted: SuspendMark, storedAt: int, ignored: bool }
+  type MarkMail = { project: str, stage: str, seq: int, admitted: SuspendMark, storedAt: int, wakePending: bool, answerEnded: bool, ignored: bool }
   // A wake that the owner of a mark is owed for a message.
   type MarkObligation = { pub: int, binding: int, n: int }
   // A wake that was given. revision tells apart two wakes that a planted fault gives for one mark.
   type MarkWake = { pub: int, binding: int, n: int, project: str, revision: int }
   // A wake for a message, or a "none waits" answer (kind "answer", pub 0), for a mark.
   type MarkWork = { kind: str, pub: int, binding: int, n: int }
+  type PassWitness = {
+    step: str, project: str, pub: int,
+    lease: Lease, bucket: Bucket, mailbox: Mailbox, world: World, ledger: Ledger, outcome: Outcome, forward: Forward,
+    serving: bool, recovering: bool, scanTarget: int,
+    wakes: Set[MarkWake],
+  }
   // The last step, with the lease and the owner's mark as they were before it.
   type MarkEvent = {
     kind: str, result: str, replica: int, read: MarkRead, owner: SuspendMark,
@@ -41,6 +48,7 @@ module lease_mark_log {
     mail: int -> MarkMail, wakes: Set[MarkWake], obligations: Set[MarkObligation], excused: Set[MarkObligation],
     withheld: Set[MarkWork], settled: Set[MarkWork], presence: str,
     pendingSoft: bool, failedSoft: bool, retriedSoft: bool, softReady: bool, softDone: bool, last: MarkEvent,
+    witness: List[PassWitness],
   }
   pure val NO_SUSPEND: SuspendMark = { binding: 0, n: 0, state: "absent", projects: Set(), applied: 0 }
   pure val NO_MARK_READ: MarkRead = { taken: false, mode: "none", fence: 0, landed: false, upTo: 0, state: "unknown", record: NO_SUSPEND }
@@ -56,5 +64,6 @@ module lease_mark_log {
     previous: NO_SUSPEND, views: MARK_REPLICAS.mapBy(_ => FIRST_MARK_VIEW), fences: MARK_REPLICAS.mapBy(_ => 0), fenceIDs: MARK_REPLICAS.mapBy(_ => 0),
     mail: Map(), wakes: Set(), obligations: Set(), excused: Set(), withheld: Set(), settled: Set(), presence: "missing",
     pendingSoft: false, failedSoft: false, retriedSoft: false, softReady: false, softDone: false, last: NO_MARK_EVENT,
+    witness: [],
   }
 }

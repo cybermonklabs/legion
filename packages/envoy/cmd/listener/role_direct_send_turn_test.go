@@ -69,9 +69,9 @@ func TestRoleMarkedDirectSendStoresFenceAndPlainSendTakesNoTurn(t *testing.T) {
 			if tc.role != "" {
 				listenertest.ProvisionRoleLease(t, uri, 1)
 			} else {
-				d.delivery.roleTurns.ReadLease = func(context.Context, string) (*rolelease.Lease, error) {
+				d.delivery.roleTurns.ReadLease = func(_ context.Context, role string) (rolelease.LeaseRead, error) {
 					t.Error("a plain agent send read role lease authority")
-					return &rolelease.Lease{Active: &rolelease.Active{}}, nil
+					return activeRoleLease(t, role), nil
 				}
 			}
 			answer := directTurnSend(t, d, tc.role, tc.key)
@@ -164,7 +164,7 @@ func TestRoleMarkedDirectSendRejectsPayloadAfterMoveFence(t *testing.T) {
 	ctx := testwait.Context(t)
 	d.delivery.roleTurns = &roleturn.Runner{
 		Mailbox: listenerRoleMailbox{client: d.client}, Writer: "direct-turn-race", Duration: 3 * time.Second,
-		ReadLease: func(context.Context, string) (*rolelease.Lease, error) { return nil, nil },
+		ReadLease: absentRoleLease,
 	}
 	turn, err := d.delivery.roleTurns.Acquire(ctx, "direct-turn")
 	if err != nil {

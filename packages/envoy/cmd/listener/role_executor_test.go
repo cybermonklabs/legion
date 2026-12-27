@@ -86,7 +86,7 @@ func executorRig(t *testing.T) (roleExecutor, *bus.Client) {
 		Mailbox:   listenerRoleMailbox{client: attempt},
 		Writer:    "executor-test",
 		Duration:  3 * time.Second,
-		ReadLease: func(context.Context, string) (*rolelease.Lease, error) { return nil, nil },
+		ReadLease: absentRoleLease,
 	}
 	cfg.roleTurns = runner
 	return roleExecutor{cfg: cfg, turns: runner}, client
@@ -527,16 +527,16 @@ func TestExecutorRunsConcurrentActionsWithoutSerializing(t *testing.T) {
 	firstEntered := make(chan struct{})
 	releaseFirst := make(chan struct{})
 	var firstOnce sync.Once
-	e.turns.ReadLease = func(readCtx context.Context, role string) (*rolelease.Lease, error) {
+	e.turns.ReadLease = func(readCtx context.Context, role string) (rolelease.LeaseRead, error) {
 		if role == contracts.RoleClaimKey("INFRA", "executor-concurrent-slow") {
 			firstOnce.Do(func() { close(firstEntered) })
 			select {
 			case <-releaseFirst:
 			case <-readCtx.Done():
-				return nil, readCtx.Err()
+				return rolelease.LeaseRead{}, readCtx.Err()
 			}
 		}
-		return nil, nil
+		return absentRoleLease(readCtx, role)
 	}
 	sub, err := client.Connection().Subscribe(subject, func(msg *nats.Msg) {
 		body, _ := native.EncodeRoleCompletionAnswer(native.RoleCompletionAnswer{Outcome: "accepted"})

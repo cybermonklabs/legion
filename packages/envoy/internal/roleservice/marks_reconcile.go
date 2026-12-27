@@ -693,7 +693,7 @@ func (e *Engine) publishOwnerLane(ctx context.Context, work ownerMarkWork, lane,
 		if err != nil {
 			return time.Time{}, err
 		}
-		if !rolelease.StoredAs(publication, stored) || stored.StreamID != ack.StreamID || stored.Sequence != ack.Sequence {
+		if !rolelease.StoredAs(publication, stored, rolelease.NoticeStart{}) || stored.StreamID != ack.StreamID || stored.Sequence != ack.Sequence {
 			return time.Time{}, rolelease.ErrCopyUnverified
 		}
 		return stored.StoredAt, nil

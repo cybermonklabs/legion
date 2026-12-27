@@ -296,7 +296,6 @@ func (c *Collector) current(frontier uint64) rolelease.MarkerCollectionCheckpoin
 	return rolelease.MarkerCollectionCheckpoint{Bucket: c.bucket, Generation: c.generation, StreamID: c.history.StreamID, StreamCreated: c.history.Created, Frontier: frontier}
 }
 
-
 func (c *Collector) write(ctx context.Context, batch *rolelease.Batch) (uint64, error) {
 	if err := c.active(ctx); err != nil {
 		return 0, err

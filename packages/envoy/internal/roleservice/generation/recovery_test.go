@@ -13,17 +13,38 @@ import (
 	"github.com/sjawhar/envoy/internal/roleservice/generation"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/rolelease/leasetest"
 )
 
 func (r *rig) publishSend(t *testing.T, publicationID string, storedAt time.Time) (hash string, stored rolelease.Published) {
 	t.Helper()
 	caller := sendCaller()
 	hash = rolelease.SendKeyHash(*caller, publicationID)
-	record, _, err := rolelease.AdmitSend(admissionKey(t, 4, hash), rolelease.CanonicalSend{
+	source := leasetest.NewBucket(rolelease.LeaseBucket, nil)
+	lease := rolelease.Lease{Generation: 4, Role: role, Active: &rolelease.Active{
+		Pair: rolelease.Pair{Generation: 4, Count: 9}, Side: rolelease.SideRoleService,
+		Projects: map[string]rolelease.ProjectState{project: {StreamID: streamID}},
+	}}
+	leaseKey, err := lease.Key()
+	must(t, err)
+	leaseValue, err := rolelease.EncodeLease(lease)
+	must(t, err)
+	source.Put(leaseKey, leaseValue)
+	roleRecord, err := rolelease.ReadRoleRecord(context.Background(), source, 4, role)
+	must(t, err)
+	lookup, err := rolelease.LookUpSend(context.Background(), source, roleRecord, rolelease.SendIdentity{
+		Sender: rolelease.VerifiedSender{Caller: rolelease.VerifiedCaller{
+			Kind: caller.Kind, Identity: caller.Identity, Session: caller.Session, Projects: []string{project},
+		}},
+		PublicationID: publicationID,
+		StatedSender:  session,
+	})
+	must(t, err)
+	record, _, err := rolelease.AdmitSend(rolelease.CanonicalSend{
 		PublicationID: publicationID, OriginSubject: "envoy.roles.v1.send.session." + session, StatedSender: session,
 		SenderKind: rolelease.CallerSession, Route: rolelease.RouteDirect, Caller: caller,
 		Role: role, Project: project, Envelope: []byte(envelope), CreatedAt: now.Add(-time.Hour),
-	}, rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored})
+	}, lookup, rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored})
 	must(t, err)
 	publication, err := rolelease.SendCopy(record, streamID, 0)
 	must(t, err)
@@ -365,4 +386,245 @@ func (o *invalidateAnchor) Anchor(ctx context.Context, copy rolelease.Generation
 	created, err := o.Object.Anchor(ctx, copy)
 	o.invalidate()
 	return created, err
+}
+
+func (r *rig) bootstrapMoving(t *testing.T, generation uint64) {
+	t.Helper()
+	_, err := r.o.Create(rolelease.GenerationBody{Generation: generation, RecoveryID: rolelease.BootstrapRecoveryID, State: rolelease.GenerationMoving})
+	must(t, err)
+}
+
+func TestSentNoticeDecodesOriginalCopyWhenPresent(t *testing.T) {
+	sessionSubject := contracts.KeptSessionSubjectPrefix + project + "." + session
+	msgID := rolelease.NoticeMsgID("pub-original", storedNonce)
+	makeSessionCopy := func(original *contracts.EnvelopeOriginalCopy) rolelease.MailboxCopy {
+		letter, err := rolenotice.ServiceDeadLetter(rolenotice.Notice{
+			Role: role, Copy: contracts.Envelope{EventID: "e-1", SourceSession: session}, Key: "dk-1",
+			Naming:       &contracts.NoticeNaming{Form: contracts.NoticeNamingSummary, Summary: "a summary"},
+			KeptAt:       new(now.Add(-time.Hour)),
+			DroppedAt:    now,
+			Drop:         rolenotice.Drop{Reason: rolenotice.Expired},
+			OriginalCopy: original,
+		}, msgID)
+		must(t, err)
+		body, err := json.Marshal(letter)
+		must(t, err)
+		return rolelease.MailboxCopy{StreamID: streamID, Sequence: 7, StoredAt: now, Subject: sessionSubject, MsgID: msgID, Body: body}
+	}
+
+	withOriginal, ok := generation.SentNotice(makeSessionCopy(&contracts.EnvelopeOriginalCopy{StreamID: streamID, Sequence: 42}))
+	if !ok || withOriginal.Reason != rolelease.NoticeExpired || withOriginal.Original == nil ||
+		withOriginal.Original.StreamID != streamID || withOriginal.Original.Sequence != 42 {
+		t.Fatalf("session notice with original_copy = %+v, ok=%t", withOriginal, ok)
+	}
+
+	withoutOriginal, ok := generation.SentNotice(makeSessionCopy(nil))
+	if !ok || withoutOriginal.Reason != rolelease.NoticeExpired || withoutOriginal.Original != nil {
+		t.Fatalf("session notice without original_copy = %+v, ok=%t", withoutOriginal, ok)
+	}
+
+	daemonBody, err := json.Marshal(bus.KeptDaemonNotice{Reason: string(rolelease.NoticeLost)})
+	must(t, err)
+	daemonNotice, ok := generation.SentNotice(rolelease.MailboxCopy{
+		StreamID: streamID, Sequence: 8, StoredAt: now, Subject: bus.KeptDaemonSubject(project, "reviewer"), MsgID: msgID, Body: daemonBody,
+	})
+	if !ok || daemonNotice.Reason != rolelease.NoticeLost || daemonNotice.Original != nil {
+		t.Fatalf("daemon notice = %+v, ok=%t", daemonNotice, ok)
+	}
+
+	dispatchBody, err := json.Marshal(bus.KeptCopyExpiry{FinalReason: string(rolelease.NoticeRefused), Sequence: 42})
+	must(t, err)
+	dispatchNotice, ok := generation.SentNotice(rolelease.MailboxCopy{
+		StreamID: streamID, Sequence: 9, StoredAt: now, Subject: bus.KeptExpiredSubject(role), MsgID: msgID, Body: dispatchBody,
+	})
+	if !ok || dispatchNotice.Reason != rolelease.NoticeRefused || dispatchNotice.Original != nil {
+		t.Fatalf("dispatch notice = %+v, ok=%t", dispatchNotice, ok)
+	}
+
+	if got, ok := generation.SentNotice(rolelease.MailboxCopy{
+		StreamID: streamID, Sequence: 10, StoredAt: now, Subject: sessionSubject, MsgID: "not-a-notice", Body: makeSessionCopy(nil).Body,
+	}); ok {
+		t.Fatalf("non-notice message decoded as %+v", got)
+	}
+}
+
+func TestNonLossyRecoveryEndsLostRecordAndVerifiesMarkerStart(t *testing.T) {
+	r := newRig()
+	r.bootstrapMoving(t, 5)
+	r.complete(t, 4, 0)
+	r.putLease(t, 4, rolelease.ProjectState{Handled: 88, Floor: 80, StreamID: streamID, ExposedThrough: 88})
+	lost := storedSend(t, "pub-lost", streamID, 99)
+	hash := r.putRecord(t, 4, rolelease.AdmissionRecord{Send: &lost})
+	r.mail.NextStoredAt(now)
+	result, err := r.d.Start(context.Background())
+	must(t, err)
+	if !result.Serving() {
+		t.Fatalf("non-lossy recovery did not serve: %+v", result)
+	}
+	recovered := r.record(t, 5, hash).Send
+	if recovered.State != rolelease.SendEnded || recovered.Copy != nil || recovered.Decision == nil ||
+		recovered.Decision.Reason != rolelease.NoticeLost || recovered.Decision.Evidence == nil || recovered.Decision.Evidence.Sequence != 1 {
+		t.Fatalf("lost record after non-lossy recovery = %+v, decision %+v", recovered, recovered.Decision)
+	}
+}
+
+func TestNonLossyRecoveryRejectsEarlierSendsMarkerDuplicateAck(t *testing.T) {
+	r := newRig()
+	r.bootstrapMoving(t, 5)
+	r.complete(t, 4, 0)
+	r.putLease(t, 4, rolelease.ProjectState{Handled: 88, Floor: 80, StreamID: streamID, ExposedThrough: 88})
+	lost := storedSend(t, "pub-lost", streamID, 99)
+	r.putRecord(t, 4, rolelease.AdmissionRecord{Send: &lost})
+	gapSeed(t, r, gapSubject(t), "target-seed")
+	mailbox := &gapMailbox{Mailbox: r.mail}
+	mailbox.publish = func(ctx context.Context, p rolelease.Publish) (rolelease.Published, error) {
+		r.mail.NextStoredAt(now.Add(-2 * rolelease.CopyWindow))
+		ack, err := r.mail.Publish(ctx, p)
+		ack.Duplicate = true
+		return ack, err
+	}
+	r.d = generation.New(r.o, r.s, mailbox, r.notes, fixedClock{})
+	result, err := r.d.Start(context.Background())
+	if !errors.Is(err, rolelease.ErrRecoveryRefused) {
+		t.Fatalf("stale duplicate marker answered %+v, %v; want ErrRecoveryRefused", result, err)
+	}
+	assertGapNotReady(t, r, result)
+}
+
+func TestNonLossyRecoverySequenceReadDistinguishesEmptyAndOccupied(t *testing.T) {
+	for _, occupied := range []bool{false, true} {
+		t.Run(map[bool]string{false: "empty", true: "another mailbox's message"}[occupied], func(t *testing.T) {
+			r := newRig()
+			r.bootstrapMoving(t, 5)
+			r.complete(t, 4, 0)
+			r.putLease(t, 4, rolelease.ProjectState{StreamID: streamID, Handled: 1, ExposedThrough: 1})
+			send := storedSend(t, "vanished-publication", streamID, 1)
+			hash := r.putRecord(t, 4, rolelease.AdmissionRecord{Send: &send})
+			r.mail.NextStoredAt(now.Add(-30 * time.Minute))
+			_, err := r.mail.Publish(context.Background(), rolelease.Publish{
+				Subject: native.SessionMailboxPrefix + "ses_01holder", MsgID: "session-copy", Body: []byte(`{"payload":"for a session"}`),
+			})
+			must(t, err)
+			if !occupied {
+				must(t, r.mail.Delete(1))
+			}
+			r.mail.NextStoredAt(now)
+			result, err := r.d.Start(context.Background())
+			must(t, err)
+			got := r.record(t, 5, hash).Send
+			want := map[bool]rolelease.SendState{false: rolelease.SendStored, true: rolelease.SendEnded}[occupied]
+			if !result.Serving() || got.State != want || (got.Decision != nil) != occupied {
+				t.Fatalf("vanished send is %s with decision %+v, want %s", got.State, got.Decision, want)
+			}
+		})
+	}
+}
+
+func TestNonLossyRecoveryUsesSessionNoticeOriginalAssociation(t *testing.T) {
+	sessionSubject := contracts.KeptSessionSubjectPrefix + project + "." + session
+	for _, withOriginal := range []bool{true, false} {
+		t.Run(map[bool]string{true: "matching-original", false: "missing-original"}[withOriginal], func(t *testing.T) {
+			r := newRig()
+			r.bootstrapMoving(t, 5)
+			r.complete(t, 4, 0)
+			r.putLease(t, 4, rolelease.ProjectState{StreamID: streamID})
+			send := storedSend(t, "told-publication", streamID, 5)
+			hash := r.putRecord(t, 4, rolelease.AdmissionRecord{Send: &send})
+			var orig *contracts.EnvelopeOriginalCopy
+			if withOriginal {
+				orig = &contracts.EnvelopeOriginalCopy{StreamID: streamID, Sequence: 5}
+			}
+			letter, err := rolenotice.ServiceDeadLetter(rolenotice.Notice{
+				Role: send.Role, Copy: contracts.Envelope{EventID: "e-1", SourceSession: session}, Key: "dk-1",
+				Naming:       &contracts.NoticeNaming{Form: contracts.NoticeNamingSummary, Summary: "a summary"},
+				KeptAt:       new(now.Add(-time.Hour)),
+				DroppedAt:    now,
+				Drop:         rolenotice.Drop{Reason: rolenotice.Expired},
+				OriginalCopy: orig,
+			}, rolelease.NoticeMsgID(send.PublicationID, storedNonce))
+			must(t, err)
+			r.notes.NextStoredAt(now.Add(-200 * time.Hour))
+			_, err = r.notes.Publish(context.Background(), senderNotice(t, send, sessionSubject, letter))
+			must(t, err)
+			r.mail.NextStoredAt(now)
+			result, err := r.d.Start(context.Background())
+			must(t, err)
+			decision := r.record(t, 5, hash).Send.Decision
+			if !result.Serving() || decision == nil {
+				t.Fatalf("vanished send has no decision: %+v", result)
+			}
+			if withOriginal {
+				if decision.Reason != rolelease.NoticeExpired || decision.Nonce != storedNonce || !decision.Owed {
+					t.Fatalf("original-associated notice decided %+v, want expired under %s", decision, storedNonce)
+				}
+				return
+			}
+			if decision.Reason != rolelease.NoticeLost || decision.Nonce == storedNonce || !decision.Owed {
+				t.Fatalf("unassociated notice decided %+v, want a loss of its own", decision)
+			}
+		})
+	}
+}
+
+func TestNonLossyRecoveryRefusesReadinessOnIncompleteEvidenceScan(t *testing.T) {
+	sessionSubject := contracts.KeptSessionSubjectPrefix + project + "." + session
+	r := newRig()
+	r.bootstrapMoving(t, 5)
+	r.complete(t, 4, 0)
+	r.putLease(t, 4, rolelease.ProjectState{StreamID: streamID})
+	send := storedSend(t, "partial-evidence", streamID, 5)
+	r.putRecord(t, 4, rolelease.AdmissionRecord{Send: &send})
+	r.notes.NextStoredAt(now)
+	_, err := r.notes.Publish(context.Background(), senderNotice(t, send, sessionSubject, sessionLetter(t, send, "expired")))
+	must(t, err)
+	notes := &gapMailbox{Mailbox: r.notes}
+	notes.copies = func(ctx context.Context, subject string, after uint64, limit int) ([]rolelease.MailboxCopy, error) {
+		if subject == sessionSubject && after > 0 {
+			return nil, errors.New("notification scan cut off before end")
+		}
+		return r.notes.Copies(ctx, subject, after, limit)
+	}
+	r.d = generation.New(r.o, r.s, r.mail, notes, fixedClock{})
+	result, err := r.d.Start(context.Background())
+	if err == nil {
+		t.Fatal("partial notification scan completed recovery")
+	}
+	assertGapNotReady(t, r, result)
+}
+
+func TestNonLossyRecoveryExpiresOverdueImportedCopy(t *testing.T) {
+	r := newRig()
+	r.bootstrapMoving(t, 5)
+	r.complete(t, 4, 0)
+	r.putLease(t, 4, rolelease.ProjectState{StreamID: streamID})
+	accepting := rolelease.SendRecord{
+		State: rolelease.SendAccepting, PublicationID: "overdue-import", OriginSubject: "notifications.envoy.kept.role.INFRA.reviewer",
+		StatedSender: session, SenderKind: rolelease.CallerSession, Route: rolelease.RouteDirect, Role: role, Project: project,
+		Path: rolelease.PathCanonical, Message: envelope, CreatedAt: now.Add(-time.Hour),
+		Anchor: &rolelease.ImportAnchor{StreamID: gapOldStream, Sequence: 7, StoredAt: now.Add(-rolelease.CopyWindow)},
+		Answer: &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored},
+	}
+	publication, err := rolelease.SendCopy(accepting, streamID, 0)
+	must(t, err)
+	publication.StopAt = time.Time{}
+	r.mail.NextStoredAt(now.Add(-time.Hour))
+	ack, err := r.mail.Publish(context.Background(), publication)
+	must(t, err)
+	imported := accepting
+	imported.State, imported.Message, imported.Source = rolelease.SendStored, "", noticeSource(t)
+	imported.Copy = &rolelease.StoredCopy{StreamID: streamID, Sequence: ack.Sequence, StoredAt: ack.StoredAt}
+	hash := rolelease.ImportedKeyHash(imported.PublicationID)
+	key := admissionKey(t, 4, hash)
+	value, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Send: &imported})
+	must(t, err)
+	r.s.Put(key, value)
+	result, err := r.d.Start(context.Background())
+	must(t, err)
+	if !result.Serving() {
+		t.Fatalf("non-lossy recovery did not serve: %+v", result)
+	}
+	got := r.record(t, 5, hash).Send
+	if got.State != rolelease.SendStored || got.Decision == nil || got.Decision.Reason != rolelease.NoticeExpired || !got.Decision.Owed {
+		t.Fatalf("overdue imported copy = %+v, decision %+v; want owed expiry", got, got.Decision)
+	}
 }

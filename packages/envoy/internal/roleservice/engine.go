@@ -221,7 +221,29 @@ func (e *Engine) leaseRead(ctx context.Context, generation uint64, role string) 
 	if err != nil {
 		return rolelease.LeaseRead{}, err
 	}
-	return rolelease.LeaseRead{Key: key, Found: found, Entry: entry, Absent: !found}, nil
+	if found || entry.Deleted {
+		return rolelease.LeaseRead{Key: key, Found: true, Entry: entry}, nil
+	}
+	return rolelease.LeaseRead{Key: key, Absent: true}, nil
+}
+
+// positionedLeaseRead is leaseRead with the stream position that an absence reflects. A decision that
+// ends a record of a role with no lease compares it with the record's revision, and of the bucket's
+// answers for a key that holds no version, only a listing states one.
+func (e *Engine) positionedLeaseRead(ctx context.Context, generation uint64, role string) (rolelease.LeaseRead, error) {
+	read, err := e.leaseRead(ctx, generation, role)
+	if err != nil || read.Found {
+		return read, err
+	}
+	listing, err := e.cfg.Store.List(ctx, read.Key)
+	if err != nil {
+		return rolelease.LeaseRead{}, err
+	}
+	if len(listing.Entries) > 0 {
+		return rolelease.LeaseRead{Key: read.Key, Found: true, Entry: listing.Entries[0]}, nil
+	}
+	read.UpTo = listing.LastSequence
+	return read, nil
 }
 
 func (e *Engine) forward(ctx context.Context, generation uint64) (*rolelease.ForwardRead, error) {

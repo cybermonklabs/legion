@@ -55,12 +55,14 @@ type markRead struct {
 }
 
 type markMail struct {
-	Project  string      `json:"project"`
-	Stage    string      `json:"stage"`
-	Seq      int64       `json:"seq"`
-	Admitted suspendMark `json:"admitted"`
-	StoredAt int64       `json:"storedAt"`
-	Ignored  bool        `json:"ignored"`
+	Project     string      `json:"project"`
+	Stage       string      `json:"stage"`
+	Seq         int64       `json:"seq"`
+	Admitted    suspendMark `json:"admitted"`
+	StoredAt    int64       `json:"storedAt"`
+	WakePending bool        `json:"wakePending"`
+	AnswerEnded bool        `json:"answerEnded"`
+	Ignored     bool        `json:"ignored"`
 }
 
 type markObligation struct {
@@ -107,6 +109,53 @@ type markEvent struct {
 	StoreMark        suspendMark `json:"storeMark"`
 }
 
+type markPassState struct {
+	Step       string       `json:"step"`
+	Project    string       `json:"project"`
+	Pub        int64        `json:"pub"`
+	Lease      lease        `json:"lease"`
+	Bucket     bucket       `json:"bucket"`
+	Mailbox    mailbox      `json:"mailbox"`
+	World      world        `json:"world"`
+	Ledger     ledger       `json:"ledger"`
+	Outcome    outcome      `json:"outcome"`
+	Forward    forwardState `json:"forward"`
+	Serving    bool         `json:"serving"`
+	Recovering bool         `json:"recovering"`
+	ScanTarget int64        `json:"scanTarget"`
+	Wakes      []markWake   `json:"wakes"`
+}
+
+func (p markPassState) state(outer modelState) modelState {
+	outer.Lease, outer.Bucket, outer.Mailbox = p.Lease, p.Bucket, p.Mailbox
+	outer.World, outer.Ledger, outer.Outcome, outer.Forward = p.World, p.Ledger, p.Outcome, p.Forward
+	outer.Replicas.Serving, outer.Replicas.Recovering = p.Serving, p.Recovering
+	outer.Replicas.Scan.Target = p.ScanTarget
+	outer.Replicas.Marks.Wakes = p.Wakes
+	outer.Replicas.Marks.Witness = nil
+	return outer
+}
+
+func checkMarkBaseline(s modelState) string {
+	for _, property := range modelProperties {
+		if broken := property.check(s); broken != "" {
+			return property.name + ": " + broken
+		}
+	}
+	for i, state := range s.Replicas.Marks.Witness {
+		if state.World.Object.Generation != s.World.Object.Generation {
+			return fmt.Sprintf("minute witness %d (%s): generation %d differs from the outer generation %d", i, state.Step, state.World.Object.Generation, s.World.Object.Generation)
+		}
+		at := state.state(s)
+		for _, property := range modelProperties {
+			if broken := property.check(at); broken != "" {
+				return fmt.Sprintf("minute witness %d (%s): %s: %s", i, state.Step, property.name, broken)
+			}
+		}
+	}
+	return ""
+}
+
 type markState struct {
 	Corpus      string             `json:"corpus"`
 	Scenario    int64              `json:"scenario"`
@@ -129,6 +178,7 @@ type markState struct {
 	SoftReady   bool               `json:"softReady"`
 	SoftDone    bool               `json:"softDone"`
 	Last        markEvent          `json:"last"`
+	Witness     []markPassState    `json:"witness"`
 }
 
 const (
@@ -317,6 +367,9 @@ func checkMarkCorpus(t *testing.T, focus string) {
 	for scenario, traces := range markTraces(t, focus) {
 		for _, states := range traces {
 			for _, state := range states {
+				if broken := checkMarkBaseline(state.modelState); broken != "" {
+					t.Fatalf("scenario %d, state %d (%s): %s", scenario, state.index, state.Replicas.Marks.Last.Kind, broken)
+				}
 				for name, check := range markSafetyChecks {
 					if broken := check(state.modelState); broken != "" {
 						t.Fatalf("scenario %d, state %d (%s): %s breaks: %s", scenario, state.index, state.Replicas.Marks.Last.Kind, name, broken)

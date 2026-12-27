@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -537,7 +538,8 @@ func (o markEngineObject) Anchor(ctx context.Context, read rolelease.GenerationC
 
 type markEngineMailbox struct {
 	*leasetest.Mailbox
-	w *lrWorld
+	w      *lrWorld
+	replay *markEngineReplay
 }
 
 func (m markEngineMailbox) Last(ctx context.Context, subject string) (rolelease.MailboxCopy, error) {
@@ -553,11 +555,16 @@ func (m markEngineMailbox) Last(ctx context.Context, subject string) (rolelease.
 
 func (m markEngineMailbox) Publish(ctx context.Context, p rolelease.Publish) (rolelease.Published, error) {
 	m.NextStoredAt(m.w.now())
+	before, _ := m.Mailbox.Info(ctx)
 	ack, err := m.Mailbox.Publish(ctx, p)
-	if err == nil && m.Mailbox == m.w.mailbox {
-		m.w.place(ack.Sequence, ack.StoredAt)
-		m.w.cut()
+	after, _ := m.Mailbox.Info(ctx)
+	if m.Mailbox == m.w.mailbox && after.LastSequence > before.LastSequence {
+		if stored, readErr := m.Mailbox.Get(ctx, after.LastSequence); readErr == nil {
+			m.w.place(stored.Sequence, stored.StoredAt)
+			m.w.cut()
+		}
 	}
+	m.replay.observePublish(m.Mailbox, p, after.LastSequence > before.LastSequence, err)
 	return ack, err
 }
 
@@ -572,11 +579,18 @@ func (s markEngineStore) Leader(context.Context) (rolelease.LeaderRead, error) {
 }
 
 func (s markEngineStore) Get(ctx context.Context, key string) (rolelease.Entry, error) {
+	var entry rolelease.Entry
+	var err error
 	if s.replica < 0 {
-		return s.Bucket.Get(ctx, key)
+		entry, err = s.Bucket.Get(ctx, key)
+	} else {
+		s.replay.setLeaseReader(s.replica)
+		entry, err = s.replay.leaseReaders[s.replica].Get(ctx, key)
 	}
-	s.replay.setLeaseReader(s.replica)
-	return s.replay.leaseReaders[s.replica].Get(ctx, key)
+	if call := s.replay.call; call != nil && call.kind == "markMinute" {
+		call.storeReads = append(call.storeReads, markStoreRead{key: key, entry: entry, err: err})
+	}
+	return entry, err
 }
 
 func (s markEngineStore) List(ctx context.Context, filters ...string) (rolelease.Listing, error) {
@@ -587,8 +601,18 @@ func (s markEngineStore) List(ctx context.Context, filters ...string) (rolelease
 	listing, err := s.replay.leaseReaders[s.replica].List(ctx, filters...)
 	if call := s.replay.call; call != nil {
 		call.listings = append(call.listings, listing)
+		if call.kind == "markMinute" {
+			call.storeReads = append(call.storeReads, markStoreRead{filters: slices.Clone(filters), listing: listing, err: err})
+		}
 	}
 	return listing, err
+}
+
+func (s markEngineStore) Apply(ctx context.Context, batch rolelease.Batch) (rolelease.Applied, error) {
+	before := s.Bucket.LastSequence()
+	applied, err := s.Bucket.Apply(ctx, batch)
+	s.replay.observeBatch(batch, s.Bucket.LastSequence() > before, err)
+	return applied, err
 }
 
 type markLeaseView struct {
@@ -604,15 +628,19 @@ type markEngineRead struct {
 }
 
 type markEngineInvocation struct {
-	step      int
-	kind      string
-	replica   int64
-	work      markWork
-	reads     []markEngineRead
-	orders    []uint64
-	listings  []rolelease.Listing
-	owedAfter int64
-	err       error
+	step       int
+	kind       string
+	replica    int64
+	work       markWork
+	reads      []markEngineRead
+	orders     []uint64
+	listings   []rolelease.Listing
+	owedAfter  int64
+	err        error
+	durable    []markDurable
+	storeReads []markStoreRead
+	initial    markSnapshot
+	control    func(*markEngineInvocation)
 }
 
 type markEngineReplay struct {
@@ -637,6 +665,8 @@ type markEngineReplay struct {
 	lastWoken      [2]*markExpectedWake
 	firstWakeAt    map[string]uint64
 	checkedCalls   int
+	beforeMinute   func()
+	minuteControl  func(*markEngineInvocation)
 }
 
 type markExpectedWake struct {
@@ -657,8 +687,8 @@ func newMarkEngineReplay(t *testing.T, w *lrWorld, fixture *markReaderFixture) *
 		firstWakeAt: map[string]uint64{},
 	}
 	r.startLeaseReads()
-	mail := markEngineMailbox{Mailbox: w.mailbox, w: w}
-	notes := markEngineMailbox{Mailbox: w.notes, w: w}
+	mail := markEngineMailbox{Mailbox: w.mailbox, w: w, replay: r}
+	notes := markEngineMailbox{Mailbox: w.notes, w: w, replay: r}
 	for i := range r.engines {
 		store := markEngineStore{Bucket: w.leases, replica: int64(i), replay: r}
 		driver := generation.New(markEngineObject{GenerationObject: w.object, w: w}, markEngineStore{Bucket: w.leases, replica: -1, replay: r}, mail, notes, markEngineClock{w})
@@ -687,6 +717,7 @@ func newMarkEngineReplay(t *testing.T, w *lrWorld, fixture *markReaderFixture) *
 				PutRolesFence: func(context.Context) (uint64, error) {
 					before := w.leases.LastSequence()
 					order := w.leases.Put(rolelease.RolesFenceKey, nil)
+					r.observeFence()
 					if order <= before {
 						return 0, fmt.Errorf("lease fence %d did not follow %d", order, before)
 					}
@@ -990,6 +1021,10 @@ func (r *markEngineReplay) invoke(e markEvent) (string, error) {
 		work: markWork{Kind: kind, Pub: pub, Binding: owner.Binding, N: owner.N},
 	}
 	r.call = call
+	if e.Kind == "markMinute" {
+		call.initial = r.snapshot()
+		call.control = r.minuteControl
+	}
 	defer func() {
 		call.owedAfter = r.engines[replica].MarkDecisionsOwed()
 		r.calls = append(r.calls, call)
@@ -1028,6 +1063,9 @@ func (r *markEngineReplay) invoke(e markEvent) (string, error) {
 	case "markLearn":
 		call.err = r.engines[replica].ReconcileMarkLearned(r.t.Context(), lrSession(markReplaySession), r.histories[replica], observed)
 	case "markMinute":
+		if r.beforeMinute != nil {
+			r.beforeMinute()
+		}
 		call.err = r.engines[replica].Pass(r.t.Context())
 	default:
 		return "", fmt.Errorf("no Engine owner operation %q", e.Kind)
@@ -1044,6 +1082,11 @@ func (r *markEngineReplay) compare(e markEvent) error {
 	}
 	if err := r.compareWork(); err != nil {
 		return err
+	}
+	if e.Kind == "markMinute" {
+		if err := r.compareMinute(r.calls[len(r.calls)-1]); err != nil {
+			return err
+		}
 	}
 	return r.compareMessages()
 }
@@ -1273,6 +1316,10 @@ func (r *markEngineReplay) compareWork() error {
 }
 
 func (r *markEngineReplay) compareMessages() error {
+	return r.compareMessagesThrough(true)
+}
+
+func (r *markEngineReplay) compareMessagesThrough(complete bool) error {
 	expected := make(map[string]native.LaneMessage, len(r.answerIDs)+len(r.restoreIDs)+len(r.w.state().Replicas.Marks.Wakes))
 	for id, answer := range r.answerIDs {
 		copy := answer
@@ -1283,20 +1330,13 @@ func (r *markEngineReplay) compareMessages() error {
 		expected[id] = native.LaneMessage{Wake: &copy}
 	}
 	for _, wake := range r.w.state().Replicas.Marks.Wakes {
-		record, err := r.w.findRecord(wake.Pub)
-		if err != nil {
-			return err
-		}
+		digest := lrDigest(wake.Pub)
 		mail := r.w.state().Replicas.Marks.Mail[wake.Pub]
 		copy, err := r.w.mailbox.Get(r.w.ctx, uint64(mail.Seq))
 		if err != nil {
 			return err
 		}
-		digest, err := rolelease.RecordDigest(record)
-		if err != nil {
-			return err
-		}
-		id, err := native.RoleWakeMsgID(r.wakeKey, lrSession(markReplaySession), native.OwnerWakePrefix+markReplayOwner, uint64(wake.N), digest.String())
+		id, err := native.RoleWakeMsgID(r.wakeKey, lrSession(markReplaySession), native.OwnerWakePrefix+markReplayOwner, uint64(wake.N), digest)
 		if err != nil {
 			return err
 		}
@@ -1334,7 +1374,9 @@ func (r *markEngineReplay) compareMessages() error {
 		}
 	}
 	for id := range expected {
-		if !seen[id] {
+		_, answer := r.answerIDs[id]
+		_, restore := r.restoreIDs[id]
+		if !seen[id] && (complete || !answer && !restore) {
 			return fmt.Errorf("missing stored owner message %s: %+v", id, expected[id])
 		}
 	}
@@ -1343,23 +1385,36 @@ func (r *markEngineReplay) compareMessages() error {
 
 func replayMarkTrace(t *testing.T, states []decodedState) {
 	t.Helper()
+	if err := replayMarkTraceObserved(t, states, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func replayMarkTraceObserved(t *testing.T, states []decodedState, configure func(*markEngineReplay)) error {
+	t.Helper()
 	fixture := newMarkReaderFixture(t)
 	w, err := newLRWorld(states, lrReal())
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	ageMarkSteps(w)
 	copies := map[int64]rolelease.StoredCopy{}
 	engine := newMarkEngineReplay(t, w, fixture)
+	if configure != nil {
+		configure(engine)
+	}
 	for w.k = 1; w.k < len(states); w.k++ {
 		state := w.state()
 		e := state.Replicas.Marks.Last
+		if broken := checkMarkBaseline(state.modelState); broken != "" {
+			return fmt.Errorf("state %d (%s): %s", state.index, e.Kind, broken)
+		}
 		fixture.applyLog(w.before().Replicas.Marks, state.Replicas.Marks)
 		engine.applyInput(e)
 		var evidence rolelease.MarkEvidence
 		if e.Read.Taken && e.Kind != "markStored" && e.Kind != "noneWaits" && e.Kind != "markLearn" {
 			if evidence, err = fixture.read(e); err != nil {
-				t.Fatalf("state %d (%s): %v", state.index, e.Kind, err)
+				return fmt.Errorf("state %d (%s): %w", state.index, e.Kind, err)
 			}
 		}
 		var result string
@@ -1372,18 +1427,19 @@ func replayMarkTrace(t *testing.T, states []decodedState) {
 			result, decided, err = markDecision(w, e, evidence, copies)
 		}
 		if err != nil {
-			t.Fatalf("state %d (%s): %v", state.index, e.Kind, err)
+			return fmt.Errorf("state %d (%s): %w", state.index, e.Kind, err)
 		}
 		if decided && result != e.Result {
-			t.Fatalf("state %d (%s): the code answered %s, the model %s", state.index, e.Kind, result, e.Result)
-		}
-		if err := compareMarkWorld(w); err != nil {
-			t.Fatalf("state %d (%s): %v", state.index, e.Kind, err)
+			return fmt.Errorf("state %d (%s): the code answered %s, the model %s", state.index, e.Kind, result, e.Result)
 		}
 		if err := engine.compare(e); err != nil {
-			t.Fatalf("state %d (%s): %v", state.index, e.Kind, err)
+			return fmt.Errorf("state %d (%s): %w", state.index, e.Kind, err)
+		}
+		if err := compareMarkWorld(w); err != nil {
+			return fmt.Errorf("state %d (%s): %w", state.index, e.Kind, err)
 		}
 	}
+	return nil
 }
 
 var (
@@ -1418,6 +1474,9 @@ func compareMarkWorld(w *lrWorld) error {
 		return err
 	}
 	for pub, mail := range w.state().Replicas.Marks.Mail {
+		if slices.Contains(w.state().Bucket.Purged, pub) {
+			continue
+		}
 		record, err := w.findRecord(pub)
 		if err != nil {
 			return err
@@ -1459,7 +1518,11 @@ func markDecision(w *lrWorld, e markEvent, evidence rolelease.MarkEvidence, copi
 		result, err = w.handBackStep(w.state().Outcome)
 	case "markAdmit":
 		result = "admitted"
-		_, _, err = w.send(e.Pub, lrProject(e.Project), w.now())
+		var lookup rolelease.SendLookup
+		lookup, err = w.lookUp(e.Pub, []string{lrProject(e.Project)})
+		if err == nil {
+			_, _, err = w.send(e.Pub, lrProject(e.Project), lookup, w.now())
+		}
 	case "markCopy":
 		result = "copied"
 		copies[e.Pub], err = markCopyDecision(w, e)
@@ -1544,20 +1607,9 @@ func markIndexDecision(w *lrWorld, e markEvent, copy rolelease.StoredCopy) error
 }
 
 func markExpiryDecision(w *lrWorld, e markEvent) (string, error) {
-	copy, err := w.mailbox.Get(w.ctx, uint64(w.state().Outcome.Seq))
-	if err != nil {
-		return "", err
-	}
-	record, err := w.findRecord(e.Pub)
-	if err != nil {
-		return "", err
-	}
-	d, err := rolelease.DecideExpiry(w.read(), copy, record, w.now())
-	if err != nil {
-		return "", err
-	}
-	if d.Outcome != rolelease.ExpiryDecided {
-		return string(d.Outcome), nil
+	d, refused, err := w.decideExpiry(w.state().Outcome)
+	if err != nil || refused != "" {
+		return refused, err
 	}
 	return "expired", w.apply(d.Write)
 }
@@ -1596,4 +1648,372 @@ func TestMarkEvidenceOfAnotherSessionOrFenceTakesNoRole(t *testing.T) {
 			t.Errorf("on %s, a soft claim answered %s with the write %v, want unavailable with none", name, d.Outcome, d.Write)
 		}
 	}
+}
+
+type markSnapshot struct {
+	leases   leasetest.BucketCut
+	mailbox  leasetest.MailboxCut
+	notes    leasetest.MailboxCut
+	object   rolelease.GenerationCopy
+	mailInfo rolelease.MailboxInfo
+	noteInfo rolelease.MailboxInfo
+	facts    lrFacts
+}
+
+type markDurable struct {
+	batch   *rolelease.Batch
+	publish *rolelease.Publish
+	fence   bool
+	landed  bool
+	err     error
+	state   markSnapshot
+}
+
+type markStoreRead struct {
+	key     string
+	entry   rolelease.Entry
+	filters []string
+	listing rolelease.Listing
+	err     error
+}
+
+func (r *markEngineReplay) snapshot() markSnapshot {
+	object, err := r.w.object.Read(r.w.ctx)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	mailInfo, err := r.w.mailbox.Info(r.w.ctx)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	noteInfo, err := r.w.notes.Info(r.w.ctx)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return markSnapshot{
+		leases: r.w.leases.Cut(), mailbox: r.w.mailbox.Cut(), notes: r.w.notes.Cut(), object: object,
+		mailInfo: mailInfo, noteInfo: noteInfo, facts: r.w.facts.clone(),
+	}
+}
+
+func (r *markEngineReplay) observeBatch(batch rolelease.Batch, landed bool, err error) {
+	if r.call == nil || r.call.kind != "markMinute" {
+		return
+	}
+	batch.Kinds, batch.Ops = slices.Clone(batch.Kinds), slices.Clone(batch.Ops)
+	r.call.durable = append(r.call.durable, markDurable{batch: &batch, landed: landed, err: err, state: r.snapshot()})
+}
+
+func (r *markEngineReplay) observePublish(mailbox *leasetest.Mailbox, publish rolelease.Publish, landed bool, err error) {
+	if r.call == nil || r.call.kind != "markMinute" {
+		return
+	}
+	if mailbox != r.w.mailbox && mailbox != r.w.notes {
+		r.t.Fatal("minute observer received an unknown mailbox")
+	}
+	publish.Headers, publish.Body = slices.Clone(publish.Headers), slices.Clone(publish.Body)
+	r.call.durable = append(r.call.durable, markDurable{publish: &publish, landed: landed, err: err, state: r.snapshot()})
+}
+
+func (r *markEngineReplay) observeFence() {
+	if r.call != nil && r.call.kind == "markMinute" {
+		r.call.durable = append(r.call.durable, markDurable{fence: true, landed: true, state: r.snapshot()})
+	}
+}
+
+func (r *markEngineReplay) snapshotWorld(snapshot markSnapshot, expected modelState) *lrWorld {
+	view := *r.w
+	view.states = slices.Clone(r.w.states)
+	view.states[view.k].modelState = expected
+	view.facts = snapshot.facts.clone()
+	view.placed = maps.Clone(r.w.placed)
+	view.leases = leasetest.NewBucket(rolelease.LeaseBucket, nil)
+	view.leases.Restore(snapshot.leases)
+	view.mailbox = leasetest.NewMailbox(native.MailboxStream, snapshot.mailInfo.StreamID, nil)
+	view.mailbox.Restore(snapshot.mailbox, snapshot.mailInfo.StreamID)
+	view.notes = leasetest.NewMailbox(bus.Stream, snapshot.noteInfo.StreamID, nil)
+	view.notes.Restore(snapshot.notes, snapshot.noteInfo.StreamID)
+	return &view
+}
+
+func (r *markEngineReplay) comparePassStarts(call *markEngineInvocation) error {
+	var listed *markStoreRead
+	var position int
+	wantFilter := fmt.Sprintf("adm.%d.*", r.w.gen)
+	for i := range call.storeReads {
+		read := &call.storeReads[i]
+		if slices.Equal(read.filters, []string{wantFilter}) {
+			listed, position = read, i
+		}
+	}
+	if listed == nil {
+		return errors.New("minute pass made no initial admission listing")
+	}
+	if listed.err != nil {
+		if call.err == nil || !errors.Is(call.err, listed.err) {
+			return fmt.Errorf("minute pass lost its initial admission listing error: %v", listed.err)
+		}
+		for _, op := range call.durable {
+			if op.batch != nil || op.publish != nil && !strings.HasPrefix(op.publish.Subject, native.OwnerWakePrefix) {
+				return errors.New("minute pass continued admission work after its initial listing failed")
+			}
+		}
+		return nil
+	}
+	before := r.w.before()
+	leader := before.Replicas.Marks.Views[call.replica].Kind == "leader"
+	seen := map[int64]bool{}
+	for _, entry := range listed.listing.Entries {
+		if entry.Deleted {
+			continue
+		}
+		position++
+		if position >= len(call.storeReads) {
+			return fmt.Errorf("minute pass has no start read for listed admission %s", entry.Key)
+		}
+		start := call.storeReads[position]
+		if start.key != entry.Key || start.err != nil {
+			return fmt.Errorf("minute pass start read for %s is %+v", entry.Key, start)
+		}
+		admitted, err := rolelease.DecodeAdmissionRecord(entry.Key, entry.Value)
+		if err != nil || admitted.Send == nil {
+			return fmt.Errorf("minute pass listed a non-SEND admission %s: %v", entry.Key, err)
+		}
+		begun, err := rolelease.DecodeAdmissionRecord(start.key, start.entry.Value)
+		if err != nil || begun.Send == nil {
+			return fmt.Errorf("minute pass start read has no SEND at %s: %v", start.key, err)
+		}
+		pub := r.w.modelPub(admitted.Send.PublicationID)
+		seen[pub] = true
+		if !leader {
+			continue
+		}
+		mail, known := before.Replicas.Marks.Mail[pub]
+		record, held := before.Bucket.Records[pub]
+		if !known || !held {
+			return fmt.Errorf("minute listing includes unrepresented admission %s", entry.Key)
+		}
+		if begun.Send.WakePending != mail.WakePending {
+			return fmt.Errorf("minute start wake pending for %s is %t, model %t", entry.Key, begun.Send.WakePending, mail.WakePending)
+		}
+		open := begun.Send.State == rolelease.SendAccepting || begun.Send.State == rolelease.SendUncertain
+		if open != (mail.Stage != "stored") {
+			return fmt.Errorf("minute start open for %s is %t, model stage %s", entry.Key, open, mail.Stage)
+		}
+		if record.Ended {
+			at, known := r.w.facts.answered[pub]
+			if !known || at.IsZero() {
+				return fmt.Errorf("minute listed settled admission %s has no first-answer time", entry.Key)
+			}
+			elapsed := !r.w.now().Before(at.Add(rolelease.AnswerWindow))
+			if elapsed != mail.AnswerEnded {
+				return fmt.Errorf("minute first-answer retention for %s at %s, first answer %s: elapsed %t, model %t", entry.Key, r.w.now(), at, elapsed, mail.AnswerEnded)
+			}
+		}
+	}
+	if leader {
+		for pub := range before.Bucket.Records {
+			if !seen[pub] {
+				return fmt.Errorf("minute initial listing omitted model admission %s", lrPub(pub))
+			}
+		}
+	}
+	return nil
+}
+
+func (op markDurable) step() (string, error) {
+	if op.fence {
+		return "", nil
+	}
+	if p := op.publish; p != nil {
+		switch p.Kind {
+		case rolelease.WriteExpiryMarker, rolelease.WriteLossMarker, rolelease.WriteDeadLetter:
+			return "storeMarker", nil
+		case rolelease.WriteSenderNotice:
+			return "storeNotice", nil
+		case rolelease.WriteRoleWake:
+			if !strings.HasPrefix(p.Subject, native.OwnerWakePrefix) {
+				return "", fmt.Errorf("minute pass published an unrepresented ordinary SEND wake %s", p.MsgID)
+			}
+			return "", nil
+		default:
+			return "", fmt.Errorf("minute pass published unrepresented operation %s on %s", p.Kind, p.Subject)
+		}
+	}
+	if batch := op.batch; batch != nil {
+		if slices.Contains(batch.Kinds, rolelease.WritePendingSlot) || slices.Contains(batch.Kinds, rolelease.WriteRefusalClear) {
+			if len(batch.Ops) != 2 {
+				return "", fmt.Errorf("minute slot clear has %d operations, want one atomic lease/admission pair", len(batch.Ops))
+			}
+			return "clearSlot", nil
+		}
+		if slices.Equal(batch.Kinds, []rolelease.WriteKind{rolelease.WriteAdmissionPurge}) {
+			return "purgeAdmission", nil
+		}
+		if slices.Equal(batch.Kinds, []rolelease.WriteKind{rolelease.WriteIndexKey}) && !op.landed {
+			return "", nil
+		}
+		if !op.landed && errors.Is(op.err, rolelease.ErrConditionFailed) {
+			return "", nil
+		}
+		return "", fmt.Errorf("minute pass applied unrepresented batch %+v", *batch)
+	}
+	return "", errors.New("minute observer recorded no operation")
+}
+
+func (r *markEngineReplay) compareMinute(call *markEngineInvocation) error {
+	if call.control != nil {
+		call.control(call)
+	}
+	if err := r.comparePassStarts(call); err != nil {
+		return err
+	}
+	witness := r.w.state().Replicas.Marks.Witness
+	if len(witness) == 0 || witness[0].Step != "passStart" {
+		return errors.New("minute pass has no full-state starting witness")
+	}
+	expected := witness[0].state(r.w.state().modelState)
+	if err := r.snapshotWorld(call.initial, expected).compare(); err != nil {
+		return fmt.Errorf("minute starting state: %w", err)
+	}
+	next := 1
+	previous := call.initial
+	for i, op := range call.durable {
+		step, err := op.step()
+		if err != nil {
+			return fmt.Errorf("minute durable operation %d: %w", i, err)
+		}
+		if op.publish != nil && strings.HasPrefix(op.publish.Subject, native.OwnerWakePrefix) && next < len(witness) && witness[next].Step == "ownerWake" {
+			added := witness[next].Wakes
+			for _, wake := range added {
+				if slices.Contains(expected.Replicas.Marks.Wakes, wake) {
+					continue
+				}
+				id, err := native.RoleWakeMsgID(r.wakeKey, lrSession(markReplaySession), native.OwnerWakePrefix+markReplayOwner, uint64(wake.N), lrDigest(wake.Pub))
+				if err != nil {
+					return err
+				}
+				if id == op.publish.MsgID {
+					step = "ownerWake"
+				}
+			}
+		}
+		if op.landed && step != "" {
+			if next >= len(witness) || witness[next].Step != step {
+				return fmt.Errorf("minute durable operation %d is %s, next model witness %d of %d", i, step, next, len(witness))
+			}
+			expected = witness[next].state(r.w.state().modelState)
+			next++
+		}
+		view := r.snapshotWorld(op.state, expected)
+		if err := view.compare(); err != nil {
+			return fmt.Errorf("minute durable operation %d (%s), witness %d: %w", i, step, next-1, err)
+		}
+		if err := r.compareMinuteOwner(op.state, expected); err != nil {
+			return fmt.Errorf("minute durable operation %d (%s): %w", i, step, err)
+		}
+		if !op.landed && !reflect.DeepEqual(previous, op.state) {
+			return fmt.Errorf("minute operation %d reported no landed write but changed durable state", i)
+		}
+		if op.state.object.Token != call.initial.object.Token || !reflect.DeepEqual(op.state.object.Body, call.initial.object.Body) {
+			return fmt.Errorf("minute operation %d changed the generation object", i)
+		}
+		previous = op.state
+	}
+	if next != len(witness) {
+		return fmt.Errorf("minute pass omitted model durable witness %d (%s) of %d", next, witness[next].Step, len(witness))
+	}
+	final := witness[len(witness)-1].state(r.w.state().modelState)
+	end := r.w.state().modelState
+	if !reflect.DeepEqual(final.Lease, end.Lease) || !reflect.DeepEqual(final.Bucket, end.Bucket) ||
+		!reflect.DeepEqual(final.Mailbox, end.Mailbox) || !reflect.DeepEqual(final.World, end.World) ||
+		!reflect.DeepEqual(final.Ledger, end.Ledger) || !reflect.DeepEqual(final.Forward, end.Forward) {
+		return errors.New("minute final witness differs from the outer full-world endpoint")
+	}
+	return nil
+}
+
+func (r *markEngineReplay) compareMinuteOwner(snapshot markSnapshot, expected modelState) error {
+	view := r.snapshotWorld(snapshot, expected)
+	observer := *r
+	observer.w = view
+	return observer.compareMessagesThrough(false)
+}
+
+func TestMinuteWitnessObservesLostAnswersAndRejectsMissingBoundaries(t *testing.T) {
+	states := markTraces(t, "markread")[14][0]
+	t.Run("landed marker despite lost answer", func(t *testing.T) {
+		armed := false
+		err := replayMarkTraceObserved(t, states, func(r *markEngineReplay) {
+			r.beforeMinute = func() {
+				if !armed && r.w.before().Lease.Projects["a"].Slot.Kind != "" {
+					armed = true
+					r.w.mailbox.LoseNextAnswer()
+				}
+			}
+		})
+		if err != nil || !armed {
+			t.Fatalf("lost marker answer armed %t: %v", armed, err)
+		}
+	})
+	t.Run("omitted marker snapshot", func(t *testing.T) {
+		removed := false
+		err := replayMarkTraceObserved(t, states, func(r *markEngineReplay) {
+			r.minuteControl = func(call *markEngineInvocation) {
+				if removed {
+					return
+				}
+				for i, op := range call.durable {
+					if op.publish != nil && op.publish.Kind == rolelease.WriteExpiryMarker && op.landed {
+						call.durable = slices.Delete(call.durable, i, i+1)
+						removed = true
+						return
+					}
+				}
+			}
+		})
+		if !removed || err == nil || !strings.Contains(err.Error(), "next model witness") {
+			t.Fatalf("omitted marker snapshot removed %t: %v", removed, err)
+		}
+		t.Log(err)
+	})
+	t.Run("clear before sender notice snapshot", func(t *testing.T) {
+		reordered := false
+		err := replayMarkTraceObserved(t, states, func(r *markEngineReplay) {
+			r.minuteControl = func(call *markEngineInvocation) {
+				if reordered {
+					return
+				}
+				for i := 1; i < len(call.durable); i++ {
+					prior, current := call.durable[i-1], call.durable[i]
+					if prior.publish != nil && prior.publish.Kind == rolelease.WriteSenderNotice && current.batch != nil && slices.Contains(current.batch.Kinds, rolelease.WritePendingSlot) {
+						call.durable[i-1], call.durable[i] = current, prior
+						reordered = true
+						return
+					}
+				}
+			}
+		})
+		if !reordered || err == nil || !strings.Contains(err.Error(), "next model witness") {
+			t.Fatalf("clear reordered %t: %v", reordered, err)
+		}
+		t.Log(err)
+	})
+	t.Run("intermediate generation changes and returns", func(t *testing.T) {
+		for _, state := range states {
+			witness := state.Replicas.Marks.Witness
+			if len(witness) < 3 {
+				continue
+			}
+			changed := state.modelState
+			changed.Replicas.Marks.Witness = slices.Clone(witness)
+			changed.Replicas.Marks.Witness[1].World.Object.Generation++
+			broken := checkMarkBaseline(changed)
+			if !strings.Contains(broken, "generation") {
+				t.Fatalf("intermediate generation change with unchanged endpoints was not rejected: %q", broken)
+			}
+			return
+		}
+		t.Fatal("scenario had no intermediate durable witness")
+	})
 }

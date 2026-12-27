@@ -48,18 +48,11 @@ func mutationStoredLease(t *testing.T, r *engineRig) rolelease.Lease {
 func mutationCopy(t *testing.T, r *engineRig, publication string, accepting bool) (string, rolelease.MailboxCopy) {
 	t.Helper()
 	caller := rolelease.SendingCaller{Kind: rolelease.CallerSession, Identity: testSession, Session: testSession}
-	key, err := rolelease.FormatKey(rolelease.KeyInfo{Kind: rolelease.KindAdmission, Generation: 1, IDHash: rolelease.SendKeyHash(caller, publication)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	record, batch, err := rolelease.AdmitSend(key, rolelease.CanonicalSend{
+	key, record, batch := admitEngineSend(t, r.store, rolelease.CanonicalSend{
 		PublicationID: publication, OriginSubject: "envoy.roles.v1.send.session." + testSession + "." + r.caller.Outer.ContextID,
 		StatedSender: testSession, SenderKind: rolelease.CallerSession, Route: rolelease.RouteDirect, Caller: &caller,
 		Role: testRole, Project: "INFRA", Envelope: r.request.Envelope, CreatedAt: r.clock.now,
 	}, rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if _, err := r.store.Apply(t.Context(), batch); err != nil {
 		t.Fatal(err)
 	}
@@ -437,9 +430,10 @@ func TestMutationReceiptRetainedIndexAndWrongPublication(t *testing.T) {
 	if err != nil || d.Outcome != rolelease.ReceiptNotOwed || d.Credit {
 		t.Fatalf("wrong publication=%+v,%v", d, err)
 	}
+	before := r.store.LastSequence()
 	d, err = r.e.receipt(t.Context(), r.caller, testRole, mutationReceipt(copy))
-	if err != nil || d.Outcome != rolelease.ReceiptCommitted || d.Position != copy.Sequence {
-		t.Fatalf("retained admission receipt=%+v,%v", d, err)
+	if err != nil || d.Outcome != rolelease.ReceiptRetry || d.Credit || d.Write != nil || r.store.LastSequence() != before {
+		t.Fatalf("receipt of a copy that the stream does not show=%+v,%v", d, err)
 	}
 }
 

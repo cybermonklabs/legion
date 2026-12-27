@@ -470,11 +470,11 @@ func TestExecutorRetainedCutoverAttemptEndCancelsAndJoinsSweep(t *testing.T) {
 			exited := make(chan struct{})
 			var once sync.Once
 			attempt := r.executor(t, func(cfg listenerDeliveryHandlerConfig) listenerDeliveryHandlerConfig {
-				cfg.roleTurns.ReadLease = func(ctx context.Context, _ string) (*rolelease.Lease, error) {
+				cfg.roleTurns.ReadLease = func(ctx context.Context, _ string) (rolelease.LeaseRead, error) {
 					once.Do(func() { entered <- ctx })
 					<-ctx.Done()
 					close(exited)
-					return nil, ctx.Err()
+					return rolelease.LeaseRead{}, ctx.Err()
 				}
 				return cfg
 			})

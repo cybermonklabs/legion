@@ -120,6 +120,7 @@ func (b *Bucket) Leader(ctx context.Context) (rolelease.LeaderRead, error) {
 
 // List accepts only stable leader pages and closing reads. Each lease value page is read through
 // multi_last with stamp and accepted only at or above that listing's stream sequence.
+// A value newer than the listing's sequence restarts the listing rather than mixing two states.
 func (b *Bucket) List(ctx context.Context, filters ...string) (rolelease.Listing, error) {
 	for _, filter := range filters {
 		if err := bus.CheckFilterSubject(filter); err != nil {
@@ -148,6 +149,12 @@ func (b *Bucket) List(ctx context.Context, filters ...string) (rolelease.Listing
 		listing := rolelease.Listing{LastSequence: fence}
 		if err := b.readListed(ctx, keys, fence, &listing); err != nil {
 			return rolelease.Listing{}, err
+		}
+		if slices.ContainsFunc(listing.Entries, func(entry rolelease.Entry) bool { return entry.Revision > fence }) {
+			if err := ctx.Err(); err != nil {
+				return rolelease.Listing{}, err
+			}
+			continue
 		}
 		slices.SortFunc(listing.Entries, func(x, y rolelease.Entry) int { return cmp.Compare(x.Revision, y.Revision) })
 		return listing, nil

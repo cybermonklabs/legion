@@ -1396,7 +1396,7 @@ func main() {
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
 		edge:                  edge,
-		roleControlCutover:     cfg.RoleControlCutover,
+		roleControlCutover:    cfg.RoleControlCutover,
 		repositoryRenames:     renames,
 		forwardRole:           startRoleForward(client, clock.Real()),
 		registry:              registry,

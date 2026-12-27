@@ -41,9 +41,9 @@ func newRoleExecutorAttempts(machine string, cfg listenerDeliveryHandlerConfig) 
 			if !cfg.roleControlCutover {
 				return listenerDeliveryHandlerConfig{
 					client: client, machineID: machine, keepPublish: client.PublishStoredAckKeptFor,
-					roleTurns: listenerRoleTurns(client, bus.ListenerSpelling(machine)),
+					roleTurns:      listenerRoleTurns(client, bus.ListenerSpelling(machine)),
 					executorHolder: executorHolderPolicy(client, cfg),
-					logger: cfg.logger, clock: cfg.clock, now: now,
+					logger:         cfg.logger, clock: cfg.clock, now: now,
 				}
 			}
 			attempt := cfg

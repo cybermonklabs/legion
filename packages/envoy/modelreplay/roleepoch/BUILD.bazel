@@ -44,6 +44,7 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/rolenotice",
         "//packages/envoy/internal/roleservice",
         "//packages/envoy/internal/roleservice/generation",
         "//packages/envoy/internal/roleservice/jsstore",
