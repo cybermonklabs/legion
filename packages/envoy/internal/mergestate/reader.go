@@ -299,9 +299,7 @@ func apply(b Bucket, a Answer, claim Claim, held bool, now time.Time) (bool, err
 		if !r.holds(claim) {
 			return ErrUnchanged
 		}
-		if held {
-			r.heldFreshToken(claim)
-		}
+		r.heldFreshToken(claim)
 		decided = r.Apply(a, now)
 		return nil
 	})
@@ -313,9 +311,7 @@ func fail(b Bucket, p PullRequest, claim Claim, held bool, now time.Time, readEr
 		if !r.holds(claim) {
 			return ErrUnchanged
 		}
-		if held {
-			r.heldFreshToken(claim)
-		}
+		r.heldFreshToken(claim)
 		r.Fail(now, readErr)
 		return nil
 	})
@@ -327,9 +323,7 @@ func settleTopic(b Bucket, p PullRequest, claim Claim, held bool, now time.Time,
 		if !r.holds(claim) {
 			return ErrUnchanged
 		}
-		if held {
-			r.heldFreshToken(claim)
-		}
+		r.heldFreshToken(claim)
 		if resolveErr != nil {
 			r.Fail(now, resolveErr)
 			return nil
