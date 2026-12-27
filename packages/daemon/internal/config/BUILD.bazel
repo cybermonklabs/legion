@@ -12,6 +12,7 @@ go_library(
         "backends.go",
         "capabilities.go",
         "claimbound.go",
+        "claude.go",
         "config.go",
         "controller.go",
         "daemonkeys.go",
@@ -40,6 +41,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/lookpath",
@@ -81,6 +83,7 @@ go_test(
         "blocker_merge_test.go",
         "childenv_test.go",
         "claimbound_test.go",
+        "claude_test.go",
         "config_test.go",
         "consumer_names_test.go",
         "controller_launch_test.go",
@@ -150,6 +153,7 @@ go_test(
     deps = [
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/envlisting",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",

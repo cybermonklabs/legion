@@ -39,6 +39,7 @@ go_test(
         "bridge_test.go",
         "carried_test.go",
         "claudeout_test.go",
+        "config_test.go",
         "model_calls_test.go",
         "native_identity_test.go",
         "outcome_test.go",
