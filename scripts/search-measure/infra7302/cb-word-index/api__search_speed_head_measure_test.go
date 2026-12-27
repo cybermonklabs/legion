@@ -76,21 +76,21 @@ func speedCount(t *testing.T, ctx context.Context, database *store.Store, what, 
 }
 
 // TestSearchSpeedRunsTheFillsBothSearchesRead brings the restored seed to where a deployment that
-// has run for a while serves from: the fill of search_items, which a migration can open again, the
-// fill of embeddings' project keys, without which both builds send a one-project search in its
-// slower joined form, the fill of the long items' word counts, without which both score them from
-// their text, and no index that both builds have retired.
+// has run for a while serves from: the fill of the long items' word counts, without which both
+// builds score them from their text, and no index that both builds have retired. Both builds take
+// for granted that every item has its search_items row and that every vector of a searched item
+// carries its project's key, so it fails on a seed that lacks either.
 func TestSearchSpeedRunsTheFillsBothSearchesRead(t *testing.T) {
 	ctx, database := openSpeedSeed(t)
-	t.Log("PHASE search items")
-	items, err := database.FillSearchItems(ctx)
-	if err != nil {
-		t.Fatalf("fill the search items: %v", err)
-	}
-	t.Log("PHASE project keys of the embeddings")
-	labelled, err := database.FillEmbeddingProjectKeys(ctx)
-	if err != nil {
-		t.Fatalf("fill the embeddings' project keys: %v", err)
+	t.Log("PHASE rows both builds take for granted")
+	for what, missing := range map[string]string{
+		"issues with no search_items row":         `select count(*) from issues i where not exists (select from search_items s where s.kind = 'issue' and s.id = i.key)`,
+		"comments with no search_items row":       `select count(*) from comments c where not exists (select from search_items s where s.kind = 'comment' and s.id = c.id::text)`,
+		"vectors that lack their owner's project": `select count(*) from embeddings e where e.project_key is null and embeddings_owner_project_key(e.kind, e.id) is not null`,
+	} {
+		if speedCount(t, ctx, database, what, missing) != 0 {
+			t.Errorf("the seed holds %s", what)
+		}
 	}
 	t.Log("PHASE word counts of the long items")
 	if _, err := database.ReopenStaleBM25CountsFill(ctx); err != nil {
@@ -105,18 +105,10 @@ func TestSearchSpeedRunsTheFillsBothSearchesRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("drop the retired indexes: %v", err)
 	}
-	done := map[string]bool{}
-	for fill, read := range map[string]func(context.Context) (bool, error){
-		"search items": database.SearchItemsFillDone, "project keys": database.EmbeddingProjectKeyFillDone, "word counts": database.BM25CountsFillDone,
-	} {
-		if done[fill], err = read(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if !done[fill] {
-			t.Errorf("the fill of the %s, which both builds' searches read, is not done", fill)
-		}
+	if done, err := database.BM25CountsFillDone(ctx); err != nil || !done {
+		t.Errorf("the fill of the long items' word counts, which both builds' searches read, is not done: %v, %v", done, err)
 	}
-	t.Logf("wrote %d search items, labelled %d embeddings, counted %d long items, dropped the retired indexes %v; done: %v", items, labelled, counted, retired, done)
+	t.Logf("counted %d long items, dropped the retired indexes %v", counted, retired)
 }
 
 // TestSearchSpeedFillsTheMeaningVectors runs the meaning vector fill over every row of embeddings,
