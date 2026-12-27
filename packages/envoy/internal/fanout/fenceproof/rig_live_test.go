@@ -826,9 +826,17 @@ func (w *world) requireCopies(c *fanouttest.HeadContext, want ...uint64) {
 
 func (w *world) proveCheckpointInterval() {
 	t := w.t
-	start := time.Now()
+	// A whole minute, so the activation's commits and both boundaries fall in one minute of the
+	// arm's clock. At the first commit of a minute, the recovery point goes into the arm's batch or
+	// alone ahead of it, by whichever of the arm's step and the owner's own checkpoint tick, both
+	// due at that instant, commits first.
+	start := time.Now().Truncate(time.Minute)
 	fake := clocktest.New(start)
 	w.startArm(fake)
+	minute := strconv.FormatInt(start.Unix()/60, 10)
+	if len(w.messages(stateStream, stateSubject("point."+listenerwire.PartitionToken(0)+".*.*.*."+minute))) == 0 {
+		t.Fatalf("setup: the arm's activation stored no recovery point of minute %s, so a boundary in that minute could be due one", minute)
+	}
 	c := w.heads.Context("ses_checkpoint", native.ProjectScopePerson, false, "INFRA")
 	c.Register(followed)
 	mailbox, _ := native.SessionMailboxSubject(c.SID, c.Ctx)

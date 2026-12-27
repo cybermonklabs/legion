@@ -1,0 +1,22 @@
+Control point-outside-checkpoint-batch of the recovery points: the checkpoint's state batch
+carries no recovery point, so the owner stores each minute's point alone, in a batch of its own
+after the checkpoint's.
+It must fail TestTheOwnerCheckpointsAtLeastOnceASecond at its first batch:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestTheOwnerCheckpointsAtLeastOnceASecond$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -584,11 +584,7 @@
+ 		entries = append(entries, entry)
+ 	}
+-	var pointAt time.Time
+-	now := o.clock.Now()
+-	if point, due := o.pointLocked(batch.head, now); due && len(entries)+2 <= maxBatchMessages {
+-		entries = append(entries, point)
+-		pointAt = now
+-	}
++	// Control point-outside-checkpoint-batch: the checkpoint's batch carries no recovery point.
++	var pointAt time.Time
+ 	entries = append(entries, batchEntry{key: listenerwire.CheckpointKey(o.cfg.Partition), value: batch.checkpoint})
+ 	return batch, entries, pointAt, nil
+ }

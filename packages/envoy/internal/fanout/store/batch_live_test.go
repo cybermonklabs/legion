@@ -21,9 +21,11 @@ import (
 // An active owner commits its pending progress, the changed state keys and the checkpoint, in one
 // state batch at each tick of its checkpoint interval, one second, on the fake clock its Run takes:
 // the first tick is armed one second after Run starts, nothing is stored before it, and the batch
-// at it stores the state key and the checkpoint together without writing the owner key. Each
-// later tick is armed only once the work of the one before is done, and commits the progress made
-// since; a tick with no progress writes nothing.
+// at it stores the state key, the minute's recovery point and the checkpoint, in that order at
+// consecutive sequences, together without writing the owner key. Each later tick is armed only
+// once the work of the one before is done, and commits the progress made since; no later tick
+// stores that minute's point again, and a tick with no progress, in a minute that already holds a
+// recovery point, writes nothing.
 func TestTheOwnerCheckpointsAtLeastOnceASecond(t *testing.T) {
 	w := startWorld(t)
 	const p = 0
@@ -39,7 +41,8 @@ func TestTheOwnerCheckpointsAtLeastOnceASecond(t *testing.T) {
 
 	s1 := w.source(t, p)
 	key, value := contextKey(t, p), stateValue(t, s1)
-	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, a, nil, s1), map[string][]byte{key: value}); err != nil {
+	advanced := w.checkpointAt(t, a, nil, s1)
+	if err := a.Advance(testnats.Context(t), advanced, map[string][]byte{key: value}); err != nil {
 		t.Fatalf("progress through %d: %v", s1, err)
 	}
 	fake.AwaitArmedAt(t, "the first checkpoint tick", start.Add(time.Second))
@@ -50,8 +53,14 @@ func TestTheOwnerCheckpointsAtLeastOnceASecond(t *testing.T) {
 	w.awaitCheckpoint(t, p, s1)
 	stored, stateSeq, ok := w.stateAt(t, key)
 	_, checkpointSeq, _ := w.stateAt(t, listenerwire.CheckpointKey(p))
-	if !ok || !bytes.Equal(stored, value) || checkpointSeq != stateSeq+1 {
-		t.Fatalf("the batch stored %s = %q at %d and the checkpoint at %d; want %q stored with the checkpoint, one after it", key, stored, stateSeq, checkpointSeq, value)
+	var covered uint64
+	if advanced.CoveredCopySeq != nil {
+		covered = *advanced.CoveredCopySeq
+	}
+	pointKey := pointKeyOf(p, advanced.MailboxStreamID, advanced.SourceStreamID, covered, start.Add(time.Second))
+	_, pointSeq, pointed := w.stateAt(t, pointKey)
+	if !ok || !bytes.Equal(stored, value) || !pointed || pointSeq != stateSeq+1 || checkpointSeq != pointSeq+1 {
+		t.Fatalf("the batch stored %s = %q at %d, the recovery point %s at %d (present %t) and the checkpoint at %d; want %q, then the point, then the checkpoint, at consecutive sequences", key, stored, stateSeq, pointKey, pointSeq, pointed, checkpointSeq, value)
 	}
 	if _, revision, _ := w.stateAt(t, store.OwnerKey(p)); revision != ownerRevision {
 		t.Fatalf("the state batch wrote the owner key: revision %d, want %d", revision, ownerRevision)
@@ -71,6 +80,9 @@ func TestTheOwnerCheckpointsAtLeastOnceASecond(t *testing.T) {
 	fake.AwaitArmedAt(t, "the fourth checkpoint tick, armed once the third's work is done", start.Add(4*time.Second))
 	if _, again, _ := w.stateAt(t, listenerwire.CheckpointKey(p)); again != written {
 		t.Fatalf("a tick with no progress wrote the checkpoint again: revision %d, want %d", again, written)
+	}
+	if _, again, _ := w.stateAt(t, pointKey); again != pointSeq {
+		t.Fatalf("a later tick stored the minute's recovery point %s again: at %d, want %d", pointKey, again, pointSeq)
 	}
 }
 
