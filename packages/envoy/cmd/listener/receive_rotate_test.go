@@ -533,6 +533,41 @@ func TestAnOldBuildBackInsideOneAckWaitAcknowledgesItsOwnMessage(t *testing.T) {
 	requireEachHandledOnceBy(t, "new", old.handled, received, publishNumbered(t, next.client, "after the second drop"))
 }
 
+func TestAnOldBuildWhoseLinkDropsTwiceGetsAWholeAckWaitEachTime(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	const machineID = "box-old-link-twice"
+	relay := startListenerRelay(t, uri)
+	old := startReleasedBuild(t, relay.relayed, bus.ListenerDurable(machineID), "outstanding")
+	handle, received := recordingHandler()
+	next := startReceiverRigOnHeldLeaseClock(t, uri, machineID, "pod-new", handle, testReceiveTiming(), patientLeaseTiming())
+	next.awaitState(t, receiveAwaitingBinding, 10*time.Second)
+	publishDurable(t, next.client, "outstanding")
+	kept := testwait.Receive(t, "the old build to hold a message it has not acknowledged", old.kept)
+
+	heal := old.loseLink(t, relay)
+	waitFor(t, "the new build to start the old build's first ack wait", func() bool {
+		return strings.Contains(next.logs.String(), "another build left messages outstanding on the durable")
+	})
+	started := time.Now()
+	heal()
+	next.awaitState(t, receiveAwaitingBinding, 10*time.Second)
+	requireEachHandledOnceBy(t, "old", old.handled, received, publishNumbered(t, next.client, "between the drops"))
+	testwait.WithinPolling(t, 2*consumerAckWait, testwait.Poll, "the first ack wait to run out", func() bool { return time.Since(started) >= consumerAckWait })
+
+	heal = old.loseLink(t, relay)
+	noneReceived(t, received, consumerAckWait/2, "the new build inside the old build's second ack wait")
+	heal()
+	next.awaitState(t, receiveAwaitingBinding, 10*time.Second)
+	if err := kept.Ack(); err != nil {
+		t.Fatalf("acknowledge the old build's message: %v", err)
+	}
+	awaitDurable(t, next.client, next.consumer, "the old build's acknowledgement to count", func(info *natsgo.ConsumerInfo) bool {
+		return info.PushBound && info.NumAckPending == 0
+	})
+	requireEachHandledOnceBy(t, "old", old.handled, received, publishNumbered(t, next.client, "after the second drop"))
+}
+
 func TestARolledBackBuildsLinkDropDoublesNoMessageAfterTheRollForward(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -641,6 +676,57 @@ func TestAnOldBuildThatBindsJustBeforeThisBuildSubscribesIsWaitedOut(t *testing.
 	}
 }
 
+func TestARefusedMoveIsForgottenOnceABindingIsWaitedOut(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	const machineID = "box-refused-move"
+	consumer := bus.ListenerDurable(machineID)
+	leaveReleasedPolicy(t, uri, consumer)
+	watcher := testnats.Connect(t, uri)
+	t.Cleanup(watcher.Close)
+	wildcard, err := watcher.Subscribe("_INBOX.*", func(*natsgo.Msg) {})
+	if err != nil {
+		t.Fatalf("subscribe to every inbox: %v", err)
+	}
+	if err := watcher.Flush(); err != nil {
+		t.Fatalf("flush the subscription to every inbox: %v", err)
+	}
+	link := startListenerRelay(t, uri)
+	old := connectReleasedBuild(t, link.relayed, consumer, "")
+	relay := startListenerRelay(t, uri)
+	timing := testReceiveTiming()
+	timing.moveRetry = 2 * time.Second
+	handle, received := recordingHandler()
+	next := newReceiverRigVia(t, relay.relayed, uri, machineID, "pod-new", handle, timing, patientLeaseTiming())
+	next.lease.now = clocktest.New(time.Now()).Now
+	started := make(chan error, 1)
+	relay.pause("$JS.API.CONSUMER.CREATE."+bus.Stream+"."+consumer, 2, func() { started <- old.start() })
+	next.lease.Start(context.Background(), nil)
+	next.receiver.Start(nil)
+	if err := testwait.Receive(t, "the old build to bind ahead of the new build's second move", started); err != nil {
+		t.Fatalf("start the old build ahead of the new build's second move: %v", err)
+	}
+	next.awaitState(t, receiveAwaitingBinding, 10*time.Second)
+	bound := time.Now()
+	if err := wildcard.Unsubscribe(); err != nil {
+		t.Fatalf("end the subscription to every inbox: %v", err)
+	}
+	if err := watcher.Flush(); err != nil {
+		t.Fatalf("flush the end of the subscription to every inbox: %v", err)
+	}
+	requireEachHandledOnceBy(t, "old", old.handled, received, publishNumbered(t, next.client, "after the refused move"))
+	testwait.WithinPolling(t, 2*timing.moveRetry, testwait.Poll, "the refusal to be older than a refused move is tried", func() bool { return time.Since(bound) >= timing.moveRetry })
+
+	heal := old.loseLink(t, link)
+	next.awaitState(t, receiveActive, 10*time.Second)
+	heal()
+	old.requireSubscribed(t, uri)
+	requireEachHandledOnceBy(t, "new", old.handled, received, publishNumbered(t, next.client, "after the link came back"))
+	if subject := next.requireReceivesWhereTheDurableDelivers(t); subject == old.binding.Subject {
+		t.Errorf("the durable still delivers to %q, the subject the old build is subscribed on", subject)
+	}
+}
+
 func TestAWildcardSubscriberLeavesTheDurableOnItsSubjectAndThePodReceiving(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -705,6 +791,51 @@ func TestAWildcardSubscriberLeavesTheDurableOnItsSubjectAndThePodReceiving(t *te
 				requireEachHandledOnceBy(t, "new", nil, received, publishNumbered(t, next.client, "beside the wildcard"))
 			}
 		})
+	}
+}
+
+func TestAMoveTheGrantRefusesIsNamedAtErrorUntilTheGrantReturns(t *testing.T) {
+	t.Parallel()
+	const machineID = "box-move-refused"
+	consumer := bus.ListenerDurable(machineID)
+	update := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + consumer
+	seed, public := testnats.User(t)
+	allowed := testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: []string{">"}},
+		Subscribe: testnats.GrantRules{Allow: []string{">"}},
+	}}
+	refusing := allowed
+	refusing.Grant.Publish.Deny = []string{update}
+	server := testnats.StartGranted(t, refusing)
+	subject := leaveReleasedPolicy(t, server.AdminURL, consumer)
+	timing := testReceiveTiming()
+	handle, received := recordingHandler()
+	next := newReceiverRigAs(t, server.URL(), server.URL(), seed, machineID, "pod-new", handle, timing, patientLeaseTiming())
+	next.lease.now = clocktest.New(time.Now()).Now
+	next.lease.Start(context.Background(), nil)
+	next.receiver.Start(nil)
+
+	const tries = 3
+	waitFor(t, "the grant to refuse three moves of the durable", func() bool {
+		return strings.Count(next.logs.String(), "move the durable consumer to a new deliver subject") >= tries
+	})
+	named := linesIn(next.logs.String(), durableGrantRefusedLine, map[string]any{"level": "ERROR", "subject": update})
+	if len(named) < tries {
+		t.Fatalf("the pod named %d of its first %d refused moves at ERROR with the subject %s, want every one:\n%s", len(named), tries, update, next.logs.String())
+	}
+	wait := timing.durablePoll
+	for i, record := range named[:tries] {
+		if record["retry_in"] != wait.String() {
+			t.Errorf("refusal %d = %v, want retry_in %s", i+1, record, wait)
+		}
+		wait *= 2
+	}
+
+	server.Regrant(t, allowed)
+	next.awaitState(t, receiveActive, 10*time.Second)
+	requireEachHandledOnceBy(t, "new", nil, received, publishNumbered(t, next.client, "after the grant returned"))
+	if got := next.requireReceivesWhereTheDurableDelivers(t); got == subject {
+		t.Errorf("the durable still delivers to %q, the old build's subject", got)
 	}
 }
 
@@ -965,26 +1096,32 @@ func TestAReconnectInPlaceIsJudgedByTheDurablesPolicy(t *testing.T) {
 	for _, row := range []struct {
 		name, machineID string
 		during          func(*releasedBuild) error
-		probe           bool
+		probe, refused  bool
 		held, moved     bool
 	}{
 		{name: "control: nothing took the durable", machineID: "box-in-place-kept"},
 		{name: "an old build bound it", machineID: "box-in-place-bound", during: (*releasedBuild).start, held: true},
 		{name: "an old build bound it and the self-health probe reads it first", machineID: "box-in-place-probed", during: (*releasedBuild).start, probe: true, held: true},
+		{name: "an old build bound it and the grant refuses the first read", machineID: "box-in-place-refused", during: (*releasedBuild).start, refused: true, held: true},
 		{name: "an old build wrote its policy and has not bound", machineID: "box-in-place-policy", during: (*releasedBuild).writeCurrentPolicy, moved: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			uri := testnats.URL(t)
-			relay := startListenerRelay(t, uri)
+			seed, public := testnats.User(t)
+			allowed := testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+				Publish:   testnats.GrantRules{Allow: []string{">"}},
+				Subscribe: testnats.GrantRules{Allow: []string{">"}},
+			}}
+			server := testnats.StartGranted(t, allowed)
+			relay := startListenerRelay(t, server.URL())
 			handle, received := recordingHandler()
-			rig := newReceiverRigVia(t, relay.relayed, uri, row.machineID, "pod-a", handle, testReceiveTiming(), patientLeaseTiming(), bus.WithReconnectWait(50*time.Millisecond))
+			rig := newReceiverRigAs(t, relay.relayed, server.URL(), seed, row.machineID, "pod-a", handle, testReceiveTiming(), patientLeaseTiming(), bus.WithReconnectWait(50*time.Millisecond))
 			rig.lease.now = clocktest.New(time.Now()).Now
 			rig.lease.Start(context.Background(), nil)
 			rig.receiver.Start(nil)
 			rig.awaitState(t, receiveActive, 10*time.Second)
 			subject, term, receiving := rig.requireReceivesWhereTheDurableDelivers(t), rig.lease.Status().Term, rig.term()
-			other := connectReleasedBuild(t, uri, rig.consumer, "")
+			other := connectReleasedBuild(t, server.AdminURL, rig.consumer, "")
 
 			heal := cutInPlace(t, rig.client, relay)
 			awaitPushBound(t, other.client, rig.consumer, false, "the durable to lose the cut connection's binding")
@@ -993,6 +1130,11 @@ func TestAReconnectInPlaceIsJudgedByTheDurablesPolicy(t *testing.T) {
 					t.Fatalf("run the old build while the pod's connection is down: %v", err)
 				}
 			}
+			if row.refused {
+				refusing := allowed
+				refusing.Grant.Publish.Deny = []string{"$JS.API.CONSUMER.INFO." + bus.Stream + "." + rig.consumer}
+				server.Regrant(t, refusing)
+			}
 			release := func() {}
 			if row.probe {
 				rig.receiver.rebindMu.Lock()
@@ -1000,6 +1142,12 @@ func TestAReconnectInPlaceIsJudgedByTheDurablesPolicy(t *testing.T) {
 				defer release()
 			}
 			heal()
+			if row.refused {
+				waitFor(t, "the grant to refuse the read after the reconnect", func() bool {
+					return len(linesIn(rig.logs.String(), "durable read after a reconnect failed; retrying", map[string]any{"level": "WARN"})) > 0
+				})
+				server.Regrant(t, allowed)
+			}
 			if row.probe {
 				probed := make(chan error, 1)
 				ctx := testwait.Context(t)
@@ -1078,47 +1226,57 @@ func TestAnotherBuildsPolicyWithoutAReconnectIsCorrectedInTheSameTerm(t *testing
 
 func TestACorrectionWhoseAnswerIsLostEndsTheTermsSubscription(t *testing.T) {
 	t.Parallel()
-	uri := testnats.URL(t)
-	const machineID = "box-correction-lost"
-	hold := testnats.StartReplyHold(t, uri)
-	t.Cleanup(hold.Restore)
-	handle, received := recordingHandler()
-	rig := newReceiverRigVia(t, hold.URL(), uri, machineID, "pod-a", handle, testReceiveTiming(), patientLeaseTiming(), bus.WithReconnectWait(50*time.Millisecond))
-	rig.lease.now = clocktest.New(time.Now()).Now
-	rig.lease.Start(context.Background(), nil)
-	rig.receiver.Start(nil)
-	rig.awaitState(t, receiveActive, 10*time.Second)
-	subject := rig.requireReceivesWhereTheDurableDelivers(t)
-	other := connectReleasedBuild(t, uri, rig.consumer, "")
-	if err := other.writeCurrentPolicy(); err != nil {
-		t.Fatalf("write the old build's policy: %v", err)
-	}
-	held := hold.Hold("$JS.API.CONSUMER.CREATE." + bus.Stream + "." + rig.consumer)
-	probed := make(chan error, 1)
-	ctx := testwait.Context(t)
-	go func() { probed <- rig.receiver.probe(ctx) }()
-	testwait.Receive(t, "the answer to the probe's correction to be withheld", held.Withheld())
-	hold.Cut()
-	awaitPushBound(t, other.client, rig.consumer, false, "the durable to lose the cut connection's binding")
-	if info := awaitDurableInfo(t, other.client, rig.consumer, false); info.Config.AckWait != consumerAckWait {
-		t.Fatalf("the durable's ack wait is %s, want the probe's correction applied before the cut", info.Config.AckWait)
-	}
-	if err := other.finishBind(subject); err != nil {
-		t.Fatalf("finish the bind that the old build looked up before the correction: %v", err)
-	}
-	awaitPushBound(t, other.client, rig.consumer, true, "the old build's binding under this build's policy")
-	hold.Restore()
-	t.Logf("the probe whose correction lost its answer = %v", testwait.Receive(t, "the probe to return", probed))
+	for _, row := range []struct{ name, machineID, record string }{
+		{name: "the pod found no record", machineID: "box-correction-lost"},
+		{name: "the pod took a record with a stale binding", machineID: "box-correction-stale", record: `{"holder":"pod-gone","boot":"0123456789abcdef","released":true,"stale_binding":true}`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			uri := testnats.URL(t)
+			hold := testnats.StartReplyHold(t, uri)
+			t.Cleanup(hold.Restore)
+			handle, received := recordingHandler()
+			rig := newReceiverRigVia(t, hold.URL(), uri, row.machineID, "pod-a", handle, testReceiveTiming(), patientLeaseTiming(), bus.WithReconnectWait(50*time.Millisecond))
+			rig.lease.now = clocktest.New(time.Now()).Now
+			if row.record != "" {
+				putLeaseRecord(t, uri, row.machineID, row.record)
+			}
+			rig.lease.Start(context.Background(), nil)
+			rig.receiver.Start(nil)
+			rig.awaitState(t, receiveActive, 10*time.Second)
+			subject := rig.requireReceivesWhereTheDurableDelivers(t)
+			other := connectReleasedBuild(t, uri, rig.consumer, "")
+			if err := other.writeCurrentPolicy(); err != nil {
+				t.Fatalf("write the old build's policy: %v", err)
+			}
+			held := hold.Hold("$JS.API.CONSUMER.CREATE." + bus.Stream + "." + rig.consumer)
+			probed := make(chan error, 1)
+			ctx := testwait.Context(t)
+			go func() { probed <- rig.receiver.probe(ctx) }()
+			testwait.Receive(t, "the answer to the probe's correction to be withheld", held.Withheld())
+			hold.Cut()
+			awaitPushBound(t, other.client, rig.consumer, false, "the durable to lose the cut connection's binding")
+			if info := awaitDurableInfo(t, other.client, rig.consumer, false); info.Config.AckWait != consumerAckWait {
+				t.Fatalf("the durable's ack wait is %s, want the probe's correction applied before the cut", info.Config.AckWait)
+			}
+			if err := other.finishBind(subject); err != nil {
+				t.Fatalf("finish the bind that the old build looked up before the correction: %v", err)
+			}
+			awaitPushBound(t, other.client, rig.consumer, true, "the old build's binding under this build's policy")
+			hold.Restore()
+			t.Logf("the probe whose correction lost its answer = %v", testwait.Receive(t, "the probe to return", probed))
 
-	testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool { return rig.receiver.report().State == receiveAwaitingBinding })
-	requireEachHandledOnceBy(t, "old", other.handled, received, publishNumbered(t, other.client, "after the pod came back"))
-	if state := rig.receiver.report().State; state != receiveAwaitingBinding {
-		t.Fatalf("the pod is %s beside the old build's binding, want it waiting", state)
+			testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool { return rig.receiver.report().State == receiveAwaitingBinding })
+			requireEachHandledOnceBy(t, "old", other.handled, received, publishNumbered(t, other.client, "after the pod came back"))
+			if state := rig.receiver.report().State; state != receiveAwaitingBinding {
+				t.Fatalf("the pod is %s beside the old build's binding, want it waiting", state)
+			}
+			bustest.Close(t, other.client)
+			rig.awaitState(t, receiveActive, 10*time.Second)
+			requireEachHandledOnceBy(t, "new", nil, received, publishNumbered(t, rig.client, "once the pod receives alone"))
+			rig.requireReceivesWhereTheDurableDelivers(t)
+		})
 	}
-	bustest.Close(t, other.client)
-	rig.awaitState(t, receiveActive, 10*time.Second)
-	requireEachHandledOnceBy(t, "new", nil, received, publishNumbered(t, rig.client, "once the pod receives alone"))
-	rig.requireReceivesWhereTheDurableDelivers(t)
 }
 
 func TestTheNextHolderWaitsOutAnOldBuildThatTookAKilledHoldersDurable(t *testing.T) {
@@ -1193,12 +1351,12 @@ func TestAPodLeavingTheDurableHandsItsQueuedMessagesBack(t *testing.T) {
 	entered, released := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(released) })
 	defer release()
-	handler := func(_ context.Context, msg *natsgo.Msg) {
+	handler := func(ctx context.Context, msg *natsgo.Msg) {
 		if string(msg.Data) == inHand {
 			close(entered)
 			<-released
 		}
-		_ = msg.Ack()
+		deliveryMessage{mode: durableDelivery, msg: msg, ctx: ctx}.finalize(false)
 	}
 	rig := newReceiverRigVia(t, relay.relayed, uri, machineID, "pod-a", handler, testReceiveTiming(), patientLeaseTiming(), bus.WithReconnectWait(50*time.Millisecond))
 	rig.lease.now = clocktest.New(time.Now()).Now

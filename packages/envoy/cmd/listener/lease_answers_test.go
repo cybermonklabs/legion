@@ -746,6 +746,53 @@ func TestEveryLeaseAnswerKeepsTheTermRules(t *testing.T) {
 		r.requireReleased(r.a)
 	})
 
+	for _, remade := range []string{"and filled past the known revision", "with its creation time restored", "whose next read gets no answer"} {
+		t.Run("a dead holder's record is taken in a bucket made again "+remade, func(t *testing.T) {
+			t.Parallel()
+			r := newLeaseAnswerRig(t)
+			r.step(r.a)
+			for range 8 {
+				r.advance(leaseRenewEvery)
+				r.step(r.a)
+			}
+			r.advance(leaseTTL)
+			known, created := r.store.latest().revision, r.store.created
+			r.store.remake()
+			r.store.put(leaseFields{Holder: "remade", Boot: "remade", AcquisitionID: "remade"})
+			switch remade {
+			case "and filled past the known revision":
+				r.store.sequence = known + 1
+			case "with its creation time restored":
+				r.store.created = created
+			case "whose next read gets no answer":
+				reads := 0
+				r.a.link.fault = func(call leaseAnswerCall, through func() leaseAnswer) leaseAnswer {
+					if !call.write {
+						reads++
+					}
+					if reads == 2 {
+						return leaseAnswer{err: natsgo.ErrTimeout}
+					}
+					return through()
+				}
+				r.step(r.a)
+				if reads != 2 {
+					t.Fatalf("control: the poll made %d reads, want its second one unanswered", reads)
+				}
+				r.a.link.fault = nil
+			}
+			for tries := 0; !r.a.Holding() && tries < 2*int(leaseTTL/leaseStandbyPoll); tries++ {
+				r.step(r.a)
+				if !r.a.Holding() {
+					r.advance(leaseStandbyPoll)
+				}
+			}
+			if status := r.a.Status(); !status.Holding || status.How != leaseTakenExpired {
+				t.Fatalf("pod-a judges the remade bucket's record by revision %d of the former bucket: %+v over %+v", known, status, r.store.record().leaseFields)
+			}
+		})
+	}
+
 	for _, transferred := range []bool{false, true} {
 		t.Run(fmt.Sprintf("review S4, receive loss logs only an actual release, transferred %v", transferred), func(t *testing.T) {
 			t.Parallel()
@@ -1116,28 +1163,71 @@ func TestEveryLeaseAnswerKeepsTheTermRules(t *testing.T) {
 		r.requireReleased(r.a)
 	})
 
-	t.Run("also a stop whose read answers an older revision", func(t *testing.T) {
+	for _, older := range []string{"the record it replaced", "a record from before that one"} {
+		t.Run("also a stop whose read answers an older revision/"+older, func(t *testing.T) {
+			t.Parallel()
+			r := newLeaseAnswerRig(t)
+			r.store.put(leaseFields{Holder: "older", Boot: "older", AcquisitionID: "older", Released: true})
+			answer := r.store.latest()
+			r.begin("released")
+			if older == "the record it replaced" {
+				answer = r.store.latest()
+			}
+			r.step(r.a)
+			r.advance(leaseRenewEvery)
+			reached := r.answerOnce(isLeaseWrite, "applied and lost", 0)
+			r.step(r.a)
+			r.a.link.fault = func(call leaseAnswerCall, through func() leaseAnswer) leaseAnswer {
+				if call.write {
+					return through()
+				}
+				return leaseAnswer{entry: answer}
+			}
+			if err := r.a.Release(t.Context()); err == nil || !*reached {
+				t.Fatalf("a release judged by an older record (reached %v) = %v, want an error", *reached, err)
+			}
+			r.a.link.fault = nil
+			if err := r.a.Release(t.Context()); err != nil {
+				t.Fatalf("the release once the copy caught up: %v", err)
+			}
+			r.requireReleased(r.a)
+		})
+	}
+
+	t.Run("a stop whose copy catches up inside its budget", func(t *testing.T) {
 		t.Parallel()
 		r := newLeaseAnswerRig(t)
-		r.begin("released")
 		r.step(r.a)
 		r.advance(leaseRenewEvery)
 		reached := r.answerOnce(isLeaseWrite, "applied and lost", 0)
 		r.step(r.a)
+		missed := 0
 		r.a.link.fault = func(call leaseAnswerCall, through func() leaseAnswer) leaseAnswer {
-			if call.write {
+			if call.write || missed == leaseReadBackTries {
 				return through()
 			}
-			return r.store.lagging(r.a.boot)
+			missed++
+			return leaseAnswer{err: jetstream.ErrKeyNotFound}
 		}
-		if err := r.a.Release(t.Context()); err == nil || !*reached {
-			t.Fatalf("a release judged by an older record (reached %v) = %v, want an error", *reached, err)
-		}
-		r.a.link.fault = nil
-		if err := r.a.Release(t.Context()); err != nil {
-			t.Fatalf("the release once the copy caught up: %v", err)
+		if err := r.a.Release(t.Context()); err != nil || !*reached || missed != leaseReadBackTries {
+			t.Fatalf("release after %d reads of a copy that then caught up (reached %v): %v", missed, *reached, err)
 		}
 		r.requireReleased(r.a)
+	})
+
+	t.Run("a stop that finds no record writes it released", func(t *testing.T) {
+		t.Parallel()
+		r := newLeaseAnswerRig(t)
+		r.step(r.a)
+		r.store.entries = nil
+		r.handedOver = true
+		if err := r.a.Release(t.Context()); err != nil {
+			t.Fatalf("release with no record in the bucket: %v", err)
+		}
+		r.step(r.b)
+		if status := r.b.Status(); !status.Holding || status.How != leaseTakenReleased {
+			t.Fatalf("pod-b's first poll after the stop: %+v, want it holding from a released record", status)
+		}
 	})
 
 	t.Run("also a pod that decided to release finishes it", func(t *testing.T) {

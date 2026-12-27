@@ -62,8 +62,11 @@ func TestAStandbyReadingAnOlderCopyAfterAReleaseKeepsPollingWithoutAClaim(t *tes
 	r.store.put(leaseFields{Holder: "other", Boot: "other", AcquisitionID: "other", Subscribed: true})
 	older := r.store.latest()
 	r.step(r.a)
-	r.store.put(leaseFields{Holder: "newer", Boot: "newer", AcquisitionID: "newer"})
-	r.step(r.a)
+	for range 2 * int(leaseTTL/leaseStandbyPoll) {
+		r.advance(leaseStandbyPoll)
+		r.store.put(leaseFields{Holder: "newer", Boot: "newer", AcquisitionID: "newer"})
+		r.step(r.a)
+	}
 	if r.a.claim != nil {
 		t.Fatal("control: the standby unexpectedly has a claim")
 	}
