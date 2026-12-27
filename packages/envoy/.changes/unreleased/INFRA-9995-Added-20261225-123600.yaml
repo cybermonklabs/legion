@@ -31,6 +31,8 @@ body: |-
   While the current connection stays open, a token file that does not answer stops neither reading,
   heartbeats nor readiness. The reader makes one read at a time, uses its result under the policy of the
   connection current at that moment, and stops without waiting for it.
+  A first lame-duck notice bypasses an unrelated idle retry deadline without starting another attempt
+  when one is already open.
   Account-move refusals keep the stream named in their subject.
   Every audit answer requires a readable type; an unreadable answer counts as a drop even when its
   subject names no stream write. Startup refuses empty or hostless server URLs, URL credentials and

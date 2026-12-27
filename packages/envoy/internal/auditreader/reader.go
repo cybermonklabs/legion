@@ -143,7 +143,10 @@ func (r *Reader) Run(ctx context.Context) error {
 		case closed := <-r.next.closures():
 			r.loseNext(closed)
 		case <-r.current.lameDucks():
-			r.current.lameDuck = true
+			if !r.current.lameDuck {
+				r.current.lameDuck = true
+				r.renewLameDuck()
+			}
 		case <-r.next.lameDucks():
 			r.next.lameDuck = true
 		case made := <-r.dialled:
@@ -215,11 +218,18 @@ func (r *Reader) tend(ctx context.Context) {
 			r.endOverlap()
 		}
 	}
+	now = r.now()
 	if r.acquiring || r.dialling || r.next != nil || now.Before(r.dialNext) {
 		return
 	}
 	if wants, _ := r.wantsConnection(now); wants {
 		r.readToken(now)
+	}
+}
+
+func (r *Reader) renewLameDuck() {
+	if r.current != nil && r.current.lameDuck && !r.acquiring && !r.dialling && r.next == nil {
+		r.dialNext = time.Time{}
 	}
 }
 
@@ -531,6 +541,7 @@ func (r *Reader) handOver() {
 		r.current.currentSince = r.now()
 		r.earnReading(r.current)
 		r.endOverlap()
+		r.renewLameDuck()
 	}
 	r.current.ids, r.current.missing = nil, nil
 	r.resume()
@@ -562,6 +573,7 @@ func (r *Reader) lose(closed closure) {
 		r.endOverlap()
 	}
 	r.dialNext = lost.started.Add(connectEvery)
+	r.renewLameDuck()
 }
 
 func (r *Reader) loseNext(closed closure) {
