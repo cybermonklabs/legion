@@ -1,0 +1,8 @@
+kind: Added
+body: >-
+  The daemon contract entry 20261226084404 advertises that a worker can start a
+  review from its recorded head without an exact base. It adds no daemon API fields.
+  Dispatch's task pull schema preserves the optional base_commit alongside github_readiness.
+time: 2026-12-27T18:48:06Z
+custom:
+  Issue: INFRA-3570

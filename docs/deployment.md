@@ -1536,8 +1536,8 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `GIT_COMMITTER_NAME` | sets | The same identity for a plain `git commit`'s committer. |
 | `GIT_COMMITTER_EMAIL` | sets | The same identity's address for a plain `git commit`'s committer. |
 | `LEGION_REVIEW_HEAD` | sets | On a reviewer's pane, the head of the issue's pull request the daemon records, the commit the reviewer reads in the issue's shared workspace; empty where the daemon records no head. |
-| `LEGION_REVIEW_BASE` | sets | On a reviewer's pane, the base tip of that same pull request, read from the forge, against which the reviewer reads the change. |
-| `LEGION_REVIEW_BASE_REF` | sets | The recorded pull request's base branch name. The reviewer reads files from the commit in `LEGION_REVIEW_BASE`. |
+| `LEGION_REVIEW_BASE` | sets | The exact base commit observed for the recorded pull request head, when known. |
+| `LEGION_REVIEW_BASE_REF` | sets | The recorded pull request's base branch name. It does not supply a base commit. |
 | `LEGION_REVIEW_GIT` | sets | On a reviewer's pane, the compiled git the daemon put the two commits into the shared object store with, which the optional `legion review-read` runs; empty where the daemon records no head. |
 | `LEGION_REVIEW_FETCH_REPOSITORY` | sets | The repository the worker uses for on-demand review fetches when a deployment Git origin is absent. It can differ from the repository named in the issue after a rename. |
 | `LEGION_STALL_ARCHITECT_AFTER` | sets | How many delivered reminders in a row change nothing before the pane's plugin tells the architect; told only where the daemon's own environment holds it. |
@@ -2507,10 +2507,11 @@ If the daemon's workspace Git is a wrapper, the review uses the first compiled G
 If none is available, the review role's launch stops and names `LEGION_GIT_PATH`.
 
 `LEGION_REVIEW_HEAD` names the recorded head, and `LEGION_REVIEW_BASE` names the exact base commit when it is known.
-For a task review, confirmation freezes the base observed for that pull request revision, including its absence, so a retry cannot pick up a newer base.
+For a task review, confirmation keeps the observed base or its absence for retries of the same launch.
 The current launcher checks the recorded snapshots and fetches missing snapshots with depth one without walking the range at startup.
 The reviewer can read recorded files with `git show "$LEGION_REVIEW_HEAD:<path>"`.
-When an exact base is available, `git show "$LEGION_REVIEW_BASE:<path>"` reads its repository rules and `git diff "$LEGION_REVIEW_BASE...$LEGION_REVIEW_HEAD"` reads the full change.
+When an exact base is available, `git show "$LEGION_REVIEW_BASE:<path>"` reads its repository rules.
+Ordinary `git diff "$LEGION_REVIEW_BASE...$LEGION_REVIEW_HEAD"` also needs enough history to find the merge base.
 A base branch name alone does not establish an exact review range.
 For each build, test or debug run, it records the command, output, source commit and tracked or untracked local edits.
 Output from a locally edited checkout is not evidence from the untouched recorded commit.

@@ -161,15 +161,15 @@ Role initialization fills missing snapshots at the recorded pull request head an
 Role initialization reads `LEGION_REVIEW_HEAD` and any supplied `LEGION_REVIEW_BASE`. The `--role` flag names the pod slot, which can differ from the task's role.
 For a task that needs only its selected commit, `LEGION_REVIEW_CHECKOUT_ONLY=1` tells the current launcher to check only the head and remove the base before starting the role. A retained launcher that does not read this setting can still receive the commit pair.
 It fetches each commit by its full ID with the role's own GitHub credential helper, never by a branch, so the last head of a pull request whose branch was deleted when it merged still reaches the store.
-After verification, role-init writes the workspace path and both full commit IDs to the pod's `roles` log:
+After verification, role-init writes the workspace path, the head ID and any recorded base ID to the pod's `roles` log:
 `role-init: recorded review commits verified in <dir>: head <head>, base <base>` (`prepareReviewObjects`, `internal/launcher/roleinit_linux.go`).
 A refused preparation writes no success line.
 The line proves verification, not the role's registration, which a check reads separately.
 A pod's log disappears with the pod, so a check must save the line while the pod runs.
-The launch supplies the recorded head as `LEGION_REVIEW_HEAD` and base tip as `LEGION_REVIEW_BASE`.
+The launch supplies the recorded head as `LEGION_REVIEW_HEAD` and any recorded exact base as `LEGION_REVIEW_BASE`.
 When Dispatch supplies the base branch name, the launch passes it separately as `LEGION_REVIEW_BASE_REF`.
 The review role identifies those commits and the exact range in its evidence.
-Ordinary Git can read the recorded change, for example with `git diff "$LEGION_REVIEW_BASE...$LEGION_REVIEW_HEAD"`.
+Ordinary `git diff "$LEGION_REVIEW_BASE...$LEGION_REVIEW_HEAD"` needs an exact base and enough history to find the merge base.
 For each build, test or debug run, the review role records the command, output, source commit and tracked or untracked local edits.
 It distinguishes those edited runs from reads of the recorded commits and preserves other roles' work.
 
@@ -218,7 +218,7 @@ A review at a SHA-256 repository's 64-digit head needs a pod made at or above co
 This includes built-in reviews, custom reviewing tasks and reviews assigned to the issue's architect.
 Starting a review with a recorded head and no exact base requires `20261226084404_head-only-review-start`.
 Dispatch confirms a pull review with the exact base observed for its head and branch, when available.
-The confirmation keeps that base or its absence across retries.
+The confirmation keeps that base or its absence across retries of the same launch.
 The launch waits for a replacement before it binds a process if its retained pod lacks either required capability.
 The update sweep uses the wait for that pod and claim generation to open the round.
 The selected task can try again with the same confirmed revision.

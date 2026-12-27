@@ -1,7 +1,9 @@
 kind: Fixed
 body: >-
-  Host and pod launchers verify the recorded snapshots without walking commit history.
-  The review diff verifies the commit range and can repair missing history when the reviewer asks for it.
+  Host and current pod launchers verify recorded snapshots without walking commit history.
+  A current launcher can start from the recorded head when no exact base is available.
+  The review diff verifies the commit range and can repair missing history on request.
+  An outside review that waits for a compatible worker keeps its launch while its team's pod is restored.
 time: 2026-12-26T00:47:22Z
 custom:
   Issue: INFRA-3570

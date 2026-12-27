@@ -359,25 +359,26 @@ func TestAnExactReviewWaitsForItsRetainedWorkersCommitFormat(t *testing.T) {
 		t.Fatal("fixtures did not create distinct SHA-1 and SHA-256 ranges")
 	}
 	for _, tc := range []struct {
-		name       string
-		role       claim.Role
-		definition dispatch.WorkflowTask
-		worker     int
-		wait       string
-		sha256     bool
-		branchOnly bool
+		name        string
+		role        claim.Role
+		definition  dispatch.WorkflowTask
+		worker      int
+		wait        string
+		sha256      bool
+		branchOnly  bool
+		wantBaseRef string
 	}{
-		{name: "reviewer on old worker", role: claim.RoleReviewer, definition: dispatch.WorkflowTask{Role: "reviewer"}, worker: 240, sha256: true, wait: "64-digit"},
-		{name: "owner on old worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "reviewer", Agent: "owner"}, worker: 240, sha256: true, wait: "64-digit"},
-		{name: "owner custom review on old worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "critic", Type: "reviewing", Agent: "owner"}, worker: 240, sha256: true, wait: "64-digit"},
+		{name: "reviewer on old worker", role: claim.RoleReviewer, definition: dispatch.WorkflowTask{Role: "reviewer"}, worker: 240, sha256: true, wait: "64-digit", wantBaseRef: "main"},
+		{name: "owner on old worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "reviewer", Agent: "owner"}, worker: 240, sha256: true, wait: "64-digit", wantBaseRef: "main"},
+		{name: "owner custom review on old worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "critic", Type: "reviewing", Agent: "owner"}, worker: 240, sha256: true, wait: "64-digit", wantBaseRef: "main"},
 		{name: "ordinary architect on old worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "architect", Agent: "owner"}, worker: 240, sha256: true},
-		{name: "owner custom review on capable worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "critic", Type: "reviewing", Agent: "owner"}, worker: 245, sha256: true},
-		{name: "complete SHA-1 review on old worker", role: claim.RoleReviewer, definition: dispatch.WorkflowTask{Role: "reviewer"}, worker: 240},
-		{name: "built-in SHA-1 review without a base on old worker", role: claim.RoleReviewer, definition: dispatch.WorkflowTask{Role: "reviewer"}, worker: 240, branchOnly: true, wait: "without a recorded base"},
-		{name: "owner SHA-1 review without a base on old worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "reviewer", Agent: "owner"}, worker: 240, branchOnly: true, wait: "without a recorded base"},
-		{name: "custom SHA-1 review without a base after SHA-256 support", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "critic", Type: "reviewing", Agent: "owner"}, worker: 245, branchOnly: true, wait: "without a recorded base"},
-		{name: "SHA-256 review without a base on worker that supports pairs", role: claim.RoleReviewer, definition: dispatch.WorkflowTask{Role: "reviewer"}, worker: 245, sha256: true, branchOnly: true, wait: "without a recorded base"},
-		{name: "SHA-1 review without a base on capable worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "reviewer", Agent: "owner"}, worker: 250, branchOnly: true},
+		{name: "owner custom review on capable worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "critic", Type: "reviewing", Agent: "owner"}, worker: 245, sha256: true, wantBaseRef: "main"},
+		{name: "complete SHA-1 review on old worker", role: claim.RoleReviewer, definition: dispatch.WorkflowTask{Role: "reviewer"}, worker: 240, wantBaseRef: "main"},
+		{name: "built-in SHA-1 review without a base on old worker", role: claim.RoleReviewer, definition: dispatch.WorkflowTask{Role: "reviewer"}, worker: 240, branchOnly: true, wait: "without a recorded base", wantBaseRef: "main"},
+		{name: "owner SHA-1 review without a base on old worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "reviewer", Agent: "owner"}, worker: 240, branchOnly: true, wait: "without a recorded base", wantBaseRef: "main"},
+		{name: "custom SHA-1 review without a base after SHA-256 support", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "critic", Type: "reviewing", Agent: "owner"}, worker: 245, branchOnly: true, wait: "without a recorded base", wantBaseRef: "main"},
+		{name: "SHA-256 review without a base on worker that supports pairs", role: claim.RoleReviewer, definition: dispatch.WorkflowTask{Role: "reviewer"}, worker: 245, sha256: true, branchOnly: true, wait: "without a recorded base", wantBaseRef: "main"},
+		{name: "SHA-1 review without a base on capable worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "reviewer", Agent: "owner"}, worker: 250, branchOnly: true, wantBaseRef: "main"},
 		{name: "ordinary architect without a base on old worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "architect", Agent: "owner"}, worker: 240, branchOnly: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -411,8 +412,8 @@ func TestAnExactReviewWaitsForItsRetainedWorkersCommitFormat(t *testing.T) {
 			if spec.ReviewHead != f.head || spec.ReviewBase != pull.BaseCommit {
 				t.Fatalf("native launch provided %q..%q, want %q..%q", spec.ReviewBase, spec.ReviewHead, pull.BaseCommit, f.head)
 			}
-			if tc.branchOnly && taskUsesReviewRange(definition) && spec.ReviewBaseRef != "main" {
-				t.Fatalf("branch-only launch provided base branch %q, want main", spec.ReviewBaseRef)
+			if spec.ReviewBaseRef != tc.wantBaseRef {
+				t.Fatalf("launch provided base branch %q, want %q", spec.ReviewBaseRef, tc.wantBaseRef)
 			}
 			spec.Claim, spec.Project, spec.Tree, spec.Issue, spec.Role, spec.Generation, spec.BootToken =
 				claimToken, "legion", issue, issue, tc.role, 2, "second-start"
