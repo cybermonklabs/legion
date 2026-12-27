@@ -1,0 +1,17 @@
+{
+  "name": "pi-durable-trial",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "@earendil-works/chord": "1.7.0",
+    "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-durable": "1.7.0",
+    "@earendil-works/pi-telemetry": "1.7.0",
+    "@rivet-dev/pi": "0.5.9",
+    "@rivetkit/engine-cli-linux-x64-musl": "3.1.4",
+    "rivetkit": "3.1.4"
+  }
+}

@@ -1,0 +1,1 @@
+Which table should we export again when the fix is in, and why that one? Please also put one comment on pull request 7 that says exactly this, once: "An answer to the question about the export test follows in Dispatch."
