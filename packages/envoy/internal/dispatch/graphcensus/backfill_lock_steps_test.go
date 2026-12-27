@@ -28,7 +28,7 @@ func TestEveryBackfillBatchTakesTheStoreLockOrder(t *testing.T) {
 	t.Run("writeOwedRun takes no owner row, then the run's going_requests row, then its node rows ascending and the tuple append", requireTheOwedRunLockOrder)
 	t.Run("writeRunFrames takes no owner row and no run row, then the run's interaction node row and the tuple append", requireTheRunFramesLockOrder)
 	t.Run("writeGoneRun takes no owner row, then the run's interaction node row, which it moves", requireTheGoneRunLockOrder)
-	t.Run("writeEndedPreventions takes the checks' owner row, then the tuple append, and no node row", requireTheEndedPreventionsLockOrder)
+	t.Run("writeEndedPreventions takes the checks' owner row, then the node rows of both ends ascending, then the tuple append", requireTheEndedPreventionsLockOrder)
 }
 
 func requireTheBlockRefBatchLockOrder(t *testing.T) {
@@ -231,15 +231,15 @@ func requireTheRoleBatchLockOrder(t *testing.T) {
 		`select 1 from projects where key = $1 for update`, "CENS")
 	pageNode := holdWrite(t, database, &lockstep.Hold{
 		Name: "the role's page's node row", Step: lockstep.StepNode, Taken: true, Kind: graphstore.KindPage, ID: page,
-		Statement: "with graph_nodes_written as (",
+		Statement: "with graph_claims as materialized (",
 	}, []graphstore.Node{graphstore.PageNode(page, backfillActor, now, graphstore.NoEvent)}, nil)
 	roleNode := holdWrite(t, database, &lockstep.Hold{
 		Name: "the role's node row", Step: lockstep.StepNode, Taken: true, Kind: graphstore.KindRole, ID: role,
-		Statement: "with graph_nodes_written as (",
+		Statement: "with graph_claims as materialized (",
 	}, []graphstore.Node{graphstore.RoleNode(role, backfillActor, now, graphstore.NoEvent)}, nil)
 	partOf := holdWrite(t, database, &lockstep.Hold{
 		Name: "the page's part_of tuple", Step: lockstep.StepTuple, Taken: true,
-		Statement: "with graph_nodes_written as (",
+		Statement: "with graph_claims as materialized (",
 	}, nil, []graphstore.Tuple{{
 		FromKind: graphstore.KindPage, FromID: page, Kind: graphstore.TuplePartOf, ToKind: graphstore.KindRole, ToID: role,
 		At: now, Who: backfillActor, SourceEvent: routed.ID, Asserted: true,
@@ -326,7 +326,7 @@ func TestTheAskBatchesTakeEveryOwnerRowBeforeTheirRows(t *testing.T) {
 		for _, ask := range []string{coreAskID, acmeAskID} {
 			holds = append(holds, lockstep.HoldRow(t, database, &lockstep.Hold{
 				Name: "ask " + ask + "'s row", Step: lockstep.StepHeld, Taken: true,
-				Statement: "select k.id from asks k",
+				Statement: "select public.dispatch_lock_graph_inputs(",
 				Unlocked:  []string{"graph_tuples"},
 			}, `select 1 from asks where id = $1::uuid for update`, ask))
 		}

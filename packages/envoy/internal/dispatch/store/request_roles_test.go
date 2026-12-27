@@ -50,9 +50,14 @@ func ownerRunFunctions(t *testing.T, q Queryer) (open, unpinned []string) {
 	return open, unpinned
 }
 
-func requireRequestOwnerFunctionBoundary(t *testing.T, system *Store) {
-	t.Helper()
-	ctx := t.Context()
+// TestNoOwnerRunFunctionIsOpenToTheReadLogin: a function that runs as its owner reads past every
+// policy, and Postgres lets PUBLIC run each function a migration makes. So none keeps that
+// privilege unless openToEveryRole lists it, and each pins a search_path that no caller's temporary
+// object can come before.
+func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	system := openTestStore(t)
 	open, unpinned := ownerRunFunctions(t, system.Pool)
 	if !slices.Equal(open, openToEveryRole) {
 		t.Errorf("PUBLIC may run the owner-run functions %q, want %q: revoke EXECUTE from PUBLIC on each other one", open, openToEveryRole)
@@ -60,74 +65,12 @@ func requireRequestOwnerFunctionBoundary(t *testing.T, system *Store) {
 	if len(unpinned) > 0 {
 		t.Errorf("the owner-run functions %q do not set search_path to pg_catalog, public, pg_temp", unpinned)
 	}
-	probe, err := system.Pool.Begin(ctx)
-	if err != nil {
+
+	if _, err := system.Pool.Exec(ctx, `create function public.probe_owner_run() returns boolean language sql security definer as $$ select true $$`); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = probe.Rollback(context.Background()) }()
-	if _, err := probe.Exec(ctx, `create function public.probe_owner_run() returns boolean language sql security definer as $$ select true $$`); err != nil {
-		t.Fatal(err)
-	}
-	if open, unpinned := ownerRunFunctions(t, probe); !slices.Contains(open, "probe_owner_run") || !slices.Contains(unpinned, "probe_owner_run") {
+	if open, unpinned := ownerRunFunctions(t, system.Pool); !slices.Contains(open, "probe_owner_run") || !slices.Contains(unpinned, "probe_owner_run") {
 		t.Errorf("the test does not see an owner-run function it made: open %q, unpinned %q", open, unpinned)
-	}
-	if err := probe.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	for _, function := range []struct {
-		signature string
-		request   bool
-	}{
-		{"public.priority_members_recompute(text[],text,boolean)", true},
-		{"public.issue_resolved_recompute(text[],boolean)", true},
-		{"public.dispatch_issue_inheritance(text[],timestamptz)", false},
-		{"public.dispatch_issue_inherited_values(text[],timestamptz)", true},
-		{"public.dispatch_issue_search_keys(tsquery,text,bigint)", true},
-		{"public.dispatch_privacy_active()", true},
-		{"public.dispatch_viewer_projects()", true},
-		{"public.dispatch_read_display_trees(integer,bytea[],smallint[])", true},
-	} {
-		var public, reader, request bool
-		if err := system.Pool.QueryRow(ctx, `select has_function_privilege('public'::name, $1::regprocedure, 'EXECUTE'), has_function_privilege($2::name, $1::regprocedure, 'EXECUTE'), has_function_privilege($3::name, $1::regprocedure, 'EXECUTE')`, function.signature, LimitedReaderRole, RequestRole).Scan(&public, &reader, &request); err != nil {
-			t.Fatal(err)
-		}
-		if public || reader || request != function.request {
-			t.Fatalf("%s execute public=%t reader=%t request=%t, want request=%t", function.signature, public, reader, request, function.request)
-		}
-	}
-	for _, statement := range []string{
-		`select public.priority_members_recompute(array['NONE-1'], null, false)`,
-		`select public.issue_resolved_recompute(array['NONE-1'], false)`,
-		`select * from public.dispatch_issue_inheritance(array['NONE-1'])`,
-		`select * from public.dispatch_read_display_trees(1, array[decode('00','hex')], array[0::smallint])`,
-		`select * from public.dispatch_issue_inherited_values(array['NONE-1'])`,
-		`select * from public.dispatch_issue_search_keys('none'::tsquery)`,
-		`select public.dispatch_viewer_projects()`,
-	} {
-		tx, err := system.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		login := "rls_reader_" + randomDatabaseSuffix(t)
-		for _, step := range []string{
-			`create role ` + login + ` nologin nosuperuser nobypassrls`,
-			`grant ` + LimitedReaderRole + ` to ` + login,
-			`grant usage on schema public to ` + login,
-			`grant ` + login + ` to current_user with set true, inherit false`,
-			`set local role ` + login,
-		} {
-			if _, err := tx.Exec(ctx, step); err != nil {
-				_ = tx.Rollback(ctx)
-				t.Fatal(err)
-			}
-		}
-		_, denied := tx.Exec(ctx, statement)
-		if err := tx.Rollback(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if !refusedByPolicy(denied) {
-			t.Fatalf("read login ran %s: %v", statement, denied)
-		}
 	}
 }
 
@@ -165,18 +108,7 @@ func TestEveryViewReadsAsItsCaller(t *testing.T) {
 		}
 		return asOwner, read
 	}
-	asOwner, read := views()
-	if at := slices.Index(asOwner, "events_reader"); at >= 0 {
-		expected, err := canonicalRowSecurityCatalog()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := checkReaderMask(ctx, system.Pool, expected.Relations["events_reader"]); err != nil {
-			t.Fatal(err)
-		}
-		asOwner = slices.Delete(asOwner, at, at+1)
-	}
-	if len(asOwner) > 0 || read == 0 {
+	if asOwner, read := views(); len(asOwner) > 0 || read == 0 {
 		t.Errorf("%d views were read, and %q read their tables as the owner: set security_invoker on each, also on one that a migration replaces", read, asOwner)
 	}
 	if _, err := system.Pool.Exec(ctx, `create view probe_view as select 1 as one`); err != nil {

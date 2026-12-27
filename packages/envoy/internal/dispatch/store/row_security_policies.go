@@ -109,6 +109,8 @@ func rowSecurityPoliciesSQL(relation pgx.Identifier, policies []RowSecurityPolic
 	return sql.String(), nil
 }
 
+const pgMaxIdentifierBytes = 63
+
 func rowSecurityPolicyIdentifierValid(name string) bool {
 	return name != "" && len(name) <= pgMaxIdentifierBytes && utf8.ValidString(name) && !strings.ContainsRune(name, 0)
 }

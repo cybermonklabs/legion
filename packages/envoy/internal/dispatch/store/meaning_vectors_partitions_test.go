@@ -165,11 +165,8 @@ func TestTheReadLoginsRulesReachEachMeaningVectorPartition(t *testing.T) {
 		if to_regrole('dispatch_reader') is null then create role dispatch_reader nologin nobypassrls; end if;
 		if to_regrole('dispatch_dump_reader') is null then create role dispatch_dump_reader nologin nobypassrls; end if;
 	exception when duplicate_object or unique_violation then null; end $roles$`)
-	rules, err := readLoginSQL(RowSecurityClasses, []string{"meaning_vectors"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	changeRow(t, db, rules)
+	changeRow(t, db, `create policy later_reader on public.meaning_vectors as restrictive for select to dispatch_row_limited
+		using (exists (select from public.projects p where p.key = project_key and p.visibility = 'public'))`)
 	changeRow(t, db, `grant select on public.meaning_vectors to dispatch_dump_reader`)
 	changeRow(t, db, `alter default privileges in schema public grant select on tables to dispatch_reader`)
 	changeRow(t, db, `insert into projects (key, name, default_assignee, visibility) values

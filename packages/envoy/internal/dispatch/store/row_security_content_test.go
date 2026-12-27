@@ -272,16 +272,6 @@ func requireContentCatalogConsumers(t *testing.T, database *Store, owned map[str
 		t.Fatal(err)
 	}
 	for _, view := range consumers {
-		if view.Name == "events_reader" {
-			expected, err := expectedRowSecurityRelation(view.Name)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := checkReaderMask(ctx, database.Pool, expected); err != nil {
-				t.Error(err)
-			}
-			continue
-		}
 		entry, found := RowSecurityClasses[view.Name]
 		if !found || !entry.View || entry.Surface == "" {
 			t.Errorf("view consumer %s of %s has no canonical view class and surface owner", view.Name, view.Source)

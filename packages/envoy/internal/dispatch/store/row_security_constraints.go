@@ -80,6 +80,34 @@ func (l RowSecurityList) keyConstraints() ([]keyConstraint, error) {
 	return constraints, nil
 }
 
+// constraintsSQL adds each constraint without a read of the stored rows. It takes the tables in the order in which one
+// write takes them (LockOrder), so it waits for a writer and does not deadlock with one.
+func (l RowSecurityList) constraintsSQL() (string, error) {
+	constraints, err := l.keyConstraints()
+	if err != nil {
+		return "", err
+	}
+	slices.SortStableFunc(constraints, func(a, b keyConstraint) int { return cmp.Compare(l[a.Table].place(), l[b.Table].place()) })
+	var sql strings.Builder
+	for _, constraint := range constraints {
+		sql.WriteString(constraint.addSQL() + "\n")
+	}
+	return sql.String(), nil
+}
+
+// validationsSQL reads the stored rows of each table once for each of its constraints. Writers go on beside it.
+func (l RowSecurityList) validationsSQL() (string, error) {
+	constraints, err := l.keyConstraints()
+	if err != nil {
+		return "", err
+	}
+	var sql strings.Builder
+	for _, constraint := range constraints {
+		sql.WriteString(constraint.validateSQL() + "\n")
+	}
+	return sql.String(), nil
+}
+
 func foreignKeyActionsSQL(key RowSecurityForeignKey) (string, error) {
 	names := map[string]string{"a": "", "r": "restrict", "c": "cascade"}
 	var sql strings.Builder
@@ -96,14 +124,6 @@ func foreignKeyActionsSQL(key RowSecurityForeignKey) (string, error) {
 		sql.WriteString(" deferrable initially " + map[bool]string{true: "deferred", false: "immediate"}[key.InitiallyDeferred])
 	}
 	return sql.String(), nil
-}
-
-func quotedColumns(columns []string) string {
-	quoted := make([]string, len(columns))
-	for i, column := range columns {
-		quoted[i] = pgx.Identifier{column}.Sanitize()
-	}
-	return strings.Join(quoted, ", ")
 }
 
 // CheckRowSecurityKeys refuses with ErrKeysNotHeld until the database holds the keys of every stored row: each table that

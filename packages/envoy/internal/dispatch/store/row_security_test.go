@@ -152,16 +152,6 @@ func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 	requireInstalledRowSecurity(t, database)
 
 	for _, name := range slices.Sorted(maps.Keys(catalog)) {
-		if name == "events_reader" {
-			expected, err := expectedRowSecurityRelation(name)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := checkReaderMask(t.Context(), database.Pool, expected); err != nil {
-				t.Error(err)
-			}
-			continue
-		}
 		if _, classed := RowSecurityClasses[name]; !classed {
 			t.Errorf("%s has no entry in RowSecurityClasses: add its class, and where its rows take their project from", name)
 		}

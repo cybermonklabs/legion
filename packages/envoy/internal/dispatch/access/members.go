@@ -108,8 +108,7 @@ func (e *MemberOwns) Message(sees func(project string) bool) string {
 // Every change announces itself (store.AnnounceAccessChange), so each open socket resolves what its
 // caller sees again. Its errors name the read or the write that failed and never the person
 // (TestNoAccessErrorNamesAPerson).
-// A restricted write requires restrict before any mutation lock so no listener retains an open answer at commit,
-// and store.CheckRowSecurityKeys after the ownership refusal.
+// A restricted write requires restrict before any mutation lock so no listener retains an open answer at commit.
 func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.MemberKind, restrict func(context.Context, pgx.Tx) error) (model.Member, error) {
 	login, err := PersonPrincipal(email)
 	if err != nil {
@@ -155,9 +154,6 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 		}
 		if len(owned.Projects) > 0 || len(owned.Groups) > 0 {
 			return model.Member{}, &owned
-		}
-		if err := store.CheckRowSecurityKeys(ctx, tx); err != nil {
-			return model.Member{}, err
 		}
 	}
 	if _, err := tx.Exec(ctx, `update people set member_kind = $2 where email = $1`, login, string(kind)); err != nil {

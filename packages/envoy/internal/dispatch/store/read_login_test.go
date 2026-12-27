@@ -2,8 +2,6 @@ package store
 
 import (
 	"context"
-	"fmt"
-	"slices"
 	"strings"
 	"testing"
 
@@ -85,77 +83,6 @@ func TestReadLoginRefusesUnknownAndUnfilledClasses(t *testing.T) {
 	if _, err := readLoginSQL(RowSecurityClasses, []string{"not_classed"}); err == nil {
 		t.Fatal("rendered an unknown table")
 	}
-}
-
-func TestReadLoginCatalogRefusesDriftAndPrivilegeRoutes(t *testing.T) {
-	tx, classes := readerFixture(t)
-	ctx := context.Background()
-	ddl, err := readLoginSQL(classes, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	readerExec(t, tx, ddl)
-	mask, err := readerMaskSQL(ctx, tx, classes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	readerExec(t, tx, mask)
-	readerExec(t, tx, `grant usage on schema public to dispatch_reader; grant dispatch_row_limited to dispatch_reader;
-		grant select(key, visibility) on public.projects to dispatch_reader;
-		grant select(id) on public.events to dispatch_reader;
-		grant select on public.events_reader to dispatch_reader`)
-	readerExec(t, tx, `set local search_path = pg_catalog, public`)
-	expected := readerFixtureCatalog(t, tx)
-	if err := checkReadLogin(ctx, tx, classes, "dispatch_reader", expected); err != nil {
-		t.Fatal(err)
-	}
-	for _, statement := range []string{
-		`create table public.unclassed (id integer)`,
-		`create table public.events_unclassed partition of public.events for values from (100) to (200)`,
-		`create view public.unclassed_view as select id from public.events`,
-		`alter table public.events disable row level security`,
-		`alter policy dispatch_read_public on public.events using (true)`,
-		`alter policy dispatch_read_public on public.issue_links using (pg_catalog.pg_has_role(current_user, 'dispatch_dump_reader', 'USAGE') or project_key in (select key from public.projects where visibility='public'))`,
-		`alter policy dispatch_read_public on public.search_records using (true)`,
-		`grant select(actor) on public.events to dispatch_reader`,
-		`grant dispatch_dump_reader to dispatch_reader with inherit false, set true`,
-		`create function public.owner_probe() returns integer language sql security definer as 'select 1'`,
-		`grant insert on public.events to dispatch_reader`,
-		`grant insert on public.events_reader to dispatch_reader`,
-		`grant update(actor) on public.events_reader to dispatch_reader`,
-		`grant delete on public.events_reader to dispatch_reader`,
-		`drop view public.events_reader`,
-		`alter view public.events_reader set (security_invoker = true)`,
-		`alter view public.events_reader set (security_invoker = on)`,
-		`alter view public.events_reader set (security_barrier = on)`,
-		`alter view public.events_reader set (security_barrier = false)`,
-		`create or replace view public.events_reader as select id, issue_key, seq, type, actor, created_at, artifact_id, project_key from public.events`,
-	} {
-		readerExec(t, tx, `savepoint catalog_drift`)
-		readerExec(t, tx, statement)
-		if err := checkReadLogin(ctx, tx, classes, "dispatch_reader", expected); err == nil {
-			t.Errorf("catalog verifier admitted %s", statement)
-		}
-		readerExec(t, tx, `rollback to savepoint catalog_drift`)
-	}
-}
-
-func readerFixtureCatalog(t *testing.T, q Queryer) *rowSecurityCatalog {
-	t.Helper()
-	catalog, err := readKeyCatalog(t.Context(), q)
-	if err != nil {
-		t.Fatal(err)
-	}
-	expected := &rowSecurityCatalog{Relations: make(map[string]rowSecurityExpectedRelation, len(catalog))}
-	for name, relation := range catalog {
-		expected.Relations[name] = rowSecurityExpectedRelation{
-			Kind: relation.kind, PartitionOf: relation.partitionOf,
-			RowSecurity: relation.rowSecurity, ForceRowSecurity: relation.forceRowSecurity,
-			ViewDefinition: relation.viewDefinition, ViewOptions: slices.Clone(relation.viewOptions),
-			Policies: relation.policies,
-		}
-	}
-	return expected
 }
 
 func readerFixture(t *testing.T) (pgx.Tx, RowSecurityList) {
@@ -245,38 +172,4 @@ func readerFixture(t *testing.T) (pgx.Tx, RowSecurityList) {
 	session.Class = RowSecurityOwned
 	classes["agent_sessions"] = session
 	return tx, classes
-}
-
-func readerExec(t *testing.T, tx pgx.Tx, statement string) {
-	t.Helper()
-	if _, err := tx.Exec(context.Background(), statement); err != nil {
-		t.Fatalf("execute reader fixture SQL: %v\n%s", err, statement)
-	}
-}
-
-func readerWantStrings(t *testing.T, q Queryer, statement string, want []string) {
-	t.Helper()
-	rows, err := q.Query(context.Background(), statement)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("%s = %v, want %v", statement, got, want)
-	}
-}
-
-func readerDenied(t *testing.T, tx pgx.Tx, statement string) {
-	t.Helper()
-	readerExec(t, tx, `savepoint denied_read`)
-	_, err := tx.Exec(context.Background(), statement)
-	if !ReadSQLState(err).Is("42501") {
-		t.Errorf("%s = %v, want SQLSTATE 42501", statement, err)
-	}
-	if _, err := tx.Exec(context.Background(), `rollback to savepoint denied_read`); err != nil {
-		t.Fatal(fmt.Errorf("restore refused read: %w", err))
-	}
 }

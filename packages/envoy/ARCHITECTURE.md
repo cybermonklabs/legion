@@ -171,8 +171,6 @@ The three share one module, which pins their dependency versions, and one image;
   A session's recorded person becomes a stored reader only when a server-owned history-completion row exists, the session began at or after its cutoff, and no earlier-use mark is set.
   The completion table is empty until the deployment's session-history transition enables it; existing thread and explicit-person readers remain independent of that gate.
   Before transcript visibility switches to `agent_sessions`, migrations copy the earlier recorded project restrictions into its cumulative targets and mark older sessions, and that mark survives retirement of the old session tables.
-  Two database triggers record in `session_reached_projects` each project a person loses when their grant is removed or the project changes owner, for every session tied to them, because an earlier build that still serves hides those sessions by that record and this build's code neither writes nor reads it.
-  They are dropped no later than that table, since a trigger left behind would make those changes fail.
   A live session target with no session row has no person party.
   A session key change updates at most 200 naming graph tuples in its transaction, or resets a server-only `session_tuple_marks` walk before touching its node.
   The walk uses the two tuple indexes and updates by `seq`, in committed steps under the key fill's lock and transaction bounds.
@@ -290,12 +288,10 @@ The three share one module, which pins their dependency versions, and one image;
   A delayed push never closes or replaces a newer notification.
   The worker silently re-shows the newer one when the tags match.
 
-- Switching a project private or a person restricted (`internal/dispatch/access`) requires `store.CheckRowSecurityKeys` to match the full public catalog—relations, runtime partitions, columns, validated checks, composite foreign keys, policies, masking views and completed fills—against the source-versioned PostgreSQL 18 catalog expectation, refusing any absent or partial state.
-  It also refuses while a mark is open for a row whose keys are still to be repaired.
-  A mark that no repair can verify stays open and keeps refusing, because it shows records that disagree, and its count is in the refusal.
-  So while a key fill is unfinished or a key constraint is not validated, no project is private and no member is limited.
+- While a key fill is unfinished or a key constraint is not validated, no project is private and no member is limited.
+  The two routes that could make one hold this by refusing always: `PUT /projects/{key}/access` with `PRIVATE_SWITCH_UNAVAILABLE`, `PUT /members/{email}` with `RESTRICTED_MEMBER_UNAVAILABLE`.
   The rest of the server relies on that: a full member may read a row that has no keys yet, and no read, copy or save looks after a limited member who would miss it.
-  Runtime partition creation (`internal/dispatch/store`'s `EnsureTextTreePartition`) installs canonical application policies on each new `text_trees` leaf whenever the root has them, rejecting policy drift before attachment.
+  Each partition of `text_trees` that the server makes while it runs gets the policies that the table has at that time (`internal/dispatch/store`'s `protectPartition`).
   `EnsureMeaningVectorPartitions` gives each partition of `meaning_vectors` the policies that the table has at that time, and repairs the partitions that stand on every pass, because an earlier release can make one without them while a rollout runs.
   The read login holds no right on a partition of either table, because a partition made before a policy change keeps the old policies until that pass.
   Every login can read the names, bounds and constraints of all tables, so a project that is private, or whose privacy preparation stands, has no partition: its vectors stand in the default partition.
