@@ -9,8 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 )
 
@@ -149,5 +153,106 @@ func TestABatchCountsValidityAsIntrospectDoesAtTheSameMoment(t *testing.T) {
 		if count(got) != row.validFor {
 			t.Errorf("%s: the batch answers valid_for %s, want %s", row.name, count(got), row.validFor)
 		}
+	}
+}
+
+func TestExchangeAccessExpiryAndBatchValidationUseTheSelectedClock(t *testing.T) {
+	t.Parallel()
+	selected := clocktest.New(time.Now().UTC().Truncate(time.Second).Add(2 * time.Hour))
+	f := newExchangeFixture(t, func(c *oauth.Config) {
+		c.AccessLifetime = 20 * time.Second
+		c.AccessTokenNow, c.IntrospectionNow = selected.Now, selected.Now
+		c.Exchange.Clock = clocktest.WithNow(clock.Real(), selected.Now)
+	})
+	f.registers(t, account, "selected-clock-pod", "selected-clock-session")
+	status, body := f.exchange(t, exchangeForm(f.podToken(t, "selected-clock-pod", nil), oauthwire.SubjectTokenTypeKubernetes, "selected-clock-session"), newKey(t))
+	token := accessTokenOf(t, status, body)
+	expiry := selected.Now().Add(20 * time.Second)
+	f.requireAccessExpiry(t, token, body, expiry, 20)
+	random, signature, found := strings.Cut(token, ".")
+	if !found || strings.Contains(signature, ".") {
+		t.Fatal("the provider did not issue an unprefixed two-part access token")
+	}
+	tokens := []string{token, random + ".AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", random, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA." + signature, token}
+	for _, row := range []struct {
+		name     string
+		at       time.Time
+		active   bool
+		validFor int64
+	}{
+		{"remaining validity", expiry.Add(-8 * time.Second), true, 7},
+		{"strictly before", expiry.Add(-time.Nanosecond), true, 0},
+		{"equal", expiry, true, 0},
+		{"strictly after", expiry.Add(time.Nanosecond), false, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			selected.Set(row.at)
+			batch, err := f.provider.IntrospectBatch(t.Context(), tokens, batchReader)
+			if err != nil || len(batch) != len(tokens) {
+				t.Fatalf("IntrospectBatch = %d results, %v, want %d", len(batch), err, len(tokens))
+			}
+			for i, presented := range tokens {
+				single, err := f.provider.IntrospectAs(t.Context(), presented, batchReader)
+				if err != nil || batch[i].Err != nil || !reflect.DeepEqual(single, batch[i].Answer) {
+					t.Fatalf("position %d: scalar=%+v, %v; batch=%+v, %v", i, single, err, batch[i].Answer, batch[i].Err)
+				}
+				live := row.active && presented == token
+				if single.Active != live {
+					t.Fatalf("position %d active=%t, want %t at %s", i, single.Active, live, row.at)
+				}
+				if live && (single.ExpiresAt != expiry.Unix() || single.ValidFor == nil || *single.ValidFor != row.validFor) {
+					t.Fatalf("position %d = %+v, want exp %d and valid_for %d", i, single, expiry.Unix(), row.validFor)
+				}
+				if !live && !reflect.DeepEqual(single, oauthwire.Introspection{}) {
+					t.Fatalf("position %d inactive answer = %+v, want empty", i, single)
+				}
+			}
+		})
+	}
+}
+
+func TestTheBrokerRigUsesItsAccessClockForIssuedAndIntrospectedExpiry(t *testing.T) {
+	t.Parallel()
+	selected := clocktest.New(time.Now().UTC().Truncate(time.Second).Add(2 * time.Hour))
+	rig := ciphertest.NewRig(t, ciphertest.WithAccessLifetime(20*time.Second), ciphertest.WithAccessClock(selected))
+	form := exchangeForm(rig.MintSubjectToken(t, ciphertest.ExchangeAccount, "access-clock-pod"), oauthwire.SubjectTokenTypeKubernetes, ciphertest.ExchangeSession)
+	result := postToken(rig.URL+"/v1/oauth/token", form, dpopProof(t, newKey(t), rig.URL+"/v1/oauth/token"))
+	if result.err != nil {
+		t.Fatal(result.err)
+	}
+	body := result.body
+	token := accessTokenOf(t, result.status, body)
+	want := selected.Now().Add(20 * time.Second)
+	if body["expires_in"] != float64(20) {
+		t.Fatalf("expires_in = %v, want 20", body["expires_in"])
+	}
+	answer := rig.Introspect(t, token)
+	if !answer.Active || answer.ExpiresAt != want.Unix() || answer.ValidFor == nil || *answer.ValidFor != 8 {
+		t.Fatalf("introspection = %+v, want active with exp %d and valid_for 8", answer, want.Unix())
+	}
+	selected.Advance(12 * time.Second)
+	answer = rig.Introspect(t, token)
+	if !answer.Active || answer.ExpiresAt != want.Unix() || answer.ValidFor == nil || *answer.ValidFor != 7 {
+		t.Fatalf("introspection after twelve selected seconds = %+v, want active with exp %d and valid_for 7", answer, want.Unix())
+	}
+	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
+		ciphertest.ExchangeProject: {Visibility: "private", Owner: ciphertest.ExchangePerson},
+	}, map[string]string{ciphertest.ExchangePerson: projectaccess.MemberFull})
+	deadline := selected.Now().Add(5 * time.Second)
+	dispatch.SetNotHeldUntil(ciphertest.ExchangePerson, deadline)
+	heldRig := ciphertest.NewRig(t, ciphertest.WithAccessLifetime(20*time.Second),
+		ciphertest.WithDispatchAccess(dispatch.URL, dispatch.Account, nil), ciphertest.WithAccessClock(selected))
+	heldForm := exchangeForm(heldRig.MintSubjectToken(t, ciphertest.ExchangeAccount, "access-clock-held-pod"), oauthwire.SubjectTokenTypeKubernetes, ciphertest.ExchangeSession)
+	heldResult := postToken(heldRig.URL+"/v1/oauth/token", heldForm, dpopProof(t, newKey(t), heldRig.URL+"/v1/oauth/token"))
+	if heldResult.err != nil {
+		t.Fatal(heldResult.err)
+	}
+	heldToken := accessTokenOf(t, heldResult.status, heldResult.body)
+	if answer := heldRig.Introspect(t, heldToken); !answer.Active || answer.ValidFor == nil || *answer.ValidFor != 5 {
+		t.Fatalf("held-rig introspection before deadline = %+v, want active with valid_for 5", answer)
+	}
+	selected.Set(deadline)
+	if answer := heldRig.Introspect(t, heldToken); !answer.Active || answer.Held || answer.NotHeldUntil != oauthwire.NotHeldUntilPassed || answer.ValidFor == nil || *answer.ValidFor != 0 {
+		t.Fatalf("held-rig introspection at deadline = %+v, want active with not_held_until %d and valid_for 0", answer, oauthwire.NotHeldUntilPassed)
 	}
 }

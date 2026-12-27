@@ -97,12 +97,14 @@ go_library(
         "registration_path.go",
         "registration_refusals.go",
         "relay_ci_copy.go",
+        "relay_lifecycle.go",
         "relay_log.go",
         "relay_moves.go",
         "relay_receipt.go",
         "relay_socket.go",
         "relay_socket_caller.go",
         "relay_socket_notice.go",
+        "relay_socket_observation.go",
         "relay_socket_queue.go",
         "relay_too_large.go",
         "repository_warning_cache.go",
@@ -459,6 +461,43 @@ _OBSERVATION_DEFS = {
     ],
 }
 
+_RELAY_FIXTURE_DEFS = [
+    ("main.brokerTokenGiveUpBuild", "none"),
+    ("main.relaySocketCheckWaitBuild", "none"),
+    ("main.relaySocketPongFloorBuild", "2h0m0s"),
+    ("main.relaySocketCloseGraceBuild", "2h0m0s"),
+    ("main.relaySocketFlushWaitBuild", "2h0m0s"),
+    ("main.relayReceiptWaitBuild", "2h0m0s"),
+    ("main.relaySocketWriteWaitBuild", "2h0m0s"),
+    ("main.storeRequestWaitBuild", "2h0m0s"),
+    ("main.sendRequestBudgetBuild", "2h0m0s"),
+    ("main.sessionAckWaitBuild", "2h0m0s"),
+]
+
+_LISTENER_DEFS["relay_fixture"] = _PROMPT_DEFS + _RELAY_FIXTURE_DEFS
+
+_OBSERVATION_DEFS["observation_relay_check"] = [
+    ("main.relaySocketCheckBuild", "1s"),
+    ("main.relayLifecycleBuild", "controlled"),
+] + _RELAY_FIXTURE_DEFS
+
+# keep
+go_binary(
+    name = "listener_test_relay_fixture",
+    embed = [":listener_lib"],
+    race = "off",
+    x_defs = dict(_LISTENER_DEFS["relay_fixture"]),
+)
+
+# keep
+go_binary(
+    name = "listener_test_observation_relay_check",
+    embed = [":listener_lib"],
+    gotags = ["envoy_observation_test"],
+    race = "off",
+    x_defs = dict(_OBSERVATION_DEFS["observation_relay_check"]),
+)
+
 # keep
 go_binary(
     name = "listener_test_observation",
@@ -548,9 +587,11 @@ _LISTENER_TEST_DATA = glob(
     ":listener_test_observation_fast_health",
     ":listener_test_observation_paced_moves",
     ":listener_test_observation_paced_pulls",
+    ":listener_test_observation_relay_check",
     ":listener_test_observation_role_keep",
     ":listener_test_plain",
     ":listener_test_prompt",
+    ":listener_test_relay_fixture",
     ":listener_test_short_budget",
     ":listener_test_short_grant",
     ":listener_test_silent_cut",
@@ -852,6 +893,7 @@ go_test(
         "registration_refusals_test.go",
         "relay_detach_wait_test.go",
         "relay_frame_header_test.go",
+        "relay_lifecycle_test.go",
         "relay_log_live_test.go",
         "relay_log_test.go",
         "relay_log_volume_gate_test.go",
@@ -865,8 +907,12 @@ go_test(
         "relay_socket_caller_test.go",
         "relay_socket_fixture_test.go",
         "relay_socket_fragments_test.go",
+        "relay_socket_live_control_test.go",
+        "relay_socket_live_driver_fixture_test.go",
+        "relay_socket_live_driver_test.go",
         "relay_socket_live_test.go",
         "relay_socket_notice_test.go",
+        "relay_socket_observation_test.go",
         "relay_socket_reconnect_test.go",
         "relay_socket_test.go",
         "relay_too_large_fixture_test.go",
@@ -1154,6 +1200,7 @@ go_test(
         "//packages/envoy/internal/mergestate",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/metrics/metricstest",
+        "//packages/envoy/internal/oauthrefusal",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/ratelimit",
@@ -1197,15 +1244,37 @@ _NATSLIVE_BINARIES = json.encode({
             "path": "$(rlocationpath :listener_test_%s)" % name,
         }
         for name, defs in _NATSLIVE_DEFS.items()
+    ] + [
+        {
+            "flags": [
+                "-tags",
+                "envoy_observation_test",
+                "-ldflags",
+                " ".join(["-X %s=%s" % (key, value) for key, value in _OBSERVATION_DEFS["observation_relay_check"]]),
+            ],
+            "path": "$(rlocationpath :listener_test_observation_relay_check)",
+        },
     ],
 })
+
+# keep
+go_tagged_test(
+    name = "listener_observation_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    deadline = 60,
+    services = [],
+    tag = "envoy_observation_test",
+    tags = [],
+)
 
 # keep
 go_tagged_test(
     name = "listener_natslive_test",
     of = "listener_test",
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_natslive_test.tsv",
-    data = [":listener_test_" + name for name in _NATSLIVE_DEFS],
+    data = [":listener_test_" + name for name in _NATSLIVE_DEFS] + [":listener_test_observation_relay_check"],
     deadline = 120,
     env = {"ENVOY_TEST_BINARIES": _NATSLIVE_BINARIES},
     services = ["postgres"],
