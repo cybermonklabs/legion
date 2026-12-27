@@ -71,6 +71,59 @@ func TestCodexTmuxBootRefusesMissingExecutableAndBundle(t *testing.T) {
 	}
 }
 
+func codexTmuxBoot(t *testing.T) (config.Config, func(string) (string, bool), func(string) string) {
+	t.Helper()
+	dir := t.TempDir()
+	plugin, role := filepath.Join(dir, "codex-envoy"), filepath.Join(dir, "claude-envoy")
+	tokenFile := filepath.Join(dir, "gateway-token")
+	cfg := config.Config{
+		StateDir: dir,
+		Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{PaneEnv: map[string]string{
+			"LEGION_CODEX_BASE_URL": "https://models.example/v1", "LEGION_CODEX_MODEL": "codex-example",
+			"LEGION_CODEX_TOKEN_FILE": tokenFile,
+		}}},
+	}
+	files := []string{filepath.Join(plugin, ".codex-plugin", "plugin.json"), filepath.Join(plugin, "hooks", "hooks.json"),
+		filepath.Join(plugin, "dist", "envoy-channel.js"), filepath.Join(role, "legion", "codex-role-server.js"), tokenFile}
+	for _, file := range append(files, filepath.Join(dir, "codex")) {
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte("fixture"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := map[string]string{
+		"PATH": dir, "LEGION_BUN_PATH": "/bin/true",
+		"LEGION_CODEX_PLUGIN_DIR": plugin, "LEGION_CLAUDE_PLUGIN_DIR": role,
+	}
+	return cfg, func(name string) (string, bool) { value, ok := env[name]; return value, ok }, func(name string) string { return env[name] }
+}
+
+func TestTheCodexLaunchIsResolvedForEveryRoleOnCodex(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		backends map[claim.Role]runtime.Backend
+		launch   config.ControllerLaunch
+	}{
+		{"a role an issue's plan defines", map[claim.Role]runtime.Backend{"prober": runtime.BackendCodex}, ""},
+		{"the controller", map[claim.Role]runtime.Backend{claim.RoleController: runtime.BackendCodex}, config.ControllerLaunchDaemon},
+		{"the architect", map[claim.Role]runtime.Backend{claim.RoleArchitect: runtime.BackendCodex}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, lookup, getenv := codexTmuxBoot(t)
+			cfg.WorkerBackends, cfg.ControllerLaunch = tc.backends, tc.launch
+			if got := codexGatewayTokenFile(cfg); got != cfg.Runtime.Tmux.PaneEnv["LEGION_CODEX_TOKEN_FILE"] {
+				t.Errorf("codexGatewayTokenFile = %q, want the pane environment's gateway token file", got)
+			}
+			launchers, err := resolveLaunchers(cfg, lookup, getenv, false)
+			if err != nil || launchers[runtime.BackendCodex].launcher == nil {
+				t.Fatalf("resolveLaunchers with %v on codex: %v", tc.backends, err)
+			}
+		})
+	}
+}
+
 type paneDataScopeProbe struct{ runtime.Runtime }
 
 func (paneDataScopeProbe) PaneDataDirs(token claim.Token, backend runtime.Backend) []string {

@@ -106,8 +106,8 @@ func TestATokenThatFitsTheRoleGrammarIsNeverPrinted(t *testing.T) {
 			holdsNoPiece(t, err, digitToken)
 		})
 	}
-	want := `worker_backends names "ghost", which is not an issue role (architect, planner, implementer, tester, reviewer, merger)`
-	if _, err := Load(writeConfigFile(t, minimalFile+"worker_backends: {ghost: omp}\n"), noEnv); err == nil || err.Error() != want {
+	want := `worker_backends names "sub-owner", which Legion keeps for itself: name the controller or a role an issue's plan runs`
+	if _, err := Load(writeConfigFile(t, minimalFile+"worker_backends: {sub-owner: omp}\n"), noEnv); err == nil || err.Error() != want {
 		t.Fatalf("Load of a role of the grammar = %v, want it named as written: %q", err, want)
 	}
 }

@@ -105,7 +105,7 @@ func TestProjectExperimentsTakeTheRolesTheirArmsReach(t *testing.T) {
 }
 
 func TestProjectExperimentsAskOhMyPiOnlyOfTheRolesTheyReach(t *testing.T) {
-	const extra = "worker_backends: {reviewer: claude}\n"
+	const extra = claudeKeyLine + "worker_backends: {reviewer: claude}\n"
 	reach := func(roles string) string {
 		return "{alpha: {mode: random, roles: " + roles + ", variants: [{name: only, config_files: [/etc/a.yml]}, {name: other}]}}"
 	}

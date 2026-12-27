@@ -18,8 +18,6 @@ const (
 
 type BackendInfo struct {
 	Name       string
-	Roles      []claim.Role
-	Why        string
 	Runtimes   []string
 	PromptPart string
 }
@@ -27,17 +25,12 @@ type BackendInfo struct {
 var Backends = map[Backend]BackendInfo{
 	BackendOmp: {Name: "OMP", Runtimes: []string{"tmux", "kubernetes"}},
 	BackendClaude: {
-		Name:  "Claude Code",
-		Roles: []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger},
-		Why: "the architect's loop and the controller's are proven only on Oh My Pi; " +
-			"Legion's live proofs cover the phase workers' loops on Claude Code",
+		Name:       "Claude Code",
 		Runtimes:   []string{"tmux", "kubernetes"},
 		PromptPart: "claude-mechanics.md",
 	},
 	BackendCodex: {
 		Name:       "Codex",
-		Roles:      []claim.Role{claim.RoleImplementer},
-		Why:        "native Codex is enabled for the built-in implementation phase",
 		Runtimes:   []string{"tmux", "kubernetes"},
 		PromptPart: "codex-mechanics.md",
 	},
@@ -71,14 +64,6 @@ func LookupBackend(backend Backend) (BackendInfo, error) {
 		return BackendInfo{}, fmt.Errorf("backend %q is not one of %s", backend, strings.Join(BackendNames(), ", "))
 	}
 	return info, nil
-}
-
-func (b BackendInfo) Runs(role claim.Role) bool {
-	return b.Roles == nil || slices.Contains(b.Roles, role)
-}
-
-func (b BackendInfo) RunsWhat() string {
-	return JoinRoles(b.Roles)
 }
 
 func (b BackendInfo) LaunchedBy(runtime string) bool {

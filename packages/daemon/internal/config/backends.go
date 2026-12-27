@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,13 +21,34 @@ func (c Config) BackendFor(role claim.Role) runtime.Backend {
 	return runtime.BackendOmp
 }
 
-func (c Config) Backends() []runtime.Backend {
-	roles := slices.Clone(claim.Roles)
-	if c.ControllerLaunch == ControllerLaunchDaemon {
-		roles = append(roles, claim.RoleController)
+// ConfiguredRoles names Legion's own roles and every other role worker_backends names.
+func (c Config) ConfiguredRoles() []claim.Role {
+	roles := append(slices.Clone(claim.Roles), claim.RoleController)
+	for _, role := range slices.Sorted(maps.Keys(c.WorkerBackends)) {
+		if !slices.Contains(roles, role) {
+			roles = append(roles, role)
+		}
 	}
+	return roles
+}
+
+// RolesOn names the roles the deployment runs on the backend.
+func (c Config) RolesOn(backend runtime.Backend) []claim.Role {
+	var on []claim.Role
+	for _, role := range c.ConfiguredRoles() {
+		if c.BackendFor(role) == backend {
+			on = append(on, role)
+		}
+	}
+	return on
+}
+
+func (c Config) Backends() []runtime.Backend {
 	var backends []runtime.Backend
-	for _, role := range roles {
+	for _, role := range c.ConfiguredRoles() {
+		if role == claim.RoleController && c.ControllerLaunch != ControllerLaunchDaemon {
+			continue
+		}
 		if backend := c.BackendFor(role); !slices.Contains(backends, backend) {
 			backends = append(backends, backend)
 		}
@@ -35,9 +57,11 @@ func (c Config) Backends() []runtime.Backend {
 }
 
 func (c Config) CheckCodex() error {
-	if c.BackendFor(claim.RoleImplementer) != runtime.BackendCodex {
+	roles := c.RolesOn(runtime.BackendCodex)
+	if len(roles) == 0 {
 		return nil
 	}
+	where := workerBackendKeys(roles)
 	var env map[string]string
 	switch {
 	case c.Runtime.Kubernetes != nil:
@@ -45,29 +69,37 @@ func (c Config) CheckCodex() error {
 		env = block.Pod.Env
 		sandbox := block.Sandbox
 		if !sandbox.AnyMicroVM() || sandbox.MicroVM == nil || !sandbox.MicroVM.KeepVolume {
-			return fmt.Errorf("worker_backends.implementer: Kubernetes Codex needs a microVM with runtime.kubernetes.sandbox.microvm.keep_volume: true")
+			return fmt.Errorf("%s: Kubernetes Codex needs a microVM with runtime.kubernetes.sandbox.microvm.keep_volume: true", where)
 		}
 		if err := c.CheckKubernetesCodexIdentity(); err != nil {
-			return fmt.Errorf("worker_backends.implementer: %w", err)
+			return fmt.Errorf("%s: %w", where, err)
 		}
 		if !codexGatewayProjection(block.Pod) {
-			return fmt.Errorf("worker_backends.implementer: Kubernetes Codex needs a rotating service account token projected at %s", runtime.CodexPodTokenFile)
+			return fmt.Errorf("%s: Kubernetes Codex needs a rotating service account token projected at %s", where, runtime.CodexPodTokenFile)
 		}
 	case c.Runtime.Tmux != nil:
 		env = c.Runtime.Tmux.PaneEnv
 		if path := env[runtime.CodexTokenFileVariable]; !filepath.IsAbs(path) || path != filepath.Clean(path) {
-			return fmt.Errorf("worker_backends.implementer: runtime.tmux.pane_env.%s must name the gateway token file by a clean absolute path", runtime.CodexTokenFileVariable)
+			return fmt.Errorf("%s: runtime.tmux.pane_env.%s must name the gateway token file by a clean absolute path", where, runtime.CodexTokenFileVariable)
 		}
 	}
 	for _, key := range c.ProviderKeys {
 		if runtime.ReplacedByCodex(key.Env) {
-			return fmt.Errorf("worker_backends.implementer: provider_keys.%s would replace the Codex launch's own session environment", key.Env)
+			return fmt.Errorf("%s: provider_keys.%s would replace the Codex launch's own session environment", where, key.Env)
 		}
 	}
 	if _, err := runtime.ResolveCodexModel(env[runtime.CodexURLVariable], env[runtime.CodexModelVariable]); err != nil {
-		return fmt.Errorf("worker_backends.implementer: %w", err)
+		return fmt.Errorf("%s: %w", where, err)
 	}
 	return nil
+}
+
+func workerBackendKeys(roles []claim.Role) string {
+	keys := make([]string, len(roles))
+	for i, role := range roles {
+		keys[i] = workerBackendsKey + "." + string(role)
+	}
+	return strings.Join(keys, ", ")
 }
 
 // CheckKubernetesCodexIdentity checks the broker settings required by a Codex role pod.
@@ -108,14 +140,14 @@ func readWorkerBackends(value *yaml.Node, key string) (map[claim.Role]runtime.Ba
 	}
 	names := strings.Join(runtime.BackendNames(), ", ")
 	if value.Kind != yaml.MappingNode {
-		return nil, fmt.Errorf("%s must be a mapping of an issue role to its backend (%s), e.g. {implementer: claude}", key, names)
+		return nil, fmt.Errorf("%s must be a mapping of a role to its backend (%s), e.g. {implementer: claude}", key, names)
 	}
 	backends := map[claim.Role]runtime.Backend{}
 	for i := 0; i+1 < len(value.Content); i += 2 {
 		roleNode, backendNode := value.Content[i], value.Content[i+1]
 		role := claim.Role(roleNode.Value)
 		if !nameShape(roleNode.Value) {
-			return nil, fmt.Errorf("%s: it must be an issue role (%s)", unknownKeyAt(roleNode, key), runtime.JoinRoles(claim.Roles))
+			return nil, fmt.Errorf("%s: %s", unknownKeyAt(roleNode, key), workerBackendRoleWords)
 		}
 		if _, seen := backends[role]; seen {
 			return nil, fmt.Errorf("%s names %s twice", key, role)
@@ -125,14 +157,11 @@ func readWorkerBackends(value *yaml.Node, key string) (map[claim.Role]runtime.Ba
 			return nil, fmt.Errorf("%s.%s must be one of %s", key, role, names)
 		}
 		backend := runtime.Backend(name)
-		info, ok := runtime.Backends[backend]
-		switch {
+		switch _, ok := runtime.Backends[backend]; {
 		case !ok && !keyShape(name):
 			return nil, shapelessWord(lineOf(key+"."+string(role), backendNode), "one of "+names)
 		case !ok:
 			return nil, fmt.Errorf("%s.%s must be one of %s (got %q)", key, role, names, name)
-		case claim.IsRole(role) && !info.Runs(role):
-			return nil, fmt.Errorf("%s.%s is %s (%s), which runs only %s: %s", key, role, backend, info.Name, info.RunsWhat(), info.Why)
 		}
 		backends[role] = backend
 	}

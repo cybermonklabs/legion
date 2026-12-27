@@ -3,27 +3,33 @@ package config
 import (
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 func TestTheCheckAcrossKeysSeesEveryKeyItJudges(t *testing.T) {
-	entries := []string{"ghost: omp", "sub-owner: omp", "controller: omp", "controller: claude", "sub-owner: claude", "foo_bar: claude"}
-	for _, name := range []string{"launcher", "legion-testpg", "panic", "runtime", "testpg", "workload-identity", "session-writer"} {
-		entries = append(entries, name+": claude")
-	}
-	for _, entry := range entries {
-		name, _, _ := strings.Cut(entry, ":")
-		want := `worker_backends names "` + name + `", which is not an issue role (architect, planner, implementer, tester, reviewer, merger)`
-		path := writeConfigFile(t, minimalFile+"worker_backends: {"+entry+"}\n")
-		for loader, load := range map[string]func(string, func(string) string) (Config, error){"Load": Load, "LoadForValidation": LoadForValidation} {
+	loaders := map[string]func(string, func(string) string) (Config, error){"Load": Load, "LoadForValidation": LoadForValidation}
+	for _, name := range append([]claim.Role{claim.RoleSubOwner}, claim.PodNames...) {
+		want := `worker_backends names "` + string(name) + `", which Legion keeps for itself: name the controller or a role an issue's plan runs`
+		path := writeConfigFile(t, minimalFile+"worker_backends: {"+string(name)+": claude}\n")
+		for loader, load := range loaders {
 			if _, err := load(path, noEnv); err == nil || err.Error() != want {
-				t.Errorf("%s of {%s} = %v, want %q", loader, entry, err, want)
+				t.Errorf("%s of {%s: claude} = %v, want %q", loader, name, err, want)
+			}
+		}
+	}
+	for _, entry := range []string{"controller: claude", "architect: claude", "ghost: claude"} {
+		path := writeConfigFile(t, minimalFile+claudeKeyLine+"worker_backends: {"+entry+"}\n")
+		for loader, load := range loaders {
+			if _, err := load(path, noEnv); err != nil {
+				t.Errorf("%s of {%s} = %v, want the deployment taken", loader, entry, err)
 			}
 		}
 	}
 
 	_, err := Load(writeConfigFile(t, minimalFile+"worker_backends: {Checker: omp}\n"), noEnv)
 	want := "unknown key at line 18 under worker_backends, whose name has no key's shape (" + keyShapeWords +
-		"): it must be an issue role (architect, planner, implementer, tester, reviewer, merger)"
+		"): it must be the controller or a role's name"
 	if err == nil || err.Error() != want {
 		t.Fatalf("Load of a name outside the grammar = %v, want %q", err, want)
 	}

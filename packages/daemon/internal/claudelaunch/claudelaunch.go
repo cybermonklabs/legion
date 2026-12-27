@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -19,6 +20,15 @@ const MCPServer = "legion"
 
 var rolePlugins = [...]string{"legion", "superpowers", "compound-engineering"}
 
+var bundleRows = append(slices.Clone(claim.Roles), claim.RoleController)
+
+func bundleRow(row claim.Role) claim.Role {
+	if slices.Contains(bundleRows, row) {
+		return row
+	}
+	return claim.RoleImplementer
+}
+
 func RolePluginDirs(pluginDir string, row claim.Role) []string {
 	dirs := make([]string, len(rolePlugins))
 	for i, plugin := range rolePlugins {
@@ -28,12 +38,12 @@ func RolePluginDirs(pluginDir string, row claim.Role) []string {
 }
 
 func rolePluginDir(pluginDir string, row claim.Role, plugin string) string {
-	return filepath.Join(pluginDir, "legion", "roles", string(row), plugin)
+	return filepath.Join(pluginDir, "legion", "roles", string(bundleRow(row)), plugin)
 }
 
 func PluginFiles() []string {
 	files := []string{"dist/envoy-channel.js"}
-	for _, role := range claim.Roles {
+	for _, role := range bundleRows {
 		for _, dir := range RolePluginDirs("", role) {
 			files = append(files, filepath.ToSlash(filepath.Join(dir, ".claude-plugin", "plugin.json")))
 		}

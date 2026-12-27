@@ -1,24 +1,22 @@
 package runtime
 
 import (
+	"strings"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-func TestTheRefusalOfARoleClaudeCodeDoesNotRunNamesThePhaseWorkers(t *testing.T) {
-	claude := Backends[BackendClaude]
-	if got, want := claude.RunsWhat(), "planner, implementer, tester, reviewer, merger"; got != want {
-		t.Errorf("Claude Code RunsWhat() = %q, want %q", got, want)
+func TestEveryNamedBackendResolvesAndAnUnknownOneIsRefused(t *testing.T) {
+	for _, name := range BackendNames() {
+		info, err := LookupBackend(Backend(name))
+		if err != nil || info.Name == "" {
+			t.Errorf("LookupBackend(%q) = %+v, %v; want the backend the name stands for", name, info, err)
+		}
 	}
-	for role, want := range map[claim.Role]bool{
-		claim.RoleImplementer: true, claim.RoleArchitect: false, claim.RoleController: false, "checker": false,
-	} {
-		if got := claude.Runs(role); got != want {
-			t.Errorf("Claude Code Runs(%q) = %v, want %v", role, got, want)
-		}
-		if !Backends[BackendOmp].Runs(role) {
-			t.Errorf("Oh My Pi Runs(%q) = false, want true", role)
-		}
+	if info, err := LookupBackend(""); err != nil || info.Name != Backends[BackendOmp].Name {
+		t.Errorf("LookupBackend(\"\") = %+v, %v; want %+v, the default", info, err, Backends[BackendOmp])
+	}
+	want := `backend "harness" is not one of ` + strings.Join(BackendNames(), ", ")
+	if _, err := LookupBackend("harness"); err == nil || err.Error() != want {
+		t.Errorf("LookupBackend(harness) = %v, want %q", err, want)
 	}
 }

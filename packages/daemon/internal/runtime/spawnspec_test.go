@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -57,10 +58,6 @@ func TestValidateSpawnSpecRefusesWhatNoRuntimeCouldHonour(t *testing.T) {
 		{"a repository with no default branch", func(s *SpawnSpec) { s.DefaultBranch = "" },
 			"spawn legion-omp-legion-43-tester: no default branch for repository sjawhar/legion"},
 		{"an unknown backend", func(s *SpawnSpec) { s.Backend = "unknown" }, `spawn legion-omp-legion-43-tester: backend "unknown" is not one of claude, codex, omp`},
-		{"an architect on Claude Code", func(s *SpawnSpec) {
-			s.Role, s.Claim, s.Backend = claim.RoleArchitect, "legion-omp-legion-43-architect", BackendClaude
-		}, "spawn legion-omp-legion-43-architect: the architect does not run on claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger: " +
-			"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spec := spawnSpec()
@@ -77,11 +74,35 @@ func TestValidateSpawnSpecRefusesWhatNoRuntimeCouldHonour(t *testing.T) {
 		"resuming a session":          func(s *SpawnSpec) { s.ResumeSessionFile = "/sessions/tester.jsonl" },
 		"on Oh My Pi by name":         func(s *SpawnSpec) { s.Backend = BackendOmp },
 		"on Claude Code":              func(s *SpawnSpec) { s.Backend = BackendClaude },
+		"on Codex":                    func(s *SpawnSpec) { s.Backend = BackendCodex },
 	} {
 		spec := spawnSpec()
 		mutate(&spec)
 		if err := ValidateSpawnSpec(spec, owned); err != nil {
 			t.Errorf("a well-formed spec %s was refused: %v", name, err)
+		}
+	}
+}
+
+func TestEveryBackendRunsEveryRole(t *testing.T) {
+	owned := map[string]bool{"LEGION_BOOT_TOKEN_FILE": true}
+	for _, name := range BackendNames() {
+		backend := Backend(name)
+		for _, role := range append(slices.Clone(claim.Roles), "prober") {
+			token, err := claim.NewToken("omp", "LEGION-43", role)
+			if err != nil {
+				t.Fatalf("the claim token of the %s: %v", role, err)
+			}
+			spec := spawnSpec()
+			spec.Role, spec.Claim, spec.Backend = role, token, backend
+			if err := ValidateSpawnSpec(spec, owned); err != nil {
+				t.Errorf("the %s on %s was refused: %v", role, backend, err)
+			}
+		}
+		spec := controllerSpec()
+		spec.Backend = backend
+		if err := ValidateSpawnSpec(spec, owned); err != nil {
+			t.Errorf("the controller on %s was refused: %v", backend, err)
 		}
 	}
 }
@@ -122,6 +143,8 @@ func TestValidateSpawnSpecHoldsTheControllersLaunchToItsOwnShape(t *testing.T) {
 		"as it is":            func(*SpawnSpec) {},
 		"resuming a session":  func(s *SpawnSpec) { s.ResumeSessionFile = "/sessions/controller.jsonl" },
 		"on Oh My Pi by name": func(s *SpawnSpec) { s.Backend = BackendOmp },
+		"on Claude Code":      func(s *SpawnSpec) { s.Backend = BackendClaude },
+		"on Codex":            func(s *SpawnSpec) { s.Backend = BackendCodex },
 	} {
 		spec := controllerSpec()
 		mutate(&spec)
@@ -149,9 +172,6 @@ func TestValidateSpawnSpecHoldsTheControllersLaunchToItsOwnShape(t *testing.T) {
 		{"no role prompt", func(s *SpawnSpec) { s.Prompt.RolePromptPaths = nil }, "spawn legion-omp-controller: no role prompt"},
 		{"a credential as a value", func(s *SpawnSpec) { s.Env["ANTHROPIC_API_KEY"] = "sk-x" },
 			"spawn legion-omp-controller: Env carries ANTHROPIC_API_KEY, a credential-shaped name; a secret travels in Secrets, as a file"},
-		{"on Claude Code", func(s *SpawnSpec) { s.Backend = BackendClaude },
-			"spawn legion-omp-controller: the controller does not run on claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger: " +
-				"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spec := controllerSpec()

@@ -3,6 +3,7 @@ package claudelaunch
 import (
 	"encoding/json"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -35,6 +36,30 @@ func TestArgv(t *testing.T) {
 	resumed := Argv(testPaths, Args{Role: claim.RoleTester, MCPConfig: "/state/claude-mcp.json", Session: session, Resume: true, PromptFile: "/state/system-prompt.md"})
 	if at := slices.Index(resumed, "--resume"); at < 0 || at+1 == len(resumed) || resumed[at+1] != session || slices.Contains(resumed, "--session-id") {
 		t.Errorf("resumed = %q, want --resume %s and no --session-id", resumed, session)
+	}
+}
+
+func TestEveryRoleLoadsABundleTheImageCarries(t *testing.T) {
+	carried := PluginFiles()
+	for _, role := range append(slices.Clone(claim.Roles), claim.RoleController, "prober") {
+		for _, dir := range RolePluginDirs("", role) {
+			manifest := filepath.ToSlash(filepath.Join(dir, ".claude-plugin", "plugin.json"))
+			if !slices.Contains(carried, manifest) {
+				t.Errorf("the %s loads %s, which PluginFiles does not check the image carries", role, manifest)
+			}
+		}
+		argv := Argv(testPaths, Args{Role: role, MCPConfig: "/m.json", Session: "11111111-2222-4333-8444-555555555555", PromptFile: "/p.md"})
+		for _, dir := range RolePluginDirs(testPaths.PluginDir, role) {
+			if !slices.Contains(argv, dir) {
+				t.Errorf("the %s's argv %q loads no %s", role, argv, dir)
+			}
+		}
+	}
+	if got, want := RolePluginDirs("", "prober"), RolePluginDirs("", claim.RoleImplementer); !slices.Equal(got, want) {
+		t.Errorf("a role an issue's plan defines loads %q, want the implementer's bundle %q", got, want)
+	}
+	if got := RolePluginDirs("", claim.RoleController)[0]; got != filepath.Join("legion", "roles", "controller", "legion") {
+		t.Errorf("the controller loads %s, want its own row", got)
 	}
 }
 

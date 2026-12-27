@@ -378,6 +378,30 @@ func TestRoleOfTakesThePlansDefinitionForANameOfItsOwnAlone(t *testing.T) {
 	}
 }
 
+func TestARoleThePlanDefinesTakesTheBackendTheDeploymentNamesForIt(t *testing.T) {
+	planned := &PlanRole{Name: "prober", Type: TypeTesting, Model: "m"}
+	for _, tc := range []struct {
+		name     string
+		backends map[string]string
+		want     string
+	}{
+		{"a deployment that names none", nil, "omp"},
+		{"a deployment that names claude for it", map[string]string{"prober": "claude"}, "claude"},
+		{"a deployment that names claude for another role", map[string]string{"checker": "claude"}, "omp"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := Deployment{Roles: BuiltinRoles(), Backends: tc.backends}
+			def, source := RoleOf("prober", planned, d)
+			if source != SourcePlan || def.Backend != tc.want {
+				t.Errorf("RoleOf(prober) = %+v, %v; want the plan's role on %s", def, source, tc.want)
+			}
+			if got := RolesOf(Plan{Roles: []PlanRole{*planned}}, d)["prober"].Backend; got != tc.want {
+				t.Errorf("RolesOf[prober].Backend = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestTheBlockReadsMergesByItsValue(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

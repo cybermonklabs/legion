@@ -11,7 +11,6 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -110,7 +109,7 @@ func resolveClaude(cfg config.Config, lookupEnv func(string) (string, bool), _ f
 const codexGatewayTokenSetting = "runtime.tmux.pane_env." + runtime.CodexTokenFileVariable
 
 func codexGatewayTokenFile(cfg config.Config) string {
-	if cfg.Runtime.Tmux == nil || cfg.BackendFor(claim.RoleImplementer) != runtime.BackendCodex {
+	if cfg.Runtime.Tmux == nil || len(cfg.RolesOn(runtime.BackendCodex)) == 0 {
 		return ""
 	}
 	return cfg.Runtime.Tmux.PaneEnv[runtime.CodexTokenFileVariable]
@@ -130,14 +129,14 @@ func resolveCodex(cfg config.Config, lookupEnv func(string) (string, bool), _ fu
 			return launchReads{}, err
 		}
 		if found == "" {
-			return launchReads{}, fmt.Errorf("worker_backends.implementer runs on codex: set %s to an absolute executable path or install %s on PATH", toolEnv(tool.name), tool.name)
+			return launchReads{}, fmt.Errorf("worker_backends runs a role on codex: set %s to an absolute executable path or install %s on PATH", toolEnv(tool.name), tool.name)
 		}
 		*tool.dest = found
 	}
 	install.Plugin, _ = lookupEnv(runtime.CodexPluginVariable)
 	roleBundle, _ := lookupEnv(claudePluginDirEnv)
 	if !filepath.IsAbs(install.Plugin) || !filepath.IsAbs(roleBundle) {
-		return launchReads{}, fmt.Errorf("worker_backends.implementer runs on codex: set %s and %s to absolute package directories", runtime.CodexPluginVariable, claudePluginDirEnv)
+		return launchReads{}, fmt.Errorf("worker_backends runs a role on codex: set %s and %s to absolute package directories", runtime.CodexPluginVariable, claudePluginDirEnv)
 	}
 	install.RoleEntry = filepath.Join(roleBundle, runtime.CodexRoleEntry)
 	if err := install.Validate(); err != nil {
@@ -160,7 +159,7 @@ func resolveCodex(cfg config.Config, lookupEnv func(string) (string, bool), _ fu
 	return launchReads{
 		launcher: tmux.NewCodexLauncher(install, env[runtime.CodexURLVariable], env[runtime.CodexModelVariable], tokenFile),
 		log: func(log *slog.Logger) {
-			log.Info("legion daemon resolved Codex for the implementer", "codex", install.Binary, "plugin", install.Plugin)
+			log.Info("legion daemon resolved Codex for the roles worker_backends puts on codex", "codex", install.Binary, "plugin", install.Plugin)
 		},
 	}, nil
 }

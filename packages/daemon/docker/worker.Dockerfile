@@ -159,7 +159,7 @@ RUN set -eu; \
     test -f /out/claude-envoy/dist/envoy-channel.js; \
     bun scripts/build.ts --codex-out /out/codex-envoy --dist /out/claude-envoy/dist; \
     test -s /out/claude-envoy/legion/codex-role-server.js; \
-    for role in architect planner implementer tester reviewer merger; do \
+    for role in architect planner implementer tester reviewer merger controller; do \
       for plugin in legion superpowers compound-engineering; do \
         test -f "/out/claude-envoy/legion/roles/$role/$plugin/.claude-plugin/plugin.json"; \
       done; \

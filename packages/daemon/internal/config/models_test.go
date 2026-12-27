@@ -93,7 +93,7 @@ func TestAModelsValueThatHoldsATokenIsRefusedByItsPlace(t *testing.T) {
 }
 
 func TestTheDeploymentListsItsModelsAndHarnesses(t *testing.T) {
-	cfg, err := Load(writeConfigFile(t, minimalFile+"models: [m-one, m-two]\nworker_backends: {implementer: claude}\n"), noEnv)
+	cfg, err := Load(writeConfigFile(t, minimalFile+claudeKeyLine+"models: [m-one, m-two]\nworker_backends: {implementer: claude}\n"), noEnv)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}

@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
-	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clikit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
@@ -43,10 +42,8 @@ func pluginsLine(cfg config.Config) string {
 			api.PluginSourceOf(pair.PiLegion), api.PluginSourceOf(pair.PiEnvoy), pluginsSourceWords(source))
 	}
 	var claude []string
-	for _, role := range legionclaim.Roles {
-		if cfg.BackendFor(role) == runtime.BackendClaude {
-			claude = append(claude, string(role))
-		}
+	for _, role := range cfg.RolesOn(runtime.BackendClaude) {
+		claude = append(claude, string(role))
 	}
 	if len(claude) == 0 {
 		return line

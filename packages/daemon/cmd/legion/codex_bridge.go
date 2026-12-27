@@ -76,11 +76,8 @@ func codexBridgeConfig(argv, env []string) (codexbridge.Config, error) {
 	}
 	entry := shimwire.EnvValue(env, "LEGION_CODEX_ROLE_ENTRY")
 	if role := shimwire.EnvValue(env, "LEGION_ROLE"); role != "" {
-		if role != "implementer" {
-			return codexbridge.Config{}, errors.New("the native Codex worker is available only for the implementer role")
-		}
 		if entry == "" || cfg.Marketplace == "" {
-			return codexbridge.Config{}, errors.New("a Codex implementer requires LEGION_CODEX_ROLE_ENTRY and LEGION_CODEX_MARKETPLACE")
+			return codexbridge.Config{}, errors.New("a Codex role requires LEGION_CODEX_ROLE_ENTRY and LEGION_CODEX_MARKETPLACE")
 		}
 	}
 	if entry != "" {

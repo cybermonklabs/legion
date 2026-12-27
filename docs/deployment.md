@@ -1332,12 +1332,12 @@ A step that names a role neither Legion, the plan nor a role file of the reposit
 An owner's launch tells it, beside Legion's five step roles, each role the role files of its issue's repository define at the commit its default branch stands at, `<name> (<type>)` and ` with the model <model>` where the file names one, where it names no model or one the deployment lists; a file that defines no role is left out and logged, and a read that fails tells it none and is logged, since `register_plan` reads each file a plan names anyway.
 
 `role_types` lists additional type labels in the deployment's settings. It does not limit the types a plan block or repository role file can name: any label that follows the role grammar is valid.
-`worker_backends` takes Legion's issue roles alone, `role_config_files` and `worker_stall_backstop_hours` take those and the controller, and a hook's `roles` takes the planner, the implementer, the tester, the reviewer and the merger.
+`worker_backends` takes Legion's roles, the controller and a role an issue's plan defines, `role_config_files` and `worker_stall_backstop_hours` take Legion's issue roles and the controller, and a hook's `roles` takes the planner, the implementer, the tester, the reviewer and the merger.
 The project's `default_steps` and the operator's `legion claims spawn` take Legion's roles, never a role an issue's plan or a repository's file defines; a default step of another role is refused as none of the roles of Legion's a project's default steps may name.
 
 A step of a role an issue's plan defines runs at the phase `step`, at the place the task's steps give it.
 It writes no handoff record: it reports its step with `handoff_complete`, the verdict `pass` or `fail` and the commit its workspace stands on, and a fail may name `return_to`, the place of an earlier step of its task.
-Such a role runs on Oh My Pi.
+Such a role runs on the harness `worker_backends` names for it, and on Oh My Pi where it names none.
 The role part of its agent's prompt is the daemon's `roles/pod.md`, the role's text from its block or file, and the daemon's `roles/common.md`, in that order (`Composer.ComposeStep`, `packages/daemon/internal/prompts`).
 The rest of the prompt follows as for Legion's roles: the sentence that says which claim it is, the deployment's `instructions` and each drawn arm's (below, "A role's system prompt is a file").
 Where the role names a `model`, which must be one `models` lists, its agent runs that model (`--model <model>`); without one, Oh My Pi runs its `default` model role (`--model @default`).
@@ -1348,7 +1348,7 @@ Until then a start of the agent waits on its row, and a launch the supervisor ma
 Where a claim of the issue records the pod, either wait opens the pod's update round, which asks each role in the pod to push first and replaces the pod only when no work that origin does not hold is left on it; where an earlier read of the pod's workspace, made after the wait began, found such work or failed, the round waits until a role of the issue starts or runs a turn, an hour after a read that failed, or until the pod goes, and the project's controller is told once.
 Where no claim records the pod, no round opens, and no idle time ends the pod; the project's controller is told once where the decline of the pod on record holds it ([Releasing a pod nothing uses](kubernetes/releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)), and the start waits until one of the ends in [The disk dies with its pod](kubernetes/the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) ends the pod.
 
-## Phase workers on Claude Code
+## A role on Claude Code
 
 `worker_backends` in `legion.yaml` runs a role on another agent harness than Oh My Pi:
 
@@ -1357,13 +1357,11 @@ worker_backends:
   implementer: claude
 ```
 
-Each key is one of Legion's issue roles (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`).
-A role left out runs on Oh My Pi, and the controller always uses Oh My Pi.
+Each key is one of Legion's roles (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`), the controller, or a role an issue's plan defines.
+A role left out runs on Oh My Pi.
 Each value is `omp`, `claude`, or `codex`.
-Claude Code runs the phase workers under either runtime.
-Its Kubernetes worker image carries the claude-envoy plugin and the pin from which the pod installs and verifies Claude Code at launch.
-Codex runs the implementer alone.
-The loader refuses a role on a harness that cannot run it and names both.
+Nothing here ties a role to a harness: each harness runs every role, and the loader refuses a role on a harness whose own needs the deployment does not meet, naming what is missing.
+Claude Code's Kubernetes worker image carries the claude-envoy plugin and the pin from which the pod installs and verifies Claude Code at launch.
 
 For a Claude Code role the pane's shim runs `legion claude-bridge -- claude -p --input-format stream-json
 --output-format stream-json --verbose --replay-user-messages --thinking-display summarized
@@ -1433,7 +1431,7 @@ Every harness runs behind `legion worker-shim`, which speaks Oh My Pi's RPC fram
 (`legion claude-bridge` translates them for Claude Code), so the worker stream and supervision do
 not know which harness a process runs. A harness is four pieces in the daemon:
 
-- its row in `runtime.Backends`: the roles it runs, the runtimes that launch it, the daemon prompt
+- its row in `runtime.Backends`: the runtimes that launch it, the daemon prompt
   part its launches are told after their role's parts (Claude Code's is
   `internal/prompts/roles/claude-mechanics.md`);
 - a `Launcher` in `internal/runtime/tmux`: the command the shim runs, the extra `-e` pairs of its
@@ -1450,9 +1448,9 @@ pane is its recorded process only while its root process's command line, `sh -c`
 command, holds a configured harness's marker: `omp`, ` claude-bridge -- `, or ` codex-bridge -- `.
 A daemon with no `worker_backends` uses the Oh My Pi launcher.
 
-## Implementer on Codex
+## A role on Codex
 
-Set `worker_backends.implementer: codex` for the role.
+Set the role's entry of `worker_backends` to `codex`.
 Set `LEGION_CODEX_BASE_URL` to the Responses gateway's base URL, including `/v1` when the gateway uses it, and set `LEGION_CODEX_MODEL` to a model it serves.
 The role's configured model takes precedence. `openai/gpt-6.2:xhigh` selects `gpt-6.2` with `xhigh` reasoning effort.
 The Codex launcher refuses a different provider prefix or unknown effort.
