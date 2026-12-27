@@ -63,7 +63,7 @@
  *
  * The server's time for each request of the two first loads that reads several links is not read
  * in the browser: each is sent under a User-Agent of its own (`tagMultiReads`), so the server's
- * access log line (`msg="dispatch: request"`) with that `user_agent` names its `elapsed_ms`,
+ * access log line (message `dispatch: request`) with that `user_agent` names its `elapsed_ms`,
  * `db_ms`, `db_wait_ms` and `bytes`. The ledger's `browser_network_timing_ms` is the browser's own
  * network timing of the request, not the server's time.
  */
@@ -162,7 +162,7 @@ const POLL_SLACK_MS = 30_000;
 const SERVER_TIME =
   "Not measured in the browser. Each request of the two first loads that reads several links " +
   "was sent under the User-Agent its `user_agent` names; the server's access log line " +
-  '(msg="dispatch: request") with that user_agent holds its elapsed_ms, db_ms, db_wait_ms and ' +
+  "(message dispatch: request) with that user_agent holds its elapsed_ms, db_ms, db_wait_ms and " +
   "bytes. browser_network_timing_ms is the browser's resource timing of the request.";
 
 const COUNTED_FAMILIES: Partial<Record<ReadFamily, true>> = {
