@@ -647,8 +647,9 @@ func TestLibsVMergedViewARegistrationIsWrittenBeforeTheFirstCopy(t *testing.T) {
 // registers the context again; the real service commits that registration at the same sequence
 // under the stream's own registration_stream and answers its first watermark. The session takes the
 // answer as a new registration: its view and its one registered write name the answer's
-// registration_stream and watermark, and read_seq 0, and its merged read shows the host copy 1
-// again before copy 2. The case checks the answer's sequence, so a record another writer stored
+// registration_stream and watermark, and read_seq 0, and its merged read passes copy 1, which the
+// position's mailbox_seq already covers, without a second Handle call, and shows the host copy 2.
+// The case checks the answer's sequence, so a record another writer stored
 // first fails it as a setup fault. Catches: a library that binds the watermark to mailbox_stream_id
 // and registration_seq alone, which takes the answer for a retry of the position's registration and
 // keeps the position's watermark, registration_stream and read_seq.
@@ -714,12 +715,20 @@ func TestLibsVMergedViewARegistrationUnderAnotherStreamTakesNoWatermarkOfThePosi
 		t.Fatalf("the registration kept %+v, want registration_stream %s and the answer's watermark %d at %s, none of the planted position's",
 			v, admitted.Commit.RegistrationStream, admitted.AccountedSeq, admitted.AccountedAt)
 	}
-	r.hostShown(0, "gap "+nativeclient.GapContextUnknown+" "+identity, copyLine(seqs[0], 1), copyLine(seqs[1], 2))
+	r.hostShown(0, "gap "+nativeclient.GapContextUnknown+" "+identity, copyLine(seqs[1], 2))
+	r.positionOf(r.ctx, "copy 2's write", func(p native.NativePosition) bool { return p.MailboxSeq == seqs[1] })
+	if calls := shown(r.host.calls.all()); len(calls) != 2 {
+		t.Fatalf("the host was shown %q, want the gap and copy 2 alone", calls)
+	}
 	var registered []native.NativePosition
-	for _, p := range positionsWritten(t, tap.carried.all(), r.ctx) {
+	written := positionsWritten(t, tap.carried.all(), r.ctx)
+	for _, p := range written {
 		if p.Outcome == native.OutcomeRegistered {
 			registered = append(registered, p)
 		}
+	}
+	if !readAgainPast(written, admitted.Commit.RegistrationSeq, seqs[0]) {
+		t.Fatalf("the session wrote %q, want its view read again past copy %d", writeLines(written), seqs[0])
 	}
 	if len(registered) != 1 || registered[0].ReadSeq != 0 || registered[0].RegistrationStream != admitted.Commit.RegistrationStream ||
 		registered[0].AccountedSeq != admitted.AccountedSeq || !registered[0].AccountedAt.Equal(admitted.AccountedAt) {
@@ -1091,6 +1100,14 @@ func TestLibsVMergedViewAWriteThatHandlesNothingIsAccountedAndKeepsTheSourcePair
 	})
 }
 
+// readAgainPast says whether written holds, under registration, the write by which a view read again
+// from 0 passes the item at seq of the context's own mailbox, which mailbox_seq already covers.
+func readAgainPast(written []native.NativePosition, registration, seq uint64) bool {
+	return slices.ContainsFunc(written, func(p native.NativePosition) bool {
+		return p.RegistrationSeq == registration && p.ReadSeq == seq && p.MailboxSeq >= seq && p.Outcome == native.OutcomeAccounted
+	})
+}
+
 // libs-v-merged-view-go, position-record case "a direct get that a replica answers before it has
 // applied the newest write, once where that write is a registration again" / "after the lagging
 // replica's answer the library's confirming compare-and-set is refused, it reads again and acts
@@ -1106,7 +1123,8 @@ func TestLibsVMergedViewAWriteThatHandlesNothingIsAccountedAndKeepsTheSourcePair
 //   - a registration again: the older position is copy 1's under the first registration, and the
 //     newest the registration again of the context, which the service holds in force: registered
 //     under the new registration, read_seq 0, copy 2's mailbox_seq. The session holds the new
-//     registration at read_seq 0, reads its view from there, and writes under the new registration.
+//     registration at read_seq 0, reads its view from there, passes copies 1 and 2, which that
+//     mailbox_seq covers, shows the host copy 3 alone, and writes under the new registration.
 //
 // Catches: a session that acts on a direct get's answer it never confirmed at the leader, which
 // hands the host a copy it handled or reads and writes under a registration that ended.
@@ -1170,18 +1188,16 @@ func TestLibsVMergedViewALaggingDirectGetIsActedOnOnlyOnceTheLeaderConfirmsIt(t 
 			if len(traffic) < len(want) || !slices.Equal(traffic[:len(want)], want) {
 				t.Fatalf("the session's start sent %q to its position key, want %q: the confirmation on the older revision refused, then the newest confirmed", traffic, want)
 			}
-			if !again {
-				r.hostShown(0, copyLine(seqs[2], 3))
-				r.positionOf(r.ctx, "copy 3's write", func(p native.NativePosition) bool { return p.MailboxSeq == seqs[2] })
-				if calls := shown(r.host.calls.all()); len(calls) != 1 {
-					t.Fatalf("the host was shown %q, want copy 3 alone", calls)
-				}
-				return
+			r.hostShown(0, copyLine(seqs[2], 3))
+			p := r.positionOf(r.ctx, "copy 3's write", func(p native.NativePosition) bool { return p.MailboxSeq == seqs[2] })
+			if calls := shown(r.host.calls.all()); len(calls) != 1 {
+				t.Fatalf("the host was shown %q, want copy 3 alone", calls)
 			}
-			r.hostShown(0, copyLine(seqs[0], 1), copyLine(seqs[1], 2), copyLine(seqs[2], 3))
-			p := r.positionOf(r.ctx, "copy 3's write", func(p native.NativePosition) bool { return p.ReadSeq == seqs[2] })
 			if p.RegistrationSeq != registration {
-				t.Fatalf("the session wrote %s under registration %d, want the registration again %d", writeLine(p), p.RegistrationSeq, registration)
+				t.Fatalf("the session wrote %s under registration %d, want %d", writeLine(p), p.RegistrationSeq, registration)
+			}
+			if written := positionsWritten(t, wire.tap.carried.all(), r.ctx); again && !(readAgainPast(written, registration, seqs[0]) && readAgainPast(written, registration, seqs[1])) {
+				t.Fatalf("the session wrote %q, want its view read again past copies %d and %d", writeLines(written), seqs[0], seqs[1])
 			}
 		})
 	}

@@ -471,12 +471,14 @@ func sourcePositionsIn(v reflect.Value, path string, seqs []uint64, streams []st
 // tool's and the listener's, and this test proves neither. O handles a copy of source 7,000,001 of
 // source-legacy-o, the session moves to N, which handles a copy of source 8,000,002 of
 // source-legacy-n, and ENVOY_NOTIFICATIONS holds legacy mail on the session's legacy subject at
-// sequences below both. The session then ends, as a host ends it to move to the legacy path. No
-// value the host was handed, a copy, a gap, a control or the end's report, holds either source
-// stream or either source sequence, though each context's position record names its own, and the
-// host was shown nothing of the legacy mail. Catches: a library that hands its host a native source
-// position at the end or with any delivery, which a move tool would take as the legacy resume hint
-// or filter, and which skips the earlier unread legacy mail.
+// sequences below both. The session then ends, as a host ends it to move to the legacy path. Each
+// copy names its own source place in Copy.Source, by which the host files its record of that
+// message, and no other value the host was handed, a gap, a control, a start's saved source place or
+// the end's report among them, holds either source stream or either source sequence, though each
+// context's position record names its own. The host was shown nothing of the legacy mail. Catches: a
+// library that hands its host a native source position at the end or outside the copy it belongs to,
+// which a move tool would take as the legacy resume hint or filter, and which skips the earlier
+// unread legacy mail.
 func TestLibsVMergedViewTheMoveToTheLegacyPathHandsTheHostNoNativeSourcePosition(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, true)
@@ -508,10 +510,21 @@ func TestLibsVMergedViewTheMoveToTheLegacyPathHandsTheHostNoNativeSourcePosition
 	seqs, streams := []uint64{po.sourceSeq, pn.sourceSeq}, []string{po.source, pn.source}
 	found := sourcePositionsIn(reflect.ValueOf(report), "EndReport", seqs, streams)
 	calls := r.host.calls.all()
+	own := map[uint64]nativeclient.SourcePlace{oSeq: {StreamID: po.source, Seq: po.sourceSeq}, nSeq: {StreamID: pn.source, Seq: pn.sourceSeq}}
 	for i, c := range calls {
-		found = append(found, sourcePositionsIn(reflect.ValueOf(c.copy), fmt.Sprintf("host call %d: Copy", i), seqs, streams)...)
+		if c.copy != nil {
+			rest := *c.copy
+			if want := own[rest.MailboxSeq]; rest.Source == nil || *rest.Source != want {
+				t.Fatalf("host call %d gave copy %d with source place %+v, want its own, %+v", i, rest.MailboxSeq, rest.Source, want)
+			}
+			rest.Source = nil
+			found = append(found, sourcePositionsIn(reflect.ValueOf(rest), fmt.Sprintf("host call %d: Copy", i), seqs, streams)...)
+		}
 		found = append(found, sourcePositionsIn(reflect.ValueOf(c.gap), fmt.Sprintf("host call %d: Gap", i), seqs, streams)...)
 		found = append(found, sourcePositionsIn(reflect.ValueOf(c.control), fmt.Sprintf("host call %d: AgentStreamControl", i), seqs, streams)...)
+	}
+	for _, start := range r.host.sources.all() {
+		found = append(found, sourcePositionsIn(reflect.ValueOf(start.source), "SavedSourcePlace of "+start.context, seqs, streams)...)
 	}
 	if len(found) > 0 {
 		t.Fatalf("the host was handed a native source position of %q at %d or %d in %q", streams, po.sourceSeq, pn.sourceSeq, found)

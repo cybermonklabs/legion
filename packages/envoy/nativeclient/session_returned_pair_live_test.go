@@ -535,7 +535,7 @@ func TestLibsVMergedViewRestartR2AnActivationEndsWithItsMailboxStream(t *testing
 
 // Restart after activation, r3: N registered again at a new pair and wrote its position for it, but
 // restarts before it reads the sibling's copy that stands before the new pair's marker, or that
-// marker. The agent is shown the copy, and N activates at the new marker. Catches: a library that
+// marker: N's host answers wait for the sibling's first copy, which stands before both. The agent is shown the copy, and N activates at the new marker. Catches: a library that
 // keeps activated in the position of a new pair, and one that sets it before the activation point,
 // each by the positions written: with activated, the new marker is one of N's own pair, which starts
 // its view again.
@@ -543,7 +543,7 @@ func TestLibsVMergedViewRestartR3AnActivationEndsWithItsPair(t *testing.T) {
 	t.Parallel()
 	x := newActivatedRig(t, nil)
 	from, kept := x.settled(t, x.n, x.tap), x.last
-	x.h.waitFor(eventOf(ownMessage))
+	x.h.waitFor(eventOf(siblingMessage))
 	x.clock.Advance(sessionPeriods.Heartbeat)
 	lost := liveBinding(t, x.liveRig, x.ctx, native.ContextChallengeUnknown, stateOf("a head that carries lost"), native.ContextRetirementPair{}, time.Now())
 	x.s.tailChallenge(t, x.s.next(t, listenerwire.CatchupVerbTail), lost, time.Time{})
@@ -551,12 +551,11 @@ func TestLibsVMergedViewRestartR3AnActivationEndsWithItsPair(t *testing.T) {
 	x.inForce(t, x.b)
 	x.views++
 	x.s.registered(t, registration, registration.register(t).Change, x.force.pair, x.force.accountedSeq, x.force.accountedAt)
-	if p := x.stopsAt(t, ownMessage); p.RegistrationSeq != x.b.seq || p.ReadSeq != 0 || p.Activated {
-		t.Fatalf("N stopped before its first copy at %+v, want the position its new pair's registration wrote, with no activated", p)
+	if p := x.stopsAt(t, siblingMessage); p.RegistrationSeq != x.b.seq || p.ReadSeq != 1 || p.MailboxSeq != kept || p.Activated {
+		t.Fatalf("N stopped before the sibling's old copy at %+v, want it past its own copy 1 under its new pair, with mailbox_seq %d and no activated", p, kept)
 	}
 	x.sibling(lostMessage)
 	moved := x.mark(t, x.b)
-	x.views++
 	x.startN(t)
 	x.passes(t)
 	x.startsAgain(t, from, kept, moved)
