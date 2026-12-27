@@ -29,6 +29,60 @@ func (s *heldBacklinkStream) SendWait(ctx context.Context, frame any) error {
 
 func (s *heldBacklinkStream) Caller() model.Actor { return s.caller }
 
+// holdBacklinkStream subscribes alice to issue over a stream that takes no frame until release.
+func holdBacklinkStream(t *testing.T, rig *backlinkRelayRig, sub, issue string) (stream *heldBacklinkStream, release func()) {
+	t.Helper()
+	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(t.Context()))
+	if err != nil {
+		t.Fatalf("mark the subscription's context for the pool: %v", err)
+	}
+	stream = &heldBacklinkStream{
+		gatedStream: newGatedStream(),
+		caller:      model.Actor{Kind: "user", ID: "alice", Credential: personCredential, Proven: true},
+		entered:     make(chan struct{}),
+	}
+	release = sync.OnceFunc(func() { close(stream.gate) })
+	running, refusal := rig.served.startBacklinkCountView(ctx, stream, sub, backlinkSubscribe(t, sub, issue).View, nil)
+	if refusal != nil {
+		t.Fatalf("start backlink_count view: %+v", *refusal)
+	}
+	stopOnCleanup(t, "backlink_count", running)
+	testcleanup.Add(t, release)
+
+	testwait.Receive(t, "the backlink_count subscription to reach its initial SendWait", stream.entered)
+	rig.listening(t)
+	rig.scans(t, 1)
+	return stream, release
+}
+
+func TestAReaderWhoTakesNoFrameHoldsUpNoOtherReader(t *testing.T) {
+	t.Parallel()
+	rig := newBacklinkRelayRig(t, testServerOptions{})
+	createReferenceAPIProject(t, rig.handler, "ACME")
+	target := rig.issue(t, "ACME", "Counted target", nil)
+	rig.recount(t, target)
+	stalled, release := holdBacklinkStream(t, rig, "stalled", target)
+	reader := rig.dialBuild(t, "dev", asUser("bob"))
+	reader.subscribeBacklink(t, "reading", target)
+	rig.subscriptions(t, 2)
+
+	// The first notice fills the stalled reader's queue. The relay meets the full queue at the
+	// second, before or after it serves bob, so bob's third shows that it went on.
+	for range 3 {
+		rig.recount(t, target)
+		reader.backlinkCount(t, "reading", target)
+	}
+
+	release()
+	if first, ok := stalled.next(t, "the stalled reader's first frame").(LiveBacklinkCount); !ok || first != liveBacklinkCount("stalled", target, &first.Count.stored) {
+		t.Fatalf("the stalled reader's first frame is %+v, want one that carries a count", first)
+	}
+	want := liveBacklinkCount("stalled", target, nil)
+	if got := stalled.next(t, "the stalled reader's notice once it takes frames"); got != want {
+		t.Fatalf("the stalled reader's second frame is %+v, want the notice %+v", got, want)
+	}
+}
+
 // TestBacklinkCountFollowDoesNotRaceWithNoticeDeliveryWhileFirstFrameIsHeld holds a subscription
 // inside its initial SendWait (after place has handed the position map to the relay), delivers a
 // real stored count so the relay worker updates subscription.position under mu and signals
@@ -55,26 +109,7 @@ func TestBacklinkCountFollowDoesNotRaceWithNoticeDeliveryWhileFirstFrameIsHeld(t
 		t.Fatalf("alice's stored read of %s answers %s, want a number", target, stored)
 	}
 
-	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(t.Context()))
-	if err != nil {
-		t.Fatalf("mark the subscription's context for the pool: %v", err)
-	}
-	stream := &heldBacklinkStream{
-		gatedStream: newGatedStream(),
-		caller:      model.Actor{Kind: "user", ID: "alice", Credential: personCredential, Proven: true},
-		entered:     make(chan struct{}),
-	}
-	release := sync.OnceFunc(func() { close(stream.gate) })
-	running, refusal := rig.served.startBacklinkCountView(ctx, stream, "b", backlinkSubscribe(t, "b", target).View, nil)
-	if refusal != nil {
-		t.Fatalf("start backlink_count view: %+v", *refusal)
-	}
-	stopOnCleanup(t, "backlink_count", running)
-	testcleanup.Add(t, release)
-
-	testwait.Receive(t, "the backlink_count subscription to reach its initial SendWait", stream.entered)
-	rig.listening(t)
-	rig.scans(t, 1)
+	stream, release := holdBacklinkStream(t, rig, "b", target)
 
 	var subscription *backlinkCountSub
 	rig.relay.mu.Lock()

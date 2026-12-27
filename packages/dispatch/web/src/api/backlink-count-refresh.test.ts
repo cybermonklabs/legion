@@ -79,7 +79,7 @@ function servedCountPage() {
       });
       return answeredAt;
     },
-    notice: async (count: number) => {
+    notice: async (count?: number) => {
       let noticedAt = 0;
       await act(async () => {
         noticedAt = Date.now() - origin;
@@ -186,6 +186,27 @@ test("a count notice, and the read it waits for, start the next read without a o
       expect(served.activity()).toEqual({ fetching: 0, mutating: 0, owed: 0, scheduled: 0 });
       await jump(1_000);
       expect(served.reads).toHaveLength(3);
+    } finally {
+      served.stop();
+    }
+  });
+});
+
+test("a count notice reads again after a failed re-read of a page that already shows a count", async () => {
+  await onFakeClock(async () => {
+    const served = servedCountPage();
+    try {
+      await served.answer(0, 2);
+      await served.notice();
+      await served.notice();
+      expect(served.reads).toHaveLength(2);
+      const refusedAt = await served.refuse(1);
+      expect(served.reads).toHaveLength(3);
+      expect(served.reads[2]?.startedAt).toBe(refusedAt);
+      expect(served.result.current.data?.referenced_by_count).toBe(2);
+      await served.answer(2, 9);
+      expect(served.result.current.data?.referenced_by_count).toBe(9);
+      expect(served.activity()).toEqual({ fetching: 0, mutating: 0, owed: 0, scheduled: 0 });
     } finally {
       served.stop();
     }

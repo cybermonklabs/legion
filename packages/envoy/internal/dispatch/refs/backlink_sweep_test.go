@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -672,6 +673,44 @@ func TestASweepThatFailedAtAnIssueIsTriedAgainInTheSameDayUntilItEnds(t *testing
 
 	settleBacklinks(t, database, worker)
 	requireBacklinkCountsAreQ(t, database, definition.ID, backlinkReaders)
+}
+
+func TestASweepComesBackToAnIssueAfterAPassingConflict(t *testing.T) {
+	t.Parallel()
+	database, seed, process, worker := sweepingBacklinkProcess(t, func() error { return nil })
+	definition := process.current(t)
+	loseACME4sMark(t, database, seed, worker)
+	before := lastMark(t, database.Pool)
+	var reads atomic.Int32
+	process.identity.pool = &backlinkSweepPool{
+		BacklinkPool: database.Pool,
+		begin:        func() error { return nil },
+		beforeQuery: func(_ context.Context, _ string, args []any) error {
+			if len(args) > 0 && args[0] == "ACME-4" && reads.Add(1) == 1 {
+				return &pgconn.PgError{Code: "40001", Message: "could not serialize access"}
+			}
+			return nil
+		},
+	}
+
+	fake := startBacklinkSweep(t, database, process.identity, backlinkSweepStart)
+	retryAt := backlinkSweepStart.Add(backlinkSweepRetry)
+	fake.AwaitArmedAt(t, "the sweep to wait to come back to ACME-4, whose comparison met a conflict", retryAt)
+	first := readBacklinkSweepRecord(t, database.Pool, definition.ID)
+	if first.lastStarted.IsZero() || !first.lastEnded.IsZero() {
+		t.Errorf("after the conflict the record is %+v, want a start and no end", first)
+	}
+	requireMarks(t, readMarks(t, database.Pool, before), nil)
+
+	fake.Advance(backlinkSweepRetry)
+	fake.AwaitArmedAt(t, "the sweep to wait out the day it served once it compared ACME-4", retryAt.Add(BacklinkSweepPeriod))
+	if record := readBacklinkSweepRecord(t, database.Pool, definition.ID); record.lastEnded.IsZero() || !record.lastStarted.Equal(first.lastStarted) {
+		t.Errorf("after the retry the record is %+v, want the end of the sweep that started at %s", record, first.lastStarted)
+	}
+	requireMarks(t, readMarks(t, database.Pool, before), []backlinkMark{newBacklinkMark("", backlinkSweepReason, []string{"ACME-4"})})
+	if ended := backlinkSweepLines(t, process.logs, "dispatch: backlink count sweep ended"); len(ended) != 1 || ended[0]["issues"] != float64(5) {
+		t.Errorf("the sweep logged the ends %v, want one that counts all 5 issues over both attempts", ended)
+	}
 }
 
 // TestASweepStoppedByAMovedCatalogIsTriedAgainOverTheNewDefinition holds the same rule to a sweep
