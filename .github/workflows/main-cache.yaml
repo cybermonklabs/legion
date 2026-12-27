@@ -388,7 +388,53 @@ jobs:
           printf 'GOROOT=%s\n' "$(go env GOROOT)" >> "$GITHUB_ENV"
 
       - name: Locate Bazel test reports
-        run: '"${BAZEL:-bazel}" info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bazel-bep"
+          memory_report="$RUNNER_TEMP/bazel-bep/memory-budget.txt"
+          # This policy makes Bazel log the resolved resource options for this info command.
+          # It runs no actions. The build and test commands do not receive the policy.
+          host_resource=legion_ci_host_ram_$$
+          policy='flag_policies { flag_name: "local_resources" use_default {} }'
+          if ! info=$("${BAZEL:-bazel}" "--invocation_policy=$policy" info --config=ci \
+            "--local_resources=$host_resource=HOST_RAM" bazel-testlogs server_log); then
+            "${BAZEL:-bazel}" info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"
+            echo 'Bazel HOST_RAM=UNKNOWN MiB; local memory budget=UNKNOWN MiB' | tee -a "$memory_report"
+            exit 0
+          fi
+          testlogs=
+          server_log=
+          while IFS= read -r line; do
+            case "$line" in
+              'bazel-testlogs: '*) testlogs=${line#*: } ;;
+              'server_log: '*) server_log=${line#*: } ;;
+            esac
+          done <<< "$info"
+          printf '%s\n' "${testlogs:?Bazel did not report the testlogs path}" > "$RUNNER_TEMP/testlogs-path"
+
+          # Read only the resource list for this command, not the rest of the server log.
+          # Bazel takes the last memory assignment if more than one is present.
+          if [[ ! -r $server_log ]] || ! awk -v host_key="$host_resource" '
+            /InvocationPolicyEnforcer\.applyUseDefaultOperation\] / &&
+              index($0, "flag \047local_resources\047") && index($0, host_key "=") {
+              if (!sub(/^.*overriding original value \047\[/, "") || !sub(/\]\047 from .*$/, "")) next
+              count = split($0, resources, /, /)
+              host = budget = "UNKNOWN"
+              for (i = 1; i <= count; i++) {
+                split(resources[i], pair, "=")
+                if (pair[2] !~ /^[0-9]+(\.[0-9]+)?$/) continue
+                if (pair[1] == host_key) host = pair[2]
+                if (pair[1] == "memory") budget = pair[2]
+              }
+              found = 1
+            }
+            END {
+              if (!found) exit 1
+              printf "Bazel HOST_RAM=%s MiB; local memory budget=%s MiB\n", host, budget
+            }
+          ' "$server_log" | tee -a "$memory_report"; then
+            echo 'Bazel HOST_RAM=UNKNOWN MiB; local memory budget=UNKNOWN MiB' | tee -a "$memory_report"
+          fi
 
       - name: Start isolated test Docker
         id: test-docker

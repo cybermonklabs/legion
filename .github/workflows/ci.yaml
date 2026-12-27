@@ -374,6 +374,8 @@ jobs:
       - name: Locate Bazel test reports
         run: |
           set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bazel-bep"
+          memory_report="$RUNNER_TEMP/bazel-bep/memory-budget.txt"
           # This policy makes Bazel log the resolved resource options for this info command.
           # It runs no actions. The build and test commands do not receive the policy.
           host_resource=legion_ci_host_ram_$$
@@ -381,7 +383,7 @@ jobs:
           if ! info=$("${BAZEL:-bazel}" "--invocation_policy=$policy" info --config=ci \
             "--local_resources=$host_resource=HOST_RAM" bazel-testlogs server_log); then
             "${BAZEL:-bazel}" info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"
-            echo 'Bazel HOST_RAM=UNKNOWN MiB; local memory budget=UNKNOWN MiB'
+            echo 'Bazel HOST_RAM=UNKNOWN MiB; local memory budget=UNKNOWN MiB' | tee -a "$memory_report"
             exit 0
           fi
           testlogs=
@@ -414,8 +416,8 @@ jobs:
               if (!found) exit 1
               printf "Bazel HOST_RAM=%s MiB; local memory budget=%s MiB\n", host, budget
             }
-          ' "$server_log"; then
-            echo 'Bazel HOST_RAM=UNKNOWN MiB; local memory budget=UNKNOWN MiB'
+          ' "$server_log" | tee -a "$memory_report"; then
+            echo 'Bazel HOST_RAM=UNKNOWN MiB; local memory budget=UNKNOWN MiB' | tee -a "$memory_report"
           fi
 
       - name: Start isolated test Docker
