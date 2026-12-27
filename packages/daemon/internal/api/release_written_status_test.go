@@ -14,8 +14,8 @@ func TestAPassDuringAReleasesWriteReadsTheChildAtTheStatusTheReleaseWrites(t *te
 	t.Parallel()
 	const child = "LEGION-219"
 	a := newAdoptionHarness(t, 2)
-	a.observe(child, 1, "backlog", adoptionTree, false)
-	a.shows(child, "backlog", adoptionTree, 1, false)
+	a.observe(child, 1, "icebox", adoptionTree, false)
+	a.shows(child, "backlog", adoptionTree, 2, false)
 	copied := func() string {
 		t.Helper()
 		var status string
@@ -25,6 +25,10 @@ func TestAPassDuringAReleasesWriteReadsTheChildAtTheStatusTheReleaseWrites(t *te
 		return status
 	}
 	var during string
+	var before int64
+	if err := a.store.Pool().QueryRow(context.Background(), `select coalesce(max(id), 0) from outbox`).Scan(&before); err != nil {
+		t.Fatalf("read the newest outbox row: %v", err)
+	}
 	if a.statuses.before == nil {
 		a.statuses.before = map[string]func(){}
 	}
@@ -39,26 +43,30 @@ func TestAPassDuringAReleasesWriteReadsTheChildAtTheStatusTheReleaseWrites(t *te
 	if during != "todo" {
 		t.Fatalf("while the release's write of %s was held, the copy of Dispatch the admission pass read showed %q, want todo, the status the release writes", child, during)
 	}
-	rows, err := a.store.Pool().Query(context.Background(), `select payload::text from outbox where payload::text like '%' || $1 || ' (%'`, child)
+	rows, err := a.store.Pool().Query(context.Background(), `select payload::text from outbox where id > $1 and payload::text like '%' || $2 || ' (%'`, before, child)
 	if err != nil {
 		t.Fatalf("read the outbox rows that name %s: %v", child, err)
 	}
 	defer rows.Close()
-	named := 0
+	atTodo := 0
 	for rows.Next() {
 		var payload string
 		if err := rows.Scan(&payload); err != nil {
 			t.Fatalf("read an outbox row: %v", err)
 		}
-		named++
 		if strings.Contains(payload, child+" (backlog)") {
 			t.Fatalf("a row queued while the write was held names %s at the status the write replaces: %s", child, payload)
+		}
+		if strings.Contains(payload, child+" (todo)") {
+			atTodo++
 		}
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the outbox rows that name %s: %v", child, err)
 	}
-	t.Logf("%d outbox rows name %s with a status, none at backlog", named, child)
+	if atTodo == 0 {
+		t.Fatalf("no row queued during the release names %s (todo): the pass while the write was held held %s on no child, and this test proves nothing", child, adoptionTree)
+	}
 }
 
 func TestARefusedReleaseWritePutsTheReadStatusBackInTheCopy(t *testing.T) {
