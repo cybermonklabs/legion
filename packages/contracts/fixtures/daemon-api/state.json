@@ -2257,10 +2257,6 @@
     "dispatch_token_broker": true,
     "projects": {
       "LEGION": {
-        "slack_channels": [
-          "C0123ABCD",
-          "C0123ABCE"
-        ],
         "memory": {
           "config_files": []
         },
@@ -2276,7 +2272,6 @@
         "deploys": []
       },
       "WIDGETS": {
-        "slack_channels": [],
         "memory": {
           "config_files": []
         },
