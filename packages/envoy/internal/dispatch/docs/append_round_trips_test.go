@@ -25,6 +25,7 @@ type roundTrip struct {
 	args    []any
 	batch   bool
 	prepare bool
+	bounded bool
 }
 
 func (t roundTrip) names(room string) bool {
@@ -59,7 +60,8 @@ func (r *roundTripRecorder) TracePrepareStart(ctx context.Context, conn *pgx.Con
 func (r *roundTripRecorder) TracePrepareEnd(context.Context, *pgx.Conn, pgx.TracePrepareEndData) {}
 
 func (r *roundTripRecorder) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	trip := roundTrip{conn: conn, batch: true}
+	_, bounded := ctx.Deadline()
+	trip := roundTrip{conn: conn, batch: true, bounded: bounded}
 	for _, queued := range data.Batch.QueuedQueries {
 		trip.sql = append(trip.sql, queued.SQL)
 		trip.args = append(trip.args, queued.Arguments...)
@@ -220,6 +222,8 @@ func pipelineLabel(trip roundTrip, first string) string {
 	switch first {
 	case "begin":
 		return "the append's opening (one batch)"
+	case "commit":
+		return "the append's commit (one batch)"
 	case "rollback":
 		return "the append's rollback (one batch)"
 	case "the prune checkpoint read":
@@ -247,7 +251,7 @@ func tracedRoomService(t *testing.T) (*Service, string, *roundTripRecorder) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestAWarmBrowserKeystrokeFlushesInTwoRoundTrips(t *testing.T) {
+func TestAWarmBrowserKeystrokeFlushesInThreeRoundTrips(t *testing.T) {
 	t.Parallel()
 	service, artifactID, recorder := tracedRoomService(t)
 	editAsConnectedPeer(t, service, artifactID, 1, storedOrderBob, replaceRun("Second.", "Second, bob."))
@@ -264,10 +268,65 @@ func TestAWarmBrowserKeystrokeFlushesInTwoRoundTrips(t *testing.T) {
 	want := []string{
 		"the append's opening (one batch)",
 		"the append's writes (one batch)",
+		"the append's commit (one batch)",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("a warm keystroke's store made %d round trips:\n\t%s\nwant %d:\n\t%s",
 			len(got), strings.Join(got, "\n\t"), len(want), strings.Join(want, "\n\t"))
+	}
+}
+
+// A batch's writes can wait in PostgreSQL for a lock that another transaction holds. They wait with
+// no deadline of the batch's own and without the room's state, so everything else in the room goes
+// on, and the edit is stored once the lock goes. roomCommitTimeout bounds the commit alone.
+func TestABatchWhoseWritesWaitForALockIsStoredOnceTheLockGoes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	service, artifactID, recorder := tracedRoomService(t)
+	roomFailed := watchRoomFailed(t, service, artifactID)
+	holder, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds doc_updates: %v", err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `lock table doc_updates in share mode`); err != nil {
+		t.Fatalf("hold doc_updates: %v", err)
+	}
+
+	recorder.reset()
+	editAsConnectedPeer(t, service, artifactID, 1, storedOrderBob, replaceRun("Second.", "Second, bob."))
+	storetest.WaitForLockWaiters(t, holder, 1)
+	trips := recorder.recorded()
+	labels := roundTripLabels(trips)
+	waiting := slices.Index(labels, "the append's writes (one batch)")
+	if waiting < 0 {
+		t.Fatalf("no round trip is the append's writes, so the one that waits for the lock is not the batch's:\n\t%s", strings.Join(labels, "\n\t"))
+	}
+	if trips[waiting].bounded {
+		t.Error("the batch's writes wait for the lock under a deadline, want none: they are given up when it passes")
+	}
+	stateFree := make(chan struct{})
+	go func() {
+		if state := service.lockExistingState(artifactID); state != nil {
+			service.unlockState(artifactID, state)
+		}
+		close(stateFree)
+	}()
+	testwait.Receive(t, "the room's state while the batch's writes wait for the lock", stateFree)
+	if waiters, err := storetest.LockWaiters(ctx, holder); err != nil || waiters != 1 || roomFailed() {
+		t.Fatalf("once the room's state was free, %d writes waited for the lock (%v) and the room had failed: %t; want the batch's writes still waiting in a room that has not failed",
+			waiters, err, roomFailed())
+	}
+
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let doc_updates go: %v", err)
+	}
+	waitForLandedAppends(t, service, artifactID)
+	if stored := storedMarkdown(t, service.store, artifactID); !strings.Contains(stored, "Second, bob.") {
+		t.Errorf("the stored document is %q once the lock had gone, want the edit that waited for it", stored)
+	}
+	if roomFailed() {
+		t.Error("the room failed, want it kept: its batch only waited for a lock")
 	}
 }
 
@@ -332,8 +391,12 @@ func TestALiveWriteAndAKeystrokeQueueOnTheRoomsLockAndNeitherIsLost(t *testing.T
 	}
 }
 
+// A batch's commit goes by itself, since the batch takes its room's state between its writes and
+// its commit (appendRoomTx). So the batch holds its transaction id over two round trips, one
+// directly after the other, and the event log's safe horizon waits for no more than those.
+//
 // If this test fails because it is brittle, delete it.
-func TestARoomsAppendBatchHoldsItsXidForItsWritesPipelineAlone(t *testing.T) {
+func TestARoomsAppendBatchHoldsItsXidForItsWritesAndItsCommitAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	service, artifactID, recorder := tracedRoomService(t)
@@ -382,7 +445,15 @@ func TestARoomsAppendBatchHoldsItsXidForItsWritesPipelineAlone(t *testing.T) {
 	}
 }
 
-func appendXidWindowFailure(trips []roundTrip) string {
+func appendXidWindowFailure(recorded []roundTrip) string {
+	writes := slices.IndexFunc(recorded, func(trip roundTrip) bool {
+		return !trip.prepare && slices.ContainsFunc(trip.sql, xidwindowtest.XidAssigningSQL)
+	})
+	if writes < 0 {
+		return fmt.Sprintf("the append sent no write, so nothing here says where its xid window is:\n\t%s",
+			strings.Join(roundTripLabels(recorded), "\n\t"))
+	}
+	trips := slices.DeleteFunc(slices.Clone(recorded), func(trip roundTrip) bool { return trip.conn != recorded[writes].conn })
 	labels := roundTripLabels(trips)
 	writing, committing := -1, -1
 	for index, trip := range trips {
@@ -402,13 +473,9 @@ func appendXidWindowFailure(trips []roundTrip) string {
 		return fmt.Sprintf("the append sent no write and no commit, so nothing here says where its xid window is:\n\t%s",
 			strings.Join(labels, "\n\t"))
 	}
-	if writing != committing {
-		return fmt.Sprintf("the append's first write is round trip %d (%s) and its commit round trip %d (%s), so it holds a transaction id across %d round trip(s) of its own:\n\t%s",
-			writing+1, labels[writing], committing+1, labels[committing], committing-writing, strings.Join(labels, "\n\t"))
-	}
-	if label := labels[writing]; label != "the append's writes (one batch)" {
-		return fmt.Sprintf("the append's window is round trip %d, %q, want the writes pipeline:\n\t%s",
-			writing+1, label, strings.Join(labels, "\n\t"))
+	if window, want := labels[writing:committing+1], []string{"the append's writes (one batch)", "the append's commit (one batch)"}; !slices.Equal(window, want) {
+		return fmt.Sprintf("the append holds a transaction id across round trips %d to %d, %q, want its writes and then its commit alone, %q:\n\t%s",
+			writing+1, committing+1, window, want, strings.Join(labels, "\n\t"))
 	}
 	return ""
 }

@@ -439,7 +439,7 @@
 ["TestARoomWritesAgainAfterASupersededSettlementAppendsItsRepair"]	300
 ["TestARoomWritesAgainAfterItsOwnBrowserAppend"]	300
 ["TestARoomWritesAgainAfterItsSettlementAppendsARepair"]	300
-["TestARoomsAppendBatchHoldsItsXidForItsWritesPipelineAlone"]	300
+["TestARoomsAppendBatchHoldsItsXidForItsWritesAndItsCommitAlone"]	300
 ["TestARoomsAwarenessFiresItsObserversWithItsLockReleased"]	300
 ["TestARoomsHeldUpdatesStayBoundedAcrossManyAppendsAndAnUpload"]	300
 ["TestARoomsParkedOnlyCommitIsStoredAndReplaysFromItsLog"]	300
@@ -563,7 +563,7 @@
 ["TestAVersionedAuthorIsNotCreditedAgainAfterAReopen"]	300
 ["TestAVersionsCreditIsConsumedExactlyWhenItsCommitLands"]	300
 ["TestAWaitingCompactionWhoseReadFailedStillWaitsForTheRoomsLock"]	300
-["TestAWarmBrowserKeystrokeFlushesInTwoRoundTrips"]	300
+["TestAWarmBrowserKeystrokeFlushesInThreeRoundTrips"]	300
 ["TestAWarmSocketOpenRendersNothingAndAColdOpenRendersOnce"]	300
 ["TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState"]	300
 ["TestAWarmedReadSurvivesItsRoomsEviction"]	300

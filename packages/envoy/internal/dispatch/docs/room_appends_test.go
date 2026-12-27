@@ -1225,22 +1225,29 @@ type blockAtCommit struct {
 	room    string
 	proxy   *blockingProxy
 	armed   atomic.Bool
+	mu      sync.Mutex
+	wrote   *pgx.Conn
 	once    sync.Once
 	blocked chan struct{}
 }
 
-func (b *blockAtCommit) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+func (b *blockAtCommit) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if !b.armed.Load() {
+		return ctx
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	queued := data.Batch.QueuedQueries
-	if !b.armed.Load() || len(queued) == 0 || strings.TrimSpace(queued[len(queued)-1].SQL) != "commit" {
+	if len(queued) == 1 && strings.TrimSpace(queued[0].SQL) == "commit" && conn == b.wrote {
+		b.once.Do(func() {
+			b.proxy.block()
+			close(b.blocked)
+		})
 		return ctx
 	}
 	for _, query := range queued {
-		if (tracedStatement{sql: query.SQL, args: query.Arguments}).names(b.room) {
-			b.once.Do(func() {
-				b.proxy.block()
-				close(b.blocked)
-			})
-			break
+		if isAppendInsert(query.SQL) && (tracedStatement{sql: query.SQL, args: query.Arguments}).names(b.room) {
+			b.wrote = conn
 		}
 	}
 	return ctx
@@ -1256,18 +1263,18 @@ func (b *blockAtCommit) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.
 
 func (b *blockAtCommit) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// A room's batch takes the room's state before its writes pipeline and commit go, and holds it
-// until its run has landed or dropped (appendRoomTx). Every other holder of that state on this
-// process waits behind it: the drain of the room's updates, under which every peer's commit to the
-// room runs, a failure of the room, a live write's open and a settlement. So the pipeline and its
-// commit run under a bound of their own (roomCommitTimeout): unbounded, on a half-open connection
+// A room's batch takes the room's state before its commit goes, and holds it until its run has
+// landed or dropped (appendRoomTx). Every other holder of that state on this process waits behind
+// it: the drain of the room's updates, under which every peer's commit to the room runs, a failure
+// of the room, a live write's open and a settlement. So the commit runs under a bound of its own
+// (roomCommitTimeout), which its writes before it do not have: unbounded, on a half-open connection
 // the commit waits for the kernel's retransmission limit, and the room stalls for all of it. A
 // commit that meets the bound takes a failed commit's path: the batch fails its room while it
 // holds the state, drops the versions it had in flight, and lets the state go.
 //
 // Here the link under the room's persistence stops forwarding as the batch starts to send its
-// writes pipeline and commit (blockAtCommit), when it holds the room's state and its run stands in
-// flight, so that send meets a connection whose sends draw neither an answer nor an error. Another
+// commit (blockAtCommit), when it holds the room's state and its run stands in flight, so that send
+// meets a connection whose sends draw neither an answer nor an error. Another
 // holder of the state must then get it within three times the bound, by which time the commit has
 // failed on its deadline with the run in flight, the room is failed, and the cursor holds the run
 // neither in flight nor as held.
@@ -1332,7 +1339,7 @@ func TestARoomBatchsCommitIsBoundedOnAHalfOpenLink(t *testing.T) {
 	}
 
 	typeInRoom(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, "Bob's paragraph.\n"))
-	testwait.Receive(t, "the batch to send its writes pipeline and commit", blocker.blocked)
+	testwait.Receive(t, "the batch to send its commit", blocker.blocked)
 	start := time.Now()
 	stateFree := make(chan struct{})
 	go func() {
@@ -1344,7 +1351,7 @@ func TestARoomBatchsCommitIsBoundedOnAHalfOpenLink(t *testing.T) {
 	select {
 	case <-stateFree:
 	case <-time.After(3 * roomCommitTimeout):
-		t.Fatalf("another holder of the room's state was still waiting %v after the batch began to send its writes pipeline and commit, three times the commit's %v bound: the batch holds the room's state across a commit on a half-open connection",
+		t.Fatalf("another holder of the room's state was still waiting %v after the batch began to send its commit, three times the commit's %v bound: the batch holds the room's state across a commit on a half-open connection",
 			time.Since(start), roomCommitTimeout)
 	}
 
@@ -1355,7 +1362,7 @@ func TestARoomBatchsCommitIsBoundedOnAHalfOpenLink(t *testing.T) {
 		t.Fatal("the batch let the room's state go with no failed commit")
 	}
 	if !errors.Is(commit.cause, context.DeadlineExceeded) || !strings.Contains(commit.cause.Error(), "commit document update") {
-		t.Errorf("the batch's commit failed with %v, want its writes pipeline and commit ended at their deadline", commit.cause)
+		t.Errorf("the batch's commit failed with %v, want it ended at its deadline", commit.cause)
 	}
 	if !slices.Equal(commit.inFlight, []int64{head + 1}) {
 		t.Errorf("the room's cursor held %v in flight as the batch's commit failed, want the batch's version %d", commit.inFlight, head+1)

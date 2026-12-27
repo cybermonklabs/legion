@@ -588,11 +588,11 @@ func (p *PgVersioned) pruneTransactions(ctx context.Context, conn *pgx.Conn, roo
 		defer cancel()
 		_ = tx.Rollback(cleanup)
 	}(tx)
-	var exists bool
-	if err := tx.QueryRow(ctx, `select exists(select 1 from doc_updates where artifact_id = $1)`, room).Scan(&exists); err != nil {
+	var latest *int64
+	if err := tx.QueryRow(ctx, `select max(version) from doc_updates where artifact_id = $1`, room).Scan(&latest); err != nil {
 		return fmt.Errorf("check document room: %w", err)
 	}
-	if !exists && target != 0 {
+	if latest == nil && target != 0 {
 		return persistence.ErrRoomNotFound
 	}
 	if _, err := tx.Exec(ctx, `
@@ -601,7 +601,11 @@ func (p *PgVersioned) pruneTransactions(ctx context.Context, conn *pgx.Conn, roo
 	`, room, int64(target), rolledBack); err != nil {
 		return fmt.Errorf("checkpoint document prune: %w", err)
 	}
-	if err := announceDocumentReplacement(ctx, tx, room, int64(target), p.processID); err != nil {
+	head := int64(target)
+	if latest != nil {
+		head = min(head, *latest)
+	}
+	if err := announceDocumentReplacement(ctx, tx, room, head, p.processID); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {

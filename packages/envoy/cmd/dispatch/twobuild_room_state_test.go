@@ -54,7 +54,7 @@ const (
 // each build admits writable, and skips where the fleet admits none (a release that raises the
 // document schema manifest, admittedScope in twobuild_documents_test.go).
 //
-//nolint:paralleltest // it holds the first build's save open while it observes the second, within the server's roomCommitTimeout, a wall-clock bound parallel tests' load could push it past.
+//nolint:paralleltest // it holds the first build's save open while it observes the second, within the rooms' documentStoreDeliveryLimit, a wall-clock bound parallel tests' load could push it past.
 func TestTwoBuildsRoomWritersExcludeEachOther(t *testing.T) {
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)

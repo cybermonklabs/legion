@@ -25,6 +25,8 @@ const (
 	roomAppendBatchBytes   = 1 << 20
 )
 
+// roomCommitTimeout bounds a batch's commit alone, since the batch holds its room's state over it.
+// The writes before it can wait for a lock in PostgreSQL for as long as their caller lets them.
 const roomCommitTimeout = 5 * time.Second
 
 type BrowserUpdate struct {
@@ -257,6 +259,17 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	if err != nil {
 		return 0, err
 	}
+	writes := &pgx.Batch{}
+	if pruneCeiling != nil {
+		store.QueueExec(writes, takePruneCheckpointWhat, takePruneCheckpointStatement, room)
+		store.QueueExec(writes, finishPruneWhat, finishPruneStatement, room, *pruneCeiling)
+	}
+	for _, statement := range plan.statements {
+		statement.queue(writes)
+	}
+	if err := send(ctx, writes); err != nil {
+		return 0, fmt.Errorf("write document update: %w", err)
+	}
 	var state *roomState
 	if flush != nil {
 		state = flush.state
@@ -280,17 +293,10 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 			flush.service.unlockState(room, state)
 		}
 	}()
-	second := &pgx.Batch{}
-	if pruneCeiling != nil {
-		store.QueueExec(second, takePruneCheckpointWhat, takePruneCheckpointStatement, room)
-		store.QueueExec(second, finishPruneWhat, finishPruneStatement, room, *pruneCeiling)
-	}
-	for _, statement := range plan.statements {
-		statement.queue(second)
-	}
-	second.Queue(`commit`)
+	commit := &pgx.Batch{}
+	commit.Queue(`commit`)
 	committing, cancel := context.WithTimeout(ctx, roomCommitTimeout)
-	err = send(committing, second)
+	err = send(committing, commit)
 	cancel()
 	if err != nil {
 		err = fmt.Errorf("commit document update: %w", err)

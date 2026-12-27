@@ -103,6 +103,16 @@ func TestReadRoomHeadAnswersEveryRowState(t *testing.T) {
 			RoomHead{Generation: 1, Head: head - 1, Recorded: true}, "a row that records the history")
 	})
 
+	t.Run("a prune to a version above the head keeps the stored head", func(t *testing.T) {
+		artifactID, head := seeded(t, "One.\n", "One.\n\nTwo.\n")
+		prunedHere(t, artifactID, head+3)
+		generation, recorded := docRoomStateRow(t, database, artifactID)
+		if generation != 1 || recorded != head {
+			t.Fatalf("the prune left the row (%d, %d), want generation 1 at the stored head %d: the next append would set the head lower in the same generation",
+				generation, recorded, head)
+		}
+	})
+
 	t.Run("a row behind the history: the build before appended", func(t *testing.T) {
 		artifactID, head := seeded(t, "One.\n", "One.\n\nTwo.\n")
 		prunedHere(t, artifactID, head-1)
