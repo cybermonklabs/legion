@@ -227,6 +227,11 @@
       "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"refused\":{\"outcome\":\"refused\",\"reason\":\"unclaimed\"}}"
     },
     {
+      "name": "move-refused-too-large",
+      "key": "",
+      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"refused\":{\"outcome\":\"refused\",\"reason\":\"too_large\"}}"
+    },
+    {
       "name": "move-stored-bound-copy",
       "key": "",
       "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"stored\":{\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"sequence\":10,\"stored_at\":\"2026-12-24T17:33:01.762298000Z\",\"keep_until\":\"2026-12-27T17:33:01.762298000Z\"}}"

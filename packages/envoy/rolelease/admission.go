@@ -1251,8 +1251,8 @@ func DecodeMoveDecision(activationID string, data []byte) (MoveDecision, error) 
 	if wire.Refused != nil {
 		outcomes++
 		decision.Refused = answerFromWire(&c, "refused", *wire.Refused)
-		if c.err == nil && !slices.Contains([]RefusalReason{ReasonSessionStopped, ReasonUnclaimed, ReasonHolderLapsed}, decision.Refused.Reason) {
-			c.fail("member \"refused\" is not a refusal that a binding or a move selects")
+		if c.err == nil && !slices.Contains(bindingRefusals, decision.Refused.Reason) {
+			c.fail("member \"refused\" is refused with %q, which no binding holds", decision.Refused.Reason)
 		}
 	}
 	if wire.Canonical != nil {

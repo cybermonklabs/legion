@@ -287,6 +287,7 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 		"stored-own-copy":          {ActivationID: recActivation, Stored: &rolelease.StoredCopy{StreamID: recStream, Sequence: 9, StoredAt: recNow}},
 		"stored-bound-copy":        {ActivationID: recActivation, Stored: &rolelease.StoredCopy{StreamID: recStream, Sequence: 10, StoredAt: recNow, KeepUntil: recAt(72 * time.Hour)}},
 		"refused":                  {ActivationID: recActivation, Refused: &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonUnclaimed}},
+		"refused-too-large":        {ActivationID: recActivation, Refused: &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonTooLarge}},
 		"canonical-ordinary":       {ActivationID: recActivation, Canonical: rolelease.ModeOrdinary},
 		"canonical-connected-only": {ActivationID: recActivation, Canonical: rolelease.ModeConnectedOnly},
 		"old-record-end":           {ActivationID: recActivation, Lost: true},
