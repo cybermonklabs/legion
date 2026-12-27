@@ -20,7 +20,8 @@ import (
 //     legacy node id is the endpoint's. Bob gets the same.
 //   - ACME-4: a readable document moved away and was indexed again, so only its legacy node id is
 //     the endpoint's, and the block that holds the endpoint now is reserved for alice. Bob gets no
-//     parent and no issue key; alice gets that block and its document's issue key.
+//     parent and no issue key; alice, who may read both, gets the block of the document that moved
+//     away, as main names it, and the issue key of the document at the endpoint's address.
 //   - ACME-6: only a document reserved for alice holds the endpoint, and the readable document at
 //     the endpoint's address holds no block there and never removed one. Bob gets no parent and no
 //     issue key.
@@ -75,7 +76,7 @@ func TestAPlacementIsReadThroughTheRowsThatHoldItsEndpointNow(t *testing.T) {
 		{issue: "ACME-3", address: "ACME-31/legacy-md#b1", nodes: placedNodes{risk: "55555555-5555-4555-8555-555555555731", lens: "55555555-5555-4555-8555-555555555732"},
 			bob: &model.NodeParent{Kind: BlockNodeKind, ID: "ACME-31/legacy-md#b1", Ref: "dispatch://ACME-31/artifact/legacy-md#b-b1"}, bobKey: "ACME-31"},
 		{issue: "ACME-4", address: "ACME-41/named-md#b1", nodes: placedNodes{risk: "55555555-5555-4555-8555-555555555741", lens: "55555555-5555-4555-8555-555555555742"},
-			alice: &model.NodeParent{Kind: BlockNodeKind, ID: "ACME-41/named-md#b1", Ref: "dispatch://ACME-41/artifact/named-md#b-b1"}, aliceKey: "ACME-41"},
+			alice: &model.NodeParent{Kind: BlockNodeKind, ID: "ACME-41/named-md#b1", Ref: "dispatch://ACME-42/artifact/named-md#b-b1"}, aliceKey: "ACME-41"},
 		{issue: "ACME-6", address: "ACME-61/held-md#b1", nodes: placedNodes{risk: "55555555-5555-4555-8555-555555555761", lens: "55555555-5555-4555-8555-555555555762"}},
 		{issue: "ACME-7", address: "ACME-71/empty-md#b1", nodes: placedNodes{risk: "55555555-5555-4555-8555-555555555771", lens: "55555555-5555-4555-8555-555555555772"},
 			bobKey: "ACME-71"},

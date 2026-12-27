@@ -166,13 +166,8 @@ func TestReferencedByPagesReadEachPartOfARowFromTheItemsTheReaderMayRead(t *test
 	requirePartsAnswerR3(t, partsSeed{database: database, items: items, cases: cases})
 }
 
-// partsLookup is one risk of the seed, the block address it is placed on, and the refs of the documents
-// alice may read that both hold the block under that address: main 2847aebb's lookup of one block names
-// either, since it states no order. open is what bob gets where main's answer names a row he may not read
-// and another row he may read stands in for it.
 type partsLookup struct {
 	id, block string
-	choices   []string
 	open      *partsOpen
 }
 
@@ -186,9 +181,6 @@ var (
 	partsReservedBlocks    = []string{"ACME-101/kept-md#b1", "ACME-111/rehomed-md#b1"}
 )
 
-// partsAnswerForBob is main's answer less the names of the seed's reservations: a parent on a reserved
-// block or in a reserved document, and an issue key read from a reserved document or through a reserved
-// block.
 func partsAnswerForBob(node model.GraphNode, block string) model.GraphNode {
 	if node.Parent != nil {
 		named, _, _ := strings.Cut(strings.NewReplacer("dispatch://", "", "/artifact/", "/").Replace(node.Parent.Ref), "#")
@@ -208,18 +200,14 @@ func requirePartsLookupShapes(t *testing.T, database *store.Store) {
 	artifact := func(issue, slug string) string { return "dispatch://" + issue + "/artifact/" + slug + "#b-b1" }
 	cases := []partsLookup{
 		{id: "55555555-5555-4555-8555-555555555661", block: "ACME-61/reused-md#b1",
-			choices: []string{artifact("ACME-61", "reused-md"), artifact("ACME-62", "reused-md")},
-			open:    &partsOpen{form: "alone", ref: artifact("ACME-61", "reused-md")}},
+			open: &partsOpen{form: "alone", ref: artifact("ACME-61", "reused-md")}},
 		{id: "55555555-5555-4555-8555-555555555662", block: "ACME-63/other-md#b1"},
-		{id: "55555555-5555-4555-8555-555555555663", block: "ACME-64/left-md#b1",
-			choices: []string{artifact("ACME-64", "left-md"), artifact("ACME-65", "left-md")}},
-		{id: "55555555-5555-4555-8555-555555555671", block: "ACME-71/reused-md#b1",
-			choices: []string{artifact("ACME-71", "reused-md"), artifact("ACME-73", "reused-md")}},
+		{id: "55555555-5555-4555-8555-555555555663", block: "ACME-64/left-md#b1"},
+		{id: "55555555-5555-4555-8555-555555555671", block: "ACME-71/reused-md#b1"},
 		{id: "55555555-5555-4555-8555-555555555691", block: "ACME-91/pinned-md#b1",
 			open: &partsOpen{form: "alone and in a batch", ref: artifact("ACME-91", "pinned-md") + "@v2", version: 2}},
 		{id: "55555555-5555-4555-8555-555555555610", block: "ACME-101/kept-md#b1"},
-		{id: "55555555-5555-4555-8555-555555555611", block: "ACME-111/rehomed-md#b1",
-			choices: []string{artifact("ACME-111", "rehomed-md"), artifact("ACME-112", "rehomed-md")}},
+		{id: "55555555-5555-4555-8555-555555555611", block: "ACME-111/rehomed-md#b1"},
 	}
 	registry := main2847aebbRegistry(refstest.Main2847aebbClosure(t))
 	rows := make([]edgeRow, len(cases))
@@ -313,13 +301,6 @@ func requirePartsLookup(t *testing.T, reader referencedByReader, read partsLooku
 			if read.open.version != 0 {
 				want.ParentVersion = &read.open.version
 			}
-		}
-	} else if form == "alone" && len(read.choices) > 0 && got.Parent != nil && want.Parent != nil && got.Parent.Ref != want.Parent.Ref {
-		t.Logf("open: %s reads the risk %s alone with %s where main 2847aebb gives %s, and may read both", reader.name, read.id, parentLine(got), parentLine(main))
-		if slices.Contains(read.choices, got.Parent.Ref) && slices.Contains(read.choices, want.Parent.Ref) {
-			parent := *want.Parent
-			parent.Ref = got.Parent.Ref
-			want.Parent = &parent
 		}
 	}
 	if !reflect.DeepEqual(got, want) {

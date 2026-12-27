@@ -189,9 +189,19 @@ func nameRiskBlockParent(t *testing.T, placed riskBlockParentEvidence, facts ris
 		placed.Resolution, placed.Reason = "erased", "no_readable_row_the_lookup_reaches"
 		return placed
 	}
-	if len(holders) > 1 {
-		t.Fatalf("independent risk parent evidence found %d readable rows for %s at %s: the lookup's choice is not in the facts", len(holders), facts.SourceID, placed.Endpoint)
+	if len(holders) > 1 && len(endpoints) > 1 {
+		t.Fatalf("independent risk parent evidence found %d readable rows for %s at %s, looked up with other blocks: the lookup's choice is not in the facts", len(holders), facts.SourceID, placed.Endpoint)
 	}
+	named, _, _ := strings.Cut(placed.Endpoint, "#")
+	slices.SortFunc(holders, func(left, right riskFixtureHolder) int {
+		if leftStands, rightStands := left.RefKey == named, right.RefKey == named; leftStands != rightStands {
+			if rightStands {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(left.ID, right.ID)
+	})
 	placed.Readable = true
 	placed.Resolution, placed.Reason = "readable_row", "readable_row_at_the_old_address"
 	placed.DocumentID, placed.DocumentRefKey = holders[0].ID, holders[0].RefKey
