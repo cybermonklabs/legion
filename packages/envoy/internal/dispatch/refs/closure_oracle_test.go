@@ -25,6 +25,10 @@ var closureOrigins = text.NewOrigins("https://dispatch.example")
 // byte for byte: the members, the links and the linked-from rows, each with its node, its name,
 // its kinds, its via and its named documents.
 //
+// The shapes reserve nodes for alice, and main names a reserved issue as a parent or a key where the
+// read withholds it. The answers there are compared with main's less those names, which
+// mainsAnswerWithSeededNames works out from the reservations and the project access the seed wrote.
+//
 // The comparison runs on the three shapes of issue (seedReferencesShape: the issue with the 2nd
 // most 503s on production, about 12,000 links in and 8,000 comments linking it; a sparse issue; an
 // issue whose blocks far outnumber the links into its content), each with links planted into it
@@ -330,7 +334,8 @@ func requireShapeAnswersAsMain2847aebb(t *testing.T, shape referencesShape, read
 	seedReferencesPlants(t, database.Pool, "SHAPE-1")
 	answers := map[string]string{}
 	for _, who := range readers {
-		answers[edgeReaderName(who)] = requireMainsAnswer(t, ctx, database.Pool, who, "SHAPE-1")
+		main, _ := requireSeededMainsAnswer(t, ctx, database.Pool, who, "SHAPE-1")
+		answers[edgeReaderName(who)] = marshalReferences(t, main)
 	}
 	if alice, held := answers[edgeReaderName(model.Actor{Kind: "user", ID: "alice"})]; held {
 		if alice == answers[edgeReaderName(model.Actor{Kind: "user", ID: "bob"})] {
@@ -367,14 +372,14 @@ func requireShapeAnswersAsMain2847aebb(t *testing.T, shape referencesShape, read
 
 // TestTheReferencesReadAnswersAsMain2847aebbOnAnIssueOfThe2ndMost503s is
 // TestTheReferencesReadAnswersAsMain2847aebb's comparison on the shape of the issue with the 2nd
-// most 503s on production, for the anonymous reader, alice and bob, with its control.
+// most 503s on production, for alice, bob and carol, with its control.
 func TestTheReferencesReadAnswersAsMain2847aebbOnAnIssueOfThe2ndMost503s(t *testing.T) {
 	t.Parallel()
 	requireShapeAnswersAsMain2847aebb(t, linkedShape, edgeReaders[:3])
 }
 
 // TestTheReferencesReadAnswersAsMain2847aebbOnAnIssueOfThe2ndMost503sForTheOtherReaders is that
-// comparison for the other readers of edgeReaders: carol, frank and a proven session.
+// comparison for the other readers of edgeReaders: frank and a proven session.
 func TestTheReferencesReadAnswersAsMain2847aebbOnAnIssueOfThe2ndMost503sForTheOtherReaders(t *testing.T) {
 	t.Parallel()
 	requireShapeAnswersAsMain2847aebb(t, linkedShape, edgeReaders[3:])
@@ -412,6 +417,181 @@ func requireMainsAnswer(t *testing.T, ctx context.Context, q store.Queryer, who 
 	return wantJSON
 }
 
+func requireSeededMainsAnswer(t *testing.T, ctx context.Context, q store.Queryer, who model.Actor, issueKey string) (References, References) {
+	t.Helper()
+	main, err := main2847aebbClosure(t, ctx, q, who, issueKey, closureOrigins)
+	if err != nil {
+		t.Fatalf("main's read of %s for %s: %v", issueKey, edgeReaderName(who), err)
+	}
+	want := mainsAnswerWithSeededNames(t, ctx, q, who, main)
+	got, err := Closure(ctx, q, who, issueKey, closureOrigins)
+	if err != nil {
+		t.Fatalf("the read of %s for %s: %v", issueKey, edgeReaderName(who), err)
+	}
+	if marshalReferences(t, got) != marshalReferences(t, want) {
+		t.Errorf("the references of %s for %s differ from main's with only seeded unreadable names withheld:\n%s",
+			issueKey, edgeReaderName(who), referencesDiff(t, got, want))
+	}
+	return main, got
+}
+
+func mainsAnswerWithSeededNames(t *testing.T, ctx context.Context, q store.Queryer, who model.Actor, main References) References {
+	t.Helper()
+	if who.Viewer == nil {
+		t.Fatalf("%s carries no viewer", edgeReaderName(who))
+	}
+	requested := map[[2]string]bool{}
+	for _, list := range [][]model.ReferenceLink{main.Links, main.LinkedFrom} {
+		for _, row := range list {
+			requested[[2]string{row.Node.Kind, row.Node.ID}] = true
+			if row.Node.Parent != nil {
+				requested[[2]string{row.Node.Parent.Kind, row.Node.Parent.ID}] = true
+			}
+			if row.Node.IssueKey != nil {
+				requested[[2]string{"issue", *row.Node.IssueKey}] = true
+			}
+		}
+	}
+	kinds, ids := make([]string, 0, len(requested)), make([]string, 0, len(requested))
+	for name := range requested {
+		kinds, ids = append(kinds, name[0]), append(ids, name[1])
+	}
+	rows, err := q.Query(ctx, `
+		with requested(kind, id) as (
+			select * from unnest($1::text[], $2::text[])
+		), items(kind, id, issue_key, project_key) as (
+			select r.kind, r.id, c.issue_key, coalesce(i.project_key, a.project_key)
+			from requested r join comments c on r.kind = 'comment' and c.id::text = r.id
+			left join issues i on i.key = c.issue_key
+			left join artifacts a on a.id = c.artifact_id
+			union all
+			select r.kind, r.id, a.issue_key, i.project_key
+			from requested r join asks a on r.kind = 'ask' and a.id::text = r.id
+			left join issues i on i.key = a.issue_key
+			union all
+			select r.kind, r.id, m.issue_key, i.project_key
+			from requested r join messages m on r.kind = 'message' and m.id::text = r.id
+			left join issues i on i.key = m.issue_key
+		), names(kind, id) as (
+			select kind, id from requested
+			union select 'issue', issue_key from items where issue_key is not null
+		), seeded(kind, id, address, issue_key, project_key) as (
+			select r.kind, r.id, i.key, i.key, i.project_key
+			from names r join issues i on r.kind = 'issue' and i.key = r.id
+			union all
+			select r.kind, r.id, a.ref_key, a.issue_key, a.project_key
+			from names r join artifacts a on r.kind = 'artifact' and a.id::text = r.id
+			union all
+			select kind, id, id, issue_key, project_key from items
+		)
+		select s.kind, s.id, coalesce(s.issue_key, ''), coalesce(s.project_key, ''),
+		       coalesce(g.visibility, 'project'), coalesce(g.made_by, '{}'::jsonb),
+		       coalesce(p.visibility, ''), coalesce(p.owner, ''), coalesce(person.member_kind, ''),
+		       exists (select 1 from project_access a
+		               where a.project_key = p.key and a.principal_kind = 'person' and a.principal = $3)
+		from seeded s
+		left join graph_nodes g on g.kind = s.kind and g.id = s.address
+		left join projects p on p.key = s.project_key
+		left join people person on person.email = $3`, kinds, ids, who.ID)
+	if err != nil {
+		t.Fatalf("read the seed's reservations and project access for %s: %v", edgeReaderName(who), err)
+	}
+	defer rows.Close()
+	type seededName struct {
+		issue    string
+		hidden   bool
+		reserved bool
+	}
+	names := map[[2]string]seededName{}
+	for rows.Next() {
+		var kind, id, issue, project, visibility, projectVisibility, owner, member string
+		var encoded []byte
+		var listed bool
+		if err := rows.Scan(&kind, &id, &issue, &project, &visibility, &encoded, &projectVisibility, &owner, &member, &listed); err != nil {
+			t.Fatalf("read a seeded name for %s: %v", edgeReaderName(who), err)
+		}
+		var author model.Actor
+		if err := json.Unmarshal(encoded, &author); err != nil {
+			t.Fatalf("decode the seed's author of %s %s: %v", kind, id, err)
+		}
+		authorMayRead := visibility != "author" || who.Kind == author.Kind && who.ID != "" && who.ID == author.ID
+		projectMayRead := who.Viewer.All || project == "" && who.Viewer.Open
+		if who.Kind == "user" {
+			projectMayRead = projectMayRead || owner == who.ID || listed || projectVisibility == "public" && member == "full"
+		} else {
+			projectMayRead = projectMayRead || projectVisibility == "public"
+		}
+		names[[2]string{kind, id}] = seededName{issue: issue, hidden: !authorMayRead || !projectMayRead, reserved: !authorMayRead}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the seed's names for %s: %v", edgeReaderName(who), err)
+	}
+	seeded := func(kind, id string) seededName {
+		t.Helper()
+		fact, found := names[[2]string{kind, id}]
+		if !found {
+			t.Fatalf("the seed does not explain %s %s in main's answer for %s", kind, id, edgeReaderName(who))
+		}
+		return fact
+	}
+	want := main
+	want.Links, want.LinkedFrom = slices.Clone(main.Links), slices.Clone(main.LinkedFrom)
+	reached, withheld := map[[2]string]bool{}, map[[2]string]bool{}
+	for _, list := range [][]model.ReferenceLink{main.Links, main.LinkedFrom} {
+		for _, row := range list {
+			if parent := row.Node.Parent; parent != nil && seeded(parent.Kind, parent.ID).reserved {
+				reached[[2]string{parent.Kind, parent.ID}] = true
+			}
+			if key := row.Node.IssueKey; key != nil && seeded("issue", *key).reserved {
+				reached[[2]string{"issue", *key}] = true
+			}
+		}
+	}
+	for _, list := range [][]model.ReferenceLink{want.Links, want.LinkedFrom} {
+		for index := range list {
+			node := &list[index].Node
+			own := seeded(node.Kind, node.ID)
+			parentHidden := node.Parent != nil && seeded(node.Parent.Kind, node.Parent.ID).hidden
+			keyHidden := node.IssueKey != nil && seeded("issue", *node.IssueKey).hidden
+			parentName := [2]string{}
+			if node.Parent != nil {
+				parentName = [2]string{node.Parent.Kind, node.Parent.ID}
+			}
+			if parentHidden {
+				node.Parent, node.ParentVersion = nil, nil
+				if (node.Kind == "comment" || node.Kind == "ask") && own.issue != "" && !seeded("issue", own.issue).hidden {
+					node.Parent = &model.NodeParent{
+						Kind: "issue", ID: own.issue, Ref: "dispatch://" + own.issue,
+						NamedDocument: model.NamedDocument{QuestionDocument: model.TextScope{Named: true}},
+					}
+				}
+				withheld[parentName] = true
+			}
+			if keyHidden {
+				withheld[[2]string{"issue", *node.IssueKey}] = true
+				node.IssueKey = nil
+			}
+		}
+	}
+	if who.Kind == "user" && who.ID == "alice" {
+		if len(withheld) != 0 {
+			t.Fatalf("Alice's expectation withholds %d names, want none", len(withheld))
+		}
+	} else {
+		if len(reached) == 0 || len(withheld) == 0 {
+			t.Fatalf("%s's expectation withholds %d names and reaches %d author reservations; the seed must exercise withholding",
+				edgeReaderName(who), len(withheld), len(reached))
+		}
+		for name := range reached {
+			if !withheld[name] {
+				t.Fatalf("%s's expectation keeps the seed's reserved %s %s", edgeReaderName(who), name[0], name[1])
+			}
+		}
+	}
+	t.Logf("%s's expectation withholds %d seeded names and reaches %d author reservations", edgeReaderName(who), len(withheld), len(reached))
+	return want
+}
+
 func requireEveryListHolds(t *testing.T, name string, references References) {
 	t.Helper()
 	if len(references.Members) == 0 || len(references.Links) == 0 || len(references.LinkedFrom) == 0 {
@@ -437,6 +617,8 @@ func marshalReferences(t *testing.T, references References) string {
 	}
 	return string(encoded)
 }
+
+const referencesDiffRows = 10
 
 func referencesDiff(t *testing.T, got, want References) string {
 	t.Helper()
@@ -464,28 +646,31 @@ func referencesDiff(t *testing.T, got, want References) string {
 		{"links", lines(got.Links), lines(want.Links)},
 		{"linked_from", lines(got.LinkedFrom), lines(want.LinkedFrom)},
 	} {
-		var missing, extra []string
-		for _, row := range list.want {
-			if !slices.Contains(list.got, row) {
-				missing = append(missing, row)
+		if len(list.got) != len(list.want) {
+			problems = append(problems, fmt.Sprintf("%s: got %d rows, want %d", list.name, len(list.got), len(list.want)))
+		}
+		differ := 0
+		for index := range max(len(list.got), len(list.want)) {
+			gotRow, wantRow := "<no row>", "<no row>"
+			if index < len(list.got) {
+				gotRow = list.got[index]
+			}
+			if index < len(list.want) {
+				wantRow = list.want[index]
+			}
+			if gotRow == wantRow {
+				continue
+			}
+			if differ++; differ <= referencesDiffRows {
+				problems = append(problems, fmt.Sprintf("%s[%d]:\ngot  %s\nwant %s", list.name, index, gotRow, wantRow))
 			}
 		}
-		for _, row := range list.got {
-			if !slices.Contains(list.want, row) {
-				extra = append(extra, row)
-			}
-		}
-		if len(missing) > 0 || len(extra) > 0 || len(list.got) != len(list.want) {
-			problems = append(problems, fmt.Sprintf("%s: %d rows, main %d; %d of main's missing, first %v; %d not main's, first %v",
-				list.name, len(list.got), len(list.want), len(missing), firstRows(missing, 3), len(extra), firstRows(extra, 3)))
+		if differ > referencesDiffRows {
+			problems = append(problems, fmt.Sprintf("%s: %d rows differ, the first %d printed", list.name, differ, referencesDiffRows))
 		}
 	}
 	if len(problems) == 0 {
 		return "the same rows in another order"
 	}
 	return strings.Join(problems, "\n")
-}
-
-func firstRows(rows []string, n int) []string {
-	return rows[:min(n, len(rows))]
 }

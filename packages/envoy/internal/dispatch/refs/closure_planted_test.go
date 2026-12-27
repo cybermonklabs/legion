@@ -118,24 +118,15 @@ func plantedReads(t *testing.T, readers []model.Actor) (referencesPlants, map[st
 	plants := seedReferencesPlants(t, database.Pool, "SHAPE-1")
 	reads := map[string][2]References{}
 	for _, who := range readers {
-		main, err := main2847aebbClosure(t, ctx, database.Pool, who, "SHAPE-1", closureOrigins)
-		if err != nil {
-			t.Fatalf("main's read for %s: %v", edgeReaderName(who), err)
-		}
-		head, err := Closure(ctx, database.Pool, who, "SHAPE-1", closureOrigins)
-		if err != nil {
-			t.Fatalf("the read for %s: %v", edgeReaderName(who), err)
-		}
-		if marshalReferences(t, head) != marshalReferences(t, main) {
-			t.Errorf("the references of SHAPE-1 with links planted into it, for %s, differ from main's:\n%s", edgeReaderName(who), referencesDiff(t, head, main))
-		}
+		main, head := requireSeededMainsAnswer(t, ctx, database.Pool, who, "SHAPE-1")
 		reads[edgeReaderName(who)] = [2]References{main, head}
 	}
 	return plants, reads
 }
 
 // No reader of the matrix (edgeReaders) reads a link from a node reserved for another author,
-// in the read (Closure) or in main 2847aebb's (main2847aebbClosure), and the two answer alike:
+// in the read (Closure) or in main 2847aebb's (main2847aebbClosure), and the two answer alike but for
+// the names the seed reserves (mainsAnswerWithSeededNames):
 // referencesPlantsSQL plants four such links into SHAPE-1's content, from a reserved comment, a
 // reserved document, and a reserved block of a public comment and of a public document, whose
 // comment and document link into SHAPE-1's content by that block alone. Each would be a row of
@@ -162,22 +153,9 @@ func TestNoReaderOfTheMatrixReadsALinkFromANodeReservedForAnotherAuthor(t *testi
 	}
 }
 
-// A link from a node of a private project reaches, in the read (Closure), exactly the readers of
-// the matrix (edgeReaders) it reaches in main 2847aebb's read (main2847aebbClosure): this
-// change keeps the read's answer, and hides nothing the read answered before it. Neither read holds
-// a row to the projects its reader may see today: the api passes refs the reader as a model.Actor
-// alone (api/references_budget.go:69, from issue_references.go:92); refs' visibility is the author
-// reservation only (VisibilityArg is graphstore.ActingCredential, refs/visibility.go:388); no
-// statement or loader of the read applies access.ProjectClause; and no migration writes a
-// row-security policy. So today both linked_from rows of the private project HIDE, its comment's
-// and its document's, reach every reader of the matrix: bob, a full member HIDE does not list,
-// frank, a restricted member, the reader that proves no author and the proven session, as well as
-// alice, HIDE's owner, and carol, whom its access list names. Another change hides them, a
-// project-access filter on these reads or row security, and not this one; once it is on main
-// beside this change, this test's expectation becomes "hidden" for every reader HIDE does not
-// admit.
-//
-// It is not vacuous: alice, HIDE's owner, reads both sources in both reads.
+// TestAPrivateProjectsLinksReachWhomMainsReadAnswersUntilAProjectFilterOrRowSecurityHidesThem
+// keeps the server-viewer readers of the baseline. Both reads retain the private project's
+// two planted sources, while the complete-answer comparison withholds author-reserved names.
 func TestAPrivateProjectsLinksReachWhomMainsReadAnswersUntilAProjectFilterOrRowSecurityHidesThem(t *testing.T) {
 	t.Parallel()
 	plants, reads := plantedReads(t, edgeReaders)

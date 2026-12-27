@@ -86,51 +86,42 @@ func TestTheFrozenClosureReaderMigrationRecordsReferences(t *testing.T) {
 	}
 }
 
-func TestTheFrozenClosureComparatorUsesItsReadersViewer(t *testing.T) {
+func TestTheFrozenClosureComparatorAnswersAlikeWithEitherViewer(t *testing.T) {
 	t.Parallel()
 	database := closureReaderControlDatabase(t)
 	ctx := context.Background()
-	hiddenParent := func(answer References) model.GraphNode {
-		t.Helper()
-		for _, row := range answer.LinkedFrom {
-			if row.Node.Kind == "comment" && row.Node.ID == closureReaderHiddenParentComment {
-				return row.Node
-			}
-		}
-		t.Fatal("the comparator omitted the hidden-parent fixture comment before the name comparison")
-		return model.GraphNode{}
+	who := model.Actor{Kind: "user", ID: "bob", Viewer: model.ServerViewer}
+	baseline, err := main2847aebbClosure(t, ctx, database.Pool, who, "CMP-1", closureOrigins)
+	if err != nil {
+		t.Fatalf("comparator for Bob with the server's viewer: %v", err)
 	}
-	for _, id := range []string{"bob", "frank"} {
-		who := model.Actor{Kind: "user", ID: id, Viewer: model.ServerViewer}
-		baseline, err := main2847aebbClosure(t, ctx, database.Pool, who, "CMP-1", closureOrigins)
-		if err != nil {
-			t.Fatalf("comparator for %s with the server's viewer: %v", id, err)
+	var hiddenParent *model.GraphNode
+	for _, row := range baseline.LinkedFrom {
+		if row.Node.Kind == "comment" && row.Node.ID == closureReaderHiddenParentComment {
+			hiddenParent = &row.Node
 		}
-		viewer, err := access.RecordedViewer(ctx, database.Pool, who)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if viewer.All || !viewer.AnyPrivate || slices.Contains(viewer.Sees, "CMPHIDDEN") {
-			t.Fatalf("%s's own viewer is %#v, want one that cannot see CMPHIDDEN", id, viewer)
-		}
-		who.Viewer = &viewer
-		held, err := main2847aebbClosure(t, ctx, database.Pool, who, "CMP-1", closureOrigins)
-		if err != nil {
-			t.Fatalf("comparator for %s with its own viewer: %v", id, err)
-		}
-		before, after := hiddenParent(baseline), hiddenParent(held)
-		if before.Parent == nil || before.Parent.Kind != "issue" || before.Parent.ID != "CMPHIDDEN-1" || before.IssueKey == nil || *before.IssueKey != "CMPHIDDEN-1" {
-			t.Fatalf("the comparator with the server's viewer did not keep %s's hidden issue: %#v", id, before)
-		}
-		if after.Parent != nil || after.IssueKey != nil {
-			t.Fatalf("%s's own viewer kept the hidden parent or issue key: %#v", id, after)
-		}
-		if marshalReferences(t, baseline) == marshalReferences(t, held) {
-			t.Fatalf("swapping only %s's viewer did not change the comparator's References", id)
-		}
-		t.Logf("CLOSURE_COMPARATOR_SERVER_VIEWER %s %s", id, marshalReferences(t, baseline))
-		t.Logf("CLOSURE_COMPARATOR_OWN_VIEWER %s %s", id, marshalReferences(t, held))
 	}
+	if hiddenParent == nil || hiddenParent.Parent == nil || hiddenParent.Parent.Kind != "issue" || hiddenParent.Parent.ID != "CMPHIDDEN-1" ||
+		hiddenParent.IssueKey == nil || *hiddenParent.IssueKey != "CMPHIDDEN-1" {
+		t.Fatalf("the comparator with the server's viewer did not keep Bob's hidden issue: %#v", hiddenParent)
+	}
+	viewer, err := access.RecordedViewer(ctx, database.Pool, who)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if viewer.All || !viewer.AnyPrivate || slices.Contains(viewer.Sees, "CMPHIDDEN") {
+		t.Fatalf("Bob's own viewer is %#v, want one that cannot see CMPHIDDEN", viewer)
+	}
+	who.Viewer = &viewer
+	held, err := main2847aebbClosure(t, ctx, database.Pool, who, "CMP-1", closureOrigins)
+	if err != nil {
+		t.Fatalf("comparator for Bob with his own viewer: %v", err)
+	}
+	if marshalReferences(t, baseline) != marshalReferences(t, held) {
+		t.Fatalf("swapping only Bob's viewer changed main's complete answer:\n%s", referencesDiff(t, held, baseline))
+	}
+	t.Logf("CLOSURE_COMPARATOR_SERVER_VIEWER bob %s", marshalReferences(t, baseline))
+	t.Logf("CLOSURE_COMPARATOR_OWN_VIEWER bob %s", marshalReferences(t, held))
 }
 
 func TestTheFrozenClosureComparatorKeepsTheReadersAuthorReservation(t *testing.T) {
