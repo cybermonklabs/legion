@@ -37,7 +37,7 @@ func newOwedResultRig(t *testing.T) *owedResultRig {
 		return nil
 	}
 	c := queuedClaim()
-	if err := r.h.store.PutClaim(r.h.ctx, c); err != nil {
+	if _, err := r.h.store.PutClaim(r.h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	r.h.start(c)

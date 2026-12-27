@@ -79,7 +79,7 @@ import {
   reachOf,
   readJson,
 } from "./run-files";
-import { OWNER_CASES } from "./run-names";
+import { OWNER_CASES } from "./run-names/run-names";
 import {
   APPROVAL_PATHS,
   CellLine,

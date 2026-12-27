@@ -72,7 +72,7 @@ func newRoleLaneHealthRig(t *testing.T, consumer string) *roleLaneHealthRig {
 		t.Fatalf("before any grant changes: /healthz = %d %v, want 200 healthy", code, body)
 	}
 
-	probe := func() error { return checkSelfHealth(deps.caches, lane, nil) }
+	probe := func() error { return checkSelfHealth(deps.caches, lane, nil, nil) }
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
