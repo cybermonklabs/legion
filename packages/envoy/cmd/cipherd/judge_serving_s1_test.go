@@ -347,10 +347,10 @@ func runServingJudgeIssue(t *testing.T) bool {
 	if timedOut && (state.released || state.abandoned) {
 		t.Fatal("the fixture released or abandoned the held judge issue before its end was classified")
 	}
-	requireServingJudgeWarnings(t, broker, timedOut)
 	requireServingJudgeBudget(t, "before cleanup")
 	stopBroker(t, broker)
 	dispatch.Close()
+	requireServingJudgeWarnings(t, broker, timedOut)
 	t.Logf("the serving broker stopped and the Dispatch fixture closed; the held issue read ended by %q", state.end)
 	return timedOut
 }

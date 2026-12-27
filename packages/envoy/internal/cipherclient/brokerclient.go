@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/ctxlock"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/redirects"
@@ -177,9 +178,10 @@ type Client struct {
 	timeouts             clock.Timeouts
 	wake                 chan struct{}
 
-	mu   sync.Mutex
-	held atomic.Pointer[Token]
-	gate atomic.Pointer[outageGate]
+	mu      sync.Mutex
+	armedMu ctxlock.Mutex
+	held    atomic.Pointer[Token]
+	gate    atomic.Pointer[outageGate]
 }
 
 func WithoutTrailingSlashes(raw string) string { return strings.TrimRight(raw, "/") }
@@ -249,8 +251,10 @@ func (c *Client) Token(ctx context.Context) (*Token, error) {
 		return c.file.token(c.session, c.now)
 	}
 	return waitOut(ctx, c, func() (*Token, error) {
-		c.mu.Lock()
-		defer c.mu.Unlock()
+		if err := c.lock(ctx); err != nil {
+			return nil, fmt.Errorf("wait for the secrets broker's token, which another call is trading: %w", err)
+		}
+		defer c.unlock()
 		return c.token(ctx)
 	})
 }
@@ -339,15 +343,32 @@ func (c *Client) live() *Token {
 	return nil
 }
 
-func (c *Client) Drop(token *Token) {
-	if token == nil {
+func (c *Client) Drop(token *Token) { c.drop(context.Background(), token) }
+
+func (c *Client) drop(ctx context.Context, token *Token) {
+	if token == nil || c.lock(ctx) != nil {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
 	if held := c.held.Load(); held != nil && held.AccessToken == token.AccessToken {
 		c.held.Store(nil)
 	}
+}
+
+func (c *Client) lock(ctx context.Context) error {
+	if c.timeouts == nil {
+		c.mu.Lock()
+		return nil
+	}
+	return c.armedMu.LockContext(ctx)
+}
+
+func (c *Client) unlock() {
+	if c.timeouts == nil {
+		c.mu.Unlock()
+		return
+	}
+	c.armedMu.Unlock()
 }
 
 func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) error) error {
@@ -360,10 +381,12 @@ func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) 
 		if !c.waitOutage(ctx) {
 			return nil
 		}
-		c.mu.Lock()
+		if c.lock(ctx) != nil {
+			return nil
+		}
 		token, err := c.tradeHeld(ctx)
 		held := c.held.Load()
-		c.mu.Unlock()
+		c.unlock()
 		switch {
 		case err == nil:
 			if !since.IsZero() {

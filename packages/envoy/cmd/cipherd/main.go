@@ -1624,9 +1624,6 @@ func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader 
 // fails this build rather than a deployment's first judged request.
 var _ judge.Requests = (*requests.Machine)(nil)
 
-// judgeDispatchTimeout keeps standalone and startup reads from spending the whole aggregate on
-// one quiet Dispatch. Nearer judge-run, Dispatch-phase and assignee parents remain authoritative
-// when tests replace this client's bound.
 const judgeDispatchTimeout = 10 * time.Second
 
 // wireJudge gives m the broker's model judge when this deployment configures one. The judge and

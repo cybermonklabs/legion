@@ -9,10 +9,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/judge"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestJudgeDispatchCheckRequiresTheExpectedIssueSpecAndAnsweredAsk(t *testing.T) {
@@ -144,7 +146,8 @@ func TestTheBinaryChecksJudgeDispatchWithoutAModel(t *testing.T) {
 			"credential": c.credential, "resource": c.resource, "status": float64(c.status),
 		})
 	}
-	cmd := exec.CommandContext(t.Context(), binary, judgeDispatchCheckCommand, "--issue", issue, "--ask", ask)
+	commandCtx := testwait.Context(t)
+	cmd := exec.CommandContext(commandCtx, binary, judgeDispatchCheckCommand, "--issue", issue, "--ask", ask)
 	cmd.Env = append(exchangeEnv, "BROKER_PUBLIC_URL=http://"+broker.Addr, "BROKER_LISTEN_ADDR="+broker.Addr,
 		giveUp, "BROKER_SECRETS_STORE=memory")
 	output, err := cmd.CombinedOutput()
@@ -153,12 +156,21 @@ func TestTheBinaryChecksJudgeDispatchWithoutAModel(t *testing.T) {
 	}
 
 	t.Run("ordinary in-pod command without give-up", func(t *testing.T) {
-		inPod := exec.CommandContext(t.Context(), buildBroker(t), judgeDispatchCheckCommand, "--issue", issue, "--ask", ask)
-		inPod.Env = append(exchangeEnv, "BROKER_PUBLIC_URL=http://"+broker.Addr, "BROKER_LISTEN_ADDR="+broker.Addr,
-			"BROKER_TEST_GIVE_UP=", "KUBERNETES_SERVICE_HOST=cluster.example", "BROKER_SECRETS_STORE=not-registered")
+		projection := filepath.Join(t.TempDir(), "missing-projection")
+		inPod := exec.CommandContext(testwait.Context(t), buildBroker(t), judgeDispatchCheckCommand, "--issue", issue, "--ask", ask)
+		inPod.Env = []string{
+			"BROKER_JUDGE_DISPATCH_URL=https://dispatch.example",
+			"BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE=" + projection,
+			"BROKER_PUBLIC_URL=http://127.0.0.1:1", "BROKER_LISTEN_ADDR=127.0.0.1:1",
+			"BROKER_TEST_GIVE_UP=", "KUBERNETES_SERVICE_HOST=cluster.example", "BROKER_SECRETS_STORE=not-registered",
+		}
 		output, err := inPod.CombinedOutput()
-		if err != nil || bytes.Count(output, []byte("status=200")) != 3 || bytes.Contains(output, []byte("Public spec")) || bytes.Contains(output, []byte(projected)) {
-			t.Fatalf("ordinary in-pod diagnostic returned %v, %s; want normal reads without store or cluster admission", err, output)
+		exit, ok := err.(*exec.ExitError)
+		if !ok || exit.ExitCode() != 1 || bytes.Count(output, []byte("status=0")) != 2 ||
+			!bytes.Contains(output, []byte("the issue or spec read failed")) || !bytes.Contains(output, []byte("read the projected service-account token")) ||
+			bytes.Contains(output, []byte("for tests alone")) || bytes.Contains(output, []byte("KUBERNETES_SERVICE_HOST")) || bytes.Contains(output, []byte("BROKER_SECRETS_STORE")) ||
+			bytes.Contains(output, []byte("Public spec")) || bytes.Contains(output, []byte(projected)) {
+			t.Fatalf("ordinary in-pod diagnostic returned %v, %s; want a local projection read failure without test-build, cluster, or store admission", err, output)
 		}
 	})
 
@@ -166,9 +178,15 @@ func TestTheBinaryChecksJudgeDispatchWithoutAModel(t *testing.T) {
 	if err := os.WriteFile(exchangeFile, []byte(wrongAudience), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	refused := exec.CommandContext(t.Context(), binary, judgeDispatchCheckCommand, "--issue", issue, "--ask", ask)
+	refused := exec.CommandContext(commandCtx, binary, judgeDispatchCheckCommand, "--issue", issue, "--ask", ask)
 	refused.Env = cmd.Env
+	if at, bounded := commandCtx.Deadline(); commandCtx.Err() != nil || bounded && !time.Now().Before(at) {
+		t.Fatalf("the wrong-audience diagnostic started after the test give-up: deadline=%s error=%v", at, commandCtx.Err())
+	}
 	output, err = refused.CombinedOutput()
+	if at, bounded := commandCtx.Deadline(); commandCtx.Err() != nil || bounded && !time.Now().Before(at) {
+		t.Fatalf("the wrong-audience diagnostic outlived the test give-up: deadline=%s error=%v", at, commandCtx.Err())
+	}
 	exit, ok := err.(*exec.ExitError)
 	if !ok || exit.ExitCode() != 1 || bytes.Count(output, []byte("status=0")) != 2 || bytes.Contains(output, []byte(wrongAudience)) {
 		t.Fatalf("the standalone diagnostic returned %v; want both reads refused before reaching Dispatch, with no credential in the output", err)

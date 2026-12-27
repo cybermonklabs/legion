@@ -1194,7 +1194,7 @@ type Config struct {
 	// every ordinary build of the broker refuses it (cmd/cipherd), and so does a broker in a
 	// cluster (KUBERNETES_SERVICE_HOST set) or on a store that is no development store.
 	TestSecond time.Duration
-	// BROKER_TEST_GIVE_UP is an RFC 3339 absolute instant, or none for no added deadline.
+	// BROKER_TEST_GIVE_UP: an RFC 3339 absolute instant, or none for no added deadline.
 	// Test-issuer, API and judge IO use this give-up instead of their product bounds; earlier
 	// caller, judge-run, Dispatch-phase and assignee parents remain authoritative.
 	// Unset preserves product bounds. Token, proof, grant and hold lifetimes keep their own clocks.

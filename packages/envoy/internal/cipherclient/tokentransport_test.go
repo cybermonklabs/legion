@@ -7,11 +7,14 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -144,6 +147,122 @@ func TestATokenTransportPresentsTheLiveTokenWhileARenewalHangs(t *testing.T) {
 	}
 	if trades := len(broker.Requests()); trades != 2 {
 		t.Fatalf("the broker saw %d trades, want 2: the first, and the renewal that hangs", trades)
+	}
+}
+
+func TestAnArmedTokenTransportStopsWaitingToDropWhenItsRequestEnds(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.Held()
+	trading, release := make(chan context.Context, 1), make(chan struct{})
+	var trades atomic.Int64
+	exchange := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		_ = r.Body.Close()
+		n := trades.Add(1) - 1
+		if n == 1 {
+			trading <- r.Context()
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Request: r,
+			Body: io.NopCloser(strings.NewReader(`{"access_token":"token-` + strconv.FormatInt(n, 10) + `","token_type":"DPoP","expires_in":3600}`))}, nil
+	})
+	client, err := NewWithTimeouts(Config{BrokerURL: cipheraddr.New("https://broker.example"), Key: testKey(t), Subject: projectedStub(), HTTP: &http.Client{Transport: exchange}}, fake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token, err := client.Token(t.Context()); err != nil || token.AccessToken != "token-0" {
+		t.Fatalf("the first Token = %+v, %v; want token-0", token, err)
+	}
+	loop, stopLoop := context.WithCancel(testwait.Context(t))
+	renewed, loopReturned := make(chan *Token, 1), make(chan struct{})
+	releaseRenewal := sync.OnceFunc(func() { close(release) })
+	var loopErr error
+	t.Cleanup(func() {
+		stopLoop()
+		releaseRenewal()
+		testwait.ReceiveInCleanup(t, "the renewal loop to stop after its trade is released", loopReturned)
+	})
+	go func() {
+		defer close(loopReturned)
+		loopErr = client.Run(loop, func(_ context.Context, token *Token) error {
+			renewed <- token
+			stopLoop()
+			return nil
+		})
+	}()
+	trade := testwait.Receive(t, "the renewal to hold its trade at the broker", trading)
+
+	const refusal = `{"code":"BROKER_TOKEN_NOT_ACTIVE","error":"the secrets broker does not hold this access token as live"}`
+	presented := make(chan string, 2)
+	reader := NewTokenTransport(client, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		presented <- r.Header.Get("Authorization")
+		return &http.Response{StatusCode: http.StatusUnauthorized, Header: make(http.Header), Request: r,
+			Body: io.NopCloser(strings.NewReader(refusal))}, nil
+	}))
+	type answer struct {
+		response *http.Response
+		err      error
+	}
+	read := func(ctx context.Context) <-chan answer {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://dispatch.example/api/v1/whoami", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := make(chan answer, 1)
+		go func() {
+			response, err := reader.RoundTrip(req)
+			result <- answer{response, err}
+		}()
+		return result
+	}
+	checkRefusal := func(got answer) {
+		t.Helper()
+		if got.err != nil {
+			t.Fatalf("RoundTrip = %v; want the server's inactive-token refusal", got.err)
+		}
+		defer got.response.Body.Close()
+		body, err := io.ReadAll(got.response.Body)
+		if err != nil || got.response.StatusCode != http.StatusUnauthorized || string(body) != refusal {
+			t.Fatalf("the reader answered %d %q, %v; want the server's unchanged 401 %q", got.response.StatusCode, body, err, refusal)
+		}
+	}
+	parent, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	result := read(parent)
+	if authorization := testwait.Receive(t, "the reader to present its live token while renewal is held", presented); authorization != "DPoP token-0" {
+		t.Fatalf("the reader presented %q; want DPoP token-0", authorization)
+	}
+	cancel()
+	checkRefusal(testwait.Receive(t, "the reader's inactive-token refusal before its renewal is released", result))
+	if token := client.live(); token == nil || token.AccessToken != "token-0" {
+		t.Fatalf("the canceled invalidation left %+v; want token-0 unchanged while renewal holds the gate", token)
+	}
+	if trade.Err() != nil || trades.Load() != 2 {
+		t.Fatalf("the renewal's context is %v after %d trades; want the held renewal still live and no other trade", trade.Err(), trades.Load())
+	}
+
+	releaseRenewal()
+	if token := testwait.Receive(t, "the renewal's fresh token after its trade is released", renewed); token.AccessToken != "token-1" {
+		t.Fatalf("the renewal handed its caller %+v; want token-1", token)
+	}
+	testwait.Receive(t, "the renewal loop to return on cancellation", loopReturned)
+	if loopErr != nil {
+		t.Fatalf("Run = %v; want nil on cancellation", loopErr)
+	}
+	result = read(testwait.Context(t))
+	checkRefusal(testwait.Receive(t, "a live reader to drop the renewed token after the gate is released", result))
+	if authorization := testwait.Receive(t, "the later reader's presented token", presented); authorization != "DPoP token-1" {
+		t.Fatalf("the later reader presented %q; want DPoP token-1", authorization)
+	}
+	if token := client.live(); token != nil {
+		t.Fatalf("the live reader kept %+v after its inactive-token refusal; want it dropped", token)
+	}
+	if armed := fake.Armed(); len(armed) != 0 {
+		t.Fatalf("the completed trades left sender timers armed at %v", armed)
 	}
 }
 

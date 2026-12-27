@@ -124,6 +124,7 @@ The three share one module, which pins their dependency versions, and one image;
   The judge stores that clock once at construction so its clients, startup aggregate and access reads cannot receive independently supplied clocks.
   Sender clock injection remains internal to preserve the public client's configuration contract.
   Nil clocks preserve product IO bounds; the shared reader's armed bounds also affect judge runs and assignee reads, while earlier parents still win.
+  Armed callers can also end their own wait for another trade or token invalidation; one caller's cancellation never ends the trade another caller owns.
 
 - The Envoy image (`docker/Dockerfile`) also builds `envoy-infra`, so a Kubernetes Job runs `envoy-infra buckets create` from the image a deployment already pins.
   Its build stage holds no copy of the root `go.work`, so it makes a workspace of this module and the Envoy module in `infra` alone, and the image's other binaries build from `packages/envoy/go.mod`.

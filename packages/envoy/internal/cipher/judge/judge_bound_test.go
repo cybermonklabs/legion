@@ -45,7 +45,7 @@ func TestAJudgeRunKeepsItsThirtyFiveSecondBudgetAndFiveSecondDispatchPhase(t *te
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
 	fake, opts := onFake(t, dispatch, model, machine)
 	entered := make(chan context.Context, 1)
-	opts.Dispatch.HTTP = &http.Client{Timeout: 10 * time.Second, Transport: judgeBoundTransport(func(r *http.Request) (*http.Response, error) {
+	opts.Dispatch.HTTP = &http.Client{Transport: judgeBoundTransport(func(r *http.Request) (*http.Response, error) {
 		entered <- r.Context()
 		<-r.Context().Done()
 		return nil, r.Context().Err()

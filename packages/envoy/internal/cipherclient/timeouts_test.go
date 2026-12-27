@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -174,4 +175,79 @@ func TestOrdinaryAndNilInjectedSendersKeepTheProductionDeadline(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAnArmedTokenWaitingOnAHeldTradeReturnsWithItsCanceledParent(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.Held()
+	trading, release := make(chan context.Context, 1), make(chan struct{})
+	var trades atomic.Int64
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		_ = r.Body.Close()
+		if trades.Add(1) == 1 {
+			trading <- r.Context()
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Request: r,
+			Body: io.NopCloser(strings.NewReader(`{"access_token":"$EXAMPLE_TOKEN","token_type":"DPoP","expires_in":3600}`))}, nil
+	})
+	client, err := NewWithTimeouts(Config{BrokerURL: cipheraddr.New("https://broker.example"), Key: testKey(t), Subject: projectedStub(), HTTP: &http.Client{Transport: transport}}, fake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type answer struct {
+		token *Token
+		err   error
+	}
+	firstParent := testwait.Context(t)
+	releaseFirst := sync.OnceFunc(func() { close(release) })
+	firstReturned := make(chan struct{})
+	var first answer
+	t.Cleanup(func() {
+		releaseFirst()
+		testwait.ReceiveInCleanup(t, "the first Token to return once its held trade is released", firstReturned)
+	})
+	go func() {
+		defer close(firstReturned)
+		first.token, first.err = client.Token(firstParent)
+	}()
+	trade := testwait.Receive(t, "the first Token's cold trade to reach the broker", trading)
+
+	parent, cancel := context.WithCancel(testwait.Context(t))
+	second := make(chan answer, 1)
+	go func() {
+		token, err := client.Token(parent)
+		second <- answer{token, err}
+	}()
+	cancel()
+	got := testwait.Receive(t, "the second Token to return with its canceled parent while the first trade is held", second)
+	if got.token != nil || !errors.Is(got.err, context.Canceled) {
+		t.Fatalf("the second Token = %+v, %v; want its parent's cancellation", got.token, got.err)
+	}
+	select {
+	case <-firstReturned:
+		t.Fatalf("the first Token = %+v, %v before its trade was released; want it still waiting on the broker", first.token, first.err)
+	default:
+	}
+	if trade.Err() != nil || trades.Load() != 1 {
+		t.Fatalf("the held trade's context is %v and the broker saw %d trades; want the first trade alone, still live", trade.Err(), trades.Load())
+	}
+
+	releaseFirst()
+	testwait.Receive(t, "the first Token to return once its trade is released", firstReturned)
+	if first.err != nil || first.token == nil || first.token.AccessToken != "$EXAMPLE_TOKEN" {
+		t.Fatalf("the first Token = %+v, %v; want the held trade's token", first.token, first.err)
+	}
+	if armed := fake.Armed(); len(armed) != 0 {
+		t.Fatalf("the released trade left sender timers armed at %v", armed)
+	}
+	testwait.Returns(t, "a later Token to take the gate the canceled wait gave up", func() {
+		if token, err := client.Token(t.Context()); err != nil || token.AccessToken != "$EXAMPLE_TOKEN" || trades.Load() != 1 {
+			t.Errorf("a later Token = %+v, %v after %d trades; want the token in hand and no other trade", token, err, trades.Load())
+		}
+	})
 }
