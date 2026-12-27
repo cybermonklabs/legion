@@ -126,7 +126,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 ## Invariants
 
-- No id repeats after a restore as long as Dispatch draws at most 500 ids in any one second, rolled-back draws included, and never 60,000 while one raise runs; at least three minutes lie between the last start before the backup and the start after the restore; more than a second lies between the last start of all and that start; every time is read on the database's clock, which does not go back; and the first process that writes after the restore runs this build.
+- No id repeats after a restore as long as Dispatch draws at most 500 ids in any one second, rolled-back draws included, and never 60,000 while one raise runs; at least three minutes lie between the last start before the backup and the start after the restore; more than a second lies between the last start of all and that start; a start counts from the moment its raise reads the database's clock, after its migrations, and that clock does not go back; and the first process that writes after the restore runs this build.
   A first start with the sequence ahead of its clock is outside this limit.
   Each starting process raises the sequence to the database clock in milliseconds when it stands more than sixty seconds behind.
 

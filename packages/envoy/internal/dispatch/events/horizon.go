@@ -40,8 +40,9 @@
 // No id repeats after a restore as long as Dispatch draws at most 500 ids in any one second,
 // rolled-back draws included, and never 60,000 while one raise runs; at least three minutes lie
 // between the last start before the backup and the start after the restore; more than a second
-// lies between the last start of all and that start; every time is read on the database's clock,
-// which does not go back; and the first process that writes after the restore runs this build.
+// lies between the last start of all and that start; a start counts from the moment its raise reads
+// the database's clock, after its migrations, and that clock does not go back; and the first process
+// that writes after the restore runs this build.
 //
 // Nothing else may draw an event id or move the sequence. Two tests check the migrations for the
 // conditions below, and for no others; semantic review covers every other route outside that
