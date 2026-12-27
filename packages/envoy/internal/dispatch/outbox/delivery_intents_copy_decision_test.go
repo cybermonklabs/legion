@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -200,10 +201,11 @@ func TestACopyGoesOutWhileARoleMentionTheSessionDoesNotHoldIsStillPending(t *tes
 // A mention of a role nobody holds is kept for the role's next holder, and its attempt settles
 // queued and names no session. That gave the comment to nobody yet, so a copy decided after the keep
 // still goes to the issue's claimant and to an ask's follower. A session that has claimed the role
-// by then is handed the kept mention, and gets no copy beside it.
+// by then is the one the kept mention goes to, and gets no copy beside it.
 //
 // The first try of an event decides these copies while the mention is still pending. NATS refuses
-// that try here until the mention is kept, so the next try decides them after it.
+// that try here, and the outbox rests on it with the mention kept before the role moves or a second
+// try is let go, so no copy decided before the keep is still on its way.
 func TestAMentionKeptForAnUnheldRoleTakesNoOtherSessionsCopy(t *testing.T) {
 	t.Parallel()
 	const claimant = "s-unheld-claimant"
@@ -234,16 +236,23 @@ func TestAMentionKeptForAnUnheldRoleTakesNoOtherSessionsCopy(t *testing.T) {
 				}
 				return nil
 			})
-			rig.runRelay(t, nil)
+			timers := clocktest.New(time.Time{})
+			_, atRest := rig.runRelay(t, timers)
 			awaitIntentSettled(t, rig.database, intent.ID)
-			if session := commentAttemptSession(t, rig.database, comment, "role:"+role, 1); session != nil {
-				t.Fatalf("the kept mention's attempt names the session %q, want none", *session)
+			atRest("the outbox resting after the refused first try, with the mention kept")
+			attempt := commentAttempt(t, rig.database, comment, "role:"+role, 1)
+			if attempt.state != model.DeliveryStateQueued || attempt.sessionID != nil {
+				t.Fatalf("the role mention's attempt reads %+v, want %s with no session: the listener kept it",
+					attempt, model.DeliveryStateQueued)
+			}
+			if at := publishedAt(t, rig.database, created); at != nil {
+				t.Fatalf("the comment's event was published at %v by the try NATS refused", at)
 			}
 			if row.holder != "" {
 				listener.moveRole(role, row.holder)
 			}
 			rig.published.setRefuse(nil)
-			waitFor(t, "the comment's event published", func() bool {
+			awaitFiring(t, timers, "the comment's event published by a later try", func() bool {
 				return publishedAt(t, rig.database, created) != nil
 			})
 

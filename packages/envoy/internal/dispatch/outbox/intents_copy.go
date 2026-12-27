@@ -27,7 +27,7 @@ var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is
 // intent(s) on this chain have settled:
 //   - if any attempt of one of them ended sent or queued naming sessionID, or queued with no
 //     session for a role that sessionID holds now (attemptGivesTheComment), returns skip = true
-//     (the session got the comment through the mention, or is handed the role's kept one);
+//     (the session got the comment through the mention, or the role's kept one goes to it);
 //   - if one of them is still pending for sessionID - an attempt naming it, or an unpinned
 //     attempt of a role target this session may hold (copyWaitsForIntentAttempt) - returns
 //     errIntentCopyWaits, so the copy waits for the mention's outcome rather than going under
@@ -142,7 +142,9 @@ func intentCopyTargets(sessionID string, targets []string) []string {
 // role target that names no session is a mention the listener keeps for whoever holds the role
 // next, so it gives the comment to that role's holder alone. A holder that cannot be read counts as
 // another session: the copy then goes out, and at worst sessionID is shown the comment twice, where
-// a skipped copy would leave it without the comment.
+// a skipped copy would leave it without the comment. A session that took the kept mention and gave
+// the role up since, or that claims the role after its copy went out, is shown it twice as well:
+// the kept mention's key and the copy's differ, and nothing here says who took the mention.
 func attemptGivesTheComment(
 	ctx context.Context, deps Deps, read intentCopyAttempt, sessionID string,
 ) bool {
