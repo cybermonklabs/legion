@@ -899,11 +899,13 @@ every third-party package they inline, written from Bun's metafile by
 `scripts/third-party-notices.ts` at the repository root.
 
 - The published tarball carries the bundles and `legion/`; nothing commits them, and `.gitignore`
-  names both. `release.yaml`'s `claude_envoy_build` builds them after each merge whose commits
-  touch one of `$CLAUDE_ENVOY_VERSION_ARGS`' paths (the paths of `scripts/build-inputs.txt`; a
-  merge that touches none releases nothing and leaves the newest release standing), packs them
-  into the tarball with the rest of the package, and the `publish` job uploads that tarball to
-  npm with provenance, tags the release `claude-envoy-v<version>` and creates its GitHub release.
+  names both. `release.yaml` first tags the release `claude-envoy-v<version>`, when a commit since
+  the newest release touches one of the `claude_envoy` paths in `.github/release-version-args.json`;
+  commits outside them release nothing and leave the newest release standing. A run that finds an
+  unfinished run of a newer push releases nothing and leaves its commits to that run. Then
+  `claude_envoy_build` builds the bundles and packs them into the tarball with the rest of the
+  package, and the `publish` job uploads that tarball to npm with provenance and creates the GitHub
+  release.
   Nothing is pushed to `main`, so a release resets no merge queue. The hand-written plugin files
   (`hooks/hooks.json`, `.mcp.json`, `bin/` and `.claude-plugin/`) are packed from the same tree
   as the build beside them, so a change that makes one of them name a new or renamed bundle ships
