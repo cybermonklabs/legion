@@ -36,7 +36,7 @@ func TestPinnedInstanceRefusesAReplacedDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = pinned.Close() })
-	if pinned.ID == 0 {
+	if pinned.KernelID == 0 {
 		t.Fatal("the pinned instance has no kernel identity")
 	}
 	if err := pinned.Check(); err != nil {
@@ -84,15 +84,15 @@ func TestObserveNeedsItsChallengeFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = pinned.Close() })
-	if _, err := pinned.Observe(Challenge{}); !errors.Is(err, ErrNoChallenge) {
+	if _, err := pinned.Observe(Challenge{}, 7, 11); !errors.Is(err, ErrNoChallenge) {
 		t.Fatalf("an observation was made without a challenge: %v", err)
 	}
-	challenge := Challenge{DrainID: "d1", Cutoff: 9}
-	got, err := pinned.Observe(challenge)
+	challenge := Challenge{DrainID: "d1", Cutoff: 9, Generation: 7, RequestSeq: 11, InstanceID: pinned.KernelID}
+	got, err := pinned.Observe(challenge, 7, 11)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Challenge != challenge || !got.Empty || got.InstanceID != pinned.ID {
-		t.Fatalf("observation %+v; want the challenge, empty, and the pinned instance %d", got, pinned.ID)
+	if got.Challenge != challenge || !got.Empty || got.InstanceID != pinned.KernelID {
+		t.Fatalf("observation %+v; want the challenge, empty, and the pinned instance %d", got, pinned.KernelID)
 	}
 }

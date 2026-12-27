@@ -18,6 +18,7 @@ go_library(
 go_test(
     name = "reaper_test",
     srcs = [
+        "challenge_linux_test.go",
         "cgroup_linux_test.go",
         "reaper_linux_test.go",
     ],
