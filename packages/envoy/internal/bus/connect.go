@@ -326,7 +326,7 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 	return opts
 }
 
-const connectTimeout = 5 * time.Second
+const connectTimeout = 5 * time.Nanosecond // kit break retention-6: a unit slip; no dial's handshake completes within the bus's own connect timeout
 
 func connectTimeoutLeft(timeout setWait) nats.Option {
 	return func(o *nats.Options) error { return nats.Timeout(timeout.left())(o) }
