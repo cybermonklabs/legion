@@ -580,7 +580,8 @@ func TestRecipientRefusalRecordsBeforePassing(t *testing.T) {
 			return rolelease.MoveRefusedPosition(read, project, refusal, p)
 		}
 	})
-	recRunRows(t, s2Real(), rows, []recFault[s2Impl]{
+	rows = append(rows, s2SenderRows(s2Senders(), s2EndRefusal, -1)...)
+	recRunRows(t, s2Real(), rows, append([]recFault[s2Impl]{
 		{"refusal-moves-position-before-record", "four-steps-in-order", s2MoveBeforeRecord},
 		{"exempt a service sender from its dead letter", "service-sender", s2MoveBeforeRecord},
 		{"take any dead letter of the copy for the sender's", "service-sender", s2Real().with(func(i *s2Impl) {
@@ -618,7 +619,7 @@ func TestRecipientRefusalRecordsBeforePassing(t *testing.T) {
 		{"expiry-decides-pending-refusal", "expiry-waits", expiryDecidesRefusal},
 		{"count the refusal as delivery", "no-delivery-credit", s2RefusalCredit},
 		{"let an input claim or a handled receipt for the copy pass the pending refusal", "paused-holder-change", passRefusal},
-	})
+	}, append(s2SenderFaults(s2EndRefusal), s2DeadLetterFaults()...)...))
 }
 
 func s2RefusedBefore(ctx context.Context, w *s2World) (refused, later s2Msg, err error) {
@@ -771,6 +772,7 @@ func TestRecipientRefusalCompletesAfterCrash(t *testing.T) {
 			})
 		}},
 	}
+	rows = append(rows, s2SenderRows(s2UntoldSenders(), s2EndRefusal, 0, 1, 2)...)
 	noCondition := s2Real().with(func(i *s2Impl) {
 		i.deadLetter = func(_ *s2World, in rolelease.DeadLetterInput, last uint64) (rolelease.Publish, error) {
 			p, err := rolelease.RefusalDeadLetter(in, last)

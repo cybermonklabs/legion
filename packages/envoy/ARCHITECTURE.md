@@ -41,6 +41,13 @@ The three share one module, which pins their dependency versions, and one image;
   The core binds the store condition and both predecessor headers together without changing the template or stable identity.
   A duplicate acknowledgement still requires authoritative readback of the stored marker, whose original predecessor remains unchanged.
 
+- A role's move off the old path, and its recovery after a loss, are decisions of the same core.
+  A move writes its imports before it commits, each stage under the move's activation id, and nothing reads a stage as mail or as an answer until the lease of that activation is Active: an aborted move leaves no authority, and the next move removes the copies that it does not take.
+  NATS takes at most 1,000 messages in one atomic batch, and a role can have more unread messages than that: a move's commit writes only the stages that owe a report and relies on the lease's revision for the others, and a disposal or a drain deletes in slices that its caller repeats.
+  Each committed activation stores one commit mark on the role's fence subject before it retires an original, so a recovery that finds the role without a lease can still tell that there was one.
+  A recovery that can have lost acknowledged writes trusts no lease alone: it takes its own fence and reads the role's old lanes with a first move's scan, behind a guard where the role has no lease, and only a commit mark or evidence that a leased role alone makes gives the role its lease back.
+  Without that proof the old path keeps the role, and a staged copy whose past nobody can tell owes its sender one loss notice.
+
 ### The Dispatch server
 
 - `cmd/dispatch` builds `envoy-dispatch`: the API, document rooms, sign-in, the GitHub read proxy and the web app's build (`packages/dispatch/ARCHITECTURE.md`).

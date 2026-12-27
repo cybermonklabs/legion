@@ -6,9 +6,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// scalarGap is a stored gap marker of one publication: the reason that its message id names, the
-// sequence that an expiry marker covers, or 0 for a lost marker, which covers its own, and its
-// nonce.
 type scalarGap struct {
 	copy   MailboxCopy
 	id     NoticeReason
@@ -45,7 +42,6 @@ func gapOf(c MailboxCopy, digest string) (scalarGap, bool) {
 	return scalarGap{}, false
 }
 
-// boundTo reports whether c is the lost marker that a recovery moved the record's copy to.
 func boundTo(s SendRecord, c MailboxCopy) bool {
 	digest, err := RecordDigest(s)
 	if err != nil || s.Copy == nil {

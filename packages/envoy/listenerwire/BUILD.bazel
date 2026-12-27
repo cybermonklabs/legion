@@ -15,7 +15,10 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",
     visibility = ["//visibility:public"],
-    deps = ["//packages/envoy/httpoutage"],
+    deps = [
+        "//packages/envoy/httpoutage",
+        "//packages/envoy/listenerwire/native",
+    ],
 )
 
 go_test(

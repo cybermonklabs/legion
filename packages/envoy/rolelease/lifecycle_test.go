@@ -83,6 +83,11 @@ func lifeHead(b *leasetest.Bucket) (rolelease.HeadRead, error) {
 	return rolelease.HeadRead{Head: head, Revision: entry.Revision, Found: true}, err
 }
 
+func lifeStages(ctx context.Context, b *leasetest.Bucket, copies ...rolelease.MailboxCopy) (rolelease.ImportStageRead, error) {
+	listing, err := b.List(ctx)
+	return rolelease.ImportStageRead{Read: err == nil, Listing: listing, Copies: copies}, err
+}
+
 func lifeApply(ctx context.Context, b *leasetest.Bucket, batch *rolelease.Batch) error {
 	if batch == nil {
 		return nil
@@ -116,22 +121,31 @@ func lifePrepare(ctx context.Context, b *leasetest.Bucket, id string, mover role
 	return lifeApply(ctx, b, note(prepared.Batch))
 }
 
-func lifeCommit(ctx context.Context, b *leasetest.Bucket, id string, mover rolelease.Mover, holder *rolelease.Holder, note func(*rolelease.Batch) *rolelease.Batch) error {
+func lifeQuiesce(ctx context.Context, b *leasetest.Bucket, id string, note func(*rolelease.Batch) *rolelease.Batch) (rolelease.RoleRecord, error) {
 	record, err := rolelease.ReadRoleRecord(ctx, b, s3Gen, recRole)
 	if err != nil {
-		return err
+		return rolelease.RoleRecord{}, err
 	}
 	quiesced, err := rolelease.DecideQuiesce(rolelease.QuiesceRequest{Lease: record, ActivationID: id, At: time.Now(), Evidence: drainEvidence()})
 	if err != nil {
-		return err
+		return rolelease.RoleRecord{}, err
 	}
 	if err := lifeApply(ctx, b, note(quiesced)); err != nil {
+		return rolelease.RoleRecord{}, err
+	}
+	return rolelease.ReadRoleRecord(ctx, b, s3Gen, recRole)
+}
+
+func lifeCommit(ctx context.Context, b *leasetest.Bucket, id string, mover rolelease.Mover, holder *rolelease.Holder, note func(*rolelease.Batch) *rolelease.Batch, copies ...rolelease.MailboxCopy) error {
+	record, err := lifeQuiesce(ctx, b, id, note)
+	if err != nil {
 		return err
 	}
-	if record, err = rolelease.ReadRoleRecord(ctx, b, s3Gen, recRole); err != nil {
+	stages, err := lifeStages(ctx, b, copies...)
+	if err != nil {
 		return err
 	}
-	committed, err := rolelease.DecideCommit(rolelease.CommitRequest{Lease: record, ActivationID: id, Mover: mover, At: time.Now(), ScanID: recWakeID, Holder: holder})
+	committed, err := rolelease.DecideCommit(rolelease.CommitRequest{Lease: record, ActivationID: id, Mover: mover, At: time.Now(), ScanID: recWakeID, Holder: holder, Stages: stages})
 	if err != nil {
 		return err
 	}

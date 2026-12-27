@@ -204,6 +204,13 @@ type SequenceRead struct {
 // leader-stored role dead letters of its projects, and the leader-stored sender notices of the
 // role's sends. Each list is complete: an absent marker, dead letter or notice is stored again.
 // Sequences holds the reads that RecoverSequence steps asked for, and starts empty.
+//
+// The rest is of the role's old path, and a recovery that can lose acknowledged writes or that finds
+// no lease needs it. Read certifies that each list above was read whole. Activation is the
+// recovery's own activation id for the role: a retry and another replica of the same recovery
+// give the same one, and every other recovery another. Fence is the read of the role's fence
+// subject, Lanes the scan of its old lanes, Actions the evidence that RecoverActionRead steps asked
+// for, and Now the recovery's time.
 type RecoveryInput struct {
 	Basis       RecoveryBasis
 	Role        string
@@ -213,26 +220,30 @@ type RecoveryInput struct {
 	DeadLetters []MailboxCopy
 	Notices     []SentNotice
 	Sequences   []SequenceRead
+	Read        bool
+	Activation  string
+	Fence       FenceLog
+	Lanes       RecoveryLanes
+	Actions     []RecoveryActionRead
+	Now         time.Time
 }
 
 // RecoveryAction is what one step of a recovery does.
 type RecoveryAction string
 
-// The steps of a recovery, all before serving, in this order. Lease creates the vacant lease of a
-// role whose lease the recovery lost, with every recovered project, which fences the role from the
-// legacy fallback before anything is rebuilt; Projects adds the recovered projects that a restored
-// lease lacks. Range stores the current-history lost marker of a descriptor that ends above T, and
-// Rebase moves a descriptor onto the current history. Forward creates a missing fwd record at the
-// recovery start. Evidence stores the marker of a pending decision whose original vanished, and
-// EvidenceSlot records a lost marker in the slot and in the send's record. RepairMarker and
-// LossMarker store the marker of a decision that a record holds or that the recovery makes: of an
-// expiry or a refusal whose original vanished, and of a loss. Decision writes an identified
-// decision into its record, owed where a write of it is missing, and Loss ends a record refused
-// lost with its owed decision. Index writes again the index key of a record that keeps its
-// coordinates. Rebuild creates a missing admission from its copy's wrapper. Ready is a role that
-// can serve; DecideOwed finishes what its records owe.
+// The steps that repair what the role's lease, records and mailbox show, all before serving, in this
+// order. Projects adds the recovered projects that a restored lease lacks. Range stores the
+// current-history lost marker of a descriptor that ends above T, and Rebase moves a descriptor onto
+// the current history. Forward creates a missing fwd record at the recovery start. Evidence stores
+// the marker of a pending decision whose original vanished, and EvidenceSlot records a lost marker
+// in the slot and in the send's record. RepairMarker and LossMarker store the marker of a decision
+// that a record holds or that the recovery makes: of an expiry or a refusal whose original
+// vanished, and of a loss. Decision writes an identified decision into its record, owed where a
+// write of it is missing, and Loss ends a record refused lost with its owed decision. Index writes
+// again the index key of a record that keeps its coordinates. Rebuild creates a missing admission
+// from its copy's wrapper. Sequence asks for the read of one mailbox sequence. Ready is a role that
+// can serve, or that keeps no lease; DecideOwed finishes what its records owe.
 const (
-	RecoverLease        RecoveryAction = "create_lease"
 	RecoverProjects     RecoveryAction = "grow_projects"
 	RecoverRange        RecoveryAction = "range_marker"
 	RecoverRebase       RecoveryAction = "rebase_descriptor"
@@ -249,14 +260,53 @@ const (
 	RecoverReady        RecoveryAction = "ready"
 )
 
+// The steps that reconcile the role's old path. Stages, FenceRead, Lanes and ActionRead ask for a
+// read that the input lacks: the bucket's and the mailbox's lists, the fence subject, the scan and
+// the evidence of the open legacy SEND at Key. Guard stores the admission guard of a role with no
+// lease, and Fence the recovery's own fence. StageDebt records the report that a staged copy with an
+// unknown past can owe its sender, and Unguard ends the guard of a role that keeps no lease. Restage
+// binds the stages of the import that a restored lease holds to the recovery. Disposal removes a
+// stage that the scan does not take: the copy that Delete names, then its keys. ImportCopy stores an
+// original's canonical copy, Import and Coverage stage its records, and Lease, for a guard, or
+// Commit, for a restored lease, commits them. Mark stores the recovery's commit mark, Action decides
+// an open legacy SEND, Retire ends an original's old transport, and ImportCompletion clears one
+// stage and, last, the pending import.
+const (
+	RecoverStages           RecoveryAction = "read_stages"
+	RecoverFenceRead        RecoveryAction = "read_fence"
+	RecoverLanes            RecoveryAction = "read_lanes"
+	RecoverActionRead       RecoveryAction = "read_action"
+	RecoverGuard            RecoveryAction = "guard"
+	RecoverFence            RecoveryAction = "fence"
+	RecoverStageDebt        RecoveryAction = "stage_debt"
+	RecoverUnguard          RecoveryAction = "remove_guard"
+	RecoverRestage          RecoveryAction = "restage_import"
+	RecoverDisposal         RecoveryAction = "dispose_stage"
+	RecoverImportCopy       RecoveryAction = "import_copy"
+	RecoverImport           RecoveryAction = "import"
+	RecoverCoverage         RecoveryAction = "import_coverage"
+	RecoverLease            RecoveryAction = "create_lease"
+	RecoverCommit           RecoveryAction = "commit_import"
+	RecoverMark             RecoveryAction = "commit_mark"
+	RecoverAction           RecoveryAction = "decide_action"
+	RecoverRetire           RecoveryAction = "retire_original"
+	RecoverImportCompletion RecoveryAction = "complete_import"
+)
+
 // RecoveryStep is one step of a recovery: its action and the project it concerns, with the batch to
-// apply or the marker to publish in the mailbox stream. Lost holds, as diagnostics only, the old
-// coordinates of a lost copy. Sequence is the one that a RecoverSequence step asks for.
+// apply, the message to publish or the mailbox copy to delete. A Fence and a Mark are published on
+// the notification stream, and every other message in the mailbox stream; an ImportCopy keeps the
+// condition that it states, and a marker is bound by BindRoleGapPredecessor. A step that names
+// none of them asks for a read. Lost holds, as diagnostics only, the old coordinates of a lost copy.
+// Sequence is the one that a RecoverSequence step asks for, and Key the admission key that a step of
+// the old path concerns.
 type RecoveryStep struct {
 	Action   RecoveryAction
 	Project  string
+	Key      string
 	Write    *Batch
 	Publish  *Publish
+	Delete   *StoredCopy
 	Lost     *StoredCopy
 	Sequence uint64
 }
@@ -272,19 +322,39 @@ type recoveredRecord struct {
 }
 
 type recovery struct {
-	in      RecoveryInput
-	lease   RoleRecord
-	records []recoveredRecord
-	forward bool
-	copies  []MailboxCopy
+	in         RecoveryInput
+	lease      RoleRecord
+	activation string
+	proved     bool
+	records    []recoveredRecord
+	inactive   map[string]bool
+	forward    *ForwardRead
+	copies     []MailboxCopy
 }
 
 // DecideRecovery decides the next step of one role's recovery before it serves, after its move's
 // copy; the caller applies it, reads again and decides again until Ready, and only then completes
 // the move and serves. Each step is conditioned on the revisions read or stored under a stable id,
-// so a crash repeats or finds it. Readiness waits for no notice. In order it needs the lease and
-// its recovered projects; each descriptor rebased onto the current history, through a lost marker
-// where it ends above T, before any other marker; and fwd.
+// so a crash repeats or finds it. Readiness waits for no notice.
+//
+// A recovery that can lose acknowledged writes first closes the role's old path and takes its mail,
+// since a lost lease let that path accept messages, and a restored one does not show them. A role
+// with no lease gets the recovery's guard, and every role its own fence; only then are its old lanes
+// scanned, so no old-path write follows the scan. A guarded role had a lease where its fence subject
+// holds any commit mark, where a record, a copy, a marker or a dead letter stands that only a leased
+// role makes, or where the scan proves the original of an imported copy gone before its deadline; an
+// imported copy or a lost marker alone proves nothing. Without that proof the role keeps no lease:
+// each staged copy that is not known to be uncommitted leaves its debt in its record, and the guard
+// goes. With it, and for every restored lease, the recovery imports each eligible original as a
+// first move does, joins one whose message has a canonical copy or record, commits them by one
+// compare-and-set of the lease, stores its own commit mark, and only then retires the originals. An
+// import that a restored lease already holds is finished first, under the recovery's mark, and the
+// role's own repairs precede the new copies, so no marker, floor or descriptor of the repair
+// passes one. Open legacy SENDs take a move's decision, and an imported copy past its original
+// deadline is decided expired, so it is never delivered.
+//
+// The repairs need, in order, the recovered projects; each descriptor rebased onto the current
+// history, through a lost marker where it ends above T, before any other marker; and fwd.
 //
 // Then every decision that a surviving write names is kept, never made again. A pending slot, a
 // record's own decision facts, a marker under the publication's expiry id, the dead letter of the
@@ -316,17 +386,11 @@ func DecideRecovery(in RecoveryInput) (RecoveryStep, error) {
 	if err != nil {
 		return RecoveryStep{}, err
 	}
-	switch r.lease.State {
-	case RecordAbsent:
-		projects := r.recoveredProjects()
-		if len(projects) == 0 {
-			return RecoveryStep{Action: RecoverReady}, nil
-		}
-		return r.createLease(projects)
-	case RecordPrepared, RecordQuiesced:
-		return RecoveryStep{}, fmt.Errorf("%w: the role's lease in the recovery generation is Activating", ErrRecordState)
+	decisions, err := r.order()
+	if err != nil {
+		return RecoveryStep{}, err
 	}
-	for _, decide := range []func() (*RecoveryStep, error){r.growProjects, r.rebaseDescriptors, r.createForward, r.rebuildOrphans, r.decideRetained, r.evidencePending, r.decideRefusals, r.decideRest} {
+	for _, decide := range decisions {
 		step, err := decide()
 		if err != nil || step != nil {
 			return derefStep(step), err
@@ -361,7 +425,10 @@ func readRecovery(in RecoveryInput) (*recovery, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &recovery{in: in, lease: lease}
+	r := &recovery{in: in, lease: lease, activation: in.Activation, proved: lease.State == RecordActive, inactive: map[string]bool{}}
+	if pending := r.pendingImport(); pending != "" && pending != in.Activation {
+		r.activation = RecoveryPriorActivation(in.Activation)
+	}
 	for _, e := range in.Keys.Entries {
 		info, err := ParseKey(e.Key)
 		if err != nil {
@@ -372,14 +439,22 @@ func readRecovery(in RecoveryInput) (*recovery, error) {
 			r.records = append(r.records, recoveredRecord{key: e.Key, idHash: info.IDHash, generation: info.Generation, deleted: true})
 		case e.Deleted:
 		case info.Kind == KindForward && info.Generation == b.Generation:
-			r.forward = true
+			record, err := DecodeForwardRecord(e.Key, e.Value)
+			if err != nil {
+				return nil, err
+			}
+			r.forward = &ForwardRead{Record: record, Revision: e.Revision}
 		case info.Kind == KindAdmission:
 			record, err := DecodeAdmissionRecord(e.Key, e.Value)
 			if err != nil {
 				return nil, err
 			}
-			if record.Send != nil && record.Send.Role == in.Role {
-				r.records = append(r.records, recoveredRecord{key: e.Key, idHash: info.IDHash, revision: e.Revision, generation: info.Generation, value: e.Value, send: *record.Send})
+			switch send := record.Send; {
+			case send == nil || send.Role != in.Role:
+			case ImportRecordEffective(lease, *send):
+				r.records = append(r.records, recoveredRecord{key: e.Key, idHash: info.IDHash, revision: e.Revision, generation: info.Generation, value: e.Value, send: *send})
+			default:
+				r.inactive[e.Key] = true
 			}
 		}
 	}
@@ -414,20 +489,6 @@ func (r *recovery) recoveredProjects() []string {
 }
 
 func (r *recovery) active() *Active { return r.lease.Lease.Active }
-
-func (r *recovery) createLease(projects []string) (RecoveryStep, error) {
-	b := r.in.Basis
-	active := &Active{Pair: Pair{Generation: b.Generation}, Side: SideListener, LegacyConservative: true, Projects: map[string]ProjectState{}}
-	for _, project := range projects {
-		active.Projects[project] = ProjectState{StreamID: b.StreamID}
-	}
-	value, err := EncodeLease(Lease{Generation: b.Generation, Role: r.in.Role, Active: active})
-	if err != nil {
-		return RecoveryStep{}, err
-	}
-	batch := NewBatch(LeaseBucket, []WriteKind{WriteGenerationCopy}, CreateOp(r.lease.Key, value))
-	return RecoveryStep{Action: RecoverLease, Write: &batch}, nil
-}
 
 func (r *recovery) growProjects() (*RecoveryStep, error) {
 	var next *Active
@@ -548,10 +609,16 @@ func lostMarkerAt(copies []MailboxCopy, subject string, seq uint64) bool {
 }
 
 func (r *recovery) createForward() (*RecoveryStep, error) {
-	if r.forward || !r.in.Basis.Lossy {
+	if r.forward != nil || !r.in.Basis.Lossy {
 		return nil, nil
 	}
-	_, batch, err := RebuildForward(ForwardRebuild{Generation: r.in.Basis.Generation, Lossy: true, RecoveryStart: r.in.Basis.Start})
+	outstanding := uint64(0)
+	for _, record := range r.latest() {
+		if openLegacyForward(record.send) {
+			outstanding++
+		}
+	}
+	_, batch, err := RebuildForward(ForwardRebuild{Generation: r.in.Basis.Generation, Outstanding: outstanding, Lossy: true, RecoveryStart: r.in.Basis.Start})
 	return &RecoveryStep{Action: RecoverForward, Write: &batch}, err
 }
 
@@ -631,10 +698,6 @@ func (r *recovery) slotOriginal(project string, slot *PendingSlot) *MailboxCopy 
 	return c
 }
 
-// place returns the marker to store for the decision n, whose original the current history lacks,
-// or the lost marker that is the decision's coordinate, or neither where it keeps its own. A marker
-// that an earlier send of the publication left inside the mailbox's duplicate window serves it too,
-// since the stream would answer another one under the same id as its duplicate.
 func (r *recovery) place(project string, state ProjectState, n PendingNotice, s *SendRecord, since time.Time) (*Publish, *StoredCopy, error) {
 	id := n.Reason
 	if id == NoticeRefused {
@@ -666,9 +729,6 @@ func (r *recovery) place(project string, state ProjectState, n PendingNotice, s 
 	return &publish, nil, err
 }
 
-// begun returns when the send s began: its original copy's stored time, or its creation where it
-// stored none. A publication id serves another send once the record of the one before it is purged,
-// so evidence under the id that is older than the send tells of that earlier one.
 func begun(s SendRecord, original *StoredCopy) time.Time {
 	if original == nil {
 		return s.CreatedAt
@@ -742,6 +802,8 @@ func (r *recovery) write(action RecoveryAction, record recoveredRecord, want Sen
 		action = RecoverIndex
 	}
 	batch := NewBatch(LeaseBucket, kinds, ops...)
+	batch.UnknownSender = want.Unaddressed() && want.Decision != nil && !want.Decision.Owed &&
+		(record.send.Decision == nil || record.send.Decision.Owed)
 	return &RecoveryStep{Action: action, Project: want.Project, Write: &batch}, nil
 }
 
@@ -914,7 +976,7 @@ func (r *recovery) endLost(record recoveredRecord, state ProjectState, original 
 		}
 		d.Evidence = bound
 	}
-	d.Owed = r.told(n, original, since, NoticeLost, d.Nonce) == nil
+	d.Owed = !want.Unaddressed() && r.told(n, original, since, NoticeLost, d.Nonce) == nil
 	action := RecoverDecision
 	if want.State != SendEnded {
 		action = RecoverLoss
@@ -1017,7 +1079,7 @@ func (r *recovery) identify(s SendRecord, original *StoredCopy, retained bool) (
 
 func (r *recovery) owes(s SendRecord, d SendDecision, n PendingNotice, retained bool) (bool, error) {
 	original := s.OriginalCopy()
-	state, told := r.active().Projects[s.Project], r.told(n, original, begun(s, original), d.Reason, d.Nonce) != nil
+	state, told := r.active().Projects[s.Project], s.Unaddressed() || r.told(n, original, begun(s, original), d.Reason, d.Nonce) != nil
 	switch {
 	case state.Retention.Covers(s.Copy.Sequence), s.MarkerOnly && (told || d.Reason == NoticeRefused):
 		return false, nil
@@ -1033,10 +1095,6 @@ func (r *recovery) owes(s SendRecord, d SendDecision, n PendingNotice, retained 
 	return marker == nil, err
 }
 
-// told returns the stored notice of the decision n: one whose id holds one of the nonces that the
-// record, the slot or a marker names, or one that states the send's own copy. A record that names no
-// copy takes any copy that a notice stored since the send began states. Another notice under the
-// publication, its digest the same, proves nothing.
 func (r *recovery) told(n PendingNotice, original *StoredCopy, since time.Time, reason NoticeReason, nonces ...string) *SentNotice {
 	var placed *SentNotice
 	for _, sent := range r.in.Notices {
@@ -1089,7 +1147,15 @@ func (r *recovery) acceptedCopy(s SendRecord) *StoredCopy {
 }
 
 func (r *recovery) holds(s SendRecord, original StoredCopy) bool {
-	return exactCopy(r.copies, r.in.Basis, s, original)
+	if exactCopy(r.copies, r.in.Basis, s, original) {
+		return true
+	}
+	c := importCopyAt(r.copies, original)
+	if c == nil || original.Sequence <= r.in.Basis.Tail || original.StreamID != r.in.Basis.StreamID || c.PublicationID != s.PublicationID {
+		return false
+	}
+	project, ok := copyProjectOf(s.Role, *c)
+	return ok && project == s.Project
 }
 
 func (r *recovery) received(state ProjectState, at StoredCopy) (received, known bool) {
@@ -1151,6 +1217,9 @@ func (r *recovery) rebuildOrphans() (*RecoveryStep, error) {
 		if slices.ContainsFunc(r.records, func(held recoveredRecord) bool {
 			return held.key == key && !held.deleted || !open && held.idHash == idHash
 		}) {
+			continue
+		}
+		if r.inactive[key] || r.awaitsImport(record.Anchor) {
 			continue
 		}
 		value, err := EncodeAdmissionRecord(key, AdmissionRecord{Send: &record})

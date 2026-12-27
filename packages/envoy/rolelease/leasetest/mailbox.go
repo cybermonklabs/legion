@@ -200,7 +200,7 @@ func (m *Mailbox) Publish(ctx context.Context, publish rolelease.Publish) (rolel
 			return rolelease.Published{StreamID: m.streamID, Sequence: seq, StoredAt: c.StoredAt, Duplicate: true}, nil
 		}
 	}
-	if publish.Kind == rolelease.WriteSendCopy && (publish.StopAt.IsZero() || !storedAt.Before(publish.StopAt)) {
+	if publish.Kind == rolelease.WriteSendCopy && !unstopped(publish) && !storedAt.Before(publish.StopAt) {
 		return rolelease.Published{}, fmt.Errorf("%w: stored at %s, stop at %s", rolelease.ErrCopyStopped, storedAt, publish.StopAt)
 	}
 	if expect := publish.ExpectLastSubjectSequence; expect != nil {
@@ -232,6 +232,11 @@ func (m *Mailbox) Publish(ctx context.Context, publish rolelease.Publish) (rolel
 		return rolelease.Published{}, rolelease.ErrAnswerLost
 	}
 	return rolelease.Published{StreamID: m.streamID, Sequence: c.Sequence, StoredAt: storedAt}, nil
+}
+
+func unstopped(publish rolelease.Publish) bool {
+	_, wrapper, err := rolelease.DecodeStoredRoleCopy(publish.Body)
+	return publish.StopAt.IsZero() && err == nil && wrapper.Anchor != nil
 }
 
 func (m *Mailbox) lastOnSubject(subject string) uint64 {

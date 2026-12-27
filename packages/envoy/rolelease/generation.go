@@ -334,6 +334,20 @@ func MoveCopy(copy GenerationCopy, movingAck uint64, listing Listing, basis Reco
 	}
 	plan := copyPlan{present: present}
 	carried, pending := map[string]bool{}, map[string]bool{}
+	authorities := map[string]RoleRecord{}
+	debts := importSnapshot{}
+	for _, s := range source {
+		if s.info.Kind != KindAdmission {
+			continue
+		}
+		record, err := DecodeAdmissionRecord(s.info.Key, s.value)
+		if err != nil {
+			return CopyPlan{}, err
+		}
+		if record.Send != nil && record.Send.StageDebt {
+			debts.sends = append(debts.sends, importSendEntry{send: *record.Send})
+		}
+	}
 	for _, s := range source {
 		if s.info.Kind != KindLease {
 			continue
@@ -346,6 +360,7 @@ func MoveCopy(copy GenerationCopy, movingAck uint64, listing Listing, basis Reco
 			plan.Aborted = append(plan.Aborted, s.info.Key)
 			continue
 		}
+		authorities[lease.Role] = RoleRecord{Key: s.info.Key, State: RecordActive, Lease: lease}
 		carried[lease.Role] = true
 		lease.Generation = to
 		lease.Active.Pair.Generation = to
@@ -382,34 +397,54 @@ func MoveCopy(copy GenerationCopy, movingAck uint64, listing Listing, basis Reco
 			}
 			send := record.Send
 			if send != nil && send.State != SendAccepting && send.State != SendStored && send.State != SendUncertain &&
-				!pending[s.info.IDHash] && (send.Decision == nil || !send.Decision.Owed) {
+				!pending[s.info.IDHash] && !send.StageDebt && (send.Decision == nil || !send.Decision.Owed) {
 				continue
 			}
 			info := s.info
+			if send != nil && !ImportRecordEffective(authorities[send.Role], *send) && !send.StageDebt {
+				continue
+			}
 			info.Generation = to
 			key, err := FormatKey(info)
 			if err != nil {
 				return CopyPlan{}, err
 			}
 			var ops []KeyOp
-			if send != nil && roleMailCopy(*send) {
-				index, err := FormatKey(KeyInfo{Kind: KindIndex, Generation: to, Role: send.Role, Project: send.Project, Sequence: send.Copy.Sequence})
+			if send != nil && roleMailCopy(*send) && ImportRecordEffective(authorities[send.Role], *send) {
+				index, err := IndexWrite(key, *send, *send.Copy)
 				if err != nil {
 					return CopyPlan{}, err
 				}
-				value, err := EncodeIndexEntry(index, IndexEntry{Admission: key})
-				if err != nil {
-					return CopyPlan{}, err
-				}
-				ops = append(ops, CreateOp(index, value))
+				ops = append(ops, index.Ops...)
 			}
 			if send != nil && openLegacyForward(*send) {
 				outstanding++
 			}
 			plan.create(append(ops, CreateOp(key, s.value))...)
 		case KindImportGroup, KindImportCoverage:
-			if !carried[s.info.Role] {
-				continue
+			if s.info.Kind == KindImportGroup {
+				group, err := DecodeImportGroup(s.info.Key, s.value)
+				if err != nil {
+					return CopyPlan{}, err
+				}
+				debt := importGroupDebt(group, debts)
+				if group.StagedBy != "" && !authorities[s.info.Role].Commits(group.StagedBy) && !debt {
+					continue
+				}
+				if !carried[s.info.Role] && !debt {
+					continue
+				}
+			} else {
+				if !carried[s.info.Role] {
+					continue
+				}
+				coverage, err := DecodeImportCoverage(s.info.Key, s.value)
+				if err != nil {
+					return CopyPlan{}, err
+				}
+				if coverage.StagedBy != "" && !authorities[s.info.Role].Commits(coverage.StagedBy) {
+					continue
+				}
 			}
 			key, value, _, err := CopyRecordToGeneration(s.info.Key, s.value, to)
 			if err != nil {

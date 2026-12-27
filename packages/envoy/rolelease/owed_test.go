@@ -61,8 +61,6 @@ func rcCommitLoss(ctx context.Context, w *rcWorld) (s2Msg, error) {
 	return m, errors.Join(err, w.apply(ctx, d.Write))
 }
 
-// rcFinish stores the decision's marker under its first nonce, pre-empts that nonce, and drains the
-// slot, so the notice's final nonce is not the marker's.
 func rcFinish(ctx context.Context, w *rcWorld, m s2Msg, reason rolelease.NoticeReason) (rcOutcome, error) {
 	o := rcOutcome{m: m, reason: reason}
 	if n := w.state(recProject).Pending.Notice; n != nil {
@@ -132,8 +130,6 @@ func (w *rcWorld) delivers(m s2Msg) bool {
 	return err == nil && d.Data
 }
 
-// kept checks that the decision is the one that o holds: one notice under its id, its reason, read
-// state, refusal facts, notice inputs and original copy, and no other decision.
 func (o rcOutcome) kept(w *rcWorld) error {
 	record, err := rcLatestRecord(w, o.m.pub)
 	if err != nil {

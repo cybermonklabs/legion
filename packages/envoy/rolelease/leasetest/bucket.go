@@ -256,6 +256,9 @@ func (b *Bucket) Apply(ctx context.Context, batch rolelease.Batch) (rolelease.Ap
 	if len(batch.Ops) == 0 {
 		return rolelease.Applied{}, fmt.Errorf("leasetest: the batch holds no operation")
 	}
+	if len(batch.Ops) > rolelease.MaxBatchOps {
+		return rolelease.Applied{}, fmt.Errorf("leasetest: the batch holds %d operations, and the server takes at most %d", len(batch.Ops), rolelease.MaxBatchOps)
+	}
 	var added int64
 	seen := map[string]bool{}
 	for _, op := range batch.Ops {

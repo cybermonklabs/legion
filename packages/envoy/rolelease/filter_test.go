@@ -156,8 +156,61 @@ func TestRoleServiceFiltersEveryReadByCurrentProjects(t *testing.T) {
 		}},
 	}
 	recRunRows(t, filterReal, rows, faults)
-	recRunRows(t, s2Real(), []recRow[s2Impl]{{"receipt-and-deadline-notice", filtReceiptAndDeadlineNotice}},
-		[]recFault[s2Impl]{{"receipt private mail without its project's authority", "receipt-and-deadline-notice", filtAnyProject}})
+	recRunRows(t, s2Real(), []recRow[s2Impl]{
+		{"receipt-and-deadline-notice", filtReceiptAndDeadlineNotice},
+		{"no-project-mail-with-an-empty-scope", filtNoProjectMail},
+	}, []recFault[s2Impl]{
+		{"receipt private mail without its project's authority", "receipt-and-deadline-notice", filtAnyProject},
+		{"look for no project in the caller's list", "no-project-mail-with-an-empty-scope", filtListedProjects},
+	})
+}
+
+var filtListedProjects = s2Real().with(func(i *s2Impl) {
+	i.receipt = func(_ *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+		if req.Project == "_" {
+			return rolelease.ReceiptDecision{Outcome: rolelease.ReceiptNotOwed}, nil
+		}
+		return rolelease.DecideReceipt(read, req, e, scan)
+	}
+})
+
+func filtNoProjectMail(impl s2Impl) error {
+	return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+		private, err := w.send(ctx, recProject, "")
+		if err != nil {
+			return err
+		}
+		open, err := w.send(ctx, "_", "")
+		if err != nil {
+			return err
+		}
+		read, err := rolelease.FilterRead(rolelease.ReadPathRole, succScope(), rolelease.Read{Copies: w.mailbox.Stored()})
+		if err != nil {
+			return err
+		}
+		if err := filtWant("a holder that names no project", read, []uint64{open.seq}, []uint64{private.seq}); err != nil {
+			return err
+		}
+		stranger := filtSees(w, open)
+		stranger.Session = "ses_09stranger"
+		before := w.leases.LastSequence()
+		refused, err := w.receipt(ctx, stranger, false)
+		if err := errors.Join(err, s2NoWrite("a receipt of no-project mail by a session that does not hold the role", w, before)); err != nil || refused.Outcome == rolelease.ReceiptCommitted {
+			return fmt.Errorf("a session that does not hold the role gets %q for no-project mail: %v", refused.Outcome, err)
+		}
+		hidden, err := w.receipt(ctx, filtSees(w, private), false)
+		if err := errors.Join(err, s2Outcome("the receipt of a project's mail with an empty scope", hidden, rolelease.ReceiptNotOwed)); err != nil {
+			return err
+		}
+		d, err := w.receipt(ctx, filtSees(w, open), false)
+		if err := errors.Join(err, s2Outcome("the holder's receipt of no-project mail with an empty scope", d, rolelease.ReceiptCommitted)); err != nil {
+			return err
+		}
+		if state := w.state("_"); state.Handled != open.seq {
+			return fmt.Errorf("the receipt left the no-project position at %d, want %d", state.Handled, open.seq)
+		}
+		return nil
+	})
 }
 
 var filtAnyProject = s2Real().with(func(i *s2Impl) {

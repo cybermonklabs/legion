@@ -6,7 +6,7 @@ import (
 )
 
 // RecordState is what the activation-aware read of a lease key found: no lease value, an
-// Activating value in one of its two phases, or an Active value.
+// Activating value in one of its phases, or an Active value.
 type RecordState string
 
 // The states of a role record.
@@ -14,6 +14,7 @@ const (
 	RecordAbsent   RecordState = "absent"
 	RecordPrepared RecordState = "prepared"
 	RecordQuiesced RecordState = "quiesced"
+	RecordGuarded  RecordState = "guarded"
 	RecordActive   RecordState = "active"
 )
 
@@ -86,10 +87,7 @@ func (read LeaseRead) Record() (RoleRecord, error) {
 		}
 		record := RoleRecord{Key: read.Key, Revision: read.Entry.Revision, Lease: lease, State: RecordActive}
 		if lease.Activating != nil {
-			record.State = RecordPrepared
-			if lease.Activating.Phase == PhaseQuiesced {
-				record.State = RecordQuiesced
-			}
+			record.State = map[ActivationPhase]RecordState{PhasePrepared: RecordPrepared, PhaseQuiesced: RecordQuiesced, PhaseGuard: RecordGuarded}[lease.Activating.Phase]
 		}
 		return record, nil
 	case read.Unreadable:
@@ -101,12 +99,20 @@ func (read LeaseRead) Record() (RoleRecord, error) {
 }
 
 // Authority returns the Active lease, the only state that grants a holder, an epoch pair and
-// positions; nil for an absent key and for either Activating phase.
+// positions; nil for an absent key and for every Activating phase.
 func (r RoleRecord) Authority() *Active {
 	if r.State != RecordActive {
 		return nil
 	}
 	return r.Lease.Active
+}
+
+// Commits reports whether the record's lease commits what the activation stagedBy staged: it is
+// Active and its pending import names that activation. A value that no committed lease names has no
+// effect, and every reader takes it for absent.
+func (r RoleRecord) Commits(stagedBy string) bool {
+	a := r.Authority()
+	return stagedBy != "" && a != nil && a.PendingImport != nil && a.PendingImport.ActivationID == stagedBy
 }
 
 // PublicAnswer is the public compatibility answer of a role's lease read.
@@ -118,11 +124,11 @@ const (
 	PublicLeased  PublicAnswer = "leased"
 )
 
-// Public returns the public answer of the record: no_lease for an absent key and for either
+// Public returns the public answer of the record: no_lease for an absent key and for every
 // Activating phase, and leased with the Active lease. A record that no read returned has no answer.
 func (r RoleRecord) Public() (PublicAnswer, *Active) {
 	switch r.State {
-	case RecordAbsent, RecordPrepared, RecordQuiesced:
+	case RecordAbsent, RecordPrepared, RecordQuiesced, RecordGuarded:
 		return PublicNoLease, nil
 	case RecordActive:
 		return PublicLeased, r.Lease.Active
@@ -134,8 +140,8 @@ func (r RoleRecord) Public() (PublicAnswer, *Active) {
 type Mutation string
 
 // The gates. A leased role's lease decides the mutation; a role with no lease takes the no-lease
-// decision, the legacy bridge or the role's first-use move; a role whose move is preparing answers
-// unavailable and records nothing.
+// decision, the legacy bridge or the role's first-use move; a role whose move is preparing, or
+// that a recovery guards, answers unavailable and records nothing.
 const (
 	MutationLeased      Mutation = "leased"
 	MutationNoLease     Mutation = "no_lease"

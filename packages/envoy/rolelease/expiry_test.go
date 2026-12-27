@@ -56,12 +56,16 @@ func s2Expired(w *s2World, m s2Msg, handled uint64, readState rolelease.ReadStat
 }
 
 func (w *s2World) admitImported(ctx context.Context, project string, anchorAt time.Time) (s2Msg, error) {
+	return w.importSend(ctx, project, recSender, s3Envelope, anchorAt, "")
+}
+
+func (w *s2World) importSend(ctx context.Context, project, stated, envelope string, anchorAt time.Time, stop string) (s2Msg, error) {
 	w.n++
 	pub := fmt.Sprintf("pub-%d", w.n)
 	key := rolelease.AdmissionKey(s3Gen, rolelease.ImportedKeyHash(pub))
 	record := rolelease.SendRecord{
-		State: rolelease.SendAccepting, PublicationID: pub, StatedSender: recSender, SenderKind: rolelease.CallerSession, Route: rolelease.RouteDirect,
-		Role: recRole, Project: project, Path: rolelease.PathCanonical, OriginSubject: s3Origin, Message: s3Envelope, CreatedAt: time.Now().UTC(),
+		State: rolelease.SendAccepting, PublicationID: pub, StatedSender: stated, SenderKind: rolelease.CallerSession, Route: rolelease.RouteDirect,
+		Role: recRole, Project: project, Path: rolelease.PathCanonical, OriginSubject: s3Origin, Message: envelope, CreatedAt: time.Now().UTC(),
 		Anchor: &rolelease.ImportAnchor{StreamID: recOtherStream, Sequence: 5, StoredAt: anchorAt.UTC()},
 	}
 	value, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Send: &record})
@@ -73,7 +77,11 @@ func (w *s2World) admitImported(ctx context.Context, project string, anchorAt ti
 		return s2Msg{}, err
 	}
 	w.byPub[pub] = key
-	return w.store(ctx, s2Msg{key: key, pub: pub, project: project}, "")
+	msg := s2Msg{key: key, pub: pub, project: project}
+	if stop == "admitted" {
+		return msg, nil
+	}
+	return w.store(ctx, msg, stop)
 }
 
 func (w *s2World) sendDaemon(ctx context.Context, project string) (s2Msg, error) {
