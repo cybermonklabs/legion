@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-func upgradeSupersedeEntries(source, head []pgmigrate.Migration, recorded map[int]bool, allowances map[string]supersedecases.Entry) []supersedecases.Entry {
+func upgradeSupersedeEntries(source, head []pgmigrate.Migration, recorded versionRows, allowances map[string]supersedecases.Entry) []supersedecases.Entry {
 	inSource := make(map[int]bool, len(source))
 	for _, migration := range source {
 		inSource[migration.Version] = true
@@ -21,7 +21,12 @@ func upgradeSupersedeEntries(source, head []pgmigrate.Migration, recorded map[in
 	var entries []supersedecases.Entry
 	for _, old := range head {
 		next, ok := pgmigrate.SupersededBy(head, old)
-		if !ok || inSource[next.Version] || !recorded[old.Version] || recorded[next.Version] {
+		if !ok || inSource[next.Version] {
+			continue
+		}
+		_, hasOld := recorded.rows[strconv.Itoa(old.Version)]
+		_, hasNext := recorded.rows[strconv.Itoa(next.Version)]
+		if !hasOld || hasNext {
 			continue
 		}
 		if entry, ok := allowances[next.Name]; ok {
@@ -31,7 +36,16 @@ func upgradeSupersedeEntries(source, head []pgmigrate.Migration, recorded map[in
 	return entries
 }
 
-func normalizeUpgradeSupersedes(ctx context.Context, databases []string, entries []supersedecases.Entry) error {
+func readUpgradeCatalog(ctx context.Context, databaseURL string) (dbcompare.Catalog, error) {
+	conn, err := connect(ctx, databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	return dbcompare.ReadCatalog(ctx, conn)
+}
+
+func normalizeUpgradeSupersedes(ctx context.Context, databases []string, entries []supersedecases.Entry, releaseCatalog dbcompare.Catalog) error {
 	var items []dbcompare.Leftover
 	seen := map[string]bool{}
 	for _, entry := range entries {
@@ -65,12 +79,21 @@ func normalizeUpgradeSupersedes(ctx context.Context, databases []string, entries
 			return fmt.Errorf("listed leftover %s does not differ between the applied-L and skipped-L databases", item.Object.Name)
 		}
 	}
-	for _, databaseURL := range databases {
+	for i, databaseURL := range databases {
 		conn, err := connect(ctx, databaseURL)
 		if err != nil {
 			return err
 		}
-		err = dbcompare.RemoveLeftovers(ctx, conn, items, nil)
+		var origin func(dbcompare.Leftover, string) error
+		if i == 0 {
+			origin = func(item dbcompare.Leftover, object string) error {
+				if _, present := releaseCatalog[object]; !present {
+					return fmt.Errorf("removal of %s also removed %s, which was absent from the release catalog", item.Object.Name, object)
+				}
+				return nil
+			}
+		}
+		err = dbcompare.RemoveLeftovers(ctx, conn, items, origin)
 		_ = conn.Close(ctx)
 		if err != nil {
 			return err

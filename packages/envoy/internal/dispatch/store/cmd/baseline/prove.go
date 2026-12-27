@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/dispatch/store/supersedecases"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -324,6 +325,13 @@ func (p *proof) upgrade(ctx context.Context, newest pgmigrate.Migration) ([]find
 		return nil, fmt.Errorf("read C0, C's schema_migrations: %w", err)
 	}
 	_, _ = fmt.Fprintf(p.log, "prove: C0 records %d versions\n", len(c0.versions))
+	var releaseCatalog dbcompare.Catalog
+	if len(upgradeSupersedeEntries(source, p.head.migrations, c0, p.head.supersedes)) > 0 {
+		releaseCatalog, err = readUpgradeCatalog(ctx, c.url)
+		if err != nil {
+			return nil, fmt.Errorf("read C0's catalog: %w", err)
+		}
+	}
 	cMigrated, err := p.migrate(ctx, c, "C, by this binary's runner", p.head.migrate)
 	if err != nil {
 		return nil, err
@@ -346,7 +354,7 @@ func (p *proof) upgrade(ctx context.Context, newest pgmigrate.Migration) ([]find
 		}
 		fresh[i] = database.url
 	}
-	findings := compareUpgrade(ctx, p.log, c.url, c0, cMigrated, fresh[0], fresh[1], source, newest, p.head.migrations, p.head.supersedes)
+	findings := compareUpgrade(ctx, p.log, c.url, c0, cMigrated, fresh[0], fresh[1], source, newest, p.head.migrations, p.head.supersedes, releaseCatalog)
 	p.report("the upgrade from "+release, upgradeChecks, findings)
 	return findings, nil
 }

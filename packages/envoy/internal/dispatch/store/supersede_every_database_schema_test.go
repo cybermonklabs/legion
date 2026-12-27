@@ -44,9 +44,6 @@ func compareSupersedeSchemas(t *testing.T, ctx context.Context, copies *supersed
 	}
 	seen := map[string]bool{}
 	for _, pair := range pairs {
-		if err := validateSupersedeEntry(pair.next.Name, pair.entry); err != nil {
-			return err
-		}
 		for _, object := range pair.entry.Objects {
 			if seen[object.Name] {
 				return fmt.Errorf("%s: duplicate leftover %s", pair.next.Name, object.Name)
@@ -67,9 +64,6 @@ func compareSupersedeSchemas(t *testing.T, ctx context.Context, copies *supersed
 			}
 			if origin.dropped && object.PurposefulDrop == object.DroppedByMistake {
 				return fmt.Errorf("%s: leftover %s dropped by L %s must declare exactly one of a purposeful drop with a lock reason or dropped by mistake", pair.next.Name, object.Name, pair.old.Name)
-			}
-			if err := dbcompare.ValidateRemoval(object); err != nil {
-				return fmt.Errorf("%s: %w", pair.next.Name, err)
 			}
 		}
 	}
@@ -105,9 +99,6 @@ func supersedeSchemaAfterRemovals(t *testing.T, ctx context.Context, copies *sup
 		for _, object := range pair.entry.Objects {
 			items = append(items, dbcompare.Leftover{Superseder: pair.next.Name, Object: object})
 		}
-	}
-	if len(items) == 0 {
-		return dbcompare.SchemaDump(ctx, copy.Pool.Config().ConnString())
 	}
 	conn, err := copy.Pool.Acquire(ctx)
 	if err != nil {

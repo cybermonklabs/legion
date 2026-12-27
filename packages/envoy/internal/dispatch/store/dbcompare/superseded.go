@@ -27,8 +27,14 @@ func (item Leftover) errorPrefix() string {
 	return item.Superseder + ": "
 }
 
-// ValidateRemoval accepts only supported object drops without CASCADE.
+// ValidateRemoval requires a described leftover and supported object drops without CASCADE.
 func ValidateRemoval(object supersedecases.Object) error {
+	if object.Name == "" || strings.TrimSpace(object.RemoveSQL) == "" || strings.TrimSpace(object.Reason) == "" {
+		return fmt.Errorf("listed object %q needs a name, removal statement and reason", object.Name)
+	}
+	if object.PurposefulDrop && strings.TrimSpace(object.LockReason) == "" {
+		return fmt.Errorf("purposeful drop %s needs a lock reason", object.Name)
+	}
 	tree, err := pgquery.Parse(object.RemoveSQL)
 	if err != nil {
 		return fmt.Errorf("removal of %s does not parse: %w", object.Name, err)
@@ -77,12 +83,6 @@ func RemoveLeftovers(ctx context.Context, conn *pgx.Conn, items []Leftover, orig
 	}
 	for _, item := range items {
 		object := item.Object
-		if object.Name == "" || strings.TrimSpace(object.RemoveSQL) == "" || strings.TrimSpace(object.Reason) == "" {
-			return fmt.Errorf("%slisted object %q needs a name, removal statement and reason", item.errorPrefix(), object.Name)
-		}
-		if object.PurposefulDrop && strings.TrimSpace(object.LockReason) == "" {
-			return fmt.Errorf("%slisted purposeful drop %s needs a lock reason", item.errorPrefix(), object.Name)
-		}
 		if err := ValidateRemoval(object); err != nil {
 			return fmt.Errorf("%s%w", item.errorPrefix(), err)
 		}

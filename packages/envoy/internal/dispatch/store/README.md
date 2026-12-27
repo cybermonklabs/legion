@@ -197,6 +197,8 @@ Each call gets a disposable copy of its own, because a transaction rollback alon
 After N's tests, the comparison runs the listed removals on a copy of each database and requires equal schemas, column order included.
 It compares no rows between databases, so a wrong row that N's test does not state passes.
 The reviewer judges whether the test and the older release's statements state enough.
+The comparison starts with rows in every table, so it does not see an N that changes the schema only where a table is empty.
+Ordinary store tests use a database migrated from empty, so a refused head write fails a test that exercises it, and N's reviewer reads the condition in its text.
 
 Where N has a down script, the comparison runs it right after N on a disposable copy, in the operator's transaction form (one transaction, unless it drops a single concurrent index or holds its own `BEGIN`/`COMMIT`), both where L ran and where L was skipped.
 The schema from before N must be back, and every version row but N's must be unchanged, its `applied_at` included.
@@ -205,6 +207,8 @@ The comparison then deletes N's version row if the script left it, and applies N
 The upgrade half of `baseline prove` removes the same listed objects from the databases that it compares.
 Both comparisons use the same dependency-ordered removal and catalog audit.
 Before removing anything, the baseline proof requires each listed object to stand in exactly one of the upgraded and fresh databases.
+On the upgraded database, each object removed with a listed leftover must stand in the catalog recorded after the pinned release migrated it, before the head's migrations.
+On the fresh databases, that audit checks ownership alone: it has no earlier catalog from a skipped L.
 Where the release that it migrates first holds L and the baseline's source commit does not hold N, the entry's `Baseline` states each remaining difference:
 
 - `Rows` holds a `RowDifference` for each row or value that L destroyed or overwrote by mistake, with its `Reason`.

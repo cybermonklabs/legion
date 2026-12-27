@@ -1015,7 +1015,7 @@ func compareHistory(ctx context.Context, log io.Writer, a1, a2, b string, bMigra
 	return append(findings, compareHistoryVersions(ctx, log, a1, b, baseline)...)
 }
 
-func compareUpgrade(ctx context.Context, log io.Writer, c string, c0 versionRows, cMigrated error, fresh1, fresh2 string, source []pgmigrate.Migration, baseline pgmigrate.Migration, head []pgmigrate.Migration, allowances map[string]supersedecases.Entry) []finding {
+func compareUpgrade(ctx context.Context, log io.Writer, c string, c0 versionRows, cMigrated error, fresh1, fresh2 string, source []pgmigrate.Migration, baseline pgmigrate.Migration, head []pgmigrate.Migration, allowances map[string]supersedecases.Entry, releaseCatalog dbcompare.Catalog) []finding {
 	findings := checkCoverage(source, baseline)
 	recorded := map[int]bool{}
 	for _, version := range c0.versions {
@@ -1032,8 +1032,8 @@ func compareUpgrade(ctx context.Context, log io.Writer, c string, c0 versionRows
 		return append(findings, finding{"migration", fmt.Sprintf("this binary's migration of C failed: %v", cMigrated)})
 	}
 	findings = append(findings, compareUpgradeVersions(ctx, log, c, c0, head)...)
-	entries := upgradeSupersedeEntries(source, head, recorded, allowances)
-	if err := normalizeUpgradeSupersedes(ctx, []string{c, fresh1, fresh2}, entries); err != nil {
+	entries := upgradeSupersedeEntries(source, head, c0, allowances)
+	if err := normalizeUpgradeSupersedes(ctx, []string{c, fresh1, fresh2}, entries, releaseCatalog); err != nil {
 		return append(findings, finding{"normalization", err.Error()})
 	}
 	varying, found, kindFindings := varyingAndKinds(ctx, log, fresh1, fresh2, head)

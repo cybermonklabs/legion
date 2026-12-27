@@ -1,6 +1,5 @@
-// Package dbcompare is what two Dispatch databases are compared with, in the store's tests and
-// outside them: pg_dump's schema-only dump of each, the diff of two dumps, and the tables a
-// comparison of their rows reads.
+// Package dbcompare compares Dispatch database schemas, catalogs and rows in migration
+// proofs, and audits the removal of declared superseded leftovers before comparison.
 package dbcompare
 
 import (

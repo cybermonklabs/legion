@@ -369,11 +369,8 @@ func migrateSupersedeSeed(ctx context.Context, store *Store, prefix fs.FS) error
 
 func validateSupersedeEntry(name string, entry supersedecases.Entry) error {
 	for _, object := range entry.Objects {
-		if object.Name == "" || strings.TrimSpace(object.RemoveSQL) == "" || strings.TrimSpace(object.Reason) == "" {
-			return fmt.Errorf("%s: listed object %q needs a name, removal statement and reason", name, object.Name)
-		}
-		if object.PurposefulDrop && strings.TrimSpace(object.LockReason) == "" {
-			return fmt.Errorf("%s: purposeful drop %s needs a lock reason", name, object.Name)
+		if err := dbcompare.ValidateRemoval(object); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
 		}
 	}
 	return nil

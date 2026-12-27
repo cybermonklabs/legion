@@ -202,7 +202,7 @@ func TestAnLOnlyReleaseUpgradesToABaselineCoveringN(t *testing.T) {
 	execOn(t, released.url, "alter table pair_rows add column unlisted text")
 	covered := map[string]supersedecases.Entry{supersedingFile: {Objects: []supersedecases.Object{{Name: "column public.pair_rows.legacy",
 		RemoveSQL: "alter table pair_rows drop column if exists legacy", Reason: "The head uses neither this nullable column nor its value."}}}}
-	findings := compareUpgrade(ctx, &testLog{t: t}, released.url, c0, nil, fresh1.url, fresh2.url, set.load(t), baseline, files.load(t), covered)
+	findings := compareUpgrade(ctx, &testLog{t: t}, released.url, c0, nil, fresh1.url, fresh2.url, set.load(t), baseline, files.load(t), covered, nil)
 	if !hasFinding(findings, "schema", "unlisted") || !hasFinding(findings, "schema", "legacy") {
 		t.Fatalf("the crafted L-only upgrade accepted an extra object or hid its leftover:%s", findingsOf(findings))
 	}
@@ -260,6 +260,10 @@ func TestTheBaselineUpgradeAcceptsOnlyExactPostCutDifferences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	releaseCatalog, err := readUpgradeCatalog(ctx, released.url)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := migrateWithTexts(t, released.url, files); err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +274,7 @@ func TestTheBaselineUpgradeAcceptsOnlyExactPostCutDifferences(t *testing.T) {
 		if change != nil {
 			change(c, first, second)
 		}
-		return compareUpgrade(ctx, &testLog{t: t}, c.url, c0, nil, first.url, second.url, source.load(t), baseline, head, map[string]supersedecases.Entry{newName: allowed})
+		return compareUpgrade(ctx, &testLog{t: t}, c.url, c0, nil, first.url, second.url, source.load(t), baseline, head, map[string]supersedecases.Entry{newName: allowed}, releaseCatalog)
 	}
 	t.Run("only named differences", func(t *testing.T) {
 		if findings := upgrade(t, entry(), nil); len(findings) != 0 {
@@ -399,7 +403,7 @@ func TestTheBaselineUpgradeAcceptsOnlyExactPostCutDifferences(t *testing.T) {
 			t.Fatal(err)
 		}
 		first, second := copyDatabase(t, server, fresh1), copyDatabase(t, server, fresh2)
-		findings := compareUpgrade(ctx, &testLog{t: t}, release.url, before, nil, first.url, second.url, source.load(t), baseline, head, map[string]supersedecases.Entry{newName: entry()})
+		findings := compareUpgrade(ctx, &testLog{t: t}, release.url, before, nil, first.url, second.url, source.load(t), baseline, head, map[string]supersedecases.Entry{newName: entry()}, nil)
 		if len(findings) != 0 {
 			t.Fatalf("a release without L used L's declarations:%s", findingsOf(findings))
 		}
@@ -466,7 +470,7 @@ func TestTheBaselineUpgradeCombinesOnlyDisjointLostCells(t *testing.T) {
 		if change != nil {
 			change(c)
 		}
-		return compareUpgrade(ctx, &testLog{t: t}, c.url, c0, nil, first.url, second.url, source.load(t), baseline, head, allowed)
+		return compareUpgrade(ctx, &testLog{t: t}, c.url, c0, nil, first.url, second.url, source.load(t), baseline, head, allowed, nil)
 	}
 	t.Run("disjoint cells from two superseders", func(t *testing.T) {
 		allowed := map[string]supersedecases.Entry{firstNew: entry("first_value", "first"), secondNew: entry("second_value", "second")}
@@ -549,6 +553,10 @@ func TestTheBaselineUpgradeRemovesEachLinkedLeftoverBeforeItsOwner(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	releaseCatalog, err := readUpgradeCatalog(ctx, released.url)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := migrateWithTexts(t, released.url, files); err != nil {
 		t.Fatal(err)
 	}
@@ -560,7 +568,70 @@ func TestTheBaselineUpgradeRemovesEachLinkedLeftoverBeforeItsOwner(t *testing.T)
 			Needs:   []supersedecases.Need{{Landed: oldIndex, Requires: oldColumn}},
 		},
 	}
-	if findings := compareUpgrade(ctx, &testLog{t: t}, released.url, c0, nil, fresh1.url, fresh2.url, source.load(t), baseline, head, allowed); len(findings) != 0 {
+	if findings := compareUpgrade(ctx, &testLog{t: t}, released.url, c0, nil, fresh1.url, fresh2.url, source.load(t), baseline, head, allowed, releaseCatalog); len(findings) != 0 {
 		t.Fatalf("a linked column and its separately listed index were refused:%s", findingsOf(findings))
+	}
+}
+
+func TestTheBaselineUpgradeKeepsAChildThatOnlyNAddsOnAnEmptyReleaseTable(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	server := testServer(t)
+	const oldName = "0002_old.up.sql"
+	const newName = "20261211000000_new.up.sql"
+	const oldSQL = "create table legacy(id integer primary key, body text);"
+	setup := crafted{"0001_rows.up.sql": "create table shared_rows(id integer primary key, body text); insert into shared_rows values (1, 'seed');"}
+	source := setup.with(crafted{oldName: oldSQL})
+	repo := newScratchRepo(t)
+	from := repo.commit(source)
+	repo.setMain(from)
+	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: from, release: from, cut: 1, version: cutVersion})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := source.with(crafted{
+		newName: "-- pgmigrate:supersedes " + oldName + " sha256:" + pgmigrate.Checksum([]byte(oldSQL)) + `
+do $$begin
+	if to_regclass('public.legacy') is not null then
+		if not exists(select from legacy) then
+			alter table legacy add column invented text;
+		end if;
+	end if;
+end$$;`,
+		baselineName(cutVersion): text,
+	})
+	released := migrated(t, server, source)
+	c0, err := readVersionRows(ctx, released.url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseCatalog, err := readUpgradeCatalog(ctx, released.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, sql string
+		want      bool
+	}{{"only release-owned children", "-- pgmigrate:supersedes " + oldName + " sha256:" + pgmigrate.Checksum([]byte(oldSQL)) + "\nselect 1;", false}, {"N adds a child on the empty release table", files[newName], true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := copyDatabase(t, server, released)
+			candidate := files.with(crafted{newName: tc.sql})
+			head := candidate.load(t)
+			if err := migrateWithTexts(t, c.url, candidate); err != nil {
+				t.Fatal(err)
+			}
+			fresh1, fresh2 := migrated(t, server, candidate), migrated(t, server, candidate)
+			allowed := map[string]supersedecases.Entry{newName: {Objects: []supersedecases.Object{
+				{Name: "relation public.legacy", RemoveSQL: "drop table if exists legacy", Reason: "The head uses only shared_rows."},
+			}}}
+			findings := compareUpgrade(ctx, &testLog{t: t}, c.url, c0, nil, fresh1.url, fresh2.url, source.load(t), migration(t, head, baselineName(cutVersion)), head, allowed, releaseCatalog)
+			if tc.want {
+				if !hasFinding(findings, "normalization", "relation public.legacy", "column public.legacy.invented", "release catalog") {
+					t.Fatalf("normalization hid N's conditional child with L's listed table:%s", findingsOf(findings))
+				}
+			} else if len(findings) != 0 {
+				t.Fatalf("normalization refused children that the release owned:%s", findingsOf(findings))
+			}
+		})
 	}
 }
