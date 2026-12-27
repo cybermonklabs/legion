@@ -19,6 +19,7 @@ import { useTooltips } from "../../components/tooltips";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { RouteReachUnknownMarker, UnreachableRouteMarker } from "../issue/RouteReach";
+import { requestedFirst } from "../issue/SubscribedAgents";
 import { UnsubscribeDialog } from "../issue/UnsubscribeDialog";
 import {
   UNFOLLOW_WHILE_REQUESTED,
@@ -127,7 +128,9 @@ export function reachRows({
   subscribers: readonly Subscriber[];
 }): Reach {
   const listed = new Set(followers.map((follower) => follower.session_id));
-  const subscribers = subscriberRows.filter((subscriber) => !listed.has(subscriber.session_id));
+  const subscribers = requestedFirst(
+    subscriberRows.filter((subscriber) => !listed.has(subscriber.session_id))
+  );
   for (const subscriber of subscribers) {
     listed.add(subscriber.session_id);
   }

@@ -457,24 +457,6 @@ test("an unsubscribe the reader stopped says Retry sends it again, not that it f
   }
 });
 
-test("an unsubscribe answered SUBSCRIBER_NOT_FOUND says that it was not taken, and the list drops the agent", async () => {
-  const page = await unsubscribing(async (subscribers) => {
-    subscribers.splice(0);
-    throw new ApiError(404, { code: "SUBSCRIBER_NOT_FOUND", error: "session is not subscribed" });
-  });
-  try {
-    await userEvent.setup().click(page.confirm);
-    await waitFor(() =>
-      expect(screen.queryByRole("region", { name: "Subscribed agents" })).not.toBeInTheDocument()
-    );
-    expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      "Could not request the unsubscribe."
-    );
-  } finally {
-    page.restore();
-  }
-});
-
 test("Unsubscribe hands the focus on once its write lands", async () => {
   const saved = Promise.withResolvers<void>();
   const read = Promise.withResolvers<Subscriber[]>();

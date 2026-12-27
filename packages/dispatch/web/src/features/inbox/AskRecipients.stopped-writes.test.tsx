@@ -24,15 +24,13 @@ async function unfollowFirst(user: UserEvent, held: boolean) {
   await (held ? userOnFakeClock() : user).click(confirm);
 }
 
-async function unsubscribePlatformPo(user: UserEvent, held: boolean) {
+async function unsubscribePlatformPo(user: UserEvent) {
   const section = screen.getByRole("region", { name: "Recipients" });
   const viaIssue = await within(section).findByRole("list", { name: "Via issue subscription" });
   await user.click(within(viaIssue).getByRole("button", { name: "Unsubscribe" }));
   const dialog = screen.getByRole("dialog", { name: "Unsubscribe" });
-  if (held) jest.useFakeTimers();
-  await (held ? userOnFakeClock() : user).click(
-    within(dialog).getByRole("button", { name: "Confirm" })
-  );
+  jest.useFakeTimers();
+  await userOnFakeClock().click(within(dialog).getByRole("button", { name: "Confirm" }));
 }
 
 test("AskRecipients says an unfollow the reader stopped may have been made, not that it failed", async () => {
@@ -64,7 +62,7 @@ test("AskRecipients says an unsubscribe the reader stopped may have been made, n
     subscribers: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
   });
   try {
-    await unsubscribePlatformPo(page.user, true);
+    await unsubscribePlatformPo(page.user);
     await stopTheLateWrite(page.queryClient);
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
       "Your unsubscribe request may have been saved. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be saved twice."
@@ -116,31 +114,6 @@ test("AskRecipients takes an unfollow answered FOLLOWER_NOT_FOUND as the unfollo
   }
 });
 
-test("AskRecipients says that an unsubscribe answered SUBSCRIBER_NOT_FOUND was not taken, and reads the subscribers again", async () => {
-  const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockRejectedValue(
-    new ApiError(404, { code: "SUBSCRIBER_NOT_FOUND", error: "session is not subscribed" })
-  );
-  const page = await renderRecipients({
-    subscribers: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
-  });
-  const invalidated: unknown[] = [];
-  const original = page.queryClient.invalidateQueries.bind(page.queryClient);
-  page.queryClient.invalidateQueries = (filters, ...rest) => {
-    invalidated.push(filters?.queryKey);
-    return original(filters, ...rest);
-  };
-  try {
-    await unsubscribePlatformPo(page.user, false);
-    await waitFor(() => expect(invalidated).toContainEqual(["subscribers", "CORE-1"]));
-    expect((await screen.findByRole("alert")).querySelector("p")?.textContent).toBe(
-      "Could not request the unsubscribe."
-    );
-  } finally {
-    page.unmount();
-    unsubscribeIssueSession.mockRestore();
-  }
-});
-
 async function retryTheRefusal(queryClient: QueryClient) {
   fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));
   await tick(1_000);
@@ -182,7 +155,7 @@ test("AskRecipients retries a stopped unsubscribe on the issue it was pressed on
     subscribers: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
   });
   try {
-    await unsubscribePlatformPo(page.user, true);
+    await unsubscribePlatformPo(page.user);
     await stopTheLateWrite(page.queryClient);
     const stoppedKey = unsubscribeIssueSession.mock.calls[0]?.[2].key;
     const stopped = unsubscribeIssueSession.mock.calls.length;

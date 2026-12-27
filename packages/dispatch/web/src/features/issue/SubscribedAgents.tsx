@@ -30,7 +30,7 @@ export function subscriberProperty(sessionId: string): string {
   return `subscriber:${sessionId}`;
 }
 
-function requestedFirst(subscribers: readonly Subscriber[]): readonly Subscriber[] {
+export function requestedFirst(subscribers: readonly Subscriber[]): Subscriber[] {
   const requested = subscribers.filter((one) => one.unsubscribe_requested === true);
   return [...requested, ...subscribers.filter((one) => one.unsubscribe_requested !== true)];
 }

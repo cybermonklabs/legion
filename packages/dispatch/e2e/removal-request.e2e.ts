@@ -2,6 +2,7 @@
  *  request, and after the agent's program reports it on its own route */
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
 
+import { PAGE_SIZE } from "../web/src/features/issue-page/show-more-fixture";
 import { MAX_BACKOFF_MS, SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { type FakeSession, getUnsubscribeCalls, setInterests, setLiveSessions } from "./agents";
 import {
@@ -37,6 +38,7 @@ import { withAlice } from "./users";
 
 const WORKER: FakeSession = { session_id: "e2e-removal-worker", title: "Worker (e2e)" };
 const ASKER: FakeSession = { session_id: "e2e-removal-asker", title: "Asker (e2e)" };
+const OTHER: FakeSession = { session_id: "e2e-removal-other", title: "Other (e2e)" };
 
 const REQUESTED = "Unsubscribe requested";
 const REQUESTED_LINE = "Unsubscribe requested for Worker (e2e)";
@@ -81,6 +83,14 @@ interface Place {
 async function subscribeWorker(topic: string): Promise<void> {
   await setLiveSessions([WORKER, ASKER]);
   await setInterests([{ session_id: WORKER.session_id, topics: [topic] }]);
+}
+
+async function subscribeBeforeWorker(others: readonly FakeSession[], topic: string): Promise<void> {
+  const worker = { ...WORKER, last_seen: Date.now() - 60 * 60_000 };
+  await setLiveSessions([...others, worker, ASKER]);
+  await setInterests(
+    [...others, worker].map(({ session_id }) => ({ session_id, topics: [topic] }))
+  );
 }
 
 async function seedIssue(): Promise<Subscription> {
@@ -136,7 +146,7 @@ async function openDetailsForm(page: Page, { at }: Subscription): Promise<View> 
   await gotoIssue(page, at);
   await openDetails(page);
   const details = marginShell(page);
-  await details.getByRole("button", { exact: true, name: "Subscribers: 1" }).click();
+  await details.getByRole("button", { name: /^Subscribers: [1-9]/u }).click();
   return { list: subscribedAgents(details), records: historyEntries(page) };
 }
 
@@ -317,24 +327,36 @@ for (const place of PLACES) {
     });
   });
 
-  test(`${place.name} says that Dispatch did not take a request for an agent that is not subscribed, and the agent leaves the list`, async ({
-    browser,
-  }) => {
-    const seeded = await place.seed();
-    await withAlice(browser, async (page) => {
-      const { list } = await place.open(page, seeded);
-      await expect(unsubscribeControl(list)).toBeEnabled();
-      await setInterests([]);
-      const answered = answerTo(page, "DELETE", pressPath(seeded));
-      await pressUnsubscribe(page, list);
-      const answer = await answered;
-      expect(answer.status()).toBe(404);
-      expect(await answer.json()).toMatchObject({ code: "SUBSCRIBER_NOT_FOUND" });
-      await expect(workerIn(list)).toHaveCount(0);
-      await expect(refusal(page)).toContainText(NOT_TAKEN);
-      expect(await subscriptionEvents(seeded.owner)).toEqual([]);
+  for (const lost of [false, true]) {
+    // SLOW(>=2s): a page load, and the wait of the page before it repeats a send that got no answer.
+    test(`${place.name} says that Dispatch did not take a request for an agent that is not subscribed${lost ? ", also after a send that never reached it" : ""}, and the agent leaves the list`, async ({
+      browser,
+    }) => {
+      const seeded = await place.seed();
+      await withAlice(browser, async (page) => {
+        let sends = 0;
+        await page.route(
+          (url) => url.pathname === pressPath(seeded),
+          async (route) => {
+            if (route.request().method() !== "DELETE") return route.fallback();
+            sends += 1;
+            await setInterests([]);
+            return lost && sends === 1 ? route.abort("failed") : route.fallback();
+          }
+        );
+        const { list } = await place.open(page, seeded);
+        const answered = answerTo(page, "DELETE", pressPath(seeded));
+        await pressUnsubscribe(page, list);
+        const answer = await answered;
+        expect(answer.status()).toBe(404);
+        expect(await answer.json()).toMatchObject({ code: "SUBSCRIBER_NOT_FOUND" });
+        expect(sends, "the sends of the press").toBe(lost ? 2 : 1);
+        await expect(workerIn(list)).toHaveCount(0);
+        await expect(refusal(page)).toContainText(NOT_TAKEN);
+        expect(await subscriptionEvents(seeded.owner)).toEqual([]);
+      });
     });
-  });
+  }
 }
 
 async function loseEveryAnswer(page: Page, seeded: Subscription): Promise<Answers & View> {
@@ -395,6 +417,90 @@ test("a Retry once the key of a press is over 24 hours old says that it makes a 
       "subscription.remove_requested",
       "subscription.remove_requested",
     ]);
+  });
+});
+
+test("a press kept over a reload is one request, however often its answer is lost", async ({
+  browser,
+}) => {
+  const seeded = await seedIssue();
+  await withAlice(browser, async (page) => {
+    const answers = await interceptPress(page, seeded, "drop");
+    await page.clock.install();
+    const { list } = await openIssuePage(page, seeded);
+    await pressUnsubscribe(page, list);
+    await expect.poll(() => answers.statuses.length, "the press was sent").toBeGreaterThan(0);
+
+    await page.reload();
+    await expect(pendingWrites(page), "the page took the press up").toBeVisible();
+    await page.clock.fastForward(SEND_DEADLINE_MS + 1);
+    await expect(
+      pendingWrites(page)
+        .getByRole("listitem")
+        .getByText(`${REQUESTED_LINE} from CORE-1`, { exact: true })
+    ).toBeVisible();
+    const sent = answers.statuses.length;
+    await page.clock.fastForward(MAX_BACKOFF_MS);
+    await expect
+      .poll(() => answers.statuses.length, "the press was repeated")
+      .toBeGreaterThan(sent);
+    await expectNothingSaysUnsubscribed(page);
+    expect(await subscriptionEvents(seeded.owner), "the repeats made one request").toEqual([
+      "subscription.remove_requested",
+    ]);
+
+    answers.letThrough();
+    await page.clock.fastForward(MAX_BACKOFF_MS);
+    await expect(pendingWrites(page)).toHaveCount(0);
+    expect(await subscriptionEvents(seeded.owner)).toEqual(["subscription.remove_requested"]);
+  });
+});
+
+test("on a question, a press on one agent leaves the other's button as it is, and the requested agent comes first", async ({
+  browser,
+}) => {
+  const seeded = await seedQuestion();
+  await subscribeBeforeWorker([OTHER], seeded.topic);
+  await withAlice(browser, async (page) => {
+    const answers = await interceptPress(page, seeded, "hold");
+    const view = await openQuestion(page, seeded);
+    const rows = view.list
+      .getByRole("list", { exact: true, name: "Via issue subscription" })
+      .getByRole("listitem");
+    await expect(rows).toContainText([OTHER.title, WORKER.title]);
+    const other = rows.filter({ hasText: OTHER.title }).getByRole("button");
+
+    await pressUnsubscribe(page, view.list);
+    await expect.poll(() => answers.statuses.at(0), "the press reached Dispatch").toBe(202);
+    await expect(other).toHaveText("Unsubscribe");
+    await expect(other).toBeEnabled();
+    answers.letThrough();
+    await expectRequested(page, view, 1);
+    await expect(rows).toContainText([WORKER.title, OTHER.title]);
+    await expect(other).toHaveText("Unsubscribe");
+  });
+});
+
+// SLOW(>=2s): a page load with over 20 subscribed agents, and a request that it takes from the live socket.
+test("the issue page's Details draw an agent with an open request first, though more agents than they draw at once come before it", async ({
+  browser,
+}) => {
+  const seeded = await seedIssue();
+  const others = Array.from({ length: PAGE_SIZE + 4 }, (_, index) => ({
+    session_id: `e2e-removal-other-${index}`,
+    title: `Other ${index} (e2e)`,
+  }));
+  await subscribeBeforeWorker(others, seeded.topic);
+  await withAlice(browser, async (page) => {
+    const view = await openDetailsForm(page, seeded);
+    const rows = view.list.getByRole("listitem");
+    await expect(rows).toHaveCount(PAGE_SIZE);
+    await expect(workerIn(view.list)).toHaveCount(0);
+
+    await requestElsewhere(seeded.owner, WORKER.session_id);
+    await expect(rows.first()).toContainText(WORKER.title);
+    await expect(rows).toHaveCount(PAGE_SIZE);
+    await expectRequested(page, view, 1);
   });
 });
 
@@ -589,7 +695,6 @@ test.describe("a page of the last release before unsubscribe requests", () => {
     });
   }
 
-  // SLOW(>=2s): a page of each build loads, and a press is refused on one and retried on the other.
   test("keeps a press that Dispatch refused, and this build says that it was not taken, and all the repeats of its Retry make one request", async ({
     browser,
   }) => {

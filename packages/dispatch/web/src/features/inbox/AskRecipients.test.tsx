@@ -1292,6 +1292,21 @@ test("reachRows counts a role route held by a subscriber once, as the subscriber
   expect(reach.count).toBe(1);
 });
 
+test("reachRows lists the subscribers with an open request first, and one that follows as the follower alone", () => {
+  const requested = { unsubscribe_requested: true };
+  const reach = reachRows({
+    ...noReach,
+    followers: [{ session_id: holder, since: "2026-09-14T10:00:00Z" }],
+    subscribers: [
+      subscriber("a0a0a0a0a0a0a0a0", "A"),
+      subscriber(holder, "R", requested),
+      subscriber("b0b0b0b0b0b0b0b0", "B"),
+      subscriber("c0c0c0c0c0c0c0c0", "C", requested),
+    ],
+  });
+  expect(reach.subscribers.map((row) => row.title)).toEqual(["C", "A", "B"]);
+});
+
 test("reachRows names a role route's holder beside the route when nothing else lists it", () => {
   const reach = reachRows({ ...noReach, ...roleRoute, claimant });
   expect(reach.issueRows).toEqual([
