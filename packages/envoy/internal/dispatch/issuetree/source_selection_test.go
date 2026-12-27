@@ -570,6 +570,21 @@ func TestStoreSourceRelationalOwnerBranches(t *testing.T) {
 	})
 }
 
+func TestStoreSourceResolvesACheckpointOnlyInAReadableProject(t *testing.T) {
+	t.Parallel()
+	tx, _ := selectionFixture(t, storetest.Open(t))
+	source := NewStoreSource(tx, "TREE-1", model.Actor{Kind: "user", ID: "alice"},
+		model.Viewer{Person: "alice", Open: true, Sees: []string{"TREE"}})
+	selectionExec(t, tx, `insert into projects (key,name,default_assignee) values ('OTHER','Other project','bob')`)
+	doc := selectionDoc(t, tx, "notes-md", "", false)
+	for _, project := range []string{"TREE", "OTHER"} {
+		selectionExec(t, tx, `update artifacts set project_key=$2 where id=$1::uuid`, doc.id, project)
+		if _, found, err := source.ResolveArtifactOrder(t.Context(), doc.id); err != nil || found != (project == "TREE") {
+			t.Errorf("a checkpoint at a document of project %s: found=%t err=%v, want found=%t", project, found, err, project == "TREE")
+		}
+	}
+}
+
 func TestStoreSourceRelationalOwnerPrivacy(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -38,7 +38,9 @@ func (s *StoreSource) ArtifactOrderID(order string) (string, bool) {
 	return id, ok
 }
 
-// Visibility or retirement may change after a page, but its checkpoint must keep its place.
+// ResolveArtifactOrder answers the place in the issue's order of the document a cursor names. A
+// caller can write a cursor by hand, so a document the reader may not see answers as one the issue
+// does not hold. One retired or marked deleted since the page keeps its place.
 func (s *StoreSource) ResolveArtifactOrder(ctx context.Context, artifactID string) (string, bool, error) {
 	id, err := uuid.Parse(artifactID)
 	if err != nil {
@@ -46,7 +48,9 @@ func (s *StoreSource) ResolveArtifactOrder(ctx context.Context, artifactID strin
 	}
 	var order string
 	err = s.q.QueryRow(ctx, `select '3' || a.created_at::text || '/' || a.ref_key
-		from artifacts a where a.id=$1::uuid and a.issue_key=$2 and a.kind='doc'`, id.String(), s.issue).Scan(&order)
+		from artifacts a where a.id=$1::uuid and a.issue_key=$2 and a.kind='doc'
+		and `+refs.VisibleKind("artifact", "a.ref_key", "$3")+` and `+access.DocumentClause("a", "$4"),
+		id.String(), s.issue, s.actor, s.viewer).Scan(&order)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}

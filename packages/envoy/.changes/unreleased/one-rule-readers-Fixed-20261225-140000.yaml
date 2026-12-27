@@ -29,6 +29,8 @@ body: |-
   oversized display output before constructing its full expanded JSON.
   Long document names no longer make the server return an unusable continuation.
   Compact checkpoint readers normalize accepted artifact UUID spellings before database lookup.
+  An issue-tree cursor that names a document its reader may not see is refused as one that names a
+  document the issue does not hold, so a cursor written by hand no longer tells the two apart.
   Continuations use the answering build's listing during a rolling release, not a shared
   cross-build membership snapshot.
   Current reference reads retain their container context while a rebuild is pending.
