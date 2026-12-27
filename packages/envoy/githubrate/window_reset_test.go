@@ -1,0 +1,133 @@
+package githubrate
+
+import (
+	"fmt"
+	"net/http"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func clockAt(t *testing.T, clock string) time.Time {
+	t.Helper()
+	parsed, err := time.Parse(time.TimeOnly, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return time.Date(2026, 12, 27, parsed.Hour(), parsed.Minute(), parsed.Second(), 0, time.UTC)
+}
+
+func windowsText(windows []Window) string {
+	parts := make([]string, 0, len(windows))
+	for _, window := range windows {
+		parts = append(parts, fmt.Sprintf("%s %d/%d under %s", window.Resource, window.Used, window.Limit, window.Reset.Format(time.TimeOnly)))
+	}
+	return "[" + strings.Join(parts, ", ") + "]"
+}
+
+func coreWindow(used int, reset time.Time) Window {
+	return Window{Resource: Core, Limit: 15000, Remaining: 15000 - used, Used: used, Reset: reset.UTC()}
+}
+
+// resetRig sends each answer through the counting transport, as any call of the process meets it,
+// then hands GitHub's counter to Observe, as the rate reading does.
+type resetRig struct {
+	t       *testing.T
+	server  *windowServer
+	path    string
+	now     time.Time
+	counter *Counter
+	client  *http.Client
+}
+
+func newResetRig(t *testing.T, start time.Time) *resetRig {
+	t.Helper()
+	server, path := newWindowServer(t)
+	rig := &resetRig{t: t, server: server, path: path, now: start}
+	rig.counter = NewCounterWithClock(func() time.Time { return rig.now })
+	rig.counter.Register("ghs_first", "101")
+	rig.client = &http.Client{Transport: rig.counter.Transport("", nil)}
+	return rig
+}
+
+func (r *resetRig) answer(at string, reset time.Time, used int) (Bucket, Bucket, error) {
+	r.t.Helper()
+	r.now = clockAt(r.t, at)
+	r.server.set(reset, used)
+	answer, err := CoreBucket(call(r.t, r.client, r.path, "Bearer ghs_first", "api"))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	read, err := r.counter.Observe("101", Core, answer)
+	return answer, read, err
+}
+
+func TestEachResetPublishesItsOwnLargestUsed(t *testing.T) {
+	rig := newResetRig(t, clockAt(t, "10:02:00"))
+	var want []Window
+	for i, answer := range []struct {
+		at, reset string
+		used      int
+	}{
+		{"10:02:00", "11:03:00", 6000},
+		{"10:03:00", "11:01:00", 6001},
+		{"10:04:00", "11:07:00", 6002},
+	} {
+		reset := clockAt(t, answer.reset)
+		_, read, err := rig.answer(answer.at, reset, answer.used)
+		if err != nil || read.Used != answer.used || !read.Reset.Equal(reset) {
+			t.Errorf("answer %d's reading says %d under %s (conflict %v), want %d under %s",
+				i+1, read.Used, read.Reset.Format(time.TimeOnly), err, answer.used, answer.reset)
+		}
+		want = append(want, coreWindow(answer.used, reset))
+		slices.SortFunc(want, func(a, b Window) int { return a.Reset.Compare(b.Reset) })
+		if got := rig.counter.Windows("101"); !reflect.DeepEqual(got, want) {
+			t.Errorf("after answer %d the published windows are %s, want %s", i+1, windowsText(got), windowsText(want))
+		}
+	}
+}
+
+func TestALaterResetCarriesNoCountOfAnEarlierReset(t *testing.T) {
+	rig := newResetRig(t, clockAt(t, "09:59:10"))
+	earlier, later := clockAt(t, "10:59:00"), clockAt(t, "11:03:00")
+	if _, _, err := rig.answer("09:59:10", earlier, 500); err != nil {
+		t.Fatal(err)
+	}
+	_, read, err := rig.answer("10:03:10", later, 2)
+	if err != nil || read.Used != 2 || !read.Reset.Equal(later) {
+		t.Errorf("the 11:03 reading says %d under %s (conflict %v), want 2 under 11:03:00", read.Used, read.Reset.Format(time.TimeOnly), err)
+	}
+	want := []Window{coreWindow(500, earlier), coreWindow(2, later)}
+	if got := rig.counter.Windows("101"); !reflect.DeepEqual(got, want) {
+		t.Errorf("the published windows are %s, want %s", windowsText(got), windowsText(want))
+	}
+	rig.now = earlier
+	if got, want := rig.counter.Windows("101"), []Window{coreWindow(2, later)}; !reflect.DeepEqual(got, want) {
+		t.Errorf("at 10:59:00 the published windows are %s, want %s: a reset ends its own window alone", windowsText(got), windowsText(want))
+	}
+}
+
+func TestResetsTwoSecondsApartAreOneWindow(t *testing.T) {
+	const drift = 2 * time.Second
+	rig := newResetRig(t, clockAt(t, "10:00:00"))
+	reset := clockAt(t, "11:00:00")
+	for _, answer := range []struct {
+		drift time.Duration
+		used  int
+	}{{0, 10}, {time.Second, 11}, {-time.Second, 12}, {drift, 13}, {-drift, 14}} {
+		if _, _, err := rig.answer("10:00:00", reset.Add(answer.drift), answer.used); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apart := reset.Add(drift + time.Second)
+	_, read, err := rig.answer("10:00:00", apart, 3)
+	if err != nil || read.Used != 3 {
+		t.Errorf("a reset %s past the first reads %d (conflict %v), want its own 3", drift+time.Second, read.Used, err)
+	}
+	want := []Window{coreWindow(14, reset.Add(drift)), coreWindow(3, apart)}
+	if got := rig.counter.Windows("101"); !reflect.DeepEqual(got, want) {
+		t.Errorf("the published windows are %s, want %s", windowsText(got), windowsText(want))
+	}
+}
