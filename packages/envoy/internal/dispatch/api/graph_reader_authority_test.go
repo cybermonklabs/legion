@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/specquery"
 )
 
 func TestChildCheckReadUsesTheRequestViewer(t *testing.T) {
@@ -325,5 +326,80 @@ func TestDecisionKeepsDistinctDocumentAndGraphTargets(t *testing.T) {
 	tie(document)
 	if got := shapedTargets(entry()); !slices.Equal(got, []string{block}) {
 		t.Fatalf("a retracted tie survived the document edit: %v", got)
+	}
+}
+
+func TestTheSpecQueryOrdersNodesAndHashesTheSettledOnes(t *testing.T) {
+	t.Parallel()
+	r := newSettleRig(t)
+	earlier := conversationSource(t, r, true)
+	later := conversationSource(t, r, true)
+	last := createConversationNode(t, r, r.asAlice, requirementFrom(later)).Nodes[0]
+	first := createConversationNode(t, r, r.asAlice, requirementFrom(earlier)).Nodes[0]
+	second := createConversationNode(t, r, r.asAlice, requirementFrom(earlier)).Nodes[0]
+	check := func(links ...string) string {
+		t.Helper()
+		return createConversationNode(t, r, r.asAlice, map[string]any{
+			"op": "create", "kind": "check", "under": later, "text": "Count rows", "serves": links,
+			"fields": map[string]any{"negative_control": "Remove a row"},
+		}).Nodes[0].Address
+	}
+	older := check(last.Address)
+	shared := check(last.Address, first.Address)
+	read := func() specquery.Query {
+		t.Helper()
+		q, err := specquery.Read(t.Context(), r.database.Pool, r.issue.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return q
+	}
+	before := read()
+	if len(before.Requirements) != 3 || before.Requirements[0].Ref != first.Address ||
+		before.Requirements[1].Ref != second.Address || before.Requirements[2].Ref != last.Address ||
+		len(before.Checks) != 2 || before.Checks[0].Ref != shared || before.Checks[1].Ref != older ||
+		len(before.Checks[0].Serves) != 2 || before.Requirements[0].Revision != first.Revision {
+		t.Fatalf("lost parent order, shared check identity or committed revision: %+v", before)
+	}
+	original := specquery.Digest(specquery.Record(before))
+	proposal := createConversationNode(t, r, r.asFirst, requirementFrom(earlier)).Nodes[0]
+	withProposal := read()
+	if len(withProposal.Requirements) != 4 || withProposal.Requirements[2].Ref != proposal.Address ||
+		specquery.Digest(specquery.Record(withProposal)) != original {
+		t.Fatalf("a proposal disappeared or changed the approved record: %+v", withProposal)
+	}
+	edit := func(words string) {
+		t.Helper()
+		createConversationNode(t, r, r.asAlice, map[string]any{"op": "text", "node": first.Address, "text": words})
+	}
+	edit("Six rows")
+	if specquery.Digest(specquery.Record(read())) == original {
+		t.Fatal("the settled edit left the digest unchanged")
+	}
+	edit(before.Requirements[0].Text)
+	if reverted := read(); reverted.Requirements[0].Revision == first.Revision || specquery.Digest(specquery.Record(reverted)) != original {
+		t.Fatal("restoring the words must restore the digest at a new revision")
+	}
+}
+
+func TestApprovalRecordFramesUTF8OnceAndSortsServedTargets(t *testing.T) {
+	t.Parallel()
+	q := specquery.Query{
+		Requirements: []specquery.Node{
+			{ID: "R", Kind: "requirement", State: "settled", ParentID: "a", Rank: "b", Text: "hé"},
+			{ID: "S", Kind: "requirement", State: "settled", ParentID: "a", Rank: "c", Text: "see"},
+		},
+		Checks: []specquery.Node{
+			{ID: "X", Kind: "check", State: "settled", ParentID: "a", Rank: "d", Text: "test",
+				Fields: map[string]string{"run": "run", "negative_control": "no"}, Serves: []string{"S", "R"}},
+		},
+	}
+	const want = "1 R11 requirement1 a1 b3 hé1 S11 requirement1 a1 c3 see1 X5 check1 a1 d2 no3 run4 test6 serves1 R6 serves1 S"
+	record := specquery.Record(q)
+	if string(record) != want || specquery.Digest(record) != "5913b2891bc65af774c1f9f07ebf1bb99d8fe539bba49305ad3a979b4d355f9f" {
+		t.Fatalf("wrong approval record %q or digest %s", record, specquery.Digest(record))
+	}
+	if !slices.Equal(q.Checks[0].Serves, []string{"S", "R"}) {
+		t.Fatal("recording approval changed the caller's display order")
 	}
 }
