@@ -898,26 +898,32 @@ test("a making a call with no operation also holds goes on after an operation en
 
 test("an operation that has already ended starts no making and is handed nothing to wait for", async () => {
   const credential = await signedInCredential();
-  const setup = spyOn(cipherEnvironment, "brokerTokenClient");
   const check = standInEnrollmentCheck();
   try {
-    const command = owning();
-    const ended = new Error("the command's deadline");
-    command.end(ended);
-    const call = presented(credential, command.operation);
-    expect(setup).not.toHaveBeenCalled();
-    await turnsUntil("the call to end with its operation", () => call.outcome !== undefined);
-    expect(call.outcome?.value).toBe(ended);
-    expect(command.owed).toEqual([]);
-    const later = presented(credential);
-    await turnsUntil("a later call's making to ask about the enrollment", () => check.asked() > 0);
-    expect(setup).toHaveBeenCalled();
-    expect(check.asked()).toBe(1);
-    check.answerLive();
-    await turnsUntil("the later call to end", () => later.outcome !== undefined);
-    expect(later.outcome?.value).toBeInstanceOf(NoSignInClientError);
+    const setup = spyOn(cipherEnvironment, "brokerTokenClient");
+    try {
+      const command = owning();
+      const ended = new Error("the command's deadline");
+      command.end(ended);
+      const call = presented(credential, command.operation);
+      expect(setup).not.toHaveBeenCalled();
+      await turnsUntil("the call to end with its operation", () => call.outcome !== undefined);
+      expect(call.outcome?.value).toBe(ended);
+      expect(command.owed).toEqual([]);
+      const later = presented(credential);
+      await turnsUntil(
+        "a later call's making to ask about the enrollment",
+        () => check.asked() > 0
+      );
+      expect(setup).toHaveBeenCalled();
+      expect(check.asked()).toBe(1);
+      check.answerLive();
+      await turnsUntil("the later call to end", () => later.outcome !== undefined);
+      expect(later.outcome?.value).toBeInstanceOf(NoSignInClientError);
+    } finally {
+      setup.mockRestore();
+    }
   } finally {
-    setup.mockRestore();
     check.restore();
   }
 });
