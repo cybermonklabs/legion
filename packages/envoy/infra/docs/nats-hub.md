@@ -199,7 +199,7 @@ It refuses:
   `intake: an earlier release's durable consumer's delete was not answered in time` at warn, and
   starts. A daemon user that should delete that consumer takes `permissions` instead: the set's
   entries, that delete for its project, and a copy of the publish denies that the hub renders for
-  `daemon: true`, since the hub adds none to a `permissions` user (below).
+  `daemon: true`, since the hub adds no protected-consumer deny to a `permissions` user (below).
 
   The set holds nothing of the task bucket `legion_tasks`.
 - `clickHouse: true`: the user of the event store's NATS reader, Redpanda Connect, granted

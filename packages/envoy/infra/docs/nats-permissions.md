@@ -13,7 +13,7 @@ The [NATS authorization service](nats-hub.md#the-auth-service) uses the same gra
 static users of the same kind.
 It adds the private-projects bucket grants described below.
 The auth service and the GCP hubs add the stack's protected-consumer denies where they issue or render each grant.
-A hub user with `permissions` is the exception: the hub renders its rules as they are given and adds no deny ([The hub's users](nats-hub.md#the-hubs-users)).
+A hub user with `permissions` is the exception: the hub adds none of these denies to its rules ([The hub's users](nats-hub.md#the-hubs-users)).
 The inventory uses the stack's project keys and listener machine ids and denies create, delete, pause, reset, pull and acknowledgement forms reached by an allow unless the owner list keeps the call.
 It protects both names of each alternating pair and retention generations `keep-to-max-age-g1` through `keep-to-max-age-g32`.
 The held operator keeps the delete of `dispatch-ci` on `ENVOY_NOTIFICATIONS` and of each retention generation below the current one, and of no other protected consumer.
@@ -343,8 +343,8 @@ consumer list `$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS`, which a listener that
 every session at once reads instead of one info per session (a grant without it costs that
 listener one info per session). A NATS wildcard is a whole token, so these entries reach every
 consumer of the stream, and let the listener create a push consumer that delivers the stream's
-messages to any subject. The auth service and the GCP hubs deny it the calls, the info apart, on
-each protected consumer that it does not own. That reach is why only
+messages to any subject. The auth service and the GCP hubs deny it each of those calls, the info
+apart, on a protected consumer unless the owner list keeps the call. That reach is why only
 a user no session shares holds them: `HostPermissions` and `DispatchPermissions` keep the
 per-durable scope of the base entries above. A listener connecting as one of those users keeps its
 own durable alone; the server refuses its consumer calls, so it refuses every registration that
@@ -669,7 +669,8 @@ consumer calls are as wide until something other than the edge creates its consu
 service answers an `edge-listener` entry of `BROKER_NATS_SERVICES` with the same set for the
 projects the entry lists, and the deployment repository's hub user for an edge listener copies it
 entry for entry from `packages/envoy/natsgrant/testdata/edge.golden.json`, rendered for machine `m`
-and project `PRIV`.
+and project `PRIV`. The auth service adds the protected-consumer denies to that set. The file holds
+none of them and a hub adds none, so a hub user copied from it needs the deployment's own.
 
 See the [edge grant tests](../../natsgrant/natsgrant_live_test.go),
 [JetStream API boundary tests](../../natsgrant/natsgrant_jsapi_live_test.go), and
@@ -703,7 +704,8 @@ which an `aws:NatsService`'s `auth-error` filter counts into `AuthErrors`, and t
 `intake: an earlier release's durable consumer's delete was not answered in time` at warn, and
 starts. A daemon user that should delete that consumer takes `permissions` in place of
 `daemon: true`: this set's entries, that delete for its project, and a copy of the publish denies
-that the hub renders for `daemon: true`, since the hub adds none to a `permissions` user.
+that the hub renders for `daemon: true`, since the hub adds no protected-consumer deny to a
+`permissions` user.
 
 This set holds no subject of the task bucket `legion_tasks` (`packages/envoy/legiontasks`).
 
@@ -1032,12 +1034,12 @@ events from the one durable consumer `ossv-find-builder` of `ENVOY_NOTIFICATIONS
 `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.ossv-find-builder` and
 `$JS.ACK.ENVOY_NOTIFICATIONS.ossv-find-builder.>`, and it subscribes its own inbox prefix alone,
 `_INBOX_ossv_find.>` (`natsgrant.OSSVFindInbox`), so the runner connects with the inbox prefix
-`_INBOX_ossv_find`, never `_INBOX.>`; it has no deny list. It reads no other consumer, every
-other kind that reads consumers of the stream reaching all of them (`Daemon()` and the listener
-kinds' session consumer calls), and it holds no consumer create, so the runner cannot change the
-filters it reads through, and no stored-message get and no direct get. nats-server checks the
-reply subject of a pull against no permission, and 2.15.4, which the clustered hub runs, refuses
-only one under `$JS.` (`EdgePermissions`, above), so, as `Daemon()` can, a holder can have each
+`_INBOX_ossv_find`, never `_INBOX.>`; it has no deny list. It reads no other consumer, where
+`Daemon()` and the listener kinds' session consumer calls reach each one that no deny protects, and
+it holds no consumer create, so the runner cannot change the filters it reads through, and no
+stored-message get and no direct get. nats-server checks the reply subject of a pull against no
+permission, and 2.15.4, which the clustered hub runs, refuses only one under `$JS.`
+(`EdgePermissions`, above), so, as `Daemon()` can, a holder can have each
 notification its durable admits delivered to a subject of its choosing and stored by any stream
 that captures that subject (`released`, above). So only the runner, which runs reviewed code,
 holds this kind; the deployment's test Jobs hold no NATS credential, and no second durable is

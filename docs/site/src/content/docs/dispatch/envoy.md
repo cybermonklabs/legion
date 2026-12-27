@@ -1135,7 +1135,7 @@ When `envoy-infra:gcp:NatsHub` or `envoy-infra:gcp:ClusteredNatsHub` renders thi
 adds the publish denies of the protected consumers that a daemon does not own. That set cannot hold
 the delete of the daemon's earlier consumers (below), so a daemon user of either hub that should
 delete them sets `permissions` instead: the table's entries, that delete, and a copy of those
-publish denies. A hub renders a `permissions` user's rules as they are given and adds no deny.
+publish denies. A hub adds none of those denies to a `permissions` user's rules.
 Without the copy, the user can create, drain and acknowledge every consumer of the stream. Take the
 list from the configuration that the hub renders for a `daemon: true` user, and copy it again when
 the hub's `protectedConsumers` or its `envoy-infra` release changes.
