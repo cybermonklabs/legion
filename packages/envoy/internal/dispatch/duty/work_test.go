@@ -273,3 +273,88 @@ func TestStoppedReportsAStopAndCountsNothing(t *testing.T) {
 		requireRunning(t, &w, false)
 	})
 }
+
+func TestRunningCountsWorkUntilItIsDone(t *testing.T) {
+	t.Parallel()
+	var w Work
+	if got := w.Running(); got != 0 {
+		t.Fatalf("Running = %d before any work began, want 0", got)
+	}
+	w.Begin(2)
+	w.Stop()
+	if got := w.Running(); got != 2 {
+		t.Fatalf("Running = %d with two units begun and then stopped, want 2", got)
+	}
+	w.Done()
+	if got := w.Running(); got != 1 {
+		t.Fatalf("Running = %d after one of two units was done, want 1", got)
+	}
+	w.Done()
+	if got := w.Running(); got != 0 {
+		t.Fatalf("Running = %d after both units were done, want 0", got)
+	}
+}
+
+func TestGoReservesEveryWorkerBeforeAnyWorkerRuns(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var w Work
+		counts := make(chan int, 3)
+		release := make(chan struct{})
+		worker := func() {
+			w.mu.Lock()
+			counts <- w.running
+			w.mu.Unlock()
+			<-release
+		}
+		if !w.Go(worker, worker, worker) {
+			t.Fatal("Go refused a batch before Stop")
+		}
+		synctest.Wait()
+		for range 3 {
+			if count := <-counts; count != 3 {
+				t.Fatalf("a worker observed %d reserved workers, want all 3", count)
+			}
+		}
+		waited := waitIn(&w)
+		requireBlocked(t, "Wait", waited)
+		w.Stop()
+		refused := make(chan struct{}, 3)
+		if w.Go(func() { refused <- struct{}{} }, func() { refused <- struct{}{} }, func() { refused <- struct{}{} }) {
+			t.Fatal("Go admitted a batch after Stop")
+		}
+		synctest.Wait()
+		if len(refused) != 0 {
+			t.Fatal("a refused batch ran a worker")
+		}
+		close(release)
+		requireReturned(t, "Wait", waited)
+		requireRunning(t, &w, false)
+	})
+}
+
+func TestGoBatchRacingStopAdmitsAllOrNone(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		for range 100 {
+			var w Work
+			release := make(chan struct{})
+			started := make(chan struct{}, 3)
+			worker := func() { started <- struct{}{}; <-release }
+			admitted := make(chan bool, 1)
+			go func() { admitted <- w.Go(worker, worker, worker) }()
+			w.Stop()
+			accepted := <-admitted
+			synctest.Wait()
+			want := 0
+			if accepted {
+				want = 3
+			}
+			if got := len(started); got != want {
+				t.Fatalf("Go accepted=%t started %d workers, want %d", accepted, got, want)
+			}
+			close(release)
+			w.Wait()
+		}
+	})
+}

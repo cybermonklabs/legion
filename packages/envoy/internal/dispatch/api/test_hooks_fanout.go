@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -63,7 +64,7 @@ type testHookAck struct {
 type testHookFanout struct {
 	server   *server
 	lifetime context.Context
-	running  sync.WaitGroup
+	running  duty.Work
 
 	mu      sync.Mutex
 	key     int32
@@ -94,8 +95,7 @@ func startTestHookFanout(s *server, lifetime context.Context) *testHookFanout {
 		Channels: []string{testHooksChannel, testHookAcksChannel},
 		OnNotify: fanout.onNotify,
 	}
-	fanout.running.Add(1)
-	go func() { defer fanout.running.Done(); listener.Run(lifetime) }()
+	fanout.running.Go(func() { listener.Run(lifetime) })
 	return fanout
 }
 

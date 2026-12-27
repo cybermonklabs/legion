@@ -17,9 +17,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -125,7 +127,7 @@ func (s *server) decisionBlockChecks(
 	})
 	checks := make([]decisionBlockCheck, len(blocks))
 	var overflow []relatedCheckRecord
-	var running sync.WaitGroup
+	var running duty.Work
 	for index, block := range blocks {
 		source := suggestionSource{kind: "decision_block", blockID: block.ID, actor: actor}
 		if artifact.IssueKey != nil {
@@ -313,7 +315,7 @@ func (s *server) runRelatedCheck(
 	stagesStarted := clk.Now()
 	pick := &relatedPick{ready: make(chan struct{})}
 	keyword := make(chan relatedStage, 1)
-	s.goReadWorker(func() {
+	if !s.goReadWorker(func() {
 		pick.terms, pick.err = s.pickRelatedTerms(keywordCtx, s.deps.Store.Pool, project, input.text, input.title, exclusion, probeUnknownTerms)
 		close(pick.ready)
 		stage := relatedStage{err: pick.err}
@@ -326,7 +328,11 @@ func (s *server) runRelatedCheck(
 		}
 		stage.took = clk.Now().Sub(stagesStarted)
 		keyword <- stage
-	})
+	}) {
+		pick.err = errorf(apicode.ShuttingDown, "the server is shutting down")
+		close(pick.ready)
+		keyword <- relatedStage{err: pick.err}
+	}
 
 	meaningAllowance := min(cmp.Or(s.meaningBound, relatedMeaningAllowance), allowance)
 	var meaning chan relatedStage
@@ -356,11 +362,14 @@ func (s *server) runRelatedCheck(
 			crossRead = read
 		}
 		meaning = make(chan relatedStage, 1)
-		s.goReadWorker(func() {
+		if !s.goReadWorker(func() {
 			stage := s.relatedMeaningStage(meaningRead, crossRead, project, input.text, viewer, pick, excluded, input.trees)
 			stage.took = clk.Now().Sub(stagesStarted)
 			meaning <- stage
-		})
+		}) {
+			meaning = nil
+			reason = relatedReasonMeaningFailed
+		}
 	}
 
 	select {
@@ -469,14 +478,16 @@ func (s *server) relatedMeaningStage(
 	var cross chan []displaymodel.SearchResult
 	if crossRead != nil {
 		cross = make(chan []displaymodel.SearchResult, 1)
-		s.goReadWorker(func() {
+		if !s.goReadWorker(func() {
 			results, err := s.relatedOtherProjects(crossRead, vector, project, s.deps.Embedder.Identity(), viewer)
 			if err != nil {
 				s.log().Warn("dispatch: the related-item check offers no answered question of another project",
 					"reason", crossProjectDropReason(crossRead, err), "error", err)
 			}
 			cross <- results
-		})
+		}) {
+			cross = nil
+		}
 	}
 	select {
 	case <-pick.ready:

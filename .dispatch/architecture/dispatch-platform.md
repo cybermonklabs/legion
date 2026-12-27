@@ -4,6 +4,7 @@ parent: dispatch-server
 depends_on: {dispatch-lib: build, clock: build, contracts: build, dispatch-web: runtime, envoy-client: runtime, envoy-listener: build, weborigin: build, dispatch-auth: build, pgmigrate: build, dispatch-versions: build, dispatch-duty: build, dispatch-events: build, dispatch-store: build}
 paths:
   - packages/envoy/internal/dispatch/accesslog
+  - packages/envoy/internal/dispatch/httpanswer
   - packages/envoy/internal/dispatch/processes
   - packages/envoy/internal/dispatch/readiness
   - packages/envoy/internal/dispatch/startup

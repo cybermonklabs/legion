@@ -53,11 +53,15 @@ func (s *server) readPressTime(ctx context.Context, deadline time.Time) *pressTi
 	press := &pressTime{done: make(chan struct{})}
 	clock := s.clock()
 	read, cancel := clock.WithDeadline(poolguard.ForConcurrentWorker(detachedFrom(ctx)), deadline)
-	s.goReadWorker(func() {
+	if !s.goReadWorker(func() {
 		defer close(press.done)
 		defer cancel()
 		press.err = s.deps.Store.Pool.QueryRow(read, stopPressTimeQuery).Scan(&press.at)
-	})
+	}) {
+		cancel()
+		press.err = errorf(apicode.ShuttingDown, "the server is shutting down")
+		close(press.done)
+	}
 	return press
 }
 
@@ -198,16 +202,18 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 
 		late, cancelLate := context.WithCancel(detachedCtx)
 		defer cancelLate()
-		stopCancelLate := context.AfterFunc(s.lifetime, cancelLate)
+		stopCancelLate := onContextEnd(s.lifetime, cancelLate)
 		defer stopCancelLate()
 		if s.lifetime.Err() == nil {
 			s.recordLateAgentStop(late, actor, sessionID, turnID, answer.frame, press, started, cutoff)
 		}
 	})
-	go func() {
+	if !s.agentInterrupts.Go(func() {
 		frame, err := s.deps.AgentStream.Interrupt(wait, reply, sessionID, turnID)
 		transport <- result{frame, err}
-	}()
+	}) {
+		transport <- result{err: errorf(apicode.ShuttingDown, "the server is shutting down")}
+	}
 	select {
 	case answer := <-answers:
 		return answer.frame, answer.err

@@ -183,11 +183,15 @@ func (r *eventStreamRelay) subscribe(ctx context.Context, buffer int) (relaySubs
 			r.mu.Unlock()
 			return relaySubscription{}, fmt.Errorf("read the event stream relay's cursor: %w", err)
 		}
-		if r.lifetime.Err() != nil || !r.running.Begin(2) {
+		if r.lifetime.Err() != nil || r.running.Stopped() {
 			r.mu.Unlock()
 			return relaySubscription{}, errorf(apicode.ShuttingDown, "the server is shutting down")
 		}
 		g := r.startLocked(cursor, cursorAt)
+		if g == nil {
+			r.mu.Unlock()
+			return relaySubscription{}, errorf(apicode.ShuttingDown, "the server is shutting down")
+		}
 		subscription := r.joinLocked(g, buffer)
 		r.mu.Unlock()
 		return subscription, nil
@@ -237,8 +241,10 @@ func (r *eventStreamRelay) startLocked(cursor int64, cursorAt time.Time) *relayG
 		OnConnected: g.onConnected,
 		OnNotify:    g.onNotify,
 	}
-	go func() { defer r.running.Done(); listener.Run(runCtx) }()
-	go func() { defer r.running.Done(); r.run(runCtx, g) }()
+	if !r.running.Go(func() { listener.Run(runCtx) }, func() { r.run(runCtx, g) }) {
+		stop()
+		return nil
+	}
 	r.generation = g
 	return g
 }
@@ -495,7 +501,7 @@ func (s *server) takeBootMark() {
 		return
 	}
 	s.bootMark = make(chan struct{})
-	go func() {
+	if !s.readWork.Go(func() {
 		defer close(s.bootMark)
 		mark, err := s.horizon().Mark(s.lifetime)
 		if err != nil {
@@ -505,7 +511,9 @@ func (s *server) takeBootMark() {
 			return
 		}
 		s.eventMarks.setBoot(mark)
-	}()
+	}) {
+		close(s.bootMark)
+	}
 }
 
 type eventLogGaps struct {

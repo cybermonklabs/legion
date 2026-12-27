@@ -17,12 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// made first, from the pool and locking nothing (refuseUploadBeforeItsObject, and refuseFileBase
-// closed or missing is refused before the body is spooled or parsed, refuseUploadToAClosedIssue):
 func (s *server) putUploadedFile(w http.ResponseWriter, r *http.Request, kind, sha string, input artifactUploadInput, target artifactTarget) bool {
 	if kind == "doc" || s.deps.Files == nil {
 		return true
@@ -138,6 +137,7 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 		}
 	}
 	headers := func(length int64) {
+		httpanswer.Declare(w, httpanswer.Download)
 		w.Header().Set("Content-Type", answerType)
 		if tagged {
 			w.Header().Set("ETag", etag)

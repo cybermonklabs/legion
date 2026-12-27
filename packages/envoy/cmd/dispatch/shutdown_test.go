@@ -1535,6 +1535,7 @@ type dispatchOptions struct {
 	NATSURL         string
 	SkipProvision   bool
 	BindPort        int
+	ListenFile      *os.File
 	SigningKey      string
 	SettleDelay     time.Duration
 	Binary          string
@@ -1631,6 +1632,9 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	}
 	if held != nil {
 		held.Pass(cmd, "DISPATCH_LISTEN_FD")
+	} else if options.ListenFile != nil {
+		cmd.Env = append(cmd.Env, "DISPATCH_LISTEN_FD="+strconv.Itoa(3+len(cmd.ExtraFiles)))
+		cmd.ExtraFiles = append(cmd.ExtraFiles, options.ListenFile)
 	}
 	slices.Sort(cmd.Env)
 	if options.OwnProcessGroup {

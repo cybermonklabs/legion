@@ -5,12 +5,16 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type serverLiveState struct {
 	liveSockets            liveSocketSet
+	agentListeners         duty.Work
+	subscriptions          duty.Work
+	agentInterrupts        duty.Work
 	socketAccess           store.AccessChanges
 	agentFrameRelayLatency *metrics.Histogram
 	liveKinds              map[string]liveKind

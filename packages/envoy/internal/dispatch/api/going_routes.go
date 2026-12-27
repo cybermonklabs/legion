@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -136,15 +137,19 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	windowed, endWindow := s.clock().WithDeadline(answering, request.EndsAt)
 	card, cancel := context.WithCancelCause(windowed)
 	s.shortCardSlotsOnce.Do(func() { s.shortCardSlots = make(chan struct{}, shortCardSlots) })
-	stopShutdown := context.AfterFunc(s.lifetime, func() {
+	stopShutdown := onContextEnd(s.lifetime, func() {
 		cancel(going.Stop{Code: contracts.GoingErrorServerRestarted})
 	})
-	s.detached.Go(func() {
+	if !s.detached.Go(func() {
 		defer endWindow()
 		defer stopShutdown()
 		defer cancel(nil)
 		s.startGoingRun(answering, card, cancel, origin, request, caller, page)
-	})
+	}) {
+		cancel(nil)
+		stopShutdown()
+		endWindow()
+	}
 	answer := request
 	shapeBuilt(wantsDisplayTrees(r), answer.shape)
 	s.storeDisplayTrees(r.Context(), request.ID, walkedTexts(answer.texts)...)
@@ -337,6 +342,8 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	defer release()
 	after := goingResumeFrom(r)
 
+	httpanswer.Declare(w, httpanswer.EventStream)
+	httpanswer.BeginFrame(w)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
@@ -351,7 +358,7 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 	reading, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	stopShutdown := context.AfterFunc(s.lifetime, cancel)
+	stopShutdown := onContextEnd(s.lifetime, cancel)
 	defer stopShutdown()
 	ctx, done := s.clock().WithDeadline(reading, until)
 	defer done()
@@ -422,6 +429,7 @@ func writeGoingFrame(w http.ResponseWriter, frame goingEvent) error {
 	if err != nil {
 		return err
 	}
+	httpanswer.BeginFrame(w)
 	_, err = fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", frame.Sequence, frame.Event.Name, data)
 	return err
 }

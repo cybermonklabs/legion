@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -341,6 +342,8 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	if err != nil || after < 0 {
 		after = 0
 	}
+	httpanswer.Declare(w, httpanswer.EventStream)
+	httpanswer.BeginFrame(w)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
@@ -360,6 +363,7 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 			return false
 		}
 		for _, frame := range frames {
+			httpanswer.BeginFrame(w)
 			if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", frame.Sequence, frame.Name, frame.Data); err != nil {
 				return false
 			}
@@ -381,6 +385,7 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 		case <-woken:
 		case <-check.C:
 		case <-idle.C:
+			httpanswer.BeginFrame(w)
 			_, _ = fmt.Fprint(w, "event: keepalive\ndata: {}\n\n")
 			_ = stream.Flush()
 			return false

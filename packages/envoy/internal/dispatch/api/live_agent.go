@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -54,7 +55,7 @@ func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub st
 }
 
 func (s *server) startAgentSubscription(ctx context.Context, stream liveStreamer, sub string, sessionID string) liveSubscription {
-	running := runSubscription(ctx, func(ctx context.Context) { s.relayAgentConversation(ctx, stream, sub, sessionID) })
+	running := s.runSubscription(ctx, func(ctx context.Context) { s.relayAgentConversation(ctx, stream, sub, sessionID) })
 	running.agentExit = &s.natsExit
 	return running
 }
@@ -149,6 +150,8 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 		err    error
 	}
 	var retryCtx context.Context
+	var retryWork duty.Work
+	defer retryWork.Wait()
 	var replies chan retryReply
 	if state != replayAnswered {
 		var cancelRetry context.CancelFunc
@@ -190,14 +193,15 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 			if state == replayAnswered {
 				rearm.Next()
 			} else {
-				go func(out chan<- retryReply) {
+				out := replies
+				retryWork.Go(func() {
 					readerCtx, _, err := s.socketViewContext(retryCtx, stream)
 					if err != nil {
 						out <- retryReply{err: err}
 						return
 					}
 					out <- retryReply{replay: s.replayAgentStream(readerCtx, source, sessionID)}
-				}(replies)
+				})
 			}
 			continue
 		}

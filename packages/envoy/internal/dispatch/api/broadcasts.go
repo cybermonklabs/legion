@@ -13,11 +13,11 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -225,16 +225,26 @@ func (s *server) resolveBroadcastSessions(
 	var mu sync.Mutex
 	live := make(map[string]dispatchenvoy.Session, len(requested))
 	decided := 0
-	group, groupCtx := errgroup.WithContext(ctx)
-	group.SetLimit(broadcastResolveConcurrency)
+	groupCtx, stopGroup := context.WithCancelCause(ctx)
+	defer stopGroup(nil)
+	var group duty.Work
+	var firstErr error
+	var failed sync.Once
+	slots := make(chan struct{}, broadcastResolveConcurrency)
 	for _, sessionID := range requested {
 		if groupCtx.Err() != nil {
 			break
 		}
-		group.Go(func() error {
+		slots <- struct{}{}
+		group.Go(func() {
+			defer func() { <-slots }()
 			session, err := s.deps.Envoy.SessionIncludingStopped(groupCtx, sessionID)
 			if err != nil && !errors.Is(err, dispatchenvoy.ErrNotFound) {
-				return err
+				failed.Do(func() {
+					firstErr = err
+					stopGroup(err)
+				})
+				return
 			}
 			mu.Lock()
 			defer mu.Unlock()
@@ -242,11 +252,11 @@ func (s *server) resolveBroadcastSessions(
 			if err == nil {
 				live[sessionID] = session
 			}
-			return nil
 		})
 	}
-	if err := group.Wait(); err != nil {
-		return nil, err
+	group.Wait()
+	if firstErr != nil {
+		return nil, firstErr
 	}
 	if decided != len(requested) {
 		return nil, fmt.Errorf(

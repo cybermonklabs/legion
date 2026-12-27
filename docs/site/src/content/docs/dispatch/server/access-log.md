@@ -28,10 +28,62 @@ A member whose single read panics ends the read of several as a panicking handle
 The live-stream relay also writes agent-stop and late-answer diagnostic lines.
 [`createAgentInterrupt`, `recordLateAgentStop` and `logAgentStop`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/agent_interrupts.go) define their timing, asynchronous registry lookup and withdrawal fields.
 
+## Answer write deadlines
+
+Every mount uses the same HTTP answer boundary, including mounts without an access-log line.
+Answers are whole by default, including JSON, errors, dashboard files, `/healthz` and `/metrics`.
+Each whole answer has one 25 s write budget.
+That budget starts when the header reaches net/http, not when the request arrives.
+A header buffered by compression or conditional-read middleware has not reached that boundary.
+The handler declares another answer kind before header commitment:
+
+- A successful file-version download, or an artifact version answered as a file, has a 20 s budget for each write.
+  It has no total duration bound.
+  An error, JSON or 304 answer on the same route remains whole.
+
+- Each frame of either going-request event stream has one 10 s budget across its writes and flush.
+  The stream has no total duration bound.
+
+- The unpaged issue listing (`GET /api/v1/issues` streamed) ends every write at its own bound, counted from the listing's start.
+  The bound is 130 s unless `DISPATCH_ISSUE_STREAM_BOUND` sets another.
+  The whole-answer budget does not apply to it.
+
+- A socket upgrade has no HTTP write deadline.
+  `/ws/live` retains its 10 s per-write bound, and `/ws/doc/{room}` retains ygo's per-write bound.
+
+A write-deadline cut closes the connection.
+The existing access-log line records `cut=write_deadline` and `aborted=true`.
+Its `status` remains the status the handler sent, never `499` for that cut, even if the failed write cancels the request.
+This `cut` identifies a transport failure, not the historical-read selection recorded as `cut=as_of` or `cut=token`.
+For a whole answer, `write_ms` measures milliseconds from header commitment to the handler's return.
+The line is written after recovery and final flushing, so a failed final flush appears on that same line.
+The deadline does not reach the next request on a reused connection.
+These observations add no access-log coverage and no second request line.
+
+## Handler panics
+
+Every mount has recovery for unexpected panics on its request's handler goroutine.
+Before the header reaches net/http, recovery discards stale headers and sends one 500 with this fixed JSON body:
+
+```json
+{"code":"INTERNAL","error":"internal server error"}
+```
+
+An existing access-log line records `status=500` and `aborted=true`.
+After header commitment or a socket upgrade, recovery closes the connection without sending another status.
+The existing line keeps the sent status and records `aborted=true`.
+Recovery adds no access-log line to a mount that writes none.
+
+Each unexpected panic writes one ERROR line, `dispatch: a handler panicked`, with the method, route, clipped panic text and stack.
+It increments `envoy_dispatch_handler_panics_total` once, with `answer="500"` for a precommit 500 or `answer="aborted"` after commitment or upgrade.
+A panic with `http.ErrAbortHandler` retains net/http's connection-abort behavior and writes no panic ERROR line or counter increment.
+The process continues serving other requests.
+Recovery does not cover a panic on another goroutine.
+
 
 ## Handler error lines
 
-A server fault writes an ERROR line beside the request's access-log line: `dispatch: API handler failed`.
+A server fault returned by an API handler writes an ERROR line beside the request's access-log line: `dispatch: API handler failed`.
 A `500` the handler named also records its answer's `code`.
 An unreadable document writes a WARN line: `dispatch: API document outside Proof schema` for a stored tree outside the schema, `dispatch: API document history cannot load` for unloadable history, or `dispatch: API refused a document too large to store` for an oversized write.
 A schema refusal from a tree the server produced is logged at ERROR instead.
@@ -61,4 +113,5 @@ Without a kept answer, a `5xx` answers `502 GITHUB_UPSTREAM` with `GitHub answer
 A body over the proxy's size limit that is not a `5xx`, or a check-run or workflow-run `200` body that does not decode, also answers `502 GITHUB_UPSTREAM`, with an error that names it, and writes the same line.
 
 A failure that is the request's own cancellation, after its client closed the request, is logged at DEBUG in place of `dispatch: API handler failed`, the caller lookup's line, the restricted-member read's line and the GitHub proxy's lines for a failed token mint or a read with no answer, and the request's access-log line reads `499` (`accesslog.ClosedByClient`).
+An HTTP write-deadline cut retains its sent status instead, as described above.
 The server's own logger writes INFO and above (`prepareStartup` in `cmd/dispatch/startup_preflight.go`), so a running server leaves that DEBUG line out.

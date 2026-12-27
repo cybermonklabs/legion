@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 )
 
 const maxConnAge = 60 * time.Second
@@ -29,9 +30,9 @@ func maxConnAgeHandler(next http.Handler, maxAge time.Duration, now func() time.
 	})
 }
 
-func newHTTPServer(handler http.Handler, now func() time.Time, observer *accesslog.Observer) *http.Server {
+func newHTTPServer(handler http.Handler, now func() time.Time, observer *accesslog.Observer, answers httpanswer.Options) *http.Server {
 	server := &http.Server{
-		Handler:           maxConnAgeHandler(handler, maxConnAge, now),
+		Handler:           httpanswer.Wrap(maxConnAgeHandler(handler, maxConnAge, now), answers),
 		ConnContext:       connAcceptTime(now),
 		ReadHeaderTimeout: readHeaderTimeout,
 		IdleTimeout:       idleTimeout,

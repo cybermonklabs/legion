@@ -67,14 +67,17 @@ func (exit *natsExitWait) arm(deadline time.Time) {
 	exit.expire()
 }
 
-func runSubscription(ctx context.Context, life func(ctx context.Context)) *runningSubscription {
+func (s *server) runSubscription(ctx context.Context, life func(ctx context.Context)) *runningSubscription {
 	ctx, cancel := context.WithCancel(ctx)
 	running := &runningSubscription{cancel: cancel, done: make(chan struct{})}
-	go func() {
+	if !s.subscriptions.Go(func() {
 		defer close(running.done)
 		defer cancel()
 		life(ctx)
-	}()
+	}) {
+		cancel()
+		close(running.done)
+	}
 	return running
 }
 
@@ -254,11 +257,9 @@ func (s *server) endLive(socket *liveSocket, sub string, held *liveSub) {
 		return
 	}
 	held.streamed.stream.stopped.Store(true)
-	socket.ending.Add(1)
-	go func() {
-		defer socket.ending.Done()
+	socket.ending.Go(func() {
 		held.streamed.running.stop()
-	}()
+	})
 }
 
 func (s *server) endLiveSubscriptions(socket *liveSocket) {

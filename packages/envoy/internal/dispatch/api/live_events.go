@@ -40,7 +40,7 @@ func (s *server) startEventsView(ctx context.Context, stream liveStreamer, sub s
 }
 
 func (s *server) startEventsSubscription(ctx context.Context, stream liveStreamer, sub string, since *int64) liveSubscription {
-	return runSubscription(ctx, func(ctx context.Context) { s.feedEvents(ctx, stream, sub, since) })
+	return s.runSubscription(ctx, func(ctx context.Context) { s.feedEvents(ctx, stream, sub, since) })
 }
 
 func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string, since *int64) {

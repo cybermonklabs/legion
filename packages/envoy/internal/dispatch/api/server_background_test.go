@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -76,12 +77,15 @@ func TestTheBackgroundWaitHoldsForTheEventStreamRelay(t *testing.T) {
 	horizontest.PollInProcess(t, "the subscription subscribes to the relay", database, func() bool {
 		return relaySubscribers(served.eventRelay) == 1
 	})
+	// The subscription runs outside any live socket, so the wait's join of the server's
+	// subscriptions holds it until the NATS exit deadline; a passed deadline lets the wait go on
+	// to the relay, which still has the subscription as its subscriber.
+	served.background().ArmExit(time.Now())
 	requireBackgroundWaitHoldsUntilTheSubscriberLeaves(t, served, "the event stream relay", "api.(*eventStreamRelay).wait", func() {
 		testwait.Returns(t, "the events subscription's goroutine to return once stopped", running.stop)
 		waitUntil(t, "the stopped subscription leaves the relay", func() bool {
 			return relaySubscribers(served.eventRelay) == 0
 		})
-
 	})
 }
 

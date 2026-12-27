@@ -22,6 +22,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
@@ -41,7 +43,7 @@ type AgentListener struct {
 	secret     []byte
 	ctx        context.Context
 	cancel     context.CancelFunc
-	wg         sync.WaitGroup
+	calls      duty.Work
 	closed     chan struct{}
 	mu         sync.Mutex
 	closeIn    func()
@@ -70,7 +72,12 @@ func (s *server) listenAgentAtItsDirectory(runtime string) (*AgentListener, erro
 	ctx, cancel := context.WithCancel(context.WithoutCancel(s.lifetime))
 	a := &AgentListener{s: s, dir: dir, listener: listener, secret: secret, ctx: ctx,
 		cancel: cancel, closed: make(chan struct{}), slots: make(chan struct{}, goingCallSlots)}
-	go a.accept()
+	if !s.agentListeners.Go(a.accept) {
+		cancel()
+		_ = listener.Close()
+		_ = os.Remove(dir)
+		return nil, errorf(apicode.ShuttingDown, "the server is shutting down")
+	}
 	return a, nil
 }
 
@@ -114,7 +121,7 @@ func (a *AgentListener) Close(c clock.Clock, by time.Time) {
 func (a *AgentListener) accept() {
 	defer close(a.closed)
 	defer os.Remove(a.dir)
-	defer a.wg.Wait()
+	defer a.calls.Wait()
 	for {
 		conn, err := a.listener.Accept()
 		if err != nil {
@@ -123,9 +130,9 @@ func (a *AgentListener) accept() {
 			}
 			return
 		}
-		a.wg.Go(func() {
+		a.calls.Go(func() {
 			defer conn.Close()
-			closeOnStop := context.AfterFunc(a.ctx, func() { _ = conn.Close() })
+			closeOnStop := onContextEnd(a.ctx, func() { _ = conn.Close() })
 			defer closeOnStop()
 			a.serve(conn)
 		})
@@ -167,11 +174,16 @@ func (a *AgentListener) serve(conn net.Conn) {
 	_ = conn.SetReadDeadline(time.Time{})
 	ctx, cancel := context.WithCancel(a.ctx)
 	defer cancel()
-	go func() {
+	var probeWork duty.Work
+	defer func() {
+		_ = conn.Close()
+		probeWork.Wait()
+	}()
+	probeWork.Go(func() {
 		var probe [1]byte
 		_, _ = conn.Read(probe[:])
 		cancel()
-	}()
+	})
 	body, refusal := a.dispatch(ctx, request)
 	a.answer(conn, request.Call, body, refusal)
 }

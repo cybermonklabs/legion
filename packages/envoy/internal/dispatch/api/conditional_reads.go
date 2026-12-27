@@ -67,6 +67,11 @@ func cutEntityTag(field string) (opaque, rest string, ok bool) {
 func tagAnswers(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		answer := &taggingWriter{ResponseWriter: w}
+		defer func() {
+			if answer.held != nil {
+				answer.releaseHeld()
+			}
+		}()
 		handler(answer, r)
 		answer.finish(r.Header.Values("If-None-Match"))
 	}

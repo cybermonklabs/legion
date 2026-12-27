@@ -14,6 +14,7 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -40,7 +41,7 @@ func startConnAgeServer(t *testing.T, clock *fakeClock) *httptest.Server {
 		_, _ = io.WriteString(w, "ok")
 	})
 	server := httptest.NewUnstartedServer(nil)
-	server.Config = newHTTPServer(ok, clock.Now, nil)
+	server.Config = newHTTPServer(ok, clock.Now, nil, httpanswer.Options{})
 	server.Start()
 	t.Cleanup(server.Close)
 	return server
@@ -166,7 +167,7 @@ func TestMaxConnAgeDoesNotDisturbAnAgedHijackedWebsocket(t *testing.T) {
 		_ = socket.Close()
 	})
 	server := httptest.NewUnstartedServer(nil)
-	server.Config = newHTTPServer(handler, clock.Now, nil)
+	server.Config = newHTTPServer(handler, clock.Now, nil, httpanswer.Options{})
 	server.Start()
 	t.Cleanup(server.Close)
 	t.Cleanup(func() { close(release) })
@@ -239,7 +240,7 @@ func TestServerClosesConnectionsAfterShutdownBegins(t *testing.T) {
 	})
 	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
 	server := httptest.NewUnstartedServer(nil)
-	server.Config = newHTTPServer(handler, clock.Now, nil)
+	server.Config = newHTTPServer(handler, clock.Now, nil, httpanswer.Options{})
 	server.Config.RegisterOnShutdown(func() { close(shutdownBegun) })
 	server.Start()
 	t.Cleanup(server.Close)
@@ -290,7 +291,7 @@ func idleTimeoutOutlastsTheBalancer(server *http.Server) error {
 
 // If this test fails because it is brittle, delete it.
 func TestTheServerKeepsAnIdleConnectionOpenPastTheLoadBalancersBackendKeepalive(t *testing.T) {
-	if err := idleTimeoutOutlastsTheBalancer(newHTTPServer(http.NotFoundHandler(), time.Now, nil)); err != nil {
+	if err := idleTimeoutOutlastsTheBalancer(newHTTPServer(http.NotFoundHandler(), time.Now, nil, httpanswer.Options{})); err != nil {
 		t.Fatal(err)
 	}
 }

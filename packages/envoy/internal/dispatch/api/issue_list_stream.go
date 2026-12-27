@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -55,9 +56,7 @@ func (s *server) streamIssues(w http.ResponseWriter, r *http.Request, listing st
 	line := accesslog.StartStream(r.Context())
 	bound := cmp.Or(s.deps.IssueStreamBound, DefaultIssueStreamBound)
 	deadline := time.Now().Add(bound)
-	if err := http.NewResponseController(w).SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		slog.Warn("dispatch: a streamed issue listing could not set its connection's write deadline", "error", err)
-	}
+	httpanswer.DeclareUntil(w, deadline)
 	line.Deadline(deadline)
 	ctx, cancel := context.WithDeadline(r.Context(), deadline)
 	defer cancel()

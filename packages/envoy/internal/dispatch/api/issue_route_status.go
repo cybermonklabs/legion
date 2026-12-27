@@ -94,7 +94,11 @@ func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
 		}
 		fetch = &rosterFetch{done: make(chan struct{})}
 		cache.fetch = fetch
-		s.goReadWorker(func() { s.fetchRouteRoster(s.lifetime, fetch, now) })
+		if !s.goReadWorker(func() { s.fetchRouteRoster(s.lifetime, fetch, now) }) {
+			cache.fetch = nil
+			fetch.roster = routeRoster{reason: model.RouteReasonUnreachable, err: errorf(apicode.ShuttingDown, "the server is shutting down")}
+			close(fetch.done)
+		}
 	}
 	cache.waiting.Add(1)
 	cache.mu.Unlock()

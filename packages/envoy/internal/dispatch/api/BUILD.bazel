@@ -12,6 +12,12 @@ exports_files(
     visibility = ["//packages/envoy:__pkg__"],
 )
 
+# keep
+workspace_sources(
+    name = "go_tree",
+    kind = "go",
+)
+
 # gazelle:build_tags basebuild
 
 go_library(
@@ -82,6 +88,7 @@ go_library(
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/goingtools",
         "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/inbox",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
@@ -411,6 +418,7 @@ go_test(
         "//packages/envoy/internal/dispatch/graphstore/graphseedtest",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
         "//packages/envoy/internal/dispatch/horizontest",
+        "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/inbox",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
@@ -1004,7 +1012,10 @@ go_test_part(
         "-test.run",
         anchored(_TEST_MEMBERSHIP["source_guards"]),
     ],
-    data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
+    data = [
+        ":go_tree",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    ],
     deadline = 60,
     env = _API_ENV,
     services = [],

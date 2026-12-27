@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -783,7 +784,7 @@ func TestAStalledReaderEndsAtTheStreamsBound(t *testing.T) {
 	setIssueStreamBound(served, 2*time.Second)
 	logged := captureLog(t)
 
-	ts := httptest.NewServer(handler)
+	ts := httptest.NewServer(httpanswer.Wrap(handler, httpanswer.Options{}))
 	testcleanup.Add(t, ts.Close)
 
 	conn, err := net.Dial("tcp", ts.Listener.Addr().String())

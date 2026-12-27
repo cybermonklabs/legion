@@ -66,7 +66,7 @@ type liveSocket struct {
 	relayClock   clock.Clock
 	relayLatency *metrics.Histogram
 	subs         map[string]*liveSub
-	ending       sync.WaitGroup
+	ending       duty.Work
 	beforePick   func(socket *liveSocket, takesStream bool)
 }
 
@@ -477,12 +477,11 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	readerDone := make(chan struct{})
-	writerDone := make(chan struct{})
-	go func() {
-		defer close(writerDone)
+	var writer duty.Work
+	writer.Go(func() {
 		defer socket.ended()
 		socket.write(r.Context(), s.lifetime.Done(), pings, aged.C(), readerDone)
-	}()
+	})
 
 	var readErr error
 	for {
@@ -498,7 +497,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 		s.liveSocketFrame(socket, data)
 	}
 	close(readerDone)
-	<-writerDone
+	writer.Wait()
 	if errors.Is(readErr, gws.ErrReadLimit) {
 		socket.endReads(liveSocketCloseWait)
 		_, _ = io.Copy(io.Discard, conn.NetConn())

@@ -39,6 +39,7 @@ type serverSearchState struct {
 	searchCutKeywordBudget time.Duration
 	cutStatementBound      time.Duration
 	termStats              singleflight.Group
+	readWork               duty.Work
 	readWorkers            *duty.Work
 	relatedRecordRetrying  atomic.Int32
 }
