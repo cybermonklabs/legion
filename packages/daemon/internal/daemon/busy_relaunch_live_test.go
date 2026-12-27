@@ -37,10 +37,6 @@ import (
 
 const busyLateHold = 20 * time.Second
 
-const busyRecallHold = 20 * time.Second
-
-const busyRecallClientBound = 30 * time.Second
-
 const busyConfirmedWithin = 10 * time.Second
 
 const busyOwnJobSeconds = 20
@@ -1089,98 +1085,4 @@ func TestScriptedStandinRetainsEachIssuedSubagentContext(t *testing.T) {
 			t.Fatalf("%s lost its issued context: %s", marker, response.Body.String())
 		}
 	}
-}
-
-type hindsightStandin struct {
-	url string
-
-	mu      sync.Mutex
-	hold    time.Duration
-	holdFor string
-	recalls []hindsightRecall
-}
-
-type hindsightRecall struct {
-	query    string
-	at       time.Time
-	held     time.Duration
-	answered time.Time
-	ended    time.Time
-}
-
-func (h hindsightRecall) describe(asked bool) string {
-	switch {
-	case !asked:
-		return "no recall carrying the task"
-	case h.answered.IsZero() && h.ended.IsZero():
-		return fmt.Sprintf("a recall armed to be held %s, still held", h.held)
-	case h.answered.IsZero():
-		return fmt.Sprintf("a recall armed to be held %s, which the client gave up on %s after it came, at %s",
-			h.held, h.ended.Sub(h.at).Round(100*time.Millisecond), h.ended.Format(time.RFC3339Nano))
-	}
-	return fmt.Sprintf("a recall armed to be held %s, answered %s after it came, at %s",
-		h.held, h.answered.Sub(h.at).Round(100*time.Millisecond), h.answered.Format(time.RFC3339Nano))
-}
-
-func newHindsightStandin(t *testing.T) *hindsightStandin {
-	t.Helper()
-	h := &hindsightStandin{}
-	server := httptest.NewServer(h)
-	t.Cleanup(server.Close)
-	h.url = server.URL
-	return h
-}
-
-func (h *hindsightStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	if req.Method != http.MethodPost || !strings.HasSuffix(req.URL.Path, "/memories/recall") {
-		_, _ = io.WriteString(w, `{"items":[],"results":[]}`)
-		return
-	}
-	body, _ := io.ReadAll(req.Body)
-	var asked struct {
-		Query string `json:"query"`
-	}
-	_ = json.Unmarshal(body, &asked)
-	h.mu.Lock()
-	var held time.Duration
-	if h.holdFor != "" && strings.Contains(asked.Query, h.holdFor) {
-		held, h.hold, h.holdFor = h.hold, 0, ""
-	}
-	index := len(h.recalls)
-	h.recalls = append(h.recalls, hindsightRecall{query: asked.Query, at: time.Now(), held: held})
-	h.mu.Unlock()
-	if held > 0 {
-		select {
-		case <-time.After(held):
-		case <-req.Context().Done():
-			h.mu.Lock()
-			h.recalls[index].ended = time.Now()
-			h.mu.Unlock()
-			return
-		}
-	}
-	h.mu.Lock()
-	h.recalls[index].answered = time.Now()
-	h.recalls[index].ended = h.recalls[index].answered
-	h.mu.Unlock()
-	w.WriteHeader(http.StatusServiceUnavailable)
-	_, _ = io.WriteString(w, `{"detail":"this stand-in keeps no memories"}`)
-}
-
-func (h *hindsightStandin) holdNext(marker string, held time.Duration) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.hold, h.holdFor = held, marker
-}
-
-func (h *hindsightStandin) recallCarrying(marker string) (hindsightRecall, bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for _, recall := range h.recalls {
-		if strings.Contains(recall.query, marker) {
-			return recall, true
-		}
-	}
-	return hindsightRecall{}, false
 }

@@ -190,15 +190,15 @@ func TestADroppedStartClosesOnlyTheCancelledPlanTasksOwe(t *testing.T) {
 		got.Pending.Task != b.Task || got.Pending.Entry != b.Entry {
 		t.Fatalf("after the obsolete row, the shared claim holds %+v, want B's original delivery %+v", got.Pending, b)
 	}
-	if len(conn.Prompts()) != 0 {
-		t.Fatalf("the cancelled start sent %+v, want no prompt", conn.Prompts())
+	if sent := tasksOf(rig.sup).to(rig.token); len(sent) != 0 {
+		t.Fatalf("the cancelled start sent %+v, want no task", sent)
 	}
 	if err := machine.Handle(ctx, supervise.StreamHello{Claim: rig.token, Generation: got.Generation}); err != nil {
 		t.Fatalf("connect the shared claim to send B's delivery: %v", err)
 	}
 	machine.Wait()
-	if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != b.ID || !strings.Contains(prompts[0].Message, bText) {
-		t.Fatalf("the shared claim received %+v, want only B's delivery %s", prompts, b.ID)
+	if sent := tasksOf(rig.sup).to(rig.token); len(sent) != 1 || sent[0].DeliveryID != b.ID || !strings.Contains(sent[0].Message, bText) {
+		t.Fatalf("the shared claim received %+v, want only B's delivery %s", sent, b.ID)
 	}
 }
 

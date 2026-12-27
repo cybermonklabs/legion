@@ -179,7 +179,6 @@ type relaunchingStore struct {
 	currentHash []byte
 	current     supervise.Claim
 	supervisetest.Holds
-	supervisetest.AnsweredMarks
 }
 
 func (s *relaunchingStore) ClaimByBootTokenHash(_ context.Context, hash []byte) (supervise.Claim, bool, error) {

@@ -118,7 +118,7 @@ func TestTheWorkerDiedNoticeTellsRepeatedDeathsFromFailedLaunches(t *testing.T) 
 		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
 	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child",
 		Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "V"}
-	limits := supervise.Limits{LaunchFailures: 3, PromptFailures: 5, PromptRetires: 2}
+	limits := supervise.Limits{LaunchFailures: 3}
 	for _, tc := range []struct {
 		name   string
 		failed intake.ClaimFailed
@@ -130,7 +130,7 @@ func TestTheWorkerDiedNoticeTellsRepeatedDeathsFromFailedLaunches(t *testing.T) 
 				Cause: supervise.CauseDied, Budgets: supervise.Budgets{Deaths: 3}, Limits: limits},
 			want: record.NoticeFailure{Cause: string(supervise.CauseDied), Detail: "the process died three times",
 				LaunchFailures: record.FailureBudget{Limit: 3}, Deaths: record.FailureBudget{Count: 3, Limit: 3},
-				PromptFailures: record.FailureBudget{Limit: 5}, PromptRetires: record.FailureBudget{Limit: 2}, Death: "the pod was evicted"},
+				Death: "the pod was evicted"},
 		},
 		{
 			name: "failed launches",
@@ -138,7 +138,7 @@ func TestTheWorkerDiedNoticeTellsRepeatedDeathsFromFailedLaunches(t *testing.T) 
 				Cause: supervise.CauseLaunchRefused, Budgets: supervise.Budgets{LaunchFailures: 3}, Limits: limits},
 			want: record.NoticeFailure{Cause: string(supervise.CauseLaunchRefused), Detail: "the launcher refused three launches",
 				LaunchFailures: record.FailureBudget{Count: 3, Limit: 3}, Deaths: record.FailureBudget{Limit: 3},
-				PromptFailures: record.FailureBudget{Limit: 5}, PromptRetires: record.FailureBudget{Limit: 2}, StartFailure: "the pod's launcher refused the start"},
+				StartFailure: "the pod's launcher refused the start"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

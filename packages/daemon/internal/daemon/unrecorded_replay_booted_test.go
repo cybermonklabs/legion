@@ -1405,21 +1405,40 @@ func (a *streamAgent) serve() {
 				return
 			}
 			a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
-		case shimwire.Prompt:
-			if !(supervise.Delivery{ID: f.DeliveryID}).Relaunch() {
-				a.mu.Lock()
-				a.tasks = append(a.tasks, f.Message)
-				a.mu.Unlock()
-			}
-			a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
-			a.send(shimwire.AgentStart{})
-			a.send(shimwire.AgentEnd{})
-			a.send(shimwire.PromptResult{ID: f.ID, AgentInvoked: true})
 		case shimwire.Shutdown:
 			_ = a.conn.Close()
 			return
 		}
 	}
+}
+
+// takeFrom runs each task the daemon publishes to this agent's session as a turn: it takes the
+// card, starts the turn, answers it and ends it. The daemon sends no prompt over the worker stream
+// on this branch, so this is how a task reaches the agent.
+func (a *streamAgent) takeFrom(ctx context.Context, queue <-chan rigTask) {
+	go func() {
+		for {
+			var task rigTask
+			select {
+			case <-ctx.Done():
+				return
+			case next, ok := <-queue:
+				if !ok {
+					return
+				}
+				task = next
+			}
+			if !(supervise.Delivery{ID: task.DeliveryID}).Relaunch() {
+				a.mu.Lock()
+				a.tasks = append(a.tasks, task.Message)
+				a.mu.Unlock()
+			}
+			a.send(envoyCard(task.EventID))
+			a.send(shimwire.AgentStart{})
+			a.send(workedAnswer())
+			a.send(shimwire.AgentEnd{})
+		}
+	}()
 }
 
 func (a *streamAgent) send(frame shimwire.Frame) {

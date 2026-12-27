@@ -118,8 +118,6 @@ type Delivery struct {
 	SendFailures            int
 	LastSendFailureAt       time.Time
 	LastSendError           string
-	AnsweredFailures        int
-	AnsweredTold            bool
 	IssuedSends             []IssuedSend
 	Kept                    []byte
 	Resume                  []byte

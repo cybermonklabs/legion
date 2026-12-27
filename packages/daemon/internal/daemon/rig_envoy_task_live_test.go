@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/listenerwire"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -115,6 +116,25 @@ func TestDeferredTurnOutcomeWaitsForCommit(t *testing.T) {
 		t.Fatalf("the listener holds %s for the published task; want only %s", envoyRelaunchEvents(copies), event)
 	}
 	assertOutcomeReplayAfterRestart(t, rig, observer, request)
+}
+
+// awaitStartTask and deliver stood in the idle-release files main deleted. Neither is part of the
+// idle release: one waits for the task a start leaves pending, the other is the operator's deliver.
+func (r *idleWakeRig) awaitStartTask(issue idleRigIssue) {
+	r.t.Helper()
+	idleRigEventually(r.t, "the start task of "+issue.key+"'s role", func() bool {
+		return len(r.agents.prompts(issue.key, string(issue.role))) > 0
+	})
+}
+
+func (r *idleWakeRig) deliver(issue idleRigIssue, task string) {
+	r.t.Helper()
+	token := r.token(issue)
+	status, body := r.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
+		api.DeliverRequest{Task: task}, true)
+	if status != http.StatusOK && status != http.StatusAccepted {
+		r.t.Fatalf("deliver to %s = %d %s", token, status, body)
+	}
 }
 
 type outcomePublication struct {
@@ -351,7 +371,7 @@ func wantOutcomeReceipt(t *testing.T, observer *pgx.Conn, report claim.TurnOutco
 
 const envoyRelaunchUnwritten = "resumed-card-unwritten"
 
-const envoyRelaunchTakeBound = 15 * time.Second
+const envoyRelaunchRPCBound = 15 * time.Second
 
 const envoyRelaunchForward = "envoy.role.forward."
 
@@ -365,14 +385,14 @@ const (
 	envoyRelaunchEndedLine     = "supervise: the relaunch ended work the agent had running"
 )
 
-func TestAnUntakenTaskIsChargedAsAMissedTurnAndAfterTheRelaunchItsRepublishReachesTheSession(t *testing.T) {
+func TestAResumedSessionTakesTheUnwrittenCardFromTheRelayAndNoNewCopyGoes(t *testing.T) {
 	t.Parallel()
 	names := []string{envoyRelaunchUnwritten}
 	plans := map[string]idleRigPlan{
 		envoyRelaunchUnwritten: {TakeTurn: false, WithholdsDone: true},
 	}
 	rig := newIdleWakeRigWith(t, idleRigOptions{Clock: supervise.RealClock{}, BeforeBoot: func(r *idleWakeRig) {
-		r.cfg.WorkerRPCTimeout = envoyRelaunchTakeBound
+		r.cfg.WorkerRPCTimeout = envoyRelaunchRPCBound
 	}}, plans, names...)
 	ctx := testwait.Context(t)
 	proofs := map[string]*envoyRelaunchProof{}
@@ -389,7 +409,7 @@ func TestAnUntakenTaskIsChargedAsAMissedTurnAndAfterTheRelaunchItsRepublishReach
 	if info, err := unwrittenConsumer.Info(ctx); err != nil || info.AckFloor.Stream >= unwrittenFirst.sequence {
 		t.Fatalf("consumer of the unwritten card at sequence %d: info %+v, error %v; want it delivered but not acknowledged", unwrittenFirst.sequence, info, err)
 	}
-	ends[envoyRelaunchUnwritten] = unwritten.suspend(unwrittenFirst)
+	ends[envoyRelaunchUnwritten] = unwritten.stopped(unwrittenFirst)
 	for _, issue := range rig.issues {
 		p, first, end := proofs[issue.name], firsts[issue.name], ends[issue.name]
 		t.Run(issue.name, func(t *testing.T) {
@@ -521,26 +541,26 @@ func (p *envoyRelaunchProof) relayConsumer(session string) jetstream.Consumer {
 	return consumer
 }
 
-func (p *envoyRelaunchProof) suspend(first envoyRelaunchFirst) envoyRelaunchEnd {
+func (p *envoyRelaunchProof) stopped(first envoyRelaunchFirst) envoyRelaunchEnd {
 	p.t.Helper()
 	from := len(p.lines()) - 1
-	path := "/legion/v1/operator/claims/" + string(p.token) + "/suspend"
+	path := "/legion/v1/operator/claims/" + string(p.token) + "/stop"
 	if status, body := p.rig.api.request(http.MethodPost, path, nil, true); status != http.StatusOK && status != http.StatusAccepted {
-		p.t.Fatalf("the operator's suspension of %s = %d %s", p.token, status, body)
+		p.t.Fatalf("the operator's stop of %s = %d %s", p.token, status, body)
 	}
-	idleRigEventually(p.t, "the claim "+string(p.token)+" suspended", func() bool {
-		return p.rig.api.claim(p.token).State == string(supervise.StateSuspended)
+	idleRigEventually(p.t, "the claim "+string(p.token)+" queued with its session ended", func() bool {
+		return p.rig.api.claim(p.token).State == string(supervise.StateQueued)
 	})
 	at := time.Now()
 	lines := p.lines()
 	if ended := envoyRelaunchLineAfter(lines, from, envoyRelaunchEndedLine, nil); ended >= 0 {
-		p.t.Fatalf("the suspension of %s recorded work it ended (%v): the task's next text would carry its sentence, which this case, a resume with the task's text unchanged, does not set up",
+		p.t.Fatalf("the stop of %s recorded work it ended (%v): the task's next text would carry its sentence, which this case, a relaunch with the task's text unchanged, does not set up",
 			p.token, lines[ended])
 	}
 	for i := first.line + 1; i < len(lines); i++ {
 		if lines[i]["msg"] == envoyRelaunchPublishedLine && envoyRelaunchField(lines[i], "delivery") == first.delivery &&
 			envoyRelaunchField(lines[i], "key") != first.delivery {
-			p.t.Fatalf("a bound for the take of task %s ran out after a repeat before the suspension landed (%v): the suspension came too late for this case's timing (envoyRelaunchTakeBound)",
+			p.t.Fatalf("task %s went again under another key before the stop landed (%v): the stop came too late for this case's timing",
 				first.delivery, lines[i])
 		}
 	}
@@ -550,19 +570,19 @@ func (p *envoyRelaunchProof) suspend(first envoyRelaunchFirst) envoyRelaunchEnd 
 func (p *envoyRelaunchProof) resumed(first envoyRelaunchFirst, end envoyRelaunchEnd, plan idleRigPlan) envoyRelaunchAgain {
 	p.t.Helper()
 	p.rig.agents.setPlan(p.issue.key, p.role, plan)
-	path := "/legion/v1/operator/claims/" + string(p.token) + "/resume"
+	path := "/legion/v1/operator/claims/" + string(p.token) + "/retry"
 	if status, body := p.rig.api.request(http.MethodPost, path, nil, true); status != http.StatusOK && status != http.StatusAccepted {
-		p.t.Fatalf("the operator's resume of %s = %d %s", p.token, status, body)
+		p.t.Fatalf("the operator's retry of %s = %d %s", p.token, status, body)
 	}
 	var lines []map[string]any
 	launched := -1
-	idleRigEventually(p.t, "the relaunch of "+string(p.token)+" after its suspension", func() bool {
+	idleRigEventually(p.t, "the relaunch of "+string(p.token)+" after its stop", func() bool {
 		lines = p.lines()
 		launched = envoyRelaunchLineAfter(lines, end.line, envoyRelaunchLaunchedLine, nil)
 		return launched >= 0
 	})
 	if envoyRelaunchField(lines[launched], "resumedBy") != "file" {
-		p.t.Fatalf("the relaunch after the suspension = %v; want it to resume the session's file, the session %s", lines[launched], first.session)
+		p.t.Fatalf("the relaunch after the stop = %v; want it to resume the session's file, the session %s", lines[launched], first.session)
 	}
 	return envoyRelaunchAgain{line: launched}
 }
