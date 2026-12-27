@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/roleholder"
@@ -14,8 +13,10 @@ import (
 
 var _ = declareRoute(routeDecl{
 	OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
-	Method:     http.MethodPost, Pattern: "/api/v1/asks/{id}/answer", Auth: authAny,
-	Sight: sightPath,
+	Method:     http.MethodPost,
+	Pattern:    "/api/v1/asks/{id}/answer",
+	Caller:     callerRule{Kind: callerThePerson},
+	Sight:      sightPath,
 	Description: "Answer an ask with selected options and/or text. The answer's ask.answered event reaches whoever asked, each follower of the ask, and each agent and role the text names, recorded on the event as named_targets. A reference inside code names nobody, and an approve-only token's answer names nobody. An Approve of an approval request is 409 SPEC_FORM when a text of a covered document breaks the form of The Spec. " +
 		projectNamesDescription + limitedLinkMentionDescription +
 		" Answering an approval ask also requires the approve scope. Answer an open ask or replace your " +
@@ -52,7 +53,6 @@ var _ = declareRoute(routeDecl{
 	Successor:           successorIs(http.MethodPut, "/asks/{id}/state"),
 	WriteClass:          scopeProject,
 	ID:                  &idRoute{Kind: "ask", NotFound: apicode.NotFound},
-	OAuthScopes:         routeScopeSet{model.ScopePerson},
 	ApproveOnly:         true,
 	ApproveState:        "answered",
 	ApproveApprovalAsks: true,

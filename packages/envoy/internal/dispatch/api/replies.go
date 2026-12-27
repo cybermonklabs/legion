@@ -365,9 +365,9 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	}
 	wantReply, wantAgent := read.reply, read.agent && read.issue == "" && read.artifact == nil
 	if wantReply || after != nil {
-		credential, _, err := s.optionalActor(r.WithContext(accesslog.Detached(ctx)))
-		if err != nil {
-			return displaymodel.MyRepliesResponse{}, err
+		credential, _, admitted := admittedCallerOf(r)
+		if !admitted {
+			return displaymodel.MyRepliesResponse{}, errNoAdmittedCaller
 		}
 		ctx = withRequestViewer(ctx, credential)
 	}

@@ -9,7 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
-		Method:     http.MethodPost, Pattern: "/issues/{key}/asks", Auth: authAny, Versions: onlyV2,
+		Method:     http.MethodPost, Pattern: "/issues/{key}/asks", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Open a question ask on an issue, a bearer " +
 			"naming its session in actor: kind question (the default) and no other, at most 8 options with unique " +

@@ -9,7 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences},
-		Method:     http.MethodPatch, Pattern: "/comments/{id}", Auth: authAny, Versions: onlyV2,
+		Method:     http.MethodPatch, Pattern: "/comments/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Edit a comment's body: its author alone (403 " +
 			"NOT_AUTHOR). A session names itself in actor where its credential proves none; a person's own " +

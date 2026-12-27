@@ -115,9 +115,6 @@ type legionBoardWaiting struct {
 }
 
 func (s *server) getLegionBoard(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	project, ok := s.legionProject(w, r)
 	if !ok {
 		return

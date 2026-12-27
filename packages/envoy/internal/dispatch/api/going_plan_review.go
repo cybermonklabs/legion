@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -24,12 +23,7 @@ type goingReviewInput struct {
 }
 
 func (s *server) signedGoingPerson(w http.ResponseWriter, r *http.Request) (string, model.Actor, goingGrant, bool) {
-	caller, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller)
-	if !ok {
-		s.writeAuthenticationError(w, r, identity.ErrNoIdentity)
-		return "", model.Actor{}, goingGrant{}, false
-	}
-	person, ok := s.actingResolvedPerson(w, r, caller.actor, caller.err)
+	person, ok := s.actingPersonWithCredential(w, r)
 	if !ok {
 		return "", model.Actor{}, goingGrant{}, false
 	}
@@ -37,9 +31,9 @@ func (s *server) signedGoingPerson(w http.ResponseWriter, r *http.Request) (stri
 	if !ok {
 		return "", model.Actor{}, goingGrant{}, false
 	}
-	grant, err := s.goingGrantFor(r, caller.actor, caller.human)
-	if err != nil || grant.kind == goingGrantToken {
-		writeError(w, r, apicode.OAuthScopeRequired, "sign in yourself to review or undo a command run")
+	grant, err := grantedRun(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return "", model.Actor{}, goingGrant{}, false
 	}
 	return id, person, grant, true
