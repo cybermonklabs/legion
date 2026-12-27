@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
+import { useErrorReplaces } from "../../api/page-error";
 import { issueAsksQuery, issueDocumentAsksQuery, issueOpenAsksQuery } from "../../api/queries";
 import type { AskWithTrees } from "../../api/types";
 import { useNewIssuePageFreshness } from "../refs/reference-target";
@@ -66,8 +67,10 @@ export function useAnsweredAsks(
     queryKey: reachedEvery?.queryKey ?? ["asks", undefined],
     ...freshness,
   });
-  const scopedAsks = query.data ?? NO_ASKS;
-  const everyAsk = reachedEvery === undefined ? undefined : every.data;
+  const queryReplaced = useErrorReplaces(scoped?.queryKey ?? ["asks", undefined])(query);
+  const everyReplaced = useErrorReplaces(reachedEvery?.queryKey ?? ["asks", undefined])(every);
+  const scopedAsks = queryReplaced ? NO_ASKS : (query.data ?? NO_ASKS);
+  const everyAsk = reachedEvery === undefined || everyReplaced ? undefined : every.data;
   const all = useMemo(() => {
     if (everyAsk === undefined) return scopedAsks;
     const listed = new Set(scopedAsks.map((ask) => ask.id));

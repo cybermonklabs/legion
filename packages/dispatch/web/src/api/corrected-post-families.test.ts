@@ -1023,7 +1023,7 @@ test("a margin action refused after its comment's delete puts back no word of th
   const save = Promise.withResolvers<never>();
   const acceptComment = spyOn(api, "acceptComment").mockReturnValue(save.promise);
   const listComments = spyOn(api, "listCommentThreads").mockRejectedValue(
-    new Error("the read failed")
+    new ApiError(503, { error: "the read failed" })
   );
   const places = new Map();
   const hook = renderHook(
