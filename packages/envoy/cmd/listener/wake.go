@@ -231,7 +231,7 @@ func agentWakeProject(ctx context.Context, clk clock.Timeouts, h *legionHandoff,
 	return read.project()
 }
 
-func (s wakeStore) storeWakeCopies(ctx context.Context, clk clock.Clock, client *bus.Client, item contracts.Envelope, project wakeProject) (held bool, err error) {
+func (s wakeStore) storeWakeCopies(ctx context.Context, clk clock.Clock, client *bus.Client, item contracts.Envelope, project wakeProject, report wakeReport) (held bool, err error) {
 	shared, err := publishWithinBudget(ctx, clk, client, bus.LegionWakeTopic, item, item.DedupeKey)
 	if err != nil {
 		return false, fmt.Errorf("store the copy on %s: %w", bus.LegionWakeTopic, err)
@@ -243,6 +243,11 @@ func (s wakeStore) storeWakeCopies(ctx context.Context, clk clock.Clock, client 
 	projectCopy := item
 	if shared.Duplicate {
 		readCtx, cancel := clk.WithTimeout(ctx, wakeReportAttemptBound())
+		if report.Role != "" {
+			readCtx = bus.WithStoredReadOwner(readCtx, bus.RoleWakeReadOwner, report.Role)
+		} else if report.Session != "" {
+			readCtx = bus.WithStoredReadOwner(readCtx, bus.SessionWakeReadOwner, report.Session)
+		}
 		projectCopy, _, err = storedCopy(readCtx, client, bus.LegionWakeTopic, item, shared.Sequence)
 		cancel()
 		if err != nil {
@@ -269,7 +274,7 @@ func (s wakeStore) publishWakeReport(lifetime context.Context, clk clock.Clock, 
 	ctx, cancel := clk.WithTimeout(lifetime, wakeReportBudgetBound())
 	defer cancel()
 	for attempt, wait := 1, wakeReportRetry; ; attempt++ {
-		if held, err := s.storeWakeCopies(ctx, clk, client, item, project); err == nil {
+		if held, err := s.storeWakeCopies(ctx, clk, client, item, project, report); err == nil {
 			s.logStoredWake(logger, report, key, project, attempt, held)
 			return
 		} else if ctx.Err() != nil || errors.Is(err, bus.ErrPublishDenied) {
@@ -348,7 +353,7 @@ func (s wakeStore) storeKeyedWake(lifetime context.Context, clk clock.Clock, cli
 	if !ok {
 		return errWakeReportNotBuilt
 	}
-	held, err := s.storeWakeCopies(lifetime, clk, client, item, project)
+	held, err := s.storeWakeCopies(lifetime, clk, client, item, project, report)
 	if err != nil {
 		return err
 	}
