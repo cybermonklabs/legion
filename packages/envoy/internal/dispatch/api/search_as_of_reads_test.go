@@ -818,7 +818,7 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 			for at, row := range unlocked {
 				names[at] = string(row[0])
 			}
-			t.Fatalf("the transaction the %s is explained in holds no AccessShareLock on %s after it read every TOAST table, so a reset of the backend's caches could land in a counted run",
+			t.Fatalf("the transaction the %s is explained in holds no AccessShareLock on %s after it read every TOAST table and every catalog it may read, so a reset of the backend's caches could land in a counted run",
 				what, strings.Join(names, ", "))
 		}
 		for run := range countedRuns {
@@ -876,20 +876,31 @@ func newExplainFence(t *testing.T, tx pgx.Tx, what string) explainFence {
 	t.Helper()
 	var role, catalogs, held string
 	var usage bool
-	var toast []string
+	var toast, readable []string
 	if err := tx.QueryRow(t.Context(), `
 		with toast as (
 			select t.oid, t.oid::regclass::text as qualified
 			  from pg_class c join pg_class t on t.oid = c.reltoastrelid
-			 where `+explainOwnTables+`)
+			 where `+explainOwnTables+`),
+		readable as (
+			select c.oid, c.oid::regclass::text as qualified
+			  from pg_class c
+			 where c.relkind in ('r', 't') and c.oid < 16384 and c.relnamespace <> 'information_schema'::regnamespace
+			   and has_table_privilege(c.oid, 'SELECT'))
 		select quote_ident(current_user), has_schema_privilege('pg_toast', 'USAGE'),
 		       (select array_agg(oid order by oid)::text from pg_class where oid < 16384),
 		       coalesce((select array_agg(qualified order by oid) from toast), '{}'),
+		       coalesce((select array_agg(qualified order by oid) from readable), '{}'),
 		       coalesce((select array_agg(relation order by relation)::text
 		                   from (select oid from toast
-		                         union all
-		                         select i.indexrelid from pg_index i join toast on toast.oid = i.indrelid) held(relation)), '{}')`,
-	).Scan(&role, &usage, &catalogs, &toast, &held); err != nil {
+		                         union
+		                         select oid from readable
+		                         union
+		                         select unnest('{pg_statistic, pg_authid}'::regclass[])
+		                         union
+		                         select i.indexrelid from pg_index i
+		                          where i.indrelid in (select oid from toast union all select oid from readable)) held(relation)), '{}')`,
+	).Scan(&role, &usage, &catalogs, &toast, &readable, &held); err != nil {
 		t.Fatalf("read the TOAST tables and the catalogs that fence the counted runs of the %s: %v", what, err)
 	}
 	if !usage {
@@ -901,9 +912,12 @@ func newExplainFence(t *testing.T, tx pgx.Tx, what string) explainFence {
 	if len(toast) == 0 {
 		t.Fatalf("the database the %s is explained in holds no TOAST table of its own tables, so nothing fences its counted runs", what)
 	}
-	reads := make([]string, len(toast))
-	for at, table := range toast {
-		reads[at] = "select 1 from " + table + " where chunk_id = 0"
+	reads := make([]string, 0, len(toast)+len(readable)+2)
+	for _, table := range toast {
+		reads = append(reads, "select 1 from "+table+" where chunk_id = 0")
+	}
+	for _, catalog := range append(readable, "pg_catalog.pg_stats", "pg_catalog.pg_roles") {
+		reads = append(reads, "(select 1 from "+catalog+" limit 0)")
 	}
 	return explainFence{
 		lock: strings.Join(reads, " union all "),

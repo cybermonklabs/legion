@@ -78,7 +78,9 @@ Then:
   The image build's toolchain step sets it as the DSN's login, so a script without the grant fails the build.
 
 - The DSN's role, `legion_test`, is granted `USAGE` on schema `pg_toast` in `template1`, which storetest's databases are made from, so that it may name a TOAST table in them.
-  Dispatch's read-count tests (`explainSearchSamples` in `packages/envoy/internal/dispatch/api/search_as_of_reads_test.go`) read each TOAST table before their counted runs, so their transaction holds a lock on each TOAST table and its index to its end, and a detoast in a counted run takes no fresh lock, which would let a reset of the backend's catalog caches land in that run.
+  Dispatch's read-count tests (`explainSearchSamples` in `packages/envoy/internal/dispatch/api/search_as_of_reads_test.go`) read each TOAST table before their counted runs, so their transaction holds a lock on each TOAST table and its index to its end.
+  They lock each catalog that the login may read in the same way, and `pg_statistic` and `pg_authid` through their views.
+  So neither a detoast nor a catalog read in a counted run takes a fresh lock, which would let a reset of the backend's catalog caches land in that run.
   Without the grant those tests fail in the pod alone, with a message that names the grant, and pass in CI, whose login is a superuser.
   Reading a TOAST table still takes owning its table: the grant reads no row of another role's table, makes no superuser, reads no file and runs no program.
   The image build's toolchain step checks it in a database made from `template1`, so a script without the grant fails the build.
