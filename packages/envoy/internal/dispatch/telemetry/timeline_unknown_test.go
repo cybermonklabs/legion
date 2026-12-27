@@ -499,3 +499,61 @@ func TestScratchScheduleBack(t *testing.T) {
 		t.Logf("FORCED held with %s: the refresh of the real schedule ended after %s", hold, time.Since(start).Round(10*time.Millisecond))
 	}
 }
+
+// scratchFailedRefresh applies the migration of the check attempts up to the statement that widens the
+// stored visits, lets the refresh use up its three attempts there, and applies the other statements. It
+// starts just after a slot of the 30-second schedule, so no scheduled refresh runs before the hold.
+func scratchFailedRefresh(t *testing.T) *telemetrytest.Store {
+	t.Helper()
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), checkAttemptsVersion); err != nil {
+		t.Fatal(err)
+	}
+	schema, admin := store.Client(telemetrytest.Schema), store.Client(telemetrytest.Admin)
+	statements, err := telemetry.Statements(statementFile(t, checkAttemptsVersion))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cut := slices.IndexFunc(statements, func(statement string) bool { return strings.Contains(statement, "MODIFY COLUMN visits") }) + 1
+	if cut < 1 || !strings.Contains(statements[cut], "VIEW events.stage_visits") {
+		t.Fatalf("statement %d of the migration is not followed by the view's replacement", cut)
+	}
+	run := func(statements []string) {
+		for _, statement := range statements {
+			if err := schema.Exec(t.Context(), statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	testwait.Until(t, "the start of a 30-second slot", func() (string, bool) {
+		at := time.Now().Unix() % 30
+		return fmt.Sprint(at), at >= 2 && at < 5
+	})
+	run(statements[:cut])
+	if err := admin.Exec(t.Context(), "SYSTEM REFRESH VIEW events."+timelineRefresh); err != nil {
+		t.Fatal(err)
+	}
+	const state = "SELECT status, exception LIKE '%TYPE_MISMATCH%', next_refresh_time > now() + 2, now(), next_refresh_time FROM system.view_refreshes WHERE database = 'events' AND view = '" + timelineRefresh + "'"
+	testwait.Until(t, "the refresh to fail in the window and use up its attempts", func() (string, bool) {
+		got := store.Query(t, telemetrytest.Admin, state)
+		return got, strings.HasPrefix(got, "Scheduled\t1\t1\t")
+	})
+	t.Logf("FORCED in the window: %s", store.Query(t, telemetrytest.Admin, state))
+	run(statements[cut:])
+	t.Logf("FORCED after the migration's last statement: %s", store.Query(t, telemetrytest.Admin, state))
+	return store
+}
+
+func TestScratchFailedRefreshOldHold(t *testing.T) {
+	store := scratchFailedRefresh(t)
+	scratchHoldNoWait(t, store)
+	refreshTimeline(t, store)
+	t.Log("FORCED the hold passed and the same refresh now succeeds")
+}
+
+func TestScratchFailedRefreshNewHold(t *testing.T) {
+	store := scratchFailedRefresh(t)
+	holdTimelineRefreshes(t, store)
+	refreshTimeline(t, store)
+	t.Log("FORCED the hold passed and the same refresh now succeeds")
+}
