@@ -6,6 +6,7 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")
 load("//packages/envoy/internal/lint:analyzers.bzl", "CODE_RULES")
 load(":module_proxy.bzl", "go_import_skeleton")
 load(":sdk_command.bzl", "go_sdk_command")
+load(":unpatched.bzl", "unpatched_tool")
 load(":vet.bzl", "VET_ANALYZERS", "go_vet_suite_test", "nogo_config")
 
 all_files()
@@ -61,11 +62,31 @@ tool_harness_test(
 alias(
     name = "nogo",
     actual = select({
+        ":no_control": ":nogo_of_mode",
+        "//conditions:default": ":nogo_unpatched",
+    }),
+    tags = ["manual"],
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "no_control",
+    flag_values = {"//bazel/control:library": ""},
+)
+
+unpatched_tool(
+    name = "nogo_unpatched",
+    tags = ["manual"],
+    tool = ":nogo_of_mode",
+)
+
+alias(
+    name = "nogo_of_mode",
+    actual = select({
         ":race": ":nogo_race",
         "//conditions:default": ":nogo_full",
     }),
     tags = ["manual"],
-    visibility = ["//visibility:public"],
 )
 
 config_setting(
