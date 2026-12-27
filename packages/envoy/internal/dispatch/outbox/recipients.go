@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
 )
 
 type threadRecipient struct {
@@ -40,6 +38,11 @@ const (
 
 type childArchitectScope struct {
 	issue, childProject string
+}
+
+type architectSessionScope struct {
+	projects          []string
+	registeredService bool
 }
 
 const selectIssueArchitect = `
@@ -107,11 +110,11 @@ func loadPrivateArchitectProjects(ctx context.Context, db store.Queryer, scopes 
 	return private, nil
 }
 
-func (l *lookups) checkChildArchitectScopes(ctx context.Context, sessions roles.SessionLookup, scopes map[childArchitectScope]struct{}) {
+func (l *lookups) checkChildArchitectScopes(ctx context.Context, readScope func(context.Context, string) architectSessionScope, scopes map[childArchitectScope]struct{}) {
 	if len(l.privateArchitectProjects) == 0 {
 		return
 	}
-	registered := make(map[string]session.SessionEntry)
+	registered := make(map[string]architectSessionScope)
 	l.unreadableChildFacts = make(map[childArchitectScope]bool)
 	for scope := range scopes {
 		parent, _ := contracts.IssueProject(scope.issue)
@@ -123,17 +126,15 @@ func (l *lookups) checkChildArchitectScopes(ctx context.Context, sessions roles.
 			continue
 		}
 		entry, read := registered[holder]
-		if !read && sessions != nil {
-			if stored, err := sessions.Holder(ctx, holder); err == nil {
-				entry = stored
-			}
+		if !read {
+			entry = readScope(ctx, holder)
 			registered[holder] = entry
 		}
-		if !entry.BrokerToken && len(entry.Projects) == 0 && entry.CredentialRecorded() {
+		if entry.registeredService {
 			continue
 		}
-		l.unreadableChildFacts[scope] = (l.privateArchitectProjects[parent] && !slices.Contains(entry.Projects, parent)) ||
-			(l.privateArchitectProjects[scope.childProject] && !slices.Contains(entry.Projects, scope.childProject))
+		l.unreadableChildFacts[scope] = (l.privateArchitectProjects[parent] && !slices.Contains(entry.projects, parent)) ||
+			(l.privateArchitectProjects[scope.childProject] && !slices.Contains(entry.projects, scope.childProject))
 	}
 }
 

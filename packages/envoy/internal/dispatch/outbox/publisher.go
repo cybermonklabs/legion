@@ -1280,7 +1280,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	}); err != nil {
 		return nil, err
 	}
-	found.checkChildArchitectScopes(ctx, deps.Sessions, want.childArchitects)
+	found.checkChildArchitectScopes(ctx, deps.readArchitectScope, want.childArchitects)
 	// What the attempts that name no session yet hold back, which the destinations below read
 	// of every session they would send a copy to (unpinnedRoleMentions, mentionHolds).
 	resolved := prepareRecipientRoles(ctx, deps, want, found)
@@ -1294,6 +1294,20 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 		event.incomplete = errors.As(event.resolveErr, &unanswered)
 	}
 	return resolved, nil
+}
+
+func (deps *Deps) readArchitectScope(ctx context.Context, holder string) architectSessionScope {
+	if deps.Sessions == nil {
+		return architectSessionScope{}
+	}
+	entry, err := deps.Sessions.Holder(ctx, holder)
+	if err != nil {
+		return architectSessionScope{}
+	}
+	return architectSessionScope{
+		projects:          entry.Projects,
+		registeredService: !entry.BrokerToken && len(entry.Projects) == 0 && entry.CredentialRecorded(),
+	}
 }
 
 // destinations separates selection from mention effects, so a write answer cannot settle an
