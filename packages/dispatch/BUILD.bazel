@@ -1707,6 +1707,33 @@ _LAYOUT_SHARDS = 26
     )
 ]
 
+[
+    bun_script_test(
+        name = "e2e_layout_shard_%d_again" % shard,
+        size = "small",
+        command = _BUILT + [
+            "e2e/layout-shard-run.sh",
+            "--shard=%d/%d" % (shard, _LAYOUT_SHARDS),
+            "--project=chromium-layout",
+        ],
+        data = _LAYOUT_DATA,
+        deadline = 59,
+        directory = "packages/dispatch",
+        env = _BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
+        env_inherit = _SEALED_BROWSER_ENV,
+        overlay = API_GENERATED,
+        tags = [
+            "browser",
+            "cpu:8",
+            "e2e-lane:layout",
+            "e2e-shard:%d" % shard,
+            "x86_64",
+        ],
+        tools = _HOST_BROWSER_TOOLS + ["tar"],
+    )
+    for shard in [5]
+]
+
 test_suite(
     name = "e2e_layout",
     tests = [":e2e_layout_shard_%d" % shard for shard in range(
