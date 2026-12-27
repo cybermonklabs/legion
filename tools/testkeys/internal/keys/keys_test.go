@@ -1724,7 +1724,7 @@ func TestCAuditReadsEverySourceAndRejectsForbiddenIncludes(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			a, err := auditC(root)
+			a, err := auditC(root, nil, "")
 			if err != nil || a.Why == "" {
 				t.Fatalf("audit = %+v, %v; want a failed audit", a, err)
 			}
@@ -1756,5 +1756,132 @@ func TestSelectedAssemblySymbolsAreReadEvenWithoutTheModuleAudit(t *testing.T) {
 	}
 	if !slices.Contains(found.Links, link{"dep", "example.com/own.Hidden"}) {
 		t.Fatalf("selected assembly references = %v, want the own-module symbol", found.Links)
+	}
+}
+
+// The checkout whose files git lists is the one that holds a package under test. A replace
+// directive can take one of our own packages from a directory outside that checkout, as
+// packages/envoy/scripts/forced-order.sh does with its copy of nats-server, and such a directory
+// need not be in a repository at all.
+func TestTheRepositoryIsListedFromThePackageUnderTestAndGitSaysWhyItCannotBe(t *testing.T) {
+	t.Parallel()
+	repo, outside := t.TempDir(), t.TempDir()
+	under := filepath.Join(repo, "pkg")
+	if err := os.MkdirAll(under, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(under, "pkg.go"), []byte("package pkg\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}} {
+		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	r := &run{e: engine(),
+		bin:    &golist.Binary{Tests: []*golist.Package{{Path: "example.com/fixture/pkg", Dir: under, Own: true}}},
+		states: []*pkgState{{pkg: &golist.Package{Path: "example.com/replaced", Dir: outside, Own: true}}}}
+	if _, _, err := r.shadow(context.Background(), []string{"textflag.h"}); err != nil {
+		t.Fatalf("shadow: %v, want the files of the checkout that holds the package under test", err)
+	}
+	none := &run{e: engine(), bin: &golist.Binary{Tests: []*golist.Package{{Path: "example.com/replaced", Dir: outside, Own: true}}}}
+	_, _, err := none.shadow(context.Background(), []string{"textflag.h"})
+	if err == nil || !strings.Contains(err.Error(), "not a git repository") {
+		t.Fatalf("shadow outside a repository = %v, want git's own words in the reason", err)
+	}
+}
+
+// Each case of this test gives auditedC a list of its own, as the two tests above it do, so it
+// runs alone as well.
+func TestTheAuditReadsWhatTheBinaryCompilesAndWhereTheAssemblerLooks(t *testing.T) {
+	for name, c := range map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		"a file that the binary does not compile makes an include out of a macro": {files: map[string]string{
+			"third.go":   "package third\n\nfunc N() int64\n",
+			"third.s":    "#include \"textflag.h\"\n#include \"h/value.h\"\nTEXT \u00b7N(SB),NOSPLIT,$0-8\n\tMOVQ $VALUE, ret+0(FP)\n\tRET\n",
+			"h/value.h":  "#define VALUE 1\n",
+			"cgo/sha1.c": "#ifdef CUSTOM\n#include CUSTOM\n#endif\n",
+		}},
+		"the assembler finds an include that climbs inside its own module": {files: map[string]string{
+			"third.go":  "package third\n\nfunc N() int64\n",
+			"third.s":   "#include \"textflag.h\"\n#include \"h/../h/value.h\"\nTEXT \u00b7N(SB),NOSPLIT,$0-8\n\tMOVQ $VALUE, ret+0(FP)\n\tRET\n",
+			"h/value.h": "#define VALUE 1\n",
+		}},
+		"an include that climbs out of its module": {files: map[string]string{
+			"third.go": "package third\n\nfunc N() int64\n",
+			"third.s":  "#include \"textflag.h\"\n#include \"../value.h\"\nTEXT \u00b7N(SB),NOSPLIT,$0-8\n\tMOVQ $1, ret+0(FP)\n\tRET\n",
+		}, want: "third.s includes ../value.h, a climbing path"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			proxy := t.TempDir()
+			module(t, proxy, "v1.0.0", c.files)
+			checkout := newUser(t, proxy, nil)
+			for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}} {
+				if out, err := exec.Command("git", append([]string{"-C", checkout.dir}, args...)...).CombinedOutput(); err != nil {
+					t.Fatalf("git %v: %v: %s", args, err, out)
+				}
+			}
+			bin := checkout.load(golist.Options{})
+			saved := auditedC
+			t.Cleanup(func() { auditedC = saved })
+			for _, pkg := range bin.Packages {
+				if pkg.Path == "example.com/third" {
+					auditedC = append(slices.Clone(saved), pkg.Module)
+				}
+			}
+			e := engine()
+			e.NeedGraph = false
+			for i := range 2 {
+				for name, key := range byName(checkout.run(e)) {
+					if c.want == "" && len(key) != 64 || c.want != "" && !strings.Contains(key, c.want) {
+						t.Errorf("run %d: %s has %q, want %q (empty means keyed)", i, name, key, c.want)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestACommentThatQuotesALinknameDirectiveLinksNothing(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "hacks.go")
+	const src = "package hacks\n\nimport _ \"unsafe\"\n\n" +
+		"// //go:linkname directives type-checked by checklinkname.\n\n" +
+		"//go:linkname now runtime.nanotime\nfunc now() int64\n"
+	if err := os.WriteFile(file, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var found links
+	if err := found.read(&golist.Package{Path: "dep"}, []string{file}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(found.Links, []link{{"dep", "runtime.nanotime"}}) {
+		t.Fatalf("links = %v, want only the symbol of the directive itself", found.Links)
+	}
+}
+
+func TestTheRuntimesBoundedRandomIsAsHarmlessAsItsUnboundedForm(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	reason := func(symbol string) string {
+		t.Helper()
+		file := filepath.Join(dir, strings.ReplaceAll(symbol, ".", "_")+".go")
+		body := "package dep\n\nimport _ \"unsafe\"\n\n//go:linkname rnd " + symbol + "\nfunc rnd(n uint32) uint32\n"
+		if err := os.WriteFile(file, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		r := &run{e: engine(), own: map[string]bool{"example.com/own": true},
+			states: []*pkgState{{pkg: &golist.Package{Path: "dep", Module: "example.com/dep@v1.0.0", Root: dir, GoFiles: []string{file}}}}}
+		return r.dependencyReason(context.Background())
+	}
+	for _, symbol := range []string{"runtime.fastrand", "runtime.fastrandn"} {
+		if why := reason(symbol); why != "" {
+			t.Errorf("a link to %s left no key: %s", symbol, why)
+		}
+	}
+	if why := reason("runtime.findfunc"); !strings.Contains(why, "links to runtime.findfunc") {
+		t.Errorf("a link to runtime.findfunc gives %q, want no key", why)
 	}
 }

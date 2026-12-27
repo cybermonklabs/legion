@@ -25,6 +25,7 @@ import (
 var auditedC = []string{
 	"github.com/1password/onepassword-sdk-go@v0.4.1 h1:My/Q2QXemep0I0qHgGrOs7EEzpPh2QZ1/II+S3YqOG0=",
 	"github.com/cespare/xxhash/v2@v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=",
+	"github.com/cloudflare/circl@v1.6.3 h1:9GPOhQGF9MCYUeXyMYlqTR6a5gTrgR/fBLXvUgtVcg8=",
 	"github.com/coder/websocket@v1.8.15 h1:6B2JPeOGlpff2Uz6vOEH1Vzpi0iUz20A+lPVhPHtNUA=",
 	"github.com/dgraph-io/ristretto@v0.2.0 h1:XAfl+7cmoUDWW/2Lx8TGZQjjxIQ2Ley9DSf52dru4WE=",
 	"github.com/klauspost/compress@v1.21.0 h1:sGk6j2IOVftytfzKQhHFlCqk29knNsn5S4tp4k0vNGw=",
@@ -33,6 +34,7 @@ var auditedC = []string{
 	"github.com/modern-go/reflect2@v1.0.3-0.20250322232337-35a7c28c31ee h1:W5t00kpgFdJifH4BDsTlE89Zl93FEloxaWZfGcifgq8=",
 	"github.com/pganalyze/pg_query_go/v6@v6.2.5 h1:i7dvkA5167th3rXtk0jv9+r5DeJd4GqeGOVKuMTda8s=",
 	"github.com/pierrec/lz4/v4@v4.1.21 h1:yOVMLb6qSIDP67pl/5F7RepeKYu/VmTyEXvuMI5d9mQ=",
+	"github.com/pjbgf/sha1cd@v0.7.0 h1:ZRNPKHj+gfkLBf0KJv/p1Hmz+7bqCT5o311YX0nq+DA=",
 	"github.com/pulumi/pulumi/sdk/v3@v3.268.0 h1:j9XuukM7q4Y3cqAxVXr9LCx82Nn7OxqsNrB8y7Y+jUg=",
 	"github.com/segmentio/asm@v1.1.3 h1:WM03sfUOENvvKexOLp+pCqgb/WDjsi7EK8gIsICtzhc=",
 	"github.com/tetratelabs/wazero@v1.12.0 h1:DuWcpNu/FzgEXgGBDp8J1Spc+CWOvvtvVyjKlaZopYU=",
@@ -66,11 +68,31 @@ func (r *run) audit(ctx context.Context, st *pkgState) (string, error) {
 	if !slices.Contains(auditedC, st.pkg.Module) {
 		return built + st.pkg.Module + " is not a version testkeys has audited", nil
 	}
-	key := store.Key("c-audit/v1", r.e.Analyser, st.pkg.Module)
+	// Under the go command an audited module is read from the files of the package that the
+	// binary compiles: the go command names them, and the assembler it runs reads an include
+	// from the package's own directory. Under Bazel there is no such list, so the whole module
+	// is read, and the names a build could reach are refused wherever they are.
+	var start, rel []string
+	base := ""
+	if r.e.BazelRoot == "" && len(st.pkg.CgoFiles) == 0 {
+		base = st.pkg.Dir
+		for _, file := range st.pkg.Others {
+			if isCompiled(file) {
+				start = append(start, file)
+				name, _ := filepath.Rel(st.pkg.Root, file)
+				rel = append(rel, filepath.ToSlash(name))
+			}
+		}
+	}
+	parts := []string{"c-audit/v2", r.e.Analyser, st.pkg.Module}
+	if base != "" {
+		parts = append(append(parts, st.pkg.Path), rel...)
+	}
+	key := store.Key(parts...)
 	var a audit
 	if b, ok := r.get(ctx, key); !ok || json.Unmarshal(b, &a) != nil {
 		var err error
-		if a, err = auditC(st.pkg.Root); err != nil {
+		if a, err = auditC(st.pkg.Root, start, base); err != nil {
 			return "", err
 		}
 		if b, err := json.Marshal(a); err == nil {
@@ -113,6 +135,11 @@ func (r *run) shadow(ctx context.Context, names []string) (string, string, error
 		}
 		out, err := exec.CommandContext(ctx, "git", "-C", root, "ls-files", "--full-name", "-z", "--", ":/").Output()
 		if err != nil {
+			var exit *exec.ExitError
+			if errors.As(err, &exit) && len(bytes.TrimSpace(exit.Stderr)) > 0 {
+				first, _, _ := strings.Cut(strings.TrimSpace(string(exit.Stderr)), "\n")
+				return "", "", fmt.Errorf("%w: %s", err, first)
+			}
 			return "", "", err
 		}
 		r.repo = strings.Split(string(out), "\x00")
@@ -131,16 +158,20 @@ func (r *run) shadow(ctx context.Context, names []string) (string, string, error
 	return "", "", nil
 }
 
-func auditC(root string) (audit, error) {
+// auditC reads the C, C++, assembly and header files of the module at root and the includes they
+// name. With start, it reads those files and what they include in place of every file of the
+// module. With base, the directory the go command runs the assembler in, an assembly include that
+// climbs is read from there when the file it names is inside the module.
+func auditC(root string, start []string, base string) (audit, error) {
 	var found audit
 	named := map[string][]string{}
-	var queue []string
+	queue := slices.Clone(start)
 	err := filepath.WalkDir(root, func(file string, d fs.DirEntry, err error) error {
 		if err != nil || !d.Type().IsRegular() {
 			return err
 		}
 		named[d.Name()] = append(named[d.Name()], file)
-		if cSources[strings.ToLower(filepath.Ext(file))] {
+		if start == nil && cSources[strings.ToLower(filepath.Ext(file))] {
 			queue = append(queue, file)
 		}
 		return nil
@@ -199,7 +230,20 @@ func auditC(root string) (audit, error) {
 			case filepath.IsAbs(name):
 				found.Why = fmt.Sprintf("%s includes %s, an absolute path", filepath.ToSlash(rel), name)
 			case slices.Contains(strings.Split(name, "/"), ".."):
-				found.Why = fmt.Sprintf("%s includes %s, a climbing path", filepath.ToSlash(rel), name)
+				// The go command runs the assembler in the package's directory, and the assembler
+				// opens an include from there before it searches anywhere else, so a name that
+				// climbs can still name a file of this module. Bazel runs it from the execution
+				// root, where the same name leaves the tree.
+				target := ""
+				if base != "" && assembly[file] {
+					target = filepath.Join(base, filepath.FromSlash(name))
+				}
+				if _, err := os.Stat(target); target == "" || !within(target, root) || err != nil {
+					found.Why = fmt.Sprintf("%s includes %s, a climbing path", filepath.ToSlash(rel), name)
+					break
+				}
+				queue = append(queue, target)
+				assembly[target] = true
 			default:
 				for _, candidate := range named[path.Base(name)] {
 					if strings.HasSuffix(filepath.ToSlash(candidate), "/"+path.Clean(name)) {
