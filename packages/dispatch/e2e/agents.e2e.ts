@@ -31,6 +31,7 @@ import {
   createProject,
   disconnectLiveSockets,
   getAgentStates,
+  getComment,
   listAgentComments,
   putAgentState,
   queuedEnvelopesOf,
@@ -347,13 +348,10 @@ test("a message to an agent no store knows any more is queued for it, and its ca
       input: { body, delivery: "steer" },
       key: expect.any(String),
     });
-    const message = (await response.json()) as {
-      deliveries: { delivery: string; state: string }[];
-      id: string;
-    };
-    expect(message.deliveries).toEqual([
-      expect.objectContaining({ delivery: "steer", state: "queued" }),
-    ]);
+    const message = (await response.json()) as { id: string };
+    await expect
+      .poll(async () => (await getComment(message.id)).comment.deliveries)
+      .toEqual([expect.objectContaining({ delivery: "steer", state: "queued" })]);
 
     const conversation = card.getByRole("list", { name: "Conversation with Planner" });
     await expect(conversation).toContainText(body);
@@ -366,7 +364,7 @@ test("a message to an agent no store knows any more is queued for it, and its ca
     const queued = await queuedEnvelopesOf(message.id);
     expect(queued).toEqual([
       expect.objectContaining({
-        dedupe_key: `agent.${planner.session_id}.${message.id}:steer`,
+        dedupe_key: `agent.${planner.session_id}.${message.id}:session:${planner.session_id}:steer`,
         source: "dispatch",
         subject: `notifications.agent.${planner.session_id}`,
       }),

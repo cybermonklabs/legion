@@ -2,11 +2,12 @@
  * The composers' slash table: what each composer that writes a post stores and sends for a typed
  * body, `/btw x`, `/aside x` or `x`, with and without a mention. A leading `/btw` or `/aside` picks
  * the delivery mode of a post that mentions someone, and the token leaves the stored body; a plain
- * body is a Send, or an Aside where the session takes no Send, and the box then says so. A post with
- * no mention makes no attempt, so its body is stored as typed, the token with it. A direct post and
- * the compose dialog's posts always mention their recipient, so only the conversation composer has
- * rows without a mention. The box for several recipients has no rows: its Delivery mode control
- * picks the mode, and a command in front of its text is text.
+ * body is a Send, or an Aside where the session takes no Send, and the box then says so. A plain
+ * reply goes in the mode of the newest delivery in its thread. A post with no mention makes no
+ * attempt, so its body is stored as typed, the token with it. A direct post and the compose dialog's
+ * posts always mention their recipient, so only the conversation composer has rows without a
+ * mention. The box for several recipients has no rows: its Delivery mode control picks the mode, and
+ * a command in front of its text is text.
  *
  * It is the composers' browser rows' and unit rows' one table, kept here rather than in `e2e/`
  * since `web/tsconfig.test.json` refuses a unit test's import of a browser-test source (TS6307).
@@ -82,14 +83,25 @@ function oneSessionRows(composer: Composer): ComposerModeRow[] {
   ];
 }
 
+/** The rows of a reply box, sent in this order in one thread that begins with a Send. */
+function replyRows(composer: Composer): ComposerModeRow[] {
+  const row = { composer, mentions: [FIRST], noticed: false, storedBody: "x" };
+  return [
+    { ...row, body: "x", mode: "steer" },
+    { ...row, body: "/btw x", mode: "btw" },
+    { ...row, body: "/aside x", mode: "aside" },
+    { ...row, body: "x", mode: "aside" },
+  ];
+}
+
 export const COMPOSER_MODES: readonly ComposerModeRow[] = [
   ...oneSessionRows("conversation on an issue"),
   ...slashRows("conversation on an issue", []),
   ...oneSessionRows("conversation on a document"),
   ...slashRows("conversation on a document", []),
   ...oneSessionRows("Agents page"),
-  ...slashRows("Agents page reply", [FIRST]),
-  ...slashRows("Inbox agent thread reply", [FIRST]),
-  ...slashRows("Threads view reply in an agent thread", [FIRST]),
+  ...replyRows("Agents page reply"),
+  ...replyRows("Inbox agent thread reply"),
+  ...replyRows("Threads view reply in an agent thread"),
   ...oneSessionRows("Inbox compose, one recipient"),
 ];

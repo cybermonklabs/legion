@@ -41,7 +41,7 @@ async function broadcast(page: Page, body: string): Promise<void> {
     await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
   }
   const composer = page.getByRole("region", { name: "Broadcast" });
-  await composer.getByRole("textbox", { name: "Broadcast message" }).fill(`/btw ${body}`);
+  await composer.getByRole("textbox", { name: "Broadcast message" }).fill(body);
   await composer.getByRole("button", { name: "Send to 2" }).click();
 }
 
