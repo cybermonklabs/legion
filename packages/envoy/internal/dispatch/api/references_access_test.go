@@ -57,7 +57,9 @@ func (c referencesAccessClient) Do(t testing.TB, method, path string, body any, 
 // without the rows the second reader may not read, and each is sent its own world's reads, paired
 // by name: the whole read and the backlinks read of each node the run names, as each reader. Each
 // answer of the second reader, and each backlinks answer of the third, normalized by its world,
-// must be the same on both databases; the third reader's whole read answers 403 on both; and a
+// must be the same on both databases, apart from the question_document of the anchored comment,
+// which is null with the rows and the spec of its own issue without them
+// (apitest.TakeOwnAnchorDocuments); the third reader's whole read answers 403 on both; and a
 // read of a node the second reader may read must not err alike on both. A second pair, with no
 // private project, holds the reserved lens and its finding on one database and the finding alone
 // on the other. The first reader may read every row, so her answers on the two databases differ:
@@ -207,6 +209,10 @@ func (c *referencesAccessComparison) compare(t *testing.T, full, without *apites
 			if bytes.Contains(answer, []byte("{UNLABELLED")) {
 				t.Errorf("%s: the answer names a value no seed label names: %s", read.Name, answer)
 			}
+		}
+		if read.Login == apitest.ReferencesAccessSecondReader || (read.Login == apitest.ReferencesAccessThirdReader && read.Backlinks) {
+			fullAnswer = apitest.TakeOwnAnchorDocuments(t, "the seed's server", read, fullAnswer, apitest.OwnAnchorUnreadable)
+			withoutAnswer = apitest.TakeOwnAnchorDocuments(t, "the server without the second reader's rows", read, withoutAnswer, apitest.OwnAnchorLeftOut)
 		}
 		alike := bytes.Equal(fullAnswer, withoutAnswer)
 		switch {

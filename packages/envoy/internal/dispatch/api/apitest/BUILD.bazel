@@ -5,9 +5,12 @@ go_library(
     srcs = [
         "multipart.go",
         "references_access_inventory.go",
+        "references_access_own_anchor.go",
         "references_access_scalars.go",
+        "references_access_seeder.go",
         "references_access_world.go",
         "role_file.go",
+        "unversioned_parent_world.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apitest",
     visibility = ["//packages/envoy:__subpackages__"],
