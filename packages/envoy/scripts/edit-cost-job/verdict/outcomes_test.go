@@ -21,6 +21,7 @@ import (
 //	go test -count=1 -json -run '^TestSampleFailsOther$' ./scripts/edit-cost-job/verdict/testdata/sample/ > scripts/edit-cost-job/verdict/testdata/fail-other.json
 //	go test -count=1 -json -run '^TestSamplePanics$' ./scripts/edit-cost-job/verdict/testdata/sample/ > scripts/edit-cost-job/verdict/testdata/fail-panic.json
 //	go test -count=1 -json -run '^TestSampleSkips$' ./scripts/edit-cost-job/verdict/testdata/sample/ > scripts/edit-cost-job/verdict/testdata/skip.json
+//	EDITCOST_SAMPLE_FAIL_AFTER=1 go test -count=1 -json -run '^TestSamplePasses$' ./scripts/edit-cost-job/verdict/testdata/sample/ > scripts/edit-cost-job/verdict/testdata/pass-package-fails.json
 //	go test -count=1 -json -run '^(TestSamplePasses|TestSampleMissing)$' ./scripts/edit-cost-job/verdict/testdata/sample/ > scripts/edit-cost-job/verdict/testdata/missing.json
 //	go test -count=1 -json -run '^$' -bench '^BenchmarkSample$' -benchmem -benchtime=6x -count=6 ./scripts/edit-cost-job/verdict/testdata/sample/ > scripts/edit-cost-job/verdict/testdata/bench.json
 //
@@ -610,6 +611,41 @@ func TestTheVerdictReadsEachCapturedOutcome(t *testing.T) {
 			if _, err := verdictOf(t, "pkg/gone_test.go:"+test+"\n"); !strings.Contains(err.Error(), "cannot waive required base-side test "+test) {
 				t.Fatalf("a required base-side test was waived: %v", err)
 			}
+		}
+	})
+
+	t.Run("a package that fails after its named tests pass", func(t *testing.T) {
+		t.Parallel()
+		verdictOf := func(t *testing.T, capture string, exit int) error {
+			t.Helper()
+			root := t.TempDir()
+			out, head := filepath.Join(root, "out"), filepath.Join(root, "head")
+			captured, err := os.ReadFile(filepath.Join("testdata", capture))
+			if err != nil {
+				t.Fatalf("read %s: %v", capture, err)
+			}
+			files := map[string]string{
+				filepath.Join(head, "pkg", "x_test.go"): "package pkg\n\nfunc TestSamplePasses(t *testing.T) {}\n",
+				filepath.Join(out, "head-x.json"):       string(captured),
+				filepath.Join(out, "runs.jsonl"):        fmt.Sprintf(`{"mode":"acceptance","tree":"head","name":"x","pkg":"pkg","run":"^TestSamplePasses$","bench":"","trees":"head","json":"head-x.json","exit":%d}`, exit) + "\n",
+			}
+			for path, content := range files {
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return outcomes(io.Discard, "acceptance", out, map[string]string{"head": head})
+		}
+		const packageFailed = `each named test must pass here, and the package ended "fail" with exit 1`
+		if err := verdictOf(t, "pass-package-fails.json", 1); err == nil || !strings.Contains(err.Error(), packageFailed) {
+			t.Fatalf("a package that failed after its named test passed was judged without its own result: %v", err)
+		}
+		// The control: the same named pass in a package that passed raises no such problem.
+		if err := verdictOf(t, "pass.json", 0); err != nil && strings.Contains(err.Error(), "the package ended") {
+			t.Fatalf("a package that passed was refused for its own result: %v", err)
 		}
 	})
 }

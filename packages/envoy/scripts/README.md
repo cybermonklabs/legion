@@ -23,13 +23,6 @@ It preserves raw nilness separately in diagnostic `Decision`, and preserves resu
 Other result types keep their original encodings, and the comparator performs no general nil normalization.
 Frozen inputs, raw outputs and capture-source hashes identify the evidence; a test overlay does not change the recorded production checkout identity.
 
-`verdict equality-compare --composite-index <index.json>` handles the pinned recovery of a missing historical candidate commit from its identical recorded tree.
-The versioned index binds the frozen inputs, reference and historical outputs, affected replay, source reconstruction, capture patch and execution receipts to their exact file hashes.
-The complete case partition is fixed from capture impact before replay: affected cases use their new execution source, and unrelated cases retain their historical source.
-The reader validates superseded records too, rejects wrong-case sources and incomplete partitions, and compares the selected complete outputs through the ordinary comparison path.
-It neither relabels historical records nor accepts arbitrary alternate sources.
-Tree reconstruction and the execution receipts still require independent qualification; matching hashes alone do not establish that a producer ran.
-
 ## e2e-local.sh
 
 Runs the local listener against a throwaway NATS server it builds and runs

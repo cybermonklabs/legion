@@ -507,6 +507,7 @@ func outcomes(w io.Writer, mode, out string, trees map[string]string) error {
 		if len(benched) > 0 && read.Action != "pass" {
 			note("run %s of %s: the benchmark package ended %q, and its rows are no measurement", run.Name, run.Tree, read.Action)
 		}
+		judged, everyPass := 0, true
 		for _, each := range wanted {
 			kind := "existing"
 			if test, known := planned[each]; known {
@@ -528,7 +529,9 @@ func outcomes(w io.Writer, mode, out string, trees map[string]string) error {
 			}
 			if !want.Pass {
 				wantedWord = "the failure on " + want.Row
+				everyPass = false
 			}
+			judged++
 			got := judge(read, each, want)
 			if got == "" {
 				got = "as wanted"
@@ -543,6 +546,11 @@ func outcomes(w io.Writer, mode, out string, trees map[string]string) error {
 					return err
 				}
 			}
+		}
+		// A package can fail after every named test passed, as a TestMain that reports leaked
+		// services or undeclared writes does; where each name must pass, so must the package.
+		if judged > 0 && everyPass && len(benched) == 0 && (read.Action != "pass" || run.Exit != 0) {
+			note("run %s of %s: each named test must pass here, and the package ended %q with exit %d", run.Name, run.Tree, read.Action, run.Exit)
 		}
 	}
 	if err := table.Flush(); err != nil {

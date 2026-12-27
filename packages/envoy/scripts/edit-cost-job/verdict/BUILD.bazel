@@ -4,7 +4,6 @@ go_library(
     name = "verdict_lib",
     srcs = [
         "bench.go",
-        "composite.go",
         "linear.go",
         "main.go",
         "outcomes.go",
@@ -26,14 +25,11 @@ go_test(
     size = "small",
     srcs = [
         "bench_test.go",
-        "composite_test.go",
         "linear_test.go",
         "outcomes_test.go",
         "replay_test.go",
         "verdict_test.go",
     ],
-    data = glob(["testdata/**"]) + [
-        "//packages/envoy/internal/dispatch/pmdoc:edit_cost_equality_test.go",  # keep
-    ],
+    data = glob(["testdata/**"]),
     embed = [":verdict_lib"],
 )

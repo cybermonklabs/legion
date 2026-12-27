@@ -14,7 +14,7 @@ Edit lines answered a server error or 499 leave the edit's outcome unknown: the 
 The verdict uses the share of agent edits whose possible document states contain verbatim text that does not read back at its place.
 It reports a low share counting definite cases and a high share adding uncertain cases.
 It also reports the share classified from each document's current stored tree, low and high; the high share counts an edit whose document's current tree is unknown as flagged.
-Exit 0 means the high share and the high current-tree share are at most 10%; exit 1 means either is above 10%; exit 3 means a write line exceeded the keyed-write duration bound, which makes the result inconclusive; exit 2 means the command could not run.
+Exit 0 means the high share and the high current-tree share are at most 10%; exit 1 means either is above 10%; exit 3 means the result is inconclusive, because the window holds no agent edit or a write line exceeded the keyed-write duration bound; exit 2 means the command could not run.
 Folded footnote labels have a separate bracket and warning, not part of this verdict.
 
 `--print-filter`, with the same window flags, prints the `gcloud logging read` filter without reading stdin or opening a database.

@@ -6,7 +6,6 @@
 //	verdict bench-rows
 //	verdict replay-compare <base.jsonl> <head.jsonl>
 //	verdict equality-compare --base-source <R> --head-source <candidate> <inputs.jsonl> <base.jsonl> <head.jsonl>
-//	verdict equality-compare --composite-index <index.json>
 //	verdict linear --head <head.txt> [--base <base.txt>]
 //
 // outcomes reads each tree's `go test -json` files and holds every test its table (table.go)
@@ -51,7 +50,6 @@ const usage = `usage:
   verdict bench-rows
   verdict replay-compare <base.jsonl> <head.jsonl>
   verdict equality-compare --base-source <R> --head-source <candidate> <inputs.jsonl> <base.jsonl> <head.jsonl>
-  verdict equality-compare --composite-index <index.json>
   verdict linear --head <head.txt> [--base <base.txt>]
 `
 

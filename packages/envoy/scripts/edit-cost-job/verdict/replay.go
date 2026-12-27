@@ -280,8 +280,6 @@ func replayCompareMain(args []string) error {
 	return replayCompare(os.Stdout, set.Arg(0), set.Arg(1))
 }
 
-const equalityBase = "b5f4a634ccaede719a78d22a1730c0ac410bf60a"
-
 var equalityCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 type equalityInput struct {
@@ -514,8 +512,8 @@ func readEqualityOutputUsing(path, source, implementation string, inputs map[str
 }
 
 func equalityCompare(w io.Writer, inputPath, basePath, headPath, baseSource, headSource string) error {
-	if baseSource != equalityBase || !equalityCommit.MatchString(headSource) || headSource == baseSource {
-		return fmt.Errorf("equality requires fixed R %s and a distinct 40-character candidate source, got %q and %q", equalityBase, baseSource, headSource)
+	if !equalityCommit.MatchString(baseSource) || !equalityCommit.MatchString(headSource) || headSource == baseSource {
+		return fmt.Errorf("equality requires a 40-character reference source and a distinct 40-character candidate source, got %q and %q", baseSource, headSource)
 	}
 	inputs, err := readEqualityInputs(inputPath)
 	if err != nil {
@@ -568,26 +566,13 @@ func equalityCompareOutputs(inputs map[string]equalityInput, base, head map[stri
 }
 
 func equalityCompareMain(args []string) error {
-	var baseSource, headSource, compositeIndex string
+	var baseSource, headSource string
 	set, err := flagsOf("equality-compare", args, func(set *flag.FlagSet) {
-		set.StringVar(&baseSource, "base-source", "", "fixed reference source")
+		set.StringVar(&baseSource, "base-source", "", "reference source")
 		set.StringVar(&headSource, "head-source", "", "candidate source")
-		set.StringVar(&compositeIndex, "composite-index", "", "bounded actual-source recovery provenance index")
 	})
 	if err != nil {
 		return err
-	}
-	composite := false
-	set.Visit(func(option *flag.Flag) {
-		if option.Name == "composite-index" {
-			composite = true
-		}
-	})
-	if composite {
-		if compositeIndex == "" || set.NArg() != 0 || set.NFlag() != 1 {
-			return fmt.Errorf("%w: --composite-index takes no positional arguments or source flags", errUsage)
-		}
-		return equalityCompositeCompare(os.Stdout, compositeIndex)
 	}
 	if set.NArg() != 3 {
 		return fmt.Errorf("%w: equality-compare takes frozen inputs, R output and candidate output", errUsage)

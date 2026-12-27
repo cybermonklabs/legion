@@ -64,9 +64,10 @@ spec:
       initContainers:
         - name: postgres
           restartPolicy: Always
-          # CI's Postgres: pgvector with pg_textsearch preloaded, the pgvector-textsearch row of
-          # .github/ci-images.yaml. Dispatch's migrations create the pg_textsearch extension, so the
-          # plain pgvector image cannot migrate a test database.
+          # CI's Postgres: pgvector with pg_textsearch preloaded, the image that
+          # //bazel/images:ci_pgvector_textsearch pins (bazel/images/images.MODULE.bazel). Dispatch's
+          # migrations create the pg_textsearch extension, so the plain pgvector image cannot migrate
+          # a test database.
           image: ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
           # CI's command line, setting for setting: the line
           # `.github/scripts/postgres-service-settings.sh --command` prints, which every Postgres

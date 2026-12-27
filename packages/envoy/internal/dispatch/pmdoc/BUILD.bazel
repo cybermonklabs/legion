@@ -1039,9 +1039,3 @@ exports_files(
     ["differential_test.go"],
     visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],
 )
-
-# keep
-exports_files(
-    ["edit_cost_equality_test.go"],
-    visibility = ["//packages/envoy/scripts/edit-cost-job/verdict:__pkg__"],
-)

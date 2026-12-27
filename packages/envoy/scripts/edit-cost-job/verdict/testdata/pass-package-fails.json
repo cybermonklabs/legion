@@ -1,0 +1,12 @@
+{"Time":"2026-12-27T17:49:36.924431636Z","Action":"start","Package":"github.com/sjawhar/envoy/scripts/edit-cost-job/verdict/testdata/sample"}
+{"Time":"2026-12-27T17:49:36.930331616Z","Action":"run","Package":"github.com/sjawhar/envoy/scripts/edit-cost-job/verdict/testdata/sample","Test":"TestSamplePasses"}
+{"Time":"2026-12-27T17:49:36.930388156Z","Action":"output","Package":"github.com/sjawhar/envoy/scripts/edit-cost-job/verdict/testdata/sample","Test":"TestSamplePasses","Output":"=== RUN   TestSamplePasses\n","OutputType":"frame"}
+{"Time":"2026-12-27T17:49:36.930425656Z","Action":"output","Package":"github.com/sjawhar/envoy/scripts/edit-cost-job/verdict/testdata/sample","Test":"TestSamplePasses","Output":"=== PAUSE TestSamplePasses\n","OutputType":"frame"}
+{"Time":"2026-12-27T17:49:36.930438146Z","Action":"pause","Package":"github.com/sjawhar/envoy/scripts/edit-cost-job/verdict/testdata/sample","Test":"TestSamplePasses"}
+{"Time":"2026-12-27T17:49:36.930447656Z","Action":"cont","Package":"github.com/sjawhar/envoy/scripts/edit-cost-job/verdict/testdata/sample","Test":"TestSamplePasses"}
+{"Time":"2026-12-27T17:49:36.930455256Z","Action":"output","Package":"github.com/sjawhar/envoy/scripts/edit-cost-job/verdict/testdata/sample","Test":"TestSamplePasses","Output":"=== CONT  TestSamplePasses\n","OutputType":"frame"}
+{"Time":"2026-12-27T17:49:36.930465496Z","Action":"output","Package":"github.com/sjawhar/envoy/scripts/edit-cost-job/verdict/testdata/sample","Test":"TestSamplePasses","Output":"--- PASS: TestSamplePasses (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-27T17:49:36.930473846Z","Action":"pass","Package":"github.com/sjawhar/envoy/scripts/edit-cost-job/verdict/testdata/sample","Test":"TestSamplePasses","Elapsed":0}
+{"Time":"2026-12-27T17:49:36.930486086Z","Action":"output","Package":"github.com/sjawhar/envoy/scripts/edit-cost-job/verdict/testdata/sample","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-27T17:49:36.930948416Z","Action":"output","Package":"github.com/sjawhar/envoy/scripts/edit-cost-job/verdict/testdata/sample","Output":"FAIL\tgithub.com/sjawhar/envoy/scripts/edit-cost-job/verdict/testdata/sample\t0.006s\n","OutputType":"frame"}
+{"Time":"2026-12-27T17:49:36.930983916Z","Action":"fail","Package":"github.com/sjawhar/envoy/scripts/edit-cost-job/verdict/testdata/sample","Elapsed":0.007}

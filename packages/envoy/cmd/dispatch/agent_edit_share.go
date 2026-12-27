@@ -129,9 +129,9 @@ const agentEditSettlementDuration = "no log of the server records a settlement's
 //
 // Exit 0 means the narrowed high share and the high share by the documents' current stored trees
 // are both at most 10%, and exit 1 that either is above it; a request whose document's current
-// tree is unknown counts as flagged in that second share. Exit 3 means a write line exceeded the
-// server's keyed-write duration bound, which makes the day inconclusive. Exit 2 means the command
-// could not run.
+// tree is unknown counts as flagged in that second share. Exit 3 means the day is inconclusive: the
+// window holds no agent edit, or a write line exceeded the server's keyed-write duration bound.
+// Exit 2 means the command could not run.
 func agentEditShare(ctx context.Context, args []string, databaseURL string, in io.Reader, out io.Writer) int {
 	flags := flag.NewFlagSet(agentEditShareLabel, flag.ContinueOnError)
 	flags.SetOutput(out)
@@ -1331,7 +1331,7 @@ func (m *agentEditMeasurement) writeReport(out *strings.Builder) int {
 
 	verdict, code := "pass", 0
 	switch {
-	case m.pastTheBound:
+	case agentEdits == 0 || m.pastTheBound:
 		verdict, code = "inconclusive", 3
 	case narrowed.high > agentEditShareBound || narrowed.currentHigh > agentEditShareBound:
 		verdict, code = "fail", 1

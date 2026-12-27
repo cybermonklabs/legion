@@ -1,7 +1,8 @@
 // Package sample is the verdict's own fixture: one test that passes, one that fails through the
 // EDITCOST-EXPECTED marker a test of new behaviour prints before the assertion the base fails,
-// one that fails without it, one that skips, one that panics, and a benchmark that reports B/op,
-// allocs/op and a custom metric. The verdict's fixtures under scripts/edit-cost-job/verdict/testdata/
+// one that fails without it, one that skips, one that panics, a benchmark that reports B/op,
+// allocs/op and a custom metric, and a TestMain that can fail the package after its tests pass.
+// The verdict's fixtures under scripts/edit-cost-job/verdict/testdata/
 // are captured from runs of this package, each with the command written beside it in the
 // verdict's test.
 //
@@ -10,9 +11,20 @@
 package sample
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
+
+// TestMain fails the package after its tests when EDITCOST_SAMPLE_FAIL_AFTER is 1, as a package
+// whose TestMain reports a leaked service or an undeclared write fails after its named tests pass.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if code == 0 && os.Getenv("EDITCOST_SAMPLE_FAIL_AFTER") == "1" {
+		code = 1
+	}
+	os.Exit(code)
+}
 
 // expected prints the marker the Job's tests of new behaviour print before the row the base
 // fails on, so the verdict can tell an expected base failure from any other one.
