@@ -17,7 +17,8 @@ const marker = (name: string) => `HOST-RECORDS-${name}-${randomUUID()}`;
 const identityHas = (record: Json, delivery: Json) => {
   const envelope = JSON.parse(delivery.data);
   const identity = record.payload?.identity;
-  return identity && (identity.eventId === envelope.event_id || identity.person?.id && delivery.data.includes(identity.person.id));
+  // Another source can carry a person's message id, for example in a copy of its keys.
+  return identity?.source === envelope.source && (identity.eventId === envelope.event_id || identity.person?.id && delivery.data.includes(identity.person.id));
 };
 const completions = (raw: string, delivery: Json) => jsonl(raw).filter((row) => row.kind === "completion" && identityHas(row, delivery));
 
@@ -223,7 +224,8 @@ export class Scenarios {
     let target = host;
     if (name === "marked-card-fork") {
       assert.equal(host.placement, "local", "The marked-card fork needs an actual local Claude fork; pod disk replacement uses record-deleted");
-      target = this.host(join(host.dir, "fork"), false, undefined, undefined, host.root);
+      // A person forks a session at a terminal. The bridge of a Legion pane takes no second session id.
+      target = this.host(join(host.dir, "fork"), true, undefined, undefined, host.root);
       target.forkFrom = host.id;
       await target.start();
     } else await host.start(true);

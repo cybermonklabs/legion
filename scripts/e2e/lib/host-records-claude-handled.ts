@@ -4,7 +4,7 @@ import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { backUpStream, restoreStream } from "./host-records-codex-nats";
 import type { Host } from "./host-records-host";
-import { jsonl, matching, record, text, until, type Json } from "./host-records-runtime";
+import { jsonl, matching, record, rowText, text, until, type Json } from "./host-records-runtime";
 import type { Scenarios } from "./host-records-scenarios";
 
 type Handled = { words: string; delivery: Json; completion: Json };
@@ -85,7 +85,11 @@ export async function messageKinds(scenarios: Scenarios, host: Host): Promise<vo
  */
 export async function sideQuestion(scenarios: Scenarios, host: Host): Promise<void> {
   const { model, relay } = scenarios;
-  const asked = (words: string): number => model.requests.filter(({ input }) => text((input.messages as Json[]).findLast((message) => message.role === "user")?.content).includes(words)).length;
+  // A start adds the last messages of 72 hours to its own prompt, so only the prompt's own words, its last part, count.
+  const asked = (words: string): number => model.requests.filter(({ input }) => {
+    const content = (input.messages as Json[]).findLast((message) => message.role === "user")?.content;
+    return text(Array.isArray(content) ? content.slice(-1) : content).includes(words);
+  }).length;
   const answers = async (id: string): Promise<number> => ((await relay.messageThread(id)).replies ?? []).filter((reply: Json) => reply.in_reply_to === id).length;
   // A new process offers side questions only once its mod is connected.
   const offered = async (): Promise<true> => until<true>("the session to offer side questions", async () => {
@@ -223,7 +227,10 @@ export async function manyRecords(scenarios: Scenarios, host: Host): Promise<voi
   control(host, "oldest-record-dropped", { rows: 2 });
 }
 
-/** A person's Retry is a repeat 71 hours after the message showed, and is a turn of its own after 73. */
+/**
+ * A person's Retry is a repeat 71 hours after the message showed, and shows after 73. Dispatch accepts one attempt of
+ * a message as the person's own turn, so the later one shows as a card.
+ */
 export async function laterAttempts(scenarios: Scenarios, host: Host): Promise<void> {
   const { relay } = scenarios;
   const sent: { hours: number; expected: number; id: string; words: string; delivery: Json }[] = [];
@@ -253,11 +260,13 @@ export async function laterAttempts(scenarios: Scenarios, host: Host): Promise<v
   for (const { hours, expected, id, words, delivery } of sent) {
     const { attempt } = await relay.retryPerson(id);
     await handed(scenarios, host, relay.laterAttempt(delivery.data, attempt), words, expected);
-    const uuids: string[] = (await scenarios.shown(host, words, expected)).map((row) => row.type === "attachment" ? row.attachment.source_uuid : row.uuid);
+    const shown = await scenarios.shown(host, words, expected);
+    const own = shown.filter((row) => !rowText(row).startsWith("envoy:\n"));
+    assert.equal(own.length, 1, "The person's own turn did not show once");
+    const uuids: string[] = own.map((row) => row.type === "attachment" ? row.attachment.source_uuid : row.uuid);
     const attributed: string[] = jsonl(await host.stored("records")).filter((row) => row.kind === "person-row" && row.payload.identity.person.id === id).map((row) => row.payload.attribution?.uuid ?? row.payload.row?.person?.uuid);
-    assert.equal(new Set(uuids).size, expected, "Two attempts share one input UUID");
     assert.deepEqual([...new Set(attributed)].sort(), [...uuids].sort(), "A person's row does not carry the UUID that its own attempt saved");
-    record(join(host.dir, "later-attempts.jsonl"), { hours, messageId: id, attempt, uuids });
+    record(join(host.dir, "later-attempts.jsonl"), { hours, messageId: id, attempt, uuids, cards: shown.length - own.length });
   }
   await host.capture("later-attempts");
 }
