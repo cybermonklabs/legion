@@ -106,6 +106,10 @@ func TestHelperCall(t *testing.T) {
 	benchtime.Timing(t, value, os.Getenv("HELPER_CALL"))
 }
 
+func TestSetenv(t *testing.T) {
+	t.Setenv("PATH", "bin:"+os.Getenv("PATH"))
+}
+
 func TestNoRead(t *testing.T) {
 	value := plain()
 	if value == "" {

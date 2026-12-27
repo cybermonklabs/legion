@@ -37,10 +37,11 @@ def _directory(value):
 
 
 def _tracked():
+    """The tracked files of the tree, and what this command could not read of them."""
     try:
-        return bun_timeouts.tracked_files()
-    except (OSError, subprocess.SubprocessError):
-        return set()
+        return bun_timeouts.tracked_files(), []
+    except (OSError, subprocess.SubprocessError) as error:
+        return set(), [f"the tracked files could not be listed: {error}"]
 
 
 def _unreadable(path):
@@ -58,13 +59,14 @@ def _unreadable(path):
 
 def run_plan(args):
     graph = RuleGraph.load(saved=args.rules)
-    executables, unread = None, []
+    files, unread = _tracked()
+    executables = None
     if args.executables:
         try:
             executables = plan.read_executables(args.executables)
         except (ValueError, OSError) as error:
             unread.append(f"the executables of the configured graph could not be read: {error}")
-    document = plan.plan(graph, _tracked(), targets=tuple(args.target or ()),
+    document = plan.plan(graph, files, targets=tuple(args.target or ()),
                          architecture=args.arch, root=pathlib.Path(args.root),
                          executables=executables, unread=unread)
     write_json(args.out, document)
@@ -93,7 +95,7 @@ def run_build(args):
         except (build.HandList, OSError) as error:
             unread.append(f"the hand-written list could not be read: {error}")
     document = build.build(
-        plan_doc, root=pathlib.Path(args.root), census=census, cases=cases, bun_rows=bun_rows,
+        plan_doc, census=census, cases=cases, bun_rows=bun_rows,
         lists_dir=_directory(args.lists), shard_lists_dir=_directory(args.shard_lists),
         run_lists_dir=_directory(args.run_lists), testlogs_dir=_directory(args.testlogs),
         skips=skips, skips_path=args.skips or "packages/envoy/scripts/database-skips.sh",
@@ -150,7 +152,6 @@ def parser():
 
     made = sub.add_parser("build", help="the plan, the static census and the evidence to the inventory")
     made.add_argument("--plan", required=True)
-    made.add_argument("--root", required=True)
     made.add_argument("--census", required=True)
     made.add_argument("--cases", required=True)
     made.add_argument("--bun-rows")
