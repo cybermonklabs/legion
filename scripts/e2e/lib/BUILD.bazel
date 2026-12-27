@@ -7,9 +7,9 @@ load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")  # keep
 filegroup(
     name = "target_go",
     srcs = [
-        "target-go-main.go.txt",
         "target-go.go.txt",
         "target-go.sh",
+        "target-go-main.go.txt",
     ],
     visibility = [
         "//packages/envoy/loadtest:__pkg__",
