@@ -62,6 +62,8 @@ func soleReviewerMergeDecision(t *testing.T, reviewerKey string) {
 		a.Line[0].Claim, b.Line[0].Claim, a.Line[0].Claim == b.Line[0].Claim)
 
 	s.Tasks[1].PullState, s.Tasks[1].PullHead = workflow.PullRequestOpen, head
+	s.Tasks[1].ReadComparedKnown = true
+	s.Tasks[1].PassedHead = head
 	s.PullRequest = workflow.PullRequest{State: workflow.PullRequestOpen, Head: head,
 		MergeState: workflow.MergeStateClean, Mergeability: workflow.MergeabilityMergeable,
 		HeadChecks: "concluded", ReviewRequestsRead: true, StateReadAt: 100}
