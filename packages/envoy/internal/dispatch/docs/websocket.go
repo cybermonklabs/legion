@@ -311,9 +311,11 @@ func loadableHistory(update []byte) error {
 	return nil
 }
 
+var errRoomRebuilding = fmt.Errorf("%w: the document is being rebuilt; retry", ErrServiceUnavailable)
+
 func (s *Service) refuseIfRebuilding(room string) error {
 	if _, rebuilding := s.rebuilding.Load(room); rebuilding {
-		return fmt.Errorf("%w: the document is being rebuilt; retry", ErrServiceUnavailable)
+		return errRoomRebuilding
 	}
 	return nil
 }

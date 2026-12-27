@@ -1854,6 +1854,18 @@ func (s *Service) residentLoadedRooms() []string {
 
 func (s *Service) recheckResidentIssues(ctx context.Context) {
 	rooms := s.residentLoadedRooms()
+	seen := make(map[string]struct{}, len(rooms))
+	for _, room := range rooms {
+		seen[room] = struct{}{}
+	}
+	s.rooms.Range(func(key, _ any) bool {
+		room := key.(string)
+		if _, held := seen[room]; !held {
+			seen[room] = struct{}{}
+			rooms = append(rooms, room)
+		}
+		return true
+	})
 	if len(rooms) == 0 {
 		return
 	}
@@ -1996,12 +2008,12 @@ func (s *Service) closeRefusedAppendRoom(ctx context.Context, room string, insta
 		if recorded {
 			return
 		}
+		recorded = true
 		row := s.readCloseRowFacts(ctx, room)
 		if s.betweenCloseSnapshotReads != nil {
 			s.betweenCloseSnapshotReads(room)
 		}
 		if state := s.lockExistingState(room); state != nil {
-			recorded = true
 			alreadyClosed := state.closed
 			change = recordIssueChangeLocked(state, issueRead{open: false, at: started})
 			if !change.open {
@@ -2020,15 +2032,35 @@ func (s *Service) closeRefusedAppendRoom(ctx context.Context, room string, insta
 		}
 		s.closeRoomForIssue(ctx, room)
 	} else {
-		err := s.srv.closeOwned(room,
-			func() bool {
-				if s.instanceOf(s.srv.GetDoc(room)) != instance {
-					return false
+		closeKnown := func() error {
+			var wait time.Duration
+			for {
+				live := s.srv.GetDoc(room)
+				if live == nil || s.instanceOf(live) != instance {
+					return nil
 				}
-				record()
-				return true
-			},
-			func(err error) error { return err })
+				var closeErr error
+				err := s.srv.Apply(withOwnerVerified(WithoutRecoveryWait(ctx)), room, func(held *crdt.Doc, _ func(func(*crdt.Transaction))) {
+					if held != live || s.instanceOf(held) != instance {
+						return
+					}
+					record()
+					_, closeErr = s.srv.closeInstance(room, held)
+				})
+				if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
+					if !errors.Is(err, errRoomRebuilding) {
+						return err
+					}
+				} else if !errors.Is(closeErr, websocket.ErrRoomInUse) {
+					return closeErr
+				}
+				wait = roomInUseBackoff.Next(wait)
+				if err := clock.Real().Sleep(ctx, wait); err != nil {
+					return err
+				}
+			}
+		}
+		err := closeKnown()
 		if err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {
 			s.log().Warn("dispatch: close a document room whose append was refused", "room", room, "error", err)
 		}

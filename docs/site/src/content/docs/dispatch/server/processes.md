@@ -387,7 +387,7 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
   Each process reads the issue's current state and closes a room only if that changes its recorded issue state or a connection was admitted under the other state.
   Its browsers then reconnect read-only or read-write as the issue now allows.
   A repeated wake leaves a room and its correctly admitted connections open, including a room a settlement loaded after the close with no browser.
-  The listener's reconnect checks the same rule, including connections whose admission predates an issue change another browser has already recorded.
+  The listener's reconnect applies the same rule to every loaded resident room and every room record held in the process, including sockets whose admission has not yet joined a loaded room.
   Admission holds the room's record before reading the issue, and issue reads are ordered by when they started, so a delayed read cannot replace a newer one.
   A socket registered before it joins is cancelled when its admission is revoked, even if the room's close fails.
   A room with no record still closes on a wake.
@@ -396,7 +396,8 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
   The issue-close test admits an edit that the room took before then, even when its append reaches the database after the close.
   Once stored, the document's next settlement saves it, whether or not the issue is closed.
   An append the issue refuses always closes the room instance that took it, even if the issue reopened before the close ran.
-  It does not close a replacement room, and its earlier read cannot replace the newer issue state a waiting admission read.
+  For a known room instance, it pins that document before recording the refusal and closes only that instance, so an idle unload cannot swap in a replacement room before the close.
+  Its earlier issue read cannot replace a newer read recorded by a waiting admission.
   A close through `PATCH` stamps `closed_at` again after it has written the blocks of the asks it withdraws, just before its events and its commit, so the 2 seconds count from about the commit.
   The issue-close test admits an edit typed while the close's transaction runs, however long the close takes to withdraw the issue's open asks.
   The `issue.closed` event takes `closed_at` from the row, so it carries the stored stamp, and so do the response and every later read.
