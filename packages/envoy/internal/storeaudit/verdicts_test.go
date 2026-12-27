@@ -366,6 +366,51 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			t.Fatalf("the storeaudit run's judgment is %q, which names no account problem", judged.errors)
 		}
 	})
+	t.Run("a storeaudit run fails on each site it reached whose row lists no reach of its process under the run's settings", func(t *testing.T) {
+		list := register(t)
+		run := productionRun(processNamed(t, list, storesites.Dispatch), firstHub, storeaudit, true).settings
+		without := run.With(storesites.Settings{"DISPATCH_APP_CLIENT_ID": ""})
+		var listed, conditional, foreign storesites.SiteKey
+		for _, site := range list.Sites {
+			switch {
+			case len(site.Reached) == 0:
+			case !slices.ContainsFunc(site.Reached, func(r storesites.Reach) bool { return r.Process == storesites.Dispatch }):
+				foreign = site.SiteKey
+			case len(reachesOf(site, storesites.Dispatch, run)) == 0:
+			case len(reachesOf(site, storesites.Dispatch, without)) == 0:
+				conditional = site.SiteKey
+			default:
+				listed = site.SiteKey
+			}
+		}
+		none := storesites.SiteKey{}
+		if listed == none || conditional == none || foreign == none {
+			t.Fatalf("the register holds no site of each form: listed %q, under a setting %q, of other processes alone %q", listed, conditional, foreign)
+		}
+		for _, row := range []struct {
+			name     string
+			settings storesites.Settings
+			want     []storesites.SiteKey
+		}{
+			{"the settings each listed reach needs", run, []storesites.SiteKey{foreign}},
+			{"no App client id", without, []storesites.SiteKey{conditional, foreign}},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				judged := &errorsOf{TB: t}
+				judgeRun(judged, &result{Report: audit.Report{Process: storesites.Dispatch, Build: storeaudit, Hub: firstHub, Account: "RUN01", Settings: row.settings}, reached: map[storesites.SiteKey]bool{listed: true, conditional: true, foreign: true}})
+				if len(judged.errors) != len(row.want) {
+					t.Fatalf("the judgment is %q, want one failure for each of %q", judged.errors, row.want)
+				}
+				for _, site := range row.want {
+					if !slices.ContainsFunc(judged.errors, func(e string) bool {
+						return strings.HasPrefix(e, storesites.Dispatch+" ") && strings.Contains(e, site.String())
+					}) {
+						t.Errorf("the judgment is %q, which names no reach of %s by %s", judged.errors, site, storesites.Dispatch)
+					}
+				}
+			})
+		}
+	})
 	t.Run("a run of the added-settings pair that requests no store fails the pair", func(t *testing.T) {
 		none, some := &result{}, &result{requested: map[storeVerb]bool{{store: "KV_envoy_sessions"}: true}}
 		if problems := addedSettingsProblems("webhook-listener", none, none); len(problems) != 2 {
