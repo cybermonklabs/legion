@@ -236,6 +236,9 @@ func TestPodUpdateADecisionComesWithinTwoMinutesOfTheCacheClearing(t *testing.T)
 		t.Cleanup(sync.OnceFunc(func() { close(release) }))
 		walked := rig.walkAway()
 		testwait.Eventually(t, "the probe's read to begin", func() bool { return rig.workspaceReads() == 1 })
+		if err := rig.sup.awaitUpdateTold(rig.ctx); err != nil {
+			t.Fatalf("wait for the told marks the replacement would find being written: %v", err)
+		}
 		rig.fireTimer(podUpdateCacheTimer)
 		rig.awaitTimer(podUpdateCacheTimer)
 		rig.rt.HoldWorkspaceWork(nil)
@@ -486,6 +489,9 @@ func TestPodUpdateAProbesCacheWatchReadsTheStoreWhileItsReadHoldsAConnection(t *
 	rig.s.runtime = read
 	walked := rig.walkAway()
 	testwait.Receive(t, "the probe's read to hold a connection of the store's pool", read.held)
+	if err := rig.sup.awaitUpdateTold(rig.ctx); err != nil {
+		t.Fatalf("wait for the told marks the replacement would find being written: %v", err)
+	}
 	gate.setReady(roundTestRepository, true)
 	rig.fireTimer(podUpdateCacheTimer)
 	testwait.Receive(t, "the walk the probe asked for", walked)
