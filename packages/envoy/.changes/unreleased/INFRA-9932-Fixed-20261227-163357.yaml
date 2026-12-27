@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The event store's one-record tests make and end the acknowledgement hold, and read each table's
+  insert times, once for each case and no longer once for each publish. Their second sends share one
+  wait for the reader. On a slow machine the tests need much less of their time limit.
+time: 2026-12-27T16:33:57Z
+custom:
+  Issue: INFRA-9932
