@@ -14,52 +14,18 @@ import (
 	"time"
 )
 
-// loadgen server-latency reads the server's own time per route from Dispatch's request lines in a
-// step's dispatch.log: the one line each served request writes, msg="dispatch: request"
-// (internal/dispatch/accesslog, recorder.write), in slog's text form, as cmd/dispatch installs it.
-//
-//	loadgen server-latency --log <dispatch.log> --from <RFC 3339> [--to <RFC 3339>] [--routes <file>]
-//	  [--scheduled <summary.json>]
-//
-// It reduces the request lines whose time is in [--from, --to] (--to defaults to the log's end) by
-// method and route pattern to their count, p50, p95 and p99 by nearest rank of elapsed_ms, the max,
-// the count of 1 s or more, the 5xx and 503 counts and the mean of db_ms, and judges each route: p95
-// at most 300 ms, p99 at most 1,000 ms and 1,000 × 5xx at most the count. --routes names the routes
-// the run must cover, one `<METHOD> <route pattern>` a line, as the request line names them; a listed
-// route with no line fails the run, and a route it does not list is reported and not judged. A
-// request line that does not parse is counted and named, and fails the run. A line that is no
-// request line is skipped. It exits non-zero when the run fails.
-//
-// --scheduled reads the step's summary.json (routeSummary, keyed by the mix line's name
-// `<caller> GET <template>`) and needs --routes. Each mix line is credited to the one listed route
-// whose pattern its template's path (the template before its ?) matches segment by segment, a
-// {...} segment of either matching any one segment; a mix line that matches no listed route, or
-// more than one, fails the run, naming it, and is credited to none. Beside each listed route the
-// report gives the generator's scheduled, dropped, sent and answered counts (summed over its mix
-// lines) and the server's 200s and 304s, and the route fails where nothing was scheduled for it (no
-// mix line is credited to it, or those credited scheduled no arrival), where its 200s, the answers
-// that read its rows, are more than 5% below its scheduled count, where it answered any 304 (the
-// run sends no If-None-Match, so a 304 read no row), or where a sent request has no request line. A
-// step that summary.json sets aside (set_aside: its generator broke its schedule) takes no verdict:
-// each route's verdict is the set-aside reason, and the command exits non-zero.
-
 const (
 	latencyP95LimitMs = 300
 	latencyP99LimitMs = 1000
 	slowRequestMs     = 1000
 )
 
-// requestLineMarker is the request line's msg field, quotes and all, so that a message that starts
-// with the same words (the previous-shared-token warning, "dispatch: request closed by its client")
-// is no request line.
 const requestLineMarker = `msg="dispatch: request"`
 
-// routeKey is a request line's method and route pattern, which the reduction groups by.
 type routeKey struct{ method, route string }
 
 func (k routeKey) String() string { return k.method + " " + k.route }
 
-// requestLine is what the reduction reads of one request line.
 type requestLine struct {
 	at time.Time
 	routeKey
@@ -68,7 +34,6 @@ type requestLine struct {
 	dbMs      int64
 }
 
-// isRequestLine reports whether line carries the request line's msg field whole.
 func isRequestLine(line string) bool {
 	for rest := line; ; {
 		i := strings.Index(rest, requestLineMarker)
@@ -83,8 +48,6 @@ func isRequestLine(line string) bool {
 	}
 }
 
-// eachField calls fn with each key=value field of a line slog's text handler wrote: a value is
-// bare up to the next space, or quoted as strconv.Quote quotes it, and then passed still quoted.
 func eachField(line string, fn func(key, value string, quoted bool) error) error {
 	rest := strings.TrimSpace(line)
 	for rest != "" {
@@ -123,12 +86,8 @@ func clipField(s string) string {
 	return s
 }
 
-// requestLineFields are the fields parseRequestLine reads, each one's bit in its mask its index.
 var requestLineFields = [...]string{"time", "method", "route", "status", "elapsed_ms", "db_ms"}
 
-// parseRequestLine reads a request line's time, method, route, status, elapsed_ms and db_ms. It
-// returns the time it read even when the line fails, so that a broken line outside the window is
-// not counted as one in it; at is zero when the time itself did not parse.
 func parseRequestLine(line string) (requestLine, error) {
 	var r requestLine
 	var have uint8
@@ -186,8 +145,6 @@ func parseRequestLine(line string) (requestLine, error) {
 	return r, nil
 }
 
-// routeLatency is one method and route pattern's request lines in the window; elapsed is sorted
-// once the log is read.
 type routeLatency struct {
 	elapsed []int64
 	dbSum   int64
@@ -215,19 +172,16 @@ func (rl *routeLatency) add(r requestLine) {
 	}
 }
 
-// nearestRank is the p-th percentile of sorted by nearest rank: the value at rank ⌈p/100 × n⌉.
 func nearestRank(sorted []int64, p int) int64 {
 	rank := (p*len(sorted) + 99) / 100
 	return sorted[max(rank, 1)-1]
 }
 
-// malformedLine is a request line in the window that did not parse, by its line number.
 type malformedLine struct {
 	line   int
 	reason string
 }
 
-// latencyLog is what a dispatch.log holds of the window.
 type latencyLog struct {
 	routes    map[routeKey]*routeLatency
 	inWindow  int
@@ -236,8 +190,6 @@ type latencyLog struct {
 	malformed []malformedLine
 }
 
-// readLatencyLog reduces the request lines of r whose time is in [from, to]; a zero to reads to the
-// log's end. Each route's elapsed_ms come back sorted.
 func readLatencyLog(r io.Reader, from, to time.Time) (latencyLog, error) {
 	out := latencyLog{routes: map[routeKey]*routeLatency{}}
 	sc := bufio.NewScanner(r)
@@ -271,8 +223,6 @@ func readLatencyLog(r io.Reader, from, to time.Time) (latencyLog, error) {
 	return out, sc.Err()
 }
 
-// readLatencyRoutes reads a --routes file: one `<METHOD> <route pattern>` a line, blank lines and
-// lines that start with # skipped.
 func readLatencyRoutes(path string) ([]routeKey, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -300,15 +250,10 @@ func readLatencyRoutes(path string) ([]routeKey, error) {
 	return routes, nil
 }
 
-// scheduledCounts is what the generator's mix lines credited to one listed route hold
-// (routeSummary): how many mix lines they are, the arrivals they scheduled in the window, those the
-// in-flight cap dropped, those they sent and those that got an HTTP status.
 type scheduledCounts struct {
 	lines, scheduled, dropped, sent, answered int
 }
 
-// unscheduled is the reason a listed route fails when nothing was scheduled for it: a route the
-// step did not schedule is no route it measured, whatever request lines the log holds of it.
 func (c *scheduledCounts) unscheduled() string {
 	if c.lines == 0 {
 		return "nothing was scheduled for it (no mix line is credited to it)"
@@ -316,7 +261,6 @@ func (c *scheduledCounts) unscheduled() string {
 	return fmt.Sprintf("nothing was scheduled for it (the %s credited to it scheduled no arrival)", plural(c.lines, "mix line"))
 }
 
-// latencySummary is what --scheduled reads of a step's summary.json.
 type latencySummary struct {
 	Requests struct {
 		Routes map[string]routeSummary `json:"routes"`
@@ -324,8 +268,6 @@ type latencySummary struct {
 	SetAside *setAsideSummary `json:"set_aside"`
 }
 
-// mixLineRoute is the method and the template's path of a mix line's name, `<caller> <METHOD>
-// <template>` (routes.go), and false for a name that is not one.
 func mixLineRoute(name string) (routeKey, bool) {
 	f := strings.Fields(name)
 	if len(f) != 3 {
@@ -335,8 +277,6 @@ func mixLineRoute(name string) (routeKey, bool) {
 	return routeKey{method: f[1], route: path}, strings.HasPrefix(path, "/")
 }
 
-// patternsMatch reports whether two paths match segment by segment, a {...} segment of either
-// matching any one segment.
 func patternsMatch(a, b string) bool {
 	hole := func(s string) bool { return len(s) >= 2 && s[0] == '{' && s[len(s)-1] == '}' }
 	for {
@@ -352,9 +292,6 @@ func patternsMatch(a, b string) bool {
 	}
 }
 
-// creditMixLines credits each mix line of sum to the one listed route its path matches. It answers
-// the counts by listed route, a line for each credit, and a refusal for each mix line that matches
-// none or several, in the order of the mix lines' names.
 func creditMixLines(sum latencySummary, listed []routeKey) (map[routeKey]*scheduledCounts, []string, []string) {
 	counts := map[routeKey]*scheduledCounts{}
 	for _, key := range listed {
@@ -397,8 +334,6 @@ func creditMixLines(sum latencySummary, listed []routeKey) (map[routeKey]*schedu
 	return counts, credited, refused
 }
 
-// latencyRow is one route's row of the report and its verdict. sched is nil without --scheduled
-// and for a route --routes does not list; aside is the step's set_aside.
 type latencyRow struct {
 	key     routeKey
 	rl      *routeLatency
@@ -467,8 +402,6 @@ func (row *latencyRow) verdict() string {
 	}
 }
 
-// cells are the row's cells between its route and its verdict; withSchedule adds the generator's
-// counts and the server's 200s and 304s.
 func (row *latencyRow) cells(withSchedule bool) []string {
 	n := func(v int) string { return num(float64(v), 0) }
 	var out []string
@@ -497,8 +430,6 @@ func runServerLatency(args []string) error {
 	return serverLatency(args, os.Stdout, os.Stderr)
 }
 
-// serverLatency runs the command with args, writes its report to stdout and answers an error when
-// the run fails or takes no verdict.
 func serverLatency(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("server-latency", flag.ContinueOnError)
 	fs.SetOutput(stderr)

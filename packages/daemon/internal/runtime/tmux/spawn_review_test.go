@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,14 +9,11 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 )
 
-// A reviewer's pane works in the reviewer's own clone of the issue (workspace.ReviewLocation),
-// which the daemon made before the launch, and never in the issue's workspace, which the
-// implementer and the tester write; a launch whose review clone is missing is refused rather
-// than started in the shared one. Every other role's pane works in the issue's workspace.
-func TestAReviewerPaneWorksInItsOwnClone(t *testing.T) {
+func TestAReviewerPaneUsesTheIssueWorkspace(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	r := &Runtime{stateDir: stateDir}
 	spec := testSpec()
@@ -24,26 +22,88 @@ func TestAReviewerPaneWorksInItsOwnClone(t *testing.T) {
 	if err := os.MkdirAll(shared, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	review, err := workspace.ReviewLocation(stateDir, spec.Repository, spec.Issue)
+	spec.Role = claim.RoleReviewer
+	dir, err := r.workspaceDir(spec)
+	if err != nil || dir != shared {
+		t.Fatalf("issue workspace = %q, %v; want %s", dir, err, shared)
+	}
+	if err := os.Remove(shared); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.workspaceDir(spec); err == nil || !strings.Contains(err.Error(), shared) {
+		t.Fatalf("missing issue workspace: %v", err)
+	}
+}
+
+func TestAPlansReviewPanesUseTheIssueWorkspace(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	r := &Runtime{stateDir: stateDir}
+	spec := testSpec()
+	spec.Repository = ghrepo.MustParse("acme/widgets")
+	shared, err := WorkspaceDir(stateDir, spec.Repository, spec.Issue)
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	spec.Role = claim.RoleReviewer
-	if dir, err := r.workspaceDir(spec); err == nil || !strings.Contains(err.Error(), review) || !strings.Contains(err.Error(), "never provisioned") {
-		t.Fatalf("a reviewer's workspaceDir before its clone was made = %q, %v; want a refusal naming %s", dir, err, review)
-	}
-	if err := os.MkdirAll(review, 0o700); err != nil {
+	if err := os.MkdirAll(shared, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if dir, err := r.workspaceDir(spec); err != nil || dir != review {
-		t.Fatalf("a reviewer's workspaceDir = %q, %v; want its own clone %s", dir, err, review)
-	}
-
-	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
+	for _, role := range []claim.Role{claim.RoleReviewer, "security-reviewer", "critic", claim.RoleTester, claim.RoleImplementer} {
 		spec.Role = role
 		if dir, err := r.workspaceDir(spec); err != nil || dir != shared {
 			t.Errorf("the %s's workspaceDir = %q, %v; want the issue's workspace %s", role, dir, err, shared)
 		}
+	}
+}
+
+func TestAReviewerPanesPathIsPaneEnvsBehindTheLauncherDirectory(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	launcher := workerbin.LauncherDir(stateDir)
+	operator := strings.Join([]string{launcher, "/opt/toolchain/bin", "/usr/bin"}, string(filepath.ListSeparator))
+	f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
+		o.StateDir, o.PaneEnv = stateDir, map[string]string{"PATH": operator}
+	})
+	spec := f.spec(t, claim.RoleReviewer)
+
+	if _, err := f.Spawn(context.Background(), spec); err != nil {
+		t.Fatalf("Spawn a reviewer: %v", err)
+	}
+
+	want := operator
+	command := f.paneCommand(t)
+	for _, part := range []string{"export PATH=" + want + " && ", " --path " + want + " "} {
+		if !strings.Contains(command, part) {
+			t.Errorf("the reviewer pane's command = %q, want %q in it", command, part)
+		}
+	}
+	if err := CheckLauncherFirst(want, stateDir); err != nil {
+		t.Errorf("the reviewer pane's PATH %s: %v", want, err)
+	}
+}
+
+func TestAReviewerPanesPathTakesNothingOfTheProcessPath(t *testing.T) {
+	stateDir := t.TempDir()
+	launcher := workerbin.LauncherDir(stateDir)
+	t.Setenv("PATH", strings.Join([]string{"/process/only/bin", "/usr/bin"}, string(filepath.ListSeparator)))
+	panePath := strings.Join([]string{launcher, "/pane/only/bin", "/bin"}, string(filepath.ListSeparator))
+	f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
+		o.StateDir, o.Environ = stateDir, []string{"PATH=" + panePath}
+	})
+	spec := f.spec(t, claim.RoleReviewer)
+
+	if _, err := f.Spawn(context.Background(), spec); err != nil {
+		t.Fatalf("Spawn a reviewer: %v", err)
+	}
+
+	want := panePath
+	command := f.paneCommand(t)
+	for _, part := range []string{"export PATH=" + want + " && ", " --path " + want + " "} {
+		if !strings.Contains(command, part) {
+			t.Errorf("the reviewer pane's command = %q, want %q in it", command, part)
+		}
+	}
+	if strings.Contains(command, "/process/only/bin") {
+		t.Errorf("the reviewer pane's command = %q, which names a directory of the process's own PATH", command)
 	}
 }

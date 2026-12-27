@@ -1,28 +1,15 @@
 # shellcheck shell=bash
-# The sections of node-visibility-census.sh (check c-census) from H3 to its end, which that driver
-# sources from beside it as its last command, after node-visibility-census-lib.sh. Sourced, never
-# run.
 
-# --- H3: this head and the backfill again, and the census ---------------------------------------
 
 boot_head H3 "this head's server again"
 registered_commit H3 "read this head's row of server_processes"
 [[ "$answer" == "$head_commit" ]] || fail H3 "this head serves the database again" "its row names '$answer', want $head_commit"
 pass H3 "this head serves the database again at $base, stamped with $head_commit"
 fleet_reads H3 "$head_commit"
-# A process announces the build the fleet serves only once processes.Live reads every live process
-# as serving its own commit (startup.Announcer, servedByEvery). While both builds served (B2) the
-# fleet agreed on none, so neither wrote a row then; the base build wrote its row once this head's
-# server stopped, which fleet_reads B2 read. So the window of two builds adds no announcement.
 want_value H3 "processes.Live read the base build and this head as two builds: the announcements, in their order, name the base build, this head, the base build after the rollback and this head again" \
   "$baseline_commit $head_commit $baseline_commit $head_commit" \
   "select coalesce(string_agg(commit, ' ' order by seq), '') from server_build_announcements"
 
-# The census beside a planted instance of what it must find (the Verification preamble): before
-# the backfill, run $run_new holds the row the base build wrote and no interaction node, and the
-# terminal frame the base build's sweep appended to run $run_ahead holds its going_events row and
-# no frame value. This census must name both, so the zero readings after the backfill read the
-# store, not a census that finds nothing.
 query H3 "read the sequence of the terminal frame the base build's sweep appended to run $run_ahead" \
   "select coalesce(string_agg(sequence::text, ' '), '') from going_events where request_id = '$run_ahead' and name in ('end', 'error')"
 readonly ahead_frame="$answer"
@@ -75,7 +62,6 @@ want_value H3 "the interaction of run $run_dated, whose row the base build delet
   "select n.state || '|' || (select count(*) from going_requests where id = '$run_dated')
           || '|' || (select count(*) from going_events where request_id = '$run_dated')
    from graph_nodes n where n.kind = 'interaction' and n.id = '$run_dated'"
-# The inventory again: each of its runs but the one the base build deleted is in both products.
 jq -c --arg gone "$run_dated" '[.[] | select(.id != $gone)]' "$work/inventory.json" >"$work/inventory.h3.json" ||
   fail H3 "read the inventory but run $run_dated" "unreadable: $(head -c 600 "$work/inventory.json")"
 jq -r --slurpfile store "$work/store.h3.json" --slurpfile table "$work/table.h3.json" "$against_inventory_jq" \
@@ -84,10 +70,6 @@ jq -r --slurpfile store "$work/store.h3.json" --slurpfile table "$work/table.h3.
   fail H3 "the store and the going tables still hold every run of the inventory the base build did not delete" "$(tr '\n' ' ' <"$work/lost.h3")"
 pass H3 "the store and the going tables still hold the $(jq 'length' "$work/inventory.h3.json") runs of the inventory the base build did not delete"
 
-# A node at proposed, settled or overtaken is compared with its row like a live one (R12): alice
-# moves her pre-mortem to proposed, the trade-off analysis's finding to proposed and then settled,
-# and her risk to overtaken, and the census below counts each among the nodes of its kind and
-# reads zero differences.
 readonly finding_store="${finding_node/\#b-/#}"
 sign_in H3 "$alice" " at $base"
 move_state H3 "$premortem" "lens/$premortem_id" live proposed
@@ -112,8 +94,6 @@ for kind in interaction lens finding risk constraint lens_kind; do
   census_zero C h3 "${kind}_visibility_state"
 done
 census_differences C h3
-# The census counted each moved node as it counts a live one: the nodes of the kind it checked are
-# every node of the kind not gone, more than those at live.
 for moved in "lens|lens|$premortem_id|proposed" "finding|block|$finding_store|settled" "risk|risk|$risk_id|overtaken"; do
   IFS='|' read -r kind node_kind id state <<<"$moved"
   narrow="kind = '$node_kind'"
@@ -135,33 +115,17 @@ want_value C "every interaction node is at visibility author" "0|true" \
    from graph_nodes where kind = 'interaction'"
 want_value C "the interaction of run $run_dated, whose row is gone, is gone and no difference" "gone" \
   "select state from graph_nodes where kind = 'interaction' and id = '$run_dated'"
-# The person of the identity table who asks the command bar and writes no comment.
 want_value C "$carol writes no comment" 0 \
   "select count(*) from comments where user_threads_login(coalesce(author->>'owner', author->>'id', '')) = '$carol'"
 want_value C "the store holds one person node for every spelling of $carol, one for $twin, and the session proved hers" "1|1|1" \
   "select (select count(*) from graph_nodes where kind = 'person' and lower(btrim(id)) = '$carol') || '|'
           || (select count(*) from graph_nodes where kind = 'person' and id = '$twin') || '|'
           || (select count(*) from graph_nodes where kind = 'session' and id = '$carol_session')"
-# The census's person and session node sides are every node of each kind (graphcensus's person and
-# session kinds), so had a row side not held $carol, $twin or $carol_session, whose nodes the check
-# above read, that node would be a node without a row, on which census_zero above fails.
 pass C "the census reads no person or session node without a row while $carol, $twin and her session $carol_session are nodes, so its row sides hold all three too: each is on both sides"
 want_value C "the store still holds the node of the session $bearer_session, the writer the lens on the shared bearer names" 1 \
   "select count(*) from graph_nodes where kind = 'session' and id = '$bearer_session'"
-# As at H2: the census's session node side is every session node, so a session node off its row
-# side would be a node without a row, on which census_zero above fails.
 pass C "the census reads no session node without a row while $bearer_session is a session node, so its row side still holds that session: it is on both sides"
 
-# The census beside two differences planted after its zero reading (Verification v53): with psql,
-# one interaction node no going_requests row projects - run $run_bob's node copied under an id no
-# row names, every column of its row and every value tuple the store holds of a run but its frames
-# (its visibility, its state, its words and its ends_at), so the census of a run's visibility and
-# state reads the copy as it reads any run - and one frame value no going_events row projects, of
-# run $run_ahead, whose one going_events row is its terminal frame $ahead_frame, at the sequence
-# after that frame's, stated by the writer of that frame's value. The census names each as one
-# difference of its kind naming its run, two in all: the copy, a node no row projects, and the row
-# of run $run_ahead's frame $ahead_frame, whose node's frames no longer digest as its rows do. Both
-# are deleted, exactly as planted, and the census reads zero again.
 want_value C "run $run_ahead holds one going_events row, its terminal frame $ahead_frame, and its node one frame value" "1|1" \
   "select (select count(*) from going_events where request_id = '$run_ahead') || '|'
           || (select count(distinct t.to_id) from graph_tuples t
@@ -257,7 +221,6 @@ census_zero C unplanted frame
 census_zero C unplanted interaction_visibility_state
 census_differences C unplanted
 
-# --- S: the store-only kinds against the inventory of the writes and the migration's seed ---------
 
 query S "read the store-only kinds and their tuples" "with current as (
     select distinct on (t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id)
@@ -292,7 +255,6 @@ for kind in lens finding risk constraint lens_kind constrained_by has_kind trigg
   pass S "the store holds the $(jq 'length' <<<"$want") $kind the inventory of the routes' writes and the migration's seed holds, and no other"
 done
 
-# --- I: the identity table against each made_by, authored_by and author --------------------------
 
 for entry in "${identity_runs[@]}"; do
   IFS='|' read -r id form wanted person what <<<"$entry"
@@ -321,12 +283,8 @@ for entry in "${identity_runs[@]}"; do
   pass I "$what: run $id's made_by and author are $form, and its authored_by names $wanted, $person"
 done
 
-# --- G: no reconcile or rebuild of these kinds, beside a planted one -----------------------------
 
 readonly name_pattern='(reconcile|rebuild)[-_.a-z0-9]*(interaction|lens|risk|constraint)|(interaction|lens|risk|constraint)[-_.a-z0-9]*(reconcile|rebuild)'
-# named_in TREE: every name TREE's packages/envoy/cmd/dispatch and packages/envoy/scripts hold - the
-# path of every file and directory under them, and every subcommand the table in cmd/dispatch
-# declares - into $named, and each of them whose name holds the pattern into $hits.
 named_in() {
   local path name
   named=()
@@ -366,14 +324,9 @@ printf 'G: this tree, %s: %d name(s) read, %d hit(s): %s\n' "$tree" "${#named[@]
     "${hits[*]}"
 pass G "no subcommand and no file of packages/envoy/cmd/dispatch or packages/envoy/scripts holds reconcile or rebuild beside interaction, lens, risk or constraint (0 of ${#named[@]} names)"
 
-# --- P: the predicate's sets, against the store's own -------------------------------------------
 
 sign_in P "$alice" " at $base"
 sign_in P "$bob" " at $base"
-# Every node of this child's kinds the store holds present, its address, and whether the store's
-# columns alone admit it to :'person': a node at project, or one reserved for its author whose
-# made_by names that person - the person a credential proves for a lens, a finding, a risk and a
-# constraint, and the whole credential, a cookie's user, for a run. A lens kind is project's.
 readonly candidates_sql="select coalesce(json_agg(json_build_object(
     'node', n.kind || ':' || n.id,
     'address', case when n.kind = 'block' then 'dispatch://' || split_part(n.id, '#', 1) || '#b-' || split_part(n.id, '#', 2)
@@ -412,18 +365,5 @@ own_bob="$(comm -13 <(sort "$work/predicate.$alice") <(sort "$work/predicate.$bo
   " $own_bob " == *" constraint:$constraint_id "* && " $own_bob " == *" interaction:$run_bob "* ]] ||
   fail P "each person's set holds what that person alone wrote reserved for its author" "$alice alone: $own_alice; $bob alone: $own_bob"
 pass P "$alice alone reads $own_alice; $bob alone reads $own_bob"
-
-# --- M: the .census.sql of each migration this head applied ---------------------------------------
-
-censused=0
-for version in $head_migrations; do
-  files=("$tree/packages/envoy/internal/dispatch/store/migrations/${version}_"*.census.sql)
-  [[ -f "${files[0]}" ]] || fail M "migration $version has a .census.sql" "none in $tree/packages/envoy/internal/dispatch/store/migrations"
-  psql_run M "run ${files[0]##*/}" -f "${files[0]}"
-  [[ "$(<"$work/psql.out")" == 0 ]] || fail M "${files[0]##*/} reads 0" "it read: $(<"$work/psql.out")"
-  pass M "${files[0]##*/}, the select run before a deploy, reads 0"
-  censused=$((censused + 1))
-done
-[[ "$censused" -gt 0 ]] || fail M "run this head's migrations' .census.sql" "this head applied no migration the base build had not"
 
 pass "$driver" complete

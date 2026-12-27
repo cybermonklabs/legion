@@ -1,5 +1,6 @@
 /** @stack real the upload's target is the server's record; upload and send against the server; the
  *  delivered mention is the assertion */
+import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import {
   agentRow,
   issueListOf,
@@ -8,19 +9,82 @@ import {
   openAgents,
   plannerMention,
   plannerSession,
+  pollAgentListEvery,
   reviewerMention,
+  reviewerSession,
   seedAgents,
+  setSessionRecord,
   shownAgentRows,
 } from "./agents";
 import { createMessage } from "./api";
+import { expectStillOnBody, scrollOffsets } from "./frames";
+import { onBody } from "./keyboard-issue";
+import { frontLiveView } from "./live-views";
 import { refPicker } from "./ref-picker";
-import { holdPosts, pasteFile, refusePosts, WRITE_REFUSED_TEXT } from "./sends";
-import { expect, test } from "./test";
+import { safariPress } from "./safari-press";
+import { holdPosts, navigateInApp, pasteFile, refusePosts, WRITE_REFUSED_TEXT } from "./sends";
+import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
+const ROW_POLL_MS = 500;
+
+const LIVE_VIEW_SEND = "Status of the release notes, please";
+
+interface LateLiveViewSend {
+  readonly admit: () => void;
+  readonly held: () => number;
+  readonly release: () => void;
+}
+
+async function lateLiveViewSend(page: Page): Promise<LateLiveViewSend> {
+  let refusing = true;
+  let refused = 0;
+  let held = 0;
+  const { promise: released, resolve: release } = Promise.withResolvers<void>();
+  await page.route(`**/api/v1/agents/${plannerSession.session_id}/messages`, async (route) => {
+    const request = route.request();
+    if (request.method() !== "POST") return route.fallback();
+    if (request.postDataJSON()?.body !== LIVE_VIEW_SEND) {
+      held += 1;
+      await released;
+      return route.fallback();
+    }
+    if (!refusing) return route.fallback();
+    refused += 1;
+    return route.fulfill({
+      headers: { "Retry-After": "1" },
+      json: { code: "DATABASE_BUSY", error: "the database is too busy to take this request" },
+      status: 503,
+    });
+  });
+  await page.clock.install();
+  await page.goto(`/agents/${plannerSession.session_id}/live`);
+  const view = frontLiveView(page);
+  const field = view.getByTestId("agent-composer").locator("textarea");
+  await field.fill(LIVE_VIEW_SEND);
+  await field.press("Enter");
+  await expect
+    .poll(() => refused, "the live view's send never reached the route")
+    .toBeGreaterThan(0);
+  await page.clock.fastForward(SEND_DEADLINE_MS + 1);
+  await expect(
+    view.getByTestId("agent-send-held").getByRole("button", { exact: true, name: "Stop trying" }),
+    "the live view's send is not late past its deadline"
+  ).toBeVisible();
+  await field.blur();
+  await navigateInApp(page, "/agents");
+  await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
+  return {
+    admit: () => {
+      refusing = false;
+    },
+    held: () => held,
+    release,
+  };
+}
+
 test.describe("agents page", () => {
-  // @pr: The Agents page's keyboard surface: j/k over the rows, Enter into the composer, i into the issue picker, x to select and Shift+P to pin.
-  test("j/k rove the agent rows, Enter opens the composer, i the issue picker, x selects and Shift+P pins @pr", async ({
+  test("j/k rove the agent rows, Enter opens the composer, i the issue picker, x selects and Shift+P pins", async ({
     browser,
   }, testInfo) => {
     await seedAgents();
@@ -42,7 +106,6 @@ test.describe("agents page", () => {
       await expect(planner).toBeFocused();
       await expect(plannerToggle).toHaveAttribute("aria-expanded", "false");
 
-      // Enter expands the collapsed row and hands focus to its composer; letters then type.
       await page.keyboard.press("Enter");
       const composer = planner.getByRole("textbox", { name: "Comment" });
       await expect(plannerToggle).toHaveAttribute("aria-expanded", "true");
@@ -57,7 +120,6 @@ test.describe("agents page", () => {
         path: agentsShot,
       });
 
-      // Escape out of an untouched composer is one level out: back to the row it belongs to.
       await composer.fill("");
       await page.keyboard.press("Escape");
       await expect(planner).toBeFocused();
@@ -67,7 +129,6 @@ test.describe("agents page", () => {
         planner.getByRole("checkbox", { name: "Select Planner for broadcast" })
       ).toBeChecked();
 
-      // i expands a collapsed row too, and opens its issue picker.
       await page.keyboard.press("j");
       await expect(reviewer).toBeFocused();
       const reviewerPicker = reviewer.getByRole("button", { name: "Choose issue" });
@@ -77,14 +138,11 @@ test.describe("agents page", () => {
         "true"
       );
       await expect(reviewerPicker).toHaveAttribute("aria-expanded", "true");
-      // `i` leaves the reader in the Issue list's text box, where the letters narrow the issues
-      // and are not the page's keys - Escape is the way back to the row, closing it behind them.
       await expect(issueSearchIn(reviewer)).toBeFocused();
       await page.keyboard.press("Escape");
       await expect(reviewerPicker).toHaveAttribute("aria-expanded", "false");
       await expect(reviewer).toBeFocused();
 
-      // Shift+P pins the focused agent, and a pin is the viewer's own remembered preference.
       await page.keyboard.press("k");
       await expect(planner).toBeFocused();
       await page.keyboard.press("Shift+P");
@@ -94,7 +152,6 @@ test.describe("agents page", () => {
         shownAgentRows(page).nth(0).getByRole("button", { name: "Unpin Planner" })
       ).toBeVisible();
 
-      // `?` lists the new scope: a scope missing from `SCOPE_ORDER` is dropped silently.
       await page.locator("body").focus();
       await page.keyboard.press("?");
       const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
@@ -103,9 +160,6 @@ test.describe("agents page", () => {
       await expect(
         agentsSection.getByRole("listitem").filter({ hasText: "Pin or unpin the focused agent" })
       ).toBeVisible();
-      // Escape out of a row's composer is real behaviour, so `?` says so: the Inbox, Board and
-      // Architecture all list theirs, and a help screen that omits one is a help screen a reader
-      // cannot trust.
       await expect(
         agentsSection.getByRole("listitem").filter({ hasText: "Back to the agent row" })
       ).toBeVisible();
@@ -114,9 +168,6 @@ test.describe("agents page", () => {
     }
   });
 
-  // `i` has to leave the reader inside what it opened: the Issue list's text box is where the
-  // arrows choose an issue and where Escape is the list's own way out. Left on the row, the key
-  // would open something no keystroke could then use or close.
   test("i lands in the issue picker, and Escape there closes it and returns to the row", async ({
     browser,
   }) => {
@@ -142,8 +193,6 @@ test.describe("agents page", () => {
     }
   });
 
-  // A pick is what `i` opened the picker for, so committing one hands the reader back to the
-  // message it belongs to rather than dropping them on the document as the list closes.
   test("choosing an issue closes the picker and leaves focus in the composer", async ({
     browser,
   }) => {
@@ -158,7 +207,6 @@ test.describe("agents page", () => {
       const toggle = row.getByRole("button", { name: "Choose issue" });
       await expect(issueSearchIn(row)).toBeFocused();
 
-      // The arrows move the active issue; Enter is the pick.
       await page.keyboard.press("ArrowDown");
       await expect(toggle).toHaveAttribute("aria-expanded", "true");
       await page.keyboard.press("Enter");
@@ -170,9 +218,6 @@ test.describe("agents page", () => {
     }
   });
 
-  // The list takes the focus only once its issues land, so the whole latency of that read is a
-  // window in which the reader is somewhere else. Focus is the list's to take only if they are
-  // still where the open left them.
   test("a slow issue list never pulls the reader off the row they moved to", async ({
     browser,
   }) => {
@@ -197,14 +242,9 @@ test.describe("agents page", () => {
       await expect(rows.nth(1)).toBeFocused();
 
       release?.();
-      // The issues have landed, which is when the list decides whether to take the focus. Its
-      // text box is drawn at the open, before they land, so it cannot be what this waits on; the
-      // `<select>` the list replaced was drawn only once they had, which is what this row waited
-      // on.
       await expect(issueOption(rows.nth(0), "CORE-1")).toBeVisible();
       await expect(rows.nth(1)).toBeFocused();
 
-      // And the reader's next key is still a rove, not a write on the row they left.
       await page.keyboard.press("k");
       await expect(rows.nth(0)).toBeFocused();
       await expect(rows.nth(0).getByRole("button", { name: "Choose issue" })).toContainText(
@@ -215,9 +255,103 @@ test.describe("agents page", () => {
     }
   });
 
-  // A typed message is the reader's work: choosing which issue it belongs to must not throw it
-  // away, by either hand. The pick seeds the agent mention an issue-owned comment needs into the
-  // draft the reader already has.
+  // SLOW(>=2s): an Issue list read held open across a session's end, which the page sees only at
+  test("an issue list that answers after a live update took away the control the reader moved to leaves the focus on the body", async ({
+    browser,
+  }) => {
+    await seedAgents();
+    const context = await asUser(browser, "alice");
+    await pollAgentListEvery(context, ROW_POLL_MS);
+    try {
+      const page = await context.newPage();
+      const { promise: held, resolve: release } = Promise.withResolvers<void>();
+      await page.route("**/api/v1/issues?*", async (route) => {
+        await held;
+        return route.fallback();
+      });
+      await openAgents(page);
+      const planner = agentRow(page, plannerSession.session_id);
+      const reviewer = agentRow(page, reviewerSession.session_id);
+
+      await page.keyboard.press("j");
+      await expect(planner).toBeFocused();
+      await page.keyboard.press("i");
+      await expect(planner.getByRole("button", { name: "Choose issue" })).toHaveAttribute(
+        "aria-expanded",
+        "true"
+      );
+      await expect(planner).toBeFocused();
+
+      const reviewerBox = reviewer.getByRole("checkbox", { name: "Select Reviewer for broadcast" });
+      await reviewerBox.focus();
+      await expect(reviewerBox).toBeFocused();
+      await setSessionRecord(reviewerSession.session_id, "absent");
+      await expect(reviewer).toHaveCount(0);
+      await expect
+        .poll(() => onBody(page), "the Reviewer's row went and the focus did not fall to the body")
+        .toBe(true);
+      const offsets = await scrollOffsets(page);
+      const before = await offsets();
+
+      release();
+      await expect(issueOption(planner, "CORE-1")).toBeVisible();
+      await expectStillOnBody(page, offsets, before, "the Issue list answered");
+      await expect(issueSearchIn(planner)).toHaveCount(1);
+      await expect(issueSearchIn(planner)).not.toBeFocused();
+    } finally {
+      await context.close();
+    }
+  });
+
+  // SLOW(>=2s): the live view's load and its send's refused attempts before the Agents page's, and
+  test("an issue list that answers after another send's turn took away the control the reader moved to leaves the focus on the body", async ({
+    browser,
+  }) => {
+    await seedAgents();
+    const context = await asUser(browser, "alice");
+    try {
+      const page = await context.newPage();
+      const sends = await lateLiveViewSend(page);
+      const { promise: held, resolve: release } = Promise.withResolvers<void>();
+      await page.route("**/api/v1/issues?*", async (route) => {
+        await held;
+        return route.fallback();
+      });
+      const planner = agentRow(page, plannerSession.session_id);
+      await expect(planner).toBeVisible();
+
+      await page.keyboard.press("j");
+      await expect(planner).toBeFocused();
+      await page.keyboard.press("i");
+      await expect(planner.getByRole("button", { name: "Choose issue" })).toHaveAttribute(
+        "aria-expanded",
+        "true"
+      );
+      await expect(planner).toBeFocused();
+      const other = planner.getByTestId("agent-send-held");
+      const stop = other.getByRole("button", { exact: true, name: "Stop trying" });
+      await expect(stop, "the row draws no Stop trying for the live view's send").toBeVisible();
+
+      await stop.focus();
+      await expect(stop).toBeFocused();
+      sends.admit();
+      await expect(other, "the live view's send did not land and leave the row").toHaveCount(0);
+      await expect
+        .poll(() => onBody(page), "the send's turn went and the focus did not fall to the body")
+        .toBe(true);
+      const offsets = await scrollOffsets(page);
+      const before = await offsets();
+
+      release();
+      await expect(issueOption(planner, "CORE-1")).toBeVisible();
+      await expectStillOnBody(page, offsets, before, "the Issue list answered");
+      await expect(issueSearchIn(planner)).toHaveCount(1);
+      await expect(issueSearchIn(planner)).not.toBeFocused();
+    } finally {
+      await context.close();
+    }
+  });
+
   test("a draft survives the issue pick, by keyboard and by pointer", async ({ browser }) => {
     await seedAgents();
     const context = await asUser(browser, "alice");
@@ -233,9 +367,6 @@ test.describe("agents page", () => {
       await expect(field).toBeFocused();
       await page.keyboard.type("please look at the migration");
 
-      // The picker is reached with the pointer while a draft is open - Escape out of a written
-      // composer is its own discard prompt, which is not this path - and the pick itself is made
-      // from the keyboard the open hands over to.
       await toggle.click();
       await expect(issueSearchIn(row)).toBeFocused();
       await page.keyboard.press("ArrowDown");
@@ -244,8 +375,6 @@ test.describe("agents page", () => {
       await expect(field).toHaveValue(`${plannerMention} please look at the migration`);
       await expect(field).toBeFocused();
 
-      // And with the pointer all the way: back to no issue, where the mention the channel
-      // seeded goes with the channel and the reader's own words stay exactly as typed.
       await toggle.click();
       await issueOption(row, "").click();
       await expect(toggle).toContainText("No issue");
@@ -255,9 +384,6 @@ test.describe("agents page", () => {
     }
   });
 
-  // A file goes to the issue the message was addressed to when the upload started, and its
-  // reference names that issue's artifact, even when the reader picks another issue while the
-  // file is in the air.
   test("an upload's reference names the issue it went to, not one picked while it was out", async ({
     browser,
   }) => {
@@ -291,10 +417,6 @@ test.describe("agents page", () => {
     }
   });
 
-  // A message on its way is the server's until it answers, and a refusal hands back exactly the
-  // draft that was sent. An upload's Retry pressed in the meantime would append its reference to
-  // the field for that refusal to drop, leaving the artifact on the issue with nothing pointing
-  // at it, so the Retry waits for the answer, as the rest of the composer does.
   test("an upload's Retry waits while a send is out, and its reference joins the draft handed back", async ({
     browser,
   }) => {
@@ -304,8 +426,6 @@ test.describe("agents page", () => {
       const page = await context.newPage();
       await openAgents(page);
       let uploads = 0;
-      // The first upload is refused, so its Retry is on screen when the message goes. A 5xx would
-      // be tried again under the upload's key rather than refused.
       await page.route("**/api/v1/issues/*/artifacts", (route) => {
         if (route.request().method() !== "POST") return route.fallback();
         uploads += 1;
@@ -352,8 +472,6 @@ test.describe("agents page", () => {
     }
   });
 
-  // The same slow read, but the reader has gone into the composer rather than to another row:
-  // the list's focus belongs to the open, and typing is not where the open left them.
   test("a slow issue list never takes focus out of the message being typed", async ({
     browser,
   }) => {
@@ -380,8 +498,6 @@ test.describe("agents page", () => {
       await page.keyboard.type("still typing");
 
       release?.();
-      // The issues have landed, which is when the list decides whether to take the focus; its
-      // text box is drawn at the open, before they land.
       await expect(issueOption(row, "CORE-1")).toBeVisible();
       await expect(field).toBeFocused();
       await expect(field).toHaveValue("still typing");
@@ -391,9 +507,6 @@ test.describe("agents page", () => {
     }
   });
 
-  // What `i` opens, Escape closes - including when the list never arrives. A list whose issues
-  // are still out or failed takes no focus, so it stays on the row, which is exactly where the
-  // key has to work.
   test("Escape closes the issue picker from the row when the list fails or is still out", async ({
     browser,
   }) => {
@@ -417,8 +530,6 @@ test.describe("agents page", () => {
       const row = shownAgentRows(page).nth(0);
       const toggle = row.getByRole("button", { name: "Choose issue" });
 
-      // While the read is still out: the list takes no focus, which stays on the row, and Escape
-      // closes what it opened.
       await page.keyboard.press("j");
       await page.keyboard.press("i");
       await expect(toggle).toHaveAttribute("aria-expanded", "true");
@@ -427,7 +538,6 @@ test.describe("agents page", () => {
       await expect(toggle).toHaveAttribute("aria-expanded", "false");
       await expect(row).toBeFocused();
 
-      // And once it has failed: the list says so, and Escape still leaves.
       release?.();
       await page.keyboard.press("i");
       await expect(toggle).toHaveAttribute("aria-expanded", "true");
@@ -437,7 +547,6 @@ test.describe("agents page", () => {
       await expect(toggle).toHaveAttribute("aria-expanded", "false");
       await expect(row).toBeFocused();
 
-      // Escape on a row with nothing open is the row's own key, as before: it leaves the row.
       await page.keyboard.press("Escape");
       await expect(row).toBeFocused();
       await expect(toggle).toHaveAttribute("aria-expanded", "false");
@@ -446,9 +555,6 @@ test.describe("agents page", () => {
     }
   });
 
-  // Enter commits whether or not it changes the issue, and the list closes either way. A
-  // commit that left the reader on the document would hand the message they picked the issue
-  // for to the page's shortcuts: `j` roves to a row and `x` then ticks its broadcast box.
   test("Enter on the selection already showing still hands the reader to the composer", async ({
     browser,
   }) => {
@@ -463,7 +569,6 @@ test.describe("agents page", () => {
       const field = row.getByRole("textbox", { name: "Comment" });
       const broadcast = row.getByRole("checkbox", { name: "Select Planner for broadcast" });
 
-      // "No issue", the selection the picker opens on, confirmed as it stands.
       await page.keyboard.press("j");
       await page.keyboard.press("i");
       await expect(picker).toBeFocused();
@@ -474,8 +579,6 @@ test.describe("agents page", () => {
       await expect(field).toHaveValue("jx");
       await expect(broadcast).not.toBeChecked();
 
-      // The control: a pick that does change the issue lands in the composer too. (The field is
-      // emptied first, since Escape over a written composer is its own discard prompt.)
       await field.fill("");
       await page.keyboard.press("Escape");
       await expect(row).toBeFocused();
@@ -487,7 +590,6 @@ test.describe("agents page", () => {
       await expect(field).toBeFocused();
       await expect(field).toHaveValue(`${plannerMention} `);
 
-      // That issue re-confirmed: nothing changes, and the reader is still handed on.
       await field.fill("");
       await page.keyboard.press("Escape");
       await expect(row).toBeFocused();
@@ -505,8 +607,6 @@ test.describe("agents page", () => {
     }
   });
 
-  // Escape picks nothing: an arrow moves only the active issue, so the list closes with the
-  // message still addressed where it was. A press on an issue is a pick, and it commits at once.
   test("an arrow and Escape pick nothing, and a press on an issue then picks it at once", async ({
     browser,
   }) => {
@@ -541,8 +641,6 @@ test.describe("agents page", () => {
     }
   });
 
-  // A word that matches no issue leaves nothing in the list to pick, so Enter there picks
-  // nothing: the list stays open on the word, and the message keeps the address it had.
   test("a word that matches no issue leaves nothing to pick, and Enter picks nothing", async ({
     browser,
   }) => {
@@ -573,8 +671,6 @@ test.describe("agents page", () => {
     }
   });
 
-  // The list opens on the issue the message is addressed to, as a select does, so the arrows
-  // move on from that issue rather than from the top of the list.
   test("the list opens on the issue picked, and ArrowUp from it moves to the one above", async ({
     browser,
   }) => {
@@ -595,11 +691,7 @@ test.describe("agents page", () => {
       await page.keyboard.press("ArrowDown");
       await page.keyboard.press("Enter");
       await expect(toggle).toContainText("CORE-2");
-      // Main asserts the composer's own text after a pick: the pick writes the row's issue and
-      // leaves the draft as the reader left it, which is the mention the row typed.
       await expect(field).toHaveValue(`${plannerMention} `);
-      // The field is emptied first, since Escape over a written composer is its own discard
-      // prompt.
       await field.fill("");
       await page.keyboard.press("Escape");
       await expect(row).toBeFocused();
@@ -615,8 +707,6 @@ test.describe("agents page", () => {
     }
   });
 
-  // A word typed into the list narrows it, and the arrows then move among the issues left, the
-  // first of them active as the word lands.
   test("a typed word narrows the issues, and the arrows move among those left", async ({
     browser,
   }) => {
@@ -646,8 +736,6 @@ test.describe("agents page", () => {
     }
   });
 
-  // The round trip Rev drove: the mention has to reach the wire, not just the screen, or the
-  // agent is never told about the comment that names them.
   test("a comment sent after a round trip through the picker still mentions the agent", async ({
     browser,
   }) => {
@@ -672,7 +760,6 @@ test.describe("agents page", () => {
       await pick("CORE-1");
       await pick("");
       await pick("CORE-1");
-      // The reader typed ahead of the mention, which is where the caret lands after a pick.
       await field.click();
       await page.keyboard.press("Home");
       await page.keyboard.type("now ");
@@ -683,8 +770,6 @@ test.describe("agents page", () => {
       );
       await page.keyboard.press("Control+Enter");
       const body = (await posted).postDataJSON();
-      // A mention is a reference in the text now (R4): the write carries no mentions array,
-      // and the party the agent is told about is the link the body holds.
       expect(body.mentions).toBeUndefined();
       expect(body.delivery).toBeTruthy();
       expect(body.body.split(plannerMention)).toHaveLength(2);
@@ -693,9 +778,6 @@ test.describe("agents page", () => {
     }
   });
 
-  // A direct message already reaches the session it is addressed to, so the mention the issue
-  // channel seeded goes with that channel - and a mention the reader accepted themselves does
-  // not: it survives the trip and is on the wire when they come back.
   test("the channel's own mention leaves with it, and the reader's own survives", async ({
     browser,
   }) => {
@@ -719,7 +801,6 @@ test.describe("agents page", () => {
       await pick("CORE-1");
       await expect(field).toHaveValue(`${plannerMention} who owns this`);
 
-      // The reader mentions the reviewer themselves, inside the issue channel.
       await field.click();
       await page.keyboard.press("End");
       await page.keyboard.type(" @Rev");
@@ -729,7 +810,6 @@ test.describe("agents page", () => {
         .click();
       await expect(field).toHaveValue(`${plannerMention} who owns this ${reviewerMention}`);
 
-      // Into the direct channel: the channel's own mention goes, theirs stays.
       await pick("");
       await expect(field).toHaveValue(`who owns this ${reviewerMention}`);
       const sentMessage = page.waitForRequest(
@@ -743,8 +823,6 @@ test.describe("agents page", () => {
     }
   });
 
-  // "Discard draft?" means the draft is gone. On this page `onClose` only moves focus, so a
-  // composer that kept the text would hand it to the next channel on the next pick.
   test("Discard clears the draft, and no pick brings it back", async ({ browser }) => {
     await seedAgents();
     const context = await asUser(browser, "alice");
@@ -772,9 +850,6 @@ test.describe("agents page", () => {
     }
   });
 
-  // The composer calls `onClose` after a successful send as well as on the way out, and only the
-  // way out is "one level up". Focus on the row after a send would turn the next letters typed
-  // into agent shortcuts.
   test("a sent message leaves focus in the composer, not on the row", async ({ browser }) => {
     await seedAgents();
     const context = await asUser(browser, "alice");
@@ -790,7 +865,6 @@ test.describe("agents page", () => {
 
       await page.keyboard.type("Status please");
       await page.keyboard.press("Control+Enter");
-      // The composer clears only once the server has taken the message.
       await expect(composer).toHaveValue("");
       await expect(composer).toBeFocused();
       await page.keyboard.type("j");
@@ -801,8 +875,6 @@ test.describe("agents page", () => {
     }
   });
 
-  // The disable takes focus to the document; only that focus is the composer's to take back. A
-  // reader who moved on during the round trip keeps where they went.
   test("a send in flight does not steal back focus the reader has moved", async ({ browser }) => {
     await seedAgents();
     const context = await asUser(browser, "alice");
@@ -813,7 +885,6 @@ test.describe("agents page", () => {
       const planner = rows.nth(0);
       const reviewer = rows.nth(1);
 
-      // Hold the send open so the reader has a window to click in, as a slow server would.
       const send = await holdPosts(page, "**/api/v1/agents/*/messages");
 
       await page.keyboard.press("j");
@@ -823,7 +894,6 @@ test.describe("agents page", () => {
       await page.keyboard.type("Status please");
       await page.keyboard.press("Control+Enter");
 
-      // Mid-send the reader ticks the other agent's box; that focus is theirs to keep.
       const reviewerBox = reviewer.getByRole("checkbox", { name: "Select Reviewer for broadcast" });
       await reviewerBox.focus();
       await expect(reviewerBox).toBeFocused();
@@ -836,9 +906,243 @@ test.describe("agents page", () => {
     }
   });
 
-  // `i` clicks a button that only renders while the row is not replying to a message, so it is
-  // advertised only when that button is reachable - the rule this slice already applied to the
-  // Inbox's own snooze.
+  // SLOW(>=2s): a send held open across a session's end, which the page sees only at its next
+  test("a send that lands after a live update took away the control the reader moved to leaves the focus on the body @webkit @phone", async ({
+    browser,
+  }) => {
+    await seedAgents();
+    const context = await asUser(browser, "alice");
+    await pollAgentListEvery(context, ROW_POLL_MS);
+    try {
+      const page = await context.newPage();
+      await openAgents(page);
+      const planner = agentRow(page, plannerSession.session_id);
+      const reviewer = agentRow(page, reviewerSession.session_id);
+
+      const send = await holdPosts(page, "**/api/v1/agents/*/messages");
+
+      await page.keyboard.press("j");
+      await expect(planner).toBeFocused();
+      await page.keyboard.press("Enter");
+      const composer = planner.getByRole("textbox", { name: "Comment" });
+      await expect(composer).toBeFocused();
+      await page.keyboard.type("Status please");
+      await page.keyboard.press("Control+Enter");
+      await expect.poll(send.posts, "the send never went out").toBe(1);
+
+      const reviewerBox = reviewer.getByRole("checkbox", { name: "Select Reviewer for broadcast" });
+      await reviewerBox.focus();
+      await expect(reviewerBox).toBeFocused();
+      await setSessionRecord(reviewerSession.session_id, "absent");
+      await expect(reviewer).toHaveCount(0);
+      await expect
+        .poll(() => onBody(page), "the Reviewer's row went and the focus did not fall to the body")
+        .toBe(true);
+      const offsets = await scrollOffsets(page);
+      const before = await offsets();
+
+      send.release();
+      await expect(composer).toHaveValue("");
+      await expectStillOnBody(page, offsets, before, "the send landed");
+      await expect(composer).not.toBeFocused();
+    } finally {
+      await context.close();
+    }
+  });
+
+  // SLOW(>=2s): a send held open across a session's end, which the page sees only at its next
+  test("a send that lands after a live update took away the control the reader moved to before the page drew the send out leaves the focus on the body @webkit @phone", async ({
+    browser,
+  }) => {
+    await seedAgents();
+    const context = await asUser(browser, "alice");
+    await pollAgentListEvery(context, ROW_POLL_MS);
+    try {
+      const page = await context.newPage();
+      await openAgents(page);
+      const planner = agentRow(page, plannerSession.session_id);
+      const reviewer = agentRow(page, reviewerSession.session_id);
+
+      const send = await holdPosts(page, "**/api/v1/agents/*/messages");
+
+      await page.keyboard.press("j");
+      await expect(planner).toBeFocused();
+      await page.keyboard.press("Enter");
+      const composer = planner.getByRole("textbox", { name: "Comment" });
+      await expect(composer).toBeFocused();
+      await page.keyboard.type("Status please");
+
+      const reviewerMark = "Select Reviewer for broadcast";
+      await composer.evaluate((field, mark) => {
+        field.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            bubbles: true,
+            cancelable: true,
+            code: "Enter",
+            ctrlKey: true,
+            key: "Enter",
+          })
+        );
+        document.querySelector<HTMLElement>(`[aria-label="${mark}"]`)?.focus();
+      }, reviewerMark);
+      await expect.poll(send.posts, "the send never went out").toBe(1);
+      const reviewerBox = reviewer.getByRole("checkbox", { name: reviewerMark });
+      await expect(
+        reviewerBox,
+        "the reader's move to the Reviewer's mark did not land"
+      ).toBeFocused();
+      await expect(planner.getByRole("button", { name: "Choose issue" })).toBeDisabled();
+
+      await setSessionRecord(reviewerSession.session_id, "absent");
+      await expect(reviewer).toHaveCount(0);
+      await expect
+        .poll(() => onBody(page), "the Reviewer's row went and the focus did not fall to the body")
+        .toBe(true);
+      const offsets = await scrollOffsets(page);
+      const before = await offsets();
+
+      send.release();
+      await expect(composer).toHaveValue("");
+      await expectStillOnBody(page, offsets, before, "the send landed");
+      await expect(composer).not.toBeFocused();
+    } finally {
+      await context.close();
+    }
+  });
+
+  // SLOW(>=2s): the seed and the page's first load, then a send held open while the focus Safari's
+  test("a pointer press of Send, as Safari makes it, gives the focus back to the field when the send lands @webkit", async ({
+    browser,
+  }) => {
+    await seedAgents();
+    const context = await asUser(browser, "alice");
+    try {
+      const page = await context.newPage();
+      await openAgents(page);
+      const planner = agentRow(page, plannerSession.session_id);
+
+      const send = await holdPosts(page, "**/api/v1/agents/*/messages");
+
+      await page.keyboard.press("j");
+      await expect(planner).toBeFocused();
+      await page.keyboard.press("Enter");
+      const composer = planner.getByRole("textbox", { name: "Comment" });
+      await expect(composer).toBeFocused();
+      await page.keyboard.type("Status please");
+      await safariPress(planner.getByRole("button", { exact: true, name: "Send" }));
+      await expect.poll(send.posts, "the send never went out").toBe(1);
+      await expect(
+        planner,
+        "Safari's press of Send left the focus off the Planner's row"
+      ).toBeFocused();
+
+      send.release();
+      await expect(composer).toHaveValue("");
+      await expect(
+        composer,
+        "a pointer press of Send, as Safari makes it, left the focus off the field once the send landed"
+      ).toBeFocused();
+    } finally {
+      await context.close();
+    }
+  });
+
+  // SLOW(>=2s): the seed and the page's first load, then a send held open across a refused press
+  test("a pointer press of Send, as Safari makes it, while a send is out keeps the field's hand-back when the send lands @webkit", async ({
+    browser,
+  }) => {
+    await seedAgents();
+    const context = await asUser(browser, "alice");
+    try {
+      const page = await context.newPage();
+      await openAgents(page);
+      const planner = agentRow(page, plannerSession.session_id);
+
+      const send = await holdPosts(page, "**/api/v1/agents/*/messages");
+
+      await page.keyboard.press("j");
+      await expect(planner).toBeFocused();
+      await page.keyboard.press("Enter");
+      const composer = planner.getByRole("textbox", { name: "Comment" });
+      await expect(composer).toBeFocused();
+      await page.keyboard.type("Status please");
+      await page.keyboard.press("Control+Enter");
+      await expect.poll(send.posts, "the send never went out").toBe(1);
+      await expect(planner.getByRole("button", { name: "Choose issue" })).toBeDisabled();
+      await expect(composer, "Ctrl+Enter took the focus off the field").toBeFocused();
+
+      const held = planner.getByRole("button", { exact: true, name: "Sending…" });
+      await expect(held).toBeDisabled();
+      await safariPress(held, { force: true });
+      await expect(
+        planner,
+        "Safari's press of the held Send left the focus off the Planner's row"
+      ).toBeFocused();
+
+      send.release();
+      await expect(composer).toHaveValue("");
+      await expect(
+        composer,
+        "a pointer press of Send, as Safari makes it, while the send was out left the focus off the field once the send landed"
+      ).toBeFocused();
+      await send.settled();
+      expect(send.posts(), "the held fieldset let the press of Send send the message again").toBe(
+        1
+      );
+    } finally {
+      await context.close();
+    }
+  });
+
+  // SLOW(>=2s): the live view's load and its send's refused attempts before the Agents page's, and
+  test("a send that lands after another send's turn took away the control the reader moved to leaves the focus on the body", async ({
+    browser,
+  }) => {
+    await seedAgents();
+    const context = await asUser(browser, "alice");
+    try {
+      const page = await context.newPage();
+      const sends = await lateLiveViewSend(page);
+      const planner = agentRow(page, plannerSession.session_id);
+      await expect(planner).toBeVisible();
+
+      await page.keyboard.press("j");
+      await expect(planner).toBeFocused();
+      await page.keyboard.press("Enter");
+      const composer = planner.getByRole("textbox", { name: "Comment" });
+      await expect(composer).toBeFocused();
+      const other = planner.getByTestId("agent-send-held");
+      const stop = other.getByRole("button", { exact: true, name: "Stop trying" });
+      await expect(stop, "the row draws no Stop trying for the live view's send").toBeVisible();
+
+      await page.keyboard.type("Ship it");
+      await page.keyboard.press("Control+Enter");
+      await expect(composer.locator("xpath=ancestor::fieldset[1]")).toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
+      await expect(composer).toBeFocused();
+
+      await stop.focus();
+      await expect(stop).toBeFocused();
+      sends.admit();
+      await expect(other, "the live view's send did not land and leave the row").toHaveCount(0);
+      await expect
+        .poll(() => onBody(page), "the send's turn went and the focus did not fall to the body")
+        .toBe(true);
+      await expect.poll(sends.held, "the row's send did not go out behind the live view's").toBe(1);
+      const offsets = await scrollOffsets(page);
+      const before = await offsets();
+
+      sends.release();
+      await expect(composer).toHaveValue("");
+      await expectStillOnBody(page, offsets, before, "the row's send landed");
+      await expect(composer).not.toBeFocused();
+    } finally {
+      await context.close();
+    }
+  });
+
   test("i is listed as unavailable while the row is answering a message", async ({ browser }) => {
     const issueKey = await seedAgents();
     const root = await createMessage(issueKey, {

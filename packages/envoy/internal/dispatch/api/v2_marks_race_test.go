@@ -12,46 +12,19 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestV2BulkMarksOfTwoPeopleAtOnceBothLand: two people's writes of their marks under PATCH
-// /api/v2/me/marks, lined up so that each could hold a lock the other waits for, both land. Two
-// people's writes share no mark row and take no marks lock of each other's (lockPersonMarks), so
-// what orders them is the owners of their threads and the projects their writes and events name,
-// which writeMarksIn takes before the first item write, each set in one sorted order. Each row is
-// one way two such writes could cross where those locks were taken as each item reached them:
-//
-//   - two issue marks each, in the two projects in opposite orders: each write takes its first
-//     item's project as it writes it (writeUserIssueStateIn), and would wait for the second while
-//     the other held it;
-//   - one read mark each, of a thread both people are in: a read mark takes its thread's owner
-//     exclusively (moveThreadReadIn), and two writes that each held that owner in shared mode first
-//     would each wait for the other's shared hold to end;
-//   - an issue mark in one project and an ask snooze in the other, or a dismissal of a thread in
-//     the other: the dismissal takes its project only with the events, after the
-//     issue mark took its own, so each write would hold one project and wait for the other's.
-//
-// The crossing is made rather than waited for. A transaction of the test's own holds every owner
-// the row names; the first person's write queues behind it, then the second's, each watched by
-// the backend holding that person's marks lock (awaitMarksWrite); and the hold ends at once, so
-// each write is given the first lock it waits for and goes on to its next. Where the two take
-// their locks in one order they queue at the same first lock and one follows the other; where
-// they do not, Postgres breaks the cycle with a 40P01 that its caller answers 500.
 func TestV2BulkMarksOfTwoPeopleAtOnceBothLand(t *testing.T) {
 	t.Parallel()
-	// No settlement runs during the test,
-	// and the writes' statements are bounded past any run, since each waits behind that
-	// hold for as long as a loaded machine takes to queue the other.
 	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, inboxStatementBound: pastTheRun})
 	left := createInteractionIssue(t, handler, "LEFT", "Marks on the left", "A spec").Key
 	right := createInteractionIssue(t, handler, "RIGHT", "Marks on the right", "A spec").Key
 	leftAsk := createAnswerListAsk(t, handler, left, "Which way, on the left?").ID
 	rightAsk := createAnswerListAsk(t, handler, right, "Which way, on the right?").ID
-	// A thread both people wrote in, and so both have a user_threads row on.
 	shared := createThreadComment(t, handler, left, map[string]any{"body": "Ready to ship?"}, "alice").ID
 	createThreadComment(t, handler, left, map[string]any{"body": "Nearly.", "reply_to": shared}, "bob")
-	// A thread each person alone wrote in, in the project the other's issue mark names.
 	aliceOnTheRight := createThreadComment(t, handler, right, map[string]any{"body": "Is the runbook current?"}, "alice").ID
 	bobOnTheLeft := createThreadComment(t, handler, left, map[string]any{"body": "Who reviews this?"}, "bob").ID
 
@@ -74,13 +47,10 @@ func TestV2BulkMarksOfTwoPeopleAtOnceBothLand(t *testing.T) {
 	}
 	projects := []store.Owner{store.ProjectOwner("LEFT"), store.ProjectOwner("RIGHT")}
 	for _, row := range []struct {
-		name string
-		// held is what the test's own transaction holds while both writes queue behind it.
-		held []store.Owner
-		// alice and bob are each person's items, built when the row runs.
+		name       string
+		held       []store.Owner
 		alice, bob func(t *testing.T) []map[string]any
-		// updated is how many marks each write answers it changed.
-		updated int
+		updated    int
 	}{
 		{
 			name: "issue marks in two projects in opposite orders",
@@ -156,29 +126,11 @@ func TestV2BulkMarksOfTwoPeopleAtOnceBothLand(t *testing.T) {
 	}
 }
 
-// TestAV2ReadMarkOfAThreadWhoseRowLandsAfterItsWriteTookItsThreadsWritesNothing: a read mark under
-// PATCH /api/v2/me/marks of a thread the caller had no row for when the write took its threads
-// (lockMarkThreads) writes nothing, as one of a thread the caller has no row for does, even where
-// the caller's row lands before the read mark's turn comes. By then the write holds its projects
-// (lockMarkProjects), and taking that thread's owner there would wait for a writer of that owner
-// that may itself wait for one of those projects.
-//
-// The window is made rather than waited for. A transaction of the test's own holds the project of
-// Alice's issue mark, so her write queues there having taken its threads, and found no row of hers
-// on the thread her read mark names. Her reply in that thread then commits, which writes her row
-// on it (user_threads_record), and a second transaction of the test's, a writer of that thread's
-// owner, takes the owner and keeps it. Once the project is let go, a write that went on to the
-// thread's owner would queue behind that writer while holding the project; the writer then asks
-// for the project, and Postgres breaks the cycle with a 40P01. The write must answer instead, its
-// issue mark written and its read mark not.
 func TestAV2ReadMarkOfAThreadWhoseRowLandsAfterItsWriteTookItsThreadsWritesNothing(t *testing.T) {
 	t.Parallel()
-	// As in TestV2BulkMarksOfTwoPeopleAtOnceBothLand:
-	// its statements are bounded past any run.
 	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, inboxStatementBound: pastTheRun})
 	left := createInteractionIssue(t, handler, "LEFT", "Marks on the left", "A spec").Key
 	right := createInteractionIssue(t, handler, "RIGHT", "A thread on the right", "A spec").Key
-	// A thread Bob wrote and Alice has not, so she has no row on it.
 	thread := createThreadComment(t, handler, right, map[string]any{"body": "Who reviews this?"}, "bob").ID
 	ctx := context.Background()
 
@@ -193,8 +145,6 @@ func TestAV2ReadMarkOfAThreadWhoseRowLandsAfterItsWriteTookItsThreadsWritesNothi
 	if early := awaitMarksWrite(t, project.tx, "alice", answered); early != nil {
 		t.Fatalf("alice's write answered %d %s before it queued behind LEFT's owner lock", early.Code, early.Body.String())
 	}
-	// Her reply writes her row on the thread and commits: the write she has queued holds neither
-	// the thread's owner nor RIGHT.
 	createThreadComment(t, handler, right, map[string]any{"body": "I will.", "reply_to": thread}, "alice")
 	owner := beginGateHold(t, database, "the thread's owner")
 	if err := store.LockOwner(ctx, owner.tx, store.IssueOwner(right)); err != nil {
@@ -203,9 +153,6 @@ func TestAV2ReadMarkOfAThreadWhoseRowLandsAfterItsWriteTookItsThreadsWritesNothi
 	project.release()
 	response := awaitMarksWrite(t, owner.tx, "alice", answered)
 	if response == nil {
-		// The write waits for the thread's owner, holding LEFT. The owner's writer asks for LEFT
-		// and the two meet; the writer is let go before the write's answer is read, so a write
-		// the cycle left waiting behind a writer Postgres ended can answer.
 		err := store.LockOwner(ctx, owner.tx, store.ProjectOwner("LEFT"))
 		owner.release()
 		response = awaitResponse(t, answered)
@@ -220,32 +167,12 @@ func TestAV2ReadMarkOfAThreadWhoseRowLandsAfterItsWriteTookItsThreadsWritesNothi
 	}
 }
 
-// TestAV2MessageDismissalOfAThreadBackInTheInboxAfterItsWriteTookItsRootsWritesNothing: a
-// dismissal of an Agent thread under PATCH /api/v2/me/marks whose root was out of the caller's
-// Inbox when the write took its roots (lockMarkThreads) writes nothing, even where the thread is
-// back in the Inbox before the dismissals run. By then the write holds the caller's user_threads
-// rows of the threads it names, and the Inbox's lock order takes a root before those rows
-// (markInboxReadThreads).
-//
-// The window is made rather than waited for. A transaction of the test's own holds the owner of a
-// thread Alice's write also dismisses, so her write queues there having read her Agent thread as
-// dismissed. A session's reply in that thread then commits, whose trigger clears her dismissal
-// (user_agent_thread_dismissed_clear), and a second transaction of the test's takes the root as
-// that trigger takes it, `for key share`, and keeps it. Once the owner is let go, a write that
-// went on to take the root `for update` would queue behind that hold while holding her thread's
-// row; the holder, taking the two in the Inbox's order, then asks for that row, and Postgres
-// breaks the cycle with a 40P01. The write must answer instead, its thread dismissed and its Agent
-// thread not.
 func TestAV2MessageDismissalOfAThreadBackInTheInboxAfterItsWriteTookItsRootsWritesNothing(t *testing.T) {
 	t.Parallel()
-	// A server whose session s1 is live, so the Agent thread's message reaches it and its replies
-	// come back, as seedInboxRead builds one; and, as in TestV2BulkMarksOfTwoPeopleAtOnceBothLand,
-	// its statements are bounded past any
-	// run.
 	live := true
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, inboxStatementBound: pastTheRun, envoyURL: listener.URL})
 	left := createInteractionIssue(t, handler, "LEFT", "Marks on the left", "A spec").Key
 	thread := createThreadComment(t, handler, left, map[string]any{"body": "Ready to ship?"}, "alice").ID
@@ -272,8 +199,6 @@ func TestAV2MessageDismissalOfAThreadBackInTheInboxAfterItsWriteTookItsRootsWrit
 	if early := awaitMarksWrite(t, owner.tx, "alice", answered); early != nil {
 		t.Fatalf("alice's write answered %d %s before it queued behind %s's owner lock", early.Code, early.Body.String(), left)
 	}
-	// The session's reply clears her dismissal and commits: the write she has queued holds neither
-	// the root nor her dismissal's row.
 	if replied := replyTo(t, handler, root.ID, "One more thing."); replied.Code != http.StatusCreated {
 		t.Fatalf("s1's reply under %s answered %d %s, want 201", root.ID, replied.Code, replied.Body.String())
 	}
@@ -284,9 +209,6 @@ func TestAV2MessageDismissalOfAThreadBackInTheInboxAfterItsWriteTookItsRootsWrit
 	owner.release()
 	response := awaitMarksWrite(t, held.tx, "alice", answered)
 	if response == nil {
-		// The write waits for the root, holding her thread's row. The root's holder asks for that
-		// row and the two meet; the holder is let go before the write's answer is read, so a write
-		// the cycle left waiting behind a holder Postgres ended can answer.
 		_, err := held.tx.Exec(ctx, `
 			select 1 from user_threads where login = 'alice' and thread_id = $1 for no key update
 		`, thread)
@@ -303,24 +225,8 @@ func TestAV2MessageDismissalOfAThreadBackInTheInboxAfterItsWriteTookItsRootsWrit
 	}
 }
 
-// TestAV1SnoozeAndAV2AskMarkOfOnePersonAtOnceBothLand: one person's snooze of an ask under PUT
-// /api/v1/me/asks/{id}/snooze and the same person's mark of that ask under PATCH /api/v2/me/marks,
-// lined up so that each could hold a lock the other waits for, both land. The snooze writes one
-// mark row and takes no marks lock (lockPersonMarks), so that lock does not order the two. Each
-// writes the person's user_ask_snooze row of the ask and appends its event to the ask's project:
-// the mark takes the project before its item writes (lockMarkProjects), and the snooze takes it
-// before its row (snoozeAskIn). A snooze that wrote its row first and took the project only with
-// its event would hold the row the mark waits for while it waits for the project the mark holds.
-//
-// The crossing is made rather than waited for, as in TestV2BulkMarksOfTwoPeopleAtOnceBothLand. A
-// transaction of the test's own holds the ask's project; the mark queues behind it, watched by the
-// backend holding the person's marks lock (awaitMarksWrite), then the snooze; and the hold ends at
-// once, so the mark is given the project first and goes on to the row. Where the snooze wrote the
-// row before it queued, Postgres breaks the cycle with a 40P01 that its caller answers 500.
 func TestAV1SnoozeAndAV2AskMarkOfOnePersonAtOnceBothLand(t *testing.T) {
 	t.Parallel()
-	// As in TestV2BulkMarksOfTwoPeopleAtOnceBothLand:
-	// the mark's statements are bounded past any run.
 	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, inboxStatementBound: pastTheRun})
 	issue := createInteractionIssue(t, handler, "LEFT", "Marks on the left", "A spec").Key
 	ask := createAnswerListAsk(t, handler, issue, "Which way?").ID
@@ -336,8 +242,6 @@ func TestAV1SnoozeAndAV2AskMarkOfOnePersonAtOnceBothLand(t *testing.T) {
 		t.Fatalf("alice's mark answered %d %s before it queued behind LEFT's owner lock", early.Code, early.Body.String())
 	}
 	snoozed := serveRequest(t, handler, http.MethodPut, "/api/v1/me/asks/"+ask+"/snooze", map[string]any{"snoozed_until": until()}, "alice")
-	// The snooze takes no marks lock to be watched by. It is the second backend to queue behind the
-	// hold.
 	type seen struct {
 		early   *httptest.ResponseRecorder
 		waiting int
@@ -368,16 +272,11 @@ func TestAV1SnoozeAndAV2AskMarkOfOnePersonAtOnceBothLand(t *testing.T) {
 	}
 }
 
-// serveMarksWrite sends login's PATCH /api/v2/me/marks of items and answers the channel its
-// answer lands on (serveRequest).
 func serveMarksWrite(t *testing.T, handler http.Handler, login string, items []map[string]any) <-chan *httptest.ResponseRecorder {
 	t.Helper()
 	return serveRequest(t, handler, http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": items}, login)
 }
 
-// serveRequest sends login's request of method on target, with body, and answers the channel its
-// answer lands on. The request is built on the test's goroutine, which alone may fail the test,
-// and served on a goroutine of its own.
 func serveRequest(t *testing.T, handler http.Handler, method, target string, body any, login string) <-chan *httptest.ResponseRecorder {
 	t.Helper()
 	request := newDispatchRequest(t, method, target, body, login)
@@ -390,13 +289,6 @@ func serveRequest(t *testing.T, handler http.Handler, method, target string, bod
 	return answered
 }
 
-// awaitMarksWrite waits for login's write of their marks to queue behind a lock holder's
-// transaction owns, or to answer, and answers the write's answer where that came first and nil
-// where the write queued. The write is the backend that holds login's marks lock, which such a
-// write takes first (lockPersonMarks), and it has queued once it waits on the holder directly or
-// behind an earlier waiter (storetest.QueuedBehind). Watching that backend tells the write apart
-// from any other session queued on the same owners. It reads pg_locks through holder's own
-// connection, as storetest's waits do.
 func awaitMarksWrite(t *testing.T, holder pgx.Tx, login string, answered <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	t.Helper()
 	ctx := context.Background()

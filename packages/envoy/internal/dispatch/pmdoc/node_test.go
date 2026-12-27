@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
@@ -16,12 +17,6 @@ func TestValidateRejectsUnknownNodeType(t *testing.T) {
 	}
 }
 
-// Two builds serve one database during a release, so a stored tree can hold an element a newer
-// build wrote: a node, mark or typed block this build's manifest does not name, an attribute a
-// typed block does not declare, or a value its enum attribute does not list. Its refusal is
-// ErrSchema and ErrUnknownElement both, and names those elements as data (UnknownElements), which
-// a caller records in place of the refusal's own message. A known element in a broken shape is
-// ErrSchema alone, so a reader can tell the two apart.
 func TestValidateTellsAnUnknownElementFromABrokenShape(t *testing.T) {
 	t.Parallel()
 	paragraph := func() *Node {
@@ -31,10 +26,8 @@ func TestValidateTellsAnUnknownElementFromABrokenShape(t *testing.T) {
 		return &Node{Type: "doc", Children: []*Node{{Type: "callout", Attrs: Attrs{Block: attrs}, Children: children}}}
 	}
 	for _, test := range []struct {
-		name string
-		tree *Node
-		// elements are the names the refusal carries, and empty for a refusal of a known
-		// element's shape, which is not ErrUnknownElement at all.
+		name     string
+		tree     *Node
 		elements []string
 	}{
 		{"an unknown node", &Node{Type: "doc", Children: []*Node{{Type: "future_block", Children: []*Node{paragraph()}}}}, []string{"future_block"}},
@@ -42,7 +35,7 @@ func TestValidateTellsAnUnknownElementFromABrokenShape(t *testing.T) {
 			{Type: "text", Text: "x", Marks: []Mark{{Type: "futureMark"}}},
 		}}}}, []string{"futureMark"}},
 		{"an attribute the typed block does not declare", callout(BlockValues{"kind": "note", "title": "", "icon": "star"}, paragraph()), []string{"icon"}},
-		{"a value the enum does not list", callout(BlockValues{"kind": "danger", "title": ""}, paragraph()), []string{"danger"}},
+		{"a value the enum does not list", callout(BlockValues{"kind": "danger", "title": ""}, paragraph()), []string{"callout kind value"}},
 		{"an unknown node inside a known block", &Node{Type: "doc", Children: []*Node{{Type: "blockquote", Children: []*Node{
 			{Type: "future_block", Children: []*Node{paragraph()}},
 		}}}}, []string{"future_block"}},
@@ -64,10 +57,43 @@ func TestValidateTellsAnUnknownElementFromABrokenShape(t *testing.T) {
 	}
 }
 
-// The reader of a stored Yjs tree classifies an element whose type name this build does not know
-// as ErrUnknownElement, as Validate does. It does so also where a known element in a broken shape
-// comes first, since the repair of that shape replaces the whole document and would delete the
-// unknown element. A broken shape alone stays ErrSchema alone.
+func TestAStoredEnumValueThisBuildDoesNotListIsNamedByItsAttribute(t *testing.T) {
+	t.Parallel()
+	const address = "person-7@example.com"
+	for _, test := range []struct {
+		name string
+		read func() error
+	}{
+		{"a stored tree whose broken block comes first", func() error {
+			doc := crdt.New()
+			fragment := doc.GetXmlFragment("prosemirror")
+			doc.Transact(func(txn *crdt.Transaction) {
+				fragment.InsertElement(txn, 0, crdt.NewYXmlElement("callout"))
+				callout := crdt.NewYXmlElement("callout")
+				fragment.InsertElement(txn, 1, callout)
+				callout.SetAttributeValue(txn, "kind", address)
+				callout.InsertElement(txn, 0, crdt.NewYXmlElement("paragraph"))
+			})
+			_, err := Read(fragment)
+			return err
+		}},
+		{"a stored rendering", func() error {
+			_, err := ParseRendering(":::callout{#b1 kind=\"" + address + "\" title=\"T\"}\nBody.\n:::\n")
+			return err
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := test.read()
+			if !errors.Is(err, ErrUnknownElement) || !strings.Contains(err.Error(), address) {
+				t.Fatalf("read = %v, want ErrUnknownElement quoting the value", err)
+			}
+			if got, want := UnknownElements(err), []string{"callout kind value"}; !slices.Equal(got, want) {
+				t.Fatalf("UnknownElements(%v) = %q, want %q", err, got, want)
+			}
+		})
+	}
+}
+
 func TestReadClassifiesAnUnknownYjsElement(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -94,11 +120,6 @@ func TestReadClassifiesAnUnknownYjsElement(t *testing.T) {
 	}
 }
 
-// Stored markdown can hold an element a newer build wrote too: a stored version's markdown is that
-// build's rendering. Its read-back classifies a typed block this build's manifest does not name, an
-// attribute a typed block does not declare, and a value its enum attribute does not list as
-// ErrUnknownElement, as the reader of a stored tree does. A known typed block in a broken shape
-// stays ErrSchema alone.
 func TestParseRenderingClassifiesAnUnknownTypedBlockElement(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -121,8 +142,6 @@ func TestParseRenderingClassifiesAnUnknownTypedBlockElement(t *testing.T) {
 	}
 }
 
-// A run carrying two comments may list them in either order (Y attribute map iteration, the
-// engine's mark set): sorting gives one order, so the two compare equal.
 func TestSortMarksOrdersTwoMarksOfOneType(t *testing.T) {
 	t.Parallel()
 	bob := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1"), By: Some("user:bob")}}}

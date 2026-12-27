@@ -16,9 +16,9 @@ Each file's header says what it holds.
 | NATS | the real `nats-server` that `scripts/e2e/lib/live-daemon-proof.sh` pins (`nats_version`), or the one `LEGION_E2E_NATS_BIN` names, with JetStream, at a loopback address of its own, both its ports the kernel's pick, read back from its log | `r.nats` (`rigNATS`, `startRigNATS`) |
 | The grants | a client that presents no credential is `members`, the `no_auth_user`, holding `core.SessionPermissions`; the listener holds `core.ListenerHostPermissions(legion-rig)` and Dispatch `core.DispatchPermissions(legion-rig)`, all three read at `testenvoy.PinnedGrantsRevision`; the daemon holds this head's `natsgrant.Daemon`; the rig's own reads go through a user of the harness's that holds every subject | `rigGrants`, `readRigGrants`, `scripts/e2e/lib/live-rig-grants.go` |
 | `/connz` | the server's monitoring port, read with each connection's user | `r.nats.connections()`, `r.nats.userOf` |
-| Envoy | the listener release production pins (`testenvoy.PinnedRelease`), built from its commit as its image is built, with production's configured session age (`rigSessionAge`) and its own NATS user | `testenvoy.PinnedBinary`, `testenvoy.Start`, `r.listener` |
+| Envoy | by default, the listener release production pins (`testenvoy.PinnedRelease`), built from its commit as its image is built; the role retry proof and the first-message proofs instead run the checkout's listener, which creates none of the buckets it copies, so the rig first gives its server those buckets through Envoy's `fixturebuckets`, as a user of its own that no process under test is handed. Both use production's configured session age (`rigSessionAge`) and the listener's NATS user | `testenvoy.PinnedBinary`, `rigHeadListener`, `r.nats.provisionCopiedBuckets`, `testenvoy.Start`, `r.listener` |
 | The listener's front | a reverse proxy every pane and the daemon reach the listener through, which can refuse one session's registrations | `r.front` (`rigFront`) |
-| The worker stream | a relay on a unix socket of its own, which every shim dials, that carries each connection to the daemon's stream unchanged and records each frame the daemon sends the shim | `r.relay` (`rigRelay`) |
+| The worker stream | a relay on a unix socket of its own, which every shim dials, that carries each connection to the daemon's stream unchanged, but for the one `agent_end` line a proof arms it to drop (`dropTurnEnd`, below), and records each frame the daemon sends the shim | `r.relay` (`rigRelay`) |
 | Sessions and plugins | each pane an Oh My Pi with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, in a profile of the run's own, which registers with the real listener and reaches NATS as `members` | `installProofPlugins`, `r.home`, `r.profile` |
 | The model | the driver's scripted stand-in (`paneStandin`), or the model gateway the run names, whichever the run took (`rigModelFor`) | `r.choice`, `r.model`, `r.standin` |
 | Dispatch | the stand-in the other live proofs use, which the daemon reads; where a proof asks, also a real scratch Dispatch that publishes its events on the rig's NATS as Dispatch's user, which every pane is told | `r.board`, `rigOptions.dispatch`, `r.scratch` |
@@ -29,17 +29,17 @@ Each file's header says what it holds.
 `lib/live-rig.sh` reads these:
 
 - `LEGION_TEST_PG_DSN`, required: the PostgreSQL the daemon migrates and runs on, on a loopback host, or the run is refused with exit 2 (`require_loopback_env`).
-  In an issue pod it is the pod's own test PostgreSQL, never the database the file `OMP_SESSION_SQL_DSN_FILE` names, which is the live sessions database every pod shares (`skills/legion-worker/references/tools.md`).
+  In an issue pod it is the pod's own test PostgreSQL, never the database the file `OMP_SESSION_SQL_DSN_FILE` names, which is the live sessions database every pod shares.
 
 - `LEGION_OMP_PATH`, required: an executable Oh My Pi, which every pane runs.
 
 - The model, optional.
   With neither `LEGION_E2E_MODEL_KEY_FILE` (a file that holds the key) nor `LEGION_E2E_MODEL_KEY_COMMAND` (an Oh My Pi `!command` that prints it) set, a proof that takes either model runs on the driver's stand-in, which needs no key and no base URL.
   With one set, it runs on the model gateway at `LEGION_E2E_MODEL_BASE_URL`, or at `ANTHROPIC_BASE_URL` where that is unset, and `LEGION_E2E_MODEL` names the model (`sessionsDefaultModel` when it is unset).
-  In an issue pod the key is `LEGION_E2E_MODEL_KEY_FILE=/var/run/model-gateway-key/key` and the base URL is the pod's own `ANTHROPIC_BASE_URL`.
+  In an issue pod use `LEGION_E2E_MODEL_KEY_FILE=/var/run/operator/token` and the pod's own `ANTHROPIC_BASE_URL`.
 
 - `LEGION_E2E_NATS_BIN`, optional: the nats-server to run.
-  Without it the run installs `nats_version` with `go install` into a GOBIN of its own.
+  Without it the run builds `nats_version` (`build_nats_server`) into a directory of its own.
 
 - `LIVE_RIG_TEST_TIMEOUT`, optional: the driver's `-test.timeout`, 90 minutes when unset.
 
@@ -52,7 +52,7 @@ Every other input it cannot use fails the test with the reason.
 
 | Variable | Is | The driver |
 | --- | --- | --- |
-| `LEGION_E2E_ENVOY_LISTENER` (`testenvoy.PinnedListenerEnv`) | the listener `pinned-listener` built | refuses a binary `testenvoy.CheckPinned` refuses |
+| `LEGION_E2E_ENVOY_LISTENER` (`testenvoy.PinnedListenerEnv`) | the listener `pinned-listener` built | by default, refuses a binary `testenvoy.CheckPinned` refuses; the head-listener proof builds and verifies its own instead |
 | `LEGION_E2E_RIG_GRANTS` (`rigGrantsEnv`) | `grants.json` in the evidence | refuses, naming the file and the variable, a file it cannot read or decode, one read at another tree than `testenvoy.PinnedGrantsRevision`, one that names no machine, and one that gives a user no publish or no subscribe entry (`readRigGrants`) |
 | `LEGION_E2E_NATS_BIN` (`rigNATSBinEnv`) | the nats-server | refuses an unset one and one that is no executable |
 | `LEGION_E2E_RIG_MODEL` (`rigModelEnv`) | `standin` or `gateway`, the model the run took | refuses an unset or unknown value, and one the proof does not take (`rigModelFor`) |
@@ -61,9 +61,12 @@ Every other input it cannot use fails the test with the reason.
 | `LEGION_E2E_RUN` (`rigRunEnv`) | the run's mark | tells every pane it |
 | `TMPDIR` | the run's work directory | keeps its temporary directories there |
 
-An entry script whose proof starts a scratch Dispatch also exports `LEGION_E2E_REPO_ROOT`, the checkout testbuild builds that Dispatch from, since the driver runs from a directory where testbuild finds no checkout of its own.
+An entry script whose proof starts a scratch Dispatch also exports `LEGION_E2E_REPO_ROOT`, the checkout testbuild builds that Dispatch from, since the driver runs from a directory where testbuild finds no checkout of its own. Configured Bazel tests use binaries built from their own tree: they refuse a `LEGION_E2E_PREBUILT_ENVOY` override, and a `LEGION_E2E_REPO_ROOT` other than the test's own copy of its declared files under `TEST_TMPDIR`, which a live proof's Bazel target (`scripts/e2e/lib/proofs.bzl`) runs its script from.
+The server runs in that checkout and serves its web files unless an explicit `scratchDispatchOptions.root` selects another; without either root input, it uses four directories above the working directory.
+An explicit `scratchDispatchOptions.binary`, an archived checkout's server, uses an empty private database and migrates it on its first start.
+Without one, testbuild builds the server, or takes the one `LEGION_E2E_PREBUILT_ENVOY` names, and the server uses a private clone of the database this process's first boot migrated.
 
-In an issue pod a run starts from a clone of the head under `$TMPDIR`, never from the shared workspace, whose files the issue's other roles change:
+In an issue pod, run from a clone of the exact head under `$TMPDIR` so edits in the session's working copy cannot change the proof:
 
 ```sh
 d=$(mktemp -d "$TMPDIR/rig.XXXXXX") && git clone -q "$LEGION_WORKSPACE" "$d/legion" && git -C "$d/legion" checkout -q --detach <head>
@@ -73,7 +76,7 @@ LEGION_TEST_PG_DSN="$LEGION_TEST_PG_DSN" LEGION_OMP_PATH="$LEGION_OMP_PATH" bash
 
 ## How a proof runs
 
-A proof has an entry script under `scripts/e2e/` that sets `set -euo pipefail` and `root`, the checkout, sources `lib/live-rig.sh`, and calls `live_rig_proof` as its last command:
+A proof's entry script sets `set -euo pipefail` and `root`, the checkout, sources `lib/live-rig.sh`, and calls `live_rig_proof` as its last command:
 
 ```sh
 . "$root/scripts/e2e/lib/live-rig.sh"     # sourced, never run
@@ -81,6 +84,12 @@ live_rig_proof LABEL SLUG PATTERN EVIDENCE [EXPECT [MODEL]]
 ```
 
 `scripts/e2e/live-rig-smoke.sh` is the one to copy.
+The role retry proof uses the same library without a separate entry script. From the checkout, with the inputs above set:
+
+```sh
+bash -c 'set -euo pipefail; root=$PWD; export LEGION_E2E_REPO_ROOT="$root"; . "$root/scripts/e2e/lib/live-rig.sh"; live_rig_proof "live role retry" live-role-retry "^TestRoleClaimSurvivesLostAnswers$" "" pass standin'
+```
+
 `PATTERN` is the driver's `-test.run`, `EXPECT` is `pass` (the default) or `fail`, and `MODEL` is `standin`, `gateway` or `either` (the default).
 Each check prints `== <check>`, what it observed and `ok <check> (<s>s)`, and the first that fails prints `FAIL <check>: <why>` and ends the run, with exit 2 for an input of the caller's and exit 1 for every other failure.
 A failed `proof` is the one exception: it is printed, `teardown` still runs, and the run then exits 1.
@@ -88,7 +97,7 @@ The last line is `LABEL e2e: PASS in <n>s (evidence: <dir>)`, or `LABEL e2e: FAI
 
 | Check | What it holds |
 | :--- | :--- |
-| `prerequisites` | `go`, `git`, `bun`, `awk` and `python3` on PATH; `LEGION_TEST_PG_DSN` on a loopback host; the checkout's `node_modules`, which the driver packs the two plugins through; an executable `LEGION_OMP_PATH`; the model `MODEL` and the inputs give (`live_rig_model`); and a nats-server, named or installed |
+| `prerequisites` | `go`, `git`, `bun`, `awk` and `python3` on PATH; `LEGION_TEST_PG_DSN` on a loopback host; the checkout's `node_modules`, which the driver packs the two plugins through; an executable `LEGION_OMP_PATH`; the model `MODEL` and the inputs give (`live_rig_model`); and a nats-server, named or built |
 | `pinned-listener` | both pins, read from `testenvoy`'s `pinned.go`; each commit fetched into a git repository of the run's own and checked out detached there; the listener built as its image's Dockerfile builds it (`testenvoy.PinnedBuild`), after `bun run gen:go` left its tracked files as they were, and its build information naming `PinnedRevision` and an unmodified tree (`vcs.revision`, `vcs.modified`), as `testenvoy.CheckPinned` holds the driver's listener to; and `lib/live-rig-grants.go` run in the grants tree's `packages/envoy/infra`, whose answer the evidence keeps as `grants.json` |
 | `driver` | the daemon package's `-tags e2e` test binary (`build_daemon_driver`) |
 | `proof` | the driver, with `-test.run PATTERN` and an environment that holds none of the caller's own Envoy, Dispatch, NATS or Oh My Pi session variables; it fails when the pattern matched no test or the test skipped, and, with `EXPECT` `pass`, when the driver exited non-zero or printed no `--- PASS` line for the test |
@@ -129,15 +138,14 @@ It holds:
 The work directory, `legion-e2e-SLUG.<pid>.*` under `TMPDIR`, holds the run's own git repository, the two pinned trees, the listener, the driver and the driver's own `TMPDIR`, and is removed on any exit.
 Nothing of the run writes to the checkout's git: a pinned commit the checkout's git holds is fetched from it by its path, a fetch that only reads it, and any other from the public repository with no credential.
 
-A proof whose script is a row of `.github/e2e-scripts.json`'s `hosted` list also runs on a GitHub-hosted runner (`gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=<script>`).
-That runner takes no secret, so the run there names no key: a `standin` or `either` proof runs on the stand-in, and a `gateway` proof is refused at `prerequisites`.
-Its checkout is one commit deep, so `pinned-listener` fetches both pinned commits from the public repository, and `listener.txt` says so.
+Run the proof as a standalone script with the prerequisites listed in its header.
+Use the stand-in on a host without model-routing credentials.
 
 ## Starting the rig in Go
 
 ```go
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestTheClaimIsReadyOnTheRigLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	r := startRig(t, rigOptions{script: "scripts/e2e/<proof>.sh", model: rigModelEither})
 	key := r.cfg.Project + "-1"
 	token := r.token(key, claim.RoleImplementer)
@@ -154,6 +162,7 @@ func TestTheClaimIsReadyOnTheRigLive(t *testing.T) {
 ```
 
 `startRig` calls `fixtureenv.Live(t)` first, then builds and starts everything but the daemon: the nats-server, the listener, the front, the store, the scratch Dispatch where `rigOptions.dispatch` asks for one, this checkout's `legion`, the profile with its model, the relay and the runtime.
+The role retry proof sets `rigOptions.headListener`; its build must name the checkout's commit and `vcs.modified=false`.
 `seed` records issues as the daemon holds them at its boot: each a root in its phase, holding its tree's admission slot with its lifecycle open, its worker's claim mid-launch, and the task the phase's start left pending on the claim, which the pane the boot launches again is sent once it reports ready.
 A proof sets what else its daemon boots with on `r.cfg` before `boot`, as the smoke sets `r.cfg.ControllerLaunch` to `config.ControllerLaunchDaemon` and `r.cfg.ControllerWakeInterval` to 30 seconds, so the daemon launches the project's controller through the rig's runtime.
 `boot` starts the daemon on the top-level test, so a daemon a step restarts outlives that step, and a boot that fails, with a daemon that exits before it serves or does not answer `/healthz`, fails the test that is running at the assertion `daemon-boot`: inside a step, that step alone (`startDaemonLoggingFor`).
@@ -161,6 +170,11 @@ A proof sets what else its daemon boots with on `r.cfg` before `boot`, as the sm
 A step that fails prints `FAIL name at <assertion> (<s>s)`, naming the assertion `fails` gave, or `FAIL name at none of its named assertions (a wait or a read of its own) (<s>s)` where a read of the rig's, the runtime's, the daemon's or the nats-server's failed it (`step` in `rig_live_test.go` prints that text).
 While a step runs, the rig's reads fail that step rather than the whole run.
 `fails(assertion, format, args...)` ends the running step at the assertion it names, which a negative control reads back.
+
+A server a proof puts between the panes and a part they call, such as a proxy in front of the daemon (`r.rt.daemonURL`), closes in a cleanup the proof gives `r.cleanupAfterPanes`, never in its own `t.Cleanup`.
+`startRig` registers the runtime's cleanup, which stops every pane, before the proof registers any of its own, so a cleanup of the proof's runs while the panes still run, and `httptest.Server.Close` waits for every request it serves.
+A pane's request that nothing answers, one the proxy holds or one it forwards to the daemon's API socket after the daemon stopped (the rig holds that socket for the whole run), then holds the teardown until Oh My Pi gives up on it.
+`cleanupAfterPanes`'s cleanups run once the runtime's cleanup has stopped every pane, last added first.
 
 The reads a step makes:
 
@@ -236,7 +250,7 @@ The smoke's steps, in order:
 | The rig, its seed and its model | `startRig(t, rigOptions{script, model, dispatch})`, `r.seed`, `r.token`, `r.boot`, `r.step`, `r.fails`, `clockAt`; `r.listenerHealth()` | every step |
 | A daemon restarted on its own port | `r.restartDaemon()`, which answers when the old daemon stopped and when the new one served; the panes, the runtime and the relay stay | 7 |
 | The daemon's own connection to a shim | `conn, ok := r.conn(token)`, then `conn.GetState(ctx)` | 7 |
-| A role's notices | `r.noticesFor(session, kind)`, every notice of kind the listener stored for one session, each stored message read with `noticeIn` and kept with the notice (`data`), which step 9 reads for the controller's session; and `r.roleNotices(token, kind)`, the same read for the live holder of token's role, which fails the step where the listener names no live holder of the role, so no check reads an absence from a role nobody held; `TestNoticeInFindsTheDaemonsNoticeInTheListenersStoredMessage` (`rig_notices_test.go`, untagged) holds `noticeIn` to `testdata/rig/stored-role-message.json`, the message the pinned listener stored for the holder in a run's step 5, formatted, in which it finds the kind, the claim and the reason the step published, and no notice once the payload's `kind` is deleted; the listener stores a role's message on the holder's `notifications.agent.<session>` alone, so that one message is every form it stores | 5, 9 |
+| A role's notices | `r.noticesFor(session, kind)` reads notices the listener stored for the session; `r.roleNotices(token, kind)` resolves the role's live holder first and fails if there is none. Both read the stored message with `noticeIn`. Step 5 checks the kind, claim and reason on the live message and writes `stored-role-message.json` to the evidence. Step 9 reads the controller's notices. | 5, 9 |
 | A scratch Dispatch | `rigOptions{dispatch: true}` starts `r.scratch`; `createScratchDispatchIssue(r.t, r.scratch.base)` | 3, 6 |
 | The runtime | `r.rt.current(token)`, a claim's latest launch: the pane `localRuntime` started (`*localPane`), with its `spec`, `pid`, `cmd`, `locator` and `running()`; every secret of a spec beside its boot token written as a launch file (`rigSecretFiles`, which `startRig` sets as `localRuntime.secretFiles`); a state home of each claim's own, and the end of what a generation left under it (`rigRoleStateHome`, which `startRig` sets as `localRuntime.stateHome`, and `endRoleProcesses`) | 4, 7, 9, 10, 11; the teardown check |
 | The controller's launch | `r.cfg.ControllerLaunch = config.ControllerLaunchDaemon` before `r.boot()`: `localRuntime`'s launch runs the controller in window `controller`, from `<state>/controller` | 9 |
@@ -248,10 +262,11 @@ The smoke's steps, in order:
 
 Each seam below is used by the checks of one piece alone, so that piece adds it.
 Every seam of a launch among them goes on `localRuntime.launch`, the one launch the rig runs and each later piece extends, as an optional field of `localRuntime` that leaves the launch as it is where a proof does not set it, as `secretFiles`, `stateHome` and `claimEnvironment` do.
+A seam of the daemon's boot goes on `rigOptions`, as an optional field that leaves every other proof's boot as it is, as `supervising` does.
 
 | Seam | The piece that adds it |
 | --- | --- |
-| A listener built from the checkout's own commit in place of production's pin, and the run's check that builds it | dispatch://INFRA-6995 |
+| A reusable entry-script check that builds the checkout's listener for proofs other than the role retry proof | dispatch://INFRA-6995 |
 | The listener's other two session windows (its live window and its gone horizon), an environment of the caller's for the listener, and the read of the shape of its session list | dispatch://INFRA-6998 |
 | The listener started again on its port each time it exits, as its Kubernetes Deployment starts it, and the count of those starts | dispatch://INFRA-6997 |
 | The nats-server stopped and started again on its own client port and store, the port held by the rig while the server is stopped | dispatch://INFRA-6997 |
@@ -264,6 +279,11 @@ Every seam of a launch among them goes on `localRuntime.launch`, the one launch 
 | The relay's hold of the daemon's prompts to a claim's shims | dispatch://INFRA-6995 |
 | The front's hold of every request unanswered and its answer of them, its hang of a session's next registration, and the record of each registration as it reached the front | dispatch://INFRA-6997 |
 | The session plugin's heartbeat stopped after a time, and its registration watchdog shortened, which is production plugin code (`packages/pi-envoy`) | dispatch://INFRA-6997 |
+| The supervisor each boot builds, with the function that applies a fact, handed to a proof that posts an event to a claim's machine as the daemon's own passes post one: `rigOptions.supervising`, of `overrides.supervising`'s own type, which `r.overrides()` sets as `overrides.supervising` | `message_refused_live_test.go`, the driver of `scripts/e2e/message-refused-rig.sh` |
+| A claim of a second role on a seeded issue, admitted mid-launch with its prompt written as `seed` admits its own worker's: `r.admitLaunching(issue, role)`, which `seed` calls too | `message_refused_live_test.go` |
+| The front's record of every publish and the real listener's answer to it: a pass-through `http.RoundTripper` (`rigPublishes`) the proof sets as `r.front.proxy.Transport` before `boot`, since no request reaches the front before the boot | `message_refused_live_test.go` |
+| The daemon's log with each record's level: a JSON handler beside the rig's recording log (`slog.NewMultiHandler` over `r.daemon.inner`), which the proof sets as `r.daemon` before `boot` | `message_refused_live_test.go` |
+| The relay's drop of the next plain `agent_end` line one claim's shims send the daemon, armed once per run, and its record of each later plain `agent_end` line of that claim it carried; an `agent_end` sent as an `rpc_chunk` sequence passes through, neither dropped nor recorded: `r.relay.dropTurnEnd(t, token)`, whose channel receives when it dropped the line and the connection that sent it, and `r.relay.endsCarried(token)` | `missed_turn_end_live_test.go`, the driver of `scripts/e2e/missed-turn-end.sh` |
 
 ## The controls
 
@@ -295,3 +315,36 @@ Both sweeps run with SIGHUP ignored, for the reason `live_rig_cleanup`'s comment
 Step 10, `the-teardown-reader-names-the-rigs-processes`, is the teardown's positive read: run through bash from the driver, `marked_processes` names the listener, the nats-server, and each pane's shim and its Oh My Pi, each found apart from that read, so the teardown's read that no process is left is not blind.
 Step 11, `a-killed-process-group-leaves-no-process`, ends the process group of the implementer's current launch with `killGroup` and reads that within 10 seconds `marked_processes` names neither its shim nor its Oh My Pi, each held to its pid and start time.
 It reads nothing of how the daemon answers the death: each piece proves that for itself.
+
+## The checker-wait safety test
+
+`TestAWaitingCheckersPodIsNotTornDownBetweenLooks` runs the idle pass and the outbox against the
+fake pod runtime while a production checker waits between its looks. It holds another role's turn,
+then stops that role, leaves the pod quiet for 30 minutes and runs three idle passes: no pass queues
+a row or takes the pod, and the waiting check and the checker's session stay as they were. No idle
+pass tears a pod down between production checks.
+
+`TestAWaitingProductionCheckerReceivesMessagesAndRunsEachLook` sends role-topic, direct-session
+and Dispatch-comment messages to the live checker and checks that it receives each one without
+moving the saved check or issue. It also checks that two competing looks send no overlapping
+worker-stream prompts, that each sends once under its own look ID, and that the final looks
+and closed-check cleanup run. Its `done-` cases are open Dispatch children of `running-tree`, so
+that parent starts no phase while they are open (dispatch://INFRA-3320 R9): the rig waits for it to
+stand in `awaiting_children` on them, with no pod or role process, instead of waiting for its pod.
+
+```sh
+go -C packages/daemon test -count=1 -v -timeout 15m ./internal/daemon \
+  -run '^TestAWaitingCheckersPodIsNotTornDownBetweenLooks$'
+go -C packages/daemon test -count=1 -v -timeout 15m ./internal/daemon \
+  -run '^TestA(Waiting|Lingering|Verifying)ProductionCheckerReceivesMessagesAndRunsEachLook$'
+```
+
+Set `LEGION_TEST_PG_DSN` to an isolated test server.
+Without Docker, also set `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL` to a dedicated JetStream server.
+Keep build output and caches under `TMPDIR`.
+Run only one test command at a time.
+A run longer than three minutes belongs in an external build Job, not an issue pod.
+Bazel runs these tests under the race detector in `//packages/daemon/internal/daemon:daemon_test`, with PostgreSQL and JetStream supplied by the target.
+The merge bot's full Bazel suite runs this target; pull-request CI selects only affected small tests.
+
+The end-to-end proof `scripts/e2e/production-check-look-id.sh` checks that reports name their look and that completed tasks are retired.

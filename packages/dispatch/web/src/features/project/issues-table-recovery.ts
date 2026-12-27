@@ -7,7 +7,6 @@ import { defineWriteKind, useWrites } from "../writes/write-store";
 import { readTableAction, type TableAction, writeTableAction } from "./issues-table-action-storage";
 import { WRITES_IN_FLIGHT } from "./issues-table-limits";
 
-// Keep the answer's issue key even when the table that started creation is no longer mounted.
 export const tableEpicWrite = defineWriteKind<string>({
   name: "issues-table-epic",
   kept: (value): value is string => typeof value === "string",
@@ -22,8 +21,6 @@ export const tableEpicWrite = defineWriteKind<string>({
     ) {
       writeTableAction(write.detail, { ...action, target: answer.key });
     }
-    // What a created epic changes is this project's listings and the ancestry read that hangs
-    // off them, not every query the tab holds.
     if (!awaited || answer === null) {
       void client.invalidateQueries({ queryKey: ["issues", "project", write.detail] });
       void client.invalidateQueries({ queryKey: ["issue-ancestors", write.detail] });
@@ -31,7 +28,6 @@ export const tableEpicWrite = defineWriteKind<string>({
   },
 });
 
-/** The step each of `writes` was sent for, by its write key. */
 export function stepsByWriteKey(writes: TableAction["writes"]): ReadonlyMap<string, string> {
   return new Map(Object.entries(writes).map(([step, key]) => [key, step]));
 }
@@ -91,8 +87,6 @@ export function useTableRecovery(project: string, report: (text: string) => void
             owned.current.get(event.write.id)?.issue ?? event.write.label
           );
       } else if (failed.current.delete(event.write.id)) {
-        // Only a write of the interrupted action's own says anything about finishing it: a
-        // Move or a Rename retried beside one reports like any other change.
         const ofAction =
           current.current !== undefined &&
           owned.current.get(event.write.id)?.action === current.current.id;
@@ -107,9 +101,6 @@ export function useTableRecovery(project: string, report: (text: string) => void
         );
       }
       if (event.kind === "discarded") {
-        // A discarded write no longer exists, so the record must not go on claiming it: the
-        // step goes with it, which keeps `settle` from waiting on a row that is gone and lets
-        // the resume work that step out from the server again.
         const owner = owned.current.get(event.write.id);
         const held = current.current;
         if (
@@ -141,9 +132,6 @@ export function useTableRecovery(project: string, report: (text: string) => void
       remember(next);
       return next;
     },
-    /** The keys of the writes a step of `id`'s action is about to send, kept with the record so
-     *  a resume can wait on them. One storage write and one render for the whole batch: a
-     *  250-row action records its keys once, not once per issue. */
     record: (
       steps: Readonly<Record<string, string>>,
       id?: string,
@@ -157,16 +145,6 @@ export function useTableRecovery(project: string, report: (text: string) => void
       const row = writes.rows().find((value) => value.key === key);
       if (row) owned.current.set(row.id, { ...owned.current.get(row.id), issue });
     },
-    /** Waits on each write of `record` still in flight, and sends a refused one again only where
-     *  `resend` lets its step go: what the kind's guard, where it has one, has let through
-     *  (`ResumableAction.guard` in `issues-table-actions.ts`). A step is a key of `record.writes`:
-     *  an issue's key for its parent or rank write, or for a merge's close of its source, `create`,
-     *  `intoWork` or `reason`. A refused
-     *  write `resend` holds back stays as it is in Pending changes. Each write sent again is a
-     *  write of the Finish's own, so it counts the bound of `press`, the press the Finish began
-     *  under, from its send (`actionWriteBegins`): a Finish whose writes sent again outlast the
-     *  bound together, each sent within it, keeps its press live to its end. Throws the first
-     *  refusal of a write it waited on or sent. */
     settle: async (record: TableAction, resend: (step: string) => boolean, press: WritePress) => {
       const stepOf = stepsByWriteKey(record.writes);
       const rows = writes.rows().filter((row) => stepOf.has(row.key));
@@ -183,9 +161,6 @@ export function useTableRecovery(project: string, report: (text: string) => void
         });
         return promise;
       };
-      // A write still in flight is only waited on; a refused one `resend` lets go is sent again,
-      // and no more of those run at once than a bulk action sends, so Finish after a 250-row
-      // refusal is the same bounded stream the action itself was.
       const waiting = rows.filter((row) => row.status !== "refused").map(outcome);
       const retried = settledWithLimit(
         rows.filter((row) => {
@@ -194,9 +169,6 @@ export function useTableRecovery(project: string, report: (text: string) => void
         }),
         WRITES_IN_FLIGHT,
         async (row) => {
-          // Between the read above and this row's turn the reader may have retried it in
-          // Pending changes, and a write already on its way answers no second retry: asking
-          // for one would leave Finish waiting for an outcome that never comes.
           const now = writes.rows().find((current) => current.id === row.id);
           if (now === undefined) return;
           if (now.status !== "refused") {
@@ -213,7 +185,6 @@ export function useTableRecovery(project: string, report: (text: string) => void
       const refused = results.find((result) => result.status === "rejected");
       if (refused?.status === "rejected") throw refused.reason;
     },
-    /** The steps of the action `id` whose writes stand refused in Pending changes. */
     refused: (id: string) => {
       const held = current.current;
       if (held?.id !== id) return [];
@@ -222,9 +193,6 @@ export function useTableRecovery(project: string, report: (text: string) => void
       );
       return Object.entries(held.writes).flatMap(([step, key]) => (keys.has(key) ? [step] : []));
     },
-    /** Drops from Pending changes each refused write of the action `id`'s `steps`: steps Finish
-     *  makes afresh, so the write it sends takes their place. Each step leaves the record with
-     *  its write (the `discarded` outcome above), before a new write of it is recorded. */
     discard: (id: string, steps: readonly string[]) => {
       const held = current.current;
       if (held?.id !== id) return;

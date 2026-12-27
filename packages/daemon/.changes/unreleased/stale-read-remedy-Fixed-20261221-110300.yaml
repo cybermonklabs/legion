@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  When a handoff has a stale ancestry read, the daemon's refusal tells the worker to check its
+  current step and retry at the head it checked. The daemon still refuses the stale completion
+  without advancing the step.
+time: 2026-12-21T11:03:00Z
+custom:
+  Issue: INFRA-3570

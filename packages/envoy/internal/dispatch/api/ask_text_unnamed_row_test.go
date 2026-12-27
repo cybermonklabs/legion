@@ -11,26 +11,20 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// An ask whose row names no node holds its answer on its row alone: a block ask on a document
-// whose key is past the store's bound (graphstore.MaxAddressBytes) is created with no node marker
-// (graphstore.AskRowNode), the boot step's backfill leaves such a row unmarked, and the answer
-// route writes its answer to the row alone (asks.Settle). The text routes and their successors at
-// /api/v2 read such an ask's answer off its row, as every ask read does (asks.NodeAnswer.ApplyTo):
-// the ask and a copy of it on another document of its issue each read answered, with the answer's
-// person, time, selection and words, in the asks member a reader of asks is served
-// (`Dispatch-Asks: 1`), and with the state, the person and the time on the kept form's block.
 func TestTheTextRoutesReadTheAnswerOfAnAskWhoseRowNamesNoNodeOffItsRow(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	const content = "Context\n\n:::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip on Monday?\n\n- Yes: Monday.\n- No: Later.\n:::\n"
@@ -47,8 +41,6 @@ func TestTheTextRoutesReadTheAnswerOfAnAskWhoseRowNamesNoNodeOffItsRow(t *testin
 			Artifact model.Artifact `json:"artifact"`
 		}](t, uploaded).Artifact
 	}
-	// A hex name slugs to itself, so the key `<issue>/<slug>` is past the store's bound, and within
-	// the one a new artifact's key is held to (maxNewArtifactKeyBytes).
 	source := upload(randomBlockID(t, graphstore.MaxAddressBytes))
 	if graphstore.AddressFits(source.RefKey) || len(source.RefKey) > maxNewArtifactKeyBytes {
 		t.Fatalf("the source document's key is %d bytes, want past the store's bound %d and within %d", len(source.RefKey), graphstore.MaxAddressBytes, maxNewArtifactKeyBytes)
@@ -128,12 +120,6 @@ func TestTheTextRoutesReadTheAnswerOfAnAskWhoseRowNamesNoNodeOffItsRow(t *testin
 		}
 	}
 
-	// The successors of the text routes at /api/v2 (include=text on GET /api/v2/artifacts/{id} and
-	// on the lists of an issue's and a project's documents by slug, artifactRowsV2) read a document
-	// as the text routes read it (documentText): each answers, with Dispatch-Asks: 1 and without it,
-	// the markdown and the asks member GET /api/v1/artifacts/{id}/text answers, and names
-	// Dispatch-Asks in Vary as that route does, so no cache between a reader and Dispatch hands one
-	// reader the form written for the other.
 	served := func(path string, readsAsks bool) servedText {
 		t.Helper()
 		response := textRead(t, handler, path, readsAsks)

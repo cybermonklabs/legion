@@ -1,18 +1,3 @@
-/** The one reader of a spec file's `@stack` declaration: whether its rows run stubbed or on the
- *  real stack, and why (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
- *
- *  A declaration is a JSDoc tag, the last part of the `/**` comment that starts at the file's
- *  first byte: `@stack real` and the server behaviour its rows need, or `@stack stub` and why a
- *  recording or a builder can answer them. Its text runs to the end of the comment. Drop each
- *  line's leading `*`, join the lines, and replace runs of whitespace with one space.
- *  Doc text may stand before the tag.
- *
- *  The `.stub.e2e.ts` suffix is what routes a file to the `stub` and `stub-phone` projects
- *  (e2e/playwright.config.ts), so the reader refuses a choice the name does not agree with, and a
- *  file cannot run in one layer while it declares the other.
- *
- *  `bun e2e/stub/stack-declaration.ts` prints each spec file with its choice and its text as JSON,
- *  each file named from `packages/dispatch`, as `git ls-files 'e2e/*.e2e.ts'` names it. */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,10 +5,12 @@ import { stubProjectNames, stubSpecs } from "../configurations";
 import { sourceFiles } from "../source-files";
 
 type StackChoice = "real" | "stub";
-type StackDeclaration = { readonly choice: StackChoice; readonly text: string };
+export type StackDeclaration = { readonly choice: StackChoice; readonly text: string };
 
-/** Read the stack choice and its text from the spec's opening JSDoc, or explain its fault. */
-function stackDeclaration(file: string, source: string): StackDeclaration | { fault: string } {
+export function stackDeclaration(
+  file: string,
+  source: string
+): StackDeclaration | { readonly fault: string } {
   const header = /^\/\*\*([\s\S]*?)\*\//.exec(source);
   if (header === null) {
     return { fault: "Start the file with a /** JSDoc comment at the first byte." };
@@ -60,7 +47,7 @@ function stackDeclaration(file: string, source: string): StackDeclaration | { fa
     return {
       fault:
         "The @stack real tag disagrees with .stub.e2e.ts; Playwright routes this name to " +
-        `the ${stubProjectNames.join(" and ")} projects.`,
+        `the stubbed layer's projects (${stubProjectNames.join(", ")}).`,
     };
   }
   if (choice === "stub" && !stubFile) {
@@ -73,7 +60,6 @@ function stackDeclaration(file: string, source: string): StackDeclaration | { fa
   return { choice, text };
 }
 
-/** Read every spec's declaration, keyed by path relative to directory, or report all faults. */
 export function stackDeclarations(directory: string): Record<string, StackDeclaration> {
   const files = sourceFiles(directory, {
     directory: (name) =>

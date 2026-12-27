@@ -33,7 +33,8 @@ change at 18.
   glibc 2.41. The `…pgdg13+1` builds of `postgresql-18`, `postgresql-client-18`, `libpq5` and
   `postgresql-18-pgvector` run on it unchanged.
 
-Keep the rest of the extended recipe: `initdb` with the ICU provider
+Keep the rest of the extended recipe: `initdb` in glibc's `en_US.UTF-8`, the collation CI and the
+deployment sort in
 (docs/solutions/testing/a-pod-postgres-for-dispatch-tests-is-initialised-with-icu-collation-so-the-rank-order-test-runs-pr2397.md),
 the `pg_isready` guard on the start rather than `pg_ctl status`
 (docs/solutions/testing/the-shared-harness-script-starts-postgres-only-when-its-port-is-silent-and-no-spec-changes-while-a-run-loads-INFRA-304.md),

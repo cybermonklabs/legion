@@ -4,6 +4,8 @@
 -- issues_live serves record.Store.LiveIssues: the project's records not in phase done, and the done
 -- ones set back to todo (a root a person re-admits, a parked child), which is every record admission
 -- and the waiting line read. Its predicate is the one LiveIssues writes, so the planner uses it.
+--
+-- It carries no way back.
 create index issues_live on issues (project) where phase <> 'done' or status = 'todo';
 
 -- issues_tree serves record.Store.TreeIssues: a tree's members, done ones included, read by tree

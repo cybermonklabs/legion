@@ -2,6 +2,7 @@
   "GET /api/v1/agents/{session_id}/answers": [
     "/items",
     "/items/*/ask/question",
+    "/items/*/ask/question_tree",
     "/total"
   ],
   "GET /api/v1/agents/{session_id}/artifacts/{slug}": [
@@ -25,6 +26,7 @@
     "/*/question_tree",
     "/*/referenced_by_count",
     "/*/revision",
+    "/*/rewrite",
     "/*/urgency",
     "/*/waiting_on_person"
   ],
@@ -75,6 +77,7 @@
     "/ask/question_tree",
     "/ask/referenced_by_count",
     "/ask/revision",
+    "/ask/rewrite",
     "/ask/urgency",
     "/ask/waiting_on_person",
     "/replies/*/anchor/block_id",
@@ -145,6 +148,7 @@
     "/*/question_tree",
     "/*/referenced_by_count",
     "/*/revision",
+    "/*/rewrite",
     "/*/snoozed_until",
     "/*/thread/replies/*/anchor/block_id",
     "/*/thread/replies/*/anchor/orphaned",
@@ -166,11 +170,13 @@
     "/*/waiting_on_person"
   ],
   "GET /api/v1/issues": [
+    "/*/claim_liveness",
     "/*/components/ids",
     "/*/components/unknown",
     "/*/route_holder",
     "/*/route_status",
     "/*/route_status_reason",
+    "/issues/*/claim_liveness",
     "/issues/*/components/ids",
     "/issues/*/components/unknown",
     "/issues/*/route_holder",
@@ -200,6 +206,7 @@
     "/open_asks/*/question_tree",
     "/open_asks/*/referenced_by_count",
     "/open_asks/*/revision",
+    "/open_asks/*/rewrite",
     "/open_asks/*/urgency",
     "/open_asks/*/waiting_on_person",
     "/pull_request",
@@ -238,6 +245,7 @@
     "/*/question_tree",
     "/*/referenced_by_count",
     "/*/revision",
+    "/*/rewrite",
     "/*/thread/replies/*/anchor/block_id",
     "/*/thread/replies/*/anchor/orphaned",
     "/*/thread/replies/*/body",
@@ -332,6 +340,7 @@
     "/checks/*/compared_nothing",
     "/checks/*/compared_with",
     "/checks/*/pass_stands",
+    "/checks/*/repo",
     "/checks/*/results/*/check_words_moved",
     "/checks/*/results/*/commit_stands",
     "/checks/*/results/*/currency",
@@ -383,15 +392,57 @@
     "/*/token"
   ],
   "GET /api/v1/search": [
-    "/query/broadened",
     "/results/*/href",
     "/results/*/snippet",
-    "/results/*/snippet_tree"
+    "/results/*/snippet_tree",
+    "/results/*/snippet_tree_task_comments"
   ],
   "GET /api/v1/search/results": [
-    "/query/broadened",
     "/results/*/href",
     "/results/*/snippet",
-    "/results/*/snippet_tree"
+    "/results/*/snippet_tree",
+    "/results/*/snippet_tree_task_comments"
+  ],
+  "GET /api/v2/me/inbox": [
+    "/counts/asks_waiting",
+    "/counts/by_type",
+    "/counts/needs_you",
+    "/counts/threads_unread",
+    "/items/*/ask/anchor/block_id",
+    "/items/*/ask/answer/id",
+    "/items/*/ask/approval/documents",
+    "/items/*/ask/approval_gate/*/approval/content_sha256",
+    "/items/*/ask/approval_gate/*/approval/content_sha256_source",
+    "/items/*/ask/approval_gate/*/approval/documents",
+    "/items/*/ask/multiple",
+    "/items/*/ask/options",
+    "/items/*/ask/options/*/id",
+    "/items/*/ask/question",
+    "/items/*/ask/question_tree",
+    "/items/*/ask/referenced_by_count",
+    "/items/*/ask/revision",
+    "/items/*/ask/rewrite",
+    "/items/*/ask/snoozed_until",
+    "/items/*/ask/thread/replies/*/anchor/block_id",
+    "/items/*/ask/thread/replies/*/anchor/orphaned",
+    "/items/*/ask/thread/replies/*/body",
+    "/items/*/ask/thread/replies/*/deliveries/*/created_at",
+    "/items/*/ask/thread/replies/*/deliveries/*/delivery",
+    "/items/*/ask/thread/replies/*/deliveries/*/envelope_id",
+    "/items/*/ask/thread/replies/*/deliveries/*/reply_id",
+    "/items/*/ask/thread/replies/*/deliveries/*/resolve_error",
+    "/items/*/ask/thread/replies/*/deliveries/*/session_id",
+    "/items/*/ask/thread/replies/*/deliveries/*/state",
+    "/items/*/ask/thread/replies/*/reply_block/removed",
+    "/items/*/ask/thread/replies/*/reply_block/text",
+    "/items/*/ask/thread/replies/*/reply_block/text_tree",
+    "/items/*/ask/thread/route_holder",
+    "/items/*/ask/thread/route_status",
+    "/items/*/ask/thread/route_status_reason",
+    "/items/*/ask/urgency",
+    "/items/*/ask/waiting_on_person",
+    "/items/*/priority_rank",
+    "/items/*/thread",
+    "/total"
   ]
 }

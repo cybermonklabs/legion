@@ -1,26 +1,3 @@
-// Command legionbench is the loader, the daemon stand-in and the drive of the two Jobs of
-// dispatch://INFRA-5577 that measure on the build farm: R8's (k14, r8.sh) and R7's (k27, r7.sh).
-//
-//	legionbench load    -database <url> -state-url <stand-in> [-seed 5577] [-scale 1] [-ten-times] [-now <RFC 3339>] [-first-read]
-//	legionbench standin -database <url> -listen 127.0.0.1:13370 [-cards 1000]
-//	legionbench drive   -arm main|head -url <server> -token-file <file> -database <url> -probe-dir <packages/dispatch> \
-//	                    -server-log <file> -out <dir> [-facts -pg-log <file>] [-rate 0.26] [-duration 10m] [-wait-timeout 20m]
-//	legionbench compare -main <main's summary> -head <head's summary>
-//
-// load writes INFRA's history (package legionbench) into a database the server has migrated and
-// nothing has written, and prints the rows it then holds, one table a line. Every time is relative
-// to -now, the current UTC midnight by default, so two loads with one -now and one -seed hold the
-// same history at the same times. -scale multiplies every count (0.05 loads in a pod in a few
-// minutes); -ten-times writes ten times the stated run rate (R8's load); -first-read holds the
-// load to R7's: no issue_facts row and no build in issue_facts_computed, so the server that boots
-// on it reads INFRA's facts whole.
-//
-// standin serves INFRA's Legion daemon to the server's Legion state intake, which reads it whole as
-// it starts (legionbench.StandIn), with -cards cards of the loaded issues, until it is stopped. It
-// prints one STANDIN line once it serves.
-//
-// drive is one arm of R8 against a running server (drive.go); compare judges the two arms' median
-// recompute times against R8's bound (compare.go).
 package main
 
 import (
@@ -67,7 +44,6 @@ func main() {
 	}
 }
 
-// load is the load subcommand (the package comment).
 func load(args []string) error {
 	flags := flag.NewFlagSet("load", flag.ExitOnError)
 	var spec legionbench.Spec
@@ -116,8 +92,6 @@ func load(args []string) error {
 	return nil
 }
 
-// standin is the standin subcommand (the package comment): it reads the state once, serves it
-// until SIGTERM or SIGINT, and prints one STANDIN line once it serves.
 func standin(args []string) error {
 	flags := flag.NewFlagSet("standin", flag.ExitOnError)
 	var database, listen, project string

@@ -5,6 +5,8 @@
 -- learns of holds from the issue record at every start, can tell an escalation waiting on it from
 -- a hold its architect is still deciding. A reason belongs to a hold: the trigger clears it on any
 -- write that leaves the issue unheld, whichever build writes, so a hold's end ends its reason.
+--
+-- It carries no way back.
 alter table issues add column hold_reason text;
 
 create function issues_hold_reason_follows_hold() returns trigger language plpgsql as $$

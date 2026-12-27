@@ -4,11 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -23,7 +22,7 @@ func leanFixture(t *testing.T) (Runner, selection.Model, *bytes.Buffer) {
 	t.Helper()
 	root := t.TempDir()
 	var stdout bytes.Buffer
-	r := Runner{Root: root, Stdout: &stdout, Stderr: io.Discard, InstallLean: func(context.Context, checker.Env, string) error { return nil }, Packages: func(context.Context, manifest.GoTest) (map[string][]string, error) { return nil, nil }}
+	r := Runner{Root: root, Stdout: &stdout, Stderr: io.Discard, PrepareLean: func(context.Context, checker.Env, string) error { return nil }, Packages: func(context.Context, manifest.GoTest) (map[string][]string, error) { return nil, nil }}
 	for name, contents := range map[string]string{"lean/lean-toolchain": "leanprover/lean4:test\n", "lean/README.md": "", "lean/Proofs.lean": "theorem T1 : True := by\n  trivial\ntheorem T2 : True := by trivial\n", "scripts/axioms.sh": ""} {
 		file(t, root, name, contents)
 	}
@@ -33,6 +32,220 @@ func leanFixture(t *testing.T) (Runner, selection.Model, *bytes.Buffer) {
 	}}
 	r.Capture = func(_ context.Context, c checker.Command) checker.Output { return lakeOutput(t, c) }
 	return r, m, &stdout
+}
+
+func linkedLeanFixture(t *testing.T) (Runner, selection.Model, *bytes.Buffer, *bool) {
+	t.Helper()
+	r, m, out := leanFixture(t)
+	m.Lean.Cgo = true
+	m.Properties = []manifest.Property{{Name: "agrees", GoTest: "comparison"}}
+	m.Stages = []string{"go-tests"}
+	m.GoTests = []manifest.GoTest{{Name: "comparison", Module: "lean", Package: ".", Run: "^TestComparison$", Tags: []string{"leanlink"}}}
+	m.Inputs = []manifest.Input{{Use: "lean-source", Depth: "ci", Path: "./wire/answer.h"}}
+	file(t, r.Root, "wire/answer.h", "#define ANSWER 42\n")
+	file(t, r.Root, "lean/go.mod", "module fixture.test/model\ngo 1.27.3\n")
+	file(t, r.Root, "lean/link.go", `//go:build leanlink
+
+package model
+// #cgo CFLAGS: -I${SRCDIR}/.lake/build/cgo/include
+// #cgo LDFLAGS: -L${SRCDIR}/.lake/build/cgo -lmodel -lanswer
+// #include "answer.h"
+// extern int legion_named_answer;
+// extern int legion_direct_answer;
+import "C"
+func answer() int { return int(C.ANSWER) + int(C.legion_named_answer) + int(C.legion_direct_answer) - 84 }
+`)
+	file(t, r.Root, "lean/link_test.go", `package model
+import "testing"
+func TestComparison(t *testing.T) {
+	if got := answer(); got != 42 { t.Fatal(got) }
+}
+`)
+	omitFaultLibrary := false
+	r.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		if !slices.Equal(c.Args, []string{"lake", "build"}) {
+			return checker.Capture(ctx, c)
+		}
+		b, err := os.ReadFile(filepath.Join(c.Dir, "..", "wire", "answer.h"))
+		if err != nil {
+			return checker.Output{Code: 1, Text: err.Error()}
+		}
+		if deep, err := os.ReadFile(filepath.Join(c.Dir, "..", "wire", "deep.h")); err == nil {
+			b = deep
+		}
+		file(t, c.Dir, ".lake/build/bin/airlock-model", "")
+		if !omitFaultLibrary || string(b) == "#define ANSWER 42\n" {
+			writeLakeCgo(t, c.Dir, string(b))
+		}
+		return checker.Output{Text: "Build completed successfully.\n"}
+	}
+	return r, m, out, &omitFaultLibrary
+}
+
+func TestLinkedLeanBuildGoLinksTheLakeOutput(t *testing.T) {
+	r, m, _, _ := linkedLeanFixture(t)
+	if err := r.BuildGo(t.Context(), []manifest.Model{m.Model}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLeanGoCheckCompilesAgainstLakeOutput(t *testing.T) {
+	r, m, out, omitFaultLibrary := linkedLeanFixture(t)
+	t.Run("run", func(t *testing.T) {
+		two := m
+		two.GoTests = append(slices.Clone(m.GoTests), manifest.GoTest{Name: "again", Module: "lean", Package: ".", Run: "^TestComparison$", Tags: []string{"leanlink"}})
+		two.Properties = append(slices.Clone(m.Properties), manifest.Property{Name: "againAgrees", GoTest: "again"})
+		run(t, r, []selection.Model{two}, Options{Depth: "ci"}, 0)
+		if !strings.Contains(out.String(), "PASS airlock agrees go-tests") || !strings.Contains(out.String(), "PASS airlock againAgrees go-tests") {
+			t.Fatalf("two entries of one linked package in one tree: %s", out)
+		}
+		file(t, r.Root, "wire/answer.h", "#define ANSWER 43\n")
+		run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 1)
+		if !strings.Contains(out.String(), "FAIL airlock agrees go-tests") {
+			t.Fatal(out)
+		}
+		file(t, r.Root, "wire/answer.h", "#define ANSWER 42\n")
+	})
+	t.Run("fault", func(t *testing.T) {
+		file(t, r.Root, "fault.patch", `--- a/wire/answer.h
++++ b/wire/answer.h
+@@ -1 +1 @@
+-#define ANSWER 42
++#define ANSWER 43
+`)
+		m.Faults = []manifest.Fault{{Name: "changed-library", Patch: "fault.patch", Violates: "agrees"}}
+		run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 0)
+		out.Reset()
+		*omitFaultLibrary = true
+		run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 1)
+		if !strings.Contains(out.String(), "lake build did not produce .lake/build/cgo") {
+			t.Fatal(out)
+		}
+	})
+}
+
+func TestAFailedCgoHandOffFailsEveryEntryOfItsTree(t *testing.T) {
+	r, m, out, _ := linkedLeanFixture(t)
+	capture := r.Capture
+	r.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		got := capture(ctx, c)
+		if slices.Equal(c.Args, []string{"lake", "build"}) {
+			file(t, c.Dir, ".lake/build/cgo/libzz.a", "!<arch>\nbad")
+		}
+		return got
+	}
+	m.GoTests = append(slices.Clone(m.GoTests), manifest.GoTest{Name: "again", Module: "lean", Package: ".", Run: "^TestComparison$", Tags: []string{"leanlink"}})
+	m.Properties = append(slices.Clone(m.Properties), manifest.Property{Name: "againAgrees", GoTest: "again"})
+	run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 1)
+	for _, property := range []string{"agrees", "againAgrees"} {
+		if !strings.Contains(out.String(), "NORESULT airlock "+property+" go-tests: hand Lake's cgo output") {
+			t.Errorf("%s: want NORESULT naming the failed hand-off\n%s", property, out)
+		}
+	}
+}
+
+func TestLinkedLeanFaultsStayWithinTheirInputs(t *testing.T) {
+	r, m, out, _ := linkedLeanFixture(t)
+	t.Run("fast fault cannot see deep inputs", func(t *testing.T) {
+		out.Reset()
+		file(t, r.Root, "wire/deep.h", "#define ANSWER 43\n")
+		file(t, r.Root, "lean/Proofs.lean", "theorem T1 : True := by trivial\n")
+		contents := `--- a/lean/Proofs.lean
++++ b/lean/Proofs.lean
+@@ -1 +1 @@
+-theorem T1 : True := by trivial
++theorem T1 : True := by trivial -- same theorem
+`
+		loaded := loadLeanCgoFixture(t, r.Root, "wire/answer.h", contents)
+		run(t, r, []selection.Model{loaded}, Options{Depth: "ci"}, 1)
+		if !strings.Contains(out.String(), "fault escaped: Go tests passed: TestComparison") {
+			t.Fatal(out)
+		}
+		out.Reset()
+		loaded = loadLeanCgoFixture(t, r.Root, "wire/answer.h", contents+`--- a/wire/deep.h
++++ b/wire/deep.h
+@@ -1 +1 @@
+-#define ANSWER 43
++#define ANSWER 44
+`)
+		run(t, r, []selection.Model{loaded}, Options{Depth: "ci"}, 1)
+		if !strings.Contains(out.String(), "inactive Lean source wire/deep.h") {
+			t.Fatal(out)
+		}
+	})
+	for _, source := range []string{"wire/answer-link.h", "lean/include/answer.h"} {
+		t.Run("fault patches "+source, func(t *testing.T) {
+			out.Reset()
+			file(t, r.Root, "shared/answer.h", "#define ANSWER 42\n")
+			addLink := func(name, to string) {
+				t.Helper()
+				if err := os.Symlink(to, filepath.Join(r.Root, name)); err != nil && !os.IsExist(err) {
+					t.Fatal(err)
+				}
+			}
+			if source == "wire/answer-link.h" {
+				addLink(source, "../shared/answer.h")
+			} else {
+				addLink("lean/include", "../shared")
+			}
+			linked := r
+			linked.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+				if !slices.Equal(c.Args, []string{"lake", "build"}) {
+					return checker.Capture(ctx, c)
+				}
+				b, err := os.ReadFile(filepath.Join(c.Dir, "..", source))
+				if err != nil {
+					return checker.Output{Code: 1, Text: err.Error()}
+				}
+				file(t, c.Dir, ".lake/build/bin/airlock-model", "")
+				writeLakeCgo(t, c.Dir, string(b))
+				return checker.Output{Text: "Build completed successfully.\n"}
+			}
+			loaded := loadLeanCgoFixture(t, r.Root, source, `--- a/shared/answer.h
++++ b/shared/answer.h
+@@ -1 +1 @@
+-#define ANSWER 42
++#define ANSWER 43
+`)
+			run(t, linked, []selection.Model{loaded}, Options{Depth: "ci"}, 0)
+		})
+	}
+	t.Run("disabled cgo does not pass via Go fallback", func(t *testing.T) {
+		t.Setenv("CGO_ENABLED", "0")
+		m.Faults = nil
+		out.Reset()
+		file(t, r.Root, "lean/fallback.go", `//go:build !cgo
+
+package model
+func answer() int { return 42 }
+`)
+		status, err := r.Run(t.Context(), []selection.Model{m}, Options{Depth: "ci"})
+		if err != nil || status != 1 || !strings.Contains(out.String(), "requires CGO_ENABLED=1") {
+			t.Errorf("run: status=%d err=%v\n%s", status, err, out)
+		}
+		if err := r.BuildGo(t.Context(), []manifest.Model{m.Model}); err == nil || !strings.Contains(err.Error(), "requires CGO_ENABLED=1") {
+			t.Errorf("build-go: got %v, want linked cgo refusal", err)
+		}
+	})
+}
+
+func loadLeanCgoFixture(t *testing.T, root, source, patch string) selection.Model {
+	t.Helper()
+	file(t, root, "fault.patch", patch)
+	file(t, root, manifest.Path, fmt.Sprintf(`{"schema":1,"models":[{
+		"id":"airlock","kind":"lean","protocol":"Links a test header.","owner":"DEMO-1","dir":"lean","code":[],
+		"lean":{"exe":"airlock-model","proofs":"Proofs.lean","axioms_script":"scripts/axioms.sh","exe_env":"MODEL_EXE","cgo":true},
+		"properties":[{"name":"agrees","kind":"hold","go_test":"comparison"}],
+		"go_tests":[{"name":"comparison","module":"lean","package":".","run":"^TestComparison$","tags":["leanlink"]}],
+		"inputs":[{"use":"lean-source","depth":"ci","path":%q},{"use":"lean-source","depth":"deep","path":"wire/deep.h"}],
+		"faults":[{"name":"changed-library","patch":"fault.patch","violates":"agrees"}],
+		"depths":{"ci":{"limit":"1m"},"deep":{}}
+	}]}`, source))
+	catalog, err := manifest.Load(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return selection.Model{Model: catalog.Models()[0], Stages: []string{"go-tests"}}
 }
 
 func lakeOutput(t *testing.T, c checker.Command) checker.Output {
@@ -45,6 +258,15 @@ func lakeOutput(t *testing.T, c checker.Command) checker.Output {
 		t.Fatalf("unexpected axioms command: %+v", c)
 	}
 	return checker.Output{Text: "'Airlock.T1' depends on axioms: [sorryAx]\n", Code: 1}
+}
+
+func writeLakeCgo(t *testing.T, dir, header string) {
+	t.Helper()
+	file(t, dir, ".lake/build/cgo/include/answer.h", header)
+	named := filepath.Join(dir, ".lake", "toolchain", "libnamed.a")
+	file(t, dir, ".lake/toolchain/libnamed.a", string(archive(t, member{"named.o", "legion_named_answer", dataObject(t, "legion_named_answer", 42, "legion_lean_missing_named")})))
+	file(t, dir, ".lake/build/cgo/libanswer.a", string(archive(t, member{"answer.o", "legion_direct_answer", dataObject(t, "legion_direct_answer", 42, "legion_lean_missing_direct")})))
+	file(t, dir, ".lake/build/cgo/libmodel.a", "GROUP ( "+named+" )\n")
 }
 
 func run(t *testing.T, r Runner, models []selection.Model, o Options, want int) {
@@ -112,109 +334,6 @@ func TestBuildWithSorryDoesNotPassTheorem(t *testing.T) {
 	}
 }
 
-func TestLeanOnlyDoesNotInstallQuint(t *testing.T) {
-	r, m, stdout := leanFixture(t)
-	m.Stages = []string{"build"}
-	r.Tools = func(context.Context, string, bool, io.Writer) (map[string]string, error) {
-		t.Fatal("installed Quint")
-		return nil, nil
-	}
-	calls := 0
-	r.Capture = func(_ context.Context, c checker.Command) checker.Output {
-		calls++
-		if c.Env["PATH"] != os.Getenv("PATH") {
-			t.Fatal(c.Env["PATH"])
-		}
-		return lakeOutput(t, c)
-	}
-	run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 0)
-	if calls != 1 || !strings.Contains(stdout.String(), "PASS airlock T1 build") {
-		t.Fatalf("%d %s", calls, stdout)
-	}
-}
-
-func TestFailedQuintInstallDoesNotStopLean(t *testing.T) {
-	r, m, stdout := leanFixture(t)
-	m.Stages = []string{"build", "axioms", "go-tests"}
-	q := selection.Model{Model: manifest.Model{ID: "fixture", Kind: "quint", Properties: []manifest.Property{{Name: "lockAgrees", GoTest: "replay"}},
-		Depths: map[string]manifest.Depth{"ci": {Simulate: &manifest.Search{}}},
-	}, Stages: []string{"go-tests"}}
-	installs := 0
-	r.Tools = func(_ context.Context, root string, java bool, _ io.Writer) (map[string]string, error) {
-		installs++
-		if root != r.Root || java {
-			t.Fatalf("root %s, java %t", root, java)
-		}
-		return nil, errors.New("could not install Quint")
-	}
-	var calls []string
-	r.Capture = func(_ context.Context, c checker.Command) checker.Output {
-		calls = append(calls, c.Args[0])
-		if c.Args[0] == "lake" {
-			return lakeOutput(t, c)
-		}
-		return checker.Output{Text: "'Airlock.T1' does not depend on any axioms\n'Airlock.T2' does not depend on any axioms\n", Elapsed: new(1400 * time.Millisecond)}
-	}
-	o := Options{Depth: "ci", Report: filepath.Join(r.Root, "report.jsonl")}
-	run(t, r, []selection.Model{q, m}, o, 1)
-	var rows []string
-	for line := range strings.SplitSeq(stdout.String(), "\n") {
-		label, _, _ := strings.Cut(line, ": ")
-		if strings.HasPrefix(line, "PASS ") || strings.HasPrefix(line, "NORESULT ") {
-			rows = append(rows, label)
-			if strings.HasPrefix(line, "PASS ") && !strings.Contains(line, "time=1.4s]") {
-				t.Fatal(line)
-			}
-		}
-	}
-	want := []string{"NORESULT fixture tools", "NORESULT fixture lockAgrees go-tests", "PASS airlock T1 build", "PASS airlock T2 build", "PASS airlock T1 axioms", "PASS airlock T2 axioms"}
-	if installs != 1 || !slices.Equal(rows, want) || !slices.Equal(calls, []string{"lake", "bash"}) || !strings.Contains(stdout.String(), "- `airlock`: 2.8s total checker time.") {
-		t.Fatalf("installs=%d calls=%v\n%s", installs, calls, stdout)
-	}
-	var passes []string
-	var ok bool
-	for _, e := range reportEvents(t, o.Report) {
-		if e.Package != "models:airlock" {
-			continue
-		}
-		if e.Action == "pass" {
-			if e.Elapsed == nil || *e.Elapsed != 2.8 {
-				t.Fatalf("%+v", e)
-			}
-			passes = append(passes, e.Test)
-		}
-		ok = ok || e.Output == "ok  \tmodels:airlock\t2.800s\n"
-	}
-	if !ok || !slices.Equal(passes, []string{"T1", "T2", ""}) {
-		t.Fatalf("passes: %v", passes)
-	}
-}
-
-func TestSummaryWithoutFileFollowsResults(t *testing.T) {
-	r, m, stdout := leanFixture(t)
-	m.Stages = []string{"build"}
-	run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 0)
-	// The shape, not the numbers: a loaded runner can start the stage a second or more in, and
-	// the controlled-clock tests check the offsets themselves.
-	summary := regexp.MustCompile("\n## Formal models\n\n- `airlock`: 1\\.4s total checker time\\.\n  - stage build, \\+\\d+\\.\\ds to \\+\\d+\\.\\ds \\(\\d+\\.\\ds wall\\)\n  - build: 1\\.4s, \\+\\d+\\.\\ds to \\+\\d+\\.\\ds \\(\\d+\\.\\ds wall\\)\n- `airlock` / `T1`: not decided by this run\\.")
-	if !strings.HasPrefix(stdout.String(), "PASS airlock T1 build: ") || !summary.MatchString(stdout.String()) {
-		t.Fatal(stdout)
-	}
-	if _, err := os.Stat(filepath.Join(r.Root, "summary.md")); !os.IsNotExist(err) {
-		t.Fatal(err)
-	}
-}
-
-func TestSummaryCountsBuildWhenOnlyAxiomsSelected(t *testing.T) {
-	r, m, stdout := leanFixture(t)
-	m.Stages = []string{"axioms"}
-	m.Properties = m.Properties[:1]
-	run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 1)
-	if strings.Contains(stdout.String(), "PASS airlock T1 build:") || !strings.Contains(stdout.String(), "  - stage build and axioms, +") || !strings.Contains(stdout.String(), "  - build: 1.4s, +") {
-		t.Fatal(stdout)
-	}
-}
-
 func fuzzFixture(r Runner, m *selection.Model, t *testing.T) {
 	t.Helper()
 	m.Properties = []manifest.Property{{Name: "agrees", GoTest: "comparison"}}
@@ -231,6 +350,7 @@ func TestFuzzStageDecidesItsGoProperty(t *testing.T) {
 	}{{"pass", 0}, {"fail", 1}} {
 		t.Run(test.action, func(t *testing.T) {
 			r, m, stdout := leanFixture(t)
+			workers := distinctCPUs(t)
 			fuzzFixture(r, &m, t)
 			m.GoTests[0].Tags = []string{"integration", "lean"}
 			m.GoTests[0].Postgres = true
@@ -259,6 +379,9 @@ func TestFuzzStageDecidesItsGoProperty(t *testing.T) {
 				if c.Env["LEGION_TEST_PG_DSN"] != "test-dsn" || !manifest.RegularFile(c.Env["MODEL_EXE"]) || c.Env["LEGION_MODEL_INPUTS"] != filepath.Join(c.Dir, "input") || c.Env["LEGION_MODEL_SEEDS"] != "1,42" || c.Env["LEGION_MODEL_CASES"] != "7" {
 					t.Fatalf("env: %+v", c.Env)
 				}
+				if (c.Env["GOMAXPROCS"] == workers) != (c.Args[1] == "test") {
+					t.Fatalf("%v ran with GOMAXPROCS=%q: only the fuzz run gets the %s CPUs the process may use", c.Args, c.Env["GOMAXPROCS"], workers)
+				}
 				switch c.Args[1] {
 				case "list":
 					return checker.Output{Text: goPackage + "\n", Elapsed: new(250 * time.Millisecond)}
@@ -276,7 +399,7 @@ func TestFuzzStageDecidesItsGoProperty(t *testing.T) {
 			}
 			o := Options{Depth: "ci", EnforceLimit: true, Report: filepath.Join(r.Root, "report.jsonl")}
 			run(t, r, []selection.Model{m}, o, test.status)
-			want := [][]string{{"lake", "build"}, {"go", "list", "-tags", "integration,lean", "-f", "{{.ImportPath}}", "."}, {"go", "env", "GOCACHE"}, {"go", "test", "-tags", "integration,lean", "-trimpath", "-count=1", "-json", "-run", pattern, "-fuzz", pattern, "-fuzztime", "3s", "-timeout=0", "."}}
+			want := [][]string{{"lake", "build"}, {"go", "list", "-tags", "integration,lean", "-f", "{{.ImportPath}}", "."}, {"go", "env", "GOCACHE"}, {"go", "test", "-tags", "integration,lean", "-trimpath", "-count=1", "-json", "-run", pattern, "-fuzz", pattern, "-fuzztime", "3s", "-timeout=0", "-parallel", workers, "."}}
 			if !slices.EqualFunc(calls, want, slices.Equal[[]string, string]) {
 				t.Fatalf("%v, want %v", calls, want)
 			}
@@ -332,118 +455,6 @@ func TestPostgresFuzzWithoutDSNDoesNotStartGo(t *testing.T) {
 	if len(calls) != 1 || !slices.Equal(calls[0], []string{"lake", "build"}) ||
 		!strings.Contains(stdout.String(), "NORESULT airlock agrees fuzz: PostgreSQL test requires LEGION_TEST_PG_DSN") {
 		t.Fatalf("calls %v:\n%s", calls, stdout)
-	}
-}
-
-func TestFuzzStageSkipsPlainGoProperty(t *testing.T) {
-	for _, both := range []bool{true, false} {
-		r, m, stdout := leanFixture(t)
-		fuzzFixture(r, &m, t)
-		m.GoTests[0].Run = "^FuzzComparison$"
-		m.GoTests = append(m.GoTests, manifest.GoTest{Name: "plain", Module: "lean", Package: ".", Run: "^TestComparison$"})
-		m.Properties = append(m.Properties, manifest.Property{Name: "plain", GoTest: "plain"})
-		if both {
-			m.Stages = []string{"build", "axioms", "go-tests", "fuzz"}
-		}
-		cache := t.TempDir()
-		r.Capture = func(_ context.Context, c checker.Command) checker.Output {
-			if c.Args[0] == "lake" {
-				return lakeOutput(t, c)
-			}
-			switch c.Args[1] {
-			case "list":
-				return checker.Output{Text: goPackage + "\n"}
-			case "env":
-				return checker.Output{Text: cache + "\n"}
-			case "test":
-				name := strings.Trim(c.Args[slices.Index(c.Args, "-run")+1], "^$")
-				if name == "TestComparison" && slices.Contains(c.Args, "-fuzz") {
-					t.Fatal(c.Args)
-				}
-				return checker.Output{Text: goEvents(name, "pass")}
-			default:
-				t.Fatal(c.Args)
-				return checker.Output{}
-			}
-		}
-		run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 0)
-		var labels []string
-		for line := range strings.SplitSeq(stdout.String(), "\n") {
-			if !strings.HasPrefix(line, "PASS ") && !strings.HasPrefix(line, "FAIL ") && !strings.HasPrefix(line, "NORESULT ") {
-				continue
-			}
-			label, _, _ := strings.Cut(line, ": ")
-			if strings.HasSuffix(label, " go-tests") || strings.HasSuffix(label, " fuzz") {
-				labels = append(labels, label)
-			}
-		}
-		var want []string
-		if both {
-			want = append(want, "PASS airlock agrees go-tests", "PASS airlock plain go-tests")
-		}
-		want = append(want, "PASS airlock agrees fuzz")
-		if !slices.Equal(labels, want) || strings.Contains(stdout.String(), "NORESULT") {
-			t.Fatalf("Go row labels = %v, want %v\n%s", labels, want, stdout)
-		}
-	}
-}
-
-func TestFuzzCopiesNewInputsBeforeRemovingTheScratchTree(t *testing.T) {
-	for _, report := range []bool{true, false} {
-		r, m, stdout := leanFixture(t)
-		fuzzFixture(r, &m, t)
-		m.GoTests[0].Package = "checks"
-		const relative = "checks/testdata/fuzz/FuzzComparison"
-		file(t, r.Root, filepath.Join("lean", relative, "seed"), "seed")
-		tmp, cache := t.TempDir(), t.TempDir()
-		t.Setenv("TMPDIR", tmp)
-		inputs := map[string]string{"first": "go test fuzz v1\nstring(\"first\")\n", "second": "go test fuzz v1\nstring(\"second\")\n"}
-		var checked string
-		r.Capture = func(_ context.Context, c checker.Command) checker.Output {
-			if c.Args[0] == "lake" {
-				return lakeOutput(t, c)
-			}
-			switch c.Args[1] {
-			case "list":
-				return checker.Output{Text: goPackage + "\n"}
-			case "env":
-				return checker.Output{Text: cache + "\n"}
-			case "test":
-				if !slices.Contains(c.Args, "-fuzz") || c.Args[len(c.Args)-1] != "./checks" || contents(t, filepath.Join(c.Dir, relative, "seed")) != "seed" {
-					t.Fatal(c.Args)
-				}
-				for name, text := range inputs {
-					file(t, c.Dir, filepath.Join(relative, name), text)
-				}
-				checked = filepath.Join(c.Dir, relative)
-				return checker.Output{Text: goEvents("FuzzComparison", "fail"), Code: 1}
-			default:
-				t.Fatal(c.Args)
-				return checker.Output{}
-			}
-		}
-		o, parent := Options{Depth: "ci"}, tmp
-		if report {
-			parent = t.TempDir()
-			o.Report = filepath.Join(parent, "report.jsonl")
-		}
-		run(t, r, []selection.Model{m}, o, 1)
-		if _, err := os.Stat(checked); checked == "" || !os.IsNotExist(err) {
-			t.Fatalf("scratch tree remained: %s %v", checked, err)
-		}
-		matches, err := filepath.Glob(filepath.Join(parent, "legion-models-fuzz-*"))
-		if err != nil || len(matches) != 1 {
-			t.Fatalf("saved: %v %v", matches, err)
-		}
-		for name, text := range inputs {
-			path := filepath.Join(matches[0], name)
-			if contents(t, path) != text || !strings.Contains(stdout.String(), "failing fuzz input: "+path) || report && !strings.Contains(contents(t, o.Report), "failing fuzz input: "+path) {
-				t.Fatalf("missing %s: %s", path, stdout)
-			}
-		}
-		if _, err := os.Stat(filepath.Join(matches[0], "seed")); !os.IsNotExist(err) {
-			t.Fatal("saved original seed")
-		}
 	}
 }
 

@@ -34,36 +34,19 @@ type typeStore interface {
 	readPermissions() []string
 	calls() int
 	tagWrites() int
-	// refuseTagReads refuses every read of a secret's tags from now on, as access denied: IAM
-	// grants the writes and not the read. Its refusal never writes the permission the client
-	// must name, so a client that names none fails tagReadPermission's test.
 	refuseTagReads()
 	tagReadPermission() string
 	storeName() string
-	// madeBeforeValue is whether a create on the store makes the secret before it reads the value
-	// (secretstore.Create.MadeBeforeValue): GCP's makes it empty, says by when the value must come,
-	// and discards it, asking the broker to reread, where no value comes.
 	madeBeforeValue() bool
-	// loseTagWriteAnswer makes the nth tag write from now on (1 for the next) apply and then lose
-	// its answer, as a connection that drops after the store acted; refuseTagWrite makes it refused
-	// as access denied, a definite refusal, so the store did not act. A tag write is a TagResource
-	// or an UntagResource on AWS, an UpdateSecret on GCP, and a tag write of the memory store's.
 	loseTagWriteAnswer(n int)
 	refuseTagWrite(n int)
 	retag(t *testing.T, name string, set map[string]string, remove ...string)
 	setValue(t *testing.T, name, value string)
-	// afterEachWrite runs f each time a value or tag write of the client's has landed, before the
-	// store answers it, so f is another writer whose write lands between the client's and its
-	// read-back: on AWS after CreateSecret, PutSecretValue and TagResource, on GCP after
-	// AddSecretVersion and UpdateSecret, on the memory store after a create, set or tag write.
 	afterEachWrite(f func())
-	// stores are the writer options the rig armed this store's fakes in, which a form run on it
-	// opens its store with (runSecretOn).
 	stores() *testStores
+	restores() bool
 }
 
-// ownerTier is a secret's owner and tier tags, as policytest.Secret tags one; a test adds the
-// others it needs.
 func ownerTier(owner, tier string) map[string]string {
 	return map[string]string{policy.TagOwner: owner, policy.TagTier: tier}
 }
@@ -104,10 +87,16 @@ var storeRigs = map[string]func(t *testing.T) storeRig{
 		store := newMemoryTypeStore(t)
 		return storeRig{store: store, settings: memorySettings(store.rig.path), answer: memoryServedBy(store.rig.path)}
 	},
+	"onepassword": func(t *testing.T) storeRig {
+		store := newOnePasswordTypeStore(t)
+		return storeRig{store: store, settings: onePasswordSettings(), answer: store.servedBy(t)}
+	},
 }
 
-// onEachStoreRig runs test on each store the registry holds (backends.All), named by its ID, with
-// that store's rig (storeRigs). A store the registry holds that has no rig fails t.
+func (s awsTypeStore) restores() bool    { return true }
+func (s gcpTypeStore) restores() bool    { return true }
+func (s memoryTypeStore) restores() bool { return true }
+
 func onEachStoreRig(t *testing.T, test func(t *testing.T, rig storeRig)) {
 	for _, b := range backends.All() {
 		open, ok := storeRigs[b.ID()]
@@ -124,21 +113,14 @@ func onEachStore(t *testing.T, test func(t *testing.T, store typeStore, broker *
 	})
 }
 
-// valueReads is a awstest.Local that counts every call made of it and, of them, the
-// GetSecretValue calls, and answers each of those with refuse when it is set, as IAM refuses the
-// call or KMS the decryption, and answers DescribeSecret with refuseDescribe when that is set, as
-// IAM refuses the tag read.
 type valueReads struct {
 	*awstest.Local
-	reads          int
-	refuse         error
-	refuseDescribe error
-	// tagWrites counts the tag writes made; loseTagAt and refuseTagAt are the one whose answer is
-	// lost and the one refused (loseTagWriteAnswer, refuseTagWrite), 0 for none.
+	reads                             int
+	refuse                            error
+	refuseDescribe                    error
 	tagWrites, loseTagAt, refuseTagAt int
-	// afterWrite runs once a CreateSecret, PutSecretValue or TagResource has landed (afterEachWrite).
-	afterWrite func()
-	all        atomic.Int32
+	afterWrite                        func()
+	all                               atomic.Int32
 }
 
 func (v *valueReads) landed(err error) {
@@ -275,8 +257,6 @@ func (s awsTypeStore) calls() int { return int(s.sm.all.Load()) }
 func (s awsTypeStore) tagWrites() int { return s.sm.tagWrites }
 
 func (s awsTypeStore) refuseTagReads() {
-	// The refusal says only that the call was refused: the permission the client must name is
-	// the client's to write, so a client that names none has nothing to copy it from.
 	s.sm.refuseDescribe = &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "User: " + adaSignIn + " is not authorized to perform this call"}
 }
 
@@ -449,9 +429,6 @@ func (s gcpTypeStore) madeBeforeValue() bool { return true }
 
 func (s gcpTypeStore) storeName() string { return "GCP Secret Manager project " + testGCPProject }
 
-// tagWriteHook makes the nth UpdateSecret from now on answer code: as refused before the fake
-// acts (refuse), or once it has applied the call. The fake reads what a call answers before it
-// runs BeforeCall, so a call's BeforeCall arms the next call.
 func (s gcpTypeStore) tagWriteHook(n int, code codes.Code, refuse bool) {
 	s.fake.Mu.Lock()
 	defer s.fake.Mu.Unlock()

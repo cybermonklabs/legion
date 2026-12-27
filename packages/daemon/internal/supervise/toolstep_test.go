@@ -10,12 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// toolArgs is one call's arguments as Oh My Pi writes them.
 const toolArgs = `{"command":"echo hi"}`
 
-// toolArgsHash is the fingerprint the stream measures a start's arguments by
-// (stream.stepArgsHash): the machine is handed that number and never the text, so a case that
-// stands in for the stream computes it the way the stream does.
 func toolArgsHash(args string) string {
 	if args == "" {
 		return ""
@@ -24,7 +20,6 @@ func toolArgsHash(args string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// stepped posts one tool frame of the claim's live connection, as the stream reads it.
 func (h *harness) stepped(tool, callID string, args string, end bool) {
 	h.t.Helper()
 	step := StreamToolStep{Claim: h.token, Tool: tool, CallID: callID, End: end, ConnSequence: h.conn.Sequence()}
@@ -34,11 +29,8 @@ func (h *harness) stepped(tool, callID string, args string, end bool) {
 	h.must(step)
 }
 
-// The record a call leaves: the tool and the call id its two frames carry, the length and a hash
-// of the arguments its start carried, and both times, each stamped when the daemon read the
-// frame. The end frame repeats neither the arguments nor the intent, so what stands beside its
-// own time is what the start left.
 func TestACallsStartAndEndLeaveTheRecordNamingThatCallWithBothTimes(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateWorking)
 	h.advance(time.Second)
@@ -67,10 +59,8 @@ func TestACallsStartAndEndLeaveTheRecordNamingThatCallWithBothTimes(t *testing.T
 	}
 }
 
-// Two calls of one tool in one assistant message come back with byte-identical arguments and
-// their ends in either order: the call id is the only thing that pairs an end with its start,
-// and each end is written with its own call's start.
 func TestTwoConcurrentToolStepsOfOneToolWithIdenticalArgumentsAreToldApart(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateWorking)
 	h.advance(time.Second)
@@ -80,7 +70,6 @@ func TestTwoConcurrentToolStepsOfOneToolWithIdenticalArgumentsAreToldApart(t *te
 	secondStarted := h.clock.Now()
 	h.stepped("bash", "toolu_turn1_1", toolArgs, false)
 
-	// The second call ends first, which is the order the frames can arrive in.
 	h.advance(time.Second)
 	h.stepped("bash", "toolu_turn1_1", "", true)
 	second := h.store.step(h.token)
@@ -99,12 +88,8 @@ func TestTwoConcurrentToolStepsOfOneToolWithIdenticalArgumentsAreToldApart(t *te
 	}
 }
 
-// A frame of a connection the claim has replaced, or of one it no longer has: the shim holds
-// what it could not send and replays it on the next connection, and the stream's queue can hand
-// a machine a frame of a connection that was replaced while the frame waited. Such a frame says
-// what the agent was doing and nothing about what it is doing now, so it records its call and
-// leaves the claim's last-step time exactly where it was.
 func TestAFrameOfADeadIncarnationRecordsItsCallAndMovesNoStepTime(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateWorking)
 	h.advance(time.Second)
@@ -112,7 +97,6 @@ func TestAFrameOfADeadIncarnationRecordsItsCallAndMovesNoStepTime(t *testing.T) 
 	h.stepped("bash", "toolu_turn1_0", toolArgs, false)
 	replaced := h.conn.Sequence()
 
-	// The shim redialed: the directory holds a newer connection for the claim.
 	h.conns.Register(h.token, fake.NewConn())
 	h.advance(time.Second)
 	const replayedArgs = `{"path":"README.md"}`
@@ -127,7 +111,6 @@ func TestAFrameOfADeadIncarnationRecordsItsCallAndMovesNoStepTime(t *testing.T) 
 		t.Fatalf("the claim's last step moved to %s, want it left at %s: the frame is of a connection that is gone", replayed.At, live)
 	}
 
-	// A claim with no connection at all is the same: there is no live incarnation to be of.
 	h.conns.Remove(h.token)
 	h.advance(time.Second)
 	h.must(StreamToolStep{Claim: h.token, Tool: "write", CallID: "toolu_turn0_10", End: true, ConnSequence: replaced})
@@ -136,10 +119,8 @@ func TestAFrameOfADeadIncarnationRecordsItsCallAndMovesNoStepTime(t *testing.T) 
 	}
 }
 
-// A claim whose agent sends no tool frame at all is judged from the start of its turn, which the
-// turn's own event writes through the same narrow call: a turn that hangs before its first call
-// reads as the turn it is rather than as a claim that has never stepped.
 func TestATurnWithNoToolStepKeepsItsStartAsTheLastStep(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.advance(time.Second)
@@ -156,10 +137,8 @@ func TestATurnWithNoToolStepKeepsItsStartAsTheLastStep(t *testing.T) {
 	}
 }
 
-// The record is overwritten by the next call and cleared by nothing, a turn's end least of all:
-// the recovery it exists for ends the hung process and starts a turn on the replacement, and the
-// one fact anybody is looking for is which call was open when the agent stopped.
 func TestTheTurnsEndLeavesTheCallTheRecordNames(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateWorking)
 	h.advance(time.Second)
@@ -185,12 +164,8 @@ func TestTheTurnsEndLeavesTheCallTheRecordNames(t *testing.T) {
 	}
 }
 
-// The arguments' own text is nowhere: not in a column, not in a log line. A shell command
-// routinely holds a credential, and this record reaches every surface an operator reads, so the
-// stream hands the machine the length and the fingerprint of a call's arguments and never their
-// text (stream.ToolStep), and the machine writes those two and nothing else of them. The case
-// stands in for the stream, hashing the arguments the way it does.
 func TestACredentialInAToolStepsArgumentsIsInNoColumnAndNoLogLine(t *testing.T) {
+	t.Parallel()
 	const secret = "sk-live-9d41f0c2a7b34e11"
 	h := newHarness(t)
 	h.reach(StateWorking)
@@ -221,12 +196,8 @@ func TestACredentialInAToolStepsArgumentsIsInNoColumnAndNoLogLine(t *testing.T) 
 	}
 }
 
-// Two frames this daemon cannot pair, and what each records. An end whose start it never read —
-// a call open across a restart, or a start the shim's backlog dropped — names the call with no
-// arguments measured, which is what the daemon knows of it. A start with no call id at all (the
-// Claude Code bridge writes one) is a step with no call to name: it moves the claim's last-step
-// time and leaves the call the record holds exactly as it stands.
 func TestAnUnpairedEndAndACallIdlessStartRecordWhatTheDaemonKnows(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateWorking)
 	h.advance(time.Second)

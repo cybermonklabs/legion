@@ -22,6 +22,7 @@ import {
   useState,
 } from "react";
 
+import { ARM_ON_PRESS } from "../../components/focus-place";
 import {
   focusVisibleRing,
   secondaryButtonCompact,
@@ -50,7 +51,6 @@ const AgentConversationPage = lazy(() =>
   import("./AgentConversationPage").then((module) => ({ default: module.AgentConversationPage }))
 );
 
-/** The shell mounts the session views beside, rather than inside, the routes. */
 export function LiveViewRoute(): null {
   return null;
 }
@@ -60,7 +60,6 @@ const PANE_BUTTON = `${secondaryButtonCompact} px-2`;
 
 const paneCollision: CollisionDetection = (args) => {
   const hits = pointerWithin(args);
-  // In one-pane mode the vacant right-hand target overlays part of the left pane.
   const right = hits.find((hit) => hit.id === EMPTY_RIGHT);
   if (right !== undefined) return [right];
   if (hits.length) return hits;
@@ -219,7 +218,6 @@ type ColumnProps = Pick<
   "compact" | "onCollapsedChange" | "onSheetClose" | "onWidthChange" | "width"
 >;
 
-/** Every session keeps the same React parent and key when it changes panes. */
 export function MountedLiveViews({
   collapsed,
   onCollapsedChange,
@@ -246,7 +244,7 @@ export function MountedLiveViews({
   const columnToggleFocus = useRef<boolean | null>(null);
   const reorderFocus = useRef<{ node: HTMLElement; sessionId: string; to: number } | null>(null);
   const mounted = useMountedLiveViews();
-  const names = useAgentText();
+  const names = useAgentText(activeSession);
   const title =
     activeSession === null
       ? "Agent workspace · Dispatch"
@@ -259,7 +257,6 @@ export function MountedLiveViews({
 
   const visibleSheetTrigger = () => availableFocus(sheetTriggerRef?.current ?? null);
 
-  // Finish named requests after DOM refs are set, before the shared fallback may use them.
   useLayoutEffect(() => {
     workspace.focusOnEntry();
     workspace.focusOnClose();
@@ -267,7 +264,6 @@ export function MountedLiveViews({
     const rowClose = rowCloseFocus.current;
     if (rowClose !== null) {
       if (!rowsShown) rowCloseFocus.current = null;
-      // Removing the last row can commit before navigation clears the pane.
       else if (
         !opened.includes(rowClose.sessionId) &&
         (rowClose.target !== null || emptyInColumn)
@@ -280,8 +276,6 @@ export function MountedLiveViews({
         }
       }
     }
-
-    workspace.focusOnNarrowing();
 
     const toggle = columnToggleFocus.current;
     if (toggle !== null) {
@@ -301,10 +295,9 @@ export function MountedLiveViews({
       }
     }
   });
-  useWorkspaceFocusFallback(root, sheetTriggerRef, shown, (lastPane, { surface, row }) => {
+  useWorkspaceFocusFallback(root, sheetTriggerRef, workspace, (lastPane, { surface, row }) => {
     const fromCompact = surface === "sheet" || surface === "header";
     const fromDesktopRow = !fromCompact && row !== null && sheetTriggerRef !== undefined;
-    // CSS can hide the source before React has switched layouts and mounted a target.
     const compactCss = (fromCompact || fromDesktopRow) && isCompactWorkspaceViewport();
     const widening = fromCompact && !compactCss;
     const narrowing = fromDesktopRow && compactCss;
@@ -344,13 +337,12 @@ export function MountedLiveViews({
     };
     if (widening) return visibleRow(row) ?? area.current;
     if (compact && sheetOpen) return visibleRow(row) ?? availableFocus(columnToggle.current);
-    if (surface === "sheet") return null; // The sheet close or row navigation owns focus.
+    if (surface === "sheet") return null;
     if (narrowing) return header;
     const pane = lastPane === null ? null : paneElement(area.current, lastPane);
     return availableFocus(pane) ?? visibleRow(null) ?? area.current;
   });
   const close = (sessionId: string) => {
-    // A pointer click need not focus the button. Check the whole row before it is removed.
     if (rowNodes.get(sessionId)?.contains(document.activeElement)) {
       const index = opened.indexOf(sessionId);
       rowCloseFocus.current = { sessionId, target: opened[index + 1] ?? opened[index - 1] ?? null };
@@ -433,8 +425,10 @@ export function MountedLiveViews({
 
   return (
     <DndContext collisionDetection={paneCollision} onDragEnd={onDragEnd} sensors={sensors}>
+      {}
       <div
         className={shown ? "flex min-h-0 min-w-0 flex-1" : "contents"}
+        {...ARM_ON_PRESS}
         ref={root}
         style={shown ? { gap: PANE_GAP } : undefined}
       >

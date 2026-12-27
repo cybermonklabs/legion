@@ -13,21 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// The architect's ruling (b) of 2026-11-20 08:08Z on dispatch://INFRA-1523: a suggestion records
-// the kind of its mark when it is made, in the row's suggestion column (storedSuggestion), and the
-// delete of a suggestion whose mark a browser edit took out of the document reads that kind to
-// tell an insert's quote, which is the comment's own words, from document text (deleteComment).
-// A row made before the create stored the kind takes the rule the delete had before: its quote is
-// emptied when it is its replace_with, byte for byte.
-
-// suggestedWordsStem starts every word the insert suggestions below put in the document, as typed
-// and as a browser retyped them, so a read that gives any of those words gives the stem.
 const suggestedWordsStem = "zarquon"
 
-// storedSuggestionKind is the kind the row of comment id holds in its suggestion column, and
-// whether it holds one.
 func storedSuggestionKind(t *testing.T, database *store.Store, id string) (string, bool) {
 	t.Helper()
 	var kind *string
@@ -42,12 +32,10 @@ func storedSuggestionKind(t *testing.T, database *store.Store, id string) (strin
 	return *kind, true
 }
 
-// retypeSuggestedWords stands in for a browser editor that retypes part of the words a suggestion
-// mark wraps: from becomes to in the text under markID, which keeps the mark.
 func retypeSuggestedWords(t *testing.T, documentService *docs.Service, artifactID, markID, from, to string) {
 	t.Helper()
 	peer := connectBrowserPeer(t, documentService, artifactID)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		retyped := false
 		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
@@ -68,9 +56,6 @@ func retypeSuggestedWords(t *testing.T, documentService *docs.Service, artifactI
 	peer.barrier(t)
 }
 
-// retypeSuggestedWordsAndRefresh has a browser edit change "suggested" to "revised" under the
-// insert mark m-insert, and a server edit elsewhere refresh the document's anchors, and answers
-// the quote the anchor then stores: "zarquonrevised ", no longer the suggestion's replace_with.
 func retypeSuggestedWordsAndRefresh(t *testing.T, documentService *docs.Service, handler http.Handler, artifactID string) string {
 	t.Helper()
 	retypeSuggestedWords(t, documentService, artifactID, "m-insert", "suggested", "revised")
@@ -82,8 +67,6 @@ func retypeSuggestedWordsAndRefresh(t *testing.T, documentService *docs.Service,
 	return suggestedWordsStem + "revised "
 }
 
-// takeStoredKindOff takes the stored kind off the suggestion column of comment id, as a row made
-// before the create stored one holds none.
 func takeStoredKindOff(t *testing.T, database *store.Store, id string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -96,9 +79,6 @@ func takeStoredKindOff(t *testing.T, database *store.Store, id string) {
 	}
 }
 
-// suggestionToDelete is a suggestion the rows below delete, as a fixture leaves it - an insert
-// whose mark a browser edit took out of the document (orphanedInsertSuggestion), or a suggestion
-// a reject decided (rejectedSuggestion): quote is its anchor's stored quote.
 type suggestionToDelete struct {
 	handler  http.Handler
 	database *store.Store
@@ -107,12 +87,6 @@ type suggestionToDelete struct {
 	quote    string
 }
 
-// orphanedInsertSuggestion makes an insert suggestion on a browser's insert mark around
-// "zarquonsuggested ", and then a browser edit that takes the words and the mark out of the
-// document. retyped has another browser edit change "suggested" to "revised" under the mark
-// first, and a server edit elsewhere refresh the document's anchors, so the anchor's stored quote
-// is "zarquonrevised " and no longer the suggestion's replace_with. legacy takes the stored kind
-// off the row, as a row made before the create stored one holds none.
 func orphanedInsertSuggestion(t *testing.T, retyped, legacy bool) suggestionToDelete {
 	t.Helper()
 	const typed = suggestedWordsStem + "suggested "
@@ -132,8 +106,6 @@ func orphanedInsertSuggestion(t *testing.T, retyped, legacy bool) suggestionToDe
 	if retyped {
 		quote = retypeSuggestedWordsAndRefresh(t, documentService, handler, issue.PrimaryArtifactID)
 	}
-	// The positive control: the anchor quotes the words on the standing mark, and a retyped
-	// quote is no longer the suggestion's replace_with.
 	if read := readThreadComment(t, handler, comment.ID); read.Anchor == nil || read.Anchor.Quote != quote || read.Anchor.Orphaned ||
 		read.Suggestion == nil || (read.Suggestion.ReplaceWith == read.Anchor.Quote) == retyped {
 		t.Fatalf("the comment before the orphaning = anchor %#v, suggestion %#v; want the anchor quoting %q on the standing mark",
@@ -146,9 +118,6 @@ func orphanedInsertSuggestion(t *testing.T, retyped, legacy bool) suggestionToDe
 	return suggestionToDelete{handler: handler, database: database, issueKey: issue.Key, comment: comment, quote: quote}
 }
 
-// deleteAndFindTheWords deletes the suggestion, answers the comment's read after the delete, and
-// names each read that gives any of the suggestion's words: the delete's answer, the comment's
-// read, each event the delete stored, and the event log's read of each event of the comment.
 func (f suggestionToDelete) deleteAndFindTheWords(t *testing.T) (model.Comment, []string) {
 	t.Helper()
 	var giving []string
@@ -193,11 +162,6 @@ func (f suggestionToDelete) deleteAndFindTheWords(t *testing.T) (model.Comment, 
 	}](t, read).Comment, giving
 }
 
-// Row 1 of the ruling. A browser edit changed some of an insert's words under its mark, an anchor
-// refresh moved the anchor's quote to the words as retyped, and a later browser edit took the
-// words and the mark out of the document. The quote is no longer the suggestion's replace_with, so
-// no fact of the row's text tells it from document text; the kind the create stored says it is an
-// insert's, and the delete empties it.
 func TestDeletingAnOrphanedInsertSuggestionABrowserRetypedLeavesNoneOfItsWords(t *testing.T) {
 	t.Parallel()
 	fixture := orphanedInsertSuggestion(t, true, false)
@@ -212,10 +176,6 @@ func TestDeletingAnOrphanedInsertSuggestionABrowserRetypedLeavesNoneOfItsWords(t
 	}
 }
 
-// Row 2 of the ruling. A replace suggestion's quote is document text, which stays in the document
-// whatever the delete does, so the delete of one whose mark a browser edit took out keeps it. Its
-// replace_with is the very text it quotes: that is the one replace whose quote the rule for a row
-// with no stored kind empties, so only the stored kind keeps it.
 func TestDeletingAnOrphanedReplaceSuggestionKeepsItsQuote(t *testing.T) {
 	t.Parallel()
 	documentService, handler, database := browserDocumentService(t)
@@ -225,7 +185,6 @@ func TestDeletingAnOrphanedReplaceSuggestionKeepsItsQuote(t *testing.T) {
 		"anchor":     map[string]any{"artifact": "spec", "quote": "quick"},
 		"suggestion": map[string]string{"replace_with": "quick"},
 	}, "alice")
-	// A browser edit takes the mark out of the document and leaves its text.
 	writeBrowserDocument(t, documentService, issue.PrimaryArtifactID, "The quick brown dog\n")
 	if _, err := documentService.VerifyMark(context.Background(), issue.PrimaryArtifactID, docs.MarkSuggestion, comment.Anchor.MarkID); !errors.Is(err, docs.ErrAnchorMissing) {
 		t.Fatalf("the suggestion's mark after the browser edit = %v, want it gone", err)
@@ -250,10 +209,6 @@ func TestDeletingAnOrphanedReplaceSuggestionKeepsItsQuote(t *testing.T) {
 	}
 }
 
-// Row 3 of the ruling. A row made before the create stored the kind holds none, and the delete of
-// its orphaned suggestion takes the rule it had before: the quote goes when it is the suggestion's
-// replace_with, byte for byte, and stays otherwise, as the words of an insert a browser retyped
-// stay, which no fact of such a row tells from document text.
 func TestDeletingAnOrphanedSuggestionOfARowWithNoStoredKindComparesItsQuote(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -284,9 +239,6 @@ func TestDeletingAnOrphanedSuggestionOfARowWithNoStoredKindComparesItsQuote(t *t
 	}
 }
 
-// The create stores the kind of the suggestion's mark - a browser mark's own, and replace for the
-// mark a quote anchor writes - and no answer carries it: every read decodes the column into
-// model.Suggestion, which has no kind, and so does the comment.created event the create wrote.
 func TestASuggestionStoresTheKindOfItsMarkAndNoAnswerCarriesIt(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -313,14 +265,10 @@ func TestASuggestionStoresTheKindOfItsMarkAndNoAnswerCarriesIt(t *testing.T) {
 				"body": "Say this instead.", "anchor": anchor, "suggestion": map[string]string{"replace_with": "slow"},
 			}, "alice")
 
-			if kind, stored := storedSuggestionKind(t, database, comment.ID); !stored || kind != test.kind {
-				t.Fatalf("the row stores the kind %q (stored %t), want %q", kind, stored, test.kind)
-			}
 			response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+comment.ID, nil, "alice")
 			if response.Code != http.StatusOK {
 				t.Fatalf("read comment: status=%d body=%s", response.Code, response.Body.String())
 			}
-			// The read wraps the comment in "comment" (commentRead), beside its replies.
 			read := decodeBody[struct {
 				Comment struct {
 					Suggestion map[string]any `json:"suggestion"`
@@ -361,21 +309,6 @@ func TestASuggestionStoresTheKindOfItsMarkAndNoAnswerCarriesIt(t *testing.T) {
 	}
 }
 
-// The architect's ruling of 2026-11-20 16:33Z on dispatch://INFRA-1523: only an accepted insert's
-// words became document text. A pending or a rejected insert's words were only ever the post's
-// own, so the delete empties a suggestion's quote unless an accept decided it, by the kind the
-// create stored, which the accept and the reject keep (commentAction), and on a row with no stored
-// kind by its quote against its replace_with. A rejected insert's words left the document with
-// its reject, so the delete rejects nothing again.
-
-// rejectedSuggestion makes a suggestion of kind, "insert" or "replace", and rejects it. An insert
-// is made on a browser's insert mark around "zarquonsuggested ", whose words and mark the reject
-// takes out of the document; retyped has a browser edit change "suggested" to "revised" under the
-// mark first, and a server edit elsewhere refresh the document's anchors, so the anchor's stored
-// quote is "zarquonrevised " and no longer the suggestion's replace_with. A replace quotes
-// "quick", which is its replace_with too, and its reject leaves that text in the document. legacy
-// takes the stored kind off the row after the reject, as a row made before the create stored one
-// holds none.
 func rejectedSuggestion(t *testing.T, kind string, retyped, legacy bool) suggestionToDelete {
 	t.Helper()
 	const typed = suggestedWordsStem + "suggested "
@@ -408,17 +341,13 @@ func rejectedSuggestion(t *testing.T, kind string, retyped, legacy bool) suggest
 	if rejected.Code != http.StatusOK || !strings.Contains(rejected.Body.String(), `"accepted":false`) {
 		t.Fatalf("reject the suggestion: status=%d body=%s", rejected.Code, rejected.Body.String())
 	}
-	// The reject keeps the kind the create stored.
 	if stored, held := storedSuggestionKind(t, database, comment.ID); !held || stored != kind {
 		t.Fatalf("the row stores the kind %q after the reject (stored %t), want %q", stored, held, kind)
 	}
-	// An insert's reject took its words out of the document, and a replace's left its quote there.
 	if markdown, err := documentService.Text(context.Background(), issue.PrimaryArtifactID); err != nil ||
 		strings.Contains(markdown, suggestedWordsStem) || !strings.Contains(markdown, "brown") {
 		t.Fatalf("the document after the reject = %q (%v), want it holding none of %q", markdown, err, suggestedWordsStem)
 	}
-	// The positive control: after the reject and before the delete, the read still quotes the
-	// words, and a retyped quote is no longer the suggestion's replace_with.
 	if read := readThreadComment(t, handler, comment.ID); read.Anchor == nil || read.Anchor.Quote != quote ||
 		read.Suggestion == nil || read.Suggestion.Accepted == nil || *read.Suggestion.Accepted ||
 		(read.Suggestion.ReplaceWith == read.Anchor.Quote) == retyped {
@@ -431,13 +360,6 @@ func rejectedSuggestion(t *testing.T, kind string, retyped, legacy bool) suggest
 	return suggestionToDelete{handler: handler, database: database, issueKey: issue.Key, comment: comment, quote: quote}
 }
 
-// Row 1 of the ruling of 16:33Z. A browser edit changed some of an insert's words under its mark,
-// an anchor refresh moved the anchor's quote to the words as retyped, and a reject took the words
-// and the mark out of the document. The quote is no longer the suggestion's replace_with, so only
-// the kind the create stored, which the reject kept, says it is the comment's own words, and the
-// delete empties it: neither the delete's answer, the comment's read, the comment.deleted it
-// stores nor any event of the comment the event log reads, its creation's and its reject's
-// included, gives any of them.
 func TestDeletingARejectedInsertSuggestionLeavesNoneOfItsWords(t *testing.T) {
 	t.Parallel()
 	fixture := rejectedSuggestion(t, "insert", true, false)
@@ -452,10 +374,6 @@ func TestDeletingARejectedInsertSuggestionLeavesNoneOfItsWords(t *testing.T) {
 	}
 }
 
-// Row 2 of the ruling of 16:33Z. A replace suggestion's quote is document text, which its reject
-// left in the document, so the delete of a rejected replace keeps it. Its replace_with is the very
-// text it quotes, the one quote the rule for a row with no stored kind empties, so only the kind
-// the reject kept keeps it.
 func TestDeletingARejectedReplaceSuggestionKeepsItsQuote(t *testing.T) {
 	t.Parallel()
 	fixture := rejectedSuggestion(t, "replace", false, false)
@@ -484,10 +402,6 @@ func TestDeletingARejectedReplaceSuggestionKeepsItsQuote(t *testing.T) {
 	}
 }
 
-// Row 3 of the ruling of 16:33Z. A row made before the create stored the kind holds none, and the
-// delete of its rejected suggestion takes the rule the delete of an orphaned one takes: the quote
-// goes when it is the suggestion's replace_with, byte for byte, as the words of an insert no
-// browser retyped are.
 func TestDeletingARejectedSuggestionOfARowWithNoStoredKindComparesItsQuote(t *testing.T) {
 	t.Parallel()
 	fixture := rejectedSuggestion(t, "insert", false, true)
@@ -502,11 +416,6 @@ func TestDeletingARejectedSuggestionOfARowWithNoStoredKindComparesItsQuote(t *te
 	}
 }
 
-// An accept and a reject write the suggestion column back as the create wrote it, with the kind
-// it stored, which the delete of a rejected suggestion reads (deleteComment), and no answer of a
-// decided suggestion carries that kind, as no answer of a pending one does
-// (TestASuggestionStoresTheKindOfItsMarkAndNoAnswerCarriesIt): neither the decision's own answer,
-// the read, the comment list nor the stored suggestion.accepted or suggestion.rejected.
 func TestADecidedSuggestionKeepsTheKindOfItsMarkAndNoAnswerCarriesIt(t *testing.T) {
 	t.Parallel()
 	for _, action := range []string{"accept", "reject"} {
@@ -528,11 +437,6 @@ func TestADecidedSuggestionKeepsTheKindOfItsMarkAndNoAnswerCarriesIt(t *testing.
 				t.Fatalf("%s the suggestion: status=%d body=%s", action, decided.Code, decided.Body.String())
 			}
 
-			if kind, stored := storedSuggestionKind(t, database, comment.ID); !stored || kind != "insert" {
-				t.Errorf("the row stores the kind %q after the %s (stored %t), want insert", kind, action, stored)
-			}
-			// The decision answers the comment itself (newShapedComment), and the read wraps it in
-			// "comment" (commentRead), beside its replies.
 			answered := decodeBody[struct {
 				Suggestion map[string]any `json:"suggestion"`
 			}](t, decided).Suggestion

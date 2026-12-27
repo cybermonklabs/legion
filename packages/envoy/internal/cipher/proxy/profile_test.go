@@ -1,18 +1,3 @@
-// packages/envoy/internal/cipher/proxy/profile_test.go
-// The proxy in front of the broker's own release of a GitHub profile: a real requests.Machine on
-// a schema of its own, whose github-app minter mints against proxyrulestest's GitHub stand-in, read
-// by the rig's proxy where every other row of this package reads fakeGrants. The stand-in answers
-// twice: on a plain service of its own, which the minter reaches, and as the service behind the
-// bound host, which the command's calls reach through the proxy. Both are one GitHubStand, so a
-// token the minter was answered is a token the repository route knows, with what it reaches: the
-// stand-in's 200, its 404 and its 401 are what say which token the proxy swapped in and how far
-// that token reaches.
-//
-// The proxy reads its rules from that broker (requests.Machine.AirlockRules): the profiles file's
-// github kind on the rig's bound host, which the profile's source is behind by its proxy tag, and
-// the profile's own allow, which narrows it. So what these rows read is the profile a person
-// wrote, carried through every layer a release crosses: the policy, the target in the signed
-// request, the minter, the split into slots and the swap.
 package proxy
 
 import (
@@ -35,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -45,6 +31,16 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 )
+
+// fixturePrincipal normalizes this fixture's enrollment at a direct machine call's boundary.
+func fixturePrincipal(t *testing.T, m *requests.Machine, enrollmentID string) requests.SessionPrincipal {
+	t.Helper()
+	row, _, err := (&enroll.Service{Store: m.Store}).Lookup(t.Context(), enrollmentID)
+	if err != nil {
+		t.Fatalf("read the fixture enrollment: %v", err)
+	}
+	return m.ProvedSession(proof.Subject{EnrollmentID: enrollmentID, Enrollment: row})
+}
 
 // The profile every row serves, and what its request names. profileSource is the github-app
 // secret it is a profile of, an agent-tier secret of profileOperator, so a request is granted at
@@ -125,6 +121,10 @@ func (g *rolledGrants) ProxyPlaceholderGrant(ctx context.Context, placeholder st
 }
 func (g *rolledGrants) AirlockRules() proxyrules.Rules { return g.machine.Load().AirlockRules() }
 
+func (g *rolledGrants) ScopeTokenRefused(ctx context.Context, token string) []string {
+	return g.machine.Load().ScopeTokenRefused(ctx, token)
+}
+
 // profileRig is the rig with a broker behind its proxy: the store, the stored App key, the GitHub
 // stand-in and the plain service its minter reaches it at, the grant source the proxy reads, and
 // one live session of the world's person, which asks for the profile.
@@ -190,17 +190,17 @@ func newProfileRig(t *testing.T, file string, world profileWorld, o Options) *pr
 }
 
 // machine is a broker serving file over the rig's store and stored App key, as cmd/cipherd wires
-// one: the live policy's rules as its airlock's, and a github-app minter, the production one,
-// aimed at the plain stand-in.
+// one: the live policy's rules as its airlock's, and a github-app minter and metadata reader, the
+// production ones, aimed at the plain stand-in. It has no AirlockPod: a release whose check mints
+// gives that token back, and the proxy's first call mints the token the rows read for itself.
 func (pr *profileRig) machine(t *testing.T, file string) *requests.Machine {
 	t.Helper()
+	app := secrets.GitHubApp{Base: pr.minting.URL()}
 	m := &requests.Machine{
-		Store: pr.st, Policy: policytest.ProfiledCurrent(t, pr.local, file, profileServices...), Secrets: pr.local,
+		Store: pr.st, Policy: policytest.BoundProfiled(t, pr.local, pr.st, file, profileServices...), Secrets: pr.local,
 		PendingTTL: 12 * time.Hour, Audience: profileAudience, Skew: time.Minute,
-		Replay:  (&enroll.Service{Store: pr.st}).Replay,
-		Minters: map[string]requests.Minter{policy.TypeGitHubApp: secrets.GitHubApp{Base: pr.minting.URL()}.Mint},
-		// Two strings the release carries to the session unread: the session in these rows is
-		// the rig's own client, which is pointed at the rig's proxy and trusts its authority.
+		Replay:          (&enroll.Service{Store: pr.st}).Replay,
+		Minters:         map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: app.Mint, Metadata: app.Metadata}},
 		AirlockProxyURL: "http://127.0.0.1:13381", ProxyRoots: func() string { return "-----BEGIN CERTIFICATE-----\nprofile-rig\n-----END CERTIFICATE-----\n" },
 	}
 	m.Chain = requests.NewChainVerifier(pr.st, profileAudience, time.Minute, m.Policy)
@@ -211,7 +211,7 @@ func (pr *profileRig) machine(t *testing.T, file string) *requests.Machine {
 // profiles change rolls in does.
 func (pr *profileRig) roll(t *testing.T, file string) {
 	t.Helper()
-	pr.grants.machine.Store(pr.machine(t, file))
+	pr.grants.machine.Store(pr.machine(t, policytest.NextGeneration(t, pr.grants.machine.Load().Policy, file)))
 }
 
 // grant asks for name, narrowed to target where it names one ("" for none), as `cipher run <name>
@@ -219,22 +219,29 @@ func (pr *profileRig) roll(t *testing.T, file string) {
 // the grant's id and what the release names behind the proxy for name.
 func (pr *profileRig) grant(t *testing.T, name, target string) (grantID string, released *requests.AirlockRelease) {
 	t.Helper()
+	return pr.grantAs(t, pr.enrollmentID, pr.key, name, target, nil)
+}
+
+// grantAs is grant for the session enrollmentID, which signs with key, asking for a grant of
+// lifetime seconds (nil for one that names none).
+func (pr *profileRig) grantAs(t *testing.T, enrollmentID string, key *ecdsa.PrivateKey, name, target string, lifetime *int) (grantID string, released *requests.AirlockRelease) {
+	t.Helper()
 	m := pr.grants.machine.Load()
 	var locations []string
 	if target != "" {
 		locations = []string{target}
 	}
-	signed, err := record.Sign(pr.key, profileAudience, []record.AuthorizationDetail{{
+	signed, err := record.Sign(key, profileAudience, []record.AuthorizationDetail{{
 		Type: record.KindAgentSecret, Identifier: name, Actions: []string{"inject"}, Locations: locations,
-	}}, "call GitHub through the proxy", "", nil, time.Now())
+	}}, "call GitHub through the proxy", "", lifetime, time.Now())
 	if err != nil {
 		t.Fatalf("sign the request object: %v", err)
 	}
-	request, err := m.Create(t.Context(), pr.enrollmentID, signed, "")
+	request, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signed, "")
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create(%s) = %+v, %v; want a grant at once", name, request, err)
 	}
-	release, err := m.Values(t.Context(), *request.GrantID, pr.enrollmentID, requests.ReleaseCall{})
+	release, err := m.Values(t.Context(), *request.GrantID, enrollmentID, requests.ReleaseCall{})
 	if err != nil {
 		t.Fatalf("Values(%s): %v", name, err)
 	}
@@ -306,25 +313,30 @@ func (pr *profileRig) reaches(t *testing.T, token, path string) int {
 func (pr *profileRig) upstream(from int) []seenRequest { return pr.requests()[from:] }
 
 // TestTheProxyMintsTheProfilesScopeForTheTargetSlot: a GitHub profile behind the proxy is minted
-// when the proxy first carries a call of its grant, with the profile's permissions and the
-// target's one account and repository, and the release names that account's slot alone: for the
-// default value form, the installation's slot; for a value-token profile, the one value slot of
-// the bare token. The token the proxy swaps in reaches the target's repository and no other.
+// with the profile's permissions and the target's one account and repository, and the release
+// names that account's slot alone: for the default value form, the installation's slot, which the
+// session's release mints for its provider check (the target names a repository) and gives back,
+// since the rig has no AirlockPod, and the proxy's read mints again when it first carries a call
+// of the grant; for a value-token profile, the one value slot of the bare token, which the
+// session's check mints as its scope's token and the proxy's read is served. The token the proxy
+// swaps in reaches the target's repository and no other.
 //
 // The named revert: mint the source owner-wide in AirlockValues (drop the grant's target before
 // its read), and the proxy's mint names no repository and both accounts, so this fails.
 func TestTheProxyMintsTheProfilesScopeForTheTargetSlot(t *testing.T) {
 	for _, c := range []struct {
 		name, value, slot string
+		// mints is how many tokens the session's release and the proxy's read mint between them.
+		mints int
 	}{
-		{"installations", "", requests.SlotGitHubPrefix + "ada"},
-		{"token", githubname.ValueToken, requests.SlotValue},
+		{"installations", "", requests.SlotGitHubPrefix + "ada", 2},
+		{"token", githubname.ValueToken, requests.SlotValue, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			pr := newProfileRig(t, readProfile(c.value, readOnly, `[{"method": "GET", "pathPrefix": "/repos/"}]`), readWorld(), Options{})
+			before := len(pr.mintsAsked(t))
 			_, released := pr.grant(t, profileName, profileTarget)
 			placeholder := placeholderOf(t, released, profileName, c.slot)
-			before := len(pr.mintsAsked(t))
 			client := pr.client(released.ProxyPassword)
 
 			answer, body := pr.get(client, "https://"+boundHost+profileRepository, "Authorization", "Bearer "+placeholder)
@@ -332,20 +344,22 @@ func TestTheProxyMintsTheProfilesScopeForTheTargetSlot(t *testing.T) {
 				t.Fatalf("GET %s through the proxy = %d %s; want 200, the stand-in reading a token it minted for that repository", profileRepository, answer.StatusCode, body)
 			}
 			minted := pr.mintsAsked(t)[before:]
-			if len(minted) != 1 {
-				t.Fatalf("the proxy's read minted %d tokens: %+v; want one, of the target's account", len(minted), minted)
+			if len(minted) != c.mints {
+				t.Fatalf("the release and the proxy's read minted %d tokens: %+v; want %d, of the target's account", len(minted), minted, c.mints)
 			}
 			want := mintAsked{path: "/app/installations/42/access_tokens", Repositories: []string{"proofs"}, Permissions: map[string]string{"contents": "read", "metadata": "read"}}
-			if got := minted[0]; got.path != want.path || !slices.Equal(got.Repositories, want.Repositories) || !maps.Equal(got.Permissions, want.Permissions) {
-				t.Errorf("the proxy's mint asked %+v; want ada's installation, the target's repository and the profile's permissions, %+v", got, want)
+			for _, got := range minted {
+				if got.path != want.path || !slices.Equal(got.Repositories, want.Repositories) || !maps.Equal(got.Permissions, want.Permissions) {
+					t.Errorf("a mint asked %+v; want ada's installation, the target's repository and the profile's permissions, %+v", got, want)
+				}
 			}
 			for _, outside := range []string{"/repos/ada/widgets", "/repos/acme/proofs"} {
 				if answer, body := pr.get(client, "https://"+boundHost+outside, "Authorization", "Bearer "+placeholder); answer.StatusCode != http.StatusNotFound {
 					t.Errorf("GET %s through the proxy = %d %s; want 404, a repository the target's token does not reach", outside, answer.StatusCode, body)
 				}
 			}
-			if again := pr.mintsAsked(t)[before:]; len(again) != 1 {
-				t.Errorf("the proxy minted %d tokens over three calls; want the one it holds", len(again))
+			if again := pr.mintsAsked(t)[before:]; len(again) != c.mints {
+				t.Errorf("the release and three calls minted %d tokens; want %d, the proxy holding the one it read", len(again), c.mints)
 			}
 		})
 	}
@@ -401,8 +415,6 @@ func TestTheProxySwapsAProfileTokenOnlyIntoAllowedRequests(t *testing.T) {
 		}
 	}
 
-	// The placeholder in a header the block does not name: refused, nothing reaches the service,
-	// and the line names the grant the broker minted the placeholder for.
 	sent := len(pr.requests())
 	refusals := len(pr.logs.refusals())
 	if answer, body := pr.get(client, "https://"+boundHost+profileRepository, "X-Api-Token", placeholder); answer.StatusCode != http.StatusForbidden {
@@ -471,8 +483,6 @@ func TestAGitBasicAuthPlaceholderIsSwappedForAProfileToken(t *testing.T) {
 	client := pr.client(released.ProxyPassword)
 
 	credential := gitBasic(held)
-	// The stand-in serves no git route, and answers it 404: what this row reads is what the
-	// service was sent, which the proxy carried.
 	if answer, body := pr.get(client, "https://"+boundHost+"/ada/proofs.git/info/refs?service=git-upload-pack", "Authorization", credential); answer.StatusCode != http.StatusNotFound {
 		t.Fatalf("git's GET = %d %s; want the stand-in's 404 for a route it does not serve, carried by the proxy", answer.StatusCode, body)
 	}
@@ -575,6 +585,7 @@ func appClaims(t *testing.T, key *rsa.PublicKey, authorization string) (issuer s
 //
 // The negative control: drop the /app rule from serveBound, and POST
 // /app/installations/1/access_tokens reaches the stand-in with the App's token, so this fails.
+// If this test fails because it is brittle, delete it.
 func TestAWordGetsNoAppToken(t *testing.T) {
 	alice := policytest.Proxied(policytest.TypeSecret("github.alice", appPerson, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)), profileKind)
 	world := appWorld(t, alice)
@@ -610,6 +621,7 @@ func TestAWordGetsNoAppToken(t *testing.T) {
 		headers              []string
 	}{
 		{"an installation token's request", http.MethodPost, "https://" + gitHubHost + "/app/installations/1/access_tokens", nil},
+		{"a webhook redelivery", http.MethodPost, "https://" + gitHubHost + "/app/hook/deliveries/73/attempts", nil},
 		{"a delete of an installation", http.MethodDelete, "https://" + gitHubHost + "/app/installations/1", nil},
 		{"a change to the App's hook", http.MethodPatch, "https://" + gitHubHost + "/app/hook/config", nil},
 		{"a PUT of /app", http.MethodPut, "https://" + gitHubHost + "/app", nil},

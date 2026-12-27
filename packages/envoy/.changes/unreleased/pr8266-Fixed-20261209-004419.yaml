@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A registration whose consumer request is lost with its connection keeps the unanswered repair outcome and answers the bus-unavailable HTTP 503.
+time: 2026-12-09T00:44:19Z
+custom:
+    Issue: pr8266

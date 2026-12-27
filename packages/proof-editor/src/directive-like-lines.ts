@@ -1,0 +1,89 @@
+import { defaultHandlers, type Handle, type Options, type State } from "mdast-util-to-markdown";
+import type { Processor } from "unified";
+import { unsupportedDirectiveReason } from "./block-schema.js";
+
+function readsAsDirective(read: string): boolean {
+  return unsupportedDirectiveReason(read, 0) !== undefined;
+}
+
+function blockParserRead(line: string): string {
+  return line.replace(/^ {0,3}/, "");
+}
+
+interface BlockParent {
+  readonly type: string;
+  readonly checked?: boolean | null;
+  readonly children: readonly unknown[];
+}
+
+function refusedParagraphLines(
+  lines: readonly string[],
+  state: State,
+  paragraph: unknown,
+  parent: BlockParent | undefined
+): boolean[] {
+  const quoted = state.stack.includes("blockquote");
+  const opensWithCheckbox =
+    parent?.type === "listItem" &&
+    typeof parent.checked === "boolean" &&
+    parent.children[0] === paragraph;
+  return lines.map(
+    (line, index) =>
+      !(index === 0 && opensWithCheckbox) &&
+      readsAsDirective(index > 0 && quoted ? blockParserRead(line) : line.trimStart())
+  );
+}
+
+function refusedHeadingLines(lines: readonly string[]): boolean[] {
+  return lines.map((line) => readsAsDirective(blockParserRead(line)));
+}
+
+const LINE_OPENING_COLON = /(^|\n)([^\S\n]*):/g;
+
+function escapeLineOpeningColons(written: string, before: string): string {
+  const opensLine = before.endsWith("\n");
+  return written.replace(LINE_OPENING_COLON, (match, lineEnd: string, space: string) =>
+    lineEnd === "" && !opensLine ? match : `${lineEnd}${space}\\:`
+  );
+}
+
+function escapingRefusedLines(
+  handle: Handle,
+  refused: (
+    lines: readonly string[],
+    state: State,
+    node: unknown,
+    parent: BlockParent | undefined
+  ) => boolean[]
+): Handle {
+  return (node, parent, state, info) => {
+    const written = handle(node, parent, state, info);
+    if (!written.includes(":")) return written;
+    const lines = written.split("\n");
+    const refusals = refused(lines, state, node, parent);
+    if (!refusals.includes(true)) return written;
+    const text = state.handlers.text;
+    state.handlers.text = (child, childParent, childState, childInfo) =>
+      escapeLineOpeningColons(text(child, childParent, childState, childInfo), childInfo.before);
+    let escaped: string[];
+    try {
+      escaped = handle(node, parent, state, info).split("\n");
+    } finally {
+      state.handlers.text = text;
+    }
+    return lines.map((line, index) => (refusals[index] ? escaped[index] : line)).join("\n");
+  };
+}
+
+const toMarkdownExtension: Options = {
+  handlers: {
+    heading: escapingRefusedLines(defaultHandlers.heading, refusedHeadingLines),
+    paragraph: escapingRefusedLines(defaultHandlers.paragraph, refusedParagraphLines),
+  },
+};
+
+export function remarkEscapeDirectiveLikeLines(this: Processor): void {
+  const data = this.data();
+  if (!data.toMarkdownExtensions) data.toMarkdownExtensions = [];
+  data.toMarkdownExtensions.push(toMarkdownExtension);
+}

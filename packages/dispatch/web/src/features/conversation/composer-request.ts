@@ -1,14 +1,18 @@
-import { carriedIdsOf, type FollowedBlocks } from "./block-spans";
+import { editBlocks, type FollowedBlocks } from "./block-spans";
 import { type AskOptionDraft, type SeededMention, submittedAskOptions } from "./composer-draft";
 import type { HeldSend } from "./held-sends";
 import {
+  EDIT_TRIMS_BODY,
   requestFor,
   type SaveCommentEdit,
   type SentDraft,
+  type SentEdit,
   type SentRequest,
   type StatementAnchor,
   saveCommentEdit,
+  sentBody,
 } from "./send-request";
+import type { EditSnapshot } from "./useEditBlocks";
 
 interface ComposerRequestInput
   extends Pick<SentRequest, "anchor" | "kind" | "owner" | "plainDelivery" | "replyTo"> {
@@ -20,10 +24,6 @@ interface ComposerRequestInput
   readonly statement: StatementAnchor | undefined;
 }
 
-/** The send as the composer's own state addresses and shapes it: what Send puts on the wire,
- *  and what a held send is compared with to tell an untouched draft from an edited one. The
- *  edited comment's blocks as the field followed them (`followed`) and the mentions the issue
- *  page's line wrote for its reply (`seeds`) are read where the composer keeps them. */
 export function composeRequest(
   {
     anchor,
@@ -40,43 +40,43 @@ export function composeRequest(
   }: ComposerRequestInput,
   draft: SentDraft,
   followed: FollowedBlocks | undefined,
-  seeds: readonly SeededMention[]
+  seeds: readonly SeededMention[],
+  snapshot: EditSnapshot | undefined
 ): Omit<SentRequest, "sendKey"> {
   return {
     anchor,
     ask: { multiple, options: submittedAskOptions(askOptions), urgency },
     draft,
-    edit:
-      edit === undefined
-        ? undefined
-        : {
-            // The body the field started from, which an editor checks before it puts this edit
-            // back should it be refused (`changed`).
-            base: edit.body,
-            // Worked out from the body the send carries, never from another copy of the text:
-            // the field holds LF where a comment stored with CR LF had CR LF, and so do the
-            // followed spans.
-            carried: carriedIdsOf(followed, draft.body),
-            id: edit.id,
-            save: saveEdit ?? saveCommentEdit,
-          },
+    edit: edit === undefined ? undefined : editOf(edit, saveEdit, draft, followed, snapshot),
+    ...(edit === undefined ? {} : { trimsBody: EDIT_TRIMS_BODY }),
     kind,
     owner,
     plainDelivery,
     replyTo,
-    // The mentions the issue page's line wrote for its reply, kept with the send so a line that
-    // mounts again over it takes those out and no others (`replySeeds`); never sent (`attempt`).
     ...(seeds.length === 0 ? {} : { seeds }),
-    // Only the issue page's line names a statement; no other send carries the field.
     ...(statement === undefined ? {} : { statement }),
   };
 }
 
-/** The send as it stands, for `sendRequest`: `composed` from the fields' own text, read once,
- *  since a keystroke in Send's task may not have rendered yet and the field holds its own line
- *  endings, and every prop and setting that addresses or shapes it - or, for a Retry, what
- *  `requestFor` makes of the refused send it replaces. A host that keeps the draft itself
- *  (`hosted`) composes every send from the field as it stands. */
+function editOf(
+  edit: { readonly body: string; readonly id: string },
+  saveEdit: SaveCommentEdit | undefined,
+  draft: SentDraft,
+  followed: FollowedBlocks | undefined,
+  snapshot: EditSnapshot | undefined
+): SentEdit {
+  if (snapshot?.id !== edit.id) {
+    throw new Error("An edit is saved only over a read of its comment's body (useEditBlocks).");
+  }
+  return {
+    base: edit.body,
+    blocks: editBlocks(snapshot.etag, followed, sentBody({ draft, trimsBody: EDIT_TRIMS_BODY })),
+    id: edit.id,
+    ifMatch: snapshot.etag,
+    save: saveEdit ?? saveCommentEdit,
+  };
+}
+
 export function sentRequestOf(
   hosted: boolean,
   refused: HeldSend | undefined,

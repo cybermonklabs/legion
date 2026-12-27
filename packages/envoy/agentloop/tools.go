@@ -5,66 +5,72 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"runtime/debug"
+	"slices"
+	"sync"
 
 	aisdk "github.com/grafana/ai-sdk"
 	"github.com/grafana/ai-sdk/schema"
 )
 
-// toolSet is the run's tools as the SDK offers and runs them, and is nil for a run that
-// registers none. A schema the SDK refuses is a run the caller cannot make, and is reported
-// before any model call.
+func rememberToolName(named map[string]bool, name, verb string) error {
+	switch {
+	case name == "":
+		return errors.New("agentloop: a tool has no name")
+	case named[name]:
+		return fmt.Errorf("agentloop: tool %s is %s twice", name, verb)
+	}
+	named[name] = true
+	return nil
+}
+
+func sdkTool(name, description string, raw json.RawMessage) (aisdk.Tool, error) {
+	input, err := schema.SchemaFromJSON(raw)
+	if err != nil {
+		return aisdk.Tool{}, fmt.Errorf("agentloop: tool %s's schema: %w", name, err)
+	}
+	return aisdk.Tool{Description: description, InputSchema: input}, nil
+}
+
 func (r *run) toolSet() (aisdk.ToolSet, error) {
 	if len(r.req.Tools) == 0 {
 		return nil, nil
 	}
 	set := make(aisdk.ToolSet, len(r.req.Tools))
 	for _, t := range r.req.Tools {
-		input, err := schema.SchemaFromJSON(t.Schema)
+		tool, err := sdkTool(t.Name, t.Description, t.Schema)
 		if err != nil {
-			return nil, fmt.Errorf("agentloop: tool %s's schema: %w", t.Name, err)
+			return nil, err
 		}
-		set[t.Name] = aisdk.Tool{
-			Description: t.Description,
-			InputSchema: input,
-			// Execute answers with the tool's output as a JSON string, which the SDK
-			// reads back as the result's text for the model, and with an error for a
-			// tool that refused: the SDK turns that error into error text for the
-			// model and a tool error part on the step, and the run goes on. A call
-			// of a tool the set does not hold the SDK answers the same way, which is
-			// why an unknown tool reaches the model as the same shape of result.
-			Execute: func(ctx context.Context, raw json.RawMessage, opts aisdk.ToolExecutionOptions) (json.RawMessage, error) {
-				output, isError := r.call(ctx, t, opts.ToolCallID, raw)
-				if isError {
-					return nil, errors.New(output)
-				}
-				return json.Marshal(output)
-			},
-			// OnInputAvailable takes the call's index. The SDK calls it in the
-			// stream's own goroutine, once per tool call of a step, in the order
-			// the model asked for them and before any of that step's tools run, so
-			// the indexes follow the model's order and not the order the calls are
-			// executed in.
-			OnInputAvailable: func(_ json.RawMessage, opts aisdk.ToolExecutionOptions) {
-				r.index(opts.ToolCallID)
-			},
+		tool.Execute = func(ctx context.Context, raw json.RawMessage, opts aisdk.ToolExecutionOptions) (json.RawMessage, error) {
+			output, isError := r.call(ctx, t, opts.ToolCallID, raw)
+			if isError {
+				return nil, errors.New(output)
+			}
+			return json.Marshal(output)
 		}
+		tool.OnInputAvailable = func(_ json.RawMessage, opts aisdk.ToolExecutionOptions) {
+			r.index(opts.ToolCallID)
+			r.order.announce(opts.ToolCallID)
+		}
+		set[t.Name] = tool
 	}
 	return set, nil
 }
 
-// call runs one call of t under the run's tool lock, held for the whole of the caller's Run, so
-// a step's tool calls run one at a time. The call's index is the one it took in the order the
-// model asked for it, counting on from Request.FirstToolIndex, so the first call of the run is
-// that number and one.
 func (r *run) call(ctx context.Context, t Tool, id string, input json.RawMessage) (output string, isError bool) {
-	r.tool.Lock()
-	defer r.tool.Unlock()
+	r.order.take(ctx, id)
+	defer r.order.give(id)
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			slog.Error("agentloop: a tool panicked", "tool", t.Name, "panic", recovered, "stack", string(debug.Stack()))
+			output, isError = fmt.Sprintf("the tool %s failed: it panicked (%v)", t.Name, recovered), true
+		}
+	}()
 	return t.Run(ctx, ToolCall{Index: r.index(id), ID: id, Input: input})
 }
 
-// index is one tool call's index, by the call's id: the index the call took when the model
-// asked for it, or the next index where it has none, so a call the SDK ran without announcing
-// its input is still numbered.
 func (r *run) index(id string) int {
 	r.numbering.Lock()
 	defer r.numbering.Unlock()
@@ -75,4 +81,82 @@ func (r *run) index(id string) int {
 	r.indexes[id] = i
 	r.next++
 	return i
+}
+
+type callOrder struct {
+	mu        sync.Mutex
+	running   bool
+	announced []string
+	waiting   []*waitingCall
+}
+
+type waitingCall struct {
+	id   string
+	late bool
+	turn chan struct{}
+}
+
+func (o *callOrder) announce(id string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if !slices.Contains(o.announced, id) {
+		o.announced = append(o.announced, id)
+	}
+}
+
+func (o *callOrder) forget() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.announced = o.announced[:0]
+	o.handOn()
+}
+
+func (o *callOrder) take(ctx context.Context, id string) {
+	o.mu.Lock()
+	if !o.running && (ctx.Err() != nil || o.due(id)) {
+		o.running = true
+		o.mu.Unlock()
+		return
+	}
+	w := &waitingCall{id: id, turn: make(chan struct{})}
+	o.waiting = append(o.waiting, w)
+	o.mu.Unlock()
+	select {
+	case <-w.turn:
+		return
+	case <-ctx.Done():
+	}
+	o.mu.Lock()
+	w.late = true
+	o.handOn()
+	o.mu.Unlock()
+	<-w.turn
+}
+
+func (o *callOrder) give(id string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.running = false
+	if i := slices.Index(o.announced, id); i >= 0 {
+		o.announced = slices.Delete(o.announced, i, i+1)
+	}
+	o.handOn()
+}
+
+func (o *callOrder) handOn() {
+	if o.running {
+		return
+	}
+	for i, w := range o.waiting {
+		if w.late || o.due(w.id) {
+			o.waiting = slices.Delete(o.waiting, i, i+1)
+			o.running = true
+			close(w.turn)
+			return
+		}
+	}
+}
+
+func (o *callOrder) due(id string) bool {
+	return slices.Index(o.announced, id) <= 0
 }

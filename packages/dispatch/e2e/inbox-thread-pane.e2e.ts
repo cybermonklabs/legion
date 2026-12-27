@@ -1,6 +1,7 @@
 /** @stack real opens the document's live room; the reply is delivered and re-read; the session's
  *  turn comes from the relay */
 import { exchangeDelivery } from "../web/src/features/agents/exchange-delivery";
+import { compareTimestamps } from "../web/src/lib/timestamps";
 import { setLiveSessions } from "./agents";
 import {
   acceptAgentDelivery,
@@ -32,16 +33,6 @@ import {
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/**
- * The Inbox's reading pane over a thread (INFRA-450): a comment thread anchored in a document
- * opened at its section with the thread under its own block, the fold and the reply box of a
- * long thread, the three thread shapes drawn alike, and a reply sent from the pane.
- *
- * Everything here is made up: this repository is public, so nothing names a real person, host or
- * project.
- */
-
-/** Selects a row the way the pointer does: the click lands on the row's own time. */
 async function selectRow(page: Page, id: string): Promise<Locator> {
   const row = page.locator(`[data-inbox-row="${id}"]`);
   await expect(row).toBeVisible();
@@ -51,9 +42,19 @@ async function selectRow(page: Page, id: string): Promise<Locator> {
   return row;
 }
 
-// ---------------------------------------------------------------------------
-// A4: the anchored document thread.
-// ---------------------------------------------------------------------------
+async function listedThread(id: string) {
+  const { rows } = await listMyReplies({ kind: ["reply", "agent"], state: "inbox" });
+  return (rows ?? []).find((listed) => listed.thread_id === id);
+}
+
+async function expectKeptRead(page: Page, id: string, rowId: string): Promise<void> {
+  await expect
+    .poll(async () => (await listedThread(id))?.unread, { message: `alice's row of ${rowId}` })
+    .toBe(false);
+  const row = page.locator(`[data-inbox-row="${rowId}"]`);
+  await expect(row).toHaveAttribute("data-inbox-selected", "true");
+  await expect(row.getByRole("img", { exact: true, name: "Unread" })).toHaveCount(0);
+}
 
 const SECTION_HEADING = "Replay window";
 const ANCHORED_LINE = "The mirror replays the ledger on a cold start, window by window.";
@@ -107,9 +108,7 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
     const pane = inboxPane(page);
     const anchored = pane.locator(`[data-dispatch-thread-anchor="${blockId}"]`);
     await expect(anchored).toBeVisible();
-    // The quote the thread is anchored to is lit in the document.
     await expect(pane.locator(`[data-id="${markId}"] .dispatch-mark-active`)).toHaveCount(1);
-    // The thread is drawn inside the document column, directly after the block it names.
     await expect(anchored.locator("[data-inbox-thread-body]")).toBeVisible();
     expect(
       await anchored.evaluate((frame, id) => {
@@ -119,14 +118,9 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
       }, blockId)
     ).toBe(true);
 
-    // The column is opened at the section the block sits in, with the block itself on screen.
-    // The editor draws its blocks after the socket syncs, so the placement settles a moment
-    // after the thread is on the page.
     const placement = () =>
       pane.evaluate(
         (node, { heading, id }: { heading: string; id: string }) => {
-          // The box the column actually scrolls in, which is the one the pane measures its
-          // placement against.
           let scroller = node;
           for (const candidate of node.querySelectorAll<HTMLElement>("*")) {
             const overflow = window.getComputedStyle(candidate).overflowY;
@@ -170,10 +164,6 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
   }
 });
 
-// ---------------------------------------------------------------------------
-// A4: the fold, the three shapes, and a reply sent from the pane.
-// ---------------------------------------------------------------------------
-
 test("a thread of six read replies folds the oldest four and ends in its reply box", async ({
   browser,
 }) => {
@@ -190,7 +180,6 @@ test("a thread of six read replies folds the oldest four and ends in its reply b
   const listed = await listMyReplies({ state: "unread" });
   const row = (listed.rows ?? []).find((candidate) => candidate.thread_id === root.id);
   expect(row?.unread).toBe(true);
-  // Every reply read: the thread leaves the unread list and stays in the Inbox, drawn as read.
   await markThreadRead(root.id, row?.reply.created_at ?? "");
   expect((await listMyReplies({ state: "unread" })).total).toBe(0);
   expect((await listMyReplies({ state: "inbox" })).total).toBe(1);
@@ -204,7 +193,6 @@ test("a thread of six read replies folds the oldest four and ends in its reply b
     const body = inboxPane(page).locator("[data-inbox-thread-body]");
     await expect(body).toBeVisible();
 
-    // The root, the fold, the newest two replies, then the reply box.
     const fold = body.getByRole("button", { name: "Show 4 earlier replies" });
     await expect(fold).toBeVisible();
     await expect(body.locator("[data-inbox-thread-turn]")).toHaveCount(3);
@@ -223,7 +211,6 @@ test("a thread of six read replies folds the oldest four and ends in its reply b
     });
     expect(order.box).toBeGreaterThan(order.last);
 
-    // Opening the fold brings the other four back.
     await fold.click();
     await expect(body.locator("[data-inbox-thread-turn]")).toHaveCount(7);
     await expect(body).toContainText("Reply 1 about the replay budget.");
@@ -232,8 +219,6 @@ test("a thread of six read replies folds the oldest four and ends in its reply b
   }
 });
 
-/** One issue holding the three thread shapes, each a root and five replies of which the three
- *  oldest are read, so each thread folds exactly the same three. */
 async function seedThreeShapes(): Promise<{
   agent: string;
   comment: string;
@@ -265,11 +250,9 @@ async function seedThreeShapes(): Promise<{
     replies: [1, 2, 3, 4, 5].map((index) => `Agent reply ${index}.`),
   });
 
-  // A Reply row is read to a moment, an Agent row reply by reply: either way the three oldest
-  // replies of each thread are read and the newest two are not.
   const comments = (await listComments(issue.key))
     .filter((candidate) => candidate.reply_to === comment.id)
-    .sort((left, right) => (left.created_at < right.created_at ? -1 : 1));
+    .sort((left, right) => compareTimestamps(left.created_at, right.created_at));
   await markThreadRead(comment.id, comments[2]?.created_at ?? "");
   const messages = (await listIssueMessages(issue.key)).find(
     (read) => read.message.id === message.id
@@ -306,7 +289,6 @@ test("a comment thread, a message conversation and an Agent thread are drawn ali
       await selectRow(page, id);
       const body = inboxPane(page).locator(`[data-inbox-thread-body="${kind}"]`);
       await expect(body, kind).toBeVisible();
-      // The root and the two unread replies are drawn whole; the three read ones fold.
       await expect(
         body.getByRole("button", { name: "Show 3 earlier replies" }),
         kind
@@ -320,8 +302,7 @@ test("a comment thread, a message conversation and an Agent thread are drawn ali
   }
 });
 
-// @pr: A write a person makes: a reply sent from the thread pane reaches the thread, and an Agent reply goes out in the Agents page's mode.
-test("a reply sent from the pane reaches the thread, and an Agent reply goes in the Agents page's mode @pr", async ({
+test("a reply sent from the pane reaches the thread, and an Agent reply goes in the Agents page's mode", async ({
   browser,
 }) => {
   await setLiveSessions([THREAD_SESSION]);
@@ -333,8 +314,6 @@ test("a reply sent from the pane reaches the thread, and an Agent reply goes in 
     { body: "One hour, then it gives up.", reply_to: root.id },
     asSession()
   );
-  // A Send would be delivered as `steer`; this exchange's own attempts are Asides, which is
-  // what a reply into it inherits.
   const agent = await seedAgentThread({
     body: "What is the rollout status?",
     delivery: "aside",
@@ -355,15 +334,7 @@ test("a reply sent from the pane reaches the thread, and an Agent reply goes in 
     await holdReadMarks(page);
     await page.goto("/");
 
-    // A reply to a comment thread, sent from the pane, lands in the thread. The box is the
-    // thread's own, drawn with it: a row is selected before its thread has been read, so the
-    // wait is for the thread on the page and then for the box holding what was typed, never
-    // for the box alone - a draft written while the thread is still landing goes with the
-    // mount that lands it.
-    //
-    // Every body is matched exactly: the column draws the thread's newest line twice, once as
-    // its own turn and once as the head's one-line preview (`— <body>`), and which of the two
-    // the page holds when a loose match runs is a race.
+    expect((await listedThread(root.id))?.unread, "alice's row of the comment thread").toBe(true);
     await selectRow(page, replyRowId(root.id));
     const pane = inboxPane(page);
     await expect(pane.getByText("One hour, then it gives up.", { exact: true })).toBeVisible();
@@ -371,29 +342,24 @@ test("a reply sent from the pane reaches the thread, and an Agent reply goes in 
     await reply.fill("Then we widen the window.");
     await expect(reply).toHaveValue("Then we widen the window.");
     await pane.getByRole("button", { name: "Send" }).click();
-    await expect(page.locator(`[data-inbox-row="${replyRowId(root.id)}"]`)).toHaveCount(0);
+    await expectKeptRead(page, root.id, replyRowId(root.id));
+    await expect(pane.getByText("Then we widen the window.", { exact: true })).toBeVisible();
 
-    // A reply to an Agent thread goes to the session in the mode the Agents page would use.
-    await expect(page.locator(`[data-inbox-row="${agentRowId(agent)}"]`)).toHaveAttribute(
-      "data-inbox-selected",
-      "true"
-    );
-    await expect(page.getByTestId("inbox-pane-scroller")).toBeFocused();
+    expect((await listedThread(agent))?.unread, "alice's Agent row").toBe(true);
+    await selectRow(page, agentRowId(agent));
     await expect(pane.getByText("Green.", { exact: true })).toBeVisible();
     const comment = pane.getByRole("textbox", { name: "Comment" });
     await comment.fill("Hold the mirror for an hour.");
     await expect(comment).toHaveValue("Hold the mirror for an hour.");
     await pane.getByRole("button", { name: "Send" }).click();
-    await expect(page.locator(`[data-inbox-row="${agentRowId(agent)}"]`)).toHaveCount(0);
+    await expectKeptRead(page, agent, agentRowId(agent));
 
-    await page.goto("/?show=dismissed");
+    await page.reload();
     await selectRow(page, replyRowId(root.id));
     await expect(pane.getByText("Then we widen the window.", { exact: true })).toBeVisible();
     await selectRow(page, agentRowId(agent));
     await expect(pane.getByText("Hold the mirror for an hour.", { exact: true })).toBeVisible();
 
-    // The mode the sent reply was delivered in, read back off the session's conversation, is
-    // the one the Agents page would have picked for this exchange.
     expect(expected.target).toBe(`session:${THREAD_SESSION.session_id}`);
     expect(expected.delivery).toBe("aside");
     await expect
@@ -421,7 +387,6 @@ test("a reply the session takes as its own turn says so and links the live view"
     delivery: "btw",
     replies: ["Green."],
   });
-  // The reader's follow-up dismisses the thread. The session takes the reply as a live turn.
   const followUp = await createAgentMessage(THREAD_SESSION.session_id, {
     body: "Then hold the mirror.",
     delivery: "steer",
@@ -433,7 +398,10 @@ test("a reply the session takes as its own turn says so and links the live view"
   try {
     const page = await alice.newPage();
     await holdReadMarks(page);
-    await page.goto("/?show=dismissed");
+    await page.goto("/");
+    await expect
+      .poll(async () => (await listedThread(root))?.unread, { message: "alice's Agent row" })
+      .toBe(false);
     await selectRow(page, agentRowId(root));
     const turn = inboxPane(page).locator(`[data-inbox-thread-turn="${followUp.id}"]`);
     await expect(turn).toBeVisible();

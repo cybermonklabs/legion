@@ -16,11 +16,13 @@ import {
   type DisplayCoverage,
   DRAW_BOUND_PART,
   type Inputs,
+  markServer,
   PRIMARY,
   type Step,
+  selectionLabel,
 } from "./expert-path-schema";
 
-export function displayMilliseconds(mark: Mark): number | undefined {
+function displayMilliseconds(mark: Mark): number | undefined {
   return displayDurationMs(mark.published, mark.relayed, mark.roundTrip, mark.arrivalToDraw);
 }
 
@@ -33,10 +35,12 @@ function firstScreenStep(mark: Mark, [a, b]: Inputs["issues"]): Step | undefined
 }
 
 export function collectFirstScreens(input: Inputs, marks: readonly Mark[], collect: Collect): void {
+  const { selection } = input;
+  if (selection === undefined) return;
+  const build = selectionLabel(selection);
   for (const mark of marks) {
     const step = firstScreenStep(mark, input.issues);
     if (step === undefined) continue;
-    // A first screen that reached the bound is one run of its step, ranked above every draw.
     const ms = mark.overBound
       ? PRESS_LIMIT_MS
       : mark.render === undefined
@@ -46,13 +50,14 @@ export function collectFirstScreens(input: Inputs, marks: readonly Mark[], colle
     collect(
       step,
       mark.render === RENDER_SOURCE.frameBound ? DRAW_BOUND_PART : PRIMARY,
-      mark.build,
+      build,
       `RUM ${mark.name}`,
       {
         at: mark.at,
         login: mark.login,
         ms,
         ...(mark.overBound ? { overBound: true as const } : {}),
+        server: markServer(selection, mark),
         evidence: [input.sources.rum(mark)],
       }
     );
@@ -81,7 +86,9 @@ export function collectDisplay(
   marks: readonly Mark[],
   collect: Collect
 ): ByCohort<DisplayCoverage> | undefined {
-  if (input.build === undefined) return;
+  const { selection } = input;
+  if (selection === undefined) return;
+  const build = selectionLabel(selection);
   const coverage = byCohort<DisplayCoverage>(() => ({
     marks: 0,
     observed: 0,
@@ -111,11 +118,17 @@ export function collectDisplay(
       else if (ms === undefined) ++counts.invalid;
     }
     if (ms === undefined || mark.render === undefined) continue;
-    const sample = { at: mark.at, login: mark.login, ms, evidence: [input.sources.rum(mark)] };
+    const sample = {
+      at: mark.at,
+      login: mark.login,
+      ms,
+      server: markServer(selection, mark),
+      evidence: [input.sources.rum(mark)],
+    };
     collect(
       "display",
       bound ? DRAW_BOUND_PART : PRIMARY,
-      mark.build,
+      build,
       `RUM ${TIMING_MARK.display}: relay minus publish plus half the round trip plus arrival to draw`,
       sample
     );
@@ -129,21 +142,21 @@ export function collectDisplay(
       collect(
         "display",
         DISPLAY_PARTS.publishToRelay,
-        mark.build,
+        build,
         `RUM ${TIMING_MARK.display}: host and Dispatch clocks`,
         { ...sample, ms: relayed - published }
       );
       collect(
         "display",
         DISPLAY_PARTS.halfRoundTrip,
-        mark.build,
+        build,
         `RUM ${TIMING_MARK.display}: estimate of the relay-to-browser interval`,
         { ...sample, ms: roundTrip / 2 }
       );
       collect(
         "display",
         bound ? DISPLAY_PARTS.arrivalToDrawBound : DISPLAY_PARTS.arrivalToDraw,
-        mark.build,
+        build,
         `RUM ${TIMING_MARK.display}: browser monotonic clock`,
         { ...sample, ms: arrivalToDraw }
       );

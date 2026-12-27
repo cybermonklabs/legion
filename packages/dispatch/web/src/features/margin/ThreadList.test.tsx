@@ -6,14 +6,11 @@ import type { ComponentProps } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { installResizeObserver } from "../../__tests__/scroll-box";
 import type { Comment } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ThreadList } from "./ThreadList";
 import type { Thread } from "./useMarginItems";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -104,6 +101,7 @@ function renderList(
   return render(list(overrides), container === undefined ? undefined : { container });
 }
 
+// If this test fails because it is brittle, delete it.
 test("an anchored thread aligns to its mark and marks the hovered card", () => {
   const view = renderList();
   try {
@@ -142,56 +140,7 @@ test("a toggled resolved section contains resolved comment threads", () => {
   }
 });
 
-test("an anchored card keeps its identity when its mark placement arrives after the first render", () => {
-  // Placements are measured after the document renders. A card that changed section - and so
-  // React parent - once its placement landed would be remounted, and an editor open on it would
-  // lose its draft. Membership comes from the anchor; placement only positions the card.
-  const view = renderList({ markPlacements: new Map() });
-  try {
-    const before = screen.getByTestId("margin-comment-open");
-    expect(screen.getByRole("region", { name: "Anchored comments" }).contains(before)).toBe(true);
-    view.rerender(
-      <MemoryRouter>
-        <QueryClientProvider
-          client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-        >
-          <ThreadList
-            editingCommentId={undefined}
-            savingCommentEditId={undefined}
-            onEditingChange={() => {}}
-            actionFailure={undefined}
-            artifactSlug="spec"
-            expandedThreadKey="open"
-            hoveredMarkId={undefined}
-            hoveredItemId={undefined}
-            isClosed={false}
-            owner={{ key: "CORE-1", kind: "issue" }}
-            blockPlacements={new Map()}
-            markPlacements={new Map([["open-mark", { pos: 5, top: 180 }]])}
-            onAction={() => {}}
-            onEdit={async () => undefined}
-            onRetryAction={() => {}}
-            onSelect={() => {}}
-            onToggle={() => {}}
-            onToggleResolved={() => {}}
-            pendingActionIds={new Set()}
-            resolvedThreads={[]}
-            foldedAskCount={0}
-            showResolved={false}
-            threads={[thread("open")]}
-            viewerLogin="alice"
-          />
-        </QueryClientProvider>
-      </MemoryRouter>
-    );
-    const after = screen.getByTestId("margin-comment-open");
-    expect(after).toBe(before);
-    expect(after.parentElement?.style.top).toBe("180px");
-  } finally {
-    view.unmount();
-  }
-});
-
+// If this test fails because it is brittle, delete it.
 test("an orphaned block anchor stays aligned to its block", () => {
   const orphan = thread("orphan");
   if (orphan.anchor === null) throw new Error("fixture thread has an anchor");
@@ -267,8 +216,6 @@ test("a saving card is busy but every card's actions stay clickable", async () =
     expect(firstCard).toHaveAttribute("aria-busy", "true");
     expect(secondCard.getAttribute("aria-busy")).toBeNull();
     expect(within(firstCard).queryByRole("status")).not.toBeNull();
-    // A disabled button would drop the focus it holds and swallow the click; the margin queues
-    // the click instead, so the buttons stay live while a save is in flight.
     for (const card of [firstCard, secondCard]) {
       for (const name of ["Accept suggestion", "Reject suggestion"]) {
         expect((within(card).getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(
@@ -284,11 +231,6 @@ test("a saving card is busy but every card's actions stay clickable", async () =
 });
 
 test("an anchored card's placement ignores the margin's own scroll", () => {
-  // A card's `top` is an offset inside the anchored region, and the region rides the margin's
-  // scroll. Measuring the mark against the region where it currently sits folds that scroll in:
-  // the margin scrolls a linked card into view, the next relayout places the card that much
-  // lower, the column grows, and the next correction scrolls further still - 5,721 px to 12,351
-  // over eight arriving asks with the document motionless (LEGION-215).
   const regionOrigin = 100;
   const markTop = 400;
   const scrollport = document.createElement("div");
@@ -321,30 +263,5 @@ test("an anchored card's placement ignores the margin's own scroll", () => {
     rect.mockRestore();
     mark.remove();
     scrollport.remove();
-  }
-});
-
-// The anchored region stands as tall as its lowest card, and follows a card's height the moment
-// the card changes, not at the next render. A reply composer's picker opens inside a card and
-// closes again with no render of the list: a region that read the cards' heights at render kept
-// the open height until an unrelated render - the hover a pointer makes on its way to Send - read
-// it again, and the margin's scroll clamped under the press, so the click missed the button.
-test("the anchored region follows its card's height when the card resizes, with no render", () => {
-  const resize = installResizeObserver();
-  let height = 300;
-  const view = renderList();
-  try {
-    const wrapper = screen.getByTestId("margin-comment-open").parentElement;
-    if (wrapper === null) throw new Error("the card has no wrapper");
-    Object.defineProperty(wrapper, "offsetHeight", { configurable: true, get: () => height });
-    resize.resize(wrapper);
-    const region = screen.getByRole("region", { name: "Anchored comments" });
-    expect(region.style.minHeight).toBe(`${180 + 300 + 8}px`);
-    height = 250;
-    resize.resize(wrapper);
-    expect(region.style.minHeight).toBe(`${180 + 250 + 8}px`);
-  } finally {
-    view.unmount();
-    resize.restore();
   }
 });

@@ -22,11 +22,11 @@
 -- reads its own claims table. This drop is the exception that rule allows, as
 -- 20261109060737_drop_awaiting_slot_notice.up.sql is: every release from legion-v19.16.0 on names
 -- both columns in its claim read and in its PutClaim, so pinning one of them after this migration
--- fails every claim read and every claim write until the columns are back. The statements that
--- bring them back and let a roll forward run this file again, and why nothing else need come with
--- them, are in docs/kubernetes.md under "Rolling back the release whose update round ends at its
--- bound". This table holds the claims of every project that shares the database, so every daemon
--- of one database moves to this release, and back, together.
+-- fails every claim read and every claim write until the columns are back. The way back that
+-- closes this header (migrations.WayBack) brings them back and lets a roll forward run this file
+-- again, with the daemon stopped, before that image is pinned. This table holds the claims of
+-- every project that shares the database, so every daemon of one database moves to this release,
+-- and back, together.
 --
 -- What the reset changes: for every claim whose update_round starts with 'pod:', it sets
 -- update_opened_at to the moment of this migration, and it clears update_tasked_at and
@@ -49,6 +49,21 @@
 -- for its roles, under the old clock. Kept, that mark would stop this release's one notice of an
 -- operator's suspension or a failed push check past the new bound, so nobody would be told.
 -- Clearing it costs at most one more notice of a round the earlier release told.
+--
+-- The two alter statements put the columns back, and every claim row takes the default, false, in
+-- both; nothing else of 20261105022045 must come back. The schema_version delete is what makes a
+-- later roll forward apply this file again, and its reset of the open pod rounds with it. The last
+-- delete removes every queued update_ask row, which 20261113082214_outbox_kinds_with_the_update_ask
+-- admits and the earlier release puts in no outbox lane, and the update clears the ask mark
+-- (update_tasked_at) of every claim of a pod round that has not answered, so the earlier release
+-- queues its task at once for each such role. A rollback to a release before legion-v19.16.0 needs
+-- the same five statements.
+--
+-- alter table claims add column if not exists update_answered_by_turn_end boolean not null default false;
+-- alter table claims add column if not exists update_reasked_for_push_check boolean not null default false;
+-- delete from schema_version where version = 20261113110610;
+-- delete from outbox where kind = 'update_ask';
+-- update claims set update_tasked_at = null where update_round like 'pod:%' and update_signalled_at is null;
 alter table claims drop column update_answered_by_turn_end;
 alter table claims drop column update_reasked_for_push_check;
 update claims

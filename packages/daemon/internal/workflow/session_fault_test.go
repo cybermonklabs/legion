@@ -1,8 +1,5 @@
 package workflow
 
-// A worker that lost its session, and a worker no start can reach because the session store
-// cannot be asked, are both reported to the people who can act on them: dispatch://INFRA-714 R8.
-
 import (
 	"strings"
 	"testing"
@@ -14,22 +11,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 func seedTestingIssue(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
-	seedIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: key, Project: "LEGION", Title: key, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
+	seedAt(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: key, Project: "LEGION", Title: key, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true}, phase.Testing)
 }
 
-// A forgotten session is posted on the issue and told to its architect, and the controller is told
-// nothing: the worker is running, so nothing is held, and the architect is the one who acts on the
-// report. A copy to the controller would only tell it what the architect already hears (#4065).
-// Its cause decides the words and the notice kind. A session no store holds is told as lost, as it
-// always was. One the pod's launcher could not look up by its id, and Oh My Pi did not resume by
-// that id, is told as forgotten, with that reason, and nothing says it was lost
-// (dispatch://INFRA-4108 R3): the notice's kind is part of what the architect hears, since the
-// outbox publishes each notice as `<kind> on <issue>`.
 func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 	t.Parallel()
 	const session = "01a1f5de-4835-7667-b005-e99e3e17edd3"
@@ -63,12 +53,26 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 			},
 			denies: []string{"lost", "no session store"},
 		},
+		{
+			name: "resume-directory-unknown",
+			fact: intake.SessionLost{Issue: "LEGION-209", Role: claim.RoleTester, Cause: "resume-directory-unknown", Session: session,
+				Detail: "the pod this claim runs in, which an earlier release made on another worker image, cannot show that its Oh My Pi takes --resume-in-cwd"},
+			kind: "session-forgotten",
+			says: []string{
+				session,
+				"The tester of LEGION-209 did not resume the session it recorded",
+				"cannot show that its Oh My Pi takes --resume-in-cwd",
+				"The daemon deleted nothing of that session or of the workspace",
+				"any task the claim holds goes to that agent",
+			},
+			denies: []string{"lost", "no session store"},
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedTestingIssue(t, pool, "LEGION-209")
 
-			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "session-lost:legion-legion-209-tester:3", row.fact,
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "session-lost:legion-legion-209-tester:3", row.fact,
 				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the forgotten session: %v", err)
 			}
@@ -98,15 +102,12 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 	}
 }
 
-// A session store that cannot be asked is posted on the issue and told to the controller, which
-// opens a finding ask for the operator who owns the store, and it holds no phase: the claim keeps
-// its session and the daemon keeps trying.
 func TestASessionStoreFaultIsToldOnTheIssueAndToTheController(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedTestingIssue(t, pool, "LEGION-209")
 
-	if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "session-store-fault:legion-legion-209-tester:1", intake.SessionStoreFault{
+	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "session-store-fault:legion-legion-209-tester:1", intake.SessionStoreFault{
 		Issue: "LEGION-209", Role: claim.RoleTester, Detail: "dial tcp 10.0.0.3:5432: connection refused",
 	}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the store fault: %v", err)

@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// changedByRunOf is every changed_by_run tuple out of the node to the run's interaction, oldest
-// first.
 func changedByRunOf(t *testing.T, database *store.Store, kind, id, run string) []Tuple {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -32,13 +30,6 @@ func changedByRunOf(t *testing.T, database *store.Store, kind, id, run string) [
 	return tuples
 }
 
-// A write made for a run names each node its writer marks changed, once for each node and run:
-// Caused appends the comment's changed_by_run under the event that stored it, dated and signed as
-// the comment's own write, and its author's person node, which the write only names, gets none.
-// A second write of the same comment for the same run - through Caused under a later event, and
-// through Write - appends no second tuple; the same comment written for another run is named by
-// that run too. A fact marked as changing its node (Tuple.Changes) names the node it goes out of
-// and not its far end, and a write on a context holding no run names no node at all.
 func TestAWriteMadeForARunNamesEachNodeItMarksOnce(t *testing.T) {
 	database := storetest.Open(t)
 	author := model.Actor{Kind: "user", ID: "run-writer@example.com"}

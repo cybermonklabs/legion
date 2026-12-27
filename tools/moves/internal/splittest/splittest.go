@@ -1,42 +1,111 @@
-// Package splittest makes the file_split moves the moves tests carry: a map that runs the tests'
-// own splitter (testdata/split.go, run with `go run` from the map's registry directory), and the
-// move commit a move pull request makes with it.
 package splittest
 
 import (
 	"context"
-	_ "embed"
+	"embed"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
+	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
 )
 
-// Splitter is the source of the tests' splitter, which a map's registry directory holds as
-// split.go.
-//
 //go:embed testdata/split.go
 var Splitter string
 
-// Map is a file_split map of the shared file to per-entry files under dir, entries starting at
-// lines start matches, run by the tests' splitter, with the settle rules settle. It writes the
-// shared file and dir.
-func Map(id, shared, dir, start string, settle ...string) manifest.Manifest {
+//go:embed testdata/*.go
+var programs embed.FS
+
+const programsEnv = "SPLITTEST_PROGRAMS"
+
+var declared = sync.OnceValue(func() map[string]string {
+	srcdir, runfiles := os.Getenv("TEST_SRCDIR"), os.Getenv(programsEnv)
+	if srcdir == "" || runfiles == "" {
+		return nil
+	}
+	binaries := map[string]string{}
+	for _, runfile := range strings.Fields(runfiles) {
+		binaries[filepath.Base(runfile)+".go"] = filepath.Join(srcdir, runfile)
+	}
+	return binaries
+})
+
+func program(file string, args ...string) []string {
+	binaries := declared()
+	if binaries == nil {
+		return slices.Concat([]string{"go", "run", file}, args)
+	}
+	binary, ok := binaries[file]
+	if !ok {
+		panic(programsEnv + " names no binary built from testdata/" + file)
+	}
+	return slices.Concat([]string{binary}, args)
+}
+
+func sourceOf(arg string) string {
+	for file, binary := range declared() {
+		if binary == arg {
+			return file
+		}
+	}
+	return arg
+}
+
+func fileSplit(id, shared, dir string, splitter []string) manifest.Manifest {
 	return manifest.Manifest{
 		ID: id, Kind: manifest.FileSplit,
 		Sources: []string{shared}, Destinations: []string{dir},
-		Splitter: []string{"go", "run", "split.go", shared, dir, start},
-		Settle:   settle,
+		Splitter: splitter,
 		Reads:    []string{shared},
 		Writes:   []string{shared, dir},
 	}
 }
 
-// WithRegistry is tree with m's registry directory added, holding its manifest.json and the
-// tests' splitter as split.go. It returns the tree and m with its Registry set to the directory's
-// tree, as manifest.Read sets it.
+func Map(id, shared, dir, start string, settle ...string) manifest.Manifest {
+	m := fileSplit(id, shared, dir, program("split.go", shared, dir, start))
+	m.Settle = settle
+	return m
+}
+
+func SourceMap(id, shared, dir, start string) manifest.Manifest {
+	return fileSplit(id, shared, dir, []string{"go", "run", "split.go", shared, dir, start})
+}
+
+func JoinedMap(id, shared, dir, start string) manifest.Manifest {
+	m := Map(id, shared, dir, start)
+	m.Joiner = Joiner(shared, "^@entry (.+)$")
+	return m
+}
+
+func PythonMap(id, shared, dir string) manifest.Manifest {
+	m := fileSplit(id, shared, dir, program("pysplit.go", shared, dir))
+	m.Joiner = Joiner(shared, `^from [\w.]+ import \w+  # entry (\S+)$`)
+	return m
+}
+
+func GoMap(id, shared, dir string) manifest.Manifest {
+	m := fileSplit(id, shared, dir, program("gosplit.go", dir, shared))
+	m.Joiner = Joiner(shared, `^// entry (\S+)$`)
+	return m
+}
+
+func Joiner(shared, placeholder string) []string {
+	return program("join.go", placeholder, shared)
+}
+
+func Beside(m manifest.Manifest, glob string) manifest.Manifest {
+	m.Destinations = []string{glob}
+	m.Writes = []string{m.Sources[0], glob}
+	return m
+}
+
 func WithRegistry(t testing.TB, r *gitx.Repo, tree string, m manifest.Manifest) (string, manifest.Manifest) {
 	t.Helper()
 	ctx := context.Background()
@@ -45,9 +114,16 @@ func WithRegistry(t testing.TB, r *gitx.Repo, tree string, m manifest.Manifest) 
 		t.Fatal(err)
 	}
 	dir := manifest.RegistryDir + "/" + m.ID
+	files := map[string][]byte{"manifest.json": append(data, '\n')}
+	for _, arg := range slices.Concat(m.Splitter, m.Joiner) {
+		name := sourceOf(arg)
+		if source, err := programs.ReadFile("testdata/" + name); err == nil {
+			files[name] = source
+		}
+	}
 	var edits []gitx.Edit
-	for name, content := range map[string]string{"manifest.json": string(data) + "\n", "split.go": Splitter} {
-		blob, err := r.HashBlob(ctx, []byte(content))
+	for name, content := range files {
+		blob, err := r.HashBlob(ctx, content)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -57,15 +133,12 @@ func WithRegistry(t testing.TB, r *gitx.Repo, tree string, m manifest.Manifest) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	// <tree>:<dir> names the directory's tree; Repo.Tree would add ^{tree} to the path itself.
 	if m.Registry, err = r.Line(ctx, "rev-parse", "--verify", "--end-of-options", out+":"+dir); err != nil {
 		t.Fatal(err)
 	}
 	return out, m
 }
 
-// MoveTree is tree as the split m's move pull request makes it with legion-carry apply: m's
-// registry directory added, then m applied.
 func MoveTree(t testing.TB, r *gitx.Repo, tree string, m manifest.Manifest) string {
 	t.Helper()
 	tree, m = WithRegistry(t, r, tree, m)
@@ -76,11 +149,9 @@ func MoveTree(t testing.TB, r *gitx.Repo, tree string, m manifest.Manifest) stri
 	return moved
 }
 
-// MoveCommit commits on parent the split m as its move pull request makes it. It returns the
-// commit, which no ref names.
 func MoveCommit(t testing.TB, r *gitx.Repo, parent string, m manifest.Manifest) string {
 	t.Helper()
-	commit, err := r.CommitTree(context.Background(), nil, MoveTree(t, r, parent+"^{tree}", m), []string{parent}, "move "+m.ID+"\n")
+	commit, err := r.CommitTree(testrepo.Context(t.Context()), nil, MoveTree(t, r, parent+"^{tree}", m), []string{parent}, "move "+m.ID+"\n")
 	if err != nil {
 		t.Fatal(err)
 	}

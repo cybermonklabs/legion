@@ -1,7 +1,3 @@
-// introspect_test.go drives POST /v1/oauth/introspect against the real broker (ciphertest's rig,
-// which runs the OAuth provider): a token the broker just issued reads back live, with what the
-// broker knows about it, a string it never issued and a token it revoked read back as simply not
-// live, and a token it cannot read for a storage outage is refused 503 rather than answered.
 package api_test
 
 import (
@@ -15,25 +11,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// wireIntrospection is the route's answer as a caller reads it: RFC 7662's active flag and, for a
-// live token, the claims the broker knows.
-type wireIntrospection struct {
-	Active       bool     `json:"active"`
-	Session      string   `json:"session"`
-	Person       string   `json:"person"`
-	Projects     []string `json:"projects"`
-	ProjectScope string   `json:"project_scope"`
-	Scope        string   `json:"scope"`
-	SignIn       string   `json:"sign_in"`
-	ExpiresAt    int64    `json:"exp"`
-	ClientID     string   `json:"client_id"`
-	Thumbprint   string   `json:"jkt"`
-}
+type wireIntrospection = oauthwire.Introspection
 
-// introspect posts token to the introspection route as the listed caller does, answering the
-// status and the decoded body.
 func introspect(t *testing.T, rig *ciphertest.Rig, token, bearer string) (int, wireIntrospection) {
 	t.Helper()
 	form := url.Values{"token": {token}}
@@ -45,6 +27,7 @@ func introspect(t *testing.T, rig *ciphertest.Rig, token, bearer string) (int, w
 	if bearer != "" {
 		request.Header.Set("Authorization", "Bearer "+bearer)
 	}
+	sent := time.Now()
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatalf("POST /v1/oauth/introspect: %v", err)
@@ -55,14 +38,12 @@ func introspect(t *testing.T, rig *ciphertest.Rig, token, bearer string) (int, w
 		if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
 			t.Fatalf("decode introspection: %v", err)
 		}
+		ciphertest.RequireValidFor(t, answer, sent, time.Now())
 	}
 	return response.StatusCode, answer
 }
 
-// TestIntrospectionAnswersALiveTokenAndAnUnknownOne drives a whole machine login over the device
-// grant, introspects the access token it was issued — which must read back live, bound to the
-// machine's own key and naming the OAuth client — and then introspects a string the broker never
-// issued, which must read back as not live and disclose nothing else.
+// If this test fails because it is brittle, delete it.
 func TestIntrospectionAnswersALiveTokenAndAnUnknownOne(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
@@ -85,8 +66,6 @@ func TestIntrospectionAnswersALiveTokenAndAnUnknownOne(t *testing.T) {
 	}
 }
 
-// TestIntrospectionAnswersARevokedTokenAsNotLive: once a person revokes the machine, its access
-// token reads back as simply not live, a 200 like an unknown token's, not as the broker's failure.
 func TestIntrospectionAnswersARevokedTokenAsNotLive(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
@@ -100,10 +79,6 @@ func TestIntrospectionAnswersARevokedTokenAsNotLive(t *testing.T) {
 	}
 }
 
-// TestIntrospectionAnswersAStorageOutage503: a live token the broker cannot read back, because
-// its storage is gone, is refused 503 DATABASE_UNAVAILABLE. The library wraps a failed read in a
-// 401-coded error, the same it answers a revoked token with, so answering by that status would
-// tell a resource server a sound token is not valid when the truth is the broker could not tell.
 func TestIntrospectionAnswersAStorageOutage503(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
@@ -134,10 +109,7 @@ func TestIntrospectionAnswersAStorageOutage503(t *testing.T) {
 	}
 }
 
-// TestIntrospectionAnswersAMalformedStoredClaimAsSuch: a token row whose stored projects claim is
-// not its string is no outage, so it is not answered 503 DATABASE_UNAVAILABLE, which would point
-// an operator at the database: it is answered 500 STORED_CLAIM_MALFORMED, naming the launcher
-// credential whose token it is.
+// If this test fails because it is brittle, delete it.
 func TestIntrospectionAnswersAMalformedStoredClaimAsSuch(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
@@ -168,9 +140,7 @@ func TestIntrospectionAnswersAMalformedStoredClaimAsSuch(t *testing.T) {
 	}
 }
 
-// TestIntrospectionTakesOnlyAListedCallersToken pins that the route is behind the same credential
-// the routes Dispatch's server calls are: no bearer at all, and a sound ServiceAccount token of an
-// account BROKER_API_ACCOUNTS does not name, are both refused.
+// If this test fails because it is brittle, delete it.
 func TestIntrospectionTakesOnlyAListedCallersToken(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)

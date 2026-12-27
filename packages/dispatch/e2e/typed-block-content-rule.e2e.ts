@@ -3,14 +3,6 @@ import { getArtifactText, getIssue } from "./api";
 import { documentEditor, openWithCaret, paste } from "./editor";
 import { type Browser, expect, test } from "./test";
 
-// INFRA-565: a typed block whose content breaks its type's content rule, pasted as plain text into
-// a live document, keeps every word. Milkdown dropped such a block and all its text silently, with
-// only "Cannot create node" in the console. The editor now draws the block as its literal lines:
-// the opening and closing lines are text, the content keeps its own blocks, and the save escapes
-// the opening line, so the block reads back as text and is never stored as an ask.
-
-/** Opens a document holding "Intro text." as alice with the caret on an empty line of its own
- * after it, collecting the page's console messages from then on. */
 async function openOnEmptyLine(browser: Browser) {
   const opened = await openWithCaret(browser, "Broken ask paste", "Intro text.", "text.", "end");
   const messages: string[] = [];
@@ -19,8 +11,7 @@ async function openOnEmptyLine(browser: Browser) {
   return { ...opened, messages };
 }
 
-// @pr: The typed-block paste rule's one row on the lane: an ask holding a heading, pasted as plain text, keeps every word.
-test("an ask holding a heading, pasted as plain text, keeps every word as its lines @pr", async ({
+test("an ask holding a heading, pasted as plain text, keeps every word as its lines", async ({
   browser,
 }) => {
   const { alice, issue, messages, page } = await openOnEmptyLine(browser);
@@ -62,9 +53,6 @@ test("an ask with a paragraph after its options, pasted as plain text, keeps eve
   }
 });
 
-// sjawhar/legion#2433: a block of a type the editor does not know, pasted from the system clipboard, keeps
-// every word as its lines too; the paste handler threw `unknown typed block "note"` and drew
-// nothing.
 test("an unknown typed block pasted as plain text keeps every word as its lines", async ({
   browser,
 }) => {
@@ -75,8 +63,6 @@ test("an unknown typed block pasted as plain text keeps every word as its lines"
     await alice.grantPermissions(["clipboard-read", "clipboard-write"]);
     await page.evaluate(() => navigator.clipboard.writeText(":::note\nhello world\n:::\n"));
     const editor = documentEditor(page);
-    // Counts the paste events the key press delivers to the editor, kept on the body where the
-    // editor does not read it, so a press that delivers none fails here, not as a dropped paste.
     await editor.evaluate((root) => {
       document.body.dataset.pastes = "0";
       root.addEventListener("paste", () => {

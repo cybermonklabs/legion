@@ -1,11 +1,5 @@
 //go:build twobuild
 
-// c-previous-release-doc-read: the `dispatch doc-read` of the release before still reads which
-// asks of a spec are answered or resolved, and by whom, from this build's text route. That command
-// reads the markdown alone and sends no `Dispatch-Asks` header, so the route serves it the kept
-// form (docs' KeptText). This build's `dispatch doc-read` sends `Dispatch-Asks: 1`, reads none of
-// the eight server-owned ask attributes in the markdown, and reads each answer from the asks member.
-
 package main
 
 import (
@@ -21,11 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// docReadToken is the line a `dispatch doc-read` of either build prints its document's token on.
 var docReadToken = regexp.MustCompile(`(?m)^Document token: (\S+)$`)
 
-// docReadAskOpeners is the attributes of each ask block's opening line in what a `dispatch
-// doc-read` printed, by the block's id.
 func docReadAskOpeners(printed string) map[string]pmdoc.BlockValues {
 	openers := map[string]pmdoc.BlockValues{}
 	for _, line := range previousCLIAskOpener.FindAllString(printed, -1) {
@@ -37,25 +28,12 @@ func docReadAskOpeners(printed string) map[string]pmdoc.BlockValues {
 	return openers
 }
 
-// decidedAsk is one ask of the row's spec: its block's id, its ask's id, the state a person left
-// it in ("" for the open ask), and the words of the answer to it ("" where none answered it).
 type decidedAsk struct {
 	block, ask, state, words string
 }
 
-// Only this build serves. Through it an agent writes a spec that holds four asks, and a person
-// answers two of them, resolves the third and leaves the fourth open. What the previous build's
-// `dispatch doc-read` of the spec prints depends on whether that build reads a person's answer from
-// the server, which the row reads from the version of the block manifest the build ships
-// (previousReadsAnswersFromTheServer), never from its commit. A build that reads answers from the
-// blocks, as the release before this one does, prints the state, the answerer and the time of each
-// answered ask on its block's opening line, equal to the ask's node, the state of the resolved ask,
-// no state on the open ask, and no answer's words on any block. A build that reads answers from the
-// server, as this tree built as the previous build in the merge group's dispatch-two-builds-same
-// does, prints what this build's own read prints. This build's `dispatch doc-read` of the same spec
-// prints none of the eight server-owned attributes on any block, and each answer in its trailer from
-// the asks member. Both reads print the same token.
 func TestThePreviousReleasesDocReadReadsWhichAsksAreDecided(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
 	fromTheServer := previousReadsAnswersFromTheServer(t, builds.build)
@@ -63,7 +41,7 @@ func TestThePreviousReleasesDocReadReadsWhichAsksAreDecided(t *testing.T) {
 	project := uniqueProjectKey(t, "PDR")
 	current.createProject(t, project, "The previous doc-read")
 	home := t.TempDir()
-	created := currentCLI(t).runOK(t, current, builds.currentName(), home,
+	created := builds.currentCLI(t).runOK(t, current, builds.currentName(), home,
 		"issue", "--project", project, "--title", "Decided asks read", "--spec", previousCLISpec, "--force")
 	issue := key(t, project, created.stdout)
 	var read servedIssue
@@ -103,7 +81,7 @@ func TestThePreviousReleasesDocReadReadsWhichAsksAreDecided(t *testing.T) {
 	} else {
 		requireReadFromTheKeptForm(t, previousRead.stdout, want, answered)
 	}
-	currentRead := currentCLI(t).runOK(t, current, builds.currentName(), home, "doc-read", "--issue", issue)
+	currentRead := builds.currentCLI(t).runOK(t, current, builds.currentName(), home, "doc-read", "--issue", issue)
 	requireReadFromTheAsksMember(t, "this build's", currentRead.stdout, want, answered)
 
 	previousToken, currentToken := docReadToken.FindStringSubmatch(previousRead.stdout), docReadToken.FindStringSubmatch(currentRead.stdout)
@@ -114,11 +92,6 @@ func TestThePreviousReleasesDocReadReadsWhichAsksAreDecided(t *testing.T) {
 		fromTheServer, previousRead.stdout, currentRead.stdout)
 }
 
-// requireReadFromTheKeptForm fails t unless printed, what the previous build's `dispatch doc-read`
-// printed, reads each ask of want in the kept form, as a build that reads answers from the blocks
-// is served it: the state of each decided ask on its block's opening line, and for an answered ask
-// its answerer and time, equal to its node's (answered, by block); no state on the open ask; and no
-// answer's words on any block.
 func requireReadFromTheKeptForm(t *testing.T, printed string, want []decidedAsk, answered map[string][2]string) {
 	t.Helper()
 	openers := docReadAskOpeners(printed)
@@ -147,10 +120,6 @@ func requireReadFromTheKeptForm(t *testing.T, printed string, want []decidedAsk,
 	}
 }
 
-// requireReadFromTheAsksMember fails t unless printed, what reader's `dispatch doc-read` printed,
-// reads the asks of want from the asks member, as a build that reads answers from the server does:
-// none of the eight server-owned attributes on any ask block, and a trailer line for each answered
-// ask with its answerer and time, equal to its node's (answered, by block), and its words.
 func requireReadFromTheAsksMember(t *testing.T, reader, printed string, want []decidedAsk, answered map[string][2]string) {
 	t.Helper()
 	openers := docReadAskOpeners(printed)
@@ -169,8 +138,6 @@ func requireReadFromTheAsksMember(t *testing.T, reader, printed string, want []d
 		if !wanted {
 			continue
 		}
-		// This build's trailer quotes each block id as JSON, so a block id holding a line feed forges
-		// no trailer line (text-asks.ts, settledAskLines).
 		id, _ := json.Marshal(ask.block)
 		quoted, _ := json.Marshal(ask.words)
 		if line := fmt.Sprintf("Answered %s by %s at %s: %s", id, node[0], node[1], quoted); !strings.Contains(printed, line) {
@@ -179,18 +146,6 @@ func requireReadFromTheAsksMember(t *testing.T, reader, printed string, want []d
 	}
 }
 
-// previousReadsAnswersFromTheServer reports whether the previous build reads a person's answer to
-// an ask from the server rather than from the attributes of the ask's block. The rule is the one
-// docs' anotherBuildServes reads a live process by (R5): a build reads answers from the server when
-// the schema version it serves is at or past the version at which answers left the markdown, which
-// is the since of the decision type in this build's schema. The previous build's version is read
-// off the block manifest it ships (pmdoc/schema/blocks.json): a build installs a store's schema at
-// its own manifest's version at most (pmdoc.Install), so on a store at that version or past it, as
-// one this build migrated is, it serves its manifest's version. A build below the decision's
-// since, as the release before this one is, reads answers from the block, and its `dispatch
-// doc-read` reads the markdown alone and sends no `Dispatch-Asks` header. A build at or past it,
-// such as this tree built as the previous build, reads them from the asks member, as this build's
-// `dispatch doc-read` does.
 func previousReadsAnswersFromTheServer(t *testing.T, build previousBuild) bool {
 	t.Helper()
 	left, declared := pmdoc.Element{Kind: pmdoc.TypedBlockElement, Name: "decision"}.Versions()

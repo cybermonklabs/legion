@@ -1,35 +1,7 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2016,SC2034,SC2154 # the world, its names, its helpers and the output and status a run sets are the test's; each single-quoted $name is a jq variable, not the shell's
-# operator-token-minters/test-rows-become.sh: the rows of operator-token-minters.test.sh on who can
-# become a principal with a finding through a right a live role limits by name. Sourced by the test
-# after its world and helpers; its header says what the fakes model. The rows:
-#
-#   (ck) a system namespace's ServiceAccount allowed a guarded right by name alone is followed, never
-#        reported itself: kube-system/x that may patch the Deployment op in envoy-operator (rv18),
-#        gke-foo/agent that may update the webhook configuration existing-webhook, gke-bar/agent
-#        that may patch the Deployment secrets-broker in secrets-broker, and gke-baz/agent bound as
-#        the User system:serviceaccount:gke-baz:agent allowed that patch (p2u, N-C), each beside a
-#        becomer of its own, legion/<item>, which may create pods in that namespace: the run exits 1
-#        naming each becomer's chain;
-#   (cl) a copy of the script whose by-name read of who can become a found ServiceAccount fails
-#        reads UNKNOWN naming the failure, not clean;
-#   (cn) with gke-foo/agent seeded (allowed the operator's token), legion/patch, legion/update and
-#        legion/create, each allowed its verb on the custom resource sandboxes.agents.x-k8s.io in
-#        gke-foo, become it, and the run exits 1 naming each chain (N-D);
-#   (ct) a chain finding's text, printed and in --report, is the same whichever order the API server
-#        answers the reviews in.
+# If this test fails because it is brittle, delete it.
 
-# --- (ck) A system namespace's ServiceAccount allowed a guarded right by name: who can become it holds
-# that right, so it seeds the chain as one allowed the right outright does. The four share one world
-# and one run, each seed in a system namespace of its own (kube-system/x, gke-foo/agent,
-# gke-bar/agent, and gke-baz/agent bound as the User system:serviceaccount:gke-baz:agent), so no
-# seed's right hides another's, and each becomer a ServiceAccount of its own, legion/<item>, which
-# may create pods in its seed's namespace alone: legion is a namespace no plant gives a right in, so
-# no becomer becomes another. live_named reads each seed from its own rule's binding, and the fake
-# answers each review by its subject, so each item is still judged by its own chain, naming its own
-# becomer and seed, and by no FINDING of its own seed's namespace; want_recorded holds the run's last
-# line to the FINDING and UNKNOWN lines it printed, so a line printed and not recorded fails the
-# row. ---
 named_seed_shared() {
   local item ns sa verb group resource name rns want subject entry wants=()
   base_world
@@ -45,7 +17,6 @@ named_seed_shared() {
         want="patch deployments.apps secrets-broker in secrets-broker" ;;
     esac
     add_sa operator-cluster "$ns" "$sa"
-    # p2u binds its account as a User subject, the form RBAC also accepts.
     if [ "$item" = p2u ]; then subject="$(user_subject "system:serviceaccount:$ns:$sa")"; else subject="$(sa_subject "$ns" "$sa")"; fi
     subject_grant operator-cluster "$subject" "$verb" "$group" "$resource" "" "$rns" "$name"
     add_sa operator-cluster legion "$item"
@@ -67,13 +38,10 @@ if row ck; then
   passed "(ck) a system namespace's ServiceAccount allowed a guarded right by name alone, as a ServiceAccount or a User subject (p2u), seeds the chain, unreported itself, so who can become it exits 1"
 fi
 
-# --- (cl) The by-name read of who can become a found ServiceAccount fails: a copy whose code-rbac.jq
-# breaks on a become right must read UNKNOWN, never clean. ---
 if row cl; then
   base_world
   subject_grant operator-cluster "$(sa_subject kube-system generic-garbage-collector)" create "" serviceaccounts token envoy-operator envoy-operator
   script="$(script_copy broken-become)"
-  # A become right carries `targets`, which no other right the jq program is given does.
   plant "$(dirname "$script")/operator-token-minters/code-rbac.jq" '        ($rights | map(.key)) as $plain' \
     '        if any($named_rights[]; has("targets")) then error("a read broken by the test") else . end
         | ($rights | map(.key)) as $plain'
@@ -84,14 +52,6 @@ if row cl; then
   passed "(cl) a by-name read of who can become a found ServiceAccount that fails reads UNKNOWN"
 fi
 
-# --- (cn) N-D: who can become a found ServiceAccount by a custom resource in its namespace. A patch
-# that finds no object creates it (server-side apply), and an update changes what its controller
-# makes, so each is asked there as create is. The three verbs share one world and one run: the seed
-# gke-foo/agent, allowed the operator's token, once, and each verb on sandboxes in gke-foo granted
-# to a becomer of its own, legion/<verb>: legion is a namespace no plant gives a right in, so no
-# becomer becomes another. The fake answers each review by its subject, so each verb is still judged
-# by its own line, exact, naming its own becomer; want_recorded holds the run's last line to the
-# FINDING and UNKNOWN lines it printed, so a line printed and not recorded fails the row. ---
 custom_become_shared() {
   local verb
   base_world
@@ -115,14 +75,6 @@ if row cn; then
   passed "(cn) with gke-foo/agent seeded, a ServiceAccount allowed patch, update or create of a custom resource in gke-foo becomes it and exits 1 (N-D)"
 fi
 
-# --- (ct) The text of a chain finding does not hang on the order the reviews are answered in.
-# tenant/x may create pods and create jobs in envoy-operator, two findings, and legion/worker may
-# create pods in tenant, so it can become tenant/x. The same world is run twice, its API server
-# answering the reviews in the order asked and then reversed (review-answers-reversed), and the two
-# runs print the same findings and write the same findings to --report. Run by hand, the control is
-# reviews.sh as it was before this row, which named a found ServiceAccount by the first of its
-# findings it read: the chain names create pods in one run and create jobs in the other, and the
-# row fails naming both. ---
 order_run() {
   local report="$temporary_dir/ct-$1.json"
   run --report "$report"

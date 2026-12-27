@@ -26,6 +26,8 @@
 -- and otherwise clears its claim and hold, leaving it KEPT for its own tree to name. So a claim or
 -- a hold an issue left behind holds nothing back, and a person's decision is never lost: telling
 -- it twice is the lesser fault.
+--
+-- It carries no way back.
 create table parked_decisions (
   issue text not null references issues (key) on delete cascade,
   ref text not null,

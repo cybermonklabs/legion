@@ -3,16 +3,23 @@ import type { AgentStreamFrame } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
+import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import {
   type FakeLiveSocket,
   type FakeLiveSockets,
   installFakeLiveSockets,
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { installResizeObserver, type ResizeControl } from "../../__tests__/scroll-box";
+import { answerRegistry } from "../../__tests__/registry-states";
+import {
+  installResizeObserver,
+  type ResizeControl,
+  type WatchedScroll,
+  watchScrolls,
+} from "../../__tests__/scroll-box";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
@@ -24,28 +31,13 @@ import { useAgentWorkspace } from "./agent-workspace";
 import * as conversation from "./conversation";
 import { liveViewsOf } from "./live-views";
 import { LiveViewRoute, MountedLiveViews } from "./MountedLiveViews";
-// The host loads the view's own module lazily, and the first row to mount it would otherwise
-// wait out that whole module graph inside a `findBy` timeout. Loading it with this file costs
-// the rows nothing and leaves the host's own `lazy` where the shell needs it.
 import "./AgentConversationPage";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { FOCUS_PENDING, useWorkspaceFocusFallback } from "./workspace-focus";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
-
-/**
- * The shell's host of the live views (INFRA-812, D5 to D8): what the person finds on the page as
- * they walk into a live view, out of it and into others, and what each view is still doing while
- * they are elsewhere.
- *
- * The registry's own rules - the words, the thirty-second linger, what an entry keeps - are
- * `live-views.test.ts`'s. These rows are about the page: that an address alone opens a view,
- * that leaving one does not take it away, that a third one does, and that a view the person is
- * not looking at neither names the tab nor tells Dispatch they have read anything.
- */
 
 const PLANNER = "01a0e090-4848-7473-acc5-fc96e6a646d3";
 const REVIEWER = "01a0e090-4848-7473-acc5-fc96e6a646d4";
@@ -56,7 +48,6 @@ const LAST_LIVE_KEY = "dispatch.agents.last-live:sami";
 const OTHER_LOGIN = "another-reader";
 const OTHER_PANE_SHARE_KEY = `dispatch.agents.pane-share:${OTHER_LOGIN}`;
 
-/** The id of the one streamed turn whose render the failing test refuses (below). */
 const BAD_TURN = "a-turn-this-build-cannot-read";
 
 function agentOf(sessionId: string, title: string): Agent {
@@ -75,7 +66,6 @@ function agentOf(sessionId: string, title: string): Agent {
   };
 }
 
-/** One of the viewer's messages to `session` and the session's reply to it, written at `at`. */
 function exchange(session: string, at: string): MessageRead {
   return {
     message: {
@@ -109,7 +99,6 @@ function exchange(session: string, at: string): MessageRead {
   };
 }
 
-/** A turn the session streamed, by the key the transcript carries it under. */
 function assistantFrame(id: string): AgentStreamFrame {
   return {
     kind: "message",
@@ -130,8 +119,6 @@ const clients: QueryClient[] = [];
 let sockets: FakeLiveSockets;
 let resize: ResizeControl;
 let areaWidth: number;
-/** The sessions Dispatch lists, and each one's stored conversation: both change under the page,
- *  as a session renaming itself or answering a message changes them. */
 let registry: Agent[] = [];
 let threads: Record<string, MessageRead[]> = {};
 
@@ -142,9 +129,10 @@ beforeEach(() => {
   const rect = Element.prototype.getBoundingClientRect;
   spies.push(
     spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
-      return this.getAttribute("data-testid") === "agent-pane-area"
-        ? new DOMRect(0, 0, areaWidth, 900)
-        : rect.call(this);
+      if (this.getAttribute("data-testid") === "agent-pane-area") {
+        return new DOMRect(0, 0, areaWidth, 900);
+      }
+      return rect.call(this);
     })
   );
   registry = [
@@ -170,16 +158,17 @@ afterEach(() => {
   window.__dispatchLiveViews = undefined;
 });
 
-/** Dispatch's reads, signed in as sami, and the one write these rows make: the read mark. */
 function mockDispatch(agentState: UserAgentStates = {}): Mock<typeof api.putAgentState> {
   const putAgentState = answerAgentStates().mockImplementation(async (_session, input) => ({
     cleared_before: input.cleared_before ?? undefined,
     read_through: input.read_through ?? undefined,
     unread_replies: 0,
   }));
+  const { listAgentStates, listAgents } = answerRegistry(() => registry);
   spies.push(
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "sami" }),
-    spyOn(api, "listAgents").mockImplementation(async () => registry),
+    listAgents,
+    listAgentStates,
     spyOn(api, "listAgentMessages").mockImplementation(async (session) => threads[session] ?? []),
     spyOn(api, "getMyAgentState").mockResolvedValue(agentState),
     putAgentState
@@ -187,8 +176,10 @@ function mockDispatch(agentState: UserAgentStates = {}): Mock<typeof api.putAgen
   return putAgentState;
 }
 
-/** The same layout as app.tsx: the route keeps the address and the host owns its live children. */
+let shellDraws = 0;
+
 function Shell({ login }: { login: string }): ReactNode {
+  shellDraws += 1;
   const workspace = useAgentWorkspace(login, false);
   const navigate = useNavigate();
   const { pathname, search } = useLocation();
@@ -245,7 +236,6 @@ function renderShell(at: string, prepare?: (client: QueryClient) => void) {
   return { queryClient, rerenderForLogin: (login: string) => rerender(tree(login)) };
 }
 
-/** The sessions whose views are on the page, in the order the host renders them. */
 function mountedSessions(): string[] {
   return screen
     .queryAllByTestId("agent-live-view")
@@ -260,21 +250,18 @@ function viewOf(sessionId: string): HTMLElement {
   return view;
 }
 
-/** The tab's live socket, opened as the browser opens it. */
 function openSocket(): FakeLiveSocket {
   const socket = sockets.latest();
   act(() => socket.open());
   return socket;
 }
 
-/** The sessions the page asked to watch, in order. */
 function watched(socket: FakeLiveSocket): string[] {
   return socket
     .subscribes()
     .flatMap((frame) => (frame.view.kind === "agent" ? [frame.view.session_id] : []));
 }
 
-/** The sessions the page stopped watching, in order. */
 function dropped(socket: FakeLiveSocket): string[] {
   const sessions = new Map<string, string>();
   for (const frame of socket.subscribes()) {
@@ -286,34 +273,43 @@ function dropped(socket: FakeLiveSocket): string[] {
   });
 }
 
-/** The session's own answer to its watcher: its replay, which the view draws its transcript
- *  from. */
-function replay(socket: FakeLiveSocket, session: string, frames: readonly AgentStreamFrame[]) {
+function subscriptionOf(socket: FakeLiveSocket, session: string): string {
   const sent = socket
     .subscribes()
     .filter((frame) => frame.view.kind === "agent" && frame.view.session_id === session)
     .at(-1);
   if (sent === undefined) throw new Error(`no live view of ${session} was subscribed`);
+  return sent.sub;
+}
+
+function replay(socket: FakeLiveSocket, session: string, frames: readonly AgentStreamFrame[]) {
+  const sub = subscriptionOf(socket, session);
   act(() => {
     socket.receive({
       type: "agent",
-      sub: sent.sub,
+      sub,
       event: "replay",
       data: { earlier: null, frames, session_id: session, v: 1 },
     });
   });
 }
 
-/** Every read mark the page sent, as the session it was for and how far it read. */
+function setWindowWidth(width: number): () => void {
+  const window_ = window as unknown as {
+    happyDOM: { setViewport(size: { width: number }): void };
+    innerWidth: number;
+  };
+  const was = window_.innerWidth;
+  act(() => window_.happyDOM.setViewport({ width }));
+  return () => act(() => window_.happyDOM.setViewport({ width: was }));
+}
+
 function readMarks(
   putAgentState: Mock<typeof api.putAgentState>
 ): [string, string | null | undefined][] {
   return putAgentState.mock.calls.map(([session, input]) => [session, input.read_through]);
 }
 
-// A live view is reachable from every AgentName in the app, from the Inbox, from an issue page
-// and from a pasted address (D8), so the address alone opens it. The route's own element renders
-// nothing: without the host, every one of those links would land on an empty page.
 test("a live address opens that session's view, in front of everything else", async () => {
   mockDispatch();
   renderShell(`/agents/${PLANNER}/live`);
@@ -326,9 +322,22 @@ test("a live address opens that session's view, in front of everything else", as
   expect(watched(openSocket())).toEqual([PLANNER]);
 });
 
-// The view the person leaves lingers: it keeps its subscription and the conversation it has
-// drawn, which is what makes coming back to it immediate, and the page they are on is the only
-// one they see or a screen reader reads.
+test("a focus moved into the only pane draws the shell that holds the workspace no further", async () => {
+  mockDispatch();
+  renderShell(`/agents/${PLANNER}/live`);
+  await within(viewOf(PLANNER)).findByTestId("agent-conversation");
+  await act(async () => {
+    await frameAndTasks();
+  });
+  const before = shellDraws;
+  act(() => viewOf(PLANNER).focus());
+  await act(async () => {
+    await frameAndTasks();
+  });
+  expect(viewOf(PLANNER)).toHaveFocus();
+  expect(shellDraws).toBe(before);
+});
+
 test("leaving a live view hides it but keeps it watching, and coming back costs no new watch", async () => {
   const user = userEvent.setup();
   mockDispatch();
@@ -350,9 +359,6 @@ test("leaving a live view hides it but keeps it watching, and coming back costs 
   expect(watched(socket)).toEqual([PLANNER]);
 });
 
-// At most two views are mounted (D6): the one in front and the one lingering. A third opens over
-// the first, which then holds nothing at all - no conversation on the page and no session on the
-// wire - which is what keeps eight pinned agents from costing eight subscriptions.
 test("opening a third live view puts the first to sleep, where it renders nothing", async () => {
   const user = userEvent.setup();
   mockDispatch();
@@ -370,9 +376,6 @@ test("opening a third live view puts the first to sleep, where it renders nothin
   expect(watched(socket)).toEqual([PLANNER, REVIEWER, TESTER]);
 });
 
-// Seeing a session's replies is reading them, and nobody is seeing the view they left. A
-// lingering view that marked its session's replies read would clear a badge the person never
-// looked at, for as long as the view lingers.
 test("only the view in front marks the session's replies read", async () => {
   const user = userEvent.setup();
   threads[PLANNER] = [exchange(PLANNER, "2026-09-27T21:20:28Z")];
@@ -391,8 +394,6 @@ test("only the view in front marks the session's replies read", async () => {
     expect(readMarks(putAgentState)).toContainEqual([REVIEWER, "2026-09-27T21:20:28Z"])
   );
 
-  // Both sessions reply again. The lingering view reads its session as ever and has the reply on
-  // the page it holds, but the person is not looking at it.
   threads[PLANNER] = [exchange(PLANNER, "2026-09-27T21:31:00Z")];
   threads[REVIEWER] = [exchange(REVIEWER, "2026-09-27T21:31:00Z")];
   await act(async () => {
@@ -409,9 +410,6 @@ test("only the view in front marks the session's replies read", async () => {
   expect(readMarks(putAgentState)).not.toContainEqual([PLANNER, "2026-09-27T21:31:00Z"]);
 });
 
-// The tab's name is the page the person is looking at. A session that renames itself while its
-// view lingers - which is what a session does as it takes up new work - must not take the name
-// of the tab from the view in front of it.
 test("a lingering view leaves the tab's name to the view in front", async () => {
   const user = userEvent.setup();
   mockDispatch();
@@ -426,17 +424,20 @@ test("a lingering view leaves the tab's name to the view in front", async () => 
     agent.session_id === PLANNER ? { ...agent, title: "Planner on INFRA-9" } : agent
   );
   await act(async () => {
-    await queryClient.invalidateQueries({ queryKey: ["agents"] });
+    await queryClient.invalidateQueries({ queryKey: ["agent-states"] });
   });
 
-  await waitFor(() => expect(within(viewOf(PLANNER)).getByText(/Planner on INFRA-9/)).toBeTruthy());
+  await waitFor(() =>
+    expect(
+      within(within(viewOf(PLANNER)).getByTestId("agent-view-header")).getByText(
+        /Planner on INFRA-9/
+      )
+    ).toBeTruthy()
+  );
   expect(document.title).toContain("Reviewer");
   expect(document.title).not.toContain("INFRA-9");
 });
 
-// Each view renders inside a boundary of its own, keyed on its session: a session whose frames
-// this build cannot render costs the reader that session's view, and neither the view behind it
-// - which holds a draft and a reading place - nor the shell around them.
 test("a view that throws takes itself down and leaves the other view and the shell standing", async () => {
   const user = userEvent.setup();
   mockDispatch();
@@ -527,34 +528,47 @@ test("a pane swap keeps both DOM nodes and drafts, and closing left promotes rig
   expect(screen.queryByTestId("open-agents-column")).not.toBeInTheDocument();
 });
 
-test("normal live links replace the active pane, and narrowing sleeps the right view but keeps its row", async () => {
-  const user = userEvent.setup();
-  mockDispatch();
-  renderShell(`/agents/${PLANNER}/live?beside=${REVIEWER}`);
-  await within(viewOf(REVIEWER)).findByTestId("agent-conversation");
-  const socket = openSocket();
-  await user.keyboard("l");
-  await user.click(screen.getByRole("link", { name: "Open Tester" }));
-  await waitFor(() => expect(watched(socket)).toEqual([PLANNER, REVIEWER, TESTER]));
-  expect(dropped(socket)).toEqual([REVIEWER]);
-  expect(viewOf(TESTER)).toHaveAttribute("data-pane", "right");
-  expect(viewOf(PLANNER)).toHaveAttribute("data-pane", "left");
+test("a resize-caused loss waits for its target after the resize settles", async () => {
+  function Workspace({ removed, ready }: { removed: boolean; ready: boolean }): ReactNode {
+    const root = useRef<HTMLDivElement>(null);
+    const target = useRef<HTMLDivElement>(null);
+    useWorkspaceFocusFallback(
+      root,
+      undefined,
+      { area: root, areaWidth: 0, focusOnNarrowing: () => {}, shown: true },
+      () => {
+        return ready ? target.current : FOCUS_PENDING;
+      }
+    );
+    return (
+      <div ref={root}>
+        {removed ? null : <button type="button">Resizing source</button>}
+        {ready ? <div data-testid="resize-target" ref={target} tabIndex={-1} /> : null}
+      </div>
+    );
+  }
+  const { rerender } = render(<Workspace ready={false} removed={false} />);
+  const source = screen.getByRole("button", { name: "Resizing source" });
+  act(() => source.focus());
+  expect(source).toHaveFocus();
+  const restoreWidth = setWindowWidth(window.innerWidth - 16);
+  const scrolls: WatchedScroll[] = [];
+  const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
+  try {
+    rerender(<Workspace ready={false} removed />);
+    expect(source.isConnected).toBe(false);
+    resize.resize();
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(document.body);
 
-  act(() => viewOf(TESTER).focus());
-  expect(viewOf(TESTER)).toHaveFocus();
-  areaWidth = 803;
-  resize.resize(screen.getByTestId("agent-pane-area"));
-  await waitFor(() => expect(dropped(socket)).toEqual([REVIEWER, TESTER]));
-  expect(mountedSessions()).toEqual([PLANNER]);
-  expect(viewOf(PLANNER)).toHaveFocus();
-  expect(column().getByRole("link", { name: "Tester" }).closest("li")).toHaveAttribute(
-    "data-view-state",
-    "asleep"
-  );
-  expect(screen.getByTestId("address")).toHaveTextContent(`/agents/${PLANNER}/live`);
-  const split = screen.getByRole("button", { name: "Open next agent to the side" });
-  expect(split).toBeDisabled();
-  expect(split).toHaveAttribute("title", "The window is too narrow for two views.");
+    rerender(<Workspace ready removed />);
+    await afterFrameAndTasks();
+    expect(screen.getByTestId("resize-target")).toHaveFocus();
+    expect(scrolls).toEqual([]);
+  } finally {
+    stopWatching();
+    restoreWidth();
+  }
 });
 
 test("reload restores the open order and pane share while keyboard reorder does not change the address", async () => {

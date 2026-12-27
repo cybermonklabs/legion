@@ -5,11 +5,6 @@ import { act } from "@testing-library/react";
 import { renderAddress } from "../../__tests__/render-address";
 import { agentsAddress, useAgentFilters } from "./agent-search";
 
-// The setter takes the fields that changed and writes those alone, so a caller hands it the one
-// field its control moves rather than the whole narrowing read back with one field replaced:
-// the old setter worked out what had changed by comparing each array's identity, which a caller
-// that rebuilt a field it did not change (the group multi-select already does) would defeat, and
-// a write of all four cuts `q` at `SEARCH_QUERY_MAX`.
 test("the setter writes the field it is handed and leaves every other whole", () => {
   const machines = Array.from({ length: 120 }, (_, index) => `host-${index}`).join(",");
   const query = "p".repeat(SEARCH_QUERY_MAX + 200);
@@ -34,7 +29,6 @@ test("the setter writes the field it is handed and leaves every other whole", ()
   }
 });
 
-// The reader's own edit of a field is what cuts it, and an empty value takes its parameter out.
 test("the field the reader edits is cut at the cap, and emptying it leaves the address", () => {
   const hook = renderAddress(() => useAgentFilters(), ["/agents?group=active"]);
   try {
@@ -50,10 +44,6 @@ test("the field the reader edits is cut at the cap, and emptying it leaves the a
   }
 });
 
-// Another page links here (the machine page's "Agents on this machine") through the page's own
-// grammar rather than spelling `?machine=` itself, so the link is the address the page's setter
-// writes for the same narrowing, encoded the same way, and it reads back as exactly that
-// narrowing.
 test("the link to the Agents page for a machine is the address the page's own grammar writes for it", () => {
   const names = ["relay-1", "sand-devbox.corp.example.com", "build host+1 & co #2"];
   for (const name of names) {
@@ -80,8 +70,6 @@ test("the link to the Agents page for a machine is the address the page's own gr
   }
 });
 
-// `?machine=` is written whole at any length, so a name longer than `SEARCH_QUERY_MAX` has its
-// link as any other name has, and the link reads back as that whole name.
 test("a machine name past the cap has its whole link to the Agents page", () => {
   const pastCap = "x".repeat(SEARCH_QUERY_MAX + 1);
   const link = `/agents?machine=${pastCap}`;
@@ -94,8 +82,6 @@ test("a machine name past the cap has its whole link to the Agents page", () => 
   }
 });
 
-// A name holding a comma or a backslash is written escaped (`commaListParam`), so its link
-// names it whole and reads back as that one name, as the page's own setter writes it.
 test("a machine or a role holding a comma or a backslash links whole and reads back whole", () => {
   const narrowing = { machines: ["relay,1", "C:\\host"], roles: ["a,b\\"] };
   const link = agentsAddress(narrowing);

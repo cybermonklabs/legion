@@ -1,5 +1,7 @@
 -- 0001_init.up.sql — the daemon's own state: which migrations it has applied,
 -- and every time it booted. Later stages add tables; nothing here is reversed.
+--
+-- It carries no way back.
 create table schema_version (
   version integer primary key,
   applied_at timestamptz not null default now());

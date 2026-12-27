@@ -1,8 +1,3 @@
-// search_text_versions_r2_test.go holds INFRA-4684's R2 (dispatch://INFRA-4684/spec#b-k-deleted)
-// over dispatch://INFRA-1523's routes: the keyword table's fill reads the edit of an issue
-// message and the delete of a comment or a message, and the relation of the versions at a time
-// (store.TextVersions) gives every version of a post the post's present deleted_at: the rows
-// that INFRA-4684's plan names.
 package api
 
 import (
@@ -18,16 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// postKeywordVersion is one row of the keyword table as these tests read it, with the type of the
-// event that started it and whether its vector is the one its body makes
-// (search_vector over search_text, 0087).
 type postKeywordVersion struct {
 	eventType, body, bodyFrom string
 	startedAt                 time.Time
 	vectorOfBody              bool
 }
 
-// keywordVersions is each row of the keyword table of item (kind, id), in its owner's seq order.
 func keywordVersions(t *testing.T, database *store.Store, kind, id string) []postKeywordVersion {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
@@ -53,8 +44,6 @@ func keywordVersions(t *testing.T, database *store.Store, kind, id string) []pos
 	return versions
 }
 
-// versionAt is the version of item (kind, id) that the relation gives at at, its body and its
-// deleted_at, and false where it gives none.
 func versionAt(t *testing.T, database *store.Store, kind, id string, at time.Time) (string, *time.Time, bool) {
 	t.Helper()
 	var body string
@@ -70,8 +59,6 @@ func versionAt(t *testing.T, database *store.Store, kind, id string, at time.Tim
 	return body, deletedAt, true
 }
 
-// requireVersions holds the keyword versions of item (kind, id) to the event types and bodies of
-// want, in order, each with the vector its body makes.
 func requireVersions(t *testing.T, got []postKeywordVersion, kind, id string, want ...[2]string) {
 	t.Helper()
 	if len(got) != len(want) {
@@ -85,9 +72,6 @@ func requireVersions(t *testing.T, got []postKeywordVersion, kind, id string, wa
 	}
 }
 
-// TestAnEditedIssueMessageStartsAKeywordVersion: an edit of an issue message starts a version of
-// the message's text, and the relation gives the text before the edit at a time before it and the
-// edited text from the edit on.
 func TestAnEditedIssueMessageStartsAKeywordVersion(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "KVME", "Count the waders", "The count's notes.")
@@ -110,10 +94,6 @@ func TestAnEditedIssueMessageStartsAKeywordVersion(t *testing.T) {
 	}
 }
 
-// TestALongEditedIssueMessageKeepsItsWholeEarlierBody: an edit of an issue message to a body
-// longer than its event carries, edited again later, keeps its whole body in its version: the
-// row shows the later edit, so the body comes from the message's body history, the body the
-// later edit replaced (body_from history).
 func TestALongEditedIssueMessageKeepsItsWholeEarlierBody(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "KVLM", "Count the waders", "The count's notes.")
@@ -136,10 +116,6 @@ func TestALongEditedIssueMessageKeepsItsWholeEarlierBody(t *testing.T) {
 	}
 }
 
-// TestADeletedPostHasNoKeywordTextFromItsDelete: the delete of a comment and of an issue message
-// starts a version with empty text and the vector of empty text, from the event; the versions
-// before it keep their text. At and after the delete the relation gives the post no text, and at
-// every time it gives the post's deleted_at.
 func TestADeletedPostHasNoKeywordTextFromItsDelete(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "KVDL", "Count the shorebirds", "The count's notes.")
@@ -174,9 +150,6 @@ func TestADeletedPostHasNoKeywordTextFromItsDelete(t *testing.T) {
 	}
 }
 
-// TestADeletedPostCarriesItsDeletedAtBeforeTheFillReachesTheDelete: read through the relation
-// right after a comment's and an issue message's deletes commit, before the fill reads them, each
-// version of each post carries the post's deleted_at.
 func TestADeletedPostCarriesItsDeletedAtBeforeTheFillReachesTheDelete(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "KVDB", "Count the shorebirds", "The count's notes.")
@@ -207,7 +180,6 @@ func TestADeletedPostCarriesItsDeletedAtBeforeTheFillReachesTheDelete(t *testing
 	}
 }
 
-// presentDeletedAt is the deleted_at the row of post id of kind holds, which must be set.
 func presentDeletedAt(t *testing.T, database *store.Store, kind, id string) time.Time {
 	t.Helper()
 	var deletedAt *time.Time

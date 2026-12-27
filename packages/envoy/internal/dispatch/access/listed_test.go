@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// seedListed is a database where project PRIV names outsider@other.example directly, project
-// OWNED is owned by owner@other.example, and project GROUPED lists the group crew, whose one
-// member is member@other.example, and a group principal spelled exactly like an email (no group
-// may be named so, but a list row is held to no group).
 func seedListed(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
@@ -53,8 +49,6 @@ func TestListedNamesAnOwner(t *testing.T) {
 	}
 }
 
-// A group on an access list never admits an outsider: only a project's owner or a person its
-// list names directly signs in from outside (v24 R2).
 func TestListedIsFalseForAMemberOfAListedGroup(t *testing.T) {
 	if listedOf(t, seedListed(t), "member@other.example") {
 		t.Fatal("Listed(member@other.example) = true, want false: only the group crew on GROUPED's list holds it")

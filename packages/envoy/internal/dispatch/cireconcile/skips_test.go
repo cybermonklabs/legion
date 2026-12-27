@@ -4,14 +4,6 @@ import (
 	"testing"
 )
 
-// No bucket yet, no pass: a pass that runs before the listener has made envoy_ci_state binds no
-// writer, says so and reads GitHub nothing -- there is nowhere to put what it would read, nor any
-// record to ask about -- and leaves the unread head unread, so the pass after the listener has made
-// the bucket records the head and settles it.
-//
-// Each pass binds once and keeps nothing: the bus dials a replacement when nats.go gives up on
-// a connection, and a writer held from an earlier pass would write through the connection it
-// gave up on, so every later pass would read GitHub in full and record nothing until a restart.
 func TestNoBucketYetNoPass(t *testing.T) {
 	t.Parallel()
 	h := newHarnessBeforeTheListener(t, verdictAppID)
@@ -19,7 +11,6 @@ func TestNoBucketYetNoPass(t *testing.T) {
 	h.github.setCheckRuns(gitHubRepository, headSHA,
 		checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"),
 	)
-	// A pass runs on the test's own goroutine, so a plain count is read and written by one.
 	binds := 0
 	bind := h.reconciler.Open
 	h.reconciler.Open = func() (Writer, error) {
@@ -45,7 +36,6 @@ func TestNoBucketYetNoPass(t *testing.T) {
 		t.Fatalf("a pass that bound no writer stamped the head read at %s", read)
 	}
 
-	// The listener boots and makes the bucket, as it does on its own clock.
 	h.startListener()
 	settlements := h.subscribe()
 

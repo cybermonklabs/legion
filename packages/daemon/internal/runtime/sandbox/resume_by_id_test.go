@@ -1,11 +1,5 @@
 package sandbox
 
-// A claim can record the session its agent registered and no file of it (dispatch://INFRA-4108).
-// Its launch resumes the session by its id: through a pod launcher that has said in its hello that
-// it can look a session up by its id, the start names the session to that launcher, which finds
-// its file in the session table; through any other, the runtime names no session and no file to
-// the launcher, and Oh My Pi's own `--resume=<id>` resolves it.
-
 import (
 	"errors"
 	"slices"
@@ -17,12 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// resumeSessionID is the id of the session a pod's PI_SESSION_FILE named, captured in the
-// planner's pod on 2026-11-19: what a claim that records its session and no file holds.
 const resumeSessionID = "01a1f5de-4835-7667-b005-e99e3e17edd3"
 
-// startsSent are the start commands token's fake launcher received after the first from commands
-// it was sent.
 func startsSent(g *rig, token claim.Token, from int) []shimwire.LauncherStart {
 	var starts []shimwire.LauncherStart
 	for _, frame := range g.sent(token)[from:] {
@@ -33,31 +23,22 @@ func startsSent(g *rig, token claim.Token, from int) []shimwire.LauncherStart {
 	return starts
 }
 
-// resumesIn are the elements of argv that name a session to resume.
 func resumesIn(argv []string) []string {
 	var resumes []string
 	for _, arg := range argv {
-		if strings.HasPrefix(arg, "--resume") {
+		if arg == "--resume" || strings.HasPrefix(arg, "--resume=") {
 			resumes = append(resumes, arg)
 		}
 	}
 	return resumes
 }
 
-// byIDSpec is the tester's claim resumed at generation 2 on the session it recorded by its id
-// alone, with no file of it.
 func byIDSpec(t *testing.T) runtime.SpawnSpec {
 	spec := workerSpec(t)
 	spec.Generation, spec.BootToken, spec.ResumeSession = 2, "boot-tester-g2", resumeSessionID
 	return spec
 }
 
-// Through a launcher that has said in its hello it can look a session up by its id, a Resume of a
-// claim that records its session and no file sends one start, which names the session to the
-// launcher (resumeSession) and no file, and whose agent command carries `--resume=<id>` once, the
-// element the launcher replaces with the file it finds (internal/launcher's start). The launcher's
-// answer that its session table holds no such session is runtime.ErrSessionFileMissing, as its
-// answer for a file the table does not hold is.
 func TestAResumeByIDNamesTheSessionToALauncherThatCanLookItUp(t *testing.T) {
 	t.Parallel()
 	t.Run("a session the launcher finds", func(t *testing.T) {
@@ -101,13 +82,6 @@ func TestAResumeByIDNamesTheSessionToALauncherThatCanLookItUp(t *testing.T) {
 	})
 }
 
-// Through a launcher that has not said in its hello it can look a session up by its id, which
-// would decode a start naming one and look nothing up, a Resume by the id alone sends nothing: no
-// start, and no stop of the generation still running, and it answers
-// runtime.ErrSessionLookupUnavailable naming the claim, its Sandbox and the pod. The Resume the
-// supervisor makes next, in the same generation, has the agent's own command resolve the id
-// (ResumeByAgent): it sends one start that names no session and no file to the launcher, whose
-// agent command carries `--resume=<id>` once.
 func TestAResumeByIDThroughALauncherWithoutTheLookupStartsOhMyPiWithTheSessionID(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -149,9 +123,6 @@ func TestAResumeByIDThroughALauncherWithoutTheLookupStartsOhMyPiWithTheSessionID
 	wantHeldToItsSession(t, start)
 }
 
-// wantHeldToItsSession is what holds a resumed Oh My Pi to the session it resumes
-// (runtime.SessionExclusiveVariable): a start that resumes a session by its id resumes a recorded
-// session, as one naming its file does, and is told the variable in its command's environment.
 func wantHeldToItsSession(t *testing.T, start shimwire.LauncherStart) {
 	t.Helper()
 	if held := runtime.SessionExclusiveVariable + "=" + runtime.SessionExclusiveValue; !slices.Contains(start.Env, held) {
@@ -159,13 +130,6 @@ func wantHeldToItsSession(t *testing.T, start shimwire.LauncherStart) {
 	}
 }
 
-// A fresh agent names no session (Spawn): a spec naming one by its id, or asking the agent's own
-// command to resolve one, is refused before anything is touched, as one naming a session file is.
-// A Resume names its session by exactly one of its file and its id, and has the agent resolve the
-// id only where it names one: one asking the agent to resolve an id it does not name, or naming
-// both a file and an id, is refused before anything is touched too. Nothing touched is no request
-// to the cluster, no command to the launcher, and generation 1 still the process the runtime
-// records.
 func TestSandboxSpawnRefusesAResumeSession(t *testing.T) {
 	t.Parallel()
 	spawn := func(g *rig, _ runtime.Locator, spec runtime.SpawnSpec) error {
@@ -213,11 +177,6 @@ func TestSandboxSpawnRefusesAResumeSession(t *testing.T) {
 	}
 }
 
-// A Claude Code claim never resumes by a session id alone: the session it records is its
-// transcript's path, which prepare reads the id from (claudelaunch.ResumeSession), and supervise
-// forgets a Claude Code session recorded with no file rather than look it up. A Claude Code spec
-// naming its session by its id is refused where the launch is built, whoever was to resolve the
-// id, so no Claude Code command is started on a session it would not find.
 func TestSandboxPrepareRefusesAClaudeCodeResumeByID(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())

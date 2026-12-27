@@ -1,4 +1,6 @@
 -- pgmigrate:non-transactional
+-- replaces: 20261121160853_events_post_text_changes.up.sql sha256:63da849b297b93747b5c83a1fe0f8b2974016165d4711ea113bab222b5fe2160
+--
 -- The keyword fill's re-read (internal/dispatch/textversions, rereadBatch) reads the events that
 -- change a post's text - comment.edited, comment.deleted, message.edited and message.deleted - in
 -- id order, from the log's first event, after a fill of an earlier rules version wrote during a
@@ -13,5 +15,12 @@
 -- of waiting for the transactions already open.
 -- A failed concurrent build leaves an INVALID index of this name on events, which the runner drops
 -- with DROP INDEX CONCURRENTLY and builds again on the next attempt.
+--
+-- `events_post_text_changes` indexes `events (id)`. `rereadLogTypes` is literal SQL, not a bound
+-- argument, so a generic plan also proves the predicate. `TestTheReReadsLogReadUsesItsIndex`
+-- checks the plan as well as the predicate. Like
+-- `20261111002444_events_person_words_with_declines`, it builds outside an `internal/pgmigrate`
+-- transaction. It refuses and rewrites no row.
+-- replaces: 20261121160853_events_post_text_changes.up.sql sha256:8c0d5f2b6a9037cd11c74d8ca8a13ed57aa037096c2f498d0ded4615c8f0b570
 create index concurrently if not exists events_post_text_changes on events (id)
   where type in ('comment.deleted', 'comment.edited', 'message.deleted', 'message.edited');

@@ -12,18 +12,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// A migration added after the numbered series is named for the UTC moment its
-// author created it, so two branches open at once cannot claim one identifier.
-// t1 was created first and t2 a day later; whichever merges first, both run
-// exactly once on every database.
 const (
 	t1Version = 20261030120000
 	t2Version = 20261031120000
 )
 
-// craftedMigration is a timestamped migration that leaves a mark a second run
-// cannot hide: it creates its table, which a rerun would fail on, and inserts
-// one row, so the row count says how many times it ran.
 func craftedMigration(version int, slug, table string) migrations.Migration {
 	return migrations.Migration{
 		Version: version,
@@ -33,15 +26,6 @@ insert into %s default values;`, table, table),
 	}
 }
 
-// numberedWith is the set these tests migrate: the daemon's numbered
-// migrations — the embedded ones at or below the number migrationid says its
-// series closed at — and the extras, in version order, as migrations.Load
-// returns. The daemon's own timestamped migrations are left out, and the
-// closing number is read rather than written down here so that adding one
-// changes neither: a shipped timestamp would otherwise stand above t2 as the
-// set's highest version, or widen schema_version.version before any crafted
-// migration reached it, and these tests would be reading the daemon's
-// migrations rather than the ones they applied.
 func numberedWith(t *testing.T, extra ...migrations.Migration) []migrations.Migration {
 	t.Helper()
 	all, err := migrations.All()
@@ -76,9 +60,6 @@ func countRows(t *testing.T, store *Store, table string) int {
 	return count
 }
 
-// timesRecorded is how many schema_version rows name a version: a migration
-// that ran twice would have two, and the primary key would have refused the
-// second.
 func timesRecorded(t *testing.T, store *Store, version int) int {
 	t.Helper()
 	var count int
@@ -99,9 +80,6 @@ func schemaVersionColumnType(t *testing.T, store *Store) string {
 	return dataType
 }
 
-// The proof the identifiers are worth their width: a database migrated by a
-// daemon carrying only t2 — the later timestamp, merged first — takes t1 when
-// the daemon that carries it arrives, and t2 does not run a second time.
 func TestMigrateAppliesATimestampedMigrationMergedAfterALaterOne(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -189,10 +167,6 @@ func TestMigrateAppliesEveryTimestampedMigrationOnceOnAFreshDatabase(t *testing.
 	}
 }
 
-// 0001_init made schema_version.version an integer, which a 14-digit timestamp
-// is past. The first timestamped migration a database takes widens the column
-// inside its own transaction, and a database that already took one widens
-// nothing.
 func TestTheFirstTimestampedMigrationWidensTheVersionColumn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -233,5 +207,96 @@ func TestTheFirstTimestampedMigrationWidensTheVersionColumn(t *testing.T) {
 	}
 	if dataType := schemaVersionColumnType(t, store); dataType != "bigint" {
 		t.Errorf("schema_version.version is %s after a second timestamped migration, want bigint", dataType)
+	}
+}
+
+func TestBootRetiresOnlyItsProjectsQueuedMergeForwardWork(t *testing.T) {
+	t.Parallel()
+	const ask = `{"role":"implementer","step":"ask","head":"c0de","base":"main","phase":"testing","pullRequest":42,"why":"base-requires-current"}`
+	const phaseEnded = `{"role":"tester","from":"testing","to":"awaiting_children","reason":"LEGION-209 is open","claim":"legion-legion-legion-208-tester"}`
+	const dropped = `{"mergeForward":{"head":"c0de","base":"main","role":"implementer"}}`
+	const forwardRead = `{"id":"observation","generation":1,"repo":"acme/widgets","number":42,"baseBranch":"main","from":"c0de","head":"d00d"}`
+	store := migratedStore(t)
+	ctx := t.Context()
+	if _, err := store.Pool().Exec(ctx, `insert into project_pauses (id, project, began_at, by_kind, reason)
+		values (17, 'LEGION', now(), 'operator', 'paused for maintenance')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Pool().Exec(ctx, `insert into outbox
+		(id, kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until, held_by_pause)
+		values
+		(1, 'merge_forward', 'LEGION-208', $4::jsonb, 1, now(), 'retry', 'lease', now() + interval '1 hour', null),
+		(2, 'merge_forward', 'LEGION-208', '{"role":"tester","step":"hold","head":"c0de","base":"main","phase":"testing","pullRequest":42,"why":"base-requires-current"}', 0, now(), '', '', null, 17),
+		(3, 'phase_ended', 'LEGION-208', $1::jsonb || $2::jsonb, 0, now(), '', '', null, null),
+		(4, 'phase_ended', 'LEGION-208', $1::jsonb || $2::jsonb, 2, now(), 'retry', '', null, 17),
+		(5, 'phase_ended', 'LEGION-208', $1::jsonb, 0, now(), '', '', null, null),
+		(6, 'forward_merge_read', 'LEGION-208', $3::jsonb, 0, now(), '', '', null, null),
+		(7, 'dispatch_message', 'LEGION-208', '{"body":"leave this alone","mergeForward":"unrelated"}', 0, now(), '', '', null, null),
+		(8, 'merge_forward', 'CIVIC-208', $4::jsonb, 0, now(), '', '', null, null),
+		(9, 'phase_ended', 'CIVIC-208', $1::jsonb || $2::jsonb, 0, now(), '', '', null, null)`,
+		phaseEnded, dropped, forwardRead, ask); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-208','LEGION-208','LEGION','own','testing',1,'testing','A',1),
+		('CIVIC-208','CIVIC-208','CIVIC','other','testing',1,'testing','A',1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Pool().Exec(ctx, `insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at,
+		failing, fix_attempts, blocked_attempts, check_runs, generation, snapshot, head_counted, state, merge_forward, forward_read)
+		values
+		('LEGION-208','acme/widgets',42,'legion/LEGION-208','d00d',now(),'[]',0,0,'[]',1,'','','open',$1::jsonb,$2::jsonb),
+		('CIVIC-208','acme/widgets',43,'legion/CIVIC-208','d00d',now(),'[]',0,0,'[]',1,'','','open',$1::jsonb,$2::jsonb)`,
+		ask, forwardRead); err != nil {
+		t.Fatal(err)
+	}
+	const unchangedFields = `select (to_jsonb(outbox) - 'payload')::text from outbox where id >= 3 order by id`
+	before := rowsAsText(t, store, unchangedFields)
+	if len(before) != 7 {
+		t.Fatalf("fixture has %d surviving rows, want 7", len(before))
+	}
+	assertRetirement := func() {
+		t.Helper()
+		if err := store.RetireMergeForwardAtBoot(ctx, "LEGION"); err != nil {
+			t.Fatal(err)
+		}
+		legacy := rowsAsText(t, store, `select issue || ' ' || (merge_forward is null)::text || ' ' ||
+			coalesce((forward_read = $1::jsonb)::text, 'missing') from pull_requests order by issue`, forwardRead)
+		if want := []string{"CIVIC-208 false true", "LEGION-208 true true"}; !slices.Equal(legacy, want) {
+			t.Errorf("legacy holds and forward reads after boot = %q, want %q", legacy, want)
+		}
+		if got := rowsAsText(t, store, unchangedFields); !slices.Equal(got, before) {
+			t.Errorf("surviving row metadata = %q, want unchanged %q", got, before)
+		}
+		got := rowsAsText(t, store, `select id || ' ' || kind || ' ' || (payload = case
+			when id = 8 then $3::jsonb
+			when id = 9 then $1::jsonb || $4::jsonb
+			when kind = 'phase_ended' then $1::jsonb
+			when kind = 'forward_merge_read' then $2::jsonb
+			when kind = 'dispatch_message' then '{"body":"leave this alone","mergeForward":"unrelated"}'::jsonb
+			else '{}'::jsonb end)::text from outbox order by id`, phaseEnded, forwardRead, ask, dropped)
+		want := []string{"3 phase_ended true", "4 phase_ended true", "5 phase_ended true", "6 forward_merge_read true", "7 dispatch_message true",
+			"8 merge_forward true", "9 phase_ended true"}
+		if !slices.Equal(got, want) {
+			t.Errorf("row, kind and payload match after boot = %q, want %q", got, want)
+		}
+	}
+	assertRetirement()
+	assertRetirement()
+	if _, err := store.Pool().Exec(ctx, `insert into outbox (id, kind, issue, payload, attempts, next_at, last_error)
+		values (1, 'merge_forward', 'LEGION-208', $1::jsonb, 0, now(), '')`, ask); err != nil {
+		t.Fatalf("queue an ask after rollback: %v", err)
+	}
+	if _, err := store.Pool().Exec(ctx, `update outbox set payload = payload || $1::jsonb where id = 4`, dropped); err != nil {
+		t.Fatalf("write old phase-ended payload after rollback: %v", err)
+	}
+	assertRetirement()
+	if err := store.RetireMergeForwardAtBoot(ctx, "CIVIC"); err != nil {
+		t.Fatal(err)
+	}
+	got := rowsAsText(t, store, `select id || ' ' || kind || ' ' || (payload = $1::jsonb)::text
+		from outbox where project = 'CIVIC' order by id`, phaseEnded)
+	if want := []string{"9 phase_ended true"}; !slices.Equal(got, want) {
+		t.Errorf("CIVIC's queue after its own boot = %q, want %q", got, want)
 	}
 }

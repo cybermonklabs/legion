@@ -1,10 +1,5 @@
 //go:build twobuild
 
-// The typed-node half of the two-build suite: what this build's drain of the live queue
-// (refs_decisions_forms_owed) gives a version that a build without the typed-node pass wrote of a
-// document holding decisions, readings and an ask's shaped (twobuild_harness_test.go holds the
-// harness every half starts its builds with).
-
 package main
 
 import (
@@ -20,23 +15,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// typedNodesSession is the session the shared agent bearer writes this file's spec as, through
-// each build: the author of every decision and reading the agent adds.
 const typedNodesSession = "ses_two_builds_typed_nodes"
 
-// typedNodesSpec is the spec this file's issue is created with: prose, the requirements r1 and r2
-// a shaped names, and the ask blocks a1 and a2, neither giving a shaped yet.
 const typedNodesSpec = "The spec opens with prose.\n\n" +
 	":::requirement{#r1}\nOne.\n:::\n\n:::requirement{#r2}\nTwo.\n:::\n\n" +
 	":::ask{#a1 urgency=\"med\" multiple=\"false\"}\nWhich transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::\n\n" +
 	":::ask{#a2 urgency=\"med\" multiple=\"false\"}\nWhich store?\n\n- Postgres: Relational\n- Redis: In memory\n:::\n"
 
-// typedNodesMarkdown is the spec as the agent writes it on the issue key once a1's ask, askID,
-// holds an answer: a1 gives shaped to r1, and the decision d1, settling a1 and shaping r1 with a
-// level and a reason, holds the reading g1. later adds what a build without the typed-node pass
-// accepts beside them, since the document already holds each element (pmdoc's refuseUncreatable):
-// a2's shaped to r2, the reading g2 in d1, and the decision d2, whose level is d1's, so that build
-// creates no enum value the document does not hold.
 func typedNodesMarkdown(key, askID string, later bool) string {
 	pointer := func(block string) string { return "dispatch://" + key + "/spec#b-" + block }
 	fromAsk := "dispatch://" + key + "/ask/" + askID
@@ -56,14 +41,10 @@ func typedNodesMarkdown(key, askID string, later bool) string {
 		":::reading{#g1}\nThe agent reads REST as the transport of every service.\n:::\n" + secondReading + "::::\n" + secondDecision
 }
 
-// typedNodesActor is the body member that names the agent's session on a request of the shared
-// agent bearer (agentBearer).
 func typedNodesActor() map[string]string {
 	return map[string]string{"kind": "session", "id": typedNodesSession}
 }
 
-// uploadTypedSpec uploads content as the issue's spec through p, as the agent's session, over the
-// version the spec holds now as p reads it.
 func uploadTypedSpec(t *testing.T, p *dispatchProcess, issue, content string) {
 	t.Helper()
 	artifacts := "/api/v1/issues/" + issue + "/artifacts"
@@ -73,16 +54,14 @@ func uploadTypedSpec(t *testing.T, p *dispatchProcess, issue, content string) {
 	}
 }
 
-// typedNodesReads is what the store holds of one node, read off the pair's database.
 type typedNodesReads struct {
 	t      *testing.T
 	builds *twoBuilds
 }
 
-// supertag is the supertag of the block node at address, "(no node)" where the store holds none.
 func (r typedNodesReads) supertag(address string) string {
 	r.t.Helper()
-	node, held, err := graphstore.ReadNode(context.Background(), r.builds.database.Pool, refs.BlockNodeKind, address)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), r.builds.database.Pool, refs.BlockNodeKind, address)
 	if err != nil {
 		r.t.Fatalf("read the node of %s: %v", address, err)
 	}
@@ -92,8 +71,6 @@ func (r typedNodesReads) supertag(address string) string {
 	return node.Supertag
 }
 
-// ties is what the node kind/id states now under the tuple kind (graphstore.CurrentOut), each as
-// kind:id of its far end.
 func (r typedNodesReads) ties(kind, id, tuple string) []string {
 	r.t.Helper()
 	held, err := graphstore.CurrentOut(context.Background(), r.builds.database.Pool, kind, id, []string{tuple})
@@ -107,7 +84,6 @@ func (r typedNodesReads) ties(kind, id, tuple string) []string {
 	return far
 }
 
-// value is the value the block node at address holds now of attribute, "" for none.
 func (r typedNodesReads) value(address, attribute string) string {
 	r.t.Helper()
 	value, _, err := graphstore.CurrentValue(context.Background(), r.builds.database.Pool, refs.BlockNodeKind, address, attribute)
@@ -117,7 +93,6 @@ func (r typedNodesReads) value(address, attribute string) string {
 	return value
 }
 
-// requireTies fails unless the node kind/id states exactly want under the tuple kind, each kind:id.
 func (r typedNodesReads) requireTies(what, kind, id, tuple string, want ...string) {
 	r.t.Helper()
 	if held := r.ties(kind, id, tuple); strings.Join(held, " ") != strings.Join(want, " ") {
@@ -125,9 +100,6 @@ func (r typedNodesReads) requireTies(what, kind, id, tuple string, want ...strin
 	}
 }
 
-// decisionsFormsOwed reports whether the live queue of the Decisions page's reading
-// (refs_decisions_forms_owed) owes the document artifactID, and whether the document holds a
-// block-index mark (store_owed_at) that a pass has still to clear.
 func decisionsFormsOwed(t *testing.T, builds *twoBuilds, artifactID string) (owed, marked bool) {
 	t.Helper()
 	if err := builds.database.Pool.QueryRow(context.Background(), `
@@ -139,43 +111,8 @@ func decisionsFormsOwed(t *testing.T, builds *twoBuilds, artifactID string) (owe
 	return owed, marked
 }
 
-// A build without the typed-node pass - the release main runs, which reads decision, reading and
-// ask's shaped from block schema version 12 and, below version 15, creates none of them - accepts
-// each of them in a document that already holds that element, and its block index writes each
-// block's node with the supertag block and none of their typed facts, while it moves store_version
-// to the version as this build's index does. It settles the document's row of refs_forms_owed as it
-// indexes the version, which the relay of migration 20261126040100 turns into a row of the live
-// queue of the Decisions page's reading, refs_decisions_forms_owed, and this build's drain of that
-// queue indexes the document with its own pass, which states them.
-//
-// Through this build, started alone, an agent writes a spec holding the decision d1 with the
-// reading g1 in it and the ask block a1 giving shaped. Once this build has settled that write, the
-// previous build starts and this build stops, as a rollback to the previous build does, and
-// through the previous build the agent adds the decision d2, the reading g2 inside d1 and shaped on
-// the ask block a2. Once the previous build has settled that write, the test reads the version the
-// spec stands at: d2's node is tagged block, with no value of its attributes and no decided_by or
-// from_ask; g2's node is tagged block, with no authored_by; a2's block node holds the shaped tuple
-// the previous build's pointer pass writes, and a2's ask node none; and the live queue owes the
-// spec. This build then starts again and the previous build stops, as the roll forward does; the
-// test waits for this build's drain of that queue to index the spec, and requires that this build
-// wrote no version of the spec since. d2's node is then tagged decision, with its decided_by, both
-// values, its from_ask and its shaped; g2's node is tagged reading, with its authored_by; one
-// shaped runs into r2 from a2's ask node and none from a2's block node, and the row of that shaped
-// names the ask's node. d1's decided_by and from_ask stand, which the previous build's index of the
-// version, whose pairs hold neither, retracts. The author of each is the agent's session, the one
-// writer of the version that first holds the block.
-//
-// Each build settles its own writes before the other serves alone. A write queues a settlement of
-// the spec, which writes a version of its own where the document changed after the write, and the
-// build that claims it states that version's typed facts with its own pass: a version this build
-// wrote after the previous build's write would state them through this build's own write, and
-// prove nothing of the catch-up.
-//
-// Beside a previous build that creates the three elements, such as this tree built as the previous
-// build, its own write states every one of those facts, and the test reads them right after it. A
-// previous build that does not read them refuses every write of this test, and the test skips,
-// naming its block schema version.
 func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuildsTick(t *testing.T) {
+	t.Parallel()
 	build := openPreviousBuild(t)
 	manifest := readManifest(t, build.path("pmdoc", "schema", "blocks.json"))
 	reads, creates := true, true
@@ -191,8 +128,7 @@ func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuil
 			shortCommit(build.commit), manifest.Version)
 	}
 	builds := newTwoBuildsOf(t, build)
-	// This build starts alone and writes first, as a roll that brings the previous build back
-	// starts from a fleet of this build.
+	dispatchSlots.reserve(t, 2)
 	builds.startCurrent(t, nil)
 	current := builds.current()
 	ctx := context.Background()
@@ -251,8 +187,6 @@ func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuil
 	if creates {
 		when = "after the previous build's own write"
 	} else {
-		// The version as the previous build left it, read while this build is stopped: no pass of
-		// this build has read it yet.
 		if supertag := read.supertag(decision); supertag != refs.BlockSupertag {
 			t.Fatalf("the %s left the decision block %s it added with the supertag %s, want block: a build without the typed-node pass tags every block's node block, so this row proves nothing",
 				builds.previousName(), decision, supertag)

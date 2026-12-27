@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// nameBoundTarget is one route that creates an artifact under a name, the owner its reference key
-// `<owner>/<slug>` starts with, and how an upload under name reaches it.
 type nameBoundTarget struct {
 	name, base, owner string
 	upload            func(t *testing.T, handler http.Handler, base, name string) *httptest.ResponseRecorder
@@ -47,7 +45,7 @@ func nameBoundTargets(issueKey, session string) []nameBoundTarget {
 // and takes a second version.
 func TestANewArtifactNamePastTheBoundIsRefused(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "CORE", "Long artifact names", "Context paragraph.\n")
 	const session = "session-0123456789abcdef"
 	bound := fmt.Sprintf("past the %d bytes", maxNewArtifactKeyBytes)
@@ -57,8 +55,6 @@ func TestANewArtifactNamePastTheBoundIsRefused(t *testing.T) {
 			t.Fatalf("%s: status=%d body=%.400s, want 400 INVALID_ARTIFACT %q", what, response.Code, response.Body.String(), bound)
 		}
 	}
-	// What an upload writes; a document the test stored before settles in the background, which
-	// writes doc_settlements_pending whenever it likes.
 	stored := func(t *testing.T) map[string]string {
 		t.Helper()
 		all := databaseFingerprint(t, database)
@@ -67,8 +63,6 @@ func TestANewArtifactNamePastTheBoundIsRefused(t *testing.T) {
 
 	for _, target := range nameBoundTargets(issue.Key, session) {
 		t.Run(target.name, func(t *testing.T) {
-			// The hex names slug to themselves, so a name of the bound less `<owner>/` gives a key of
-			// exactly the bound.
 			atBound := randomBlockID(t, maxNewArtifactKeyBytes-len(target.owner+"/"))
 			before := stored(t)
 			refused(t, "a name of 3000 characters", target.upload(t, handler, target.base, randomBlockID(t, 3000)))
@@ -100,8 +94,6 @@ func TestANewArtifactNamePastTheBoundIsRefused(t *testing.T) {
 				t.Fatalf("the second upload stored artifact %s version %d, want %s version 2", second.Artifact.ID, second.Version.Number, artifact.ID)
 			}
 
-			// Another name slugging to the same slug takes it with a suffix, which would put the key
-			// past the bound.
 			before = stored(t)
 			refused(t, "a name whose slug, suffixed, puts the key past the bound", target.upload(t, handler, target.base, atBound+"!"))
 			assertUnchanged(t, "a refused suffixed slug", before, stored(t))

@@ -9,6 +9,7 @@ import (
 	"testing/fstest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // questionMapRevisionsVersion is the migration that keeps the question map's revisions, and
@@ -33,9 +34,9 @@ var questionMapRevisionsFirstText []byte
 // OpenAtQuestionMapRevisionsPending returns a store carrying every embedded migration except
 // 20261203165018 and the nine migrations above it that create its triggers, 20261203165019 to
 // 20261203165027, as a database where those versions are pending holds them. Each call clones a
-// template made once (OpenFrom), with autovacuum off for embeddings as in Open (migrateWith). A
-// later Migrate applies the pending versions as the next release's boot does. It skips t when
-// DISPATCH_TEST_DATABASE_URL is unset.
+// template made once (OpenFrom), with autovacuum off for embeddings and search_items as in Open
+// (migrateWith). A later Migrate applies the pending versions as the next release's boot does. It
+// skips t when DISPATCH_TEST_DATABASE_URL is unset.
 func OpenAtQuestionMapRevisionsPending(t testing.TB) *store.Store {
 	t.Helper()
 	return OpenFrom(t, questionMapRevisionsPendingKey, func(databaseURL string) error {
@@ -50,9 +51,9 @@ func OpenAtQuestionMapRevisionsPending(t testing.TB) *store.Store {
 // OpenAtQuestionMapRevisionsFirstText returns a store carrying the embedded migrations through
 // 20261203165018, with that version's first text as main shipped it at e46dcf5c, which created the
 // nine tables' triggers itself, and none of the nine trigger migrations above it. Each call clones
-// a template made once (OpenFrom), with autovacuum off for embeddings as in Open (migrateWith).
-// A later Migrate judges its recorded identity and applies later versions as the next release's
-// boot does. It skips t when DISPATCH_TEST_DATABASE_URL is unset.
+// a template made once (OpenFrom), with autovacuum off for embeddings and search_items as in Open
+// (migrateWith). A later Migrate judges its recorded identity and applies later versions as the
+// next release's boot does. It skips t when DISPATCH_TEST_DATABASE_URL is unset.
 func OpenAtQuestionMapRevisionsFirstText(t testing.TB) *store.Store {
 	t.Helper()
 	return OpenFrom(t, questionMapRevisionsFirstTextKey, func(databaseURL string) error {
@@ -66,10 +67,12 @@ func OpenAtQuestionMapRevisionsFirstText(t testing.TB) *store.Store {
 
 // questionMapRevisionsSet is the embedded set without the question revision version and its nine
 // trigger migrations (questionMapRevisionsVersion to questionMapRevisionTriggersLast), or, for
-// firstText, the set through that version with its first text. It refuses an embedded set with
-// no file of either end of the versions to leave out or no forward file to replace.
+// firstText, the set through that version with its first text. It leaves out the set's baselines
+// (pgmigrate.WithoutBaselines), since the database it stands for applied each file. It refuses an
+// embedded set with no file of either end of the versions to leave out or no forward file to
+// replace.
 func questionMapRevisionsSet(firstText bool) (fs.FS, error) {
-	embedded := store.Migrations()
+	embedded := pgmigrate.WithoutBaselines(store.Migrations(), "migrations")
 	entries, err := fs.ReadDir(embedded, "migrations")
 	if err != nil {
 		return nil, fmt.Errorf("list the embedded migrations: %w", err)

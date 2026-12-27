@@ -32,12 +32,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// gitHubStandIn serves the GitHub App endpoints a boot's proof of each App's key and a token mint
-// call, for whichever owner accounts discover names: installation discovery answers through
-// discover, every installation is granted every permission a role's set names, the exchange and
-// identity lookups succeed, and each App's slug is legion-test-<its id>, so the two bot logins
-// differ as two real Apps' do. It counts each App's installation discoveries by the App id its JWT
-// names, and every token exchange, which is a mint.
 type gitHubStandIn struct {
 	mu          sync.Mutex
 	discoveries map[string]int
@@ -50,14 +44,12 @@ func (g *gitHubStandIn) Discoveries() map[string]int {
 	return maps.Clone(g.discoveries)
 }
 
-// Exchanges is how many installation tokens GitHub was asked to mint.
 func (g *gitHubStandIn) Exchanges() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.exchanges
 }
 
-// jwtIssuer is the App id a request's App JWT names.
 func jwtIssuer(t *testing.T, r *http.Request) string {
 	t.Helper()
 	parts := strings.Split(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), ".")
@@ -78,17 +70,11 @@ func jwtIssuer(t *testing.T, r *http.Request) string {
 	return claims.Issuer
 }
 
-// appTokens is a real App token manager whose GitHub is a stand-in, the implement App id 1 and the
-// review App id 2; discover answers each installation discovery, with its App and its number, from 1,
-// among that App's. The manager is returned as itself, not as the interface, so a test that counts
-// what the boot asks of it can embed it (refusingMints) and keep every other method it answers.
 func appTokens(t *testing.T, discover func(w http.ResponseWriter, r *http.Request, app string, n int)) (*appauth.Manager, *gitHubStandIn) {
 	t.Helper()
 	return appTokensWith(t, discover, nil)
 }
 
-// appTokensWith is appTokens whose stand-in asks answer first, when it is set: a request answer
-// says it answered is answered so, and every other request as appTokens's stand-in answers it.
 func appTokensWith(t *testing.T, discover func(w http.ResponseWriter, r *http.Request, app string, n int), answer func(w http.ResponseWriter, r *http.Request) bool) (*appauth.Manager, *gitHubStandIn) {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -96,6 +82,14 @@ func appTokensWith(t *testing.T, discover func(w http.ResponseWriter, r *http.Re
 		t.Fatal(err)
 	}
 	privatePEM := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	return appTokensFor(t, config.GitHubApps{
+		Implement: config.GitHubApp{AppID: "1", PrivateKey: privatePEM},
+		Review:    config.GitHubApp{AppID: "2", PrivateKey: privatePEM},
+	}, discover, answer)
+}
+
+func appTokensFor(t *testing.T, apps config.GitHubApps, discover func(w http.ResponseWriter, r *http.Request, app string, n int), answer func(w http.ResponseWriter, r *http.Request) bool) (*appauth.Manager, *gitHubStandIn) {
+	t.Helper()
 	standIn := &gitHubStandIn{discoveries: map[string]int{}}
 	server := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if answer != nil && answer(w, r) {
@@ -115,15 +109,8 @@ func appTokensWith(t *testing.T, discover func(w http.ResponseWriter, r *http.Re
 			standIn.mu.Lock()
 			standIn.exchanges++
 			standIn.mu.Unlock()
-			// A mint names the permissions its token holds, and refuses an answer wider than it
-			// asked for (appauth), so the stand-in answers with them as the request named them,
-			// as GitHub does.
 			mintedToken(w, "installation-token", exchangeBody(t, r))
 		case strings.HasPrefix(r.URL.Path, "/app/installations/"):
-			// A mint reads what the installation is granted before it asks for a token and cuts
-			// its request down to it (appauth's exchangeGranted). The stand-in's installation is
-			// granted no issues, security_events or attestations, which these tests read nothing
-			// of, so the cut leaves those out of each request.
 			fmt.Fprint(w, `{"id":77,"permissions":{"actions":"write","checks":"write","contents":"write","metadata":"read","pull_requests":"write","statuses":"write","workflows":"write"}}`)
 		case r.URL.Path == "/app":
 			fmt.Fprintf(w, `{"slug":"legion-test-%s"}`, jwtIssuer(t, r))
@@ -133,16 +120,9 @@ func appTokensWith(t *testing.T, discover func(w http.ResponseWriter, r *http.Re
 			githubtest.Unexpected(t, w, r)
 		}
 	}})
-	return appauth.New(config.GitHubApps{
-		Implement: config.GitHubApp{AppID: "1", PrivateKey: privatePEM},
-		Review:    config.GitHubApp{AppID: "2", PrivateKey: privatePEM},
-	}, appauth.Options{BaseURL: server.URL, HTTPClient: server.Client()}), standIn
+	return appauth.New(apps, appauth.Options{BaseURL: server.URL, HTTPClient: server.Client()}), standIn
 }
 
-// quickAppMints are the start's App-call bounds shortened for a test: a 500 ms attempt and three
-// attempts 10 ms apart, with the production rate-limit policy, which a test changes on the value it
-// gets. The daemons a test boots on them (bootsOn, bootStoppedWhen) are given them alone, so the
-// test runs beside every other test.
 func quickAppMints() *appCallBounds {
 	calls := productionAppCalls()
 	calls.attempt, calls.retry = 500*time.Millisecond, bootprobe.Retry{Initial: 10 * time.Millisecond, Max: 10 * time.Millisecond, Attempts: 3}
@@ -153,40 +133,28 @@ func installed(w http.ResponseWriter) {
 	fmt.Fprint(w, `[{"id":77,"account":{"login":"acme"}}]`)
 }
 
-// bootsOrExits runs the daemon until it answers /healthz or run returns, and says which.
-func bootsOrExits(t *testing.T, cfg config.Config, tokens appauth.Source, within time.Duration) error {
-	t.Helper()
-	return bootsOrExitsLogging(t, cfg, tokens, within, quietLogger())
-}
-
-// bootsOrExitsLogging is bootsOrExits with the daemon logging to log.
-func bootsOrExitsLogging(t *testing.T, cfg config.Config, tokens appauth.Source, within time.Duration, log *slog.Logger) error {
-	t.Helper()
-	return bootsOrExitsOn(t, cfg, tokens, repositoriesGitHub(t), within, log, nil)
-}
-
-// bootsOn is bootsOrExitsLogging with the daemon's start making its App calls on calls.
 func bootsOn(t *testing.T, cfg config.Config, tokens appauth.Source, calls *appCallBounds, within time.Duration, log *slog.Logger) error {
 	t.Helper()
 	return bootsOrExitsOn(t, cfg, tokens, repositoriesGitHub(t), within, log, calls)
 }
 
-// bootsOrExitsOn is bootsOrExitsLogging with the daemon reading GitHub's REST API at githubAPI, and
-// its start making its App calls on calls (nil for the production bounds).
-func bootsOrExitsOn(t *testing.T, cfg config.Config, tokens appauth.Source, githubAPI string, within time.Duration, log *slog.Logger, calls *appCallBounds) error {
+func bootsOrExitsOn(t *testing.T, cfg config.Config, tokens appauth.Source, githubAPI string, within time.Duration, log *slog.Logger, calls *appCallBounds, tune ...func(*overrides)) error {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() {
-		done <- run(ctx, cfg, log, overrides{
-			listen:         heldListen,
-			runtime:        fakeRuntime(fake.NewRuntime(), &built{}).runtime,
-			clock:          stillClock{},
-			workflowTokens: tokens,
-			githubAPI:      githubAPI,
-			appCalls:       calls,
-		})
-	}()
+	o := overrides{
+		listen:         heldListen,
+		runtime:        fakeRuntime(fake.NewRuntime(), &built{}).runtime,
+		clock:          stillClock{},
+		workflowTokens: tokens,
+		githubAPI:      githubAPI,
+		appCalls:       calls,
+		owedRest:       testOwedPassRest,
+	}
+	for _, apply := range tune {
+		apply(&o)
+	}
+	go func() { done <- run(ctx, cfg, log, bootEnviron(cfg, o)) }()
 	stopped := false
 	t.Cleanup(func() {
 		cancel()
@@ -231,16 +199,6 @@ func bootsOrExitsOn(t *testing.T, cfg config.Config, tokens appauth.Source, gith
 	return nil
 }
 
-// A GitHub request at boot that does not answer within an attempt's bound is GitHub's trouble, not
-// the App's: the attempt the bound ended is transient, and the boot's proof of the App's key runs
-// again and comes up. Here the implement App's first read of its installations is held for half an
-// attempt's bound past the bound and then answered, so the first attempt ends on its own deadline
-// and the second, which joins the read still in flight (appauth.Manager.InstalledOwners), takes
-// its answer: one read of each App, two attempts, the first said once as transient. Before, the
-// one request ran until the boot budget ran out, and the daemon exited (a Stage 3 restart died
-// exactly so: "mint implement GitHub App token at boot: GitHub App installation discovery: ...
-// context deadline exceeded", #1347). Control: with appAttempt classing its own deadline as a
-// refusal, the boot exits on the first attempt's "context deadline exceeded".
 func TestABootRunsItsKeyProofAgainAfterAGitHubRequestOutlastsAnAttempt(t *testing.T) {
 	t.Parallel()
 	calls := quickAppMints()
@@ -271,8 +229,6 @@ func TestABootRunsItsKeyProofAgainAfterAGitHubRequestOutlastsAnAttempt(t *testin
 	}
 }
 
-// A definitive answer (the App's key refused) is refused at once, naming the App whose key GitHub
-// refused and GitHub's answer: no retry changes it.
 func TestABootRefusesADefinitiveGitHubAnswerAtOnce(t *testing.T) {
 	t.Parallel()
 	calls := quickAppMints()
@@ -288,11 +244,99 @@ func TestABootRefusesADefinitiveGitHubAnswerAtOnce(t *testing.T) {
 	}
 }
 
-// Both Apps' key proofs share one retry budget, so a boot waits at most the start's retry before it
-// refuses, however the failures fall between the two reads. Here the implement App's discovery
-// fails twice and then answers, and the review App's never does: the budget's three attempts are
-// spent before the review App's installations are asked for more than once. With a budget per App
-// the boot would wait both out, twice as long, which is what outlasted Stage 3's wait for /healthz.
+var reviewSet = map[string]string{"actions": "write", "attestations": "read", "checks": "read", "contents": "write", "issues": "write",
+	"metadata": "read", "pull_requests": "write", "security_events": "write", "statuses": "read", "workflows": "write"}
+
+func githubAppsOf(t *testing.T, block string) config.GitHubApps {
+	t.Helper()
+	dir := t.TempDir()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyFile, token, path := filepath.Join(dir, "key.pem"), filepath.Join(dir, "dispatch-token"), filepath.Join(dir, "legion.yaml")
+	for file, text := range map[string]string{
+		keyFile: string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})),
+		token:   "dispatch-token\n",
+		path: "project: DEMO\nstate_dir: " + filepath.Join(dir, "state") + "\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\n" +
+			"dispatch_url: http://127.0.0.1:8080\ndispatch_token_file: " + token + "\nprojects:\n  DEMO: {}\nnats_urls: [nats://127.0.0.1:4222]\n" +
+			strings.ReplaceAll(block, "KEY", keyFile),
+	} {
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, err := config.Load(path, func(string) string { return "" })
+	if err != nil {
+		t.Fatalf("load the github_apps block: %v", err)
+	}
+	return cfg.GitHubApps
+}
+
+func bootAndMintTheReviewSet(t *testing.T) {
+	for name, tc := range map[string]struct {
+		block       string
+		oneApp      bool
+		discoveries map[string]int
+		reviewApp   string
+	}{
+		"today's file, two Apps": {
+			block:       "github_apps:\n  implement:\n    app_id: \"1\"\n    private_key_command: cat KEY\n  review:\n    app_id: \"2\"\n    private_key_command: cat KEY\n",
+			discoveries: map[string]int{"1": 1, "2": 1}, reviewApp: "2",
+		},
+		"one App, the review role left out": {
+			block:  "github_apps:\n  one_app_for_both_roles: true\n  implement:\n    app_id: \"5341240\"\n    private_key_command: cat KEY\n",
+			oneApp: true, discoveries: map[string]int{"5341240": 1}, reviewApp: "5341240",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			var issuers []string
+			var asked []map[string]string
+			cfg := workflowConfig(t, workflowNATS(t))
+			cfg.GitHubApps = githubAppsOf(t, tc.block)
+			tokens, standIn := appTokensFor(t, cfg.GitHubApps, discoveredOnAcme, func(w http.ResponseWriter, r *http.Request) bool {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+					permissions := exchangeBody(t, r)
+					mu.Lock()
+					issuers, asked = append(issuers, jwtIssuer(t, r)), append(asked, permissions)
+					mu.Unlock()
+					mintedToken(w, "installation-token", permissions)
+				case strings.HasPrefix(r.URL.Path, "/app/installations/"):
+					fmt.Fprint(w, `{"id":77,"permissions":{"actions":"write","attestations":"read","checks":"write","contents":"write","issues":"write","metadata":"read","pull_requests":"write","security_events":"write","statuses":"write","workflows":"write"}}`)
+				default:
+					return false
+				}
+				return true
+			})
+			var logged syncBuffer
+			if err := bootsOn(t, cfg, tokens, quickAppMints(), 60*time.Second, slog.New(slog.NewJSONHandler(&logged, nil))); err != nil {
+				t.Fatalf("boot = %v, want the daemon up", err)
+			}
+			if got := standIn.Discoveries(); !maps.Equal(got, tc.discoveries) {
+				t.Errorf("installation discoveries by App = %v, want %v", got, tc.discoveries)
+			}
+			if record := bootLine(t, logged.String()); record["project"] != cfg.Project || record["one_app_for_both_roles"] != tc.oneApp {
+				t.Errorf("the boot line = %v, want project %s and one_app_for_both_roles %t", record, cfg.Project, tc.oneApp)
+			}
+			if _, err := tokens.Token(context.Background(), appauth.Review, "acme"); err != nil {
+				t.Fatalf("mint the review role's lease on acme: %v", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			minted := false
+			for i, issuer := range issuers {
+				minted = minted || issuer == tc.reviewApp && maps.Equal(asked[i], reviewSet)
+			}
+			if !minted {
+				t.Errorf("GitHub minted for Apps %q asking %v, want a mint by App %s asking the review role's set %v", issuers, asked, tc.reviewApp, reviewSet)
+			}
+		})
+	}
+}
+
 func TestABootGivesBothAppsKeyProofsOneRetryBudget(t *testing.T) {
 	t.Parallel()
 	calls := quickAppMints()
@@ -312,17 +356,11 @@ func TestABootGivesBothAppsKeyProofsOneRetryBudget(t *testing.T) {
 	}
 }
 
-// refusingMints is a real App token manager over a stand-in GitHub whose every mint, of a write
-// lease or a read lease, is refused before it reaches GitHub and, where log is set, written to it
-// as a line of its own (leaseAskedLine), so a test whose daemon logs to the same writer reads which
-// leases were asked before the daemon served (linesBeforeServing): everything else it answers as
-// the manager does, the App logins and the App-level read of each App's installations among them.
 type refusingMints struct {
 	*appauth.Manager
 	log io.Writer
 }
 
-// leaseAskedLine is the message of the line refusingMints writes for each lease it is asked for.
 const leaseAskedLine = "test: the token source was asked for a lease"
 
 func (m *refusingMints) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
@@ -333,8 +371,6 @@ func (m *refusingMints) ReadToken(_ context.Context, role appauth.AppRole, owner
 	return m.refuse(role, owner)
 }
 
-// refuse writes the line of a lease asked of role's App on owner's installation where log is set,
-// and refuses it.
 func (m *refusingMints) refuse(role appauth.AppRole, owner string) (appauth.Lease, error) {
 	if m.log != nil {
 		fmt.Fprintf(m.log, "{\"msg\":%q,\"app\":%q,\"owner\":%q}\n", leaseAskedLine, role, owner)
@@ -342,10 +378,6 @@ func (m *refusingMints) refuse(role appauth.AppRole, owner string) (appauth.Leas
 	return appauth.Lease{}, errors.New("this token source mints no lease")
 }
 
-// linesBeforeServing is each line of logged, a daemon's JSON log, whose message is msg and that
-// comes before the boot's last stage line, the API's (`legion workflow boot stage`, stage `api`),
-// which run writes just before it serves: what the boot did before the API could answer, apart
-// from what the refresher and the daemon's other loops do once it serves.
 func linesBeforeServing(logged, msg string) []string {
 	var lines []string
 	for line := range strings.SplitSeq(logged, "\n") {
@@ -359,26 +391,6 @@ func linesBeforeServing(logged, msg string) []string {
 	return lines
 }
 
-// The boot proves each role App's key with GitHub's App-level read of its installations, GET
-// /app/installations under the App's JWT, once for each App, and mints no token for any owner: a
-// project works in each repository both role Apps reach, so no owner's installation is the boot's
-// to prove. A refusal of that read stops the boot, naming the App; an App with no installation
-// boots, and one WARN line names it, since an operator may install it once the daemon is up. The
-// token source here refuses every mint, of a write lease or a read lease, and the boot comes up
-// all the same.
-//
-// The first case boots over a live record on acme/widgets, an owner both Apps are installed on,
-// so a mint per owner put back into the boot has an owner to mint for. The record carries its
-// repository columns and no claim, and no `repository_renames` pair is configured, so neither the
-// backfill nor the rename pass reads GitHub and no worker is relaunched. The boot asks the token
-// source for no lease before it serves, counted up to its last stage line, the API's: once the API
-// serves, the refresher's preparation of acme/widgets asks for one to read its default branch
-// (prepareAtStart), which this source refuses as it refuses every other. GitHub is asked for no
-// installation token at all, since every lease the daemon asks goes to this source.
-//
-// The control is a mint per owner put back into the key proof (INFRA-4401 P4; dispatch://INFRA-4401
-// check a-go, item 8): proveAppKeys asking the token source for each role's token on acme. That
-// mint is refused and the boot stops.
 func TestTheBootProvesEachAppKeyWithItsInstallations(t *testing.T) {
 	t.Parallel()
 	t.Run("each App's key is proved and nothing is minted", func(t *testing.T) {
@@ -442,23 +454,13 @@ func TestTheBootProvesEachAppKeyWithItsInstallations(t *testing.T) {
 	})
 }
 
-// discoveredOnAcme answers every installation discovery with the App's one installation, on acme.
 func discoveredOnAcme(w http.ResponseWriter, _ *http.Request, _ string, _ int) { installed(w) }
 
-// commandTokens is a real App token manager in token mode whose GitHub is a stand-in, the implement
-// App id 1 and the review App id 2. Each App's token_command releases its installation on acme with
-// a token that names the App, the owner the command was asked for ("any" for none) and whether the
-// token is read-only ("1", else "write"): ghs_<role>_<owner>_<read>. The stand-in answers what
-// token mode asks of GitHub under such a token — the GraphQL viewer (legion-<role>[bot]), GET
-// /apps/legion-<role>, the bot user, and the installation's repositories, acme/widgets alone — and
-// asks answer first, as appTokensWith's does.
 func commandTokens(t *testing.T, answer func(w http.ResponseWriter, r *http.Request) bool) *appauth.Manager {
 	t.Helper()
 	return commandTokensWith(t, answer, func(appauth.AppRole) string { return "" })
 }
 
-// commandTokensWith is commandTokens whose token_command of each App role runs the shell that
-// before gives for the role first, then prints its release.
 func commandTokensWith(t *testing.T, answer func(w http.ResponseWriter, r *http.Request) bool, before func(role appauth.AppRole) string) *appauth.Manager {
 	t.Helper()
 	ids := map[string]string{string(appauth.Implement): "1", string(appauth.Review): "2"}
@@ -491,13 +493,6 @@ func commandTokensWith(t *testing.T, answer func(w http.ResponseWriter, r *http.
 	}, appauth.Options{BaseURL: server.URL, HTTPClient: server.Client(), Stderr: io.Discard})
 }
 
-// keyProofHolds is a token source whose InstalledOwners, the boot's key proof (proveAppKeys, its
-// one caller before the daemon serves a launch), first writes the file begun, so a token_command
-// can hold each release asked for once the key proof has begun and none the App logins read asked
-// for, whatever the number of runs the logins read made: an attempt of the logins read that ends
-// after it took a role's release, as one can on a loaded box past its attempt bound, runs the
-// command again on its next attempt for every role, the roles it already read among them
-// (appLoginsAtBoot).
 type keyProofHolds struct {
 	*appauth.Manager
 	begun string
@@ -510,20 +505,6 @@ func (k *keyProofHolds) InstalledOwners(ctx context.Context, role appauth.AppRol
 	return k.Manager.InstalledOwners(ctx, role)
 }
 
-// A token_command still running when an attempt of the boot's key proof ends holds the boot
-// without ending it, however many attempt bounds it outlasts: a grant may wait on a person's
-// approval. Each such attempt is pending and spends no attempt of the start's retry
-// (appauth.ErrCommandPending, appAttempt), the next attempt joins the command's run still going
-// (appauth.Manager.InstalledOwners, whose token-mode read is runTokenCommand's), and once the
-// command prints its release the key proof passes and the boot serves. Here each App's
-// token_command holds each release of every installation the key proof asks for (keyProofHolds)
-// for twice the bounds of all the retry's attempts and writes the hold down, so each App's
-// command holds one run: the key proof's attempts join it. It holds no release the logins read
-// asked for; an attempt of the logins read may still outlast its bound on a loaded box, pending
-// or transient, which is the boot doing its job, so no line of the logins read is counted.
-// Control: with InstalledOwners answering its caller's bare ctx.Err() in token mode too, as it did
-// before INFRA-4401's review 5996655281, each attempt the bound ends is transient, and the boot
-// refuses once the three are spent, naming the key proof's context deadline exceeded.
 func TestABootWaitsForATokenCommandThatOutlastsEveryAttemptOfTheKeyProof(t *testing.T) {
 	t.Parallel()
 	calls := quickAppMints()
@@ -569,14 +550,6 @@ func TestABootWaitsForATokenCommandThatOutlastsEveryAttemptOfTheKeyProof(t *test
 	}
 }
 
-// The boot's logins read runs each App's token_command once across its attempts, since each run
-// asks the secrets broker for a release, which may wait on a person's approval of a grant. Here
-// GitHub answers the review App's first viewer read 502, after the logins read took both Apps'
-// releases. The next attempt reads the review App alone (appLoginsAtBoot), under the release it
-// kept (appauth's loginRelease), so each App's command runs twice in all for its release of every
-// installation: once for the logins read and once for the key proof, which never takes a release
-// the logins read was answered with. Before, the next attempt read both Apps again, each running
-// its command a second time for the logins read.
 func TestABootRunsEachAppsTokenCommandOnceForTheLoginsReadAcrossItsAttempts(t *testing.T) {
 	t.Parallel()
 	calls := quickAppMints()
@@ -610,13 +583,6 @@ func TestABootRunsEachAppsTokenCommandOnceForTheLoginsReadAcrossItsAttempts(t *t
 	}
 }
 
-// A token GitHub refuses on the boot's logins read (the review App's viewer read answered 401)
-// stops the boot at once, naming the App and GitHub's answer: a refusal is the App's answer, not
-// GitHub's trouble (appAttempt), so no attempt waits out the 401 to read the login again, and each
-// App's token_command, whose run may wait on a person's approval of a grant, runs once. The key
-// proof never starts. An attempt the test's 500 ms bound ends on a loaded box is transient and runs
-// again under the release it kept (appauth's loginRelease), which is the boot doing its job, so
-// the row reads the 401 in the waited-out attempts' lines, not the number of reads GitHub saw.
 func TestABootStopsAtOnceWhenGitHubRefusesAnAppsTokenOnTheLoginsRead(t *testing.T) {
 	t.Parallel()
 	calls := quickAppMints()
@@ -653,14 +619,6 @@ func TestABootStopsAtOnceWhenGitHubRefusesAnAppsTokenOnTheLoginsRead(t *testing.
 	}
 }
 
-// A token GitHub refuses under the release the logins read kept stops the boot at once too:
-// GitHub answers the review App's first viewer read 502, so the logins read keeps that App's
-// release (appauth's loginRelease) and its next attempt reads under it, and GitHub answers that
-// read, and every later one, 401. The boot stops naming the 401, waits out no attempt that carries
-// it, and runs each App's token_command once: the kept release served the second read. Found by
-// Tester4958-2: the row above refuses a fresh release, and a refusal made transient only for a
-// kept release, which production would wait out across its retry's attempts on the same
-// refused token, passed it.
 func TestABootStopsAtOnceWhenGitHubRefusesTheTokenTheLoginsReadKept(t *testing.T) {
 	t.Parallel()
 	calls := quickAppMints()

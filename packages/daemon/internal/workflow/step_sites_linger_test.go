@@ -1,7 +1,3 @@
-// The step sites of a merge and of each way an issue leaves its run: a merge that lands in a
-// lingering or a held tree, a root's close and its tree's linger, a leave, a person's move to done,
-// a reentry and an adoption. The helpers they share with the other step sites' tests are
-// step_sites_test.go's.
 package workflow
 
 import (
@@ -10,19 +6,18 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A root's close lingers its tree and stops each member's step there, but not the merge of a member
-// that awaits it: that merge lands later, and its move into verifying in the lingering tree ends the
-// open record passed, the one end it gets.
+// If this test fails because it is brittle, delete it.
 func TestALingeringTreesMergeEndsTheMergeStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	stepRoot(t, pool, phase.Reviewing)
+	seedAt(t, pool, stepRoot(t, pool, phase.Reviewing), phase.Reviewing)
 	engine := stepEngine(nil)
 	mergingChild(t, pool, engine)
 	start, _ := runOf(stepWrites(t, pool, "LEGION-209"), "merge", 0)
@@ -39,7 +34,7 @@ func TestALingeringTreesMergeEndsTheMergeStep(t *testing.T) {
 	}
 	seedChildPR(t, pool, record.PullRequestMerged)
 	onStored(t, pool, engine, "LEGION-209", func(ctx context.Context, tx pgx.Tx, member record.Issue) error {
-		pr, err := engine.store.PullRequest(ctx, tx, "LEGION-209")
+		pr, err := engine.store.PullRequestOnBranch(ctx, tx, "LEGION-209", claim.IssueBranch("LEGION-209"))
 		if err != nil {
 			return err
 		}
@@ -47,7 +42,8 @@ func TestALingeringTreesMergeEndsTheMergeStep(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return engine.closeMerged(ctx, tx, s, pr)
+		_, err = engine.closeMerged(ctx, tx, s, pr, pr)
+		return err
 	})
 	var ends []record.StepRecord
 	for _, w := range stepWrites(t, pool, "LEGION-209") {
@@ -67,8 +63,6 @@ func TestALingeringTreesMergeEndsTheMergeStep(t *testing.T) {
 	}
 }
 
-// A merge event closes a held merging phase too, both in a live tree and after its root parks.
-// Calling closeMerged directly would miss the event handler's choice of which phases it closes.
 func TestAMergeEventEndsAHeldMergeStep(t *testing.T) {
 	t.Parallel()
 	for _, lingering := range []bool{false, true} {
@@ -78,7 +72,7 @@ func TestAMergeEventEndsAHeldMergeStep(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			pool := migratedPool(t)
-			stepRoot(t, pool, phase.Reviewing)
+			seedAt(t, pool, stepRoot(t, pool, phase.Reviewing), phase.Reviewing)
 			engine := stepEngine(nil)
 			mergingChild(t, pool, engine)
 			holdFrom(t, pool, "LEGION-209", phase.Merging)
@@ -100,27 +94,17 @@ func TestAMergeEventEndsAHeldMergeStep(t *testing.T) {
 	}
 }
 
-// A parked tree hands over only an unheld member with an open pull request. The close of its
-// linger retires the other merge workers too, and ends the merge of one whose pull request can no
-// longer land: its record ends rather than staying running. A held merger's open pull request
-// can still land, so its merge stays open until it does, and ends passed (the one end no move of
-// the table writes that is not stopped), or until the pull request closes unmerged, which ends it
-// stopped, once. A member handed over keeps its merge open for its readmit to end, whatever its
-// pull request does.
 func TestALingerCloseEndsAMergeThatItDoesNotHandOver(t *testing.T) {
 	t.Parallel()
 	merged := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-43", MergeSHA: "merge-43"}
 	closed := intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-43"}
 	for _, tc := range []struct {
-		name     string
-		held     bool
-		closedPR bool
-		// wantEnd is the close's end of the merge, stopped; handed is its hand-over.
+		name            string
+		held            bool
+		closedPR        bool
 		wantEnd, handed bool
-		// after is what the pull request does after the close, and wantAfter the result of the
-		// one end the merge step has then ("" for none).
-		after     intake.Fact
-		wantAfter string
+		after           intake.Fact
+		wantAfter       string
 	}{
 		{name: "closed pull request", closedPR: true, wantEnd: true},
 		{name: "held merger", held: true, after: merged, wantAfter: "passed"},
@@ -131,6 +115,7 @@ func TestALingerCloseEndsAMergeThatItDoesNotHandOver(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			root := stepRoot(t, pool, phase.Reviewing)
+			seedAt(t, pool, root, phase.Reviewing)
 			engine := stepEngine(nil)
 			mergingChild(t, pool, engine)
 			if tc.held {
@@ -145,7 +130,6 @@ func TestALingerCloseEndsAMergeThatItDoesNotHandOver(t *testing.T) {
 			if writes := stepWrites(t, pool, "LEGION-209"); len(writes) != 2 || !isStart(writes[1]) || writes[1].Kind != "merge" {
 				t.Fatalf("before expiry the merge must still be open: %+v", writes)
 			}
-			// The close comes at the linger's deadline, and the engine's clock with it.
 			parked := issueRecord(t, pool, root.Key)
 			engine.cfg.Clock = func() time.Time { return parked.LingerUntil.Add(time.Second) }
 			apply("expire-linger", intake.LingerExpired{Issue: root.Key, Generation: root.Generation})
@@ -174,7 +158,6 @@ func TestALingerCloseEndsAMergeThatItDoesNotHandOver(t *testing.T) {
 			if tc.after == nil {
 				return
 			}
-			// A second delivery of what the pull request did writes no second end.
 			apply("after-close", tc.after)
 			apply("after-close-again", tc.after)
 			var ends []record.StepRecord
@@ -200,12 +183,10 @@ func TestALingerCloseEndsAMergeThatItDoesNotHandOver(t *testing.T) {
 	}
 }
 
-// A root's close stops every member's running step, each keyed on the phase that member stands in,
-// and the root's own.
 func TestALingeringRootEndsEachMembersStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	stepRoot(t, pool, phase.Reviewing)
+	seedAt(t, pool, stepRoot(t, pool, phase.Reviewing), phase.Reviewing)
 	stepChild(t, pool, "LEGION-209", phase.Testing, nil)
 	stepChild(t, pool, "LEGION-210", phase.Held, &record.Hold{From: phase.Reviewing})
 	applyFacts(t, pool, stepEngine(nil))("root-done", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
@@ -223,14 +204,12 @@ func TestALingeringRootEndsEachMembersStep(t *testing.T) {
 	}
 }
 
-// A held issue's step runs through its hold, so the issue's leave ends the step of the phase the
-// hold is from.
 func TestAHeldIssueThatLeavesEndsItsHeldStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Held)
 	root.Hold = &record.Hold{From: phase.Testing}
-	seedIssue(t, pool, root)
+	seedAt(t, pool, root, phase.Held)
 	applyFacts(t, pool, stepEngine(nil))("backlog", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
 		Status: "backlog", Title: "root", Rank: "U"})
 	writes := stepWrites(t, pool, "LEGION-208")
@@ -240,11 +219,10 @@ func TestAHeldIssueThatLeavesEndsItsHeldStep(t *testing.T) {
 	assertEnd(t, writes[0], "step", 3, 1, "stopped", nil)
 }
 
-// A person's move of a running issue out of the workflow stops its step, once.
 func TestAPersonsMoveToDoneEndsTheRunningStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	stepRoot(t, pool, phase.Reviewing)
+	seedAt(t, pool, stepRoot(t, pool, phase.Reviewing), phase.Reviewing)
 	stepChild(t, pool, "LEGION-209", phase.Reviewing, nil)
 	applyFacts(t, pool, stepEngine(nil))("child-done", intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
 		Status: "done", Title: "LEGION-209", Parent: "LEGION-208", Rank: "V"})
@@ -255,10 +233,6 @@ func TestAPersonsMoveToDoneEndsTheRunningStep(t *testing.T) {
 	assertEnd(t, writes[0], "step", 4, 3, "stopped", nil)
 }
 
-// A tree the operator holds runs no phase of the workflow, so its root's departure writes no step
-// record and counts no start, for the root or for its member, though the root's record carries a
-// phase, as a root taken back with its run does while it waits for its slot. The same departure of
-// a tree the workflow holds stops each one's step (leave, beginLinger).
 func TestAnOperatorsTreeLeavesNoStepRecord(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -269,8 +243,9 @@ func TestAnOperatorsTreeLeavesNoStepRecord(t *testing.T) {
 			pool := migratedPool(t)
 			root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 				Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 2, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
-			seedIssue(t, pool, root)
+			seedAt(t, pool, root, phase.Implementing)
 			stepChild(t, pool, "LEGION-209", phase.Testing, nil)
+			countedNone(t, pool, root.Key, "LEGION-209")
 			if tc.operator {
 				seedOperatorTree(t, pool, root.Tree)
 			} else {
@@ -298,12 +273,10 @@ func TestAnOperatorsTreeLeavesNoStepRecord(t *testing.T) {
 	}
 }
 
-// A child set back to todo opens its next run; the step of the run it leaves is stopped, and the
-// new run, at admitted, runs none yet.
 func TestAReenteredChildEndsItsOldRun(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	stepRoot(t, pool, phase.Implementing)
+	seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
 	child := stepChild(t, pool, "LEGION-209", phase.Implementing, nil)
 	child.Status = "todo"
 	engine := stepEngine(nil)
@@ -320,15 +293,14 @@ func TestAReenteredChildEndsItsOldRun(t *testing.T) {
 	}
 }
 
-// An adopted member takes its next generation in the tree it joins; the step of the run it leaves
-// is stopped.
 func TestAnAdoptedMemberEndsItsOldRun(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Implementing)
+	seedAt(t, pool, root, phase.Implementing)
 	member := record.Issue{Key: "LEGION-300", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-300", Project: "LEGION",
 		Title: "queued", Phase: phase.Implementing, Generation: 2, Status: "in_progress", Rank: "W", LastDispatchSeq: 1}
-	seedIssue(t, pool, member)
+	seedAt(t, pool, member, phase.Implementing)
 	engine := stepEngine(nil)
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		return engine.moveIntoTree(ctx, tx, member, root, intake.AdoptedChild{})

@@ -1,11 +1,25 @@
-import { expect, spyOn, test } from "bun:test"
+import { afterEach, expect, jest, spyOn, test } from "bun:test"
 import {
   BUS_UNANSWERED_PREFIX,
   canonicalTopic,
+  LISTENER_CALL_TIMEOUT_MS,
   legacyDispatchIssueSubject,
+  SESSION_HEARTBEAT_MS,
   uncapturedTopicWarning,
 } from "@legion/contracts"
-import { EnvoyApiError, type EnvoyClient } from "@legion/envoy-client/transport"
+import {
+  OUTAGE_MS,
+  outageRunEnd,
+  restoredAfter,
+  retryGaps,
+  type Sent,
+  sentAfterRestored,
+  Timeline,
+  unresolvedName,
+  WITHIN_MS,
+} from "@legion/envoy-client/test/registration-outage"
+import { createEnvoyClient, EnvoyApiError, type EnvoyClient } from "@legion/envoy-client/transport"
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import {
   type ChannelSession,
   executeEnvoyTool,
@@ -49,6 +63,9 @@ function relayRemoval(nats: FakeNats, event: string, topics: readonly string[], 
 }
 
 const scratchState = useScratchState()
+afterEach(() => {
+  jest.useRealTimers()
+}, 150_000)
 
 test("a shared owner handoff retains the listener route until the thread unloads", async () => {
   const stateDirectory = scratchState()
@@ -99,6 +116,23 @@ test("a shared owner handoff retains the listener route until the thread unloads
   }
 })
 
+// If this test fails because it is brittle, delete it.
+test("the shutdown DELETE is one attempt of the listener's timeout, the call's last, so a trade still unanswered cannot hold it past the pane's kill grace", async () => {
+  const deletes: (number | undefined)[] = []
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
+      connection: new FakeNats(),
+      client: recordingClient([], {
+        unregisterSession: async ({ timeoutMs }) => {
+          deletes.push(timeoutMs)
+        },
+      }),
+    }),
+  )
+  await session.shutdown(async () => false)
+  expect(deletes).toEqual([LISTENER_CALL_TIMEOUT_MS])
+})
+
 test("drops local topics named by a human Dispatch subscription removal", async () => {
   const calls: string[] = []
   const nats = new FakeNats(calls)
@@ -119,9 +153,6 @@ test("drops local topics named by a human Dispatch subscription removal", async 
       "the removed topic to leave the session",
     )
 
-    // Both the base and the wildcard leave the session, and the removal's own registry write
-    // names the topic it named; the heartbeat's reconciliation takes the rest of the entry back
-    // in line with what the session follows.
     expect(session.topics()).toEqual([directSubject])
     expect(calls.filter((call) => call.startsWith("unsubscribe"))).toEqual([
       "unsubscribe ses_claude notifications.dispatch.issue.DSP-3.>",
@@ -160,8 +191,6 @@ test("a resumed server rebuilds the interests its session id already registered 
 
   try {
     expect(subscribes).toEqual([[directSubject, "notifications.dispatch.issue.DSP-3", issueTopic]])
-    // The relay subject (consumer delivery) is the whole subscription set: a registered topic is
-    // what the session's consumer is filtered on, never a subscription of its own.
     expect([...nats.subscriptions.keys()]).toEqual(["notifications.envoy.deliver.ses_claude"])
     expect(await session.follow([issueTopic])).toEqual({ added: [], warnings: [] })
   } finally {
@@ -299,9 +328,6 @@ test("a registry removal that fails is reconciled by the next heartbeat, without
     failNextUnsubscribe = true
     relayRemoval(nats, "remove-reconcile", [staysRemoved, reFollowed])
     await waitFor(async () => !failNextUnsubscribe, "the removal's own registry write to fail once")
-    // Both are already out of local state; re-follow one before any heartbeat
-    // reconciles. A stale retry replaying the failure-time topic list would strip
-    // it right back out; reconciliation, driven by live forwarder.topics(), must not.
     await session.follow([reFollowed])
     await waitFor(
       async () => !entry.has(staysRemoved),
@@ -313,9 +339,7 @@ test("a registry removal that fails is reconciled by the next heartbeat, without
   }
 })
 
-// The listener answers its bus-outage 503 also after it wrote the entry, when only the update of
-// the consumer's filter met a NATS reconnect, so the line that says the removal could not be
-// dropped from the registry is for every other failure.
+// If this test fails because it is brittle, delete it.
 test("a removal's registry write the listener's message bus did not answer is reported as that outage, and any other failure as not dropped", async () => {
   const stateDirectory = scratchState()
   const nats = new FakeNats()
@@ -375,6 +399,7 @@ test("a removal's registry write the listener's message bus did not answer is re
 })
 
 test("a persistent reconciliation failure retries once after a delay of its own, then waits for the next heartbeat, rather than hot-looping", async () => {
+  jest.useFakeTimers()
   const stateDirectory = scratchState()
   const nats = new FakeNats()
   let getInterestAttempts = 0
@@ -384,13 +409,7 @@ test("a persistent reconciliation failure retries once after a delay of its own,
       throw new Error("listener degraded")
     },
   })
-  // The one extra call the failed tick buys, read rather than waited out: a session waits
-  // 20–40 s for it, and this fires it by hand.
   const scheduled: { readonly delayMs: number; readonly run: () => void }[] = []
-  // A handoff pid makes startup request one heartbeat without waiting out the 10 s
-  // interval below, which otherwise contributes no tick in this test's window. No
-  // handoff file exists, so that tick's adoptHandoff no-ops, and the watcher's
-  // zeroed-stat callback for the missing file must not request a second tick.
   const session = await startChannelSession(
     sessionOptions(new SessionIdentity("ses_claude", "/tmp"), stateDirectory, {
       connection: nats,
@@ -405,31 +424,27 @@ test("a persistent reconciliation failure retries once after a delay of its own,
   )
 
   try {
-    // One at startup (`syncRegisteredInterests`, swallowed there) and one from the heartbeat the
-    // handoff pid requests. The call that failure buys waits out a delay rather than going at
-    // once, so a listener that is already slow is not asked again in the same breath.
-    await waitFor(
-      async () => getInterestAttempts >= 2 && scheduled.length === 1,
+    await turnsUntil(
       "the startup read, the first reconciliation attempt, and the one extra call it schedules",
+      () => getInterestAttempts >= 2 && scheduled.length === 1,
+      { each: () => jest.advanceTimersByTime(1) },
     )
     expect(scheduled[0]?.delayMs).toBeGreaterThanOrEqual(20_000)
     expect(scheduled[0]?.delayMs).toBeLessThanOrEqual(40_000)
     scheduled[0]?.run()
-    await waitFor(async () => getInterestAttempts >= 3, "the extra call itself")
-    // A real wait, not a guessed one: proving the guard holds needs to observe a
-    // window in which nothing further happens, and nothing else here produces an
-    // event to wait for instead — a hot loop would have run thousands of times
-    // over 150 ms (measured: ~9,000 in 300 ms without this fix).
-    await Bun.sleep(150)
+    await turnsUntil("the extra call itself", () => getInterestAttempts >= 3)
+    for (let ms = 0; ms < 150; ms += 1) {
+      jest.advanceTimersByTime(1)
+      await turn()
+    }
     expect(getInterestAttempts).toBe(3)
-    // The extra call failed too: the session waits for the next heartbeat rather than asking
-    // for a second one.
     expect(scheduled).toHaveLength(1)
   } finally {
     await session.shutdown()
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a registration that times out is retried once inside forty seconds, and a success returns the cadence to the heartbeat", async () => {
   const stateDirectory = scratchState()
   const nats = new FakeNats()
@@ -440,18 +455,12 @@ test("a registration that times out is retried once inside forty seconds, and a 
   const client = recordingClient([], {
     subscribe: async () => {
       attempted += 1
-      // The symptom from production: the registration call itself times out under listener load.
       if (registryDown) throw new Error("The operation timed out.")
       registered += 1
       return noInterest()
     },
   })
-  // The extra call a failed tick buys, read rather than waited out: its delay is the assertion,
-  // and the call itself is fired here, so the test spends none of the seconds a session does.
   const scheduled: { readonly delayMs: number; readonly run: () => void }[] = []
-  // The handoff file is this test's tick: the server polls it, and one naming the id the session
-  // already has adopts nothing, leaving a plain heartbeat behind it. The interval is the
-  // production 90 s, so every call here is one a failure or this test asked for.
   const handoff = sessionHandoffFile(stateDirectory, claudePid)
   const session = await startChannelSession(
     sessionOptions(new SessionIdentity("ses_claude", "/tmp"), stateDirectory, {
@@ -472,8 +481,6 @@ test("a registration that times out is retried once inside forty seconds, and a 
       "the registrations startup and the tick it asks for make",
     )
 
-    // A tick whose registration times out buys one extra call, well short of the 90 s the
-    // interval would otherwise leave the session unregistered for.
     registryDown = true
     await writeSessionHandoff(handoff, "ses_claude")
     await waitFor(
@@ -508,6 +515,427 @@ test("a registration that times out is retried once inside forty seconds, and a 
   }
 })
 
+function unresolvedListener(): EnvoyClient {
+  return createEnvoyClient({
+    baseUrl: "http://listener",
+    fetch: (async () => {
+      throw unresolvedName()
+    }) as unknown as typeof fetch,
+    retry: false,
+  })
+}
+
+interface OutageSession {
+  readonly nats: FakeNats
+  readonly handoff: string
+}
+
+async function registrationsThroughOutage(
+  tickAtMs: number,
+  events: readonly {
+    readonly atMs: number
+    readonly run: (session: OutageSession) => unknown
+  }[] = [],
+): Promise<{ readonly sent: readonly Sent[]; readonly stderr: readonly string[] }> {
+  const stateDirectory = scratchState()
+  const nats = new FakeNats()
+  const claudePid = 994
+  const identity = new SessionIdentity("ses_claude", "/tmp")
+  const timeline = new Timeline(tickAtMs - SESSION_HEARTBEAT_MS)
+  const sent: Sent[] = []
+  const unresolved = unresolvedListener()
+  const client = recordingClient([], {
+    subscribe: async (input) => {
+      const accepted = timeline.now < 0 || timeline.now >= OUTAGE_MS
+      sent.push({ atMs: timeline.now, sessionID: input.sessionID, accepted })
+      return accepted ? noInterest(input.sessionID) : unresolved.subscribe(input)
+    },
+  })
+  const handoff = sessionHandoffFile(stateDirectory, claudePid)
+  timeline.every(SESSION_HEARTBEAT_MS, () => writeSessionHandoff(handoff, identity.id), tickAtMs)
+  for (const event of events) timeline.at(event.atMs, () => event.run({ nats, handoff }))
+  const stderr: string[] = []
+  const written = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    stderr.push(String(chunk))
+    return true
+  })
+  const draws = spyOn(Math, "random").mockReturnValue(0)
+  const session = await startChannelSession(
+    sessionOptions(identity, stateDirectory, {
+      connection: nats,
+      client,
+      heartbeatMs: SESSION_HEARTBEAT_MS,
+      handoffPid: claudePid,
+      scheduleRetry: (run, delayMs) => timeline.after(delayMs, run),
+    }),
+  )
+  try {
+    await waitFor(
+      async () => sent.length >= 2,
+      "the registrations startup and the tick it asks for make",
+    )
+    let before = sent.length
+    await timeline.run(
+      () => outageRunEnd(restoredAfter(sent)),
+      async () => {
+        await waitFor(async () => sent.length > before, `a registration at ${timeline.now} ms`)
+        await settled()
+        await settled()
+        before = sent.length
+      },
+    )
+    return { sent: sent.filter((each) => each.atMs >= 0), stderr }
+  } finally {
+    draws.mockRestore()
+    await session.shutdown()
+    written.mockRestore()
+  }
+}
+
+test.each([0, 14_000, 33_000])(
+  "a heartbeat %p ms into the outage is followed by a registration accepted within 15 s of the name resolving again, and then by the heartbeat alone",
+  async (tickAtMs) => {
+    const { sent } = await registrationsThroughOutage(tickAtMs)
+    expect(sent[0]).toEqual({ atMs: tickAtMs, sessionID: "ses_claude", accepted: false })
+    expect(restoredAfter(sent)).toBeLessThanOrEqual(OUTAGE_MS + WITHIN_MS)
+    expect(sentAfterRestored(sent)).toEqual([tickAtMs + SESSION_HEARTBEAT_MS])
+  },
+)
+
+test("a session told that a registration reached no listener is told it registers again within 15 s, as the heartbeat says, and never that it waits for every heartbeat", async () => {
+  const { stderr } = await registrationsThroughOutage(0)
+  expect(stderr.filter((line) => line.includes("this session receives nothing"))).toEqual([
+    "envoy-channel: this session receives nothing (POST http://listener/v1/interests/subscribe got no answer: getaddrinfo ENOTFOUND); the session registers again within 15 s until a registration is accepted\n",
+  ])
+  expect(stderr.filter((line) => line.includes("registry heartbeat failed"))).toEqual([
+    "envoy-channel: registry heartbeat failed (POST http://listener/v1/interests/subscribe got no answer: getaddrinfo ENOTFOUND); the session registers again within 15 s until a registration is accepted\n",
+  ])
+  expect(stderr.filter((line) => line.includes("every heartbeat"))).toEqual([])
+})
+
+test("a session whose first registration at start reaches no listener registers within 15 s of the name resolving again", async () => {
+  const { sent } = await registrationsThroughOutage(SESSION_HEARTBEAT_MS)
+  expect(sent[0]).toEqual({ atMs: 0, sessionID: "ses_claude", accepted: false })
+  expect(restoredAfter(sent)).toBeLessThanOrEqual(OUTAGE_MS + WITHIN_MS)
+  expect(sentAfterRestored(sent)).toEqual([SESSION_HEARTBEAT_MS])
+})
+
+test("a reconnect's registration that reached no listener is retried within 15 s, not left to the next heartbeat", async () => {
+  const { sent } = await registrationsThroughOutage(-1_000, [
+    { atMs: 34_000, run: ({ nats }) => nats.emitStatus("reconnect") },
+  ])
+  expect(sent[0]).toEqual({ atMs: 34_000, sessionID: "ses_claude", accepted: false })
+  expect(restoredAfter(sent)).toBeLessThanOrEqual(OUTAGE_MS + WITHIN_MS)
+  expect(sentAfterRestored(sent)).toEqual([89_000])
+})
+
+test("a /clear whose registration of the new id reached no listener is retried within 15 s, not left to the next heartbeat", async () => {
+  const { sent } = await registrationsThroughOutage(-1_000, [
+    { atMs: 34_000, run: ({ handoff }) => writeSessionHandoff(handoff, "ses_cleared") },
+  ])
+  expect(sent[0]).toEqual({ atMs: 34_000, sessionID: "ses_cleared", accepted: false })
+  expect(restoredAfter(sent, "ses_cleared")).toBeLessThanOrEqual(OUTAGE_MS + WITHIN_MS)
+  expect(sentAfterRestored(sent)).toEqual([89_000])
+})
+
+test("registrations that reach no listener share one retry, whichever path sent them", async () => {
+  const { sent } = await registrationsThroughOutage(0, [
+    { atMs: 2_000, run: ({ nats }) => nats.emitStatus("reconnect") },
+  ])
+  expect(sent.filter((each) => each.atMs === 2_000)).toEqual([
+    { atMs: 2_000, sessionID: "ses_claude", accepted: false },
+  ])
+  const restored = restoredAfter(sent) ?? Number.POSITIVE_INFINITY
+  expect(restored).toBeLessThanOrEqual(OUTAGE_MS + WITHIN_MS)
+  const gaps = retryGaps(
+    sent.filter((each) => each.atMs !== 2_000 && each.atMs <= restored).map(({ atMs }) => atMs),
+  )
+  expect(gaps.every((gap, index) => gap > 0 && gap >= (gaps[index - 1] ?? 0))).toBe(true)
+  expect(Math.max(...gaps)).toBeLessThanOrEqual(WITHIN_MS)
+  expect(sentAfterRestored(sent)).toEqual([SESSION_HEARTBEAT_MS])
+})
+
+test("a registration a reconnect has accepted drops the retry the session owed, and the heartbeat alone follows", async () => {
+  const { sent } = await registrationsThroughOutage(30_000, [
+    { atMs: 36_000, run: ({ nats }) => nats.emitStatus("reconnect") },
+  ])
+  expect(restoredAfter(sent)).toBe(36_000)
+  expect(sentAfterRestored(sent)).toEqual([120_000])
+})
+
+test("a /clear whose DELETE of the old id reaches no listener ends that visit and drops its short retry; the failed heartbeat owes the extra tick instead", async () => {
+  const stateDirectory = scratchState()
+  const nats = new FakeNats()
+  const claudePid = 996
+  const unresolved = unresolvedListener()
+  let resolving = true
+  let registrations = 0
+  let deletes = 0
+  const client = recordingClient([], {
+    subscribe: async (input) => {
+      registrations += 1
+      return resolving ? noInterest(input.sessionID) : unresolved.subscribe(input)
+    },
+    unregisterSession: async (input) => {
+      deletes += 1
+      if (!resolving) await unresolved.unregisterSession(input)
+    },
+  })
+  const scheduled: { readonly delayMs: number; readonly run: () => void; dropped: boolean }[] = []
+  const stderr: string[] = []
+  const written = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    stderr.push(String(chunk))
+    return true
+  })
+  const draws = spyOn(Math, "random").mockReturnValue(0)
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), stateDirectory, {
+      connection: nats,
+      client,
+      heartbeatMs: SESSION_HEARTBEAT_MS,
+      handoffPid: claudePid,
+      scheduleRetry: (run, delayMs) => {
+        const entry = { delayMs, run, dropped: false }
+        scheduled.push(entry)
+        return () => {
+          entry.dropped = true
+        }
+      },
+    }),
+  )
+  try {
+    await waitFor(
+      async () => registrations >= 2,
+      "the registrations startup and the tick it asks for make",
+    )
+    resolving = false
+    nats.emitStatus("reconnect")
+    await waitFor(async () => scheduled.length === 1, "the retry the reconnect's registration owes")
+
+    await writeSessionHandoff(sessionHandoffFile(stateDirectory, claudePid), "ses_cleared")
+    await waitFor(
+      async () => stderr.some((line) => line.includes("registry heartbeat failed")),
+      "the handoff's heartbeat to fail at its DELETE",
+    )
+    expect(deletes).toBe(1)
+    expect(scheduled[0]?.dropped).toBe(true)
+    expect(scheduled.filter((each) => !each.dropped).map(({ delayMs }) => delayMs)).toEqual([
+      20_000,
+    ])
+    const before = registrations
+    scheduled[0]?.run()
+    await settled()
+    expect(registrations).toBe(before)
+    expect(deletes).toBe(1)
+  } finally {
+    draws.mockRestore()
+    await session.shutdown()
+    written.mockRestore()
+  }
+})
+
+test("a short retry queued inside the registry chain while a /clear flush waits sends nothing after the flush fails and owes the extra tick", async () => {
+  const stateDirectory = scratchState()
+  const nats = new FakeNats()
+  const pid = 997
+  const identity = new SessionIdentity("ses_claude", "/tmp")
+  const unresolved = unresolvedListener()
+  let resolving = true
+  let registrations = 0
+  let deletes = 0
+  let holding = false
+  const entered = Promise.withResolvers<void>()
+  const flushed = Promise.withResolvers<void>()
+  const flush = nats.flush.bind(nats)
+  nats.flush = () => {
+    if (!holding) return flush()
+    entered.resolve()
+    return flushed.promise
+  }
+  const scheduled: { readonly delayMs: number; readonly run: () => void; dropped: boolean }[] = []
+  const stderr: string[] = []
+  const written = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    stderr.push(String(chunk))
+    return true
+  })
+  const draws = spyOn(Math, "random").mockReturnValue(0)
+  const session = await startChannelSession(
+    sessionOptions(identity, stateDirectory, {
+      connection: nats,
+      handoffPid: pid,
+      heartbeatMs: SESSION_HEARTBEAT_MS,
+      scheduleRetry: (run, delayMs) => {
+        const entry = { delayMs, run, dropped: false }
+        scheduled.push(entry)
+        return () => {
+          entry.dropped = true
+        }
+      },
+      client: recordingClient([], {
+        subscribe: async (input) => {
+          registrations += 1
+          return resolving ? noInterest(input.sessionID) : unresolved.subscribe(input)
+        },
+        unregisterSession: async () => {
+          deletes += 1
+        },
+      }),
+    }),
+  )
+  try {
+    await waitFor(async () => registrations >= 2, "the startup tick")
+    await settled()
+    resolving = false
+    nats.emitStatus("reconnect")
+    await waitFor(async () => scheduled.length === 1, "the reconnect's short retry")
+    holding = true
+    await writeSessionHandoff(sessionHandoffFile(stateDirectory, pid), "ses_cleared")
+    await entered.promise
+    const before = registrations
+    scheduled[0]?.run()
+    await settled()
+    flushed.reject(new Error("flushing NATS failed"))
+    await waitFor(
+      async () => stderr.some((line) => line.includes("registry heartbeat failed")),
+      "the flush's failed heartbeat",
+    )
+    await settled()
+    expect(registrations).toBe(before)
+    expect(deletes).toBe(0)
+    expect(identity.id).toBe("ses_claude")
+    expect(scheduled.filter((each) => !each.dropped).map(({ delayMs }) => delayMs)).toEqual([
+      500, 20_000,
+    ])
+    holding = false
+    resolving = true
+    scheduled.at(-1)?.run()
+    await waitFor(
+      async () => identity.id === "ses_cleared" && registrations > before,
+      "the extra tick's handoff and registration",
+    )
+    expect(deletes).toBe(1)
+  } finally {
+    holding = false
+    flushed.resolve()
+    await session.shutdown()
+    draws.mockRestore()
+    written.mockRestore()
+  }
+})
+
+test("an unreached reconnect inside the extra tick's window tells the session the extra tick, not a registration within 15 s", async () => {
+  const stateDirectory = scratchState()
+  const nats = new FakeNats()
+  const pid = 998
+  const unresolved = unresolvedListener()
+  let failRead = false
+  let resolving = true
+  let registrations = 0
+  const scheduled: { readonly delayMs: number; readonly run: () => void }[] = []
+  const stderr: string[] = []
+  const written = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    stderr.push(String(chunk))
+    return true
+  })
+  const draws = spyOn(Math, "random").mockReturnValue(0)
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), stateDirectory, {
+      connection: nats,
+      handoffPid: pid,
+      heartbeatMs: SESSION_HEARTBEAT_MS,
+      scheduleRetry: (run, delayMs) => {
+        scheduled.push({ delayMs, run })
+        return () => undefined
+      },
+      client: recordingClient([], {
+        subscribe: async (input) => {
+          registrations += 1
+          return resolving ? noInterest(input.sessionID) : unresolved.subscribe(input)
+        },
+        getInterest: async () => {
+          if (failRead) {
+            throw new EnvoyApiError({
+              method: "GET",
+              url: "http://listener/v1/interests/ses_claude",
+              status: 503,
+              responseBody: JSON.stringify({ error: "listener overloaded" }),
+            })
+          }
+          return noInterest()
+        },
+      }),
+    }),
+  )
+  try {
+    await waitFor(async () => registrations >= 2, "the startup tick")
+    await settled()
+    failRead = true
+    await writeSessionHandoff(sessionHandoffFile(stateDirectory, pid), "ses_claude")
+    await waitFor(async () => scheduled.length === 1, "the extra tick owed at the interests read")
+    expect(scheduled[0]?.delayMs).toBe(20_000)
+    resolving = false
+    nats.emitStatus("reconnect")
+    await waitFor(
+      async () => stderr.some((line) => line.includes("this session receives nothing")),
+      "the unreached outage",
+    )
+    const line = stderr.find((each) => each.includes("this session receives nothing"))
+    expect(line).toContain("; retrying once in 20 s, then every heartbeat")
+    expect(line).not.toContain("within 15 s")
+    expect(scheduled).toHaveLength(1)
+  } finally {
+    await session.shutdown()
+    draws.mockRestore()
+    written.mockRestore()
+  }
+})
+
+test("a short retry owed when the session stops is dropped, and registers nothing", async () => {
+  const stateDirectory = scratchState()
+  const claudePid = 995
+  const unresolved = unresolvedListener()
+  let resolving = true
+  let registrations = 0
+  const client = recordingClient([], {
+    subscribe: async (input) => {
+      registrations += 1
+      return resolving ? noInterest(input.sessionID) : unresolved.subscribe(input)
+    },
+  })
+  const scheduled: { readonly delayMs: number; readonly run: () => void; dropped: boolean }[] = []
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), stateDirectory, {
+      client,
+      heartbeatMs: SESSION_HEARTBEAT_MS,
+      handoffPid: claudePid,
+      scheduleRetry: (run, delayMs) => {
+        const entry = { delayMs, run, dropped: false }
+        scheduled.push(entry)
+        return () => {
+          entry.dropped = true
+        }
+      },
+    }),
+  )
+  try {
+    await waitFor(
+      async () => registrations >= 2,
+      "the registrations startup and the tick it asks for make",
+    )
+    resolving = false
+    await writeSessionHandoff(sessionHandoffFile(stateDirectory, claudePid), "ses_claude")
+    await waitFor(async () => scheduled.length === 1, "the retry the failed tick owes")
+    expect(scheduled[0]?.delayMs).toBeLessThanOrEqual(1_000)
+  } finally {
+    await session.shutdown()
+  }
+  expect(scheduled[0]?.dropped).toBe(true)
+  const before = registrations
+  scheduled[0]?.run()
+  await settled()
+  expect(registrations).toBe(before)
+})
+
 test("a registry read that fails at startup does not let the heartbeat delete the registered interests", async () => {
   const stateDirectory = scratchState()
   const nats = new FakeNats()
@@ -524,8 +952,6 @@ test("a registry read that fails at startup does not let the heartbeat delete th
     },
     getInterest: async (sessionID) => {
       reads++
-      // The listener is down for exactly the startup read — a redeploy landing on
-      // a plugin reload — and healthy from then on.
       if (reads === 1) throw new Error("listener unavailable")
       return { ...noInterest(), session_id: sessionID, topics: [...entry] }
     },
@@ -540,11 +966,7 @@ test("a registry read that fails at startup does not let the heartbeat delete th
 
   try {
     await waitFor(async () => reads >= 4, "several heartbeats after the failed startup read")
-    // A read the session never completed is not evidence that the entry drifted.
-    // Nothing restores a topic deleted from it: `unregisterSession` leaves the
-    // interests entry behind, so the stripped one is what the next resume reads.
     expect([...entry].sort()).toEqual([directSubject, alreadyRegistered])
-    // Adopting it is also what stops the session being deaf to it until a restart.
     expect(session.topics()).toContain(alreadyRegistered)
   } finally {
     await session.shutdown()
@@ -567,14 +989,6 @@ test("a listener error that is not a 404 is not an absence, so the heartbeat sti
     },
     getInterest: async (sessionID) => {
       reads++
-      // The pair of the test above, with the error kind that separates the two
-      // conjuncts of the not-found predicate. A plain `Error` is rethrown by any
-      // form of it; an `EnvoyApiError` carrying a status that is not 404 is
-      // rethrown only while the status is still checked. Dropping that conjunct
-      // leaves something that still reads as a not-found handler, and no other
-      // test in this suite objects: the read is swallowed as an absence, the adopt
-      // branch completes over an empty list and sets the gate, and because
-      // adoption runs once the session never hears this topic again.
       if (reads === 1) {
         throw new EnvoyApiError({
           method: "GET",
@@ -599,8 +1013,6 @@ test("a listener error that is not a 404 is not an absence, so the heartbeat sti
       async () => session.topics().includes(alreadyRegistered),
       "the heartbeat to adopt the topic the failed startup read could not",
     )
-    // And the gate staying shut is what keeps the entry whole: a session that
-    // adopted nothing would read every topic in it as drift on the next tick.
     await waitFor(async () => reads >= 4, "several heartbeats after the failed startup read")
     expect([...entry].sort()).toEqual([directSubject, alreadyRegistered])
   } finally {
@@ -698,24 +1110,10 @@ test("a shutdown landing inside the heartbeat's registry read leaves the registr
     holdRead = true
     await waitFor(async () => readHeld, "a heartbeat to reach the registry read")
     holdRead = false
-    // The tick is past the entry check and suspended on the read when shutdown
-    // empties the forwarder, so a check evaluated before the await passes going in
-    // and finds an empty topic list coming out — every topic drift, the direct
-    // subject with them.
     const shuttingDown = session.shutdown()
     await waitFor(async () => session.topics().length === 0, "the forwarder to close")
     release.resolve()
     await shuttingDown
-    // The assertion is that the resumed tick does not write to the registry at
-    // all, not that the entry happens to survive: keeping the direct subject out of
-    // the drift set on its own caps the damage at `[[DSP-2]]` — the entry survives
-    // and still holds the direct subject while a live subscription is silently
-    // deleted from durable state anyway. Only re-checking `shuttingDown` after the
-    // read gets to no write. (Without either, the drift set is both topics, and the
-    // real listener deletes the entry outright rather than emptying it:
-    // `removeInterestTopics` calls `deleteInterest`, internal/store/kv.go, and the
-    // deregistration behind it removes only the sessions row, so a `--resume`
-    // before `Registry.Reap` reads nothing back.)
     expect(removals).toEqual([])
     expect([...entry].sort()).toEqual([directSubject, alreadyRegistered])
   } finally {
@@ -751,18 +1149,10 @@ test("a Dispatch subscription removal that names no topics removes nothing", asy
   }
 })
 
-// No topic is judged uncaptured here on the stream subjects this build was compiled with: the
-// listener judges that on the deployed stream's, which during a roll hold a newer build's too, so
-// every followed topic is registered (`registrationTopics`). The caller of the `envoy_subscribe`
-// tool is shown the listener's uncaptured-topic warning only for a topic it named in this call: not
-// for the base an `X.>` adds (`expandSubscriptionTopics`), nor for another topic the session
-// follows (`warningsForNamedTopics`). `notifications.x.y` stands for a topic only a newer build's
-// subject captures (`notifications.x.>`, which this build does not compile).
 test("registers a topic no compiled stream subject captures, however it was followed, and shows the listener's warning only for a topic the caller named", async () => {
   const calls: string[] = []
   const nats = new FakeNats(calls)
   const stateDirectory = scratchState()
-  // What the listener, reading the deployed stream, finds nothing captures yet.
   const uncaptured = new Set([
     "notifications.team",
     "notifications.lxspec.probe",
@@ -772,8 +1162,6 @@ test("registers a topic no compiled stream subject captures, however it was foll
   const client = recordingClient(calls, {
     getInterest: async () => ({
       ...noInterest(),
-      // The row an earlier build left: it expanded `notifications.team.>` to the bare base
-      // beside it, which no stream subject captures.
       topics: [directSubject, "notifications.team", "notifications.team.deploys"],
     }),
     subscribe: async (input) => {
@@ -792,7 +1180,6 @@ test("registers a topic no compiled stream subject captures, however it was foll
   )
 
   try {
-    // The bare base came back with the row, is followed, and every registration carries it.
     expect(session.topics()).toEqual([
       directSubject,
       "notifications.team",
@@ -809,8 +1196,6 @@ test("registers a topic no compiled stream subject captures, however it was foll
         { topics },
       )
 
-    // A wildcard whose base no stream subject captures: the base is registered, and its warning,
-    // like the restored `notifications.team`'s, is not shown, since the caller named neither.
     expect(await subscribe(["notifications.y.z.>"])).not.toHaveProperty("warnings")
     expect(subscribes.at(-1)).toEqual([
       directSubject,
@@ -820,7 +1205,6 @@ test("registers a topic no compiled stream subject captures, however it was foll
       "notifications.y.z.>",
     ])
 
-    // A topic the caller named itself still has its warning shown, and that one alone.
     expect(await subscribe(["notifications.x.y", "notifications.lxspec.probe"])).toMatchObject({
       warnings: [uncapturedTopicWarning("notifications.lxspec.probe", "ses_claude")],
     })
@@ -835,7 +1219,6 @@ test("registers a topic no compiled stream subject captures, however it was foll
       ]),
     )
 
-    // `follow` answers the same: the base's warning is left out, a named topic's kept.
     expect(await session.follow(["notifications.w.v.>", "notifications.lxspec.probe"])).toEqual({
       added: ["notifications.w.v", "notifications.w.v.>"],
       warnings: [uncapturedTopicWarning("notifications.lxspec.probe", "ses_claude")],
@@ -845,14 +1228,43 @@ test("registers a topic no compiled stream subject captures, however it was foll
   }
 })
 
-/** The tools' runtime over `session`, as `runEnvoyChannelServer` builds it. */
 function toolRuntime(identity: SessionIdentity, client: FakeClient, session: ChannelSession) {
   return { identity, client: client as unknown as EnvoyClient, session, clientInstanceID: "x" }
 }
 
-// pi-envoy's `envoy_subscribe` answers a registration that failed as a success that names the
-// error, and records the follow (`packages/pi-envoy/extensions/envoy.ts`, the subscribe case). A
-// tool that throws there records nothing, so a restart forgets the topic.
+test("the Claude and Codex channel tools register and remove a short topic by its full name", async () => {
+  const entry = new Set([directSubject])
+  const client = recordingClient([], {
+    getInterest: async (sessionID) => ({ ...noInterest(sessionID), topics: [...entry] }),
+    subscribe: async (input) => {
+      for (const topic of input.topics) entry.add(topic)
+      return { ...noInterest(input.sessionID), topics: [...entry] }
+    },
+    unsubscribe: async (input) => {
+      for (const topic of input.topics) entry.delete(topic)
+    },
+  })
+  const identity = new SessionIdentity("ses_claude", "/tmp")
+  const session = await startChannelSession(sessionOptions(identity, scratchState(), { client }))
+  const runtime = toolRuntime(identity, client, session)
+  const full = "notifications.github.acme.widgets.pr.7.>"
+  try {
+    const answer = await executeEnvoyTool(runtime, "envoy_subscribe", {
+      topics: ["github.acme.widgets.pr.7.>"],
+    })
+    expect(answer).toMatchObject({ topics: expect.arrayContaining([full]) })
+    expect(session.topics()).toContain(full)
+    const removed = await executeEnvoyTool(runtime, "envoy_unsubscribe", {
+      topics: ["github.acme.widgets.pr.7.>"],
+    })
+    expect(removed).toMatchObject({ removed: expect.arrayContaining([full]) })
+    expect(session.topics()).not.toContain(full)
+    expect(entry.has(full)).toBe(false)
+  } finally {
+    await session.shutdown()
+  }
+})
+
 test("a subscribe whose registration fails answers its error, and a restart follows the topic again", async () => {
   const stateDirectory = scratchState()
   let refusing = false
@@ -890,9 +1302,6 @@ test("a subscribe whose registration fails answers its error, and a restart foll
   }
 })
 
-// pi-envoy's `envoy_unsubscribe` sends the listener no role's topic: the listener's release of one
-// frees this process's role claim, and the role claim holds that topic, not the follow. The topic
-// still leaves the follows. The answer carries an empty `kept`, which pi-envoy leaves out.
 test("an unsubscribe of a role's topic drops the follow and sends the listener no release of it", async () => {
   const stateDirectory = scratchState()
   const releases: Array<readonly string[]> = []
@@ -914,7 +1323,6 @@ test("an unsubscribe of a role's topic drops the follow and sends the listener n
     expect(named).toEqual({ removed: [roleTopic], kept: [] })
     expect(session.topics()).not.toContain(roleTopic)
 
-    // Every other topic is still released, and the role's topic is never in the release.
     await session.follow([roleTopic])
     const all = await executeEnvoyTool(runtime, "envoy_unsubscribe", {})
     expect(releases).toEqual([[issueTopic]])
@@ -924,9 +1332,6 @@ test("an unsubscribe of a role's topic drops the follow and sends the listener n
   }
 })
 
-// pi-envoy's `envoy_unsubscribe` answers a release that failed as a success that names the error.
-// The topics stay unfollowed and recorded, and the heartbeat's interest reconciliation takes them
-// out of the entry.
 test("an unsubscribe whose release fails answers its error, and a restart does not follow the topic again", async () => {
   const stateDirectory = scratchState()
   let refusing = false
@@ -966,16 +1371,9 @@ test("an unsubscribe whose release fails answers its error, and a restart does n
   }
 })
 
-// The first read of the interests that succeeds adopts the entry's topics, because before it the
-// followed set holds only the direct subject. A topic the session unfollowed while no read had
-// succeeded - the startup read failed with anything but a 404 - is still in the entry when its
-// release failed too, and that adopt must not follow it again: the person unsubscribed.
-// pi-envoy's resume follows the entry's topics too, and both clients release such a topic by one
-// rule, `releasedOnResume` in @legion/envoy-client/delivery-ledger, which states when it holds.
 test("a topic unfollowed before the first good read of the interests is not adopted back by that read", async () => {
   const stateDirectory = scratchState()
   const topic = "notifications.dispatch.issue.DSP-9"
-  // The listener's entry: a registration merges its topics in, and only a release takes one out.
   const entry = new Set<string>([directSubject])
   let listenerUp = false
   let releasing = true
@@ -998,7 +1396,6 @@ test("a topic unfollowed before the first good read of the interests is not adop
     },
   })
   const identity = new SessionIdentity("ses_claude", "/tmp")
-  // The reconciliation's one extra call after a failed read, fired by hand.
   const scheduled: Array<() => void> = []
   const session = await startChannelSession(
     sessionOptions(identity, stateDirectory, {
@@ -1013,8 +1410,6 @@ test("a topic unfollowed before the first good read of the interests is not adop
   )
 
   try {
-    // The startup read and the read of the heartbeat the handoff pid requests both fail: no read
-    // of the interests has succeeded yet.
     await waitFor(
       async () => reads >= 2 && scheduled.length === 1,
       "two failed reads of the interests",
@@ -1035,7 +1430,6 @@ test("a topic unfollowed before the first good read of the interests is not adop
       registrationError: "the listener is down",
     })
     expect(session.topics()).not.toContain(topic)
-    // The release failed, so the entry still holds the topic when the listener answers again.
     expect(entry.has(topic)).toBe(true)
     const registrationsBefore = registered.length
 
@@ -1051,8 +1445,6 @@ test("a topic unfollowed before the first good read of the interests is not adop
   }
 })
 
-// pi-envoy's `envoy_unsubscribe` reads an explicit empty `topics` as no topic named, so it removes
-// nothing, and an absent `topics` as every topic the session follows (`topicsFor`).
 test("an unsubscribe of an explicit empty topic list removes nothing, and one with no list removes every followed topic", async () => {
   const stateDirectory = scratchState()
   const releases: Array<readonly string[]> = []
@@ -1082,13 +1474,6 @@ test("an unsubscribe of an explicit empty topic list removes nothing, and one wi
   }
 })
 
-// The listener's record keeps each topic as its caller wrote it, the old form of an issue's name
-// included (packages/envoy/internal/store/legacy_topics.go), and the heartbeat's reconciliation
-// (`syncRegisteredInterests`) unsubscribes every topic of the record the session does not follow
-// by that exact name. So a session that follows an issue in the old form reads its record back as
-// its own and unsubscribes nothing. The second row is the control the first leans on: a record
-// rewritten to the new form reads to this very comparison as a lost registration, unsubscribed on
-// one heartbeat and written back by the next, so a store that rewrote it would show here.
 test("a followed topic the record keeps in its old form is never unsubscribed, where a rewritten one would be", async () => {
   const followed = legacyDispatchIssueSubject("INFRA-12", ">")
   const rewritten = canonicalTopic(followed).canonical

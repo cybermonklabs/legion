@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -12,17 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// tableWalkRow is one row of a stored projection or of the walk it stores, as its census prints a
-// difference: the row's fields after the side, as `name=value` pairs.
 type tableWalkRow interface {
 	censusFields() string
 }
 
-// tableWalkReport is the census of a stored projection, table, against the walk over its sources
-// that it stores, taken in one read-only repeatable-read transaction so both sides read one
-// snapshot (censusTableWalk). Each side holds one row per key, the table by its primary key and the
-// walk by its group by, so two sides of which neither holds a row the other lacks hold the same
-// rows, and both digests read them in the same order.
 type tableWalkReport[R tableWalkRow] struct {
 	table               string
 	TableCount          int64
@@ -35,25 +30,19 @@ type tableWalkReport[R tableWalkRow] struct {
 	ReportedOnlyInWalk  []R
 }
 
-// Differences is the total number of disagreements in both directions.
 func (r *tableWalkReport[R]) Differences() int64 {
 	return r.OnlyInTable + r.OnlyInWalk
 }
 
-// Equal answers whether the table matches the walk: zero differences in either direction. That
-// alone makes the two counts and the two digests equal; Write still prints both.
 func (r *tableWalkReport[R]) Equal() bool {
 	return r.Differences() == 0
 }
 
-// Write prints the census summary and up to reportedDifferences disagreements per direction.
 func (r *tableWalkReport[R]) Write(w io.Writer) {
 	r.writeSides(w)
 	r.writeVerdict(w, r.Differences())
 }
 
-// writeSides prints the census summary and the differences found of each side, which Write
-// follows with the verdict, and PriorityMembersReport.Write with the rows whose fields differ first.
 func (r *tableWalkReport[R]) writeSides(w io.Writer) {
 	fmt.Fprintf(w, "census: %s table=%s walk=%s table_md5=%s walk_md5=%s only_in_table=%s only_in_walk=%s\n",
 		r.table, pgmigrate.Thousands(r.TableCount), pgmigrate.Thousands(r.WalkCount),
@@ -63,8 +52,6 @@ func (r *tableWalkReport[R]) writeSides(w io.Writer) {
 	r.writeDifferences(w, "only_in_walk", r.OnlyInWalk, r.ReportedOnlyInWalk)
 }
 
-// writeVerdict prints the census's last line: ok where differences is zero, and REFUSED with their
-// count where it is not.
 func (r *tableWalkReport[R]) writeVerdict(w io.Writer, differences int64) {
 	if differences == 0 {
 		fmt.Fprintf(w, "census: %s ok\n", r.table)
@@ -73,8 +60,6 @@ func (r *tableWalkReport[R]) writeVerdict(w io.Writer, differences int64) {
 	}
 }
 
-// writeDifferences prints the differences found of one side, and how many more of that side's
-// total it does not print.
 func (r *tableWalkReport[R]) writeDifferences(w io.Writer, side string, total int64, found []R) {
 	for _, d := range found {
 		fmt.Fprintf(w, "census: %s %s %s\n", r.table, side, d.censusFields())
@@ -82,16 +67,61 @@ func (r *tableWalkReport[R]) writeDifferences(w io.Writer, side string, total in
 	r.writeNotPrinted(w, side, total, len(found))
 }
 
-// writeNotPrinted prints how many more of side's total than the printed it does not print, where
-// there are more.
 func (r *tableWalkReport[R]) writeNotPrinted(w io.Writer, side string, total int64, printed int) {
 	if total > int64(printed) {
 		fmt.Fprintf(w, "census: %s and %s more %s not printed\n", r.table, pgmigrate.Thousands(total-int64(printed)), side)
 	}
 }
 
-// beginCensus begins the one read-only repeatable-read transaction a census of table reads both
-// sides in, so both read one snapshot.
+const (
+	walkTerm        = "walk"
+	tableTerm       = "tbl"
+	onlyInTableTerm = "only_tbl"
+	onlyInWalkTerm  = "only_walk"
+)
+
+type tableWalkCensus struct {
+	table          string
+	terms, walk    string
+	keys, values   []string
+	digest, sample string
+}
+
+func (c tableWalkCensus) with() string {
+	columns := slices.Concat(c.keys, c.values)
+	return `with recursive ` + c.terms + `,
+` + walkTerm + ` as materialized (
+	` + c.walk + `
+),
+` + tableTerm + ` as materialized (
+	select ` + strings.Join(columns, ", ") + ` from ` + c.table + `
+),
+` + onlyInTableTerm + ` as (` + c.onlyIn(tableTerm, walkTerm, columns) + `),
+` + onlyInWalkTerm + ` as (` + c.onlyIn(walkTerm, tableTerm, columns) + `)`
+}
+
+func (c tableWalkCensus) onlyIn(side, other string, columns []string) string {
+	on := make([]string, len(c.keys))
+	for i, key := range c.keys {
+		on[i] = "o." + key + " = s." + key
+	}
+	return `
+	select ` + qualifiedColumns("s", columns) + `
+	from ` + side + ` s
+	left join ` + other + ` o on ` + strings.Join(on, " and ") + `
+	where o.` + c.keys[0] + ` is null
+	   or (` + qualifiedColumns("s", c.values) + `) is distinct from (` + qualifiedColumns("o", c.values) + `)
+`
+}
+
+func qualifiedColumns(alias string, columns []string) string {
+	qualified := make([]string, len(columns))
+	for i, column := range columns {
+		qualified[i] = alias + "." + column
+	}
+	return strings.Join(qualified, ", ")
+}
+
 func beginCensus(ctx context.Context, database *store.Store, table string) (pgx.Tx, error) {
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{
 		IsoLevel:   pgx.RepeatableRead,
@@ -103,36 +133,33 @@ func beginCensus(ctx context.Context, database *store.Store, table string) (pgx.
 	return tx, nil
 }
 
-// censusTableWalk takes the census of table against its walk on database, in one repeatable-read
-// read-only transaction (beginCensus, censusTableWalkIn).
-func censusTableWalk[R tableWalkRow](ctx context.Context, database *store.Store, table, terms, fields, sample, order string) (*tableWalkReport[R], error) {
-	tx, err := beginCensus(ctx, database, table)
+func censusTableWalk[R tableWalkRow](ctx context.Context, database *store.Store, census tableWalkCensus) (*tableWalkReport[R], error) {
+	tx, err := beginCensus(ctx, database, census.table)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	return censusTableWalkIn[R](ctx, tx, table, terms, fields, sample, order)
+	return censusTableWalkIn[R](ctx, tx, census)
 }
 
-// censusTableWalkIn takes the census of table against its walk in tx, a transaction beginCensus
-// began. terms is the `with` list that defines `tbl` and `walk`, each side's rows, and `only_tbl`
-// and `only_walk`, the rows each side holds that the other does not hold with the same values.
-// fields are a row's fields as text, each null written as \N, which each side's digest reads
-// (tableWalkSummary). sample is the select list a difference's row is read with, in R's order, and
-// order the order the report prints them in and the digests read the rows in. The census counts the
-// differences from those two terms and takes its samples from them, so the counts and the samples
-// read one predicate.
-func censusTableWalkIn[R tableWalkRow](ctx context.Context, tx pgx.Tx, table, terms, fields, sample, order string) (*tableWalkReport[R], error) {
+func censusTableWalkIn[R tableWalkRow](ctx context.Context, tx pgx.Tx, census tableWalkCensus) (*tableWalkReport[R], error) {
+	table := census.table
+	byKey := make([]string, len(census.keys))
+	for i, key := range census.keys {
+		byKey[i] = key + ` collate "C"`
+	}
+	order := strings.Join(byKey, ", ")
+	with := census.with()
 	report := tableWalkReport[R]{table: table}
-	if err := tx.QueryRow(ctx, terms+`,
-		`+tableWalkSummary("tbl_summary", "tbl", fields, order)+`,
-		`+tableWalkSummary("walk_summary", "walk", fields, order)+`
-		select (select cnt from tbl_summary),
-		       (select digest from tbl_summary),
-		       (select cnt from walk_summary),
-		       (select digest from walk_summary),
-		       (select count(*) from only_tbl),
-		       (select count(*) from only_walk)
+	if err := tx.QueryRow(ctx, with+`,
+		`+tableWalkSummary(tableTerm+"_summary", tableTerm, census.digest, order)+`,
+		`+tableWalkSummary(walkTerm+"_summary", walkTerm, census.digest, order)+`
+		select (select cnt from `+tableTerm+`_summary),
+		       (select digest from `+tableTerm+`_summary),
+		       (select cnt from `+walkTerm+`_summary),
+		       (select digest from `+walkTerm+`_summary),
+		       (select count(*) from `+onlyInTableTerm+`),
+		       (select count(*) from `+onlyInWalkTerm+`)
 	`).Scan(
 		&report.TableCount,
 		&report.TableDigest,
@@ -145,8 +172,8 @@ func censusTableWalkIn[R tableWalkRow](ctx context.Context, tx pgx.Tx, table, te
 	}
 
 	read := func(term string) ([]R, error) {
-		rows, err := tx.Query(ctx, terms+`
-		select `+sample+`
+		rows, err := tx.Query(ctx, with+`
+		select `+census.sample+`
 		from `+term+`
 		order by `+order+`
 		limit `+strconv.Itoa(reportedDifferences))
@@ -156,14 +183,14 @@ func censusTableWalkIn[R tableWalkRow](ctx context.Context, tx pgx.Tx, table, te
 		return pgx.CollectRows(rows, pgx.RowToStructByPos[R])
 	}
 	if report.OnlyInTable > 0 {
-		diffs, err := read("only_tbl")
+		diffs, err := read(onlyInTableTerm)
 		if err != nil {
 			return nil, fmt.Errorf("read %s only_in_table samples: %w", table, err)
 		}
 		report.ReportedOnlyInTable = diffs
 	}
 	if report.OnlyInWalk > 0 {
-		diffs, err := read("only_walk")
+		diffs, err := read(onlyInWalkTerm)
 		if err != nil {
 			return nil, fmt.Errorf("read %s only_in_walk samples: %w", table, err)
 		}
@@ -172,10 +199,6 @@ func censusTableWalkIn[R tableWalkRow](ctx context.Context, tx pgx.Tx, table, te
 	return &report, nil
 }
 
-// tableWalkSummary is the term name, which counts the rows of the term from, one of the two sides,
-// and digests them in one order: the md5 of each row's fields joined by the unit separator, joined
-// in order. concat_ws leaves a null out, so fields write each null as \N, and a row of no null
-// digests as the fields joined by the separator.
 func tableWalkSummary(name, from, fields, order string) string {
 	return name + ` as (
 			select count(*) as cnt,

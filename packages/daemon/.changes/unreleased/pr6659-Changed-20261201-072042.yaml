@@ -16,7 +16,7 @@ body: |-
   keeps its name on every issue that runs them. A planned step that is not the owner's runs on the
   claim of its stored agent where that agent is of the step's own role — a second agent of the
   role, `<role>-<n>` — and on that role's own claim where it is a keyed agent of another role
-  (`record.PlanStep.RunsAsAgent`, `record.PlaceClaim`); a step of the key `owner` runs on the claim
+  (`record.StepRunClaim`); a step of the key `owner` runs on the claim
   of the issue's own architect and names none. The record of what a step's agent took of the
   approved design is kept under the name of the claim the step runs on (`record.PlaceAgents`,
   `record.RunningStep.RunsAsAgent`), so a second agent of a role keeps its worker's design news on

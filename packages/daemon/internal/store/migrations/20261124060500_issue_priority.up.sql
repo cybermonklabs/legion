@@ -15,5 +15,8 @@
 -- so it boots with the column in place, reads none of it, and a row it inserts writes null while a
 -- row it updates keeps the priority it held. Rolling forward again, a priority changed in Dispatch
 -- while that release ran stands stale on the record until the issue's next observation.
+--
+-- It carries no way back: rolling back onto a release before this migration needs nothing taken
+-- off.
 alter table issues
     add column priority smallint check (priority between 0 and 3);

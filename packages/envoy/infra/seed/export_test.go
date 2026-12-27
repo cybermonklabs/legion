@@ -5,10 +5,13 @@ import (
 	"time"
 )
 
-// SetReadBackWaits sets the pauses generate takes while the store does not show its write, for the
-// rest of the test.
 func SetReadBackWaits(t testing.TB, waits ...time.Duration) {
 	saved := readBackWaits
 	readBackWaits = waits
 	t.Cleanup(func() { readBackWaits = saved })
+}
+
+func RunStoreContract(t *testing.T, open func(t *testing.T) (s Store, name string)) {
+	t.Helper()
+	testStoreContract(t, open)
 }

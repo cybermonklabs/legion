@@ -1,48 +1,40 @@
 ---
 name: dispatch-first
-description: "Use when a session has the dispatch command."
+description: "Use when the Dispatch command is available."
 ---
 
 # Dispatch first
 
-## Search before you act
+**Done when:** The work's Dispatch record holds its accepted requests, decisions and outcomes.
 
-- Before you plan, file an issue, ask, post a finding or start work, run `dispatch search`.
-- Each query word must match. Use two or three: the thing and what is wrong. Never paste a draft.
+1. **Search Dispatch before you start work.**
+   Read `skill://using-dispatch` before searching, recording or reporting work in Dispatch.
+   If Dispatch rejects the search input, correct the input and run the search again.
 
-```bash
-dispatch search --query 'broadcast send order'
-dispatch search --query 'reviewer threads OR review comments'
-```
+2. **Reach people through Dispatch only.**
+   Read `skill://dispatch-decision-support` in a fresh reader before asking a person, and put its linked list into the ask; `dispatch ask` and `dispatch issue` print a pointer to it.
+   Read `skill://asking-well` before asking a person.
+   Use an ask when work needs their answer or approval.
 
-- No hits: remove a word before adding one. Try two or three wordings before deciding nothing exists.
-- Open each hit that can be yours with `dispatch read --issue KEY`, then its parent (`child_of` under `Links:`, or a document's `Issue:`), with its status and recent events.
+3. **Keep answered asks for the person.**
+   After a person answers an ask, use its thread only for:
+   - An answer to a question a person asked there.
+   - Your own question to that person.
+   - A disagreement.
+   - A fact the person needs to decide or act.
+   - A record line in the form a skill specifies for a program, with any mentions that form requires.
 
-## What to do with what you find
+   Each write returns the thread to the Inbox of each person in it. Omit acknowledgements and unsolicited status.
+   Treat a request as an agent's if Dispatch lists a session as its author.
+   Use the harness's local address for a subagent, such as `agent://<id>` in Oh My Pi.
+   Use Envoy for other agents. Do not reply to an agent in an ask thread, even if it asks you to.
 
-`dispatch issue` and `dispatch ask` also search. Open each `advice.suggestions` hit too.
+4. **Send a separate correction only if your earlier words would cause the recipient to decide or act wrongly now.**
+   In the correction, state what the recipient would decide or do wrongly.
+   Use Dispatch for a person, Envoy for a peer in another session, or the harness's local address for a subagent.
+   If no current decision or action depends on the error, edit your original Dispatch comment with `dispatch edit-comment` if useful.
+   Answer direct questions and give required handoffs with current facts.
 
-- **Work already tracked:** put the finding on that issue. It is no reason to wait: fix what stops you, in any repository your credentials reach, and say there what you did. Wait only on a claimed, `in_progress` issue whose holder said on Envoy it works on it now: tell them what you need by when, and fix it yourself after that time. If your fix touches files of another tree's open pull request, tell its architect in a comment and go on, waiting for no answer. File a new issue only when no hit covers the work, and cite the nearest one you ruled out (`dispatch://KEY`).
-- **Question already decided:** cite the answered ask (`dispatch://KEY/ask/<id>`) and never ask again.
-- **Duplicate found, or a likely duplicate a create names:** fold it only when it is the same work. Keep the issue with the spec, copy to it what only the duplicate has, and close the duplicate (`--status done --reason 'Duplicate of dispatch://KEY.'`). When it has the `legion` label or another holder's claim, comment the kept issue's name on it instead.
-
-## Research before you ask
-
-- Research when a file, command or document can show the answer.
-- Ask a person only for what their authority, taste or risk appetite settles. Where a file records the decision, cite it (`file:line`) and follow it; ask again only when the facts it rested on changed.
-- Say what you searched: each part you found with its source, and each part you did not, with the queries you ran.
-
-## Reach a person only through Dispatch
-
-- The moment a person blocks your work, open an ask: an ask block for a design question its document records, else `dispatch ask`. A blocker that is not an open ask does not exist for them. A Legion phase worker sends decisions to its architect instead. Before you say you wait on a person, run `dispatch open-asks`. A secret request that waits for a person is already in their Inbox, so it gets no ask (`skill://agent-secrets`).
-- A result a person asked for ends its document with an ask block asking their next step, else `dispatch ask`.
-- Record each request you accept in Dispatch before you start it. Your issue's work is a task, or a task's new text, in its plan. Other work is an issue or an ask. Before you end a turn, read the plan, your issues and open asks: each item is done, in progress, or an open ask. Never drop one.
-
-## Which skill to read
-
-| Before you | Read |
-| --- | --- |
-| run your first `dispatch` command in this session | `skill://dispatch` |
-| write or change a spec, ask, comment or message a person reads | `skill://dispatch-writing-specs` |
-| plan work whose spec a person approved | superpowers' `writing-plans` (`skill://dispatch-writing-specs`, "The plan") |
-| write a Legion architect's own spec | `skill://legion-architect` too |
+5. **Read the skill before its task.**
+   Write or change a spec or its plan: `skill://dispatch-writing-specs`.
+   Send text a person reads: `skill://plain-words`.

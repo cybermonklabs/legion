@@ -1,23 +1,5 @@
-/**
- * One rule, shared by every parser that reads a Dispatch dashboard URL: `?comment=` or `?ask=`
- * on a document path names that item, not the document. The SPA emits those hrefs from
- * `documentItemPath`, and the search API emits them from `searchHref`, for an anchored comment
- * or ask on an issue document as well as on a project document.
- */
-
 import dashboardPages from "./dashboard-pages.json" with { type: "json" };
 
-/**
- * The dashboard's pages file: what the dashboard's route table reads in the address of a page,
- * generated from it (`packages/dispatch/web/src/features/refs/dashboard-pages-file.ts`) into this
- * package, whose `scripts/gen-go.ts` copies it beside the server's reader, which embeds it. `tabs`
- * is each tab of an issue whose page names the issue, with the segment of its `dispatch://`
- * reference; `document_segments` the segments under an issue that open a document by slug;
- * `document_pages` every page each kind of document is drawn on; `references` one href of each
- * tab and each segment with the reference it names, rows of `DISPATCH_HREF_REFERENCES`. The agent
- * client reads its tabs and segments too, so one file holds what each reader of a dashboard
- * address reads.
- */
 export const DISPATCH_DASHBOARD_PAGES: {
   readonly tabs: readonly { readonly page: string; readonly reference: string }[];
   readonly document_segments: readonly string[];
@@ -30,17 +12,10 @@ export interface DispatchHrefItem {
   kind: "ask" | "comment";
 }
 
-/** Whether a decoded Dispatch path or query segment holds a control character. */
 export function hasControlCharacter(value: string): boolean {
   return /\p{Cc}/u.test(value);
 }
 
-/**
- * The item a dashboard URL's query names: `undefined` when it names none, `null` when the query
- * is not a shape Dispatch emits (both parameters at once, or an id that is not a decodable
- * segment or decodes to a control character, which no item's id holds, as the server's
- * `text.Extract` reads it) and the caller should treat the URL as unresolvable rather than guess.
- */
 export function itemFromSearch(search: string): DispatchHrefItem | undefined | null {
   const params = new URLSearchParams(search);
   const ask = params.get("ask");
@@ -67,28 +42,6 @@ export function itemFromSearch(search: string): DispatchHrefItem | undefined | n
   return ask === null ? { id, kind: "comment" } : { id, kind: "ask" };
 }
 
-/**
- * Every dashboard href Dispatch emits for a search hit or an in-app item link, with the
- * `dispatch://` reference it names today. Three parsers are tested against it - the SPA's
- * `referenceRouteFromHref`, `envoy-client`'s `dispatchRefFromUrl`, and the Go reader in
- * `packages/envoy/internal/dispatch/text` through its JSON copy of these rows - so a new href
- * shape cannot reach one of them and not the others.
- *
- * A `#b-<block>` href names that block of its document, or of the ask, the comment or the issue
- * message an item page (`/asks/<id>`, `/comments/<id>`, `/messages/<id>`) shows: its reference is
- * the document's or the item's with `#b-` and the id written by `encodeBlockId`. A document
- * page's `?comment=` or `?ask=` names the item whatever its fragment: the dashboard writes a
- * document block's fragment beside it, so the fragment there is never a block of the item. Any
- * other fragment leaves the document or item, and so does a document's version page whatever its
- * fragment, a version's stored text holding no block ids: the version of an issue's spec
- * (`/spec?v=N`) is the spec's artifact at that version. The Decisions tab
- * (`/issues/<key>/decisions`) reads the issue's decision nodes, so its page names the issue, as
- * its reference `dispatch://<key>/decisions` does, whatever its fragment. The rows of the
- * dashboard's pages file come first: the page of each tab that names its issue
- * (`/issues/<key>/activity` is `dispatch://<key>/activity`, the Conversation tab's
- * `dispatch://<key>/log`), and a document's page by each segment the dashboard reads, the singular
- * `/issues/<key>/artifact/<slug>` with the plural.
- */
 export const DISPATCH_HREF_REFERENCES: readonly { href: string; ref: string }[] = [
   ...DISPATCH_DASHBOARD_PAGES.references,
   { href: "/issues/CORE-1", ref: "dispatch://CORE-1" },

@@ -1,38 +1,15 @@
-/** Whether the legs of a sharded run ran each row of their selection exactly once: the check the
- *  merge job of .github/workflows/dispatch-browser.yaml makes over the row lists each shard leg
- *  writes (`e2e/shard-reporter.ts`), and the one `e2e/__tests__/shard-split.test.ts` makes over
- *  its listings.
- *
- * Why it is needed beside the merge job's count. That job compares the rows the legs printed with
- * the rows the merged report holds, and both count only what the legs ran: a file that no leg
- * kept is missing from both, and a file two legs kept is in both twice, so the counts agree and
- * the run is green. On 2026-11-22 a planted reporter that put the selection's last file on no leg
- * ran 1,616 of the full lane's 1,617 rows, and that count read 1,616 against 1,616. What can see
- * it is the selection itself, which every leg reads whole before it keeps its own part
- * (`preprocess`), against the rows each leg was given to run (`onBegin`).
- *
- * A row is any string that names it the same way in both lists: the reporter writes
- * `JSON.stringify([project, file, ...titles])`, one a line. Nothing here imports Playwright.
- */
-
-/** One leg's two lists: every row of the selection as the leg read it, and the rows it ran. */
 export type LegRows = {
   readonly leg: string;
   readonly selection: readonly string[];
   readonly ran: readonly string[];
 };
 
-/** How many rows a fault names before it says how many more there are. */
 const shownAtMost = 10;
 
-/** A row's name in a leg's lists: its project, its file and its titles, from a Playwright
- *  `TestCase.titlePath()` (whose first entry is the root's empty title), as one JSON line. One
- *  spelling for both lists, which the reporter writes and the merge job reads. */
 export function rowId(titlePath: readonly string[]): string {
   return JSON.stringify(titlePath.slice(1));
 }
 
-/** A row as Playwright's list reporter prints it, `[project] › file › titles`, for a fault. */
 export function shownRow(row: string): string {
   try {
     const [project, ...rest] = JSON.parse(row) as string[];
@@ -42,7 +19,6 @@ export function shownRow(row: string): string {
   }
 }
 
-/** `entries`, at most `shownAtMost` of them, then how many are left. */
 function named(entries: readonly string[]): string {
   const shown = entries.slice(0, shownAtMost).join("; ");
   return entries.length > shownAtMost
@@ -50,16 +26,38 @@ function named(entries: readonly string[]): string {
     : shown;
 }
 
-/** Every fault of the legs' lists, each a sentence naming the rows and legs it is about; none
- *  when every leg read the same selection and each of its rows ran on exactly one leg. `show`
- *  turns a row into what a reader reads. No legs at all is a fault: a check that read nothing has
- *  not passed. */
+function rowGroups(legs: readonly LegRows[]): LegRows[][] {
+  const parent = legs.map((_, index) => index);
+  const root = (index: number): number => {
+    while (parent[index] !== index) index = parent[index] as number;
+    return index;
+  };
+  const firstLegOf = new Map<string, number>();
+  legs.forEach((leg, index) => {
+    for (const row of leg.selection) {
+      const earlier = firstLegOf.get(row);
+      if (earlier === undefined) firstLegOf.set(row, index);
+      else parent[root(index)] = root(earlier);
+    }
+  });
+  const groups = new Map<number, LegRows[]>();
+  legs.forEach((leg, index) => {
+    const key = root(index);
+    groups.set(key, [...(groups.get(key) ?? []), leg]);
+  });
+  return [...groups.values()];
+}
+
 export function legRowFaults(
   legs: readonly LegRows[],
   show: (row: string) => string = (row) => row
 ): string[] {
   if (legs.length === 0)
     return ["no shard leg's row lists were read, so no row can be said to have run"];
+  return rowGroups(legs).flatMap((group) => groupFaults(group, show));
+}
+
+function groupFaults(legs: readonly LegRows[], show: (row: string) => string): string[] {
   const faults: string[] = [];
   const [first] = legs as [LegRows, ...LegRows[]];
   const selection = new Set(first.selection);
@@ -78,7 +76,7 @@ export function legRowFaults(
   }
   const ranOn = new Map<string, string[]>();
   for (const leg of legs) {
-    for (const row of new Set(leg.ran)) ranOn.set(row, [...(ranOn.get(row) ?? []), leg.leg]);
+    for (const row of leg.ran) ranOn.set(row, [...(ranOn.get(row) ?? []), leg.leg]);
   }
   const onNoLeg = [...selection].filter((row) => !ranOn.has(row)).sort();
   if (onNoLeg.length > 0) {
@@ -86,11 +84,21 @@ export function legRowFaults(
       `${onNoLeg.length} rows of the selection ran on no leg: ${named(onNoLeg.map(show))}`
     );
   }
-  const onTwo = [...ranOn].filter(([, on]) => on.length > 1).sort(([a], [b]) => (a < b ? -1 : 1));
-  if (onTwo.length > 0) {
+  const repeated = [...ranOn]
+    .filter(([, on]) => on.length > 1)
+    .sort(([a], [b]) => (a < b ? -1 : 1));
+  const acrossLegs = repeated.filter(([, on]) => new Set(on).size > 1);
+  const withinLeg = repeated.filter(([, on]) => new Set(on).size === 1);
+  if (acrossLegs.length > 0) {
     faults.push(
-      `${onTwo.length} rows ran on more than one leg: ` +
-        named(onTwo.map(([row, on]) => `${show(row)} (on ${on.join(", ")})`))
+      `${acrossLegs.length} rows ran on more than one leg: ` +
+        named(acrossLegs.map(([row, on]) => `${show(row)} (on ${on.join(", ")})`))
+    );
+  }
+  if (withinLeg.length > 0) {
+    faults.push(
+      `${withinLeg.length} rows ran more than once: ` +
+        named(withinLeg.map(([row, on]) => `${show(row)} (on ${on.join(", ")})`))
     );
   }
   const outside = [...ranOn.keys()].filter((row) => !selection.has(row)).sort();

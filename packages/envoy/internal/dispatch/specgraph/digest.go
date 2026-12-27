@@ -8,17 +8,10 @@ import (
 	"strings"
 )
 
-// Digest is the lower-case hex SHA-256 of the statement's record: its type, then each field in a
-// fixed order (id, kind, parent, serves, about), then its text. The position is not in the record,
-// so a move to another file keeps the digest.
 func (s Statement) Digest() string {
 	return digest("requirement", s.ID, string(s.Kind), s.Parent, recordList(s.Serves), recordList(s.About), s.Text)
 }
 
-// Digest is the lower-case hex SHA-256 of the check's record: its type, then each field in a fixed
-// order (id, serves, subject, procedure, runner, selector, job, time limit), then its claim,
-// procedure and failing example. The position is not in the record.
-// It is the procedure digest a result of the check carries.
 func (c Check) Digest() string {
 	var test Test
 	if c.Test != nil {
@@ -48,8 +41,6 @@ func recordList(list []string) string {
 	return strings.Join(slices.Sorted(slices.Values(list)), " ")
 }
 
-// digest is the SHA-256 of fields, each written as "<byte length>:<bytes>", so no two lists of
-// fields write the same record.
 func digest(fields ...string) string {
 	h := sha256.New()
 	for _, field := range fields {

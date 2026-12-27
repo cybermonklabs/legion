@@ -9,8 +9,10 @@ import {
 } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
+import { holdHandOff } from "../../components/focus-place";
 import { buildAgentLivePath, parseAgentLivePath } from "../refs/page-routes";
 import type { AgentWorkspaceLinkState } from "../refs/WorkspaceLink";
+import { type ComposerNarrowingRoom, measuredComposerRoom } from "./composer-narrowing-room";
 import { useLiveViews } from "./live-views";
 import { focusLostFrom, PANE_ATTRIBUTE, paneElement } from "./workspace-focus";
 import { fitsTwoPanes, PANE_GAP, paneWidths } from "./workspace-width";
@@ -48,7 +50,7 @@ export interface AgentWorkspace {
   close: (sessionId: string) => void;
   focusOnClose: () => void;
   focusOnEntry: () => void;
-  focusOnNarrowing: () => void;
+  focusOnNarrowing: (caused: () => boolean, layoutCaused: () => boolean) => void;
   focusPane: (pane: AgentPane) => void;
   invalid: string | null;
   left: string | null;
@@ -67,7 +69,6 @@ export interface AgentWorkspace {
   shown: boolean;
 }
 
-/** The address decides the visible sessions. Focus and viewport measurements belong to the shell. */
 export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspace {
   const location = useLocation();
   const navigate = useNavigate();
@@ -83,7 +84,6 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
   const requestedRight = restore ? (last?.right ?? null) : (route?.right ?? null);
   const area = useRef<HTMLDivElement>(null);
   const [areaWidth, setAreaWidth] = useState<number | null>(null);
-  // Keep the split mounted until layout can read which pane holds focus at the compact boundary.
   const [measuredCompact, setMeasuredCompact] = useState(compact);
   const [selected, setSelected] = useState<string | null>(null);
   const canSplit = !measuredCompact && areaWidth !== null && fitsTwoPanes(areaWidth);
@@ -94,7 +94,8 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
     paneFocus.current = { paneClose: null, paneEntry: null, paneFollow: null, narrowing: null };
   }
   const pendingPaneFocus = paneFocus.current;
-  // An ordinary link from another page still opens its target when the old split no longer fits.
+  const narrowingHold = useRef(() => {});
+  const narrowingRoom = useRef<ComposerNarrowingRoom | null>(null);
   const left =
     !settling &&
     requestedRight !== null &&
@@ -105,24 +106,42 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
   const active = right !== null && selected === right ? "right" : "left";
   const activeSession = active === "right" ? right : (left ?? invalid);
 
+  useLayoutEffect(
+    () => () => {
+      narrowingRoom.current?.release();
+      narrowingRoom.current = null;
+    },
+    [left, login, shown]
+  );
+
   useLayoutEffect(() => {
     const box = area.current;
     if (!shown || box === null) {
       setAreaWidth(null);
       pendingPaneFocus.narrowing = null;
+      narrowingHold.current();
       return;
     }
+    let measured: number | null = null;
     const measure = () => {
       const width = box.getBoundingClientRect().width;
+      const changed = width !== measured;
+      measured = width;
       const focused = document.activeElement;
+      const narrow = compact || !fitsTwoPanes(width);
+      narrowingRoom.current = measuredComposerRoom(narrowingRoom.current, box, narrow, changed);
       if (
-        (compact || !fitsTwoPanes(width)) &&
+        narrow &&
         paneElement(box, "right") !== null &&
         focused !== null &&
         box.contains(focused) &&
         !paneElement(box, "left")?.contains(focused)
       ) {
         pendingPaneFocus.narrowing = focused;
+      }
+      if (narrow && changed && box.parentElement?.contains(focused)) {
+        narrowingHold.current();
+        narrowingHold.current = holdHandOff();
       }
       setAreaWidth(width);
     };
@@ -170,11 +189,13 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
     },
     [sessionAt]
   );
-  const focusOnNarrowing = () => {
+  const focusOnNarrowing = (caused: () => boolean, layoutCaused: () => boolean) => {
+    if (right === null) narrowingRoom.current?.commit(layoutCaused());
+    narrowingHold.current();
     const focused = pendingPaneFocus.narrowing;
     if (focused === null || right !== null || paneElement(area.current, "left") === null) return;
     pendingPaneFocus.narrowing = null;
-    if (focusLostFrom(focused)) focusPane("left");
+    if (focusLostFrom(focused) && caused()) focusPane("left");
   };
 
   const focusOnClose = () => {
@@ -187,7 +208,6 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
       pendingPaneFocus.paneClose = null;
       return;
     }
-    // A sleeping row's pane appears on the mount update after the route changes.
     const target = left === null ? area.current : paneElement(area.current, "left");
     if (target === null) return;
     pendingPaneFocus.paneClose = null;
@@ -237,7 +257,6 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
       if (pane === "right" && besideUnavailable(sessionId) !== undefined) return;
       setSelected(sessionId);
       if (source === pane) return;
-      // An occupied source pane keeps the target's previous session on a move (a swap).
       const nextOther = sessionAt(source === undefined ? otherPane(pane) : pane);
       const path = buildAgentLivePath(
         pane === "left"
@@ -249,7 +268,6 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
     [besideUnavailable, focusPane, navigate, paneOf, sessionAt]
   );
   const openFromSheet = (sessionId: string) => {
-    // The sheet closes in this update. Its destination can mount in a later commit.
     pendingPaneFocus.paneEntry = sessionId;
     if (paneOf(sessionId) === undefined) openAt(sessionId, active);
   };
@@ -332,7 +350,6 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
     const next = paneWidths(areaWidth, width / available).left / available;
     views.setPaneShare(login, next);
   };
-  // Only the single pane offers this control. Wrap at the end of the open order.
   const nextAgent =
     left === null || right !== null || opened.length < 2
       ? undefined
@@ -362,7 +379,8 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
     reorder: (sessionId, index) => views.reorder(sessionId, index),
     resizePanes,
     right,
-    select: setSelected,
+    select: (sessionId) =>
+      setSelected((current) => (current === null && sessionId === left ? current : sessionId)),
     share,
     shown,
   };

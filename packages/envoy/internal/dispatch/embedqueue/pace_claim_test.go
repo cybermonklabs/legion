@@ -7,7 +7,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -57,7 +57,7 @@ func TestACallThePaceHeldRenewsItsClaimAsItGoesOut(t *testing.T) {
 	t.Parallel()
 	needed := claimWindow - callBound - callSlack
 	end := renewClaimInterval - 100*time.Millisecond
-	steps := embed.NewRateLimitedEmbedder(&fakeEmbedder{})
+	steps := embed.NewRateLimitedEmbedder(&fakeEmbedder{}, clock.Real())
 	for steps.Interval() <= end-needed {
 		steps.BackOff()
 	}

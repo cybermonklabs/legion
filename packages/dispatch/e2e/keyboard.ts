@@ -1,6 +1,3 @@
-/** The pages the global keyboard rows are read against: two questions in the Inbox and a board
- *  of six cards. Shared by `keyboard.e2e.ts` and the rows of that family which run against a
- *  recording (`keyboard.stub.e2e.ts`). */
 import { expect, type Page } from "@playwright/test";
 
 import { createAsk, createIssue, createProject, patchIssue } from "./api";
@@ -19,16 +16,18 @@ export async function seedInbox(): Promise<{ issueKey: string; rows: number }> {
   return { issueKey: issue.key, rows: 2 };
 }
 
-// This spec runs in `chromium` alone, at its 1280 px viewport, so the Inbox always draws its
-// reading column: the questions are short rows, and the selected one's card is in the column
-// beside them (`e2e/inbox-pane.ts`).
 export async function openInbox(page: Page, rows = 2): Promise<void> {
   await page.goto("/");
   await expect(page.locator("[data-inbox-row]")).toHaveCount(rows);
   await page.locator("body").focus();
 }
 
-/** Todo: Alpha, Bravo, Charlie; In progress: Delta; Retro: Echo, Foxtrot - the board seed. */
+export async function pressOnceTheShellListens(page: Page, key: string): Promise<void> {
+  await expect(page.getByTestId("app-shell")).toBeVisible();
+  await page.locator("body").focus();
+  await page.keyboard.press(key);
+}
+
 export async function seedBoard() {
   await createProject({ key: "CORE", name: "Core" });
   const seed = async (title: string, status: "todo" | "in_progress" | "retro") => {

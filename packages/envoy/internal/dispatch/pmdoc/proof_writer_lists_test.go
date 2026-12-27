@@ -1,28 +1,12 @@
 package pmdoc
 
 import (
-	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 )
 
-// The Proof editor writes each list item where the tree has it: Go and the browser editor's engine
-// both read what it writes back as the tree it wrote, each empty item an empty item at its level,
-// each sublist under its item with its start number and each item's words unchanged. The first rows
-// are an emptied sub-item holding a sublist (an item whose first child is an empty paragraph and
-// whose second child is a bullet or ordered list), under an item with words and under an empty
-// item; the next are the bare markers an empty item is written as: at the first level after an item
-// with words, as the last item, and as the first sub-item of an item with words; each in a bullet,
-// an ordered, a task and a quoted list. The last row is an item with words that holds an ordered
-// sublist starting at 2, which interrupts no paragraph either. The tree is written by the live
-// editor (`createProofEditor`, gen.ts's `serialize`), because the live editor's serializer is the
-// one a person's browser runs. Every list is made tight, as the editor's Enter and Tab make it: a
-// tight list writes no blank line between an item's blocks, which is where a written marker can
-// read back as words, a heading underline or a rule. A row of an emptied sub-item holding a sublist
-// also gives the exact Markdown the Proof editor writes for its tree (`written`), the sublist's
-// first line on the sub-item's marker line, and Go's Render must write the same form.
 func TestTheProofWriterKeepsEveryListItemWhereTheTreeHasIt(t *testing.T) {
 	t.Parallel()
 	rows := []struct{ name, markdown, written string }{
@@ -76,7 +60,7 @@ func TestTheProofWriterKeepsEveryListItemWhereTheTreeHasIt(t *testing.T) {
 		}
 		nodes[index], trees[index], docs[index] = doc, itemTreeOf(doc), string(encoded)
 	}
-	writings := proofEditorWritings(t, docs)
+	writings := liveProofWritings(t, docs)
 	readings := engineReadings(t, writings)
 	for index, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -100,8 +84,6 @@ func TestTheProofWriterKeepsEveryListItemWhereTheTreeHasIt(t *testing.T) {
 			if markdown != row.written {
 				t.Errorf("the Proof editor writes %q's tree as %q, want %q", row.markdown, markdown, row.written)
 			}
-			// Go writes a bullet marker as `-` where the Proof editor writes `*`; no other `* `
-			// stands in these rows' Markdown.
 			goWants := strings.ReplaceAll(row.written, "* ", "- ")
 			if rendered, err := Render(nodes[index]); err != nil {
 				t.Errorf("Go does not render %q's tree: %v", row.markdown, err)
@@ -112,24 +94,6 @@ func TestTheProofWriterKeepsEveryListItemWhereTheTreeHasIt(t *testing.T) {
 	}
 }
 
-// proofEditorWritings returns the markdown the live Proof editor writes for each document's JSON:
-// the engine's `serialize` answer.
-func proofEditorWritings(t *testing.T, docs []string) []string {
-	t.Helper()
-	const kind = "serialize"
-	answers := answerEngineQuestions(t, kind, docs...)
-	written := make([]string, len(docs))
-	for index, answer := range answers {
-		if err := json.Unmarshal(answer, &written[index]); err != nil {
-			t.Fatalf("engine %s answer for %.80q is no markdown: %s", kind, docs[index], answer)
-		}
-	}
-	return written
-}
-
-// itemTree is a node as the Proof writer's list test compares it: its type, which is a list's kind,
-// a list item's checked attribute, an ordered list's start number, a text node's text, and its
-// children. Spread, block ids and every other attribute are left out.
 type itemTree struct {
 	kind     string
 	checked  any
@@ -156,9 +120,6 @@ func itemTreeOf(node *Node) itemTree {
 	return tree
 }
 
-// String writes the tree on one line: a text node as its quoted text, any other node as its type,
-// an ordered list's start and a checked attribute that is set in brackets, and its children in
-// parentheses.
 func (tree itemTree) String() string {
 	if tree.kind == "text" {
 		return fmt.Sprintf("%q", tree.text)

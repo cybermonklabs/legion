@@ -15,8 +15,6 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
-// A step is one write of this test: the attribute's new value and the relation's new far end,
-// stated at one moment, by one writer, caused by one event.
 type step struct {
 	value string
 	far   string
@@ -25,7 +23,6 @@ type step struct {
 	event int64
 }
 
-// A tuple as the log holds it, for the check that nothing ever rewrote one.
 type loggedTuple struct {
 	seq                    int64
 	fromKind, fromID, kind string
@@ -37,10 +34,6 @@ type loggedTuple struct {
 	asserted               bool
 }
 
-// What two histories must agree on, tuple by tuple, for the two reads to be one read: every
-// field but the ones that say which fact was asked for (Kind, ToKind, ToID) and where in the log
-// it landed (Seq). A far end is set in both, holding a value in the attribute's history and an
-// address in the relation's.
 type historyShape struct {
 	fromKind, fromID string
 	at               time.Time
@@ -64,28 +57,16 @@ func shapeOf(tuple Tuple) historyShape {
 	}
 }
 
-// An attribute's history and a relation's are one read: History serves both, and a caller cannot
-// tell from the answer which of the two it asked for. The test changes one attribute of one node
-// three times and one relation of that node three times, each pair in one write, then reads both
-// histories and compares them field by field. It also holds the two rules the store rests on: the
-// node row carries the newest value of the attribute, and no statement of the run ever rewrote or
-// removed a tuple.
 func TestAnAttributeHistoryReadsBackAsARelationHistoryDoes(t *testing.T) {
 	ctx := context.Background()
 	pool := storetest.Open(t).Pool
 
-	// The relation is a block's in_document, the one relation of a block's own that graph_edges
-	// renders - as the part_of to its document the view has always answered - so the same
-	// relation is also the edge that shows the view's tuple arm is live. A block's part_of is no
-	// row of that view (20261109215947_graph_edges_tuples.up.sql).
 	const (
 		nodeKind  = "block"
 		nodeID    = "CORE/plan#b1"
 		attribute = "text"
 		relation  = "in_document"
 	)
-	// Postgres keeps a timestamptz to the microsecond, so the times written are the times read
-	// back and an equality is an equality.
 	start := time.Now().UTC().Truncate(time.Microsecond)
 	steps := []step{
 		{value: "the block as it was first written", far: "CORE/plan", at: start,
@@ -95,8 +76,6 @@ func TestAnAttributeHistoryReadsBackAsARelationHistoryDoes(t *testing.T) {
 		{value: "the block as the agent left it", far: "CORE/plan-v3", at: start.Add(2 * time.Minute),
 			who: model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, event: 13},
 	}
-	// The document the block is part of, so the block's document_blocks row has a row to key on.
-	// The log the steps are counted against is read after these rows are written.
 	var document string
 	if _, err := pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice')`); err != nil {
 		t.Fatalf("write project CORE: %v", err)
@@ -111,18 +90,12 @@ func TestAnAttributeHistoryReadsBackAsARelationHistoryDoes(t *testing.T) {
 
 	before := readTupleLog(t, ctx, pool)
 	for number, written := range steps {
-		// The first step makes the block, and writes the document_blocks row that names its node
-		// in the same transaction, as refs.IndexBlocks does; the later steps write no row.
 		projectedIn := ""
 		if number == 0 {
 			projectedIn = document
 		}
 		writeStep(t, ctx, pool, nodeKind, nodeID, attribute, relation, written, projectedIn)
 		after := readTupleLog(t, ctx, pool)
-		// Two tuples per step, appended above every tuple already there, and every earlier row
-		// exactly as it was: an update or a delete moves the count, the highest sequence, or one
-		// of the rows the prefix holds. The first step makes the node, and the write states its
-		// two base attributes with it (Write), so that step appends four rows.
 		stated := 2
 		if number == 0 {
 			stated = 4
@@ -155,8 +128,6 @@ func TestAnAttributeHistoryReadsBackAsARelationHistoryDoes(t *testing.T) {
 	}
 	for number, written := range steps {
 		value, far := attributeHistory[number], relationHistory[number]
-		// The attribute's history: three values, each with its time, its writer and the write
-		// that caused it, in the order they were written.
 		if value.ToKind != KindValue || value.ToID != written.value {
 			t.Errorf("value %d is %s/%q, want %s/%q", number+1, value.ToKind, value.ToID, KindValue, written.value)
 		}
@@ -167,16 +138,12 @@ func TestAnAttributeHistoryReadsBackAsARelationHistoryDoes(t *testing.T) {
 		if far.ToKind != "artifact" || far.ToID != written.far {
 			t.Errorf("far end %d is %s/%q, want artifact/%q", number+1, far.ToKind, far.ToID, written.far)
 		}
-		// The same read over the relation answers the same shape: a difference in any field but
-		// the kind asked for, the far end's address and the log position is a difference between
-		// two reads, and these are one read.
 		if valueShape, farShape := shapeOf(value), shapeOf(far); !reflect.DeepEqual(valueShape, farShape) {
 			t.Errorf("tuple %d reads back differently as an attribute and as a relation:\nattribute %+v\nrelation  %+v",
 				number+1, valueShape, farShape)
 		}
 	}
 
-	// The node row is the projection of its tuples: its attributes column holds the newest value.
 	newest := steps[len(steps)-1].value
 	var projected string
 	if err := pool.QueryRow(ctx,
@@ -187,21 +154,14 @@ func TestAnAttributeHistoryReadsBackAsARelationHistoryDoes(t *testing.T) {
 	if projected != newest {
 		t.Errorf("graph_nodes.attributes holds %q for %s, want the newest value %q", projected, attribute, newest)
 	}
-	node, found, err := ReadNode(ctx, pool, nodeKind, nodeID)
+	node, found, err := ReadNode[testBlockAttributes](ctx, pool, nodeKind, nodeID)
 	if err != nil || !found {
 		t.Fatalf("read the node: found %v, %v", found, err)
 	}
-	if node.Attributes[attribute] != newest {
-		t.Errorf("the node reads back with %s %v, want %q", attribute, node.Attributes[attribute], newest)
+	if got := node.Attributes.(testBlockAttributes).Text; got != newest {
+		t.Errorf("the node reads back with %s %q, want %q", attribute, got, newest)
 	}
 
-	// A value is no node, so it is the far end of no edge: a literal a block holds is never an
-	// address in graph_edges. The view's tuple arm answers a block's in_document while the block's
-	// document_blocks row names its node, which the first step wrote, and the old arm over that
-	// table answers only a row that names none, so the edges counted below are the tuple arm's own.
-	// The arm is live: each far end the relation was stated to is one edge of the view, so the
-	// count of edges at a value below is read off an arm that answers this node's tuples, and a
-	// zero there is the value being kept out rather than the arm answering nothing.
 	for _, written := range steps {
 		var edges int
 		if err := pool.QueryRow(ctx, `
@@ -227,16 +187,18 @@ func TestAnAttributeHistoryReadsBackAsARelationHistoryDoes(t *testing.T) {
 	}
 }
 
-// writeStep states one step's two facts in one transaction, and writes the node row the two
-// project to. projectedIn, where it is not empty, is the document whose document_blocks row
-// naming the node the same transaction writes after the node, as the block index writes one; the
-// row's foreign key names the node, so it follows the node's write.
+type testBlockAttributes struct {
+	Text string `json:"text"`
+}
+
+func (testBlockAttributes) HasSupertag(name string) bool { return name == "block" }
+
 func writeStep(t *testing.T, ctx context.Context, pool *store.Pool, nodeKind, nodeID, attribute, relation string, written step, projectedIn string) {
 	t.Helper()
 	node := Node{
 		Kind: nodeKind, ID: nodeID, Supertag: "block",
 		Visibility: VisibilityProject, State: StateLive,
-		Attributes: map[string]any{attribute: written.value},
+		Attributes: testBlockAttributes{Text: written.value},
 		MadeAt:     written.at, MadeBy: written.who, SourceEvent: written.event,
 	}
 	tuples := []Tuple{
@@ -267,7 +229,6 @@ func writeStep(t *testing.T, ctx context.Context, pool *store.Pool, nodeKind, no
 	}
 }
 
-// readTupleLog answers every tuple row the store holds, oldest first.
 func readTupleLog(t *testing.T, ctx context.Context, pool *store.Pool) []loggedTuple {
 	t.Helper()
 	rows, err := pool.Query(ctx, `

@@ -13,22 +13,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A route's own status write says who asked for it (Requester), and the person who asked through
-// the operator's grant (PersonActor), on the event OwnStatusWrite makes. Both reach the handlers
-// when the fact api's recordOwnStatusWrite builds applies to a recorded issue, where the event the
-// view was prepared in place of is what applies.
 func TestAnOwnWriteSaysWhoAsked(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	counted := testpg.ForProject(pool)
 	ctx := context.Background()
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return record.NewStore().PutIssue(ctx, tx, record.Issue{Key: "ACME-1", Tree: "ACME-1", Project: "ACME", Title: "ACME-1", Phase: phase.Done,
-			Generation: 1, Status: "done", Rank: "A", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
-	}); err != nil {
-		t.Fatalf("record ACME-1: %v", err)
-	}
+	recordtest.Seed(t, pool, record.Issue{Key: "ACME-1", Tree: "ACME-1", Project: "ACME", Title: "ACME-1",
+		Generation: 1, Status: "done", Rank: "A", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}, phase.Done)
 	var seen []DispatchIssue
 	recorder := handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
 		seen = append(seen, fact.(DispatchIssue))
@@ -45,13 +40,14 @@ func TestAnOwnWriteSaysWhoAsked(t *testing.T) {
 	} {
 		written := dispatch.Issue{Key: "ACME-1", Title: "ACME-1", Status: "todo", Rank: "A", HandedOver: true, LastSeq: int64(2 + i), ResolvedRepo: "acme/widgets"}
 		event := OwnStatusWrite(written, tc.requester, tc.person)
-		if event.Requester != tc.requester || event.PersonActor != tc.person || !event.DaemonActor || !event.StatusMove {
-			t.Fatalf("%s's event = %+v, want Requester %q and PersonActor %q on the daemon's own status move", tc.name, event, tc.requester, tc.person)
+		if event.Requester != tc.requester || event.PersonActor != tc.person || !event.DaemonActor || event.StatusMoveSeq != written.LastSeq {
+			t.Fatalf("%s's event = %+v, want Requester %q and PersonActor %q on the daemon's own status move, proved at its sequence %d",
+				tc.name, event, tc.requester, tc.person, written.LastSeq)
 		}
 		view := ObservedIssue(written)
 		view.Delivered = &event
 		seen = nil
-		if _, err := ApplyFact(ctx, pool, "api", "own-write-"+string(rune('a'+i)), view, recorder); err != nil {
+		if _, err := ApplyFact(ctx, counted, "api", "own-write-"+string(rune('a'+i)), view, recorder); err != nil {
 			t.Fatalf("apply %s: %v", tc.name, err)
 		}
 		if len(seen) != 1 || seen[0].Requester != tc.requester || seen[0].PersonActor != tc.person {
@@ -60,10 +56,6 @@ func TestAnOwnWriteSaysWhoAsked(t *testing.T) {
 	}
 }
 
-// A decoded Dispatch issue event names the person who wrote it (PersonActor) only where its actor
-// is a user with an id: a session, Dispatch's own system actor, a user with no id and an event
-// with no actor name none. Each shape is a captured event (testdata/dispatch) with its actor
-// replaced, and each kind of issue event is read: an update, a creation and a close.
 func TestADecodedIssuePreservesItsPersonActor(t *testing.T) {
 	t.Parallel()
 	const captured = `"actor":{"kind":"user","id":"smoke"}`
@@ -101,7 +93,7 @@ func TestADecodedIssuePreservesItsPersonActor(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, body, nil)
+				decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, body, nil)
 				if err != nil {
 					t.Fatalf("decode: %v", err)
 				}

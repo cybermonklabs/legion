@@ -17,20 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// unmarkedAskKinds are the ask tie kinds whose rows the earlier release
-// wrote with no node, in the order the census reads them.
 var unmarkedAskKinds = []string{graphstore.TupleFollowedBy, "ask_parent", "ask_anchor", "ask_answer"}
 
-// The rule that a tie kind holding no row and no node is no refusal is for a
-// store nothing of that kind was written to. An asks table and an ask_followers table whose rows
-// the earlier release wrote, and which no backfill has marked, hold rows all the same: their kinds
-// read no row and no node, since the row side reads marked rows alone, while each counts its own
-// unmarked rows. Over the agreeing store and one such ask - an ask block anchored to the document
-// and answered by bob - and one follower row of it, every ask kind counts its unmarked row, none
-// prints that nothing of it is written yet, each prints that it checked no row, and the census
-// refuses with those four kinds as the kinds that checked no row. (The project census refuses the
-// unmarked asks row as well, as a row with no node; that refusal is the project census's own and
-// not this rule's, so the test reads the kinds the census names unpopulated.)
 func TestTheCensusRefusesAskRowsNoBackfillMarked(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -74,8 +62,6 @@ func TestTheCensusRefusesAskRowsNoBackfillMarked(t *testing.T) {
 	}
 }
 
-// statedMovedTo appends one moved_to tuple from the block address from to the block address to,
-// as the restore and the conversion state one.
 func statedMovedTo(t *testing.T, database *store.Store, from, to string) {
 	t.Helper()
 	ctx := context.Background()
@@ -95,7 +81,6 @@ func statedMovedTo(t *testing.T, database *store.Store, from, to string) {
 	}
 }
 
-// storeOnlyKind is the report's store-only line for one kind.
 func storeOnlyKind(t *testing.T, report *StoreReport, name string) StoreOnlyReport {
 	t.Helper()
 	for _, kind := range report.StoreOnly {
@@ -107,13 +92,6 @@ func storeOnlyKind(t *testing.T, report *StoreReport, name string) StoreOnlyRepo
 	return StoreOnlyReport{}
 }
 
-// The census leaves out documents that still owe their block index: a
-// moved_to whose far end is a block of such a document, which holds no row yet for a block its
-// latest version holds, is counted apart and is no unresolved far end. The agreeing store's
-// document owes its index, since its version was written with no block index, and a moved_to into
-// a block of it no row holds reads left_out=1, unresolved=0, and passes. Once the document's block
-// index stands at that version, the same far end is a block no row holds of a document that owes
-// nothing, which reads unresolved=1, and the census refuses.
 func TestTheCensusLeavesOutAMovedToIntoADocumentThatOwesItsBlockIndex(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -149,12 +127,8 @@ func TestTheCensusLeavesOutAMovedToIntoADocumentThatOwesItsBlockIndex(t *testing
 	}
 }
 
-// censusLens is the lens writeCensusLens writes.
 const censusLens = "00000000-0000-4000-8000-0000000004a1"
 
-// writeCensusLens writes the lens censusLens at state under CORE-1 through the store's writer,
-// with the tuples beside it: its first write states its part_of, and a write of a lens the store
-// holds moves its state alone, as the state route's write does.
 func writeCensusLens(t *testing.T, database *store.Store, state string, tuples ...graphstore.Tuple) {
 	t.Helper()
 	ctx := context.Background()
@@ -164,7 +138,7 @@ func writeCensusLens(t *testing.T, database *store.Store, state string, tuples .
 	}
 	defer tx.Rollback(ctx)
 	at := time.Now().UTC()
-	node, held, err := graphstore.ReadNode(ctx, tx, graphstore.KindLens, censusLens)
+	node, held, err := graphstore.ReadNode[graphstore.LensAttributes](ctx, tx, graphstore.KindLens, censusLens)
 	if err != nil {
 		t.Fatalf("read the lens %s: %v", censusLens, err)
 	}
@@ -187,12 +161,6 @@ func writeCensusLens(t *testing.T, database *store.Store, state string, tuples .
 	}
 }
 
-// The pre-mortem conversion moves the address of the document it retires to the lens it wrote in
-// its place (api.ConvertPremortem): one moved_to from the document's address, kind artifact at its
-// ref_key, to that lens. The census reads that far end resolved while the lens stands, as
-// graphstore.MovedTo reads it, so the agreeing store with a converted document reads moved_to
-// tuples=1 unresolved=0, no difference, and passes. Once the lens is gone the same tuple's far end
-// resolves to nothing that stands, and the census refuses.
 func TestTheCensusResolvesADocumentsMoveToItsLens(t *testing.T) {
 	database := storetest.Open(t)
 	seeded := seedAgreeingStore(t, database)
@@ -220,14 +188,6 @@ func TestTheCensusResolvesADocumentsMoveToItsLens(t *testing.T) {
 	}
 }
 
-// A moved_to into an ask resolves only to an ask node that is not gone, as a copied_from does: the
-// heading of a section that cites an answered ask a person removed from its spec takes one moved_to to that
-// ask's node (R9), and a citation of the heading resolves through it. Over the agreeing store and
-// one ask the backfill marked, a moved_to from a heading address into that ask's live node reads
-// tuples=1 unresolved=0 left_out=0, and the census passes. Once the ask's node is stated gone
-// through the store's writer, its asks row still standing, the same far end does not resolve, and
-// the census refuses. A census that resolved such a far end by the asks row alone would read it
-// resolved both times.
 func TestTheCensusResolvesAMovedToIntoAnAskOnlyToAnAskNodeNotGone(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -281,10 +241,6 @@ func TestTheCensusResolvesAMovedToIntoAnAskOnlyToAnAskNodeNotGone(t *testing.T) 
 	}
 }
 
-// planWithoutSeqScans is the plan Postgres builds for statement with sequential scans off, in a
-// transaction of its own, as api's helper of the same name builds one: a fixture's handful of rows
-// is read fastest whole however the statement is written, so only with that setting does the plan
-// say which index each read can take, and a read no index serves shows as a scan with none.
 func planWithoutSeqScans(t *testing.T, database *store.Store, statement string, arguments ...any) json.RawMessage {
 	t.Helper()
 	ctx := context.Background()
@@ -303,9 +259,6 @@ func planWithoutSeqScans(t *testing.T, database *store.Store, statement string, 
 	return explaintest.OnePlan(t, raw)
 }
 
-// requireKeyedTupleReads fails unless plan reads graph_tuples through no sequential scan and only
-// through index scans whose condition keys the first column of the index they read, and through
-// one of indexes alone where any are named, and answers how many such scans it holds.
 func requireKeyedTupleReads(t *testing.T, keys *explaintest.IndexKeys, what string, plan json.RawMessage, indexes ...string) int {
 	t.Helper()
 	if explaintest.SeqScansRelation(t, plan, "graph_tuples") {
@@ -329,21 +282,6 @@ func requireKeyedTupleReads(t *testing.T, keys *explaintest.IndexKeys, what stri
 	return keyed
 }
 
-// The census reads the store's log, its largest table, once per run for who wrote or answered a
-// decision, a reading or an ask (readStoredAuthors), and never whole. That one read's plan reads
-// graph_tuples through keyed index scans alone, its history probes stating graph_tuples_as_of_in's
-// predicate (to_kind <> 'value') beside their joins so that index is one they can take. The person
-// and the session row sides read what it read bound as arrays (censusAuthors), so neither reads
-// the history again: the person side's one read of graph_tuples is the proved owners' alias_of,
-// through graph_tuples_current, and the session side reads it not at all. The store-only kinds
-// and the dangling-citation counter's moved_to sources read their tuples out of the nodes the log
-// holds (currentOutOfNodes, statedOutOfNodes) through graph_tuples_current alone, an index of the
-// store's set, in three keyed scans: the walk's first node of each kind, the walk's next node past
-// each one, and the probe of each node's tuples of those kinds. graph_edges' answer of each tie the
-// census holds it to (graphEdgesOut) is read node by node, so the view's tuple arm reads
-// graph_tuples through one scan keyed by the node's kind and its id: a plan that keys the kind
-// alone reads every tuple of that kind, and reads them again for each node. The census holds the
-// view's answer of each tie it answers, each by name.
 func TestTheCensusReadsTheStoresLogThroughItsIndexes(t *testing.T) {
 	database := storetest.Open(t)
 	keys := explaintest.NewIndexKeys(database.Pool)
@@ -404,9 +342,6 @@ func TestTheCensusReadsTheStoresLogThroughItsIndexes(t *testing.T) {
 	}
 }
 
-// typedBlock writes a block node of document at address, of supertag and in state, as the typed
-// node pass writes a decision's or a reading's (refs.PlanDecisionNodes), with the in_document and
-// the part_of to its document a block the document holds directly states, and with nothing else.
 func typedBlock(t *testing.T, database *store.Store, document preStoreDocument, address, supertag, state string) {
 	t.Helper()
 	now := time.Now().UTC()
@@ -424,17 +359,6 @@ func typedBlock(t *testing.T, database *store.Store, document preStoreDocument, 
 	writeTestTuples(t, database, []graphstore.Node{node}, tuples)
 }
 
-// Above the deferral bound no block index runs in the write, and the typed-node pass states each
-// decision and reading the version no longer holds gone in that write's own transaction, while the
-// document_blocks rows of their blocks and the block_refs rows they hold stay until the
-// block-index reconciliation deletes them (api's
-// TestADecisionADeferredVersionRemovesIsGoneBeforeTheBlockIndexRuns builds that state through the
-// server). Over the agreeing store, whose document owes its block index, a decision and the
-// reading inside it are stated gone with every row of theirs standing - both blocks' rows, the
-// reading's parent, the decision's decided_by and its mention of the issue - and the census reads
-// zero differences: those rows are owed their deletion. Once the document's block index stands at
-// its version, the same rows name gone nodes of a document that owes nothing, and the census
-// refuses, naming each under the gone cause in its kind.
 func TestTheCensusOwesTheRowsOfADecisionADeferredVersionRemoved(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -485,18 +409,6 @@ func TestTheCensusOwesTheRowsOfADecisionADeferredVersionRemoved(t *testing.T) {
 	}
 }
 
-// A reading in a copy of an ask, on another document of the ask's owner, hangs on the ask's node,
-// while its row names the copy's block as its parent. The census reads that part_of as the copy's
-// block only where the copy's node states a current copied_from to the ask the part_of names
-// (askBlockID), since that row is what the census checks the part_of against. Over the agreeing
-// store, whose document holds the copy a1 of ask a1 and the reading g1 in it, and a document of
-// CORE-1 holding the blocks of the marked asks a1 and a2:
-//   - g1's part_of to a1, which a1's copy names, reads no difference;
-//   - its part_of to a2 reads one in reading_parent and in the block kind, and the census refuses;
-//   - its part_of to a1 once the copy's copied_from is retracted reads one too, until the document
-//     owes a settlement (doc_settlements_pending), the write that claims a copy;
-//   - throughout, a reading g2 in a copy whose address is past the store's bound, which is no node
-//     to state a copied_from, in a third document, reads no difference.
 func TestTheCensusReadsAReadingInACopyAsTheCopysChildOnlyWhereTheCopyNamesItsAsk(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -520,7 +432,6 @@ func TestTheCensusReadsAReadingInACopyAsTheCopysChildOnlyWhereTheCopyNamesItsAsk
 		return made
 	}
 	source := document("asks")
-	// The long document's ref_key leaves room for g2's address and none for longID's.
 	long := document(strings.Repeat("l", graphstore.MaxAddressBytes-100-len("CORE-1/")))
 	longID := "a" + strings.Repeat("x", 199)
 	asked := map[string]string{}
@@ -582,8 +493,6 @@ func TestTheCensusReadsAReadingInACopyAsTheCopysChildOnlyWhereTheCopyNamesItsAsk
 		t.Fatalf("reading_parent read %d rows and %d tuples, want g1's and g2's, so its zero differences would prove nothing", parents.Rows, parents.Nodes)
 	}
 
-	// requireDiffers fails unless the census reads g1's row and g1's part_of to ask as differences
-	// of reading_parent and g1's row as one of the block kind, and refuses.
 	requireDiffers := func(what, ask string) {
 		t.Helper()
 		report := storeCensusOf(t, database)
@@ -623,12 +532,6 @@ func TestTheCensusReadsAReadingInACopyAsTheCopysChildOnlyWhereTheCopyNamesItsAsk
 	requireTheCensusAgrees(t, "the census of a copy whose document owes the settlement that claims it", storeCensusOf(t, database))
 }
 
-// A decision's tie whose far end is past the store's bound is no relation of the store: its
-// writer leaves its block_refs row unmarked and states no tuple of it (refs' queueBlockRefs), and
-// graph_edges' block_refs arm answers that row alone. Over the agreeing store and a live decision
-// holding a shaped row to an address past the bound, the census counts that row past the bound
-// in the shaped kind and in graph_edges' shaped, and reads no difference in either: a census that
-// held the view's answer to the tuples would read the edge as a row no tuple states.
 func TestTheCensusCountsATieEdgePastTheBoundApart(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()

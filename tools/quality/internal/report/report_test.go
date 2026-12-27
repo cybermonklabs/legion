@@ -7,9 +7,11 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
@@ -17,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
-// findings makes n findings of one tool and rule, on lines from 101 up, so no line number reads
-// as a small count.
 func findings(tool, rule string, n int) []diag.Finding {
 	var out []diag.Finding
 	for i := 1; i <= n; i++ {
@@ -38,8 +38,6 @@ func ranRow(tool string, newN, fixedN, unchangedN int) run.Row {
 	}
 }
 
-// TestUnreadClassifiesEachSideInOneBatch: a change against the empty tree adds every tracked
-// path, so classing them one git process each took minutes; each side is one batch.
 func TestUnreadClassifiesEachSideInOneBatch(t *testing.T) {
 	var batches []string
 	env := run.Env{
@@ -68,7 +66,6 @@ func TestUnreadClassifiesEachSideInOneBatch(t *testing.T) {
 func TestSummaryHoldsNoTotalAcrossTools(t *testing.T) {
 	r := Report{Census: cleanCensus(), Rows: []run.Row{ranRow(census.ShellCheck, 2, 3, 10), ranRow(census.Ryl, 4, 20, 40)}}
 	summary := Markdown(r, SummaryLimit)
-	// The sums of the two rows' counts (6 new, 23 fixed, 50 unchanged) appear nowhere.
 	if sums := regexp.MustCompile(`\b(6|23|50)\b`).FindAllString(summary, -1); len(sums) > 0 {
 		t.Fatalf("the summary holds %q, a sum of two tools' counts:\n%s", sums, summary)
 	}
@@ -80,7 +77,6 @@ func TestSummaryHoldsNoTotalAcrossTools(t *testing.T) {
 			t.Errorf("a line holds a total or a score: %q", line)
 		}
 	}
-	// Each tool's own counts are in its row.
 	if !strings.Contains(summary, "| shellcheck | 1.0.0 | ran | 1 → 1 | 2 | 3 | 10 | 0 |") {
 		t.Errorf("the summary has no row with shellcheck's own counts:\n%s", summary)
 	}
@@ -107,7 +103,6 @@ func TestSummaryTruncatesAtTheLimitAndSaysHowMany(t *testing.T) {
 	if shown == 0 || shown+more != 1000 {
 		t.Fatalf("%d findings shown and %d said left out, want a sum of 1000", shown, more)
 	}
-	// It stops at a whole line of the full text, and closes the open <details> before the notice.
 	kept := cut[:strings.LastIndex(cut, "</details>")]
 	if !strings.HasPrefix(full, kept) || !strings.HasSuffix(kept, "\n") {
 		t.Fatalf("the truncated text is not a whole-line prefix of the full text:\n%s", kept[len(kept)-200:])
@@ -117,6 +112,45 @@ func TestSummaryTruncatesAtTheLimitAndSaysHowMany(t *testing.T) {
 	}
 	if Markdown(r, len(full)) != full {
 		t.Fatal("a limit the full text fits in changed the text")
+	}
+}
+
+func TestCheckSummaryCountsTheFailedRowItLeavesOut(t *testing.T) {
+	reason := strings.Repeat("解析できない。", CheckSummaryLimit/7)
+	r := Report{Census: cleanCensus(), Rows: []run.Row{
+		ranRow(census.ShellCheck, 0, 0, 0),
+		{Tool: census.Sqruff, Version: "0.44.0", Status: run.StatusFailed, Reason: reason},
+		ranRow(census.Ryl, 0, 0, 0),
+	}}
+	step, check := Summaries(r)
+	if !strings.Contains(lineHolding(step, "| sqruff |"), reason) {
+		t.Fatal("the job summary does not hold the FAILED row's whole reason")
+	}
+	if len(check) > CheckSummaryLimit || !utf8.ValidString(check) {
+		t.Fatalf("the check summary is %d bytes, valid UTF-8 %v; want valid text within %d bytes", len(check), utf8.ValidString(check), CheckSummaryLimit)
+	}
+	if lineHolding(check, "| sqruff |") != "" {
+		t.Fatal("the check summary holds the FAILED row, which is longer than its budget")
+	}
+	shown := 0
+	for _, row := range r.Rows {
+		if lineHolding(check, "| "+row.Tool+" |") != "" {
+			shown++
+		}
+	}
+	rowsLeftOut := regexp.MustCompile(`(\d+) more rows of the tool table`)
+	lines := strings.Split(strings.TrimSuffix(check, "\n"), "\n")
+	at := slices.IndexFunc(lines, rowsLeftOut.MatchString)
+	if at < 1 || lines[at-1] != "" {
+		t.Fatalf("the check summary has no count of the rows it left out after a blank line:\n%s", check)
+	}
+	left, err := strconv.Atoi(rowsLeftOut.FindStringSubmatch(lines[at])[1])
+	if err != nil || shown+left != len(r.Rows) {
+		t.Fatalf("the check summary shows %d rows and counts %d left out (%v), want a sum of %d", shown, left, err, len(r.Rows))
+	}
+	var more int
+	if _, err := fmt.Sscanf(lines[len(lines)-1], "%d more findings are in the artifact quality-report.", &more); err != nil || more != 0 {
+		t.Fatalf("the last line is %q (%v), want the count of findings left out, none", lines[len(lines)-1], err)
 	}
 }
 
@@ -184,9 +218,6 @@ func TestSummaryNamesTheUnreadClasses(t *testing.T) {
 	}
 }
 
-// TestSummarySaysWhatACensusEditDoes: each side's classes come from its own commit, so a census
-// edit's effect is in the counts, unlike a tool configuration file's, which both sides read from
-// the base.
 func TestSummarySaysWhatACensusEditDoes(t *testing.T) {
 	summary := Markdown(Report{Census: cleanCensus(), CensusChanged: true, ChangedConfigs: []string{".ryl.toml"}}, SummaryLimit)
 	census := lineHolding(summary, "`.gitattributes`")
@@ -201,8 +232,6 @@ func TestSummarySaysWhatACensusEditDoes(t *testing.T) {
 	}
 }
 
-// TestPartialRowKeepsItsCountsAndNamesTheUnreadFiles: a PARTIAL row shows what it read, names
-// each file it did not, and makes the check neutral, never success and never failure.
 func TestPartialRowKeepsItsCountsAndNamesTheUnreadFiles(t *testing.T) {
 	row := ranRow(census.Tsc, 1, 0, 0)
 	row.Status = run.StatusPartial
@@ -225,9 +254,6 @@ func TestPartialRowKeepsItsCountsAndNamesTheUnreadFiles(t *testing.T) {
 	}
 }
 
-// TestConclusionIsFailureForAFailedRowAndTheCensus: a tool that could not read its input, a path
-// with no class and a class value the table does not hold each fail the check; a new finding never
-// does.
 func TestConclusionIsFailureForAFailedRowAndTheCensus(t *testing.T) {
 	clean := Report{Census: cleanCensus(), Rows: []run.Row{ranRow(census.Ryl, 3, 0, 0)}}
 	if got := Conclusion(clean); got != ConclusionSuccess {
@@ -249,8 +275,8 @@ func TestConclusionIsFailureForAFailedRowAndTheCensus(t *testing.T) {
 }
 
 func TestSummaryPrintsTheReportsNotes(t *testing.T) {
-	r := Report{Census: cleanCensus(), Notes: []string{"queue wait unknown: GET x: 500 Internal Server Error"}}
-	if lineHolding(Markdown(r, SummaryLimit), "queue wait unknown: GET x: 500 Internal Server Error") == "" {
+	r := Report{Census: cleanCensus(), Notes: []string{"job record unknown: GET x: 500 Internal Server Error"}}
+	if lineHolding(Markdown(r, SummaryLimit), "job record unknown: GET x: 500 Internal Server Error") == "" {
 		t.Fatal("the summary does not print the report's note")
 	}
 }
@@ -315,9 +341,9 @@ func TestFailedReadsTheRowsAndTheCensus(t *testing.T) {
 			t.Errorf("Failed is false for %s", name)
 		}
 	}
-	skipped := Report{Census: cleanCensus(), Rows: []run.Row{{Tool: census.Golangci, Status: run.StatusSkipped, Reason: "lint waited 7m12s for a runner, above the 5m limit"}, {Tool: census.Tsc, Status: run.StatusNotApplicable}}}
-	if Failed(skipped) {
-		t.Error("Failed is true for a skipped row and a not applicable row")
+	notApplicable := Report{Census: cleanCensus(), Rows: []run.Row{{Tool: census.Tsc, Status: run.StatusNotApplicable}}}
+	if Failed(notApplicable) {
+		t.Error("Failed is true for a not applicable row")
 	}
 }
 
@@ -353,7 +379,6 @@ func TestJSONRoundTrips(t *testing.T) {
 }
 
 func TestJSONReadsAVersionOneDocument(t *testing.T) {
-	// A report.json as `quality report` writes it: `quality runs` reads thirty days of these.
 	got, err := ParseJSON([]byte(`{
   "Schema": "legion-quality-report/v1",
   "Base": "b", "Head": "h", "PullRequest": 12,

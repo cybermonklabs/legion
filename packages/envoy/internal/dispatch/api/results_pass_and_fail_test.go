@@ -1,8 +1,3 @@
-// results_pass_and_fail_test.go holds GET /api/v1/issues/{key}/results to R4 for a
-// `before_merge` check: a pass and a fail that count at one commit make the state at that commit
-// not known, in either order and from any role. A later pass there does not end that state, and a
-// retraction of the wrong result does. The test reads the route's answer as JSON into the types of
-// this file, so it builds at a commit before the rule and fails there on its own assertion.
 package api
 
 import (
@@ -12,11 +7,8 @@ import (
 	"testing"
 )
 
-// passAndFailHead is the head of the one open pull request of the tests' issue.
 const passAndFailHead = "f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6"
 
-// passAndFailCheck is one check of the results read and its pass_stands, with only the members
-// this test reads.
 type passAndFailCheck struct {
 	BlockID    string `json:"block_id"`
 	PassStands struct {
@@ -33,8 +25,6 @@ type passAndFailCheck struct {
 	} `json:"pass_stands"`
 }
 
-// passAndFailRig is a Dispatch whose issue has pull request #70 open at passAndFailHead, and the
-// check k1, a `before_merge` check that no CI job proves.
 type passAndFailRig struct {
 	headRuleRig
 }
@@ -46,7 +36,6 @@ func newPassAndFailRig(t *testing.T) passAndFailRig {
 	return passAndFailRig{rig}
 }
 
-// record records role's verdict of k1 at the head, and answers the stored result's id.
 func (r passAndFailRig) record(t *testing.T, role, verdict string) string {
 	t.Helper()
 	fields := map[string]any{"role": role}
@@ -68,7 +57,6 @@ func (r passAndFailRig) record(t *testing.T, role, verdict string) string {
 	return recorded.Result.ID
 }
 
-// retract retracts result as its recorder, failing the test unless the route takes it.
 func (r passAndFailRig) retract(t *testing.T, result string) {
 	t.Helper()
 	response := dispatchRequest(t, r.handler, http.MethodPost, "/api/v1/results/"+result+"/retract",
@@ -78,7 +66,6 @@ func (r passAndFailRig) retract(t *testing.T, result string) {
 	}
 }
 
-// read is k1 as the results read answers it, at commit at where at is not empty.
 func (r passAndFailRig) read(t *testing.T, at string) passAndFailCheck {
 	t.Helper()
 	target := "/api/v1/issues/" + r.issue + "/results"
@@ -104,8 +91,6 @@ func (r passAndFailRig) read(t *testing.T, at string) passAndFailCheck {
 	return passAndFailCheck{}
 }
 
-// head fails the test unless the head's subject reads answer for reason, with results where
-// results is not nil, and unless the check's answer is answer too.
 func (r passAndFailRig) head(t *testing.T, what, answer, reason string, results []string) {
 	t.Helper()
 	check := r.read(t, "")
@@ -122,13 +107,8 @@ func (r passAndFailRig) head(t *testing.T, what, answer, reason string, results 
 	}
 }
 
-// TestAPassAndAFailAtOneHeadReadNotKnown: R4. A pass and a fail of k1 at one head make that head
-// not known, in either order and from any role; a later pass does not end it, and a read at the
-// commit gives the same. A retraction of the fail leaves the pass, and of the pass the fail.
 func TestAPassAndAFailAtOneHeadReadNotKnown(t *testing.T) {
 	t.Parallel()
-	// The case production printed as a pass from tester and implementer: the tester's pass at one
-	// commit, then its fail at the same commit under the same words.
 	t.Run("a pass then a fail", func(t *testing.T) {
 		t.Parallel()
 		rig := newPassAndFailRig(t)
@@ -184,10 +164,6 @@ func TestAPassAndAFailAtOneHeadReadNotKnown(t *testing.T) {
 	})
 }
 
-// TestAHeadNamesTheNewestResultsThatDecideIt: R10 and R9. A head that a pass and a fail make not
-// known names the newest pass and the newest fail there, and a head that reads no for a fail names
-// the newest fail there. Each case holds two results of each kind the head picks from, so a head
-// that named an older one would name another result than the one each case wants.
 func TestAHeadNamesTheNewestResultsThatDecideIt(t *testing.T) {
 	t.Parallel()
 	t.Run("the newest pass and the newest fail", func(t *testing.T) {

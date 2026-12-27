@@ -1,25 +1,17 @@
 package delivery
 
-import "sync"
+import (
+	"sync"
 
-// keyedRunner runs handle on items one key at a time and on different keys at once: items of one
-// key run in the order run was given them, each after the one before it has returned, and an item
-// of another key does not wait for them. A key has a goroutine only while it has an item in its
-// handler; the goroutine takes the items that queued behind it and exits once its queue is empty,
-// so an idle key costs nothing.
-//
-// The intake runs a message per key this way (Intake.subscribe): two messages about one pull
-// request or one run each fetch that thing's current state from GitHub and write it, and run at
-// once an older fetch could be written after a newer one.
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+)
+
 type keyedRunner[T any] struct {
 	handle func(T)
 
-	mu sync.Mutex
-	// queued holds a key for each key with a goroutine, mapped to the items waiting behind the one
-	// in its handler, oldest first.
-	queued  map[string][]T
-	stopped bool
-	running sync.WaitGroup
+	mu     sync.Mutex
+	queued map[string][]T
+	drains duty.Work
 }
 
 func newKeyedRunner[T any](handle func(T)) *keyedRunner[T] {
@@ -29,7 +21,7 @@ func newKeyedRunner[T any](handle func(T)) *keyedRunner[T] {
 func (r *keyedRunner[T]) run(key string, item T) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.stopped {
+	if r.drains.Stopped() {
 		return false
 	}
 	if waiting, active := r.queued[key]; active {
@@ -37,13 +29,11 @@ func (r *keyedRunner[T]) run(key string, item T) bool {
 		return true
 	}
 	r.queued[key] = nil
-	r.running.Add(1)
-	go r.drain(key, item)
+	r.drains.Go(func() { r.drain(key, item) })
 	return true
 }
 
 func (r *keyedRunner[T]) drain(key string, item T) {
-	defer r.running.Done()
 	for {
 		r.handle(item)
 		r.mu.Lock()
@@ -64,7 +54,7 @@ func (r *keyedRunner[T]) drain(key string, item T) {
 func (r *keyedRunner[T]) stop() []T {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.stopped = true
+	r.drains.Stop()
 	var waiting []T
 	for key, items := range r.queued {
 		waiting = append(waiting, items...)
@@ -74,5 +64,5 @@ func (r *keyedRunner[T]) stop() []T {
 }
 
 func (r *keyedRunner[T]) wait() {
-	r.running.Wait()
+	r.drains.Wait()
 }

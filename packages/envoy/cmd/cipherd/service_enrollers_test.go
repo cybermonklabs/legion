@@ -9,18 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// TestADaemonLoginEnrolsAWorkerPodThatAsksAsItsService drives the REAL compiled broker on a real
-// Postgres, over HTTP alone, on the settings Legion's worker split leaves: the daemon logs in as
-// legion-daemon with its own token (BROKER_SERVICE_LOGINS), BROKER_SERVICES binds the workers'
-// account to legion-worker and the cache's account to legion-cache and no account to
-// legion-daemon, and BROKER_SERVICE_ENROLLERS=legion-daemon=legion-worker. The daemon's login
-// enrols a worker pod, and that pod's request for an agent-tier secret legion-worker owns is
-// granted at once, so the pod asks as legion-worker. The same login is refused
-// 403 POD_NOT_LAUNCHED for a pod of legion-cache, which the setting does not list for
-// legion-daemon. It proves the setting through the compiled broker's own reading of its
-// environment and its wiring of both the enrolment (enroll.Service.ServiceEnrollers) and the
-// request decision (requests.Machine.ServiceEnrollers): with the first unwired the worker pod's
-// enrolment is refused, and with the second unwired its request is denied.
 func TestADaemonLoginEnrolsAWorkerPodThatAsksAsItsService(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -54,7 +42,7 @@ func TestADaemonLoginEnrolsAWorkerPodThatAsksAsItsService(t *testing.T) {
 	}})
 	addr := process.Addr
 	requireHealthy(t, addr)
-	broker := podclient.Pods{T: t, Base: "http://" + addr, Token: podclient.IssuerTokens(t, issuer, podKey, podAudience)}
+	broker := testPods(t, "http://"+addr, podclient.IssuerTokens(t, issuer, podKey, podAudience))
 
 	daemon := broker.LogIn(daemonService, daemonLogin)
 

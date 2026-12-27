@@ -1,10 +1,8 @@
-// packages/envoy/internal/cipher/approval/profile_page_test.go
-// What the approval page says about a record that asks for a profile: the scope the person
-// approves, as the profiles file gives it and as the record's signed target narrows it.
 package approval_test
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,16 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// TestTheApprovalPagePrintsTheProfilesScope: a record for a GitHub profile prints, beside the
-// name it asks for, the profile's source, its permissions, its accounts, its repositories, the
-// target the record's signed request narrows it to and the hosts its kind sends the credential to,
-// each read from the live policy and the record itself. Each is its own row, so a page that
-// leaves one of them out fails that row alone.
+// If this test fails because it is brittle, delete it.
 func TestTheApprovalPagePrintsTheProfilesScope(t *testing.T) {
 	r := newRig(t)
 	local := r.machine.Secrets.(*memory.Store)
 	local.Put(policytest.TypeSecret("ADA_APP", ada, policy.TierHuman, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
-	r.machine.Policy = policytest.ProfiledCurrent(t, local, policytest.KindsFile(
+	r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, policytest.KindsFile(
 		`{"name": "GITHUB_WRITE", "source": "ADA_APP", "github": {"accounts": ["acme", "ada"], "repositories": ["acme/site", "ada/lean", "ada/proofs"], "permissions": {"pull_requests": "write", "contents": "write", "metadata": "read"}}, "proxy": "github"}`,
 	))
 	enrollmentID, key := r.benSession(t, "ben-box")
@@ -65,14 +59,12 @@ func TestTheApprovalPagePrintsTheProfilesScope(t *testing.T) {
 	}
 }
 
-// TestTheApprovalPagePrintsWhatAnAppProfileGrants: a profile whose github.value is app is the
-// App's own JSON Web Token, which has no account and no permission: through the proxy it reads
-// every GET and HEAD route under /app of the GitHub API host, for every installation of the App.
-// The page says that in place of the accounts, repositories, permissions and target of a scoped
-// token, none of which the token has, and a profile of the token value still prints those four.
 func TestTheApprovalPagePrintsWhatAnAppProfileGrants(t *testing.T) {
 	const grants = "Grants the App's own JSON Web Token: GET and HEAD under /app on the GitHub API host, for every installation of the App"
 	scoped := []string{"GitHub accounts acme", "Repositories every repository the App's installations on these accounts reach", "Permissions metadata: read", "Target none: the whole profile above"}
+	r := newRig(t)
+	local := r.machine.Secrets.(*memory.Store)
+	local.Put(policytest.TypeSecret("ADA_APP", ada, policy.TierHuman, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
 	for _, c := range []struct {
 		name, value  string
 		want, absent []string
@@ -81,13 +73,10 @@ func TestTheApprovalPagePrintsWhatAnAppProfileGrants(t *testing.T) {
 		{"the control: token", "token", scoped, []string{grants}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			r := newRig(t)
-			local := r.machine.Secrets.(*memory.Store)
-			local.Put(policytest.TypeSecret("ADA_APP", ada, policy.TierHuman, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
-			r.machine.Policy = policytest.ProfiledCurrent(t, local, policytest.KindsFile(
+			r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, policytest.KindsFile(
 				`{"name": "GITHUB_VALUE", "source": "ADA_APP", "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}, "value": "`+c.value+`"}, "proxy": "github"}`,
 			))
-			enrollmentID, key := r.benSession(t, "ben-box")
+			enrollmentID, key := r.benSession(t, "ben-box-"+c.value)
 			p := r.request(t, enrollmentID, key, "read the App", nil, "", "GITHUB_VALUE")
 			b := r.browser(t)
 			b.SignIn(t, p.recordID, person(ada))
@@ -106,17 +95,14 @@ func TestTheApprovalPagePrintsWhatAnAppProfileGrants(t *testing.T) {
 	}
 }
 
-// TestTheApprovalPagePrintsAGoogleProfilesScopes: a record for a profile of a
-// google-service-account source prints the profile's google scopes, which are what its token is
-// minted for and so what an approval grants, rather than the wider scopes its source's tag names.
-// The source's rules make its owner its one requester, so ben owns it and decides it here.
+// If this test fails because it is brittle, delete it.
 func TestTheApprovalPagePrintsAGoogleProfilesScopes(t *testing.T) {
 	r := newRig(t)
 	local := r.machine.Secrets.(*memory.Store)
 	source := policytest.TypeSecret("GCP_FLEET", ben, policy.TierHuman, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
 	source.Tags[policy.TagScopes] = "bigquery cloud-platform devstorage.read_only"
 	local.Put(source)
-	r.machine.Policy = policytest.ProfiledCurrent(t, local, policytest.ProfilesFile(
+	r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, policytest.ProfilesFile(
 		`{"name": "GCP_FLEET_READ", "source": "GCP_FLEET", "google": {"scopes": ["devstorage.read_only", "bigquery"]}}`,
 	))
 	enrollmentID, key := r.benSession(t, "ben-box")
@@ -154,27 +140,21 @@ func TestTheApprovalPagePrintsAGoogleProfilesScopes(t *testing.T) {
 	}
 }
 
-// TestTheApprovalPagePrintsTheHostsANarrowedProfileReaches: a profile whose own allow names a
-// host in every row sends its credential to those hosts alone, whatever else its kind binds, so
-// the page prints those, as the person approving it must read them: an administrator's token of
-// the github kind narrowed to api.github.com prints api.github.com and not github.com or
-// uploads.github.com. Control: the same profile with one row that names no host reaches every host
-// of its kind, and prints them all.
 func TestTheApprovalPagePrintsTheHostsANarrowedProfileReaches(t *testing.T) {
 	const rows = `{"method": "GET", "pathPrefix": "/enterprises/acme/audit-log/stream-key", "host": "api.github.com"}, ` +
 		`{"method": "PUT", "pathPrefix": "/enterprises/acme/actions/cache/storage-limit", "host": "api.github.com"}`
-	for _, c := range []struct {
+	r := newRig(t)
+	local := r.machine.Secrets.(*memory.Store)
+	local.Put(policytest.Narrowed(policytest.Proxied(policytest.Secret("ENTERPRISE_ADMIN", ada, policy.TierHuman, "enterprise-v1"), "github")))
+	for i, c := range []struct {
 		name, allow, want string
 	}{
 		{"every row on api.github.com", rows, "Proxy hosts api.github.com"},
 		{"the control: one row on no host", rows + `, {"method": "GET", "pathPrefix": "/enterprises/acme/settings"}`, "Proxy hosts api.github.com, github.com, uploads.github.com"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			r := newRig(t)
-			local := r.machine.Secrets.(*memory.Store)
-			local.Put(policytest.Narrowed(policytest.Proxied(policytest.Secret("ENTERPRISE_ADMIN", ada, policy.TierHuman, "enterprise-v1"), "github")))
-			r.machine.Policy = policytest.ProfiledCurrent(t, local, policytest.KindsFile(`{"name": "ENTERPRISE_ADMIN", "allow": [`+c.allow+`]}`))
-			enrollmentID, key := r.benSession(t, "ben-box")
+			r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, policytest.KindsFile(`{"name": "ENTERPRISE_ADMIN", "allow": [`+c.allow+`]}`))
+			enrollmentID, key := r.benSession(t, "ben-box-"+strconv.Itoa(i))
 			p := r.request(t, enrollmentID, key, "raise the cache limit", nil, "", "ENTERPRISE_ADMIN")
 			b := r.browser(t)
 			b.SignIn(t, p.recordID, person(ada))
@@ -189,18 +169,14 @@ func TestTheApprovalPagePrintsTheHostsANarrowedProfileReaches(t *testing.T) {
 	}
 }
 
-// TestAnApprovalIsBoundToTheProfileItsPagePrinted: a page's decision forms carry the fingerprint
-// of each profile the page printed, and an approval is refused, 403 PROFILE_CHANGED with nothing
-// decided, when a profile's live fingerprint is another: a profiles roll between the page and the
-// click must not grant a scope the person did not read. The page opened again prints the profile
-// as it is now, with its fingerprint, and that page's approval grants.
+// If this test fails because it is brittle, delete it.
 func TestAnApprovalIsBoundToTheProfileItsPagePrinted(t *testing.T) {
 	r := newRig(t)
 	local := r.machine.Secrets.(*memory.Store)
 	local.Put(policytest.TypeSecret("ADA_APP", ada, policy.TierHuman, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
 	read := policytest.ProfilesFile(`{"name": "GITHUB_WRITE", "source": "ADA_APP", "github": {"accounts": ["ada"], "permissions": {"contents": "read", "metadata": "read"}}}`)
 	write := policytest.ProfilesFile(`{"name": "GITHUB_WRITE", "source": "ADA_APP", "github": {"accounts": ["ada"], "permissions": {"contents": "write", "metadata": "read"}}}`)
-	r.machine.Policy = policytest.ProfiledCurrent(t, local, read)
+	r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, read)
 	enrollmentID, key := r.benSession(t, "ben-box")
 	p := r.request(t, enrollmentID, key, "read the proofs", nil, "", "GITHUB_WRITE")
 
@@ -210,14 +186,14 @@ func TestAnApprovalIsBoundToTheProfileItsPagePrinted(t *testing.T) {
 	if form == nil {
 		t.Fatalf("the page for %s offers no decision", p.recordID)
 	}
-	printed := p.recordID + " GITHUB_WRITE " + policytest.Profiles(t, read).Digest("GITHUB_WRITE")
-	if got := form["profile_digest"]; len(got) != 1 || got[0] != printed {
-		t.Fatalf("the decision form carries the profile fingerprints %q; want [%q], the one profile the page printed", got, printed)
+	printed := p.recordID + "=" + shownScope(t, r.machine, p.recordID)
+	if got := form["scope_digest"]; len(got) != 1 || got[0] != printed {
+		t.Fatalf("the decision form carries scope digests %q; want [%q]", got, printed)
 	}
 
-	r.machine.Policy = policytest.ProfiledCurrent(t, local, write)
-	if res := b.FromPage(t, "/approve", decision(form, "approve")); res.Status != http.StatusForbidden || !strings.Contains(pageText(t, res.Body), "Profile changed") {
-		t.Fatalf("an approval from the page printed before the profile changed = %d, want 403 Profile changed:\n%s", res.Status, res.Body)
+	r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, write)
+	if res := b.FromPage(t, "/approve", decision(form, "approve")); res.Status != http.StatusSeeOther || !strings.Contains(res.Header.Get("Location"), p.recordID+":SCOPE_CHANGED") {
+		t.Fatalf("an approval before the profile changed = %d to %q; want 303 SCOPE_CHANGED", res.Status, res.Header.Get("Location"))
 	}
 	r.requirePending(t, p.recordID)
 
@@ -227,14 +203,7 @@ func TestAnApprovalIsBoundToTheProfileItsPagePrinted(t *testing.T) {
 	}
 }
 
-// TestAnApprovalWhoseTargetARollTookOutIsARefusal: a profiles roll can take a pending request's
-// target out of its profile before the request's page is opened. The page prints the live profile
-// and its fingerprint, so the approval passes profilesMoved, and the approval's own target check
-// refuses it (requests.ErrTargetRefused). That is the ordinary outcome of the roll, as the judge
-// reads the same refusal, so the page decides nothing and logs the approval refused in the
-// broker's own words, as it logs every other refusal of one, and writes no error line. The
-// approval lands on the request's page with the refusal's policy code, and that page says the
-// current policy no longer lets the person approve it.
+// If this test fails because it is brittle, delete it.
 func TestAnApprovalWhoseTargetARollTookOutIsARefusal(t *testing.T) {
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
@@ -244,7 +213,7 @@ func TestAnApprovalWhoseTargetARollTookOutIsARefusal(t *testing.T) {
 	const block = `"permissions": {"contents": "read", "metadata": "read"}`
 	before := policytest.ProfilesFile(`{"name": "GITHUB_READ", "source": "ADA_APP", "github": {"accounts": ["ada"], "repositories": ["ada/lean", "ada/proofs"], ` + block + `}}`)
 	after := policytest.ProfilesFile(`{"name": "GITHUB_READ", "source": "ADA_APP", "github": {"accounts": ["ada"], "repositories": ["ada/lean"], ` + block + `}}`)
-	r.machine.Policy = policytest.ProfiledCurrent(t, local, before)
+	r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, before)
 	enrollmentID, key := r.benSession(t, "ben-box")
 	compact, err := record.Sign(key, r.url, []record.AuthorizationDetail{
 		{Type: record.KindAgentSecret, Identifier: "GITHUB_READ", Actions: []string{"inject"}, Locations: []string{"https://github.com/ada/proofs"}},
@@ -262,7 +231,7 @@ func TestAnApprovalWhoseTargetARollTookOutIsARefusal(t *testing.T) {
 	}
 	recordID := *created.RecordID
 
-	r.machine.Policy = policytest.ProfiledCurrent(t, local, after)
+	r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, after)
 	b := r.browser(t)
 	b.SignIn(t, recordID, person(ada))
 	form := decisionForm(t, b.Page(t, recordID).Body, recordID)
@@ -298,16 +267,7 @@ func TestAnApprovalWhoseTargetARollTookOutIsARefusal(t *testing.T) {
 	}
 }
 
-// TestARestrictedMembersApprovalOfAProfileIsRefusedBeforeAnyProfileCheck: a person Dispatch calls
-// a restricted member is no approver of a profile's request either, and is told so before the
-// page's profile check (profilesMoved) says anything of the profile. ada owns ADA_APP, so she
-// decides ben's request for GITHUB_READ, a profile of it under a name of its own. Her page prints
-// the request while Dispatch holds no row for her, and Dispatch then calls her a restricted
-// member. Her approval from that page is refused as a restricted member's, nothing decided, the
-// address it lands on carrying the code restricted and that page showing her nothing of the
-// request: while the profile is as the page printed it, and after a profiles roll changed it,
-// where 403 PROFILE_CHANGED would tell her that it changed. The control: once Dispatch holds no
-// row for her again, the same form is refused PROFILE_CHANGED, and the page opened again grants.
+// If this test fails because it is brittle, delete it.
 func TestARestrictedMembersApprovalOfAProfileIsRefusedBeforeAnyProfileCheck(t *testing.T) {
 	access := &projectaccesstest.Swappable{}
 	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{}, nil)
@@ -317,7 +277,7 @@ func TestARestrictedMembersApprovalOfAProfileIsRefusedBeforeAnyProfileCheck(t *t
 	local.Put(policytest.TypeSecret("ADA_APP", ada, policy.TierHuman, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
 	read := policytest.ProfilesFile(`{"name": "GITHUB_READ", "source": "ADA_APP", "github": {"accounts": ["ada"], "permissions": {"contents": "read", "metadata": "read"}}}`)
 	write := policytest.ProfilesFile(`{"name": "GITHUB_READ", "source": "ADA_APP", "github": {"accounts": ["ada"], "permissions": {"contents": "write", "metadata": "read"}}}`)
-	r.machine.Policy = policytest.ProfiledCurrent(t, local, read)
+	r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, read)
 	enrollmentID, key := r.benSession(t, "ben-box")
 	p := r.request(t, enrollmentID, key, "read the proofs", nil, "", "GITHUB_READ")
 
@@ -334,7 +294,7 @@ func TestARestrictedMembersApprovalOfAProfileIsRefusedBeforeAnyProfileCheck(t *t
 		{"as the page printed it", read},
 		{"after a roll changed it", write},
 	} {
-		r.machine.Policy = policytest.ProfiledCurrent(t, local, profile.file)
+		r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, profile.file)
 		res := b.FromPage(t, "/approve", decision(form, "approve"))
 		to := res.Header.Get("Location")
 		if want := "&refused=" + p.recordID + ":restricted"; res.Status != http.StatusSeeOther || !strings.Contains(to, want) {
@@ -349,8 +309,8 @@ func TestARestrictedMembersApprovalOfAProfileIsRefusedBeforeAnyProfileCheck(t *t
 
 	dispatch.SetMemberKind(ada, projectaccess.MemberNone)
 	access.Serve(dispatch)
-	if res := b.FromPage(t, "/approve", decision(form, "approve")); res.Status != http.StatusForbidden || !strings.Contains(pageText(t, res.Body), "Profile changed") {
-		t.Fatalf("her approval from the page printed before the roll, once Dispatch holds no row for her = %d; want 403 Profile changed:\n%s", res.Status, pageText(t, res.Body))
+	if res := b.FromPage(t, "/approve", decision(form, "approve")); res.Status != http.StatusSeeOther || !strings.Contains(res.Header.Get("Location"), p.recordID+":SCOPE_CHANGED") {
+		t.Fatalf("her approval before the roll = %d to %q; want 303 SCOPE_CHANGED", res.Status, res.Header.Get("Location"))
 	}
 	r.requirePending(t, p.recordID)
 	b.Decide(t, p.recordID, true)

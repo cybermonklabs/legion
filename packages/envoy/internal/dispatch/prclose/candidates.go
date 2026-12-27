@@ -24,6 +24,8 @@ const (
 	idleAfter   = 7 * 24 * time.Hour
 )
 
+var Rules = []string{ruleDone, ruleBacklog, ruleIdle}
+
 type candidate struct {
 	repo                              string
 	number                            int
@@ -38,8 +40,6 @@ type candidate struct {
 
 var stateTypes = asof.IssueStateList()
 
-// statusEntry finds the first state event in the current run of the issue's own status (R1, R3).
-// Match the partial index's literal type list so both walks can use it on every execution.
 var statusEntry = `left join lateral (
 	select e.id, e.created_at from events e
 	where i.status in ('done', 'backlog') and e.issue_key = i.key
@@ -60,9 +60,6 @@ func priorityTerms(seed string) string {
 
 const hasPriority = `(cardinality(a.ids) > 0 or cardinality(a.inherited) > 0)`
 
-// candidateStatement reads unfinished attempts independently of eligibility so a close made on
-// GitHub can be recorded after the issue moves. Refused attempts take turns after new work.
-// A quiet pass does only this read.
 var candidateStatement = `with recursive attempts as materialized (
 	select h.repo, h.number, p.issue_key, p.status as attempt_status, p.rule, h.url, h.state, p.entry_event,
 		p.entered_at, p.idle_since, p.id, p.comment_id, p.commented_at, p.attempted_at, p.refused_at,
@@ -134,8 +131,6 @@ const issueSelect = `select i.project_key, i.status, i.claimed_by`
 var statusIssueStatement = issueSelect + `, entry.id, ` + entryTime + `
 	from issues i ` + statusEntry + ` where i.key = $1`
 
-// The closest labeled ancestor may live in another project. Read its actual project,
-// not the subject project carried down the shared chain (R2).
 var idleIssueStatement = `with recursive ` + priorityTerms(`issues i where i.key = $1`) + `
 	` + issueSelect + `, coalesce(` + hasPriority + `, false), root.key, root.project_key
 	from issues i
@@ -147,8 +142,6 @@ var idleIssueStatement = `with recursive ` + priorityTerms(`issues i where i.key
 		order by c.depth limit 1
 	) root on true where i.key = $1`
 
-// storeEligible reads today's status, entry, priority, claim and workflow state in one snapshot.
-// The caller checks session liveness only after this transaction has ended (R2, R3).
 func (c *Closer) storeEligible(ctx context.Context, row *candidate, now time.Time) (bool, error) {
 	tx, err := c.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -203,8 +196,6 @@ func sameEntry(a, b *int64) bool {
 	return *a == *b
 }
 
-// legionBusy protects an issue in a recorded phase under R3; under R2 a slot or a place in
-// admission also protects it, even before the daemon has recorded any phase for that issue.
 func legionBusy(ctx context.Context, tx pgx.Tx, project, issue string, idle bool) (bool, error) {
 	if _, err := legion.GetSettings(ctx, tx, project); errors.Is(err, legion.ErrNoSettings) {
 		return false, nil

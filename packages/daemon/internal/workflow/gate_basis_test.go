@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -18,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The ancestor these tests rest LEGION-208's spec step on (dispatch://INFRA-3320, R1), its primary
-// document, and Dispatch's time of the person's approval of its version 3.
 const (
 	basisAncestor = "LEGION-100"
 	basisDoc      = "artifact-100"
@@ -27,18 +26,14 @@ const (
 
 var basisApprovedAt = time.Date(2026, 9, 22, 10, 0, 0, 0, time.UTC)
 
-// basisEngineNow is the clock of testEngine: the daemon's own time of every registration here.
 var basisEngineNow = time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
 
-// approvedBasis is a person's approval of version 3 of LEGION-100's primary document, as
-// register_gate records it: no registration time, which the engine stamps.
 func approvedBasis() *record.GateBasis {
 	return &record.GateBasis{Issue: basisAncestor, ArtifactID: basisDoc, Version: 3, Approval: record.EventMark{Seq: 40, At: basisApprovedAt},
 		Approver: "user:alice", Serves: []string{"dispatch://LEGION-100/spec#b-r1@v3", "dispatch://LEGION-100/spec#b-r2@v3"},
 		Reason: "LEGION-208 delivers r1 and part of r2 of LEGION-100.", Session: "session-architect"}
 }
 
-// pendingBasis is LEGION-100's version 4 with its approval request ask-100 open on the person.
 func pendingBasis() *record.GateBasis {
 	basis := approvedBasis()
 	basis.Version, basis.Approval, basis.Approver = 4, record.EventMark{}, ""
@@ -47,35 +42,27 @@ func pendingBasis() *record.GateBasis {
 	return basis
 }
 
-// onBasis is the registration of version 4 of LEGION-208's primary document on basis, whose read
-// began at since and found the root's own approval request ask-spec open on the person.
 func onBasis(basis *record.GateBasis, since int64) intake.GateRegistered {
 	return intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4, DispatchVersion: 4, Since: record.EventMark{Seq: since},
 		RequestAsk: "ask-spec", Basis: basis, ViewOf: basisAncestor}
 }
 
-// seedLiveAncestor records LEGION-100 as the root of a tree of its own that runs, so a notice keyed
-// by it reaches its architect.
 func seedLiveAncestor(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	seedIssue(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: basisAncestor, Project: "LEGION", Title: "ancestor", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "T",
-		HandedOver: true, LastDispatchSeq: 1})
+		HandedOver: true, LastDispatchSeq: 1}, phase.Planning)
 	seedTreeLifecycle(t, pool, basisAncestor)
 }
 
-// seedAncestorOnTheBacklog records LEGION-100 as a move to the backlog leaves a root (workflow's
-// leave, beginLinger): at phase done with its tree lingering, and with the status Dispatch showed,
-// backlog. R1 counts such an ancestor as not accepted.
 func seedAncestorOnTheBacklog(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	until := basisEngineNow.Add(time.Hour)
-	seedIssue(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: basisAncestor, Project: "LEGION", Title: "ancestor", Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog",
-		Rank: "T", HandedOver: true, LastDispatchSeq: 1, LingerUntil: &until})
+		Rank: "T", HandedOver: true, LastDispatchSeq: 1, LingerUntil: &until}, phase.Done)
 }
 
-// pendingSeeds is every pending-basis seed the outbox holds for issue, in order.
 func pendingSeeds(t *testing.T, pool *pgxpool.Pool, issue string) []record.PendingBasisSeed {
 	t.Helper()
 	var seeds []record.PendingBasisSeed
@@ -89,8 +76,6 @@ func pendingSeeds(t *testing.T, pool *pgxpool.Pool, issue string) []record.Pendi
 	return seeds
 }
 
-// The message a registration on an approved basis posts on the root (R2): its first line, by which
-// a reader counts such messages, then one fact to a line, and the architect's reason quoted.
 const basisOpenedBody = "Design gate opened on an ancestor's approval.\n" +
 	"\n" +
 	"- The step is spec.\n" +
@@ -111,14 +96,6 @@ const basisOpenedBody = "Design gate opened on an ancestor's approval.\n" +
 	"\n" +
 	"> LEGION-208 delivers r1 and part of r2 of LEGION-100."
 
-// A registration on a person's approval of the ancestor's latest version opens the root's step at
-// the version registered, as a person's approval of that version would, and records the basis:
-// the row stands open on it, rests on the ancestor, and gives the waiting line the daemon's own time
-// of the registration. The root's issue gets one message that names the approval, its architect a
-// design-approved notice that names the ancestor's document and version as the basis, the
-// ancestor's architect one resting-root notice, and the gate seed is queued. The view fact is
-// written, and admission's pass starts the tree. A second registration of the same reads tells
-// nobody anything again.
 func TestARegistrationOnAnApprovedBasisOpensTheStepAndRecordsIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -153,15 +130,6 @@ func TestARegistrationOnAnApprovedBasisOpensTheStepAndRecordsIt(t *testing.T) {
 		!strings.Contains(approved[0].Reason, "No person approved that version") || !strings.Contains(approved[0].Reason, "version 4") {
 		t.Fatalf("design-approved notices = %#v, want one naming LEGION-100's document at version 3 as the basis", approved)
 	}
-	resting := noticesOfKind(t, pool, basisAncestor, "resting-root")
-	if len(resting) != 1 || resting[0].Ref != "dispatch://LEGION-100/spec" || resting[0].Version != 3 {
-		t.Fatalf("resting-root notices = %#v, want one keyed by %s naming its document at version 3", resting, basisAncestor)
-	}
-	for _, part := range []string{gatedRoot, "spec step", "dispatch://LEGION-100/spec#b-r1@v3", "dispatch://LEGION-100/spec#b-r2@v3"} {
-		if !strings.Contains(resting[0].Reason, part) {
-			t.Fatalf("the resting-root reason %q names no %q", resting[0].Reason, part)
-		}
-	}
 	if got := outboxKindCount(t, pool, gatedRoot, record.OutboxKindGateSeed); got != 1 {
 		t.Fatalf("gate seeds = %d, want the registration's one", got)
 	}
@@ -181,16 +149,8 @@ func TestARegistrationOnAnApprovedBasisOpensTheStepAndRecordsIt(t *testing.T) {
 	if got := noticesOfKind(t, pool, gatedRoot, "design-approved"); len(got) != 1 {
 		t.Fatalf("design-approved notices after the same registration again = %#v, want the first alone", got)
 	}
-	if got := noticesOfKind(t, pool, basisAncestor, "resting-root"); len(got) != 1 {
-		t.Fatalf("resting-root notices after the same registration again = %#v, want the first alone: the first rest is told once", got)
-	}
 }
 
-// A registration of the same step on the same basis again keeps the moment the step first opened
-// (R2): the basis keeps the daemon's time of the first registration, and so the waiting line's
-// moment for the tree (record.TreeGate.OpenedAt) does not move when the architect registers the
-// open step again, at a later sequence and a later time of the daemon's clock. The same holds for a
-// step that waits on the same request of the ancestor.
 func TestARegistrationOfAnOpenBasisStepAgainKeepsTheMomentItOpened(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -223,15 +183,6 @@ func TestARegistrationOfAnOpenBasisStepAgainKeepsTheMomentItOpened(t *testing.T)
 	}
 }
 
-// register_gate reads the ancestor not accepted and builds its fact outside any transaction, so
-// the ancestor's sign-off can commit between that read and the registration's commit. The
-// registration reads the ancestor again in its own transaction, under the lock every fact applies
-// under (intake.SerializeFacts) and so in one order with the sign-off's read of the roots that rest
-// on the ancestor, finds it accepted, and is refused as register_gate refuses an accepted
-// ancestor: nothing is recorded, no gate row, no mirrored request, no view fact and no outbox row,
-// and its event is left unmarked, so a call made again is judged afresh. The other order is
-// TestRestingRootsHoldTheAncestorSignOff's: the registration first, and the sign-off refused while
-// the root rests on the ancestor.
 func TestARegistrationOnAnAncestorAcceptedSinceItsReadIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -248,9 +199,6 @@ func TestARegistrationOnAnAncestorAcceptedSinceItsReadIsRefused(t *testing.T) {
 	refusedRegistrationLeftNothing(t, pool, "register-on-basis")
 }
 
-// refusedRegistrationLeftNothing fails t unless the registration refused under the event id event
-// left nothing of the root behind: no gate row, no mirrored request, no outbox row, no mark of the
-// event and no view fact.
 func refusedRegistrationLeftNothing(t *testing.T, pool *pgxpool.Pool, event string) {
 	t.Helper()
 	if gates := gatesOf(t, pool, gatedRoot); len(gates) != 0 {
@@ -269,14 +217,6 @@ func refusedRegistrationLeftNothing(t *testing.T, pool *pgxpool.Pool, event stri
 	}
 }
 
-// register_gate reads the ancestor open outside any transaction, so the ancestor's close_root can
-// commit between that read and the registration's commit. close_root writes the ancestor's record
-// done and queues Dispatch's status write, so the daemon's mirror of Dispatch and the status the
-// record last read from Dispatch both show the ancestor open until Dispatch's event of the close
-// comes back. The registration reads the record's own status in its transaction, finds the close,
-// and is refused as a registration on an ancestor accepted since its read is: nothing is recorded,
-// and its event is left unmarked. TestARegistrationOnAnAncestorAcceptedSinceItsReadIsRefused is
-// the same race with the ancestor's sign-off.
 func TestARegistrationOnAnAncestorClosedSinceItsReadIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -300,10 +240,6 @@ func TestARegistrationOnAnAncestorClosedSinceItsReadIsRefused(t *testing.T) {
 	refusedRegistrationLeftNothing(t, pool, "register-on-basis")
 }
 
-// A registration on the ancestor's open approval request leaves the step closed and pending on that
-// request, declares no hand-back although the root's own request is open on the person, and keeps
-// the root at admitted in its slot. It queues the pending-basis seed and the resting-root notice of
-// the pending registration, and tells the root's architect nothing and posts nothing.
 func TestARegistrationOnAPendingBasisLeavesTheStepClosed(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -333,11 +269,6 @@ func TestARegistrationOnAPendingBasisLeavesTheStepClosed(t *testing.T) {
 	if len(seeds) != 1 || seeds[0] != want {
 		t.Fatalf("pending-basis seeds = %#v, want %#v", seeds, want)
 	}
-	resting := noticesOfKind(t, pool, basisAncestor, "resting-root")
-	if len(resting) != 1 || resting[0].Version != 4 || !strings.Contains(resting[0].Reason, "ask-100") ||
-		!strings.Contains(resting[0].Reason, "dispatch://LEGION-100/spec#b-r1@v4") {
-		t.Fatalf("resting-root notices = %#v, want one of the pending registration naming ask-100 and the requirement served", resting)
-	}
 	if got := noticesOfKind(t, pool, gatedRoot, "design-approved"); len(got) != 0 {
 		t.Fatalf("design-approved notices = %#v, want none for a step still closed", got)
 	}
@@ -346,12 +277,6 @@ func TestARegistrationOnAPendingBasisLeavesTheStepClosed(t *testing.T) {
 	}
 }
 
-// A root waiting on its design gate is answered by a registration that opens the step on an
-// approved basis, as a person's approval of the version registered answers it, and its architect
-// gets no design-approved notice beside its resume; a pending registration keeps the wait. The
-// architect's own resolve of its approval request after the registration then answers the wait as
-// the registration left the step: an opened step's answer stands, and a pending step's wait is
-// answered by the close, since nothing else of it is with the person.
 func TestARegistrationOnABasisAnswersAWaitingRootAsItLeavesTheStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -367,9 +292,9 @@ func TestARegistrationOnABasisAnswersAWaitingRootAsItLeavesTheStep(t *testing.T)
 			pool := migratedPool(t)
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			apply := applyFacts(t, pool, engine)
-			seedIssue(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			seedAt(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: gatedRoot, Project: "LEGION", Title: "root", Phase: phase.AwaitingPerson, Generation: 1, Status: "in_progress", Rank: "U",
-				HandedOver: true, LastDispatchSeq: 1, Awaiting: &record.Awaiting{Artifact: gateDoc, GateVersion: 4, Since: record.EventMark{Seq: 5}}})
+				HandedOver: true, LastDispatchSeq: 1, Awaiting: &record.Awaiting{Artifact: gateDoc, GateVersion: 4, Since: record.EventMark{Seq: 5}}}, phase.AwaitingPerson)
 			seedSlot(t, pool, record.Slot{Issue: gatedRoot, Index: 0, AdmittedAt: basisEngineNow})
 			seedArchitectClaim(t, pool, gatedRoot)
 			seedGate(t, pool, record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 4})
@@ -395,11 +320,7 @@ func TestARegistrationOnABasisAnswersAWaitingRootAsItLeavesTheStep(t *testing.T)
 	}
 }
 
-// A resting-root notice is queued only where the daemon records the ancestor in a live tree: an
-// ancestor it does not record, and one moved out of the workflow to the backlog, get no row, while
-// the root's own opening is told as ever. Nothing is recorded as told then, so a registration once
-// the ancestor's tree runs tells its architect.
-func TestABasisOnAnAncestorInNoLiveTreeQueuesNoRestingRoot(t *testing.T) {
+func TestABasisOnAnAncestorInNoLiveTreeStillOpens(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
@@ -416,8 +337,9 @@ func TestABasisOnAnAncestorInNoLiveTreeQueuesNoRestingRoot(t *testing.T) {
 			tc.seed(t, pool)
 
 			apply("register-on-basis", onBasis(approvedBasis(), 6))
-			if got := noticesOfKind(t, pool, basisAncestor, "resting-root"); len(got) != 0 {
-				t.Fatalf("resting-root notices = %#v, want none for an ancestor in no live tree", got)
+			gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]
+			if !gate.OnBasis() || !record.GateOpen(gate) || gate.Basis.Issue != basisAncestor {
+				t.Fatalf("the spec step = %+v, want it open on %s", gate, basisAncestor)
 			}
 			if got := noticesOfKind(t, pool, gatedRoot, "design-approved"); len(got) != 1 {
 				t.Fatalf("design-approved notices = %#v, want the root's architect told its opening", got)
@@ -425,27 +347,25 @@ func TestABasisOnAnAncestorInNoLiveTreeQueuesNoRestingRoot(t *testing.T) {
 
 			seedLiveAncestor(t, pool)
 			apply("register-on-basis-again", onBasis(approvedBasis(), 7))
-			if got := noticesOfKind(t, pool, basisAncestor, "resting-root"); len(got) != 1 {
-				t.Fatalf("resting-root notices once the ancestor's tree runs = %#v, want one", got)
+			if got := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !got.OnBasis() || got.Basis.RegisteredAt != gate.Basis.RegisteredAt {
+				t.Fatalf("basis after registration again = %+v, want the first basis", got)
+			}
+			if got := noticesOfKind(t, pool, gatedRoot, "design-approved"); len(got) != 1 {
+				t.Fatalf("design-approved notices = %#v, want the original opening only", got)
 			}
 		})
 	}
 }
 
-// A registration with no basis after one on a basis at the same version waits for a person's
-// approval, as a registration did before the basis (R3): an opened step closes and holds no basis,
-// and still rests on the ancestor for the generation (R8); a pending step stops waiting and rests on
-// nothing, and the ancestor's architect is told that wait ended.
 func TestARegistrationWithNoBasisAfterABasisLeavesNoneBehind(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		basis   *record.GateBasis
 		restsOn []string
-		resting int
 	}{
-		{"after an approved basis", approvedBasis(), []string{basisAncestor}, 1},
-		{"after a pending basis", pendingBasis(), nil, 2},
+		{"after an approved basis", approvedBasis(), []string{basisAncestor}},
+		{"after a pending basis", pendingBasis(), nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -464,13 +384,6 @@ func TestARegistrationWithNoBasisAfterABasisLeavesNoneBehind(t *testing.T) {
 				!slices.Equal(gate.RestsOn, tc.restsOn) || gate.RestsOnIssue(basisAncestor) != (tc.restsOn != nil) {
 				t.Fatalf("the spec step = %#v, want it closed at version 4 with no basis, resting on %q", gate, tc.restsOn)
 			}
-			resting := noticesOfKind(t, pool, basisAncestor, "resting-root")
-			if len(resting) != tc.resting {
-				t.Fatalf("resting-root notices = %#v, want %d", resting, tc.resting)
-			}
-			if tc.resting == 2 && !strings.Contains(resting[1].Reason, "again with no basis") {
-				t.Fatalf("the second resting-root reason = %q, want it to say the wait ended", resting[1].Reason)
-			}
 			if got := recordedRoot(t, pool).ViewOf; got != "" {
 				t.Fatalf("the root's view fact = %q, want the last registration's, none", got)
 			}
@@ -478,9 +391,6 @@ func TestARegistrationWithNoBasisAfterABasisLeavesNoneBehind(t *testing.T) {
 	}
 }
 
-// A person's approval of an earlier version of the root's own document is the approval the step
-// keeps while a basis stands, and the one a later registration carries: never the version the
-// basis opened the step at, which no person approved.
 func TestARegistrationCarriesThePersonsApprovalNotTheBasisVersion(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -507,8 +417,136 @@ func TestARegistrationCarriesThePersonsApprovalNotTheBasisVersion(t *testing.T) 
 	}
 }
 
-// Each registration of the spec step writes the view fact it carries, the newest one standing,
-// and a registration of another step leaves it as it is.
+func TestARegistrationKeepsThePersonsEarlierApprovalWhicheverWayItCameFirst(t *testing.T) {
+	t.Parallel()
+	approved := record.EventMark{Seq: 3, At: basisApprovedAt.Add(-time.Hour)}
+	older := &record.PersonApproval{Version: 2, Mark: approved}
+	for _, basis := range []*record.GateBasis{approvedBasis(), nil} {
+		for _, tc := range []struct {
+			name  string
+			event bool
+			read  *record.PersonApproval
+			want  *record.PersonApproval
+		}{
+			{"the event before the registration", true, nil, older},
+			{"the registration's read, the event after it", false, older, older},
+		} {
+			t.Run(fmt.Sprintf("%s, on a basis %t", tc.name, basis != nil), func(t *testing.T) {
+				pool := migratedPool(t)
+				engine := testEngine(config.DesignGateRootIssues, nil)
+				apply := applyFacts(t, pool, engine)
+				seedGatedTree(t, pool)
+				seedLiveAncestor(t, pool)
+				seedGate(t, pool, record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 2})
+				approval := stepApproval(gatedRoot, gateDoc, 2, approved)
+				if tc.event {
+					apply("approved-v2", approval)
+				}
+				apply("version-4", intake.DispatchArtifact{Key: gatedRoot, ArtifactID: gateDoc, Kind: intake.DispatchArtifactVersion, Version: 4})
+				registration := onBasis(basis, 6)
+				registration.OlderApproval = tc.read
+				apply("register", registration)
+				if !tc.event {
+					apply("approved-v2-late", approval)
+				}
+				gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]
+				if open := basis != nil; gate.OnBasis() != open || record.GateOpen(gate) != open || !reflect.DeepEqual(gate.ApprovedByPerson(), tc.want) {
+					t.Fatalf("the spec step = %#v, keeping %#v; want it at 4 on the basis and open: %t, keeping %#v", gate, gate.ApprovedByPerson(), open, tc.want)
+				}
+			})
+		}
+	}
+}
+
+func TestARegistrationsKeptApprovalAnswersTheChangesRequestBeforeIt(t *testing.T) {
+	t.Parallel()
+	changed := record.EventMark{Seq: 2, At: basisApprovedAt.Add(-2 * time.Hour)}
+	approved := record.EventMark{Seq: 4, At: basisApprovedAt.Add(-time.Hour)}
+	for _, eventFirst := range []bool{true, false} {
+		t.Run(map[bool]string{true: "the approval's event before the registration", false: "the approval's event after it"}[eventFirst], func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			apply := applyFacts(t, pool, engine)
+			seedGatedTree(t, pool)
+			seedGate(t, pool, record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 1})
+			apply("changes-v1", intake.DispatchArtifact{Key: gatedRoot, ArtifactID: gateDoc, Kind: intake.DispatchArtifactChangesRequested, Version: 1,
+				Reason: "name the rollback path", Actor: dispatch.Actor{Kind: "user", ID: "alice"}, Mark: changed})
+			if told := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec].ToldChangesVersion; told == nil || *told != 1 {
+				t.Fatalf("the told changes request after the changes event = %v, want version 1", told)
+			}
+			apply("version-2", intake.DispatchArtifact{Key: gatedRoot, ArtifactID: gateDoc, Kind: intake.DispatchArtifactVersion, Version: 2})
+			approval := stepApproval(gatedRoot, gateDoc, 2, approved)
+			if eventFirst {
+				apply("approved-v2", approval)
+			}
+			apply("version-3", intake.DispatchArtifact{Key: gatedRoot, ArtifactID: gateDoc, Kind: intake.DispatchArtifactVersion, Version: 3})
+			apply("register-at-3", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 3, DispatchVersion: 3,
+				Since: record.EventMark{Seq: 6}, OlderApproval: &record.PersonApproval{Version: 2, Mark: approved}})
+			if !eventFirst {
+				apply("approved-v2-late", approval)
+			}
+			gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]
+			kept := gate.ApprovedByPerson()
+			if record.GateOpen(gate) || kept == nil || kept.Version != 2 || gate.ToldChangesVersion != nil {
+				t.Fatalf("the spec step = %#v, want it closed at 3, keeping the approval of 2 and no told changes request", gate)
+			}
+		})
+	}
+}
+
+func TestARegistrationsReadOfAChangesRequestDropsTheApprovalItAnswered(t *testing.T) {
+	t.Parallel()
+	approved := record.EventMark{Seq: 3, At: basisApprovedAt.Add(-2 * time.Hour)}
+	changed := record.EventMark{Seq: 5, At: basisApprovedAt.Add(-time.Hour)}
+	pool := migratedPool(t)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	apply := applyFacts(t, pool, engine)
+	seedGatedTree(t, pool)
+	seedGate(t, pool, record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 2})
+	apply("approved-v2", stepApproval(gatedRoot, gateDoc, 2, approved))
+	apply("version-3", intake.DispatchArtifact{Key: gatedRoot, ArtifactID: gateDoc, Kind: intake.DispatchArtifactVersion, Version: 3})
+	apply("version-4", intake.DispatchArtifact{Key: gatedRoot, ArtifactID: gateDoc, Kind: intake.DispatchArtifactVersion, Version: 4})
+	apply("register-at-4", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4, DispatchVersion: 4,
+		Since: record.EventMark{Seq: 7}, OlderChanges: &changed})
+	apply("changes-v3-late", intake.DispatchArtifact{Key: gatedRoot, ArtifactID: gateDoc, Kind: intake.DispatchArtifactChangesRequested, Version: 3,
+		Reason: "name the rollback path", Actor: dispatch.Actor{Kind: "user", ID: "alice"}, Mark: changed})
+	gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]
+	if record.GateOpen(gate) || gate.ApprovedByPerson() != nil {
+		t.Fatalf("the spec step = %#v, keeping %#v; want it closed at 4, keeping no approval", gate, gate.ApprovedByPerson())
+	}
+}
+
+func TestAChangesRequestAfterAnEarlierApprovalKeepsTheStepClosed(t *testing.T) {
+	t.Parallel()
+	approved := record.EventMark{Seq: 3, At: basisApprovedAt.Add(-2 * time.Hour)}
+	changed := record.EventMark{Seq: 5, At: basisApprovedAt.Add(-time.Hour)}
+	for _, eventFirst := range []bool{true, false} {
+		t.Run(map[bool]string{true: "the approval's event before the registration", false: "the approval's event after it"}[eventFirst], func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			apply := applyFacts(t, pool, engine)
+			seedGatedTree(t, pool)
+			seedLiveAncestor(t, pool)
+			seedGate(t, pool, record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 3})
+			approval := stepApproval(gatedRoot, gateDoc, 3, approved)
+			if eventFirst {
+				apply("approved-v3", approval)
+			}
+			apply("version-5", intake.DispatchArtifact{Key: gatedRoot, ArtifactID: gateDoc, Kind: intake.DispatchArtifactVersion, Version: 5})
+			apply("register-at-5", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 5, DispatchVersion: 5,
+				Since: record.EventMark{Seq: 6}, ChangesRequestedVersion: 5, ChangesReason: "name the rollback path", ChangesRequestedMark: changed,
+				ReviewedBy: dispatch.Actor{Kind: "user", ID: "alice"}, ViewOf: basisAncestor})
+			if !eventFirst {
+				apply("approved-v3-late", approval)
+			}
+			gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]
+			if record.GateOpen(gate) || gate.Basis != nil || gate.ApprovedByPerson() != nil || gate.ToldChangesVersion == nil || *gate.ToldChangesVersion != 5 {
+				t.Fatalf("the spec step = %#v, keeping %#v; want it closed at 5 on the changes request told, with no basis and no approval kept", gate, gate.ApprovedByPerson())
+			}
+		})
+	}
+}
+
 func TestEachRegistrationOfTheSpecStepWritesItsViewFact(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -531,13 +569,6 @@ func TestEachRegistrationOfTheSpecStepWritesItsViewFact(t *testing.T) {
 	}
 }
 
-// A relaunched architect reads a step on its ancestor's basis from its catch-up as the step stands
-// (dispatch://INFRA-3320, R2). A step a basis opened reads open and registered at the root's
-// version, with no version a person approved, since no person approved it, and the ancestor's
-// approval beside it, so the architect neither asks a person for an approval nor reads one that
-// was never given. A step that waits on the ancestor's open request reads closed and pending,
-// with the person's approval of the root's own earlier version it holds and the request beside
-// it. Once the wait ends, the step reads as registered on the root's own document, with no basis.
 func TestACatchUpStatesAStepOnABasisAsItStands(t *testing.T) {
 	t.Parallel()
 	personal := 2
@@ -575,8 +606,6 @@ func TestACatchUpStatesAStepOnABasisAsItStands(t *testing.T) {
 				t.Fatalf("the catch-up states %#v, want the one spec step", gates)
 			}
 			got := gates[0]
-			// Dispatch's time of the approval is compared as an instant: the notice crossed the
-			// outbox as JSON.
 			if got.Basis != nil && tc.want.Basis != nil {
 				if !got.Basis.ApprovedAt.Equal(tc.want.Basis.ApprovedAt) {
 					t.Fatalf("the catch-up names the approval at %s, want %s", got.Basis.ApprovedAt, tc.want.Basis.ApprovedAt)

@@ -32,8 +32,8 @@ func TestControllerP0RecheckedInTheWritePhase(t *testing.T) {
 		{
 			name: "cleared", fields: map[string]any{"priority": 2}, body: map[string]any{"priority": 0},
 			change: func(t *testing.T) *string {
-				cleared := bearerRequest(t, rig.handler, http.MethodPut, controllerAPIPath(project), map[string]any{"session": nil, "actor": sessionActor()})
-				requireTaken(t, "clear the controller during the write", cleared, http.StatusOK)
+				cleared := rig.asPerson(t, http.MethodPut, controllerAPIPath(project), map[string]any{"session": nil})
+				requireTaken(t, "clear by a person during the write", cleared, http.StatusOK)
 				return nil
 			},
 		},
@@ -51,7 +51,7 @@ func TestControllerP0RecheckedInTheWritePhase(t *testing.T) {
 			twin := rig.issue(t, project, "twin of "+c.name, c.fields)
 			landed := rig.send(t, "controller", http.MethodPatch, path(twin.Key), c.body)
 			requireTaken(t, "the same write with the binding left alone", landed, http.StatusOK)
-			requireControllerP0Event(t, rig, decodeBody[model.Issue](t, landed), "issue.updated", brokerTestSession, controllerP0RoleName)
+			requireControllerP0Event(t, rig, decodeBody[model.Issue](t, landed), "issue.updated", brokerTestSession, controllerRoleName)
 
 			issue := rig.issue(t, project, "target of "+c.name, c.fields)
 			before := readP0Issue(t, rig.database, issue.Key)

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Add `dispatch_delivery_rank` with a project key and a JSON body matching the delivery-rank route.
+  The body requires `returned` and `starting` arrays of strings and accepts optional `holding` and `waiting` arrays.
+  Dispatch keeps the semantic checks. The command reads without an AskGate review or marker.
+time: 2026-12-08T01:08:48Z
+custom:
+  Issue: INFRA-8525

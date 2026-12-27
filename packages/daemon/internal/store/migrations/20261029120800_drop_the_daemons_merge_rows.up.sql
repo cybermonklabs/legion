@@ -12,6 +12,8 @@
 -- one pending `issue_bundle` or `issue_release` of its idle release would fail the upgrade. The
 -- deletes below need no rewrite of their own, and leaving the three kinds admitted until that
 -- migration costs nothing: no daemon of this release queues one.
+--
+-- It carries no way back.
 delete from outbox where kind in ('ready_merge', 'auto_merge_disable', 'merge_queue_publish');
 
 -- READY's merge was one row per issue and head, which that index made unique. Nothing enqueues the

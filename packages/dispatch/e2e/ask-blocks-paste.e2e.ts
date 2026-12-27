@@ -14,22 +14,12 @@ import {
 import { type Browser, expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/**
- * Copy and paste of typed blocks - decision blocks and callouts - in the live document editor: a
- * copied block carries its content and its attributes, a copy of an answered decision pasted
- * above it leaves the answer on the original, and text pasted as plain text beside, inside or
- * over a block lands where each row says. The rows that answer a decision block in the document
- * are `ask-blocks.e2e.ts`'s.
- */
-
-/** Copies the whole document through the editor's own copy handler. */
 async function copyWholeDocument(page: Page): Promise<Clipboard> {
   await documentEditor(page).click();
   await page.keyboard.press("ControlOrMeta+A");
   return copy(page);
 }
 
-/** Pastes clipboard contents at the start of the text `quote`. */
 async function pasteBefore(page: Page, quote: string, clipboard: Clipboard): Promise<void> {
   await selectEditorText(page, quote);
   await page.keyboard.press("ArrowLeft");
@@ -39,7 +29,6 @@ async function pasteBefore(page: Page, quote: string, clipboard: Clipboard): Pro
 const answeredDecisionSpec =
   'Intro.\n\n:::ask{#decision urgency="med" multiple="false"}\nWhich one?\n\n- A\n- B\n:::\n\nAfter.\n';
 
-/** Seeds a spec holding the decision `decision`, answers it with A, and opens it as alice. */
 async function openAnsweredDecision(browser: Browser) {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
@@ -57,14 +46,10 @@ async function openAnsweredDecision(browser: Browser) {
   return { alice, blockAsk, issue, page };
 }
 
-/** Opens a spec holding only "End.", with the caret at its start or its end. */
 function openEnd(browser: Browser, title: string, caret: "start" | "end") {
   return openWithCaret(browser, title, "End.\n", "End.", caret);
 }
 
-// A typed block's rendered DOM includes a header above its content hole. When a browser copies
-// that rendered block, the parse rule must read the content hole rather than treat the header as
-// its first paragraphs.
 test("a copied decision block carries its content, not its attribute header", async ({
   browser,
 }) => {
@@ -95,10 +80,6 @@ test("a copied decision block carries its content, not its attribute header", as
   }
 });
 
-// A real clipboard copy holds the typed blocks' client-owned DOM attributes. A rendered page also
-// adds a header above each content hole. Pasting that rendered form must retain a callout's
-// attributes and each block's exact content, while the existing answered decision keeps its id
-// and server-owned answer.
 test("a pasted rendered callout and decision keep attributes, content, and the original answer", async ({
   browser,
 }) => {
@@ -190,11 +171,6 @@ test("a pasted rendered callout and decision keep attributes, content, and the o
   }
 });
 
-// A copy of an answered decision pasted above it is a new block. The editor keeps a block's id on
-// the block that held it before the paste and mints one for the copy, so the answered ask stays
-// on the original and the copy is indexed as a fresh open ask with the same question. Keeping the
-// id on whichever of the two comes first would hand the copy the original's ask, its answer with
-// it, and bring the original back as a fresh ask.
 test("a copy of an answered decision pasted above it leaves the answer on the original", async ({
   browser,
 }) => {
@@ -207,7 +183,6 @@ test("a copy of an answered decision pasted above it leaves the answer on the or
       .toEqual(["Which one?"]);
     const copy = ((await getIssue(issue.key)).open_asks ?? [])[0];
     expect(copy?.block_id).not.toBe("decision");
-    // Both asks read "Which one?", so only the stored order tells the copy from the original.
     const stored = (await getArtifactText(issue.primary_artifact_id)).markdown;
     expect([...stored.matchAll(/:::ask\{#([^ }]+)/g)].map((match) => match[1])).toEqual([
       copy?.block_id,
@@ -224,9 +199,6 @@ test("a copy of an answered decision pasted above it leaves the answer on the or
   }
 });
 
-// The editor's own HTML cleanup still runs on a paste: a paste from Google Docs arrives wrapped in
-// <b id="docs-internal-guid-…">, which the editor unwraps, so the text pastes as written rather
-// than bold.
 test("a paste from Google Docs keeps the editor's own cleanup of its wrapper", async ({
   browser,
 }) => {
@@ -245,10 +217,6 @@ test("a paste from Google Docs keeps the editor's own cleanup of its wrapper", a
   }
 });
 
-// Typed blocks pasted as plain text are read as markdown, and the editor renders what it parsed
-// to HTML before parsing that back: the rendering carries a typed block's section and content
-// only, so a pasted decision's question and a callout's text arrive as written, never with the
-// block's attribute list in front of them.
 test("an ask and a callout pasted together as plain text arrive as written", async ({
   browser,
 }) => {
@@ -271,11 +239,6 @@ test("an ask and a callout pasted together as plain text arrive as written", asy
   }
 });
 
-// A lone typed block pasted as plain text beside a paragraph's text stays a block of its own, on
-// either side of that text: the pasted slice stops at the block, so its content never joins the
-// paragraph the caret is in. Were it to join, an ask pasted at the end of "End." would store
-// "End.Which one?" and a bare list, one pasted at its start "- BEnd." as the ask's last option, and
-// a callout "End.Careful." or "Careful.End." inside the callout.
 const loneAsk = ':::ask{#d2 urgency="med" multiple="false"}\nWhich one?\n\n- A\n- B\n:::\n';
 const loneAskStored = /:::ask\{#d2 [^}]*\}\nWhich one\?\n\n- A\n- B\n:::\n/.source;
 const loneCallout = ':::callout{#c2 kind="warning" title="Risk"}\nCareful.\n:::\n';
@@ -318,14 +281,10 @@ for (const [caret, where] of [
   });
 }
 
-/** A document's markdown with each directive's attributes dropped, so a row compares the blocks and
- * the text around them. */
 function withoutAttributes(markdown: string): string {
   return markdown.replace(/\{#([^ }]+)[^}]*\}/g, "{#$1}");
 }
 
-// The pasted block keeps its own block wherever the caret's container, or one around it inside the
-// same typed block or table cell, can hold it.
 for (const [target, spec, quote, pasted, stored] of [
   [
     "a blockquote",
@@ -392,15 +351,7 @@ for (const [target, spec, quote, pasted, stored] of [
   });
 }
 
-// Where nothing inside the caret's typed block can hold the pasted block, the pasted text joins the
-// text at the caret. A lone callout, a lone ask, a list or a table pasted into an ask's question, as
-// plain text or as HTML, joins the question as text, since an ask holds only its question and one
-// options list. Splitting the ask instead would move its own options to a new ask under an empty
-// question. Text joining a bold question takes the bold only when it is one line, as a one-line
-// paste does anywhere else, so a lone callout or a list pasted there does not come out bold.
 const question = "Which here?";
-// It ends on a letter: after "?" the closing ** would sit between punctuation and a letter, where
-// pmdoc writes it but doesn't read it back as closing the bold.
 const boldQuestion = "**Which here**";
 const calloutText = { html: "", text: loneCallout };
 const listText = { html: "", text: "- x\n- y\n" };
@@ -450,8 +401,6 @@ for (const [shape, before, clipboard, stored] of [
   });
 }
 
-// Plain text that holds no typed block pastes as it always has: its first paragraph or list item
-// joins the text before the caret and its last one the text after it.
 for (const [caret, text, stored] of [
   ["end", "More words.", "End.More words.\n"],
   ["end", "- x\n- y\n", "End.x\n\n- y\n"],

@@ -16,5 +16,8 @@
 -- Rolling the image back costs nothing here: the column has a default, so an earlier daemon's
 -- insert, which names no step, still lands. Migrations here are forward-only and this one has no
 -- down file.
+--
+-- It carries no way back: rolling the image back costs nothing here, since the column has a
+-- default.
 alter table readmitted_approvals add column step text not null default 'spec'
   check (step in ('decisions', 'criteria', 'spec'));

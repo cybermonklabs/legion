@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/tools"
 )
 
-// parseDay reads a YYYY-MM-DD flag as midnight UTC; a value of another shape is a usage error.
 func parseDay(flag, value string) (time.Time, error) {
 	day, err := time.Parse(time.DateOnly, value)
 	if err != nil {
@@ -60,7 +59,7 @@ func newReplay(stdout io.Writer) *cobra.Command {
 	var since, until, repo, stops string
 	cmd := &cobra.Command{
 		Use:   "replay",
-		Short: "Run the lint job's two stops over the pull requests that merged into main in a window",
+		Short: "Run the two stops, the census and the ShellCheck error gate, over the pull requests that merged into main in a window",
 		Long: "replay reads the first-parent commits of origin/main whose commit time is in [--since, --until), and runs the census " +
 			"stop (a path the commit adds with no class, under the census as it stood at the window's start) and the ShellCheck stop " +
 			"(an error-severity finding new in a shell file the commit adds or changes) over each, and prints each pull request a " +

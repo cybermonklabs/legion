@@ -10,6 +10,9 @@
 -- such table, so it reads no row and leaves every row as it stands. Rolling back needs no
 -- statement. After a roll forward, a row for a case that ended while an earlier release ran still
 -- reads as open until the caller of that case closes it.
+--
+-- It carries no way back: rolling back needs no statement, since the release before this one names
+-- no such table.
 create table fleet_alert_lines (
 	project text not null,
 	case_word text not null,

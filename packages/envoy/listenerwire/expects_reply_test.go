@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// expectsReplyHolder is a reader of the field as a message carries it: the tag the generated
-// envelope gives expects_reply, over the new type.
 type expectsReplyHolder struct {
 	ExpectsReply ExpectsReply `json:"expects_reply,omitempty"`
 }
@@ -51,8 +49,6 @@ func TestParseExpectsReplyRefusesAnythingElseByNamingTheVocabulary(t *testing.T)
 	}{
 		{name: "true", raw: `true`},
 		{name: "another word", raw: `"later"`},
-		// The Go constant's value is this package's own name for wanting no reply, never a word
-		// the wire carries, so a sender writing it is refused like any other unknown token.
 		{name: "the Go name for no reply", raw: `"no-reply"`},
 		{name: "the empty string", raw: `""`},
 		{name: "a number", raw: `2`},
@@ -87,9 +83,6 @@ func TestExpectsReplyMarshalsNoReplyAsTheLiteralFalse(t *testing.T) {
 		{value: ExpectsReplyNone, want: `{"expects_reply":false}`},
 		{value: ExpectsReplyOptional, want: `{"expects_reply":"optional"}`},
 		{value: ExpectsReplyRequired, want: `{"expects_reply":"required"}`},
-		// The absent value is dropped by the field's omitempty, which encoding/json decides
-		// from the string's length before MarshalJSON runs, so its refusal is unreachable
-		// through a tagged field.
 		{value: ExpectsReplyUnset, want: `{}`},
 	} {
 		t.Run(string(test.value), func(t *testing.T) {

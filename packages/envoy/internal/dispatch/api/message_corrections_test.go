@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// createSessionIssueMessage posts an issue message whose author is the session sessionActor()
-// names, which is the author every correction below is made as.
 func createSessionIssueMessage(t *testing.T, handler http.Handler, issueKey, body string) model.Message {
 	t.Helper()
 	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/messages", map[string]any{
@@ -25,8 +23,6 @@ func createSessionIssueMessage(t *testing.T, handler http.Handler, issueKey, bod
 	return decodeBody[model.Message](t, created)
 }
 
-// editIssueMessage edits the message as login, or as the session sessionActor() names when login
-// is empty, and fails t on anything but 200.
 func editIssueMessage(t *testing.T, handler http.Handler, id, body, login string) model.Message {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/messages/"+id, map[string]any{"body": body}, login)
@@ -41,8 +37,6 @@ func editIssueMessage(t *testing.T, handler http.Handler, id, body, login string
 	return decodeBody[model.Message](t, response)
 }
 
-// deleteIssueMessage deletes the message as login, or as the session sessionActor() names when
-// login is empty, and fails t on anything but 200.
 func deleteIssueMessage(t *testing.T, handler http.Handler, id, login string) model.Message {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/messages/"+id, nil, login)
@@ -57,11 +51,6 @@ func deleteIssueMessage(t *testing.T, handler http.Handler, id, login string) mo
 	return decodeBody[model.Message](t, response)
 }
 
-// seedConversationMessage stores a message of a conversation with no issue, targeted at target
-// ("session:<id>"): the one kind of message these two routes refuse. It is written straight to
-// the table because the route that opens such a conversation
-// (POST /api/v1/agents/{session_id}/messages) sends it to a live agent listener, which what the
-// routes do with it has nothing to do with.
 func seedConversationMessage(t *testing.T, database *store.Store, author model.Actor, body, target string) string {
 	t.Helper()
 	encoded, err := json.Marshal(author)
@@ -79,9 +68,6 @@ func seedConversationMessage(t *testing.T, database *store.Store, author model.A
 	return id
 }
 
-// messageBlockRows is each message_blocks row as this file reads it, in the shape
-// commentBlockRows reads a comment's: whether the block is still in the body, and the excerpt a
-// reply read would serve as its text.
 func messageBlockRows(t *testing.T, database *store.Store, messageID string) []commentBlockRow {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -106,8 +92,6 @@ func messageBlockRows(t *testing.T, database *store.Store, messageID string) []c
 	return blocks
 }
 
-// messageBlockState is the message's block-index state: whether an index is owed, and the sum of
-// the body the blocks it holds were split from.
 func messageBlockState(t *testing.T, database *store.Store, messageID string) (owed bool, sum string) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -118,9 +102,6 @@ func messageBlockState(t *testing.T, database *store.Store, messageID string) (o
 	return owed, sum
 }
 
-// The refusals are in one order on this write: the author first, so a caller that is not the
-// author learns nothing else about the post; then the kind, since only a message on an issue is
-// edited; then a post already deleted.
 func TestEditMessageIsAuthorOnlyAndOnlyOnAnIssue(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -129,38 +110,31 @@ func TestEditMessageIsAuthorOnlyAndOnlyOnAnIssue(t *testing.T) {
 
 	person := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/messages/"+message.ID,
 		map[string]any{"body": "a person's edit"}, "alice")
-	if person.Code != http.StatusForbidden || !strings.Contains(person.Body.String(), `"code":"NOT_AUTHOR"`) {
-		t.Fatalf("a person edits a session's message: status=%d body=%s, want 403 NOT_AUTHOR", person.Code, person.Body.String())
-	}
+	requireNotAuthor(t, "a person edits a session's message", person, "message", "edit",
+		"session session-0123456789abcdef", "person alice")
 	other := sessionRequest(t, handler, http.MethodPatch, "/api/v1/messages/"+message.ID, map[string]any{
 		"body": "another session's edit", "actor": map[string]any{"kind": "session", "id": "session-fedcba9876543210"},
 	})
-	if other.Code != http.StatusForbidden || !strings.Contains(other.Body.String(), `"code":"NOT_AUTHOR"`) {
-		t.Fatalf("another session edits it: status=%d body=%s, want 403 NOT_AUTHOR", other.Code, other.Body.String())
-	}
+	requireNotAuthor(t, "another session edits it", other, "message", "edit",
+		"session session-0123456789abcdef", "session session-fedcba9876543210")
 
 	edited := editIssueMessage(t, handler, message.ID, "the session's second body", "")
 	if edited.Body != "the session's second body" || edited.EditedAt == nil {
 		t.Fatalf("the author's edit answered %#v, want the new body and edited_at", edited)
 	}
 
-	// A person edits their own message through the same route, with no actor in the body.
 	own := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "the person's first body"}, "alice")
 	if theirs := editIssueMessage(t, handler, own.ID, "the person's second body", "alice"); theirs.Body != "the person's second body" {
 		t.Fatalf("the person's edit answered %#v, want their new body", theirs)
 	}
 
-	// The kind is refused after the author: a caller that is not the author of an issue-less
-	// message is told NOT_AUTHOR and learns nothing about the message.
 	conversation := seedConversationMessage(t, database,
 		model.Actor{Kind: "user", ID: "alice"}, "a message of a conversation", "session:s1")
 	stranger := sessionRequest(t, handler, http.MethodPatch, "/api/v1/messages/"+conversation, map[string]any{
 		"body": "an edit of another author's message", "actor": sessionActor(),
 	})
-	if stranger.Code != http.StatusForbidden || !strings.Contains(stranger.Body.String(), `"code":"NOT_AUTHOR"`) {
-		t.Fatalf("a session edits a person's conversation message: status=%d body=%s, want 403 NOT_AUTHOR",
-			stranger.Code, stranger.Body.String())
-	}
+	requireNotAuthor(t, "a session edits a person's conversation message", stranger, "message", "edit",
+		"person alice", "session session-0123456789abcdef")
 	refused := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/messages/"+conversation,
 		map[string]any{"body": "an edit of a conversation message"}, "alice")
 	if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), `"code":"NOT_AN_ISSUE_MESSAGE"`) {
@@ -177,7 +151,6 @@ func TestEditMessageIsAuthorOnlyAndOnlyOnAnIssue(t *testing.T) {
 	}
 }
 
-// The same order on the delete, with the second delete refused: a delete is final.
 func TestDeleteMessageIsAuthorOnlyAndOnlyOnAnIssueAndFinal(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -185,15 +158,13 @@ func TestDeleteMessageIsAuthorOnlyAndOnlyOnAnIssueAndFinal(t *testing.T) {
 	message := createSessionIssueMessage(t, handler, issue.Key, "the withdrawn claim")
 
 	person := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/messages/"+message.ID, nil, "alice")
-	if person.Code != http.StatusForbidden || !strings.Contains(person.Body.String(), `"code":"NOT_AUTHOR"`) {
-		t.Fatalf("a person deletes a session's message: status=%d body=%s, want 403 NOT_AUTHOR", person.Code, person.Body.String())
-	}
+	requireNotAuthor(t, "a person deletes a session's message", person, "message", "delete",
+		"session session-0123456789abcdef", "person alice")
 	other := sessionRequest(t, handler, http.MethodDelete, "/api/v1/messages/"+message.ID, map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "session-fedcba9876543210"},
 	})
-	if other.Code != http.StatusForbidden || !strings.Contains(other.Body.String(), `"code":"NOT_AUTHOR"`) {
-		t.Fatalf("another session deletes it: status=%d body=%s, want 403 NOT_AUTHOR", other.Code, other.Body.String())
-	}
+	requireNotAuthor(t, "another session deletes it", other, "message", "delete",
+		"session session-0123456789abcdef", "session session-fedcba9876543210")
 
 	conversation := seedConversationMessage(t, database,
 		model.Actor{Kind: "user", ID: "alice"}, "a message of a conversation", "session:s1")
@@ -215,8 +186,6 @@ func TestDeleteMessageIsAuthorOnlyAndOnlyOnAnIssueAndFinal(t *testing.T) {
 	}
 }
 
-// A read of the message gives the new body and the time of the edit, and the event the edit
-// appended carries the new body, as comment.edited does.
 func TestEditMessageReadsBackTheNewBodyAndTheTimeOfTheEdit(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -258,15 +227,12 @@ func TestEditMessageReadsBackTheNewBodyAndTheTimeOfTheEdit(t *testing.T) {
 		t.Fatalf("the message.edited payload = %#v, want the message with its new body", payload)
 	}
 
-	// The history keeps the body the edit replaced, which GET /api/v1/messages/{id} no longer gives.
 	history := readPostHistory(t, handler, "/api/v1/messages/"+message.ID+"/history")
 	if len(history.Entries) != 1 || history.Entries[0].Body != "the first body" {
 		t.Fatalf("the message's history = %#v, want the one body the edit replaced", history.Entries)
 	}
 }
 
-// The block index follows the body on both writes: an edit re-indexes from the new body, and a
-// delete leaves no block in the body with no excerpt a reply read could serve.
 func TestMessageBlockIndexFollowsAnEditAndADelete(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -279,8 +245,6 @@ func TestMessageBlockIndexFollowsAnEditAndADelete(t *testing.T) {
 
 	editIssueMessage(t, handler, message.ID, "The one paragraph that replaces both.", "")
 
-	// messages_item_blocks_owed fires on this update of the body (migration 20261110224508) and
-	// the edit's own index settles what it owes, in the one transaction.
 	if owed, _ := messageBlockState(t, database, message.ID); owed {
 		t.Fatalf("the message is still owed a block index after its edit")
 	}
@@ -298,10 +262,6 @@ func TestMessageBlockIndexFollowsAnEditAndADelete(t *testing.T) {
 		t.Fatalf("the edited body holds %d blocks, want the one it splits into", current)
 	}
 
-	// The windows the delete has to drop. A write of a post records its blocks and writes no
-	// window: the windows those blocks stand in are the block-index tick's window arm's to
-	// write, one tick behind the write (refs.WriteItemWindows, INFRA-988). This pass is that
-	// arm, over the body the edit left.
 	windowOwedItems(t, database)
 	if windows := postEmbeddingWindows(t, database, "message/"+message.ID); windows == 0 {
 		t.Fatalf("the message holds no embedding window before the delete, so dropping them proves nothing")
@@ -323,19 +283,12 @@ func TestMessageBlockIndexFollowsAnEditAndADelete(t *testing.T) {
 	if events := issueEventsOfType(t, handler, issue.Key, "message.deleted"); len(events) != 1 {
 		t.Fatalf("the issue holds %d message.deleted events, want the one the delete appended", len(events))
 	}
-	// A deleted post is reachable by no meaning search: the delete drops every window of the
-	// message in its own transaction (clearDeletedPostBody, refs.TombstoneItem), and the
-	// arm's pass after it writes none back, since the empty body splits into no block.
 	windowOwedItems(t, database)
 	if windows := postEmbeddingWindows(t, database, "message/"+message.ID); windows != 0 {
 		t.Fatalf("the deleted message keeps %d embedding windows, want none: a meaning search would reach it", windows)
 	}
 }
 
-// The blocks of a message whose index is owed are stamped at the edit and not at the creation
-// (refs.IndexItemIfOwed): a build before this one updated no message body, so a message owed an
-// index at a time of its own could only have been written then; an edited one is read at
-// coalesce(edited_at, created_at), as a comment is.
 func TestOwedBlocksOfAnEditedMessageAreStampedAtTheEdit(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -343,8 +296,6 @@ func TestOwedBlocksOfAnEditedMessageAreStampedAtTheEdit(t *testing.T) {
 	message := createSessionIssueMessage(t, handler, issue.Key, "the first body")
 	editIssueMessage(t, handler, message.ID, "the corrected body", "")
 
-	// The message is owed an index again, as it would be had the index of the edit not run:
-	// the body is the stored one, and nothing about the row moves.
 	if _, err := database.Pool.Exec(context.Background(), `
 		update message_block_state set owed_at = now(), body_sha256 = null where message_id = $1
 	`, message.ID); err != nil {
@@ -356,8 +307,6 @@ func TestOwedBlocksOfAnEditedMessageAreStampedAtTheEdit(t *testing.T) {
 		t.Fatalf("drop the blocks of the message: %v", err)
 	}
 
-	// A reply naming a block of the message indexes it first (api/reply_blocks.go), which is
-	// how an owed message is read by the write that needs its blocks.
 	reply := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
 		"actor": sessionActor(), "body": "answering that block", "in_reply_to": message.ID, "in_reply_to_block": "b1",
 	})
@@ -378,8 +327,6 @@ func TestOwedBlocksOfAnEditedMessageAreStampedAtTheEdit(t *testing.T) {
 	}
 }
 
-// A send still pending would carry the text after the delete, so the delete fails it with the
-// one error that says why, and appends the message.delivery receipt that settle owes.
 func TestDeleteMessageFailsEachPendingSend(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

@@ -30,6 +30,8 @@
 -- pending prompt row and over a pending publication of an issue's gates, either of which a list
 -- without its kind would refuse (SQLSTATE 23514), failing the upgrade and the daemon's boot. The
 -- merged daemon writes both kinds itself (internal/record's lanes).
+--
+-- It carries no way back.
 alter table outbox drop constraint if exists outbox_kind_check;
 alter table outbox add constraint outbox_kind_check check (kind in (
   'dispatch_status', 'dispatch_message', 'notice', 'controller_notice', 'supervise', 'gate_seed',

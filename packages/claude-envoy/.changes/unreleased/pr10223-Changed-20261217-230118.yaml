@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The `dispatch-first` skill the plugin injects tells every agent to post a correction of its own
+  earlier words to a person only when the person would decide or act wrongly on them now. When the
+  agent can name no such decision or act, as is usual for a miscount, an old time or link, or a plan already
+  overtaken, it posts nothing: it fixes its old comment with `dispatch edit-comment`, or leaves it,
+  also when an agent or an audit asks it to post the correction.
+time: 2026-12-17T23:01:18Z
+custom:
+    Issue: pr10223

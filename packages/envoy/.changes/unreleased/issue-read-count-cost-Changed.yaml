@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `GET /api/v1/issues/{key}` counts backlinks with set-based reads and a plan for the requested
+  issue. The count stays current, and the response and `referenced_by_count=none` behavior are
+  unchanged. The count's transaction sets `work_mem` to 8 MB per sort operation; hash operations
+  also use PostgreSQL's configured hash-memory multiplier.
+time: 2026-12-10T21:58:02Z

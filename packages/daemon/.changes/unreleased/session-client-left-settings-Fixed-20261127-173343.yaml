@@ -3,7 +3,8 @@ body: |-
     A setting that another client left on a pooled connection of the session database no longer
     changes what Legion's session client reads or writes. Each transaction of the client
     (`internal/ompsessions`: the launcher's resume lookups, the Claude Code saves and `legion
-    sessions import`) now opens with one message, `OpenRead` or `OpenWrite`, that names the
+    sessions import`) now opens with one complete version-selected message: `OpenRead16` or
+    `OpenWrite16` below PostgreSQL 17, `OpenRead17` or `OpenWrite17` on 17 and later. It names the
     isolation level and the access mode, sets `application_name` to `legion-session-client` so
     that the server's log names each statement of the client, and sets back each setting of the
     client's list `LeftSettings` that a client can leave on the connection. When the server
@@ -13,6 +14,9 @@ body: |-
     `COMMIT`. A write under a read-only default of the login or the database
     (`default_transaction_read_only = on`) now refuses and writes nothing, where it wrote before,
     so a Claude Code launch whose session database has that default fails its start.
+    Missing or malformed startup server-version metadata makes the opening helper refuse before
+    SQL, without closing or retrying that idle connection; initial setup keeps its own cleanup
+    and retries. The keeper preserves its unsaved file without a pending save.
 time: 2026-11-27T17:33:43Z
 custom:
     Issue: session-client-left-settings

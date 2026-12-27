@@ -147,7 +147,12 @@ What still reads live, each read by id: the handoffs (each `handoff.recorded` ro
 `handoff_id`, read whole through GET /api/v1/handoffs/<id>; a handoff the deployment no
 longer holds is a read that fails, which ends the run), and the document versions (each
 through GET /api/v1/artifacts/<id>/versions/<n>; a version the deployment no longer holds is
-counted in `reads.version_unreadable` and not read).
+counted in `reads.version_unreadable` and not read).  So is a version the route answers as a
+stored file's bytes, with `Content-Disposition: attachment`: a document keeps the versions of
+the file it was before a Markdown upload made it one, and a file's bytes can spell a
+version's JSON, so they are never decoded.  The version after such a version is counted in
+`reads.previous_unreadable`, as it is after one the deployment no longer holds.  Every other
+read refuses such an answer too, and the refusal ends the run.
 
 Three censuses of the same window come with the counts, because the judgement rests on them:
 `event_types_in_window`, every event type the project wrote inside the window with its count,
@@ -300,9 +305,19 @@ def ask_text(payload):
     return "\n\n".join(x for x in out if x)
 
 
+class StoredFileError(Exception):
+    """A 2xx answer that is a stored file's bytes, `Content-Disposition: attachment`."""
+
+
 def fetch(path, token, base):
+    """The JSON body of GET <path>.  urlopen raises HTTPError on a status that is not a 2xx; a 2xx
+    that is an attachment raises StoredFileError before its body is read."""
     req = urllib.request.Request(base + path, headers={"Authorization": "Bearer " + token})
     with urllib.request.urlopen(req, timeout=120) as r:
+        if r.headers.get_content_disposition() == "attachment":
+            raise StoredFileError(
+                "GET %s answered a stored file's bytes (Content-Disposition: attachment), not JSON" % path
+            )
         return json.load(r)
 
 
@@ -616,6 +631,8 @@ def main():
         for attempt in range(3):
             try:
                 return text_matches(fetch(path, token, base).get("markdown") or "")
+            except StoredFileError:
+                return None
             except urllib.error.HTTPError as err:
                 if err.code == 404:
                     return None

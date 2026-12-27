@@ -10,6 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/credential-requests/{id}/state", Auth: authAny, Versions: onlyV2,
+		Sight: sightOpenOnly,
 		Description: "Decide a machine login as the caller, or dismiss an expired credential " +
 			"request. state approved or denied decides a machine login, and code is the login's " +
 			"confirmation code as the person typed it, which the secrets broker checks on both. The broker is " +
@@ -39,6 +40,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"ask Dispatch what kind of member the caller is, and did not keep the caller as a full member within the " +
 			"hour, a deny of a service's machine login, and a dismissal " +
 			"of a secret request or of a service's machine login, is 503 MEMBER_KIND_UNCHECKABLE, writing nothing. " +
+			"A decision of a machine login is 503 DATABASE_UNAVAILABLE, deciding nothing, while the broker " +
+			"cannot read the keys it signs its tokens with. " +
 			"A secret request " +
 			"of a private project the caller may not see is 404 CREDENTIAL_REQUEST_NOT_FOUND, as is an id the broker " +
 			"holds no request of, and 503 PROJECT_ACCESS_UNAVAILABLE while the broker cannot ask Dispatch: for a " +

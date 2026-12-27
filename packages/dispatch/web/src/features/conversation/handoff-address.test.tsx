@@ -4,6 +4,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import { http } from "msw";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
+import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
@@ -17,13 +18,10 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 
-// The card draws its fields through the shared renderer, whose Markdown engine loads lazily, and
-// the rows run in random order, so the file loads the engine before its first row.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** The handoff the address names: the older of the issue's two, so it stands below the newer. */
 const ADDRESSED = "0195f3a4-7b2c-7d10-9a3e-5c1d2e3f4a5b";
 const NEWER = "0195f3a4-7b2c-7d10-9a3e-5c1d2e3f4a5c";
 
@@ -54,6 +52,7 @@ test("the address of a handoff opens the Conversation tab with that handoff's ca
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),
+    spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([])),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue(listed),
     spyOn(api, "listAgents").mockResolvedValue([]),
@@ -65,13 +64,9 @@ test("the address of a handoff opens the Conversation tab with that handoff's ca
     if (found === undefined) throw new Error(`no handoff ${id}`);
     return found;
   });
-  // The header's own reads, each answered with the API's empty shape.
   answerRequests(
     http.get("/api/v1/projects/:project/architecture-sources", () => Response.json([]))
   );
-  // Each element the page brings into view: through the call that records it as the page's own
-  // move (`placeInView`, `readers-place.ts`), or as the browser would scroll to it; happy-dom lays
-  // nothing out, so each is only noted.
   const landed: Element[] = [];
   const intoView = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
     this: Element

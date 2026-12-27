@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "detail": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "groups_not_tested",
+        "no_known_cause"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "detail"
+  ],
+  "type": "object"
+}

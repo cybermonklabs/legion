@@ -2,6 +2,7 @@ package docs
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
@@ -15,23 +16,27 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// BenchmarkLiveDocumentRead measures what a read of a resident room costs by each way it can be
-// taken: walking the live tree with no lock (walk, which races the room's peers), through a copy
-// taken under the document's lock (copy), and through the update observer's replica once it holds
-// every committed update (replica). lock is how long a copy holds the live document's lock, which
-// every peer's update waits for; the replica takes no document lock, since ygo hands the room's
-// update log each update under the lock its commit already holds.
 func BenchmarkLiveDocumentRead(b *testing.B) {
 	for _, size := range []int{51 << 10, 200 << 10} {
 		live := benchmarkLiveDocument(b, size)
 		name := fmt.Sprintf("%dKiB", size>>10)
 		for _, read := range []struct {
-			name string
-			read func(*crdt.Doc) (*pmdoc.Node, error)
+			name     string
+			read     func(*crdt.Doc) (*pmdoc.Node, error)
+			readView func(*Service, *crdt.Doc) (*pmdoc.Node, error)
 		}{
-			{"tree", treeOf},
+			{"tree", treeOf, func(s *Service, doc *crdt.Doc) (*pmdoc.Node, error) {
+				return s.liveTree(doc)
+			}},
 			{"render", func(doc *crdt.Doc) (*pmdoc.Node, error) {
 				tree, err := treeOf(doc)
+				if err != nil {
+					return nil, err
+				}
+				_, err = documentMarkdown(tree)
+				return tree, err
+			}, func(s *Service, doc *crdt.Doc) (*pmdoc.Node, error) {
+				tree, err := s.liveTree(doc)
 				if err != nil {
 					return nil, err
 				}
@@ -48,8 +53,8 @@ func BenchmarkLiveDocumentRead(b *testing.B) {
 			})
 			b.Run(name+"/"+read.name+"/copy", func(b *testing.B) {
 				for b.Loop() {
-					copied, err := snapshotDocument(live)
-					if err != nil {
+					copied := newDocumentCopy()
+					if err := crdt.ApplyUpdateV1(copied, crdt.EncodeStateAsUpdateV1(live, nil), nil); err != nil {
 						b.Fatal(err)
 					}
 					if _, err := read.read(copied); err != nil {
@@ -57,17 +62,12 @@ func BenchmarkLiveDocumentRead(b *testing.B) {
 					}
 				}
 			})
-			b.Run(name+"/"+read.name+"/replica", func(b *testing.B) {
-				replica := benchmarkReplica(b, &Service{}, live)
+			b.Run(name+"/"+read.name+"/view", func(b *testing.B) {
+				service := &Service{}
+				benchmarkRendering(b, service, "bench", live)
 				for b.Loop() {
-					doc := replica.hold()
-					if doc == nil {
-						b.Fatal("the replica has nothing to read")
-					}
-					_, readErr := read.read(doc)
-					replica.mu.Unlock()
-					if readErr != nil {
-						b.Fatal(readErr)
+					if _, err := read.readView(service, live); err != nil {
+						b.Fatal(err)
 					}
 				}
 			})
@@ -80,41 +80,30 @@ func BenchmarkLiveDocumentRead(b *testing.B) {
 	}
 }
 
-// BenchmarkKeystrokeBesideReads measures how long a peer's keystroke holds up the room's other
-// browsers while reads of the room run beside it: none, one every 250 ms, or one after another,
-// each through a copy (snapshotDocument, as main read) or through readLive. ygo broadcasts a
-// peer's update only once the room's update observer has returned, so a keystroke's latency here
-// is its transaction on the live document and the observer's whole turn with the replica
-// (renderedReplica.observe): the drain of the room's update log, the update applied to the
-// replica, and the render (renderDocumentForUpdate), which skips pmdoc.Read's copy since the tree
-// it renders never outlives the call. 120 keystrokes 20 ms apart on a 200 KiB document; each run
-// reports the latencies' percentiles in milliseconds.
+const (
+	keystrokesPerRun     = 120
+	keystrokeArrivalMean = 20 * time.Millisecond
+	keystrokeArrivalSeed = 1
+)
+
 func BenchmarkKeystrokeBesideReads(b *testing.B) {
-	live := benchmarkLiveDocument(b, 200<<10)
-	texts := paragraphTexts(live)
-	if len(texts) == 0 {
-		b.Fatal("the document holds no paragraph text")
-	}
-	walk := func(doc *crdt.Doc) {
-		if _, err := treeOf(doc); err != nil {
-			b.Error(err)
-		}
-	}
 	readers := []struct {
 		name string
-		read func(service *Service)
+		read func(service *Service, live *crdt.Doc)
 	}{
 		{"none", nil},
-		{"copy", func(*Service) {
-			copied, err := snapshotDocument(live)
-			if err != nil {
+		{"copy", func(_ *Service, live *crdt.Doc) {
+			copied := newDocumentCopy()
+			if err := crdt.ApplyUpdateV1(copied, crdt.EncodeStateAsUpdateV1(live, nil), nil); err != nil {
 				b.Error(err)
 				return
 			}
-			walk(copied)
+			if _, err := treeOf(copied); err != nil {
+				b.Error(err)
+			}
 		}},
-		{"readLive", func(service *Service) {
-			if err := service.readLive("bench", live, walk); err != nil {
+		{"readLive", func(service *Service, live *crdt.Doc) {
+			if _, err := service.liveTree(live); err != nil {
 				b.Error(err)
 			}
 		}},
@@ -131,15 +120,24 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 				continue
 			}
 			b.Run(name, func(b *testing.B) {
+				// Made here, not once per row: -count runs this function once per sample, and a
+				// sample of a -count=N process must type the same schedule as a -count=1 process.
+				arrivals := rand.New(rand.NewPCG(keystrokeArrivalSeed, 0))
+				// Built per sample: the keystrokes stay in the document, so a sample that typed into
+				// another's would start from a longer paragraph.
+				live := benchmarkLiveDocument(b, 200<<10)
+				texts := paragraphTexts(live)
+				if len(texts) == 0 {
+					b.Fatal("the document holds no paragraph text")
+				}
 				service := &Service{}
-				replica := benchmarkReplica(b, service, live)
+				rendering := benchmarkRendering(b, service, "bench", live)
 				for b.Loop() {
 					stop := make(chan struct{})
 					var reading sync.WaitGroup
+					var reads []time.Duration
 					if reader.read != nil {
 						reading.Go(func() {
-							// Back to back it reads again as soon as a read returns; a closed stop ends
-							// it before its next read.
 							for {
 								select {
 								case <-stop:
@@ -156,66 +154,62 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 									default:
 									}
 								}
-								reader.read(service)
+								readFrom := time.Now()
+								reader.read(service, live)
+								reads = append(reads, time.Since(readFrom))
 							}
 						})
 					}
-					latencies := make([]time.Duration, 0, 120)
-					for range 120 {
-						testwait.Span(b, 20*time.Millisecond, "the span is the benchmark's load, a typist's 20 ms between keystrokes, "+
+					latencies := make([]time.Duration, 0, keystrokesPerRun)
+					// Open-loop: a typist that waited a fixed span after each keystroke returned would
+					// arrive at a fixed point of the read it last waited behind.
+					arrival := time.Now()
+					for range keystrokesPerRun {
+						arrival = arrival.Add(time.Duration(arrivals.ExpFloat64() * float64(keystrokeArrivalMean)))
+						testwait.Span(b, time.Until(arrival), "the span is the benchmark's load, the typist's wait for its next scheduled keystroke, "+
 							"not a wait for a fact; no state, synctest.Wait or later action stands in for it, "+
 							"because the latencies the benchmark reports are the real clock's")
-						start := time.Now()
 						live.Transact(func(txn *crdt.Transaction) { texts[0].Insert(txn, 0, "y", nil) })
-						replica.observe("bench")
-						latencies = append(latencies, time.Since(start))
+						rendering.observe()
+						latencies = append(latencies, time.Since(arrival))
 					}
 					close(stop)
 					testwait.Returns(b, "the reader beside the keystrokes to stop", reading.Wait)
-					slices.Sort(latencies)
-					for _, percentile := range []int{50, 90, 99, 100} {
-						at := min(len(latencies)*percentile/100, len(latencies)-1)
-						b.ReportMetric(float64(latencies[at])/float64(time.Millisecond), fmt.Sprintf("p%d-ms", percentile))
-					}
+					p50 := reportLatencyPercentiles(b, latencies)
+					reportReadShare(b, len(latencies), p50, reads)
 				}
 			})
 		}
 	}
 }
 
-// benchmarkReplica is live's replica as a room's update observer keeps it (keepReplica), holding
-// every update live has committed: an empty transaction gives its update log the base it starts
-// from. The log is closed when the benchmark ends, so live does not go on logging for it.
-func benchmarkReplica(b *testing.B, service *Service, live *crdt.Doc) *renderedReplica {
+func reportReadShare(b *testing.B, keystrokes int, p50 time.Duration, reads []time.Duration) {
 	b.Helper()
-	log := live.OpenUpdateLog()
-	testcleanup.Add(b, log.Close)
-	replica := service.keepReplica(live, log, nil)
-	live.Transact(func(*crdt.Transaction) {})
-	replica.observe("bench")
-	if replica.hold() == nil {
-		b.Fatal("the replica holds no document after its first drain")
+	b.ReportMetric(float64(keystrokes), "keystrokes")
+	if len(reads) == 0 {
+		return
 	}
-	replica.mu.Unlock()
-	return replica
+	slices.Sort(reads)
+	readP50 := percentileOf(reads, 50)
+	b.ReportMetric(float64(readP50)/float64(time.Millisecond), "read-p50-ms")
+	b.ReportMetric(float64(p50)/float64(readP50), "p50/read-p50")
 }
 
-// benchmarkLiveDocument is a live document holding about size bytes of a spec's markdown - headings,
-// marked paragraphs, lists, tables and code - after 2,000 keystrokes typed and deleted across it,
-// so its delete set is a document's that people have edited. A 524 KiB document of this markdown
-// passes the element limit of one document's markdown (pmdoc.MaxDocumentElements, 65,536
-// elements) and is refused ("document too large to store"), so the benchmarks ask for 200 KiB.
+func benchmarkRendering(tb testing.TB, service *Service, room string, live *crdt.Doc) *roomRendering {
+	tb.Helper()
+	log := live.OpenUpdateLog()
+	testcleanup.Add(tb, log.Close)
+	rendering := service.keepRendering(room, live, log, nil, nil, nil)
+	rendering.dropLogBase(live)
+	rendering.arm(live)
+	return rendering
+}
+
 func benchmarkLiveDocument(b *testing.B, size int) *crdt.Doc {
 	b.Helper()
 	var markdown strings.Builder
 	for section := 0; markdown.Len() < size; section++ {
-		fmt.Fprintf(&markdown, "## Section %d\n\n", section)
-		fmt.Fprintf(&markdown, "Paragraph %d holds **bold text**, `inline code`, *emphasis* and a "+
-			"[link](https://example.com/%d) among the ordinary words a spec's paragraph runs to.\n\n",
-			section, section)
-		markdown.WriteString("- the first item\n- the second item with `code`\n- the third item\n\n")
-		fmt.Fprintf(&markdown, "| Column | Value |\n| --- | --- |\n| row %d | cell |\n| other | cell |\n\n", section)
-		markdown.WriteString("```go\nfunc example() int {\n\treturn 1\n}\n```\n\n")
+		writeProseSection(&markdown, section, "")
 	}
 	tree, err := pmdoc.Parse(markdown.String())
 	if err != nil {

@@ -31,6 +31,8 @@
 -- document, whose answer is a review that answers through its own artifact event; the row keeps
 -- both, and the reader compares artifact with the gate's document. The rows are Dispatch's and
 -- outlive the root's runs.
+--
+-- It carries no way back.
 create table root_asks (
   issue text not null references issues (key) on delete cascade,
   ask text not null check (ask <> ''),

@@ -6,14 +6,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
-// The verdict of a keyed write's answer is the agents' client's (packages/envoy-client/src/
-// dispatch-http.ts, answerEvent): every answer of Dispatch's keyed layer names the request's key
-// back, so an answer that names none is no verdict whatever its status; a 2xx naming it is the
-// write landed; KEY_COMMITTED is a commit whose answer was lost; a replay, a handler's stored 4xx
-// and KEY_REUSED are Dispatch's verdict on this request; and an outage, a 401, KEY_IN_FLIGHT and no
-// answer at all settle nothing.
 func TestTheKeyedVerdictReadsEachAnswerAsTheAgentsClientDoes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -31,6 +27,10 @@ func TestTheKeyedVerdictReadsEachAnswerAsTheAgentsClientDoes(t *testing.T) {
 		{name: "a 401 naming the key", status: 401, code: "UNAUTHORIZED", echoed: true, want: Unsettled},
 		{name: "a 502", status: 502, echoed: true, want: Unsettled},
 		{name: "a 503 naming no key", status: 503, want: Unsettled},
+		{name: "a 503 of another code naming the key", status: 503, code: "DATABASE_UNAVAILABLE", echoed: true, want: Unsettled},
+		{name: "a 503 CHECK_STATES_UNSETTLED naming the key", status: 503, code: "CHECK_STATES_UNSETTLED", echoed: true, want: Refused},
+		{name: "a replayed 503 CHECK_STATES_UNSETTLED", status: 503, code: "CHECK_STATES_UNSETTLED", echoed: true, replayed: true, want: Refused},
+		{name: "a 503 CHECK_STATES_UNSETTLED naming no key", status: 503, code: "CHECK_STATES_UNSETTLED", want: Unsettled},
 		{name: "a 408", status: 408, echoed: true, want: Unsettled},
 		{name: "a 429", status: 429, echoed: true, want: Unsettled},
 		{name: "a key in flight", status: 409, code: IdempotencyKeyInFlight, echoed: true, want: Unsettled},
@@ -48,9 +48,30 @@ func TestTheKeyedVerdictReadsEachAnswerAsTheAgentsClientDoes(t *testing.T) {
 	}
 }
 
-// An acceptance write carries its key, and the client reads whether each answer names it back and
-// was replayed: a 2xx naming it is the issue the write left; a 2xx naming none is no answer of the
-// keyed layer, an *Error whose verdict is Unsettled; a replayed refusal is Refused, with its code.
+func TestUnlandedDistinguishesUnkeyedRefusalsFromStored503(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status int
+		code   string
+		want   bool
+	}{
+		{"coded conflict", http.StatusConflict, "ISSUE_CHANGED", true},
+		{"uncoded conflict", http.StatusConflict, "", false},
+		{"unauthorized", http.StatusUnauthorized, "UNAUTHORIZED", false},
+		{"timeout", http.StatusRequestTimeout, "TIMEOUT", false},
+		{"rate limit", http.StatusTooManyRequests, "RATE_LIMIT", false},
+		{"stored keyed 503", http.StatusServiceUnavailable, CheckStatesUnsettled, false},
+		{"other 503", http.StatusServiceUnavailable, "UNAVAILABLE", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Unlanded(&Error{Status: tc.status, Code: tc.code}); got != tc.want {
+				t.Fatalf("Unlanded(%d, %q) = %t, want %t", tc.status, tc.code, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestSetAcceptanceStatusSendsItsKeyAndReadsItsEcho(t *testing.T) {
 	t.Parallel()
 	var echo, replay bool
@@ -73,7 +94,7 @@ func TestSetAcceptanceStatusSendsItsKeyAndReadsItsEcho(t *testing.T) {
 		_, _ = w.Write([]byte(`{"code":"ISSUE_CHANGED","error":"issue changed"}`))
 	}))
 	defer server.Close()
-	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 	write := AcceptanceWrite{Key: "legion:close_root:LEGION-4:k1", Issue: "LEGION-4", Status: "done", Sequence: 12}
 
 	echo, status = true, http.StatusOK

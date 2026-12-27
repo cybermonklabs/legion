@@ -1,8 +1,8 @@
 import { type RefObject, useLayoutEffect, useRef } from "react";
 
-import { focusLost } from "../../components/focus-place";
+import { focusLost, pressMadeIn } from "../../components/focus-place";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
-import type { AgentPane } from "./agent-workspace";
+import type { AgentPane, AgentWorkspace } from "./agent-workspace";
 
 export const PANE_ATTRIBUTE = "data-pane";
 export const OPEN_AGENT_ATTRIBUTE = "data-open-agent";
@@ -31,7 +31,6 @@ export function workspaceFocusAvailable(node: Element): boolean {
   return true;
 }
 
-/** A hidden or disabled element can remain active until the browser updates focus. */
 export function focusLostFrom(node: Element | null = document.activeElement): boolean {
   return (
     focusLost() ||
@@ -46,10 +45,17 @@ interface WorkspaceFocusSource {
 
 export const FOCUS_PENDING = "pending";
 
+const NO_CAUSE = () => false;
+
 export function useWorkspaceFocusFallback(
   root: RefObject<HTMLDivElement | null>,
   sheetTrigger: RefObject<HTMLButtonElement | null> | undefined,
-  shown: boolean,
+  {
+    area,
+    areaWidth,
+    focusOnNarrowing,
+    shown,
+  }: Pick<AgentWorkspace, "area" | "areaWidth" | "focusOnNarrowing" | "shown">,
   targetFor: (
     lastPane: AgentPane | null,
     source: WorkspaceFocusSource
@@ -57,37 +63,58 @@ export function useWorkspaceFocusFallback(
 ): void {
   const target = useRef(targetFor);
   const retry = useRef<(() => void) | null>(null);
+  const committedWidth = useRef(areaWidth);
+  const settle = useRef<(() => void) | null>(null);
+  const caused = useRef(NO_CAUSE);
+  const layoutCaused = useRef(NO_CAUSE);
 
   useLayoutEffect(() => {
     const region = root.current;
     if (!shown || region === null) return;
     let focused: (WorkspaceFocusSource & { node: Element }) | null = null;
     let lastPane: AgentPane | null = null;
+    let width = window.innerWidth;
+    let height = window.innerHeight;
+    let resizing: ResizeObserver | null = null;
+    const geometryCaused = () =>
+      pressMadeIn(region) ||
+      resizing !== null ||
+      window.innerWidth !== width ||
+      window.innerHeight !== height;
+    const lossCaused = () => retry.current !== null || geometryCaused();
+    caused.current = lossCaused;
+    layoutCaused.current = geometryCaused;
 
+    const finishResize = () => {
+      resizing?.disconnect();
+      resizing = null;
+      settle.current = null;
+    };
     const clear = () => {
       focused = null;
       retry.current = null;
+      finishResize();
       observer.disconnect();
     };
+    const lostFocus = (node: Element) =>
+      focusLostFrom(node) && (document.activeElement === node || !workspaceFocusAvailable(node));
     const restore = () => {
-      if (
-        focused === null ||
-        !focusLostFrom(focused.node) ||
-        (document.activeElement !== focused.node && workspaceFocusAvailable(focused.node))
-      )
+      if (focused === null || !lostFocus(focused.node)) return;
+      if (!lossCaused()) {
+        clear();
         return;
+      }
       const next = target.current(lastPane, focused);
       if (next === FOCUS_PENDING) {
         retry.current = restore;
         return;
       }
       clear();
-      next?.focus();
+      next?.focus({ preventScroll: true });
     };
     const observe = (node: Element) => {
       observer.disconnect();
       for (let part: Element | null = node; part !== null; part = part.parentElement) {
-        // Watch just the focus path, including direct removals of a node on that path.
         observer.observe(part, {
           attributes: true,
           attributeFilter: FOCUS_ATTRIBUTES,
@@ -97,7 +124,6 @@ export function useWorkspaceFocusFallback(
     };
     const observer = new MutationObserver((records) => {
       restore();
-      // A DOM move can leave the same element visible under a new ancestry.
       if (focused?.node.isConnected && records.some((record) => record.removedNodes.length > 0)) {
         observe(focused.node);
       }
@@ -108,7 +134,6 @@ export function useWorkspaceFocusFallback(
       clear();
       const header = sheetTrigger?.current === node;
       if (!header && !region.contains(node)) return;
-      // The workspace owns the Open agents sheet, but not another dialog inside it or a pane.
       const dialog = node.closest('[role="dialog"],dialog');
       if (dialog !== null && !dialog.hasAttribute(OPEN_AGENTS_SHEET_ATTRIBUTE)) return;
       focused = {
@@ -130,25 +155,57 @@ export function useWorkspaceFocusFallback(
         else restore();
       });
     };
+    const onResize = () => {
+      const nextWidth = window.innerWidth;
+      const nextHeight = window.innerHeight;
+      if (nextWidth === width && nextHeight === height) return;
+      width = nextWidth;
+      height = nextHeight;
+      finishResize();
+      const box = area.current;
+      if (box === null) return;
+      const watch = new ResizeObserver(() => {
+        restore();
+        if (resizing !== watch) return;
+        const measured = box.getBoundingClientRect().width;
+        if (measured === committedWidth.current) {
+          finishResize();
+          return;
+        }
+        settle.current = () => {
+          if (committedWidth.current !== measured) return;
+          restore();
+          if (resizing === watch) finishResize();
+        };
+      });
+      resizing = watch;
+      watch.observe(box);
+      restore();
+    };
+    window.addEventListener("resize", onResize);
     document.addEventListener("focusin", remember, true);
     document.addEventListener("focusout", forgetOnBlur, true);
     remember();
     return () => {
+      window.removeEventListener("resize", onResize);
       document.removeEventListener("focusin", remember, true);
       document.removeEventListener("focusout", forgetOnBlur, true);
       clear();
+      caused.current = NO_CAUSE;
+      layoutCaused.current = NO_CAUSE;
     };
-  }, [root, sheetTrigger, shown]);
+  }, [area, root, sheetTrigger, shown]);
 
-  // The next commit can finish a hand-off whose target was not mounted yet.
   useLayoutEffect(() => {
     target.current = targetFor;
+    committedWidth.current = areaWidth;
+    focusOnNarrowing(caused.current, layoutCaused.current);
     const restore = retry.current;
-    // A target in the shell can attach its ref later in the same commit.
-    if (restore !== null) {
-      queueMicrotask(() => {
-        if (retry.current === restore) restore();
-      });
-    }
+    const settled = settle.current;
+    if (restore === null && settled === null) return;
+    queueMicrotask(() => {
+      if (restore !== null && retry.current === restore) restore();
+      if (settled !== null && settle.current === settled) settled();
+    });
   });
 }

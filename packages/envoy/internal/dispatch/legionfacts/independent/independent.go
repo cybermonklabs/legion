@@ -24,14 +24,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-// Querier is the database connection this reading needs: one that answers a query. A pool, a
-// connection or a transaction is one.
-type Querier interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
 
 // Scope is what one reading covers: the project whose issues it reads. A reading names the scope
 // it read (Reading.Scope), so a caller can print it.
@@ -69,7 +63,7 @@ func (w Window) String() string {
 }
 
 // Facts is one issue's five facts, as R1 names them, and the hours on the bar of each role the
-// deployment defines that the issue stood at a step of: such a step and its runs "give that role
+// issue's plan defines that the issue stood at a step of: such a step and its runs "give that role
 // a bar of its own" (dispatch://INFRA-5577's spec, R2), which no column of the hours by phase
 // tells apart, since they share the one `step` column.
 type Facts struct {
@@ -84,7 +78,7 @@ type Facts struct {
 	// Root is whether the issue is the root of its own tree, and Tree is the tree it is in.
 	Root bool
 	Tree string
-	// StepBars is the hours on the bar of each role the deployment defines that the issue stood
+	// StepBars is the hours on the bar of each role an issue's plan defines that the issue stood
 	// at a step of, by role, with a role whose bar holds no measured time left out.
 	StepBars map[string]float64
 }
@@ -117,7 +111,7 @@ type Reading struct {
 
 // Read answers the facts of every issue the scope has Legion phase work for, open or closed, as
 // of the window's end, read in one repeatable-read snapshot when db can begin a transaction.
-func Read(ctx context.Context, db Querier, scope Scope, window Window) (Reading, error) {
+func Read(ctx context.Context, db store.Queryer, scope Scope, window Window) (Reading, error) {
 	if !window.From.IsZero() {
 		return Reading{}, fmt.Errorf("independent.Read covers the whole history up to To; non-zero Window.From %s is unsupported", window.From.UTC().Format(time.RFC3339))
 	}

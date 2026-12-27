@@ -2,54 +2,65 @@ package kvwatch_test
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// createdThenWritten is a watch that creates its watcher on the bucket and holds it until the test
-// lets it go, as heldCreate does, once the watcher has received its whole scan, its nil included:
-// a record the test writes while it holds is one the watcher's snapshot does not hold, which the
-// watcher delivers only after its nil. It holds those later records back until the test delivers
-// them, so the read completes with no delivery of them, as it does when such an update has not
-// arrived by then. scanned closes once the scan's nil has arrived.
 type createdThenWritten struct {
-	scanned, release, deliver chan struct{}
-	letOnce, deliverOnce      sync.Once
+	scanned, holding, release, deliver chan struct{}
+	inject                             chan jetstream.KeyValueEntry
+	letOnce, holdOnce, deliverOnce     sync.Once
 }
 
 func newCreatedThenWritten(t *testing.T) *createdThenWritten {
-	h := &createdThenWritten{scanned: make(chan struct{}), release: make(chan struct{}), deliver: make(chan struct{})}
+	h := &createdThenWritten{scanned: make(chan struct{}), holding: make(chan struct{}), release: make(chan struct{}),
+		deliver: make(chan struct{}), inject: make(chan jetstream.KeyValueEntry)}
 	t.Cleanup(h.let)
 	t.Cleanup(h.deliverLater)
 	return h
 }
 
-// let hands the created watcher to the watch.
 func (h *createdThenWritten) let() { h.letOnce.Do(func() { close(h.release) }) }
 
-// deliverLater forwards the records the watcher delivered after its scan.
 func (h *createdThenWritten) deliverLater() { h.deliverOnce.Do(func() { close(h.deliver) }) }
 
-// step is the watch that holds its create on h.
 func (h *createdThenWritten) step() watchStep {
 	return func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
 		watcher, err := kv.WatchAll(ctx)
 		if err != nil {
 			return nil, err
 		}
-		// The scan is forwarded while the watch is held, so its buffer holds the bucket's few
-		// records and the nil.
 		updates := make(chan jetstream.KeyValueEntry, 16)
 		go func() {
 			defer close(updates)
 			scanning := true
-			for entry := range watcher.Updates() {
+			source := watcher.Updates()
+			for {
+				var entry jetstream.KeyValueEntry
+				select {
+				case delivered, open := <-source:
+					if !open {
+						return
+					}
+					entry = delivered
+				case entry = <-h.inject:
+				case <-ctx.Done():
+					return
+				}
 				if !scanning {
+					h.holdOnce.Do(func() { close(h.holding) })
 					<-h.deliver
 				}
 				updates <- entry
@@ -64,63 +75,192 @@ func (h *createdThenWritten) step() watchStep {
 	}
 }
 
-// holdAt puts key in the copy at revision as if an earlier read had left it there, before any read
-// begins.
 func (s *seen) holdAt(key string, revision uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_ = s.keys.Delivered(kvwatch.Entry{Key: key, Op: kvwatch.OpPut, Revision: revision})
 }
 
-// A key written through to the copy after a read's watcher was created, and before that read
-// began, survives the read's completion. The bucket holds it, but the watcher's snapshot does not:
-// the scan delivers nothing of it, and the watcher delivers its record only after the scan's end.
-// Its revision is past the stream's last sequence that the watch read before it created the
-// watcher, and that is the read's evidence of it (kvwatch.Copy.BeginRead). A copy that dropped it
-// would answer without a key its own write had just put there until that update arrived, and until
-// the next read when the connection closed first. A key the copy held from before, at a revision
-// the stream had reached by then and which the bucket no longer holds, is still swept.
-func TestAKeyWrittenThroughBetweenAReadsCreateAndItsBeginSurvivesTheRead(t *testing.T) {
-	uri := testnats.URL(t)
-	_, kv := bucket(t, uri)
-	putKeys(t, kv, "one")
-	into := newSeen()
-	into.holdAt("gone-from-the-bucket", 1)
-	held := newCreatedThenWritten(t)
-	w := kvwatch.New("test cache", scripted(kv, held.step()).handle(), into, kvwatch.WithStreamProbeInterval(0))
-	t.Cleanup(w.Stop)
-	w.Start()
-	testwait.Receive(t, "the read's watcher to receive its whole scan", held.scanned)
+type heldRead struct {
+	w        *kvwatch.Watcher
+	held     *createdThenWritten
+	into     *seen
+	timers   *pending
+	revision uint64
+}
 
+type heldReadSetup struct {
+	into    *seen
+	cache   kvwatch.Cache
+	written func(*kvwatch.Watcher, *seen, uint64)
+	options []kvwatch.Option
+	streams jetstream.JetStream
+}
+
+func startHeldRead(t *testing.T, kv bus.KeyValue, setup heldReadSetup) *heldRead {
+	t.Helper()
+	putKeys(t, kv, "one")
+	r := &heldRead{held: newCreatedThenWritten(t), into: setup.into, timers: &pending{}}
+	if r.into == nil {
+		r.into = newSeen()
+	}
+	cache := setup.cache
+	if cache == nil {
+		cache = r.into
+	}
+	options := append([]kvwatch.Option{kvwatch.WithAfterFunc(r.timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(r.timers.idleFunc())},
+		setup.options...)
+	script := scripted(kv, r.held.step())
+	if setup.streams != nil {
+		script.streams = setup.streams
+	}
+	r.w = kvwatch.New("test cache", script.handle(), cache, options...)
+	t.Cleanup(r.w.Stop)
+	r.w.Start()
+	testwait.Receive(t, "the read's watcher to receive its whole scan", r.held.scanned)
 	revision, err := kv.Put("written-through", []byte("1"))
 	if err != nil {
 		t.Fatalf("put written-through: %v", err)
 	}
-	if outcome := into.put(w, "written-through", revision); outcome != kvwatch.Applied {
-		t.Fatalf("the write into the copy came to outcome %d, want Applied (%d)", outcome, kvwatch.Applied)
+	r.revision = revision
+	if setup.written != nil {
+		setup.written(r.w, r.into, revision)
 	}
-	held.let()
-	testwait.Until(t, "the read's completion", func() (bool, bool) {
-		following := w.Following()
-		return following, following
+	r.held.let()
+	testwait.Receive(t, "the watch to hold the record stored after its create", r.held.holding)
+	eventually(t, "the read to wait for the held record, or to complete", func() bool {
+		return r.w.Following() || len(r.timers.idleWaits()) >= 2
 	})
-	if !into.has("written-through") || into.has("gone-from-the-bucket") || !into.has("one") {
+	return r
+}
+
+func TestAKeyWrittenThroughBetweenAReadsCreateAndItsBeginSurvivesTheRead(t *testing.T) {
+	t.Parallel()
+	_, kv := bucket(t, testnats.URL(t))
+	into := newSeen()
+	into.holdAt("gone-from-the-bucket", 1)
+	r := startHeldRead(t, kv, heldReadSetup{
+		into: into,
+		written: func(w *kvwatch.Watcher, into *seen, revision uint64) {
+			if outcome := into.put(w, "written-through", revision); outcome != kvwatch.Applied {
+				t.Fatalf("the write into the copy came to outcome %d, want Applied (%d)", outcome, kvwatch.Applied)
+			}
+		},
+		options: []kvwatch.Option{kvwatch.WithStreamProbeInterval(0)},
+	})
+	if r.w.Following() {
+		t.Fatal("the read completed at its scan's end, before its watcher delivered the record stored after its create")
+	}
+	r.held.deliverLater()
+	eventually(t, "the read's completion", r.w.Following)
+	if !r.into.has("written-through") || r.into.has("gone-from-the-bucket") || !r.into.has("one") {
 		t.Fatalf("after the read: written-through key %v, gone key %v, bucket key %v; want the written key and the bucket's kept, the gone key swept",
-			into.has("written-through"), into.has("gone-from-the-bucket"), into.has("one"))
+			r.into.has("written-through"), r.into.has("gone-from-the-bucket"), r.into.has("one"))
 	}
 }
 
-// A key the copy took before a read's stream read, at a revision past the last sequence that
-// stream read found, is no evidence for the read: the bucket's sequence space no longer reaches
-// that revision - a JetStream restore keeps the stream's creation time, so the watch sees no
-// recreated bucket - and the read removes the key when it does not find it, as it removes any key
-// it does not find. The same key taken once the read's stream read had begun is the read's
-// evidence of it, and it stays. A copy that marked by revision alone keeps the first through every
-// read until one begins past its revision, which for a cache that reads only at a start or a
-// rewatch can be never.
+func TestAReadWaitingForItsNewestRecordCompletesNothingOnceItsBucketWasRecreated(t *testing.T) {
+	t.Parallel()
+	for _, found := range []struct {
+		name          string
+		probe, inside bool
+	}{
+		{name: "the probe found the recreate", probe: true},
+		{name: "the read's own stream read finds the recreate"},
+		{name: "the probe's finding lands inside the read's own stream read", inside: true},
+	} {
+		t.Run(found.name, func(t *testing.T) {
+			t.Parallel()
+			conn, kv := bucket(t, testnats.URL(t))
+			sentinelApplied := make(chan struct{})
+			into := newSeen()
+			streams := &probeBesideRead{HeldStreamRead: kvwatchtest.NewHeldStreamRead(t, kv.Streams())}
+			r := startHeldRead(t, kv, heldReadSetup{
+				into: into,
+				cache: withApply{seen: into, before: func(entry natsgo.KeyValueEntry) {
+					if entry.Key() == "fresh" {
+						close(sentinelApplied)
+					}
+				}},
+				streams: streams,
+			})
+			if r.w.Following() {
+				t.Fatal("the read completed at its scan's end, before its watcher delivered the record stored after its create")
+			}
+			installedOn := streamInfo(t, kv)
+			recreated := recreate(t, conn, "fresh")
+			probe := r.timers.last(t, probeEvery)
+			if found.probe {
+				probe.fire()
+				if r.w.Following() || len(r.timers.armed(rereadNow)) != 1 {
+					t.Fatalf("after the probe found a new stream: Following %v, %d re-reads armed; want not following, one re-read armed",
+						r.w.Following(), len(r.timers.armed(rereadNow)))
+				}
+			}
+			if found.inside {
+				probed := make(chan struct{})
+				streams.Hold()
+				go func() {
+					defer close(probed)
+					probe.fire()
+				}()
+				testwait.Receive(t, "the probe's read of the stream to be sent", streams.Reached())
+				streams.answerStale(installedOn, probed)
+			}
+			r.held.deliverLater()
+			offer(t, "the held watch to take the record sent after the held one", r.held.inject, jetStreamEntry(t, wrap(t, conn, recreated), "fresh"))
+			testwait.Receive(t, "the record sent after the held one to be applied", sentinelApplied)
+			if completed := r.into.completions(); len(completed) != 0 || r.w.Following() || len(r.timers.armed(rereadNow)) != 1 || !r.into.has("written-through") {
+				t.Fatalf("after the held record arrived: %d reads completed (%+v), Following %v, %d re-reads armed, held record applied %v; want none completed, not following, one re-read armed, the held record applied",
+					len(completed), completed, r.w.Following(), len(r.timers.armed(rereadNow)), r.into.has("written-through"))
+			}
+		})
+	}
+}
+
+type probeBesideRead struct {
+	*kvwatchtest.HeldStreamRead
+	stale atomic.Pointer[staleAnswer]
+}
+
+type staleAnswer struct {
+	installedOn *jetstream.StreamInfo
+	probed      <-chan struct{}
+}
+
+func (k *probeBesideRead) answerStale(installedOn *jetstream.StreamInfo, probed <-chan struct{}) {
+	k.stale.Store(&staleAnswer{installedOn: installedOn, probed: probed})
+}
+
+func (k *probeBesideRead) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	answer := k.stale.Swap(nil)
+	if answer == nil {
+		return k.HeldStreamRead.Stream(ctx, name)
+	}
+	k.Let()
+	select {
+	case <-answer.probed:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	stream, err := k.HeldStreamRead.JetStream.Stream(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return staleStream{Stream: stream, info: answer.installedOn}, nil
+}
+
+func streamInfo(t *testing.T, kv bus.KeyValue) *jetstream.StreamInfo {
+	t.Helper()
+	stream, err := kv.Streams().Stream(testwait.Context(t), "KV_"+kv.Bucket())
+	if err != nil {
+		t.Fatalf("read the bucket's stream: %v", err)
+	}
+	return stream.CachedInfo()
+}
+
 func TestAKeyTakenBeforeAReadsStreamReadIsNoEvidenceForIt(t *testing.T) {
-	uri := testnats.URL(t)
-	_, kv := bucket(t, uri)
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		takenAfter bool
@@ -129,6 +269,8 @@ func TestAKeyTakenBeforeAReadsStreamReadIsNoEvidenceForIt(t *testing.T) {
 		{name: "taken after the read's stream read", takenAfter: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, kv := bucket(t, testnats.URL(t))
 			w := kvwatch.New("test cache", kv, newSeen())
 			copied := kvwatch.NewCopy(kvwatch.Rows[bool]{Decode: func(kvwatch.Entry) (bool, bool, error) { return true, true, nil }})
 			kvwatch.SetStreamReads(w, 1)
@@ -150,12 +292,8 @@ func TestAKeyTakenBeforeAReadsStreamReadIsNoEvidenceForIt(t *testing.T) {
 	}
 }
 
-// Two watches that overlap and install in order, the earlier one first: a key written through
-// after the later watch's stream read, and before either read began, survives the later read. The
-// later watch's snapshot does not hold it, so only the later read's marks keep it, and the earlier
-// read's BeginRead must leave its take for the later one, which the earlier read's stream read came
-// before. A copy that dropped every take at each BeginRead would sweep it at the later read's end.
 func TestAWriteInTheLaterOfTwoOverlappingWatchesGapSurvivesWhenTheyInstallInOrder(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	_, kv := bucket(t, uri)
 	w := kvwatch.New("test cache", kv, newSeen())
@@ -163,8 +301,6 @@ func TestAWriteInTheLaterOfTwoOverlappingWatchesGapSurvivesWhenTheyInstallInOrde
 	kvwatch.SetStreamReads(w, 1)
 	copied.BeginRead(kvwatch.Read{LastSeq: 10, StreamRead: 1})
 	copied.CompleteRead()
-	// Two watches read the stream, the earlier at 20 (stream read 2) and the later at 30 (stream
-	// read 3), and the write lands after both, at 40.
 	kvwatch.SetStreamReads(w, 3)
 	if outcome := copied.Put(w, w.Epoch(), "K", true, 40); outcome != kvwatch.Applied {
 		t.Fatalf("the write at 40 came to outcome %d, want Applied (%d)", outcome, kvwatch.Applied)
@@ -177,13 +313,8 @@ func TestAWriteInTheLaterOfTwoOverlappingWatchesGapSurvivesWhenTheyInstallInOrde
 	}
 }
 
-// A take after the stream read of a watch that never installs is evidence for the read that does,
-// whose stream read came before it: the watch that installs read the stream (stream read 1), a
-// second watch read it too (stream read 2) and was discarded, and a key written through then, at
-// 40, past the installed read's last sequence, is a record the installed read's snapshot does not
-// hold. A copy that kept only takes stamped with the installing read's own count would sweep it.
-// The next read, whose stream read comes after the take, finds no evidence in it.
 func TestATakeAfterADiscardedWatchsStreamReadIsEvidenceForTheReadThatInstalls(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	_, kv := bucket(t, uri)
 	w := kvwatch.New("test cache", kv, newSeen())
@@ -205,13 +336,8 @@ func TestATakeAfterADiscardedWatchsStreamReadIsEvidenceForTheReadThatInstalls(t 
 	}
 }
 
-// The first read of a bucket deleted and created again marks nothing of the old bucket, even a
-// take in its own gap: a key written through the old bucket's handle at 500, after the read's
-// stream read, names a revision of the old bucket, which says nothing of what the new one, whose
-// stream had stored 3 records, holds. The read clears the fence before it marks, so the key is
-// swept when the read does not find it, and its record, if the new bucket holds one, is taken when
-// the watcher delivers it. Marking first would keep the old bucket's value.
 func TestARecreatedBucketsFirstReadMarksNothingOfTheOldBucket(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	_, kv := bucket(t, uri)
 	w := kvwatch.New("test cache", kv, newSeen())
@@ -235,17 +361,8 @@ func TestARecreatedBucketsFirstReadMarksNothingOfTheOldBucket(t *testing.T) {
 	}
 }
 
-// A write the fence drops is no evidence for a read, through each write site: a write-through
-// (Put), a record read back (Apply) and a delete whose record the cache could not read back
-// (Evict). After a restore that keeps the stream's creation time and moves its sequence back to
-// 33, a key the copy took at 40 is written again in a read's gap, at 34: the fence drops that
-// write (34 < 40), and the read, whose snapshot holds no record of the key, removes it and its
-// fence, so the restored bucket's record at 34 is taken when the watcher delivers it. Counting the
-// dropped write would mark the key on the fence's 40, keep its value from before the restore, and
-// drop the bucket's own update until its revision passed 40.
 func TestAWriteTheFenceDropsIsNoEvidenceForARead(t *testing.T) {
-	uri := testnats.URL(t)
-	_, kv := bucket(t, uri)
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		write func(*testing.T, *kvwatch.Copy[string], *kvwatch.Watcher) kvwatch.Outcome
@@ -265,6 +382,8 @@ func TestAWriteTheFenceDropsIsNoEvidenceForARead(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, kv := bucket(t, testnats.URL(t))
 			w := kvwatch.New("test cache", kv, newSeen())
 			copied := kvwatch.NewCopy(kvwatch.Rows[string]{Decode: func(entry kvwatch.Entry) (string, bool, error) {
 				return string(entry.Value), true, nil
@@ -275,8 +394,6 @@ func TestAWriteTheFenceDropsIsNoEvidenceForARead(t *testing.T) {
 			if outcome := copied.Put(w, w.Epoch(), "K", "pre-restore", 40); outcome != kvwatch.Applied {
 				t.Fatalf("the write at 40 came to outcome %d, want Applied (%d)", outcome, kvwatch.Applied)
 			}
-			// The restore moves the stream back to 33; the next read's stream read begins, and the
-			// write at 34 lands in its gap.
 			kvwatch.SetStreamReads(w, 2)
 			if outcome := tc.write(t, &copied, w); outcome != kvwatch.Fenced {
 				t.Fatalf("the %s at 34 came to outcome %d, want Fenced (%d)", tc.name, outcome, kvwatch.Fenced)
@@ -291,6 +408,87 @@ func TestAWriteTheFenceDropsIsNoEvidenceForARead(t *testing.T) {
 			}
 			if value, _ := copied.Get("K"); value != "post-restore" {
 				t.Fatalf("after the restored bucket's record at 34: K = %q, want %q", value, "post-restore")
+			}
+		})
+	}
+}
+
+func TestACompletedReadHasItsOwnRemovalHook(t *testing.T) {
+	t.Parallel()
+	for _, separate := range []bool{true, false} {
+		name := "with Swept"
+		if !separate {
+			name = "with nil Swept"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var removed, swept []string
+			malformed := errors.New("malformed value")
+			rows := kvwatch.Rows[string]{
+				Decode: func(entry kvwatch.Entry) (string, bool, error) {
+					value := string(entry.Value)
+					if value == "malformed" {
+						return "", false, malformed
+					}
+					return value, value != "unkept", nil
+				},
+				Removed: func(key, value string) { removed = append(removed, key+"="+value) },
+			}
+			if separate {
+				rows.Swept = func(key, value string) { swept = append(swept, key+"="+value) }
+			}
+			copied := kvwatch.NewCopy(rows)
+			deliver := func(key, value string, op kvwatch.Op, revision uint64) error {
+				return copied.Delivered(kvwatch.Entry{Key: key, Value: []byte(value), Op: op, Revision: revision})
+			}
+			for _, key := range []string{"missing", "marked", "deleted", "purged", "malformed", "unkept"} {
+				if err := deliver(key, "cached", kvwatch.OpPut, 1); err != nil {
+					t.Fatalf("seed %s: %v", key, err)
+				}
+			}
+			copied.BeginRead(kvwatch.Read{})
+			for _, entry := range []kvwatch.Entry{
+				{Key: "marked", Value: []byte("cached"), Op: kvwatch.OpPut, Revision: 1},
+				{Key: "deleted", Op: kvwatch.OpDelete, Revision: 2},
+				{Key: "purged", Op: kvwatch.OpPurge, Revision: 2},
+				{Key: "unkept", Value: []byte("unkept"), Op: kvwatch.OpPut, Revision: 2},
+			} {
+				if err := copied.Delivered(entry); err != nil {
+					t.Fatalf("deliver %s: %v", entry.Key, err)
+				}
+			}
+			if err := deliver("malformed", "malformed", kvwatch.OpPut, 2); !errors.Is(err, malformed) {
+				t.Fatalf("deliver the malformed value: %v, want %v", err, malformed)
+			}
+			wantRemoved := []string{"deleted=cached", "purged=cached", "unkept=cached", "malformed=cached"}
+			if !slices.Equal(removed, wantRemoved) || len(swept) != 0 {
+				t.Fatalf("before completion: Removed %v, Swept %v; want Removed %v and no Swept", removed, swept, wantRemoved)
+			}
+
+			copied.CompleteRead()
+
+			var wantSwept []string
+			if separate {
+				wantSwept = []string{"missing=cached"}
+			} else {
+				wantRemoved = append(wantRemoved, "missing=cached")
+			}
+			if !slices.Equal(removed, wantRemoved) || !slices.Equal(swept, wantSwept) {
+				t.Fatalf("after completion: Removed %v, Swept %v; want Removed %v, Swept %v", removed, swept, wantRemoved, wantSwept)
+			}
+			if value, kept := copied.Get("marked"); !kept || value != "cached" || copied.Len() != 1 {
+				t.Fatalf("the marked row = %q, kept %v, cache size %d; want cached as the only row", value, kept, copied.Len())
+			}
+			if revision := copied.FenceFor(0, "missing"); revision != 0 {
+				t.Fatalf("the completed read left the missing row's fence at %d, want none", revision)
+			}
+			copied.BeginRead(kvwatch.Read{})
+			if err := deliver("marked", "cached", kvwatch.OpPut, 1); err != nil {
+				t.Fatalf("refill the unchanged row: %v", err)
+			}
+			copied.CompleteRead()
+			if !slices.Equal(removed, wantRemoved) || !slices.Equal(swept, wantSwept) {
+				t.Fatalf("an unchanged refill changed the hooks: Removed %v, Swept %v", removed, swept)
 			}
 		})
 	}

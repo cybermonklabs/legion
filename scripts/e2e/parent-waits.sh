@@ -1,44 +1,143 @@
 #!/usr/bin/env bash
-# The live proof that a parent starts no phase while a Dispatch child of it is open
-# (dispatch://INFRA-3320's check k14, R9 to R12): a root implementing in its slot, whose architect
-# releases a child under it with release_children, stands in awaiting_children at the next
-# admission pass, in admission.blocked naming the child and not in admission.active; its
-# implementer, in the middle of the phase, gets one message on its own Envoy role topic naming the
-# child and saying the phase ended, and its architect one awaiting-children notice; the
-# implementer's completion of the ended phase is refused HANDOFF_NOT_CURRENT_PHASE and the root
-# stays where it is; and once the child's pull request has merged and the child is done, the root
-# stands in implementing again, and its implementer gets a start whose task names the child that
-# merged and asks for no merge of the default branch. The whole daemon is booted by the function
-# `legion start` calls, over a real PostgreSQL and a real nats-server, and driven only through
-# Dispatch's and GitHub's envelopes on the ENVOY_NOTIFICATIONS stream, the daemon's own HTTP
-# routes and its worker stream, which the driver speaks as `legion worker-shim`
-# does; every step is read back from GET /legion/v1/state, from what the daemon wrote to the
-# Dispatch stand-in, from what it published to the Envoy listener stand-in and from what it sent
-# the implementer's own connection (packages/daemon/internal/daemon/parent_waits_live_test.go,
-# which this script builds with `-tags e2e`). Each check prints `== <name>`, what it observed and
-# `ok <name>`; the first that fails ends the run non-zero, naming it.
-#
-# Run it from a checkout on a Linux host with go, awk and python3, as
-#   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-#     bash scripts/e2e/parent-waits.sh
-# LEGION_TEST_PG_DSN is required and names the PostgreSQL the daemon migrates and runs on — CI's
-# service, a devbox container and a pod's own embedded PostgreSQL all satisfy it on a loopback
-# address, and this script starts none. That server must be this machine's: prerequisites reads
-# the DSN with lib/loopback-dsn.sh's require_loopback_dsn and refuses a host that is not 127.0.0.1,
-# localhost or ::1 with exit 2, before it builds or starts anything. The broker is the run's own: a
-# nats-server from LEGION_E2E_NATS_BIN, or the pinned one this script installs with `go install`
-# into a GOBIN of its own, started with JetStream on a port of the run's own and stopped on any
-# exit. PARENT_WAITS_EVIDENCE_DIR (default a fresh directory under TMPDIR, or /tmp when it is
-# unset, kept and printed) keeps the transcript, the nats-server's log, the daemon's own and the
-# driver's output. It needs no kube context, no tmux, no agent and no GitHub, so it runs in a
-# Legion pod, in CI and on a devbox alike. With record.ChildOpen made to answer false for every
-# child, the run fails at the driver's second step, since no message reaches the implementer's
-# role topic after the release: that is k14's negative control. The run around the driver is
-# lib/live-daemon-proof.sh's.
 set -euo pipefail
+
+parts=(
+  released-and-closed
+  testing-echoes
+  reopen-before-close-echo
+  restart-late-testing-echo
+  restart-histories
+  restart-caught-up-listing
+  held-boot
+  held-boot-listing
+  held-retry
+  retry-person
+  retry-echo
+  mirror-reads
+)
+part=${1:-}
+if [[ $# -eq 1 && $part == --list-parts ]]; then
+  printf '%s\n' "${parts[@]}"
+  exit 0
+fi
+if (($#)); then
+  valid=false
+  for known in "${parts[@]}"; do
+    if [[ $part == "$known" ]]; then valid=true; break; fi
+  done
+  if [[ $# -ne 1 || $valid == false ]]; then
+    printf 'usage: %s [--list-parts | part]; parts: %s\n' "$0" "${parts[*]}" >&2
+    exit 2
+  fi
+fi
+if [[ -n ${PARENT_WAITS_DECLARED_PARTS+set} && $PARENT_WAITS_DECLARED_PARTS != "${parts[*]}" ]]; then
+  printf 'parent-waits.sh: Bazel declares the parts "%s" (PARENT_WAITS_PARTS in scripts/e2e/lib/proofs.bzl) and this script runs "%s": make the two lists the same\n' "$PARENT_WAITS_DECLARED_PARTS" "${parts[*]}" >&2
+  exit 2
+fi
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
-live_daemon_proof 'parent waits' parent-waits TestParentWaitsLive \
-  "${PARENT_WAITS_EVIDENCE_DIR:-}"
+
+finish() {
+  local status=$?
+  [ -z "$work" ] || rm -rf "$work"
+  run_verdict "$status" \
+    "parent waits e2e: PASS in $((SECONDS - parent_waits_started))s (evidence: $parent_waits_evidence)" \
+    "parent waits e2e: FAIL at $check after $((SECONDS - parent_waits_started))s (evidence: $parent_waits_evidence)"
+}
+
+if [[ -z ${LEGION_E2E_PARENT_WAITS_SCRIPT:-} ]]; then
+  if [[ -n ${TEST_SRCDIR:-} ]]; then
+    export HOME="${TEST_TMPDIR:?}/home"
+    mkdir -p "$HOME"
+  fi
+  parent_waits_evidence=${PARENT_WAITS_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-parent-waits-evidence.XXXXXXXX")}
+  parent_waits_started=$SECONDS
+  mkdir -p "$parent_waits_evidence"
+  parent_waits_evidence=$(cd "$parent_waits_evidence" && pwd -P)
+  transcript_to "$parent_waits_evidence/transcript.log"
+
+  trap finish EXIT
+
+  begin prerequisites
+  if [ -n "${LEGION_E2E_DRIVER:-}" ]; then
+    require_test_pg_dsn awk python3
+  else
+    require_test_pg_dsn go awk python3
+  fi
+  work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-parent-waits-driver.XXXXXXXX")
+  require_nats_server
+  export LEGION_E2E_NATS_BIN=$nats_bin
+  pass
+  begin driver
+  if [ -n "${LEGION_E2E_DRIVER:-}" ]; then
+    parent_waits_driver=$(runfile "$LEGION_E2E_DRIVER")
+    note "the caller built $parent_waits_driver with -tags e2e and handed it over; every fresh-broker run uses it"
+  else
+    parent_waits_driver=$work/parent-waits.test
+    build_daemon_driver "$parent_waits_driver" || fail "the driver did not build"
+    note "built $parent_waits_driver with -tags e2e; every fresh-broker run uses it"
+  fi
+  pass
+
+  begin cases
+  (
+    unset TEST_TOTAL_SHARDS TEST_SHARD_INDEX TEST_SHARD_STATUS_FILE
+    original_wrap=${GO_TEST_WRAP-unset}
+    LEGION_E2E_PARENT_WAITS_SCRIPT="$root/scripts/e2e/parent-waits.sh" \
+      LEGION_E2E_PARENT_WAITS_PART="$part" \
+      LEGION_E2E_PARENT_WAITS_WRAP="$original_wrap" \
+      LEGION_E2E_DRIVER="$parent_waits_driver" \
+      PARENT_WAITS_EVIDENCE_DIR="$parent_waits_evidence" \
+      GO_TEST_WRAP=0 "$parent_waits_driver" -test.count=1 -test.timeout=20m -test.v \
+      -test.run '^TestParentWaitsTemplate$'
+  ) 2>&1 | tee "$parent_waits_evidence/cases.log" ||
+    fail "the template fixture or a case failed; see $parent_waits_evidence/cases.log"
+  go_tests_passed "$parent_waits_evidence/cases.log" TestParentWaitsTemplate >/dev/null ||
+    fail "the template fixture did not run; see $parent_waits_evidence/cases.log"
+  pass
+  run_end
+  exit 0
+fi
+
+: "${LEGION_E2E_PARENT_WAITS_TEMPLATE:?the parent-waits fixture did not supply a template}"
+parent_waits_evidence=${PARENT_WAITS_EVIDENCE_DIR:?}
+parent_waits_driver=${LEGION_E2E_DRIVER:?}
+if [[ ${LEGION_E2E_PARENT_WAITS_WRAP:?} == unset ]]; then
+  unset GO_TEST_WRAP
+else
+  export GO_TEST_WRAP=$LEGION_E2E_PARENT_WAITS_WRAP
+fi
+
+parent_case() {
+  local group=$1 step=$2 title=$3 slug=$4 test=$5 timeout=${6:-}
+  [[ -z $part || $part == "$group" ]] || return 0
+  begin "$step"
+  (
+    unset TEST_TOTAL_SHARDS TEST_SHARD_INDEX TEST_SHARD_STATUS_FILE
+    live_daemon_proof "parent waits $title" "$slug" "$test" \
+      "$parent_waits_evidence/$step" "$timeout" "$parent_waits_driver"
+  )
+  pass
+}
+
+parent_case released-and-closed released-child 'released child' parent-waits TestParentWaitsLive
+parent_case released-and-closed close-before-echo 'close before echo' parent-waits-close TestParentWaitsCloseEchoLive
+parent_case testing-echoes testing-echo-before-close 'testing echo before close' parent-waits-testing-echo TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive
+parent_case testing-echoes late-testing-echo 'late testing echo' parent-waits-late-echo TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive
+parent_case reopen-before-close-echo reopen-before-close-echo 'reopen before close echo' parent-waits-reopen TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive
+parent_case released-and-closed closed-root-child 'closed root child' parent-waits-root-child TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive
+parent_case restart-late-testing-echo restart-late-testing-echo 'restart late testing echo' parent-waits-restart-echo TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive
+parent_case restart-caught-up-listing restart-caught-up-listing 'restart caught up listing' parent-waits-restart-listing TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive
+parent_case restart-histories restart-person-move 'restart person move' parent-waits-restart-person TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive
+parent_case restart-histories restart-person-roundtrip 'restart person round trip' parent-waits-restart-person-roundtrip TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive
+parent_case held-boot equal-sequence-todo 'equal sequence todo' parent-waits-equal-todo TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive 5m
+parent_case held-boot-listing held-boot-listing 'held boot listing' parent-waits-held-boot TestAHeldBootListingPreparedBeforeTheChecksCloseKeepsTheParentLive
+parent_case held-retry held-retry-listing 'held retry listing' parent-waits-held-retry TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive
+parent_case held-boot held-listing-person 'held listing person move' parent-waits-held-person TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive
+parent_case retry-person retry-after-close-person 'retry after close person move' parent-waits-retry-close-person TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive
+parent_case retry-echo retry-after-close-echo 'retry after close echo' parent-waits-retry-close-echo TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive
+parent_case mirror-reads stale-marked-todo 'stale marked todo' parent-waits-marked-todo TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive
+parent_case mirror-reads unmarked-mirror-todo 'unmarked mirror todo' parent-waits-unmarked-todo TestANewerUnmarkedTodoReadingHoldsTheParentBeforeItsEventLive
+parent_case mirror-reads rerun-before-apply 'rerun before apply' parent-waits-rerun-todo TestARerunChildsUnmarkedTodoReadingHoldsBeforeTheRouteAppliesLive

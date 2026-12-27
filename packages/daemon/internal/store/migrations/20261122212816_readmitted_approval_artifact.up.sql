@@ -16,7 +16,9 @@
 -- Migrations here are forward-only and this one has no down file. A daemon of an earlier release
 -- names each column of the table it reads and writes (record's UnclaimedKept and
 -- KeepReadmittedApproval), so it runs on this schema as before. Its keep of a pair over a row this
--- release kept leaves the column as it stood, the document of the earlier approval, which the
--- rollback of docs/kubernetes.md under contract entry 20261125181104 clears before the earlier
--- image is pinned.
+-- release kept leaves the column as it stood, the document of the earlier approval, which the way
+-- back that closes this header (migrations.WayBack) clears, with the daemon stopped, before the
+-- earlier image is pinned. It prints UPDATE <n>, and a rerun prints UPDATE 0 and changes nothing.
+--
+-- update readmitted_approvals set artifact = '' where artifact <> '';
 alter table readmitted_approvals add column artifact text not null default '';

@@ -1,31 +1,83 @@
-// Package retry is the shared backoff schedule for Dispatch's durable retry queues (the events
-// outbox and embedqueue): doubling from one second, capped at five minutes, and a shared
-// dead-letter threshold after which a queue may stop retrying a row or event automatically.
 package retry
 
-import "time"
+import (
+	"math"
+	"time"
+)
 
 const (
-	// BaseDelay is the first retry's wait.
-	BaseDelay = time.Second
-	// MaxDelay is Delay's ceiling: no caller waits longer than this between attempts.
-	MaxDelay = 5 * time.Minute
-	// DeadLetterAttempts is how many consecutive failures a row or event accumulates before a
-	// caller that tracks permanence (embedqueue does, for a row's own content; the events outbox
-	// does not, since nothing about a publish failure is ever permanent the way a row's content
-	// can be) may stop retrying it automatically.
+	BaseDelay          = time.Second
+	MaxDelay           = 5 * time.Minute
 	DeadLetterAttempts = 10
 )
 
-// Delay doubles from BaseDelay, capped at MaxDelay: the nth attempt (1-indexed) waits
-// min(2^(n-1) * BaseDelay, MaxDelay).
 func Delay(attempts int) time.Duration {
-	delay := BaseDelay
-	for attempt := 1; attempt < attempts && delay < MaxDelay; attempt++ {
-		delay *= 2
+	return Backoff{Base: BaseDelay, Cap: MaxDelay}.Ceiling(attempts)
+}
+
+type Backoff struct {
+	Base, Cap time.Duration
+	Jitter    Jitter
+}
+
+func (b Backoff) Ceiling(attempt int) time.Duration {
+	return doubled(b.Base, b.limit(), max(attempt, 1)-1)
+}
+
+func (b Backoff) Next(previous time.Duration) time.Duration {
+	if previous <= 0 {
+		return b.Ceiling(1)
 	}
-	if delay > MaxDelay {
-		return MaxDelay
+	return doubled(previous, b.limit(), 1)
+}
+
+func (b Backoff) Wait(attempt int) time.Duration {
+	return b.Jitter.apply(b.Ceiling(attempt))
+}
+
+func (b Backoff) limit() time.Duration {
+	return max(b.Cap, b.Base)
+}
+
+func doubled(d, limit time.Duration, n int) time.Duration {
+	switch {
+	case d <= 0:
+		return min(d, limit)
+	case d > limit>>n:
+		return limit
 	}
-	return delay
+	return d << n
+}
+
+type Jitter struct {
+	divisor int64
+	draw    func(n int64) int64
+	random  func() float64
+}
+
+func AddUpToCeilingOver(divisor int64, draw func(n int64) int64) Jitter {
+	if divisor < 1 || draw == nil {
+		panic("retry: AddUpToCeilingOver needs a divisor of 1 or more and a draw")
+	}
+	return Jitter{divisor: divisor, draw: draw}
+}
+
+func DrawBelowCeiling(random func() float64) Jitter {
+	if random == nil {
+		panic("retry: DrawBelowCeiling needs a random source")
+	}
+	return Jitter{random: random}
+}
+
+func (j Jitter) apply(ceiling time.Duration) time.Duration {
+	switch {
+	case ceiling <= 0:
+		return ceiling
+	case j.random != nil:
+		return time.Duration(j.random() * float64(ceiling))
+	case j.draw != nil:
+		upTo := min(int64(ceiling)/j.divisor, math.MaxInt64-int64(ceiling))
+		return ceiling + time.Duration(j.draw(upTo+1))
+	}
+	return ceiling
 }

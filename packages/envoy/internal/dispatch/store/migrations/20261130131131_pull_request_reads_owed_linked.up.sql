@@ -14,7 +14,8 @@
 -- That holds whichever of the two owes comes first.
 --
 -- No stored row can fail the statement: the column is nullable with no default, so the statement
--- writes the catalog alone, and the census answers 0. The release before this migration names
+-- writes the catalog alone. The release before this migration names
 -- pull_request_reads_owed in none of its own statements. Rolling back past this migration is an
 -- image rollback alone.
+-- replaces: 20261130131131_pull_request_reads_owed_linked.up.sql sha256:c946a8dac91b4c9c6a60140197c1cb92833ccf8060b883a93e7b69b9fd489bb6
 alter table pull_request_reads_owed add column linked_revision bigint;

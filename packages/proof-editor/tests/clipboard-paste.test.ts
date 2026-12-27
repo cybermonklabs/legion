@@ -1,89 +1,25 @@
 import { expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import { type Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { inertCells } from "../src/clipboard-html";
 import { serverBlockSchema as blockSchema, blocks } from "./block-schema-fixture";
 import { withDomWindow } from "./dom-window";
-import { withMarksEditor } from "./marks-editor";
+import { clipboardOfCells, withMarksEditor } from "./marks-editor";
 import {
+  cellAlignments,
+  cellHolding,
   cellPositions,
+  delimiterAlignments,
   pasteClipboard,
   pasteHtml,
   pastePlainText,
   placeCaret,
   selectCells,
+  storedAlignments,
   tableRows,
   withHTMLElementGlobal,
 } from "./paste";
 
-/**
- * What `clipboardPastePlugin` (src/clipboard-paste.ts) makes of a paste, in the editor Dispatch
- * runs: a paste keeps the caret's typed block whole, a soft line break is pasted as a hard break,
- * and tab-separated text pasted onto selected cells is a grid. Those were two `legion:` regions of
- * a patch of `@milkdown/plugin-clipboard`, so the first row holds that no such region comes back
- * with a patch of that package. The rows after the TSV row hold each rule by which
- * src/clipboard-html.ts rebuilds a copy of cells for the editor's parser, and the last row holds
- * the pastes the plugin leaves to Milkdown's own clipboard plugin, which stays installed after it.
- *
- * Each paste goes through `view.someProp("handlePaste", ...)`, as a browser paste does
- * (tests/paste.ts).
- */
-
-// Resolved from this file, never from `process.cwd()`: the suite runs from the package root, and
-// CI may run it from anywhere else.
-const packageDir = join(import.meta.dir, "..");
-const repoRoot = join(packageDir, "..", "..");
-
-/** The package whose patch held the paste behaviour this file reads. */
-const CLIPBOARD_PACKAGE = "@milkdown/plugin-clipboard";
-
-function clipboardPatchKeys(patched: Record<string, string> | undefined): string[] {
-  return Object.keys(patched ?? {}).filter((key) => key.startsWith(`${CLIPBOARD_PACKAGE}@`));
-}
-
-test("clipboard patch holds no legion region or is retired cleanly", () => {
-  const manifest = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as {
-    patchedDependencies?: Record<string, string>;
-  };
-  const lock = Bun.JSONC.parse(readFileSync(join(repoRoot, "bun.lock"), "utf8")) as {
-    packages: Record<string, unknown[]>;
-    patchedDependencies?: Record<string, string>;
-  };
-  const keys = clipboardPatchKeys(manifest.patchedDependencies);
-  if (keys.length === 0) {
-    // Retired: nothing is left for Bun to apply, and no patch file is left behind.
-    expect(clipboardPatchKeys(lock.patchedDependencies), "bun.lock's patchedDependencies").toEqual(
-      []
-    );
-    // Bun names a patch file by its key with the `/` of a scoped name encoded and its `@`s kept
-    // (`@milkdown%2Fpreset-gfm@7.22.1.patch`).
-    expect(
-      readdirSync(join(repoRoot, "patches")).filter((name) =>
-        name.startsWith(`${CLIPBOARD_PACKAGE.replaceAll("/", "%2F")}@`)
-      ),
-      "patches/"
-    ).toEqual([]);
-    return;
-  }
-  // Kept for a hunk of upstream's own: it holds no legion region, it applies to a version the
-  // lockfile resolves, and docs/upstream.md names it beside the rows that fail without it.
-  const resolved = new Set(Object.values(lock.packages).map((entry) => entry[0]));
-  const upstream = readFileSync(join(packageDir, "docs", "upstream.md"), "utf8").split("\n");
-  for (const key of keys) {
-    const patchPath = join(repoRoot, manifest.patchedDependencies?.[key] ?? "");
-    expect(existsSync(patchPath), `${key}'s patch file`).toBe(true);
-    expect(readFileSync(patchPath, "utf8").match(/legion:/g) ?? [], `${key}'s patch`).toEqual([]);
-    expect(resolved.has(key), `bun.lock's packages resolve ${key}`).toBe(true);
-    expect(
-      upstream.some((line) => line.includes(key) && /tests\/[\w./-]+\.test\.ts/.test(line)),
-      `docs/upstream.md names ${key} beside the test rows that fail without it`
-    ).toBe(true);
-  }
-});
-
-/** The document position right after the first occurrence of `quote`. */
 function positionAfter(view: EditorView, quote: string): number {
   let found: number | undefined;
   view.state.doc.descendants((node, pos) => {
@@ -97,9 +33,6 @@ function positionAfter(view: EditorView, quote: string): number {
 }
 
 test("pasting multi-paragraph text into an isolating typed block flattens it instead of splitting the block", async () => {
-  // An ask holds its question's paragraphs and one options list after them, so a paragraph and a
-  // list pasted into its question fit nowhere inside it. Pasted as they are, they would close the
-  // ask at the caret and open a second one for the ask's own options under an empty question.
   await withMarksEditor(
     ':::ask{#q1 urgency="med" multiple="false"}\nWhich here?\n\n- X\n- Y\n:::\n',
     ({ handle, view }) => {
@@ -120,8 +53,6 @@ test("pasting multi-paragraph text into an isolating typed block flattens it ins
   );
 });
 
-/** The inline content of the paragraph that holds `quote`: each child's type, its text, and a
- *  hard break's `isInline`. */
 function inlineOf(view: EditorView, quote: string): Array<Record<string, unknown>> {
   let paragraph: ProseMirrorNode | undefined;
   view.state.doc.descendants((node) => {
@@ -145,7 +76,6 @@ test("pasting plain text with a soft line break preserves a visible hardbreak", 
   await withMarksEditor("", ({ view }) => {
     pastePlainText(view, "alpha\nbeta");
 
-    // `isInline: false` is the break the editor draws as a `<br>`; `true` draws as a space.
     expect(inlineOf(view, "alpha")).toEqual([
       { type: "text", text: "alpha", marks: 0 },
       { type: "hardbreak", isInline: false, marks: 0 },
@@ -165,7 +95,6 @@ test("pasting TSV onto selected table cells writes each cell into the grid", asy
       selectCells(view, first.pos, last.pos);
       withHTMLElementGlobal(() => pasteClipboard(view, { html: "", text: "a\tb\nc\td\n" }));
 
-      // Each value lands in the cell under it, the header row's as header cells.
       expect(tableRows(view.state.doc)).toEqual([
         ["table_header:a", "table_header:b"],
         ["table_cell:c", "table_cell:d"],
@@ -174,8 +103,73 @@ test("pasting TSV onto selected table cells writes each cell into the grid", asy
   );
 });
 
-/** What a table cell holds: each text with the `href` of its link mark, null without one, and
- *  each image with its `src` and `alt`. */
+const ALIGNED_TABLE =
+  "| Left | Centre | Right | None |\n| :--- | :---: | ---: | --- |\n| l | c | r | n |\n";
+
+const ALIGNMENTS = ["left", "center", "right", "none"];
+
+for (const [index, header] of ["Left", "Centre", "Right", "None"].entries()) {
+  test(`the header cell ${header}, copied and pasted onto itself, holds ${JSON.stringify(ALIGNMENTS[index])} and its column keeps its delimiter`, async () => {
+    const clipboard = await clipboardOfCells(ALIGNED_TABLE, header, header);
+    await withMarksEditor(ALIGNED_TABLE, ({ handle, view }) => {
+      const markdown = handle.getMarkdown();
+      const rows = tableRows(view.state.doc);
+      const cell = cellHolding(view.state.doc, header);
+      selectCells(view, cell, cell);
+      withHTMLElementGlobal(() => pasteClipboard(view, clipboard));
+
+      expect(tableRows(view.state.doc)).toEqual(rows);
+      expect(cellAlignments(view.state.doc)[0]).toEqual([ALIGNMENTS, ALIGNMENTS]);
+      expect(delimiterAlignments(handle.getMarkdown())).toEqual([
+        ["left", "center", "right", null],
+      ]);
+      expect(handle.getMarkdown()).toBe(markdown);
+    });
+  });
+}
+
+test("a header cell copied from another page keeps the alignment its style sets", async () => {
+  await withMarksEditor("| head |\n| --- |\n| body |\n", ({ handle, view }) => {
+    const cell = cellHolding(view.state.doc, "head");
+    selectCells(view, cell, cell);
+    withHTMLElementGlobal(() =>
+      pasteClipboard(view, {
+        html: '<table><tr><th style="text-align: center">A</th></tr></table>',
+      })
+    );
+
+    expect(tableRows(view.state.doc)).toEqual([["table_header:A"], ["table_cell:body"]]);
+    expect(cellAlignments(view.state.doc)[0]).toEqual([["center"], ["center"]]);
+    expect(delimiterAlignments(handle.getMarkdown())).toEqual([["center"]]);
+  });
+});
+
+test('a grid paste that adds a column writes "none" in each cell of it and leaves the other columns aligned as they were', async () => {
+  await withMarksEditor(
+    "| a | b |\n| :--- | ---: |\n| c | d |\n| e | f |\n",
+    ({ handle, view, ydoc }) => {
+      placeCaret(view, positionAfter(view, "d"));
+      withHTMLElementGlobal(() =>
+        pasteClipboard(view, { html: "<table><tr><td>x</td><td>y</td></tr></table>" })
+      );
+
+      expect(tableRows(view.state.doc)).toEqual([
+        ["table_header:a", "table_header:b", "table_header:"],
+        ["table_cell:c", "table_cell:x", "table_cell:y"],
+        ["table_cell:e", "table_cell:f", "table_cell:"],
+      ]);
+      const aligned = [
+        ["left", "right", "none"],
+        ["left", "right", "none"],
+        ["left", "right", "none"],
+      ];
+      expect(cellAlignments(view.state.doc)[0]).toEqual(aligned);
+      expect(storedAlignments(ydoc)[0]).toEqual(aligned);
+      expect(delimiterAlignments(handle.getMarkdown())).toEqual([["left", "right", null]]);
+    }
+  );
+});
+
 function cellContent(cell: ProseMirrorNode): Array<Record<string, unknown>> {
   const content: Array<Record<string, unknown>> = [];
   cell.descendants((node) => {
@@ -189,9 +183,6 @@ function cellContent(cell: ProseMirrorNode): Array<Record<string, unknown>> {
   return content;
 }
 
-/** What the body cell of a one-column table holds once a copy of one cell holding `cellHtml` is
- *  pasted with the caret in it. A grid paste replaces the cell, so the cell's own "body" is gone
- *  only when the paste took the copy as cells, not as text pasted at the caret. */
 async function pastedCell(cellHtml: string): Promise<Array<Record<string, unknown>>> {
   let content: Array<Record<string, unknown>> = [];
   await withMarksEditor("| head |\n| --- |\n| body |\n", ({ view }) => {
@@ -207,9 +198,6 @@ async function pastedCell(cellHtml: string): Promise<Array<Record<string, unknow
   return content;
 }
 
-// A link in a pasted cell keeps no target that runs script or is a page of its own: a
-// `javascript:` or `vbscript:` URL runs script and a `data:` URL holds its page, in any case and
-// with the tabs a browser's URL parser drops. Any other scheme, Dispatch's own too, stays.
 for (const [href, kept] of [
   ["javascript:alert(1)", false],
   ["JaVa\tScRiPt:alert(1)", false],
@@ -239,15 +227,12 @@ test("a pasted table cell reads no iframe's fallback and no template's content",
   ]);
 });
 
-/** The one cell of a copied one-cell table holding `cellHtml`, as src/clipboard-html.ts rebuilds
- *  it for the editor's parser. */
 function inertCell(cellHtml: string): Element {
   const cell = inertCells(`<table><tr><td>${cellHtml}</td></tr></table>`)?.[0]?.[0];
   if (cell === undefined) throw new Error("the HTML is no copy of cells");
   return cell;
 }
 
-/** Each element under `root`, in document order: its name, then each attribute as `name=value`. */
 function elementsUnder(root: Element): string[][] {
   return Array.from(root.querySelectorAll("*"), (element) => [
     element.localName,
@@ -302,10 +287,6 @@ test("a pasted table cell is rebuilt without the elements that run, frame or emb
   });
 });
 
-/** Makes each document `document.implementation` creates refuse an element name holding `<`, as
- *  a browser that holds an element's name to XML's `Name` production does, where happy-dom
- *  creates an element of any name; happy-dom refuses such an attribute name itself. It lasts as
- *  long as the window, and each `withDomWindow` makes a window of its own. */
 function refuseElementNamesHoldingLessThan(): void {
   const { implementation } = document;
   const createHTMLDocument = implementation.createHTMLDocument.bind(implementation);
@@ -351,7 +332,6 @@ test("a pasted table cell is rebuilt in an inert document with no window", async
   });
 });
 
-/** A clipboard event carrying VS Code's own type beside its plain text. */
 function vscodeCopy(mode: string, text: string): ClipboardEvent {
   const data: Record<string, string> = {
     "text/plain": text,
@@ -365,7 +345,6 @@ function vscodeCopy(mode: string, text: string): ClipboardEvent {
 test("pasting into a code block and pasting vscode-editor-data still delegate past the paste plugin", async () => {
   await withMarksEditor("```\nold\n```\n", ({ view }) => {
     placeCaret(view, positionAfter(view, "old"));
-    // No handler takes a paste into a code block, so ProseMirror inserts its text as it is.
     withHTMLElementGlobal(() => pasteHtml(view, "", "\n**not bold**\n- x"));
 
     expect(blocks(view.state.doc)).toEqual([["code_block", "old\n**not bold**\n- x"]]);

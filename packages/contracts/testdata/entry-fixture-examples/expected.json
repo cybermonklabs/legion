@@ -19,7 +19,6 @@
         "issues.*.phase",
         "issues.*.role",
         "settings",
-        "settings.review_round_cap",
         "settings.worker_boot_timeout_seconds"
       ],
       "domains": { "issues.*.phase": ["done", "held"] }
@@ -40,7 +39,7 @@
       "since": 46,
       "noBody": false,
       "typedSettings": [
-        { "key": "review_round_cap", "since": 86 },
+        { "key": "review_round_cap", "since": 86, "until": 102 },
         { "key": "worker_boot_timeout_seconds", "since": 101 }
       ]
     },

@@ -1,10 +1,10 @@
 import { type RefObject, useEffect } from "react";
 
-/** What can hold the focus inside Details: the controls a reader reaches, and any element given a
- *  `tabindex`. */
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { pressStillReaders } from "../writes/write-store";
+
 const CONTROLS = "a[href], button, input, select, textarea, [tabindex]";
 
-/** The `overflow` values that cut what an element draws down to its own box. */
 const CLIPPING: Readonly<Record<string, true>> = {
   auto: true,
   clip: true,
@@ -12,22 +12,16 @@ const CLIPPING: Readonly<Record<string, true>> = {
   scroll: true,
 };
 
-/** The `overflow` values of a box that scrolls its content. */
 const SCROLLING: Readonly<Record<string, true>> = {
   auto: true,
   scroll: true,
 };
 
-/** The `position` values that pin an element to the screen or to the box it scrolls in, so that
- *  it stands in sight, at no distance, wherever the reader has scrolled to: the drawer's resize
- *  handle, as tall as the screen, for one. */
 const PINNED: Readonly<Record<string, true>> = {
   fixed: true,
   sticky: true,
 };
 
-/** What the keeper hears: the two attributes that take a control from the reader, and every
- *  element added or removed. */
 const WATCHED: MutationObserverInit = {
   attributeFilter: ["disabled", "hidden"],
   attributes: true,
@@ -35,94 +29,42 @@ const WATCHED: MutationObserverInit = {
   subtree: true,
 };
 
-/** The events by which the keeper hears the reader press the control that holds the focus
- *  (`watchPresses`): a click, and a key on it. A mouse press focuses a control as its button goes
- *  down, and a tap only once the pointer is up, so a press that gave the control the focus is
- *  heard by its click. */
 const PRESSES = ["click", "keydown"] as const;
 
-/** What a press watch hears of its control (`watchPresses`): the attributes by which a control
- *  says the act a press set off is still out - busy while a read it sent is out, taking no press
- *  or disabled while a write it sent is. */
 const BUSY: MutationObserverInit = {
   attributeFilter: ["aria-busy", "aria-disabled", "disabled"],
 };
 
-/** The attribute each entry of the new issue page's history carries, its own id there, by which
- *  the keeper tells a redrawn control of one entry from a control of another
- *  (`ControlIdentity`). */
 export const HISTORY_ENTRY_ATTRIBUTE = "data-history-entry";
 
-/** What tells a control apart across a redraw, where React draws it anew as another element: the
- *  history entry it stands in, its own `id`, its tag, its role and its name, in one key. The lost
- *  control's identity is read from the lost control itself once it is lost, all but its entry,
- *  which is the one it stood in when it took the focus, since a control removed from inside its
- *  entry no longer finds it around it. So a control renamed since it took the focus, as a Pin
- *  that the reader's press or another session's change relabelled Unpin is, is still known as the
- *  same control when it is drawn anew. */
 type ControlIdentity = string;
 
-/** A stretch of the window from `top` down to `bottom`, in CSS pixels. */
+const ITEM_ATTRIBUTES = [
+  HISTORY_ENTRY_ATTRIBUTE,
+  "data-details-property",
+  "data-details-row",
+  "data-margin-item",
+  "data-pin",
+] as const;
+const ITEM_SELECTOR = ITEM_ATTRIBUTES.map((attribute) => `[${attribute}]`).join(", ");
+
 interface Span {
   readonly bottom: number;
   readonly top: number;
 }
 
-/** A rectangle of the window, in CSS pixels. */
 interface Bounds extends Span {
   readonly left: number;
   readonly right: number;
 }
 
-/** What the keeper reads of an element between a control and the box, once per search: the part
- *  of the window it cuts what it draws down to, where it cuts it (`CLIPPING`), and whether it is
- *  pinned (`PINNED`). */
 interface Frame {
   readonly clip: Bounds | null;
   readonly pinned: boolean;
 }
 
-/** How the control that held the focus lost it. */
 type Loss = "disabled" | "hidden" | "removed";
 
-/**
- * Keeps a keyboard reader's focus inside Details while `active` holds, where the reader took the
- * control that held it away themselves: when that control is removed, turns disabled or is no
- * longer drawn while a press of the reader's on it stands (`watchPresses`), and the focus has
- * fallen to the page, the keeper gives it to another place in `box`. Chromium drops the focus of a
- * button that turns disabled, or is removed, to the body. Without the keeper, a reader whose Retry
- * goes with its line once the read it sent answers, or whose Load older goes away with the log's
- * last page, starts again from the top of the page.
- *
- * The keeper hears the reader's presses on the control that holds the focus (`PRESSES`), and it
- * forgets them once the focus moves to another control. A loss while no press stands - a live
- * update, another session's change that takes a row away, a read that answers on its own, a
- * control or a popover gone - leaves the focus on the page's body, where the page's keys work, and
- * the keeper moves nothing and scrolls nothing. A control drawn in the same change with the lost
- * one's identity (`ControlIdentity`), as when React draws an entry anew under a new key, is the
- * same control and no loss: it is given the focus back whether or not the reader pressed it, and
- * it keeps their press.
- *
- * Where a press stands, the focus goes, in this order: to that control drawn anew; else to the
- * control nearest to where the lost one stood, among those that stay enabled, drawn and in sight
- * and are not pinned (`PINNED`), looked for first inside the box that scrolls the lost one,
- * Details' body, and only where that holds none in the rest of the box; else to the box's
- * heading, its first `h2`.
- *
- * It is a backstop under each site's own hand-on, not a replacement for it. It hears a change
- * through one MutationObserver on the box, and through a `focusout` that names no next element,
- * which it reads a microtask later, and it moves the focus one task after that. A site hands the
- * focus on in an effect of the commit that changed the DOM. A layout effect runs before the
- * observer's callback. A passive effect runs after it when the change came from outside an event,
- * a save that lands, but in a task React queued as the commit ended, before the keeper queued its
- * own. So the site's choice already holds the focus when the keeper moves: the keeper moves only a
- * focus still on the page, or still on the disabled or hidden control itself, which Chromium moves
- * to the page a moment later. A focus the reader puts anywhere else, inside the box or outside it,
- * stays where they put it.
- *
- * It does nothing while `active` is false or the box is not drawn, and nothing while the focus is
- * outside the box: its observer runs only while a control inside the box holds the focus.
- */
 export function useDetailsFocusKeeper(box: RefObject<HTMLElement | null>, active: boolean): void {
   useEffect(() => {
     const root = box.current;
@@ -131,58 +73,21 @@ export function useDetailsFocusKeeper(box: RefObject<HTMLElement | null>, active
   }, [active, box]);
 }
 
-/** The watch of the reader's presses on one control (`watchPresses`). */
 export interface PressWatch<C extends Element = Element> {
-  /** The control the watch hears: the one it was made on, or the one it follows since. */
   readonly control: C;
-  /** Hears `event`, which is a click or a keydown: a press of the control where it was made on
-   *  the control or inside it while the control holds the focus, and no press otherwise. */
   hear(event: Event): void;
-  /** Whether a press of the reader's on the control stands, so that its loss now is theirs. */
   stands(): boolean;
-  /** Moves the watch, and a press that stands, to `control`: the same control drawn anew. */
   follow(control: C): void;
-  /** Ends the watch and forgets the press. */
   stop(): void;
 }
 
-/**
- * Watches the reader's presses on `control`, the control that holds the focus, by the one rule
- * every hand-on of Details follows. A loss of the focus the reader caused - a loss of the control
- * while a press of theirs on it stands - is handed on inside its region. A loss they did not
- * cause leaves the focus on the page's body, and nothing scrolls.
- *
- * Only an act on the control is a press: a click, which is a pointer's click, or Enter or Space
- * on a button, or Enter on a link, which the browser turns into a click; or a key the control
- * handles as its act. A handler takes such a key, so its default is prevented once the page's
- * handlers have run. React runs them at the app's root, so the watch reads that only once the
- * key's dispatch is over. A key that acts on nothing - ArrowDown, PageDown and every other key the
- * reader reads by, which scroll Details - is no press. Nor is a pointer going down by itself: a
- * click follows one that acts.
- *
- * A press stands until it is answered while the control still stands, on the page and not hidden.
- * Where the control was busy as it was pressed, or turned busy since - `aria-busy` while a read it
- * sent is out, `aria-disabled` or `disabled` while a write is - the press is answered as soon as
- * the control is neither busy nor disabled again. Where the act made it busy in none of those
- * ways, the press is answered once the commit that answers the act has drawn, two frames after
- * the press. So a loss while the act is out - in the commit the press made, while the control is
- * busy, or as the act lands - is the reader's, and a loss after the press was answered is not: a
- * Retry whose read failed again stands answered, and a read that answers on its own later and
- * takes it away leaves the focus on the page's body. A press belongs to the control it was made
- * on, and the holder of the watch stops it, forgetting the press, once the focus moves to another
- * control.
- */
 export function watchPresses<C extends Element>(control: C): PressWatch<C> {
   let watched = control;
-  // A click heard, or a key a handler took, that no answer has met yet.
   let acted = false;
-  // The last key heard, an act only where a handler took it. It is read once its dispatch is
-  // over: by the next press, or by `framesDrawn`, and until then by `stands`.
   let key: Event | null = null;
-  // Whether the control has been busy or disabled since the press, so that its standing idle
-  // again answers the press.
   let tookBusy = false;
-  // The animation frame the last press waits for.
+  let written: WritePress = null;
+  let idleWhileReaders = false;
   let frame: number | null = null;
   const observer = new MutationObserver(() => {
     if (stands() && (tookBusy || busy(watched))) answerIfIdle();
@@ -190,6 +95,7 @@ export function watchPresses<C extends Element>(control: C): PressWatch<C> {
   observer.observe(control, BUSY);
 
   function stands(): boolean {
+    if (idleWhileReaders && !pressStillReaders(written)) answer();
     return acted || key?.defaultPrevented === true;
   }
 
@@ -202,19 +108,22 @@ export function watchPresses<C extends Element>(control: C): PressWatch<C> {
     acted = false;
     key = null;
     tookBusy = false;
+    written = null;
+    idleWhileReaders = false;
     if (frame !== null) window.cancelAnimationFrame(frame);
     frame = null;
   }
 
-  // Answers the press where the control stands idle where the reader pressed it, on the page and
-  // not hidden; a control still busy is noted, and its going idle answers the press (`observer`).
   function answerIfIdle(): void {
-    if (busy(watched)) tookBusy = true;
-    else if (watched.isConnected && watched.closest("[hidden]") === null) answer();
+    if (busy(watched)) {
+      if (!tookBusy) written = pressOfWrite();
+      tookBusy = true;
+    } else if (watched.isConnected && watched.closest("[hidden]") === null) {
+      idleWhileReaders = pressStillReaders(written);
+      if (!idleWhileReaders) answer();
+    }
   }
 
-  // Runs two frames after the last press, when the commit its act made - in the press's own event
-  // or in a task that event queued - has drawn.
   function framesDrawn(): void {
     frame = null;
     settleKey();
@@ -257,7 +166,6 @@ export function watchPresses<C extends Element>(control: C): PressWatch<C> {
   };
 }
 
-/** Whether `control` says an act is still out on it (`BUSY`). */
 function busy(control: Element): boolean {
   return (
     control.getAttribute("aria-busy") === "true" ||
@@ -266,33 +174,21 @@ function busy(control: Element): boolean {
   );
 }
 
-/** Keeps the focus inside `root` (`useDetailsFocusKeeper`) until the returned function is called. */
 function keepFocusIn(root: HTMLElement): () => void {
-  // The control inside the box that holds the focus: the watch of the reader's presses on it,
-  // which names it, and the history entry it stood in when it took the focus (`ControlIdentity`),
-  // which a control removed from inside its entry no longer finds around it (`entryOf`). Its loss
-  // while a press stands is the reader's, and the keeper hands the focus on.
-  let held: { readonly entry: string | null; readonly press: PressWatch<HTMLElement> } | null =
-    null;
-  // The move the keeper makes a task after the held control was lost: every record heard since,
-  // and the timer that makes it.
+  let held: { readonly item: string | null; readonly press: PressWatch<HTMLElement> } | null = null;
   let pending: { readonly records: MutationRecord[]; readonly timer: number } | null = null;
   const observer = new MutationObserver((records) => keep(records, false));
   const listening = new AbortController();
 
   function note(target: EventTarget | null): void {
-    // The box itself holding the focus - the phone's sheet - leaves no control to keep.
     if (!(target instanceof HTMLElement) || target === root) {
       forget();
       return;
     }
     cancel();
-    // The focus come back to the control that held it, as the window is focused again or as the
-    // keeper gives the control drawn anew the focus (`move`), has not moved to another control,
-    // so the reader's press on it still stands.
     if (held?.press.control !== target) {
       held?.press.stop();
-      held = { entry: entryOf(target), press: watchPresses(target) };
+      held = { item: itemOf(target), press: watchPresses(target) };
     }
     observer.observe(root, WATCHED);
   }
@@ -314,8 +210,6 @@ function keepFocusIn(root: HTMLElement): () => void {
     pending = null;
   }
 
-  // `measure` reads whether the held control is still drawn, a layout read the observer makes only
-  // when a `hidden` changed around it.
   function keep(records: readonly MutationRecord[], measure: boolean): void {
     const focus = document.activeElement;
     const onPage = focus === null || focus === document.body;
@@ -335,16 +229,10 @@ function keepFocusIn(root: HTMLElement): () => void {
         )
     );
     if (loss === null) {
-      // The control stands and the focus is on the page: the reader put it there.
       if (onPage) forget();
       return;
     }
-    // Off the page, the focus is the keeper's to move only while it is still on the disabled or
-    // hidden control itself; a focus a site or the reader put anywhere else stays.
     if (!onPage && (focus !== control || loss === "removed")) return;
-    // A site's passive effect, where the change came from outside an event, runs after this, in a
-    // task React queued as the commit ended: the keeper moves in a task of its own, queued behind
-    // that one, with every record it heard until then.
     if (pending === null) {
       pending = { records: [...records], timer: window.setTimeout(move, 0) };
     } else {
@@ -356,10 +244,8 @@ function keepFocusIn(root: HTMLElement): () => void {
     if (pending === null || held === null) return;
     const { records } = pending;
     pending = null;
-    const { entry, press } = held;
+    const { item, press } = held;
     const { control } = press;
-    // A focus a site's passive effect or the reader put somewhere since stays where they put it,
-    // and so does one still on the lost control once it stands again.
     const focus = document.activeElement;
     if (
       focus !== null &&
@@ -371,7 +257,7 @@ function keepFocusIn(root: HTMLElement): () => void {
     if (!drawn(root)) return;
     const removal = removalOf(control, records);
     const stood = placeOf(control, root, removal);
-    const replacement = replacementOf(identityOf(control, entry), root, records, stood);
+    const replacement = replacementOf(identityOf(control, item), root, records, stood);
     const target =
       replacement ??
       (press.stands()
@@ -379,15 +265,10 @@ function keepFocusIn(root: HTMLElement): () => void {
           headingOf(root))
         : null);
     if (target === null) {
-      // No press of the reader's that stands took the control away: the focus stays where the
-      // browser put it, on the page's body, and the keeper lets the control go.
       forget();
       return;
     }
     if (target === replacement) {
-      // The control drawn anew is the lost one: it takes the watch over, so a press the reader
-      // made on the lost one stands on it, and the focus it is given comes back to the control
-      // the keeper holds (`note`).
       press.follow(replacement);
     }
     target.focus({ preventScroll: true });
@@ -407,16 +288,12 @@ function keepFocusIn(root: HTMLElement): () => void {
         forget();
         return;
       }
-      // Read once the change that blurred it is done; the observer's records not yet delivered
-      // are read with it, so a removed control's place is known here too.
       queueMicrotask(() => {
         if (held !== null) keep(observer.takeRecords(), true);
       });
     },
     { signal: listening.signal }
   );
-  // A focus that came into the box before the keeper listened: the drawer's own Close, which the
-  // commit that opens Details focuses.
   if (root.contains(document.activeElement)) note(document.activeElement);
   return () => {
     listening.abort();
@@ -433,8 +310,6 @@ function lossOf(
   if (!root.contains(control)) return "removed";
   if (control.matches(":disabled")) return "disabled";
   if (measure && !drawn(control)) return "hidden";
-  // Taken out and put back, as a keyed list drawn in a new order moves its elements: Chromium
-  // drops the focus of a moved element as it does a removed one's.
   return removalOf(control, records) === undefined ? null : "removed";
 }
 
@@ -442,7 +317,6 @@ function drawn(element: Element): boolean {
   return element.getClientRects().length > 0;
 }
 
-/** The last record that took `control`, or an element around it, out of the DOM. */
 function removalOf(control: Node, records: readonly MutationRecord[]): MutationRecord | undefined {
   let removal: MutationRecord | undefined;
   for (const record of records) {
@@ -456,11 +330,9 @@ function removalOf(control: Node, records: readonly MutationRecord[]): MutationR
   return removal;
 }
 
-/** The identity of `control` (`ControlIdentity`) in the history entry `entry`: its own `id`, tag,
- *  role and name as they stand now. */
-function identityOf(control: HTMLElement, entry: string | null): ControlIdentity {
+function identityOf(control: HTMLElement, item: string | null): ControlIdentity {
   return JSON.stringify([
-    entry,
+    item,
     control.id,
     control.tagName,
     control.getAttribute("role"),
@@ -468,16 +340,13 @@ function identityOf(control: HTMLElement, entry: string | null): ControlIdentity
   ]);
 }
 
-/** The id of the history entry `control` stands in; null outside every entry. */
-function entryOf(control: Element): string | null {
-  return (
-    control.closest(`[${HISTORY_ENTRY_ATTRIBUTE}]`)?.getAttribute(HISTORY_ENTRY_ATTRIBUTE) ?? null
-  );
+function itemOf(control: Element): string | null {
+  const item = control.closest(ITEM_SELECTOR);
+  return item === null
+    ? null
+    : JSON.stringify(ITEM_ATTRIBUTES.map((attribute) => item.getAttribute(attribute)));
 }
 
-/** Where the lost control stood. A removed one's place is the gap its `removal` left between the
- *  drawn elements beside it; a disabled one is still drawn where it was; a hidden one stands where
- *  the outermost hidden element around it does among its siblings. */
 function placeOf(
   control: HTMLElement,
   root: HTMLElement,
@@ -521,7 +390,6 @@ function drawnSibling(start: Node | null, step: "nextSibling" | "previousSibling
   return null;
 }
 
-/** The nearest drawn element at or around `start`, no further out than `root`. */
 function drawnAround(start: Node, root: HTMLElement): Element | null {
   for (
     let node: Node | null = start;
@@ -533,12 +401,10 @@ function drawnAround(start: Node, root: HTMLElement): Element | null {
   return null;
 }
 
-/** How far `rect` stands above or below `stood`: none where the two overlap. */
 function distance(rect: Span, stood: Span): number {
   return Math.max(0, stood.top - rect.bottom, rect.top - stood.bottom);
 }
 
-/** The control drawn in this change with the lost one's identity, nearest to where it stood. */
 function replacementOf(
   identity: ControlIdentity,
   root: HTMLElement,
@@ -556,7 +422,7 @@ function replacementOf(
           !control.matches(CONTROLS) ||
           control.matches(":disabled") ||
           !drawn(control) ||
-          identityOf(control, entryOf(control)) !== identity
+          identityOf(control, itemOf(control)) !== identity
         ) {
           continue;
         }
@@ -571,11 +437,6 @@ function replacementOf(
   return replacement;
 }
 
-/** The control in the reader's tab order, enabled, in sight and not pinned, nearest to where the
- *  lost one stood; the first in the box's order of those as near. It is looked for first inside
- *  `scroller`, the box that scrolled the lost one, and only where that holds none in the rest of
- *  the box, so the reader's next Tab goes on from their place in Details' body rather than from
- *  its head, from which it goes to the body's first control and scrolls the body back to its top. */
 function nearestTo(
   stood: Span | null,
   root: HTMLElement,
@@ -609,8 +470,6 @@ function nearestTo(
   return (scroller === null ? null : nearestIn(scroller, null)) ?? nearestIn(root, scroller);
 }
 
-/** The nearest box at or around `start` that scrolls its content, inside the box and short of it:
- *  Details' body, for a control drawn in it. Null where none stands between `start` and the box. */
 function scrollerOf(start: Node | null, root: HTMLElement): Element | null {
   if (start === null || !root.contains(start)) return null;
   for (
@@ -624,7 +483,6 @@ function scrollerOf(start: Node | null, root: HTMLElement): Element | null {
   return null;
 }
 
-/** The part of the window the box covers. */
 function sightOf(root: HTMLElement): Bounds {
   const rect = root.getBoundingClientRect();
   return {
@@ -635,11 +493,6 @@ function sightOf(root: HTMLElement): Bounds {
   };
 }
 
-/** Whether `control` can be where the reader's place is: neither it nor any element between it
- *  and the box is pinned (`PINNED`), and some of `rect` shows - inside the box's part of the
- *  window, and inside every element between the control and the box that cuts what it draws: the
- *  box's scrolling body, for one, whose controls scrolled out of it still stand inside the box's
- *  own rect. */
 function inSightUnpinned(
   control: HTMLElement,
   rect: Bounds,
@@ -678,7 +531,6 @@ function inSightUnpinned(
   return rect.bottom > top && rect.top < bottom && rect.right > left && rect.left < right;
 }
 
-/** The box's heading, able to take the focus: given `tabindex="-1"` where it takes none. */
 function headingOf(root: HTMLElement): HTMLElement | null {
   const heading = root.querySelector("h2");
   if (heading === null) return null;

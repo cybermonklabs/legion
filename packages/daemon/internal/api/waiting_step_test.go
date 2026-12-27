@@ -16,15 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// seedAWaitsForTheTester records key, at generation 1, in testing under an owner's plan where the
-// agent tester runs the step of one task and the step of another waits for it: task a, `tester`,
-// which needs x and comes before m in task id order, stands at its step, which waits for the agent
-// tester and never started; task m, `implementer tester`, stands at its tester's step, which the
-// agent tester runs; x, `implementer`, is done; and z, `reviewer`, needs a and m and waits. The
-// store writes the plan directly, since register_plan refuses a plan of several tasks.
 func seedAWaitsForTheTester(t *testing.T, h *harness, key string) {
 	t.Helper()
-	seedIssueAt(t, h, key, phase.Testing)
 	ctx, records := context.Background(), record.NewStore()
 	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
 		GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
@@ -47,12 +40,17 @@ func seedAWaitsForTheTester(t *testing.T, h *harness, key string) {
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			return err
 		}
+		stored, err := records.Plan(ctx, tx, key, 1)
+		if err != nil {
+			return err
+		}
 		for _, at := range []struct {
 			task  string
 			place int
 			state record.TaskState
 		}{{"x", 1, record.TaskDone}, {"m", 2, record.TaskRunning}, {"a", 1, record.TaskRunning}} {
-			if err := records.MoveTask(ctx, tx, key, 1, at.task, record.TaskPlace{Kind: record.PlaceStep, Position: at.place}, at.state); err != nil {
+			row, _ := stored.TaskOf(at.task)
+			if err := records.MoveTask(ctx, tx, row.ID, record.TaskPlace{Kind: record.PlaceStep, Position: at.place}, at.state); err != nil {
 				return err
 			}
 		}
@@ -60,9 +58,14 @@ func seedAWaitsForTheTester(t *testing.T, h *harness, key string) {
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}
+	seedIssueAt(t, h, key, phase.Testing)
+	token, err := claim.NewToken(testProject, key, claim.RoleTester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ranStep(t, h, key, "m", 2, token, true)
 }
 
-// plannedTasks is each task of the plan key runs at generation 1, by its id.
 func plannedTasks(t *testing.T, h *harness, key string) map[string]record.PlanTask {
 	t.Helper()
 	ctx := context.Background()
@@ -82,7 +85,6 @@ func plannedTasks(t *testing.T, h *harness, key string) map[string]record.PlanTa
 	return tasks
 }
 
-// assertStands fails unless task of tasks is in state at its step position.
 func assertStands(t *testing.T, tasks map[string]record.PlanTask, task string, state record.TaskState, position int) {
 	t.Helper()
 	if got := tasks[task]; got.State != state || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: position}) {
@@ -90,17 +92,8 @@ func assertStands(t *testing.T, tasks map[string]record.PlanTask, task string, s
 	}
 }
 
-// A step that waits for its agent is no running step, so each call of that agent's worker is of
-// the step the agent runs, as the route reads it from the claim, and never of the step that waits:
-// task a's step waits for the agent tester, which runs m's tester's step, and a comes before m in
-// task id order. The tester's move back to implementing returns m to its implementer's step and
-// leaves a at its step; the tester's pass makes m done, and a is not done.
-//
-// The fault it catches is a worker's call taken as the work of a step whose start waits for its
-// agent (its control: the issue's read of its running steps without the filter of the wait, so the
-// route reads the tester's step as a's, and the move back is refused, a's task having no
-// implementer's step, and the pass makes a done, whose step never started).
 func TestAStepThatWaitsIsNoRunningStepOfItsAgentsCalls(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-212"
 	t.Run("the move back", func(t *testing.T) {
 		h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
@@ -122,7 +115,7 @@ func TestAStepThatWaitsIsNoRunningStepOfItsAgentsCalls(t *testing.T) {
 		tester := newLiveClaim(t, h, key, claim.RoleTester)
 
 		completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-			HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}))
+			Report: tester.report("test", 1)}))
 		tasks := plannedTasks(t, h, key)
 		assertStands(t, tasks, "m", record.TaskDone, 2)
 		assertStands(t, tasks, "a", record.TaskRunning, 1)

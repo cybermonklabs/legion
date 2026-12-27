@@ -1,42 +1,4 @@
 #!/usr/bin/env bash
-# Routes a named OMP profile's model turns to the Hawk model gateway (middleman) on the operator's
-# own identity, so a tmux stage proof's panes reach Anthropic with no provider key: the route a
-# devbox's agent sessions use when it is configured for the gateway (~/.omp/agent/models.yml:
-# `X-Api-Key: !hawk-token`).
-#
-#   scripts/e2e/lib/install-model-gateway.sh --profile <name> --home <dir> --dest <dir> --cache-dir <dir>
-#
-# --home is the HOME Oh My Pi runs under for the profile, made by make_omp_home (lib/omp-home.sh): the
-# profile's files go under <home>/.omp/profiles/<name>, and the caller's own HOME is refused.
-#
-# LEGION_E2E_MODEL_GATEWAY_URL is required: the gateway's Anthropic endpoint, the one hawk-token's
-# default HAWK_API_URL mints for, checked by lib/model-gateway-url.sh.
-#
-# Stdout is one line, the key command's path; every refusal goes to stderr. It writes:
-#   <dir>/hawk-token      the key command the profile names: hawk-token, run with the caller's
-#                         HOME, session bus address and XDG base directories for that one command
-#   <dir>/hawk-token.log  one line per invocation, one per mint, one per call that got no key and
-#                         why, and hawk-token's own stderr
-#   <dir>/hawk-token.calls   one line per call and its outcome, read by lib/model-gateway-unserved.sh
-#   <cache-dir>/hawk-token.key   the minted key, 0600, kept until shortly before it expires
-#   <cache-dir>/hawk-token.key.lock   the lock one call holds while it mints
-#   the profile's agent/models.yml and agent/config.yml (see the heredocs below)
-#
-# A pane cannot run hawk-token itself. Its XDG base directories are the daemon's own, under
-# <state_dir>/home (LEGION-206 P1), and its HOME is the run's own (make_omp_home), so mise finds no
-# global config and the `uv` hawk-token runs has no version; and it carries no
-# DBUS_SESSION_BUS_ADDRESS, the only address the keyring client reads (jeepney/bus.py
-# find_session_bus), so the hawk login is out of reach. Handing the key command all of them, and
-# only it, keeps every pane's environment as it is: panes run as the operator's uid and can reach
-# /run/user/<uid>/bus anyway, so the command gains nothing a pane lacks.
-#
-# Run it under the operator's own HOME, before the caller moves an XDG directory of its own (the
-# stage proofs point XDG_STATE_HOME at their work directory): the key command takes the caller's
-# values at this moment, and a variable the caller has unset stays unset for it. Its first mint,
-# here, is the preflight: a locked keyring (every reboot locks it; the unlock-keyring skill) is
-# refused by name before any pane exists, and hawk-token's first-run build on a fresh machine (in
-# the foreground, about a minute) runs now rather than inside a pane's ten-second `!command`. The
-# installer runs this one call with --preflight, which exempts it from the key command's deadline.
 set -euo pipefail
 
 me=install-model-gateway
@@ -44,7 +6,6 @@ model=anthropic/claude-opus-4-8
 # shellcheck source=lib/omp-home.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/omp-home.sh"
 
-# refuse is for arguments (exit 2); fail is for the box the run is on (exit 1).
 refuse() {
   echo "$me: $*" >&2
   exit 2
@@ -92,8 +53,6 @@ done
 [ -n "$have_dest" ] || refuse "--dest is required: the directory the key command is written to"
 [ -n "$have_cache_dir" ] || refuse "--cache-dir is required: the private directory the minted key is kept in"
 
-# OMP reads an empty name or "default" as the profile every plain `omp` uses (the same rule as
-# install-plugin-profile.sh).
 trimmed=${profile#"${profile%%[![:space:]]*}"}
 trimmed=${trimmed%"${trimmed##*[![:space:]]}"}
 if [ -z "$trimmed" ] || [ "$trimmed" = default ]; then
@@ -111,17 +70,13 @@ done
 hawk_token=$(command -v hawk-token) ||
   fail "hawk-token is not on PATH: it mints the gateway key from the operator's hawk login"
 hawk_token=$(realpath -- "$hawk_token")
-# One call mints at a time under flock, and a call gives up before Oh My Pi kills it under timeout;
-# both are named by path in the key command, which runs on a pane's PATH.
 flock=$(command -v flock) || fail "flock is not on PATH: the key command holds a lock while it mints"
 timeout=$(command -v timeout) || fail "timeout is not on PATH: the key command bounds its mint by it"
 [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] ||
   fail "DBUS_SESSION_BUS_ADDRESS is unset: hawk-token reads the hawk login from the keyring over the session bus"
-# The helper names the variable in its own refusal.
 gateway=$(bash "$(dirname -- "${BASH_SOURCE[0]}")/model-gateway-url.sh") || exit 1
 
 dest=$(realpath -m -- "$dest")
-# The path is written into YAML as an OMP `!command`, so it stays one plain word.
 case "$dest" in *[!A-Za-z0-9/._-]*) refuse "--dest $dest holds a character a plain \`!command\` word cannot" ;; esac
 if [ -e "$dest" ] && { [ ! -d "$dest" ] || [ -n "$(ls -A -- "$dest")" ]; }; then
   refuse "--dest $dest exists and is not an empty directory"
@@ -132,14 +87,12 @@ key_command=$dest/hawk-token
 log=$dest/hawk-token.log
 [ -n "$cache_dir" ] || refuse "--cache-dir is empty"
 cache_dir=$(realpath -m -- "$cache_dir")
-# A key already there would be served without a mint, so the directory starts empty.
 if [ -e "$cache_dir" ] && { [ ! -d "$cache_dir" ] || [ -n "$(ls -A -- "$cache_dir")" ]; }; then
   refuse "--cache-dir $cache_dir exists and is not an empty directory"
 fi
 mkdir -p "$cache_dir"
 chmod 0700 "$cache_dir"
 
-# env takes every -u before any assignment.
 unsets=()
 sets=("HOME=$HOME" "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS")
 for name in XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_RUNTIME_DIR; do
@@ -188,7 +141,7 @@ margin=300
 window=300
 deadline_ms=9500
 # The fastest mint measured on the devbox (hawk-token's Python start and one refresh grant) took
-# 2006 ms, so a waiter left with less than this after its wait starts none: it could not finish,
+# 2006 ms, so a call that holds the lock with less than this left starts none: it could not finish,
 # and each attempt is another keyring read.
 min_mint_ms=2000
 case "${1-}" in
@@ -272,7 +225,11 @@ if [ -n "$preflight" ]; then
   key=$(/usr/bin/env "${command[@]}" 2>"$err" {lock}>&-) || status=$?
 else
   left_ms
-  [ "$left" -ge "$min_mint_ms" ] || no_key timeout "waited $((deadline_ms - left)) ms for another call's mint and took the lock with $left ms of the call's $deadline_ms ms left, under the $min_mint_ms ms a mint needs"
+  if [ "$left" -le 0 ]; then
+    no_key timeout "the call was $((deadline_ms - left)) ms old after it took the lock, at or past its $deadline_ms ms deadline"
+  elif [ "$left" -lt "$min_mint_ms" ]; then
+    no_key timeout "the call was $((deadline_ms - left)) ms old after it took the lock, with $left ms of its $deadline_ms ms left, under the $min_mint_ms ms a mint needs"
+  fi
   printf -v mint_s '%d.%03d' $((left / 1000)) $((left % 1000))
   key=$("$timeout" --kill-after=0.2 "$mint_s" /usr/bin/env "${command[@]}" 2>"$err" {lock}>&-) || status=$?
 fi
@@ -311,8 +268,6 @@ EOF
 } >"$key_command"
 chmod 0700 "$key_command"
 
-# The preflight mint: the value is checked for a JWT's shape and never printed. A call that gets no
-# key says why on stderr.
 status=0
 key=$("$key_command" --preflight 2>"$cache_dir/hawk-token.preflight") || status=$?
 reason=$(<"$cache_dir/hawk-token.preflight")
@@ -376,12 +331,6 @@ modelRoles:
   review: $model
   oracle: $model
   deep: $model
-# AskGate (pi-envoy, in every pane) reviews each gated Dispatch write inside one tool_call handler
-# and holds its deadline 5 s under this limit. At Oh My Pi's 30 s default the deadline is 25 s, a
-# review of a long session often times out, and a write whose review times out posts unreviewed
-# (packages/pi-envoy/README.md, "The time limit").
-extensionHandlers:
-  toolCallTimeoutMs: 120000
 EOF
 omp_setup_wizard_off "$agent/config.yml"
 echo "$me: OMP profile $profile routes $model through LEGION_E2E_MODEL_GATEWAY_URL, keyed by $key_command" >&2

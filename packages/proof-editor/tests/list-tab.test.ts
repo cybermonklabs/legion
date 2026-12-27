@@ -3,11 +3,18 @@ import type { Node } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 
-import { pressKey, typeText, withMarksEditor } from "./marks-editor";
+import { listTabPlugin } from "../src/list-tab";
+import { checkListKeyCarets, type Item, itemsOf, LIST_KEYS, LIST_KINDS } from "./list-key-carets";
+import {
+  type MarksEditor,
+  pressKey,
+  press as pressWith,
+  typeText,
+  withMarksEditor,
+} from "./marks-editor";
 import { placeCaret } from "./paste";
 import { type Room, SHARED_UNDO, withTwoEditors } from "./two-editors";
 
-/** A numbered, a bullet and a task list, each with a nested item above `Target`. */
 const LISTS = [
   "9. Parent\n   1. Child\n10. Target\n",
   "- Parent\n  - Child\n- Target\n",
@@ -19,7 +26,6 @@ for (const markdown of LISTS) {
     await withMarksEditor(
       "",
       ({ handle, press, view }) => {
-        // Priority descriptions import their Markdown into an already constructed empty editor.
         handle.setMarkdown(markdown);
         let caret = 0;
         view.state.doc.descendants((node, pos) => {
@@ -44,13 +50,85 @@ for (const markdown of LISTS) {
   });
 }
 
+for (const [key, offset] of [
+  ["Enter", 3],
+  ["Backspace", 0],
+] as const) {
+  for (const markdown of LISTS) {
+    test(`one undo restores an imported list after ${key} as the first edit: ${JSON.stringify(markdown)}`, async () => {
+      await withMarksEditor(
+        "",
+        ({ handle, press, view }) => {
+          handle.setMarkdown(markdown);
+          let caret = 0;
+          view.state.doc.descendants((node, pos) => {
+            if (node.isText && node.text?.includes("Target"))
+              caret = pos + node.text.indexOf("Target") + offset;
+          });
+          view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, caret)));
+          view.dom.focus();
+          const before = view.state.doc.toJSON();
+          press(key);
+          expect(view.state.doc.toJSON()).not.toEqual(before);
+          press("Mod-z");
+          expect(view.state.doc.toJSON()).toEqual(before);
+        },
+        { proofMarks: false }
+      );
+    });
+  }
+}
+
+function caretAtEndOfTarget(view: EditorView): void {
+  let caret = 0;
+  view.state.doc.descendants((node, pos) => {
+    if (node.isText && node.text?.includes("Target"))
+      caret = pos + node.text.indexOf("Target") + "Target".length;
+  });
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, caret)));
+  view.dom.focus();
+}
+
+for (const markdown of LISTS) {
+  test(`one undo after typed words and Enter takes back the Enter and keeps the words: ${JSON.stringify(markdown)}`, async () => {
+    await withMarksEditor(
+      markdown,
+      ({ press, view }) => {
+        caretAtEndOfTarget(view);
+        typeText(view, " now");
+        const typed = view.state.doc.toJSON();
+        press("Enter");
+        expect(view.state.doc.toJSON()).not.toEqual(typed);
+        press("Mod-z");
+        expect(view.state.doc.toJSON()).toEqual(typed);
+      },
+      { proofMarks: false }
+    );
+  });
+
+  test(`one undo after typed words, Enter and Backspace brings the new item back and keeps the words: ${JSON.stringify(markdown)}`, async () => {
+    await withMarksEditor(
+      markdown,
+      ({ press, view }) => {
+        caretAtEndOfTarget(view);
+        typeText(view, " now");
+        press("Enter");
+        const split = view.state.doc.toJSON();
+        press("Backspace");
+        expect(view.state.doc.toJSON()).not.toEqual(split);
+        press("Mod-z");
+        expect(view.state.doc.toJSON()).toEqual(split);
+      },
+      { proofMarks: false }
+    );
+  });
+}
+
 for (const markdown of LISTS) {
   test(`shared undo takes back one list key at a time: ${JSON.stringify(markdown)}`, async () => {
     await withMarksEditor(
       markdown,
       ({ press, view }) => {
-        // A document's editor undoes through Yjs, whose manager groups edits made within its
-        // capture timeout unless the list key closes the step (../src/shared-undo.ts).
         let caret = 0;
         view.state.doc.descendants((node, pos) => {
           if (node.isText && node.text?.includes("Target"))
@@ -69,7 +147,6 @@ for (const markdown of LISTS) {
         expect(view.state.doc.toJSON()).toEqual(before);
         press("Mod-z");
         expect(view.state.doc.toJSON()).toEqual(nested);
-        // The undo puts the caret back where the outdent found it, so the next key moves Target.
         expect(view.state.selection.$anchor.parent.textContent).toBe("Target");
         expect(view.state.selection.$anchor.parentOffset).toBe(3);
         press("Shift-Tab");
@@ -124,26 +201,6 @@ test("Shift+Tab restarts an adopted ordered list and one undo restores the docum
   );
 });
 
-/** A list item's words, and the words of the item it is nested under (null at the first level). */
-type Item = [words: string, parent: string | null];
-
-function itemsOf(doc: Node): Item[] {
-  const items: Item[] = [];
-  const walk = (node: Node, parent: string | null): void => {
-    node.forEach((child) => {
-      if (child.type.name === "list_item") {
-        const words = child.firstChild?.textContent ?? "";
-        items.push([words, parent]);
-        walk(child, words);
-      } else {
-        walk(child, parent);
-      }
-    });
-  };
-  walk(doc, null);
-  return items;
-}
-
 function placeAfter(view: EditorView, word: string): void {
   let caret = -1;
   view.state.doc.descendants((node, pos) => {
@@ -153,10 +210,6 @@ function placeAfter(view: EditorView, word: string): void {
   placeCaret(view, caret);
 }
 
-/**
- * One shared Undo by the reader; the peer then shows the same items, and the reader's caret sits
- * at `caret`: the words of the paragraph that holds its anchor, and its offset in them.
- */
 function undoTo(
   { alice, bob, sync }: Room,
   expected: Item[],
@@ -190,7 +243,6 @@ for (const spaced of [false, true]) {
         placeAfter(alice, "D");
         expect(pressKey(alice, "Tab").defaultPrevented).toBe(true);
         expect(itemsOf(alice.state.doc)).toEqual(nested);
-        // Yjs groups the reader's edits within 500 ms into one step unless something closes it.
         if (spaced) setSystemTime(Date.now() + 1000);
         try {
           expect(pressKey(alice, "Shift-Tab").defaultPrevented).toBe(true);
@@ -271,3 +323,167 @@ test("shared Undo reverses typing right after Tab before the Tab", async () => {
     SHARED_UNDO
   );
 });
+
+for (const kind of LIST_KINDS) {
+  for (const row of LIST_KEYS) {
+    test(`local Undo and Redo of ${row.name} in a ${kind} list put the caret where the key found and left it`, async () => {
+      await withMarksEditor(
+        row.lists[kind],
+        ({ press, view }) => checkListKeyCarets(view, press, row),
+        { proofMarks: false }
+      );
+    });
+  }
+}
+
+test("Enter and Backspace in a list item are left to the keymaps where the editor does not take the key", async () => {
+  await withMarksEditor(
+    "- Parent\n- Target\n",
+    ({ handle, press, view }) => {
+      const plugin = listTabPlugin.plugin();
+      const takes = (init: KeyboardEventInit) =>
+        plugin.props.handleKeyDown?.call(
+          plugin,
+          view,
+          new window.KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init })
+        );
+      const internals = view as unknown as { input: { composing: boolean } };
+      const { input } = internals;
+      const before = view.state.doc;
+      const place = (words: string, offset: number) => {
+        let start = 0;
+        view.state.doc.descendants((node, pos) => {
+          if (node.isTextblock && node.textContent === words) start = pos + 1;
+        });
+        view.dispatch(
+          view.state.tr.setSelection(TextSelection.create(view.state.doc, start + offset))
+        );
+      };
+      for (const [offset, key, keyCode] of [
+        [3, "Enter", 13],
+        [0, "Backspace", 8],
+      ] as const) {
+        place("Target", offset);
+        view.dom.focus();
+        expect(takes({ key, keyCode, isComposing: true })).toBe(false);
+        expect(takes({ key, keyCode: 229 })).toBe(false);
+        input.composing = true;
+        expect(takes({ key, keyCode })).toBe(false);
+        input.composing = false;
+        handle.setAccess("read");
+        expect(takes({ key, keyCode })).toBe(false);
+        handle.setAccess("edit");
+        view.dom.blur();
+        expect(view.hasFocus()).toBe(false);
+        expect(takes({ key, keyCode })).toBe(false);
+        expect(view.state.doc.eq(before)).toBe(true);
+      }
+      place("Target", 3);
+      press("Enter");
+      expect(view.state.doc.firstChild?.content.content.map((item) => item.textContent)).toEqual([
+        "Parent",
+        "Tar",
+        "get",
+      ]);
+      place("get", 1);
+      view.dom.focus();
+      expect(takes({ key: "Enter", keyCode: 13 })).toBe(true);
+      expect(view.state.doc.firstChild?.content.content.map((item) => item.textContent)).toEqual([
+        "Parent",
+        "Tar",
+        "g",
+        "et",
+      ]);
+    },
+    { proofMarks: false }
+  );
+});
+
+for (const undo of ["local", "shared"] as const) {
+  test(`Enter after a task box or a code fence typed in a list item makes that block, with ${undo} Undo`, async () => {
+    const enterAfter = (
+      markdown: string,
+      words: string,
+      typed: string,
+      check: (doc: Node, editor: MarksEditor) => void,
+      held: KeyboardEventInit = {}
+    ) =>
+      withMarksEditor(
+        markdown,
+        (editor) => {
+          const { view } = editor;
+          let at = -1;
+          view.state.doc.descendants((node, pos) => {
+            if (node.isTextblock && node.textContent === words) at = pos + 1;
+          });
+          view.dom.focus();
+          view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at)));
+          typeText(view, typed);
+          pressWith(view, "Enter", { keyCode: 13, ...held });
+          check(view.state.doc, editor);
+        },
+        { proofMarks: false, undo }
+      );
+    for (const [box, checked] of [
+      ["[ ]", false],
+      ["[x]", true],
+    ] as const) {
+      await enterAfter("- Parent\n-\n", "", box, (doc, { press, view }) => {
+        const list = doc.firstChild;
+        expect(list?.childCount).toBe(2);
+        expect(list?.lastChild?.attrs.checked).toBe(checked);
+        expect(list?.lastChild?.textContent).toBe("");
+        typeText(view, "Z");
+        const item = () => {
+          const node = view.state.doc.firstChild?.lastChild;
+          return [node?.attrs.checked, node?.textContent];
+        };
+        expect(item()).toEqual([checked, "Z"]);
+        press("Mod-z");
+        expect(item()).toEqual([checked, ""]);
+        press("Mod-z");
+        expect(item()).toEqual([null, box]);
+        press("Mod-z");
+        expect(item()).toEqual([null, ""]);
+      });
+      await enterAfter("- Parent\n-\n", "", box, (_doc, { press, view }) => {
+        const last = () => {
+          const list = view.state.doc.firstChild;
+          return [list?.childCount, list?.lastChild?.attrs.checked, list?.lastChild?.textContent];
+        };
+        press("Enter");
+        expect(view.state.doc.firstChild?.childCount).toBe(1);
+        press("Mod-z");
+        expect(last()).toEqual([2, checked, ""]);
+        press("Mod-z");
+        expect(last()).toEqual([2, null, box]);
+      });
+    }
+    for (const held of [{ shiftKey: true }, { altKey: true }, { ctrlKey: true }]) {
+      await enterAfter(
+        "- Parent\n-\n",
+        "",
+        "[ ]",
+        (doc) => {
+          const list = doc.firstChild;
+          expect(list?.childCount).toBe(2);
+          const item = list?.lastChild;
+          expect(item?.attrs.checked).toBeNull();
+          expect(item?.childCount).toBe(1);
+          const inline: string[] = [];
+          item?.firstChild?.forEach((child) => {
+            inline.push(child.isText ? (child.text ?? "") : child.type.name);
+          });
+          expect(inline).toEqual(held.shiftKey ? ["[ ]", "hardbreak"] : ["[ ]"]);
+        },
+        held
+      );
+    }
+    await enterAfter("- Parent\n\n  Later\n", "Later", "```", (doc) => {
+      const item = doc.firstChild?.firstChild;
+      expect(item?.childCount).toBe(2);
+      expect(item?.lastChild?.type.name).toBe("code_block");
+      expect(item?.lastChild?.textContent).toBe("Later");
+    });
+  });
+}

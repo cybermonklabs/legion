@@ -8,15 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A link written as its own text - a bare URL, an autolink, a www link or an email address - has
-// no markup but that text, so a find over the whole of it spells its markup, and with decides the
-// formatting over that text: the edit writes what with writes, and keeps no link to the old address
-// under it. An accepted suggestion over the whole of such a link writes its replacement the same
-// way. A with that is no address therefore leaves no link at all, rather than a
-// link whose text is the new words and whose target is still the old address: under a with that
-// looks like an address and is not linked by itself (`a.example/docs/2`), that link shows one
-// address and goes to another, the loss the refusal of a find over part of such a link exists to
-// stop.
 func TestAWholeLinkWrittenAsItsOwnTextReplacedByWordsThatAreNoAddressKeepsNoLinkToTheOldAddress(t *testing.T) {
 	t.Parallel()
 	const (
@@ -25,9 +16,7 @@ func TestAWholeLinkWrittenAsItsOwnTextReplacedByWordsThatAreNoAddressKeepsNoLink
 	)
 	for _, test := range []struct {
 		name, markdown, find, with, want string
-		// accept says the replacement is a suggestion over find that a person accepts, rather than
-		// a document edit's replace.
-		accept bool
+		accept                           bool
 	}{
 		{name: "a replace of a bare URL by an address with no scheme", markdown: bare, find: "https://a.example/docs/1", with: "a.example/docs/2", want: "See a.example/docs/2 for it.\n"},
 		{name: "a replace of a bare URL by words", markdown: bare, find: "https://a.example/docs/1", with: "the docs", want: "See the docs for it.\n"},

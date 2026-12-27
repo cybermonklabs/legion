@@ -1,24 +1,65 @@
-/** Whether this run starts the real secrets broker and its dev OIDC issuer (`e2e/run-broker.sh`),
- * the pair `e2e/broker-approval.e2e.ts` drives an approval on. They are the only rows that cost a
- * second `go build` and a database of their own, so a run that cannot reach that spec starts
- * neither of them:
- *
- * - the spec seeds the row the Inbox lists on the fake broker, and only that row's `approve_url`
- *   points at a record on the real broker, so a run whose switch names another broker or none, and
- *   a deployed run, start neither (`e2e/harness-broker.ts`);
- * - the spec is not a `*.multiprocess.e2e.ts`, so only a one-process run selects it, and
- *   two-process mode starts neither (`e2e/harness-processes.ts`). `DISPATCH_E2E_SIGNIN=oidc` is
- *   two-process mode, so its own dev OIDC issuer and this one never run together.
- *
- * `bun run dispatch:local` (`e2e/local-instance.ts`) runs one Dispatch process and leaves the
- * broker switch as the shell set it, so it starts both rows whenever it starts the fake broker, as
- * it starts every other row the table offers, and prints their ports with the rest.
- *
- * Like `e2e/harness-broker.ts`, this module only reads the environment, so any process may import
- * it.
- */
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
+import {
+  busProjectNames,
+  clockProjectNames,
+  type FileSelection,
+  filesOnCommandLine,
+  nestingLayoutProjectName,
+  projectsOnCommandLine,
+  stubProjectNames,
+} from "./configurations";
 import { usesFakeBroker } from "./harness-broker";
 import { harnessProcessCount } from "./harness-processes";
 
-export const usesRealBroker = usesFakeBroker && harnessProcessCount === 1;
+export const realBrokerVariable = "DISPATCH_E2E_REAL_BROKER";
+
+const brokerSpec = fileURLToPath(new URL("./broker-approval.e2e.ts", import.meta.url));
+
+const projectsWithoutTheSpec: readonly string[] = [
+  ...clockProjectNames,
+  ...busProjectNames,
+  ...stubProjectNames,
+  nestingLayoutProjectName,
+];
+
+function reachesTheSpec(files: FileSelection, projects: readonly string[]): boolean {
+  if (files.userInterface) return true;
+  if (projects.length > 0 && projects.every((name) => projectsWithoutTheSpec.includes(name))) {
+    return false;
+  }
+  return files.keeps(brokerSpec) || files.keeps(realpathSync(brokerSpec));
+}
+
+function realBrokerSelection(argv: readonly string[], env: NodeJS.ProcessEnv): boolean {
+  const possible = usesFakeBroker && harnessProcessCount === 1;
+  const grouped = env.DISPATCH_E2E_GROUP_BROKER;
+  if (grouped !== undefined) {
+    if (grouped !== "0" && grouped !== "1") {
+      throw new Error(
+        `DISPATCH_E2E_GROUP_BROKER must be "0" or "1", not ${JSON.stringify(grouped)}`
+      );
+    }
+    const answer = possible && grouped === "1";
+    env[realBrokerVariable] = answer ? "1" : "0";
+    return answer;
+  }
+  const files = filesOnCommandLine(argv);
+  if (files !== undefined) {
+    const answer = possible && reachesTheSpec(files, projectsOnCommandLine(argv));
+    env[realBrokerVariable] = answer ? "1" : "0";
+    return answer;
+  }
+  const handed = env[realBrokerVariable] ?? "";
+  if (handed === "0") return false;
+  if (handed === "" || handed === "1") return possible;
+  throw new Error(
+    `${realBrokerVariable} must be "1", "0" or unset, not ${JSON.stringify(handed)}. A ` +
+      "`playwright test` run writes it for its workers and listeners from the files and projects " +
+      "its command line selects (e2e/harness-real-broker.ts). Unset it, or set it to 0 to start " +
+      "this harness without the real secrets broker and its dev OIDC issuer."
+  );
+}
+
+export const usesRealBroker = realBrokerSelection(process.argv, process.env);

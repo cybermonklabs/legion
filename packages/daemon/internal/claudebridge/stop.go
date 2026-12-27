@@ -19,13 +19,11 @@ type stopRequest struct {
 	answer   chan<- InboxAnswer
 }
 
-// turnStop belongs to the current step of the named turn. No step can start until the
-// result resolves the stop (or its bound expires), so the queue prefix and the current,
-// still unechoed taking deliveries are all the deliveries the press can withdraw.
 type turnStop struct {
 	requests        []stopRequest
 	queued          int
 	deferred, retry bool
+	probeFailed     bool
 	bound           <-chan time.Time
 	started         time.Time
 }
@@ -58,8 +56,6 @@ func (b *bridge) controlResponse(id, subtype string) {
 		b.initializeBound = nil
 		b.releaseStartup()
 	case strings.HasPrefix(id, interruptPrefix):
-		// A success also comes for an idle or dropped interrupt. Only the step's result can
-		// tell us how it ended; keeping the request id here also identifies late acknowledgments.
 		b.log.Printf("interrupt control response %s: %s", id, subtype)
 	}
 }
@@ -96,7 +92,7 @@ func (b *bridge) sendFirstInterrupt() {
 		return
 	}
 	p.deferred = false
-	p.retry = b.stepping && (!b.stepInitialized || b.commandInit || b.commandResult)
+	p.retry = b.stepping() && (!b.native.initialized || b.commandInit || b.commandResult)
 	b.interrupt()
 }
 
@@ -157,9 +153,6 @@ func (res resultLine) interrupted() bool {
 	return false
 }
 
-// withdrawForStop removes only captured person deliveries, leaving everything else in
-// order. A step of the bridge's that ended by itself, with no captured person delivery
-// queued, withdraws nothing: the next delivery starts its own turn.
 func (b *bridge) withdrawForStop(aborted bool) []string {
 	captured := b.queue[:b.pendingStop.queued]
 	person := func(d delivery) bool { return d.message != "" }

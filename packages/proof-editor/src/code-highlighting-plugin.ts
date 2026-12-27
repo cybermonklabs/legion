@@ -3,12 +3,11 @@ import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import type { CodeHighlighter, CodeToken } from "./code-highlighting";
+import { canReadTheCaret, readThePage } from "./progressive-build";
 
 const key = new PluginKey<DecorationSet>("code-highlighting");
 
-/** Colour is view state, never a mark, a document attribute or a Yjs update. */
 export function codeHighlightingPlugin(highlightCode?: CodeHighlighter) {
-  // Immutable, unchanged blocks retain their tokens without another host request.
   const tokens = new WeakMap<ProseMirrorNode, readonly CodeToken[]>();
   function decorations(doc: ProseMirrorNode, mapped: DecorationSet): DecorationSet {
     const spans: Decoration[] = [];
@@ -61,11 +60,11 @@ export function codeHighlightingPlugin(highlightCode?: CodeHighlighter) {
           function redraw(): void {
             if (redrawQueued) return;
             redrawQueued = true;
-            // A host cache can answer during a view update. Dispatch only after it returns.
             queueMicrotask(() => {
               redrawQueued = false;
-              if (!destroyed && !view.isDestroyed)
-                view.dispatch(view.state.tr.setMeta(key, true).setMeta("addToHistory", false));
+              if (destroyed || view.isDestroyed) return;
+              if (canReadTheCaret(view)) readThePage(view);
+              view.dispatch(view.state.tr.setMeta(key, true).setMeta("addToHistory", false));
             });
           }
           function highlightDocument(view: EditorView): void {
@@ -89,7 +88,6 @@ export function codeHighlightingPlugin(highlightCode?: CodeHighlighter) {
               request.cancel = highlightCode(node.textContent, node.attrs.language, (answer) => {
                 if (destroyed || pending.get(node) !== request) return;
                 pending.delete(node);
-                // Failed nodes have no retained request and can retry on a later document pass.
                 if (answer === undefined) return;
                 tokens.set(node, answer);
                 redraw();

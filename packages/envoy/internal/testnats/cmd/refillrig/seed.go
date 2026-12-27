@@ -12,20 +12,17 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 )
 
-// bucketConfig is the config the listener creates each bucket with when it finds none
-// (session.OpenSessionRegistry, store.Open), so a bucket seeded before the listener starts is the
-// bucket the listener would have created.
 func bucketConfig(kind string) (*nats.KeyValueConfig, error) {
-	switch kind {
-	case "sessions":
-		return &nats.KeyValueConfig{Bucket: bus.SessionBucket, TTL: session.BucketMaxAge, Replicas: 1, Storage: nats.FileStorage}, nil
-	case "interests":
-		return &nats.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: 1, Storage: nats.FileStorage}, nil
+	buckets := map[string]string{"sessions": bus.SessionBucket, "interests": bus.InterestBucket}
+	bucket, ok := buckets[kind]
+	if !ok {
+		return nil, fmt.Errorf("bucket %q: want sessions or interests", kind)
 	}
-	return nil, fmt.Errorf("bucket %q: want sessions or interests", kind)
+	config, _ := bus.CopiedBucketConfig(bucket, 1)
+	return &config, nil
 }
 
 func connect(url string) (*nats.Conn, nats.JetStreamContext, error) {
@@ -41,12 +38,6 @@ func connect(url string) (*nats.Conn, nats.JetStreamContext, error) {
 	return conn, js, nil
 }
 
-// put writes every record of sets into the bucket of kind as KV puts, with markers delete markers
-// on keys no record has spread evenly among them, all published asynchronously and each
-// acknowledged before it returns. A read streams past every delete marker and lists none, so
-// markers lengthen a read, and the time over which it delivers the records, without lengthening a
-// list answer: that is how polls land inside a read. With steps, it appends one step per set each
-// time records of that set are acknowledged: the records below Upto were all stored by Acked.
 func put(js nats.JetStreamContext, kind string, sets []recordSet, role string, markers int, steps *[]fillStep) (int, error) {
 	config, err := bucketConfig(kind)
 	if err != nil {
@@ -58,11 +49,7 @@ func put(js nats.JetStreamContext, kind string, sets []recordSet, role string, m
 		records += set.count
 	}
 	var futures []nats.PubAckFuture
-	// written counts the records of each set published so far, logged the ones a step names.
 	written, logged := map[string]int{}, map[string]int{}
-	// settle waits until every publish so far is acknowledged and fails on the first refused one.
-	// nats.go refuses a publish while too many are outstanding rather than wait, so publish settles
-	// every thousand.
 	settle := func() error {
 		select {
 		case <-js.PublishAsyncComplete():
@@ -100,7 +87,6 @@ func put(js nats.JetStreamContext, kind string, sets []recordSet, role string, m
 		return settle()
 	}
 	published := 0
-	// publishMarkers publishes the markers due once done records are out: markers*done/records.
 	publishMarkers := func(done int) error {
 		due := markers
 		if records > 0 {
@@ -164,8 +150,8 @@ func runSeed(args []string) error {
 	buckets := flags.String("buckets", "sessions,interests", "buckets to write: sessions, interests or both, comma-separated")
 	spec := flags.String("sets", "", "record sets, name=count[:variant],...")
 	role := flags.String("role", "", "role the first session of each set holds")
-	create := flags.Bool("create", false, "create a missing bucket with the listener's config")
-	ttl := flags.Duration("ttl", 0, "with -create, the session bucket's MaxAge in place of the listener's "+session.BucketMaxAge.String())
+	create := flags.Bool("create", false, "create a missing bucket with the config envoy-infra buckets creates it with")
+	ttl := flags.Duration("ttl", 0, "with -create, override MaxAge for the selected fixture buckets")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -185,14 +171,22 @@ func runSeed(args []string) error {
 		return err
 	}
 	defer conn.Close()
+	if *create {
+		if err := bustest.RequireFixtureServer(js); err != nil {
+			return err
+		}
+		bustest.Fixture(conn)
+	}
 	for _, kind := range list {
 		config, _ := bucketConfig(kind)
-		if kind == "sessions" && *ttl > 0 {
+		if *ttl > 0 {
 			config.TTL = *ttl
 		}
 		if *create {
-			// A rig command, run by hand until it ends: it runs under no context of its own.
 			_, err = bus.EnsureKeyValue(context.Background(), conn, js, config)
+			if err == nil && *ttl > 0 {
+				err = setFixtureMaxAge(js, config.Bucket, *ttl)
+			}
 		} else {
 			_, err = js.KeyValue(config.Bucket)
 		}
@@ -205,6 +199,20 @@ func runSeed(args []string) error {
 			return fmt.Errorf("seed %s: %w", config.Bucket, err)
 		}
 		fmt.Printf("seeded %d records into %s in %s\n", n, config.Bucket, time.Since(started).Round(time.Millisecond))
+	}
+	return nil
+}
+
+func setFixtureMaxAge(js nats.JetStreamContext, bucket string, maxAge time.Duration) error {
+	info, err := js.StreamInfo("KV_" + bucket)
+	if err != nil {
+		return fmt.Errorf("read KV_%s: %w", bucket, err)
+	}
+	config := info.Config
+	config.MaxAge = maxAge
+	config.Duplicates = min(config.Duplicates, maxAge)
+	if _, err := js.UpdateStream(&config); err != nil {
+		return fmt.Errorf("set KV_%s max age to %s: %w", bucket, maxAge, err)
 	}
 	return nil
 }

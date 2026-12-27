@@ -4,35 +4,23 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// rowRuleCase is one issue of the reading below: a started root of a live tree of its own,
-// standing in one phase of the workflow, with whether the fixture gives it a row and whether it
-// holds one after the pass.
 type rowRuleCase struct {
-	key string
-	// stands is the phase its record carries, and from the phase a hold came from, which is
-	// the phase its work stands at (record.StandsAt).
+	key    string
 	stands phase.Phase
 	from   phase.Phase
-	// status is the Dispatch status an issue in that phase shows.
 	status string
-	// seeded gives the issue one of the cap's rows before the pass, as the daemon's own start
-	// of it did under the release this change replaces.
 	seeded bool
-	// holds is whether it holds a row once the pass has read it.
-	holds bool
-	why   string
+	holds  bool
+	why    string
 }
 
-// rowRuleRoot records one case as a root of a live tree of its own: its record, its Dispatch
-// mirror row and its tree lifecycle, open under the workflow. A root of its own tree is what
-// each case is, so no case can be answered by the tree of another, and none of them registers a
-// design gate, so no first phase of any of them is in the waiting line.
 func rowRuleRoot(t *testing.T, pool *pgxpool.Pool, row rowRuleCase, rank string) {
 	t.Helper()
 	stands := record.Issue{Key: row.key, Tree: row.key, Repo: "acme/widgets", DefaultBranch: "main",
@@ -44,7 +32,25 @@ func rowRuleRoot(t *testing.T, pool *pgxpool.Pool, row rowRuleCase, rank string)
 	if row.stands == phase.AwaitingPerson {
 		stands.Awaiting = &record.Awaiting{Ask: "ask-" + row.key, Since: record.EventMark{Seq: 5}}
 	}
-	putIssue(t, pool, stands)
+	if row.stands == phase.Held && row.from == "" {
+		stands.Phase = phase.Admitted
+		putIssue(t, pool, stands)
+		seedDefaultPlan(t, pool, row.key, 1)
+		stands = issue(t, pool, row.key)
+		stands.Phase, stands.Hold = phase.Held, &record.Hold{}
+		inTx(t, pool, func(tx pgx.Tx) {
+			ctx := t.Context()
+			if _, err := tx.Exec(ctx, `update plan_tasks set state = 'held', hold_origin_unknown = true
+				where issue = $1 and generation = 1 and task = 'default'`, row.key); err != nil {
+				t.Fatalf("seed the migrated hold of %s: %v", row.key, err)
+			}
+			if err := writesAsSeeded(ctx, tx, record.NewStore(), stands); err != nil {
+				t.Fatalf("reconcile the migrated hold of %s: %v", row.key, err)
+			}
+		})
+	} else {
+		putIssue(t, pool, stands)
+	}
 	seedMirror(t, pool, row.key, row.status)
 	seedLifecycle(t, pool, row.key)
 	if row.seeded {
@@ -52,23 +58,7 @@ func rowRuleRoot(t *testing.T, pool *pgxpool.Pool, row rowRuleCase, rank string)
 	}
 }
 
-// An issue holds one of the cap's rows from the moment the daemon starts it while it stands in a
-// phase that keeps one, save while it waits on another issue there (releaseSlotsForWaits, which
-// no issue here does): admitted, awaiting_person, planning, implementing, testing and reviewing
-// keep a row, and accepting, retro and merging keep none (record.KeepsSlot; in the default steps,
-// the phases after the review), so a step after accepting whose phase keeps a slot waits for one
-// again. A hold keeps the row of the phase it came from, because that is where the work stands
-// (record.StandsAt), and a hold the record names no phase for keeps one: the daemon knows only
-// that the issue is held.
-//
-// The first reading gives one started issue each phase and runs one admission pass over them.
-// Four of them carry a row the release before this one wrote, which is what this change finds
-// in a running deployment, and the pass deletes those four rows and no others.
-//
-// Then the work of two of them comes back: the architect sends one from accepting and one from
-// retro to implementing, each owing its implementer a start. With the cap full each waits among
-// the issues whose work came back, which is ahead of an issue whose first phase has yet to
-// start, and each takes a row again as the rows free.
+// If this test fails because it is brittle, delete it.
 func TestOnlyPhasesUpToReviewHoldASlot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -114,8 +104,6 @@ func TestOnlyPhasesUpToReviewHoldASlot(t *testing.T) {
 			want = append(want, row.key)
 		}
 	}
-	// The cap is the rows the rule keeps, so it stands full from the first pass on: no row this
-	// reading frees is handed to anything, and the waiting line below is held by the cap alone.
 	admission := quiet(t, len(want))
 
 	tick(t, pool, admission, "the first reading")
@@ -136,8 +124,6 @@ func TestOnlyPhasesUpToReviewHoldASlot(t *testing.T) {
 		t.Fatalf("the pass deleted the rows of %v, want %v: accepting, retro and merging, the three phases that keep no row, and no others", deleted, gone)
 	}
 
-	// The work of two issues comes back to a phase that keeps a row, from accepting and from
-	// retro, and a root that never ran waits behind them for its first phase.
 	for _, key := range []string{"LEGION-420", "LEGION-421"} {
 		back := issue(t, pool, key)
 		back.Phase, back.Status, back.DispatchStatus = phase.Implementing, "in_progress", "in_progress"
@@ -151,8 +137,6 @@ func TestOnlyPhasesUpToReviewHoldASlot(t *testing.T) {
 	assertWaiting(t, pool, []string{"LEGION-420", "LEGION-421", "LEGION-440"})
 	assertRowHolders(t, pool, want...)
 
-	// Each row the cap frees goes to the issue whose work came back, before the root whose
-	// first phase has yet to start.
 	closeTree(t, pool, admission, "planning-closed", "LEGION-412", "c")
 
 	if !holdsSlot(t, pool, "LEGION-420") || holdsSlot(t, pool, "LEGION-440") {

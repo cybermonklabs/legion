@@ -31,5 +31,7 @@
 -- that reviewer's next task waits for a launch at the record's head, as on a row that holds null.
 -- The roll-forward's Migrate finds this migration's row and the two columns standing, and runs
 -- nothing.
+--
+-- It carries no way back: rolling the image back needs no restore of the schema.
 alter table claims add column review_launch_head text;
 alter table claims add column review_launch_generation bigint;

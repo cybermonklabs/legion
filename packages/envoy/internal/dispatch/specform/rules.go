@@ -24,27 +24,18 @@ const (
 	rulePerson        Rule = "person"
 )
 
-// ruleTermLine is the rule of a line under a heading Terms that is no term line, which the
-// extractor reads as a text of Kind line. A definition in another form than the term line would
-// otherwise pass the rules of R49 unread.
 const ruleTermLine Rule = "term-line"
 
-// ruleUnreadable is the rule of a version that the parser refuses (UnreadableError.Finding): a
-// judgment that names the version cannot read its texts, so it refuses the version.
 const ruleUnreadable Rule = "unreadable"
 
 const termLineDetail = `it is no term line, and a term line has the form "- **<term>**: <definition>". ` +
 	`Move a line that defines no term, such as an example or a note, out from under the heading Terms. ` +
 	`Put a decision block above the heading Terms, and after the answer, write the chosen definition under the heading`
 
-// maxWords is R49's bound on a sentence, which is also ste-lint's.
 const maxWords = 25
 
-// steRules is the words of each hard rule of ste-lint that the refusal names, by ste-lint's own
-// rule name: all seven, so each hard finding of ste-lint is a finding of the form (R49). Its
-// long-sentence counts the words between two stops that white space follows, as ste-lint reads a
-// sentence, so it also refuses a text whose sentences sentence-words counts as short, such as two
-// sentences that a stop inside a quote ends.
+func MaxWords() int { return maxWords }
+
 var steRules = map[string]string{
 	"semicolon":            "a semicolon",
 	"phrasal-verb":         "the phrasal verb",
@@ -55,15 +46,8 @@ var steRules = map[string]string{
 	"dangling-conjunction": "a list item that ends with and or or",
 }
 
-// wordClass is the one class of a character of a word, as the content of a bracket expression: a
-// letter, a mark, a decimal digit or connector punctuation such as "_", of any script, which are
-// Unicode's characters of a word. Each form of a name is built on it (newWordForm), its boundaries
-// and the parts of it that are words, and so is each word of a person's name and of an approved
-// name (nameWord), so the rules read one alphabet.
 const wordClass = `\p{L}\p{M}\p{Nd}\p{Pc}`
 
-// otherWordNotions are the notions of a word of the regular expressions themselves, which read
-// ASCII only. No regular expression of this package holds one (wordRegexp).
 var otherWordNotions = []string{`\w`, `\W`, `\b`, `\B`, `[:word:]`}
 
 func wordRegexp(expr string) *regexp.Regexp {
@@ -77,45 +61,16 @@ func wordRegexp(expr string) *regexp.Regexp {
 
 var nameWord = wordRegexp(`[` + wordClass + `]+`)
 
-// The forms of a name that the reference rules read, each a whole word (newWordForm), so "#12abcd"
-// is a colour, "@types/node" a package and "xACME-12" no key. A part of a form that the rule of its
-// own system writes in ASCII is ASCII: a key of Dispatch (text.issueKeyPattern), an id (hexadecimal
-// digits), the owner and the repository of GitHub (letters, digits, ".", "_" and "-"), a number
-// and a date. So a letter of another script in such a part makes it no form. A part that a person
-// names, the key of an incident, an email address and a handle, is of wordClass.
 var (
-	// bareKey is an issue key standing as a word: the server's own reference grammar finds
-	// only dispatch:// and http(s):// references, so this one is this package's.
 	bareKey  = newWordForm(`[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*`, "", "")
 	recordID = newWordForm(`(?i:(?:message:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})`, "", "")
-	// incident, pullRequestName and pullRequestRepo name a record only by a form that only a name
-	// has: "#" and digits, the word "number" and digits, an incident's key or date, and a pull
-	// request's <owner>/<repo>#<digits>, which no "/", "." or "-" comes before, since that is a
-	// longer path, and whose owner starts with a letter or a digit, as GitHub's owner does. A bare
-	// number after the words is a count, such as "each pull request 10 minutes after", and names
-	// nothing. pullRequestAddress is the address of a pull request, the one form of a name that an
-	// address holds: its host is github.com or www.github.com in any case, as a host has no case,
-	// which no "." or "-" comes before, so github.com at the end of another host names nothing.
 	incident = newWordForm(`(?i:incident\s*#[0-9]+|incident\s+(?:number\s+#?[0-9]+|[0-9]{4}-[0-9]{2}-[0-9]{2}|\p{L}[`+
 		wordClass+`]*-[0-9]+))|INC-[0-9]+`, "", "")
 	pullRequestName    = newWordForm(`(?i:(?:pr|pull request)(?:\s*#[0-9]+|\s+number\s+#?[0-9]+))|#[0-9]+`, "", "")
 	pullRequestRepo    = newWordForm(`[A-Za-z0-9][A-Za-z0-9_.\-]*/[A-Za-z0-9_.\-]+#[0-9]+`, `./\-`, "")
 	pullRequestAddress = newWordForm(`(?i:(?:www\.)?github\.com)/[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+/pull/[0-9]+`, `.\-`, "")
-	// email is an e-mail address: its domain's last label is letters, so a version after an at
-	// sign, as in "checker@v1.2.3", is no address. Its local part and its domain take the letters
-	// beside them, so a letter there makes a longer address. An email address is a whole word, and
-	// no email address where it is part of a longer address: a "/" before it, as the user of a URL
-	// ("ssh://git@github.com/owner/repo.git"), or a ":" after it, as the user and host of a remote
-	// path ("git@github.com:owner/repo.git", "deploy@build.example.com:'/srv/my reports/'"),
-	// unless white space, a closing mark or one of ",", ";", "!" and "?" follows the ":", or the
-	// text ends there. A closing mark is a closing bracket (\p{Pe}), a closing curly quote (\p{Pf}),
-	// or a straight quote that no character of a path follows: the quote ends the text, or white
-	// space, a closing mark or one of ",", ";", "!" and "?" follows it. So "(ada@example.com:)",
-	// "ada@example.com: she" and "the field reads "ada@example.com:" each day" name her.
-	email = newWordForm(`[`+wordClass+`.+\-]+@(?:[`+wordClass+`\-]+\.)+\p{L}[\p{L}\p{M}]+`, "/",
+	email              = newWordForm(`[`+wordClass+`.+\-]+@(?:[`+wordClass+`\-]+\.)+\p{L}[\p{L}\p{M}]+`, "/",
 		`:(?:[^`+addressEnd+`"']|["'][^`+addressEnd+`"'])`)
-	// handle is an @handle, which no "@" comes before and no "/" or "@" comes after, so the scope
-	// of a package such as "@types/node" is no handle.
 	handle = newWordForm(`@\p{L}[`+wordClass+`\-]*`, "@", `[/@]`)
 )
 
@@ -151,15 +106,12 @@ const (
 
 const addressEnd = `\s\v\x{85}\p{Z}\p{Pe}\p{Pf},;!?`
 
-// broken is one rule a text breaks, the detail of the break, and for a break of the rule
-// dispatch-link the record of Dispatch that it names and how the text names it (named), so that
-// one link gives one finding (heldBreaks) and that finding's detail says each form from its parts.
-// The detail is the rule's words at the place of the break.
 type broken struct {
 	rule   Rule
 	detail string
 	record text.Ref
 	named  naming
+	issue  string
 }
 
 type naming struct {
@@ -177,10 +129,6 @@ func recordBreak(form, value string, record text.Ref) broken {
 	return broken{rule: ruleDispatchLink, detail: named.said("it"), record: record, named: named}
 }
 
-// said is the naming as the detail of the rule dispatch-link says it of subject: "it", the text,
-// or "its words", the words of the page of a text whose link names the same record. It is the one
-// place that writes those words, so the detail of one finding that holds both forms is made from
-// the parts of each, never from the words of another detail.
 func (n naming) said(subject string) string {
 	links, names := "links", "names"
 	if subject != "it" {
@@ -192,8 +140,6 @@ func (n naming) said(subject string) string {
 	return fmt.Sprintf("%s %s a record of Dispatch by its %s: %q", subject, names, n.form, n.value)
 }
 
-// kindFootnote is the kind that a footnote is judged as (footnoteJudge.judgment): prose, which is
-// no statement, so that its sentences count in each statement that holds it, and not in itself.
 const kindFootnote Kind = "footnote"
 
 func prose(kind Kind) bool {
@@ -224,15 +170,6 @@ func breaks(c Context, people [][]string, text Text, notes *footnoteJudge) []bro
 	return unique
 }
 
-// heldBreaks is each break of the four reference rules in what a text or a footnote holds: the
-// words exactly as the page shows them (held.Shown, or body for a text that a caller writes with
-// no Shown), each title as words, and each address as an address (addressBreaks). A record of
-// Dispatch that the address of a link names, and the words of the page name too, gives one
-// finding, the address's: so one link gives one finding, and two links to two records give two,
-// also when one record is a part of the other, such as the spec of an issue and the issue. The
-// words name the record of an address also by a part of what the address names (namedBy): the
-// key of its issue, or its id. Where the words name it in another form, the address's finding
-// names that form too, said from the parts of each naming.
 func heldBreaks(c Context, people [][]string, body string, held Held) []broken {
 	var addressed []broken
 	gave := map[text.Ref]bool{}
@@ -297,10 +234,6 @@ func namedBy(record text.Ref) []text.Ref {
 	return names
 }
 
-// addressBreaks is each break of the reference rules in address, the address of a link or an
-// image. An address with no scheme opens a page of the server, so it links to a record when that
-// page is the page of a record (serverPage), as the whole address of the page does, and that one
-// finding holds each key and id that the path writes.
 func addressBreaks(c Context, people [][]string, address string) []broken {
 	record, page := serverPage(c, address)
 	if !page {
@@ -315,32 +248,10 @@ func addressBreaks(c Context, people [][]string, address string) []broken {
 	return found
 }
 
-// standInServer is the address of the server that a path is read against when the context names
-// none: a path names the same page on each server, so one host stands for each. standInOrigins is
-// the list of that one origin.
 const standInServer = "https://dispatch.invalid"
 
 var standInOrigins = text.ServerOrigins(standInServer, nil, nil)
 
-// serverPage is the record of Dispatch whose page address opens, an address with no scheme (a
-// path, a fragment, or "//" and a host), by the server's one reading of the address of a page
-// (text.ParseRef, which reads the pages the dashboard's route table reads): an issue and each of
-// its tabs, its documents, its asks, comments and messages, a document of a project or of an
-// agent, and a block of each. It reads address with each "\" as "/", as a browser reads an
-// address of http, and in each way that the dashboard reads it. A component's prose on a page of
-// its own reads it against the canonical origin of the server (nodeRouteFromHref), and each page
-// that draws the document that holds it reads it against that page (c.Pages), as the editor and
-// the browser do. The address links to a record when any reading opens the page of one. So
-// "/projects/ACME/documents/terms-md", "projects/ACME/documents/terms-md" and
-// "../../projects/ACME/documents/terms-md" name the same document; from the spec of ACME-1,
-// "artifacts/notes-md", "decisions", "verification" and "#b-x1" name a document of ACME-1, its
-// decisions, its Verification tab and a block of the spec, and from its Artifacts page
-// "notes-md" and "../decisions" do too. "//" and a host resolve under the scheme of the canonical
-// origin, as a page at the canonical origin resolves them. So "//" and the host of a served or a
-// former origin of the server (c.Origins) that has the canonical scheme names the page as the
-// canonical host does. The host of one with another scheme, such as an http former origin beside
-// an https canonical one, names none. A path that names no such page from any base, and an
-// address of another host, name none.
 func serverPage(c Context, address string) (text.Ref, bool) {
 	if written, err := url.Parse(address); err != nil || written.Scheme != "" {
 		return text.Ref{}, false
@@ -418,7 +329,6 @@ func rotationBreaks(rotated ste.Verbs, what string) []broken {
 	return found
 }
 
-// steSynonymRotation is ste-lint's name of the rule of two verbs for one action.
 const steSynonymRotation = "synonym-rotation"
 
 func sentencesDetail(count int, noted footnotesHeld) string {
@@ -464,9 +374,6 @@ type span struct {
 	broken
 }
 
-// covered is which bytes of a line the spans that a rule found so far hold, so that the rule reads
-// in one step whether a form starts inside one (holds), and marks each span once (mark): its work
-// is the length of the line and of its spans, never their count times the count of its forms.
 type covered []bool
 
 func newCovered(line string) covered {
@@ -537,8 +444,6 @@ func referenceForms(c Context, people [][]string, line string, address bool) []s
 	found := links
 	pullRequests := pullRequestAddress.find(line)
 	if !address {
-		// A form of a pull request inside an address of one, an incident or a form found before
-		// it is part of that name.
 		named := newCovered(line)
 		named.mark(pullRequests...)
 		for _, each := range incident.find(line) {
@@ -574,22 +479,12 @@ func referenceForms(c Context, people [][]string, line string, address bool) []s
 	return found
 }
 
-// isFormat reports whether r is a format character (\p{Cf}), such as a soft hyphen, a zero-width
-// space or a word joiner, which the page shows as nothing.
 func isFormat(r rune) bool {
 	return unicode.Is(unicode.Cf, r)
 }
 
 var formRank = map[Rule]int{ruleDispatchLink: 0, ruleIncident: 1, rulePullRequest: 2, rulePerson: 3}
 
-// formatForms is the forms of line, a line of words that holds a format character, that either of
-// its two readings finds (referenceForms), so that no format character hides a form: the words
-// with each format character taken out, which joins the characters on its two sides, as in
-// "Ada Love\u00adlace", and the words with each format character read as white space, which parts
-// them, as in "Ada\u2060Lovelace" and "x\u200bACME-12". A form that the first reading finds stands
-// for each form of its rule that the second finds over any of the same characters, so one place
-// gives one finding. Each span is a span of line, so a finding quotes the form with its format
-// characters.
 func formatForms(c Context, people [][]string, line string) []span {
 	var joined strings.Builder
 	spaced := []byte(line)
@@ -634,9 +529,6 @@ func formatForms(c Context, people [][]string, line string) []span {
 	return forms
 }
 
-// personBreak is the break of the rule person for name. An email address is the one form of both
-// a person and the user and host of a remote command with no path, such as "scp report.txt
-// deploy@build.example.com:", so its detail says so.
 func personBreak(name string) broken {
 	user, _, found := strings.Cut(name, "@")
 	if !found || user == "" {
@@ -645,12 +537,6 @@ func personBreak(name string) broken {
 	return broken{rule: rulePerson, detail: fmt.Sprintf("it names a person: %q. Dispatch reads an address user@host with no path after it as the address of a person", name)}
 }
 
-// peopleNames is the name of each signed-in person: the parts of the local part of the person's
-// email, split at ".", "_" or "-", that hold at least three letters, in order and in lower case.
-// A part that is a word (nameWord) of a name that a person approved, one of the context's system
-// names or a term of the approved list, is no part of a name: such a word is a noun of the
-// system. A name that the judged text writes itself, a component's or a term's, is no such name,
-// so it cannot hide a person. One part alone is no name.
 func peopleNames(c Context, in Input) [][]string {
 	system := map[string]bool{}
 	addWords := func(name string) {

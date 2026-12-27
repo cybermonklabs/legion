@@ -8,7 +8,7 @@ import * as Y from "yjs";
 import type { FileInsertion, PendingPicture, ProofEditorHandle } from "../src/lib";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { pressKey } from "./marks-editor";
-import { pasteHtml, placeCaret, withDomGlobals } from "./paste";
+import { DOM_GLOBALS, drag, pasteHtml, placeCaret, withDomGlobals } from "./paste";
 import { endOfParagraph, SHARED_UNDO, withTwoEditors } from "./two-editors";
 
 const STORED = "dispatch://EXAMPLE-1/artifact/shot-png@v1";
@@ -31,28 +31,10 @@ function paste(view: EditorView, files: readonly File[], html = "", text = ""): 
   return event;
 }
 
-function drag(
-  view: EditorView,
-  type: "dragstart" | "drop",
-  dataTransfer: DataTransfer,
-  clientY = 0
-): DragEvent {
-  const event = new window.DragEvent(type, { cancelable: true });
-  // happy-dom's DragEvent does not supply the browser's drag payload and coordinates.
-  Object.defineProperties(event, {
-    dataTransfer: { value: dataTransfer },
-    clientX: { value: 0 },
-    clientY: { value: clientY },
-  });
-  view.dispatchEvent(event);
-  return event;
-}
-
 function dropFiles(view: EditorView, at: number, files: readonly File[]): DragEvent {
-  view.posAtCoords = () => ({ pos: at, inside: -1 });
   const data = new window.DataTransfer();
   for (const file of files) data.items.add(file);
-  return drag(view, "drop", data);
+  return drag(view, "drop", data, { inside: -1, pos: at });
 }
 
 function openChoice(view: EditorView): HTMLInputElement {
@@ -161,7 +143,6 @@ for (const { name, enter } of PICTURE_ENTRIES) {
         alice.dispatch(alice.state.tr.delete(1, GAP + 1).setMeta("addToHistory", false));
         const calls = host(aliceHandle);
         const file = png();
-        // Leave a choice open while access is lost so its change handler sees the same file too.
         placeCaret(alice, 1);
         const input = name === "file choice" ? openChoice(alice) : undefined;
         aliceHandle.setAccess("comment");
@@ -191,7 +172,6 @@ test("P1: the pending PNG stands at ha|t in both editors before settlement", asy
     ({ alice, aliceHandle, bob, sync }) => {
       const { picture } = start(aliceHandle);
       expectGap(alice.state.doc, picture);
-      // The Markdown serializer may escape the colon when the UUID starts like a directive.
       const markdown = aliceHandle.getMarkdown().replace("pending-upload\\:", "pending-upload:");
       expect(markdown).toContain(`ha![shot.png](${picture.address})t`);
       expect(markdown).not.toContain("dispatch://");
@@ -257,7 +237,6 @@ for (const outcome of ["refusal and Retry", "PDF settlement"] as const) {
         const at = alice.state.doc.child(0).nodeSize + 2 + "Which ".length;
         const { picture } = start(aliceHandle, png(), at);
         sync();
-        // A peer adds a paragraph after the list, which the ask's content rule does not allow.
         const ask = server.getXmlFragment("prosemirror").get(1);
         if (!(ask instanceof Y.XmlElement)) throw new Error("missing Yjs ask");
         const paragraph = new Y.XmlElement("paragraph");
@@ -595,8 +574,6 @@ test("P27: cancel changes nothing and choosing the same file again is a new chan
       const [{ picture }] = calls[0];
       expect(aliceHandle.removePendingPicture(picture.address)).toBeDefined();
       placeCaret(alice, 1);
-      // happy-dom has no native picker. Observe the value reset at the next click, which lets a
-      // browser deliver another change for the same file.
       const picked = "C:\\fakepath\\shot.png";
       let value = picked;
       Object.defineProperty(input, "value", {
@@ -635,7 +612,6 @@ for (const edit of ["types in the line", "deletes the line"] as const) {
         choose(input, [png()]);
         expect(calls).toHaveLength(0);
         expect(alice.state.doc).toBe(before);
-        // A fresh pick of this line still works.
         if (edit === "types in the line") alice.dispatch(alice.state.tr.delete(1, 5));
         placeCaret(alice, 1);
         choose(openChoice(alice), [png()]);
@@ -676,19 +652,17 @@ test("P30: dragging the document's own image moves it once without calling the h
       );
       const image = images(alice.state.doc)[0];
       alice.dispatch(alice.state.tr.setSelection(NodeSelection.create(alice.state.doc, image.pos)));
-      alice.posAtCoords = () => ({ pos: image.pos, inside: image.pos });
       const dataTransfer = new window.DataTransfer();
-      drag(alice, "dragstart", dataTransfer);
+      drag(alice, "dragstart", dataTransfer, { inside: image.pos, pos: image.pos });
       expect(alice.dragging).not.toBeNull();
       dataTransfer.items.add(png());
-      // The editor's drop indicator uses block edges from DOM geometry, not posAtCoords.
       const first = alice.nodeDOM(0) as HTMLElement;
       const other = alice.nodeDOM(alice.state.doc.child(0).nodeSize) as HTMLElement;
       first.getBoundingClientRect = () => new window.DOMRect(0, 0, 100, 20);
       other.getBoundingClientRect = () => new window.DOMRect(0, 30, 100, 20);
       const at = endOfParagraph(alice.state.doc, 1);
-      alice.posAtCoords = () => ({ pos: at, inside: -1 });
-      expect(drag(alice, "drop", dataTransfer, 50).defaultPrevented).toBe(true);
+      const drop = drag(alice, "drop", dataTransfer, { inside: -1, pos: at }, 50);
+      expect(drop.defaultPrevented).toBe(true);
       sync();
       for (const view of [alice, bob]) {
         expect(images(view.state.doc)).toHaveLength(1);
@@ -733,7 +707,7 @@ test("office paste: a PNG beside an HTML table pastes the cells without uploadin
       alice.dispatch(
         alice.state.tr.setSelection(TextSelection.create(alice.state.doc, at, at + "Blank".length))
       );
-      withDomGlobals(["HTMLElement", "CSSStyleRule"], () =>
+      withDomGlobals(DOM_GLOBALS, () =>
         paste(
           alice,
           [png()],
@@ -761,7 +735,7 @@ test("office paste: a PNG beside Office body text pastes the text without upload
     ({ alice, aliceHandle, bob, sync }) => {
       const calls = host(aliceHandle);
       placeCaret(alice, GAP);
-      withDomGlobals(["HTMLElement", "CSSStyleRule"], () =>
+      withDomGlobals(DOM_GLOBALS, () =>
         paste(
           alice,
           [png()],

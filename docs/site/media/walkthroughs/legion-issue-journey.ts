@@ -1,8 +1,3 @@
-// Handing an issue to Legion and getting it back ready to merge: a finished issue first, then the
-// next one handed over, its questions and spec approval answered in the Inbox, and its status
-// following the phases to the merge. Rebuild it with the command in docs/site/media/README.md. Each
-// narration line was written to its measured clip and starts at the cue it names, once that moment
-// is on screen.
 import type { Page } from "@playwright/test";
 
 import { expect } from "../harness";
@@ -27,14 +22,10 @@ import {
 import { highlight, linger, pointTo, ring, type Walkthrough } from "../recording";
 
 interface Seeded {
-  /** The issue Legion has already taken to done. */
   readonly done: Tracked;
-  /** The issue handed over on camera. */
   readonly next: Tracked;
 }
 
-/** A finished issue for the video to open on, and the next one, filed and not yet handed over.
- *  Each spec marks its requirements, as the human who files it states them. */
 async function seed(): Promise<Seeded> {
   await seedProject(["SHOP-1", "SHOP-2"]);
   const done = await file(SAVED_CART);
@@ -54,8 +45,6 @@ const row = (page: Page, text: string) =>
   page.locator("[data-inbox-row]").filter({ hasText: text });
 const DECISION = "Where should the delivery dates come from?";
 
-/** Opens an issue's Conversation with its header, and so its status, at the top of the screen:
- *  the tab opens scrolled to what is new since the viewer last read it. */
 async function openConversation(page: Page, issue: Tracked): Promise<void> {
   await page.goto(`/issues/${issue.key}/conversation`);
   await expect(turns(page)).toBeVisible();
@@ -87,7 +76,7 @@ const legionIssueJourney: Walkthrough<Seeded> = {
         await linger(page, 1.2);
         await highlight(page, turns(page).getByText(/^Signed off\./));
         cue("signoff");
-        await linger(page, 1.2);
+        await linger(page, 2);
         await highlight(page, statusOf(page));
         cue("merge");
         await linger(page, 1.8);
@@ -103,14 +92,12 @@ const legionIssueJourney: Walkthrough<Seeded> = {
       ],
       open: async (page, seeded) => {
         await page.goto(`/issues/${seeded.next.key}`);
-        // The title is not the page's only `h1`: the shell's loading skeleton is one, and so is
-        // the rendered spec's own top-level heading. Name the title and scope it to the header.
         await expect(
           header(page).getByRole("heading", { level: 1, name: DELIVERY_DATE.title })
         ).toBeVisible();
       },
       act: async (page, seeded, cue) => {
-        await linger(page, 0.5);
+        await linger(page, 0.7);
         const labels = page.getByRole("button", { name: "Edit labels" });
         await pointTo(page, labels);
         await labels.click();
@@ -131,8 +118,7 @@ const legionIssueJourney: Walkthrough<Seeded> = {
         await todo.click();
         cue("todo");
         await expect(status).toHaveAttribute("data-issue-status", "todo");
-        await linger(page, 1.2);
-        // The daemon admits it, and its architect claims it: the open page hears both.
+        await linger(page, 1.8);
         await admit(seeded.next);
         await expect(status).toHaveAttribute("data-issue-status", "in_progress");
         const claim = header(page).getByText(`${seeded.next.key} architect`);
@@ -152,50 +138,52 @@ const legionIssueJourney: Walkthrough<Seeded> = {
         { at: "approve", text: "Approve it," },
         { at: "clear", text: "and it's clear." },
       ],
-      // Approving the spec answers the last ask waiting on the viewer.
       allowEmpty: ["Inbox empty state"],
       open: async (page, seeded) => {
         await writeDesign(seeded.next, DELIVERY_DATE);
         await page.goto("/");
         await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
-        await expect(
-          row(page, DECISION).getByRole("button", { exact: true, name: "Answer" })
-        ).toBeInViewport({ ratio: 1 });
+        await expect(row(page, DECISION)).toBeInViewport({ ratio: 1 });
       },
       act: async (page, seeded, cue) => {
         await linger(page, 0.5);
-        const decision = row(page, DECISION);
-        await highlight(page, decision.getByText(DECISION));
+        const question = row(page, DECISION).getByText(DECISION);
+        await highlight(page, question);
         cue("question");
         await linger(page, 1.2);
-        const carrier = decision.getByRole("radio", { name: /^Carrier/ });
+        await question.click();
+        const view = page.getByTestId("inbox-reading-view");
+        const carrier = view.getByRole("radio", { name: /^Carrier/ });
+        await expect(carrier).toBeInViewport({ ratio: 1 });
+        await expect(view.getByRole("button", { exact: true, name: "Ask back" })).toBeVisible();
         await highlight(page, carrier);
         await carrier.check();
         cue("pick");
-        const answer = decision.getByRole("button", { exact: true, name: "Answer" });
+        const answer = view.getByRole("button", { exact: true, name: "Answer" });
         await pointTo(page, answer);
         await answer.click();
-        await expect(row(page, DECISION)).toHaveCount(0);
-        await ring(page, page.getByText("Nothing needs you"));
+        const clear = page.getByText("Nothing needs you");
+        await expect(clear).toBeVisible();
+        await ring(page, clear);
         cue("answered");
-        // The answer is held on the ask, which reads answered; the one version it writes changes
-        // only the block's state, answerer and time, and the architect then asks for approval.
+        await linger(page, 1.7);
         await decisionAnswered(seeded.next, DELIVERY_DATE);
         const approval = await requestSpecApproval(seeded.next, DELIVERY_DATE);
-        const card = page.getByTestId(`ask-${approval}`);
-        await expect(card).toContainText("Approval requested");
+        const request = page.locator(`[data-inbox-row="${approval}"]`);
+        const summary = request.getByText(DELIVERY_DATE.approvalSummary, { exact: false });
+        await expect(summary).toBeVisible();
         cue("approval");
-        await highlight(page, card.getByText(DELIVERY_DATE.approvalSummary, { exact: false }));
+        await highlight(page, summary);
         await linger(page, 1.5);
-        const approve = card.getByRole("radio", { name: /^Approve/ });
-        await pointTo(page, approve);
-        await approve.check();
-        const send = card.getByRole("button", { exact: true, name: "Answer" });
-        await pointTo(page, send);
+        await summary.click();
+        const approve = view.getByRole("button", { exact: true, name: "Approve" });
+        await highlight(page, approve);
         cue("approve");
-        await send.click();
-        await expect(card).toHaveCount(0);
-        await highlight(page, page.getByText("Nothing needs you"));
+        await approve.click();
+        await expect(request).toHaveCount(0);
+        await expect(clear).toBeVisible();
+        await highlight(page, clear);
+        await linger(page, 0.4);
         cue("clear");
         await linger(page, 1.6);
       },
@@ -206,8 +194,6 @@ const legionIssueJourney: Walkthrough<Seeded> = {
       open: async (page, seeded) => {
         await linkPullRequest(seeded.next, DELIVERY_DATE);
         await page.goto(`/issues/${seeded.next.key}`);
-        // The pull request is a row of the header's Details, which is closed until the reader
-        // opens it.
         const details = header(page).getByRole("button", { exact: true, name: "Details" });
         await expect(details).toHaveAttribute("aria-expanded", "false");
         await details.click();
@@ -222,17 +208,12 @@ const legionIssueJourney: Walkthrough<Seeded> = {
       act: async (page, seeded, cue) => {
         await linger(page, 0.4);
         const pill = statusOf(page);
-        // The daemon's status writes as the phases run; the open page hears each one. Nothing is
-        // pointed at or ringed: the pointer stays off screen, so no one is seen setting a status.
-        // (The Conversation would show each write as the daemon's activity line, but it follows
-        // its newest turn and scrolls the header, and the status with it, off screen.)
         for (const [index, status] of PHASE_STATUSES.entries()) {
           await setStatus(seeded.next, status);
           await expect(pill).toHaveAttribute("data-issue-status", status);
           if (index === 0) cue("phases");
           await linger(page, 1.1);
         }
-        // The architect's acceptance, the last of the default steps, moves the issue to retro.
         await accept(seeded.next, DELIVERY_DATE);
         await expect(pill).toHaveAttribute("data-issue-status", "retro");
         await linger(page, 1.7);

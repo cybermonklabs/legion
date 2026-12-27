@@ -1,6 +1,3 @@
-//ci:reads .markdownlint.jsonc the markdownlint integration fixture uses the report's rules
-//ci:reads tools/quality/npm/package.json markdownlint integration installs the pinned npm tools
-//ci:reads tools/quality/npm/bun.lock markdownlint integration installs the pinned npm tools
 package tools
 
 import (
@@ -20,8 +17,6 @@ import (
 )
 
 func TestMarkdownlintParsesJSON(t *testing.T) {
-	// Captured with bun <npm>/node_modules/markdownlint-cli2/markdownlint-cli2-bin.mjs :sample.md,
-	// with the JSON formatter configured, over # A\n\n### B\n.
 	data, err := os.ReadFile("testdata/markdownlint/findings.json")
 	if err != nil {
 		t.Fatal(err)
@@ -37,8 +32,6 @@ func TestMarkdownlintParsesJSON(t *testing.T) {
 }
 
 func TestMarkdownlintExit2IsUnreadable(t *testing.T) {
-	// Captured with bun <npm>/node_modules/markdownlint-cli2/markdownlint-cli2-bin.mjs :sample.md
-	// in a directory whose .markdownlint.jsonc contains { invalid.
 	data, err := os.ReadFile("testdata/markdownlint/invalid-config.json")
 	if err != nil {
 		t.Fatal(err)
@@ -124,12 +117,6 @@ func TestMarkdownlintPathWithGlobCharactersIsLiteral(t *testing.T) {
 	requireTools(t, "bun", "git")
 	env, base, head := markdownlintFixture(t, "docs/a[1] b.md")
 	testgit.Write(t, head.Root, map[string]string{"docs/a1 b.md": "# A\n"})
-	markdownlintAssertChange(t, env, base, head)
-}
-
-func TestIntegrationMarkdownlint(t *testing.T) {
-	requireTools(t, "bun", "git")
-	env, base, head := markdownlintFixture(t, "docs/a.md")
 	markdownlintAssertChange(t, env, base, head)
 }
 

@@ -21,15 +21,12 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
-// history is one test's seeded Legion history: the database it was written to, what the rig says
-// it wrote, and the moment every computation of it is made as of.
 type history struct {
 	database *store.Store
 	fixture  legiontest.Fixture
 	now      time.Time
 }
 
-// seed writes the rig's history of trees trees, and zero asks for its default size.
 func seed(t *testing.T, trees int) history {
 	t.Helper()
 	database := storetest.Open(t)
@@ -38,11 +35,8 @@ func seed(t *testing.T, trees int) history {
 	return history{database: database, fixture: fixture, now: now}
 }
 
-// TestEveryIssueLegionWorkedGetsAStoredRowAndNoOtherIssueDoes: a whole read of the project writes
-// one row for each issue the rig says carries Legion phase work, and none for the issues it says
-// no role worked. A row means Legion worked the issue, which is what a reader of the table takes
-// it for.
 func TestEveryIssueLegionWorkedGetsAStoredRowAndNoOtherIssueDoes(t *testing.T) {
+	t.Parallel()
 	seeded := seed(t, 0)
 	project := seeded.fixture.Project
 
@@ -77,28 +71,14 @@ func TestEveryIssueLegionWorkedGetsAStoredRowAndNoOtherIssueDoes(t *testing.T) {
 		len(seeded.fixture.Keys), len(seeded.fixture.PhaseWork), len(seeded.fixture.NoPhaseWork), len(stored))
 }
 
-// TestEachStoredFactEqualsTheSourceItComesFrom: the opening, the close, the merge, the slot hours,
-// the depth in the tree and the waiting reason of each written row are what their own sources
-// answer — the issue's own row, its pull requests' earliest merge, the rig's record of the slot it
-// wrote, the parent chain, and the card rule over the newest observations of the issue.
-//
-// The history holds the rig's queued roots, its children moved to backlog or icebox and its merged
-// pull requests, and one more phase observation: the first tree's implemented child is tested
-// for an hour after its second review, which no tree of the rig does. So four facts that a split
-// of a row could drop are non-zero on at least one row: the hours in backlog or icebox, the queued
-// hours, merged_at and the testing hours after the first review. The fifth such part, a bar's
-// ci_wait, is no measured segment and is 0 on every bar by design (legion/metrics/segments.go,
-// Segments), so every stored bar is held to 0 there instead.
 func TestEachStoredFactEqualsTheSourceItComesFrom(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
 	seeded := history{database: database, now: now, fixture: legiontest.Seed(t, database.Pool, legiontest.Spec{
 		Project: "LEGION", Trees: 6, Now: now, Queued: true, InBacklogOrIcebox: true, Merged: true,
 	})}
 	project := seeded.fixture.Project
-	// The rig writes no admission block, so without one every issue is queued by nothing and
-	// every reason reads the same. This is the daemon's own block: the open child of the first
-	// tree stands in the waiting line, and a blocker link holds the reviewed child.
 	queued, blocked, blocker := seeded.fixture.Keys[3], seeded.fixture.Keys[2], seeded.fixture.Keys[1]
 	seedAdmission(t, seeded, legion.Admission{
 		Waiting: []string{queued},
@@ -128,8 +108,6 @@ func TestEachStoredFactEqualsTheSourceItComesFrom(t *testing.T) {
 		t.Fatalf("the project holds %d stored rows, want one for each of the %d issues with Legion phase work, so the checks below would read the wrong rows",
 			len(stored), len(seeded.fixture.PhaseWork))
 	}
-	// The four parts and the bars are columns the board's read leaves at zero, so they are read
-	// with every column (readWhole).
 	wide, err := readWhole(t.Context(), seeded.database.Pool, project)
 	if err != nil {
 		t.Fatalf("read the facts back with every column: %v", err)
@@ -204,8 +182,6 @@ func TestEachStoredFactEqualsTheSourceItComesFrom(t *testing.T) {
 			t.Errorf("no stored row holds a non-zero %s, so a split of the row that dropped it would pass", part)
 		}
 	}
-	// The block above is what makes the reasons differ from each other: a check over rows that
-	// all read "" would pass on a rule that answered nothing at all.
 	if reasons[queued] != legion.WaitingReady || reasons[blocked] != legion.WaitingBlocked {
 		t.Fatalf("the queued issue waits for %q and the blocked one for %q, want %q and %q",
 			reasons[queued], reasons[blocked], legion.WaitingReady, legion.WaitingBlocked)
@@ -214,10 +190,8 @@ func TestEachStoredFactEqualsTheSourceItComesFrom(t *testing.T) {
 		len(stored), queued, reasons[queued], blocked, reasons[blocked], nonZero, tested)
 }
 
-// TestWriteRewritesNothingThatDidNotMove: the same rows written twice change no row the second
-// time, whatever moment the second write carries, and a row whose one fact moved is the only key
-// the write answers.
 func TestWriteRewritesNothingThatDidNotMove(t *testing.T) {
+	t.Parallel()
 	seeded := seed(t, 4)
 	project := seeded.fixture.Project
 
@@ -237,8 +211,6 @@ func TestWriteRewritesNothingThatDidNotMove(t *testing.T) {
 		t.Fatalf("read the facts back: %v", err)
 	}
 
-	// A later moment on every row: updated_at alone is no change, so the second pass must write
-	// nothing at all.
 	later := seeded.now.Add(time.Hour)
 	for index := range rows {
 		rows[index].UpdatedAt = later
@@ -280,12 +252,6 @@ func TestWriteRewritesNothingThatDidNotMove(t *testing.T) {
 	}
 }
 
-// TestEveryRewriteOfARowMovesItsUpdatedAt: each page of a pass computes its rows at a moment of
-// its own (readPages), and a clock that stood still or ran back between two pages gives the second
-// write of an issue's row an UpdatedAt no later than the first's. This test writes both at one
-// UpdatedAt. A second write that moves only the closed issue's work hours, a value the board's
-// revision of the issue leaves out (api's legionBoardView), still moves the row's updated_at,
-// which the revision keeps, so a page holding the first write's values is sent the second's.
 func TestEveryRewriteOfARowMovesItsUpdatedAt(t *testing.T) {
 	pool := factsDatabase(t)
 	first, last, closed := workedAt(4, 9), workedAt(4, 17), workedAt(4, 18)
@@ -316,10 +282,6 @@ func TestEveryRewriteOfARowMovesItsUpdatedAt(t *testing.T) {
 	}
 }
 
-// TestTheStoredRowsReadBackFieldByField: the rows read with every column (readWhole, the read
-// ReadClosedIn makes of a window's rows) answer what WriteProject wrote, every field of every row,
-// and the board's Read answers the columns the board shows of each as of the moment it reads at
-// (Row.At), every other field left at its zero value, each read out of its map by issue key.
 func TestTheStoredRowsReadBackFieldByField(t *testing.T) {
 	seeded := seed(t, 4)
 	project := seeded.fixture.Project
@@ -355,15 +317,8 @@ func TestTheStoredRowsReadBackFieldByField(t *testing.T) {
 	t.Logf("%d rows read back by key, field by field", len(whole))
 }
 
-// TestAStoredRowsGrowthNamesTheBacklogOrIceboxHoursByTheirOwnKey: a stored row's growth keys the
-// hours an open issue spends in backlog or icebox by the name of their column,
-// backlog_or_icebox_hours, and by no earlier name. A name a release stores changes later only by
-// a migration that waits a release (packages/envoy/AGENTS.md), so the growth is read back as any
-// reader of the table reads it, the column's JSON by SQL, and not through Row, whose field names
-// would hide the stored key. The open child of the one tree moves to backlog two hours before the
-// history ends, after every other input of its own, so its hours there grow past the moment its
-// row is closed at.
 func TestAStoredRowsGrowthNamesTheBacklogOrIceboxHoursByTheirOwnKey(t *testing.T) {
+	t.Parallel()
 	seeded := seed(t, 1)
 	project, issue := seeded.fixture.Project, seeded.fixture.Open[0]
 	moved := seeded.now.Add(-2 * time.Hour)
@@ -403,9 +358,6 @@ func TestAStoredRowsGrowthNamesTheBacklogOrIceboxHoursByTheirOwnKey(t *testing.T
 	}
 }
 
-// boardColumnsOf is row as the board's Read answers it: the fields of the columns the board shows
-// (boardColumns), with the moment its values are closed at and their growth, and every other
-// field at its zero value.
 func boardColumnsOf(row Row) Row {
 	return Row{
 		Project: row.Project, Issue: row.Issue, WaitingReason: row.WaitingReason, UpdatedAt: row.UpdatedAt,
@@ -420,14 +372,6 @@ func boardColumnsOf(row Row) Row {
 	}
 }
 
-// TestTheBoardsReadLeavesTheColumnsItDoesNotReadAtZero: the board's read of the open rows
-// (ReadOpen) loads the columns the board shows and leaves every other field of the row it answers
-// at zero, for an open issue's row, whose stored growth names facts the read never loaded. The
-// row here grows each hours fact an hour an hour, its hours in backlog or icebox, its queued and
-// slot-wait hours and its hours after the first review among them, and a read two hours after the
-// row's moment answers the facts the board shows grown by two hours and each of the others at zero,
-// not grown from a zero it never read. The row also counts three tuples of its plans and five of
-// its runs, two columns the board does not read, which the read answers at zero.
 func TestTheBoardsReadLeavesTheColumnsItDoesNotReadAtZero(t *testing.T) {
 	seeded := seed(t, 1)
 	project, issue := seeded.fixture.Project, seeded.fixture.Keys[0]
@@ -484,10 +428,7 @@ func TestTheBoardsReadLeavesTheColumnsItDoesNotReadAtZero(t *testing.T) {
 		got.SlotWaitHours, got.ImplementingHoursAfterFirstReview, got.TestingHoursAfterFirstReview)
 }
 
-// readWhole is every column of the project's stored rows, by issue key, as ReadClosedIn reads a
-// row (readRows, wide): what a check of every value a pass wrote reads, where the board's Read
-// reads the columns the board shows alone.
-func readWhole(ctx context.Context, q Querier, project string) (map[string]Row, error) {
+func readWhole(ctx context.Context, q store.Queryer, project string) (map[string]Row, error) {
 	read, err := readRows(ctx, q, project, true, `where project_key = $1`, project)
 	if err != nil {
 		return nil, err
@@ -499,10 +440,6 @@ func readWhole(ctx context.Context, q Querier, project string) (map[string]Row, 
 	return rows, nil
 }
 
-// readStored is the board's two reads of every stored row of the project, joined, each as of at:
-// ReadOpen, and ReadShownClosed given every key the project holds a row of, so a check of what a
-// pass stored reads it through the board's own statements and columns, whichever of the rows a
-// board would show.
 func readStored(ctx context.Context, pool *store.Pool, project string, at time.Time) (map[string]Row, error) {
 	result, err := pool.Query(ctx, `select issue_key from issue_facts where project_key = $1`, project)
 	if err != nil {
@@ -523,19 +460,10 @@ func readStored(ctx context.Context, pool *store.Pool, project string, at time.T
 	return Join(open, closed), nil
 }
 
-// sameRow is whether two rows hold the same facts, each field compared as its own type: the times
-// by their instant, since a read answers them in the database's own zone.
 func sameRow(got, want Row) bool {
 	return rowDifference(got, want) == ""
 }
 
-// rowDifference names the first field two rows hold different values of, with both values, and ""
-// where they hold the same facts. It is where the field list is stated, so a check that counts
-// differing rows and a check that prints one read the same comparison.
-//
-// The maps of want are read as the table stores them (storedMap), because the one caller that
-// compares a computed row to a stored one answers an empty map where the computation answered a
-// nil one.
 func rowDifference(got, want Row) string {
 	fields := []struct {
 		name string
@@ -585,7 +513,6 @@ func rowDifference(got, want Row) string {
 	return ""
 }
 
-// sameTime is whether two optional moments are the same moment, or both absent.
 func sameTime(got, want *time.Time) bool {
 	if got == nil || want == nil {
 		return got == nil && want == nil
@@ -593,7 +520,6 @@ func sameTime(got, want *time.Time) bool {
 	return got.Equal(*want)
 }
 
-// show is one row written for a failure message, its times in UTC so two zones read alike.
 func show(row Row) string {
 	return fmt.Sprintf("opened %s closed %v hours %v work %g rounds %d root %s depth %d slot %g waiting %q work %v to %v "+
 		"backlog or icebox %g queued %g started %v merged %v bars %v idle %v slot wait %g sent back %t after review %g+%g children %d repo %q "+
@@ -613,8 +539,6 @@ func utc(at *time.Time) any {
 	return at.UTC()
 }
 
-// seedAdmission writes the daemon's admission block as the Legion state intake writes it: one row
-// of the project under legion.AdmissionKey, which the rig itself writes none of.
 func seedAdmission(t *testing.T, seeded history, admission legion.Admission) {
 	t.Helper()
 	value, err := json.Marshal(admission)
@@ -629,8 +553,6 @@ func seedAdmission(t *testing.T, seeded history, admission legion.Admission) {
 	}
 }
 
-// issueRows is what the issues table holds of the project: when each issue opened, when it closed
-// and its parent. They are the sources opened_at, closed_at and tree_depth come from.
 func issueRows(t *testing.T, seeded history) (map[string]time.Time, map[string]*time.Time, map[string]string) {
 	t.Helper()
 	rows, err := seeded.database.Pool.Query(t.Context(), `
@@ -659,8 +581,6 @@ func issueRows(t *testing.T, seeded history) (map[string]time.Time, map[string]*
 	return opened, closed, parents
 }
 
-// depthOf is how many parent links lie between the issue and the top of its chain, which is the
-// depth the rig's trees hold: zero for a root and one for each child it filed.
 func depthOf(key string, parents map[string]string) int {
 	depth := 0
 	for at := key; parents[at] != ""; at = parents[at] {
@@ -669,12 +589,6 @@ func depthOf(key string, parents map[string]string) int {
 	return depth
 }
 
-// cardReasons is why each issue of the project waits, worked out from the newest observation of
-// each of its fields, as the board reads them (api/legion_board.go's readCurrent, over
-// legion.ReadCurrent's Newest), and the admission block the test wrote. It is the rule's own
-// answer from the rule's own sources, which is what a stored waiting_reason must equal. A project
-// whose daemon recorded no admission block is the third state of legion.Queued, which the board
-// queues by Dispatch's rank.
 func cardReasons(t *testing.T, seeded history) map[string]string {
 	t.Helper()
 	rows, err := seeded.database.Pool.Query(t.Context(), `
@@ -762,9 +676,6 @@ func cardReasons(t *testing.T, seeded history) map[string]string {
 	return reasons
 }
 
-// queuedBy is what the test's own sources know of one issue's place in the daemon's line, in the
-// shape the column rule reads (legion.Queued): nothing at all where no observation recorded an
-// admission block, and otherwise whether that block names the issue.
 func queuedBy(admitted, named bool) legion.Queued {
 	switch {
 	case !admitted:

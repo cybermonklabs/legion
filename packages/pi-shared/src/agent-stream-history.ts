@@ -13,18 +13,15 @@ import {
 type MaterializeHistoryMessage<M, Body> = (message: M) => Promise<Body>;
 
 export interface AgentStreamHistoryRead<M, Body = M> {
-  /** Host messages or index entries supplying just the metadata needed to select a page. */
-  readonly messages: Iterable<M>;
+  readonly messages: readonly M[];
   readonly dispatchMessageIdOf?: (message: Body) => string | undefined;
-  /** Opens a body reader for one bounded selection, and returns undefined if it becomes stale. */
+  readonly positionOf?: (message: M) => { readonly at: number } | undefined;
   readonly withMessageBodies: <T>(
     use: (materialize: MaterializeHistoryMessage<M, Body>) => Promise<T>
   ) => Promise<T | undefined>;
 }
 
 export interface AgentStreamHistorySource<M, Body = M> {
-  /** Read the attached session's transcript, not a path or session selected by the cursor.
-   *  Return undefined if the source is no longer current or cannot be read. */
   readonly read: () =>
     | AgentStreamHistoryRead<M, Body>
     | undefined
@@ -49,7 +46,6 @@ interface HistoryPosition {
 export type HistoryBoundary = HistoryPosition | "tail";
 
 export function historyTie(entry: OrderedHistoryEntry): string {
-  // An identity can contain a provider id or arbitrary tag. Keep the cursor bounded even then.
   entry.historyTie ??= createHash("sha256").update(entry.key).digest("base64url");
   return entry.historyTie;
 }
@@ -58,7 +54,6 @@ function tieOf(position: OrderedHistoryEntry | HistoryPosition): string {
   return "key" in position ? historyTie(position) : position.tie;
 }
 
-/** The boundary order cannot depend on a live sequence number lost when the ring evicts. */
 export function compareHistory(
   left: OrderedHistoryEntry,
   right: OrderedHistoryEntry | HistoryPosition
@@ -66,42 +61,26 @@ export function compareHistory(
   return compareAgentStreamHistoryPosition(left, right, tieOf);
 }
 
-/**
- * What a record is to the conversation order (`ConversationOrder`): `user`, a user message or an
- * Envoy card, which the order can move and which counts as a turn; `turn`, an assistant message,
- * which counts as a turn and keeps its stamp; `none`, a tool result or a record the host never
- * writes, which keeps its stamp and does not count.
- */
-export type OrderRole = "user" | "turn" | "none";
+export function conversationPlace(newest: number | undefined, time: number | undefined): number {
+  if (newest === undefined) return time ?? 0;
+  return time === undefined ? newest + 1 : Math.max(time, newest + 1);
+}
 
-/**
- * The host's conversation order: one rule, read over records in the order the session wrote them,
- * which the live ring and every transcript read apply alike, so live frames, replays, pages and a
- * restore give one order.
- *
- * A position is (at, tie), as `compareHistory` compares them. The order keeps the newest position
- * of a turn it has counted. A user message whose own position sorts before it takes the position
- * just after it: that turn's `at` plus one millisecond, with the message's own tie. Oh My Pi stamps
- * a follow-up when it is queued and writes it only when the run would end, after turns stamped
- * later, and a reader that has already shown those turns side by side never looks between them.
- * One millisecond more than the newest turn's `at` sorts after that turn whatever the two ties are,
- * keeps the millisecond scale every other position has, and sorts before any turn stamped after
- * that millisecond. The tie is a digest of the message's key, and neither the key nor the frame's
- * id changes, so only the message's place does. A moved message counts as a turn, so two late
- * follow-ups keep the order the session wrote them in.
- *
- * An assistant message is never moved: the host hands it over when it starts and writes it when it
- * ends, and another record can be written between the two, so its place in the session's order is
- * not one place. A tool result neither moves nor counts, so a message steered in during a tool
- * batch, stamped after every turn already published and before some of the batch's results, keeps
- * its own stamp.
- *
- * `first` is the first turn the order counted. claude-envoy records live messages before its
- * restore has walked the transcript, so until then the live order rests on those messages alone,
- * and a page that reads the transcript starts its own order again at that turn (the publisher's
- * `restartAt`). Once a walk from the transcript's first message has been taken up (`adopt`),
- * `first` is the transcript's first turn, and starting again there changes nothing.
- */
+export type ConversationRow = "counted" | "draft" | "report";
+
+export interface UncountedRows<T extends OrderedHistoryEntry = OrderedHistoryEntry> {
+  readonly drafts: readonly T[];
+  readonly reports: readonly T[];
+}
+
+export function placedLast<T extends OrderedHistoryEntry>(rows: readonly T[]): T | undefined {
+  let last: T | undefined;
+  for (const row of rows) {
+    if (last === undefined || row.at > last.at) last = row;
+  }
+  return last;
+}
+
 export class ConversationOrder {
   #newest: OrderedHistoryEntry | undefined;
   #first: string | undefined;
@@ -110,39 +89,67 @@ export class ConversationOrder {
     return this.#first;
   }
 
-  /** Where a record no copy has placed yet stands, which it counts at. */
-  place<T extends OrderedHistoryEntry>(entry: T, role: OrderRole): T {
+  next(time: number | undefined, key?: string): number {
     const newest = this.#newest;
-    const placed =
-      role === "user" && newest !== undefined && compareHistory(entry, newest) < 0
-        ? { ...entry, at: newest.at + 1 }
-        : entry;
-    this.count(placed, role);
-    return placed;
+    return newest !== undefined && newest.key === key
+      ? newest.at
+      : conversationPlace(newest?.at, time);
   }
 
-  /** Count a record whose position a copy already holds, such as the ring's. */
-  count(entry: OrderedHistoryEntry, role: OrderRole): void {
-    if (role === "none") return;
+  place(
+    kind: ConversationRow,
+    time: number | undefined,
+    key: string | undefined,
+    uncounted: UncountedRows
+  ): number {
+    if (kind === "counted") return this.next(time, key);
+    const newest = this.#newest?.at;
+    const drafts = placedLast(uncounted.drafts)?.at;
+    const place = conversationPlace(
+      drafts === undefined || (newest !== undefined && newest >= drafts) ? newest : drafts,
+      time
+    );
+    if (kind === "draft") return place;
+    let gap: number | undefined;
+    for (const report of uncounted.reports) {
+      const before = place - report.at;
+      if (before > 0 && before < 1 && (gap === undefined || before < gap)) gap = before;
+    }
+    return gap === undefined ? place - 1 / 2 : place - gap / (1 + gap);
+  }
+
+  take<T extends OrderedHistoryEntry>(
+    entry: OrderedHistoryEntry,
+    drafts: readonly T[]
+  ): { readonly at: number; readonly draft: T }[] {
+    this.count(entry);
+    const moved: { readonly at: number; readonly draft: T }[] = [];
+    let before = entry.at;
+    const after = drafts.filter((draft) => draft.key !== entry.key && draft.at >= entry.at);
+    for (const draft of after.sort((left, right) => left.at - right.at)) {
+      const at = Math.max(draft.at, before + 1);
+      before = at;
+      if (at !== draft.at) moved.push({ at, draft });
+    }
+    return moved;
+  }
+
+  count(entry: OrderedHistoryEntry): void {
     this.#first ??= entry.key;
     if (this.#newest === undefined || compareHistory(entry, this.#newest) > 0) this.#newest = entry;
   }
 
-  /** Take up where a restore's walk of the transcript ended: its first turn, if it counted one,
-   *  and its newest, if that is newer. */
   adopt(walk: ConversationOrder): void {
     if (walk.#first !== undefined) this.#first = walk.#first;
-    if (walk.#newest !== undefined) this.count(walk.#newest, "turn");
+    if (walk.#newest !== undefined) this.count(walk.#newest);
   }
 
-  /** Start again with nothing counted. */
   reset(): void {
     this.#newest = undefined;
     this.#first = undefined;
   }
 }
 
-/** The newest `historyMessages` of `entries` by position, oldest first, and whether any did not fit. */
 export function selectRestoreTail<T extends OrderedHistoryEntry>(
   entries: Iterable<T>
 ): { evicted: boolean; latest: T[] } {
@@ -154,7 +161,6 @@ export function selectRestoreTail<T extends OrderedHistoryEntry>(
   return { evicted, latest: latest.reverse() };
 }
 
-/** Insert into the bounded newest-first selection. Return true if a distinct key did not fit. */
 function keepNewestHistoryEntry<T extends OrderedHistoryEntry>(entries: T[], entry: T): boolean {
   const last = entries.at(-1);
   if (
@@ -194,7 +200,6 @@ export function readHistoryCursor(secret: Uint8Array, before: string): HistoryBo
   const end = before.lastIndexOf(".");
   if (end === -1) return undefined;
   const body = before.slice(0, end);
-  // Compare the original spelling, not decoded base64url, which accepts noncanonical encodings.
   const expected = Buffer.from(signHistory(secret, body));
   const received = Buffer.from(before.slice(end + 1));
   if (expected.length !== received.length || !timingSafeEqual(expected, received)) return undefined;
@@ -207,7 +212,6 @@ const encoder = new TextEncoder();
 export const JSON_ARRAY_BYTES = 2;
 const MAX_HISTORY_FRAME_BYTES = AGENT_STREAM_LIMITS.historyBytes - JSON_ARRAY_BYTES;
 
-/** The UTF-8 bytes `value` serialises to, which is what NATS measures. */
 export function jsonBytes(value: unknown): number {
   return encoder.encode(JSON.stringify(value)).length;
 }
@@ -237,7 +241,6 @@ class JsonArrayBudget {
   }
 }
 
-/** Frames enter newest first, with the fixed replay tail paid for before any message. */
 export class HistoryFrames {
   readonly #budget = new JsonArrayBudget(AGENT_STREAM_LIMITS.historyBytes);
   readonly #frames: AgentStreamFrame[] = [];
@@ -269,8 +272,6 @@ export class HistoryFrames {
   }
 }
 
-/** Keep a single large message pageable even if its individually capped parts together exceed
- *  the array budget. Replay and live frames keep their existing behavior. */
 function fitHistoryFrame(frame: AgentStreamFrame): { frame: AgentStreamFrame; bytes: number } {
   const bytes = jsonBytes(frame);
   if (bytes <= MAX_HISTORY_FRAME_BYTES || frame.kind !== "message") {
@@ -280,7 +281,6 @@ function fitHistoryFrame(frame: AgentStreamFrame): { frame: AgentStreamFrame; by
   const parts: AgentStreamPart[] = [];
   const clipped = { ...frame, message: { ...frame.message, parts } };
   const emptyBytes = jsonBytes(clipped);
-  // `emptyBytes` already includes the part brackets; the budget's two brackets are for frames.
   const budget = new JsonArrayBudget(AGENT_STREAM_LIMITS.historyBytes - emptyBytes);
   budget.charge(jsonBytes(marker));
   for (const part of frame.message.parts) {
@@ -314,6 +314,75 @@ export function selectHistoryPage<T extends OrderedHistoryEntry>(
   return found ? { candidates, more } : undefined;
 }
 
+export interface TranscriptRow extends OrderedHistoryEntry {
+  at: number;
+  position: number;
+}
+
+function firstAtOrAfter(
+  rows: readonly OrderedHistoryEntry[],
+  position: OrderedHistoryEntry | HistoryPosition
+): number {
+  let low = 0;
+  let high = rows.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    const row = rows[mid];
+    if (row !== undefined && compareHistory(row, position) < 0) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
+export class TranscriptRows {
+  readonly #rows: TranscriptRow[] = [];
+  readonly #bySlot = new Map<string, TranscriptRow>();
+  #unsorted = false;
+
+  add(key: string, at: number, position: number): void {
+    const held = this.#bySlot.get(key);
+    if (held !== undefined) {
+      held.position = position;
+      return;
+    }
+    const row: TranscriptRow = { at, key, position };
+    const last = this.#rows.at(-1);
+    if (last !== undefined && compareHistory(last, row) > 0) this.#unsorted = true;
+    this.#rows.push(row);
+    this.#bySlot.set(key, row);
+  }
+
+  move(key: string, at: number): void {
+    const row = this.#bySlot.get(key);
+    if (row === undefined || row.at === at) return;
+    if (this.#unsorted) {
+      row.at = at;
+      return;
+    }
+    this.#rows.splice(firstAtOrAfter(this.#rows, row), 1);
+    row.at = at;
+    this.#rows.splice(firstAtOrAfter(this.#rows, row), 0, row);
+  }
+
+  page(boundary: HistoryBoundary, held: { has(key: string): boolean }): TranscriptRow[] {
+    if (this.#unsorted) {
+      this.#rows.sort(compareHistory);
+      this.#unsorted = false;
+    }
+    const rows = this.#rows;
+    const end = boundary === "tail" ? rows.length : firstAtOrAfter(rows, boundary);
+    const page: TranscriptRow[] = [];
+    const edge = rows[end];
+    if (edge !== undefined && !held.has(edge.key)) page.push(edge);
+    const limit = page.length + AGENT_STREAM_LIMITS.historyMessages + 1;
+    for (let index = end - 1; index >= 0 && page.length < limit; index -= 1) {
+      const row = rows[index];
+      if (row !== undefined && !held.has(row.key)) page.push(row);
+    }
+    return page;
+  }
+}
+
 export async function buildHistoryPage<T extends OrderedHistoryEntry>(
   sessionID: string,
   secret: Uint8Array,
@@ -326,8 +395,6 @@ export async function buildHistoryPage<T extends OrderedHistoryEntry>(
     const body = projected instanceof Promise ? await projected : projected;
     if (body === undefined) return undefined;
     const { frame, bytes } = fitHistoryFrame(body);
-    // An unrepresentable identity cannot be shortened without changing the frame's key. Step
-    // past it, so a page cut never returns the same cursor and attempts this row forever.
     if (bytes > MAX_HISTORY_FRAME_BYTES) {
       kept.first = entry;
       continue;

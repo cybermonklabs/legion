@@ -1,53 +1,3 @@
-// compare-writers.ts - every pmdoc fixture written by each of this repository's Markdown writers
-// at two checkouts, and each block whose writing changed between them, classified.
-//
-//   bun run gen/compare-writers.ts --base <checkout> --head <checkout> [--fixtures <file>]
-//
-// Run it from pmdoc. Each checkout is the root of a checkout of this repository with its
-// dependencies installed (`bun install`); Go must be on PATH.
-//
-// What it compares. The fixtures are the head's testdata/fixtures.json, or the file --fixtures
-// names, in the same shape (only each entry's name and pm_json are read). Each top-level block of
-// each entry's pm_json is put in a document of its own, and each of those documents, and each
-// entry's whole document, is written by three writers, once with the base checkout's code and once
-// with the head's:
-//   go        pmdoc.Render, through render_blocks_test.go's TestRenderBlocks, which runs with
-//             `go test` in the checkout's pmdoc;
-//   headless  the Proof editor's headless engine (createHeadlessProof, src/lib-headless.ts), which
-//             gen.ts writes the fixtures' rendered_by_milkdown with;
-//   live      the Proof editor's live editor (createProofEditor, src/lib.ts), whose getMarkdown is
-//             what a person's browser stores.
-// Each checkout's Proof editor is imported by absolute path, so it resolves its own dependencies.
-//
-// How it classifies. The head may change how one shape is written, and add a blank line before a
-// sublist of two kinds, and make no other edit. The shape is a list item whose first child is an
-// empty paragraph and whose second is a bullet or ordered list (the shape Tab makes when it moves
-// an item into an empty sub-item). A block whose writing differs between base and head is, for
-// each writer:
-//   empty-paragraph-sublist  when the block holds that shape anywhere inside it and nothing else
-//                            in it changed: a copy of the block with each such item's empty
-//                            first paragraph given the word `neutral` (neutralized) is written
-//                            alike at base and head, or but for the blank lines of the next two
-//                            classes;
-//   ordered-blank            when the head adds a blank line between an item's words and an
-//                            ordered sublist that starts at a number other than 1, which
-//                            interrupts no paragraph: the ordered branch of the join rule
-//                            (`nonInterruptingSublistJoin`, src/empty-list-paragraph.ts);
-//   empty-sub-item-blank     when the head adds a blank line between an item's words and a
-//                            sub-item written as a bare marker that holds nothing else, which
-//                            interrupts no paragraph either: the join rule's empty-sub-item
-//                            branch;
-//   other                    for anything else, which is what the comparison is there to catch.
-// An added blank line counts only before a line deeper than the nearest list marker line above it,
-// so a list merely made loose is other (addedBlankKind). A block with blank lines of both kinds
-// counts under the first.
-// A block written alone does not show a writer's choice that rests on the block before it (the
-// marker of a list after a list, the lines between two blocks), so each entry's whole document is
-// compared too, by the same rules, through a neutralized copy of the whole document when it holds
-// the shape: a whole writing that fails them is listed as block "whole", class other.
-//
-// It prints one line per differing block, then a count per writer and class, and exits 1 when
-// any block is other, naming each.
 import {
   copyFileSync,
   existsSync,
@@ -66,11 +16,31 @@ import { Window } from "happy-dom";
 import type * as YProsemirror from "y-prosemirror";
 import type * as Yjs from "yjs";
 import { parseScriptArgs } from "./args.ts";
+import {
+  type Class,
+  type Rendering,
+  type Unit,
+  type Verdict,
+  type Writer,
+  writeReport,
+} from "./writers-report.ts";
+import {
+  characters,
+  holdsSpanMark,
+  neutralized,
+  spansKept,
+  withoutEachSpanMark,
+} from "./writers-span-marks.ts";
 
 const usage =
-  "usage: bun run gen/compare-writers.ts --base <checkout> --head <checkout> [--fixtures <file>]";
+  "usage: bun run gen/compare-writers.ts --base <checkout> --head <checkout> [--fixtures <file>] [--report <file>]";
 const { values } = parseScriptArgs(usage, {
-  options: { base: { type: "string" }, head: { type: "string" }, fixtures: { type: "string" } },
+  options: {
+    base: { type: "string" },
+    head: { type: "string" },
+    fixtures: { type: "string" },
+    report: { type: "string" },
+  },
   allowPositionals: false,
 });
 if (values.base === undefined || values.head === undefined) {
@@ -79,28 +49,15 @@ if (values.base === undefined || values.head === undefined) {
 }
 const checkouts = { base: resolve(values.base), head: resolve(values.head) };
 
-type Rendering = { markdown: string } | { error: string };
-type Writer = "go" | "headless" | "live";
-type BlankClass = "ordered-blank" | "empty-sub-item-blank";
-type Class = "empty-paragraph-sublist" | BlankClass | "other";
 const writers: Writer[] = ["go", "headless", "live"];
-const classes: Class[] = [
-  "empty-paragraph-sublist",
-  "ordered-blank",
-  "empty-sub-item-blank",
-  "other",
-];
-/** The shape whose writing the head may change, and the blank lines it may add, as the run's
- *  closing lines name them. */
-const shape =
-  "an item whose first child is an empty paragraph and whose second is a bullet or ordered list";
-const addedBlankLines =
-  "a blank line between an item's words and an ordered sublist starting past 1, or a sub-item written as a bare marker that holds nothing else";
+const classes: Class[] = ["span-content", "other"];
+const spanMarked = "a mark written as a span (Proof's five marks and Dispatch's ask)";
+const spanContentEdit =
+  "a rewrite of the words inside each span to the bytes the head writes for them in place with that span's own mark taken off, but for one more backslash before each closing tag that an odd run of backslashes would otherwise escape, and of each table's padding and delimiter row and each setext underline to the head's written width; every other byte outside the spans and every span tag as at the base";
 
 const pmdocPath = (checkout: string, ...path: string[]) =>
   join(checkout, "packages", "envoy", "internal", "dispatch", "pmdoc", ...path);
 
-/** Writes each document in turn, a throw being that document's rendering. */
 async function renderEach(
   documents: DocumentJSON[],
   write: (doc: DocumentJSON) => string | Promise<string>
@@ -116,10 +73,6 @@ async function renderEach(
   return renderings;
 }
 
-// The Go writer: TestRenderBlocks in pmdoc's render_blocks_test.go, this script's companion, run
-// the way differential.sh runs differential_test.go. A checkout older than the script does not
-// have it: that checkout runs this script's copy, put in its pmdoc so that it compiles against
-// that checkout's own pmdoc, and removed again however the run ends.
 const renderTest = "render_blocks_test.go";
 const ownRenderTest = join(import.meta.dir, "..", renderTest);
 
@@ -136,7 +89,6 @@ async function renderWithGo(checkout: string, documents: DocumentJSON[]): Promis
     }
     rmSync(scratch, { recursive: true, force: true });
   };
-  // A signal ends the process without running `finally`, so an interrupted run cleans up here.
   const interrupted = () => {
     cleanUp();
     process.exit(130);
@@ -151,7 +103,6 @@ async function renderWithGo(checkout: string, documents: DocumentJSON[]): Promis
     const input = join(scratch, "documents.json");
     const output = join(scratch, "renderings.json");
     writeFileSync(input, JSON.stringify(documents));
-    // -count=1: a cached pass would run no test and write no renderings.
     const run = Bun.spawn(["go", "test", "-count=1", "-run", "^TestRenderBlocks$", "."], {
       cwd: pmdoc,
       env: {
@@ -179,14 +130,6 @@ async function renderWithGo(checkout: string, documents: DocumentJSON[]): Promis
   }
 }
 
-/**
- * The two Proof editor writers of one checkout. Its modules are imported by a path known only at
- * run time, so the imports cannot be static; the types are the head's.
- *
- * Both take a fixture's JSON as the headless engine's parse built it, through `documentFromJSON`:
- * `Schema.nodeFromJSON` refuses an attribute that parse writes (an image's null title,
- * src/document-json.ts).
- */
 async function proofWriters(checkout: string, window: Window) {
   const proofEditor = join(checkout, "packages", "proof-editor");
   const { createHeadlessProof }: typeof Headless = await import(
@@ -196,9 +139,6 @@ async function proofWriters(checkout: string, window: Window) {
     join(proofEditor, "src", "document-json.ts")
   );
   const { createProofEditor }: typeof Live = await import(join(proofEditor, "src", "lib.ts"));
-  // The checkout's own Yjs and y-prosemirror, the ones its editor binds: a Y.Doc of another copy
-  // fails Yjs's constructor checks. Two checkouts load two copies, so Yjs warns that it "was
-  // already imported"; each editor only ever meets its own.
   const { Doc }: typeof Yjs = await import(Bun.resolveSync("yjs", proofEditor));
   const { prosemirrorToYXmlFragment }: typeof YProsemirror = await import(
     Bun.resolveSync("y-prosemirror", proofEditor)
@@ -212,9 +152,6 @@ async function proofWriters(checkout: string, window: Window) {
       renderEach(documents, (doc) =>
         engine.serializeMarkdown(documentFromJSON(engine.schema, doc))
       ),
-    // A fresh editor for each document, built as tests/marks-editor.ts builds one: Dispatch's
-    // margin configuration, over a Y.Doc seeded with the document, as a browser's editor is seeded
-    // from the stored one. Only the window is shared.
     live: (documents: DocumentJSON[]) =>
       renderEach(documents, async (doc) => {
         const ydoc = new Doc();
@@ -242,112 +179,243 @@ async function proofWriters(checkout: string, window: Window) {
           root.remove();
         }
       }),
+    charactersOf: (doc: DocumentJSON) => characters(documentFromJSON(engine.schema, doc)),
+    charactersRead: (markdown: string) => characters(engine.parseMarkdown(markdown)),
   };
 }
 
-/** Whether `node` is an item of the shape: a list item whose first child is an empty paragraph and
- *  whose second is a bullet or ordered list. A task is one too: the head writes such a task as a
- *  plain item. */
-function isEmptyParagraphSublistItem(node: DocumentJSON): boolean {
-  const [first, second] = node.content ?? [];
-  return (
-    node.type === "list_item" &&
-    first?.type === "paragraph" &&
-    !first.content?.length &&
-    (second?.type === "bullet_list" || second?.type === "ordered_list")
-  );
-}
+const spanTag = /<span data-(?:proof|dispatch)="[^"]*"(?: [a-z-]+="[^"]*")*>|<\/span>/g;
+const closingTag = "</span>";
 
-function holdsEmptyParagraphSublist(node: DocumentJSON): boolean {
-  return isEmptyParagraphSublistItem(node) || (node.content ?? []).some(holdsEmptyParagraphSublist);
-}
+type Cut = { stretches: string[]; tags: string[]; depths: number[] };
 
-/**
- * `node` with the shape taken out: each item of that shape has the word `neutral` in its first
- * paragraph. The head may change how those items are written and nothing else, so the rest of the
- * block, written in this copy, must not change: a block whose copy changes is other, though it
- * holds the shape. With words, such an item takes the blank line the join rule puts between words
- * and a sublist that interrupts no paragraph, which the classes of an added blank line allow.
- */
-function neutralized(node: DocumentJSON): DocumentJSON {
-  if (node.content === undefined) return node;
-  const content = node.content.map(neutralized);
-  if (isEmptyParagraphSublistItem(node))
-    content[0] = { ...content[0], content: [{ type: "text", text: "neutral" }] };
-  return { ...node, content };
-}
-
-// A line may open with the containers around a list: an indent, a blockquote's `>`, a footnote
-// definition's label (`[^a]: * a`).
-const containers = String.raw`(?:[>\s]|\[\^[^\]]+\]:)*`;
-const marker = String.raw`(?:[*+-]|\d{1,9}[.)])`;
-const bareMarkerLine = new RegExp(`^${containers}${marker}$`);
-const listMarkerLine = new RegExp(`^${containers}${marker}(?: |$)`);
-const orderedMarkerLine = new RegExp(String.raw`^${containers}(\d{1,9})[.)](?: |$)`);
-const leadingContainers = new RegExp(`^${containers}`);
-const blankLine = /^[>\s]*$/;
-
-/** How far in a line's own content starts: the width of the containers and indent before it. */
-const depth = (line: string) => leadingContainers.exec(line)?.[0].length ?? 0;
-
-/**
- * Whether the bare-marker sub-item on `lines[at]` holds nothing after its empty paragraph: the
- * next line that is not blank stands no deeper than its marker, or there is none.
- */
-function holdsNothingElse(lines: string[], at: number): boolean {
-  const next = lines.slice(at + 1).find((line) => !blankLine.test(line));
-  return next === undefined || depth(next) <= depth(lines[at]);
-}
-
-/**
- * The class of the blank line `lines[at]`, when the head's join rule adds it
- * (`nonInterruptingSublistJoin`, src/empty-list-paragraph.ts): it follows a line of an item's
- * words, and the line after it is deeper than the nearest list marker line above it, so it opens
- * that item's sublist. A sublist that interrupts no paragraph would read back as more of the
- * words without it: one that starts at a number other than 1 (ordered-blank), or one whose first
- * line is a bare marker that holds nothing else (empty-sub-item-blank). Undefined for any other
- * line.
- */
-function addedBlankKind(lines: string[], at: number): BlankClass | undefined {
-  const before = lines[at - 1];
-  const after = lines[at + 1];
-  if (
-    !blankLine.test(lines[at]) ||
-    before === undefined ||
-    blankLine.test(before) ||
-    bareMarkerLine.test(before) ||
-    after === undefined
-  )
-    return undefined;
-  let item = at - 1;
-  while (item >= 0 && !listMarkerLine.test(lines[item])) item--;
-  if (item < 0 || depth(after) <= depth(lines[item])) return undefined;
-  const start = orderedMarkerLine.exec(after)?.[1];
-  if (start !== undefined && Number(start) !== 1) return "ordered-blank";
-  if (bareMarkerLine.test(after) && holdsNothingElse(lines, at + 1)) return "empty-sub-item-blank";
-  return undefined;
-}
-
-/**
- * The class of the blank lines head's writing adds to base's - the class of the first, each of
- * them one that addedBlankKind allows - or undefined when it is not base's with such lines added.
- */
-function addedBlanks(base: Rendering, head: Rendering): BlankClass | undefined {
-  if (!("markdown" in base && "markdown" in head)) return undefined;
-  const want = base.markdown.split("\n");
-  const got = head.markdown.split("\n");
-  let first: BlankClass | undefined;
-  let next = 0;
-  for (let index = 0; index < got.length; index++) {
-    if (got[index] === want[next]) {
-      next++;
-      continue;
-    }
-    const kind = addedBlankKind(got, index);
-    if (kind === undefined || got[index + 1] !== want[next]) return undefined;
-    first ??= kind;
+function cutAtSpanTags(markdown: string): Cut | undefined {
+  const cut: Cut = { stretches: [], tags: [], depths: [] };
+  let from = 0;
+  let depth = 0;
+  for (const tag of markdown.matchAll(spanTag)) {
+    cut.stretches.push(markdown.slice(from, tag.index));
+    cut.depths.push(depth);
+    cut.tags.push(tag[0]);
+    depth += tag[0] === closingTag ? -1 : 1;
+    if (depth < 0) return undefined;
+    from = tag.index + tag[0].length;
   }
-  return next === want.length ? first : undefined;
+  cut.stretches.push(markdown.slice(from));
+  cut.depths.push(depth);
+  return depth === 0 ? cut : undefined;
+}
+
+const reference = /&#(?:[xX]([0-9a-fA-F]{1,6})|([0-9]{1,7}));/y;
+
+function unitAt(markdown: string, at: number): { char: string; length: number } {
+  if (markdown[at] === "\\" && /[!-/:-@[-`{-~]/.test(markdown[at + 1] ?? "")) {
+    return { char: markdown[at + 1], length: 2 };
+  }
+  reference.lastIndex = at;
+  const found = reference.exec(markdown);
+  const code = found && (found[1] ? Number.parseInt(found[1], 16) : Number(found[2]));
+  if (found && code !== null && code <= 0x10ffff) {
+    return { char: String.fromCodePoint(code), length: found[0].length };
+  }
+  return { char: markdown[at], length: 1 };
+}
+
+function textOf(markdown: string): string {
+  let text = "";
+  for (let at = 0; at < markdown.length; ) {
+    const unit = unitAt(markdown, at);
+    text += unit.char;
+    at += unit.length;
+  }
+  return text;
+}
+
+function pastText(copy: string, at: number, text: string): number | undefined {
+  let end = at;
+  for (let read = 0; read < text.length; ) {
+    if (end >= copy.length) return undefined;
+    const unit = unitAt(copy, end);
+    if (!text.startsWith(unit.char, read)) return undefined;
+    read += unit.char.length;
+    end += unit.length;
+  }
+  return end;
+}
+
+function ownInside(head: Cut, open: number, copy: string): boolean {
+  let close = open;
+  for (let depth = 0; ; close++) {
+    depth += head.tags[close] === closingTag ? -1 : 1;
+    if (depth === 0) break;
+  }
+  let reached = new Set([0]);
+  head.stretches.forEach((stretch, index) => {
+    const ends = new Set<number>();
+    for (const at of reached) {
+      if (index <= open || index > close) {
+        const end = pastText(copy, at, textOf(stretch));
+        if (end !== undefined) ends.add(end);
+        continue;
+      }
+      if (copy.startsWith(stretch, at)) ends.add(at + stretch.length);
+      const shorter = stretch.slice(0, -1);
+      if (index === close && stretch.endsWith("\\") && copy.startsWith(shorter, at)) {
+        ends.add(at + shorter.length);
+      }
+    }
+    const tag = head.tags[index];
+    reached =
+      tag === undefined || index === open || index === close
+        ? ends
+        : new Set(
+            [...ends].filter((end) => copy.startsWith(tag, end)).map((end) => end + tag.length)
+          );
+  });
+  return reached.has(copy.length);
+}
+
+function escapesAClosingTag(markdown: string): boolean {
+  for (const tag of markdown.matchAll(spanTag)) {
+    if (tag[0] !== closingTag) continue;
+    let start = tag.index;
+    while (start > 0 && markdown[start - 1] === "\\") start--;
+    if ((tag.index - start) % 2 === 1) return true;
+  }
+  return false;
+}
+
+const spanTagAt = new RegExp(spanTag.source, "y");
+
+function tableRow(line: string): { prefix: string; cells: string[] } | undefined {
+  const start = line.indexOf("|");
+  if (start < 0) return undefined;
+  const cells: string[] = [];
+  let from = start + 1;
+  for (let at = from; at < line.length; at++) {
+    spanTagAt.lastIndex = at;
+    const tag = spanTagAt.exec(line);
+    if (tag) at += tag[0].length - 1;
+    else if (line[at] === "\\") at++;
+    else if (line[at] === "|") {
+      cells.push(line.slice(from, at));
+      from = at + 1;
+    }
+  }
+  return cells.length > 0 && from === line.length
+    ? { prefix: line.slice(0, start), cells }
+    : undefined;
+}
+
+type Alignment = { left: boolean; right: boolean };
+
+function cellWords(cell: string, { left, right }: Alignment): string {
+  const inner = cell.slice(1, -1);
+  if (!right) return inner.replace(/ +$/, "");
+  return left ? inner.replace(/^ +| +$/g, "") : inner.replace(/^ +/, "");
+}
+
+function alignedTable(rows: string[][], alignments: Alignment[]): string[] {
+  const colons = alignments.map(({ left, right }) => Number(left) + Number(right));
+  const widths = alignments.map((_, column) =>
+    Math.max(colons[column] + 1, ...rows.map((row) => row[column].length))
+  );
+  const delimiter = alignments.map(
+    ({ left, right }, column) =>
+      `${left ? ":" : ""}${"-".repeat(widths[column] - colons[column])}${right ? ":" : ""}`
+  );
+  const line = (cells: string[]) =>
+    `|${cells
+      .map((cell, column) => {
+        const room = widths[column] - cell.length;
+        const { left, right } = alignments[column];
+        const before = right ? (left ? Math.ceil(room / 2) : room) : 0;
+        return ` ${" ".repeat(before)}${cell}${" ".repeat(room - before)} `;
+      })
+      .join("|")}|`;
+  return [line(rows[0]), line(delimiter), ...rows.slice(1).map(line)];
+}
+
+type Sized = { text: string; fits: boolean };
+
+const blank = /^[ >]*$/;
+const listItemStart = /^(?:[*+-]|\d{1,9}[.)])(?: |$)/;
+
+function sizedByWidth(markdown: string): { rest: string; sized: Sized[] } {
+  const lines = markdown.split("\n");
+  const rest = [...lines];
+  const sized: Sized[] = [];
+  let free = 0;
+  for (let at = 1; at < lines.length; at++) {
+    const delimiter = tableRow(lines[at]);
+    const header = at > free ? tableRow(lines[at - 1]) : undefined;
+    if (
+      delimiter &&
+      header &&
+      blank.test(delimiter.prefix) &&
+      delimiter.cells.every((cell) => /^ :?-+:? $/.test(cell)) &&
+      header.prefix.length === delimiter.prefix.length &&
+      header.cells.length === delimiter.cells.length
+    ) {
+      const rows = [header];
+      let end = at + 1;
+      for (; end < lines.length; end++) {
+        const row = tableRow(lines[end]);
+        if (row?.prefix !== delimiter.prefix || row.cells.length !== header.cells.length) break;
+        rows.push(row);
+      }
+      const padded = rows.every((row) =>
+        row.cells.every((cell) => cell.length > 1 && cell.startsWith(" ") && cell.endsWith(" "))
+      );
+      if (padded) {
+        const alignments = delimiter.cells.map((cell) => ({
+          left: cell[1] === ":",
+          right: cell[cell.length - 2] === ":",
+        }));
+        const words = rows.map((row) =>
+          row.cells.map((cell, column) => cellWords(cell, alignments[column]))
+        );
+        const written = lines.slice(at - 1, end);
+        const markers = written.map((line) => line.slice(0, delimiter.prefix.length));
+        const aligned = alignedTable(words, alignments);
+        sized.push({
+          text: written.join("\n"),
+          fits: aligned.every((row, index) => markers[index] + row === written[index]),
+        });
+        const unpadded = (cells: string[]) => `|${cells.map((cell) => ` ${cell} `).join("|")}|`;
+        const dashes = alignments.map(
+          ({ left, right }) => `${left ? ":" : ""}-${right ? ":" : ""}`
+        );
+        [unpadded(words[0]), unpadded(dashes), ...words.slice(1).map(unpadded)].forEach(
+          (row, index) => {
+            rest[at - 1 + index] = markers[index] + row;
+          }
+        );
+        free = end;
+        at = end - 1;
+        continue;
+      }
+    }
+    const underline = /^([ >]*)(=+|-+)$/.exec(lines[at]);
+    const last = lines[at - 1];
+    if (
+      underline &&
+      at > free &&
+      last.startsWith(underline[1]) &&
+      !blank.test(last) &&
+      !listItemStart.test(last.slice(underline[1].length))
+    ) {
+      const [, markers, run] = underline;
+      let first = at - 1;
+      while (first > free && !blank.test(lines[first - 1])) first--;
+      sized.push({
+        text: lines.slice(first, at + 1).join("\n"),
+        fits: run.length === last.length - markers.length,
+      });
+      rest[at] = markers + run[0];
+    }
+  }
+  return { rest: rest.join("\n"), sized };
 }
 
 const show = (rendering: Rendering) =>
@@ -355,50 +423,40 @@ const show = (rendering: Rendering) =>
     ? `error ${JSON.stringify(rendering.error)}`
     : JSON.stringify(rendering.markdown);
 
-/**
- * The class of a writing that differs between base and head, given the writings of its
- * neutralized copy where it holds the shape.
- */
 function classify(
   base: Rendering,
   head: Rendering,
-  neutral: { base: Rendering; head: Rendering } | undefined
+  copies: { neutral: { base: Rendering; head: Rendering }; ownMarkOff: Rendering[] } | undefined,
+  spansIn: (markdown: string) => boolean
 ): Class {
-  if (neutral === undefined) return addedBlanks(base, head) ?? "other";
-  const alike =
-    show(neutral.base) === show(neutral.head) ||
-    addedBlanks(neutral.base, neutral.head) !== undefined;
-  return alike ? "empty-paragraph-sublist" : "other";
+  if (copies === undefined) return "other";
+  const { neutral } = copies;
+  if (show(neutral.base) !== show(neutral.head)) return "other";
+  if (!("markdown" in base && "markdown" in head && "markdown" in neutral.head)) return "other";
+  if (escapesAClosingTag(head.markdown)) return "other";
+  const was = sizedByWidth(base.markdown);
+  const is = sizedByWidth(head.markdown);
+  if (was.sized.length !== is.sized.length) return "other";
+  if (is.sized.some(({ text, fits }, index) => !fits && text !== was.sized[index].text)) {
+    return "other";
+  }
+  const before = cutAtSpanTags(was.rest);
+  const after = cutAtSpanTags(is.rest);
+  if (before === undefined || after === undefined) return "other";
+  if (JSON.stringify(before.tags) !== JSON.stringify(after.tags)) return "other";
+  const outsideChanged = after.stretches.some(
+    (stretch, index) => after.depths[index] === 0 && stretch !== before.stretches[index]
+  );
+  if (outsideChanged) return "other";
+  const ownMarkOff = copies.ownMarkOff.flatMap((copy) =>
+    "markdown" in copy ? [sizedByWidth(copy.markdown).rest] : []
+  );
+  const eachSpanOwn = after.tags.every(
+    (tag, open) => tag === closingTag || ownMarkOff.some((copy) => ownInside(after, open, copy))
+  );
+  return eachSpanOwn && spansIn(head.markdown) ? "span-content" : "other";
 }
 
-const fixturesPath = values.fixtures
-  ? resolve(values.fixtures)
-  : pmdocPath(checkouts.head, "testdata", "fixtures.json");
-type Fixture = { name: string; pm_json: DocumentJSON };
-const fixtures: Fixture[] = JSON.parse(readFileSync(fixturesPath, "utf8"));
-// Every document written, in one list each writer takes whole: per entry its whole document, then
-// each of its blocks alone, and after them all the neutralized copy of each whole document and
-// each block holding the shape (`neutral`, its index in that list). Every block of every entry is
-// written, not only the blocks of an entry whose whole writing differs: a run writes about 2,200
-// documents per checkout in under a minute, most of it in the live editor (a fresh editor for
-// each), and each checkout's `go test` takes 1.5 s with its build cached (9 s without).
-type Unit = { entry: string; block: number | "whole"; doc: DocumentJSON; neutral?: number };
-const units: Unit[] = fixtures.flatMap(({ name, pm_json }) => [
-  { entry: name, block: "whole" as const, doc: pm_json },
-  ...(pm_json.content ?? []).map((block, index) => ({
-    entry: name,
-    block: index,
-    doc: { type: "doc", content: [block] },
-  })),
-]);
-const documents = units.map((unit) => unit.doc);
-for (const unit of units) {
-  if (holdsEmptyParagraphSublist(unit.doc))
-    unit.neutral = documents.push(neutralized(unit.doc)) - 1;
-}
-
-// One happy-dom window serves every editor of both checkouts; it is the global one, as
-// tests/dom-window.ts installs it, because the editor draws from `globalThis.document`.
 const window = new Window();
 Object.assign(globalThis, { document: window.document, window });
 const proof = {
@@ -406,17 +464,60 @@ const proof = {
   head: await proofWriters(checkouts.head, window),
 };
 
+type Fixture = { name: string; pm_json: DocumentJSON };
+function readFixtures(path: string): Fixture[] {
+  const file: Fixture[] | { comparisonFixtures?: Fixture[] } = JSON.parse(
+    readFileSync(path, "utf8")
+  );
+  const entries = Array.isArray(file) ? file : file.comparisonFixtures;
+  if (!Array.isArray(entries))
+    throw new Error(
+      `${path} is neither a list of fixtures nor an object whose comparisonFixtures is one`
+    );
+  return entries;
+}
+const fixturePaths = values.fixtures
+  ? [resolve(values.fixtures)]
+  : [
+      pmdocPath(checkouts.head, "testdata", "fixtures.json"),
+      pmdocPath(checkouts.head, "testdata", "span-escape.json"),
+    ];
+const fixtures = fixturePaths.flatMap(readFixtures);
+
+const units: Unit[] = fixtures.flatMap(({ name, pm_json }) => [
+  { entry: name, block: "whole" as const, doc: pm_json, ownMarkOff: [] },
+  ...(pm_json.content ?? []).map((block, index) => ({
+    entry: name,
+    block: index,
+    doc: { type: "doc", content: [block] },
+    ownMarkOff: [],
+  })),
+]);
+const documents = units.map((unit) => unit.doc);
+const listedCopies = new Map<string, number>();
+const listed = (copy: DocumentJSON) => {
+  const key = JSON.stringify(copy);
+  const index = listedCopies.get(key) ?? documents.push(copy) - 1;
+  listedCopies.set(key, index);
+  return index;
+};
+const marked = units.filter((unit) => holdsSpanMark(unit.doc));
+for (const unit of marked) unit.neutral = listed(neutralized(unit.doc));
+const atBoth = documents.length;
+for (const unit of marked) unit.ownMarkOff = withoutEachSpanMark(unit.doc).map(listed);
+
 const renderings = {} as Record<Writer, { base: Rendering[]; head: Rendering[] }>;
 for (const writer of writers) {
   const sides = {} as { base: Rendering[]; head: Rendering[] };
   for (const side of ["base", "head"] as const) {
     const started = performance.now();
+    const written = side === "base" ? documents.slice(0, atBoth) : documents;
     sides[side] =
       writer === "go"
-        ? await renderWithGo(checkouts[side], documents)
-        : await proof[side][writer](documents);
+        ? await renderWithGo(checkouts[side], written)
+        : await proof[side][writer](written);
     const seconds = ((performance.now() - started) / 1000).toFixed(1);
-    console.error(`${writer} ${side}: ${documents.length} documents in ${seconds} s`);
+    console.error(`${writer} ${side}: ${written.length} documents in ${seconds} s`);
   }
   renderings[writer] = sides;
 }
@@ -425,10 +526,10 @@ await window.happyDOM.close();
 const counts = Object.fromEntries(
   writers.map((writer) => [writer, Object.fromEntries(classes.map((name) => [name, 0]))])
 ) as Record<Writer, Record<Class, number>>;
-// Blocks a writer refuses at both checkouts alike: no difference, but nothing compared either.
 const refusedByBoth: Record<Writer, number> = { go: 0, headless: 0, live: 0 };
+const verdicts: Record<Writer, Verdict[]> = { go: [], headless: [], live: [] };
 const failures: string[] = [];
-// Each writer's blocks are listed first, then its whole documents, as their units stand in order.
+const edits = new Map<string, Writer[]>();
 const blocksFirst = [...units.entries()].sort(
   ([, left], [, right]) => Number(left.block === "whole") - Number(right.block === "whole")
 );
@@ -436,34 +537,62 @@ for (const writer of writers) {
   const { base, head } = renderings[writer];
   for (const [index, unit] of blocksFirst) {
     if (show(base[index]) === show(head[index])) {
-      if ("error" in base[index] && unit.block !== "whole") refusedByBoth[writer]++;
+      const refused = "error" in base[index];
+      verdicts[writer][index] = { verdict: refused ? "refused at both" : "equal" };
+      if (refused && unit.block !== "whole") refusedByBoth[writer]++;
       continue;
     }
     const { neutral } = unit;
     const kind = classify(
       base[index],
       head[index],
-      neutral === undefined ? undefined : { base: base[neutral], head: head[neutral] }
+      neutral === undefined
+        ? undefined
+        : {
+            neutral: { base: base[neutral], head: head[neutral] },
+            ownMarkOff: unit.ownMarkOff.map((copy) => head[copy]),
+          },
+      (markdown) => {
+        try {
+          return spansKept(proof.head.charactersOf(unit.doc), proof.head.charactersRead(markdown));
+        } catch {
+          return false;
+        }
+      }
     );
-    // A whole document is listed only when it fails: each of its blocks that changed is listed.
+    verdicts[writer][index] = { verdict: "differs", class: kind };
     if (unit.block === "whole" && kind !== "other") continue;
     counts[writer][kind]++;
-    // A block holding the shape whose neutralized copy changed shows that copy's writing too.
-    const neutralChange =
+    const copiesWritten =
       neutral !== undefined && kind === "other"
-        ? ` neutralized base ${show(base[neutral])} head ${show(head[neutral])}`
+        ? ` neutralized base ${show(base[neutral])} head ${show(head[neutral])} each without its own mark ${unit.ownMarkOff.map((copy) => show(head[copy])).join(" ")}`
         : "";
     console.log(
-      `${unit.entry} block ${unit.block} ${writer} ${kind} base ${show(base[index])} head ${show(head[index])}${neutralChange}`
+      `${unit.entry} block ${unit.block} ${writer} ${kind} base ${show(base[index])} head ${show(head[index])}${copiesWritten}`
     );
     if (kind === "other") failures.push(`${unit.entry} block ${unit.block} (${writer})`);
+    else {
+      const key = `${unit.entry} block ${unit.block}`;
+      edits.set(key, [...(edits.get(key) ?? []), writer]);
+    }
   }
 }
 
+if (values.report !== undefined) {
+  writeReport(resolve(values.report), {
+    checkouts,
+    fixtures: fixturePaths,
+    units,
+    writers,
+    renderings,
+    verdicts,
+  });
+}
+
 const blocks = units.length - fixtures.length;
-const shapeBlocks = units.filter((unit) => unit.block !== "whole" && unit.neutral !== undefined);
+const markedBlocks = units.filter((unit) => unit.block !== "whole" && unit.neutral !== undefined);
 console.log(
-  `\nsummary: ${blocks} blocks of ${fixtures.length} entries, ${shapeBlocks.length} of them holding ${shape}`
+  `\nsummary: ${blocks} blocks of ${fixtures.length} entries, ${markedBlocks.length} of them holding ${spanMarked}`
 );
 console.log(`  base ${checkouts.base}\n  head ${checkouts.head}`);
 for (const writer of writers) {
@@ -471,11 +600,10 @@ for (const writer of writers) {
   console.log(`  ${writer}: ${line}; refused at both: ${refusedByBoth[writer]}`);
 }
 if (failures.length > 0) {
-  console.log(
-    `\nFAIL: ${failures.length} changed other than in a block holding ${shape} or by ${addedBlankLines}:`
-  );
+  console.log(`\nFAIL: ${failures.length} changed other than by ${spanContentEdit}:`);
   for (const failure of failures) console.log(`  ${failure}`);
   process.exit(1);
 }
-console.log(`\nOK: every change is in a block holding ${shape} or is ${addedBlankLines}`);
+console.log(`\nOK: every change is ${spanContentEdit}. The blocks it edits:`);
+for (const [block, editors] of edits) console.log(`  ${block} (${editors.join(", ")})`);
 process.exit(0);

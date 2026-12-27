@@ -27,7 +27,7 @@
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
 -- release before starts, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v
--- ON_ERROR_STOP=1 (docs/kubernetes.md, "Reaching the daemon's database by hand"). It writes the
+-- ON_ERROR_STOP=1 (docs/kubernetes/reaching-the-daemons-database-by-hand.md, "Reaching the daemon's database by hand"). It writes the
 -- kind check again as 20261126164240 wrote it, with merge_holds_changed, because the release before
 -- queues a row of that kind at each change of a project's merge holds document, and a check without
 -- it would refuse that row and fail the transaction that applies the document's event. It deletes
@@ -38,6 +38,9 @@
 -- change of the merge holds document made before it, and each reads the document again only at its
 -- next sign-off or merge. The outbox holds the rows of every project that shares the database, so
 -- every daemon of one database moves back, and forward, together.
+-- Run it in its place among the ways back the store's recorded application order determines
+-- ("The ways back a rollback runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md), only where recorded and absent from
+-- the destination release.
 --
 -- begin;
 -- alter table outbox drop constraint if exists outbox_kind_check;

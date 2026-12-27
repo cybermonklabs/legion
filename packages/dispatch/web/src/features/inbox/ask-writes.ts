@@ -1,113 +1,82 @@
-import { type Context, useCallback, useContext, useMemo, useState } from "react";
+import {
+  type Context,
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import type { Ask } from "../../api/types";
-import { type KeyedWriteOptions, useKeyedWrite } from "../writes/useKeyedWrite";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { SendStoppedError } from "../writes/keyed-write";
+import {
+  type HeldRetryRefusal,
+  type KeptRetryHold,
+  type KeptRetrySurface,
+  type KeyedWriteOptions,
+  type SubjectWriteOptions,
+  type SubjectWrites,
+  type SurfaceHold,
+  useKeyedWrite,
+  useSubjectWrites,
+} from "../writes/useKeyedWrite";
+import { useWrites, type Write, type WriteOutcome, type Writes } from "../writes/write-store";
 
-/** What every press a card makes of an ask carries - a hand-on, an answer, a decline, a reply, a
- *  question back: the ask it is of. `retry()` runs the newest render's `write` and callbacks with
- *  the press's own values (`useKeyedWrite`), and a host may draw one card for one ask after
- *  another, so the ask a write is sent to, what it changes in the Inbox's read and the ask the
- *  Inbox holds are the press's, whichever ask the card shows. */
 export interface AskPress {
   readonly ask: Ask;
 }
 
-/** The ask a press of a card's ask write is of (`useAskWrites`'s `askIdOf`). */
 export function pressAsk({ ask }: AskPress): string {
   return ask.id;
 }
 
-/** The newest press of one ask's write of one kind in an Inbox, and what became of it: `out`
- *  until Dispatch decides it, then `landed` where the kind keeps a landed press (`keepsLanded`),
- *  or `failed` with the error Dispatch refused it with or the reader's stop. `at` is when the
- *  press was made; `order` identifies that attempt across kinds, including a Retry of the same
- *  values. The next press of the ask takes its place. */
 export type AskPressState<P> =
   | {
       readonly at: number;
+      readonly madeUnder: WritePress;
       readonly order: number;
       readonly press: P;
       readonly state: "landed" | "out";
     }
   | {
       readonly at: number;
-      readonly order: number;
       readonly failure: Error;
+      readonly madeUnder: WritePress;
+      readonly order: number;
       readonly press: P;
       readonly state: "failed";
     };
 
-/** One kind of an Inbox's ask writes - its snoozes, its hand-ons, its answers, its declines, its
- *  questions back or its replies - held by ask (`useAskWrites`). */
 export interface AskWrites<P> {
-  /** Lets go of the newest press of `askId` once Dispatch has decided it, its refusal with it.
-   *  A press that is out stays: it is Dispatch's to decide. */
   readonly forget: (askId: string) => void;
-  /** Lets go of the newest press of `askId` where it has landed. A press that is out or failed
-   *  stays. The same function on every render. */
   readonly forgetLanded: (askId: string) => void;
-  /** The asks whose newest press is out or failed. The Inbox marks each one as the reader's own
-   *  write (`writtenHere`) while it is here: a write marks its ask while it is pending or failed,
-   *  so a row whose write Dispatch refused, or the reader stopped, that then leaves the list is
-   *  the reader's own move too, and the open row's reading column moves on rather than saying
-   *  it left. */
   readonly live: ReadonlySet<string>;
-  /** The newest press of each ask this kind has written, by ask. */
   readonly newest: ReadonlyMap<string, AskPressState<P>>;
-  /** The asks whose write is out. The Inbox keeps each one's row where the reader saw it until
-   *  the write lands (`heldRow`). A refused or stopped write is not out, so the next read of the
-   *  Inbox places its row. */
   readonly out: ReadonlySet<string>;
-  /** Makes `press`. It is out from this call on, in the commit of the reader's own press, so the
-   *  Inbox holds the row before the press's optimistic change reaches the cache. */
+  readonly owns: (key: string) => boolean;
+  readonly retries: AskRetryRefusals;
   readonly press: (press: P) => void;
-  /** Makes the failed press of `askId` again: under its own key where the reader stopped it
-   *  (`again`), else as a new press of the same values. Nothing where its newest press did not
-   *  fail. */
   readonly retry: (askId: string) => void;
 }
 
-/** `entries` without the entry of `askId`. */
 function without<V>(entries: ReadonlyMap<string, V>, askId: string): Map<string, V> {
   const next = new Map(entries);
   next.delete(askId);
   return next;
 }
 
-// Shared by kinds so an Inbox can distinguish a later Retry from the same press's earlier try,
-// even where both presses happened under the same millisecond of a held clock.
 let nextPressOrder = 0;
 
-/**
- * One kind of an Inbox's ask writes, held by ask in the Inbox's own state rather than by the
- * control that pressed. A control can go while its write is out: the reading column's head and
- * card go whenever the reader moves the selection. So the write, its row's hold and its refusal
- * outlive the control, and every control drawn for the ask shows that ask's one write of this
- * kind, whichever control pressed it.
- *
- * One write hook makes the presses of every ask (`useKeyedWrite`, over `options`), so more than
- * one can be out at once. Each press carries the ask it is of (`askIdOf`), and a Retry runs the
- * newest render's `write` with the press's own values, so every byte a Retry sends rides in the
- * press. A refusal stays with its ask until the ask's next press, or until a control lets it go
- * (`forget`). `options.onError` runs before the press is decided failed, so a rollback is in the
- * cache before the Inbox lets go of the row, and the render that lets go of it draws the row as
- * the rollback left it.
- *
- * A press that lands is let go of as it lands, unless `keepsLanded` answers true for its ask:
- * then it stays, `landed`, until `forgetLanded` or the ask's next press. A kind whose surfaces
- * read nothing of a landed press keeps none, so its entries do not grow with each ask written
- * while the Inbox stays.
- *
- * `askIdOf` names the ask of a press; a module's own function, so it is the same on every render.
- */
 export function useAskWrites<TData, P, TContext = unknown>(
   askIdOf: (press: P) => string,
   options: KeyedWriteOptions<TData, P, TContext>,
   keepsLanded?: (askId: string) => boolean
 ): AskWrites<P> {
   const [newest, setNewest] = useState<ReadonlyMap<string, AskPressState<P>>>(() => new Map());
-  // Dispatch's decision on `press`: a landing (`failure` undefined) or a refusal or a stop. Where
-  // a newer press of the same ask has taken this press's place, the decision changes nothing.
+  const retries = useAskRetryRefusals();
   const decide = (press: P, failure: Error | undefined) =>
     setNewest((current) => {
       const askId = askIdOf(press);
@@ -119,12 +88,13 @@ export function useAskWrites<TData, P, TContext = unknown>(
       if (keepsLanded?.(askId) !== true) return without(current, askId);
       return new Map(current).set(askId, {
         at: entry.at,
+        madeUnder: entry.madeUnder,
         order: entry.order,
         press,
         state: "landed",
       });
     });
-  const { again, mutate, stopped } = useKeyedWrite<TData, P, TContext>({
+  const { again, mutate, owns, stopped } = useKeyedWrite<TData, P, TContext>({
     ...options,
     onError: (error, press, result, context) => {
       options.onError?.(error, press, result, context);
@@ -150,28 +120,35 @@ export function useAskWrites<TData, P, TContext = unknown>(
       if (state !== "landed") live.add(askId);
     }
     const holdOut = (press: P) => {
+      const askId = askIdOf(press);
+      retries.forget(askId);
       const entry: AskPressState<P> = {
         at: Date.now(),
+        madeUnder: pressOfWrite(),
         order: ++nextPressOrder,
         press,
         state: "out",
       };
-      setNewest((current) => new Map(current).set(askIdOf(press), entry));
+      setNewest((current) => new Map(current).set(askId, entry));
     };
     return {
-      forget: (askId: string) =>
+      forget: (askId: string) => {
+        retries.forget(askId);
         setNewest((current) => {
           const state = current.get(askId)?.state;
           return state === undefined || state === "out" ? current : without(current, askId);
-        }),
+        });
+      },
       forgetLanded,
       live,
       newest,
       out,
+      owns,
       press: (press: P) => {
         holdOut(press);
         mutate(press);
       },
+      retries,
       retry: (askId: string) => {
         const entry = newest.get(askId);
         if (entry?.state !== "failed") return;
@@ -181,12 +158,204 @@ export function useAskWrites<TData, P, TContext = unknown>(
         if (kept === undefined || !again(kept)) mutate(press);
       },
     };
-  }, [again, askIdOf, forgetLanded, mutate, newest, stopped]);
+  }, [again, askIdOf, forgetLanded, mutate, newest, owns, retries, stopped]);
 }
 
-/** The writes of one kind of the Inbox around the caller, which provides every kind of its ask
- *  writes (`Inbox`). A list or a row that reads them outside an Inbox is a mistake in the code,
- *  so this throws for one. */
+export const InAskRowContext = createContext(false);
+
+interface AskHeldRefusal extends HeldRetryRefusal {
+  readonly ask: string;
+}
+
+interface AskKeptRetry {
+  readonly ask: string;
+  readonly refusal: SendStoppedError;
+  readonly subject: string;
+  readonly surface: KeptRetrySurface;
+}
+
+export class AskRetryRefusals {
+  readonly #writes: Writes;
+  readonly #held = new Map<string, AskHeldRefusal>();
+  readonly #retried = new Map<number, AskKeptRetry>();
+  readonly #drawn = new Map<string, Set<KeptRetrySurface>>();
+  readonly #listeners = new Set<() => void>();
+
+  constructor(writes: Writes) {
+    this.#writes = writes;
+  }
+
+  open(): () => void {
+    const outcomes = this.#writes.onOutcome(this.#decided);
+    const changes = this.#writes.subscribe(this.#changed);
+    return () => {
+      outcomes();
+      changes();
+    };
+  }
+
+  forAsk(ask: string): KeptRetryHold {
+    return {
+      draw: this.#draw,
+      refusalOf: this.#refusalOf,
+      retried: (id, subject, refusal, surface) => {
+        this.#retried.set(id, { ask, refusal, subject, surface });
+      },
+      subscribe: this.subscribe,
+    };
+  }
+
+  readonly refusalOfAsk = (ask: string): HeldRetryRefusal | undefined => {
+    let newest: AskHeldRefusal | undefined;
+    for (const held of this.#held.values()) {
+      if (held.ask === ask) newest = held;
+    }
+    return newest;
+  };
+
+  readonly forget = (ask: string): void => {
+    let forgot = false;
+    for (const [subject, held] of this.#held) {
+      if (held.ask !== ask) continue;
+      this.#held.delete(subject);
+      forgot = true;
+    }
+    if (forgot) this.#publish();
+  };
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  };
+
+  readonly #refusalOf = (subject: string): HeldRetryRefusal | undefined => this.#held.get(subject);
+
+  readonly #draw = (subject: string, surface: KeptRetrySurface): (() => void) => {
+    const surfaces = this.#drawn.get(subject) ?? new Set<KeptRetrySurface>();
+    surfaces.add(surface);
+    this.#drawn.set(subject, surfaces);
+    if (!surface.inRow) this.#said(subject, "row");
+    return () => {
+      surfaces.delete(surface);
+      if (surfaces.size === 0 && this.#drawn.get(subject) === surfaces) {
+        this.#drawn.delete(subject);
+      }
+      this.#said(subject, surface);
+      if (surface.inRow) this.#said(subject, "row");
+    };
+  };
+
+  #said(subject: string, place: KeptRetrySurface | "row"): void {
+    const held = this.#held.get(subject);
+    if (held?.alert !== place) return;
+    this.#held.set(subject, { ...held, alert: undefined });
+    this.#publish();
+  }
+
+  readonly #decided = (outcome: WriteOutcome): void => {
+    const { write } = outcome;
+    const retry = this.#retried.get(write.id);
+    if (retry !== undefined) {
+      this.#retried.delete(write.id);
+      if (outcome.kind === "refused" && !(outcome.refusal instanceof SendStoppedError)) {
+        this.#refused(retry, write, outcome.refusal);
+      }
+    }
+    if (this.#retried.size === 0) return;
+    const rows = this.#writes.rows();
+    for (const id of this.#retried.keys()) {
+      if (!rows.some((row) => row.id === id)) this.#retried.delete(id);
+    }
+  };
+
+  #refused(retry: AskKeptRetry, write: Write, refused: Error): void {
+    const sayer = this.#sayerOf(retry);
+    const said = sayer?.onKeptError();
+    if (said?.(refused, write) === true) {
+      this.#writes.supersede(write.id);
+      return;
+    }
+    const row = this.#writes.rows().find((each) => each.id === write.id);
+    if (row?.status !== "refused" || row.refusal !== refused) return;
+    this.#held.delete(retry.subject);
+    this.#held.set(retry.subject, {
+      alert: sayer === undefined ? "row" : said === undefined ? sayer : undefined,
+      ask: retry.ask,
+      id: write.id,
+      refusal: retry.refusal,
+      refused,
+    });
+    this.#publish();
+  }
+
+  #sayerOf(retry: AskKeptRetry): KeptRetrySurface | undefined {
+    const drawn = this.#drawn.get(retry.subject);
+    if (drawn === undefined) return undefined;
+    if (drawn.has(retry.surface)) return retry.surface;
+    for (const surface of drawn) {
+      if (!surface.inRow) return surface;
+    }
+    return undefined;
+  }
+
+  readonly #changed = (): void => {
+    if (this.#held.size === 0) return;
+    const rows = this.#writes.rows();
+    let gone = false;
+    for (const [subject, held] of this.#held) {
+      const row = rows.find((each) => each.id === held.id);
+      if (row?.status === "refused" && row.refusal === held.refused) continue;
+      this.#held.delete(subject);
+      gone = true;
+    }
+    if (gone) this.#publish();
+  };
+
+  #publish(): void {
+    for (const listener of this.#listeners) listener();
+  }
+}
+
+function useAskRetryRefusals(): AskRetryRefusals {
+  const writes = useWrites();
+  const [refusals] = useState(() => new AskRetryRefusals(writes));
+  useEffect(() => refusals.open(), [refusals]);
+  return refusals;
+}
+
+export function useHeldRefusalOf(
+  refusals: AskRetryRefusals,
+  askId: string
+): HeldRetryRefusal | undefined {
+  const read = () => refusals.refusalOfAsk(askId);
+  return useSyncExternalStore(refusals.subscribe, read, read);
+}
+
+export function useInboxSubject<TData>(
+  writes: { readonly owns: (key: string) => boolean; readonly retries?: AskRetryRefusals },
+  askId: string,
+  options: SubjectWriteOptions<TData>,
+  pressedHere: boolean
+): SubjectWrites {
+  const inRow = useContext(InAskRowContext);
+  const { retries } = writes;
+  const hold = useMemo<SurfaceHold | undefined>(
+    () => (retries === undefined ? undefined : { inRow, retries: retries.forAsk(askId) }),
+    [askId, inRow, retries]
+  );
+  return useSubjectWrites<TData>({
+    ...options,
+    hold,
+    own: {
+      lateName: pressedHere ? "pressed-here" : "",
+      lateOf: () => pressedHere,
+      owns: writes.owns,
+    },
+  });
+}
+
+export const NO_INBOX = { owns: () => false } as const;
+
 export function useInboxWrites<W>(context: Context<W | undefined>): W {
   const writes = useContext(context);
   if (writes === undefined) {

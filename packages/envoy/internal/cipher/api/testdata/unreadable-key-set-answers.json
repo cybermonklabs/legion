@@ -7,7 +7,7 @@
     "content_type": "application/json",
     "body": {
       "code": "ISSUER_UNAVAILABLE",
-      "error": "the broker could not check the token, because its issuer's key set could not be read: send it again after Retry-After"
+      "error": "the broker could not check the token, because its issuer's discovery document or key set could not be read: send it again after Retry-After"
     }
   },
   "token_endpoint": {
@@ -18,7 +18,7 @@
     "body": {
       "code": "ISSUER_UNAVAILABLE",
       "error": "temporarily_unavailable",
-      "error_description": "ISSUER_UNAVAILABLE: the broker could not check the subject or actor token, because its issuer's key set could not be read: send it again after Retry-After"
+      "error_description": "ISSUER_UNAVAILABLE: the broker could not check the subject or actor token, because its issuer's discovery document or key set could not be read: send it again after Retry-After"
     }
   },
   "hold_route": {
@@ -28,7 +28,7 @@
     "content_type": "application/json",
     "body": {
       "error": "issuer_unavailable",
-      "message": "the broker could not check the caller's token, because its issuer's key set could not be read: send it again after Retry-After"
+      "message": "the broker could not check the caller's token, because its issuer's discovery document or key set could not be read: send it again after Retry-After"
     }
   }
 }

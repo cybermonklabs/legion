@@ -12,7 +12,7 @@
 --   - plan_tasks.step_wait_from, the phase the start moved the issue from, which its entry names
 --     (phases.entry_from, record.PhaseRow.EntryFrom): so an entry a move back out of retro or
 --     merging raised names that phase whether or not its step waited, and the admission pass leaves
---     its start alone (workflow's acceptedEntry);
+--     its start alone (the entry exemption read by record.Run.AcceptedEntry);
 --   - plan_tasks.start_report, what the start tells between where the work stands and its reason:
 --     the report of the step before it (its handoff, its commit, its verdict) and the task's pull
 --     request, as the move read them (workflow's startReport), so the tester after a wait still reads
@@ -33,12 +33,12 @@
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only — so the way
 -- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run
--- with every daemon of the database stopped and before the earlier image is pinned, through psql
--- '<postgres_dsn>' -X -v ON_ERROR_STOP=1: plan_tasks holds the rows of every project that shares the
--- database. It drops the four columns and deletes this migration's row. Each statement runs again
--- with no error, where the columns are gone and where plan_tasks itself is gone (the way back of
--- 20261117034837 drops it), so it runs in each project's session of a rollback past that migration
--- too.
+-- with every daemon of the database stopped and before the earlier image is pinned, through
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1: plan_tasks holds the rows
+-- of every project that shares the database. It drops the four columns and deletes this migration's
+-- row. Each statement runs again with no error, where the columns are gone and where plan_tasks
+-- itself is gone (the way back of 20261117034837 drops it), so it runs in each project's session of
+-- a rollback past that migration too.
 --
 -- The release before this one is the release before 20261204000200_step_wait too, since the two
 -- migrations ship in one release, so a rollback to it runs both ways back, newest first: this
@@ -52,6 +52,9 @@
 -- again, with no wait and nothing kept on any task. What the two ways back cost: a step that waits
 -- for its agent at the rollback reads under the release before as a running step whose start is
 -- due, and it starts with no phase its move left, no report and no move back.
+-- Run it in its place among the ways back the store's recorded application order determines
+-- ("The ways back a rollback runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md), only where recorded and absent from
+-- the destination release.
 --
 -- begin;
 -- alter table if exists plan_tasks drop column if exists step_wait_from, drop column if exists start_report,

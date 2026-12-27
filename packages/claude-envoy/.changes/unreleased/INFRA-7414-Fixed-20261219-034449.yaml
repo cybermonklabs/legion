@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The channel server's DELETE of its session at shutdown is one attempt of the listener's 5 s
+  timeout, the call's last. While a broker trade is still unanswered, an Envoy call now holds back
+  every attempt but its last, so the two-attempt DELETE would leave at about 8 s, after the pane's
+  5 s between SIGTERM and SIGKILL; the one attempt goes without the credential at the end of its
+  4 s share, inside that grace. The DELETE a `/clear` handoff makes keeps its retry.
+time: 2026-12-19T03:44:49Z
+custom:
+    Issue: INFRA-7414

@@ -100,7 +100,7 @@ func TestCloseRepair(t *testing.T) {
 		r.assertGitHubState(grantless+1, "closed")
 		var reads []string
 		for _, req := range r.github.requests() {
-			if req.method == http.MethodGet && strings.Contains(req.path, "/pulls/") {
+			if _, rest, ok := strings.Cut(req.path, "/pulls/"); req.method == http.MethodGet && ok && !strings.Contains(rest, "/") {
 				reads = append(reads, req.path)
 			}
 		}
@@ -144,7 +144,6 @@ func TestCloseRepair(t *testing.T) {
 			}
 			state := "open"
 			if tc.wantClosed == 0 {
-				// GitHub can record two close events in the same second. The last one wins.
 				r.github.personEvent(1, "closed", r.now)
 				state = "closed"
 			}

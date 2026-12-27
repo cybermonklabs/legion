@@ -1,57 +1,90 @@
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 
-/**
- * The words a write says while it is out, late or stopped, in one module that imports nothing but
- * a constant of `@legion/contracts`, so every surface that says them - the keyed write
- * (`keyed-write.ts`), the control that stops a late write (`StopTrying.tsx`), and a list of words
- * that must load where no component can, as the issue page's list does for a browser spec's Node
- * loader - reads the one text.
- */
-
-/** How many hours Dispatch keeps a write's key (`IDEMPOTENCY_KEY_TTL_MS`), as a Retry's words say
- *  it: here, and in the issue page's box, which joins its own sentences around it. */
 export const KEY_HOURS = IDEMPOTENCY_KEY_TTL_MS / 3_600_000;
 
-/** The words of `sameKeyRetryNote` around what the write does once it lands, which it says
- *  twice: before the first, between the two, and after the second. */
-export const SAME_KEY_RETRY_WORDS = {
-  after: " twice.",
-  before: "Retry asks again under the same key, so it is ",
-  between: ` at most once if you retry within ${KEY_HOURS} hours of the first try. After that Dispatch no longer knows the key: a Retry is a new write and may be `,
+export function sameKeyRetryNote(made: string): string {
+  return `Retry sends it again. If you retry within ${KEY_HOURS} hours of the first try, Dispatch keeps it only once. After ${KEY_HOURS} hours, a Retry is a new write, and it can be ${made} twice.`;
+}
+
+export function expiredRetryNote(made: string): string {
+  return `The first try is ${KEY_HOURS} hours old or more, so a Retry is a new write. It can be ${made} a second time if the first try was.`;
+}
+
+export const UNKEYED_RETRY_NOTE =
+  "A Retry sends the same change again, which is the same however often it is made.";
+
+export const UNKEYED_CHANGE_WORDS = { made: "made", what: "this change" } as const;
+
+export const STOPPED_TURN_STOP_WORDS = {
+  anew: "Pressing Stop again sends a new stop.",
+  made: "made",
+  what: "the stop of this turn",
 } as const;
 
-/** The words of `expiredRetryNote` around what the write does once it lands. */
-export const EXPIRED_RETRY_WORDS = {
-  after: " a second time if the first one was.",
-  before: `Its key is ${KEY_HOURS} hours old or more, so Dispatch no longer holds it: a Retry is a new write, which can be `,
+export const DEFAULT_MADE = "saved";
+
+export function notConfirmedText(what: string, made: string): string {
+  return `Dispatch has not confirmed ${what}: it may have been ${made}.`;
+}
+
+export const SEND_KIND_WORDS = {
+  comment: { label: "Comment", made: "posted", noun: "comment", what: "your comment" },
+  message: { label: "Message", made: "delivered", noun: "message", what: "your message" },
 } as const;
 
-/** What a composer's send that ended without Dispatch's verdict says before what its Retry does
- *  (`SendStoppedError` and the errors that extend it): Dispatch has not confirmed it, or a reload
- *  ended it before any answer; and what such a send does once it lands. */
 export const STOPPED_SEND_WORDS = {
-  interrupted: "Not sent: this page was closed before Dispatch confirmed it.",
-  made: "delivered",
-  unconfirmed: "Dispatch has not confirmed this message.",
+  made: SEND_KIND_WORDS.message.made,
+  unconfirmed: notConfirmedText(SEND_KIND_WORDS.message.what, SEND_KIND_WORDS.message.made),
 } as const;
 
-/** The words of `stoppedWriteNote`'s first sentence around what the write is and what it may
- *  have done. */
-export const STOPPED_WRITE_WORDS = {
-  after: ".",
-  before: "Dispatch has not confirmed ",
-  between: ": it may have been ",
+export function stillSendingText(noun: string, made: string): string {
+  return `Still sending — Dispatch has not confirmed it yet. It keeps trying, and the ${noun} is ${made} once.`;
+}
+
+export function notSentText(what: string): string {
+  return `Not sent: this page was closed before ${what} went out.`;
+}
+
+export function notSentSendNote({
+  made,
+  what,
+}: {
+  readonly made: string;
+  readonly what: string;
+}): string {
+  return `${notSentText(what)} ${sameKeyRetryNote(made)}`;
+}
+
+export function notConfirmedRowText(label: string, made: string): string {
+  return `Not confirmed: ${label} — it may have been ${made}.`;
+}
+
+export function notSentRowText(label: string): string {
+  return `Not saved: ${label} — this page was closed before it went out.`;
+}
+
+export const KEYED_SEND_LATE_TEXT = stillSendingText("message", STOPPED_SEND_WORDS.made);
+
+export const SAME_ADDRESS_SEND_WORDS = {
+  expired: (noun: string) =>
+    `Its key has already expired (${KEY_HOURS} hours old or more). Sending this text again makes a new ${noun}.`,
+  lead: "Dispatch has not confirmed this earlier send:",
+  recovery: {
+    before: "If you close this dialog without discarding, find this send in ",
+    elsewhere: "Pending changes",
+    session: "the recipient's session",
+  },
+  twice: {
+    comment: "If the first comment was posted, the same text can be posted twice.",
+    message: "If the first message arrived, the same text can be delivered twice.",
+  },
+  underKey: (noun: string) =>
+    `Send this exact text here within ${KEY_HOURS} hours of the first attempt to reuse the original key. After that, sending it again makes a new ${noun}.`,
 } as const;
 
-/** What a send says once it is past `SEND_DEADLINE_MS`: still the server's, as any late send is,
- *  and still being tried under its key, which Dispatch takes once. */
-export const KEYED_SEND_LATE_TEXT =
-  "Still sending — Dispatch has not confirmed it yet. It keeps trying, and the message is delivered once.";
-
-/** Why Stop trying takes no press once pressed: what a screen reader reads beside it, and its
- *  title where the surface raises tooltips. */
 export const STOPPING_REASON = "The attempt already sent is still out.";
 
-/** The control's words: before the reader stops the write, and once they have. */
 export const STOP_TRYING_LABEL = "Stop trying";
 export const STOPPING_LABEL = "Stopping…";
+
+export const DISCARD_LABEL = "Discard";

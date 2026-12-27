@@ -14,8 +14,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
@@ -24,32 +24,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// webhookRedeliveryLease is the name the running sweep takes its lease under, written here as the
-// string rather than read from the package: the name is the contract between two envoy-dispatch
-// processes, and a test that held a different one would prove nothing.
 const webhookRedeliveryLease = "webhook-redelivery"
 
-// redeliverTestLeases opens the lease pool a running sweep takes webhook-redelivery on, on a
-// database of the test's own: storetest.Open's clone of the template migrated once on the
-// server, which skips the test (not fails it) when DISPATCH_TEST_DATABASE_URL is unset. A lease is
-// an advisory lock and reads no table, but the period a sweep is due by is a row of duty_passes
-// (duty.Exclusive, migration 0115), which a pass reads and writes under its lease, so this pool's
-// database carries the migrations; a clone carries no pass an earlier run recorded.
-//
-// The database is never the one DISPATCH_TEST_DATABASE_URL names. Migrating that one runs each
-// CREATE INDEX CONCURRENTLY there, and a concurrent build waits for every session of its own
-// database holding a snapshot older than the build's (PostgreSQL's WaitForOlderSnapshots). In CI
-// and on a shared machine that database is the server's postgres, where every other package's
-// harness creates and drops its databases, so another package's create database held the build
-// past its lock bound and failed this test (dispatch://INFRA-3904). No session but the migrate of
-// the process that made the template connects to it, and none outside this test process connects
-// to a clone.
 func redeliverTestLeases(t *testing.T) duty.Leases {
 	t.Helper()
 	return storetest.Leases(t, storetest.Open(t).Pool)
 }
 
-// startSweep runs the loop until its stop function or the test's cleanup cancels and joins it.
 func startSweep(t *testing.T, sweeper *redeliver.Sweeper, interval time.Duration, leases duty.Leases) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -66,8 +47,6 @@ func startSweep(t *testing.T, sweeper *redeliver.Sweeper, interval time.Duration
 	return stop
 }
 
-// captureDefaultLogs collects what the lease itself logs, which goes to the default logger rather
-// than to the sweeper's own.
 func captureDefaultLogs(t *testing.T) *lockedBuffer {
 	t.Helper()
 	buffer := &lockedBuffer{}
@@ -75,13 +54,11 @@ func captureDefaultLogs(t *testing.T) *lockedBuffer {
 	return buffer
 }
 
-// countingGitHub is a GitHub the sweep must not reach: a call here is a listing the lease was
-// supposed to keep this process from spending on the installation's rate limit.
 type countingGitHub struct{ calls atomic.Int64 }
 
-func (g *countingGitHub) Deliveries(context.Context, time.Time, func() error) ([]githubapp.Delivery, error) {
+func (g *countingGitHub) DeliveryPage(context.Context, string) (githubapp.DeliveryPage, error) {
 	g.calls.Add(1)
-	return nil, nil
+	return githubapp.DeliveryPage{}, nil
 }
 
 func (g *countingGitHub) Redeliver(context.Context, int64) error {
@@ -89,20 +66,10 @@ func (g *countingGitHub) Redeliver(context.Context, int64) error {
 	return nil
 }
 
-// The running sweep lists nothing while another caller - the other envoy-dispatch process's own
-// sweep - holds the webhook-redelivery lease. The lease is not what makes a redelivery safe (the
-// KV compare-and-set on each delivery's record is); it is what keeps N processes from spending N
-// times the listing calls on one installation's rate limit for one result.
+//nolint:paralleltest // it replaces the default logger (captureDefaultLogs), where the lease logs.
 func TestARunningSweepWhoseLeaseIsHeldElsewhereListsNothing(t *testing.T) {
-	// Not parallel: it replaces the default logger (captureDefaultLogs), where the lease logs.
 	leases := redeliverTestLeases(t)
 	logs := captureDefaultLogs(t)
-	// 0: this caller stands for the other process's sweep while it is inside it, which is all
-	// this row is about, and records no sweep of its own -- so the running sweep below skips for
-	// the lease and for nothing else. It holds the lease on a context of its own, not the test's:
-	// the test cancels that one to stop the running sweep, and a pass whose context is cancelled
-	// inside it is one shutdown cut short, which reports false whether or not it held the lease
-	// (duty.Exclusive). The other process this caller stands for is not shutting down.
 	taken, release := make(chan struct{}), make(chan struct{})
 	releaseHolder := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(releaseHolder)
@@ -110,15 +77,12 @@ func TestARunningSweepWhoseLeaseIsHeldElsewhereListsNothing(t *testing.T) {
 	go func() {
 		held <- duty.Exclusive(context.Background(), nil, leases, webhookRedeliveryLease, time.Time{}, 0, func(context.Context) {
 			close(taken)
-			// The test's cleanup releases this pass even if the test fails first.
 			<-release
 		})
 	}()
 	testwait.Receive(t, "the other caller to take the webhook-redelivery lease", taken)
 
 	github := &countingGitHub{}
-	// State is the zero KV: a sweep that ran would reach into it for its cursor and panic,
-	// which fails this test louder still than the count below.
 	sweeper := &redeliver.Sweeper{GitHub: github, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	stop := startSweep(t, sweeper, time.Hour, leases)
 	testwait.Until(t, "the running sweep to report skipping the "+webhookRedeliveryLease+" lease", func() (*lockedBuffer, bool) {
@@ -134,10 +98,6 @@ func TestARunningSweepWhoseLeaseIsHeldElsewhereListsNothing(t *testing.T) {
 	}
 }
 
-// sweepEvents records, in order, what a running sweep does: each listing it asks GitHub for
-// ("list"), each sweep's summary line, the last thing a sweep does ("end"), and each wait it asks
-// for after a sweep ("wait"). Run's one goroutine makes all three, so the order recorded is the
-// order they happened in.
 type sweepEvents struct {
 	mu     sync.Mutex
 	events []string
@@ -149,7 +109,6 @@ func (e *sweepEvents) add(name string) {
 	e.events = append(e.events, name)
 }
 
-// Write takes the sweep's log and records its summary line.
 func (e *sweepEvents) Write(p []byte) (int, error) {
 	if bytes.Contains(p, []byte(`msg="webhook redelivery sweep"`)) {
 		e.add("end")
@@ -163,7 +122,6 @@ func (e *sweepEvents) list() []string {
 	return slices.Clone(e.events)
 }
 
-// count answers how many times the running sweep did name.
 func (e *sweepEvents) count(name string) int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -176,35 +134,19 @@ func (e *sweepEvents) count(name string) int {
 	return n
 }
 
-// recordingGitHub is a GitHub with no failed delivery that records each listing.
 type recordingGitHub struct{ events *sweepEvents }
 
-func (g recordingGitHub) Deliveries(context.Context, time.Time, func() error) ([]githubapp.Delivery, error) {
+func (g recordingGitHub) DeliveryPage(context.Context, string) (githubapp.DeliveryPage, error) {
 	g.events.add("list")
-	return nil, nil
+	return githubapp.DeliveryPage{}, nil
 }
 
 func (recordingGitHub) Redeliver(context.Context, int64) error { return nil }
 
-// errNoStateInABubble is what the sweeper's Open answers inside the synctest bubble below, so the
-// sweeps there reach neither NATS nor GitHub. A bubble's clock advances only while every goroutine
-// in it is durably blocked, which a goroutine waiting on a socket never is, so a round trip out of
-// the bubble would hold that clock for as long as the wire took - and nats.go waits for its reply
-// on a channel it makes on the caller's goroutine, inside the bubble, which the connection's
-// response subscription then answers on from outside it: not a panic a test could read, but the
-// runtime's fatal "send on synctest channel from outside bubble" (nats.go createNewRequestAndSend
-// and respHandler, runtime/chan.go chansend). What a sweep does is sweep_test.go's; that the pass
-// the loop runs under the lease is the sweep is the Postgres row at the end of this file.
 var errNoStateInABubble = errors.New("the schedule's test opens no state")
 
-// sweepTime stands for a real sweep's own time inside the bubble - the listing, the records it
-// writes, the lease's own statements around it - so a loop that ticked on a fixed cadence rather
-// than waiting after each sweep would show it missing from the gap.
 const sweepTime = 10 * time.Second
 
-// sweepLease is a lease of this test's own in duty.Exclusive's shape (duty.ExclusiveFunc): it
-// records the fake clock when each sweep took the lease and when it gave it back, with the name,
-// due time and period the loop handed it, and runs the sweep in between.
 type sweepLease struct {
 	mu      sync.Mutex
 	took    []time.Time
@@ -222,7 +164,6 @@ func (l *sweepLease) exclusive(ctx context.Context, _ *slog.Logger, _ duty.Lease
 	l.periods = append(l.periods, period)
 	l.mu.Unlock()
 	pass(ctx)
-	// Advance the bubble's clock by the time a real sweep would spend inside the lease.
 	time.Sleep(sweepTime)
 	l.mu.Lock()
 	l.gave = append(l.gave, time.Now())
@@ -230,17 +171,12 @@ func (l *sweepLease) exclusive(ctx context.Context, _ *slog.Logger, _ duty.Lease
 	return true
 }
 
-// times answers when each sweep took the lease and when it gave it back.
 func (l *sweepLease) times() (took, gave []time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.took), slices.Clone(l.gave)
 }
 
-// drawSequence hands the loop's jitter draws out of draws in turn, one per call, and records the
-// tenth of the interval each call drew from. Each draw differs from the one before it, so a loop
-// that drew once and reused that draw, or waited out one draw after another sweep's, shows a wait
-// that is not its own draw.
 type drawSequence struct {
 	mu     sync.Mutex
 	draws  []time.Duration
@@ -255,35 +191,14 @@ func (s *drawSequence) draw(n time.Duration) time.Duration {
 	return drawn
 }
 
-// calls answers the tenth of the interval each draw was made from, in the order they were made.
 func (s *drawSequence) calls() []time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.fromNs)
 }
 
-// The running sweep sweeps at start and then waits the interval less up to a tenth of it after
-// every sweep (duty.JitteredWithin), drawn afresh each time, so no wait is longer than the interval
-// and two processes started together drift apart rather than reaching the lease in step for the
-// life of both. With the draws fixed to a sequence that alternates between the smallest and the
-// largest, each draw unlike the one before it, the first sweep is due the moment the loop starts,
-// before any wait; the loop draws once after each sweep, from a tenth of the interval; and each
-// later sweep is due, measured from the end of the sweep before it, after exactly the interval less
-// the draw made after that sweep: its own draw and no other, more than 0.9 of an interval and at
-// most one, a plain ticker's, the interval less the sweep's own time, being shorter than that. Each
-// sweep hands duty.Exclusive a period of duty.LeasePeriod(interval), which every one of those waits
-// is longer than, and the moment its timer fired as its due time, the moment duty.Exclusive
-// buckets its period by.
-//
-// It runs on the fake clock of a synctest bubble, where those gaps are exact: measured against the
-// wall clock they carried whatever the lease's own statements and a loaded runner's scheduler took
-// between one sweep and the next, which no allowance bounds (run 41295911468 read 1.245970106s for
-// a wait of 1.099999999s). The bubble's lease is this test's own; that a wait longer than the
-// period always reaches the next period, which is what keeps a sweep from being skipped as served,
-// is the row below against the real one.
+//nolint:paralleltest // it writes the package variable jittered (redeliver.FixJitter), which every sweep loop draws its waits from.
 func TestTheRunningSweepSweepsAtStartThenWaitsMoreThanNineTenthsAndAtMostOneInterval(t *testing.T) {
-	// Not parallel: it writes the package variable jittered (redeliver.FixJitter), which every
-	// sweep loop draws its waits from.
 	const (
 		interval = time.Minute
 		tenth    = interval / 10
@@ -292,7 +207,7 @@ func TestTheRunningSweepSweepsAtStartThenWaitsMoreThanNineTenthsAndAtMostOneInte
 	period := duty.LeasePeriod(interval)
 	for _, tc := range []struct {
 		name  string
-		draws []time.Duration // one per sweep, the draw made after it
+		draws []time.Duration
 	}{
 		{name: "smallest draw first", draws: []time.Duration{0, tenth - 1, 1, tenth - 2}},
 		{name: "largest draw first", draws: []time.Duration{tenth - 1, 0, tenth - 2, 1}},
@@ -314,10 +229,6 @@ func TestTheRunningSweepSweepsAtStartThenWaitsMoreThanNineTenthsAndAtMostOneInte
 					defer close(done)
 					sweeper.RunUnderLease(ctx, interval, lease.exclusive)
 				}()
-				// The fourth sweep ends after four sweeps' time and the three waits between
-				// them; the fifth is due more than 0.9 of an interval later, so half of one
-				// after the fourth ends is after the fourth sweep and before the fifth. Only
-				// the bubble's clock moves during the sleep.
 				fourthEnds := sweeps * sweepTime
 				for _, drawn := range tc.draws[:sweeps-1] {
 					fourthEnds += interval - drawn
@@ -369,20 +280,8 @@ func TestTheRunningSweepSweepsAtStartThenWaitsMoreThanNineTenthsAndAtMostOneInte
 	}
 }
 
-// No sweep of a lone process is refused as a period another pass has served. A sweep is skipped
-// when duty_passes already records a pass in the period its due time falls in, and the loop's own
-// waits must never land one there: each wait is longer than duty.LeasePeriod(interval), 0.9 of the
-// interval, which is the period the sweep hands duty.Exclusive, so two sweeps are always in
-// different periods however long a sweep or its lease took. This row runs the real sweep under the
-// real lease - what the fake clock above models - at the largest draw, tenth - 1, a wait of 0.9 of
-// an interval and a nanosecond: the shortest the loop ever leaves, a nanosecond longer than the
-// period, and so the tightest case for the next period's boundary. It counts what came of each
-// sweep and reads the order everything came in: each sweep listed and then ended, the loop asked
-// for one wait after each sweep and before the next one listed, and the first sweep listed before
-// any wait.
+//nolint:paralleltest // it writes the package variable jittered (redeliver.FixJitter) and replaces the default logger (captureDefaultLogs).
 func TestNoSweepOfALoneProcessIsSkippedAsAPeriodAlreadyServed(t *testing.T) {
-	// Not parallel: it writes the package variable jittered (redeliver.FixJitter) and replaces the
-	// default logger (captureDefaultLogs).
 	const sweeps = 4
 	wait := duty.LeasePeriod(redeliver.Interval) + time.Nanosecond
 	leases := redeliverTestLeases(t)
@@ -395,8 +294,6 @@ func TestNoSweepOfALoneProcessIsSkippedAsAPeriodAlreadyServed(t *testing.T) {
 	state := openState(t)
 	due := time.Now().UTC().Truncate(redeliver.Interval)
 	fake := clocktest.New(due)
-	// The sweep's own lines go to both: events reads the summary that closes each sweep, and
-	// swept holds every line, so a sweep that failed is counted below rather than waited past.
 	swept := &lockedBuffer{}
 	sweeper := &redeliver.Sweeper{
 		GitHub: recordingGitHub{events: events},
@@ -420,10 +317,6 @@ func TestNoSweepOfALoneProcessIsSkippedAsAPeriodAlreadyServed(t *testing.T) {
 	}
 	stop()
 
-	// Each attempt either swept or is one of these, and each of these is a fixture of this row
-	// failing rather than the loop choosing: such an attempt ran no sweep and still left a wait,
-	// so reading the counts below as the loop's doing would be reading the database's instead.
-	// The shutdown is the one sweep that may fail, since it cancels a listing in flight.
 	for _, failure := range []string{"dispatch duty: take the lease", "dispatch duty: read the loop's last pass"} {
 		if attempts := logs.count(failure, "lease="+webhookRedeliveryLease); attempts != 0 {
 			t.Fatalf("%q for %d of the sweep's attempts:\n%s", failure, attempts, logs)
@@ -435,9 +328,6 @@ func TestNoSweepOfALoneProcessIsSkippedAsAPeriodAlreadyServed(t *testing.T) {
 	if skipped := logs.count("dispatch duty: leased pass skipped", "lease="+webhookRedeliveryLease); skipped != 0 {
 		t.Errorf("%d sweeps were skipped, want none: a wait longer than the lease's period of 0.9 of an interval reaches the next period\n%s", skipped, logs)
 	}
-	// Every sweep lists once and then ends, and the loop draws one wait after each sweep ends and
-	// before the next one lists. What follows the fourth end - its wait, a sweep the shutdown cut
-	// short - depends on when the cancel landed, so only this much is read.
 	var want []string
 	for sweep := 1; sweep <= sweeps; sweep++ {
 		if sweep > 1 {

@@ -1,0 +1,111 @@
+# Claude Envoy architecture
+
+`@sjawhar/claude-envoy` is the Claude Code plugin for Envoy and Dispatch: for Claude Code, what pi-envoy and pi-legion are for Oh My Pi.
+It puts the session's Envoy messages into its conversation, makes a person's Dispatch message their own turn, puts the `dispatch` command on the Bash tool's `PATH`, and runs the Legion phase worker in a pane `legion claude-bridge` launched.
+The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built from this source.
+`AGENTS.md` has the rules, and `README.md` how each part behaves.
+
+## Parts
+
+- The MCP stdio server: the session's Envoy ingress and the `envoy_*` tools, and in a Legion pane the claim and the `legion` tool, on the Legion modules pi-legion runs (`packages/pi-shared/ARCHITECTURE.md`).
+
+- The mod (`hooks/mod.ts`): a Claude Code mod the server reaches over a socket of the session's own, the only way a message reaches a terminal session's model.
+  In a Legion pane, `legion claude-bridge` takes the deliveries instead.
+
+- The build makes each role's Claude Code plugin from the sources an Oh My Pi role uses: pi-shared's role skill table, pi-legion's `agents/` and the pinned community skill releases.
+
+- The Codex plugin is a package of its own: Codex's validator refuses a manifest naming its hooks file, so its hooks sit where Claude Code reads its own, and an npm install takes a package's root.
+
+- An opt-in native Codex implementer runs a separate `legion` MCP server bundled with the worker's Claude Envoy build.
+  Codex Envoy owns its thread's Envoy registration and Dispatch identity, and attaches the worker's role to that registration from a receipt containing the thread and role IDs.
+
+## Invariants
+
+- As in pi-envoy, inbound renders only through `renderInbound`, a person's turn comes only through `acceptUserTurn`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
+
+- The Codex bridge registers and readies the daemon claim with the thread ID and transcript path returned by the native app server before accepting the first task.
+  The role server compares Codex's per-call `_meta.threadId` with the bridge marker and binds the daemon's claim to that thread, boot token and launch generation.
+  The role process keeps the issued secret in the bridge's private temporary directory before requesting readiness.
+  The worker's Unix account defines the file access boundary.
+  The role process publishes its receipt after the daemon accepts readiness, and Codex Envoy waits for the receipt and claims its role under one deadline while its ordinary tools remain available.
+  The role server prepares a working copy through the runtime's Legion executable using the branch of the authenticated claim's active task and the runtime's issue workspace.
+  The fixed command and its subprocesses run under the native filesystem restrictions that protect the worker's claim and model credentials.
+  Handoff snapshots the authenticated task's working copy and checks the pushed commit through the same launcher.
+  Update readiness uses that launcher to read the pushed head with Jujutsu's `--ignore-working-copy` option.
+  Remote Git operations use the authorized repository from the launch and a private, read-only configuration.
+  Local working copies use the retained checkout.
+
+- The role records a wait declaration in the private native thread journal before calling the daemon.
+  If the reply is lost, the lifecycle can reconcile an exact standing wait from the daemon.
+  Receipts remain pending when the standing wait cannot identify their declaration.
+  A PostToolUse take reserves its inbox receipt before moving the item.
+  The relay acknowledges the take after the native app server reports successful hook context for the parent turn and the lifecycle matches its digest with the protected receipt.
+  Failed writes return items to the inbox, and startup preserves unresolved handoffs owned by the same parent across Envoy and lifecycle restarts.
+  Before accepting a person's managed message, Envoy retains the exact keyed Dispatch request and any known wait target in the private parent-thread journal.
+  After restart, the same authenticated session can use Dispatch's retained response, after checking the accepted message, attempt, and session.
+  An acceptance without its original response remains pending because the card and the current Dispatch record can show different words.
+  Before inbox staging, Envoy transfers the accepted body and its wait target to one native client ID, which a server take keeps across fallback and restart.
+  Receipt setup finishes before the queue attempt becomes durable.
+  The inbox sweep can retry the same ID after Codex refuses the input before insertion or reports that its 100-slot queue is full.
+  If the worker dies between recording the attempt and recording its reply, submission stays uncertain until Codex supplies evidence.
+  The queue reply settles admission, and only exact parent consumption or confirmed hook completion settles a managed take.
+  A delivery key exists only for an authenticated Envoy envelope and is independent of the native message ID.
+  When the reminder adopts an authenticated daemon owed response, it records the observed wait in the protected thread directory for the active launch generation.
+  The bridge writes a private consumption receipt after the native app server reports the exact parent input, preserving the declaration sequence and update acknowledgment version.
+  When the sequence is zero, it also copies the same-generation observed wait.
+  The lifecycle prefers the sealed target and then the declaration sequence.
+  Recovery can use the exact observed wait in a zero-sequence receipt, so a later owed response cannot retarget the input.
+  Queue acceptance or removal does not confirm consumption.
+
+- The session advertises the delivery modes `sessionCapabilities` computes from what it can take now, never a constant, so Dispatch refuses a message nothing can show rather than report it delivered.
+
+- Every message into a terminal session goes through the mod's `session.message`.
+
+- Every registry write goes through the session's one `serialized` chain: the listener merges topics and never removes one, so a write out of order restores what was removed.
+  Nothing in the chain waits without a bound, since shutdown's deregistration queues behind it.
+  A registration reaches the chain only through the session's `registrationLane` (`packages/envoy-client/ARCHITECTURE.md`), which joins the registrations asked for while one waits into one and sends it inside the chain, so no step inside the chain asks the lane for a registration: it would wait for itself.
+  Ending a visit at its DELETE invalidates its registration even before the shared identity changes, and a retry waiting in the chain must still be owed when it sends.
+
+- The Codex server and its standby have one stop, `beginStop` (`src/codex/codex-process-reads.ts`): stdin's end, each signal, a throw and each way out begin it, and it kills each `ps` they started in the background before the rest of their teardown runs.
+  From then on `psLater` starts no `ps`, and its answer, `the process is stopping`, is no process gone.
+  `bin/envoy-channel.ts` installs the signal handlers once, for the Codex modes alone, before the server's or the standby's first read, and they stay until the process exits: a signal once the stop has begun ends the process by that signal as soon as those `ps` have exited.
+  The stop holds for the rest of the process's life, so a process runs one server or one standby.
+
+- The mod's socket lives only in a directory its user alone can create in, never `TMPDIR` or `/tmp`: whoever binds the path first can read the conversation and prompt as the person.
+  Claude Code 2.1.339 and later also refuse a socket whose link count is not 1, and neither Claude Code nor the mod says so.
+  A file system that reports two links for every socket, as gVisor's 9p does, then leaves the session with no mod: no live view, no `btw`, and outside a Legion pane no message reaches the model.
+  The remedy is a private local `XDG_RUNTIME_DIR` (mode 0700), the first base the socket is looked for in.
+  In Legion this would hit an issue-pod role set to `claude` once the pods' Claude Code pin reaches 2.1.339: its socket goes under its `CLAUDE_CONFIG_DIR` on the issue volume, which is 9p under gVisor (`claudeConfigDir` in `packages/daemon/internal/runtime/sandbox/manifest.go`).
+
+- No hook process trades this machine's device login: one detached reader per session does (`hooks/detached-reader.ts`), started so that it is no process of the hook's tree, group or session, and it exits only once the login's lock is let go.
+  A host ends a hook at its timeout or on a cancel, and a trade may be refreshing the login, which spends its refresh token: an end before the new one is saved ends the login at the next refresh made more than five minutes later.
+
+## Decisions
+
+- The MCP server serves no Dispatch tool: the model reaches Dispatch only through the `dispatch` command, built from the same `@legion/envoy-client` CLI as pi-envoy's.
+
+- No permission relay: no reply path here authenticates its sender, so one would let an unauthenticated Envoy payload approve tool use.
+
+- `.omp-plugin/plugin.json` declares an empty `mcpServers`, so Oh My Pi starts no server from this plugin: the server needs Claude Code's session identity, and Oh My Pi gets Envoy from pi-envoy.
+
+- A Codex plugin server copies its build's `dist/` and `package.json` out of Codex's plugin cache into the plugin's state directory and runs its children from the copy (`src/codex/codex-runtime.ts`): Codex deletes an old version's directory when it installs a new one, also under running servers.
+  The copy is per build, not per version, since a local marketplace installs different builds under one version.
+  Each process that runs from a copy records itself in it, and a copy goes only when none of the processes it records still runs and it was last touched three days ago or more; a deleting server moves the copy away whole first, and when a starting server touched it meanwhile, puts it back, or leaves it where it moved it when the path was made again, since that server may work in it.
+  Codex's hook check reads the version's own directory, so nothing in the plugin keeps a running session's hooks after that deletion.
+
+## Build and deploy
+
+Claude Code installs a plugin without `node_modules` or an install script, so the package declares no runtime dependency: each executable is a Bun bundle inlining everything, the workspace packages among it.
+Nothing commits `dist/` or `legion/`: `scripts/verify-build.sh` builds them twice on the pinned Bun and fails when the builds differ, in pull-request CI and in the release, which packs both packages at one version, publishes them to npm and tags `claude-envoy-v<version>` (`.github/workflows/release.yaml`).
+The check that `scripts/build-inputs.txt` names every file the build reads (`tests/build-inputs.test.ts`) runs no build: it reads the record of the build's reads that `scripts/build.ts --out` writes to the file `--reads` names, in CI the record of `//packages/claude-envoy:built`, so how long a build takes plays no part in its result.
+Claude Code installs from `.claude-plugin/marketplace.json`, Codex from `.agents/plugins/marketplace.json`, and the worker image carries a build (`README.md`, "The bundle" and "Updates").
+
+## Where to start
+
+- `src/envoy-channel-server.ts`
+
+- `hooks/mod.ts`
+
+## Component notes
+
+- `.dispatch/architecture/claude-envoy-bridge.md` at the repository root: the Claude Code plugin.

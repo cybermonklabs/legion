@@ -13,20 +13,12 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
-// A failed attempt's error is the far side's own text: a relayed command's whole stderr, with
-// whatever bytes it wrote and whatever URL it named. The row the attempt returns to the outbox
-// still moves on — one more attempt, due again after its backoff — and keeps the start of that
-// text, valid UTF-8 and cut to 2048 runes, with no URL's query (record.Store.RetryOutbox). What
-// the cut leaves out is in the log, which the outbox writes through a handler built as `legion
-// start` builds it (redact.HandlerOptions): the failure's own line carries the text the row keeps,
-// the parts the attempt's settle logs join to the whole text once, its last words included
-// (settle, storetext.LogWhole), no line is over the 256 KiB one Cloud Logging entry takes, and
-// neither the row nor any line holds the token the text's URLs carried.
 func TestARetryOutboxErrorThatIsInvalidIsStoredBoundedAndLoggedWhole(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -46,7 +38,8 @@ func TestARetryOutboxErrorThatIsInvalidIsStoredBoundedAndLoggedWhole(t *testing.
 	runner := &outbox{
 		dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(&logs, redact.HandlerOptions(nil))),
 		pool: pool, records: records, dispatch: client,
-		now: func() time.Time { return now },
+		now:           func() time.Time { return now },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
 	}
 
 	if err := runner.RunOnce(ctx); err != nil {
@@ -60,9 +53,9 @@ func TestARetryOutboxErrorThatIsInvalidIsStoredBoundedAndLoggedWhole(t *testing.
 	if err := pool.QueryRow(ctx, "select id, attempts, next_at, last_error from outbox").Scan(&id, &attempts, &nextAt, &lastError); err != nil {
 		t.Fatalf("read the row after its failed attempt: %v", err)
 	}
-	if attempts != 1 || !nextAt.Equal(now.Add(record.RetryBackoff(0))) {
+	if attempts != 1 || !nextAt.Equal(now.Add(fault.Backoff(0))) {
 		t.Errorf("the row is on attempt %d, next due at %s, want attempt 1 due at %s, after its first backoff",
-			attempts, nextAt, now.Add(record.RetryBackoff(0)))
+			attempts, nextAt, now.Add(fault.Backoff(0)))
 	}
 	if !utf8.ValidString(lastError) || strings.ContainsRune(lastError, 0) {
 		t.Fatalf("the row's last error starts %q, want valid UTF-8 with no NUL", lastError[:min(len(lastError), 96)])

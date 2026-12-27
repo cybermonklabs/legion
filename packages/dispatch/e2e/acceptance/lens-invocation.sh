@@ -1,34 +1,4 @@
 #!/usr/bin/env bash
-# Drives the invocation of a lens end to end against a running server (check c-lens-invocation,
-# spec requirement r-lens). As the person DEV_SIGNIN_LOGIN signs
-# in, it invokes three lenses on one spec - a pre-mortem, a trade-off analysis and a BOTEC - each
-# one lens node under the spec through its part_of tuple, with one has_kind tuple to a lens_kind
-# node of the catalogue, and reads them back through GET /api/v1/lenses in the order it invoked
-# them, each with its kind, its author and its time. It writes the findings of the trade-off
-# analysis and of the BOTEC as block nodes in the request that writes each lens, adds one more to
-# the BOTEC later, and reads each finding under its lens, with its rank and its text, at its own
-# address `dispatch://lens/<uuid>#b-<id>`, carrying the visibility of its lens. It reads each
-# lens's own tuples through GET /api/v1/references?from=, invokes a lens on a comment, which is
-# no spec, retargets the kind of a lens that is no pre-mortem, and is refused the retarget of a
-# pre-mortem's kind twice, once for a pre-mortem that holds a risk and once for one that holds
-# none, with one body. Last it writes the refusals - a second has_kind tuple on one lens, a
-# has_kind tuple at a word no lens_kind node holds, and a lens with no kind - and after each reads
-# the lens's tuples as they were, or finds no lens stored.
-#
-# Inputs: DISPATCH_URL (the server), DISPATCH_TOKEN or DISPATCH_TOKEN_FILE (an agent bearer, read
-# here and never printed), PROJECT (an existing project key) and DEV_SIGNIN_LOGIN (the login the
-# server's dev sign-in route, /auth/_dev/signin, signs in: `alice` on `bun run dispatch:local`).
-# Every lens is that person's write, made with the cookie the dev sign-in sets and the server's
-# origin, so that person is each lens's author; the agent bearer writes the issue and the comment
-# and closes the issue when the run ends, also when a check fails. Each unmet input is exit 2.
-#
-# The first line is `PASS: lens-invocation.sh the catalogue holds its ten kinds`, read before any
-# lens is written. Each passing check prints `PASS: <section> <what>`; the first failing one
-# prints `FAIL: <section> <what>: <observed>` and the script exits 1. The last line is
-# `PASS: lens-invocation.sh complete`.
-#
-# Every check is `cmd || fail …`, never part of an `&&` list: under `set -e` a failing command
-# anywhere but last in such a list does not stop the script.
 
 # shellcheck disable=SC2016 # the single-quoted jq filters name jq variables, not shell ones
 set -euo pipefail
@@ -58,15 +28,18 @@ readonly login="$DEV_SIGNIN_LOGIN"
 stamp="$(date +%s)-$$"
 readonly stamp
 readonly session="lens-invocation-$stamp"
-# A word no lens_kind node holds: a slug the catalogue's ids take the form of, named for this run.
 readonly unheld_kind="unheld-kind-$stamp"
 
 work_dir
 printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 key=""
+child_key=""
+chain_key=""
 cleanup() {
   local code=$?
+  [[ -z "$chain_key" ]] || close_issue "$chain_key"
+  [[ -z "$child_key" ]] || close_issue "$child_key"
   [[ -z "$key" ]] || close_issue "$key"
   rm -rf "$work"
   exit "$code"
@@ -75,50 +48,43 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# lenses_on SECTION WHAT ADDRESS: the person's read of GET /api/v1/lenses?on=ADDRESS.
 lenses_on() {
   person_send GET "/api/v1/lenses?on=$(q "$3")"
   want_status 200 "$1" "$2"
 }
 
-# references SECTION WHAT DIRECTION ADDRESS [KIND]: the person's read of GET /api/v1/references
-# with DIRECTION (from or to) at ADDRESS, kept to the edge kind KIND where it is given.
+invoke_v2() {
+  person_send POST "/api/v2/issues/$1/lenses" "$3"
+  want_status 201 V2 "$2"
+  lens="$(jq -er '.address' "$work/body")" || fail V2 "$4" "no address: $(body)"
+}
+
 references() {
   person_send GET "/api/v1/references?$3=$(q "$4")${5:+&kind=$5}"
   want_status 200 "$1" "$2"
 }
 
-# tuples_out SECTION LENS FILE: writes the tuples out of the lens LENS - each edge's kind, far end
-# and time, sorted - to FILE, the record a refusal is held to.
 tuples_out() {
   references "$1" "read the tuples out of $2" from "$2"
   jq -cS '[.edges[] | {kind, to: (.node.ref // .node.id), created_at}] | sort' "$work/body" >"$3" ||
     fail "$1" "read the tuples out of $2" "unreadable: $(body)"
 }
 
-# held_kinds SECTION LENS FILE: writes the tuples out of the lens LENS to FILE (tuples_out), and
-# sets $kinds to the far ends of the has_kind tuples among them, by id, comma-separated, and
-# $kind_count to how many there are.
 held_kinds() {
   tuples_out "$1" "$2" "$3"
   kinds="$(jq -r '[.[] | select(.kind == "has_kind") | .to | ltrimstr("dispatch://lens_kind/")] | sort | join(", ")' "$3")"
   kind_count="$(jq -r '[.[] | select(.kind == "has_kind")] | length' "$3")"
 }
 
-# pointer SECTION WHAT NODE BODY: the person writes one pointer tuple out of the node whose store
-# address is NODE (POST /api/v1/issues/{key}/nodes/{id}/pointers), the answer left as it came.
 pointer() {
   person_send POST "/api/v1/issues/$key/nodes/$(q "$3")/pointers" "$4"
 }
 
-# --- the catalogue ------------------------------------------------------------------------------
 
 seeded_catalogue
 
-# words KIND: the words the catalogue's lens_kind node KIND carries.
 words() { jq -r --arg k "$1" '.lens_kinds[] | select(.id == $k) | .words' "$work/catalogue.json"; }
 
-# --- setup --------------------------------------------------------------------------------------
 
 sign_in setup "$login"
 
@@ -137,7 +103,6 @@ comment_id="$(jq -er '.id' "$work/body")" || fail setup "write a comment on $key
 readonly comment="dispatch://$key/comment/$comment_id"
 pass setup "wrote the comment $comment"
 
-# --- L1: three lenses on one spec, in the order they were invoked -------------------------------
 
 invoke L1 "invoke a pre-mortem on the spec" "cookie:$login" "$(jq -cn --arg on "$spec" '{on: $on, kind: "pre-mortem"}')"
 readonly premortem="$lens" premortem_id="$lens_id"
@@ -148,13 +113,10 @@ invoke L1 "invoke a trade-off analysis on the spec, with two findings" "cookie:$
 readonly tradeoff="$lens" tradeoff_id="$lens_id"
 cp "$work/invoked" "$work/tradeoff.json"
 
-# The BOTEC is reserved for its author, so a finding that took any visibility but its lens's own
-# reads apart from the trade-off analysis's, which every viewer of the project reads.
 invoke L1 "invoke a BOTEC on the spec, reserved for its author, with one finding" "cookie:$login" "$(jq -cn --arg on "$spec" \
   '{on: $on, kind: "botec", visibility: "author", findings: ["Three lenses an issue, a hundred issues a week: three hundred lens rows."]}')"
 readonly botec="$lens" botec_id="$lens_id"
 cp "$work/invoked" "$work/botec.json"
-# Each of the three by its name: its address, its uuid, its kind and the visibility it was written at.
 declare -rA address_of=([premortem]="$premortem" [tradeoff]="$tradeoff" [botec]="$botec")
 declare -rA id_of=([premortem]="$premortem_id" [tradeoff]="$tradeoff_id" [botec]="$botec_id")
 declare -rA kind_of=([premortem]=pre-mortem [tradeoff]=trade-off [botec]=botec)
@@ -169,7 +131,6 @@ for written in premortem tradeoff botec; do
     '{author, kind, on, state, visibility}'
 done
 
-# The pre-mortem's finding is its risks: one risk under it, its heading the finding.
 person_send POST "/api/v1/issues/$key/risks" "$(jq -cn --arg l "$premortem" \
   '{lens: $l, heading: "The graph store loses a write under load.", early_warning: "A tuple count that falls behind the rows.", prevention: "One transaction per write."}')"
 want_status 201 L1 "write a risk under the pre-mortem"
@@ -177,7 +138,6 @@ risk="$(jq -er '.address' "$work/body")" || fail L1 "write a risk under the pre-
 readonly risk
 pass L1 "wrote $risk under the pre-mortem"
 
-# One more finding of the BOTEC, added after the lens: it takes its lens's visibility.
 person_send POST "/api/v1/issues/$key/nodes/$(q "lens/$botec_id")/findings" \
   '{"text": "At one kilobyte a row, three hundred kilobytes a week."}'
 want_status 201 L1 "add one more finding to the BOTEC"
@@ -204,14 +164,11 @@ for written in premortem tradeoff botec; do
     --arg a "$address" '.lenses[] | select(.address == $a) | .on'
 done
 
-# --- L2: the findings ---------------------------------------------------------------------------
 
 expect L2 "the pre-mortem's finding is its risk, and it holds no block" \
   "$(jq -cn --arg r "$risk" '{findings: [], risks: [$r]}')" \
   --arg a "$premortem" '.lenses[] | select(.address == $a) | {findings, risks: [.risks[].address]}'
 
-# The findings each write answered, then the one added to the BOTEC later, as {address, text} in
-# the order they were written.
 jq -c '[.findings[] | {address, text}]' "$work/tradeoff.json" >"$work/tradeoff-findings.json"
 jq -c --slurpfile added "$work/botec-added.json" \
   '[.findings[] | {address, text}] + [$added[0] | {address, text}]' "$work/botec.json" \
@@ -241,7 +198,6 @@ for written in tradeoff botec; do
   done < <(jq -r '.[].address' "$work/$written-findings.json")
 done
 
-# --- L3: the parent tuple is the log of the invocation ------------------------------------------
 
 for written in premortem tradeoff botec; do
   address="${address_of[$written]}" kind="${kind_of[$written]}"
@@ -251,7 +207,6 @@ for written in premortem tradeoff botec; do
     '[.edges[] | select(.kind == "part_of" or .kind == "has_kind") | [.kind, .node.kind, .node.ref]] | sort'
 done
 
-# --- L4: a lens applies to any node -------------------------------------------------------------
 
 invoke L4 "invoke an inversion on the comment, which is no spec" "cookie:$login" \
   "$(jq -cn --arg on "$comment" '{on: $on, kind: "inversion"}')"
@@ -262,7 +217,6 @@ expect L4 "the comment answers the inversion invoked on it, and no other lens" \
   "$(jq -cnS --arg l "$on_comment" --arg on "$comment" '[{address: $l, kind: "inversion", on: $on}]')" \
   '[.lenses[] | {address, kind: .kind.id, on}]'
 
-# --- L5: a retarget of the kind of a lens that is no pre-mortem, and of a pre-mortem's ----------
 
 references L5 "read the trade-off analysis's part_of tuple before the retarget" from "$tradeoff" part_of
 jq -cS '[.edges[] | {kind, to: .node.ref, created_at}]' "$work/body" >"$work/tradeoff-part-of.json" ||
@@ -278,7 +232,6 @@ expect L5 "the retarget answers the move from trade-off to reversibility" \
   '{"action":"retarget","from":"dispatch://lens_kind/trade-off","to":"dispatch://lens_kind/reversibility"}' \
   '{action, from: .from.address, to: .to.address}'
 
-# The second pre-mortem holds no risk; the first holds the one L1 wrote under it.
 invoke L5 "invoke a second pre-mortem on the spec, which holds no risk" "cookie:$login" \
   "$(jq -cn --arg on "$spec" '{on: $on, kind: "pre-mortem"}')"
 readonly bare_premortem="$lens" bare_premortem_id="$lens_id"
@@ -320,7 +273,6 @@ expect L5 "its references hold one has_kind tuple, to the new kind" \
 expect L5 "its part_of tuple to the spec is the one it had" \
   "$(<"$work/tradeoff-part-of.json")" '[.edges[] | select(.kind == "part_of") | {kind, to: .node.ref, created_at}]'
 
-# --- R1: a second has_kind tuple on one lens is refused -----------------------------------------
 
 tuples_out R1 "$botec" "$work/botec-before.json"
 pointer R1 "assert a second kind of the BOTEC" "lens/$botec_id" \
@@ -340,9 +292,7 @@ cmp -s "$work/botec-before.json" "$work/botec-after.json" ||
   fail R1 "the BOTEC's tuples are as they were" "before: $(<"$work/botec-before.json"); after: $(<"$work/botec-after.json")"
 pass R1 "the BOTEC's tuples are as they were"
 
-# --- R2: a has_kind tuple at a word no lens_kind node holds is refused --------------------------
 
-# The absence beside its control: the same read finds the ten kinds and no node of this word.
 cp "$work/catalogue.json" "$work/body"
 expect R2 "the catalogue that holds the ten kinds holds no lens_kind $unheld_kind" \
   '{"seeded":10,"unheld":0}' --argjson ten "$seeded_kinds" --arg w "$unheld_kind" \
@@ -383,7 +333,6 @@ cmp -s "$work/botec-before.json" "$work/botec-after.json" ||
   fail R2 "the BOTEC's tuples are as they were" "before: $(<"$work/botec-before.json"); after: $(<"$work/botec-after.json")"
 pass R2 "the BOTEC's tuples are as they were"
 
-# --- R3: a lens with no kind is refused ---------------------------------------------------------
 
 lenses_on R3 "read the lenses on the spec before the write" "$spec"
 jq -c '[.lenses[].address]' "$work/body" >"$work/spec-before.json"
@@ -422,7 +371,6 @@ cmp -s "$work/comment-lens-before.json" "$work/comment-lens-after.json" ||
     "before: $(<"$work/comment-lens-before.json"); after: $(<"$work/comment-lens-after.json")"
 pass R3 "the inversion's tuples are as they were"
 
-# --- A: the lenses' author ----------------------------------------------------------------------
 
 lenses_on A "read the lenses on the spec" "$spec"
 expect A "every lens on the spec is $login's, whom DEV_SIGNIN_LOGIN signs in" \
@@ -431,5 +379,119 @@ expect A "every lens on the spec is $login's, whom DEV_SIGNIN_LOGIN signs in" \
 lenses_on A "read the lenses on the comment" "$comment"
 expect A "the lens on the comment is $login's" \
   "$(jq -cnS --arg l "$login" '[{id: $l, kind: "person"}]')" '[.lenses[].author] | unique'
+
+
+status="$(curl -sS -o "$work/body" -w '%{http_code}' "$base/api/v2/lens-kinds")" ||
+  fail V2 "GET /api/v2/lens-kinds" "curl failed"
+want_status 200 V2 "GET /api/v2/lens-kinds"
+expect V2 "GET /api/v2/lens-kinds matches /api/v1/schema/blocks lens_kinds" \
+  "$(jq -cS '.lens_kinds' "$work/catalogue.json")" '.items'
+
+send POST /api/v1/issues "$(jq -cn --arg p "$project" --arg parent "$key" --arg s "$session" \
+  '{project: $p, title: "Lens v2 child", parent: $parent, force: true, actor: {kind: "session", id: $s}}')"
+want_status 201 V2 "create a child issue for v2 lens checks"
+child_key="$(jq -er '.key' "$work/body")" || fail V2 "create a child issue for v2 lens checks" "no key: $(body)"
+readonly child_ref="dispatch://$child_key"
+
+send POST "/api/v1/issues/$key/artifacts" "$(jq -cn --arg s "$session" \
+  '{name: "verification.md", actor: {kind: "session", id: $s},
+    content: "How this issue is proved.\n\n:::check{#k-v2 surface=\"api\" run=\"true\"}\nCheck for lens v2.\n:::\n"}')"
+want_status 201 V2 "upload verification document for result kind"
+
+person_send POST "/api/v1/issues/$key/results" \
+  '{"check": "k-v2", "verdict": "pass", "commit": "1111111111111111111111111111111111111111", "negative_control": "Broke the route and saw the failure."}'
+want_status 201 V2 "record a check result on $key"
+result_id="$(jq -er '.result.id' "$work/body")" || fail V2 "record a check result on $key" "no result id: $(body)"
+readonly result_ref="dispatch://result/$result_id"
+pass V2 "recorded $result_ref on $key"
+
+person_send GET "/api/v1/issues/$key/events"
+want_status 200 V2 "read issue events before v2 lens writes"
+jq -cS '.' "$work/body" >"$work/events-before.json"
+
+invoke_v2 "$key" "POST /api/v2/issues/$key/lenses on spec" \
+  "$(jq -cn --arg on "$spec" '{on: $on, kind: "botec", verdict: "v2 spec verdict"}')" "v2 lens on spec"
+v2_spec_lens="$lens"
+
+invoke_v2 "$child_key" "POST /api/v2/issues/$child_key/lenses on child issue" \
+  "$(jq -cn --arg on "$child_ref" '{on: $on, kind: "botec"}')" "v2 lens on child issue"
+v2_child_lens="$lens"
+
+invoke_v2 "$key" "POST /api/v2/issues/$key/lenses on result" \
+  "$(jq -cn --arg on "$result_ref" '{on: $on, kind: "botec"}')" "v2 lens on result"
+v2_result_lens="$lens"
+pass V2 "invoked v2 lenses on spec ($v2_spec_lens), child ($v2_child_lens) and result ($v2_result_lens)"
+
+person_send POST "/api/v2/issues/$child_key/lenses" "$(jq -cn --arg on "$result_ref" '{on: $on, kind: "botec"}')"
+want_status 404 V2 "POST /api/v2/issues/$child_key/lenses on another issue's result is refused"
+person_send POST "/api/v1/issues/$key/nodes/$(q "$result_ref")/state" '{"state": "gone"}'
+want_status 409 V2 "state route refuses moving a result to gone"
+expect V2 "result state refusal code is NODE_STATE_NOT_WRITABLE" '"NODE_STATE_NOT_WRITABLE"' '.code'
+
+person_send GET "/api/v1/issues/$key/events"
+want_status 200 V2 "read issue events after v2 lens writes"
+jq -cS '.' "$work/body" >"$work/events-after.json"
+cmp -s "$work/events-before.json" "$work/events-after.json" ||
+  fail V2 "no lens event was appended to $key" "events changed after v2 lens writes"
+pass V2 "v2 lens writes appended no event to $key"
+
+for target in "$spec" "$comment" "$child_ref" "$result_ref"; do
+  lenses_on V2 "v1 GET /api/v1/lenses on $target" "$target"
+  jq -cS '.' "$work/body" >"$work/v1-lenses.json"
+  person_send GET "/api/v2/lenses?on=$(q "$target")"
+  want_status 200 V2 "v2 GET /api/v2/lenses on $target"
+  jq -cS '.' "$work/body" >"$work/v2-lenses.json"
+  cmp -s "$work/v1-lenses.json" "$work/v2-lenses.json" ||
+    fail V2 "GET /api/v2/lenses matches /api/v1/lenses on $target" \
+      "v1: $(<"$work/v1-lenses.json"); v2: $(<"$work/v2-lenses.json")"
+  pass V2 "GET /api/v2/lenses matches /api/v1/lenses on $target"
+done
+
+person_send GET "/api/v1/lenses?on=$(q "person/$login")"
+want_status 404 V2 "v1 GET /api/v1/lenses refuses person kind"
+jq -cS '.' "$work/body" >"$work/v1-refused.json"
+person_send GET "/api/v2/lenses?on=$(q "person/$login")"
+want_status 404 V2 "v2 GET /api/v2/lenses refuses person kind"
+jq -cS '.' "$work/body" >"$work/v2-refused.json"
+cmp -s "$work/v1-refused.json" "$work/v2-refused.json" ||
+  fail V2 "GET /api/v2/lenses refusal matches v1 on person kind" \
+    "v1: $(<"$work/v1-refused.json"); v2: $(<"$work/v2-refused.json")"
+pass V2 "GET /api/v2/lenses refusal matches v1 on person kind"
+
+send POST /api/v1/issues "$(jq -cn --arg p "$project" --arg s "$session" \
+  '{project: $p, title: "Lens v2 sixty-lens chain", force: true, actor: {kind: "session", id: $s},
+    spec: "Spec holding a sixty-lens triggered chain."}')"
+want_status 201 V2 "create chain issue"
+chain_key="$(jq -er '.key' "$work/body")" || fail V2 "create chain issue" "no key: $(body)"
+readonly chain_spec="dispatch://$chain_key/spec"
+
+prev_lens=""
+chain_addrs=()
+for ((i = 1; i <= 60; i++)); do
+  payload="$(jq -cn --arg on "$chain_spec" --arg prev "$prev_lens" \
+    '{on: $on, kind: "botec"} + (if $prev == "" then {} else {triggered_by: $prev} end)')"
+  invoke_v2 "$chain_key" "invoke chain lens $i of 60" "$payload" "invoke chain lens $i"
+  prev_lens="$lens"
+  chain_addrs+=("$prev_lens")
+done
+want_sixty="$(printf '%s\n' "${chain_addrs[@]}" | jq -Rsc 'split("\n")[:-1]')"
+want_fifty_first="${chain_addrs[50]}"
+
+lenses_on V2 "v1 GET /api/v1/lenses on 60-lens chain" "$chain_spec"
+expect V2 "v1 node read keeps 50 lenses and stopped_at on 60-lens chain" \
+  "$(jq -cnS --arg stop "$want_fifty_first" '{count: 50, stopped_at: $stop}')" \
+  '{count: (.chains[0].lenses | length), stopped_at: .chains[0].stopped_at}'
+
+person_send GET "/api/v2/lenses?on=$(q "$chain_spec")"
+want_status 200 V2 "v2 GET /api/v2/lenses?on= on 60-lens chain"
+expect V2 "v2 node read without chain keeps 50 lenses and stopped_at" \
+  "$(jq -cnS --arg stop "$want_fifty_first" '{count: 50, stopped_at: $stop}')" \
+  '{count: (.chains[0].lenses | length), stopped_at: .chains[0].stopped_at}'
+
+person_send GET "/api/v2/lenses?chain=$(q "${chain_addrs[0]}")"
+want_status 200 V2 "v2 GET /api/v2/lenses?chain= reads all 60 lenses"
+expect V2 "v2 chain read answers all 60 lenses in invocation order with stopped_at null" \
+  "$(jq -cnS --argjson addrs "$want_sixty" '{addrs: $addrs, chains: 1, stopped_at: null}')" \
+  '{addrs: [.chains[0].lenses[].address], chains: (.chains | length), stopped_at: .chains[0].stopped_at}'
 
 pass "$driver" complete

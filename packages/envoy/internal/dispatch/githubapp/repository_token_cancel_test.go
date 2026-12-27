@@ -2,6 +2,7 @@ package githubapp
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -9,6 +10,7 @@ import (
 	"testing/synctest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // heldLookupTransport answers the client's GitHub calls in memory from a limitGitHub, holding
@@ -40,15 +42,15 @@ func (h *heldLookupTransport) RoundTrip(r *http.Request) (*http.Response, error)
 // GitHub is still answering the installation lookup. The second caller, still waiting, gets its
 // token: one caller's cancellation is never another caller's failure.
 func TestOneCallersCancellationDoesNotFailAnotherCallersRepositoryToken(t *testing.T) {
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	synctest.Test(t, func(t *testing.T) {
 		fake := &limitGitHub{installationID: 7}
-		client, err := New(&auth.AppConfig{ClientID: "Iv1.cancel", PEM: pemText}, "https://github.test")
+		transport := &heldLookupTransport{fake: fake, held: make(chan struct{}, 4), release: make(chan struct{})}
+		client, err := New(&auth.AppConfig{ClientID: "Iv1.cancel", PEM: pemText}, "https://github.test",
+			WithHTTPClient(&http.Client{Transport: transport}))
 		if err != nil || client == nil {
 			t.Fatalf("new client: %v", err)
 		}
-		transport := &heldLookupTransport{fake: fake, held: make(chan struct{}, 4), release: make(chan struct{})}
-		client.http = &http.Client{Transport: transport}
 
 		firstCtx, cancelFirst := context.WithCancel(context.Background())
 		defer cancelFirst()
@@ -71,6 +73,50 @@ func TestOneCallersCancellationDoesNotFailAnotherCallersRepositoryToken(t *testi
 			t.Fatalf("the second caller's RepositoryToken(acme/web) = (%q, %v), want its token: the first caller's "+
 				"context was cancelled mid-lookup and failed the second caller's live request too, because the "+
 				"shared installation lookup runs on the first caller's context", secondToken, secondErr)
+		}
+	})
+}
+
+func TestAnExhaustedRESTPermitDoesNotFailAnOrdinaryRepositoryToken(t *testing.T) {
+	_, pemText := githubtest.Key(t)
+	synctest.Test(t, func(t *testing.T) {
+		fake := &limitGitHub{installationID: 7}
+		releaseTransport := make(chan struct{})
+		close(releaseTransport)
+		transport := &heldLookupTransport{fake: fake, held: make(chan struct{}, 4), release: releaseTransport}
+		client, err := New(&auth.AppConfig{ClientID: "Iv1.permit", PEM: pemText}, "https://github.test",
+			WithHTTPClient(&http.Client{Transport: transport}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		spent := errors.New("test REST request allowance spent")
+		entered, releasePermit := make(chan struct{}), make(chan struct{})
+		permitted := WithRESTRequestPermit(t.Context(), func(context.Context) error {
+			close(entered)
+			<-releasePermit
+			return spent
+		})
+		refused := make(chan error, 1)
+		go func() {
+			_, err := client.RepositoryToken(permitted, "acme", "web")
+			refused <- err
+		}()
+		<-entered
+		var token string
+		var ordinaryErr error
+		done := make(chan struct{})
+		go func() {
+			token, ordinaryErr = client.RepositoryToken(t.Context(), "acme", "web")
+			close(done)
+		}()
+		synctest.Wait()
+		close(releasePermit)
+		<-done
+		if !errors.Is(<-refused, spent) {
+			t.Fatal("the caller with no permit was not refused")
+		}
+		if ordinaryErr != nil || token == "" {
+			t.Fatalf("the ordinary caller's token lookup failed: %v", ordinaryErr)
 		}
 	})
 }

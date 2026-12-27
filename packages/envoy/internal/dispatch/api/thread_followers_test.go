@@ -4,13 +4,14 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
 )
 
-// followThread follows (PUT) or leaves (DELETE) the thread of commentID as session itself.
 func (f *answersFixture) followThread(t *testing.T, method, commentID, session string) {
 	t.Helper()
 	response := sessionRequest(t, f.handler, method, "/api/v1/comments/"+commentID+"/followers/"+session, map[string]any{
@@ -21,18 +22,11 @@ func (f *answersFixture) followThread(t *testing.T, method, commentID, session s
 	}
 }
 
-// reaches says whether the comment.created event of commentID was published to session's own
-// topic.
 func (f *answersFixture) reaches(t *testing.T, commentID, session string) bool {
 	t.Helper()
 	return slices.Contains(f.destinations(t, "comment.created", commentID), contracts.LegacyAgentSubject(session))
 }
 
-// The reported case: a session that wrote in a person's comment thread kept receiving every later
-// reply in it, and nothing let it stop. Once it leaves the thread, a person's later reply reaches
-// the other session that wrote there and not the one that left, and the one that left lists
-// nothing of it among what people wrote to it. The control is the other session, which wrote in
-// the same thread and did not leave.
 func TestASessionThatLeftACommentThreadIsNotSentItsLaterReplies(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -56,7 +50,6 @@ func TestASessionThatLeftACommentThreadIsNotSentItsLaterReplies(t *testing.T) {
 	}
 }
 
-// Leaving names the thread by any comment of it: a reply's id leaves the thread its root starts.
 func TestLeavingAThreadByAReplysIDLeavesTheWholeThread(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -71,15 +64,13 @@ func TestLeavingAThreadByAReplysIDLeavesTheWholeThread(t *testing.T) {
 	}
 }
 
-// A comment as deep in a legacy nested thread as the outbox counts in it names that thread: the
-// walk up to the root is bound edge for edge like the outbox's (maxThreadFollowDepth).
 func TestLeavingAThreadByItsDeepestCommentTheOutboxCountsRecordsTheLeaveOnItsRoot(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
 	root := f.comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
 	ctx := context.Background()
 	deepest := root
-	for range maxThreadFollowDepth {
+	for range threadreach.MaxDepth {
 		if err := f.database.Pool.QueryRow(ctx, `
 			insert into comments (issue_key, author, body, reply_to)
 			values ($1, '{"kind":"user","id":"alice"}', 'A legacy nested reply.', $2)
@@ -100,8 +91,6 @@ func TestLeavingAThreadByItsDeepestCommentTheOutboxCountsRecordsTheLeaveOnItsRoo
 	}
 }
 
-// A reply that mentions a session that left the thread still reaches it: the mention is a
-// delivery of its own, which leaving a thread does not stop.
 func TestAReplyThatMentionsASessionThatLeftTheThreadStillReachesIt(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -122,8 +111,6 @@ func TestAReplyThatMentionsASessionThatLeftTheThreadStillReachesIt(t *testing.T)
 	}
 }
 
-// A session that left a thread rejoins it by following it again, or by writing in it again, as a
-// reply to an ask follows the ask.
 func TestASessionRejoinsAThreadItLeftByFollowingOrByWritingInIt(t *testing.T) {
 	t.Parallel()
 	t.Run("follow", func(t *testing.T) {
@@ -168,8 +155,6 @@ func TestASessionRejoinsAThreadItLeftByFollowingOrByWritingInIt(t *testing.T) {
 	})
 }
 
-// Each change of a session's place in a thread appends one event naming the thread's root, the
-// session and who made the change; a repeat of the same choice appends nothing.
 func TestThreadFollowChangesAppendOneEventEach(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -208,9 +193,7 @@ func TestThreadFollowChangesAppendOneEventEach(t *testing.T) {
 	}
 }
 
-// A session credential leaves or joins a thread for itself alone; a person may move any session,
-// and the write is the person's. An ask's thread is the ask's to follow, so its comments refuse the
-// route, naming the ask.
+// If this test fails because it is brittle, delete it.
 func TestTheThreadFollowRouteActsOnTheCallersOwnSessionAndRefusesAnAsksThread(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -253,4 +236,229 @@ func TestTheThreadFollowRouteActsOnTheCallersOwnSessionAndRefusesAnAsksThread(t 
 	if missing.Code != http.StatusNotFound {
 		t.Fatalf("unfollow of a comment that does not exist: status=%d body=%s, want 404", missing.Code, missing.Body.String())
 	}
+}
+
+func TestFollowerWritesRequireALiteralSubjectToken(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	ask := f.ask(t, answersSession, "Which database backs the queue?")
+	comment := f.comment(t, map[string]any{"body": "Which pool size?"}, "alice")
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"/api/v1/asks/" + ask + "/followers/", http.StatusNoContent},
+		{"/api/v2/asks/" + ask + "/followers/", http.StatusOK},
+		{"/api/v1/comments/" + comment + "/followers/", http.StatusNoContent},
+	} {
+		ok := keyedRequest(t, f.handler, http.MethodPut, tc.path+"run-holds%2Fexample", nil, "alice", "valid-follow")
+		if ok.Code != tc.want {
+			t.Errorf("PUT %srun-holds%%2Fexample: %d %s, want %d", tc.path, ok.Code, ok.Body.String(), tc.want)
+		}
+		refused := keyedRequest(t, f.handler, http.MethodPut, tc.path+"TT.victim", nil, "alice", "invalid-follow")
+		if refused.Code != http.StatusBadRequest || responseCode(t, refused) != "FOLLOWER_INPUT" {
+			t.Errorf("PUT %sTT.victim: %d %s, want 400 FOLLOWER_INPUT", tc.path, refused.Code, refused.Body.String())
+		}
+	}
+	if _, err := f.database.Pool.Exec(t.Context(),
+		`insert into ask_followers (ask_id, session_id) values ($1, 'TT.victim')`, ask); err != nil {
+		t.Fatal(err)
+	}
+	removed := keyedRequest(t, f.handler, http.MethodDelete, "/api/v2/asks/"+ask+"/followers/TT.victim", nil, "alice", "remove-legacy-follow")
+	if removed.Code != http.StatusNoContent {
+		t.Errorf("DELETE of the stored follower: %d %s, want 204", removed.Code, removed.Body.String())
+	}
+	if n := countRows(t, f.database, `select count(*) from ask_followers where ask_id = $1 and session_id = 'TT.victim'`, ask); n != 0 {
+		t.Errorf("DELETE left %d invalid followers, want none", n)
+	}
+	f.answer(t, ask, nil, "PostgreSQL.", nil)
+	f.publishOutbox(t)
+	if got := f.destinations(t, "ask.answered", ask); !slices.Contains(got, "notifications.agent.run-holds/example") {
+		t.Errorf("answer destinations %v lack the slash-ID follower's subject", got)
+	}
+}
+
+func (f *answersFixture) threadFollowersOf(t *testing.T, version, commentID string) []commentThreadFollower {
+	t.Helper()
+	response := dispatchRequestBearer(t, f.handler, version+"/comments/"+commentID+"/followers")
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"followers":[`) {
+		t.Fatalf("GET %s/comments/%s/followers under the shared token: status=%d body=%s, want 200 and a list of followers",
+			version, commentID, response.Code, response.Body.String())
+	}
+	return decodeBody[commentThreadFollowers](t, response).Followers
+}
+
+func TestTheThreadFollowersReadListsEachSessionTheThreadReachesToTheSharedToken(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	const editor = "session-editor"
+	f.credit(t, claimActorBody(editor, "The editor"))
+	root := f.comment(t, map[string]any{
+		"body": "Is this the spec we ship?", "anchor": map[string]any{"artifact": "spec", "quote": "The issue's spec."},
+	}, "alice")
+	replied := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments", map[string]any{
+		"body": "It is.", "reply_to": root, "actor": claimActorBody(answersSession, "The writer"),
+	})
+	if replied.Code != http.StatusCreated {
+		t.Fatalf("%s replies in the thread: status=%d body=%s", answersSession, replied.Code, replied.Body.String())
+	}
+	reply := decodeBody[struct {
+		ID string `json:"id"`
+	}](t, replied).ID
+	followed := sessionRequest(t, f.handler, http.MethodPut, "/api/v1/comments/"+root+"/followers/"+answersOther, map[string]any{
+		"actor": claimActorBody(answersOther, "The follower"),
+	})
+	if followed.Code != http.StatusNoContent {
+		t.Fatalf("%s follows the thread: status=%d body=%s", answersOther, followed.Code, followed.Body.String())
+	}
+
+	want := []commentThreadFollower{
+		{SessionID: answersSession, Title: "The writer", How: threadreach.HowWriter},
+		{SessionID: editor, Title: "The editor", How: threadreach.HowDocument},
+		{SessionID: answersOther, Title: "The follower", How: threadreach.HowExplicit},
+	}
+	versions := []string{"/api/v1", "/api/v2"}
+	for _, version := range versions {
+		for _, comment := range []string{root, reply} {
+			if got := f.threadFollowersOf(t, version, comment); !slices.Equal(got, want) {
+				t.Fatalf("%s/comments/%s/followers lists %+v, want %+v", version, comment, got, want)
+			}
+		}
+	}
+	for index, leaving := range want {
+		f.followThread(t, http.MethodDelete, root, leaving.SessionID)
+		for _, version := range versions {
+			if got, rest := f.threadFollowersOf(t, version, reply), want[index+1:]; !slices.Equal(got, rest) {
+				t.Fatalf("after %s left, %s/comments/%s/followers lists %+v, want %+v", leaving.SessionID, version, reply, got, rest)
+			}
+		}
+	}
+}
+
+func TestTheThreadFollowersReadRefusesAnAsksThreadAMissingCommentAndAProjectTheCallerCannotRead(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	root := f.comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
+	f.comment(t, map[string]any{"body": "Friday.", "reply_to": root}, answersSession)
+	askID := f.ask(t, answersSession, "Which database backs the queue?")
+	askReply := f.comment(t, map[string]any{"body": "Which pool size?", "ask_id": askID}, "alice")
+	const missing = "00000000-0000-4000-8000-000000000001"
+	versions := []string{"/api/v1", "/api/v2"}
+	for _, version := range versions {
+		inAsk := dispatchRequestBearer(t, f.handler, version+"/comments/"+askReply+"/followers")
+		if inAsk.Code != http.StatusConflict || responseCode(t, inAsk) != "ASK_THREAD" ||
+			!strings.Contains(inAsk.Body.String(), "/api/v1/asks/"+askID+"/followers") {
+			t.Fatalf("%s: the followers of an ask thread's comment: status=%d body=%s, want 409 ASK_THREAD naming the ask's followers route",
+				version, inAsk.Code, inAsk.Body.String())
+		}
+		absent := dispatchRequestBearer(t, f.handler, version+"/comments/"+missing+"/followers")
+		if absent.Code != http.StatusNotFound || responseCode(t, absent) != "COMMENT_NOT_FOUND" {
+			t.Fatalf("%s: the followers of a comment that does not exist: status=%d body=%s, want 404 COMMENT_NOT_FOUND",
+				version, absent.Code, absent.Body.String())
+		}
+	}
+
+	if _, err := f.database.Pool.Exec(context.Background(), `
+		update projects set owner = 'alice', visibility = 'private' where key = (select project_key from issues where key = $1)
+	`, f.issue); err != nil {
+		t.Fatalf("make the issue's project private: %v", err)
+	}
+	for _, version := range versions {
+		absent := dispatchRequestBearer(t, f.handler, version+"/comments/"+missing+"/followers")
+		for _, comment := range []string{root, askReply} {
+			hidden := dispatchRequestBearer(t, f.handler, version+"/comments/"+comment+"/followers")
+			if want := strings.ReplaceAll(absent.Body.String(), missing, comment); hidden.Code != http.StatusNotFound ||
+				hidden.Code != absent.Code || hidden.Body.String() != want {
+				t.Fatalf("%s: the followers of comment %s, of a project the shared token cannot read: status=%d body=%s, want what a comment that does not exist answers: status=%d body=%s",
+					version, comment, hidden.Code, hidden.Body.String(), absent.Code, want)
+			}
+		}
+		owner := dispatchRequest(t, f.handler, http.MethodGet, version+"/comments/"+root+"/followers", nil, "alice")
+		if owner.Code != http.StatusOK || !strings.Contains(owner.Body.String(), `"session_id":"`+answersSession+`"`) {
+			t.Fatalf("%s: the project's owner reads the followers: status=%d body=%s, want 200 listing %s",
+				version, owner.Code, owner.Body.String(), answersSession)
+		}
+	}
+}
+
+const specSession = "session-spec"
+
+func (f *answersFixture) requireThreadFollowers(t *testing.T, commentID, when string, want []commentThreadFollower) {
+	t.Helper()
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		if got := f.threadFollowersOf(t, version, commentID); !slices.Equal(got, want) {
+			t.Fatalf("%s, %s/comments/%s/followers lists %+v, want %+v", when, version, commentID, got, want)
+		}
+	}
+}
+
+func TestTheThreadFollowersReadListsASessionOnlyTheIssuesSpecCreditsUntilItLeaves(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	f.credit(t, claimActorBody(specSession, "The spec writer"))
+	root := f.comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
+	reply := f.comment(t, map[string]any{"body": "Friday?", "reply_to": root}, "bob")
+
+	listed := []commentThreadFollower{{SessionID: specSession, Title: "The spec writer", How: threadreach.HowSpec}}
+	for _, comment := range []string{root, reply} {
+		f.requireThreadFollowers(t, comment, "on an issue nobody routes or claims", listed)
+	}
+	f.followThread(t, http.MethodDelete, root, specSession)
+	f.requireThreadFollowers(t, reply, "after "+specSession+" left the thread", []commentThreadFollower{})
+}
+
+func TestTheThreadFollowersReadListsNoSpecSessionOnceASessionClaimsTheIssue(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	f.credit(t, claimActorBody(specSession, "The spec writer"))
+	root := f.comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
+	f.requireThreadFollowers(t, root, "before the claim", []commentThreadFollower{
+		{SessionID: specSession, Title: "The spec writer", How: threadreach.HowSpec},
+	})
+
+	claimed := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issue+"/claim", map[string]any{
+		"actor": claimActorBody(answersOther, "The claimant"),
+	})
+	if claimed.Code != http.StatusOK {
+		t.Fatalf("claim %s as %s: status=%d body=%s", f.issue, answersOther, claimed.Code, claimed.Body.String())
+	}
+	var routed bool
+	if err := f.database.Pool.QueryRow(context.Background(), `
+		select coalesce(route, '') <> '' from issues where key = $1
+	`, f.issue).Scan(&routed); err != nil || routed {
+		t.Fatalf("after the claim, %s has a route (%v, %v): want none, so the claim alone decides", f.issue, routed, err)
+	}
+	f.requireThreadFollowers(t, root, "once "+answersOther+" claims the issue", []commentThreadFollower{})
+}
+
+func TestTheThreadFollowersReadListsNoSpecSessionOnARoutedIssue(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	f.credit(t, claimActorBody(specSession, "The spec writer"))
+	root := f.comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
+	f.requireThreadFollowers(t, root, "before the route", []commentThreadFollower{
+		{SessionID: specSession, Title: "The spec writer", How: threadreach.HowSpec},
+	})
+
+	f.route(t, "role:reviewer")
+	f.requireThreadFollowers(t, root, "once the issue is routed to role:reviewer", []commentThreadFollower{})
+}
+
+func TestTheThreadFollowersReadListsAWriterTheSpecAlsoCreditsOnceAsAWriter(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	f.credit(t, claimActorBody(answersSession, "The writer"))
+	f.credit(t, claimActorBody(specSession, "The spec writer"))
+	root := f.comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
+	replied := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments", map[string]any{
+		"body": "Friday.", "reply_to": root, "actor": claimActorBody(answersSession, "The writer"),
+	})
+	if replied.Code != http.StatusCreated {
+		t.Fatalf("%s replies in the thread: status=%d body=%s", answersSession, replied.Code, replied.Body.String())
+	}
+
+	f.requireThreadFollowers(t, root, "with a writer the spec credits too", []commentThreadFollower{
+		{SessionID: answersSession, Title: "The writer", How: threadreach.HowWriter},
+		{SessionID: specSession, Title: "The spec writer", How: threadreach.HowSpec},
+	})
 }

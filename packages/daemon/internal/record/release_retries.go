@@ -4,9 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
+
+type ReleaseRetry struct {
+	Issue     string
+	Sequence  int64
+	Attempts  int
+	NextAt    time.Time
+	Exhausted bool
+}
 
 func (s *Postgres) ReleaseRetry(ctx context.Context, tx pgx.Tx, issue string) (*ReleaseRetry, error) {
 	var retry ReleaseRetry

@@ -1,15 +1,3 @@
-// Command fakegcs serves package fakegcs's double of Cloud Storage, IAM signBlob and the GCE
-// metadata server on one address, for a process that is no Go test: the burst Job runs it in a
-// container of its own beside the cache and the fetches, points the cache at it with
-// STORAGE_EMULATOR_HOST and GCE_METADATA_HOST, and compiles it, with the package, from the tested
-// head with the worker image's Go, as package fakegcs's documentation says.
-//
-// It listens on -listen (a loopback address and a port the kernel chooses, by default), keeps its
-// objects under -root, which must exist or be creatable and which it never removes, answers as the
-// service account -email, and prints the host:port it listens on as the first line of its standard
-// output, so a script that started it on port 0 reads where to point its clients. It serves until
-// SIGINT or SIGTERM, then stops and exits 0; a failure to start or to serve exits 1, with why on
-// standard error.
 package main
 
 import (
@@ -25,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/repocache/fakegcs"
 )
 
-// main reads the flags, starts the double and serves it until a signal or a failure.
 func main() {
 	listen := flag.String("listen", "127.0.0.1:0", "the address to listen on, host:port; port 0 lets the kernel choose one")
 	root := flag.String("root", "", "the scratch directory to keep objects in (required)")
@@ -37,8 +24,6 @@ func main() {
 	}
 }
 
-// run serves the double on listen, over root, as email, until SIGINT or SIGTERM ends it (nil) or
-// serving fails (its error).
 func run(listen, root, email string) error {
 	if root == "" {
 		return errors.New("-root names no scratch directory to keep objects in")

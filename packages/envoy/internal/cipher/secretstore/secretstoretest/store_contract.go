@@ -1,8 +1,3 @@
-// Package secretstoretest holds what every secret store's tests share: StoreContract, the meaning
-// of each read the broker and the agent-secrets CLI make of a store, and WriterContract, the
-// meaning of each write the CLI makes, which each store runs against its fake and, where it has a
-// live tag, against its live service; and the wrappers a test of the policy or the request
-// machine puts around a store to count, hold or fail its calls.
 package secretstoretest
 
 import (
@@ -18,60 +13,49 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Fixture is one secret a rig holds, as a writer other than the broker made it.
 type Fixture struct {
-	// Slug is the secret's name under the prefix.
-	Slug string
-	Tags map[string]string
-	// Value is its current value, "" for a secret with no value.
-	Value string
-	// OffKey holds it off the agent-secrets key.
-	OffKey bool
-	// Deleted holds it scheduled for deletion.
-	Deleted bool
-	// Unfilled holds it as a create waiting for its value: it carries secretstore.CreateLabel and
-	// holds no version.
+	Slug     string
+	Tags     map[string]string
+	Value    string
+	OffKey   bool
+	Deleted  bool
 	Unfilled bool
-	// Outside holds it at a name that holds the prefix's last segment but does not start with
-	// the prefix (on AWS and memory "x"+prefix+slug; on GCP the secret id "x"+id prefix+slug).
-	Outside bool
+	Outside  bool
 }
 
-// StoreRig is one store with the writer a contract case fills it through.
 type StoreRig struct {
-	Store  secretstore.Store
-	Prefix string
-	// Put holds f, or replaces the secret of its slug, as another writer would make it.
-	Put func(t *testing.T, f Fixture)
-	// Remove removes the secret of slug outright.
-	Remove func(t *testing.T, slug string)
-	// OffKey is whether Put can hold a secret off the key; false: every listing must answer
-	// OnKey true.
-	OffKey bool
-	// Unfilled is whether Put can hold an Unfilled secret; false: no listing may be Unfilled.
+	Store    secretstore.Store
+	Prefix   string
+	Put      func(t *testing.T, f Fixture)
+	Remove   func(t *testing.T, slug string)
+	OffKey   bool
 	Unfilled bool
+	ReadLag  time.Duration
+	Pass     func(t *testing.T, d time.Duration)
 }
 
-// mintPrefix opens a type secret's source in the policy (policy.TypeSource); no store's source may
-// start with it, or the policy would read a stored secret as a minted one.
+func pass(t *testing.T, r StoreRig) {
+	t.Helper()
+	if r.ReadLag <= 0 {
+		return
+	}
+	if r.Pass == nil {
+		t.Fatalf("the rig has a ReadLag of %s and no Pass to wait it out", r.ReadLag)
+	}
+	r.Pass(t, r.ReadLag)
+}
+
 const mintPrefix = "mint:"
 
-// settleBound is how long a case waits for a store's eventually consistent metadata to show a
-// write: a fake shows it at once, and a live service within it.
 const settleBound = 2 * time.Minute
 
-// settlePoll is how often a case asks a store again while it waits, slow enough that a live
-// service's read quota does not notice.
 const settlePoll = time.Second
 
-// storeCase is one case of StoreContract.
 type storeCase struct {
 	name string
 	run  func(t *testing.T, r StoreRig)
 }
 
-// StoreContract runs every case of the store contract on store, a subtest per case named
-// <store>/<case>, each on a rig of its own from open.
 func StoreContract(t *testing.T, store string, open func(t *testing.T) StoreRig) {
 	t.Helper()
 	t.Run(store, func(t *testing.T) {
@@ -81,13 +65,10 @@ func StoreContract(t *testing.T, store string, open func(t *testing.T) StoreRig)
 	})
 }
 
-// fixture is a secret of slug with value, owned by a person at the agent tier.
 func fixture(slug, value string) Fixture {
 	return Fixture{Slug: slug, Tags: map[string]string{"owner": "ada@example.com", "tier": "agent"}, Value: value}
 }
 
-// settle waits until read holds, asking at settlePoll for up to settleBound, and answers what it
-// read last; it fails t with what it waited for and that reading when the bound passes.
 func settle[T any](t *testing.T, what string, read func() (T, bool)) T {
 	t.Helper()
 	var last T
@@ -102,8 +83,6 @@ func settle[T any](t *testing.T, what string, read func() (T, bool)) T {
 	return last
 }
 
-// listed waits until a List under r's prefix with opts answers every slug of slugs, and answers
-// that listing by ID.
 func listed(t *testing.T, r StoreRig, opts secretstore.ReadOptions, slugs ...string) map[string]secretstore.Listing {
 	t.Helper()
 	return settle(t, fmt.Sprintf("List(%+v) to answer %v", opts, slugs), func() (map[string]secretstore.Listing, bool) {
@@ -124,7 +103,6 @@ func listed(t *testing.T, r StoreRig, opts secretstore.ReadOptions, slugs ...str
 	})
 }
 
-// read is the value the store answers for source, failing t on an error.
 func read(t *testing.T, r StoreRig, source string) string {
 	t.Helper()
 	value, err := r.Store.Read(context.Background(), source, secretstore.ReadOptions{})
@@ -134,7 +112,6 @@ func read(t *testing.T, r StoreRig, source string) string {
 	return value
 }
 
-// onKey is ls.OnKey's answer, failing t on an error.
 func onKey(t *testing.T, ls secretstore.Listing) bool {
 	t.Helper()
 	on, err := ls.OnKey(context.Background())
@@ -239,6 +216,7 @@ var storeCases = []storeCase{
 		r.Put(t, fixture("removed-key", "v"))
 		source := listed(t, r, secretstore.ReadOptions{}, "removed-key")[r.Prefix+"removed-key"].Source
 		r.Remove(t, "removed-key")
+		pass(t, r)
 		settle(t, "Read("+source+") to answer ErrNotFound once it is removed", func() (error, bool) {
 			_, err := r.Store.Read(context.Background(), source, secretstore.ReadOptions{})
 			return err, errors.Is(err, secretstore.ErrNotFound)
@@ -250,6 +228,7 @@ var storeCases = []storeCase{
 		id := r.Prefix + "deel-api-key"
 		first := listed(t, r, secretstore.ReadOptions{}, "deel-api-key")[id]
 		r.Put(t, fixture("deel-api-key", "second-value"))
+		pass(t, r)
 		settle(t, "Read("+first.Source+") to answer the new value", func() (int, bool) {
 			value, err := r.Store.Read(ctx, first.Source, secretstore.ReadOptions{})
 			return len(value), err == nil && value == "second-value"
@@ -276,6 +255,16 @@ var storeCases = []storeCase{
 			if want := id != r.Prefix+"off-key"; onKey(t, ls) != want {
 				t.Errorf("%s: OnKey %t, want %t", id, !want, want)
 			}
+			described, err := r.Store.Describe(context.Background(), id, secretstore.ReadOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if described.KeyReference != ls.KeyReference {
+				t.Errorf("%s: Describe key reference %q, List %q", id, described.KeyReference, ls.KeyReference)
+			}
+		}
+		if r.OffKey && byID[r.Prefix+"on-key"].KeyReference == byID[r.Prefix+"off-key"].KeyReference {
+			t.Error("the on-key and off-key fixtures lost their distinct raw key references")
 		}
 	}},
 	{"Unfilled is a create that waits for its value", func(t *testing.T, r StoreRig) {

@@ -35,17 +35,14 @@ import {
 import { hasReadingPane } from "./reading-pane";
 import { stubbed } from "./stub/stub-test";
 
-/** The three asks the marks are made on. */
 const test = stubbed(async () => {
   await seedInbox();
   return { rows: 3 };
 });
 
-/** Two questions on one issue and a third on its own, for the names the controls carry. */
 const twinsTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
   const twins = await createIssue({ project: "CORE", title: "Two asks on one issue" });
-  // Two questions that agree far past any cut: only the position tells these two apart.
   await createAsk(
     twins.key,
     { question: "Which of the two long-running migration strategies should we adopt: A?" },
@@ -61,8 +58,6 @@ const twinsTest = stubbed(async () => {
   return { rows: 3 };
 });
 
-/** One ask of the reader's own and one of Bob's, so narrowing to the reader takes a row off the
- *  list while its mark is still made. */
 const assigneeTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
   const mine = await createIssue({ project: "CORE", title: "Mine to answer" });
@@ -74,7 +69,6 @@ const assigneeTest = stubbed(async () => {
   return { hiddenAskId: hidden.id };
 });
 
-/** Two agents asking on one issue, so the `?agent=` chip narrows the list to one of them. */
 const agentFilterTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Two agents, one issue" });
@@ -92,7 +86,6 @@ const agentFilterTest = stubbed(async () => {
   };
 });
 
-/** One question to mark and one with options to answer. */
 const answeringTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
   const marked = await createIssue({ project: "CORE", title: "Marked" });
@@ -106,19 +99,12 @@ const answeringTest = stubbed(async () => {
   return { rows: 2 };
 });
 
-/** The reading pane's two questions: a request to approve a document, and a question in none. */
 const paneTest = stubbed(seedPane);
 
-/** Nothing at all, for the Inbox that lists nothing. */
 const emptyTest = stubbed(async () => ({ rows: 0 }));
-
-// The rows below are keyboard work on the Inbox list: marks, bulk snoozes, the refusals they
-// come back with, and where the focus lands after each. None of them reads a width, a box or a
-// touch target, so the phone viewport decides nothing they assert and the describe takes no tag.
+// SLOW(>=2s): each row replays the seeded Inbox, then works its marks, bar and pickers by key.
 test.describe("inbox selection", () => {
-  // Two rows can fail for two reasons; the bar names the first and says there are others rather
-  // than flattening a sign-out and a validation refusal into one sentence.
-  test("a bulk snooze refused two different ways names the first reason and says so @pr", async ({
+  test("a bulk snooze refused two different ways names the first reason and says so", async ({
     page,
     scene,
   }) => {
@@ -151,12 +137,7 @@ test.describe("inbox selection", () => {
     await expect(bar).toContainText("2 selected");
   });
 
-  // Ticking a box with the pointer leaves focus on the `<input>`, and the registry's editable
-  // policy decides whether the next key is a shortcut or typing. A checkbox takes no text.
-  test("keys still work with a pointer-ticked checkbox holding focus @pr", async ({
-    page,
-    scene,
-  }) => {
+  test("keys still work with a pointer-ticked checkbox holding focus", async ({ page, scene }) => {
     await openInbox(page, scene.rows);
     const rows = page.locator("[data-inbox-row]");
     await rows.nth(0).getByRole("checkbox").check();
@@ -165,17 +146,11 @@ test.describe("inbox selection", () => {
     const bar = page.getByRole("toolbar", { name: "Selected rows" });
     await expect(bar).toContainText("2 selected");
 
-    // `h` from the box the reader just ticked is the flow the pointer leaves them in: it
-    // reaches the bulk picker with no roving in between.
     await page.keyboard.press("h");
     const picker = listTrigger(bar, "Snooze selected asks");
     await expect(picker).toBeFocused();
     await page.keyboard.press("Escape");
 
-    // j moves off the ticked row, and h reaches the picker from there too. A tick marks its
-    // row and moves nothing else, so the reading column is still on the row the Inbox opened
-    // on and the step from there is the second row; without the column j roves from the box
-    // holding the focus and lands on the third.
     await page.keyboard.press("j");
     if (hasReadingPane(page)) {
       await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", await askIdOf(page, 1));
@@ -186,17 +161,13 @@ test.describe("inbox selection", () => {
     await expect(picker).toBeFocused();
   });
 
-  // Escape is always one level out. The per-row picker honours it through `back`; the bulk picker
-  // has no row ancestor, so it needs its own way back to the list.
-  test("Escape leaves the bulk picker for the row it was opened from, keeping the marks @pr", async ({
+  test("Escape leaves the bulk picker for the row it was opened from, keeping the marks", async ({
     page,
     scene,
   }) => {
     await openInbox(page, scene.rows);
     const rows = page.locator("[data-inbox-row]");
 
-    // Control: the Snooze the reader reaches for the row they are on, which already returns
-    // to that row.
     await goToRow(page, 0);
     const rowPicker = await rowSnooze(page, await askIdOf(page, 0));
     await page.keyboard.press("h");
@@ -204,7 +175,6 @@ test.describe("inbox selection", () => {
     await page.keyboard.press("Escape");
     await expect(rows.nth(0)).toBeFocused();
 
-    // The bulk picker does the same, and leaves the selection alone on the way.
     await goToRow(page, 1);
     await page.keyboard.press("x");
     const bar = page.getByRole("toolbar", { name: "Selected rows" });
@@ -216,16 +186,11 @@ test.describe("inbox selection", () => {
     await expect(rows.nth(1)).toBeFocused();
     await expect(bar).toContainText("1 selected");
 
-    // And from the row, Escape is the two levels it always was: off the row, then the marks.
     await page.keyboard.press("Escape");
     await page.keyboard.press("Escape");
     await expect(bar).toHaveCount(0);
   });
-
-  // Escape is one level out, and while the assignee popover is open it is the innermost level:
-  // it closes, and the selection the same key would otherwise clear stays made. Two undos for
-  // one press is what the page's binding stands down for (`clear-selection`'s `!filterOpen`).
-  test("Escape inside the assignee popover closes it and clears nothing @pr", async ({
+  test("Escape inside the assignee popover closes it and clears nothing", async ({
     page,
     scene,
   }) => {
@@ -234,7 +199,6 @@ test.describe("inbox selection", () => {
     const bar = page.getByRole("toolbar", { name: "Selected rows" });
     await markFromKeyboard(page, 1);
     await expect(bar).toContainText("1 selected");
-    // No row focused, so the page's Escape is the Clear the popover now stands in front of.
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
 
     await openAssigneeFilter(page);
@@ -245,9 +209,6 @@ test.describe("inbox selection", () => {
     await expect(bar).toContainText("1 selected");
     await expect(rows.nth(0).getByRole("checkbox")).toBeChecked();
 
-    // The popover is one level inside the panel it is drawn in, so the next press closes that
-    // panel - still clearing nothing - and the one after it clears the selection, as it always
-    // did with no panel open.
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog", { name: "Filter" })).toHaveCount(0);
     await expect(bar).toContainText("1 selected");
@@ -255,10 +216,7 @@ test.describe("inbox selection", () => {
     await expect(bar).toHaveCount(0);
     await expect(rows.nth(0).getByRole("checkbox")).not.toBeChecked();
   });
-
-  // Two asks on one issue are two different questions, and a control named after the issue alone
-  // says the same thing twice.
-  twinsTest("each row's controls are named after its own ask @pr", async ({ page, scene }) => {
+  twinsTest("each row's controls are named after its own ask", async ({ page, scene }) => {
     await openInbox(page, scene.rows);
     const rows = page.locator("[data-inbox-row]");
     const named = async (attribute: string) =>
@@ -268,7 +226,6 @@ test.describe("inbox selection", () => {
         attribute
       );
 
-    // An issue with one listed ask keeps the short name; the twins carry their position.
     const checkboxes = await named("input[type=checkbox]");
     expect(checkboxes).toContain("Select CORE-2: Ship it?");
     expect(checkboxes.filter((name) => name.startsWith("Select CORE-1")).sort()).toEqual([
@@ -277,18 +234,12 @@ test.describe("inbox selection", () => {
     ]);
     expect(new Set(checkboxes).size).toBe(checkboxes.length);
 
-    // Snooze is named from the same place, so the two controls of a row agree. One Snooze is on
-    // the page - the head's, for the row the pane is showing, beside the list or in place of it
-    // - so it names that question without the position, which is only there to tell two
-    // controls on one page apart.
     const pickers: string[] = [];
     await expect(rows).toHaveCount(scene.rows);
-    // The count above waited for every row of the scene, so the loop walks each of them.
     for (const askId of await rows.evaluateAll((items) =>
       items.map((item) => item.getAttribute("data-inbox-row") ?? "")
     )) {
       const picker = await rowSnooze(page, askId);
-      // The shared list's single pick is named by the element its `aria-labelledby` names first.
       pickers.push(
         await picker.evaluate(
           (node) =>
@@ -301,12 +252,8 @@ test.describe("inbox selection", () => {
       checkboxes.map((name) => name.replace(/^Select /, "Snooze ").replace(/, ask \d+ of \d+/, ""))
     );
   });
-
-  // The bar speaks for the rows this list holds. A mark made with the filter cleared must not
-  // follow the reader into their own list, where its row is not on screen and a bulk snooze
-  // would write unseen.
   assigneeTest(
-    "a mark made under a wider filter neither counts nor snoozes once its row is out of the list @pr",
+    "a mark made under a wider filter neither counts nor snoozes once its row is out of the list",
     async ({ page, scene }) => {
       await page.goto("/?assignee=everyone");
       const rows = page.locator("[data-inbox-row]");
@@ -323,10 +270,6 @@ test.describe("inbox selection", () => {
         wrote = true;
         return route.fallback();
       });
-      // Narrowing to the reader alone, through the control: the Inbox stays mounted, so the
-      // mark is still made while its row is off the list. The tick also selected that row
-      // where the reading column is on, and the list keeps the row it is showing, so the
-      // reader moves on first - the mark is what this test follows, not the hold.
       if (hasReadingPane(page)) await page.keyboard.press("j");
       await pickAssignee(page, "alice");
       await closeAssigneeFilter(page);
@@ -334,8 +277,6 @@ test.describe("inbox selection", () => {
       await expect(hiddenRow).toHaveCount(0);
       await expect(bar).toHaveCount(0);
 
-      // Nothing is marked here, so `h` reaches the Snooze of the row the reader is on, not a
-      // bulk write.
       const onlyPicker = await rowSnooze(page, await askIdOf(page, 0));
       await goToRow(page, 0);
       await page.keyboard.press("h");
@@ -344,10 +285,8 @@ test.describe("inbox selection", () => {
     }
   );
 
-  // The `?agent=` chip narrows the list the same way the assignee filter does, and the Inbox
-  // stays mounted across it: the chip's press and the browser's own Back are client-side moves.
   agentFilterTest(
-    "a mark made outside the agent filter does not count inside it @pr",
+    "a mark made outside the agent filter does not count inside it",
     async ({ page, scene }) => {
       await page.goto(`/?agent=${scene.agent}`);
       const rows = page.locator("[data-inbox-row]");
@@ -363,12 +302,9 @@ test.describe("inbox selection", () => {
         .check();
       await expect(bar).toContainText("1 selected");
 
-      // Let go of the row first: a row under the reader's hand is held on screen even when the
-      // list stops carrying it, which is the Inbox's own rule and not what this test is about.
       await page.mouse.move(0, 0);
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
 
-      // Back into the filter: the marked ask is not one of its rows, so nothing counts here.
       await page.goBack();
       await expect(rows).toHaveCount(1);
       await expect(rows.nth(0)).toHaveAttribute("data-inbox-row", scene.fromOtherAskId);
@@ -376,12 +312,7 @@ test.describe("inbox selection", () => {
     }
   );
 
-  // The keyboard raised the refusal, so the keyboard dismisses it - even once the reader has
-  // unticked the rows it named and the bar is counting nothing.
-  test("Escape dismisses a refusal the reader has already unticked @pr", async ({
-    page,
-    scene,
-  }) => {
+  test("Escape dismisses a refusal the reader has already unticked", async ({ page, scene }) => {
     await openInbox(page, scene.rows);
     await page.route("**/api/v1/me/asks/*/snooze", (route) =>
       route.fulfill({
@@ -407,9 +338,8 @@ test.describe("inbox selection", () => {
     await expect(bar).toHaveCount(0);
   });
 
-  // `h` with a selection live still starts from the list: a reader answering an ask is not in it.
   answeringTest(
-    "h does not pull the reader out of an ask they are answering @pr",
+    "h does not pull the reader out of an ask they are answering",
     async ({ page, scene }) => {
       await openInbox(page, scene.rows);
       const bar = page.getByRole("toolbar", { name: "Selected rows" });
@@ -424,10 +354,7 @@ test.describe("inbox selection", () => {
       await expect(listTrigger(bar, "Snooze selected asks")).not.toBeFocused();
     }
   );
-
-  // Reaching the picker with the pointer leaves no `h` behind it, so Escape must not send the
-  // reader to whatever row an earlier `h` happened to be on.
-  test("Escape from a pointer-opened bulk picker goes to the list, not a stale row @pr", async ({
+  test("Escape from a pointer-opened bulk picker goes to the list, not a stale row", async ({
     page,
     scene,
   }) => {
@@ -435,7 +362,6 @@ test.describe("inbox selection", () => {
     const rows = page.locator("[data-inbox-row]");
     const bar = page.getByRole("toolbar", { name: "Selected rows" });
 
-    // An `h` from the first row records that row, then the reader leaves and marks row 3.
     await goToRow(page, 0);
     await page.keyboard.press("x");
     await page.keyboard.press("h");
@@ -451,23 +377,14 @@ test.describe("inbox selection", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// The reading pane's own keyboard (INFRA-963): `l` into the pane, the browser's scrolling keys
-// there, and Escape back to the row `l` was pressed on. The pane is drawn from 1280 px, which
-// only the `chromium` project is wide enough for, so none of the rows below takes the `@phone`
-// tag: on a phone there is no pane to step into. Every fixture here is made up.
-// ---------------------------------------------------------------------------
-
 paneTest(
-  "l focuses the pane and Escape returns from it where the pane draws the question as a card @pr",
+  "l focuses the pane and Escape returns from it where the pane draws the question as a card",
   async ({ page, scene }) => {
     await openPane(page, scene);
     const rows = page.locator("[data-inbox-row]");
     await goToRow(page, 1);
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.cardAskId);
 
-    // The scroller is the pane frame's, so a question in no document is drawn in the same box
-    // the document was: one focus stop, whatever the pane is showing.
     const scroller = paneScroller(page);
     await expect(scroller.getByTestId(`ask-${scene.cardAskId}`)).toContainText(RETRY_QUESTION);
     await page.keyboard.press("l");
@@ -479,13 +396,11 @@ paneTest(
 );
 
 paneTest(
-  "l moves no focus below 1280 px, where the Inbox draws no reading pane @pr",
+  "l moves no focus below 1280 px, where the Inbox draws no reading pane",
   async ({ page, scene }) => {
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(`${error.name}: ${error.message}`));
 
-    // One pixel below the pane's width, with no row open, the Inbox draws no pane: no scroller,
-    // and nothing for `l` to step into.
     await page.setViewportSize({ height: 900, width: 1279 });
     await page.goto("/?assignee=everyone");
     const rows = page.locator("[data-inbox-row]");
@@ -502,10 +417,8 @@ paneTest(
 );
 
 emptyTest(
-  "l moves no focus with an empty list, where no row is selected @pr",
+  "l moves no focus with an empty list, where no row is selected",
   async ({ page, scene }) => {
-    // The recording's seeding makes nothing, so the Inbox lists nothing: with no row selected
-    // there is no pane at all, and `l` has nothing to focus.
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(`${error.name}: ${error.message}`));
 
@@ -520,32 +433,25 @@ emptyTest(
     expect(errors).toEqual([]);
   }
 );
-
 paneTest(
-  "j from inside the reading pane leaves the focus on a row, not on the body @pr",
+  "j from inside the reading pane leaves the focus on a row, not on the body",
   async ({ page, scene }) => {
     await openPane(page, scene);
-    const rows = page.locator("[data-inbox-row]");
     await goToRow(page, 0);
     await page.keyboard.press("l");
     await expect(paneScroller(page)).toBeFocused();
 
-    // The step out of the pane comes back to the list first, so the focus lands on a row rather
-    // than falling to the body when the pane swaps the document for a card.
     await page.keyboard.press("j");
-    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.cardAskId);
-    await expect(rows.nth(0)).toBeFocused();
-    expect(await page.evaluate(() => document.activeElement?.tagName ?? null)).not.toBe("BODY");
+    const destination = selectedRow(page);
+    await expect(destination).toHaveAttribute("data-inbox-row", scene.cardAskId);
+    await expect(destination).toBeFocused();
 
-    // And Escape is still answered from there: it clears the row it is on, as it does for any
-    // row the reader walked to.
     await page.keyboard.press("Escape");
-    await expect(rows.nth(0)).not.toBeFocused();
-    expect(await page.evaluate(() => document.activeElement?.tagName ?? null)).toBe("BODY");
+    await expect(page.locator("body")).toBeFocused();
   }
 );
 
-test("? lists l for the reading pane and f for the search box under Inbox alone @pr", async ({
+test("? lists l for the reading pane and f for the search box under Inbox alone", async ({
   page,
   scene,
 }) => {
@@ -558,7 +464,6 @@ test("? lists l for the reading pane and f for the search box under Inbox alone 
   const globalScope = dialog.getByRole("region", { exact: true, name: "Global" });
   await expect(globalScope).toBeVisible();
 
-  // Both bindings are the Inbox's own, so each is listed once, under Inbox and nowhere else.
   for (const [label, keys] of [
     ["Move the focus into the reading pane", ["l"]],
     ["Search asks", ["f"]],

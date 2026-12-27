@@ -10,49 +10,28 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// ErrIssuerUnavailable means the issuer could not be asked: its discovery document has not been
-// read yet, or a call to it failed in a way that says nothing about the token or the grant it
-// carried (no answer, a timeout, a 5xx, a 408, a 429, a refusal of the client itself, an answer
-// without a verifiable ID token). A caller answers it as a service that is down, and ends nothing
-// on it.
 var ErrIssuerUnavailable = errors.New("oidc: the issuer cannot be reached")
 
-// ErrGrantRefused means the issuer's token endpoint refused a refresh token (RFC 6749 section
-// 5.2, invalid_grant): it has expired, been revoked, or is not the client's. The sign-in it renews
-// is over.
 var ErrGrantRefused = errors.New("oidc: the issuer refused the refresh token")
 
 const (
-	// discoveryAttemptTimeout bounds one read of an issuer's discovery document.
 	discoveryAttemptTimeout = 10 * time.Second
-	// discoveryRetrySpacing is the least time between two failed discovery attempts: a request
-	// that finds the issuer undiscovered within it fails at once with the last attempt's error,
-	// so a burst of requests during an outage sends the issuer one read, not one each. A
-	// discovery keeps it unless WithDiscoveryRetrySpacing gave it another.
-	discoveryRetrySpacing = 5 * time.Second
-	// discoveryRetryFirst and discoveryRetryMax are the background loop's wait after its first
-	// failed attempt, which doubles after each one up to the most. A discovery keeps the first
-	// unless WithDiscoveryRetryFirst gave it another.
-	discoveryRetryFirst = time.Second
-	discoveryRetryMax   = 30 * time.Second
-	// discoveryLogInterval is the least time between two lines logging a failed discovery.
-	discoveryLogInterval = time.Minute
+	discoveryRetrySpacing   = 5 * time.Second
+	discoveryRetryFirst     = time.Second
+	discoveryRetryMax       = 30 * time.Second
+	discoveryLogInterval    = time.Minute
 )
 
-// discovery reads one issuer's discovery document when it is first needed rather than at
-// construction, so a process starts and serves whatever does not need the issuer while the issuer
-// is down. Once read, the result is kept for the process's life. Concurrent attempts share one
-// read (single flight), each read is bounded by discoveryAttemptTimeout, and after a failed read
-// no other is made for spacing.
 type discovery[T any] struct {
 	issuer string
 	read   func(ctx context.Context) (T, error)
-	discoveryTimings
-	// now is the clock the spacing between failed attempts and the log's rate are measured by.
+	lazyOptions
 	now    func() time.Time
+	after  func(time.Duration) <-chan time.Time
 	flight singleflight.Group
 
 	mu         sync.Mutex
@@ -63,73 +42,103 @@ type discovery[T any] struct {
 	loggedAt   time.Time
 }
 
-// discoveryTimings is when a discovery reads its issuer's document again after a failed read:
-// spacing is the least time between two failed attempts (discoveryRetrySpacing), and retryFirst
-// the background loop's first wait after a failed one (discoveryRetryFirst). A LazyOption changes
-// them, whichever kind of discovery it is given to.
-type discoveryTimings struct {
+type lazyOptions struct {
 	spacing    time.Duration
 	retryFirst time.Duration
+	arm        WaitArm
 }
 
-// newDiscovery is a discovery of issuer through read with this package's own timings, which
-// options change before any caller can use it.
-func newDiscovery[T any](issuer string, read func(ctx context.Context) (T, error), options ...LazyOption) *discovery[T] {
-	d := &discovery[T]{issuer: issuer, read: read, discoveryTimings: discoveryTimings{spacing: discoveryRetrySpacing, retryFirst: discoveryRetryFirst}, now: time.Now}
+func lazyOptionsOf(options []LazyOption) lazyOptions {
+	settings := lazyOptions{spacing: discoveryRetrySpacing, retryFirst: discoveryRetryFirst}
 	for _, option := range options {
-		option(&d.discoveryTimings)
+		option(&settings)
 	}
-	return d
+	return settings
 }
 
-// done reports whether an attempt has succeeded.
+func newDiscovery[T any](issuer string, read func(ctx context.Context) (T, error), settings lazyOptions) *discovery[T] {
+	return &discovery[T]{issuer: issuer, read: read, lazyOptions: settings, now: time.Now, after: time.After}
+}
+
+func (d *discovery[T]) attemptContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return d.arm.or(context.WithTimeout)(ctx, discoveryAttemptTimeout)
+}
+
 func (d *discovery[T]) done() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.discovered
 }
 
-// discover reads the discovery document unless it has been read, joining an attempt already in
-// flight, or fails at once with the last attempt's error when that attempt failed less than
-// spacing ago. The attempt runs on a context of its own, detached from ctx's cancellation, since
-// its result belongs to every caller; ctx ending stops only this caller's wait. Every error
-// matches ErrIssuerUnavailable.
-func (d *discovery[T]) discover(ctx context.Context) (T, error) {
+func (d *discovery[T]) discover(ctx context.Context) (T, error) { return d.join(ctx, false) }
+
+var errLoopEnded = errors.New("oidc: the background discovery loop ended")
+
+func (d *discovery[T]) join(ctx context.Context, bound bool) (T, error) {
 	var zero T
-	if value, err, settled := d.settled(); settled {
-		return value, err
-	}
-	attempt := d.flight.DoChan("discover", func() (any, error) {
-		// An attempt that ended just before this flight began has settled it already.
+	deadline := keysDeadline(ctx)
+	for {
 		if value, err, settled := d.settled(); settled {
 			return value, err
 		}
-		attemptCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discoveryAttemptTimeout)
-		defer cancel()
-		value, err := d.read(attemptCtx)
-		d.mu.Lock()
-		defer d.mu.Unlock()
-		if err != nil {
-			d.failedAt = d.now()
-			d.failure = fmt.Errorf("%w: %w", ErrIssuerUnavailable, err)
-			return zero, d.failure
+		if bound && ctx.Err() != nil {
+			return zero, d.ended(ctx, nil)
 		}
-		d.value, d.discovered = value, true
-		return value, nil
-	})
-	select {
-	case result := <-attempt:
-		if result.Err != nil {
+		attempt := d.flight.DoChan("discover", func() (any, error) {
+			if value, err, settled := d.settled(); settled {
+				return value, err
+			}
+			base := context.WithoutCancel(ctx)
+			if bound {
+				if ctx.Err() != nil {
+					return zero, fmt.Errorf("%w: %w", errLoopEnded, d.ended(ctx, nil))
+				}
+				base = ctx
+			}
+			attemptCtx, cancel := d.attemptContext(base)
+			defer cancel()
+			value, err := d.read(attemptCtx)
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			if err != nil {
+				if bound && ctx.Err() != nil {
+					return zero, fmt.Errorf("%w: %w: %w", ErrIssuerUnavailable, errLoopEnded, err)
+				}
+				d.failedAt = d.now()
+				d.failure = fmt.Errorf("%w: %w", ErrIssuerUnavailable, err)
+				return zero, d.failure
+			}
+			d.value, d.discovered = value, true
+			return value, nil
+		})
+		if waitEnded(ctx, deadline) != nil {
+			break
+		}
+		var expired <-chan struct{}
+		if deadline != nil {
+			expired = deadline.Done()
+		}
+		select {
+		case result := <-attempt:
+			if result.Err == nil {
+				return result.Val.(T), nil
+			}
+			if !bound && errors.Is(result.Err, errLoopEnded) {
+				continue
+			}
 			return zero, result.Err
+		case <-ctx.Done():
+		case <-expired:
 		}
-		return result.Val.(T), nil
-	case <-ctx.Done():
-		return zero, fmt.Errorf("%w: waiting for issuer %s's discovery: %w", ErrIssuerUnavailable, redact.URL(d.issuer), ctx.Err())
+		break
 	}
+	return zero, d.ended(ctx, deadline)
 }
 
-// settled is the discovered value, or the last attempt's error while it is younger than spacing;
-// settled is false when a new attempt is due.
+func (d *discovery[T]) ended(ctx, deadline context.Context) error {
+	return fmt.Errorf("%w: waiting for issuer %s's discovery: %w", ErrIssuerUnavailable, redact.URL(d.issuer), waitEnded(ctx, deadline))
+}
+
 func (d *discovery[T]) settled() (value T, err error, settled bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -142,15 +151,10 @@ func (d *discovery[T]) settled() (value T, err error, settled bool) {
 	return value, nil, false
 }
 
-// run discovers the issuer from the process's start, so the first request that needs it does not
-// wait for the read: it attempts at once and, while attempts fail, again after a wait of
-// retryFirst that doubles after each failure up to discoveryRetryMax. It logs a failure at ERROR
-// at most once per discoveryLogInterval, and the success once, and returns once the issuer is
-// discovered or ctx ends.
 func (d *discovery[T]) run(ctx context.Context) {
 	wait := d.retryFirst
 	for {
-		if _, err := d.discover(ctx); err == nil {
+		if _, err := d.join(ctx, true); err == nil {
 			slog.Info("oidc: discovered the issuer", "issuer", redact.URL(d.issuer))
 			return
 		} else if ctx.Err() == nil {
@@ -159,7 +163,7 @@ func (d *discovery[T]) run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(wait):
+		case <-d.after(wait):
 		}
 		wait = min(2*wait, discoveryRetryMax)
 	}
@@ -178,57 +182,54 @@ func (d *discovery[T]) logFailure(err error) {
 	}
 }
 
-// LazyVerifier is a Verifier whose issuer is discovered when first needed (see CodeFlow's
-// discovery), for a server that must start and serve its other callers while that issuer is
-// down. Until the discovery document has been read, Verify fails with ErrIssuerUnavailable.
 type LazyVerifier struct {
 	discovery *discovery[*Verifier]
 }
 
-// NewLazyVerifier returns a verifier for tokens issuer issues to audience, and reads nothing: the
-// discovery document is read by Discover, by Run, or by the first Verify. options change when it
-// reads the document again after a failed read; with none it keeps this package's own timings.
 func NewLazyVerifier(issuer, audience string, options ...LazyOption) *LazyVerifier {
+	settings := lazyOptionsOf(options)
 	return &LazyVerifier{discovery: newDiscovery(issuer, func(ctx context.Context) (*Verifier, error) {
-		return New(ctx, issuer, audience)
-	}, options...)}
+		keys, err := newKeys(ctx, issuer, settings.arm)
+		if err != nil {
+			return nil, err
+		}
+		return NewWithKeys(issuer, audience, keys), nil
+	}, settings)}
 }
 
-// LazyOption is one change to when a discovery reads its issuer's discovery document again after
-// a failed read: a LazyVerifier's (NewLazyVerifier) or a code flow's (NewCodeFlowOn).
-type LazyOption func(*discoveryTimings)
+type LazyOption func(*lazyOptions)
 
-// WithDiscoveryRetrySpacing makes spacing the least time between two failed discovery attempts, in
-// place of discoveryRetrySpacing (5 s). With spacing of zero or less, the option changes nothing
-// and the discovery keeps discoveryRetrySpacing. It exists for a process a test starts (the
-// listener's main.discoveryRetrySpacingBuild, and Dispatch's DISPATCH_TEST_OIDC_DISCOVERY_RETRY),
-// whose test waits for the next attempt once its stand-in issuer answers again rather than for
-// 5 s; every other caller keeps the 5 s that spares an issuer in an outage one read per request.
 func WithDiscoveryRetrySpacing(spacing time.Duration) LazyOption {
-	return func(d *discoveryTimings) {
+	return func(d *lazyOptions) {
 		if spacing > 0 {
 			d.spacing = spacing
 		}
 	}
 }
 
-// WithDiscoveryRetryFirst makes first the wait of the background loop (Run) after its first failed
-// attempt, in place of discoveryRetryFirst (1 s); it doubles after each failure up to
-// discoveryRetryMax as before. With first of zero or less, the option changes nothing and the
-// discovery keeps discoveryRetryFirst. It exists for a process a test starts (the listener's
-// main.discoveryRetryFirstBuild, and Dispatch's DISPATCH_TEST_OIDC_DISCOVERY_RETRY), whose test
-// waits for the loop's next failed rounds rather than for a second and more; every other caller
-// keeps the second.
 func WithDiscoveryRetryFirst(first time.Duration) LazyOption {
-	return func(d *discoveryTimings) {
+	return func(d *lazyOptions) {
 		if first > 0 {
 			d.retryFirst = first
 		}
 	}
 }
 
-// Verify is Verifier.Verify once the issuer is discovered, discovering it first when it is not
-// and an attempt is due; before that every error matches ErrIssuerUnavailable.
+type WaitArm func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc)
+
+func (arm WaitArm) or(fallback WaitArm) WaitArm {
+	if arm == nil {
+		return fallback
+	}
+	return arm
+}
+
+func WithWaitArm(arm WaitArm) LazyOption {
+	return func(d *lazyOptions) {
+		d.arm = arm
+	}
+}
+
 func (v *LazyVerifier) Verify(ctx context.Context, raw string) (Claims, error) {
 	verifier, err := v.discovery.discover(ctx)
 	if err != nil {
@@ -237,8 +238,16 @@ func (v *LazyVerifier) Verify(ctx context.Context, raw string) (Claims, error) {
 	return verifier.Verify(ctx, raw)
 }
 
-// VerifyGoogleIdentity is Verifier.VerifyGoogleIdentity once the issuer is discovered, discovering
-// it first as Verify does; before that every error matches ErrIssuerUnavailable.
+// VerifyClaims is Verifier.VerifyClaims once the issuer is discovered, discovering it first as
+// Verify does; before that every error matches ErrIssuerUnavailable.
+func (v *LazyVerifier) VerifyClaims(ctx context.Context, raw string, into ...any) (Claims, error) {
+	verifier, err := v.discovery.discover(ctx)
+	if err != nil {
+		return Claims{}, err
+	}
+	return verifier.VerifyClaims(ctx, raw, into...)
+}
+
 func (v *LazyVerifier) VerifyGoogleIdentity(ctx context.Context, raw string) (Claims, error) {
 	verifier, err := v.discovery.discover(ctx)
 	if err != nil {
@@ -247,41 +256,29 @@ func (v *LazyVerifier) VerifyGoogleIdentity(ctx context.Context, raw string) (Cl
 	return verifier.VerifyGoogleIdentity(ctx, raw)
 }
 
-// Issues reports whether raw's iss claim, read without verifying anything, names this verifier's
-// issuer, Google's scheme-less spelling included when the verifier is Google's (issuerNamed). A
-// caller that trusts several issuers picks with it the one verifier a token is for, so a token of
-// one issuer never makes another's verifier read its issuer; Verify still checks the issuer with
-// everything else. It reads unverified text, so it picks a verifier and decides nothing about a
-// caller: no claim anyone is admitted on comes from it. It reads nothing the discovery document
-// holds, so it answers the same before the issuer is discovered as after: a caller picks the
-// verifier a token is for while that issuer is down, and the token is then answered as one that
-// verifier could not check.
-func (v *LazyVerifier) Issues(raw string) bool {
-	claims, err := decodeUnverifiedClaims(raw)
-	return err == nil && issuerNamed(v.discovery.issuer, claims.Issuer)
+func (v *LazyVerifier) WaitWithin(ctx context.Context, c clock.Clock, bound time.Duration) (context.Context, context.CancelFunc) {
+	return v.discovery.arm.or(c.WithTimeout)(ctx, bound)
 }
 
-// DiscoveredVerifier is a LazyVerifier whose issuer is discovered already, verifying with v: for a
-// caller that builds a Verifier itself, from keys it holds (NewWithKeys), and hands it where a
-// LazyVerifier is taken. It is nil for a nil v, so an unconfigured verifier stays one.
-func DiscoveredVerifier(v *Verifier) *LazyVerifier {
+func (v *LazyVerifier) Issues(raw string) bool {
+	iss, err := UnverifiedIssuer(raw)
+	return err == nil && issuerNamed(v.discovery.issuer, iss)
+}
+
+func DiscoveredVerifier(v *Verifier, options ...LazyOption) *LazyVerifier {
 	if v == nil {
 		return nil
 	}
-	discovered := newDiscovery(v.issuer, func(context.Context) (*Verifier, error) { return v, nil })
+	discovered := newDiscovery(v.issuer, func(context.Context) (*Verifier, error) { return v, nil }, lazyOptionsOf(options))
 	discovered.value, discovered.discovered = v, true
 	return &LazyVerifier{discovery: discovered}
 }
 
-// Discover reads the issuer's discovery document unless it has been read; its error matches
-// ErrIssuerUnavailable.
 func (v *LazyVerifier) Discover(ctx context.Context) error {
 	_, err := v.discovery.discover(ctx)
 	return err
 }
 
-// Discovered reports whether the issuer's discovery document has been read.
 func (v *LazyVerifier) Discovered() bool { return v.discovery.done() }
 
-// Run discovers the issuer in the background until it succeeds or ctx ends (discovery.run).
 func (v *LazyVerifier) Run(ctx context.Context) { v.discovery.run(ctx) }

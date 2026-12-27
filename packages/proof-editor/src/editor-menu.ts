@@ -3,21 +3,26 @@ import type { EditorState } from "@milkdown/prose/state";
 import type { EditorView } from "@milkdown/prose/view";
 
 const menus = new WeakMap<EditorView, EditorMenu>();
-const tableShortcuts = new WeakMap<EditorView, () => boolean>();
-const tableMenuKeyDown = keydownHandler({
-  "Mod-/": (_state, _dispatch, view) => (view && tableShortcuts.get(view)?.()) ?? false,
+const shortcuts = new WeakMap<EditorView, Set<() => boolean>>();
+const menuShortcutKeyDown = keydownHandler({
+  "Mod-/": (_state, _dispatch, view) => {
+    for (const open of (view && shortcuts.get(view)) ?? []) if (open()) return true;
+    return false;
+  },
 });
 
-export function registerTableMenuShortcut(view: EditorView, open: () => boolean): () => void {
-  tableShortcuts.set(view, open);
+export function registerMenuShortcut(view: EditorView, open: () => boolean): () => void {
+  const opens = shortcuts.get(view) ?? new Set<() => boolean>();
+  shortcuts.set(view, opens);
+  opens.add(open);
   return () => {
-    tableShortcuts.delete(view);
+    opens.delete(open);
   };
 }
 
 export function menuKeyDown(view: EditorView, event: KeyboardEvent): boolean {
   if (!view.editable || view.isDestroyed || event.isComposing) return false;
-  if (tableMenuKeyDown(view, event)) return true;
+  if (menuShortcutKeyDown(view, event)) return true;
   if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false;
   return menus.get(view)?.keyDown(event.key) ?? false;
 }
@@ -84,7 +89,6 @@ export function positionMenuControl(
   button.style.top = `${lineMiddle - bounds.top - box.clientTop + box.scrollTop}px`;
 }
 
-/** The box holds at most one menu. The editable, not the menu, keeps the keyboard focus. */
 export class EditorMenu {
   private readonly dom: HTMLDivElement;
   private readonly view: EditorView;

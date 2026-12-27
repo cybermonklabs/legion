@@ -8,13 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
-// TestARepositoryGitHubCannotReadStarvesNoOtherRepository: 101 merged pull requests of a
-// repository the App cannot read (its installation answers 404), each a candidate of that
-// repository's one deploy, are merged before a pull request of a readable repository. Every
-// attribution pass lists them first, oldest merge first, and none of them can be answered. The
-// readable repository's pull request is still deployed by its deploy within three passes, and the
-// unreadable repository's pull requests stay listed for a later pass. This holds whatever an
-// unanswerable pull request costs of a pass's allowance.
 func TestARepositoryGitHubCannotReadStarvesNoOtherRepository(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -22,7 +15,7 @@ func TestARepositoryGitHubCannotReadStarvesNoOtherRepository(t *testing.T) {
 	fake := newFakeGitHub(t)
 	fake.answerInstallation("acme/gadgets", http.StatusNotFound)
 	compares := newCompareAnswers(t, fake)
-	rig := &attributionRig{ctx: ctx, pool: pool, compares: compares, r: NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed())}
+	rig := &attributionRig{ctx: ctx, pool: pool, compares: compares, r: NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())}
 
 	merged := time.Now().Add(-48 * time.Hour)
 	unreadable := attributionPassCalls + 1

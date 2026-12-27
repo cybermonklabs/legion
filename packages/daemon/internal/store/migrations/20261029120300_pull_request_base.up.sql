@@ -15,5 +15,7 @@
 -- would have to invent from a column that does not hold one: the daemon's next read of the pull
 -- request fills it, since every such read decodes the base GitHub names, and until then no base
 -- push matches the row.
+--
+-- It carries no way back.
 alter table pull_requests add column base text not null default '';
 create index pull_requests_open_on_base on pull_requests (repo, base) where state = 'open';

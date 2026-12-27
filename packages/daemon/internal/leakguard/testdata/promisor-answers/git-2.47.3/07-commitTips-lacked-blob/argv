@@ -1,0 +1,12 @@
+git
+--no-replace-objects
+-c
+core.quotePath=false
+-c
+core.hooksPath=/dev/null
+-c
+core.fsmonitor=false
+-c
+i18n.logOutputEncoding=UTF-8
+cat-file
+--batch-check=%(objectname) %(objecttype) %(rest)

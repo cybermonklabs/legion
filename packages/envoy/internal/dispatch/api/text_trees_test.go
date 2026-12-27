@@ -5,43 +5,33 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// requireStoredTree fails unless the table holds the display tree of text, in the latest mode a
-// read of any stored text but a body serves, as the bytes pmdoc.DisplayJSON answers: what the
-// write stored is what a read would have built, so a read after a restart serves it in place of
-// reading the markdown again.
 func requireStoredTree(t *testing.T, database *store.Store, what, text string) {
 	t.Helper()
 	requireStoredTreeIn(t, database, pmdoc.DisplayLatest, what, text)
 }
 
-// requireStoredBodyTree is requireStoredTree for a body - a comment's, a message's, a broadcast's
-// or a reply's - which every write stores, and every read serves, in the body mode.
 func requireStoredBodyTree(t *testing.T, database *store.Store, what, text string) {
 	t.Helper()
 	requireStoredTreeIn(t, database, pmdoc.DisplayBody, what, text)
 }
 
-// requireStoredTreeIn is requireStoredTree in mode.
 func requireStoredTreeIn(t *testing.T, database *store.Store, mode pmdoc.DisplayMode, what, text string) {
 	t.Helper()
 	if text == "" {
 		t.Fatalf("%s: the test's text is empty, which has no tree and stores no row", what)
 	}
-	key := texttrees.Key{Sum: pmdoc.TextSum(text), Mode: mode}
-	stored, err := texttrees.New(database.Pool).ReadKeys(context.Background(), []texttrees.Key{key})
-	if err != nil {
-		t.Fatalf("%s: read the stored tree: %v", what, err)
-	}
-	tree, held := stored[key]
+	tree, held := storedTreeIn(t, database, mode, text)
 	if !held {
 		t.Fatalf("%s: the table holds no display tree of %q in mode %d", what, text, mode)
 	}
@@ -50,10 +40,7 @@ func requireStoredTreeIn(t *testing.T, database *store.Store, mode pmdoc.Display
 	}
 }
 
-// Every write of a stored text stores that text's display tree, in the one request that wrote it:
-// a comment, its edit, a message, an ask with its options, an ask's edit, an answer, a
-// resolution's reason, a review's reason and a document version's markdown. Each is driven through
-// the routes a client calls, so what the row is compared with is what the write stored.
+// If this test fails because it is brittle, delete it.
 func TestEveryWriteOfAStoredTextStoresItsDisplayTree(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -72,7 +59,6 @@ func TestEveryWriteOfAStoredTextStoresItsDisplayTree(t *testing.T) {
 		resolveReason = "Rehearsed in the **last** deploy."
 		reviewReason  = "The *rollout* section needs the rollback step."
 		spec          = "# Spec\n\nThe **plan** is written here.\n"
-		namedSummary  = "the plan as it stands"
 	)
 	issue := createInteractionIssue(t, handler, "TREES", "Stored display trees", spec)
 
@@ -136,13 +122,9 @@ func TestEveryWriteOfAStoredTextStoresItsDisplayTree(t *testing.T) {
 		reworded := decodeBody[model.Ask](t, edited)
 		requireStoredTree(t, database, "an edited ask's question", reworded.Question)
 		requireStoredTree(t, database, "an edited ask option's label", reworded.Options[0].Label)
-		// The question and options the edit replaced hold no row of their own, and every read of
-		// the ask's history is shown them.
 		requireStoredTree(t, database, "the question an ask edit replaced", askQuestion)
 		requireStoredTree(t, database, "the option label an ask edit replaced", optionLabel)
 
-		// The answer names the wording it was given, as a person's browser does: an ask edited
-		// since the reader read it is refused (ASK_EDITED).
 		answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
 			"selected": []string{reworded.Options[0].Label}, "text": answerText,
 			"expected_edited_at": reworded.EditedAt,
@@ -176,29 +158,41 @@ func TestEveryWriteOfAStoredTextStoresItsDisplayTree(t *testing.T) {
 		}
 		requireStoredTree(t, database, "a review's reason", reviewReason)
 	})
+}
 
-	t.Run("a document version write", func(t *testing.T) {
-		// The issue's own spec document, written when the issue was created, and the named
-		// version this writes over it: both are version writes of the same markdown, and the row
-		// is the markdown the document stores, not the text the request sent.
-		markdown := documentMarkdown(t, handler, issue.PrimaryArtifactID)
-		requireStoredTree(t, database, "the spec a new issue stored", markdown)
+func TestDocumentWritesLeaveTheirDisplayTreeToTheFirstRead(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "DTREES", "Document display trees", unshownText("# Spec\n\nThe **plan** is written here.\n"))
+	target := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text"
+	firstReadStores := func(t *testing.T, what, target, markdown string) {
+		t.Helper()
+		if _, held := storedTreeIn(t, database, pmdoc.DisplayLatest, markdown); held {
+			t.Fatalf("%s: the write stored the display tree of %q, want no tree before the first display read", what, markdown)
+		}
+		requireDisplayTree(t, handler, target, "markdown", "markdown_tree")
+		requireStoredTree(t, database, what+", after its first display read", markdown)
+	}
+
+	t.Run("a new issue's spec and a named version over it", func(t *testing.T) {
 		named := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions",
-			map[string]string{"summary": namedSummary}, "alice")
+			map[string]string{"summary": "the plan as it stands"}, "alice")
 		if named.Code != http.StatusCreated {
 			t.Fatalf("write a named version: status=%d body=%s", named.Code, named.Body.String())
 		}
-		requireStoredTree(t, database, "a named version's markdown", documentMarkdown(t, handler, issue.PrimaryArtifactID))
+		firstReadStores(t, "the spec and its named version", target, documentMarkdown(t, handler, issue.PrimaryArtifactID))
+	})
+
+	t.Run("a document at a cut", func(t *testing.T) {
+		requireDisplayTree(t, handler, withAsOf(t, target, databaseCut(t, database)), "markdown", "markdown_tree")
 	})
 
 	t.Run("a document upload", func(t *testing.T) {
-		uploaded := uploadIssueDocument(t, handler, issue.Key, "Design notes.md", "# Design\n\nThe **notes** are here.\n")
-		requireStoredTree(t, database, "an uploaded document's markdown", documentMarkdown(t, handler, uploaded.ID))
+		uploaded := uploadIssueDocument(t, handler, issue.Key, "Design notes.md", unshownText("# Design\n\nThe **notes** are here.\n"))
+		firstReadStores(t, "an uploaded document", "/api/v1/artifacts/"+uploaded.ID+"/text", documentMarkdown(t, handler, uploaded.ID))
 	})
 }
 
-// A broadcast is one text however many recipients it reaches: every copy holds the body the send
-// was made with, and one row holds its tree.
 func TestABroadcastStoresTheOneTreeOfItsBody(t *testing.T) {
 	t.Parallel()
 	const body = "Status, please: the **deploy** is held."
@@ -224,13 +218,7 @@ func TestABroadcastStoresTheOneTreeOfItsBody(t *testing.T) {
 	}
 }
 
-// The publish path stores the tree of every text an event's payload carries, under the keys a
-// reader reads them by (eventDisplayTrees): an edit's previous question and its option labels
-// have no row of their own, and a reader of the ask's history is shown them.
-//
-// It calls the publish path's store rather than a route, because a route's own store writes the
-// same rows: this is the reading of the payload, and the shape it answers for is the shape a read
-// of that event answers.
+// If this test fails because it is brittle, delete it.
 func TestThePublishPathStoresTheTreesOfAnEventsPayloadTexts(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
@@ -241,7 +229,8 @@ func TestThePublishPathStoresTheTreesOfAnEventsPayloadTexts(t *testing.T) {
 		previousTwo = "Wait for the *rehearsal*"
 		answer      = "Shipping, as the event says."
 	)
-	directServer(deps).storeEventDisplayTrees(context.Background(), []model.Event{{
+	served := directServer(deps)
+	served.storeEventDisplayTrees(context.Background(), []model.Event{{
 		Type: "ask.edited",
 		Payload: map[string]any{
 			"question": question,
@@ -253,6 +242,7 @@ func TestThePublishPathStoresTheTreesOfAnEventsPayloadTexts(t *testing.T) {
 			"previous_answer": map[string]string{"text": answer},
 		},
 	}})
+	served.detached.Wait()
 	for what, text := range map[string]string{
 		"the question an event carries":         question,
 		"an option label an event carries":      label,
@@ -264,9 +254,6 @@ func TestThePublishPathStoresTheTreesOfAnEventsPayloadTexts(t *testing.T) {
 	}
 }
 
-// A write whose tree cannot be stored still succeeds: the store runs after the commit, and a
-// failure is logged and changes no answer. The table is dropped, which is every failure the store
-// can meet - a refused statement - as a caller sees it.
 func TestAWriteWhoseTreeCannotBeStoredStillSucceeds(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -283,17 +270,85 @@ func TestAWriteWhoseTreeCannotBeStoredStillSucceeds(t *testing.T) {
 	if stored := decodeBody[model.Comment](t, created).Body; stored != body {
 		t.Errorf("the comment stored %q, want %q", stored, body)
 	}
-	// And the read answers the tree all the same, built from the markdown as it always was.
 	requireDisplayTree(t, handler, "/api/v1/issues/"+issue.Key+"/comments", "0.body", "0.body_tree")
 }
 
-// A delete takes a post's text off every read of it, and the text's display tree with it. The
-// stored row of that tree stays, keyed by the text alone (texttrees), as does this process's copy
-// of it (pmdoc's display cache), so each read is made under the header before the delete, which
-// leaves both trees in the table and in the cache and each list's answer kept. After the delete,
-// no read of the comment or of the message - its thread, its issue's list of its kind, and the
-// issue's event log, whose events of the post are read masked (attachPostMarks) - carries a tree
-// of the old text, or any word of it.
+// If this test fails because it is brittle, delete it.
+func TestAWrittenTextReadsTheSameBeforeItsTreeIsStoredAsAfter(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "HELD", "Trees stored behind their writes", "# Spec\n\nWritten here.\n")
+	ask := createChangeableAsk(t, handler, issue.Key)
+	awaitQuietDatabase(t, database, false)
+	release := make(chan struct{})
+	releaseStores := sync.OnceFunc(func() { close(release) })
+	testcleanup.Add(t, releaseStores)
+	served.beforeTreeStore = func() { <-release }
+
+	write := func(target string, body any, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		request := newDispatchRequest(t, http.MethodPost, target, body, "alice")
+		request.Header.Set(displayTreesHeader, "1")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != status {
+			t.Fatalf("POST %s: status=%d body=%s", target, response.Code, response.Body.String())
+		}
+		return response
+	}
+	answerText := unshownText("Shipping **now**, with the tree's store held.")
+	commentBody := unshownText("A **comment** posted with the tree's store held.")
+	answered := write("/api/v1/asks/"+ask.ID+"/answer",
+		map[string]any{"selected": []string{"Ship"}, "text": answerText}, http.StatusOK)
+	posted := write("/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": commentBody}, http.StatusCreated)
+	reads := []struct {
+		name, target, treePath string
+		written                *httptest.ResponseRecorder
+		writtenPath            string
+		mode                   pmdoc.DisplayMode
+		text                   string
+	}{
+		{"the answered ask", "/api/v1/asks/" + ask.ID, "ask.answer.text_tree", answered, "answer.text_tree", pmdoc.DisplayLatest, answerText},
+		{"the posted comment", "/api/v1/comments/" + decodeBody[model.Comment](t, posted).ID, "comment.body_tree", posted, "body_tree", pmdoc.DisplayBody, commentBody},
+	}
+	before := make([][]byte, len(reads))
+	for index, read := range reads {
+		before[index] = treesRequest(t, handler, read.target, true).Body.Bytes()
+	}
+	for _, read := range reads {
+		if _, stored := tableTreeIn(t, database, read.mode, read.text); stored {
+			t.Fatalf("%s: the table holds the tree of %q while every store of a tree is held: its write stored it on its request", read.name, read.text)
+		}
+	}
+
+	releaseStores()
+	awaitQuietDatabase(t, database, false)
+	for index, read := range reads {
+		stored, held := storedTreeIn(t, database, read.mode, read.text)
+		if !held {
+			t.Fatalf("%s: the table holds no tree of %q once the stores have run", read.name, read.text)
+		}
+		after := treesRequest(t, handler, read.target, true)
+		if !bytes.Equal(after.Body.Bytes(), before[index]) {
+			t.Errorf("%s answered before its tree was stored\n\t%s\nand after\n\t%s", read.name, before[index], after.Body.Bytes())
+		}
+		tree, held := valueAt(t, after, read.treePath)
+		if !held {
+			t.Fatalf("%s carries no %s:\n\t%s", read.name, read.treePath, after.Body.Bytes())
+		}
+		written, held := valueAt(t, read.written, read.writtenPath)
+		if !held {
+			t.Fatalf("the write of %s answered no %s:\n\t%s", read.name, read.writtenPath, read.written.Body.Bytes())
+		}
+		if !bytes.Equal(tree, written) {
+			t.Errorf("%s: the read's %s is\n\t%s\nand the write's %s\n\t%s", read.name, read.treePath, tree, read.writtenPath, written)
+		}
+		if want := sameShape(t, stored); !bytes.Equal(tree, want) {
+			t.Errorf("%s: the read's %s is\n\t%s\nand the stored tree\n\t%s", read.name, read.treePath, tree, want)
+		}
+	}
+}
+
 func TestNoReadOfADeletedPostServesTheTreeOfItsOldText(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

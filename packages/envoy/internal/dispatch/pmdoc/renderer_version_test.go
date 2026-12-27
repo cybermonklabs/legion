@@ -11,31 +11,12 @@ import (
 	"testing"
 )
 
-// rendererVersionGolden is testdata/renderer-version.json: the renderer version this build must
-// stand at, the hash of what Render writes of every corpus document, and the hash of every corpus
-// document's token. A change to either hash is a change to what a stored rendering or a stored
-// token holds, so the version a reader compares with (RendererVersion) must move with it.
 type rendererVersionGolden struct {
 	RendererVersion  int    `json:"renderer_version"`
 	RenderingsSHA256 string `json:"renderings_sha256"`
 	TokensSHA256     string `json:"tokens_sha256"`
 }
 
-// corpusRenderingAndTokenHashes is the hash of the corpus's renderings and the hash of its
-// document tokens, each over every document in the order filepath.Glob lists them, each entry
-// framed by its name and its length so no two corpora hash alike.
-//
-// A typed block a document does not name an id for is given one as it is parsed, and a minted id
-// is a random UUID that reaches both the rendering and the token, so the hashes stand only while
-// the ids do: the walk mints them in order instead (SetBlockIDGenerator, which is there for
-// this), and puts the random mint back when it is done. What is left of the hash is what the
-// renderer writes, which is what RendererVersion numbers.
-//
-// The counter is reset for each document, so a document's share of the hash is its own: with one
-// counter running across the corpus, a document inserted anywhere shifted every later document's
-// ids, and a build that wrote the same bytes as the build before it still moved both hashes. A
-// corpus addition moves the total through the added document alone now, which is what the two
-// readings of a red result below are told apart by.
 func corpusRenderingAndTokenHashes(t *testing.T) (renderings, tokens string) {
 	t.Helper()
 	minted := 0
@@ -74,10 +55,6 @@ func corpusRenderingAndTokenHashes(t *testing.T) (renderings, tokens string) {
 	return hex.EncodeToString(renderingSum.Sum(nil)), hex.EncodeToString(tokenSum.Sum(nil))
 }
 
-// A build whose renderings or document tokens of the corpus differ from the golden's stands at a
-// renderer version of its own: a reader serves a stored rendering, and the token stored with it,
-// only while the version that stored them was written at RendererVersion, so a change to either
-// that left the number alone would serve text this build no longer writes.
 func TestRendererVersionGoldenHoldsTheCorpus(t *testing.T) {
 	path := filepath.Join("testdata", "renderer-version.json")
 	raw, err := os.ReadFile(path)
@@ -92,14 +69,11 @@ func TestRendererVersionGoldenHoldsTheCorpus(t *testing.T) {
 		t.Fatalf("%s holds renderer version %d, want RendererVersion %d", path, golden.RendererVersion, RendererVersion)
 	}
 	renderings, tokens := corpusRenderingAndTokenHashes(t)
-	// Two reds live here and the remedies differ, so each message names both: a document whose
-	// own text did not change has moved, which is a renderer change and takes a new
-	// RendererVersion, since a reader must stop serving what this build no longer writes; or the
-	// corpus gained or lost a document, which moves the total through that document alone and
-	// takes the new hash with the version left where it stands. `git diff` of testdata/corpus
-	// says which, and the hashes are written by hand from the numbers below.
-	const remedy = "a document whose text did not change has moved: raise RendererVersion past %d and write the new hash; " +
-		"the corpus gained or lost a document and nothing else: write the new hash and leave RendererVersion at %d"
+	const remedy = "if the change edits what pmdoc's writer or parser does, raise RendererVersion above %d to a number " +
+		"no build has stamped (the comment above RendererVersion names the stamped ones) and write the new hash, " +
+		"even where it also adds or removes corpus documents; if it changes no code that pmdoc's writer or parser runs, " +
+		"in pmdoc or in a package or module pmdoc builds with, and in pmdoc edits only testdata/corpus and the testdata " +
+		"files written from it, write the new hash and leave RendererVersion at %d"
 	if renderings != golden.RenderingsSHA256 {
 		t.Errorf("the corpus renders to %s, and %s holds %s: "+remedy,
 			renderings, path, golden.RenderingsSHA256, RendererVersion, RendererVersion)

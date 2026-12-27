@@ -12,15 +12,18 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The parent selects the input and operation through the child's environment.
@@ -30,6 +33,11 @@ const (
 	countedShapeEnv = "PMDOC_COUNTED_SHAPE"
 	countedOpEnv    = "PMDOC_COUNTED_OP"
 	countedSizeEnv  = "PMDOC_COUNTED_SIZE"
+)
+
+const (
+	countedBinaryEnv  = "PMDOC_COUNTED_BINARY"
+	countedModulesEnv = "PMDOC_COUNTED_MODULES"
 )
 
 // countedMark begins the line that proves the requested child operation ran and reports its result.
@@ -120,12 +128,14 @@ var countedRows = map[string]func() []countedShape{
 	"TestBareURLShapesParseAndRenderLinearly":                                            bareURLShapes,
 	"TestUnclosedRawHTMLShapesParseAndRenderLinearly":                                    unclosedRawHTMLShapes,
 	"TestDisplayBodyIsLinearInItsComments":                                               displayBodyCommentShapes,
+	"TestBalanceCutMarkdownAndHeadlineTagsAreLinearInUnclosedComments":                   unclosedCommentCutShapes,
 	"TestUpdateIsLinearInTheBlockCount":                                                  updateShapes,
 	"TestSearchSnippetIsLinearInItsSource":                                               searchSnippetShapes,
 	"TestHeavyBodiesAtTheBlockCapAreStoredOrRefusedWithinTheirStepsAndBytesPerCharacter": heavyBodyCapShapes,
 	"TestHeavyBodiesAtTheBlockCapParseInWorkProportionalToTheirLength":                   heavyBodyParseShapes,
 	"TestHeavyBodiesAtTheBodyCapParseAndEncodeInWorkProportionalToTheirLength":           heavyBodyWriteShapes,
 	"TestParseForWriteRefusesDeeplyNestedBareDirectivesQuickly":                          nestedDirectiveShapes,
+	"TestRenderWritesATextUnderManyMarksInNLogNWork":                                     manyMarksShapes,
 }
 
 // countedStages keeps the four independent readings around the operation, not its preparation.
@@ -158,7 +168,7 @@ var countedBuild struct {
 
 // TestMain removes the shared build directory after all tests that use it have ended.
 func TestMain(m *testing.M) {
-	code := m.Run()
+	code := testwait.Run(m)
 	if countedBuild.dir != "" {
 		if err := os.RemoveAll(countedBuild.dir); err != nil {
 			fmt.Fprintf(os.Stderr, "remove the counted build: %v\n", err)
@@ -169,62 +179,74 @@ func TestMain(m *testing.M) {
 }
 
 // countedCommand waits on the test's deadline and keeps the command's output with a failure.
+// Go writes module-download diagnostics to standard error, not to its package-data stream.
 func countedCommand(t *testing.T, what string, env []string, binary string, args ...string) ([]byte, error) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	// A subprocess of go can inherit these descriptors. A file lets the wait end
+	// A subprocess of go can inherit these descriptors. Files let the wait end
 	// when go exits, even if such a subprocess still holds them.
-	log, err := os.Create(filepath.Join(t.TempDir(), "output"))
+	scratch := t.TempDir()
+	stdout, err := os.Create(filepath.Join(scratch, "stdout"))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", what, err)
 	}
-	defer log.Close()
+	defer stdout.Close()
+	stderr, err := os.Create(filepath.Join(scratch, "stderr"))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", what, err)
+	}
+	defer stderr.Close()
 	cmd := exec.CommandContext(ctx, binary, args...)
 	if len(env) != 0 {
 		cmd.Env = append(cmd.Environ(), env...)
 	}
-	cmd.Stdout, cmd.Stderr = log, log
+	cmd.Stdout, cmd.Stderr = stdout, stderr
 	runErr := cmd.Run()
-	out, err := os.ReadFile(log.Name())
+	out, err := os.ReadFile(stdout.Name())
 	if err != nil {
-		return nil, fmt.Errorf("%s: read command output: %w", what, err)
+		return nil, fmt.Errorf("%s: read the command's standard output: %w", what, err)
+	}
+	diagnostics, err := os.ReadFile(stderr.Name())
+	if err != nil {
+		return nil, fmt.Errorf("%s: read the command's standard error: %w", what, err)
+	}
+	if len(diagnostics) != 0 {
+		_, _ = os.Stderr.Write(diagnostics)
 	}
 	if ctx.Err() != nil {
-		return nil, fmt.Errorf("testwait: %s: gave up waiting for %s at the test's deadline: %w\n%s", t.Name(), what, ctx.Err(), out)
+		return nil, fmt.Errorf("testwait: %s: gave up waiting for %s at the test's deadline: %w\n%s%s", t.Name(), what, ctx.Err(), out, diagnostics)
 	}
 	if runErr != nil {
-		return nil, fmt.Errorf("%s: %w\n%s", what, runErr, out)
+		return nil, fmt.Errorf("%s: %w\n%s%s", what, runErr, out, diagnostics)
 	}
 	return out, nil
 }
 
-// buildCounted instruments every non-standard dependency in count mode. The command-line
-// -race=false overrides GOFLAGS, including when cgo is disabled.
+// buildCounted uses the binary and module map Bazel built, or builds the same
+// count-mode binary itself when invoked by go test outside Bazel.
 func buildCounted(t *testing.T) error {
 	t.Helper()
+	if os.Getenv("TEST_SRCDIR") != "" {
+		binary, modules := os.Getenv(countedBinaryEnv), os.Getenv(countedModulesEnv)
+		if binary == "" || modules == "" {
+			return fmt.Errorf("the counted Bazel target must declare both %s and %s", countedBinaryEnv, countedModulesEnv)
+		}
+		listed, err := os.ReadFile(testcheckout.Runfile(modules))
+		if err != nil {
+			return fmt.Errorf("read the counted module map: %w", err)
+		}
+		countedBuild.binary = testcheckout.Runfile(binary)
+		_, countedBuild.modules, err = countedPackages(listed)
+		return err
+	}
 	listed, err := countedCommand(t, "list the packages to count", nil, "go", "list", "-race=false", "-deps",
 		"-f", "{{if not .Standard}}{{.ImportPath}} {{with .Module}}{{.Path}}{{end}}{{end}}", ".")
 	if err != nil {
 		return err
 	}
-	var packages []string
-	modules := make(map[string]string)
-	for _, line := range strings.Split(string(listed), "\n") {
-		if line == "" {
-			continue
-		}
-		pkg, module, ok := strings.Cut(line, " ")
-		if !ok || pkg == "" || module == "" || strings.ContainsAny(module, " \t") {
-			return fmt.Errorf("go list did not name a package and its module in %q", line)
-		}
-		packages = append(packages, pkg)
-		modules[pkg] = module
-	}
-	if len(packages) < 2 {
-		return fmt.Errorf("go list named %d packages to count, want pmdoc and its non-standard dependencies", len(packages))
-	}
-	if _, ok := modules["github.com/yuin/goldmark/extension"]; !ok {
-		return fmt.Errorf("go list did not name github.com/yuin/goldmark/extension among the counted packages")
+	packages, modules, err := countedPackages(listed)
+	if err != nil {
+		return err
 	}
 	dir, err := os.MkdirTemp("", "pmdoc-counted-")
 	if err != nil {
@@ -244,7 +266,29 @@ func buildCounted(t *testing.T) error {
 	return nil
 }
 
-// readCountedProfile reads the text file that testing writes when the child finishes.
+func countedPackages(listed []byte) ([]string, map[string]string, error) {
+	var packages []string
+	modules := make(map[string]string)
+	for _, line := range strings.Split(string(listed), "\n") {
+		if line == "" {
+			continue
+		}
+		pkg, module, ok := strings.Cut(line, " ")
+		if !ok || pkg == "" || module == "" || strings.ContainsAny(module, " \t") {
+			return nil, nil, fmt.Errorf("go list did not name a package and its module in %q", line)
+		}
+		packages = append(packages, pkg)
+		modules[pkg] = module
+	}
+	if len(packages) < 2 {
+		return nil, nil, fmt.Errorf("go list named %d packages to count, want pmdoc and its non-standard dependencies", len(packages))
+	}
+	if _, ok := modules["github.com/yuin/goldmark/extension"]; !ok {
+		return nil, nil, fmt.Errorf("go list did not name github.com/yuin/goldmark/extension among the counted packages")
+	}
+	return packages, modules, nil
+}
+
 func readCountedProfile(profile, what string) (countedProfile, error) {
 	file, err := os.Open(profile)
 	if err != nil {
@@ -430,41 +474,11 @@ func compareCountedAnswers(what string, measured, plain countedMeasurement) erro
 		what, measured.Outcome, measured.Units, measured.Characters, plain.Outcome, plain.Units, plain.Characters)
 }
 
-func TestCountedAnswersRefuseDifferentResults(t *testing.T) {
-	t.Parallel()
-	plain := countedMeasurement{Units: 3, Characters: 12, Outcome: "invoking answer"}
-	if err := compareCountedAnswers("synthetic leaf at 3", plain, plain); err != nil {
-		t.Fatal(err)
-	}
-	for _, test := range []struct {
-		name     string
-		measured countedMeasurement
-		want     string
-	}{
-		{"outcome", countedMeasurement{Units: 3, Characters: 12, Outcome: "counted answer"}, `"counted answer" (3 units, 12 characters)`},
-		{"units", countedMeasurement{Units: 4, Characters: 12, Outcome: "invoking answer"}, `"invoking answer" (4 units, 12 characters)`},
-		{"characters", countedMeasurement{Units: 3, Characters: 13, Outcome: "invoking answer"}, `"invoking answer" (3 units, 13 characters)`},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			err := compareCountedAnswers("synthetic leaf at 3", test.measured, plain)
-			want := "synthetic leaf at 3: the counted build answered " + test.want +
-				`, the invoking build answered "invoking answer" (3 units, 12 characters): a counter changed what it reads, so its count is of another path`
-			if err == nil || err.Error() != want {
-				t.Fatalf("compareCountedAnswers = %v, want %q", err, want)
-			}
-		})
-	}
-}
-
 func TestHeavyBodiesCountedHelper(t *testing.T) {
 	t.Parallel()
 	mode := os.Getenv(countedModeEnv)
 	if mode == "" {
 		t.Skip("the child process the counted rows run to measure work")
-	}
-	if mode == "census" {
-		writeCensus(t)
-		return
 	}
 	if mode == "none" {
 		printCountedMeasurement(t, countedMeasurement{})
@@ -476,7 +490,7 @@ func TestHeavyBodiesCountedHelper(t *testing.T) {
 	}
 	walks := mode == "prepare-walks" || mode == "whole-walks"
 	if !walks && mode != "prepare" && mode != "whole" && mode != "plain" {
-		t.Fatalf("%s = %q, want prepare, whole, prepare-walks, whole-walks, plain, none, census, or timed", countedModeEnv, mode)
+		t.Fatalf("%s = %q, want prepare, whole, prepare-walks, whole-walks, plain, none, or timed", countedModeEnv, mode)
 	}
 	row, shape, operation := os.Getenv(countedRowEnv), os.Getenv(countedShapeEnv), os.Getenv(countedOpEnv)
 	shapes, ok := countedRows[row]
@@ -501,7 +515,8 @@ func TestHeavyBodiesCountedHelper(t *testing.T) {
 		units, characters, run := prepare(t, size)
 		measured := countedMeasurement{Size: size, Units: units, Characters: characters}
 		if mode != "prepare" && mode != "prepare-walks" {
-			measured = measureCountedOperation(t, measured, run)
+			exactBytes := leaf.fixedSize || size != leaf.sizes[1]
+			measured = measureCountedOperation(t, measured, run, exactBytes)
 		}
 		printCountedMeasurement(t, measured)
 		return
@@ -512,12 +527,17 @@ func TestHeavyBodiesCountedHelper(t *testing.T) {
 // countedWindowMemoryLimit bounds a counted window's memory while its collector is off.
 const countedWindowMemoryLimit = 256 << 20
 
-// measureCountedOperation measures allocation and stage counters only around the operation.
 // A collection inside the window empties pools the operation reads, so the window starts
 // with empty pools and runs without collection up to countedWindowMemoryLimit.
 // The window runs on one P because a pool keeps a private object on the P that puts it.
-func measureCountedOperation(t *testing.T, measured countedMeasurement, run func() countedResult) countedMeasurement {
+func measureCountedOperation(t *testing.T, measured countedMeasurement, run func() countedResult, exactBytes bool) countedMeasurement {
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	defer func(rate int) { runtime.MemProfileRate = rate }(runtime.MemProfileRate)
+	if exactBytes {
+		runtime.MemProfileRate = 1
+	} else {
+		runtime.MemProfileRate = 0
+	}
 	runtime.GC()
 	runtime.GC()
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
@@ -526,17 +546,70 @@ func measureCountedOperation(t *testing.T, measured countedMeasurement, run func
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	start := readCountedStages()
-	result := run()
+	result := callCountedOperation(run)
 	end := readCountedStages()
 	runtime.ReadMemStats(&after)
 	measured.Bytes = after.TotalAlloc - before.TotalAlloc
+	if exactBytes {
+		runtime.GC()
+		runtime.GC()
+		bookkeeping := runtimeBookkeepingBytes()
+		if bookkeeping > measured.Bytes {
+			t.Fatalf("the runtime's bookkeeping took %d bytes of a window that allocated %d", bookkeeping, measured.Bytes)
+		}
+		measured.Bytes -= bookkeeping
+	}
 	measured.Stages = countedStages{Parse: end.Parse - start.Parse, Render: end.Render - start.Render,
 		Update: end.Update - start.Update, Scan: end.Scan - start.Scan}
 	measured.Outcome = result.outcome(t)
 	return measured
 }
 
-// printCountedMeasurement reports the result before testing writes the coverage profile.
+// callCountedOperation marks allocations made by the operation on the profile's
+// stacks. A profile published by GC can include allocation activity before or
+// after the MemStats window, including growth of the runtime's timer heap.
+//
+//go:noinline
+func callCountedOperation(run func() countedResult) countedResult {
+	return run()
+}
+
+var runtimeBookkeeping = []string{"runtime.buildTypeAssertCache", "runtime.buildInterfaceSwitchCache", "runtime.(*timers).addHeap"}
+
+// runtimeBookkeepingBytes counts bookkeeping on the operation's stack, not on
+// stacks from the surrounding test or GC. Each child calls the operation once.
+func runtimeBookkeepingBytes() uint64 {
+	var records []runtime.MemProfileRecord
+	for n, _ := runtime.MemProfile(nil, true); ; {
+		records = make([]runtime.MemProfileRecord, n+256)
+		var ok bool
+		if n, ok = runtime.MemProfile(records, true); ok {
+			records = records[:n]
+			break
+		}
+	}
+	operation := reflect.ValueOf(callCountedOperation).Pointer()
+	var total uint64
+	for _, record := range records {
+		var bookkeeping bool
+		frames := runtime.CallersFrames(record.Stack())
+		for {
+			frame, more := frames.Next()
+			if frame.Entry == operation {
+				if bookkeeping {
+					total += uint64(record.AllocBytes)
+				}
+				break
+			}
+			bookkeeping = bookkeeping || slices.Contains(runtimeBookkeeping, frame.Function)
+			if !more {
+				break
+			}
+		}
+	}
+	return total
+}
+
 func printCountedMeasurement(t *testing.T, result countedMeasurement) {
 	t.Helper()
 	encoded, err := json.Marshal(result)
@@ -649,89 +722,4 @@ func parseCountedProfile(r io.Reader, modules map[string]string) (countedProfile
 		return countedProfile{}, err
 	}
 	return result, nil
-}
-
-// In profile order the total is 1*1 + 1*2 + 2*1 + 1*2047 + 1*1024 + 1*1 + 1*0 + 1*0 = 3077.
-func TestTheCountedProfileReaderRefusesWhatItCannotCount(t *testing.T) {
-	t.Parallel()
-	const module = "github.com/sjawhar/envoy"
-	const pkg = module + "/internal/fold"
-	data, err := os.ReadFile("testdata/counted-profile.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	profile := string(data)
-	modules := map[string]string{pkg: module}
-	got, err := parseCountedProfile(strings.NewReader(profile), modules)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.total != 3077 {
-		t.Fatalf("profile counted %d statements, want 3077", got.total)
-	}
-
-	mode, blocks, _ := strings.Cut(profile, "\n")
-	line, _, _ := strings.Cut(blocks, "\n")
-	fields := strings.Fields(line)
-	if len(fields) != 3 {
-		t.Fatalf("first fixture block has %d fields, want 3: %q", len(fields), line)
-	}
-	block, statements, count := fields[0], fields[1], fields[2]
-	t.Run("operation-only counts", func(t *testing.T) {
-		const prior = pkg + "/fold.go:25.5,25.35 1 "
-		const busiest = pkg + "/fold.go:26.6,27.1"
-		preparation := strings.NewReplacer(
-			prior+"2047", prior+"2046",
-			busiest+" 1 1024", busiest+" 1 0",
-		).Replace(profile)
-		prepared, err := parseCountedProfile(strings.NewReader(preparation), modules)
-		if err != nil {
-			t.Fatal(err)
-		}
-		op, err := countedWorkBetween(prepared, got)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if op.total != 1025 || op.byModule[module] != 1025 || op.busiest != 1024 || op.busiestBlock != busiest {
-			t.Fatalf("operation-only work = %+v, want 1025 statements, all in %s, and 1024 runs of %s", op, module, busiest)
-		}
-	})
-	t.Run("a block count shrank", func(t *testing.T) {
-		const shrank = pkg + "/fold.go:32.2,32.10"
-		preparation := strings.Replace(profile, line, block+" "+statements+" 0", 1)
-		preparation = strings.Replace(preparation, shrank+" 1 0", shrank+" 1 1", 1)
-		prepared, err := parseCountedProfile(strings.NewReader(preparation), modules)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = countedWorkBetween(prepared, got)
-		if want := "the block " + shrank + " has whole count 0 below its prepare-only count 1"; err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("error = %v, want %q", err, want)
-		}
-	})
-
-	for _, tc := range []struct {
-		name, from, to, want string
-	}{
-		{"set mode", mode, "mode: set", "want mode: count"},
-		{"atomic mode", mode, "mode: atomic", "want mode: count"},
-		{"unknown package", line, strings.Replace(line, pkg, "example.com/uncounted", 1), `package "example.com/uncounted" is not counted`},
-		{"bad position", line, pkg + "/fold.go:bad " + statements + " " + count, "invalid block position"},
-		{"missing field", line, block + " " + statements, "want a block position, statements and count"},
-		{"non-integer statements", line, block + " many " + count, `statements "many" is not a decimal integer`},
-		{"non-integer count", line, block + " " + statements + " many", `count "many" is not a decimal integer`},
-		{"negative statements", line, block + " -1 " + count, `statements "-1" is not a decimal integer`},
-		{"negative count", line, block + " " + statements + " -1", `count "-1" is not a decimal integer`},
-		{"statements above the range", line, block + " 9223372036854775808 " + count, `statements "9223372036854775808" is not a decimal integer`},
-		{"count above the range", line, block + " " + statements + " 9223372036854775808", `count "9223372036854775808" is not a decimal integer`},
-		{"product overflows", line, block + " 9223372036854775807 3", "statement total overflows uint64"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			changed := strings.Replace(profile, tc.from, tc.to, 1)
-			_, err := parseCountedProfile(strings.NewReader(changed), modules)
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("error = %v, want %q", err, tc.want)
-			}
-		})
-	}
 }

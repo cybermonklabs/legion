@@ -18,6 +18,8 @@
 -- Every existing row takes the empty string for the causes, which is "none recorded", and null for
 -- the ready, which no claim that ran before this release wrote; a backfill would have to invent
 -- times and sentences the daemon does not hold.
+--
+-- It carries no way back.
 alter table claims add column last_death_cause text not null default '';
 alter table claims add column last_start_failure text not null default '';
 alter table claims add column last_ready timestamptz;

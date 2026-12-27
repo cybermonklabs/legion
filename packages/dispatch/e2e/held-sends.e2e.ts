@@ -14,14 +14,9 @@ import { expandedState } from "./settled";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-// A composer holds its draft and its refusal while its send is out, whatever unmounts it. These
-// rows take the reader away from a composer in the middle of its send - another page, a collapsed
-// thread - let the server refuse it there, and expect the draft and the refusal back when the
-// reader returns to the composer.
 const refusedText = WRITE_REFUSED_TEXT;
 
-// @pr: A write the server refused: the refusal and its draft belong to the target, and are there when the reader comes back to it.
-test("a docked Conversation send refused while the reader is on the Inbox is there on the return @pr", async ({
+test("a docked Conversation send refused while the reader is on the Inbox is there on the return", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -72,8 +67,6 @@ test("an Agents row send refused while the reader is on the Inbox is there on th
     await openAgents(page);
     const row = agentRow(page, plannerSession.session_id);
     const field = row.getByRole("textbox", { name: "Comment" });
-    // A server that is down is tried again under the send's key; Dispatch's own verdict is what
-    // hands a message to one session back refused.
     const refuse = await refusePosts(page, "**/api/v1/agents/*/messages", MESSAGE_REFUSED);
     await page.keyboard.press("j");
     await page.keyboard.press("Enter");
@@ -82,7 +75,6 @@ test("an Agents row send refused while the reader is on the Inbox is there on th
     await page.keyboard.press("Control+Enter");
     await expect(field).toBeDisabled();
 
-    // Away to the Inbox and back by the sidebar's own links, which openFromSidebar explains.
     await openFromSidebar(page, "Inbox");
     await expect(row).toHaveCount(0);
     const refused = page.waitForResponse(
@@ -95,8 +87,6 @@ test("an Agents row send refused while the reader is on the Inbox is there on th
     await refused;
     await openFromSidebar(page, "Agents");
     const planner = row.getByRole("button", { exact: true, name: "Planner" });
-    // The page draws the row open or shut, so it reads which once the row has drawn, and opens
-    // it only where it came back shut.
     if ((await expandedState("the Planner row", planner)) === "shut") await planner.click();
     await expect(row.getByText(`Couldn't send — ${MESSAGE_REFUSED.error}`)).toBeVisible();
     await expect(field).toHaveValue("Status please");
@@ -105,12 +95,6 @@ test("an Agents row send refused while the reader is on the Inbox is there on th
   }
 });
 
-// At a desktop width a comment's Reply answers the same docked composer and send name a
-// message's Reply answers at every width (`ConversationTab.tsx`'s `TargetedMessageTurn`,
-// `MessageTurn` and `CommentTurn` each wire their own `onReply` prop to it): a refusal it
-// holds for one comment or message must redirect a later Reply onto it, not be silently
-// overwritten, the same way the phone thread composer already redirects a Reply on another
-// comment (`redirectedReplyTarget` in `held-sends.ts`, read by both `beginReply`s).
 test("a docked Reply on a different comment redirects onto the one whose refusal it holds", async ({
   browser,
 }) => {
@@ -154,9 +138,6 @@ test("a docked Reply on a different comment redirects onto the one whose refusal
   }
 });
 
-// Past the send's deadline Collapse thread lets the reader leave a thread whose own reply is
-// still out. The reply's composer goes with the thread it is in; the send does not, and the
-// thread opened again has its draft and refusal.
 test("a thread's own reply refused after the reader left it past the deadline is there when the thread opens again", async ({
   browser,
 }) => {

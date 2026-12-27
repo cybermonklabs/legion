@@ -3,26 +3,40 @@ package session
 import (
 	"time"
 
+	"github.com/nats-io/nats.go"
+
+	envoyclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-// SetupNATS is setupNATS for the package's external tests, so they connect to the package's shared
-// test NATS in an account of their own.
+// SetupNATS is setupNATS for the package's external tests.
 var SetupNATS = setupNATS
 
-// withKnownSessionRetry shortens the waits between the background repair's attempts, so a test
-// meets the attempt that repairs the store without waiting out the production schedule
-// (knownBucketRetryFirst, knownBucketRetryMax). It is test-only: no deployment changes them.
+// GivenUpRegistry is givenUpRegistry for the package's external tests.
+var GivenUpRegistry = givenUpRegistry
+
+func withSessionTimerClock(c envoyclock.Clock) SessionRegistryOption {
+	return func(o *sessionRegistryOpts) { o.clock = c }
+}
+
+func withSessionFakeClock(c envoyclock.Clock) SessionRegistryOption {
+	return func(o *sessionRegistryOpts) {
+		o.now, o.clock = c.Now, c
+	}
+}
+
 func withKnownSessionRetry(first, longest time.Duration) KnownSessionsOption {
 	return func(o *knownSessionsOpts) {
 		o.retryFirst, o.retryMax = first, longest
 	}
 }
 
-// withKnownSessionWatch adds options to the ones the store's watcher is built with: a clock that
-// moves past the stale bound (kvwatch.WithNow), say. It is test-only: no deployment sets them.
 func withKnownSessionWatch(options ...kvwatch.Option) KnownSessionsOption {
 	return func(o *knownSessionsOpts) {
 		o.watch = append(o.watch, options...)
 	}
+}
+
+func withKnownSessionOpenings(wrap func(nats.JetStreamContext) nats.JetStreamContext) KnownSessionsOption {
+	return func(o *knownSessionsOpts) { o.openings = wrap }
 }

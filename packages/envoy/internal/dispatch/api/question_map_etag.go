@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// QuestionMapETagKeyInfo is the HKDF info string used to derive the AES-256-GCM keys that seal
-// GET /api/v1/references/questions validators from DISPATCH_SIGNING_KEY.
 const QuestionMapETagKeyInfo = "dispatch question-map etag v1"
 
 const (
@@ -32,11 +30,6 @@ type questionMapCopyDoc struct {
 	Rev int64  `json:"r"`
 }
 
-// questionMapTagState is the plaintext sealed inside a question-map ETag: every key the map
-// depends on together with its kept revision from the three question-map revision tables
-// (question_document_revisions, question_owner_revisions, question_project_revisions), written
-// whole and never a sum. The owner is an issue (OwnerIssueKey) or a document no issue owns
-// (OwnerArtifactID), at most one of the two; a tag that names both opens to nothing.
 type questionMapTagState struct {
 	DocID           string               `json:"d"`
 	DocRev          int64                `json:"dr"`
@@ -48,8 +41,6 @@ type questionMapTagState struct {
 	CopyDocs        []questionMapCopyDoc `json:"c,omitempty"`
 }
 
-// questionMapETagSeal seals question-map validators under the first derived AES-256 key and opens
-// them under any key of the set (key rotation), with AES-256-GCM and a random nonce per seal.
 type questionMapETagSeal struct {
 	aeads []cipher.AEAD
 }
@@ -115,11 +106,7 @@ func (s questionMapETagSeal) openOpaque(aad []byte, opaque string) (questionMapT
 	return questionMapTagState{}, errors.New("question-map ETag does not open under any key for this request")
 }
 
-// questionMapAAD binds a sealed question-map ETag to the three lines listETag closes every list
-// validator with (trees variant, display parser version, build commit), the route, the source's
-// kind and canonical id, and the acting credential that the map's visibility rule reads.
 func (s *server) questionMapAAD(trees bool, kind, canonicalID string, who model.Actor) []byte {
-	// ActingCredential answers nil or the proved author's JSON, which binds as it is written.
 	cred, _ := graphstore.ActingCredential(who).([]byte)
 	return fmt.Appendf(nil,
 		"trees=%t\nparser=%d\nbuild=%q\nroute=%q\nkind=%q\nid=%q\ncred=%q\n",
@@ -128,10 +115,6 @@ func (s *server) questionMapAAD(trees bool, kind, canonicalID string, who model.
 	)
 }
 
-// parseQuestionMapIfNoneMatch parses RFC 9110 §13.1.2 If-None-Match header values into candidate
-// opaque entity tags (weak W/ prefix stripped, quotes stripped, qm3. prefix required). A list with
-// more than questionMapETagMaxList (8) non-empty elements skips 304 and reads the map; `*` is read
-// as no field.
 func parseQuestionMapIfNoneMatch(headerValues []string) []string {
 	var elements []string
 	for _, line := range headerValues {
@@ -158,8 +141,6 @@ func parseQuestionMapIfNoneMatch(headerValues []string) []string {
 	return opaques
 }
 
-// appendIfNoneMatchElements splits a single If-None-Match header value on commas outside double
-// quotes, appending trimmed non-empty elements to dst and stopping early past questionMapETagMaxList.
 func appendIfNoneMatchElements(dst []string, line string) []string {
 	start := 0
 	inQuote := false
@@ -195,9 +176,6 @@ type openedQuestionMapCandidate struct {
 	state  questionMapTagState
 }
 
-// checkQuestionMapNotModified checks If-None-Match candidates against the three question-map
-// revision tables in a single SQL statement. It returns the matched quoted ETag and true when any
-// opened candidate's sealed revisions all equal the database's current revisions (missing key = 0).
 func (s *server) checkQuestionMapNotModified(ctx context.Context, aad []byte, ifNoneMatch []string) (string, bool, error) {
 	if !s.questionMapSeal.ready() || len(ifNoneMatch) == 0 {
 		return "", false, nil
@@ -256,9 +234,19 @@ func (s *server) checkQuestionMapNotModified(ctx context.Context, aad []byte, if
 	}
 
 	for _, c := range candidates {
-		if candidateMatchesRevisions(c.state, revisions) {
-			return c.quoted, true, nil
+		if !candidateMatchesRevisions(c.state, revisions) {
+			continue
 		}
+		if c.state.ProjectKey != "" {
+			projects, err := s.requestViewer(ctx)
+			if err != nil {
+				return "", false, err
+			}
+			if !viewerReads(projects, c.state.ProjectKey) {
+				continue
+			}
+		}
+		return c.quoted, true, nil
 	}
 	return "", false, nil
 }
@@ -272,8 +260,6 @@ func sortedMapKeys(set map[string]struct{}) []string {
 	return keys
 }
 
-// candidateMatchesRevisions is whether every revision state sealed is the one revisions holds of
-// its key, a key revisions does not hold being at revision 0.
 func candidateMatchesRevisions(state questionMapTagState, revisions refs.QuestionMapRevisions) bool {
 	if revisions.Documents[state.DocID] != state.DocRev {
 		return false
@@ -306,7 +292,6 @@ func copySourceDocsToTag(docs []refs.CopySourceDoc) []questionMapCopyDoc {
 	return out
 }
 
-// questionMapReadHooks holds test-only synchronization callbacks inside readSourceQuestionMap.
 type questionMapReadHooks struct {
 	afterScope         func()
 	beforeCopy         func()

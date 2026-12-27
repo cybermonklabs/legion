@@ -14,6 +14,10 @@
 -- The shipped rows are the streaks that were running when this migration ran: they keep their
 -- first_at and their passes and stay the running streak of their reason, since nothing about
 -- them is known to have ended.
+--
+-- It carries no way back: the idle release it came with changes no table the earlier release
+-- reads, beyond the check 20261101201850_claim_suspended_by_released widens, so the database needs
+-- no restore to roll that release back.
 alter table pod_holds add column ended boolean not null default false;
 drop index pod_holds_project_issue_reason;
 create unique index pod_holds_running_project_issue_reason on pod_holds (project, issue, reason) where not ended;

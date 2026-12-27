@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -19,12 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The cases here hold a task carrying news of the approved design on its claim while the record
-// moves under it — the gate closes and opens again, the member leaves the phase the claim holds,
-// or the turn the task waits behind ends in a provider error — and read, as the newsPathRig cases
-// do, the whole way from the fact to the confirmation.
-
-// pendingNewsOf decodes the news machine's pending task carries.
 func pendingNewsOf(t *testing.T, machine *supervise.Machine) record.DeliveryNews {
 	t.Helper()
 	held := machine.Claim().Pending
@@ -38,22 +33,6 @@ func pendingNewsOf(t *testing.T, machine *supervise.Machine) record.DeliveryNews
 	return news
 }
 
-// The architect's condition of one delivery of the opening per holder (workflow's
-// openingDelivery), when the opening becomes owed after the task that carries the holder's news
-// was composed.
-//
-// The reviewer took version 3 of the spec and is owed version 4, and owes no opening: an earlier
-// task told it the opening while the change list of 3 to 4 was not yet recorded, so that task
-// carried the opening alone. Its phase task's turn is over, and it is in a turn of its own when
-// the reconcile records the change list and queues its news-only start. That task carries the
-// change list and no opening, and waits for the turn's end. A person then requests changes to
-// version 4, which closes the gate, and the reviewer is told it closed. The person approves version
-// 4 again before the turn ends: the reviewer is owed news, so it is sent no opened message, and its
-// row records the opening as owed; the reconcile queues no news-only start beside the task it has
-// not taken. So the task, sent at the turn's end, is the one delivery of the opening: it leads with
-// the opened sentence, and its confirmation clears the opening with the version it told. A later
-// version that Dispatch carries approved, which changes ask blocks alone, then sends nothing:
-// the reconcile raises what the reviewer took.
 func TestAnOpeningOwedAfterAHoldersTaskWasComposedIsToldByThatTaskOnce(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
@@ -69,8 +48,6 @@ func TestAnOpeningOwedAfterAHoldersTaskWasComposedIsToldByThatTaskOnce(t *testin
 	}
 	token := mustClaimToken(t, pathRoot, claim.RoleReviewer)
 
-	// The reviewer's phase start runs before the reconcile has read the change list of 3 to 4, so
-	// its task carries none of it. The reviewer works that task, and its turn ends.
 	r.complete(pathRoot)
 	r.run(startOf(pathRoot, claim.RoleReviewer, false))
 	reviewer, conn := r.connect(pathRoot, claim.RoleReviewer)
@@ -79,7 +56,6 @@ func TestAnOpeningOwedAfterAHoldersTaskWasComposedIsToldByThatTaskOnce(t *testin
 	endTurn(r.ctx, t, reviewer, token)
 	r.wantTold("after the reviewer's phase task", pathRoot, record.AudienceHolder, 3, false)
 
-	// In a turn of its own, the reviewer is queued the news task, which waits for that turn.
 	ownTurn(r.ctx, t, reviewer, token)
 	if got := r.run(ofKind(record.OutboxKindDesignChanges)); len(got) != 1 {
 		t.Fatalf("design_changes rows after the move = %d, want the one the move queued", len(got))
@@ -91,7 +67,6 @@ func TestAnOpeningOwedAfterAHoldersTaskWasComposedIsToldByThatTaskOnce(t *testin
 		t.Fatalf("the reviewer's news task carries %+v, want the item of version 4 and no opening", news)
 	}
 
-	// A changes request closes the gate, and the reviewer is told so.
 	r.dispatchEvent(intake.DispatchArtifactChangesRequested, 4)
 	r.run(ofKind(record.OutboxKindRoleMessage))
 	closed := r.publishedTo(token)
@@ -99,14 +74,12 @@ func TestAnOpeningOwedAfterAHoldersTaskWasComposedIsToldByThatTaskOnce(t *testin
 		t.Fatalf("the reviewer's role messages after the changes request = %q, want the one closed message", closed)
 	}
 
-	// The person approves version 4 again while the reviewer's turn runs.
 	mark, before := r.lastRowID(), len(conn.Prompts())
 	r.dispatchEvent(intake.DispatchArtifactApproved, 4)
 	r.wantTold("at the opening", pathRoot, record.AudienceHolder, 3, true)
 	r.run(ofKind(record.OutboxKindDesignChanges))
 	r.run(ofKind(record.OutboxKindRoleMessage))
 
-	// The turn ends, and the news task is sent.
 	endTurn(r.ctx, t, reviewer, token)
 	sent := r.delivered(reviewer)
 	prompted := promptsAfter(conn, before)
@@ -127,7 +100,6 @@ func TestAnOpeningOwedAfterAHoldersTaskWasComposedIsToldByThatTaskOnce(t *testin
 	}
 	endTurn(r.ctx, t, reviewer, token)
 
-	// A version that changes ask blocks alone, which Dispatch carries approved, sends nothing.
 	mark, before = r.lastRowID(), len(conn.Prompts())
 	r.dispatchEvent(intake.DispatchArtifactApproved, 5)
 	r.dispatchEvent(intake.DispatchArtifactVersion, 5)
@@ -144,18 +116,6 @@ func TestAnOpeningOwedAfterAHoldersTaskWasComposedIsToldByThatTaskOnce(t *testin
 	r.wantTold("after the carried ask-only version", pathRoot, record.AudienceHolder, 5, false)
 }
 
-// A holder item an architect's task carries is told only while that architect holds the member's
-// phase, which it does while the member stands in accepting (Design 6: the merger reads what
-// changed before it merges).
-//
-// A child the root architect owns is owed version 5 when its reviewer's completion moves it into
-// accepting, and the reconcile queues the root architect's news-only start, which waits behind a
-// turn of the architect's own. In that turn the architect signs the child off; the child's retro
-// completes, and the child stands in merging, where the merger's start attaches the same news. The
-// architect's task, sent at its turn's end, tells nothing of a member it no longer holds: it is
-// retired unsent, and the next turn the architect starts confirms nothing. So the child's holder
-// row still says version 4, and the merger's task, sent when the merger comes up, carries the
-// change list; its confirmation raises the row.
 func TestAMemberThatLeftAcceptingBeforeItsArchitectsSendIsToldByItsMerger(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 5, pathMember{key: pathRoot, at: phase.Implementing}, pathMember{key: pathChild, parent: pathRoot, at: phase.Reviewing})
@@ -169,7 +129,6 @@ func TestAMemberThatLeftAcceptingBeforeItsArchitectsSendIsToldByItsMerger(t *tes
 	architect, architectConn := r.connect(pathRoot, claim.RoleArchitect)
 	ownTurn(r.ctx, t, architect, architectToken)
 
-	// The child's review ends; it stands in accepting, and the architect's news task waits.
 	r.complete(pathChild)
 	if got := r.run(ofKind(record.OutboxKindDesignChanges)); len(got) != 1 {
 		t.Fatalf("design_changes rows after the move into accepting = %d, want the one the move queued", len(got))
@@ -181,13 +140,13 @@ func TestAMemberThatLeftAcceptingBeforeItsArchitectsSendIsToldByItsMerger(t *tes
 		t.Fatalf("the architect's news task carries %+v, want the holder item of %s", news, pathChild)
 	}
 
-	// In that turn the architect signs the child off, and the child's retro completes.
-	// The sign-off names the root's architect, the child's generation and its run of accepting, as
-	// the route reads them (api's signOff).
 	var entry record.StepEntry
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		entry, err = record.NewStore().OpenStep(r.ctx, tx, pathChild)
+		recorded, err := record.NewStore().Issue(r.ctx, tx, pathChild)
+		if err != nil || recorded == nil {
+			return fmt.Errorf("read %s: %v (recorded %t)", pathChild, err, recorded != nil)
+		}
+		entry, err = record.NewStore().OpenStep(r.ctx, tx, pathChild, recorded.Generation, "")
 		return err
 	}); err != nil {
 		t.Fatalf("read %s's run of accepting: %v", pathChild, err)
@@ -202,7 +161,6 @@ func TestAMemberThatLeftAcceptingBeforeItsArchitectsSendIsToldByItsMerger(t *tes
 		t.Fatalf("the merger's start rows = %d, want the one the move wrote", len(got))
 	}
 
-	// The architect's turn ends, and its next turn starts.
 	endTurn(r.ctx, t, architect, architectToken)
 	if err := architect.Handle(r.ctx, supervise.StreamTurnStart{Claim: architectToken}); err != nil {
 		t.Fatalf("start the architect's next turn: %v", err)
@@ -227,10 +185,6 @@ func TestAMemberThatLeftAcceptingBeforeItsArchitectsSendIsToldByItsMerger(t *tes
 	r.wantTold("after the merger's turn confirmed its task", pathChild, record.AudienceHolder, 5, false)
 }
 
-// A news-only start that reaches a claim whose turn is working its phase task does not take that
-// task's place: the task is still the turn's, and a provider error that ends the turn takes it
-// back and sends it again. The start waits on its backoff, also while the task is owed again on the
-// provider error's ladder, and its news goes once the claim holds no task.
 func TestAProviderErrorInTheTurnANewsOnlyStartReachedSendsThePhaseTaskAgain(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing})
@@ -246,7 +200,6 @@ func TestAProviderErrorInTheTurnANewsOnlyStartReachedSendsThePhaseTaskAgain(t *t
 	phaseTask := r.delivered(tester)
 	r.startTurn(tester)
 
-	// Version 5 is approved while the turn runs, and the tester's news-only start reaches it.
 	r.dispatchEvent(intake.DispatchArtifactVersion, 5)
 	r.dispatchEvent(intake.DispatchArtifactApproved, 5)
 	r.run(ofKind(record.OutboxKindDesignChanges))
@@ -255,7 +208,6 @@ func TestAProviderErrorInTheTurnANewsOnlyStartReachedSendsThePhaseTaskAgain(t *t
 		t.Fatalf("the tester's news-only starts = %d, want the one the reconcile queued", len(newsStarts))
 	}
 
-	// The turn ends in a provider error.
 	if err := tester.Handle(r.ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
 		t.Fatalf("end the tester's turn: %v", err)
 	}
@@ -268,7 +220,6 @@ func TestAProviderErrorInTheTurnANewsOnlyStartReachedSendsThePhaseTaskAgain(t *t
 		t.Fatalf("the tester holds %+v after the provider error, want its phase task taken back to be sent again", owed)
 	}
 
-	// The news-only start runs again while the ladder waits, and still waits.
 	r.later(time.Minute)
 	r.run(startOf(pathRoot, claim.RoleTester, true))
 	if still, _ := r.still(newsStarts[0]); !still {
@@ -278,7 +229,6 @@ func TestAProviderErrorInTheTurnANewsOnlyStartReachedSendsThePhaseTaskAgain(t *t
 		t.Fatalf("the tester holds %+v after its news-only start ran again, want the phase task %s the ladder sends again", held, owed.ID)
 	}
 
-	// The ladder's wait ends, and the phase task is sent again.
 	if fired := clock.fire(30 * time.Second); fired != 1 {
 		t.Fatalf("the ladder's first wait fired %d timers, want the one the provider error armed", fired)
 	}
@@ -288,8 +238,6 @@ func TestAProviderErrorInTheTurnANewsOnlyStartReachedSendsThePhaseTaskAgain(t *t
 		t.Fatalf("the tester's second prompt = %+v, want its phase task again under %s", again, owed.ID)
 	}
 
-	// The resent task's turn takes it and ends; the news-only start then reaches a claim that
-	// holds no task, and its news is sent.
 	r.delivered(tester)
 	r.startTurn(tester)
 	endTurn(r.ctx, t, tester, token)

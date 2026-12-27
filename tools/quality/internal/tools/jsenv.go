@@ -14,23 +14,15 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
-// npmProject is the directory of the standalone Bun project that pins the report's npm tools.
 const npmProject = "tools/quality/npm"
 
-// npmInstalledMarker is the file NpmTools writes once an install finished; a directory without it
-// is an install that did not finish, and is made again.
 const npmInstalledMarker = ".quality-installed"
 
-// npmToolsDir is the cache directory of one lockfile's install: a change of the lockfile is a new
-// directory, so an install is never reused across versions.
 func npmToolsDir(cache string, lock []byte) string {
 	sum := sha256.Sum256(lock)
 	return filepath.Join(cache, "npm-"+hex.EncodeToString(sum[:]))
 }
 
-// NpmTools installs the head's tools/quality/npm project (its package.json and bun.lock) with
-// `bun install --frozen-lockfile` into a directory of env.Cache keyed by the lockfile, once, and
-// returns that directory. Both sides run these tools: the head's versions, whatever the base pins.
 func NpmTools(ctx context.Context, env run.Env) (string, error) {
 	manifest, err := os.ReadFile(filepath.Join(env.HeadRoot, filepath.FromSlash(npmProject), "package.json"))
 	if err != nil {
@@ -81,12 +73,10 @@ func NpmTools(ctx context.Context, env run.Env) (string, error) {
 	return dir, nil
 }
 
-// prepareJSGeneratedAPI is the file the root package.json's postinstall generates
-// (packages/contracts/scripts/gen-api.ts) and deletes when that generation fails, so that every type
-// check that reads the Dispatch API types fails naming it.
+const prepareJSGenerator = "packages/contracts/scripts/gen-api.ts"
+
 const prepareJSGeneratedAPI = "packages/contracts/src/dispatch-api.generated.ts"
 
-// prepareJSRoot is the state of one root's preparation: done once its answer is known.
 type prepareJSRoot struct {
 	mu   sync.Mutex
 	done bool
@@ -98,19 +88,11 @@ var (
 	prepareJSRoots = map[string]*prepareJSRoot{}
 )
 
-// jsPackageAt reports whether root holds a package.json: a side without one, such as the empty
-// tree, has no JavaScript project to install or read.
 func jsPackageAt(root string) bool {
 	_, err := os.Stat(filepath.Join(root, "package.json"))
 	return err == nil
 }
 
-// PrepareJS readies the JavaScript tree at root for the tools that read it whole (tsc,
-// dependency-cruiser and Knip), once per root for the life of the process: `bun install
-// --frozen-lockfile`; then, where packages/contracts/package.json exists, the check that the
-// install's postinstall left packages/contracts/src/dispatch-api.generated.ts, and `bun run --cwd
-// packages/contracts build`. A failed step is *run.Unreadable. Every later call for the root returns
-// the first call's answer, but a call that its context ended is run again by the next caller.
 func PrepareJS(ctx context.Context, root string) error {
 	prepareJSMu.Lock()
 	state, ok := prepareJSRoots[root]
@@ -133,12 +115,12 @@ func PrepareJS(ctx context.Context, root string) error {
 }
 
 func prepareJSRun(ctx context.Context, root string) error {
-	out, err := command(ctx, root, nil, "bun", "install", "--frozen-lockfile")
+	out, err := command(ctx, root, nil, "bun", "install", "--frozen-lockfile", "--ignore-scripts")
 	if err != nil {
 		return err
 	}
 	if out.Exit != 0 {
-		return &run.Unreadable{Reason: fmt.Sprintf("bun install --frozen-lockfile exited %d in %s: %s", out.Exit, root, lastLines(out.Stderr, 20))}
+		return &run.Unreadable{Reason: fmt.Sprintf("bun install --frozen-lockfile --ignore-scripts exited %d in %s: %s", out.Exit, root, lastLines(out.Stderr, 20))}
 	}
 	if _, err := os.Stat(filepath.Join(root, "packages", "contracts", "package.json")); err != nil {
 		if os.IsNotExist(err) {
@@ -146,8 +128,19 @@ func prepareJSRun(ctx context.Context, root string) error {
 		}
 		return err
 	}
+	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(prepareJSGenerator))); err == nil {
+		out, err = command(ctx, root, nil, "bun", prepareJSGenerator)
+		if err != nil {
+			return err
+		}
+		if out.Exit != 0 {
+			return &run.Unreadable{Reason: fmt.Sprintf("bun %s exited %d in %s: %s", prepareJSGenerator, out.Exit, root, lastLines(out.Stderr, 20))}
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
 	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(prepareJSGeneratedAPI))); err != nil {
-		return &run.Unreadable{Reason: fmt.Sprintf("%s is missing after bun install in %s: its postinstall deletes it when packages/contracts/scripts/gen-api.ts fails", prepareJSGeneratedAPI, root)}
+		return &run.Unreadable{Reason: fmt.Sprintf("%s is missing in %s: %s renders it, and a tree without that generator commits it", prepareJSGeneratedAPI, root, prepareJSGenerator)}
 	}
 	out, err = command(ctx, root, nil, "bun", "run", "--cwd", "packages/contracts", "build")
 	if err != nil {
@@ -159,8 +152,6 @@ func prepareJSRun(ctx context.Context, root string) error {
 	return nil
 }
 
-// prepareJSToolVersion is what `bun <script> --version` prints in dir, trimmed: the version of a
-// tool installed from npm, which its row must hold at its pin.
 func prepareJSToolVersion(ctx context.Context, dir, script string) (string, error) {
 	out, err := command(ctx, dir, nil, "bun", script, "--version")
 	if err != nil {
@@ -172,12 +163,6 @@ func prepareJSToolVersion(ctx context.Context, dir, script string) (string, erro
 	return strings.TrimSpace(string(out.Stdout)), nil
 }
 
-// npmWholeTree readies an npm tool that reads side's whole tree (dependency-cruiser, Knip): it
-// prepares the side's tree (PrepareJS), installs the npm tools (NpmTools), and reads the version
-// of script, a path under their node_modules. It returns the arguments of `bun` that run the tool
-// with the configuration file config read from the base, for the caller to add the tool's own
-// arguments to. A side with no package.json, such as an empty base, has no project to read: ok is
-// false, and nothing is installed.
 func npmWholeTree(ctx context.Context, env run.Env, side run.Side, script, config string) (args []string, version string, ok bool, err error) {
 	if !jsPackageAt(side.Root) {
 		return nil, "", false, nil

@@ -3,7 +3,7 @@
 # (archive sha256 b209c62784b1b24c714d5ff6503b4c7dd948ec187d4222beee16b579f1258cc1),
 # helm template --skip-tests at helm v3.20.2 with nats-values.yaml, each image pinned to
 # its digest:
-#   mirror.gcr.io/library/nats:2.15.1-alpine -> mirror.gcr.io/library/nats@sha256:7ae34c25dfd6fe2e01c6483eabef20d796690fdcac6c4d94ca780a6cf9877fde
+#   mirror.gcr.io/library/nats:2.15.4-alpine -> mirror.gcr.io/library/nats@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
 #   mirror.gcr.io/natsio/nats-server-config-reloader:0.24.0 -> mirror.gcr.io/natsio/nats-server-config-reloader@sha256:d758a82a9c20337e46c2f7356a413faa52cf4d6b02497c3ad81f72f1ba106464
 #   mirror.gcr.io/natsio/nats-box:0.20.0 -> mirror.gcr.io/natsio/nats-box@sha256:d2f04223f40e016f77922a8115d34b0cd5fad2ec10b19b39316ae92d07f3d295
 # cluster.sh fills the namespace, storage class and run id placeholders.
@@ -268,7 +268,7 @@ spec:
               fieldPath: metadata.name
         - name: SERVER_NAME
           value: $(POD_NAME)
-        image: mirror.gcr.io/library/nats@sha256:7ae34c25dfd6fe2e01c6483eabef20d796690fdcac6c4d94ca780a6cf9877fde
+        image: mirror.gcr.io/library/nats@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
         lifecycle:
           preStop:
             exec:

@@ -1,7 +1,6 @@
 package identity
 
 import (
-	"bytes"
 	"log/slog"
 	"strings"
 	"testing"
@@ -9,10 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// Each rule's boot line names the issuer through redact.URL: an issuer holding a made-up token in
-// its query, its fragment or, percent-encoded, its path prints none of it. oidc.IssuerRefusal
-// refuses the first two at boot; the line holds whatever it is given. A plain issuer is named as
-// written.
 func TestEachRulesBootLineNamesNoCredentialOfTheIssuer(t *testing.T) {
 	const token = "madeUpIssuerToken0123456789"
 	rules := map[string]SignInRule{"the domain rule": DomainRule{Domain: "example.com"}, "the group rule": GroupRule{Group: "dispatch-members"}}
@@ -23,7 +18,7 @@ func TestEachRulesBootLineNamesNoCredentialOfTheIssuer(t *testing.T) {
 			"an encoded token in the path": "https://issuer.example/%6D" + token,
 		} {
 			t.Run(ruleName+"/"+shape, func(t *testing.T) {
-				var logged bytes.Buffer
+				var logged logtest.Buffer
 				logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 				rule.BootLog(issuer, "dispatch-client")
 				if strings.Contains(logged.String(), token[:10]) || !strings.Contains(logged.String(), "dispatch-client") {
@@ -31,7 +26,7 @@ func TestEachRulesBootLineNamesNoCredentialOfTheIssuer(t *testing.T) {
 				}
 			})
 		}
-		var logged bytes.Buffer
+		var logged logtest.Buffer
 		logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 		rule.BootLog("https://issuer.example/pool", "dispatch-client")
 		if !strings.Contains(logged.String(), "issuer=https://issuer.example/pool") {

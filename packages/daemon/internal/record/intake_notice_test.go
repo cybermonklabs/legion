@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// registerIntakeController records project's controller as the daemon does when
-// `legion controller start` mints a capability and its session registers with it, under the
-// project token (ControllerSession reads that row).
 func registerIntakeController(t *testing.T, st *store.Store, project string) {
 	t.Helper()
 	ctx := context.Background()
@@ -33,13 +30,10 @@ func registerIntakeController(t *testing.T, st *store.Store, project string) {
 	}
 }
 
-// intakeConsumers are a project's three durable consumers, named as intake names them.
 func intakeConsumers(project string) []string {
 	return []string{"legion-go-" + project + "-dispatch", "legion-go-" + project + "-github", "legion-go-" + project + "-wake"}
 }
 
-// failingMessage is a decoded message of project's Dispatch consumer at stream sequence seq, with
-// a header, as the intake hands it to the record.
 func failingMessage(project string, seq uint64) IntakeMessage {
 	return IntakeMessage{
 		Project:     project,
@@ -54,10 +48,6 @@ func failingMessage(project string, seq uint64) IntakeMessage {
 	}
 }
 
-// giveUpAt fails message once at now and gives it up at the bound in the same transaction, as the
-// intake does at the delivery that reaches the count and the hour: NoteFailure, then
-// GiveUpIntakeMessage. It answers the record as the table holds it after, read whole, and fails
-// the test unless the give-up answered that record without the message's bytes.
 func giveUpAt(t *testing.T, st *store.Store, message IntakeMessage, now time.Time) IntakeFailure {
 	t.Helper()
 	ctx := context.Background()
@@ -80,14 +70,11 @@ func giveUpAt(t *testing.T, st *store.Store, message IntakeMessage, now time.Tim
 	return whole
 }
 
-// intakeNotice is one intake-gave-up controller notice row and its payload.
 type intakeNotice struct {
 	row    OutboxRow
 	notice ControllerNotice
 }
 
-// intakeNotices is every intake-gave-up controller notice row of the outbox, oldest first, each
-// decoded by the outbox's own strict decode, so a row that would fail at its publish fails here.
 func intakeNotices(t *testing.T, st *store.Store) []intakeNotice {
 	t.Helper()
 	ctx := context.Background()
@@ -111,7 +98,6 @@ func intakeNotices(t *testing.T, st *store.Store) []intakeNotice {
 	return notices
 }
 
-// noticeGiveUps is n give-ups as a notice names them, with ids 1 to n.
 func noticeGiveUps(n int) []NoticeGiveUp {
 	giveUps := make([]NoticeGiveUp, n)
 	for i := range giveUps {
@@ -120,7 +106,6 @@ func noticeGiveUps(n int) []NoticeGiveUp {
 	return giveUps
 }
 
-// noticeIDOf is the notice id the record of give-up id keeps, 0 for none.
 func noticeIDOf(t *testing.T, st *store.Store, id int64) int64 {
 	t.Helper()
 	var notice int64
@@ -130,13 +115,10 @@ func noticeIDOf(t *testing.T, st *store.Store, id int64) int64 {
 	return notice
 }
 
-// named is the name a notice gives the give-up of failure: its subject as the store keeps text.
 func named(failure IntakeFailure) NoticeGiveUp {
 	return NoticeGiveUp{ID: failure.ID, Consumer: failure.Consumer, Subject: storetext.Text(failure.Subject)}
 }
 
-// leaseNotice leases the notice row id as the outbox's lane does when it comes due at now, and
-// answers the lease's token.
 func leaseNotice(t *testing.T, st *store.Store, id int64, now time.Time) string {
 	t.Helper()
 	ctx := context.Background()
@@ -153,11 +135,8 @@ func leaseNotice(t *testing.T, st *store.Store, id int64, now time.Time) string 
 	return token
 }
 
-// A give-up made while the project's notice waits for its publish joins that notice: the row
-// opened by the first give-up of a burst is due 60 seconds after it, so the burst is one wake of
-// the controller, and each later give-up raises its count and is named in it. The row keeps the
-// due time of the first give-up, and each record keeps the row's id.
 func TestAGiveUpBeforeTheNoticeIsLeasedJoinsIt(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
 	st := migratedStore(t)
 	registerIntakeController(t, st, "LEGION")
@@ -187,10 +166,8 @@ func TestAGiveUpBeforeTheNoticeIsLeasedJoinsIt(t *testing.T) {
 	}
 }
 
-// A give-up that finds the project's notice leased by the outbox's lane opens the next notice,
-// due 60 seconds after it, since the leased row is being published and a count raised in it now
-// may never reach the controller.
 func TestAGiveUpThatFindsTheNoticeLeasedOpensTheNext(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
 	st := migratedStore(t)
 	registerIntakeController(t, st, "LEGION")
@@ -220,13 +197,8 @@ func TestAGiveUpThatFindsTheNoticeLeasedOpensTheNext(t *testing.T) {
 	}
 }
 
-// A give-up after a failed attempt of the project's notice opens the next notice rather than
-// joining the one the lane gave back to retry (RetryOutbox clears the lease): the attempt may have
-// reached the controller though its answer was an error, and the retry publishes under the same
-// key, which Envoy does not deliver twice, so a count raised after the attempt may never be heard.
-// The give-up after it joins the new notice, which no attempt has run, and each give-up is counted
-// in exactly one notice: the one its record keeps, which names it.
 func TestAGiveUpAfterAFailedAttemptOfTheNoticeOpensTheNext(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -283,10 +255,8 @@ func TestAGiveUpAfterAFailedAttemptOfTheNoticeOpensTheNext(t *testing.T) {
 	}
 }
 
-// A burst of 150 give-ups is one notice that counts 150 and names the first 100: the count is
-// every give-up, and the names stop at giveUpNoticeNames, so the notice stays small whatever the
-// burst. The row still passes the outbox's validation, which is what its publish decodes.
 func TestANoticeNamesAtMostAHundredGiveUps(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -317,12 +287,8 @@ func TestANoticeNamesAtMostAHundredGiveUps(t *testing.T) {
 	}
 }
 
-// Each give-up is counted in exactly one notice, whichever consumer gave it up and whether or not
-// a lease came between: the counts of the notices sum to the give-ups, each give-up is named in
-// the one notice its record keeps, and in no other. Two give-ups whose transactions overlap join
-// one notice too: the second waits on the project's lock until the first commits, and then finds
-// the row the first opened, where without the lock each would read no row and open one.
 func TestEachGiveUpIsCountedInExactlyOneNotice(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -337,7 +303,6 @@ func TestEachGiveUpIsCountedInExactlyOneNotice(t *testing.T) {
 	}
 	leaseNotice(t, st, given[0].NoticeID, now.Add(giveUpNoticeDelay))
 
-	// Two give-ups at once: the first's transaction holds the lock while the second's waits on it.
 	later := now.Add(2 * giveUpNoticeDelay)
 	first, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	must(t, err)
@@ -381,7 +346,7 @@ func TestEachGiveUpIsCountedInExactlyOneNotice(t *testing.T) {
 	})
 	must(t, first.Commit(ctx))
 	if !returned {
-		got = <-second
+		got = testwait.Receive(t, "the second give-up to return", second)
 	}
 	must(t, got.err)
 	given = append(given, gave, got.failure)
@@ -409,10 +374,8 @@ func TestEachGiveUpIsCountedInExactlyOneNotice(t *testing.T) {
 	}
 }
 
-// With no controller registered a give-up is counted in no notice and keeps no notice id, and it
-// stays that way: a controller that registers later is told of the give-ups after it, and reads
-// the earlier ones in the state.
 func TestAGiveUpWithNoControllerRegisteredGetsNoNotice(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
 	st := migratedStore(t)
 
@@ -438,12 +401,10 @@ func TestAGiveUpWithNoControllerRegisteredGetsNoNotice(t *testing.T) {
 	}
 }
 
-// The intake-gave-up notice is a controller notice and no architect's: the give-up is the
-// daemon's own, of no issue an architect runs. The validation takes it in a ControllerNotice with
-// its count and the give-ups it names, and refuses it in a Notice, and refuses it naming none.
 func TestTheIntakeGaveUpNoticeIsOneOfTheControllerOnlyNoticeKinds(t *testing.T) {
-	if !controllerOnlyNoticeKind(IntakeGaveUpNotice) {
-		t.Fatalf("the %s kind is not controller-only, so a notice of it would be queued to an architect's topic", IntakeGaveUpNotice)
+	t.Parallel()
+	if class, classed := ControllerNoticeClass(IntakeGaveUpNotice); !classed || class != ClassWake {
+		t.Fatalf("the %s kind is classed %q (%t), want a wake, so a notice of it reaches the controller", IntakeGaveUpNotice, class, classed)
 	}
 	if validNoticeKind(IntakeGaveUpNotice) {
 		t.Fatalf("the %s kind is on the architect's own list, so an architect would be told a give-up meant for the controller", IntakeGaveUpNotice)

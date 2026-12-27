@@ -2,6 +2,7 @@ package gitx
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -11,13 +12,11 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
 
-// script is long enough that git's rename detection pairs it with its renamed copy.
 var script = strings.Repeat("echo one line of a script\n", 12)
 
 func TestChangesReportsARenameWithItsOldPath(t *testing.T) {
 	repo := testgit.Init(t, map[string]string{"a/old.sh": script})
 	base := testgit.Git(t, repo, "rev-parse", "HEAD")
-	// The head moves the file and edits it: git's rename detection still pairs the two.
 	head := testgit.Commit(t, repo, map[string]string{"b/new.sh": script + "echo an edit\n"}, []string{"a/old.sh"}, "rename")
 	got, err := Changes(context.Background(), repo, base, head)
 	if err != nil {
@@ -100,7 +99,7 @@ func TestAddWorktreeChecksOutTheRevisionAndRemoveWorktreeRemovesIt(t *testing.T)
 	if err != nil || string(content) != "echo base\n" {
 		t.Fatalf("the worktree's a.sh = %q, %v; want the base's", content, err)
 	}
-	if err := RemoveWorktree(repo, dir); err != nil {
+	if err := RemoveWorktree(context.Background(), repo, dir); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
@@ -108,6 +107,15 @@ func TestAddWorktreeChecksOutTheRevisionAndRemoveWorktreeRemovesIt(t *testing.T)
 	}
 	if list := testgit.Git(t, repo, "worktree", "list", "--porcelain"); strings.Contains(list, dir) {
 		t.Fatalf("git still lists the removed worktree:\n%s", list)
+	}
+}
+
+func TestRemoveWorktreeUsesItsContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	repo := t.TempDir()
+	if err := RemoveWorktree(ctx, repo, filepath.Join(repo, "worktree")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("RemoveWorktree with a cancelled context returned %v, want context.Canceled", err)
 	}
 }
 

@@ -8,9 +8,11 @@ import type { AwayDraft } from "./unsent-drafts";
 import type { DraftHomes } from "./useDraftHomes";
 
 interface SendStateProps {
+  readonly conflictReadRefusal: ReactElement | null;
   readonly discardLabel: string | undefined;
   readonly footId: string;
   readonly keepFocusOnPress: (event: MouseEvent<HTMLElement>) => void;
+  readonly keptCheckRefusal: ReactElement | null;
   readonly keptReplyWords: KeptReplyWords | undefined;
   readonly keptWithLine: readonly AwayDraft[];
   readonly landedElsewhere: DraftHomes["landedElsewhere"];
@@ -22,14 +24,11 @@ interface SendStateProps {
   readonly outlineReason: string | undefined;
   readonly pastedElsewhereRefusal: ReactElement | null;
   readonly quietTone: string;
-  /** An Inbox reply's read after its send: that the message is sent while the read holds Send,
-   *  or that the Inbox was not refreshed. Drawn right after the host's notice. */
   readonly readBack: ReactNode;
   readonly sendRefusal: ReactElement | null;
   readonly uploadStatus: ReactNode;
 }
 
-/** The issue page supplies the words for an upload into the draft. */
 export function ComposerOutlineUploadStatus({
   madeUnanswered,
   pending,
@@ -93,9 +92,11 @@ function ComposerRefusalRow({
 }
 
 export function ComposerSendState({
+  conflictReadRefusal,
   discardLabel,
   footId,
   keepFocusOnPress,
+  keptCheckRefusal,
   keptReplyWords,
   keptWithLine,
   landedElsewhere,
@@ -121,8 +122,7 @@ export function ComposerSendState({
       ))}
       {notice}
       {readBack}
-      {/* A draft kept for another target names the way back to it. The issue page supplies its
-          own words for drafts kept for the issue or a statement, but not another reply. */}
+      {}
       {keptWithLine.map((away) => (
         <p className={`text-sm ${quietTone}`} key={awayKey(away)} role="status">
           {kept === undefined || away.replyTo !== null
@@ -132,13 +132,14 @@ export function ComposerSendState({
               : kept.statement}
         </p>
       ))}
-      {/* The issue page has no hint under Send, so Send names this line when it refuses a
-          deleted reply or a draft written for a different target. */}
+      {}
       {outlineReason === undefined ? null : (
         <p className={`text-sm ${quietTone}`} id={footId} role="status">
           {outlineReason}
         </p>
       )}
+      {conflictReadRefusal}
+      {keptCheckRefusal}
       <ComposerRefusalRow
         discardLabel={discardLabel}
         keepFocusOnPress={keepFocusOnPress}

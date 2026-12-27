@@ -13,11 +13,6 @@ function cell(value: string): string {
     : value.replaceAll("\\", "\\\\").replaceAll("|", "\\|").replace(/\r?\n/g, " ");
 }
 
-/** A value as a CommonMark code span, so that a Markdown editor reads no link, e-mail address or
- *  emphasis in it. The fence is the shortest run of backticks that is not a run in the value. A
- *  space goes inside each fence when the value starts or ends with a backtick, or starts and ends
- *  with a space: CommonMark takes one such space off each end. A line ending is a space, as in any
- *  code span. Empty for an empty value. */
 function code(value: string): string {
   if (value === "") return "";
   const text = value.replace(/\r\n?|\n/g, " ");
@@ -31,14 +26,10 @@ function code(value: string): string {
   return `${marks}${pad}${text}${pad}${marks}`;
 }
 
-/** A value as a code span in a table cell: each `|` as `\|`, which GFM reads as `|` also inside a
- *  code span. (A backslash of the value just before a `|` cannot be kept.) */
 function cellCode(value: string): string {
   return code(value).replaceAll("|", "\\|");
 }
 
-/** An id as the document shows it: bare when it is only hex digits and dashes, as a uuid is, and
- *  so cannot be read as a link; else as `span` writes it. */
 function idText(value: string, span: (value: string) => string): string {
   return /^[0-9A-Fa-f-]+$/.test(value) ? value : span(value);
 }
@@ -176,9 +167,13 @@ export function renderReport(
       "`+`.",
     "   - `mention-failed:<error>`: Dispatch tried to deliver a mention, and its newest attempt " +
       "failed. The error is `session-not-live`, `receipt-timeout` or `other`.",
-    "   - `mention-queued`: the newest attempt of a mention to the pair is queued. The Envoy " +
-      "listener took the mention and stored it for the session, which was not running; the " +
-      "session reads it when it runs again.",
+    "   - `mention-queued`: the newest attempt of a mention to the pair is queued, and the pair is " +
+      "a session or that attempt names a session. The Envoy listener took the mention and stored " +
+      "it for the session, which was not running; the session reads it when it runs again.",
+    "   - `mention-kept`: the newest attempt of a mention to the pair is queued and names no " +
+      "session, and the pair is a role. The Envoy listener kept the mention on the role's kept " +
+      "lane for the first session that holds the role live, within one hour; when no session " +
+      "takes it, Dispatch records the attempt failed with no envelope, so a person can retry it.",
     "   - `not-running`: Dispatch sent the comment to the session, and the transcript store's " +
       "recorded start and end of the session's file do not include the time Dispatch published it.",
     "   - `running-no-row`: Dispatch sent the comment to the session within the store's recorded " +

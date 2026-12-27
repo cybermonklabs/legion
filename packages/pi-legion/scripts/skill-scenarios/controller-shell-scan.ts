@@ -1,36 +1,29 @@
-// This scanner reads the shell surfaces the controller scorer needs. It never evaluates a word.
+import path from "node:path";
+
 export const UNKNOWN_WORD = "\0";
 export const SHELL_ASSIGNMENT = /^[A-Za-z_]\w*\+?=/;
 
 export interface ShellWord {
   value: string;
   raw: string;
-  // Where raw starts in the scanned source. A word the scanner did not read has none.
   start?: number;
-  // The original spelling, with ANSI-C escapes and pre-expanded text restored.
   rawForMention?: () => string;
   dynamic?: true;
   glob?: true;
-  // The shell may make the word other than exactly one argument: an unquoted expansion it splits,
-  // an unquoted glob or brace, a list (`$@`, `${A[@]}`) or an indirect expansion (`${!x}`, whose x
-  // may name a list) in quotes or not, an expansion read in another scan, an open quote or the
-  // nesting cutoff.
   split?: true;
+  expansionsOnly?: true;
   alternatives?: readonly WordAlternative[];
   expansions?: readonly ShellExpansion[];
 }
 
 interface WordAlternative {
   word: ShellWord;
-  // Position of the expansion marker when this is an explicit parameter arm.
   at?: number;
 }
 
 interface Substitution {
   script: ShellScript;
   process?: "input" | "output";
-  // Where the spelling starts and ends in the scanned source: `$(`, `<(`, `>(` or a backtick
-  // through its close.
   start: number;
   end: number;
 }
@@ -41,7 +34,6 @@ interface SpellingSpan {
   text: string | (() => string);
 }
 
-// A command word or here-text holds one unknown character per expansion.
 export interface ShellExpansion {
   at: number;
   spelling: SpellingSpan["text"];
@@ -50,7 +42,7 @@ export interface ShellExpansion {
   projected?: true;
 }
 
-interface HereInput {
+export interface HereInput {
   text: string;
   quoted: boolean;
   expand: boolean;
@@ -64,21 +56,28 @@ interface HereDoc extends HereInput {
 }
 
 function projectExpansion({ spelling, alternatives }: ShellExpansion, at: number): ShellExpansion {
-  // The outer expansion's commands have already been read. Carry only its spelling.
   return { at, spelling, alternatives, projected: true };
 }
 
 export interface ShellCommand {
   words: ShellWord[];
-  targets: { word: ShellWord; writes: boolean }[];
+  targets: {
+    word: ShellWord;
+    operator: string;
+    writes: boolean;
+    descriptor: boolean;
+    fd: number;
+    stdout: boolean;
+    stderr: boolean;
+  }[];
   inputs: HereInput[];
   stdin: HereInput | undefined;
   group?: ShellScript;
+  subshell?: true;
 }
 
 interface Pipeline {
   commands: ShellCommand[];
-  // Relative to this script; the caller decides which scripts can pair with pod rows.
   unconditional: boolean;
 }
 
@@ -86,6 +85,13 @@ export interface ShellScript {
   pipelines: Pipeline[];
   expansions: ShellScript[];
   opaque: string[];
+  nullglob?: true;
+}
+
+export interface FlatCommand {
+  words: ShellWord[];
+  inputs: ShellWord[];
+  piped: boolean;
 }
 
 interface CompoundFrame {
@@ -97,19 +103,17 @@ interface CompoundFrame {
   outerPrefix: boolean;
 }
 
-const MAX_NESTING = 48;
-const REDIRECT = /(?:&>>?|[0-9]*(?:<<<|<<-?|>>|<>|>&|<&|>\||[<>]))/y;
+export const MAX_NESTING = 48;
+const REDIRECT = /(?:&>>?|(?:[0-9]*|\{[A-Za-z_]\w*\})(?:<<<|<<-?|>>|<>|>&|<&|>\||[<>]))/y;
 const OPERATOR = /(?:&&|\|\||\|&|;;&|;;|;&|[;&|()\n])/y;
 const WORD_END = /[ \t\r\n;&|()<>]/;
 const EXPANSION_CHAR = /[\w#?*!@$-]/;
-const PARAMETER_ARM = /(?:[a-zA-Z_]\w*|[0-9]+|[@*#?$!_-])(:?[-=+?]|\/[/#%]?)/y;
-// A parameter whose expansion may be a word per element, in quotes too: `@`, `A[@]`, and each one
-// that starts with `!`, as an indirect `!x` whose x may name a list (`x='A[@]'`) and `!prefix@`
-// do. The scanner reads no value, so it takes every `!` form, `${!}` too, and a transformation
-// such as `x@Q` for one.
+const PARAMETER_ARM = /(?:[a-zA-Z_]\w*(?:\[[^\]$`]*\])?|[0-9]+|[@*#?$!_-])(:?[-=+?]|\/[/#%]?)/y;
 const LIST_PARAMETER = /!|#?(?:@|[A-Za-z_]\w*(?:\[@\]|@))/y;
-const GLOB_CHAR = /[*?[]/;
-// A single unquoted character keeps the repeated alternatives unambiguous.
+const VANISHING_LIST = /(?:@|[A-Za-z_]\w*\[@\])(?!:?[-=?])/y;
+const INDIRECT_LIST = /!(?:\d+(?!\d)|[@*]|[A-Za-z_]\w*(?:\[@\]|@?(?![\w@*]|\[[@*]\])))(?!:?[-=?])/y;
+const COUNT_PARAMETER = /#(?:[@*#?$!-]|\d+|[A-Za-z_]\w*(?:\[[^\]]*\])?)?\}/y;
+const DEFAULT_OPERATOR = /(?:[a-zA-Z_]\w*(?:\[[^\]$`]*\])?|[0-9]+|[@*#?$!_-]):[-=?]/y;
 const PLAIN_WORD = /^(?:[^\s'"`$\\*?[\]{}~]|'[^']*'|"[^"$`\\]*")+$/;
 const COMPOUNDS: Readonly<Record<string, string>> = {
   if: "fi",
@@ -136,12 +140,8 @@ const ANSI_CHARACTERS: Readonly<Record<string, string>> = {
 function ansiText(source: string): string {
   return source.replace(ANSI_ESCAPE, (match, octal, hex, shortUnicode, unicode, control, char) => {
     if (control !== undefined) return String.fromCharCode(control.toUpperCase().charCodeAt(0) & 31);
-    if (octal !== undefined) return String.fromCharCode(parseInt(octal, 8) & 255);
-    if (hex !== undefined) return String.fromCharCode(parseInt(hex, 16));
-    if (shortUnicode !== undefined || unicode !== undefined) {
-      const code = parseInt(shortUnicode ?? unicode, 16);
-      return code <= 0x10ffff ? String.fromCodePoint(code) : UNKNOWN_WORD;
-    }
+    const codePoint = escapedCodePoint(octal, hex, shortUnicode ?? unicode);
+    if (codePoint !== undefined) return codePoint;
     return Object.hasOwn(ANSI_CHARACTERS, char)
       ? ANSI_CHARACTERS[char]
       : /['"?\\]/.test(char)
@@ -150,8 +150,45 @@ function ansiText(source: string): string {
   });
 }
 
+function escapedCodePoint(
+  octal: string | undefined,
+  hex: string | undefined,
+  unicode: string | undefined
+): string | undefined {
+  if (octal !== undefined) return String.fromCharCode(parseInt(octal || "0", 8) & 255);
+  if (hex !== undefined) return String.fromCharCode(parseInt(hex, 16));
+  if (unicode === undefined) return undefined;
+  const code = parseInt(unicode, 16);
+  return code <= 0x10ffff ? String.fromCodePoint(code) : UNKNOWN_WORD;
+}
+
+const PRINTED_ESCAPES = {
+  echo: /\\(?:0([0-7]{0,3})|x([\da-fA-F]{1,2})|u([\da-fA-F]{1,4})|U([\da-fA-F]{1,8})|([\s\S]))/g,
+  printf: /\\(?:([0-7]{1,3})|x([\da-fA-F]{1,2})|u([\da-fA-F]{1,4})|U([\da-fA-F]{1,8})|([\s\S]))/g,
+  "printf-b":
+    /\\(?:0?([0-7]{1,3})|x([\da-fA-F]{1,2})|u([\da-fA-F]{1,4})|U([\da-fA-F]{1,8})|([\s\S]))/g,
+};
+
+export function printedText(
+  source: string,
+  rule: keyof typeof PRINTED_ESCAPES
+): { text: string; stopped: boolean } {
+  let text = "";
+  let end = 0;
+  for (const match of source.matchAll(PRINTED_ESCAPES[rule])) {
+    const [raw, octal, hex, shortUnicode, unicode, char = ""] = match;
+    text += source.slice(end, match.index);
+    if (char === "c" && rule !== "printf") return { text, stopped: true };
+    text +=
+      escapedCodePoint(octal, hex, shortUnicode ?? unicode) ??
+      ANSI_CHARACTERS[char] ??
+      (char === "\\" || (rule === "printf" && /['"?]/.test(char)) ? char : raw);
+    end = match.index + raw.length;
+  }
+  return { text: text + source.slice(end), stopped: false };
+}
+
 export function quotedText(raw: string): boolean {
-  // Quote segments may be adjacent or joined by a literal escaped apostrophe.
   return /^(?:'[^']*'|"[^"$`\\]*")(?:(?:\\')?(?:'[^']*'|"[^"$`\\]*"))*$/.test(raw);
 }
 
@@ -163,16 +200,130 @@ export function plainWord(word: ShellWord | undefined): string | undefined {
   return word !== undefined && PLAIN_WORD.test(word.raw) ? literalWord(word) : undefined;
 }
 
-function emptyScript(): ShellScript {
-  return { pipelines: [], expansions: [], opaque: [] };
+export function redirectedDescriptor({
+  descriptor,
+  word,
+}: ShellCommand["targets"][number]): number | undefined {
+  const value = literalWord(word);
+  if (descriptor) {
+    const source = /^(\d+)-?$/.exec(value ?? "");
+    return source === null ? undefined : Number(source[1]);
+  }
+  const alias = /^\/dev\/(?:fd\/(\d+)|std(in|out|err))$/.exec(path.posix.normalize(value ?? ""));
+  if (alias === null) return undefined;
+  if (alias[1] !== undefined) return Number(alias[1]);
+  return alias[2] === "in" ? 0 : alias[2] === "out" ? 1 : 2;
+}
+
+export function reopensDescriptor(target: ShellCommand["targets"][number], fd: 0 | 1): boolean {
+  return target.fd === fd && redirectedDescriptor(target) === fd;
+}
+
+export function keepsReadableStdin(target: ShellCommand["targets"][number]): boolean {
+  return (
+    reopensDescriptor(target, 0) &&
+    (target.descriptor || target.operator === "<" || target.operator === "<>")
+  );
+}
+
+function emptyScript(nullglob?: true): ShellScript {
+  return { pipelines: [], expansions: [], opaque: [], ...(nullglob && { nullglob }) };
+}
+
+function reservedPrefix(words: readonly ShellWord[]): boolean {
+  let last = "";
+  for (const { raw } of words) {
+    const option =
+      (raw === "-p" && last === "time") || (raw === "--" && (last === "time" || last === "-p"));
+    if (!option && raw !== "time" && raw !== "!") return false;
+    last = raw;
+  }
+  return true;
+}
+
+const COMMAND_FORMS = /\$\(|[`'"#\\]|\bcase\b/;
+
+function mayRunAsCommands(source: string, from: number, to: number): boolean {
+  const body = source.slice(from, to);
+  if (COMMAND_FORMS.test(body) || body.includes(UNKNOWN_WORD)) return true;
+  let count = 0;
+  for (const char of body) {
+    if (char === "(") count++;
+    else if (char === ")" && --count < 0) return true;
+  }
+  return count !== 0;
+}
+
+const BACKTICK_ESCAPES = /[\\`$]/;
+const QUOTED_BACKTICK_ESCAPES = /[\\`$"]/;
+const BACKTICK_COPIES = {
+  plain: [BACKTICK_ESCAPES],
+  quoted: [QUOTED_BACKTICK_ESCAPES],
+  either: [BACKTICK_ESCAPES, QUOTED_BACKTICK_ESCAPES],
+} as const;
+
+interface Copy {
+  text: string;
+  spellings?: Map<number, ShellExpansion>;
+}
+
+export const OPTION_EXPANSION = /[$`]|\{[^\s;&|()<>]*(?:,|\.\.)/;
+
+const NULLGLOB = new RegExp(String.raw`nullglob|\bshopt\b[^\n;&|]*(?:${OPTION_EXPANSION.source})`);
+
+function quoteEnd(source: string, at: number, escapes = source.charAt(at) !== "'"): number {
+  const quote = source.charAt(at);
+  for (let i = at + 1; i < source.length; i++) {
+    const char = source.charAt(i);
+    if (char === quote) return i;
+    if (char === "\\" && escapes) i++;
+  }
+  return source.length;
+}
+
+function closingParen(source: string, from: number): number {
+  let depth = 0;
+  let braces = 0;
+  for (let i = from; i < source.length; i++) {
+    const char = source.charAt(i);
+    if (char === "\\") i++;
+    else if (char === "'" || char === '"' || char === "`") i = quoteEnd(source, i);
+    else if (char === "$" && source.charAt(i + 1) === "{") {
+      braces++;
+      i++;
+    } else if (char === "}" && braces > 0) braces--;
+    else if (braces > 0) continue;
+    else if (char === "(") depth++;
+    else if (char === ")" && depth-- === 0) return i;
+  }
+  return source.length;
+}
+
+const MISREAD_SUBSTITUTION = /#|\bcase\b|<<|\$'|\$\{|"[^"]*(?:\$\(|`)|'[^']*(?:\$\(|`)/;
+
+interface ScanState {
+  readings: Map<string, boolean>;
+  order: string[];
+  copy?: true;
+  nullglob?: true;
+  braces?: Map<number, number | "word" | undefined>;
+  vanishing?: Map<string, boolean>;
+}
+
+function scanState(source: string, nullglob = false): ScanState {
+  const sets = nullglob || NULLGLOB.test(source.replace(/['"\\]/g, ""));
+  return { readings: new Map(), order: [], ...(sets && { nullglob: true }) };
 }
 
 class Scanner {
   #at = 0;
   #spellingSpans?: SpellingSpan[];
+  #notArithmetic = new Set<number>();
+  #flatTexts?: [number, number][];
   constructor(
     private readonly source: string,
-    private readonly expandedSpellings?: ReadonlyMap<number, ShellExpansion>
+    private readonly expandedSpellings?: ReadonlyMap<number, ShellExpansion>,
+    private readonly state: ScanState = { readings: new Map(), order: [] }
   ) {}
 
   #spelling(start: number, end: number, from: number): () => string {
@@ -229,7 +380,6 @@ class Scanner {
             }
           }
           this.#at = end === -1 ? source.length : end + 1;
-          // Quote removal on the delimiter disables the backslash-newline join in the body.
           if (doc.expand && end !== -1 && /(?:^|[^\\])(?:\\\\)*\\$/.test(part)) {
             line += part.slice(0, -1);
             continue;
@@ -260,10 +410,9 @@ class Scanner {
     PARAMETER_ARM.lastIndex = this.#at;
     const operator = PARAMETER_ARM.exec(this.source)?.[1];
     if (operator !== undefined) this.#at = PARAMETER_ARM.lastIndex;
-    // In ${name/pattern/replacement}, the pattern and replacement are different arms.
-    const arms = [
-      this.#word(script, depth, operator?.startsWith("/") ? "/" : "}", false, globQuoted),
-    ];
+    const end = operator?.startsWith("/") ? "/" : "}";
+    const pairedQuotes = globQuoted && operator !== undefined && /[-=+]$/.test(operator);
+    const arms = [this.#word(script, depth, end, false, globQuoted, false, pairedQuotes)];
     if (operator?.startsWith("/") && this.source[this.#at] === "/") {
       this.#at++;
       arms.push(this.#word(script, depth, "}", false, globQuoted));
@@ -272,12 +421,212 @@ class Scanner {
     return arms.map((word) => (operator === undefined ? { word } : { word, at }));
   }
 
+  #arithmetic(script: ShellScript, depth: number): ShellExpansion[] | undefined {
+    const { source, state } = this;
+    const start = this.#at;
+    if (depth >= MAX_NESTING || this.#notArithmetic.has(start)) return undefined;
+    const spanStart = this.#spellingSpans?.length ?? 0;
+    const opaqueStart = script.opaque.length;
+    const readingStart = state.order.length;
+    const fail = (): undefined => {
+      this.#at = start;
+      if (this.#spellingSpans !== undefined) this.#spellingSpans.length = spanStart;
+      script.opaque.length = opaqueStart;
+      for (const key of state.order.splice(readingStart)) state.readings.delete(key);
+      this.#notArithmetic.add(start);
+      return undefined;
+    };
+    let parenDepth = 0;
+    const expansions: ShellExpansion[] = [];
+    while (this.#at < source.length) {
+      const char = source.charAt(this.#at);
+      if (char === "(") {
+        parenDepth++;
+        this.#at++;
+        continue;
+      }
+      if (char === ")") {
+        if (parenDepth > 0) {
+          parenDepth--;
+          this.#at++;
+          continue;
+        }
+        if (source.charAt(this.#at + 1) === ")") {
+          this.#at += 2;
+          return expansions;
+        }
+        return fail();
+      }
+      if (WORD_END.test(char)) {
+        this.#at++;
+        continue;
+      }
+      const before = this.#at;
+      const word = this.#word(script, depth, undefined, false, false, true);
+      if (word.expansions !== undefined) expansions.push(...word.expansions);
+      if (this.#at === before) this.#at++;
+    }
+    return fail();
+  }
+
+  #commandReading(body: number, depth: number): { runs: boolean; script?: ShellScript } {
+    const close = this.#at - 2;
+    const key = `${body}:${close}`;
+    const { readings, order } = this.state;
+    const decided = readings.get(key);
+    if (decided !== undefined) return { runs: decided };
+    const runs = mayRunAsCommands(this.source, body, close);
+    readings.set(key, runs);
+    order.push(key);
+    if (!runs) return { runs };
+    const child = new Scanner(this.source.slice(0, close), this.expandedSpellings, this.state);
+    child.#at = body;
+    return { runs, script: child.read(depth + 1) };
+  }
+
+  #backtick(depth: number, quoting: keyof typeof BACKTICK_COPIES = "plain"): ShellScript {
+    const { source } = this;
+    const { readings, order, nullglob } = this.state;
+    const from = this.#at;
+    let end = from;
+    while (end < source.length && source.charAt(end) !== "`")
+      end += source.charAt(end) === "\\" ? 2 : 1;
+    end = Math.min(end, source.length);
+    const child = new Scanner(source.slice(0, end), this.expandedSpellings, this.state);
+    child.#at = from;
+    const script = child.read(depth + 1);
+    if (child.#spellingSpans !== undefined) {
+      this.#spellingSpans ??= [];
+      this.#spellingSpans.push(...child.#spellingSpans);
+    }
+    const key = `\`${quoting}:${from}:${end}`;
+    if (depth < MAX_NESTING && !readings.has(key)) {
+      readings.set(key, true);
+      order.push(key);
+      const texts = new Set<string>();
+      for (const escapes of BACKTICK_COPIES[quoting]) {
+        const copy = this.#unescaped(from, end, escapes);
+        if (copy === undefined || texts.has(copy.text)) continue;
+        texts.add(copy.text);
+        const state: ScanState = { readings: new Map(), order: [], copy: true, nullglob };
+        script.expansions.push(new Scanner(copy.text, copy.spellings, state).read(depth + 1));
+      }
+    }
+    this.#at = Math.min(end + 1, source.length);
+    return script;
+  }
+
+  #unescaped(from: number, to: number, escapes: RegExp): Copy | undefined {
+    const { source } = this;
+    const slash = source.indexOf("\\", from);
+    if (slash === -1 || slash >= to) return undefined;
+    let text = "";
+    let taken = false;
+    let spellings: Map<number, ShellExpansion> | undefined;
+    for (let i = from; i < to; i++) {
+      let char = source.charAt(i);
+      if (char === "\\" && escapes.test(source.charAt(i + 1))) {
+        char = source.charAt(++i);
+        taken = true;
+      }
+      const expansion = char === UNKNOWN_WORD ? this.expandedSpellings?.get(i) : undefined;
+      if (expansion !== undefined) {
+        spellings ??= new Map();
+        spellings.set(text.length, expansion);
+      }
+      text += char;
+    }
+    return taken ? { text, spellings } : undefined;
+  }
+
+  #braceAlternatives(
+    at: number,
+    depth: number
+  ): { commas: number[]; close: number } | "word" | undefined {
+    const { source } = this;
+    const flat = this.#flatTexts !== undefined || depth + 1 > MAX_NESTING;
+    const commas: number[] = [];
+    let level = 0;
+    let sequence = false;
+    for (let i = at + 1; i < source.length; i++) {
+      const char = source.charAt(i);
+      const next = source.charAt(i + 1);
+      if (char === "\\") i++;
+      else if (char === "$" && next === "{") {
+        level++;
+        i++;
+      } else if (char === "'" || char === '"' || char === "`") i = quoteEnd(source, i);
+      else if (char === "$" && next === "'") i = quoteEnd(source, i + 1, true);
+      else if ((char === "$" || char === "<" || char === ">") && next === "(") {
+        if (!flat) i = this.#substitutionEnd(i + 2, depth) - 1;
+        else {
+          const end = closingParen(source, i + 2);
+          if (MISREAD_SUBSTITUTION.test(source.slice(i + 2, end))) return "word";
+          i = end;
+        }
+      } else if (WORD_END.test(char)) return undefined;
+      else if (char === "}" && level === 0 && (commas.length > 0 || sequence))
+        return { commas, close: i };
+      else if (char === "{") level++;
+      else if (char === "}" && level > 0) level--;
+      else if (char === "," && level === 0) commas.push(i);
+      else if (char === "." && next === "." && level === 0 && source.charAt(i + 2) !== "}")
+        sequence = true;
+    }
+    return undefined;
+  }
+
+  #substitutionEnd(from: number, depth: number): number {
+    this.state.vanishing ??= new Map();
+    const { nullglob, braces, vanishing } = this.state;
+    const state: ScanState = { readings: new Map(), order: [], nullglob, braces, vanishing };
+    const reader = new Scanner(this.source, this.expandedSpellings, state);
+    reader.#at = from;
+    reader.read(depth + 1, ")");
+    return reader.#at;
+  }
+
+  #vanishingBrace(at: number, depth: number, joined: boolean): number | "word" | undefined {
+    const braces = this.state.braces ?? new Map<number, number | "word" | undefined>();
+    this.state.braces = braces;
+    if (braces.has(at)) return braces.get(at);
+    const brace = this.#braceAlternatives(at, depth);
+    let decided: number | "word" | undefined = brace === "word" ? brace : undefined;
+    if (typeof brace === "object") {
+      const bounds = [at, ...brace.commas, brace.close];
+      const texts = bounds.slice(1).map((to, i) => this.source.slice((bounds[i] ?? at) + 1, to));
+      const vanishes = (text: string) =>
+        text === "" || depth + 1 >= MAX_NESTING || this.#vanishingText(text, depth + 1);
+      if (joined || texts.some((text) => text.endsWith("$"))) decided = "word";
+      else if (brace.commas.length > 0 && texts.every(vanishes)) decided = brace.close;
+    }
+    braces.set(at, decided);
+    return decided;
+  }
+
+  #vanishingText(text: string, depth: number): boolean {
+    const vanishing = this.state.vanishing ?? new Map<string, boolean>();
+    this.state.vanishing = vanishing;
+    const decided = vanishing.get(text);
+    if (decided !== undefined) return decided;
+    const { nullglob } = this.state;
+    const state: ScanState = { readings: new Map(), order: [], nullglob, vanishing };
+    const scanner = new Scanner(text, undefined, state);
+    if (this.#flatTexts !== undefined) scanner.#flatTexts = [];
+    const word = scanner.commandWord(depth);
+    const vanishes = word.expansionsOnly === true && word.raw === text;
+    vanishing.set(text, vanishes);
+    return vanishes;
+  }
+
   #word(
     script: ShellScript | undefined,
     depth: number,
     end?: "}" | "/" | "`",
     delimiter = false,
-    globQuoted = false
+    globQuoted = false,
+    arithmetic = false,
+    pairedQuotes = false
   ): ShellWord & { delimiterQuoted?: boolean } {
     const { source } = this;
     const start = this.#at;
@@ -287,28 +636,50 @@ class Scanner {
     let quoted = false;
     let dynamic = false;
     let glob = false;
+    let bracket: number | undefined;
     let split = false;
+    let vanishes = true;
+    let partLists = 0;
+    let partOther = false;
+    let paired = false;
+    let pairEscapes = false;
+    let braceEnd = -1;
+    let joined = false;
+    let parameterEnd = -1;
     let alternatives: WordAlternative[] | undefined;
     let expansions: ShellExpansion[] | undefined;
     const parameterArm = end === "}" || end === "/";
     const readExpansions = script !== undefined && !delimiter;
-    // Nothing quotes this place: no quote, and no double quote around the parameter arm. An
-    // expansion here is field split, and a glob or a brace here expands.
     const fieldSplit = () => quote === undefined && !globQuoted;
+    const part = (kind: "text" | "list" | "expansion" | "filled") => {
+      if (quote === '"') {
+        if (kind === "list") partLists++;
+        else if (kind !== "expansion") partOther = true;
+      } else if (kind === "text" || kind === "filled") vanishes = false;
+    };
     const substitute = (close: ")" | "`", start: number, process?: Substitution["process"]) => {
       const from = this.#spellingSpans?.length ?? 0;
-      // The object reads #at for its end after this.read has moved it past the close.
-      const substitution: Substitution = {
-        script: this.read(depth + 1, close),
-        ...(process !== undefined && { process }),
-        start,
-        end: this.#at,
-      };
+      const flat = this.#flatTexts;
+      let substitution: Substitution | undefined;
+      if (flat !== undefined) {
+        const end = close === "`" ? quoteEnd(source, start) : closingParen(source, this.#at);
+        flat.push([this.#at, end]);
+        this.#at = Math.min(end + 1, source.length);
+      } else {
+        const quoting = quote !== '"' ? "plain" : globQuoted ? "either" : "quoted";
+        substitution = {
+          script: close === ")" ? this.read(depth + 1, close) : this.#backtick(depth, quoting),
+          ...(process !== undefined && { process }),
+          start,
+          end: this.#at,
+        };
+      }
+      part(process === undefined ? "expansion" : "filled");
       expansions ??= [];
       expansions.push({
         at: value.length,
         spelling: this.#spelling(start, this.#at, from),
-        substitution,
+        ...(substitution !== undefined && { substitution }),
       });
       dynamic = true;
       split ||= process === undefined && fieldSplit();
@@ -318,9 +689,14 @@ class Scanner {
       const char = source.charAt(this.#at);
       const next = source.charAt(this.#at + 1);
       const process =
-        readExpansions && quote === undefined && (char === "<" || char === ">") && next === "(";
+        readExpansions &&
+        !arithmetic &&
+        quote === undefined &&
+        (char === "<" || char === ">") &&
+        next === "(";
       if (
         quote === undefined &&
+        !paired &&
         !process &&
         (char === end || (parameterArm ? char === "}" : WORD_END.test(char)))
       )
@@ -328,7 +704,7 @@ class Scanner {
       this.#at++;
       if (
         char === UNKNOWN_WORD ||
-        (char === "\\" && quote === undefined && next === UNKNOWN_WORD)
+        (char === "\\" && quote === undefined && !paired && next === UNKNOWN_WORD)
       ) {
         const at = char === UNKNOWN_WORD ? this.#at - 1 : this.#at;
         const expansion = this.#retainSpelling(at);
@@ -350,23 +726,48 @@ class Scanner {
         }
       }
       if (char === quote) {
+        if (quote === '"' && (partLists === 0 || partOther)) vanishes = false;
         quote = undefined;
       } else if (quote === "'") {
         value += char;
+      } else if (paired && (char === "'" || char === '"' || char === "\\")) {
+        value += char;
+        if (char === "\\" && pairEscapes && this.#at < source.length)
+          value += source.charAt(this.#at++);
+        paired = char !== "'";
+        part("text");
       } else if (char === "\\") {
         if (quote === undefined || /["$`\\\n]/.test(next)) {
-          // A line continuation removes no quoted character from a heredoc delimiter.
           if (next !== "\n") {
             quoted = true;
             value += next || UNKNOWN_WORD;
+            part(next === UNKNOWN_WORD ? "list" : "text");
           }
           if (next !== "") this.#at++;
-        } else value += char;
-      } else if (quote === undefined && (char === "'" || char === '"')) {
+        } else {
+          value += char;
+          part("text");
+        }
+      } else if (
+        quote === undefined &&
+        pairedQuotes &&
+        !paired &&
+        (char === "'" || (char === "$" && next === "'"))
+      ) {
+        value += char;
+        if (char === "$") value += source.charAt(this.#at++);
+        paired = true;
+        pairEscapes = char === "$";
+        part("text");
+      } else if (quote === undefined && (char === '"' || char === "'")) {
         quote = char;
         quoted = true;
-      } else if (char === "$" && next === "'" && quote === undefined) {
+        partLists = 0;
+        partOther = false;
+        if (char === "'") vanishes = false;
+      } else if (char === "$" && next === "'" && quote === undefined && !pairedQuotes) {
         quoted = true;
+        vanishes = false;
         const open = this.#at - 1;
         const body = ++this.#at;
         while (this.#at < source.length && source[this.#at] !== "'") {
@@ -408,22 +809,66 @@ class Scanner {
       } else if (readExpansions && (process || (char === "$" && next === "("))) {
         const expansionStart = this.#at - 1;
         this.#at++;
+        if (char === "$" && source.charAt(this.#at) === "(" && this.#flatTexts === undefined) {
+          const from = this.#spellingSpans?.length ?? 0;
+          const body = ++this.#at;
+          const nested = this.#arithmetic(script, depth + 1);
+          if (nested !== undefined) {
+            const spelling = this.#spelling(expansionStart, this.#at, from);
+            const reading = this.#commandReading(body, depth);
+            part(reading.runs ? "expansion" : "filled");
+            expansions ??= [];
+            if (reading.script !== undefined) {
+              expansions.push({
+                at: value.length,
+                spelling,
+                substitution: { script: reading.script, start: expansionStart, end: this.#at },
+              });
+            }
+            expansions.push({
+              at: value.length,
+              spelling,
+              ...(nested.length > 0 && {
+                alternatives: [{ word: { value: "", raw: "", expansions: nested } }],
+              }),
+            });
+            dynamic = true;
+            split ||= fieldSplit();
+            value += UNKNOWN_WORD;
+            continue;
+          }
+          this.#at--;
+        }
         substitute(")", expansionStart, process ? (char === ">" ? "output" : "input") : undefined);
       } else if (readExpansions && char === "`") {
         substitute("`", this.#at - 1);
-      } else if (readExpansions && char === "$" && next === "{") {
+      } else if (
+        readExpansions &&
+        !(arithmetic && quote === undefined) &&
+        char === "$" &&
+        next === "{"
+      ) {
         const expansionStart = this.#at - 1;
         const from = this.#spellingSpans?.length ?? 0;
         this.#at++;
         if (depth >= MAX_NESTING) {
           script.opaque.push(source.slice(this.#at));
+          this.#flatTexts?.push([this.#at, source.length]);
           this.#at = source.length;
           split = true;
           break;
         }
         const list = this.#operator(LIST_PARAMETER) !== undefined;
+        const vanishing =
+          this.#operator(VANISHING_LIST) !== undefined ||
+          this.#operator(INDIRECT_LIST) !== undefined;
+        const count = this.#operator(COUNT_PARAMETER) !== undefined;
+        const defaults = quote === '"' ? this.#operator(DEFAULT_OPERATOR) : undefined;
         const arms = this.#parameter(script, depth + 1, globQuoted || quote === '"', value.length);
         split ||= list || fieldSplit() || arms.some(({ word }) => word.split === true);
+        const armText = arms[0]?.word.value.replaceAll(UNKNOWN_WORD, "") ?? "";
+        const filled = defaults !== undefined && (defaults.endsWith("?") || armText !== "");
+        part(vanishing ? "list" : count || filled ? "filled" : "expansion");
         alternatives ??= [];
         alternatives.push(...arms);
         expansions ??= [];
@@ -435,7 +880,6 @@ class Scanner {
         dynamic = true;
         value += UNKNOWN_WORD;
       } else if (readExpansions && char === "$" && EXPANSION_CHAR.test(next)) {
-        // Only the expansion is unknown; retain literals on either side for the mention check.
         const name = this.#at;
         if (/[A-Za-z_]/.test(next)) {
           do this.#at++;
@@ -449,24 +893,53 @@ class Scanner {
         expansions.push({ at: value.length, spelling: raw });
         dynamic = true;
         split ||= next === "@" || fieldSplit();
+        part(next === "@" ? "list" : /[#?$]/.test(next) ? "filled" : "expansion");
         value += UNKNOWN_WORD;
+        if (quote === undefined) parameterEnd = this.#at;
       } else {
+        const at = this.#at - 1;
         if (!delimiter && fieldSplit() && /[*?[{}~]/.test(char)) {
           dynamic = true;
-          glob ||= GLOB_CHAR.test(char);
+          glob ||= char === "*" || char === "?";
           split ||= char !== "~";
         }
+        if (!delimiter && fieldSplit()) {
+          if (char === "[") bracket ??= value.length;
+          else if (char === "]" && bracket !== undefined) glob = true;
+        }
+        if (
+          char === "{" &&
+          at > braceEnd &&
+          vanishes &&
+          readExpansions &&
+          !arithmetic &&
+          !parameterArm &&
+          fieldSplit()
+        ) {
+          const brace = this.#vanishingBrace(at, depth, at === parameterEnd);
+          if (brace === "word") joined = true;
+          else if (brace !== undefined) braceEnd = brace;
+        }
+        const mark = at <= braceEnd && quote === undefined && /[{},]/.test(char);
+        if (!mark && (char !== "$" || next !== '"' || quote !== undefined))
+          part(char === UNKNOWN_WORD ? "list" : "text");
         value += char;
       }
     }
     const raw = source.slice(start, this.#at);
+    if (bracket !== undefined && (parameterArm || value.includes(UNKNOWN_WORD, bracket)))
+      glob = true;
+    const vanishingParts = vanishes && (expansions !== undefined || braceEnd >= 0);
+    const nullGlob = glob && this.state.nullglob === true;
+    const expansionsOnly = quote === undefined && (vanishingParts || nullGlob || joined);
     const word: ShellWord & { delimiterQuoted?: boolean } = {
       value,
       raw,
-      start,
+      ...(!this.state.copy && { start }),
       ...((dynamic || quote !== undefined || value.includes(UNKNOWN_WORD)) && { dynamic: true }),
       ...(glob && { glob: true }),
       ...((split || quote !== undefined) && { split: true }),
+      ...(expansionsOnly && { expansionsOnly: true }),
       ...(expansions !== undefined && { expansions }),
       ...(delimiter && quoted && { delimiterQuoted: true }),
       ...(alternatives !== undefined && { alternatives }),
@@ -476,9 +949,9 @@ class Scanner {
     return word;
   }
 
-  read(depth = 0, close?: ")" | "`"): ShellScript {
+  read(depth = 0, close?: ")"): ShellScript {
     const { source } = this;
-    const script = emptyScript();
+    const script = emptyScript(this.state.nullglob);
     if (depth > MAX_NESTING) {
       script.opaque.push(source.slice(this.#at));
       this.#at = source.length;
@@ -519,7 +992,8 @@ class Scanner {
     };
     const startGroup = (close: string, casePhase?: CompoundFrame["casePhase"]) => {
       if (command.words.length > 0) finishPipeline();
-      command.group = emptyScript();
+      command.group = emptyScript(this.state.nullglob);
+      if (close === ")") command.subshell = true;
       blocks.push({
         close,
         casePhase,
@@ -546,8 +1020,7 @@ class Scanner {
     while (this.#at < source.length) {
       const char = source.charAt(this.#at);
       const next = source.charAt(this.#at + 1);
-      // A conditional or compound can contain `)`, but not a closing backtick.
-      if (char === close && (close === "`" || (!conditionalTest && blocks.length === 0))) {
+      if (char === close && !conditionalTest && blocks.length === 0) {
         this.#at++;
         break;
       }
@@ -570,7 +1043,7 @@ class Scanner {
         break;
       }
       if (conditionalTest && char !== "\n") {
-        const word = this.#word(currentScript(), depth, close === "`" ? close : undefined);
+        const word = this.#word(currentScript(), depth);
         if (word.raw === "]]") conditionalTest = false;
         if (word.raw === "") this.#at++;
         else command.words.push(word);
@@ -584,10 +1057,11 @@ class Scanner {
       if (redirect !== undefined) {
         this.#at += redirect.length;
         while (/[ \t]/.test(source.charAt(this.#at))) this.#at++;
-        const [, fd = "", op = ""] = /^(\d*)(.*)$/.exec(redirect) ?? [];
+        const [, fd = "", op = ""] = /^(\d*|\{[A-Za-z_]\w*\})(.*)$/.exec(redirect) ?? [];
         const doc = op === "<<" || op === "<<-";
-        const word = this.#word(currentScript(), depth, close === "`" ? close : undefined, doc);
+        const word = this.#word(currentScript(), depth, undefined, doc);
         let input: HereInput | undefined;
+        let preservesStdin = false;
         if (doc) {
           const quoted = word.delimiterQuoted === true;
           const hereDoc: HereDoc = {
@@ -607,12 +1081,26 @@ class Scanner {
             expansions: word.expansions,
           };
         } else {
-          const descriptor = op === ">&" && /^\d+[-]?$|^-$/.test(word.value);
+          const descriptor =
+            (op === ">&" || op === "<&") &&
+            (word.dynamic === true || /^(?:\d+-?|-)$/.test(word.value));
           const stdout = fd === "" ? !op.startsWith("<") : /^0*1$/.test(fd);
-          command.targets.push({ word, writes: stdout && !descriptor && op.includes(">") });
+          const target = {
+            word,
+            operator: op,
+            writes: stdout && (!descriptor || word.dynamic === true) && op.includes(">"),
+            descriptor,
+            fd: fd.startsWith("{") ? 10 : fd === "" ? (op.startsWith("<") ? 0 : 1) : Number(fd),
+            stdout,
+            stderr:
+              /^0*2$/.test(fd) || op.startsWith("&>") || (fd === "" && op === ">&" && !descriptor),
+          };
+          command.targets.push(target);
+          preservesStdin = keepsReadableStdin(target);
         }
         if (input !== undefined) command.inputs.push(input);
-        if (fd === "" ? op.startsWith("<") : /^0+$/.test(fd)) command.stdin = input;
+        if (!preservesStdin && (fd === "" ? op.startsWith("<") : /^0+$/.test(fd)))
+          command.stdin = input;
         waitingForCommand = false;
         continue;
       }
@@ -621,19 +1109,38 @@ class Scanner {
       const separator = this.#operator(OPERATOR);
       if (separator !== undefined) {
         this.#at += separator.length;
+        if (
+          separator === "(" &&
+          source.charAt(this.#at) === "(" &&
+          phase !== "arm" &&
+          phase !== "pattern" &&
+          command.targets.length === 0 &&
+          command.inputs.length === 0 &&
+          reservedPrefix(command.words)
+        ) {
+          const arithmetic = emptyScript(this.state.nullglob);
+          const bodyStart = this.#at + 1;
+          this.#at = bodyStart;
+          const expansions = this.#arithmetic(arithmetic, depth + blocks.length);
+          if (expansions !== undefined) {
+            detachedExpansions({ expansions }, arithmetic.expansions);
+            command.group = arithmetic;
+            waitingForCommand = false;
+            continue;
+          }
+          this.#at = bodyStart - 1;
+        }
         if (block !== undefined && phase === "arm" && separator === "(") {
           block.casePhase = "pattern";
         } else if (block !== undefined && phase === "pattern" && separator === ")") {
           block.casePhase = "body";
         } else if (phase === "pattern" && separator === "|") {
-          // Alternation between patterns, not a pipe between commands.
         } else if (separator === "|" || separator === "|&") {
           if (!hasCommand() && commands.length === 0)
             command.words.push({ value: UNKNOWN_WORD, raw: UNKNOWN_WORD });
           finishCommand();
           waitingForCommand = true;
         } else if (separator === "\n" && waitingForCommand) {
-          // A newline after a pipe, && or || continues the same list.
           this.#readDocs(docs);
         } else if (separator === "(") {
           startGroup(")");
@@ -654,7 +1161,7 @@ class Scanner {
         }
         continue;
       }
-      const word = this.#word(currentScript(), depth, close === "`" ? close : undefined);
+      const word = this.#word(currentScript(), depth);
       if (block !== undefined && phase === "selector") {
         detachedExpansions(word, currentScript().expansions);
         block.casePhase = "in";
@@ -688,7 +1195,6 @@ class Scanner {
       } else command.words.push(word);
       waitingForCommand = false;
     }
-    // Keep commands already read even if the transcript cuts a compound short.
     while (blocks.length > 0) {
       const block = blocks.at(-1);
       if (block !== undefined) finishGroup(block);
@@ -698,12 +1204,62 @@ class Scanner {
   }
 
   *literalWords(): Iterable<ShellWord> {
-    // At the depth cutoff, only read word spellings. No expansion can re-enter the parser.
     while (this.#at < this.source.length) {
       const char = this.source.charAt(this.#at);
       if (char === "`" || WORD_END.test(char)) this.#at++;
       else yield this.#word(undefined, 0, "`");
     }
+  }
+
+  flatCommands(): FlatCommand[] {
+    const texts: [number, number][] = [[this.#at, this.source.length]];
+    const commands: FlatCommand[] = [];
+    for (const [from, to] of texts) {
+      const scanner = new Scanner(this.source.slice(0, to), undefined, this.state);
+      scanner.#flatTexts = texts;
+      scanner.#at = from;
+      scanner.#flatRead(commands);
+    }
+    return commands;
+  }
+
+  #flatRead(commands: FlatCommand[]): void {
+    const { source } = this;
+    const script = emptyScript();
+    let command: FlatCommand = { words: [], inputs: [], piped: false };
+    const finish = (piped: boolean) => {
+      if (command.words.length > 0) commands.push({ ...command, piped });
+      command = { words: [], inputs: [], piped: false };
+    };
+    while (this.#at < source.length) {
+      const char = source.charAt(this.#at);
+      const next = source.charAt(this.#at + 1);
+      const opens =
+        char === "`" || ((char === "$" || char === "<" || char === ">") && next === "(");
+      const redirect = opens ? undefined : this.#operator(REDIRECT);
+      const separator = opens || redirect !== undefined ? undefined : this.#operator(OPERATOR);
+      if (char === " " || char === "\t" || char === "\r") this.#at++;
+      else if (char === "\\" && next === "\n") this.#at += 2;
+      else if (opens || separator !== undefined) {
+        finish(separator === "|" || separator === "|&");
+        this.#at += separator?.length ?? (char === "`" ? 1 : 2);
+      } else if (redirect !== undefined) {
+        this.#at += redirect.length;
+        while (/[ \t]/.test(source.charAt(this.#at))) this.#at++;
+        const target = this.#word(script, 0);
+        if (redirect.endsWith("<<<")) command.inputs.push(target);
+      } else {
+        const before = this.#at;
+        const word = this.#word(script, 0);
+        if (this.#at === before) this.#at++;
+        else command.words.push(word);
+      }
+    }
+    finish(false);
+  }
+
+  commandWord(depth = 0): ShellWord {
+    return this.#word(emptyScript(), depth);
   }
 
   hereText(depth: number): { text: string; expansions: ShellExpansion[] } {
@@ -721,9 +1277,8 @@ class Scanner {
       if ((char === "$" && next === "(") || char === "`") {
         const from = this.#spellingSpans?.length ?? 0;
         if (char === "$") this.#at++;
-        // The object reads #at for its end after this.read has moved it past the close.
         const substitution = {
-          script: this.read(depth + 1, char === "$" ? ")" : "`"),
+          script: char === "$" ? this.read(depth + 1, ")") : this.#backtick(depth),
           start,
           end: this.#at,
         };
@@ -745,16 +1300,17 @@ class Scanner {
   }
 }
 
-function detachedExpansions(word: ShellWord, into: ShellScript[]): void {
+function detachedExpansions(word: Pick<ShellWord, "expansions">, into: ShellScript[]): void {
   for (const { substitution, alternatives } of activeShellExpansions(word)) {
     if (substitution !== undefined) into.push(substitution.script);
     for (const { word: arm } of alternatives ?? []) detachedExpansions(arm, into);
   }
 }
 
-export function* activeShellExpansions({ expansions }: ShellWord): Iterable<ShellExpansion> {
+export function* activeShellExpansions({
+  expansions,
+}: Pick<ShellWord, "expansions">): Iterable<ShellExpansion> {
   if (expansions === undefined) return;
-  // Keep the reader's order: top-level substitutions, then parameter arms.
   for (const expansion of expansions) if (expansion.substitution !== undefined) yield expansion;
   for (const expansion of expansions)
     if (!expansion.projected && expansion.alternatives !== undefined) yield expansion;
@@ -763,19 +1319,34 @@ export function* activeShellExpansions({ expansions }: ShellWord): Iterable<Shel
 export function scanShell(
   source: string,
   depth = 0,
-  expandedSpellings?: ReadonlyMap<number, ShellExpansion>
+  expandedSpellings?: ReadonlyMap<number, ShellExpansion>,
+  nullglob = false
 ): ShellScript {
-  return new Scanner(source, expandedSpellings).read(depth);
+  return new Scanner(source, expandedSpellings, scanState(source, nullglob)).read(depth);
 }
 
 export function scanLiteralShellWords(source: string): Iterable<ShellWord> {
   return new Scanner(source).literalWords();
 }
 
+export function canExpandToNoWord(spelling: string): boolean {
+  const word = new Scanner(spelling).commandWord();
+  return word.expansionsOnly === true && word.raw === spelling;
+}
+
+export function scanFlatCommands(
+  fragment: string,
+  text = fragment,
+  nullglob = false
+): FlatCommand[] {
+  return new Scanner(fragment, undefined, scanState(text, nullglob)).flatCommands();
+}
+
 export function scanHereExpansions(
   source: string,
   depth: number,
-  expandedSpellings?: ReadonlyMap<number, ShellExpansion>
+  expandedSpellings?: ReadonlyMap<number, ShellExpansion>,
+  nullglob = false
 ) {
-  return new Scanner(source, expandedSpellings).hereText(depth);
+  return new Scanner(source, expandedSpellings, scanState(source, nullglob)).hereText(depth);
 }

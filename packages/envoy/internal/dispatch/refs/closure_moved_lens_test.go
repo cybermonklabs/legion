@@ -13,12 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// movedLens is the lens writeLensNode writes.
 const movedLens = "00000000-0000-4000-8000-0000000003a1"
 
-// writeLensNode writes the lens movedLens under the issue OPS-1 of project OPS, live or gone,
-// through the store's writer as the reasoning write stores one: the node and its part_of. A second
-// call moves its state alone, as the state route's write does.
 func writeLensNode(t *testing.T, database *store.Store, state string) {
 	t.Helper()
 	ctx := context.Background()
@@ -28,7 +24,7 @@ func writeLensNode(t *testing.T, database *store.Store, state string) {
 	}
 	defer tx.Rollback(ctx)
 	writer, at := model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC()
-	node, held, err := graphstore.ReadNode(ctx, tx, graphstore.KindLens, movedLens)
+	node, held, err := graphstore.ReadNode[graphstore.LensAttributes](ctx, tx, graphstore.KindLens, movedLens)
 	if err != nil {
 		t.Fatalf("read the lens %s: %v", movedLens, err)
 	}
@@ -51,15 +47,6 @@ func writeLensNode(t *testing.T, database *store.Store, state string) {
 	}
 }
 
-// A link to a document whose own address moved to a lens - the pre-mortem conversion moves the
-// address of the document it retires to the lens it wrote in its place (api.ConvertPremortem) -
-// reaches that lens: the references of the linking issue hold one member of kind lens at the
-// lens's address, with the document's ref_key and the link's depth and via. A link to a block of
-// the moved document is no link to its address, and still reaches the document itself. Once the
-// lens is gone the move reaches nothing that stands (block_moved_to), and the link to the address
-// reaches the document again. (The eight-hop walk the read replaced walked on from the document a
-// block link reached, and from no lens, to what that document cites, at depth 2; the read reads
-// one hop, so no member here is past the first.)
 func TestTheClosureAnswersTheLensACitedDocumentMovedTo(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

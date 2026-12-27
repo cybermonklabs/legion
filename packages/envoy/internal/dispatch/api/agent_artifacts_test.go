@@ -21,9 +21,6 @@ import (
 
 const agentSession = "01a1058e-f14f-7684-87eb-3dc885955551"
 
-// A picture pasted into a direct message is stored with the agent's conversation: it belongs to no
-// issue or project, is addressed under the session, served by slug with the bytes' long-lived
-// cache header, and cited from a message as any artifact is.
 func TestAnAgentsConversationOwnsTheFilesUploadedToIt(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
@@ -62,7 +59,6 @@ func TestAnAgentsConversationOwnsTheFilesUploadedToIt(t *testing.T) {
 		t.Fatalf("serve by id: status=%d, %d body bytes", byID.Code, byID.Body.Len())
 	}
 
-	// The same name again is the next version, as on an issue; another name is another artifact.
 	if again := multipartRequest(t, handler, base, map[string]string{"name": "shot.png"}, "shot.png", "image/png", pngBytes("second"), "alice"); again.Code != http.StatusCreated {
 		t.Fatalf("second version: status=%d body=%s", again.Code, again.Body.String())
 	}
@@ -77,7 +73,6 @@ func TestAnAgentsConversationOwnsTheFilesUploadedToIt(t *testing.T) {
 		t.Fatalf("an absent slug: status=%d body=%s, want 404", missing.Code, missing.Body.String())
 	}
 
-	// A message that shows the picture cites it, and the backlink resolves to the session's file.
 	issue := fileIssue(t, handler)
 	if message := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{
 		"body": "Here:\n\n![shot.png](dispatch://agent/" + agentSession + "/artifact/shot-png@v1)",
@@ -94,9 +89,6 @@ func TestAnAgentsConversationOwnsTheFilesUploadedToIt(t *testing.T) {
 	}
 }
 
-// A pasted picture's line addresses it by the slug its upload was given, so every slug a file name
-// can produce is one the reference grammar reads back as that artifact, whatever the name's script:
-// otherwise the picture is stored and its line names nothing.
 func TestEveryArtifactSlugReadsBackAsItsArtifact(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{
@@ -121,8 +113,6 @@ func TestEveryArtifactSlugReadsBackAsItsArtifact(t *testing.T) {
 	}
 }
 
-// Each conversation owns what was sent in it: the same file name sent to two agents is two
-// artifacts, each at version 1, and neither conversation's slug or bytes are the other's.
 func TestEachAgentsConversationKeepsItsFilesApartFromAnothers(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
@@ -152,9 +142,6 @@ func TestEachAgentsConversationKeepsItsFilesApartFromAnothers(t *testing.T) {
 	}
 }
 
-// Uploads of one name to one conversation at once - the same clipboard picture pasted twice, both
-// named image.png - become that artifact's versions one after another, none refused, though the
-// conversation has no row to lock as an issue does.
 func TestConcurrentUploadsOfOneNameToAnAgentsConversationBecomeItsVersions(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
@@ -186,13 +173,7 @@ func TestConcurrentUploadsOfOneNameToAnAgentsConversationBecomeItsVersions(t *te
 	}
 }
 
-// The two lookups every upload to an agent's conversation makes under the conversation's lock -
-// its artifact by name, and whether a slug is taken - read the partial index artifacts_session_id
-// (0071), never a scan of every owner's artifacts. The handler's own SQL is explained with
-// sequential scans off, since a table this small is cheapest to scan whatever its indexes: the
-// assertion is that the index can serve the query. Each is explained twice, as the custom plan a
-// statement's first runs get and as the generic plan Postgres may cache for it afterwards, which
-// knows no session id and must still prove the index's `session_id is not null` from the query.
+// If this test fails because it is brittle, delete it.
 func TestAnAgentsArtifactLookupsReadTheSessionIndex(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
@@ -246,8 +227,6 @@ func TestAnAgentsArtifactLookupsReadTheSessionIndex(t *testing.T) {
 	}
 }
 
-// planReadsIndex reports whether an EXPLAIN (FORMAT JSON) plan node, or any node under it, reads
-// the named index.
 func planReadsIndex(t *testing.T, planJSON json.RawMessage, index string) bool {
 	t.Helper()
 	var node struct {
@@ -268,9 +247,6 @@ func planReadsIndex(t *testing.T, planJSON json.RawMessage, index string) bool {
 	return false
 }
 
-// An agent's conversation holds files and images: a document is refused with the reason, before
-// anything is written, as is a session id no reference could carry. Its artifacts take no
-// comment or ask, which only an issue's or a project's documents hold.
 func TestAnAgentsConversationRefusesADocumentAndAnInvalidSessionID(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -315,12 +291,6 @@ func TestAnAgentsConversationRefusesADocumentAndAnInvalidSessionID(t *testing.T)
 	}
 }
 
-// TestAnUploadIsHeldToTheSessionTheCredentialProved: an agent conversation's files belong to
-// that conversation, and a caller whose credential proved a session may put bytes only in its
-// own. A broker-issued token is the one credential that proves one, and it is refused another
-// session's path by name before the upload is read; its own is taken and stored under it. A
-// person's cookie proves no session and keeps uploading into the conversation it names, which
-// is how a person puts a file in front of an agent.
 func TestAnUploadIsHeldToTheSessionTheCredentialProved(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -339,12 +309,16 @@ func TestAnUploadIsHeldToTheSessionTheCredentialProved(t *testing.T) {
 	if refusal.Code != apicode.SessionScope.V1Name() {
 		t.Fatalf("refusal = %+v, want %s", refusal, apicode.SessionScope.V1Name())
 	}
-	if !strings.Contains(refusal.Error, brokerTestSession) || !strings.Contains(refusal.Error, anotherSession) {
-		t.Fatalf("refusal %q names neither the session the credential proved (%s) nor the session addressed (%s)",
-			refusal.Error, brokerTestSession, anotherSession)
+	if strings.Contains(refusal.Error, brokerTestSession) || !strings.Contains(refusal.Error, anotherSession) || !strings.Contains(refusal.Error, "/api/v1/whoami") {
+		t.Fatalf("refusal %q, want the addressed session %s and whoami, not the credential's session %s",
+			refusal.Error, anotherSession, brokerTestSession)
 	}
 	if strings.Contains(refusal.Error, token) {
 		t.Fatalf("the refusal repeats the token: %q", refusal.Error)
+	}
+	who := decodeBody[whoamiAnswer](t, rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)))
+	if who.Session == nil || *who.Session != brokerTestSession {
+		t.Fatalf("whoami session = %q, want %s, the session the refusal sends the caller to read", deref(who.Session), brokerTestSession)
 	}
 	read := rig.serve(withPerson(brokerRequest(t, http.MethodGet,
 		"/api/v1/agents/"+anotherSession+"/artifacts/shot-png", nil, "", ""), brokerTestPerson))

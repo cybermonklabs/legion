@@ -8,35 +8,30 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// runTail runs `envoy-dispatch merge-window-tail args...` with env, and answers its exit code and
-// what it wrote to stdout and stderr.
 func runTail(env map[string]string, args ...string) (int, string, string) {
 	var stdout, stderr bytes.Buffer
 	code := runSubcommand(context.Background(), append([]string{"merge-window-tail"}, args...), envGetter(env), &stdout, &stderr)
 	return code, stdout.String(), stderr.String()
 }
 
-// seedTailQueue writes acme/widgets into database as a complete read and a queue read left it a
-// minute ago: #7 at place 1, whose merge group GitHub builds, #8 queued at place 2, an entry GitHub
-// names no pull request for at place 3, and #9 at place 4, put in against a held verdict. It
-// answers when both reads began, to the second.
 func seedTailQueue(t *testing.T, database *store.Store) time.Time {
 	t.Helper()
 	read := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
 	if _, err := database.Pool.Exec(t.Context(), `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ('acme/widgets', 'main', 'base', '{}', $1);
-		`, read); err != nil {
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ('acme/widgets', 'main', 'base', $2, $1);
+		`, read, []string{checknames.MergeWindowCheck}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.Pool.Exec(t.Context(), `
@@ -48,9 +43,6 @@ func seedTailQueue(t *testing.T, database *store.Store) time.Time {
 	return read
 }
 
-// `envoy-dispatch merge-window-tail` takes one repository the merge window serves, refusing
-// anything else with exit 2 before it reads DATABASE_URL, and a setting the server would refuse
-// with exit 1, naming it. No database is needed.
 func TestMergeWindowTailRefusesBadArguments(t *testing.T) {
 	t.Parallel()
 	const marker = "tail-5d1e-marker"
@@ -85,13 +77,6 @@ func TestMergeWindowTailRefusesBadArguments(t *testing.T) {
 	}
 }
 
-// `envoy-dispatch merge-window-tail` prints the one tail removal of a repository's queue from the
-// database: when the queue and GitHub were read and when it read them, the queue's length and its
-// cap, the entries GitHub builds a merge group for, front first, each entry to take out, tail
-// first, by its place, its pull request and its state, and how to dequeue them: each read again
-// first, and the removal stopped at the first that is no longer QUEUED behind every entry being
-// built. It writes nothing. A repository with no cap lists nothing, and exits 1 saying why, as do a
-// queue whose entries' states were not recorded and a queue not read.
 func TestMergeWindowTailPrintsThePlanFromTheDatabase(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -145,42 +130,27 @@ func TestMergeWindowTailPrintsThePlanFromTheDatabase(t *testing.T) {
 	}
 }
 
-// GET /api/v1/merge-window/repos/{owner}/{name}/tail serves the plan `envoy-dispatch
-// merge-window-tail` prints. One database is seeded as TestMergeWindowTailPrintsThePlanFromTheDatabase
-// seeds it, and the command and the router main builds read it under the same repository settings,
-// the router given the window's repositories and their caps as main gives them. The command's own
-// writer renders the route's answer into the command's output, line for line, but the moment each
-// made its plan: for a plan that lists, with an entry being built and entries to remove, one that
-// GitHub names no pull request for and one put in against a held verdict among them, and for a
-// repository with no cap, whose plan lists nothing, saying why as the command does, with [] for both
-// lists. A repository the window does not serve is 404 NOT_FOUND, naming it.
-func TestMergeWindowTailRouteAndCommandPrintTheSamePlan(t *testing.T) {
+func TestMergeWindowTailRouteDescribesTheStoredPlan(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	seedTailQueue(t, database)
+	read := seedTailQueue(t, database)
 	settings := map[string]string{
 		"DISPATCH_MERGE_WINDOW_REPOS":      "acme/widgets,acme/gadgets",
 		"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
 		"DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "acme/widgets=3",
 	}
-	env := maps.Clone(settings)
-	env["DATABASE_URL"] = database.Pool.Config().ConnString()
 	boot := resolveWith(t, settings)
 	handler := routerFor(t, boot, routes.AppContextOptions{Store: database, MergeWindowRepos: boot.MergeWindowRepos, MergeWindowQueueCaps: boot.MergeWindowQueueCaps})
 
 	for _, row := range []struct {
 		name, repo, path string
-		exit             int
-		lists            bool
+		cap              int
 	}{
-		{name: "a plan that lists", repo: "acme/widgets", path: "Acme/Widgets", exit: 0, lists: true},
-		{name: "a plan that lists nothing", repo: "acme/gadgets", path: "acme/gadgets", exit: 1},
+		{name: "capped", repo: "acme/widgets", path: "Acme/Widgets", cap: 3},
+		{name: "uncapped", repo: "acme/gadgets", path: "acme/gadgets"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			code, stdout, stderr := runTail(env, row.repo)
-			if code != row.exit || stderr != "" {
-				t.Fatalf("merge-window-tail %s: exit %d, stdout %q, stderr %q; want exit %d and nothing on stderr", row.repo, code, stdout, stderr, row.exit)
-			}
+			t.Parallel()
 			response := getTail(handler, row.path)
 			if response.Code != http.StatusOK {
 				t.Fatalf("GET the tail of %s: %d %s, want 200", row.path, response.Code, response.Body.String())
@@ -189,15 +159,27 @@ func TestMergeWindowTailRouteAndCommandPrintTheSamePlan(t *testing.T) {
 			if err := json.Unmarshal(response.Body.Bytes(), &tail); err != nil {
 				t.Fatalf("decode the tail of %s: %v: %s", row.path, err, response.Body.String())
 			}
-			if lists := tail.Refused == "" && len(tail.Building) > 0 && len(tail.Remove) > 0; lists != row.lists {
-				t.Errorf("the tail of %s = %+v; want a plan that lists both entries being built and entries to remove: %t", row.path, tail, row.lists)
+			if tail.Repo != row.repo || tail.QueueCap != row.cap {
+				t.Errorf("tail repo and cap = %q, %d; want %q, %d", tail.Repo, tail.QueueCap, row.repo, row.cap)
 			}
-			if body := response.Body.String(); !row.lists && (!strings.Contains(body, `"building":[]`) || !strings.Contains(body, `"remove":[]`)) {
-				t.Errorf("the tail of %s, which lists nothing, answered %s; want [] for building and remove", row.path, response.Body.String())
+			if row.cap == 0 {
+				if tail.Refused == "" || tail.Building == nil || tail.Remove == nil || len(tail.Building)+len(tail.Remove) != 0 {
+					t.Errorf("uncapped tail = %+v, want a refusal and two empty arrays", tail)
+				}
+				return
 			}
-			var rendered bytes.Buffer
-			writeWindowTail(&rendered, tail)
-			requireSamePlan(t, stdout, rendered.String())
+			if tail.QueueEntries != 4 || tail.QueueReadAt == nil || !tail.QueueReadAt.Equal(read) || tail.Refused != "" {
+				t.Errorf("capped tail metadata = %+v, want four recorded entries read at %s", tail, read)
+			}
+			building := []delivery.TailEntry{{Place: 1, Number: 7, Head: "head-7", Group: "group-7", State: "AWAITING_CHECKS"}}
+			remove := []delivery.TailEntry{
+				{Place: 4, Number: 9, Head: "head-9", State: "QUEUED", AgainstHeld: true},
+				{Place: 3, State: "QUEUED"},
+				{Place: 2, Number: 8, Head: "head-8", State: "QUEUED"},
+			}
+			if !slices.Equal(tail.Building, building) || !slices.Equal(tail.Remove, remove) {
+				t.Errorf("tail lists building=%+v remove=%+v, want building=%+v remove=%+v", tail.Building, tail.Remove, building, remove)
+			}
 		})
 	}
 
@@ -211,7 +193,6 @@ func TestMergeWindowTailRouteAndCommandPrintTheSamePlan(t *testing.T) {
 	}
 }
 
-// getTail is GET /api/v1/merge-window/repos/<repo>/tail on handler with the shared agent token.
 func getTail(handler http.Handler, repo string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/merge-window/repos/"+repo+"/tail", nil)
 	request.Header.Set("Authorization", "Bearer agent-token")
@@ -220,29 +201,68 @@ func getTail(handler http.Handler, repo string) *httptest.ResponseRecorder {
 	return response
 }
 
-// planMadeAt is the moment a plan's first line says it was made, which the command and the route
-// each take from a clock of their own.
-var planMadeAt = regexp.MustCompile(`this plan made at \S+$`)
-
-// requireSamePlan fails t for each line where route, the text the command's writer renders from
-// the route's answer, differs from command, the command's output, but the moment the first line
-// says the plan was made.
-func requireSamePlan(t *testing.T, command, route string) {
-	t.Helper()
-	commandLines, routeLines := strings.Split(command, "\n"), strings.Split(route, "\n")
-	for _, lines := range [][]string{commandLines, routeLines} {
-		lines[0] = planMadeAt.ReplaceAllLiteralString(lines[0], "this plan made at <its own clock>")
+func TestMergeWindowTailRequiresTheWindowCheck(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedTailQueue(t, database)
+	settings := map[string]string{
+		"DISPATCH_MERGE_WINDOW_REPOS":      "acme/widgets",
+		"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
+		"DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "acme/widgets=3",
 	}
-	for k := range max(len(commandLines), len(routeLines)) {
-		var printed, served string
-		if k < len(commandLines) {
-			printed = commandLines[k]
-		}
-		if k < len(routeLines) {
-			served = routeLines[k]
-		}
-		if printed != served {
-			t.Errorf("line %d: the command printed %q, and the route's plan renders %q", k+1, printed, served)
-		}
+	env := maps.Clone(settings)
+	env["DATABASE_URL"] = database.Pool.Config().ConnString()
+	boot := resolveWith(t, settings)
+	handler := routerFor(t, boot, routes.AppContextOptions{Store: database, MergeWindowRepos: boot.MergeWindowRepos, MergeWindowQueueCaps: boot.MergeWindowQueueCaps})
+	for _, row := range []struct {
+		name     string
+		required []string
+		cap      int
+		remove   []int
+	}{
+		{name: "no required checks", required: []string{}},
+		{name: "an unrelated required check", required: []string{"ci-ok"}},
+		{name: "the exact check among other requirements", required: []string{"ci-ok", checknames.MergeWindowCheck, "pr-title"}, cap: 3, remove: []int{9, 0, 8}},
+		{name: "removing the requirement clears the cap", required: []string{"ci-ok"}},
+		{name: "requiring it again restores the removal plan", required: []string{checknames.MergeWindowCheck}, cap: 3, remove: []int{9, 0, 8}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if _, err := database.Pool.Exec(t.Context(), `update merge_window_repositories set required_checks = $1 where repo = 'acme/widgets'`, row.required); err != nil {
+				t.Fatal(err)
+			}
+			exit := 1
+			if row.cap > 0 {
+				exit = 0
+			}
+			code, stdout, stderr := runTail(env, "acme/widgets")
+			if code != exit || stderr != "" {
+				t.Fatalf("merge-window-tail: exit %d, stdout %q, stderr %q; want exit %d and nothing on stderr", code, stdout, stderr, exit)
+			}
+			response := getTail(handler, "acme/widgets")
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET the tail: %d %s, want 200", response.Code, response.Body.String())
+			}
+			var tail delivery.WindowTail
+			if err := json.Unmarshal(response.Body.Bytes(), &tail); err != nil {
+				t.Fatal(err)
+			}
+			if tail.QueueCap != row.cap || tail.QueueEntries != 4 {
+				t.Errorf("the plan has cap %d and %d queue entries, want cap %d and 4 entries", tail.QueueCap, tail.QueueEntries, row.cap)
+			}
+			var removed []int
+			for _, entry := range tail.Remove {
+				removed = append(removed, entry.Number)
+			}
+			if !slices.Equal(removed, row.remove) {
+				t.Errorf("the plan removes %v, want %v", removed, row.remove)
+			}
+			if row.cap == 0 {
+				if tail.Refused == "" || tail.Building == nil || tail.Remove == nil || len(tail.Building) != 0 {
+					t.Errorf("the uncapped plan = %s, want a refusal and empty lists", response.Body.String())
+				}
+			} else if tail.Refused != "" || len(tail.Building) != 1 || tail.Building[0].Number != 7 {
+				t.Errorf("the capped plan = %+v, want #7 being built and no refusal", tail)
+			}
+		})
 	}
 }

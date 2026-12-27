@@ -1,199 +1,24 @@
 # shellcheck shell=bash
-# The seeded corpus of the decision checks, which their four drivers that read rows an earlier
-# release wrote share: answer-attribute-removal.sh, answered-decisions.sh, restore-redirects.sh
-# and decision-nodes.sh. Every row of it is written by the base release, the server lib-baseline.sh
-# boots (BASELINE_BINARY, built and stamped from BASELINE_SHA), through that server's own HTTP
-# API: an ask is an `:::ask` block of a document upload or an issue's spec, which that server
-# settles into its row and a person then answers through its answer route. Nothing here writes a
-# row through the database or through this branch's code, so what a driver reads afterwards is the
-# state the release before this branch left. Sourced, never run, after lib.sh and lib-baseline.sh.
-#
-# A person acts through the dev sign-in (`/auth/_dev/signin?login=alice`, its cookie kept in a
-# jar, every write naming the server's origin); an agent through the bearer baseline_start leaves
-# in baseline_token, naming its session in `actor`. The bearer goes into a header file under the
-# run's $work and is printed nowhere.
-#
-# The functions it gives the caller:
-#
-#   seed_reset_database URL
-#       Drops the database URL names and creates it empty again, so that the base release's own
-#       Store.Migrate writes its schema and the corpus is the database's only content. Each driver
-#       calls it before baseline_start, since a second run over a database the first one seeded
-#       would count both corpora. It drops only a database on this machine (127.0.0.1, localhost or
-#       ::1) whose name begins `infra_1150_`, the databases these drivers alone use, and refuses
-#       every other with status 2: never the shared legion_test, never a deployment's. It connects
-#       to the `postgres` database of the same server, with the same role, to drop and create.
-#
-#   seed_decisions
-#       Writes the corpus. It reads baseline_url, baseline_token and baseline_database_url, which
-#       baseline_start set, and the caller's `work`, which lib.sh's work_dir set: its files go under
-#       $work/seed. It returns once every document of the corpus is settled (no row of
-#       doc_settlements_pending, the one read of the database it makes, which no route answers) and
-#       each approval it wrote still stands at its document's newest version. A write the server
-#       refuses, and a wait that runs out, print `FAIL: seed <what>: <observed>` and exit 1, as
-#       lib.sh's fail does.
-#
-#       It prints every id it wrote, one `key=value` line each - and the words of each answer and
-#       of the decline's note (answer_<ask>, decline_note), the version each review names
-#       (<review>_version), and the version that superseded spec D's approval
-#       (review_spec_d_superseded_by_version) - and keeps each in the associative array seed_ids
-#       under the same key, which a driver reads after the call. Then it prints the corpus's own
-#       counts for the measurements of the spec's section "What this child measures before it
-#       writes a migration", which a driver compares with what its queries read:
-#           corpus_documents_holding_an_ask=<n>
-#               the documents it wrote an ask block into, open or answered or declined, or a copy
-#               of an open or answered ask
-#           corpus_standing_approvals_over_those_documents=<n>
-#               of those, the ones whose newest review is a person's approval of the newest version
-#           corpus_colliding_block_ids=<n>, and corpus_collision_<n>=<KEY> <block id> <shape>
-#               each ask whose block id a live block of its issue's spec holds that is not its block
-#
-#   seed_decisions_further_kinds
-#       Called after seed_decisions, by decision-nodes.sh alone, so the corpus and the counts the
-#       other drivers read stay as they are. It writes, through the same server, one section of each
-#       of the four further kinds of R9 and a `###` section under `## Replaced` citing two answered
-#       asks into issue A's decisions.md, and issue E, whose decisions.md holds a section citing an
-#       answered ask a person removed from the spec and a `###` section under `## Replaced` citing the
-#       same ask (below), and prints, as key=value lines kept in seed_ids, the ids it wrote:
-#       questions_a, the seven asks, the heading block of each section, issue_e, spec_e,
-#       ask_e_removed, the version of spec E the person's removal wrote (spec_e_removal_version),
-#       decisions_e, section_removed and section_replaced_removed.
-#
-#   seed_standing_approvals
-#       seed_decisions calls it once its reviews are written, and so does a driver that reviews a
-#       document of the corpus again through seed_review after seed_decisions returned
-#       (answer-attribute-removal.sh), with the base server still up. It fails unless each approval
-#       seed_review left standing still names its document's newest version, and prints and keeps
-#       corpus_standing_approvals_over_those_documents again: of the documents holding an ask
-#       block, those whose newest review seed_review wrote is a person's approval. A driver's call
-#       replaces the count seed_decisions printed with the count of the corpus as it now stands.
-#
-# The corpus, in project SEED, whose gated steps hold `decisions` and `spec`:
-#
-#   Issue A (issue_a), the main seeded issue. Its spec (spec_a) holds four requirement blocks
-#   (r-store, r-format, r-backup, r-reader) and five asks a person settled: ask_kept (#q-kept),
-#   answered with an option and words of the person's own, whose block stays; ask_open (#q-open),
-#   still open; ask_declined (#q-declined), declined with a note; and two answered asks whose
-#   blocks an agent then removed, so that each row stays `answered` naming the spec, the main
-#   shape of the restore: ask_left_store (#q-left-store) and ask_left_format (#q-left-format). The
-#   person answers ask_left_format before ask_left_store, the reverse of the order their blocks
-#   stand in, so the restored asks' answer-time order is not the order of their blocks.
-#   A callout of the spec now holds the id q-left-store, the collision of the main shape, and a
-#   second callout holds q-doc-collide, the block id of the decisions document's second ask, the
-#   collision of the second shape. The spec's `## Decisions` part holds one pointer line, to
-#   dispatch://<A>/artifact/decisions-md. A person approved the spec last, at its newest version,
-#   while it still held the answered ask_kept (review_spec_a).
-#
-#   Its decisions.md (decisions_a), of the old shape, has seven sections:
-#     - "Readings come from the seeded database" restates ask_left_store's question and answer in
-#       other words and adds words of its own, links three spec blocks (r-store, r-backup and
-#       r-reader) and cites dispatch://<A>/ask/<ask_left_store> (section_left_store);
-#     - a section whose heading cites dispatch://<A>/ask/<ask_left_format> and whose body is that
-#       ask's answer and nothing more, in other case and spacing (section_left_format);
-#     - "Files stay out of the corpus", which cites no ask, links r-format and holds an `Unsure:`
-#       paragraph (section_unsure);
-#     - "The census runs before the view", which cites no ask and carries a standing Keep a
-#       person recorded through the Keep route (section_kept);
-#     - "Which reader reads the corpus first", holding ask block #q-doc-plain (ask_doc_plain), an
-#       answered ask whose row names the decisions document, the second shape of the restore,
-#       whose question cites dispatch://<B>;
-#     - "Which line names a moved block", holding ask block #q-doc-collide (ask_doc_collide),
-#       answered, whose block id the spec holds too, and whose question cites dispatch://<D>;
-#       the base release indexes each of those two citations as a block_refs row of the
-#       question's paragraph, a block the ask block holds (document_blocks.parent_block_id), so
-#       each of the two asks holds an edge of its own, which the restore moves with it;
-#     - `## Replaced`, holding one `###` section (section_replaced).
-#   A third document, notes.md (notes_a), holds one block citing
-#   dispatch://<A>/artifact/decisions-md#b-q-doc-plain, which a comment (comment_decisions_block)
-#   cites too; a second comment (comment_old_spec_address) cites the old spec address of
-#   ask_left_format, dispatch://<A>/spec#b-q-left-format, which no block holds. A person approved
-#   notes.md (review_notes_a), a document that holds no ask block. A fourth document, copies.md
-#   (copies_a), holds one ask block and nothing else that asks: a copy of q-kept, the answered ask
-#   of the spec, under the same id, question, options and urgency, which the base release settles
-#   as a copy of that ask, so no row names it and its block holds copied_from naming ask_kept.
-#
-#   Issue B (issue_b): its spec (spec_b) has no `## Decisions` part. It held ask_b_left
-#   (#q-b-left), which a person answered and an agent then removed, and a person approved the
-#   spec after the ask left (review_spec_b). Its decisions.md (decisions_b) restates that answer
-#   in one section, cites the ask and links r-b-one.
-#
-#   Issue C (issue_c): its spec (spec_c) is a document whose only ask (ask_c_open, #q-c-open) is
-#   open, and a person asked for changes on it (review_spec_c), so its newest review is no
-#   approval.
-#
-#   Issue D (issue_d): a person approved its spec (spec_d) at its newest version while it held
-#   ask_d_approved (#q-d-approved), which the person had answered (review_spec_d); an agent then
-#   removed that block, so the row stays `answered` naming the spec, and the newer version
-#   (review_spec_d_superseded_by_version) leaves that approval standing at no newest version.
-#
-# So the corpus holds six documents with an ask block (spec_a, decisions_a, copies_a, spec_b,
-# spec_c, spec_d), copies_a's only one a copy of an answered ask, two of them under a standing
-# approval (spec_a and spec_b), three reviews the second count must leave out (an approval of
-# notes.md, which holds no ask block; spec_c's request for changes; and spec_d's approval, which a
-# newer version superseded), and two collisions, one of each shape.
-#
-# seed_decisions_further_kinds adds to issue A a fifth document, questions.md (questions_a),
-# holding six asks: ask_shelf (#q-shelf), left open, and ask_two_store (#q-two-store),
-# ask_two_format (#q-two-format), ask_body (#q-body), ask_first_store (#q-first-store) and
-# ask_first_format (#q-first-format), each answered; an issue-level ask (ask_issue_level), asked
-# through the issue's own ask route, so no block holds it, and answered; and five sections at the
-# end of decisions_a:
-#   - under `## Replaced`, after "Files held the corpus once", the `###` section "The census read
-#     its store and its format from files", citing ask_first_store and ask_first_format
-#     (section_replaced_two_asks): planSection takes a section about two answered asks before the
-#     replaced rule, so it stays one decision, replaced, with uncertainty high, citing both asks
-#     and taking no from_ask;
-#   - "Which shelf holds the printed corpus", holding a copy of the block #q-shelf, which the
-#     server settles as a copy of questions.md's ask, so no row names it, and words of its own
-#     (section_held);
-#   - "The store and its format go together", citing ask_two_store and ask_two_format and
-#     linking r-format (section_two_asks);
-#   - "The printed corpus stays on the top shelf", citing ask_issue_level and linking r-reader
-#     (section_issue_level);
-#   - "The census counts in one pass", citing ask_body, linking r-store, and holding a list beside
-#     its paragraph, which no reading holds (section_body).
-#
-# and issue E (issue_e), whose spec (spec_e) held ask_e_removed (#q-e-removed), which the person
-# answered and then, as themselves through the base release's edit route, removed from the spec;
-# the version that left it out (spec_e_removal_version) names the person, so the restore declines
-# to write it back. Its decisions.md (decisions_e) holds two sections that cite that ask: "The
-# printed corpus stands on the top shelf", which adds words of its own (section_removed), and,
-# under `## Replaced`, the `###` section "The printed corpus stood on the bottom shelf"
-# (section_replaced_removed), which planSection takes by the removed ask's rule before the replaced
-# rule. R9 deletes both, and each heading takes one moved_to to the ask's node.
 
-# What the functions below read of their caller, named here so that a reader of this file sees
-# it, as does shellcheck, which reads one file at a time: lib.sh's work_dir sets `work`, and
-# lib-baseline.sh's baseline_start the three baseline_ values. Each resolves when a function runs.
 : "${work:=}" "${baseline_url:=}" "${baseline_token:=}" "${baseline_database_url:=}"
 
-# What seed_decisions leaves its caller, by the keys its key=value lines print.
 declare -gA seed_ids=()
 
-# The person every write of a person is made as, and the session every agent write names.
 readonly seed_person=alice
 readonly seed_session=seed-decisions-agent
 readonly seed_project=SEED
 
-# How long one wait of the seed may take, in tenths of a second: a settlement the server runs on
-# a timer after a write lands within a few seconds.
 readonly seed_wait_limit=600
 
-# What seed_decisions wrote, by artifact id: every document it wrote an ask block into, and every
-# document whose last review it wrote is a person's approval, with that review's version.
 declare -gA seed_ask_documents=()
 declare -gA seed_approved_version=()
-# The collisions it wrote, one "<KEY> <block id> <shape>" each.
 seed_collisions=()
 
-# seed_refuse WORDS…: an input or a call this file will not take. It exits 2, as lib.sh's
-# require_env does.
 seed_refuse() {
   printf 'seed-decisions.sh: %s\n' "$*" >&2
   exit 2
 }
 
-# seed_reset_database URL: the head comment above is its contract.
 seed_reset_database() {
   local url="$1" scheme authority name query host
   [[ -n "$work" ]] || seed_refuse "seed_reset_database writes its log under \$work: call lib.sh's work_dir first"
@@ -221,16 +46,11 @@ seed_reset_database() {
   printf 'seed database %s dropped and created empty\n' "$name"
 }
 
-# seed_record KEY VALUE: one id the corpus holds, printed and kept in seed_ids.
 seed_record() {
   seed_ids["$1"]="$2"
   printf '%s=%s\n' "$1" "$2"
 }
 
-# seed_request AS METHOD PATH [JSON]: sends METHOD PATH to the base release as AS, `agent` (the
-# bearer) or `person` (the dev sign-in's cookie and the server's origin, which a cookie's write
-# must name). JSON is a body, or @FILE for one held in a file. The answer's body goes to
-# $seed_dir/body and its HTTP status to seed_status.
 seed_request() {
   local -a auth data=()
   case "$1" in
@@ -242,26 +62,18 @@ seed_request() {
     "$baseline_url$3" 2>"$seed_dir/curl")" || seed_status="curl failed: $(<"$seed_dir/curl")"
 }
 
-# seed_want CODE WHAT: the last answer's status is CODE.
 seed_want() {
   [[ "$seed_status" == "$1" ]] ||
     fail seed "$2" "HTTP $seed_status, want $1: $(head -c 600 "$seed_dir/body")"
 }
 
-# seed_field WHAT JQ: one value of the last answer's body, which must be there, in seed_value. It
-# sets a variable rather than printing the value, and its caller reads seed_value afterwards: a
-# fail inside `$(…)` would end only that subshell, and the seed would go on with an empty value.
 seed_field() {
   seed_value="$(jq -er "$2" "$seed_dir/body" 2>/dev/null)" ||
     fail seed "$1" "no $2 in: $(head -c 600 "$seed_dir/body")"
 }
 
-# seed_actor: the actor member every agent write names.
 seed_actor() { jq -cn --arg s "$seed_session" '{kind: "session", id: $s}'; }
 
-# seed_wait_settled WHAT: waits until no document owes a settlement. An answer and a decline write
-# the live document and leave its next version to the settlement a timer runs, so a review written
-# before that version lands would approve a version that is no longer the newest.
 seed_wait_settled() {
   local waited=0 owed
   while true; do
@@ -276,8 +88,6 @@ seed_wait_settled() {
   done
 }
 
-# seed_wait_block DOCUMENT BLOCK STATE WHAT: waits until DOCUMENT's newest version writes the ask
-# block BLOCK with state="STATE", which is the version the answer or the decline made.
 seed_wait_block() {
   local waited=0
   while true; do
@@ -293,8 +103,6 @@ seed_wait_block() {
   done
 }
 
-# seed_issue KEY_NAME SPEC_NAME TITLE FILE: creates an issue of the project whose spec is FILE's
-# markdown, and records its key and its spec's id.
 seed_issue() {
   jq -cn --arg p "$seed_project" --arg t "$3" --rawfile s "$4" --argjson a "$(seed_actor)" \
     '{project: $p, title: $t, spec: $s, actor: $a}' >"$seed_dir/issue.json"
@@ -306,8 +114,6 @@ seed_issue() {
   seed_record "$2" "$seed_value"
 }
 
-# seed_upload KEY_NAME ISSUE NAME FILE: uploads FILE as the document NAME of ISSUE, as an agent,
-# and records its id.
 seed_upload() {
   jq -cn --arg n "$3" --rawfile c "$4" --argjson a "$(seed_actor)" \
     '{name: $n, content: $c, actor: $a}' >"$seed_dir/upload.json"
@@ -317,7 +123,6 @@ seed_upload() {
   seed_record "$1" "$seed_value"
 }
 
-# seed_edit DOCUMENT WHAT OPS: applies the edit ops OPS (a JSON list) to DOCUMENT as an agent.
 seed_edit() {
   seed_request agent POST "/api/v1/artifacts/$1/edits" \
     "$(jq -cn --argjson ops "$3" --argjson a "$(seed_actor)" '{ops: $ops, actor: $a}')"
@@ -326,8 +131,6 @@ seed_edit() {
     fail seed "$2" "the edit changed nothing: $(head -c 600 "$seed_dir/body")"
 }
 
-# seed_ask KEY_NAME ISSUE DOCUMENT BLOCK: records the ask the base release settled for the ask
-# block BLOCK of DOCUMENT, waiting for its row, and marks DOCUMENT as one holding an ask block.
 seed_ask() {
   local waited=0 id=""
   while true; do
@@ -346,9 +149,6 @@ seed_ask() {
   seed_record "$1" "$id"
 }
 
-# seed_answer ASK_KEY DOCUMENT BLOCK TEXT [OPTION]: the person answers the ask seed_ids[ASK_KEY]
-# names in the words TEXT, selecting OPTION where it is given, and the answer's version of
-# DOCUMENT lands. The words are recorded as answer_<ASK_KEY without its ask_>.
 seed_answer() {
   seed_request person POST "/api/v1/asks/${seed_ids[$1]}/answer" \
     "$(jq -cn --arg t "$4" --arg o "${5:-}" \
@@ -358,8 +158,6 @@ seed_answer() {
   seed_record "answer_${1#ask_}" "$4"
 }
 
-# seed_review KEY_NAME DOCUMENT STATE [REASON]: the person reviews DOCUMENT at its newest version,
-# and the review is recorded with the version it names.
 seed_review() {
   seed_request person POST "/api/v1/artifacts/$2/reviews" \
     "$(jq -cn --arg s "$3" --arg r "${4:-}" '{state: $s} + (if $r == "" then {} else {reason: $r} end)')"
@@ -375,9 +173,6 @@ seed_review() {
   fi
 }
 
-# seed_decision_block WHAT ISSUE HEADING: the heading block id and the text sum of the decision
-# HEADING of ISSUE's decisions.md, as the base release's Decisions read answers them, in
-# seed_decision_id and seed_decision_sum.
 seed_decision_block() {
   seed_request agent GET "/api/v1/issues/$2/decisions"
   seed_want 200 "$1"
@@ -388,7 +183,6 @@ seed_decision_block() {
     "$seed_dir/body")" || fail seed "$1" "no text_sha256 for \"$3\""
 }
 
-# seed_standing_approvals: the head comment above is its contract.
 seed_standing_approvals() {
   local document version standing=0
   for document in "${!seed_approved_version[@]}"; do
@@ -404,7 +198,6 @@ seed_standing_approvals() {
   seed_record corpus_standing_approvals_over_those_documents "$standing"
 }
 
-# seed_decisions: the head comment above is its contract.
 seed_decisions() {
   [[ -n "$baseline_url" && -n "$baseline_token" && -n "$baseline_database_url" ]] ||
     seed_refuse "seed_decisions writes through the server baseline_start boots: call baseline_start first"
@@ -414,9 +207,6 @@ seed_decisions() {
   mkdir -p "$seed_dir"
   printf 'Authorization: Bearer %s\n' "$baseline_token" >"$seed_dir/auth"
 
-  # The person, signed in through the dev sign-in. The route answers a redirect that sets the
-  # session cookie. curl writes its jar's header lines whether or not a cookie came, so the jar is
-  # read for a cookie line, which alone holds a tab (an HttpOnly one opens `#HttpOnly_`).
   seed_status="$(curl -sS -o "$seed_dir/body" -w '%{http_code}' -c "$seed_dir/jar" \
     "$baseline_url/auth/_dev/signin?login=$seed_person" 2>"$seed_dir/curl")" ||
     fail seed "sign $seed_person in" "curl: $(<"$seed_dir/curl")"
@@ -426,7 +216,6 @@ seed_decisions() {
     fail seed "sign $seed_person in" "the dev sign-in route answered HTTP $seed_status and set no cookie"
   seed_record person "$seed_person"
 
-  # The project, whose gated steps hold `decisions`.
   seed_request agent POST /api/v1/projects "$(jq -cn --arg k "$seed_project" --arg p "$seed_person" \
     --argjson a "$(seed_actor)" '{key: $k, name: "Seeded decisions corpus", default_assignee: $p, actor: $a}')"
   seed_want 201 "create the project $seed_project"
@@ -438,7 +227,6 @@ seed_decisions() {
     fail seed "publish the gated steps of $seed_project" "$(head -c 600 "$seed_dir/body")"
   seed_record project_gated_steps decisions,spec
 
-  # Issue A, its spec holding five asks.
   cat >"$seed_dir/spec-a.md" <<'MD'
 # Seeded corpus
 
@@ -501,7 +289,6 @@ MD
   seed_ask ask_left_store "$a" "$spec_a" q-left-store
   seed_ask ask_left_format "$a" "$spec_a" q-left-format
 
-  # Issue B, whose spec has no `## Decisions` part.
   cat >"$seed_dir/spec-b.md" <<'MD'
 # Second seeded spec
 
@@ -517,7 +304,6 @@ MD
   local b="${seed_ids[issue_b]}" spec_b="${seed_ids[spec_b]}"
   seed_ask ask_b_left "$b" "$spec_b" q-b-left
 
-  # Issue C, whose spec's only ask stays open.
   cat >"$seed_dir/spec-c.md" <<'MD'
 # Third seeded spec
 
@@ -530,7 +316,6 @@ MD
   seed_issue issue_c spec_c "Seeded corpus: a document whose only ask is open" "$seed_dir/spec-c.md"
   seed_ask ask_c_open "${seed_ids[issue_c]}" "${seed_ids[spec_c]}" q-c-open
 
-  # Issue D, whose spec a person approves while it holds its answered ask, before the ask leaves.
   cat >"$seed_dir/spec-d.md" <<'MD'
 # Fourth seeded spec
 
@@ -546,9 +331,6 @@ MD
   local spec_d="${seed_ids[spec_d]}"
   seed_ask ask_d_approved "${seed_ids[issue_d]}" "$spec_d" q-d-approved
 
-  # The person settles the asks: three answers on spec A, one on spec B, one on spec D, and a
-  # decline. q-left-format is answered before q-left-store, whose block stands above it: the
-  # restore writes the returned asks in answer-time order, which then differs from their blocks'.
   seed_answer ask_kept "$spec_a" q-kept \
     "Postgres, since it is the store we already back up every night." Postgres
   seed_answer ask_left_format "$spec_a" q-left-format \
@@ -564,9 +346,6 @@ MD
   seed_record decline_note "Colour is not mine to choose here; print plain text."
   seed_wait_settled "the answers settle"
 
-  # copies.md of issue A, whose only ask block is a copy of spec A's answered q-kept: the same id,
-  # question, options and urgency, which the base release settles as a copy of that ask, so no row
-  # names it, and writes the ask's state and copied_from into it.
   cat >"$seed_dir/copies-a.md" <<'MD'
 # Copied questions
 
@@ -596,13 +375,8 @@ MD
     fail seed "copies.md holds one ask block, a copy of ask_kept" "$(jq -r '.markdown' "$seed_dir/body" | head -c 600)"
   seed_ask_documents["$copies_a"]=1
 
-  # The person approves spec D at its newest version, which holds the answered ask_d_approved.
   seed_review review_spec_d "$spec_d" approved
 
-  # An agent removes the two answered blocks from spec A, and the one from spec B and from spec D:
-  # each row stays answered, naming its spec. Two callouts then take the ids q-left-store (the
-  # main shape's collision) and q-doc-collide (the id the decisions document's second ask is
-  # written under).
   seed_edit "$spec_a" "an agent removes blocks q-left-store and q-left-format from spec A" \
     '[{"op":"delete","block":"q-left-store"},{"op":"delete","block":"q-left-format"}]'
   seed_edit "$spec_a" "callouts of spec A take the ids q-left-store and q-doc-collide" \
@@ -611,8 +385,6 @@ MD
   seed_edit "$spec_b" "an agent removes block q-b-left from spec B" '[{"op":"delete","block":"q-b-left"}]'
   seed_edit "$spec_d" "an agent removes block q-d-approved from spec D" \
     '[{"op":"delete","block":"q-d-approved"}]'
-  # That version is newer than the one the person approved, so the approval no longer stands: it
-  # names a version that held the answered ask, and the newest holds none.
   seed_request agent GET "/api/v1/artifacts/$spec_d/text"
   seed_want 200 "read spec D's newest version"
   seed_field "read spec D's newest version" .version
@@ -622,8 +394,6 @@ MD
   seed_record review_spec_d_superseded_by_version "$seed_value"
   unset 'seed_approved_version[$spec_d]'
 
-  # Spec A's decisions.md, of the old shape: the main shape's two restatements, two sections that
-  # cite no ask, two answered ask blocks of its own (the second shape), and `## Replaced`.
   cat >"$seed_dir/decisions-a.md" <<MD
 # Decisions
 
@@ -675,12 +445,10 @@ MD
   seed_answer ask_doc_collide "$decisions_a" q-doc-collide \
     "The census names each move on a line of its own."
 
-  # Spec A's `## Decisions` part, its one pointer line.
   seed_edit "$spec_a" "spec A's Decisions part holds one pointer line" \
     "$(jq -cn --arg d "dispatch://$a/artifact/decisions-md" \
       '[{op: "insert", after: "end", markdown: ("## Decisions\n\nThe decisions this spec rests on are in " + $d + ".")}]')"
 
-  # Spec B's decisions.md: one section restating its answer.
   cat >"$seed_dir/decisions-b.md" <<MD
 # Decisions
 
@@ -690,8 +458,6 @@ The person chose the older build, writing through the routes it serves itself, s
 MD
   seed_upload decisions_b "$b" decisions.md "$seed_dir/decisions-b.md"
 
-  # The citations of the second shape's ask block in the decisions document: a block of a third
-  # document and a comment. A second comment cites an old spec address of the main shape.
   cat >"$seed_dir/notes-a.md" <<MD
 # Notes
 
@@ -712,7 +478,6 @@ MD
   seed_record comment_old_spec_address "$seed_value"
   seed_wait_settled "the decisions documents settle"
 
-  # The sections a driver reads by their heading block, and the person's standing Keep.
   seed_decision_block "read decisions.md's sections" "$a" "Readings come from the seeded database"
   seed_record section_left_store "$seed_decision_id"
   seed_decision_block "read decisions.md's sections" "$a" \
@@ -729,7 +494,6 @@ MD
   seed_want 200 "$seed_person keeps \"The census runs before the view\""
   seed_record keep_text_sha256 "$seed_decision_sum"
 
-  # The reviews, last, each at its document's newest version.
   seed_review review_spec_a "$spec_a" approved
   seed_review review_spec_b "$spec_b" approved
   seed_review review_spec_c "${seed_ids[spec_c]}" changes_requested \
@@ -737,10 +501,8 @@ MD
   seed_review review_notes_a "${seed_ids[notes_a]}" approved
   seed_wait_settled "nothing is left to settle after the reviews"
 
-  # Each approval still stands, and the count of them over the documents holding an ask block.
   seed_standing_approvals
 
-  # The corpus's other counts.
   local index=0 collision
   seed_record corpus_documents_holding_an_ask "${#seed_ask_documents[@]}"
   seed_record corpus_colliding_block_ids "${#seed_collisions[@]}"
@@ -750,13 +512,11 @@ MD
   done
 }
 
-# seed_decisions_further_kinds: the head comment above is its contract.
 seed_decisions_further_kinds() {
   local a="${seed_ids[issue_a]:-}" decisions_a="${seed_ids[decisions_a]:-}" questions_a issue_level
   [[ -n "$a" && -n "$decisions_a" ]] ||
     seed_refuse "seed_decisions_further_kinds writes into the corpus of seed_decisions: call seed_decisions first"
 
-  # The asks the sections cite and the one whose block a section holds a copy of.
   cat >"$seed_dir/questions-a.md" <<'MD'
 # Questions
 
@@ -798,7 +558,6 @@ MD
   seed_answer ask_first_store "$questions_a" q-first-store "Files beside the server, before the database."
   seed_answer ask_first_format "$questions_a" q-first-format "Comma-separated lines, before one line a count."
 
-  # An ask of the issue that no block holds, asked through the issue's own route, and answered.
   seed_request agent POST "/api/v1/issues/$a/asks" \
     "$(jq -cn --argjson a "$(seed_actor)" '{question: "Where does the printed corpus stand?", actor: $a}')"
   seed_want 201 "ask an issue-level question on $a"
@@ -811,8 +570,6 @@ MD
   seed_record answer_issue_level "On the top shelf, beside the server."
   seed_wait_settled "the answers to questions.md and the issue settle"
 
-  # The five sections, at the end of decisions.md: the first a `###` section under the `## Replaced`
-  # the document ends with, then the four further kinds, each a `##` section of its own.
   local sections
   sections="$(
     cat <<MD
@@ -848,7 +605,6 @@ MD
     "$(jq -cn --arg m "$sections" '[{op: "insert", after: "end", markdown: $m}]')"
   seed_wait_settled "the five sections of decisions.md settle"
 
-  # The block the first section holds is a copy: no row names it, and questions.md's names its own.
   seed_request agent GET "/api/v1/issues/$a/asks?state=all"
   seed_want 200 "read the asks of $a"
   jq -e --arg d "$decisions_a" --arg q "$questions_a" \
@@ -866,7 +622,6 @@ MD
   seed_record section_issue_level "$seed_decision_id"
   seed_decision_block "read decisions.md's sections" "$a" "The census counts in one pass"
   seed_record section_body "$seed_decision_id"
-  # The base reads the `###` section under `## Replaced`, citing the two answered asks.
   seed_decision_block "read decisions.md's sections" "$a" "The census read its store and its format from files"
   seed_record section_replaced_two_asks "$seed_decision_id"
   jq -e --arg h "The census read its store and its format from files" \
@@ -876,11 +631,6 @@ MD
     fail seed "the base reads the section under ## Replaced citing ask_first_store and ask_first_format" \
       "$(jq -c --arg h "The census read its store and its format from files" '[.decisions[] | select(.heading == $h) | {heading, replaced, asks}]' "$seed_dir/body")"
 
-  # Issue E: its spec holds an ask the person answers and then removes from the spec as
-  # themselves, through the base release's edit route, so the version that leaves the block out is
-  # the person's and the restore declines to write it back; its decisions.md holds two sections that
-  # cite the ask, one of them a `###` section under `## Replaced`, which R9 deletes, each heading
-  # taking one moved_to to the ask's node.
   cat >"$seed_dir/spec-e.md" <<'MD'
 # Fifth seeded spec
 
@@ -896,9 +646,6 @@ MD
   local e="${seed_ids[issue_e]}" spec_e="${seed_ids[spec_e]}" removal
   seed_ask ask_e_removed "$e" "$spec_e" q-e-removed
   seed_answer ask_e_removed "$spec_e" q-e-removed "The top shelf, beside the census."
-  # The answer's own version lands first: the version that first holds an answer is read as its
-  # answerer's, never as their removal (docs' answerersVersion), and the restore would write a
-  # block that version left out back.
   seed_wait_settled "the answer to q-e-removed settles into a version of spec E"
   seed_request person POST "/api/v1/artifacts/$spec_e/edits" '{"ops":[{"op":"delete","block":"q-e-removed"}]}'
   seed_want 200 "$seed_person removes the answered block q-e-removed from spec E"
@@ -906,7 +653,6 @@ MD
     fail seed "$seed_person removes the answered block q-e-removed from spec E" \
       "the edit changed nothing: $(head -c 600 "$seed_dir/body")"
   seed_wait_settled "the removal of q-e-removed from spec E settles"
-  # The newest version of spec E leaves the block out and names the person.
   seed_request agent GET "/api/v1/artifacts/$spec_e/text"
   seed_want 200 "read spec E's newest version"
   seed_field "read spec E's newest version" .version
@@ -936,7 +682,6 @@ MD
   seed_wait_settled "the decisions.md of $e settles"
   seed_decision_block "read decisions.md's sections" "$e" "The printed corpus stands on the top shelf"
   seed_record section_removed "$seed_decision_id"
-  # The base reads the `###` section under `## Replaced`, citing the ask its person removed alone.
   seed_decision_block "read decisions.md's sections" "$e" "The printed corpus stood on the bottom shelf"
   seed_record section_replaced_removed "$seed_decision_id"
   jq -e --arg h "The printed corpus stood on the bottom shelf" --arg k "${seed_ids[ask_e_removed]}" \

@@ -14,36 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// INFRA-644. ygo answers a remote update that leaves a text's formatting markers covering no text
-// with a cleanup of its own (reearth/ygo #284): a local transaction on the document that applied
-// the remote update, committed with no origin at all. In a Dispatch room that cleanup is one more
-// logged update, which the room's update observer classifies and credits: to every browser
-// connected at the time when it counts as a content change (creditContentChange), and to those
-// browsers for an open write's shadow when it counts as none (unchangedCredit). Nobody typed it,
-// so neither path may credit anyone.
-//
-// The first test here is the scenario itself, on the pinned ygo (v1.54.1-sami.3, which carries
-// reearth/ygo #284): a browser deletes exactly the text another browser's bold run covers, which
-// leaves the markers covering nothing, and the room logs two updates for it - the browser's own
-// and the cleanup, committed with no origin. The cleanup takes no text away, so the room
-// classifies it as no content change and never reaches the credit path for it; the test holds
-// both. The second and third tests are the two paths on which a room credits such a commit at
-// all, and both are deterministic on any ygo. A replica that cannot place an update hands it to
-// recover, which classifies every update it could not place as a content change
-// (renderedReplica.recover), so a nil-origin commit made while a browser is connected is the one
-// that would credit that browser for an edit it never made. And a commit classified as no change
-// while a live write is open is measured again by that write's shadow, which stores it as a
-// change with the browsers the room recorded for it wherever the shadow's own render differs
-// (storedClasses).
-
 const (
 	nilOriginParagraph = "Paragraph 0 opens"
 	nilOriginWord      = "enough"
 )
 
-// nilOriginCommit is what the service's own update observer made of one of the room's commits,
-// read while the class it recorded is still there (queueUpdateClass, consumeUpdateClass takes it
-// later), with the room's credit record just after it.
 type nilOriginCommit struct {
 	origin       string
 	classes      int
@@ -71,8 +46,6 @@ func (c nilOriginCommit) String() string {
 		c.origin, c.classes, c.changed, c.durable, credit, roomCredit, c.after)
 }
 
-// creditState is the room's credit record at one moment: who is connected, F (the in-flight
-// credits), the latest edit source and how many ask-block authors it holds.
 type creditState struct {
 	connected []string
 	creditSeq uint64
@@ -151,10 +124,6 @@ func describeOrigin(origin any) string {
 	}
 }
 
-// nilOriginWatch records every commit of the room, with the class and the credit the service's own
-// observer recorded for it. Its observer is registered after the service's own and after the
-// shadow's (watchRenders), and before ygo's persistence observer, which the room registers once
-// OnLoadDocument returns: so the class is still recorded when it reads it.
 type nilOriginWatch struct {
 	service *Service
 	room    string
@@ -220,8 +189,6 @@ func (w *nilOriginWatch) since(mark int) []nilOriginCommit {
 	return slices.Clone(w.seen[mark:])
 }
 
-// loggedSince is every update the room logged since m, as the shadow took it: the shadow's own
-// verdict on whether it changed the rendering (changed) and the class the service recorded.
 func loggedSince(sh *renderShadow, m renderMeasure) []*shadowUpdate {
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
@@ -247,7 +214,6 @@ func reportLogged(t *testing.T, logged []*shadowUpdate, seen []nilOriginCommit) 
 	}
 }
 
-// paragraphLine is the line of markdown that starts with prefix.
 func paragraphLine(t *testing.T, markdown, prefix string) string {
 	t.Helper()
 	for line := range strings.SplitSeq(markdown, "\n") {
@@ -259,24 +225,13 @@ func paragraphLine(t *testing.T, markdown, prefix string) string {
 	return ""
 }
 
-// TestRenderReuseANilOriginCommitCreditsNoOne holds that a commit no one made - one ygo makes for
-// the room itself, with no origin - credits no browser. It holds on both paths: where the room's
-// observer classifies the commit as a content change, and where it classifies it as no change.
 func TestRenderReuseANilOriginCommitCreditsNoOne(t *testing.T) {
 	t.Parallel()
 	t.Run("the browser's delete of a bold run it never saw", testADeleteThatDanglesABoldRun)
-	t.Run("a nil-origin commit a recovered replica counts as changed", testANilOriginCommitAfterARecover)
+	t.Run("a nil-origin commit that changes the text", testANilOriginCommitThatChangesTheText)
 	t.Run("a nil-origin commit an open write's shadow counts as changed", testANilOriginCommitAnOpenWritesShadowMeasures)
 }
 
-// testADeleteThatDanglesABoldRun is the scenario: two browsers are connected, a third bolded a
-// word and left, and one of the connected browsers deletes exactly that word. Its own document
-// never held the markers, so it cannot tombstone them, and the room is left holding markers that
-// cover no text - which the pinned ygo answers with a cleanup transaction of its own, committed
-// with no origin. The room therefore logs two updates for the delete: the browser's own,
-// credited to the browsers connected while it landed, as it always was, and the cleanup, which
-// takes no text away and is classified as no content change, so the room credits nothing for it
-// and no second row is owed.
 func testADeleteThatDanglesABoldRun(t *testing.T) {
 	service, artifactID, sh := newRenderReuseService(t)
 	watch := watchNilOriginCredits(t, service, artifactID)
@@ -290,9 +245,6 @@ func testADeleteThatDanglesABoldRun(t *testing.T) {
 		t.Fatal("the browsers loaded no room")
 	}
 
-	// The bold run, made by a browser whose tab has closed since: the deleting browser's own
-	// document holds those words without the markers, so the delete it sends cannot tombstone
-	// markers it has never seen, which is what leaves them covering nothing in the room.
 	bolder := newRoomPeer(t, service, artifactID, 99, model.Actor{Kind: "user", ID: "mallory"}, nil)
 	service.removeConnection(artifactID, 99)
 	bolded := bolder.text(nilOriginParagraph)
@@ -310,9 +262,6 @@ func testADeleteThatDanglesABoldRun(t *testing.T) {
 	}
 	t.Logf("the room's paragraph before the delete: %q", boldLine)
 
-	// The browser's delete: exactly the text the bold run covers, in one transaction of its own.
-	// Its update is taken from the peer's own update observer rather than encoded from a state
-	// vector, so what the room is sent is that transaction's update and nothing else.
 	deleted := deleter.text(nilOriginParagraph)
 	if at := strings.Index(deleted.ToString(), nilOriginWord); at != boldAt {
 		t.Fatalf("the deleting browser holds %q at %d, the bold run stands at %d", nilOriginWord, at, boldAt)
@@ -346,7 +295,6 @@ func testADeleteThatDanglesABoldRun(t *testing.T) {
 			len(logged), len(seen))
 	}
 
-	// The browser's own update, credited to the browsers connected while it landed, as ever.
 	browserCommit := seen[0]
 	want := actorKeysOf(browsers)
 	if browserCommit.origin != `"peer"` {
@@ -360,10 +308,6 @@ func testADeleteThatDanglesABoldRun(t *testing.T) {
 			browserCommit.authors, browserCommit.credited, want)
 	}
 
-	// The second is ygo's own cleanup: a commit with no origin, which takes no text away, so the
-	// room classifies it as no content change and never weighs who to credit for it
-	// (creditContentChange runs for a content change alone). The recover subtest below drives
-	// the path that does reach it.
 	cleanup := seen[1]
 	if cleanup.origin != "nil" {
 		t.Errorf("the second logged update has origin %s, want the cleanup's nil: nothing else commits on the room here", cleanup.origin)
@@ -379,8 +323,6 @@ func testADeleteThatDanglesABoldRun(t *testing.T) {
 	afterPending := pendingAuthorRows(t, service.store, artifactID)
 	t.Logf("after the browser's update, the room: %s", after)
 	t.Logf("after the browser's update, the durable pending authors: %v", actorKeysOf(afterPending))
-	// The durable record owes what it owed, plus the browser's own update: one row per browser
-	// connected while it landed. A cleanup credited as well would owe a second row for each.
 	wantPending := append(actorKeysOf(beforePending), want...)
 	slices.Sort(wantPending)
 	if got := actorKeysOf(afterPending); !slices.Equal(got, wantPending) {
@@ -389,7 +331,7 @@ func testADeleteThatDanglesABoldRun(t *testing.T) {
 	}
 
 	sh.check(t)
-	replicaHoldsTheRoom(t, room, service.replicaOf(room), "the browser's delete and ygo's cleanup of it")
+	shadowHoldsTheRoom(t, sh, room, service.renderingOf(room), "the browser's delete and ygo's cleanup of it")
 	line := paragraphLine(t, roomMarkdown(t, service, artifactID), nilOriginParagraph)
 	t.Logf("the room's paragraph after the delete: %q", line)
 	if strings.Contains(line, nilOriginWord) || strings.Contains(line, "**") {
@@ -397,19 +339,10 @@ func testADeleteThatDanglesABoldRun(t *testing.T) {
 	}
 }
 
-// testANilOriginCommitAfterARecover is the path on which a room credits a nil-origin commit at
-// all, and it needs no cleanup of ygo's to reach: a replica that holds no document hands every
-// update it cannot place to recover, which classifies each as a content change
-// (renderedReplica.recover). A commit made on the room with no origin - what ygo's own cleanup
-// commits, here made by hand so any pinned ygo takes this path - is then a content change credited
-// to whoever is connected, unless creditContentChange refuses it.
-func testANilOriginCommitAfterARecover(t *testing.T) {
+func testANilOriginCommitThatChangesTheText(t *testing.T) {
 	service, artifactID, sh := newRenderReuseService(t)
 	watch := watchNilOriginCredits(t, service, artifactID)
 
-	// Alice types while she is the room's only browser, so the room's latest edit source is hers
-	// and her authors are the only ones the durable record owes. Her keystroke is also the room's
-	// first commit, which starts the replica.
 	alice := newRoomPeer(t, service, artifactID, 1, reuseAlice, nil)
 	typed := alice.text(nilOriginParagraph)
 	alice.send(func(txn *crdt.Transaction) { typed.Insert(txn, typed.Len(), " and typed.", nil) })
@@ -418,9 +351,6 @@ func testANilOriginCommitAfterARecover(t *testing.T) {
 	if room == nil {
 		t.Fatal("the browser loaded no room")
 	}
-	// Bob joins after it: with two browsers connected an edit cannot be pinned on either, so a
-	// credit taken for the nil-origin commit would both name Bob and wipe the room's latest edit
-	// source.
 	newRoomPeer(t, service, artifactID, 2, reuseBob, nil)
 
 	before := readCreditState(service, artifactID)
@@ -430,14 +360,6 @@ func testANilOriginCommitAfterARecover(t *testing.T) {
 	if before.lastActor != actorKey(reuseAlice) {
 		t.Fatalf("the room's latest edit source is %s, want the browser that typed alone, %s", before.lastActor, actorKey(reuseAlice))
 	}
-
-	// The replica loses its document, as the recovered-replica tests force it to: the next update
-	// is one it cannot place, so recover classifies it as a content change.
-	replica := service.replicaOf(room)
-	if replica == nil {
-		t.Fatal("the room has no replica")
-	}
-	forceRecover(replica)
 
 	m := sh.measure()
 	mark := watch.mark()
@@ -457,7 +379,7 @@ func testANilOriginCommitAfterARecover(t *testing.T) {
 			commit.origin, describeOrigin(logged[0].origin))
 	}
 	if !commit.changed {
-		t.Fatal("the recovered replica did not classify the nil-origin commit as a content change, so this test no longer reaches the credit path")
+		t.Fatal("the room did not classify the nil-origin commit, which writes text, as a content change, so this test no longer reaches the credit path")
 	}
 	if commit.credited {
 		t.Errorf("the nil-origin commit credited %v: ygo's own cleanup transaction is nobody's edit (reearth/ygo #284)", commit.authors)
@@ -485,30 +407,16 @@ func testANilOriginCommitAfterARecover(t *testing.T) {
 			actorKeysOf(beforePending), actorKeysOf(afterPending))
 	}
 
-	// One more keystroke starts the replica again, so the room and its replica can be compared and
-	// the shadow's own record checked.
 	alice.send(func(txn *crdt.Transaction) { typed.Insert(txn, typed.Len(), "!", nil) })
 	waitForLandedAppends(t, service, artifactID)
 	sh.check(t)
-	replicaHoldsTheRoom(t, room, service.replicaOf(room), "the nil-origin commit and the keystroke after it")
+	shadowHoldsTheRoom(t, sh, room, service.renderingOf(room), "the nil-origin commit and the keystroke after it")
 }
 
-// testANilOriginCommitAnOpenWritesShadowMeasures is the other path on which a room credits a
-// nil-origin commit, and a live write is what opens it: a commit the room's observer measured as
-// no change carries, while a write is open, the browsers connected as the room took it
-// (unchangedCredit), for the write's shadow to store it with where the shadow measures it a
-// change after all (storedClasses). A shadow holding no document measures every class in its
-// window as a change (roomShadow.measure), so a cleanup of ygo's committed under an open write
-// would be stored as a change by every connected browser - an edit none of them made - unless
-// unchangedCredit refuses a nil origin as creditContentChange does (originCreditsNoOne). That a
-// class the shadow measures as a change is stored with the authors the room recorded for it, none
-// here, is TestAShadowMeasuresTheClassesInItsWindowAndCreditsWhatItMeasures.
 func testANilOriginCommitAnOpenWritesShadowMeasures(t *testing.T) {
 	service, artifactID, sh := newRenderReuseService(t)
 	watch := watchNilOriginCredits(t, service, artifactID)
 
-	// Bob is connected and types: his keystroke is the room's first commit, which starts the
-	// replica, and he is the browser the shadow credit would name.
 	bob := newRoomPeer(t, service, artifactID, 2, reuseBob, nil)
 	typed := bob.text(nilOriginParagraph)
 	bob.send(func(txn *crdt.Transaction) { typed.Insert(txn, typed.Len(), " and typed.", nil) })
@@ -518,9 +426,6 @@ func testANilOriginCommitAnOpenWritesShadowMeasures(t *testing.T) {
 		t.Fatal("the browser loaded no room")
 	}
 
-	// A write open on the room. The writer slot is all unchangedCredit reads of it, and a write
-	// that has published nothing leaves the room's state no shadow, so the room's own flush
-	// measures no class and the shadow below is this test's.
 	state := service.lockState(artifactID)
 	state.liveWriter = &liveWrite{}
 	service.unlockState(artifactID, state)
@@ -530,10 +435,6 @@ func testANilOriginCommitAnOpenWritesShadowMeasures(t *testing.T) {
 		service.unlockState(artifactID, state)
 	}()
 
-	// A commit with no origin that renders exactly as the room did before it, which is what ygo's
-	// cleanup of markers covering no text is: an insert the same transaction deletes changes the
-	// rendering on no pinned ygo, so the room's observer measures this commit as no change and
-	// takes the shadow credit for it.
 	m := sh.measure()
 	mark := watch.mark()
 	const cleaned = " Cleaned up."
@@ -565,5 +466,5 @@ func testANilOriginCommitAnOpenWritesShadowMeasures(t *testing.T) {
 	waitForLandedAppends(t, service, artifactID)
 
 	sh.check(t)
-	replicaHoldsTheRoom(t, room, service.replicaOf(room), "the nil-origin commit under an open write")
+	shadowHoldsTheRoom(t, sh, room, service.renderingOf(room), "the nil-origin commit under an open write")
 }

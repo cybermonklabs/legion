@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
-// issueEvent is what walkIssueEvents gives of one issue event of an issue's Dispatch event log:
-// its sequence, its type, the kind of its actor (`user`, `session` or `system`), and the issue's
-// status and labels as the event leaves them.
 type issueEvent struct {
 	Seq       int64
 	Type      string
@@ -19,15 +16,6 @@ type issueEvent struct {
 	Labels    []string
 }
 
-// walkIssueEvents gives each issue event of events, an issue's Dispatch event log as
-// dispatch.Client.EventsAfter serves it from sequence 0, oldest first, in the log's order, and
-// passes over every other event (a comment, a claim, a review). The issue events are the types
-// the decoder reads an issue from (isIssueEvent), so a type the decoder starts to read an issue
-// from is given here too. An event that does not decode as a Dispatch event, or an issue event
-// whose payload is no JSON object (missing, `null`, or not an object) or whose payload does not
-// decode, is a *dispatch.EventLogError naming its place in the log, and the walk ends there: the
-// live decoder refuses such an event too. A loop that stops early leaves the later events
-// undecoded.
 func walkIssueEvents(events []json.RawMessage) iter.Seq2[issueEvent, error] {
 	return func(yield func(issueEvent, error) bool) {
 		for i, raw := range events {
@@ -36,7 +24,7 @@ func walkIssueEvents(events []json.RawMessage) iter.Seq2[issueEvent, error] {
 				yield(issueEvent{}, &dispatch.EventLogError{Event: i + 1, Err: fmt.Errorf("decode Dispatch event %d of %d: %w", i+1, len(events), err)})
 				return
 			}
-			if !isIssueEvent(event.Type) {
+			if !IsIssueEvent(event.Type) {
 				continue
 			}
 			if !isJSONObject(event.Payload) {

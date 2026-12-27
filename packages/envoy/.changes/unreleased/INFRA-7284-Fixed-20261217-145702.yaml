@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  An issue's references read (`GET /api/v1/issues/{key}/references` and its `/api/v2` form) no
+  longer probes `document_blocks` and calls `moved_to_reach` for every link the issue's own
+  content holds, only for its links to blocks. The planner had pulled the lateral that resolves a
+  link to a block up into the join, so its test of the link's target kind ran after the probe and
+  the call. For the four issues with the most 503s that work was most of the out statement's time
+  on production's database under the generic plan: 549 of 746 ms, 862 of 1,136 ms, 1,174 of
+  1,464 ms and 1,503 of 1,893 ms. With the in statement and the node loaders after it, the read
+  reached or passed its 2 s bound and answered `503 REFERENCES_TIMEOUT`. The answer is the same
+  for every reader.
+time: 2026-12-17T14:57:02Z
+custom:
+    Issue: INFRA-7284

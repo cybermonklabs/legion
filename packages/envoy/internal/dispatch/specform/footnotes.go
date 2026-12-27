@@ -8,8 +8,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specform/ste"
 )
 
-// maxSentences is how many sentences a statement has at most (R49).
 const maxSentences = 2
+
+func MaxSentences() int { return maxSentences }
 
 func holdsWords(notes []*Footnote) {
 	referrers := map[*Footnote][]*Footnote{}
@@ -35,33 +36,16 @@ func holdsWords(notes []*Footnote) {
 	}
 }
 
-// footnoteJudge judges the footnotes of the texts of one Check. It judges each footnote once
-// (judgment), and gives each of its findings once: the findings of the form rules to the first
-// text that holds the footnote and whose kind those rules judge (prose), and the findings of the
-// reference rules to the first text that holds it, so that the work and the findings of a
-// judgment grow with the texts and their footnotes, not with their product. A text holds a
-// footnote that it refers to, and each footnote that such a footnote refers to in turn. The words
-// of each finding name the footnote and how many other texts refer to it (place). The sentences of
-// each footnote that a statement holds count among the statement's (held). Two verbs for one
-// action are the one finding of the text or the footnote that holds them both with no one footnote
-// that it refers to holding them all (held, rotations).
 type footnoteJudge struct {
-	c      Context
-	people [][]string
-	texts  []Text
-	judged map[*Footnote]*footnoteJudgment
-	// formGiven and referencesGiven are each footnote whose findings of the form rules, and of the
-	// reference rules, a text already holds.
+	c                          Context
+	people                     [][]string
+	texts                      []Text
+	judged                     map[*Footnote]*footnoteJudgment
 	formGiven, referencesGiven map[*Footnote]bool
-	// referrers is how many of the texts refer to each footnote directly.
-	referrers map[*Footnote]int
-	// counted is, for each footnote that a text holds, the footnotes with sentences that it holds,
-	// until their sentences pass maxSentences, and verbs the verbs of the synonym groups that it
-	// and the footnotes that it holds use (carry). gives is the verbs of each synonym group that a
-	// footnote rotates with the footnotes that it refers to (rotations).
-	counted map[*Footnote]*sentenceCount
-	verbs   map[*Footnote]ste.Verbs
-	gives   map[*Footnote]ste.Verbs
+	referrers                  map[*Footnote]int
+	counted                    map[*Footnote]*sentenceCount
+	verbs                      map[*Footnote]ste.Verbs
+	gives                      map[*Footnote]ste.Verbs
 }
 
 type footnoteJudgment struct {
@@ -70,9 +54,6 @@ type footnoteJudgment struct {
 	verbs            ste.Verbs
 }
 
-// sentenceCount is the footnotes with sentences that one footnote holds, itself among them, and the
-// sum of their sentences, which stops growing once it passes maxSentences: a statement that holds
-// it then has more than maxSentences sentences, whatever the rest.
 type sentenceCount struct {
 	notes []*Footnote
 	sum   int
@@ -82,11 +63,6 @@ func (count *sentenceCount) full() bool {
 	return count.sum > maxSentences
 }
 
-// footnotesHeld is what the footnotes that a text holds add to it: for a statement, each footnote
-// whose sentences count among its own, with how many it adds, their sum (count) and whether that
-// sum is only the least that they hold (atLeast), because one footnote holds more than Dispatch
-// counted; for a text of prose, the verbs of the synonym groups that each footnote that it refers
-// to uses with the footnotes that it holds.
 type footnotesHeld struct {
 	adds    []sentencesAdded
 	count   int
@@ -150,10 +126,6 @@ func (j *footnoteJudge) form(note *Footnote) []broken {
 	return form
 }
 
-// walk calls visit for each footnote that text holds and given does not, in the order of the first
-// reference, with the footnote that text refers to directly through which it holds it (via), and
-// adds it to given. A footnote in given was walked whole by an earlier text, so the walk stops at
-// it, and each footnote is walked once for each set.
 func (j *footnoteJudge) walk(text Text, given map[*Footnote]bool, visit func(via, note *Footnote)) {
 	type step struct{ via, note *Footnote }
 	var queue []step
@@ -188,10 +160,6 @@ func (j *footnoteJudge) placed(via, note *Footnote, found []broken) []broken {
 	return placed
 }
 
-// placeWords is the place of a finding of note: the footnote, the footnote that the text refers to
-// when it holds note through it (via), and how many other texts refer to each. A footnote whose
-// label is via's up to case (pmdoc.FootnoteLabelKey) is one that a reference to via reads too
-// (readFootnotes), and its place says so.
 func (j *footnoteJudge) placeWords(via, note *Footnote) string {
 	place := fmt.Sprintf("in its footnote [^%s]%s", note.Label, others(j.referrers[note]-1, "it"))
 	if via != note {
@@ -245,11 +213,6 @@ func (j *footnoteJudge) held(text Text) footnotesHeld {
 	return noted
 }
 
-// sentences is what notes, the footnotes that a text refers to, add to the count of its sentences:
-// the footnotes with sentences that each of them holds (carry), each once, with how many sentences
-// each adds, their sum (count), and whether that sum is only the least that they hold (atLeast),
-// since the count stops once it passes maxSentences. A statement counts them (held), and so does
-// the definition of a term, whose footnote is part of it (R50).
 func (j *footnoteJudge) sentences(notes []*Footnote) footnotesHeld {
 	var noted footnotesHeld
 	if len(notes) == 0 {
@@ -278,15 +241,6 @@ func (j *footnoteJudge) sentences(notes []*Footnote) footnotesHeld {
 	return noted
 }
 
-// carry counts, for each footnote that a text holds, the footnotes with sentences that it holds
-// (sentenceCount), and the verbs that it holds. Each footnote with sentences is added to itself and
-// to each footnote that holds it, walking back along the references, and the walk stops at a
-// footnote that has it already or whose count is full. A footnote whose count is full holds more
-// than maxSentences sentences, and so does each footnote that refers to it. So each footnote takes
-// at most maxSentences+1 footnotes. The verbs of each footnote are added to itself and to each
-// footnote that holds it in the same way, and the walk stops at a footnote that holds them all
-// already, so each footnote takes each verb once. So the work is in proportion to the footnotes
-// and their references. Then it finds the rotations that each footnote gives (rotations).
 func (j *footnoteJudge) carry() {
 	j.counted, j.verbs = map[*Footnote]*sentenceCount{}, map[*Footnote]ste.Verbs{}
 	var held, order []*Footnote
@@ -341,18 +295,6 @@ func (j *footnoteJudge) carry() {
 	j.rotations(order)
 }
 
-// rotations finds, for each footnote that a text holds, the verbs of each synonym group that it
-// breaks the rule synonym-rotation in with the footnotes that it refers to (gives), once carry has
-// carried the verbs. It reads the footnotes as their rings (footnoteRings): footnotes that refer to
-// each other in a loop hold each other, and so use the same verbs. A ring gives a group's finding
-// where it and the footnotes that it holds use two verbs or more of the group together, and neither
-// the words of one footnote of the ring, which are Lint's finding of that footnote, nor one
-// footnote outside the ring that it refers to uses each of them (ste.Rotations). Such a footnote
-// gives that finding itself, rotates them in its own words, or holds a ring that does, in turn. So
-// one finding stands for each group however many footnotes hold its verbs, and the first footnote
-// of the ring in the order of the texts gives it: for a footnote that is no loop, the footnote
-// itself. A ring reads each reference to a footnote outside it once, so the work is in proportion
-// to the footnotes and their references.
 func (j *footnoteJudge) rotations(order []*Footnote) {
 	rings := footnoteRings(order)
 	j.gives = map[*Footnote]ste.Verbs{}

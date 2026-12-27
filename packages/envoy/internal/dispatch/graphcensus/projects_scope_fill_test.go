@@ -18,32 +18,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// scopeFillNode is one node a build before a node named its project stored with neither a project
-// nor parties: its address, the base attribute the scope fill must state of it (project or
-// parties), and the value its row gives that attribute.
 type scopeFillNode struct {
 	kind, id, attribute, value string
 }
 
-// scopeFillHistory is the seqs of a node's visibility and state statements, which the scope fill
-// must leave as they are: the log is append-only, so the same seqs are the same statements.
 type scopeFillHistory struct {
 	visibility, state []int64
 }
 
-// The scope fill (graphstore.FillScopes) states a node's project or parties as the tuple the
-// node's own write would have stated, not only as the column that projects it. Two comment nodes
-// are seeded as a build before a node named its project stored them: one of a comment on an
-// issue, whose project is the issue's, caused by its comment.created event; one of a comment on a
-// file of an agent's conversation, whose parties are that conversation's session, at the
-// sentinel, made by another writer a minute later. Neither names a project or parties in its
-// columns or its log. The backfill then gives each its scope: the column, and exactly one tuple of
-// the attribute, which graphstore.CurrentValue reads, at the node's own made_at, by its made_by
-// and under its source_event, and nothing of its visibility or its state moves. A second run
-// appends nothing.
-//
-// Its control is the tuple append taken out of FillScopes: the column is still filled, so the
-// project census reads every comment complete, but CurrentValue reads no project and no parties.
 func TestTheScopeFillStatesTheProjectAsATupleNotOnlyTheColumn(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -77,8 +59,6 @@ func TestTheScopeFillStatesTheProjectAsATupleNotOnlyTheColumn(t *testing.T) {
 	`, owned).Scan(&event); err != nil {
 		t.Fatalf("append the issue comment's comment.created event: %v", err)
 	}
-	// The comment writer of the build before stored each node with no project and no parties,
-	// then the row that names it.
 	ownedNode, tuples := graphstore.CommentFacts(nil, owned, alice, at, event, "", "", "", nil)
 	conversedNode, tuples := graphstore.CommentFacts(tuples, conversed, bob, at.Add(time.Minute), graphstore.NoEvent, "", fileRef, "", nil)
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
@@ -130,7 +110,6 @@ func TestTheScopeFillStatesTheProjectAsATupleNotOnlyTheColumn(t *testing.T) {
 		t.Errorf("the backfill reports %+v for the comment scopes, want 2 nodes filled", filled)
 	}
 
-	// A second run reads no node the first filled: it fills nothing and appends nothing.
 	tuplesBefore := scopeFillTuples(t, database)
 	second, err := Backfill(ctx, database, &bytes.Buffer{})
 	if err != nil {
@@ -147,16 +126,6 @@ func TestTheScopeFillStatesTheProjectAsATupleNotOnlyTheColumn(t *testing.T) {
 	}
 }
 
-// An existing block node a build before a node named its project stored with neither a project
-// nor parties, and no scope tuple, is given its document's project by the backfill: its column and
-// its one project tuple, at the node's own made_at, by its made_by and under its source_event.
-// Its state history stays as it was: one block's is the single live statement it was made with,
-// the other's that statement, a gone one an hour later and a live one an hour after that, so a
-// fill dated at the node's newest statement rather than its made_at would show too. The project
-// census then reads both block rows and no finding.
-//
-// Its control is the blocks left out of the scope fill's kinds (scopeKinds): the block nodes keep
-// naming no project, and the census reads them unscoped.
 func TestTheScopeFillGivesAnExistingBlockNodeItsDocumentsProject(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -235,12 +204,9 @@ func TestTheScopeFillGivesAnExistingBlockNodeItsDocumentsProject(t *testing.T) {
 	}
 }
 
-// scopeFillBefore reads node as the build before a node named its project left it, and fails
-// unless it names neither a project nor parties, in its columns or in its log, and holds a
-// visibility and a state statement to compare. It answers the node and those statements' seqs.
 func scopeFillBefore(t *testing.T, database *store.Store, node scopeFillNode) (graphstore.Node, scopeFillHistory) {
 	t.Helper()
-	held, found, err := graphstore.ReadNode(context.Background(), database.Pool, node.kind, node.id)
+	held, found, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, node.kind, node.id)
 	if err != nil || !found {
 		t.Fatalf("read the seeded node %s/%s: found %t, %v", node.kind, node.id, found, err)
 	}
@@ -263,14 +229,10 @@ func scopeFillBefore(t *testing.T, database *store.Store, node scopeFillNode) (g
 	return held, history
 }
 
-// requireScopeFilled fails unless node carries its row's scope in its column and as exactly one
-// tuple of its attribute, which graphstore.CurrentValue reads, stated at the node's own made_at, by
-// its made_by and under its source_event as held read them before the run, with no tuple of the
-// other scope attribute, and its visibility and state statements as before read them.
 func requireScopeFilled(t *testing.T, database *store.Store, node scopeFillNode, held graphstore.Node, before scopeFillHistory) {
 	t.Helper()
 	ctx := context.Background()
-	after, found, err := graphstore.ReadNode(ctx, database.Pool, node.kind, node.id)
+	after, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, node.kind, node.id)
 	if err != nil || !found {
 		t.Fatalf("read node %s/%s after the run: found %t, %v", node.kind, node.id, found, err)
 	}
@@ -313,7 +275,6 @@ func requireScopeFilled(t *testing.T, database *store.Store, node scopeFillNode,
 	}
 }
 
-// scopeFillSeqs is the seqs of node's tuples of kind, in the order the store appended them.
 func scopeFillSeqs(t *testing.T, database *store.Store, node scopeFillNode, kind string) []int64 {
 	t.Helper()
 	stated, err := graphstore.History(context.Background(), database.Pool, node.kind, node.id, kind)
@@ -327,7 +288,6 @@ func scopeFillSeqs(t *testing.T, database *store.Store, node scopeFillNode, kind
 	return seqs
 }
 
-// scopeFillCensus is the project census's report of kind.
 func scopeFillCensus(t *testing.T, database *store.Store, kind string) ProjectKindReport {
 	t.Helper()
 	census, err := ProjectCensus(context.Background(), database.Pool)
@@ -343,8 +303,6 @@ func scopeFillCensus(t *testing.T, database *store.Store, kind string) ProjectKi
 	return ProjectKindReport{}
 }
 
-// scopeFillReported is the backfill report's line of kind, or the zero line where the report holds
-// none, which fails the test without stopping it: the nodes are read either way.
 func scopeFillReported(t *testing.T, report BackfillReport, kind string) KindBackfill {
 	t.Helper()
 	for _, done := range report.Kinds {
@@ -356,7 +314,6 @@ func scopeFillReported(t *testing.T, report BackfillReport, kind string) KindBac
 	return KindBackfill{}
 }
 
-// scopeFillTuples is how many tuples the store holds.
 func scopeFillTuples(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var tuples int64

@@ -22,11 +22,8 @@
 -- stopped. Daemons of several projects can share the database, and each runs only its own
 -- project's rows (split_part(issue, '-', 1)), so one project can roll back while another stays on
 -- this release: the statement names the project, <PROJECT>, which the operator replaces with its
--- key. The way back is the last paragraph of this header (migrations.WayBack). docs/kubernetes.md
--- carries the same block under "Rolling back the release that lets the owning architect's status
--- stand", as the step an operator runs. internal/textcheck's
--- TestTheSetBackSequenceWayBackIsOneTextInTheHeaderAndTheGuide holds the two to one text, and
--- internal/store's TestTheSetBackSequenceWayBackLeavesWhatTheReleaseBeforeReads runs this one.
+-- key. The way back is the last paragraph of this header (migrations.WayBack). internal/store's
+-- TestTheSetBackSequenceWayBackLeavesWhatTheReleaseBeforeReads runs it.
 --
 -- -- The Dispatch sequence that each set-back of one project carries.
 -- update outbox set payload = payload - 'observedSeq' where kind = 'dispatch_status' and payload ? 'observedSeq' and split_part(issue, '-', 1) = '<PROJECT>';

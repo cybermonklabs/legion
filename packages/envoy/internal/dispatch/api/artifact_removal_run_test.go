@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// runDocumentRig is an issue of alice's and a run she asked, for a test to make a document under
-// the run's header and then end the document.
 type runDocumentRig struct {
 	handler  http.Handler
 	database *store.Store
@@ -21,10 +19,8 @@ type runDocumentRig struct {
 	run      string
 }
 
-// runDocumentAuthor is alice, who asks the run of every runDocumentRig and reads what it changed.
 var runDocumentAuthor = model.Actor{Kind: "user", ID: "alice"}
 
-// newRunDocumentRig is a server of its own, with alice's issue on project and her run.
 func newRunDocumentRig(t *testing.T, project string) runDocumentRig {
 	t.Helper()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
@@ -36,9 +32,6 @@ func newRunDocumentRig(t *testing.T, project string) runDocumentRig {
 	return runDocumentRig{handler: handler, database: database, issue: issue, run: run.ID}
 }
 
-// intoRun is what alice reads into the run, each edge of its ?to= as its kind and its from end's
-// `<kind>/<id>`, sorted, and it fails unless the run's backlink count is the length of that list:
-// a count is the list behind it.
 func (r runDocumentRig) intoRun(t *testing.T, what string) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -63,9 +56,6 @@ func (r runDocumentRig) intoRun(t *testing.T, what string) []string {
 	return from
 }
 
-// outOfDocument is each changed_by_run alice reads out of the document, its ?from= read by the
-// document's uuid as GET /api/v1/references reads it, as the `<kind>/<id>` it ends at, sorted
-// (changedByRunOutOf).
 func (r runDocumentRig) outOfDocument(t *testing.T, what, documentID string) []string {
 	t.Helper()
 	to := changedByRunOutOf(t, r.database, graphstore.KindArtifact, documentID)
@@ -73,12 +63,10 @@ func (r runDocumentRig) outOfDocument(t *testing.T, what, documentID string) []s
 	return to
 }
 
-// storedNode is the state of the node of the document at refKey and the changed_by_run tuples it
-// states now.
 func (r runDocumentRig) storedNode(t *testing.T, what, refKey string) (string, []graphstore.Tuple) {
 	t.Helper()
 	ctx := context.Background()
-	node, held, err := graphstore.ReadNode(ctx, r.database.Pool, graphstore.KindArtifact, refKey)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, r.database.Pool, graphstore.KindArtifact, refKey)
 	if err != nil || !held {
 		t.Fatalf("%s: read the node of %s: held=%t, %v", what, refKey, held, err)
 	}
@@ -89,12 +77,6 @@ func (r runDocumentRig) storedNode(t *testing.T, what, refKey string) (string, [
 	return node.State, changed
 }
 
-// madeForRun makes a blank document named notes.md on the issue under the run's header, and fails
-// unless the run is read in both directions as having made it: the run's ?to= lists the document
-// by its uuid and the document's ?from= lists the run, so what a test then reads of the document's
-// end proves something. The run's window is not moved ahead: this create is its one write, made
-// at once inside the window its record gave it, so the run's row keeps the ends_at its node
-// states and the census holds the two together.
 func (r runDocumentRig) madeForRun(t *testing.T) model.Artifact {
 	t.Helper()
 	made := requestForRun(t, r.handler, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]any{"name": "notes.md"}, "alice", r.run)
@@ -111,17 +93,6 @@ func (r runDocumentRig) madeForRun(t *testing.T) model.Artifact {
 	return document
 }
 
-// A document a write made for a run created, and that a person then removed, is no longer the
-// run's (spec requirement r-interaction, R4). Alice's run makes a blank document on
-// her issue, which marks the document's node changed by the run: the run's ?to= lists the
-// document, its count is that list, and the document's ?from= lists the run. Alice removes the
-// document; its node is stated gone and the changed_by_run out of it retracted, so the run counts
-// nothing of it and lists nothing, and the census reads zero differences. A document made again
-// under the same title takes the same ref_key, which is the id of the same node: it brings the
-// node back live with no changed_by_run to the old run, so the run neither lists nor counts it,
-// its ?from= lists no run, and the census still reads zero differences. A removal that left the
-// node live counted the removed document while listing it no more, and one that left its
-// changed_by_run asserted listed the new document under the run that made the old one, both ways.
 func TestARunListsAndCountsNoDocumentItMadeOnceThatDocumentIsRemoved(t *testing.T) {
 	t.Parallel()
 	rig := newRunDocumentRig(t, "GONE")
@@ -156,16 +127,6 @@ func TestARunListsAndCountsNoDocumentItMadeOnceThatDocumentIsRemoved(t *testing.
 	requireTheCensusAgreesOver(t, rig.database, "after the title was made again", graphstore.KindInteraction)
 }
 
-// A document a write made for a run created, and that was then retired (docs.RetireDocument,
-// R11 of cybermonklabs/legion#4173), is counted and listed alike by the run, in both directions. Alice's
-// run makes a blank document on her issue, which the run's ?to= lists and its count counts, and
-// whose ?from= lists the run. The document is retired: its node is stated gone, and its row, its
-// slug and its ref_key stay, so no later document takes its node. The retirement retracts no
-// changed_by_run, and none is owed: every read of the run's edges goes through graph_edges, whose
-// tuple arm answers no relation out of a node that is gone (migration 20261126050002,
-// `node.state <> 'gone'`), and the run's count holds each tuple only while the node it goes out of
-// is not gone (refs' liveVisibleNodeOf), so the run's ?to= and its count both leave the document
-// out, and its ?from= lists no run.
 func TestARunListsAndCountsNoDocumentItMadeOnceThatDocumentIsRetired(t *testing.T) {
 	t.Parallel()
 	rig := newRunDocumentRig(t, "RETIRED")

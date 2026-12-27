@@ -5,7 +5,6 @@ body: |-
     `packages/envoy/internal/dispatch/testlimits`, four Dispatch processes at 112 connections each and
     20 for the suite's own clients) and the three slots Postgres reserves for superusers. One Dispatch
     process may open 112, so a server of 100 failed every test that starts one.
-    `testlimits_test.go` fails when the script's number and the constant differ.
 time: 2026-11-13T14:30:00Z
 custom:
     Issue: pr2461

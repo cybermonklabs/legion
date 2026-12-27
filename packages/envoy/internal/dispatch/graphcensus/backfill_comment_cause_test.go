@@ -15,15 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The backfill causes a comment's node and every tuple it writes for the comment by the
-// comment.created event that stored the comment, and by the store's sentinel only where no such
-// event exists. The event's payload is the comment flat (model.CommentEventPayload embeds
-// model.Comment), so the comment's id is the payload's own `id`: a lookup of a nested `comment`
-// object finds nothing and dates every comment from the sentinel.
-//
-// One comment is written as the API's createCommentFor writes it, with its comment.created event,
-// and the test first reads that event's stored payload to see the id at its top level. The other
-// is a row no event stored, as a seeded database holds one.
 func TestTheBackfillCausesACommentByTheEventThatStoredIt(t *testing.T) {
 	ctx := context.Background()
 	writes := newAddressingWrites(t)
@@ -76,12 +67,10 @@ func TestTheBackfillCausesACommentByTheEventThatStoredIt(t *testing.T) {
 	requireCommentCause(t, writes.database, unstored, graphstore.NoEvent)
 }
 
-// requireCommentCause fails unless the comment's node and every tuple out of it - its two base
-// attributes and its authored_by at least - are caused by cause.
 func requireCommentCause(t *testing.T, database *store.Store, comment string, cause int64) {
 	t.Helper()
 	ctx := context.Background()
-	node, found, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindComment, comment)
+	node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindComment, comment)
 	if err != nil || !found {
 		t.Fatalf("read the node of comment %s: found %t, %v", comment, found, err)
 	}
@@ -117,17 +106,6 @@ func requireCommentCause(t *testing.T, database *store.Store, comment string, ca
 	}
 }
 
-// The backfill states of each comment's author exactly what graphstore.QueueAuthored states of
-// it, though it states it in its own batch write rather than through QueueAuthored
-// (writeCommentBatch, graphstore.AuthorFacts): the author's node, the authored_by tuple and the
-// aliases the server proved. The comments are written, each with its comment.created event, by
-// authors of every shape AuthorFacts reads: a person whose credential acted from a session it
-// proved, a person whose stored id is not the canonical login, a session a person's token proved,
-// one person twice, and the shared bearer, which names nobody. Once the backfill has run,
-// QueueAuthored is run again over each comment, under the comment's own event, as a batch of its
-// own in a transaction rolled back, and held to adding nothing: every node and tuple it would
-// write is one the backfill wrote already. The store is also read for the three aliases, so the
-// comparison is over a write that stated them.
 func TestTheBackfillStatesWhatAuthoredStatesOfEveryCommentAuthor(t *testing.T) {
 	ctx := context.Background()
 	writes := newAddressingWrites(t)
@@ -196,8 +174,6 @@ func TestTheBackfillStatesWhatAuthoredStatesOfEveryCommentAuthor(t *testing.T) {
 	}
 }
 
-// addedByAuthored runs graphstore.QueueAuthored over one comment, as a batch of its own in a
-// transaction it rolls back, and answers every node and tuple that write added.
 func addedByAuthored(t *testing.T, database *store.Store, id string, author model.Actor, at time.Time, event int64) []string {
 	t.Helper()
 	ctx := context.Background()

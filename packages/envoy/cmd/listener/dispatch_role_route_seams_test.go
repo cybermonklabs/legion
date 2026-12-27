@@ -1,15 +1,24 @@
 package main
 
-import dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+import (
+	"net/http"
+	"testing"
 
-// useDispatchPrincipal names principal as Dispatch's on d, as main.go sets it from
-// ENVOY_DISPATCH_PRINCIPAL: the one verified principal whose sends may carry a role mark.
+	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+)
+
 func useDispatchPrincipal(d *listenerDeps, principal string) {
 	d.dispatchPrincipal = principal
 }
 
-// presentAccountToken has Dispatch present its own identity to the listener, the projected token
-// tokenFile holds when each call is made, as cmd/dispatch sets it from ENVOY_ACCOUNT_TOKEN_FILE.
 func presentAccountToken(input *dispatchapi.DepsInput, tokenFile string) {
 	input.EnvoyAccountTokenFile = tokenFile
+}
+
+func dispatchsListener(t *testing.T, d *listenerDeps, routes http.Handler) (http.Handler, string) {
+	t.Helper()
+	useDispatchPrincipal(d, rigDispatchPrincipal)
+	issuer := newClusterIssuer(t)
+	listener := apiAuth(listenerAPIAuth{verifier: issuer.verifier, logger: listenerRigLogger(t, "listener auth")}, routes)
+	return listener, accountTokenFile(t, issuer.token(t, rigDispatchPrincipal))
 }

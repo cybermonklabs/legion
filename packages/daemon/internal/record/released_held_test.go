@@ -8,14 +8,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// A started issue that gave its slot back to wait on another issue stands in the waiting line
-// (LineWaitingOnIssue) and takes no held row, neither from the pass that built the line
-// (Waiting's second answer) nor from the assembly (HeldList). Two such issues stand here, one at
-// a working phase and one at admitted, because the line's last loop reaches both and must pass
-// over each before any of its skips reports it. A member at a working phase that holds no slot,
-// carries no mark and owes no start is the control: the daemon has not started it by any record,
-// so it is no member of the line and the held list names it.
 func TestAnIssueReleasedForAWaitTakesNoHeldRow(t *testing.T) {
+	t.Parallel()
 	released := time.Date(2026, 11, 13, 8, 0, 0, 0, time.UTC)
 	approved := 1
 	working := linePartIssue("LEGION-12", "LEGION-10", "in_progress", phase.Implementing, "O")
@@ -32,7 +26,7 @@ func TestAnIssueReleasedForAWaitTakesNoHeldRow(t *testing.T) {
 		Gates: map[string]TreeGate{"LEGION-10": {Rows: map[DesignStep]DesignGate{DesignStepSpec: {
 			Issue: "LEGION-10", Step: DesignStepSpec, LatestVersion: 1, ApprovedVersion: &approved,
 			ApprovedMark: EventMark{Seq: 7, At: released.Add(-time.Hour)}, EverOpened: true}}}},
-		Waits: map[string][]string{"LEGION-12": {"LEGION-300"}, "LEGION-13": {"LEGION-301"}},
+		Waits: map[string]StartedWait{"LEGION-12": {Issues: []string{"LEGION-300"}}, "LEGION-13": {Issues: []string{"LEGION-301"}}},
 	}
 	slots := []Slot{{Issue: "LEGION-10", Index: 0, AdmittedAt: released.Add(-2 * time.Hour)}}
 

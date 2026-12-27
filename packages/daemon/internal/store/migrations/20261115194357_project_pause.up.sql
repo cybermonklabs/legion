@@ -61,7 +61,7 @@
 -- Migrations here are forward-only and this one has no down file. A daemon of an earlier release
 -- on a shared database reads none of these tables and none of the three columns, so the tables
 -- and the columns stay and are read again by the roll forward. Three steps come before the
--- earlier image runs, in this order (docs/kubernetes.md, "Rolling back the project pause").
+-- earlier image runs, in this order (docs/rollbacks/20261115194357_project_pause.md, "Rolling back the project pause").
 -- First, resume the project while this release still runs: the earlier release has no pause,
 -- and it launches every role a pause still holds. Second, resume one role of each pod a pause
 -- still holds, until each hold has ended (select issue from project_pause_pod_holds where
@@ -80,9 +80,7 @@
 -- (record.SuperviseRequest's Pause and WakeKind).
 --
 -- The three statements are the way back, the last paragraph of this header (migrations.WayBack).
--- docs/kubernetes.md carries the same block under the heading above. internal/textcheck's
--- TestTheProjectPauseWayBackIsOneTextInTheHeaderAndTheGuide holds the two to one text, and
--- internal/store's TestTheProjectPauseWayBackLeavesWhatTheReleaseBeforeReads runs this one.
+-- internal/store's TestTheProjectPauseWayBackLeavesWhatTheReleaseBeforeReads runs it.
 --
 -- -- The controller's notices of a pause and of a resume.
 -- delete from outbox where kind = 'controller_notice'

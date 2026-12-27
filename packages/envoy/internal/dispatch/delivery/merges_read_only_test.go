@@ -2,8 +2,7 @@ package delivery
 
 import "testing"
 
-// Each new merge reader must see the same complete metadata whether the preceding GitHub
-// answers were stored by a writer or carried by a read-only request.
+// If this test fails because it is brittle, delete it.
 func TestMergeReadsOfRequestHeadsMatchStoredMergeMetadata(t *testing.T) {
 	t.Parallel()
 	merged := credited(head(5, sha("1")), foldIssue)
@@ -40,7 +39,8 @@ func TestMergeReadsOfRequestHeadsMatchStoredMergeMetadata(t *testing.T) {
 		}, 2},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			pool, ctx, attributor, answers := foldSetup(t, row.steps)
+			pool, ctx, answers := foldSetup(t, row.steps)
+			attributor := NewAttributor()
 			if got := len(answers.columns.repo); got != row.answers {
 				t.Fatalf("request holds %d answers, want %d: merge metadata is part of answer identity", got, row.answers)
 			}

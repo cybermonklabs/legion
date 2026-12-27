@@ -1,35 +1,9 @@
-// The split of a Postgres URL that e2e/psql.ts gives psql: the URL without its password as psql's
-// argument, and the password for psql's environment (PGPASSWORD). It imports nothing, so
-// e2e/psql.ts stays a module any other can import statically. The same rules are the shell's
-// packages/envoy/scripts/lib/pg-url.sh and the Python scripts/search-measure/pg.py.
-
-/** A URL `splitDatabaseUrl` will not split. Its message names the fault and nothing of the URL. */
 export class DatabaseUrlRefused extends Error {}
 
-/** `url` without its password, and the password decoded (`undefined` when it holds none), split as
- *  libpq splits a URL (fe-connect.c, conninfo_uri_parse_options), so the password taken out is
- *  the one psql would have read:
- *  - the credentials run to the first `@` before the first `/`, and the password is what follows
- *    their first `:`; libpq reads an empty one as none;
- *  - a `password=` in the query string, its name percent-decoded, is a password too: it is taken
- *    out with its `&`, and the last one wins, as in libpq;
- *  - the password is percent-decoded as libpq decodes it, `%XX` being the byte XX;
- *  - every other character of the URL is kept as it is, and a URL with no password is kept whole.
- *  It throws `DatabaseUrlRefused` for what libpq refuses in a password (a `%` that starts no `%XX`
- *  escape, and `%00`), for a password whose bytes are not UTF-8 (no environment value can carry
- *  them), for a host in `[ ]` libpq cannot read, for a raw `@` in the hosts (the text past a
- *  password's raw `@`, which libpq would print in its host error), for an `@` between the first
- *  `/` and the `?` (a password's raw `/`, which leaves libpq no credentials, so it reads the user as
- *  the host and the password's head as the port, and prints that), and for anything but a
- *  `postgres://` or `postgresql://` URL, since a key=value string can hold a password this does
- *  not take out. */
 export function splitDatabaseUrl(url: string): { url: string; password: string | undefined } {
   const scheme = /^postgres(ql)?:\/\//.exec(url)?.[0];
   if (scheme === undefined) refuse("it is not a postgres:// or postgresql:// URL");
   const rest = url.slice(scheme.length);
-  // An `@` between the first `/` and the `?` is a password's raw `/`: libpq's credentials run only
-  // to the first `/`, so it would read the user as a host, the password's head as a port, and
-  // print it.
   const beforeQuery = rest.split("?", 1)[0];
   const slash = beforeQuery.indexOf("/");
   if (slash !== -1 && beforeQuery.slice(slash + 1).includes("@")) {
@@ -49,28 +23,8 @@ export function splitDatabaseUrl(url: string): { url: string; password: string |
       user = `${credentials.slice(0, colon)}@`;
     }
   }
-  // libpq takes the credentials to the first `@` and reads a second one as part of a host, whose
-  // error then prints it: a password's `@` that is not written `%40` leaves its tail there.
   if (location.split(/[/?]/, 1)[0].includes("@")) refuse("a host holds a raw @");
-  // The query string starts at the first `?` past the hosts, read as libpq reads them: a host in
-  // `[ ]` runs to its `]`, every other host and each port to a `:`, `/`, `?` or the `,` before the
-  // next host, and the database to a `?`. `tail` is what is left past each step.
-  let tail = location;
-  for (;;) {
-    if (tail.startsWith("[")) {
-      const close = tail.indexOf("]");
-      if (close === -1) refuse("a host's [ has no ]");
-      tail = tail.slice(close + 1);
-    } else {
-      tail = tail.replace(/^[^:/?,]*/, "");
-    }
-    if (tail.startsWith(":")) tail = tail.slice(1).replace(/^[^/?,]*/, "");
-    if (!tail.startsWith(",")) break;
-    tail = tail.slice(1);
-  }
-  if (tail !== "" && !tail.startsWith("/") && !tail.startsWith("?")) {
-    refuse("a host's ] is followed by something other than :, /, ? or ,");
-  }
+  let tail = pastHosts(location);
   if (tail.startsWith("/")) tail = tail.includes("?") ? tail.slice(tail.indexOf("?")) : "";
   const head = location.slice(0, location.length - tail.length);
   const kept: string[] = [];
@@ -89,10 +43,132 @@ export function splitDatabaseUrl(url: string): { url: string; password: string |
   return { url: `${scheme}${user}${head}${tail}`, password };
 }
 
-/** A `%` that starts no `%XX` escape, or `%00`: libpq refuses both. */
+function pastHosts(location: string): string {
+  let tail = location;
+  for (;;) {
+    if (tail.startsWith("[")) {
+      const close = tail.indexOf("]");
+      if (close === -1) refuse("a host's [ has no ]");
+      tail = tail.slice(close + 1);
+    } else {
+      tail = tail.replace(/^[^:/?,]*/, "");
+    }
+    if (tail.startsWith(":")) tail = tail.slice(1).replace(/^[^/?,]*/, "");
+    if (!tail.startsWith(",")) break;
+    tail = tail.slice(1);
+  }
+  if (tail !== "" && !tail.startsWith("/") && !tail.startsWith("?")) {
+    refuse("a host's ] is followed by something other than :, /, ? or ,");
+  }
+  return tail;
+}
+
+export type DatabaseAddress =
+  | { readonly path: string }
+  | { readonly host: string; readonly port: number };
+
+export function databaseAddress(url: string): DatabaseAddress {
+  const parts = partsOf(url);
+  const hosts = parts.hosts === "" ? [] : parts.hosts.split(",").map(hostAndPort);
+  let host = decode(hosts.map((entry) => entry.host).join(","), "its host");
+  let port = decode(hosts.map((entry) => entry.port).join(","), "its port");
+  let hostaddr = "";
+  for (const param of parts.params ?? []) {
+    const name = paramName(param);
+    if (name !== "host" && name !== "port" && name !== "hostaddr") continue;
+    const value = decode(param.slice(param.indexOf("=") + 1), `its query string's ${name}`);
+    if (name === "host") host = value;
+    else if (name === "port") port = value;
+    else hostaddr = value;
+  }
+  if (hostaddr !== "") {
+    refuse(
+      "it names a hostaddr, which libpq connects to in place of its host and pgx does not read"
+    );
+  }
+  if (host === "") refuse("it names no host, in its hosts or in a host= of its query string");
+  if (host.includes(",") || port.includes(",")) refuse("it names more than one host");
+  const number = port === "" ? 5432 : /^[0-9]+$/.test(port) ? Number(port) : 0;
+  if (number < 1 || number > 65535) refuse("its port is no number from 1 to 65535");
+  return host.startsWith("/") ? { path: `${host}/.s.PGSQL.${number}` } : { host, port: number };
+}
+
+export function withDatabase(url: string, name: string): string {
+  if (name === "") {
+    throw new Error("withDatabase needs a database name: libpq reads an empty one as the user's");
+  }
+  const parts = partsOf(url);
+  return written({ ...parts, database: encodeURIComponent(name) }, without(parts.params, "dbname"));
+}
+
+export function withTcpAddress(url: string, host: string, port: number): string {
+  if (!/^[0-9A-Za-z.:-]+$/.test(host)) {
+    throw new Error("withTcpAddress needs an IP address or a host name");
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error("withTcpAddress needs a port from 1 to 65535");
+  }
+  const parts = partsOf(url);
+  const address = `${host.includes(":") ? `[${host}]` : host}:${port}`;
+  return written({ ...parts, hosts: address }, without(parts.params, "host", "hostaddr", "port"));
+}
+
+interface UrlParts {
+  readonly scheme: string;
+  readonly credentials: string;
+  readonly hosts: string;
+  readonly database: string | undefined;
+  readonly params: readonly string[] | undefined;
+}
+
+function partsOf(url: string): UrlParts {
+  splitDatabaseUrl(url);
+  const scheme = /^postgres(ql)?:\/\//.exec(url)?.[0] ?? "";
+  const rest = url.slice(scheme.length);
+  const credentials = rest.split("/", 1)[0].includes("@")
+    ? rest.slice(0, rest.indexOf("@") + 1)
+    : "";
+  const location = rest.slice(credentials.length);
+  const tail = pastHosts(location);
+  const query = tail.indexOf("?");
+  return {
+    scheme,
+    credentials,
+    hosts: location.slice(0, location.length - tail.length),
+    database: tail.startsWith("/") ? tail.slice(1, query === -1 ? undefined : query) : undefined,
+    params: query === -1 ? undefined : tail.slice(query + 1).split("&"),
+  };
+}
+
+function written(parts: UrlParts, query: string): string {
+  const database = parts.database === undefined ? "" : `/${parts.database}`;
+  return `${parts.scheme}${parts.credentials}${parts.hosts}${database}${query}`;
+}
+
+function without(params: readonly string[] | undefined, ...names: readonly string[]): string {
+  if (params === undefined) return "";
+  const kept = params.filter((param) => !names.includes(paramName(param)));
+  if (kept.length === params.length) return `?${params.join("&")}`;
+  return kept.length === 0 ? "" : `?${kept.join("&")}`;
+}
+
+function paramName(param: string): string {
+  const equals = param.indexOf("=");
+  return equals === -1 ? "" : (percentDecoded(param.slice(0, equals)) ?? "");
+}
+
+function hostAndPort(entry: string): { host: string; port: string } {
+  const close = entry.startsWith("[") ? entry.indexOf("]") : -1;
+  const colon = entry.indexOf(":", close + 1);
+  const host = colon === -1 ? entry : entry.slice(0, colon);
+  return {
+    host: close === -1 ? host : host.slice(1, close),
+    port: colon === -1 ? "" : entry.slice(colon + 1),
+  };
+}
+
 const malformed = /%(?![0-9A-Fa-f]{2})|%00/;
 
-/** `text` percent-decoded as libpq decodes it, which must be UTF-8 to reach an environment. */
 function decode(text: string, what: string): string {
   if (malformed.test(text)) refuse(`${what} holds a % that starts no %XX escape, or %00`);
   const decoded = percentDecoded(text);
@@ -100,9 +176,6 @@ function decode(text: string, what: string): string {
   return decoded;
 }
 
-/** `text` with each `%XX` the byte XX, read as UTF-8 with every byte kept (a leading byte-order
- *  mark too, as libpq keeps it), or `undefined` for a `%` that starts no escape or bytes that are
- *  not UTF-8. */
 function percentDecoded(text: string): string | undefined {
   try {
     return decodeURIComponent(text);

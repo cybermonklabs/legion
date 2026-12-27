@@ -6,19 +6,48 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 ## Pull requests and merging
 
 - Write the pull request's title as a conventional commit subject:
-  `main` takes squash merges through GitHub's merge queue, and the title becomes the commit's subject.
+  `main` takes squash merges, and the title becomes the commit's subject.
+  Merge through a pull request.
+  `ci` is the required check for `main`.
 
-- A pull request runs the fast checks, and the merge queue runs a slow suite when the queue's own generator selects it against the queue's base.
-  Add a `lane:<output>` label, which runs that one slow suite on the pull request, only for a need the pull request's body names: a `ci_check` of the issue names its job, a test only that suite runs is the change's proof, or the change fixes that suite's failure that took the pull request out of the queue.
-  No label runs every slow suite: before the approval of a change to `packages/envoy/internal/dispatch/store/migrations/**` or `packages/envoy/internal/pgmigrate/**`, add the `lane:<output>` label of each suite the changes job's log says the run held back, and to run them all on a head once, dispatch the workflow by hand (`gh workflow run ci.yaml --ref <branch>`).
-  `.github/ci-notes/ci.md` says when to take a lane label off.
+- On a pull request, the `ci` job builds the affected targets and runs their tests in Bazel's `small` size category.
+  Explicit timeouts already in the budget ledger still apply.
+  GitHub checks the merge of the pull request and its base, and Bazel compares it with that merge commit's first parent.
+  GitHub reports merge conflicts and does not start this job until they are resolved.
+  Bazel-diff selects the affected targets.
+  It can miss package defaults such as `package(features = ...)` and source-file visibility changes, such as a narrower `exports_files` entry.
+  The full suite checks these cases after each merge.
+  A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
+  Tests that run outside the sandbox must also declare every input they read.
+  The merge bot tests a group by pushing it to `automation/merge-bot/<staging>/<n>`; `ci` runs on that push and compares the group with the `main` commit the group is built on.
+  For a push to `main`, the `main-cache` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs.
+  If none is found, it checks the inventory against the previous tip and selects all targets.
+  The `ci` job starts without a restored Bazel repository cache and uses the remote action cache when configured.
+  The build service runs the full suite.
+  Releases do not wait for these GitHub checks.
+  Run a test yourself with `bazel test --config=ci <label>`.
 
-- Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: the `lint` job refuses a path with no class, and a ShellCheck error in a shell file the change adds or edits.
-  The `quality-report` check lists each standard linter's new and fixed findings on the change and refuses nothing; the repository variable `QUALITY_REPORT=off` turns it off.
-  `.github/ci-notes/ci.md` says how both work.
+- Every tracked path has a `quality-class` in `.gitattributes`.
+  Lint and format checks use Bazel test targets.
+  `//:gazelle_test` reads the whole tree to check that its Go build files are current.
 
-- A pull request labelled `priority` merges first: the `priority-conflicts` check fails any other pull request, and any merge group, that would conflict with one that is approved or in the merge queue.
-  When it names one, wait for that pull request to merge, then merge `main` and resolve the conflict.
+- New runnable Bazel tests must be `small` with an effective timeout of `short`, no deadline above 60 seconds, and at most one shard.
+  The inventory check compares `bazel/test-size-exceptions.tsv` and the rule graph with their counterparts at the comparison base.
+  An unchanged violation at the comparison base is a warning; an added or increased violation fails.
+  Remove or lower exceptions as tests get smaller.
+  An unchanged row for a removed target or a Go case that no longer runs warns instead of failing.
+  A new Bazel target or Go case cannot inherit a budget from a stale row of the same name.
+  When moving an exception, name the removed base row in the fifth column, `from`.
+  Only one replacement may use that row.
+  The replacement stays within the row's limits and the budget its runnable test had at the base.
+  It refuses increases to the CI limits in `.bazelrc` and to each CI Bazel test command's effective limits.
+  Without a command-line pin, `--config=ci` uses `.bazelrc` and other commands use Bazel defaults.
+  Test deadlines must fit those limits.
+  If committed checker files change, the comparison base's checker runs on both committed trees concurrently.
+  Before the candidate's checker starts, the comparison saves new findings from the base checker.
+  A new finding from either checker fails the check.
+  Run `LEGION_BASE_SHA=<commit> bash bazel/check-inventory.sh` to compare with that commit and check changes to the checker.
+  Run `bazel/test-inventory.sh` without a base to check the current tree without comparing exceptions.
 
 - A change worth a changelog line adds a changie fragment to each package it changes that `.github/changelog-packages` lists, and never edits a `CHANGELOG.md`:
   a release renders the fragments into its notes.
@@ -32,8 +61,21 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A merged entry and its fixture are never renamed or deleted, and a change of what an entry means, a revert among them, is a new entry.
   An entry that changes a key another entry added must follow that entry: its branch stacks on the other's branch, and where its id is the earlier of the two, the script is run again for a new id.
 
-- Changing Bun, a CI image (copied or built here) or a CI tool follows the order in `.github/ci-images.yaml`'s header.
+- When changing Bun or a pinned release tool, update its version and digest together.
+
+- To rebuild the pinned Dispatch test inputs, run **Publish Dispatch CI input archives** on `main`.
+  Leave `publish` off to build and scan the archives without creating a release.
+  With `publish` on, the workflow creates a single non-latest prerelease named `dispatch-ci-inputs-<commit>`.
+  Set the download prefix in `bazel/dispatch_release_archives.bzl` to `https://github.com/cybermonklabs/legion/releases/download/dispatch-ci-inputs-<commit>/`, including the trailing slash.
+  Use the published asset checksums, not the build artifact names.
+  Bazel downloads a matching Linux input and fails the fetch if its SHA-256 checksum does not match.
+  An input outside the bundle still builds from source.
+  The scan checks named terms in binary and text files, including the public dependencies.
+  It applies the hostname and proper-noun heuristics only to this repository's source.
 
 - After a merge of `main` that touched `bun.lock`, take one side whole, and commit what `bun install` writes only when it holds just the lines the change explains, `lockfileVersion` has not moved and no entry names a registry other than npm's (`README.md`, "Development").
+
+- A package that code imports goes in the manifest of the workspace whose directory holds the importing file, and code under `scripts/` takes it from `scripts/package.json`; an inline `bun -e` that imports one runs from that workspace's directory.
+  The root `package.json` lists no runtime dependency and pins `@types/bun` to one exact version: Bun's isolated install links into a workspace's `node_modules` only what its own manifest lists.
 
 - Deploys come only from main: a fix a deployment needs merges to `main` and ships in the next release, and no long-lived integration or deployment branch is kept.

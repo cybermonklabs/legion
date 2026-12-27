@@ -9,8 +9,8 @@ import {
   latestVersion,
   patchIssue,
 } from "./api";
-import { documentEditor } from "./editor";
-import { type Browser, expect, type Page } from "./test";
+import { documentEditor, placeCaret } from "./editor";
+import { type Browser, expect, type Locator, type Page } from "./test";
 import { asUser } from "./users";
 
 const project = "CORE";
@@ -38,20 +38,28 @@ async function seedSpec(markdown: string): Promise<SeededDocument & { owner: { i
   };
 }
 
-function issueDocument(name: string, tab?: string) {
-  return async (markdown: string): Promise<SeededDocument> => {
-    const issue = await seedIssue();
-    const { artifact } = await createIssueArtifact(issue.key, { content: markdown, name });
-    return {
-      id: artifact.id,
-      slug: artifact.slug,
-      path: `/issues/${issue.key}/${tab ?? `artifacts/${artifact.slug}`}`,
-      owner: { issue: issue.key },
-    };
+export async function seedIssueArtifact(
+  issueKey: string,
+  name: string,
+  markdown: string,
+  tab?: string
+): Promise<SeededDocument> {
+  const { artifact } = await createIssueArtifact(issueKey, { content: markdown, name });
+  return {
+    id: artifact.id,
+    slug: artifact.slug,
+    path: `/issues/${issueKey}/${tab ?? `artifacts/${artifact.slug}`}`,
+    owner: { issue: issueKey },
   };
 }
 
-/** The pages that edit a document on its own page, and the owner of its uploaded files. */
+function issueDocument(name: string, tab?: string) {
+  return async (markdown: string): Promise<SeededDocument> => {
+    const issue = await seedIssue();
+    return seedIssueArtifact(issue.key, name, markdown, tab);
+  };
+}
+
 export const DOCUMENT_PAGES = [
   { name: "Spec tab", seed: seedSpec },
   { name: "Plan tab", seed: issueDocument("plan.md", "plan") },
@@ -83,12 +91,24 @@ export function insertButton(page: Page) {
   return page.getByRole("button", { name: "Insert", exact: true });
 }
 
+export function insertMenu(page: Page) {
+  return page.getByRole("menu", { name: "Insert", exact: true });
+}
+
+export function item(menu: Locator, name: string) {
+  return menu.getByRole("menuitem", { exact: true, name });
+}
+
+export async function emptyLineAfter(page: Page, text: string) {
+  await placeCaret(page, "after", text);
+  await page.keyboard.press("Enter");
+}
+
 export async function openDocument(page: Page, document: SeededDocument, text?: string) {
   await page.goto(document.path);
   const editor = expect(documentEditor(page));
   if (text === undefined) await editor.toBeVisible();
   else await editor.toContainText(text);
-  // Plan and Verification embed the document without a toolbar connection indicator.
   await expect(page.getByRole("article", { name: "Document", exact: true })).toHaveAttribute(
     "data-document-drawn",
     "true"
@@ -121,7 +141,6 @@ export const DOCUMENT_PAGES_WITHOUT_MENUS = {
   },
 };
 
-/** Read the newest stored version, not a live read that can name an older matching version. */
 export async function savedDocument(page: Page, document: SeededDocument): Promise<string> {
   const version = await latestVersion(document.id);
   const path = artifactVersionPath(document.owner, document.slug, version);

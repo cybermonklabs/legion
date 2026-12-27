@@ -1,5 +1,3 @@
-// Package prompts composes the role instructions the daemon gives an OMP pane, from the role
-// prompts it embeds.
 package prompts
 
 import (
@@ -17,50 +15,44 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 )
 
-// roleParts are the shared role prompts: each role's own part, the phase workers' cores and the
-// mechanics fragments (Compose), and the controller's prompt (ControllerPromptPaths).
-//
-//go:embed roles
+//go:embed roles/*.md
 var roleParts embed.FS
 
-//go:embed go/*.md
-var goParts embed.FS
+const partsDir = "roles"
 
-// Parts is the ordered role-prompt files a launch concatenates before its addressing and
-// deployment-instruction fragments (runtime.ComposePrompt). The whole text rides one file that one
-// --append-system-prompt names, because OMP applies only the final occurrence of that flag.
+const (
+	commonPart              = "common.md"
+	podPart                 = "pod.md"
+	architectPart           = "architect.md"
+	architectOperationsPart = "architect-operations.md"
+	controllerPart          = "controller.md"
+)
+
 type Parts struct {
 	RolePromptPaths []string
 }
 
-// Composer keeps state-local copies of the shared role prompts and the daemon's additions.
 type Composer struct {
-	sharedDir string
-	goDir     string
+	dir string
 }
 
-// eachPart calls visit with every file of an embedded prompt directory, by its path below that
-// directory, in lexical order.
-func eachPart(parts embed.FS, dir string, visit func(name string, body []byte) error) error {
-	return fs.WalkDir(parts, dir, func(path string, entry fs.DirEntry, err error) error {
+func eachPart(visit func(name string, body []byte) error) error {
+	return fs.WalkDir(roleParts, partsDir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
 			return err
 		}
-		body, err := parts.ReadFile(path)
+		body, err := roleParts.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		return visit(strings.TrimPrefix(path, dir+"/"), body)
+		return visit(strings.TrimPrefix(path, partsDir+"/"), body)
 	})
 }
 
-// RoleReferences are the task agents and skills the shared role prompts name, each file named
-// `roles/<file>`: the daemon hands these prompts to every worker, so a gate or an image probe
-// resolves what they name beside the plugin's own.
 func RoleReferences() promptrefs.Names {
 	names := promptrefs.New()
-	if err := eachPart(roleParts, "roles", func(name string, body []byte) error {
-		names.Text("roles/"+name, body)
+	if err := eachPart(func(name string, body []byte) error {
+		names.Text(partsDir+"/"+name, body)
 		return nil
 	}); err != nil {
 		panic(fmt.Sprintf("prompts: read the embedded role prompts: %v", err))
@@ -68,194 +60,249 @@ func RoleReferences() promptrefs.Names {
 	return names
 }
 
-// New snapshots the embedded role prompts and the daemon's own parts below stateDir wherever the
-// file there does not already hold them. The caller constructs it during daemon boot, and `legion
-// controller start` for the controller's prompt. The files stay across restarts, since a resumed
-// pane reads its prompt from the snapshot by path. The daemon owns these files; an operator's own
-// text is the deployment `instructions`. A file already holding the current content is left as it
-// is, so an ordinary restart changes nothing, and one an older daemon wrote is rewritten.
-func New(stateDir string) (*Composer, error) {
-	sharedDir := filepath.Join(stateDir, "prompts", "shared")
-	if err := eachPart(roleParts, "roles", func(name string, body []byte) error {
-		return syncPrompt(filepath.Join(sharedDir, name), body, "shared role prompt")
-	}); err != nil {
-		return nil, err
+type Review string
+
+const (
+	ReviewApprove Review = "approve"
+	ReviewComment Review = "comment"
+)
+
+var reviews = []Review{ReviewApprove, ReviewComment}
+
+var (
+	reviewMarkerStart = []byte(" <!-- review_on_github: ")
+	reviewMarkerEnd   = []byte(" -->")
+)
+
+func forReview(body []byte, review Review) []byte {
+	if !bytes.Contains(body, reviewMarkerStart) {
+		return body
 	}
-	goDir := filepath.Join(stateDir, "prompts", "go")
-	if err := eachPart(goParts, "go", func(name string, body []byte) error {
-		return syncPrompt(filepath.Join(goDir, name), body, "Go daemon prompt")
-	}); err != nil {
-		return nil, err
+	var out bytes.Buffer
+	out.Grow(len(body))
+	for line := range bytes.Lines(body) {
+		text, newline := bytes.CutSuffix(line, []byte("\n"))
+		if unmarked, marked, ok := markedFor(text); ok {
+			if marked != review {
+				continue
+			}
+			text = unmarked
+		}
+		out.Write(text)
+		if newline {
+			out.WriteByte('\n')
+		}
 	}
-	return &Composer{sharedDir: sharedDir, goDir: goDir}, nil
+	return out.Bytes()
 }
 
-func syncPrompt(path string, body []byte, kind string) error {
+func markedFor(line []byte) (unmarked []byte, review Review, ok bool) {
+	rest, closed := bytes.CutSuffix(line, reviewMarkerEnd)
+	at := bytes.LastIndex(rest, reviewMarkerStart)
+	if !closed || at < 0 {
+		return nil, "", false
+	}
+	word := rest[at+len(reviewMarkerStart):]
+	for _, review := range reviews {
+		if string(word) == string(review) {
+			return rest[:at], review, true
+		}
+	}
+	return nil, "", false
+}
+
+func New(stateDir string) (*Composer, error) {
+	return NewForReview(stateDir, ReviewApprove)
+}
+
+func NewForReview(stateDir string, review Review) (*Composer, error) {
+	source := make(map[string][]byte)
+	if err := eachPart(func(name string, body []byte) error {
+		source[name] = body
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return newComposer(filepath.Join(stateDir, "prompts", partsDir), source, review)
+}
+
+func newComposer(dir string, source map[string][]byte, review Review) (*Composer, error) {
+	if !slices.Contains(reviews, review) {
+		return nil, fmt.Errorf("compose role prompts: review mode %q is invalid (use %s or %s)", review, ReviewApprove, ReviewComment)
+	}
+	resolved := make(map[string][]byte, len(source))
+	for name, body := range source {
+		resolved[name] = forReview(body, review)
+	}
+	c := &Composer{dir: dir}
+	for _, name := range slices.Sorted(maps.Keys(resolved)) {
+		if err := syncPrompt(filepath.Join(dir, name), resolved[name]); err != nil {
+			return nil, err
+		}
+	}
+	if err := c.assemblePrompts(resolved); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func syncPrompt(path string, body []byte) error {
 	written, err := os.ReadFile(path)
 	if err == nil && bytes.Equal(written, body) {
 		return nil
 	}
 	if err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("inspect %s %s: %w", kind, path, err)
+		return fmt.Errorf("inspect role prompt %s: %w", path, err)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("create %s directory %s: %w", kind, filepath.Dir(path), err)
+		return fmt.Errorf("create role prompt directory %s: %w", filepath.Dir(path), err)
 	}
 	if err := os.WriteFile(path, body, 0o600); err != nil {
-		return fmt.Errorf("write %s %s: %w", kind, path, err)
+		return fmt.Errorf("write role prompt %s: %w", path, err)
 	}
 	return nil
 }
 
-// ControllerPromptPaths are the controller's prompt files, in order: its shared role part, then the
-// daemon's part for how it was launched — headless in a pod or tmux pane the daemon supervises
-// (`controller: daemon`), or in the operator's terminal by `legion controller start`.
+func (c *Composer) assemblePrompts(source map[string][]byte) error {
+	every := [][]string{replacedParts(), architectReplacedParts()}
+	for _, role := range ComposedRoles() {
+		every = append(every, composeParts(role, false))
+		if role == claim.RoleArchitect {
+			every = append(every, composeParts(role, true))
+		}
+	}
+	for _, headless := range []bool{false, true} {
+		every = append(every, controllerParts(headless), controllerReplacedParts(headless))
+	}
+	for _, parts := range every {
+		if err := syncPrompt(c.composedPath(parts), joinParts(parts, source)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *Composer) composedPath(parts []string) string {
+	return filepath.Join(c.dir, "composed", composedName(parts))
+}
+
+func (c *Composer) composed(parts []string) Parts {
+	return Parts{RolePromptPaths: []string{c.composedPath(parts)}}
+}
+
+func joinParts(parts []string, source map[string][]byte) []byte {
+	texts := make([][]byte, len(parts))
+	for i, part := range parts {
+		texts[i] = source[part]
+	}
+	return bytes.Join(texts, []byte("\n"))
+}
+
+func composedName(parts []string) string {
+	var name strings.Builder
+	for i, part := range parts {
+		if i > 0 {
+			name.WriteByte('+')
+		}
+		name.WriteString(strings.TrimSuffix(part, ".md"))
+	}
+	name.WriteString(".md")
+	return name.String()
+}
+
 func (c *Composer) ControllerPromptPaths(headless bool) ([]string, error) {
 	if c == nil {
 		return nil, fmt.Errorf("controller role prompt: nil composer")
 	}
-	launch := "controller-interactive.md"
+	return c.composed(controllerParts(headless)).RolePromptPaths, nil
+}
+
+func (c *Composer) ControllerReplacedPromptPaths(headless bool) ([]string, error) {
+	if c == nil {
+		return nil, fmt.Errorf("controller role prompt: nil composer")
+	}
+	return c.composed(controllerReplacedParts(headless)).RolePromptPaths, nil
+}
+
+func controllerParts(headless bool) []string {
+	return []string{controllerPart, commonPart, controllerLaunchPart(headless)}
+}
+
+func controllerReplacedParts(headless bool) []string {
+	return []string{commonPart, controllerLaunchPart(headless)}
+}
+
+func controllerLaunchPart(headless bool) string {
 	if headless {
-		launch = "controller-headless.md"
+		return "controller-headless.md"
 	}
-	return []string{filepath.Join(c.sharedDir, "controller-root.md"), filepath.Join(c.goDir, launch)}, nil
+	return "controller-interactive.md"
 }
 
-// Part is the daemon's prompt part name, as boot snapshotted it: what a backend's launch is told
-// after its role's parts (runtime.BackendInfo.PromptPart).
 func (c *Composer) Part(name string) string {
-	return filepath.Join(c.goDir, name)
+	return filepath.Join(c.dir, name)
 }
 
-// composition is the parts Compose gives one role, each by its path below its directory: the
-// shared role parts, then this daemon's parts, the role's own and then the part its kind shares.
-// isRoot changes the architect's alone.
-type composition struct {
-	shared, daemon func(isRoot bool) []string
-}
-
-// compositions are the roles Compose takes, each with its composition. It is the one list of those
-// roles: Compose reads a role's parts here and ComposedRoles lists its roles, so a role added here
-// is composed and listed with no second edit.
-var compositions = map[claim.Role]composition{
-	claim.RoleArchitect: {
-		shared: func(isRoot bool) []string { return []string{architectPart(isRoot)} },
-		daemon: func(isRoot bool) []string { return []string{architectPart(isRoot), "architect-common.md"} },
+var compositions = map[claim.Role]func(isRoot bool) []string{
+	claim.RoleArchitect: func(isRoot bool) []string {
+		if isRoot {
+			return []string{architectPart, "architect-root.md", architectOperationsPart}
+		}
+		return []string{architectPart, "architect-child.md", architectOperationsPart}
 	},
-	claim.RolePlanner:     stepComposition(claim.RolePlanner),
-	claim.RoleImplementer: stepComposition(claim.RoleImplementer),
-	claim.RoleTester:      stepComposition(claim.RoleTester),
-	claim.RoleReviewer:    stepComposition(claim.RoleReviewer),
-	claim.RoleMerger: {
-		shared: func(bool) []string { return []string{"mechanics/headless.md", "merger.md"} },
-		daemon: func(bool) []string { return []string{"merger.md", "worker-common.md"} },
-	},
+	claim.RolePlanner:     ownPart(claim.RolePlanner),
+	claim.RoleImplementer: ownPart(claim.RoleImplementer),
+	claim.RoleTester:      ownPart(claim.RoleTester),
+	claim.RoleReviewer:    ownPart(claim.RoleReviewer),
+	claim.RoleMerger:      ownPart(claim.RoleMerger),
 }
 
-// architectPart is the architect's own part, of the shared parts and of this daemon's alike: the
-// root architect's at a tree's root, else the sub-architect's.
-func architectPart(isRoot bool) string {
-	if isRoot {
-		return "architect-root.md"
-	}
-	return "architect.md"
+var issueParts = []string{podPart, commonPart}
+
+func ownPart(role claim.Role) func(bool) []string {
+	own := string(role) + ".md"
+	return func(bool) []string { return []string{own} }
 }
 
-const workerCommon = "worker-common.md"
-
-// stepComposition is the composition of one of Legion's step roles: the phase workers' common
-// core, the role's own core, the headless mechanics and the role's own shared part, then this
-// daemon's part of the role and worker-common.md.
-func stepComposition(role claim.Role) composition {
-	name := string(role) + ".md"
-	daemonParts := []string{name, workerCommon}
-	return composition{
-		shared: func(bool) []string {
-			return []string{"core/common.md", filepath.Join("core", name), "mechanics/headless.md", name}
-		},
-		daemon: func(bool) []string { return daemonParts },
-	}
-}
-
-// ComposedRoles are the roles Compose takes, in lexical order.
 func ComposedRoles() []claim.Role {
 	return slices.Sorted(maps.Keys(compositions))
 }
 
-// Compose returns the shared role parts followed by this daemon's parts: the role's own, then the
-// text every owner (architect-common.md, which ComposeSubOwner joins for a sub-owner too) or every
-// phase worker (worker-common.md) shares. The runtime appends addressing and deployment
-// instructions after these paths.
 func (c *Composer) Compose(role claim.Role, isRoot bool) (Parts, error) {
 	if c == nil {
 		return Parts{}, fmt.Errorf("compose role prompt: nil composer")
 	}
-	composed, ok := compositions[role]
-	if !ok {
+	if _, ok := compositions[role]; !ok {
 		return Parts{}, fmt.Errorf("compose role prompt: unsupported role %q", role)
 	}
-	return c.parts(composed.shared(isRoot), composed.daemon(isRoot)), nil
+	return c.composed(composeParts(role, isRoot)), nil
 }
 
-// subOwnerRoles are the roles the `owner` of a task can name for its sub-owner, each a role of
-// compositions: the one list of them, which ComposeSubOwner composes and its refusal names. A role
-// added to compositions is no sub-owner's role until it is added here too.
-var subOwnerRoles = []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
-
-// ComposeSubOwner returns the prompt parts of the sub-owner of a task whose `owner` names role:
-// the shared parts Compose gives that role, the sub-architect's for architect, then the owners'
-// part (architect-common.md), then the sub-owner's own (sub-owner.md). The role is one of
-// subOwnerRoles, and any other role answers an error that names it and lists subOwnerRoles.
-// Neither the role's own part of this daemon nor worker-common.md is joined: a sub-owner writes
-// the parts of its task and works no step.
-func (c *Composer) ComposeSubOwner(role claim.Role) (Parts, error) {
+func (c *Composer) ComposeReplaced(role claim.Role) (Parts, error) {
 	if c == nil {
-		return Parts{}, fmt.Errorf("compose sub-owner prompt: nil composer")
+		return Parts{}, fmt.Errorf("compose role prompt: nil composer")
 	}
-	composed, composable := compositions[role]
-	if !composable || !slices.Contains(subOwnerRoles, role) {
-		names := make([]string, len(subOwnerRoles))
-		for i, subOwner := range subOwnerRoles {
-			names[i] = string(subOwner)
-		}
-		return Parts{}, fmt.Errorf("compose sub-owner prompt: role %q has no sub-owner's prompt; a sub-owner's role is %s or %s",
-			role, strings.Join(names[:len(names)-1], ", "), names[len(names)-1])
+	if _, ok := compositions[role]; !ok {
+		return Parts{}, fmt.Errorf("compose role prompt: unsupported role %q", role)
 	}
-	return c.parts(composed.shared(false), []string{"architect-common.md", "sub-owner.md"}), nil
+	if role == claim.RoleArchitect {
+		return c.composed(architectReplacedParts()), nil
+	}
+	return c.composed(replacedParts()), nil
 }
 
-// parts is the snapshot path of each shared part, then of each of this daemon's parts, in order.
-func (c *Composer) parts(shared, daemonParts []string) Parts {
-	paths := make([]string, 0, len(shared)+len(daemonParts))
-	for _, part := range shared {
-		paths = append(paths, filepath.Join(c.sharedDir, part))
-	}
-	for _, part := range daemonParts {
-		paths = append(paths, filepath.Join(c.goDir, part))
-	}
-	return Parts{RolePromptPaths: paths}
+func composeParts(role claim.Role, isRoot bool) []string {
+	return slices.Concat(compositions[role](isRoot), issueParts)
 }
 
-// ComposeStep is the prompt of a step of a role the deployment defines: the headless mechanics
-// every phase worker is told (shared's mechanics/headless.md), then promptFile, the daemon's copy
-// of the role's own prompt (`roles.<name>.prompt_file`), then this daemon's part every phase worker
-// ends with (worker-common.md, Legion's own words, the SEPARATE-POD line among them). The runtime
-// appends addressing and deployment instructions after these paths, as it does to Compose's.
+func replacedParts() []string {
+	return issueParts
+}
+
+func architectReplacedParts() []string {
+	return slices.Concat([]string{architectOperationsPart}, replacedParts())
+}
+
 func (c *Composer) ComposeStep(promptFile string) Parts {
-	return c.composeStep(promptFile, []string{workerCommon})
-}
-
-// ComposeStepWithPrompt replaces the built-in step role's job text and keeps its daemon parts.
-// The role is one of the four steps that `role_prompt_files` allows.
-func (c *Composer) ComposeStepWithPrompt(role claim.Role, promptFile string) Parts {
-	return c.composeStep(promptFile, compositions[role].daemon(false))
-}
-
-func (c *Composer) composeStep(promptFile string, daemonParts []string) Parts {
-	paths := make([]string, 0, 2+len(daemonParts))
-	paths = append(paths, filepath.Join(c.sharedDir, "mechanics", "headless.md"), promptFile)
-	for _, part := range daemonParts {
-		paths = append(paths, c.Part(part))
-	}
-	return Parts{RolePromptPaths: paths}
+	return Parts{RolePromptPaths: []string{c.Part(podPart), promptFile, c.Part(commonPart)}}
 }

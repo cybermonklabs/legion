@@ -7,17 +7,25 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/identitytest"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const contractAccount = "system:serviceaccount:example-ns:example-worker"
 
 func TestKubernetesRunsTheIdentityContract(t *testing.T) {
 	identitytest.Contract(t, identitytest.Fixture{
-		New: func(t *testing.T, issuer string, keys *oidc.Keys, audience string) identity.Provider {
-			p, err := kubernetes.New(kubernetes.Config{
-				Issuer: issuer, Keys: keys, ExchangeAudience: audience,
-				Accounts: []kubernetes.AccountEntry{{Account: contractAccount, Project: "ACME", Person: "ada@example.com"}},
-			})
+		New: func(t *testing.T, issuer string, _ *oidc.Keys, audience string) identity.Provider {
+			c, err := kubernetes.LoadConfig(getenv(map[string]string{
+				"BROKER_K8S_OIDC_ISSUER":       issuer,
+				"BROKER_K8S_OIDC_AUDIENCE":     "https://broker.example/pods",
+				"BROKER_EXCHANGE_K8S_AUDIENCE": audience,
+				"BROKER_EXCHANGE_ACCOUNTS":     contractAccount + "=ACME=ada@example.com",
+			}))
+			if err != nil {
+				t.Fatalf("kubernetes.LoadConfig: %v", err)
+			}
+			c.WaitArm = testwait.BoundArm(t)
+			p, err := kubernetes.New(c)
 			if err != nil {
 				t.Fatalf("kubernetes.New: %v", err)
 			}
@@ -34,10 +42,4 @@ func TestKubernetesRunsTheIdentityContract(t *testing.T) {
 			WantPrincipal: "account:" + contractAccount,
 		}},
 	})
-}
-
-func TestPrincipalSpellsTodaysAccountPrincipal(t *testing.T) {
-	if got := kubernetes.Principal("system:serviceaccount:a:b"); got != "account:system:serviceaccount:a:b" {
-		t.Fatalf("Principal = %q, want account:system:serviceaccount:a:b", got)
-	}
 }

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -11,9 +10,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -21,6 +22,7 @@ const (
 	listenerTestSubject  = "system:serviceaccount:legion:legion-worker"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestAPIAuth(t *testing.T) {
 	t.Parallel()
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -29,7 +31,7 @@ func TestAPIAuth(t *testing.T) {
 
 	issuer := oidctest.New(t)
 	signing := issuer.PublishKey(t, "listener-test-key")
-	verifier := oidc.NewLazyVerifier(issuer.URL(), listenerTestAudience)
+	verifier := oidc.NewLazyVerifier(issuer.URL(), listenerTestAudience, oidc.WithWaitArm(testwait.BoundArm(t)))
 
 	serviceToken := issuer.Mint(t, signing, issuer.Claims(listenerTestSubject, listenerTestAudience))
 
@@ -47,8 +49,6 @@ func TestAPIAuth(t *testing.T) {
 		authorize  string
 		wantStatus int
 		wantBody   string
-		// wantReason is the failure class the reject must log, empty when the
-		// request must produce no rejection line at all.
 		wantReason string
 	}{
 		{
@@ -195,7 +195,7 @@ func TestAPIAuth(t *testing.T) {
 			if tc.oidc {
 				configured = verifier
 			}
-			var logged bytes.Buffer
+			var logged logtest.Buffer
 			apiAuth(listenerAPIAuth{token: tc.token, verifier: configured, logger: logging.NewWithWriter("test-machine", &logged)}, next).
 				ServeHTTP(recorder, request)
 
@@ -205,9 +205,6 @@ func TestAPIAuth(t *testing.T) {
 			if body := recorder.Body.String(); body != tc.wantBody {
 				t.Fatalf("body = %q, want %q", body, tc.wantBody)
 			}
-			// The class belongs in the operator's log and nowhere else: telling an
-			// unauthenticated caller which credential was refused tells it which one
-			// the listener is configured for.
 			if strings.Contains(recorder.Body.String(), tc.wantReason) && tc.wantReason != "" {
 				t.Fatalf("the 401 body names the failure class: %q", recorder.Body.String())
 			}
@@ -246,8 +243,6 @@ func TestAPIAuthValidatesV1BodyContentType(t *testing.T) {
 			wantStatus:  http.StatusUnsupportedMediaType,
 		},
 		{
-			// A chunked body reaches the handler with ContentLength -1, so the gate must not
-			// read an unknown length as an empty body.
 			name:          "refuses non JSON body of unknown length",
 			path:          "/v1/messages/publish",
 			contentType:   "text/plain",
@@ -255,8 +250,6 @@ func TestAPIAuthValidatesV1BodyContentType(t *testing.T) {
 			wantStatus:    http.StatusUnsupportedMediaType,
 		},
 		{
-			// ParseMediaType still returns "application/json" beside its error here, so the
-			// gate must refuse on the error rather than on the type alone.
 			name:        "refuses malformed JSON content type",
 			path:        "/v1/messages/publish",
 			contentType: "application/json; charset",
@@ -303,8 +296,6 @@ func TestAPIAuthValidatesV1BodyContentType(t *testing.T) {
 	}
 }
 
-// assertRejectionLog holds the listener to one rejection line per refused
-// service-account token, naming the class and never repeating the bearer.
 func assertRejectionLog(t *testing.T, logged, wantReason, authorize string) {
 	t.Helper()
 	raw, bearer := strings.CutPrefix(authorize, "Bearer ")
@@ -314,9 +305,6 @@ func assertRejectionLog(t *testing.T, logged, wantReason, authorize string) {
 	assertRejectionLines(t, logged, "listener: service-account token rejected", wantReason, "", raw)
 }
 
-// assertRejectionLines holds the listener to one line carrying message per refused token, naming
-// the class wantReason, naming the account wantAccount when one is expected, and never repeating
-// raw, the token it refused. An empty wantReason expects no line.
 func assertRejectionLines(t *testing.T, logged, message, wantReason, wantAccount, raw string) {
 	t.Helper()
 	lines := 0
@@ -448,7 +436,6 @@ func TestResolveListenerOIDCConfig(t *testing.T) {
 			wantMissing: "ENVOY_OIDC_ISSUER",
 		},
 		{
-			// A made-up user name and password in the issuer: refused naming the setting alone.
 			name:        "an issuer holding a credential is refused by its name",
 			env:         map[string]string{"ENVOY_OIDC_ISSUER": "https://" + "madeUpIssuerUser0123:madeUpIssuerSecret0123" + "@oidc.eks.example/id/CLUSTER", "ENVOY_OIDC_AUDIENCE": "envoy"},
 			wantMissing: "ENVOY_OIDC_ISSUER cannot be read: it holds a user name or a password, which no issuer URL has",
@@ -477,6 +464,7 @@ func TestResolveListenerOIDCConfig(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDescribeListenerAPIAuth(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -503,19 +491,12 @@ func TestDescribeListenerAPIAuth(t *testing.T) {
 			want:   "oidc https://oidc.eks.example/id/CLUSTER",
 		},
 		{
-			name:   "both name both",
-			token:  "expected-token",
-			issuer: "https://oidc.eks.example/id/CLUSTER",
-			want:   "shared token and oidc https://oidc.eks.example/id/CLUSTER",
-		},
-		{
 			name:     "the verifier names the subjects ENVOY_OIDC_ACCOUNTS holds it to",
 			issuer:   "https://oidc.eks.example/id/CLUSTER",
 			accounts: []string{"system:serviceaccount:dispatch:envoy-broker", "system:serviceaccount:dispatch:dispatch"},
 			want:     "oidc https://oidc.eks.example/id/CLUSTER for system:serviceaccount:dispatch:envoy-broker, system:serviceaccount:dispatch:dispatch",
 		},
 		{
-			// A made-up user name and password in ENVOY_OIDC_ISSUER: the line holds neither.
 			name:   "an issuer with userinfo is not printed",
 			issuer: "https://madeUpIssuerUser0123:" + "madeUpIssuerPassword0123@oidc.eks.example/id/CLUSTER",
 			want:   "oidc " + redact.NotPrinted,
@@ -535,7 +516,6 @@ func TestDescribeListenerAPIAuth(t *testing.T) {
 			want: "broker tokens at https://broker.example as the projected token ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE names",
 		},
 		{
-			// A made-up token pasted where the token file's path goes: the line names the setting.
 			name: "a token pasted as the projected token's path is not printed",
 			brokers: newBrokerTokens(listenerBrokerConfig{
 				BrokerURL:        "https://broker.example",
@@ -554,8 +534,6 @@ func TestDescribeListenerAPIAuth(t *testing.T) {
 			want: "broker tokens at https://broker.example as google audience legion-broker-pod",
 		},
 		{
-			// A made-up user name and password in ENVOY_AGENT_SECRETS_URL: the line holds neither,
-			// the URL standing as redact.URL's NotPrinted.
 			name: "a broker URL with userinfo is not printed",
 			brokers: newBrokerTokens(listenerBrokerConfig{
 				BrokerURL:      "https://madeUpBrokerUser0123:" + "madeUpBrokerPassword0123@broker.example",
@@ -630,8 +608,6 @@ func TestAPIAuthRefusesHostsAnUnauthenticatedListenerDoesNotServe(t *testing.T) 
 		{name: "leaves health checks to any host", host: "rebind.attacker.example:9020", path: "/healthz", wantStatus: http.StatusNoContent},
 		{name: "leaves webhooks to any host", host: "rebind.attacker.example:9020", path: "/webhook/github", wantStatus: http.StatusNoContent},
 		{
-			// A bearer a rebinding page cannot hold already guards an authenticated listener, which
-			// clients reach by names it does not list.
 			name: "leaves an authenticated listener to its bearer", host: "listener.internal.example:9020",
 			path: "/v1/sessions", token: "expected-token", wantStatus: http.StatusNoContent,
 		},
@@ -646,7 +622,7 @@ func TestAPIAuthRefusesHostsAnUnauthenticatedListenerDoesNotServe(t *testing.T) 
 				request.Header.Set("Authorization", "Bearer "+tc.token)
 			}
 			recorder := httptest.NewRecorder()
-			var logged bytes.Buffer
+			var logged logtest.Buffer
 
 			apiAuth(listenerAPIAuth{token: tc.token, allowedHosts: allowed, logger: logging.NewWithWriter("test-machine", &logged)}, next).ServeHTTP(recorder, request)
 

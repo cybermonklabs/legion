@@ -5,8 +5,6 @@ import type { DecisionEntry } from "../../api/types";
 import { fromEntry } from "./adapters";
 import { decisionRef, KEY } from "./decision-fixture";
 
-/** An entry of the Decisions read (`entries`) for an agent's `decision` block of the spec, whose
- *  `from_ask` and `shaped` the read left out (`null`), whose maker was unsure of it. */
 function model(fields: Partial<DecisionEntry> = {}): DecisionEntry {
   return {
     answer: null,
@@ -62,6 +60,7 @@ test("an entry with no decider or reason reads its high uncertainty as unsure an
     uncertainty: "high",
     unsure: true,
     waiting_review: true,
+    whole_text: false,
   });
 });
 
@@ -92,8 +91,6 @@ test("only a tie to a block is a statement the decision shaped, with the tie's o
     model({
       shaped: [
         {
-          // The server ordered the two writes by their events and says the text changed after
-          // the tie, though the times it read them at say otherwise: the link carries its word.
           changed_since_tie: true,
           created_at: "2026-11-01T00:00:00Z",
           created_version: 1,

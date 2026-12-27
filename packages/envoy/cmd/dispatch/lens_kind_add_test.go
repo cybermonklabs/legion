@@ -11,12 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// `envoy-dispatch lens-kind-add`, run through the command table the binary dispatches on, adds one
-// kind to the catalogue - its lens_kind node with its words, the constraint holding its source and
-// reference, and the constrained_by tuple between them - and exits 0. Run again with the id it
-// added, or with an id the seed holds, it exits 1 naming the id and its address and writes
-// nothing; an id that is no slug exits 1 naming that id, an empty source exits 1 naming the
-// source, and a flag it does not take exits 2.
 func TestLensKindAddWritesOneKindAndRefusesAHeldID(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -42,8 +36,8 @@ func TestLensKindAddWritesOneKindAndRefusesAHeldID(t *testing.T) {
 	if code != 0 || !strings.Contains(stdout, "dispatch://lens_kind/command-test-kind") {
 		t.Fatalf("lens-kind-add exited %d with stdout %q and stderr %q, want 0 naming the kind it added", code, stdout, stderr)
 	}
-	node, found, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindLensKind, "command-test-kind")
-	if err != nil || !found || node.Attributes[graphstore.AttributeWords] != "a kind the command added" ||
+	node, found, err := graphstore.ReadNode[graphstore.LensKindAttributes](ctx, database.Pool, graphstore.KindLensKind, "command-test-kind")
+	if err != nil || !found || node.Attributes.(graphstore.LensKindAttributes).Words != "a kind the command added" ||
 		node.Visibility != graphstore.VisibilityProject || node.State != graphstore.StateLive || node.Project != "" {
 		t.Fatalf("the added kind reads %+v (found %t, %v), want it live, project-visible, in no project, with its words", node, found, err)
 	}
@@ -51,15 +45,13 @@ func TestLensKindAddWritesOneKindAndRefusesAHeldID(t *testing.T) {
 	if err != nil || len(sources) != 1 || sources[0].ToKind != graphstore.KindConstraint {
 		t.Fatalf("the added kind holds the constrained_by tuples %+v (%v), want one to its constraint", sources, err)
 	}
-	source, found, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindConstraint, sources[0].ToID)
-	if err != nil || !found || source.Attributes[graphstore.AttributeStandard] != "A source the command names" ||
-		source.Attributes[graphstore.AttributeReference] != "a reference the command names" {
+	source, found, err := graphstore.ReadNode[graphstore.ConstraintAttributes](ctx, database.Pool, graphstore.KindConstraint, sources[0].ToID)
+	if err != nil || !found || source.Attributes.(graphstore.ConstraintAttributes).Standard != "A source the command names" ||
+		source.Attributes.(graphstore.ConstraintAttributes).Reference != "a reference the command names" {
 		t.Fatalf("the added kind's source reads %+v (found %t, %v), want its standard and reference", source, found, err)
 	}
 
 	nodes, tuples := count()
-	// Each refusal names what it refuses: the id the catalogue holds, by itself and by its address,
-	// the id that is no slug, the part that is empty.
 	for _, refused := range []struct {
 		name  string
 		args  []string

@@ -1,9 +1,15 @@
-/** Shared search fixtures and browser controls. */
-import type { Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
-import { createComment, createIssue, createMessage, createProject } from "./api";
+import type { SearchResultKind } from "../web/src/api/types";
+import {
+  baseUrl,
+  createComment,
+  createIssue,
+  createMessage,
+  createProject,
+  userHeaders,
+} from "./api";
 
-// Match both search routes. The client chooses between them with everyBuildReadsSearch.
 export const searchPath = (url: URL): boolean =>
   url.pathname === "/api/v1/search" || url.pathname === "/api/v1/search/results";
 
@@ -32,12 +38,42 @@ export async function seedSearchFixture(): Promise<SearchFixture> {
   const comment = await createComment(secondIssue.key, { body: "Move the astrolabe diagram." });
   const thirdIssue = await createIssue({ project: "CORE", title: "Unrelated" });
   await createMessage(thirdIssue.key, { body: "No instruments here." }, searchSession);
+  await searchable(searchTerm, "issue", firstIssue.key);
+  await searchable(searchTerm, "document", firstIssue.primary_artifact_id);
+  await searchable(searchTerm, "comment", comment.id);
 
   return {
     commentID: comment.id,
     commentIssueKey: secondIssue.key,
     firstIssueKey: firstIssue.key,
   };
+}
+
+export async function searchable(
+  words: string,
+  kind: SearchResultKind,
+  id: string,
+  login = "alice"
+): Promise<void> {
+  const url = new URL("/api/v1/search/results", baseUrl);
+  url.search = new URLSearchParams({
+    keywords_only: "true",
+    kind,
+    limit: "50",
+    q: words,
+  }).toString();
+  const headers = await userHeaders(login);
+  await expect
+    .poll(
+      async () => {
+        const response = await fetch(url, { headers });
+        if (!response.ok) return `${response.status} ${await response.text()}`;
+        const body = (await response.json()) as { results: { id: string; kind: string }[] };
+        return body.results.some((hit) => hit.kind === kind && hit.id === id);
+      },
+      { message: `the search for ${JSON.stringify(words)} answers ${kind} ${id}`, timeout: 5_000 }
+    )
+    .toBe(true);
 }
 
 export async function openSearchFromRail(page: Page, isPhone: boolean): Promise<void> {

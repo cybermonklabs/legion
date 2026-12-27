@@ -7,12 +7,6 @@ import (
 	"strings"
 )
 
-// The watchdog's texts reproduce the Docker-host program's byte for byte, indentation included,
-// since a remote.Command's create and delete are compared as strings: any change to them is an
-// update that runs create again on the host.
-
-// watchdogConfig is /etc/envoy/watchdog.json, the container's parameters the watchdog recreates
-// a removed container from. Its fields marshal in this order.
 type watchdogConfig struct {
 	ContainerName  string `json:"container_name"`
 	Image          string `json:"image"`
@@ -21,11 +15,7 @@ type watchdogConfig struct {
 	HealthcheckCmd string `json:"healthcheck_cmd"`
 }
 
-// watchdogCreate is the command that writes the watchdog's files on the host and starts its
-// timer: the env file holds envs, one per line, and the closing echo names the component.
 func watchdogCreate(name string, envs []string, image string, port int) (string, error) {
-	// JSON.stringify(config, null, 2): two-space indent, and no HTML escaping, which
-	// encoding/json applies by default.
 	var config bytes.Buffer
 	enc := json.NewEncoder(&config)
 	enc.SetEscapeHTML(false)
@@ -77,7 +67,6 @@ TIMEREOF
       `, nil
 }
 
-// watchdogDelete stops the watchdog and removes every file watchdogCreate writes.
 const watchdogDelete = `
         systemctl stop envoy-watchdog.timer 2>/dev/null || true
         systemctl disable envoy-watchdog.timer 2>/dev/null || true
@@ -85,8 +74,6 @@ const watchdogDelete = `
         systemctl daemon-reload
       `
 
-// watchdogScript starts a stopped envoy-listener container and recreates a removed one from
-// watchdog.json and the env file.
 const watchdogScript = `#!/usr/bin/env bash
 # envoy-watchdog — detects and recovers from container removal.
 # Deployed by Pulumi. Run by systemd timer every 60s.
@@ -134,7 +121,6 @@ esac
 echo "envoy-watchdog: recovery complete"
 `
 
-// watchdogUnit runs the script once per activation.
 const watchdogUnit = `[Unit]
 Description=Envoy Listener Watchdog
 After=docker.service
@@ -145,7 +131,6 @@ Type=oneshot
 ExecStart=/usr/local/bin/envoy-watchdog
 `
 
-// watchdogTimer activates the unit 30 s after boot and every 60 s after.
 const watchdogTimer = `[Unit]
 Description=Envoy Listener Watchdog Timer
 

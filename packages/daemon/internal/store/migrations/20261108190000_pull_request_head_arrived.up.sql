@@ -8,4 +8,6 @@
 -- (dispatch://INFRA-714/spec R12). A review names the head it read in the Legion footer of its
 -- own body, which the daemon reads from the review itself (internal/intake's PullRequestReview),
 -- so no arrival time is compared and nothing writes or reads this column.
+--
+-- It carries no way back.
 alter table pull_requests add column head_arrived_at timestamptz not null default '0001-01-01 00:00:00+00';

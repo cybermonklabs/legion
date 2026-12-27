@@ -1,6 +1,6 @@
 ---
 title: Documents
-description: Specs and other documents, versions, margin comments, suggestions, ask blocks, approvals, block links, and search.
+description: Specs and other documents, versions, deleting, edits that could not be sent, margin comments, suggestions, ask blocks, approvals, block links, and search.
 sidebar:
   order: 3
 ---
@@ -22,6 +22,9 @@ or failed. Point at it to read which. A document left open stays connected while
 it: the page renews its presence every 15 to 18 seconds and Dispatch answers each renewal (a page
 that can only read gets an empty answer, since it cannot change who is shown present), so neither
 the page nor a proxy in front of Dispatch takes the quiet connection for a dead one.
+
+A list item in a priority description can start with a heading, also a heading that holds a line
+break. When Dispatch saves the description, the heading stays in its item.
 
 ## Tab and Shift+Tab
 
@@ -48,6 +51,10 @@ If no item can move, the text, caret and focus stay in place.
 Decision options stay flat.
 In a table, the keys move to the next or previous cell when there is one.
 In a heading, quoted paragraph, code block or other paragraph outside a list item, the keys move focus without changing the text.
+
+In the document editor, Redo of a list key restores the caret to where the key left it.
+This applies to `Tab`, `Shift+Tab`, `Enter` in an item, and `Backspace` at its start in bullet, numbered and task lists.
+An Undo after that Redo puts the caret where the first Undo put it.
 
 The same list keys work in a priority description, an issue's Conversation row, and every writing box.
 In a textarea, put the caret on a bullet, numbered or task item's marker line.
@@ -84,6 +91,73 @@ issue's Artifacts tab and the project's Documents tab show each document's lates
 kind, and a document's version list shows every version's, so you can find a document close to
 the 1 MiB limit without opening it.
 
+## Deleting a document
+
+**Delete** is in the header of each document of an issue, and on the document's row in the
+issue's Artifacts tab. The issue's spec, a document that plays a role, such as `plan.md`, and a
+project's document cannot be deleted, so they show no **Delete**. On a closed issue, **Delete**
+says that the issue must be reopened first.
+
+**Delete** asks `Delete <name>?` with the document's name, and says that the removal is permanent:
+Dispatch keeps no copy of the document, and nothing brings it back. **Cancel** keeps the document.
+
+Dispatch removes only a document of an open issue that is still untouched: made by typing a title,
+never written in, and with nothing pointing at it or linking to it. A removed document leaves the
+Artifacts tab and search, the issue's history records that it was removed, and its name is free
+for a new upload. Every other delete is refused with a sentence that says why, shown in the
+dialog: `409 ARTIFACT_NOT_UNTOUCHED` for a document that holds writing or a later version, an edit
+not yet saved, or a comment, ask, review, approval request, check result, read mark or link, and
+for the issue's spec, a document that plays a role and a file or an image; `400
+ARTIFACT_PROJECT_DOCUMENT` for a project's document; `409 ISSUE_CLOSED` for a closed issue's
+document. This Dispatch does not restore documents: a restore is refused with
+`409 RESTORE_NOT_AVAILABLE`.
+
+A delete that waits more than 5 seconds behind another write is stopped before it is saved and
+answered `503 TRANSACTION_TIMEOUT`: nothing was deleted, and you can send it again. A delete whose
+5 seconds end while Dispatch saves it is answered `503 TRANSACTION_OUTCOME_UNKNOWN`: it may have
+gone through, and a look at the document shows whether it did. Sending it again is safe either
+way: a second delete changes nothing.
+
+A document an earlier Dispatch marked deleted stays deleted. Its page reads **Deleted by** who
+deleted it **at** the time, and says that this Dispatch does not restore documents yet. Dispatch
+refuses a read or a write of such a document, and an upload under its name, with
+`410 ARTIFACT_DELETED`; a delete of it answers `204` and changes nothing. Its comments, asks,
+reviews, check results and references still read.
+
+Only a person removes a document: an agent's `dispatch artifact-delete` is refused
+`403 OAUTH_SCOPE_REQUIRED`.
+
+## Edits that could not be sent
+
+Your browser keeps each edit you type in a document until Dispatch has stored it, so a reload or
+a lost connection loses nothing. Some kept edits can no longer be sent: the document was removed
+or deleted, the edit was typed before the document's last delete, or it was typed against a
+version of the document that was rebuilt since. Your browser keeps those too, until you discard
+or apply them.
+
+While your browser keeps such edits, the Inbox shows **Unsent edits that could not be sent**. It
+lists each document they belong to; a document that was removed reads **A removed document** when
+the edits do not name it. Each entry shows when the edits were saved, says whether they insert
+text, delete text or change formatting, and offers **Discard**. Where the document is still there
+and the entry's edits still fit it, your browser compares the document as it is with the document
+after the entry, so the entry says exactly what it changes: a split or a join of a paragraph
+changes neither text nor formatting, a change of a block's type or of how blocks group, such as
+two list items merged into one, changes formatting, and the editor's own marks, block ids and
+default attributes count as none of these. Where the document already holds every edit of an
+entry, the entry says so. Otherwise (the document is gone, the edits no longer fit it, or the
+comparison would be too large) your browser reads the saved edits alone, and the entry says so
+and that the exact effect shows only against the live document. An entry whose edits insert text
+shows that text as **Position unknown**, with **Copy text**. Where the entry's edits fit the
+document and add to it, the entry also offers **Apply to this document**: your browser saves the
+edits again as edits of the document as it is now, and sends them. **Discard** removes
+that entry alone. **Discard** and **Apply to this document** are the only ways an entry goes;
+signing in or out removes none. A document whose page you have open shows the same line beside its
+connection.
+
+Edits saved while you were signed in show only to you, also when Dispatch does not let you read
+their document. Edits saved by an older version of Dispatch name no person, so they show to whoever
+signs in on that browser, once that person can read the document, or the document is gone.
+
 ## Comments in the margin
 
 Comments on a document sit in the margin beside the text they are about. On a wide screen the
@@ -92,15 +166,26 @@ sheet from the bottom.
 
 ![A comment thread in the margin, next to its highlighted text](/legion/media/dispatch/margin-thread.png)
 
-To comment, select some text. A bar appears with three actions:
+To comment, select some text.
+A bar appears with these actions:
 
 - **Comment** opens a comment on the selection. `Ctrl+Alt+M` (`⌘+⌥+M` on a Mac) does the same
   from the keyboard.
 - **Suggest** proposes replacement text for the selection.
 - **Ask** opens a question on the selection, with an urgency, options, and **Allow multiple**.
+- **Define** shows what the selected words mean in this document, beside them.
+  Dispatch reads the meaning from what it holds on the document's issue or project, and links to where it read it.
+  It changes nothing in the document, and nobody else sees it.
+  `Ctrl+Alt+Y` (`⌘+⌥+Y`) does the same while you edit, and `d` while you read.
 
-You can switch between the three in the composer before you send. The selection is highlighted in
-the document, and choosing a highlight opens its thread in the margin.
+You can switch between the first three in the composer before you send.
+The selection is highlighted in the document, and choosing a highlight opens its thread in the margin.
+
+Define is on every document of an issue or a project: in the editor, in a view you cannot edit, and in a past version.
+It answers only where the deployment gives it a model.
+Words in an ask block get the question's definition, with the asking agent's answer beside it when that answer comes within a minute ([Define](/legion/dispatch/inbox-and-asks/#define)).
+A view you cannot edit offers no Suggest and no Ask.
+A file, an image and an agent conversation's upload offer no Define.
 
 A thread is a card with its replies in order. In a thread you can:
 
@@ -111,6 +196,8 @@ A thread is a card with its replies in order. In a thread you can:
 Resolved threads fold into **Resolved (N)**. A resolved thread has **Reopen**. The same comments
 also appear on the issue's Conversation tab, one card per thread, where a resolved one is listed
 under **Closed**.
+
+A picture you paste or drop into the composer of a comment or a reply shows inline, and any other file is attached.
 
 ### Suggestions
 
@@ -134,6 +221,8 @@ answer, resolve, decline, close or reopen is that version's whole change, the ve
 the ask block's `state` and, where the ask is answered, `answered_by` and `answered_at`. The block
 of an open ask holds no `state`.
 
+A person's **Rewrite** of an ask block ([Rewrite](/legion/dispatch/inbox-and-asks/#rewrite)) is a new version of the document.
+
 To edit an ask block's options, click into its question. The option list appears for that block,
 and folds away again when you click elsewhere.
 
@@ -152,7 +241,7 @@ with the approval state:
 
 | Chip | Meaning |
 | --- | --- |
-| `Awaiting approval` | Approval was requested and nobody has reviewed this version yet. |
+| `Awaiting approval` | A request for a person's approval is open. A parent approval does not clear it. |
 | `Approved v12` | Version 12 is approved, and it is the latest version. |
 | `Approved v12 · changed since` | Version 12 was approved, then a later version changed the document, and Dispatch did not carry the approval to it (below). |
 | `Changes requested` | A reviewer asked for changes. |
@@ -170,9 +259,9 @@ shows what changed between that version and the one you are asked to approve, wi
 block left out of both, so you read what changed outside the questions you already answered; the
 agent's summary names it in a sentence.
 
-An approval stands at the version it names. Dispatch carries it forward to a later version when
-that version's text is the text approved, such as an edit undone exactly, or when every change
-since that version is one of these, none of which changes a decision:
+An approval stands at the version it names. Except for a parent architect's approval, Dispatch
+carries it forward to a later version when that version restores the approved text or when every
+change since that version is one of these:
 
 - An answer to an ask block that version holds, or the block's resolve or decline, whoever gave it.
   Such a change writes one version, which changes only the block's `state`, who answered and when,
@@ -181,20 +270,20 @@ since that version is one of these, none of which changes a decision:
 - An attribute of an ask block that the server owns, which holds no answer.
 - What Dispatch's decisions step wrote when it moved answered asks and decisions into the spec's
   `## Decisions` part.
-- A check block that gains the mark `subject`, the mark `program`, or both, where its block at that
-  version held neither.
+- A check block that gains the mark `subject`, the mark `program`, or both, only where its block at
+  that version lacked each mark gained, while keeping every mark that block held.
 
 Dispatch then records an approval in the approver's name at the new version, with a reason that
 begins `Carried forward from the approval of version`. The chip reads `Approved` at that version,
 and the review history shows it carried, so nobody asks anyone to approve again what was only
 decided or marked. An answer carries an approval that already stands; it never approves a document
 nobody approved. After a carry, the approval stands at the version it was carried to, and the next
-version is compared with that one: add both marks of a check in one edit, since a check that holds
-one mark there and gains the other leaves the document `changed since`. So does any other change,
-and the next request shows you the diff: other text, a change of a mark a block already held, a
-check's words or other attributes changed beside its marks, an ask block added or removed, a
-decided ask block whose question or options were changed, or a request for changes newer than the
-approval.
+version is compared with that one: a check can gain one mark in an edit and the other in a later
+edit, carrying the approval each time.
+Any other change leaves the document `changed since`, and the next request shows you the diff:
+other text, a mark a block already held changed or removed, a check's words or other attributes
+changed beside its marks, an ask block added or removed, a decided ask block whose question or
+options were changed, or a request for changes newer than the approval.
 
 When the architect adds an ask block to a document you approved, that version leaves the document
 `changed since`. Your own answer to that block, given in the browser or under a credential with the
@@ -204,6 +293,26 @@ answer, the approval does not carry, and the request goes back to its agent.
 
 When Legion's design gate is on, Legion waits for this approval before it builds what a root
 issue's spec describes.
+
+Use `dispatch parent-approve` as the parent issue's architect when a child's spec or test plan is ready for approval.
+You can approve requirements that divide work already approved for the parent.
+You can approve a test plan that keeps every agreed check at least as strong.
+The test plan can add checks or add a missing subject or program mark to an agreed check.
+Give the child's issue key and the current version of its spec, its test plan (Verification), or both.
+Use `dispatch parent-approve --help` for the maps that link child requirements and checks to approved parent blocks.
+
+Dispatch records the parent issue, the architect, and the exact approved versions in review
+history. A newer draft does not inherit this approval. The standing approval read excludes
+a review from a former parent.
+Work outside the approved scope, removal of approved work, and weaker checks need a person's approval.
+A person must also approve changes to term definitions in the child's spec or Verification.
+An issue whose parent belongs to another project also needs a person's approval.
+If a person requests changes, that decision stands until a person approves the document.
+Dispatch records no new approval on refusal and reports the document, version, and reason.
+Dispatch prints a notice instead of recording an approval if a document is missing, unreadable or at a different version.
+A refusal that needs a person takes priority over a notice.
+A parent approval leaves a person's open approval request unchanged.
+The architect can use `dispatch request-approval` to ask the person to approve that version, even after the parent approves.
 
 ## Block links
 

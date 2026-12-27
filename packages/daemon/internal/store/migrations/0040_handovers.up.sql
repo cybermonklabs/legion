@@ -3,6 +3,8 @@
 -- A hand-over PATCH reaches Dispatch outside intake's transaction. The row stays until that
 -- daemon-authored event either moves the child to its own tree or is rejected because the root
 -- came back, so re-admission and the late PATCH cannot both act on one child.
+--
+-- It carries no way back.
 create table handovers (
     issue text primary key references issues(key) on delete cascade,
     tree text not null,

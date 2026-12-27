@@ -1,6 +1,3 @@
-//ci:reads .ryl.toml the ryl integration fixture uses the report's rules
-//ci:reads tools/quality/npm/package.json ryl integration installs the pinned npm tools
-//ci:reads tools/quality/npm/bun.lock ryl integration installs the pinned npm tools
 package tools
 
 import (
@@ -49,7 +46,6 @@ func TestRylSyntaxIsUnreadable(t *testing.T) {
 
 func TestRylReadErrorOnStderrIsUnreadable(t *testing.T) {
 	out := rylCapture(t, "missing")
-	// The command prints the error on both streams. Keep stdout empty to prove stderr alone fails.
 	out.Stdout = nil
 	_, err := rylParse(out, "/lint")
 	var unreadable *run.Unreadable
@@ -73,16 +69,8 @@ func TestRylPathWithGlobCharactersIsLiteral(t *testing.T) {
 	rylIntegration(t, "docs/a[1] b.yaml")
 }
 
-func TestIntegrationRyl(t *testing.T) {
-	requireTools(t, "bun", "git")
-	rylIntegration(t, "sample.yaml")
-}
-
 func rylCapture(t *testing.T, name string) output {
 	t.Helper()
-	// Captured with <npm>/node_modules/.bin/ryl check --no-cache -c .ryl.toml -f parsable -o -
-	// over warning.yaml (on:\n  enabled: yes\n), error.yaml (a: 1\na: 2\n),
-	// syntax.yaml (a: [1, 2\nb: 3\n), or the absent missing.yaml.
 	data, err := os.ReadFile("testdata/ryl/" + name + ".json")
 	if err != nil {
 		t.Fatal(err)

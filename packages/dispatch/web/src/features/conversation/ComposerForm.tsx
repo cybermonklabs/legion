@@ -1,6 +1,7 @@
 import type { ComponentProps, ReactNode, Ref, RefObject, SubmitEvent } from "react";
 
 import { ARM_ON_PRESS } from "../../components/focus-place";
+import { FOOT_COMPOSER_FRAME_BOUND } from "../../hooks/useFootInset";
 import type { usePressCapture } from "../../lib/usePressCapture";
 import { ComposerLateStatus } from "./ComposerLateStatus";
 
@@ -14,22 +15,20 @@ export function ComposerForm({
   heldSend,
   late,
   outlined,
+  pillsHold,
   pressCapture,
   submit,
 }: {
   readonly ariaLabel: string;
   readonly children: ReactNode;
   readonly className: string;
-  /** The form's ref, a callback that tracks the form so the Inbox can land the focus once the
-   *  reader's own send takes its row away (`useSendFormRef`). */
   readonly formRef: Ref<HTMLFormElement>;
   readonly frame: string | undefined;
   readonly frameRef: RefObject<HTMLDivElement | null>;
-  /** Arms the form's focus hand-off on a press (`MentionComposerProps.heldSend`). */
   readonly heldSend: boolean;
   readonly late: ComponentProps<typeof ComposerLateStatus> | undefined;
   readonly outlined: boolean;
-  /** Keeps the press that submits the form, for the timed comment's mark (`usePressCapture`). */
+  readonly pillsHold: RefObject<(() => void) | undefined>;
   readonly pressCapture: Pick<
     ReturnType<typeof usePressCapture>,
     "onClickCapture" | "onKeyDownCapture"
@@ -50,6 +49,7 @@ export function ComposerForm({
         if (heldSend) ARM_ON_PRESS.onKeyDownCapture(event);
         pressCapture.onKeyDownCapture(event);
       }}
+      onPointerDownCapture={() => pillsHold.current?.()}
       onSubmit={submit}
       ref={formRef}
     >
@@ -57,10 +57,13 @@ export function ComposerForm({
       {late === undefined ? null : <ComposerLateStatus {...late} />}
     </form>
   );
-  return frame === undefined ? (
-    form
-  ) : (
-    <div className={frame} ref={frameRef}>
+  if (frame === undefined) return form;
+  return (
+    <div
+      className={frame}
+      ref={frameRef}
+      tabIndex={frame.includes(FOOT_COMPOSER_FRAME_BOUND) ? -1 : undefined}
+    >
       {form}
     </div>
   );

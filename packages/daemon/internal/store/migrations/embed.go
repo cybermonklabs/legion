@@ -1,23 +1,9 @@
-// Package migrations carries the daemon's schema as SQL embedded in the binary,
-// so a daemon can migrate a database with nothing but itself. Migrations are
-// forward-only: each is applied once, in version order, and never reversed.
-//
-// A migration's file is named <version>_<slug>.up.sql, and its version is the
-// leading digits read as an integer. The numbered versions are the sequence the
-// daemon grew up with; each of those files keeps the number it landed with.
-// Every migration added since is named for the UTC moment its author created
-// it, 14 digits YYYYMMDDHHMMSS (date -u +%Y%m%d%H%M%S), so two branches open at
-// the same time cannot both claim one version the way two branches each taking
-// the next number did. A timestamp sorts after every numbered migration and
-// timestamps sort among themselves by time, and migrationid.Check holds a set
-// to that rule: the daemon's numbered series closed at
-// 0067_phase_assignment.up.sql (migrationid's closings), so a set holding a
-// number above it is refused.
 package migrations
 
 import (
 	"cmp"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"slices"
@@ -30,50 +16,30 @@ import (
 //go:embed *.up.sql
 var files embed.FS
 
-// Migration is one forward migration, identified by the version its file name
-// carries.
 type Migration struct {
 	Version int
 	Name    string
 	SQL     string
 }
 
-// All reads every embedded migration in ascending version order.
 func All() ([]Migration, error) {
 	return Load(files)
 }
 
-// StepRecordsRollForward is the version of 20261117064152_step_starts_roll_forward.up.sql, the roll
-// forward of a rollback of the release that records each step, whose header carries that
-// release's way back (WayBack): the one spelling of it every test that runs, reads or re-arms that
-// block names.
 const StepRecordsRollForward = 20261117064152
 
-// TaskCopies is the version of 20261202072600_task_copies.up.sql, which gives each task of a plan
-// its branch, keeps the names a generation gave to its tasks and admits the outbox's task_branch,
-// and whose header carries that release's way back (WayBack). It is the last migration that writes
-// outbox_kind_check, above 20261201223438_merged_new_work, the newest before it that writes the
-// check, and below OutboxKinds, which replaces the check with a foreign key. So a test that builds
-// the database of a release below a migration that writes the check leaves this version out too,
-// and OutboxKinds with it.
 const TaskCopies = 20261202072600
 
-// OutboxKinds is the version of 20261203030347_outbox_kinds.up.sql, which puts the outbox's kinds
-// in the table outbox_kinds, the forty-one of TaskCopies's check, and holds outbox.kind to it by a
-// foreign key in place of outbox_kind_check, and whose header carries that release's way back
-// (WayBack). It stands above every migration that writes outbox_kind_check, so a test that builds
-// the database of a release below one of them leaves this version out too: applied before them,
-// it would leave each to write the check again beside the foreign key.
 const OutboxKinds = 20261203030347
 
-// WayBack is the way back the header of migration version carries, as an operator runs it with
-// the daemon stopped: the header's last paragraph, which is its "-- " comment lines after the last
-// blank "--" line and before the first line that is no comment, the migration's first statement,
-// each without its marker. So the prose paragraphs above it are none of it, and neither is a
-// comment among the migration's statements. The paragraph is a block when its last line ends with
-// ";"; a header whose last paragraph is prose, and a version not embedded, are errors, so no caller
-// runs an empty block, or prose, against a store. That test is all this reads: what the block
-// does is held by the test of the migration that runs it.
+const GatewayClass = 20261204093820
+
+const PhaseCompletedAtBackfill = 20261221145941
+
+var ErrNoWayBack = errors.New("the migration carries no way back")
+
+const noWayBack = "carries no way back"
+
 func WayBack(version int) (string, error) {
 	all, err := All()
 	if err != nil {
@@ -82,45 +48,74 @@ func WayBack(version int) (string, error) {
 	return wayBack(all, version)
 }
 
-// wayBack is WayBack over the set all, which a test crafts.
 func wayBack(all []Migration, version int) (string, error) {
 	for _, migration := range all {
 		if migration.Version != version {
 			continue
 		}
-		var paragraph []string
-		for _, line := range strings.Split(migration.SQL, "\n") {
-			comment, isComment := strings.CutPrefix(line, "--")
-			if !isComment {
-				break
-			}
-			if strings.TrimSpace(comment) == "" {
-				paragraph = paragraph[:0]
-				continue
-			}
-			paragraph = append(paragraph, strings.TrimPrefix(comment, " "))
-		}
-		if len(paragraph) == 0 || !strings.HasSuffix(strings.TrimSpace(paragraph[len(paragraph)-1]), ";") {
-			return "", fmt.Errorf("the last paragraph of the header of %s is no way back: its last line ends with no %q",
-				migration.Name, ";")
-		}
-		return strings.Join(paragraph, "\n"), nil
+		return wayBackOf(migration)
 	}
 	return "", fmt.Errorf("no migration has version %d", version)
 }
 
-// Load reads every *.up.sql in fsys in ascending version order. A file whose
-// name carries no version, and two files sharing one, are refused by name:
-// either would otherwise apply in an order nobody chose or be skipped in
-// silence. So is a set migrationid.Check refuses, which is what keeps a daemon
-// carrying a version two branches could collide on from booting at all.
+func wayBackOf(migration Migration) (string, error) {
+	var paragraph []string
+	for line := range strings.SplitSeq(migration.SQL, "\n") {
+		comment, isComment := strings.CutPrefix(line, "--")
+		if !isComment {
+			break
+		}
+		if strings.TrimSpace(comment) == "" {
+			paragraph = paragraph[:0]
+			continue
+		}
+		paragraph = append(paragraph, strings.TrimPrefix(comment, " "))
+	}
+	if len(paragraph) > 0 && strings.HasSuffix(strings.TrimSpace(paragraph[len(paragraph)-1]), ";") {
+		return strings.Join(paragraph, "\n"), nil
+	}
+	if strings.Contains(strings.Join(strings.Fields(strings.Join(paragraph, " ")), " "), noWayBack) {
+		return "", fmt.Errorf("the header of %s says %w", migration.Name, ErrNoWayBack)
+	}
+	return "", fmt.Errorf("the last paragraph of the header of %s is no way back: its last line ends with no %q, and it does not say the migration %s",
+		migration.Name, ";", noWayBack)
+}
+
+type MigrationWayBack struct {
+	Migration
+	Block string
+}
+
+func WaysBackAbove(version int) ([]MigrationWayBack, error) {
+	all, err := All()
+	if err != nil {
+		return nil, err
+	}
+	return waysBackAbove(all, version)
+}
+
+func waysBackAbove(all []Migration, version int) ([]MigrationWayBack, error) {
+	var chain []MigrationWayBack
+	for _, migration := range slices.Backward(all) {
+		if migration.Version <= version {
+			break
+		}
+		block, err := wayBackOf(migration)
+		if errors.Is(err, ErrNoWayBack) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("the way back of version %d, %s, is missing: %w", migration.Version, migration.Name, err)
+		}
+		chain = append(chain, MigrationWayBack{Migration: migration, Block: block})
+	}
+	return chain, nil
+}
+
 func Load(fsys fs.FS) ([]Migration, error) {
 	return load(fsys, migrationid.Check)
 }
 
-// load is Load with the identifier check given, so a test can read a crafted set
-// of its own few numbered migrations against its own closing number
-// (migrationid.CheckClosedAt) rather than one shaped like the embedded set.
 func load(fsys fs.FS, check func(map[int]string) error) ([]Migration, error) {
 	names, err := fs.Glob(fsys, "*.up.sql")
 	if err != nil {

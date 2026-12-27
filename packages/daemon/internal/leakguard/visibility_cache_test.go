@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -28,10 +31,8 @@ func (c *visibilityTestClock) Sleep(ctx context.Context, wait time.Duration) err
 	return ctx.Err()
 }
 
-// Kept answers in $XDG_STATE_HOME hold public answers alone, and kept private or internal answers
-// live in the role's own state volume. Neither store trusts a link, a directory or file accessible
-// to group or others, or an entry of the wrong kind or time.
 func TestKeptVisibilityRejectsUntrustedEntries(t *testing.T) {
+	t.Parallel()
 	const slug = "invented-org/invented-repo"
 	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
 	writeEntry := func(t *testing.T, path string, visibility Visibility) {
@@ -68,9 +69,6 @@ func TestKeptVisibilityRejectsUntrustedEntries(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
-		// The link's target is a private directory of this user holding a public entry, so the
-		// link alone makes the entry untrusted. Every t.TempDir is made 0777 less the umask, and one
-		// that others can read would be refused for its mode whatever the link.
 		"symlinked directory": func(t *testing.T, path, dir string) {
 			target := t.TempDir()
 			if err := os.Chmod(target, 0o700); err != nil {
@@ -108,8 +106,6 @@ func TestKeptVisibilityRejectsUntrustedEntries(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
-		// A FIFO where the guard's state directory or its entry should be is no state: the read
-		// refuses it at once, where an open that waits for a writer would hang every push.
 		"fifo in place of the directory": func(t *testing.T, _, dir string) {
 			if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 				t.Fatal(err)
@@ -228,11 +224,8 @@ func TestKeptVisibilityRejectsUntrustedEntries(t *testing.T) {
 	}
 }
 
-// A private or internal visibility answer is kept in the role's own state volume for 2 minutes
-// from the read GitHub answered, never extended by a hit, never honoured past the bound or from
-// the future, never honoured from $XDG_STATE_HOME, never written through an untrusted directory or
-// entry, never written when no writable role volume exists, and bypassed by FreshVisibility.
 func TestVisibilityKeepsAPrivateAnswerForItsBound(t *testing.T) {
+	t.Parallel()
 	t0 := time.Date(2026, 11, 27, 12, 0, 0, 123456789, time.UTC)
 
 	readPrivateEntry := func(t *testing.T, path string) (Visibility, time.Time) {
@@ -314,7 +307,6 @@ func TestVisibilityKeepsAPrivateAnswerForItsBound(t *testing.T) {
 		if err != nil || dirInfo.Mode().Perm() != 0o700 {
 			t.Errorf("dir mode = %v, %v; want 0700", dirInfo, err)
 		}
-		// Private entry is written under RoleState and nowhere under XDG_STATE_HOME.
 		if entries, err := os.ReadDir(state); err != nil || len(entries) != 0 {
 			t.Errorf("XDG_STATE_HOME entries = %v, %v; want nothing written there", entries, err)
 		}
@@ -922,9 +914,6 @@ func TestVisibilityKeepsAPrivateAnswerForItsBound(t *testing.T) {
 	})
 }
 
-// boundPastAWait is a test's bound with room for the guard's wait for a near reset of at most
-// rateLimitWaitBound and the reads after it, which the guard waits only where the caller's bound
-// leaves (waitFits). The test clock's wait itself takes no time.
 func boundPastAWait(t *testing.T) context.Context {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), rateLimitWaitBound+lsRemoteBound+time.Minute)
@@ -932,9 +921,8 @@ func boundPastAWait(t *testing.T) context.Context {
 	return ctx
 }
 
-// A rate limit reset close enough to the call's bound is waited out once, then the visibility is
-// read again rather than treating an unchecked call as safe.
 func TestVisibilityRetriesRateLimitAtNearReset(t *testing.T) {
+	t.Parallel()
 	clock := &visibilityTestClock{now: time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)}
 	reset := clock.Now().Add(time.Minute)
 	var reads int
@@ -961,18 +949,10 @@ func TestVisibilityRetriesRateLimitAtNearReset(t *testing.T) {
 	}
 }
 
-// A near reset whose retried read is still refused for the spent limit is not waited out again:
-// the guard reads the visibility through GraphQL, and only where GraphQL's own limit is spent
-// through git's ls-remote. The call waits once, makes the REST read twice and the GraphQL read
-// once. GraphQL's answer stands, as does ls-remote's, and where ls-remote cannot answer either,
-// the refusal names the reset of the retried read, the latest GitHub gave, rather than the one
-// already waited out.
 func TestVisibilityReadsWithoutRESTWhenTheRetryIsStillLimited(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// graphql is what the stand-in gh's GraphQL read does, given the file it records its call
-		// in; git is what the stand-in git does after it records its call, gitRuns how many times
-		// it runs, and want the answer of the call, empty where the call is refused.
+		name    string
 		graphql func(record string) string
 		git     string
 		gitRuns int
@@ -1039,20 +1019,13 @@ func TestVisibilityReadsWithoutRESTWhenTheRetryIsStillLimited(t *testing.T) {
 	}
 }
 
-// A core-limit reset beyond the two-minute limit is not waited for, nor is one already past, nor a
-// core limit GitHub gave no reset for. The guard reads the visibility through GraphQL instead,
-// once, and here GraphQL's own limit is spent too, so through git's ls-remote, once
-// (TestVisibilityWithoutRESTDecidesThePush). Where that read cannot answer either, the call is
-// refused at once and tells the role when the installation's limit resets, or that GitHub gave no
-// reset, instead of waiting through a call it cannot clear. A secondary limit never goes to
-// GraphQL (TestVisibilityReadsASecondaryRateLimitWithLsRemote).
 func TestVisibilityRefusesRateLimitBeyondTheWaitBound(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name    string
 		limited *rateLimitError
-		// says is what the refusal says of the reset.
-		says string
+		says    string
 	}{
 		{
 			name:    "a reset ten minutes away",
@@ -1105,5 +1078,302 @@ func TestVisibilityRefusesRateLimitBeyondTheWaitBound(t *testing.T) {
 				t.Errorf("git ran %d times, want the one ls-remote", got)
 			}
 		})
+	}
+}
+
+func TestTheVisibilityCacheFallsBackToHomeLocalState(t *testing.T) {
+	t.Parallel()
+	const slug = "invented-org/invented-repo"
+	for _, tc := range []struct {
+		name  string
+		state string
+	}{
+		{name: "no XDG_STATE_HOME"},
+		{name: "a relative XDG_STATE_HOME", state: "relative/state"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			env := slices.DeleteFunc(fixtureenv.Isolated(home), func(entry string) bool {
+				return strings.HasPrefix(entry, "XDG_STATE_HOME=")
+			})
+			if tc.state != "" {
+				env = append(env, "XDG_STATE_HOME="+tc.state)
+			}
+			var reads int
+			guard := New(Options{Env: env, RoleState: t.TempDir(), Visibility: func(context.Context, string) (Visibility, error) {
+				reads++
+				return Public, nil
+			}})
+			if want := filepath.Join(home, ".local", "state", "legion-gh", "visibility"); filepath.Dir(guard.visibilityCachePath(slug)) != want {
+				t.Fatalf("the cache path is %s, want a file under %s", guard.visibilityCachePath(slug), want)
+			}
+			for _, call := range []string{"the read that keeps the answer", "the read answered from the kept copy"} {
+				visibility, err := guard.Visibility(context.Background(), slug)
+				if err != nil || visibility != Public {
+					t.Fatalf("%s = %q, %v; want public", call, visibility, err)
+				}
+			}
+			if reads != 1 {
+				t.Errorf("GitHub was read %d times, want once, the second call answered from the kept copy", reads)
+			}
+		})
+	}
+}
+
+func TestVisibilityUsesProjectDaemonAndFallsBack(t *testing.T) {
+	t.Parallel()
+	tokenPath := filepath.Join(t.TempDir(), "boot-token")
+	if err := os.WriteFile(tokenPath, []byte("test-boot-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("two pods use the daemon answer", func(t *testing.T) {
+		var requests, restReads atomic.Int32
+		now := time.Now().UTC()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			var request struct {
+				BootToken  string `json:"bootToken"`
+				Generation uint64 `json:"generation"`
+				Repository string `json:"repository"`
+			}
+			if r.Method != http.MethodPost || r.URL.Path != "/legion/v1/repositories/visibility" || json.NewDecoder(r.Body).Decode(&request) != nil || request.BootToken != "test-boot-token" || request.Generation != 1 || request.Repository != theRepo {
+				t.Errorf("unexpected daemon visibility request: %s %s %+v", r.Method, r.URL.Path, request)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"visibility": "private",
+				"readAt":     now.Format(time.RFC3339Nano),
+			})
+		}))
+		defer server.Close()
+		for range 2 {
+			var sources []VisibilitySource
+			guard := New(Options{
+				OnVisibility: func(source VisibilitySource) { sources = append(sources, source) },
+				RoleState:    t.TempDir(),
+				Env: append(fixtureenv.Isolated(t.TempDir()),
+					"LEGION_DAEMON_URL="+server.URL,
+					"LEGION_BOOT_TOKEN_FILE="+tokenPath,
+					"LEGION_GENERATION=1",
+					"XDG_STATE_HOME="+t.TempDir()),
+				Visibility: func(context.Context, string) (Visibility, error) {
+					restReads.Add(1)
+					return Public, nil
+				},
+			})
+			got, err := guard.Visibility(bound(t), theRepo)
+			if err != nil || got != Private {
+				t.Errorf("Visibility = %q, %v; want daemon's private answer", got, err)
+			}
+			if !slices.Equal(sources, []VisibilitySource{"daemon"}) {
+				t.Errorf("visibility sources = %v; want daemon", sources)
+			}
+			if _, err := os.Lstat(guard.privateVisibilityCachePath(theRepo)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("daemon answer was copied to the local keep: stat error %v", err)
+			}
+		}
+		if got := requests.Load(); got != 2 {
+			t.Errorf("daemon requests = %d, want 2", got)
+		}
+		if got := restReads.Load(); got != 0 {
+			t.Errorf("pod REST reads = %d, want 0", got)
+		}
+	})
+
+	t.Run("stopped daemon falls back", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		address := server.URL
+		server.Close()
+		var restReads int
+		guard := New(Options{
+			RoleState: t.TempDir(),
+			Env: append(fixtureenv.Isolated(t.TempDir()),
+				"LEGION_DAEMON_URL="+address,
+				"LEGION_BOOT_TOKEN_FILE="+tokenPath,
+				"LEGION_GENERATION=1",
+				"XDG_STATE_HOME="+t.TempDir()),
+			Visibility: func(context.Context, string) (Visibility, error) {
+				restReads++
+				return Private, nil
+			},
+		})
+		got, err := guard.Visibility(bound(t), theRepo)
+		if err != nil || got != Private || restReads != 1 {
+			t.Fatalf("Visibility = %q, %v, REST reads %d; want private and one REST read", got, err, restReads)
+		}
+	})
+
+	t.Run("fresh read bypasses daemon", func(t *testing.T) {
+		var requests atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]string{"visibility": "private", "readAt": time.Now().UTC().Format(time.RFC3339Nano)})
+		}))
+		defer server.Close()
+		var restReads int
+		guard := New(Options{
+			RoleState: t.TempDir(),
+			Env: append(fixtureenv.Isolated(t.TempDir()),
+				"LEGION_DAEMON_URL="+server.URL,
+				"LEGION_BOOT_TOKEN_FILE="+tokenPath,
+				"LEGION_GENERATION=1",
+				"XDG_STATE_HOME="+t.TempDir()),
+			Visibility: func(context.Context, string) (Visibility, error) {
+				restReads++
+				return Public, nil
+			},
+		})
+		if got, err := guard.Visibility(bound(t), theRepo); err != nil || got != Private {
+			t.Fatalf("Visibility = %q, %v; want daemon's private answer", got, err)
+		}
+		got, err := guard.FreshVisibility(bound(t), theRepo)
+		if err != nil || got != Public || restReads != 1 || requests.Load() != 1 {
+			t.Fatalf("FreshVisibility = %q, %v, REST reads %d, daemon requests %d; want fresh public", got, err, restReads, requests.Load())
+		}
+	})
+
+	t.Run("expired private daemon answer is not renewed locally", func(t *testing.T) {
+		now := time.Now().UTC()
+		var requests atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"visibility": "private",
+				"readAt":     now.Add(-2 * time.Minute).Format(time.RFC3339Nano),
+			})
+		}))
+		defer server.Close()
+		guard := New(Options{
+			Clock:     &visibilityTestClock{now: now},
+			RoleState: t.TempDir(),
+			Env: append(fixtureenv.Isolated(t.TempDir()),
+				"LEGION_DAEMON_URL="+server.URL,
+				"LEGION_BOOT_TOKEN_FILE="+tokenPath,
+				"LEGION_GENERATION=1",
+				"XDG_STATE_HOME="+t.TempDir()),
+			Visibility: func(context.Context, string) (Visibility, error) { return Public, nil },
+		})
+		got, err := guard.Visibility(bound(t), theRepo)
+		if err != nil || got != Public || requests.Load() != 1 {
+			t.Fatalf("Visibility = %q, %v, daemon requests %d; want fresh public", got, err, requests.Load())
+		}
+	})
+
+	t.Run("daemon redirect cannot receive the boot token", func(t *testing.T) {
+		var redirected atomic.Int32
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			redirected.Add(1)
+		}))
+		defer target.Close()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+		}))
+		defer server.Close()
+		guard := New(Options{
+			RoleState: t.TempDir(),
+			Env: append(fixtureenv.Isolated(t.TempDir()),
+				"LEGION_DAEMON_URL="+server.URL,
+				"LEGION_BOOT_TOKEN_FILE="+tokenPath,
+				"LEGION_GENERATION=1",
+				"XDG_STATE_HOME="+t.TempDir()),
+			Visibility: func(context.Context, string) (Visibility, error) { return Private, nil },
+		})
+		got, err := guard.Visibility(bound(t), theRepo)
+		if err != nil || got != Private || redirected.Load() != 0 {
+			t.Fatalf("Visibility = %q, %v, redirected requests %d", got, err, redirected.Load())
+		}
+	})
+
+	t.Run("malformed daemon answer cannot clear a failed read", func(t *testing.T) {
+		var requests atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]string{"visibility": "unknown", "readAt": time.Now().UTC().Format(time.RFC3339Nano)})
+		}))
+		defer server.Close()
+		guard := New(Options{
+			RoleState: t.TempDir(),
+			Env: append(fixtureenv.Isolated(t.TempDir()),
+				"LEGION_DAEMON_URL="+server.URL,
+				"LEGION_BOOT_TOKEN_FILE="+tokenPath,
+				"LEGION_GENERATION=1",
+				"XDG_STATE_HOME="+t.TempDir()),
+			Visibility: func(context.Context, string) (Visibility, error) {
+				return "", errors.New("GitHub read failed")
+			},
+		})
+		if got, err := guard.Visibility(bound(t), theRepo); err == nil || requests.Load() != 1 {
+			t.Fatalf("Visibility = %q, %v, daemon requests %d; want a daemon request and failure", got, err, requests.Load())
+		}
+	})
+}
+
+func TestKeptVisibilityDoesNotWaitForHungDaemon(t *testing.T) {
+	t.Parallel()
+	roleState := t.TempDir()
+	tokenPath := filepath.Join(t.TempDir(), "boot-token")
+	if err := os.WriteFile(tokenPath, []byte("test-boot-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int32
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		<-release
+	}))
+	defer server.Close()
+	defer close(release)
+	guard := New(Options{
+		RoleState: roleState,
+		Env: append(fixtureenv.Isolated(t.TempDir()),
+			"LEGION_DAEMON_URL="+server.URL,
+			"LEGION_BOOT_TOKEN_FILE="+tokenPath,
+			"LEGION_GENERATION=1",
+			"XDG_STATE_HOME="+t.TempDir()),
+	})
+	guard.keepVisibility(theRepo, Private)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	got, err := guard.Visibility(ctx, theRepo)
+	if err != nil || got != Private || requests.Load() != 0 {
+		t.Fatalf("Visibility = %q, %v, daemon requests %d; want kept private without a request", got, err, requests.Load())
+	}
+}
+
+func TestHungDaemonLeavesTimeForVisibilityFallback(t *testing.T) {
+	t.Parallel()
+	tokenPath := filepath.Join(t.TempDir(), "boot-token")
+	if err := os.WriteFile(tokenPath, []byte("test-boot-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		<-release
+	}))
+	defer server.Close()
+	defer close(release)
+	guard := New(Options{
+		RoleState: t.TempDir(),
+		Env: append(fixtureenv.Isolated(t.TempDir()),
+			"LEGION_DAEMON_URL="+server.URL,
+			"LEGION_BOOT_TOKEN_FILE="+tokenPath,
+			"LEGION_GENERATION=1",
+			"XDG_STATE_HOME="+t.TempDir()),
+		Visibility: func(ctx context.Context, _ string) (Visibility, error) {
+			return Private, ctx.Err()
+		},
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	started := time.Now()
+	got, err := guard.Visibility(ctx, theRepo)
+	elapsed := time.Since(started)
+	if err != nil || got != Private || elapsed >= 3500*time.Millisecond {
+		t.Fatalf("Visibility = %q, %v after %s; want private fallback before caller deadline", got, err, elapsed)
+	}
+	short, stop := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer stop()
+	started = time.Now()
+	if _, ok := guard.daemonVisibility(short, theRepo); ok || short.Err() != context.DeadlineExceeded || time.Since(started) >= time.Second {
+		t.Fatal("daemon read did not stop at the shorter caller deadline")
 	}
 }

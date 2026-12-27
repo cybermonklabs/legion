@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// ruleWith is MainRule under name with change applied to it, its phases a copy so no change
-// reaches MainRule's own: the one way a test of this package builds a rule other than the daemon's.
 func ruleWith(name string, change func(*SlotRule)) SlotRule {
 	rule := MainRule
 	rule.Name = name
@@ -17,25 +15,22 @@ func ruleWith(name string, change func(*SlotRule)) SlotRule {
 	return rule
 }
 
-// beforeP0 is MainRule with no issue started outside the cap (StartsNow off).
 func beforeP0() SlotRule {
 	return ruleWith("before-p0", func(rule *SlotRule) { rule.StartsNow = false })
 }
 
-// An issue starts outside the cap only under a rule whose field says so (StartsNow), and only by
-// its own resolved Dispatch priority. A child placed in the P0 band by the decision can still
-// start under the cap. A rule that names none is the daemon's own, whose field is on.
 func TestAnIssueStartsOutsideTheCapByItsOwnP0UnderARuleThatSaysSo(t *testing.T) {
+	t.Parallel()
 	root := withPriority(linePartIssue("ACME-1", "ACME-1", "in_progress", phase.Implementing, "a"), P0)
 	child := linePartIssue("ACME-2", "ACME-1", "todo", phase.Admitted, "b")
 	urgent := withPriority(linePartIssue("ACME-3", "ACME-3", "todo", phase.Admitted, "c"), P0)
 	high := withPriority(linePartIssue("ACME-4", "ACME-4", "todo", phase.Admitted, "d"), P1)
 	none := linePartIssue("ACME-5", "ACME-5", "todo", phase.Admitted, "e")
-	line, ok := OrderLine([]LineEntry{{Issue: child, Part: PartStarting}}, RankDecision{
+	line, ranked, ok := RankLine([]LineEntry{{Issue: child, Part: PartStarting}}, RankDecision{
 		Setting: PriorityFirst, Bands: []RankBand{{Band: "P0", Starting: []string{child.Key}}},
 	})
-	if !ok || line[0].Priority != P0 {
-		t.Fatalf("the decision must place the child in the P0 band: %v", line)
+	if !ok || ranked != 1 || line[0].Priority != P0 {
+		t.Fatalf("the decision must place the child in the P0 band: %v, %d ranked", line, ranked)
 	}
 	for _, tc := range []struct {
 		rule SlotRule
@@ -54,14 +49,8 @@ func TestAnIssueStartsOutsideTheCapByItsOwnP0UnderARuleThatSaysSo(t *testing.T) 
 	}
 }
 
-// The cap counts every slot holder but the ones that started outside it, and a P0 bound counts
-// those: under a rule that starts a P0 outside the cap, a holder whose own priority is P0 is a P0
-// holder, and a holder below P0, a P0 root's child with none of its own among them, is the cap's.
-// A slot whose issue the project's records do not hold is counted nowhere, as HoldersOf, the one
-// count of the holders, counts it. Under a rule that starts no P0 outside the cap, every holder is
-// the cap's. Counting the project's holders one by one (SlotHolders.Add) gives what the count of
-// the slots gives.
 func TestTheCapCountsTheHoldersBelowP0AndTheP0BoundTheRest(t *testing.T) {
+	t.Parallel()
 	root := withPriority(linePartIssue("ACME-1", "ACME-1", "in_progress", phase.Implementing, "a"), P0)
 	child := linePartIssue("ACME-2", "ACME-1", "in_progress", phase.Implementing, "b")
 	urgent := withPriority(linePartIssue("ACME-3", "ACME-3", "in_progress", phase.Implementing, "c"), P0)
@@ -97,9 +86,6 @@ func TestTheCapCountsTheHoldersBelowP0AndTheP0BoundTheRest(t *testing.T) {
 	}
 }
 
-// countedUnder is held as the cap and a P0 bound count it under rule: the holders the cap counts
-// (SlotRule.CapCounted), and the rest, the P0 holders that started outside it. It is no heldUnder,
-// which names the outbox's lease test in store.go.
 func countedUnder(rule SlotRule, held SlotHolders) SlotHolders {
 	capped := rule.CapCounted(held)
 	return SlotHolders{Capped: capped, P0: held.Total() - capped}

@@ -8,14 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A records line is the bytes the format's first encoder wrote, which held each field in its own
-// json.Marshal and joined them by hand: the two lines below are that encoder's, printed at the
-// commit that held it, for a record with headers, HTML-escaped text, a non-ASCII payload and a time
-// in another zone, and for one with no headers and no data. The one wire struct, line, writes the
-// same bytes, and reads them back as the same record.
-//
-// It fails when line's fields change order or name, when a field changes its encoding (the time's
-// nine digits, the data's base64), or when the headers stop being an object in their own order.
 func TestARecordsLineKeepsTheFormatsBytes(t *testing.T) {
 	for _, row := range []struct {
 		record Record
@@ -53,14 +45,6 @@ func TestARecordsLineKeepsTheFormatsBytes(t *testing.T) {
 	}
 }
 
-// A restore writes a stored message's headers back except those that bind the message to the
-// stream it was first written to: every Nats-Expected-* header (an expected last sequence, subject
-// sequence, stream or message id), Nats-Msg-Id (a duplicate window's id) and every Nats-Batch-*
-// header (an atomic batch's id, sequence and commit), each by name, whatever its case. KV-Operation,
-// Nats-Rollup and every other header are kept, in their order.
-//
-// It fails when a binding header is kept, which a fresh stream refuses ("wrong last sequence"), or
-// when a KV marker's header is dropped, which turns a delete into an empty put.
 func TestARestoreKeepsOnlyTheHeadersAFreshStreamTakes(t *testing.T) {
 	headers := Headers{
 		{Name: "Nats-Expected-Last-Subject-Sequence", Values: []string{"4"}},
@@ -83,17 +67,6 @@ func TestARestoreKeepsOnlyTheHeadersAFreshStreamTakes(t *testing.T) {
 	require.Len(t, headers, 11, "restorable changed the headers it was given")
 }
 
-// An error of kvrecords names the line, the record or the field and the kind of failure, never a
-// value read: a line that does not decode, and a header block that does not parse, each with a
-// canary where its value would be, give an error that holds no part of the canary. A records line
-// is the record's data and headers, and a header block is a stored message's, so an error that
-// carried a value would carry a record's payload into whatever logs it.
-//
-// It fails when an error prints the value: run by hand, today's decoder prints the seq's digits
-// (json's message for a number out of range holds it), the time (time.Parse's message holds the
-// text), and parseBlock the header line and the opening line. The data and header value rows do
-// not fail today, since json's message for a value of the wrong type names only its JSON type; they
-// pin that.
 func TestAnErrorNamesNoValue(t *testing.T) {
 	const line = `{"seq":1,"subject":"$KV.b.k","key":"k","time":"2026-11-21T10:00:00.000000000Z","headers":{},"data":""}`
 	for _, row := range []struct {

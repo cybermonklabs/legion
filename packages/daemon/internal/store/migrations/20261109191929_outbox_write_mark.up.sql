@@ -52,6 +52,8 @@
 -- off to roll the image back either: a release that names neither the sequence nor either column
 -- pays nothing for them, and it reads every claim as it read one before the columns existed,
 -- which is the default's own safe direction above.
+--
+-- It carries no way back: nothing of this migration need come off to roll the image back.
 create sequence outbox_write_mark_seq;
 alter table outbox add column write_mark bigint not null default nextval('outbox_write_mark_seq');
 

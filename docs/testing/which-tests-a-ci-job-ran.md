@@ -1,38 +1,78 @@
 # Which tests a CI job ran
 
-Each `go test` run of ci.yaml's run keeps go's test2json events, one JSON object per line, in a file of its own, and each job uploads its files as the artifact `go-test-events-<job id>`, where the id is the check run id that the jobs API and the job's URL give.
-Without `-v`, a package that passes prints only its `ok` line, so the job's log names no test and gives no test a time; the events name each test, its result and its `Elapsed` seconds.
+On a GitHub pull request, `ci` builds affected targets and runs affected small tests.
+The `bazel-bep` artifact contains `bep.json`, Bazel's Build Event Protocol (BEP) records.
+Each `testSummary` event names the target and its overall status.
+Each `testResult` event names the target, run, shard and attempt.
+`cachedLocally` and `executionInfo.cachedRemotely` distinguish cached results from tests that executed.
+Cached reports describe the earlier execution, not a test run on this pull request.
 
-To read one job's events:
+The artifact puts `test.log` and `test.xml` for failed attempts under `failed-tests/` and available XML reports for passing attempts under `test-reports/`.
+For a local run, Bazel writes these files under the directory reported by `bazel info bazel-testlogs`.
+For a benchmark part such as `pmdoc_bench_test`, `test.xml` can list benchmarks as errors with `failures="0"`; use Bazel's target status instead.
+
+## Failed targets and interruptions
+
+Download `bazel-bep` from the run and read `ci-failed-targets.json` for the last Bazel invocation.
+The `ci` job publishes it for pull requests and merge-bot staging pushes, and `main-cache` publishes it for pushes to `main`.
+The record is diagnostic evidence, not a queue verdict or a replacement for the exact query's target list.
+A job killed before it can upload anything has no record.
+An absent artifact or an artifact without `ci-failed-targets.json` means the result is unknown, not an empty failure list.
+
+Version 1 records `producer`, `run_id`, `head_sha` and `base_sha` (null if the job did not find a base).
+For the producer `github-actions`, `run_id` is `<repository>/<run ID>/<attempt>/<job>`.
+Readers must match the producer, run and revision and reject versions they do not know.
+The reader rejects a stream whose Bazel `COMMIT_SHA` metadata disagrees with `head_sha`.
+`command` identifies `build` or `test`, or is null before Bazel starts.
+`termination` is `exited`, `timed_out`, `interrupted` or `not_started`; `exit_code` is the observed code when available.
+`event_file` is `complete`, `incomplete` or `missing`.
+`complete` describes the event stream, not how many requested targets ran.
+An exited Bazel client with a cut event file can still report a confirmed result from the readable prefix.
+An interrupted or timed-out client cannot attest its file, so no event in it counts, even if Bazel later appends a failure and a finish event while the runner tears down Docker.
+
+`failed_targets` lists confirmed `test_failure` and `build_failure` rows by label, configuration and Bazel status.
+`test_summaries` includes judged Bazel statuses, including `FLAKY` separately from a target failure.
+`unjudged_targets` lists explicit aborts and test summaries that did not give a test verdict.
+`tests_judged` counts observed target and configuration pairs with a judged test summary; it is a lower bound when the event file is incomplete, or null when an incomplete test invocation yielded no trusted summary.
+A timeout in `build` reports `tests_judged: 0` because the test command did not run.
+
+`test_attempts` identifies each observed attempt by label, configuration, run, shard and attempt, with its Bazel status, cache provenance and the report URIs Bazel emitted.
+Where available, `xml_path` points to the collected XML, and `case_signals` preserves the XML's retry and failure markers and any case file or line it names.
+`case_evidence` distinguishes `framework_retry`, `case_failure`, `all_cases_skipped`, `no_cases`, `missing_xml`, `unreadable_xml` and `reported_cases`.
+When configurations share the same attempt numbers, the collector separates their reports by configuration; use `xml_path` to locate the report.
+An XML file over 16 MiB or one that declares a document type is `unreadable_xml`.
+`reported_cases` does not prove an uncached first-attempt pass; a reporter can omit retry history.
+
+The same reader accepts a gate partition's event file and independently observed Bazel exit:
 
 ```sh
-gh run download <run id> -R cybermonklabs/legion -n go-test-events-<job id> -D <directory>
-jq -c 'select(.Test == "<TestName>" and (.Action == "pass" or .Action == "fail" or .Action == "skip"))' <directory>/*.jsonl
+python3 .github/scripts/ci-failed-targets.py group.bep.json ci-failed-targets.json \
+  --head-sha "$head" --base-sha "$base" --command test --termination exited \
+  --exit-code "$bazel_exit" --producer group-gate --run-id "$partition_run" \
+  --xml-index test-xml-index.json
 ```
 
-A test passed only where its own `pass` event is in the files: an event with `"Action": "pass"` and that test's `Package` and `Test`.
-A `run` event with no later `pass`, `fail` or `skip` for that test means the test did not finish (`go test`'s `-timeout`, a panic, or the end of the job can stop it), and it reads as unknown, never as a pass.
-A package's own result is the event with its `Package` and no `Test`.
-`gotestsum tool slowest --jsonfile <file> --threshold 1s` lists the tests of one file that took more than one second.
+The optional XML index maps each `test.xml` URI from the event file to the actual collected file, by a path relative to the index.
+Pass `--termination timed_out` or `--termination interrupted`, not `exited`, if the runner stopped the command or did not observe an orderly exit.
+For the predecessor, pass its own event file, revision and run identity; never fill these from the candidate's event stream.
 
-A step runs its go test as `gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/<name>.jsonl" --format standard-quiet --raw-command -- go test -json <its arguments>`, with `--format standard-verbose` where its arguments hold `-v`.
-gotestsum (gotest.tools/gotestsum) runs that command as written, writes each event to the file as it reads it, prints a log and summary (with `standard-quiet`, used by most steps, the log has only package-level lines such as each package's `ok` or `FAIL` line and package output, and each failed test's `=== FAIL:` line and output appear only in the `=== Failed` summary section; with `standard-verbose`, the log has `go test -v` lines from the events, and the summary repeats each failed test's output), and exits with go test's status, `128+N` if gotestsum forwarded signal N to go test, `127` if a signal gotestsum did not forward ended go test, or `3` for gotestsum's own fault.
-gotestsum makes the file new, so `<name>` is a name that no other go test run of the job uses.
-`.github/scripts/ci_filter_coverage.py`'s `as_go_test` is the one reading of that form for every CI tool that reads a step's go test: it reads it as `go test <its arguments>`.
-The scripts that run go test themselves (`packages/envoy/scripts/database-skips.sh`, `backend-count.sh` and `forced-order.sh`, `packages/envoy/infra/scripts/race-unit.sh` and `natslive.sh`, and `.github/scripts/race_memory.py`) write each run's events to a file of their own in the same directory when `RUNNER_TEMP` is set, and to a temporary file that they delete when it is not.
-The job's step "Upload the go test events" (`.github/actions/go-test-events-upload`) runs after its last go test step, under `if: always()`, or under `always() &&` the conditions of its go test steps where each of them has one, so a failed, timed-out or cancelled job keeps the events written before it ended.
-A job whose go test ran and that kept no file, or whose upload failed, fails at that step, so a run whose record was lost never reads as green.
-The Go jobs of `envoy-go` (`.github/workflows/ci-job-envoy-go.yaml`) also keep their CPU record in the artifact's directory `cpu/` ([the next section](the-cpu-time-of-each-test-binary.md#the-cpu-time-of-each-test-binary)), so their upload finds a file in every job that reaches their step "Report the CPU time of each test binary" (`.github/actions/go-cpu-report`), which runs under `if: always()` and saves the record's `cpu/runner/stat-end.txt` whether or not the record's start step ran.
-In those jobs the step "Check the job kept go test events", right before the upload and under the upload's own `if:`, is the one that fails a job that kept no `*.jsonl` file.
+## Cache and reruns
 
-A new `go test` step of ci.yaml's run keeps its events in the same way: its job has the install step (`.github/actions/install-gotestsum`) before it and the upload step after it.
-No check refuses a step that does not; the reviewer of the pull request holds that line.
+Declared test data affect Bazel's cache key.
+When a test needs only a few rows of `.github/ci-tools.yaml`, it can declare a `ci_tools_excerpt` (`bazel/ci_tools_excerpt.bzl`) instead of the whole file.
+Changing an unrelated row can still make bazel-diff select the test, but Bazel can reuse its result if the excerpt and other inputs are unchanged.
+The fixed system path and `LEGION_PLATFORM` identify permitted host programs for cacheable host tests.
+Declared tools enter the key through their runfiles.
 
-The `gotestsum` and `gotestsum-aarch64` rows of `.github/ci-tools.yaml` pin gotestsum.
-`.github/actions/install-gotestsum` installs it in CI.
-On a Linux workstation, download the release tarball from `primary` in the row for your architecture: `gotestsum` for x86_64 or `gotestsum-aarch64` for arm64.
-Run `sha256sum` on the entire tarball and compare its output with the row's `digest`.
-Only if the digest matches, extract the `gotestsum` member into a directory on your `PATH`.
+To rerun particular targets from the checked-out commit without using cached test results:
 
-Anyone can download this repository's artifacts for 90 days, its default retention, and GitHub's log masking does not reach them: the events hold every test's output, the `t.Log` lines of a passing test among them.
-So a `go test` step gives its tests no secret, whether through the workflow's, the job's or the step's `env`, through `$GITHUB_ENV`, or in a file that an earlier step writes.
+```sh
+events=$(mktemp)
+bazel test --config=ci --nocache_test_results \
+  --build_event_json_file="$events" \
+  //bazel/go:go_name_lists_test //tools/tagged-tests:tagged-tests_test
+```
+
+Build inputs can still come from Bazel's cache.
+The event file has the same records as `bep.json` in the pull-request artifact.
+Separately, the merge bot runs `bazel test //...` and publishes `legion/full-suite` for the exact tree it tested.

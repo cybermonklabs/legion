@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// stormDocument is a document holding every kind of top-level block the schema carries, with a
-// rule that is not first, tables with and without spans, footnote definitions and references,
-// asks, callouts, nested lists of both markers, empty-looking paragraphs between lists, and code.
 func stormDocument() string {
 	var b strings.Builder
 	b.WriteString("# Storm specification\n\n")
@@ -37,10 +34,8 @@ func stormDocument() string {
 	return b.String()
 }
 
-// stormWords are the words the storm types.
 var stormWords = strings.Fields("one two three four five six seven eight nine ten alpha beta gamma delta")
 
-// stormBlocks are the markdown blocks the storm inserts.
 var stormBlocks = []string{
 	"A plain inserted paragraph.\n",
 	"## An inserted heading\n",
@@ -60,13 +55,6 @@ var stormBlocks = []string{
 
 var stormMarks = []string{"strong", "emphasis", "inlineCode", "strike_through", "proofComment"}
 
-// TestRenderReuseARandomisedEditStorm drives a live room with randomised browser edits - typing,
-// deleting, marking, inserting, deleting, moving and replacing top-level blocks, several blocks in
-// one transaction, attribute changes, margin writes, and two peers editing one state concurrently
-// - and holds the replica's rendering and every update's class to the shadow's independent whole
-// render after every commit. The touched blocks each update's splice is given come from
-// noteChangedTypes, the replica's own record of what its document's transactions changed, not
-// from the test, which is what the pmdoc differential cannot reach.
 func TestRenderReuseARandomisedEditStorm(t *testing.T) {
 	t.Parallel()
 	seeds, edits := []uint64{1, 2, 3, 4, 5, 6, 7, 8}, 320
@@ -115,7 +103,6 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 	}
 
 	kinds := map[string]int{}
-	recovered := 0
 	for edit := range edits {
 		p := bob
 		if rng.IntN(4) == 0 {
@@ -124,14 +111,14 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 		p.sync()
 		kind := rng.IntN(12)
 		switch kind {
-		case 0, 1, 2: // type into a text node
+		case 0, 1, 2:
 			text := pickText(p)
 			if text == nil {
 				continue
 			}
 			typeInto(p, text)
 			kinds["type"]++
-		case 3: // delete characters
+		case 3:
 			text := pickText(p)
 			if text == nil || text.Len() < 3 {
 				continue
@@ -139,7 +126,7 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 			at := rng.IntN(text.Len() - 2)
 			p.send(func(txn *crdt.Transaction) { text.Delete(txn, at, 1+rng.IntN(2)) })
 			kinds["delete"]++
-		case 4: // mark or unmark a run
+		case 4:
 			text := pickMarkable(p)
 			if text == nil || text.Len() < 4 {
 				continue
@@ -149,8 +136,6 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 			mark := stormMarks[rng.IntN(len(stormMarks))]
 			var value any = map[string]any{}
 			if mark == "proofComment" {
-				// An anchor mark: the rendering carries none of it, so the update changes no
-				// content while it does touch the block.
 				value = map[string]any{"id": fmt.Sprintf("c-%d-%d", seed, edit)}
 			} else if rng.IntN(3) == 0 {
 				value = nil
@@ -159,7 +144,7 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 				text.Format(txn, at, length, crdt.Attributes{mark: value})
 			})
 			kinds["format"]++
-		case 5: // several blocks in one transaction
+		case 5:
 			texts := p.texts()
 			if len(texts) < 4 {
 				continue
@@ -174,7 +159,7 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 				}
 			})
 			kinds["multi"]++
-		case 6: // insert top-level blocks
+		case 6:
 			source := stormBlocks[rng.IntN(len(stormBlocks))]
 			parsed, err := pmdoc.Parse(source)
 			if err != nil {
@@ -187,7 +172,7 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 				return tree
 			})
 			kinds["insert"]++
-		case 7: // delete a top-level block
+		case 7:
 			p.editTree(func(tree *pmdoc.Node) *pmdoc.Node {
 				if len(tree.Children) < 4 {
 					return nil
@@ -197,7 +182,7 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 				return tree
 			})
 			kinds["dropBlock"]++
-		case 8: // move a top-level block
+		case 8:
 			p.editTree(func(tree *pmdoc.Node) *pmdoc.Node {
 				if len(tree.Children) < 4 {
 					return nil
@@ -210,7 +195,7 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 				return tree
 			})
 			kinds["moveBlock"]++
-		case 9: // replace a top-level block with another kind
+		case 9:
 			source := stormBlocks[rng.IntN(len(stormBlocks))]
 			parsed, err := pmdoc.Parse(source)
 			if err != nil {
@@ -226,7 +211,7 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 				return tree
 			})
 			kinds["replaceBlock"]++
-		case 10: // change a heading's level, a top-level attribute change
+		case 10:
 			p.editTree(func(tree *pmdoc.Node) *pmdoc.Node {
 				headings := []int{}
 				for index, block := range tree.Children {
@@ -244,7 +229,7 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 				return tree
 			})
 			kinds["heading"]++
-		case 11: // a margin write and two concurrent edits on one state
+		case 11:
 			marks := p.doc.GetMap(marksMapName)
 			p.send(func(txn *crdt.Transaction) {
 				marks.Set(txn, fmt.Sprintf("c-storm-%d", edit), map[string]any{"kind": "comment", "by": "user:bob", "text": word()})
@@ -262,27 +247,14 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 			alice.flush()
 			kinds["concurrent"] += 2
 		}
-		if edit%73 == 72 {
-			// A forced recover: the replica cannot place the next update, so it starts again
-			// from a base the room's load never rendered. The next update is a keystroke, so
-			// recover's own class for an update it could not place - a content change with no
-			// ask blocks, which main answers too - is what the document did.
-			forceRecover(service.replicaOf(service.srv.GetDoc(artifactID)))
-			bob.sync()
-			if text := pickText(bob); text != nil {
-				typeInto(bob, text)
-				recovered++
-			}
-		}
 	}
 
 	waitForLandedAppends(t, service, artifactID)
 	sh.check(t)
 	paths := m.since()
-	t.Logf("seed %d: edits %v, recovers %d; paths incremental %d, whole %d, untouched %d, reused %d, marginOnly %d, catchUpFromLoad %d, catchUpRendered %d",
-		seed, kinds, recovered, paths.observerIncremental, paths.observerRendered, paths.observerUntouched,
-		paths.observerReused, paths.observerMarginOnly, paths.catchUpFromLoad, paths.catchUpRendered)
-	if paths.observerIncremental == 0 {
+	t.Logf("seed %d: edits %v; paths incremental %d, whole %d, untouched %d, reused %d",
+		seed, kinds, paths.noteIncremental, paths.noteRendered, paths.noteUntouched, paths.noteReused)
+	if paths.noteIncremental == 0 {
 		t.Errorf("seed %d spliced no update: the storm proved nothing about the incremental path", seed)
 	}
 }

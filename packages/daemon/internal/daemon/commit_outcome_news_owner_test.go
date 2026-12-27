@@ -8,26 +8,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// newsSettleMatch is the statement of the settlement of a tree's news (settleNews) that no other
-// transaction of its reconcile sends: the enqueue of a news-only start.
-const newsSettleMatch = "insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token"
+const newsSettleMatch = "coalesce($7::timestamptz, now())"
 
-// The two lines of a settlement of a tree's news (settleNews).
 const (
 	newsStartQueuedLine = "outbox design_changes queued a news-only start"
 	newsSettledLine     = "outbox design_changes settled the news its tree is owed"
 )
 
-// newsSettleRig is the reconcile of TestADecisionOnlyChangeRaisesWhatEachHolderTookAndSendsNothing's
-// tree, its outbox run through a faulted pool: the settlement raises what the root's holder and
-// architect took and queues one news-only start, to the child's holder owed the opening.
 type newsSettleRig struct {
 	news  *newsReconcileRig
 	fault *testdb.CommitFault
@@ -42,9 +36,9 @@ func newNewsSettleRig(t *testing.T) *newsSettleRig {
 	r.told(reconcileChild, record.AudienceHolder, 4)
 	r.told(reconcileRoot, record.AudienceArchitect, 4)
 	r.owesOpening(reconcileChild, record.AudienceHolder)
-	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
-	r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, "", 1)
-	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, "", 0)
+	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
+	r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, 1)
+	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, 0)
 	r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
 		return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil
 	}
@@ -58,8 +52,6 @@ func (r *newsSettleRig) work() map[string]int {
 	return map[string]int{"start lines": count(r.logs, newsStartQueuedLine), "settlement lines": count(r.logs, newsSettledLine)}
 }
 
-// newsSettleOwner is the settlement of a tree's news, whose lines saying what it queued and raised
-// are hooks of its commit (settleNews).
 func newsSettleOwner(t *testing.T) *ownerRig {
 	r := newNewsSettleRig(t)
 	return &ownerRig{
@@ -70,14 +62,11 @@ func newsSettleOwner(t *testing.T) *ownerRig {
 	}
 }
 
-// A settlement whose outcome the store cannot say logs nothing yet. Once the store says it
-// committed, its two lines follow, once; the next reconcile finds the start queued and the rows
-// raised, and logs neither.
 func newsSettleUnknown(t *testing.T) {
 	r := newNewsSettleRig(t)
 	fired := r.fault.Cut(newsSettleMatch, testdb.CutAfterCommitRefusing)
-	if err := r.news.reconcile(0); !errors.Is(err, store.ErrCommitOutcomeUnknown) {
-		t.Errorf("the reconcile whose settlement's outcome the store cannot say = %v, want %v", err, store.ErrCommitOutcomeUnknown)
+	if err := r.news.reconcile(0); !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
+		t.Errorf("the reconcile whose settlement's outcome the store cannot say = %v, want %v", err, pg.ErrCommitOutcomeUnknown)
 	}
 	testdb.Met(t, fired)
 	if work := r.work(); work["start lines"] != 0 || work["settlement lines"] != 0 {

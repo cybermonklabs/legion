@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  A daemon regression test covers a task stopped while its next step's task is still queued, and
+  then given a plan with other steps. The worker of the stopped launch gets no task, and the
+  replacement start delivers the new entry with the new plan's steps, `acceptance:owner` among
+  them. The test fails when the delivery fence lets the old entry through.
+time: 2026-12-11T08:30:39Z
+custom:
+  Issue: INFRA-4116

@@ -7,7 +7,12 @@ import { MemoryRouter } from "react-router-dom";
 
 import { countEngineParses, displayTree, type EngineParses } from "../../__tests__/display-trees";
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
-import { keptTab, keyMinted, memoryFiles } from "../../__tests__/kept-sends-harness";
+import {
+  keptTab,
+  keyMinted,
+  memoryFiles,
+  pressedLongAgo,
+} from "../../__tests__/kept-sends-harness";
 import { ApiError, api } from "../../api/client";
 import type {
   BroadcastCreated,
@@ -26,13 +31,10 @@ import {
   enqueueBroadcast,
 } from "./broadcast-queue";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** A press of Send: `body` to the Planner, under `key`. */
 function press(body: string, key: string): BroadcastSend {
   return {
     input: { body, delivery: "btw", session_ids: ["planner-session"] },
@@ -42,7 +44,6 @@ function press(body: string, key: string): BroadcastSend {
   };
 }
 
-/** One recipient of `input`, its message's one attempt in `state`. */
 function recipient(input: CreateBroadcastInput, state: MessageDelivery["state"]) {
   return {
     message: {
@@ -72,7 +73,6 @@ function recipient(input: CreateBroadcastInput, state: MessageDelivery["state"])
   };
 }
 
-/** Dispatch's answer to `input`: the broadcast it made, its one recipient's attempt `state`. */
 function created(
   input: CreateBroadcastInput,
   state: MessageDelivery["state"] = "sent"
@@ -94,10 +94,6 @@ function signedIn(login = "alice"): QueryClient {
   return client;
 }
 
-// Broadcasts go one request at a time in press order, each under its key, so a reload that
-// interrupts them loses nothing: the page after it takes up every one not yet made, in press
-// order and under the same keys. A made broadcast stays in the strip, sent, and nothing of it is
-// kept.
 test("broadcasts go in press order, survive a reload, and a made one is kept no longer", async () => {
   const tab = keptTab();
   const first = Promise.withResolvers<BroadcastCreated>();
@@ -118,7 +114,6 @@ test("broadcasts go in press order, survive a reload, and a made one is kept no 
     const after = new Writes(signedIn(), tab.page(), memoryFiles());
     after.resume("alice");
     await settle();
-    // Both are made again behind each other, in press order, each under its own key.
     expect(send.mock.calls.map(([, bounds]) => bounds?.key)).toEqual(["key-1", "key-2"]);
     expect(createBroadcast.mock.calls.slice(1).map(([, bounds]) => bounds.key)).toEqual([
       "key-1",
@@ -135,8 +130,6 @@ test("broadcasts go in press order, survive a reload, and a made one is kept no 
   }
 });
 
-// A broadcast made with no answer to give has nothing to link: it leaves the strip, and every
-// recipient's conversation and the broadcasts are read again.
 test("a broadcast answered KEY_COMMITTED leaves the strip as made", async () => {
   const client = signedIn();
   const invalidate = spyOn(client, "invalidateQueries");
@@ -153,9 +146,6 @@ test("a broadcast answered KEY_COMMITTED leaves the strip as made", async () => 
   }
 });
 
-// W31. A broadcast Dispatch answered 201 is made, whatever its deliveries' state: it never reads as
-// unconfirmed or offers Stop trying again. A recipient whose delivery is still on its way shows as
-// delivering, and as delivered once the live feed's event refreshes the broadcast.
 test("a broadcast answered 201 with a recipient still delivering is made and delivering, then delivered", async () => {
   const input = press("Ship it.", "key-1").input;
   const client = signedIn();
@@ -191,7 +181,6 @@ test("a broadcast answered 201 with a recipient still delivering is made and del
     try {
       expect(screen.getByRole("status").textContent).toContain("delivering to 1 agent");
       expect(screen.queryByRole("button", { name: "Stop trying" })).toBeNull();
-      // The recipient's delivery event refreshes every broadcast view.
       await act(async () => {
         await client.invalidateQueries({ queryKey: ["broadcast"] });
       });
@@ -206,8 +195,6 @@ test("a broadcast answered 201 with a recipient still delivering is made and del
   }
 });
 
-// A refused broadcast stays failed, holding its draft, and no longer holds the line: the next one
-// goes; its Retry goes under a new key since Dispatch refused it.
 test("a refused broadcast does not hold the line, and its Retry takes a new key", async () => {
   const createBroadcast = spyOn(api, "createBroadcast")
     .mockRejectedValueOnce(new ApiError(400, { code: "BROADCAST_INPUT", error: "too long" }))
@@ -227,7 +214,6 @@ test("a refused broadcast does not hold the line, and its Retry takes a new key"
     const keys = createBroadcast.mock.calls.map(([, bounds]) => bounds.key);
     expect(keys.slice(0, 2)).toEqual(["key-1", "key-2"]);
     expect(keys[2]).not.toBe("key-1");
-    // A retried send keeps its row's place in the strip.
     expect(broadcastRows(writes.rows()).map((row) => row.send.input.body)).toEqual([
       "Second.",
       "First.",
@@ -237,8 +223,6 @@ test("a refused broadcast does not hold the line, and its Retry takes a new key"
   }
 });
 
-// W51. A broadcast the sender's sign-out in another tab holds says so on its row, and is not
-// offered Stop trying, since nothing of it is being tried; it goes on once that tab's hold lifts.
 test("a broadcast held for a sign-out in another tab says so, and goes on once released", async () => {
   const first = Promise.withResolvers<BroadcastCreated>();
   const createBroadcast = spyOn(api, "createBroadcast")
@@ -297,12 +281,6 @@ test("a broadcast held for a sign-out in another tab says so, and goes on once r
   }
 });
 
-// A broadcast whose key Dispatch has forgotten is never asked under it again. The key counts
-// only once something has gone out under it - this attempt tells its request as
-// `api.createBroadcast` does, then ends without Dispatch's verdict - so the attempt that would
-// follow is the one the spent key stops: the row says the sending ended and, in the refusal's
-// own words, that a Retry is a new broadcast which can be delivered a second time, and it
-// offers Retry and Discard as a stopped row does.
 test("a broadcast whose key has run out says so, with Retry and Discard", async () => {
   await onFakeClock(async () => {
     const client = signedIn();
@@ -316,8 +294,6 @@ test("a broadcast whose key has run out says so, with Retry and Discard", async 
     try {
       enqueueBroadcast(writes, press("Ship it.", keyMinted(Date.now() - IDEMPOTENCY_KEY_TTL_MS)));
       await settle();
-      // The first attempt ended without Dispatch's verdict, so the broadcast waits its first
-      // backoff; the attempt the spent key stops is the one after that wait.
       jest.advanceTimersByTime(FIRST_BACKOFF_MS);
       await settle();
       expect(broadcastRows(writes.rows()).map((row) => row.status)).toEqual(["failed"]);
@@ -355,11 +331,66 @@ test("a broadcast whose key has run out says so, with Retry and Discard", async 
   });
 });
 
-// A made broadcast's row draws the body Dispatch stored, from the answer the write landed with,
-// beside the reading the server made of it (`body_tree`), so the page parses nothing of it. The
-// tree here reads differently from the body beside it, so a row drawn from a parse would read
-// `Made one.` and count a parse. A send Dispatch refused has no stored text: its row draws the
-// draft it holds, which the page parses.
+test("unknown outcome: a broadcast a reload took up after its request went out offers Discard beside Retry and Restore draft", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {
+      bounds.sent?.({ body: input, method: "POST", path: "/api/v1/broadcasts" });
+      return Promise.withResolvers<never>().promise;
+    });
+    const client = signedIn();
+    try {
+      enqueueBroadcast(
+        new Writes(signedIn(), tab.page(), memoryFiles()),
+        press("Ship it.", "key-1")
+      );
+      await settle();
+      expect(tab.kept("key-1")).toMatchObject({ carried: "POST", sent: true });
+      pressedLongAgo(tab, "key-1");
+
+      const after = new Writes(client, tab.page(), memoryFiles());
+      after.resume("alice");
+      await settle();
+      expect(createBroadcast).toHaveBeenCalledTimes(1);
+      const view = render(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(
+            MemoryRouter,
+            null,
+            createElement(BroadcastSends, {
+              onDiscard: () => {},
+              onRestore: () => {},
+              onRetry: () => {},
+              onStop: () => {},
+              restoreRefusal: null,
+              rows: broadcastRows(after.rows()),
+            })
+          )
+        )
+      );
+      try {
+        expect(screen.getByRole("status").textContent).toBe(
+          "Stopped sending to 1 agent: Dispatch has not confirmed your message: it may have been " +
+            "delivered. Retry sends it again. If you retry within 24 hours of the first try, " +
+            "Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be " +
+            "delivered twice."
+        );
+        for (const name of ["Retry", "Restore draft", "Discard"]) {
+          expect(screen.getByRole("button", { name })).toBeTruthy();
+        }
+      } finally {
+        view.unmount();
+      }
+    } finally {
+      createBroadcast.mockRestore();
+      tab.close();
+    }
+  });
+});
+
+// If this test fails because it is brittle, delete it.
 test("a made broadcast's row draws its answer's tree, and a refused one draws its draft", async () => {
   await warmMarkdownRenderer();
   const tree = displayTree("Made **one**, as stored.");

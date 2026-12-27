@@ -2,8 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { issueQuery } from "../../api/queries";
-import type { Artifact, DispatchEvent } from "../../api/types";
+import { issueArtifactsQuery, issueQuery } from "../../api/queries";
+import type { DispatchEvent } from "../../api/types";
 import { linkText } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
 import { buildReferencePath, documentRoute } from "../refs/routes";
@@ -11,12 +11,6 @@ import { type SentencePart, SentenceParts } from "./SentenceParts";
 
 type ArtifactVersionEvent = Extract<DispatchEvent, { type: "artifact.version" }>;
 
-/** The activity text with the artifact's name turned into a link, so the reader opens the
- *  upload from the Conversation instead of hunting for it on the Artifacts tab. The text itself
- *  comes from `activityDescription`, in a text part; an agent part and a text of the record are
- *  never searched for it. The link goes on the last reading of the name, because a correction's
- *  line names the document twice - `renamed <old> to <new>` - and it is the new title that has
- *  the page. */
 function LinkedName({
   description,
   name,
@@ -54,8 +48,6 @@ function LinkedName({
   );
 }
 
-/** `artifact.version` carries the artifact's id and name but not its slug; the issue query
- *  (already loaded by the page) supplies the artifact the version belongs to. */
 function SavedVersionLine({
   description,
   event,
@@ -68,9 +60,13 @@ function SavedVersionLine({
   oneLine: boolean;
 }): ReactNode {
   const issue = useQuery(issueQuery(issueKey));
-  const artifact: Artifact | undefined = issue.data?.artifacts?.find(
-    ({ id }) => id === event.payload.artifact_id
-  );
+  const id = event.payload.artifact_id;
+  const document = issue.data?.artifacts?.find((artifact) => artifact.id === id);
+  const attachments = useQuery({
+    ...issueArtifactsQuery(issueKey),
+    enabled: document === undefined && issue.data?.artifact_count !== undefined,
+  });
+  const artifact = document ?? attachments.data?.find((attachment) => attachment.id === id);
   if (artifact === undefined) {
     return (
       <span>
@@ -97,16 +93,12 @@ export function ActivityLine({
   description: readonly SentencePart[];
   event: DispatchEvent;
   issueKey: string;
-  /** The host gives the sentence one line, as the Activity tab does (`SentenceParts`). */
   oneLine?: boolean;
 }): ReactNode {
   switch (event.type) {
-    // The slug does not move with a correction, so the new title links to the page the old one
-    // did, which is the page a creation links to. A removed document has no page at all, so
-    // `artifact.removed` takes the plain line the default below renders: a link to a gone
-    // document would answer "No artifact … on …".
     case "artifact.created":
     case "artifact.renamed":
+    case "artifact.restored":
       return (
         <LinkedName
           description={description}
@@ -129,7 +121,7 @@ export function ActivityLine({
         <>
           <span>
             <SentenceParts oneLine={oneLine} parts={description} />
-          </span>
+          </span>{" "}
           <Link
             className={`dispatch-inline-link underline ${linkText}`}
             to={buildIssuePath({ id: event.payload.id, key: issueKey, kind: "comment" })}

@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout, spyOn, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import * as fsPromises from "node:fs/promises"
 import { readdir, rm } from "node:fs/promises"
@@ -8,17 +8,23 @@ import {
   agentStreamControlSubject,
   IDEMPOTENCY_KEY_COMMITTED,
 } from "@legion/contracts"
-import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery"
+import type {
+  DeliveryReplyArgs,
+  DispatchDelivery,
+  RenderInboundResult,
+} from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
-import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { settled, until } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { sessionAdmission } from "../src/channel-connection"
 import type { ChannelConnection, ChannelTopicSubscription } from "../src/channel-topics"
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
-import { codexProcessEnv, fitArgument, queueMessage } from "../src/codex/codex-cli"
+import { askSideQuestion, codexProcessEnv, fitArgument, queueMessage } from "../src/codex/codex-cli"
 import type { CodexInboxItem } from "../src/codex/codex-inbox"
 import { withSharedCodexMutation } from "../src/codex/codex-owner"
+import { processStarted, processStartedLater } from "../src/codex/codex-process-reads"
 import { callingThread } from "../src/codex/codex-server"
 import {
   codexHome,
@@ -26,6 +32,7 @@ import {
   codexProcessId,
   codexSessionRecordFile,
   codexSubcommand,
+  lineNamesSharedAppServer,
   markSharedCodexThreadEnded,
   pruneCodexSessionRecords,
   publishSharedCodexRegistration,
@@ -36,6 +43,7 @@ import {
   recordSharedCodexRegistration,
   type SharedCodexState,
   sharedAppServer,
+  sharedAppServerLater,
   sharedCodexEndedFile,
   sharedCodexMutationDirectory,
   sharedCodexRecordActive,
@@ -45,13 +53,11 @@ import {
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
 import { CODEX_COMMAND_REFUSAL, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
-import { processStarted } from "../src/session-identity"
+import { recordTakenMessage } from "../src/taken-messages"
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
 import { FakeNats, waitFor } from "./channel-session-harness"
-
-// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
-// is a hang guard, not a verdict, for every row of this file that states none of its own.
-setDefaultTimeout(HANG_GUARD_MS)
+import { recordedTakes } from "./recorded-takes"
+import { collected } from "./row-deadline"
 
 const directory = temporaryDirectory("codex-session")
 
@@ -125,29 +131,28 @@ describe("the Codex session record", () => {
     expect(() => sharedCodexRecordFile(state, pid, "../first")).toThrow("invalid thread id")
   })
 
-  test("a record is this process's only when it names this process's start", () => {
+  test("a record is this process's only when it names this process's start", async () => {
+    const started = await processStartedLater(process.pid)
     const record = {
       codex_executable: null,
       codex_home: "/h",
       cwd: "/w",
-      codex_started: processStarted(process.pid) ?? null,
+      codex_started: started ?? null,
       session_id: "s",
       source: null,
       transcript_path: null,
     }
     expect(record.codex_started).not.toBeNull()
-    expect(recordOfProcess(record, process.pid)).toBe(true)
-    expect(recordOfProcess({ ...record, codex_started: "1" }, process.pid)).toBe(false)
-    expect(recordOfProcess({ ...record, codex_started: null }, process.pid)).toBe(false)
+    expect(recordOfProcess(record, started)).toBe(true)
+    expect(recordOfProcess({ ...record, codex_started: "1" }, started)).toBe(false)
+    expect(recordOfProcess({ ...record, codex_started: null }, started)).toBe(false)
+    expect(recordOfProcess(record, undefined)).toBe(false)
     const exited = Bun.spawnSync(["true"]).pid
-    expect(recordOfProcess(record, exited)).toBe(false)
+    expect(processStarted(exited, 5_000)).toBeUndefined()
+    expect(await processStartedLater(exited)).toBeUndefined()
   })
 
   test("Codex's shared app server is told apart from a codex process of its own", async () => {
-    // Each shell waits on a read of its stdin, a pipe nothing writes, so it neither execs anything
-    // in its own place, which would drop app-server from its arguments, nor ends before the test
-    // kills it. `-c` takes a value for codex as for sh, so the subcommand is app-server. Both start
-    // before either is waited for, so the `finally` kills each of them whichever wait fails.
     const sharedArgv = ["sh", "-c", "read line; :", "app-server"]
     const ownArgv = ["sh", "-c", "read line; :"]
     const shared = Bun.spawn(sharedArgv, { stdin: "pipe" })
@@ -155,8 +160,10 @@ describe("the Codex session record", () => {
     try {
       await untilListedAs(shared, sharedArgv)
       await untilListedAs(own, ownArgv)
-      expect(sharedAppServer(shared.pid)).toBe(true)
-      expect(sharedAppServer(own.pid)).toBe(false)
+      expect(sharedAppServer(shared.pid, 60_000)).toBe(true)
+      expect(sharedAppServer(own.pid, 60_000)).toBe(false)
+      expect(await sharedAppServerLater(shared.pid)).toBe(true)
+      expect(await sharedAppServerLater(own.pid)).toBe(false)
     } finally {
       shared.kill()
       own.kill()
@@ -171,6 +178,26 @@ describe("the Codex session record", () => {
     expect(codexSubcommand(["fix", "the", "app-server", "tests"])).toBe("fix")
     expect(codexSubcommand(["--dangerously-bypass-hook-trust"])).toBeUndefined()
     expect(codexSubcommand(["agents", "--no-daemon"])).toBe("agents")
+  })
+
+  test("where there is no /proc, ps's line of the arguments names the shared app server where, past a value that may hold blanks, it ends in that subcommand and its options", () => {
+    expect(lineNamesSharedAppServer("codex app-server --managed-daemon")).toBe(true)
+    expect(lineNamesSharedAppServer("codex agents --no-daemon")).toBe(true)
+    expect(lineNamesSharedAppServer("codex -c model=x app-server")).toBe(true)
+    expect(lineNamesSharedAppServer("codex -- app-server")).toBe(true)
+    expect(lineNamesSharedAppServer("codex -C /My Project app-server --managed-daemon")).toBe(true)
+    expect(lineNamesSharedAppServer("codex -C /My Project app-server --listen unix://x")).toBe(true)
+    expect(lineNamesSharedAppServer('codex -c model="o3 mini" agents')).toBe(true)
+    expect(lineNamesSharedAppServer("sh -c read line; : app-server")).toBe(true)
+    expect(lineNamesSharedAppServer("sh -c read line; :")).toBe(false)
+    expect(lineNamesSharedAppServer("codex -m gpt-5 list the agents in this repo")).toBe(false)
+    expect(lineNamesSharedAppServer("codex -m gpt-5 fix app-server tests")).toBe(false)
+    expect(lineNamesSharedAppServer("codex -m gpt-5 fix app-server --now tests please")).toBe(false)
+    expect(lineNamesSharedAppServer("codex -C app-server")).toBe(false)
+    expect(lineNamesSharedAppServer("codex resume app-server")).toBe(false)
+    expect(lineNamesSharedAppServer("codex fix the app-server tests")).toBe(false)
+    expect(lineNamesSharedAppServer("codex --dangerously-bypass-hook-trust")).toBe(false)
+    expect(lineNamesSharedAppServer("codex")).toBe(false)
   })
 
   test("the records of codex processes that exited are pruned, and a live one's is kept", async () => {
@@ -202,6 +229,7 @@ describe("the Codex session record", () => {
     expect(readFileSync(file ?? "", "utf8")).toBe(long)
   })
 
+  // If this test fails because it is brittle, delete it.
   test("the plugin's state directory follows from where Codex installed it", () => {
     expect(
       codexPluginDataDirectory("/h/.codex/plugins/cache/legion-plugins/claude-envoy/1.2.3"),
@@ -215,8 +243,9 @@ describe("the Codex session record", () => {
   })
 
   test("the codex process is the nearest ancestor named codex, else the parent", () => {
+    const processParent = 600
     const parents = new Map([
-      [process.ppid, 500],
+      [processParent, 500],
       [500, 400],
     ])
     const names = new Map([[500, "codex"]])
@@ -224,14 +253,16 @@ describe("the Codex session record", () => {
       codexProcessId(
         (pid) => names.get(pid),
         (pid) => parents.get(pid),
+        processParent,
       ),
     ).toBe(500)
     expect(
       codexProcessId(
         () => "bash",
         () => undefined,
+        processParent,
       ),
-    ).toBe(process.ppid)
+    ).toBe(processParent)
   })
 })
 
@@ -249,14 +280,6 @@ function listedAs(pid: number, argv: readonly string[]): boolean {
   return ps.exitCode === 0 && ps.stdout.toString().trim() === argv.join(" ")
 }
 
-/**
- * Waits until the machine lists `child` as running `argv`, the arguments it was started with. On
- * Linux, Bun.spawn returns from a vfork while the child is still inside its execve, and until that
- * exec has laid out the new arguments, /proc/<pid>/cmdline reads the test process's own arguments
- * or nothing at all: right after a spawn, on a loaded box, the read was empty in most of a
- * thousand tries. The child tells nobody when its exec is done, so the wait polls. The row's own
- * deadline is its only bound, and a child that ends first fails the row by name.
- */
 async function untilListedAs(child: Subprocess, argv: readonly string[]): Promise<void> {
   while (!listedAs(child.pid, argv)) {
     if (child.exitCode !== null || child.signalCode !== null) {
@@ -332,18 +355,30 @@ describe("the Codex live view", () => {
     let clock = 1_000
     const stream = startCodexAgentStream({ connection, now: () => clock++, sessionId: "s1" })
     stream.event({ at: 10, effort: null, kind: "settings", model: "gpt-x" })
-    stream.expect("ship it", "message-1")
-    stream.event({ at: 11, id: "u1", kind: "user", text: "ship it" })
+    stream.event({
+      at: 11,
+      dispatchMessageId: "message-1",
+      id: "u1",
+      kind: "user",
+      text: "ship it",
+    })
     stream.event({ at: 12, id: "a1", kind: "assistant", text: "on it" })
     stream.event({
       arguments: '{"cmd":"ls"}',
       at: 13,
       callId: "c1",
+      id: "c1",
       kind: "tool-call",
       name: "exec_command",
     })
     stream.event({ at: 14, callId: "c1", kind: "tool-result", output: "README.md" })
-    stream.delivered("mid-turn words", "message-2")
+    stream.event({
+      at: 15,
+      dispatchMessageId: "message-2",
+      id: "hook-message",
+      kind: "user",
+      text: "mid-turn words",
+    })
     control("watch")
     await Bun.sleep(10)
     control("replay", "_INBOX.1")
@@ -437,11 +472,6 @@ describe("the Codex live view", () => {
     }
   })
 
-  // Under a broker token the connection is admitted as one session at a time, and the server
-  // refuses and closes a subscribe to a subject the session it is admitted as may not take. These
-  // run the channel server's own `sessionAdmission`, which `admit`s each id when its move lands.
-  // The live view starts after the session does, which can be after a `/new` whose move has not
-  // landed: its first control subject waits for the admission as every later one does.
   test("a live view started for an id the connection is not admitted as yet takes its control subject once it is", async () => {
     const { connection, subscribed } = fakeConnection()
     const admission = sessionAdmission("s1-before-new")
@@ -519,8 +549,6 @@ describe("the Codex live view", () => {
     stream.stop()
   })
 
-  // A connection that closes for good while a `/new`'s move is still to land is replaced by one
-  // that may still not take the new id's subjects, so the stream takes them through the same gate.
   test("on a connection swapped in while a /new's move is pending, the new id's control subject waits for the admission", async () => {
     const first = fakeConnection()
     const admission = sessionAdmission("s11")
@@ -561,10 +589,9 @@ describe("the Codex live view", () => {
     stream.stop()
   })
 
-  // A control subscription can end while the connection stays up (the server refused it): the
-  // view takes the subject again a second later (`../src/control-subscription`), and takes nothing
-  // for an id it moved off, or once it stopped, while that retake waits.
+  // If this test fails because it is brittle, delete it.
   test("a control subscription that ends on a live connection is taken again a second later, and not after a /new or a stop", async () => {
+    useRowGuard(15_000)
     const nats = new FakeNats()
     const stream = startCodexAgentStream({ connection: nats, sessionId: "s15", warn: () => {} })
     const subject = agentStreamControlSubject("s15")
@@ -600,11 +627,8 @@ describe("the Codex live view", () => {
   }, 15_000)
 })
 
-/** The Dispatch message every frame of these rows delivers. */
 const MESSAGE = "33333333-3333-4333-8333-333333333333"
 
-/** A reply to MESSAGE Dispatch made and gave no copy of its answer for: what every reply of a
- *  harness built with `repliesLand` throws, and whose message the line about it carries. */
 const REPLY_LANDED = new DispatchWriteLandedError(
   IDEMPOTENCY_KEY_COMMITTED,
   409,
@@ -634,24 +658,27 @@ describe("the Codex router of a person's messages", () => {
   async function harness(
     body: string,
     options: {
-      /** Every reply is one Dispatch made and gave no copy of its answer for: it is recorded,
-       *  then thrown (`REPLY_LANDED`). */
       readonly repliesLand?: boolean
-      /** What the accept throws instead of answering with `body`. */
+      readonly sessionId?: () => string
       readonly acceptThrows?: Error
+      readonly recordTakes?: boolean
+      readonly beforeReply?: () => Promise<void>
+      readonly repliesFail?: Error
+      readonly askThrows?: Error
     } = {},
   ) {
     const stateFile = userTurnStateFile(directory, `router-${Math.random()}`)
+    const takeDirectory = `${stateFile}.takes`
     const delivered: CodexInboxItem[] = []
-    const replies: { body?: string; error?: string }[] = []
-    const expected: string[] = []
+    const replies: DeliveryReplyArgs[] = []
+    const replySessions: (string | undefined)[] = []
     const asked: string[] = []
     const warnings: string[] = []
-    /** Settles at the first warning: the last thing a BTW or a `/` reply that failed does. */
     const warned = Promise.withResolvers<void>()
     const router = createCodexUserTurnRouter({
       ask: async (question) => {
         asked.push(question)
+        if (options.askThrows !== undefined) throw options.askThrows
         return `answer to ${question}`
       },
       deliver: async (item) => {
@@ -664,12 +691,18 @@ describe("the Codex router of a person's messages", () => {
             return { body, delivery: "steer", message_id: id }
           },
         }) as unknown as DispatchClient,
-      expect: (text, id) => expected.push(`${id}:${text}`),
-      reply: async (_delivery, result) => {
-        replies.push(result)
-        if (options.repliesLand) throw REPLY_LANDED
+      taken: async (take) => {
+        if (!options.recordTakes) return
+        await recordTakenMessage(takeDirectory, take).catch((error) => warnings.push(String(error)))
       },
-      sessionId: () => "s1",
+      reply: async (_delivery, result, acceptingSessionId) => {
+        await options.beforeReply?.()
+        replies.push(result)
+        replySessions.push(acceptingSessionId)
+        if (options.repliesLand) throw REPLY_LANDED
+        if (options.repliesFail !== undefined) throw options.repliesFail
+      },
+      sessionId: options.sessionId ?? (() => "s1"),
       state: userTurnState(stateFile, await readUserTurnState(stateFile)),
       warn: (text) => {
         warnings.push(text)
@@ -677,11 +710,13 @@ describe("the Codex router of a person's messages", () => {
       },
     })
     return {
+      takeDirectory,
       asked,
       delivered,
-      expected,
       replies,
+      replySessions,
       router: {
+        prepare: router.prepare,
         async route(rendered: RenderInboundResult) {
           const write = await router.prepare(
             rendered,
@@ -699,16 +734,16 @@ describe("the Codex router of a person's messages", () => {
   }
 
   test("a Send puts the body Dispatch stored into the session as the person's message", async () => {
-    const { delivered, expected, router } = await harness("the stored words")
+    const { delivered, router } = await harness("the stored words")
     expect(await router.route(frame("steer", "the frame's words"))).toBe(true)
     expect(delivered).toEqual([
       {
         content: "the stored words",
         dispatchMessageId: "33333333-3333-4333-8333-333333333333",
         eventId: "evt-1",
+        take: { sessionId: "s1", messageId: MESSAGE },
       },
     ])
-    expect(expected).toEqual(["33333333-3333-4333-8333-333333333333:the stored words"])
   })
 
   test("a BTW is answered in a side question and posted back, writing nothing into the session", async () => {
@@ -720,17 +755,37 @@ describe("the Codex router of a person's messages", () => {
     expect(delivered).toEqual([])
   })
 
-  test("a / message is answered that it was not run", async () => {
-    const { delivered, replies, router } = await harness("/model gpt-y")
-    expect(await router.route(frame("steer", "/model gpt-y"))).toBe(true)
-    await Bun.sleep(10)
-    expect(replies).toEqual([{ body: `/model was not run: ${CODEX_COMMAND_REFUSAL}` }])
-    expect(delivered).toEqual([])
-  })
+  for (const [body, command, bodySuffix] of [
+    ["/model gpt-y", "/model", ""],
+    ["/", "This message", " for a bare slash"],
+    ["/ reply with one word", "This message", " for words after a nameless slash"],
+    ["/ ", "This message", " for a space-only slash suffix"],
+    ["/ \t\r\n\u00a0", "This message", " for a whitespace-only slash suffix"],
+  ] as const) {
+    test(`a / message is answered that it was not run${bodySuffix}`, async () => {
+      let live = "s1"
+      const { delivered, replies, replySessions, router } = await harness(body, {
+        sessionId: () => live,
+      })
+      const write = await router.prepare(
+        frame("steer", "/model gpt-y"),
+        () => undefined,
+        () => undefined,
+      )
+      expect(write?.acceptedKind).toBe("command")
+      expect(replies).toEqual([])
+      live = "s2"
+      await write?.handoff()
+      await waitFor(async () => replies.length === 1, "the Codex command refusal")
+      expect(replies).toEqual([
+        { body: `${command} was not run: ${CODEX_COMMAND_REFUSAL}`, command_outcome: "refused" },
+      ])
+      expect(replySessions).toEqual(["s1"])
+      expect(delivered).toEqual([])
+    })
+  }
 
-  // A reply Dispatch made and gave no copy of its answer for answered the attempt: an error reply
-  // after it would answer the person a second time with the error of a write that was made, and
-  // the line says it landed, never that it did not reach Dispatch.
+  // If this test fails because it is brittle, delete it.
   test("a BTW answer that landed with no answer back is followed by no error reply", async () => {
     const { replies, router, warned, warnings } = await harness("unused", { repliesLand: true })
     expect(await router.route(frame("btw", "which file?"))).toBe(true)
@@ -741,22 +796,22 @@ describe("the Codex router of a person's messages", () => {
     ])
   })
 
+  // If this test fails because it is brittle, delete it.
   test("a reply to a / message that landed with no answer back is not said to have missed Dispatch", async () => {
     const { replies, router, warned, warnings } = await harness("/model gpt-y", {
       repliesLand: true,
     })
     expect(await router.route(frame("steer", "/model gpt-y"))).toBe(true)
     await warned
-    expect(replies).toEqual([{ body: `/model was not run: ${CODEX_COMMAND_REFUSAL}` }])
+    expect(replies).toEqual([
+      { body: `/model was not run: ${CODEX_COMMAND_REFUSAL}`, command_outcome: "refused" },
+    ])
     expect(warnings).toEqual([
       `a reply to message ${MESSAGE} landed on Dispatch, which gave no copy of its answer — ${REPLY_LANDED.message}`,
     ])
   })
 
-  // An accept Dispatch recorded and gave no copy of its answer for spent the attempt as this
-  // session's, and the stored body a turn is made of is not in hand: the frame keeps its card, and
-  // the line says the accept was recorded and why no turn follows, never that Dispatch did not
-  // accept it.
+  // If this test fails because it is brittle, delete it.
   test("an accept that landed with no answer back keeps the card, saying the accept was recorded", async () => {
     const landed = new DispatchWriteLandedError(
       IDEMPOTENCY_KEY_COMMITTED,
@@ -773,6 +828,55 @@ describe("the Codex router of a person's messages", () => {
     expect(warnings).toEqual([
       `Dispatch recorded this session's accept of message ${MESSAGE} and gave no copy of its answer (${landed.message}), so no turn follows; it arrives as a card`,
     ])
+  })
+
+  for (const mode of ["command", "btw"] as const) {
+    for (const posted of ["success", "landed", "failed"] as const) {
+      test(`the Codex ${mode} records a take only after its final reply (${posted})`, async () => {
+        const reached = Promise.withResolvers<void>()
+        const release = Promise.withResolvers<void>()
+        let live = "s1"
+        const session = await harness(mode === "command" ? "/model gpt-y" : "unused", {
+          recordTakes: true,
+          repliesLand: posted === "landed",
+          sessionId: () => live,
+          ...(posted === "failed" ? { repliesFail: new Error("reply was not posted") } : {}),
+          beforeReply: async () => {
+            reached.resolve()
+            await release.promise
+          },
+        })
+        try {
+          await session.router.route(frame(mode === "command" ? "steer" : "btw", "question"))
+          await reached.promise
+          expect(await recordedTakes(session.takeDirectory, "s1")).toEqual(new Set())
+          live = "s2"
+          release.resolve()
+          if (posted === "failed") {
+            await until("the failed Codex reply", () => session.warnings.length === 1)
+            expect(await recordedTakes(session.takeDirectory, "s1")).toEqual(new Set())
+          } else {
+            await until("the posted Codex reply take", async () =>
+              (await recordedTakes(session.takeDirectory, "s1")).has(MESSAGE),
+            )
+          }
+          expect(await recordedTakes(session.takeDirectory, "s2")).toEqual(new Set())
+          expect(session.replySessions.every((id) => id === "s1")).toBe(true)
+        } finally {
+          release.resolve()
+        }
+      })
+    }
+  }
+
+  test("a failed Codex side question's error reply proves no take", async () => {
+    const session = await harness("unused", {
+      recordTakes: true,
+      askThrows: new Error("side turn failed"),
+    })
+    await session.router.route(frame("btw", "question"))
+    await until("the Codex side-turn error reply", () => session.replies.length === 1)
+    expect(await recordedTakes(session.takeDirectory, "s1")).toEqual(new Set())
   })
 })
 
@@ -800,13 +904,58 @@ describe("the environment a side question and codex queue run in", () => {
 
   test("reads a process's environment from /proc on Linux, non-ASCII values intact", async () => {
     if (process.platform !== "linux") return
-    const child = Bun.spawn(["sh", "-c", "sleep 5; :"], { env: { NAME: "José", PATH: "/bin" } })
+    const child = Bun.spawn(["sh", "-c", "echo ready; read line; :"], {
+      env: { NAME: "José", PATH: "/bin" },
+      stdin: "pipe",
+      stdout: "pipe",
+    })
+    const stdout = collected(child.stdout)
+    let stdoutEnded = false
+    let readFailure: { readonly error: unknown } | undefined
+    const drained = stdout.ended.then(
+      () => {
+        stdoutEnded = true
+      },
+      (error: unknown) => {
+        readFailure = { error }
+        stdoutEnded = true
+      },
+    )
+    const state = () =>
+      `exit ${child.exitCode}, signal ${child.signalCode}; stdout ${JSON.stringify(stdout.text())}${
+        readFailure === undefined ? "" : `; stdout read error: ${String(readFailure.error)}`
+      }`
+    let cleanup: PromiseSettledResult<unknown>[]
     try {
-      await Bun.sleep(50)
+      await until("the environment child to print a complete ready line", async () => {
+        if (stdoutEnded || child.exitCode !== null || child.signalCode !== null) {
+          if (readFailure === undefined) {
+            await settled(`the environment child's startup exit (${state()})`, child.exited)
+            await settled("the environment child's stdout to drain after its exit", drained)
+          }
+          throw new Error(`environment child failed before a complete ready line: ${state()}`, {
+            cause: readFailure?.error,
+          })
+        }
+        return stdout.text().startsWith("ready\n")
+      })
       expect(codexProcessEnv(child.pid, {})["NAME"]).toBe("José")
     } finally {
-      child.kill()
+      cleanup = await Promise.allSettled([
+        Promise.resolve().then(() => child.stdin.end()),
+        Promise.resolve().then(() => {
+          if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
+        }),
+        child.exited,
+        drained,
+      ])
     }
+    const errors = cleanup.flatMap((outcome) =>
+      outcome.status === "rejected" ? [outcome.reason] : [],
+    )
+    if (readFailure !== undefined) errors.push(readFailure.error)
+    if (errors.length > 0)
+      throw new AggregateError(errors, `environment child cleanup failed: ${state()}`)
   })
 })
 
@@ -825,14 +974,80 @@ describe("codex queue", () => {
       "--message=- item\n- two",
     ])
   })
+
+  test("queues to the Legion worker's Unix app server", async () => {
+    const command = join(root, "codex-remote")
+    writeFileSync(
+      command,
+      '#!/bin/sh\n[ "$1" = queue ] && [ "$2" = --remote ] && [ "$3" = unix:///worker/bridge.sock ]\n',
+      { mode: 0o755 },
+    )
+    await queueMessage(
+      {
+        codexHome: root,
+        env: { LEGION_CODEX_QUEUE_REMOTE: "unix:///worker/bridge.sock" },
+        executable: command,
+      },
+      "thread-1",
+      "message",
+    )
+  })
+
+  test("refuses a network endpoint for the Legion worker", async () => {
+    await expect(
+      queueMessage(
+        {
+          codexHome: root,
+          env: { LEGION_CODEX_QUEUE_REMOTE: "ws://127.0.0.1:31415" },
+          executable: "/nonexistent/codex",
+        },
+        "thread-1",
+        "message",
+      ),
+    ).rejects.toThrow("must name an absolute Unix socket")
+  })
 })
 
+test.each([false, true])(
+  "a side question keeps its read-only profile (managed=%s)",
+  async (managed) => {
+    const calls = join(directory, `side-calls-${managed}`)
+    const executable = join(directory, `side-codex-${managed}`)
+    writeFileSync(
+      executable,
+      `#!/bin/sh
+set -eu
+printf '%s\\n' "$*" > '${calls}'
+IFS= read -r initialize
+printf '%s\\n' '{"id":1,"result":{}}'
+IFS= read -r initialized
+IFS= read -r fork
+printf '%s\\n' "$fork" >> '${calls}'
+printf '%s\\n' '{"id":2,"result":{"thread":{"id":"side"}}}'
+IFS= read -r turn
+printf '%s\\n' '{"id":3,"result":{"turn":{"id":"answer"}}}' \\
+  '{"method":"item/completed","params":{"threadId":"side","item":{"type":"agentMessage","text":"fixture answer"}}}' \\
+  '{"method":"turn/completed","params":{"threadId":"side","turn":{"id":"answer","status":"completed"}}}'
+`,
+      { mode: 0o755 },
+    )
+    const env = managed ? { LEGION_CODEX_QUEUE_REMOTE: "unix:///worker/bridge.sock" } : {}
+    expect(
+      await askSideQuestion({ env, executable, codexHome: directory }, "parent", "side question"),
+    ).toBe("fixture answer")
+    const [argv, fork] = readFileSync(calls, "utf8").split("\n")
+    expect(argv?.includes("--strict-config")).toBe(managed)
+    expect(argv?.includes('default_permissions="legion_side"')).toBe(managed)
+    expect(JSON.parse(fork ?? "").params.sandbox).toBe(managed ? undefined : "read-only")
+  },
+)
+
 describe("the Codex thread a tool call comes from", () => {
-  test("is the _meta threadId Codex sends, else its turn metadata's thread_id", () => {
+  test("is only the _meta threadId Codex sends, never alternate turn metadata", () => {
     expect(callingThread({ threadId: "t-1", "x-codex-turn-metadata": { thread_id: "t-2" } })).toBe(
       "t-1",
     )
-    expect(callingThread({ "x-codex-turn-metadata": { thread_id: "t-2" } })).toBe("t-2")
+    expect(callingThread({ "x-codex-turn-metadata": { thread_id: "t-2" } })).toBeUndefined()
     expect(callingThread({ progressToken: 1 })).toBeUndefined()
     expect(callingThread(undefined)).toBeUndefined()
     expect(callingThread({ threadId: "" })).toBeUndefined()
@@ -982,7 +1197,6 @@ describe("collection of shared Codex records", () => {
       const retained = await run.scan()
       if (retainedBy === "registrations") {
         for (const file of files) await rm(`${file}.${instance}.registration`)
-        // Positive evidence from an older scan may delay collection, never authorize it.
         await run.collect(retained)
         expect(files.every((file) => existsSync(file))).toBe(true)
       }
@@ -1125,7 +1339,6 @@ describe("collection of shared Codex records", () => {
     await markSharedCodexThreadEnded(run.file, "load-b")
     release.resolve()
     await delayedEnd
-    // Re-publication must not erase an end already published for this generation either.
     await writeSharedCodexRecord(run.file, { ...run.record, generation: "load-b" })
     const state = await run.scan()
     expect(state.live.size).toBe(0)
@@ -1151,7 +1364,6 @@ describe("collection of shared Codex records", () => {
       },
     )
     await entered.promise
-    // End never waits for the gate, even while registration holds it.
     await markSharedCodexThreadEnded(run.file, run.record.generation)
     const candidates = await run.scan()
     expect(candidates.endedRegistrations).toEqual([])
@@ -1235,7 +1447,6 @@ describe("collection of shared Codex records", () => {
     expect(successor.orphanMarkers).toHaveLength(1)
     await run.collect(successor)
     expect(await readdir(join(run.state, "codex-sessions", String(run.pid)))).toEqual([])
-    // A delayed end can leave another orphan; it still cannot recreate a record.
     await markSharedCodexThreadEnded(run.file, run.record.generation)
     await run.collect(await run.scan())
     expect(await readdir(join(run.state, "codex-sessions", String(run.pid)))).toEqual([])

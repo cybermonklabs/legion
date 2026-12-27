@@ -2,7 +2,9 @@ package workflow
 
 import (
 	"context"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,10 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// An owner's plan of one task starts with no branch of its own: at its first step the one task
-// holds the issue's own branch, legion/<KEY>, which the issue_branch row makes, its step is told
-// the working copy of the issue, and no task_branch row is queued for it. Each of the three is its
-// own assertion, so a start that gave the task a branch of its own fails all three.
 func TestTheOneTaskOfAPlanTakesTheIssuesBranchAndQueuesNoRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -34,57 +32,39 @@ func TestTheOneTaskOfAPlanTakesTheIssuesBranchAndQueuesNoRow(t *testing.T) {
 	if implementer := lastStart(t, pool, root.Key, claim.RoleImplementer); !strings.HasPrefix(implementer, working) {
 		t.Errorf("the implementer's task at the first step = %q,\nwant it to open with the issue's working copy %q", implementer, working)
 	}
-	if rows := outboxOf(t, pool, string(record.OutboxKindIssueBranch)); len(rows) != 1 {
-		t.Errorf("the issue_branch rows = %+v, want one", rows)
+	if rows := outboxOf(t, pool, "issue_branch"); len(rows) != 0 {
+		t.Errorf("the issue_branch rows = %+v, want none", rows)
 	}
-	if rows := outboxOf(t, pool, string(record.OutboxKindTaskBranch)); len(rows) != 0 {
-		t.Errorf("the task_branch rows = %+v, want none: the issue_branch row makes the one task's branch", rows)
+	if rows := outboxOf(t, pool, "task_branch"); len(rows) != 0 {
+		t.Errorf("the task_branch rows = %+v, want none for an implementation task", rows)
 	}
 }
 
-// Each task that starts takes its branch, and each that does not hold the issue's own branch, or
-// that needs other tasks, queues one task_branch row that names it: the row makes its branch on
-// GitHub, at the work of its needs. register_plan takes no plan of several tasks (plan.Supported),
-// so each case writes the plan's rows through the record and gives each task its branch on its scope
-// itself, as the start of each ready task gives it (startReady); the third is a state no start
-// writes (see the case).
-func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
+func TestATaskWithoutImplementationKeepsItsBranchWithoutPreparationRows(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// needs is the needs of each task of the plan, by id.
-		needs map[string][]string
-		// starts is the tasks that start, in order.
-		starts []string
-		// branches is the branch each task holds after the starts.
+		name     string
+		needs    map[string][]string
+		starts   []string
 		branches map[string]string
-		// rows is the task each task_branch row names, in the order they were queued.
-		rows []string
 	}{
 		{
-			name:     "the second task takes the first give of its slug and queues its row",
-			needs:    map[string][]string{"a": nil, "b": nil},
+			name:     "the second task takes the first give of its slug",
+			needs:    map[string][]string{"a": nil, "b": nil, "z": {"a", "b"}},
 			starts:   []string{"a", "b"},
-			branches: map[string]string{"a": "legion/LEGION-208", "b": "legion/LEGION-208.b"},
-			rows:     []string{"b"},
+			branches: map[string]string{"a": "legion/LEGION-208", "b": "legion/LEGION-208.b", "z": ""},
 		},
 		{
-			name:     "a task that needs another queues its row",
+			name:     "a task that needs another takes its own branch",
 			needs:    map[string][]string{"a": nil, "b": {"a"}},
 			starts:   []string{"a", "b"},
 			branches: map[string]string{"a": "legion/LEGION-208", "b": "legion/LEGION-208.b"},
-			rows:     []string{"b"},
 		},
 		{
-			// A state no start writes: once plans with needs run, a task starts after the tasks it
-			// needs, so the issue's branch, which the generation's first task to start takes, is
-			// given already. The case holds startTaskCopy's rule alone: a task that needs others
-			// queues its row whatever branch it holds, so its branch joins the work of its needs.
-			name:     "the task that holds the issue's branch and needs another queues its row, for the join",
+			name:     "a task with needs keeps the issue's branch when assigned it",
 			needs:    map[string][]string{"a": {"b"}, "b": nil},
 			starts:   []string{"a"},
 			branches: map[string]string{"a": "legion/LEGION-208", "b": ""},
-			rows:     []string{"a"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -96,12 +76,12 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 			tasks := map[string]record.PlanTask{}
 			var rows []record.PlanTask
 			var steps []record.PlanStep
-			for _, id := range []string{"a", "b"} {
+			for _, id := range slices.Sorted(maps.Keys(tc.needs)) {
 				tasks[id] = record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: id, PlanVersion: 1,
 					BlockText: "Build part " + id + ".", Needs: tc.needs[id], State: record.TaskWaiting}
 				rows = append(rows, tasks[id])
 				steps = append(steps, record.PlanStep{Issue: root.Key, Generation: root.Generation, Task: id, Position: 1,
-					Role: "implementer", Type: "implementation"})
+					Role: "tester", Type: "testing"})
 			}
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 				if err := engine.store.PutPlan(ctx, tx, version, rows, steps); err != nil {
@@ -115,12 +95,16 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 					if err := engine.startTaskCopy(ctx, tx, &s); err != nil {
 						return err
 					}
+					if err := engine.moveTask(ctx, tx, &s, phase.Testing, stepPlace(1), record.TaskRunning); err != nil {
+						return err
+					}
+					if err := engine.start(ctx, tx, s, claim.RoleTester, record.WaitedStart{StepWaitFrom: phase.Admitted}, readPull(nil)); err != nil {
+						return err
+					}
 				}
 				return nil
 			})
 
-			// The plan is read in a fact's transaction with no boot pass before it: the boot walks
-			// each issue, and this release's walk refuses the fixture's plan of two tasks.
 			var stored *record.StoredPlan
 			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 				var err error
@@ -134,16 +118,8 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 			if !reflect.DeepEqual(branches, tc.branches) {
 				t.Fatalf("the branch of each task = %v, want %v", branches, tc.branches)
 			}
-			var named []string
-			for _, row := range outboxOf(t, pool, string(record.OutboxKindTaskBranch)) {
-				if row.issue != root.Key || row.payload["generation"] != float64(root.Generation) {
-					t.Fatalf("a task_branch row = %+v, want one of %s at generation %d", row, root.Key, root.Generation)
-				}
-				task, _ := row.payload["task"].(string)
-				named = append(named, task)
-			}
-			if !reflect.DeepEqual(named, tc.rows) {
-				t.Fatalf("the tasks the task_branch rows name = %v, want %v", named, tc.rows)
+			if rows := joinRowsOf(t, pool, root.Key); len(rows) != 0 {
+				t.Fatalf("the plan created daemon branch rows %v; want none", rows)
 			}
 		})
 	}

@@ -1,9 +1,8 @@
-// Package registry holds one directory per structural move, tools/moves/registry/<id>/, with the
-// move's map in manifest.json. Its test is each move pull request's own map test.
 package registry_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -13,22 +12,24 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 )
 
-// main is the branch every move is checked against: main as the remote has it.
 const main = "origin/main"
 
-// TestRegistryMoves uses the checked-out head in ordinary pull-request and local runs: each
-// registry directory the head adds over its merge base with origin/main must be its map applied
-// to that merge base, and the head may edit no map origin/main has merged. A merge group and a
-// manual main run instead check each registry-changing commit on HEAD's first-parent line after
-// origin/main against its own first parent. Either mode fails where it cannot read its history;
-// it never passes having checked nothing.
 func TestRegistryMoves(t *testing.T) {
+	if os.Getenv("TEST_SRCDIR") != "" {
+		checkDeclared(t)
+		return
+	}
+	if comparison, set := os.LookupEnv("CI_COMPARISON_KIND"); set {
+		if comparison != "none" {
+			t.Fatalf("CI_COMPARISON_KIND is %q: a run with no base passes none, and a run with a base passes no CI_COMPARISON_KIND", comparison)
+		}
+		t.Skipf("this run has no base (CI_COMPARISON_KIND=none): no registry map is checked against a base, and %s is not read in its place", main)
+	}
 	ctx := context.Background()
-	report, err := registryReport(ctx)
+	mode, named := os.LookupEnv("REGISTRY_MODE")
+	report, err := registryReport(ctx, ".", mode, named, os.Getenv("REGISTRY_BASE_SHA"), os.Getenv("REGISTRY_HEAD_SHA"))
 	if err != nil {
-		var formatted strings.Builder
-		refuse.Print(&formatted, err)
-		t.Fatal(strings.TrimSuffix(formatted.String(), "\n"))
+		failRegistry(t, err)
 	}
 	for _, problem := range report.Problems {
 		t.Error(problem)
@@ -36,19 +37,35 @@ func TestRegistryMoves(t *testing.T) {
 	t.Logf("checked registry maps [%s] at %s against %s", strings.Join(report.Moves, " "), report.Head, report.Base)
 }
 
-// registryReport selects the head mode for ordinary runs and the committed-range mode for a merge
-// group, which lands each pull request as one squashed commit after origin/main, and for a manual
-// dispatch on main, whose range can hold several registry commits. In both, the text-checks job
-// has pointed origin/main at the commit the run lands onto: main's commit under the group, or the
-// manual run's migration-base.
-func registryReport(ctx context.Context) (check.Report, error) {
-	event := os.Getenv("GITHUB_EVENT_NAME")
-	if event == "merge_group" || (event == "workflow_dispatch" && os.Getenv("GITHUB_REF") == "refs/heads/main") {
-		r, err := gitx.Open(ctx, ".")
+func registryReport(ctx context.Context, dir, mode string, named bool, base, head string) (check.Report, error) {
+	if !named {
+		return check.Head(ctx, dir, main)
+	}
+	if base == "" || head == "" {
+		return check.Report{}, fmt.Errorf("REGISTRY_MODE is %q and the range needs REGISTRY_HEAD_SHA (%q) and REGISTRY_BASE_SHA (%q): "+
+			"for a native run, set REGISTRY_BASE_SHA=$(git merge-base HEAD origin/main) beside the other two, or set none of the three", mode, head, base)
+	}
+	switch mode {
+	case "head":
+		report, err := check.Head(ctx, dir, base)
+		if err == nil && report.Head != head {
+			return check.Report{}, fmt.Errorf("the checkout's head is %s, and the run names REGISTRY_HEAD_SHA %s", report.Head, head)
+		}
+		return report, err
+	case "merged-range":
+		r, err := gitx.Open(ctx, dir)
 		if err != nil {
 			return check.Report{}, err
 		}
-		return check.MergedRange(ctx, r, "HEAD", main)
+		return check.MergedRange(ctx, r, head, base)
+	default:
+		return check.Report{}, fmt.Errorf("REGISTRY_MODE is %q: a run names head or merged-range", mode)
 	}
-	return check.Head(ctx, ".", main)
+}
+
+func failRegistry(t *testing.T, err error) {
+	t.Helper()
+	var formatted strings.Builder
+	refuse.Print(&formatted, err)
+	t.Fatal(strings.TrimSuffix(formatted.String(), "\n"))
 }

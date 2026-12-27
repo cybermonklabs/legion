@@ -17,6 +17,10 @@
 -- kept for ever and hold the issue's pod (workflow.IdleHoldBundleUnrestored). The rows are deleted
 -- rather than given a release that never existed; the table holds one row per issue only between a
 -- release and the restore of the pod that replaces it, and the issue's next release saves again.
+--
+-- It carries no way back: the idle release it came with changes no table the earlier release
+-- reads, beyond the check 20261101201850_claim_suspended_by_released widens, so the database needs
+-- no restore to roll that release back.
 delete from workspace_bundles;
 alter table workspace_bundles
   add column release_id bigint not null check (release_id > 0);

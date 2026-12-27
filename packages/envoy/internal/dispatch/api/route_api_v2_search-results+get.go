@@ -7,6 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/search-results", Auth: authAny, Versions: onlyV2,
+		Sight:       sightFiltered,
 		Read:        declaredRead("GET /api/v1/search/results"),
 		Description: searchResultsV2Description,
 		Handler:     s.searchResultsV2,
@@ -21,6 +22,6 @@ var _ = declareRow(func(s *server) routeRow {
 		},
 		List: listBounds{Default: searchDefaultLimit, Max: searchMaxLimit},
 		Refusals: listRefusals(queryProjectMalformedRefusal, numberProjectMalformedRefusal, issueStatusInvalidRefusal,
-			searchAuthorInvalidRefusal, valuePastBoundRefusal, searchTimedOutRefusal, searchBusyRefusal),
+			searchAuthorInvalidRefusal, valuePastBoundRefusal, searchTimedOutRefusal, searchBusyRefusal, searchItemsNotFilledRefusal),
 	}
 })
