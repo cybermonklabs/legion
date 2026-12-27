@@ -261,6 +261,8 @@ func seedNeighbourDatabase(ctx context.Context, opt neighbourSeedOptions, admin 
 	for _, t := range out.Tables {
 		if t.Unfilled != "" {
 			out.Gaps = append(out.Gaps, fmt.Sprintf("%s left empty: %s", t.Table, t.Unfilled))
+		} else if float64(t.Rows) < neighbourTableFloor*float64(t.LiveRows) {
+			out.Gaps = append(out.Gaps, fmt.Sprintf("%s holds %d rows against production's %d: its keys take no more, or its rows are wider", t.Table, t.Rows, t.LiveRows))
 		}
 		if t.Short && !slices.Contains(opt.schema.AcceptedShort, t.Table) {
 			short = append(short, fmt.Sprintf("%s holds %d of its %d bytes (%s)", t.Table, t.Bytes, *t.TargetBytes, cmp.Or(t.Unfilled, "its fill stopped there")))

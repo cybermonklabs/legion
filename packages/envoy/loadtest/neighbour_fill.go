@@ -49,6 +49,8 @@ type fillTable struct {
 	keys        [][]string
 	live        int64
 	rewritten   bool
+	// skip passes over each made row whose key another row has.
+	skip bool
 }
 
 type fillColumn struct {
@@ -629,11 +631,17 @@ func checkExpr(def string) string {
 	return "(" + strings.TrimSuffix(strings.TrimPrefix(def, "CHECK "), " NOT VALID") + ") is not false"
 }
 
+// insertSQL inserts, of the candidates $1 to $2, at most $3 rows.
 func (f *neighbourFill) insertSQL(t *fillTable) (string, string, string) {
-	return f.rowsSQL(t, func(i int, fk fillFK, alias string, pcols []string) string {
+	sql, from, why := f.rowsSQL(t, func(i int, fk fillFK, alias string, pcols []string) string {
 		return fmt.Sprintf("join (select row_number() over () as j, %s from %s) as %s on %s.j = ((g * %d) %% %d) + 1",
 			strings.Join(pcols, ", "), fk.parent.ident, alias, alias, t.cols[i%len(t.cols)].prime, fk.parent.rows)
 	})
+	sql += " limit $3::int8"
+	if t.skip {
+		sql += " on conflict do nothing"
+	}
+	return sql, from, why
 }
 
 func (f *neighbourFill) rowsSQL(t *fillTable, join func(i int, fk fillFK, alias string, pcols []string) string) (string, string, string) {
@@ -749,6 +757,9 @@ const neighbourFillTries = 8
 // dead space, as production's updates leave it: a scan passes that space, and a statement that
 // returns every row returns no more of them than production's does.
 func (f *neighbourFill) fillTable(ctx context.Context, t *fillTable) error {
+	if err := f.conn.QueryRow(ctx, "select count(*) from "+t.ident).Scan(&t.rows); err != nil {
+		return fmt.Errorf("count the rows %s's migrations left: %w", t.ident, err)
+	}
 	if t.target <= 0 && t.least == 0 {
 		return nil
 	}
@@ -759,6 +770,7 @@ func (f *neighbourFill) fillTable(ctx context.Context, t *fillTable) error {
 	if t.live > 0 && (most == 0 || t.live < most) {
 		most = t.live
 	}
+	more := func() bool { return t.unfilled == "" && (most == 0 || t.rows < most) }
 	kept, empty := 1.0, 0
 	insert := func(n, at int64) (int64, int64, error) {
 		candidates := min(f.batchRows, max(1, int64(math.Ceil(float64(n)/kept))))
@@ -771,10 +783,12 @@ func (f *neighbourFill) fillTable(ctx context.Context, t *fillTable) error {
 			if _, err := f.conn.Exec(ctx, "savepoint fill"); err != nil {
 				return 0, 0, err
 			}
-			tag, err := f.conn.Exec(ctx, sql, at+1, at+candidates)
+			tag, err := f.conn.Exec(ctx, sql, at+1, at+candidates, max(1, n))
 			if err == nil {
 				if tag.RowsAffected() == 0 {
-					if empty++; empty >= neighbourFillTries {
+					if empty++; empty >= neighbourFillTries && t.skip && t.rows > 0 {
+						most, keyed = t.rows, t.rows
+					} else if empty >= neighbourFillTries {
 						unmet, err := f.unmetChecks(ctx, t, from)
 						if err != nil {
 							return 0, 0, err
@@ -800,6 +814,9 @@ func (f *neighbourFill) fillTable(ctx context.Context, t *fillTable) error {
 		return 0, 0, nil
 	}
 	live := func(n int64) error {
+		if !more() {
+			return nil
+		}
 		if most > 0 {
 			n = min(n, most-t.rows)
 		}
@@ -839,7 +856,7 @@ func (f *neighbourFill) fillTable(ctx context.Context, t *fillTable) error {
 		want = min(want, most)
 	}
 	if t.target < 0 {
-		for t.rows < want && t.unfilled == "" {
+		for t.rows < want && more() {
 			if err := live(want - t.rows); err != nil {
 				return fmt.Errorf("fill %s: %w", t.ident, err)
 			}
@@ -852,7 +869,7 @@ func (f *neighbourFill) fillTable(ctx context.Context, t *fillTable) error {
 	if most > 0 {
 		first = min(first, max(100, most/neighbourSpreads))
 	}
-	for t.rows == 0 && t.unfilled == "" {
+	for held := t.rows; t.rows == held && more(); {
 		if err := live(first); err != nil {
 			return fmt.Errorf("fill %s: %w", t.ident, err)
 		}
@@ -894,20 +911,25 @@ func (f *neighbourFill) fillTable(ctx context.Context, t *fillTable) error {
 	if t.rewritten && keyed == 0 {
 		dead, deadRow := int64(neighbourDeadRowsFrom), perRow
 		share := max(1, (rows-t.rows+neighbourSpreads-1)/neighbourSpreads)
+		taken := false
 		for part := int64(1); part <= neighbourSpreads && !full(); part++ {
 			if t.rows < rows {
 				if err := step(func() error { return live(min(share, rows-t.rows)) }); err != nil {
 					return err
 				}
+				if most > 0 {
+					rows = min(rows, most)
+				}
 			}
 			until := t.target - spare*(neighbourSpreads-part)/neighbourSpreads - (rows-t.rows)*perRow
-			for have < until && !full() {
+			for have < until && !full() && !taken {
 				before, sent := have, int64(1)
 				if err := step(func() error {
-					_, candidates, err := insert((until-have)/deadRow+1, dead)
+					made, candidates, err := insert((until-have)/deadRow+1, dead)
 					if err != nil || t.unfilled != "" {
 						return err
 					}
+					taken = made == 0
 					dead, sent = dead+candidates, max(1, candidates)
 					_, err = f.conn.Exec(ctx, "rollback to savepoint fill")
 					return err
@@ -918,7 +940,7 @@ func (f *neighbourFill) fillTable(ctx context.Context, t *fillTable) error {
 			}
 		}
 	}
-	for !full() && (most == 0 || t.rows < most) {
+	for !full() && more() {
 		if err := step(func() error { return live((t.target-have)/perRow + 1) }); err != nil {
 			return err
 		}
@@ -1010,6 +1032,9 @@ func (t *fillTable) repair(err error) bool {
 			if c := t.col(strings.Trim(name, `"`)); c != nil && !c.unique {
 				c.unique, changed = true, true
 			}
+		}
+		if !changed && !t.skip {
+			t.skip, changed = true, true
 		}
 		return changed
 	case "23503":

@@ -239,6 +239,11 @@ create table phases (issue text not null references issues (key), role text not 
 create table pull_requests (issue text primary key references issues (key), number integer not null check (number > 0), failing jsonb);
 create table ranks (project text primary key, body text not null);
 create table stats (id bigint primary key, n integer not null);
+create table status (only_row boolean primary key check (only_row), state text);
+insert into status values (true, 'ready');
+create table decisions (id bigint primary key, issue text not null references issues (key), event text not null check (event in ('approved', 'denied', 'expired', 'revoked')));
+create unique index decisions_once on decisions (issue) where event <> 'revoked';
+create table owners (issue text not null unique references issues (key), owner text not null);
 create table bars (id integer primary key check (id = any (array[1, 2])), p text not null check (p = md5(id::text)));`
 	admin := shapeTestAdmin(t)
 	ctx := context.Background()
@@ -262,7 +267,8 @@ create table bars (id integer primary key check (id = any (array[1, 2])), p text
 		return neighbourRelation{Name: name, Kind: "table", Bytes: bytes, Rows: rows}
 	}
 	db, err := seed(nil, table("issues", 256<<10, 300), table("claims", 8<<20, 500), table("phases", 2<<20, 590), table("pull_requests", 3<<20, 250),
-		table("stats", 1<<20, 0), table("ranks", 1<<20, 1), neighbourRelation{Name: "claims_pkey", Kind: "index", Bytes: 40 << 10})
+		table("stats", 1<<20, 0), table("ranks", 1<<20, 1), table("status", 48<<10, 1), table("decisions", 1<<20, 900), table("owners", 1<<20, 900),
+		neighbourRelation{Name: "claims_pkey", Kind: "index", Bytes: 40 << 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +281,7 @@ create table bars (id integer primary key check (id = any (array[1, 2])), p text
 		t.Fatal(err)
 	}
 	defer conn.Close(ctx)
-	for name, rows := range map[string]int64{"issues": 300, "claims": 500, "phases": 590, "pull_requests": 250, "ranks": 1} {
+	for name, rows := range map[string]int64{"issues": 300, "claims": 500, "phases": 590, "pull_requests": 250, "ranks": 1, "status": 1, "decisions": 900} {
 		r := seededTable(t, db, name)
 		var held, bytes int64
 		if err := conn.QueryRow(ctx, "select (select count(*) from "+name+"), pg_table_size($1::regclass)", name).Scan(&held, &bytes); err != nil {
@@ -284,6 +290,9 @@ create table bars (id integer primary key check (id = any (array[1, 2])), p text
 		if held > rows || held < rows*95/100 || r.Rows != held || r.Short || r.Unfilled != "" || bytes < *r.TargetBytes || bytes > *r.TargetBytes*5/4 {
 			t.Errorf("%s holds %d rows in %d bytes, recorded as %+v; want production's %d rows, none more and at most 5%% fewer, in its %d bytes", name, held, bytes, r, rows, *r.TargetBytes)
 		}
+	}
+	if o := seededTable(t, db, "owners"); o.Short || o.Rows != seededTable(t, db, "issues").Rows || len(db.Gaps) != 1 || !strings.Contains(db.Gaps[0], "public.owners holds") {
+		t.Errorf("owners, which takes one row an issue, is %+v with the gaps %q, want it at its size and the one table named for its fewer rows", o, db.Gaps)
 	}
 	if steps := strings.Count(logged.String(), `"ranks"`); steps == 0 || steps > 4*neighbourSpreads {
 		t.Errorf("the one row of ranks and its dead space took %d steps, want at most %d", steps, 4*neighbourSpreads)

@@ -65,6 +65,7 @@ A database the snapshot names as not readable takes a set of no migration, which
 The exception is a repository-backed database sized from a dry run's seed sizes (`size_source: seed`): it takes its repository's migrations and `neighbour-seed` fills it to those sizes, without clearing its hold.
 `neighbour-seed` gives each table production's live rows, the newer snapshot's inserts less its deletes, and its measured size: where those rows alone do not reach it, the rest is dead space spread among them, as production's updates leave it, and a table whose key takes no more rows reaches it the same way.
 A table left under 95% of its size ends the seed naming it, unless `neighbour-schema -accept-short SCHEMA.TABLE` put it in the schema file.
+A table whose keys take fewer rows than production's keeps those it takes, and the seed's record names it among the database's `gaps` with both counts.
 Stored and live metric intervals go to the minute containing their midpoint, with slot 0 at the replayed hour's start.
 Cumulative counters contribute differences between adjacent sample ends; a reset contributes its new count over its new interval.
 A 60-second Query Insights increment ending 38 seconds past the minute is assigned to the minute holding 38 of those seconds, so its value includes 22 seconds of the preceding minute.
