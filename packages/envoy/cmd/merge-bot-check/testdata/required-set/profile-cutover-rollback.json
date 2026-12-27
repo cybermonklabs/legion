@@ -1,0 +1,203 @@
+{
+  "repo": "cybermonklabs/legion",
+  "profile": "cutover-rollback",
+  "dispatch_app_id": 5341305,
+  "ruleset": {
+    "id": 12331919,
+    "name": "main",
+    "target": "branch",
+    "source_type": "Repository",
+    "source": "cybermonklabs/legion",
+    "enforcement": "active",
+    "conditions": {
+      "ref_name": {
+        "exclude": [],
+        "include": ["~DEFAULT_BRANCH"]
+      }
+    },
+    "rules": [
+      {
+        "type": "deletion"
+      },
+      {
+        "type": "non_fast_forward"
+      },
+      {
+        "type": "required_linear_history"
+      },
+      {
+        "type": "pull_request",
+        "parameters": {
+          "required_approving_review_count": 1,
+          "dismiss_stale_reviews_on_push": false,
+          "required_reviewers": [],
+          "require_code_owner_review": true,
+          "dismissal_restriction": {
+            "enabled": false,
+            "allowed_actors": []
+          },
+          "require_last_push_approval": false,
+          "required_review_thread_resolution": false,
+          "require_extra_approval_for_unattributed_changes": true,
+          "allowed_merge_methods": ["squash"]
+        }
+      },
+      {
+        "type": "required_status_checks",
+        "parameters": {
+          "strict_required_status_checks_policy": false,
+          "do_not_enforce_on_create": false,
+          "required_status_checks": [
+            {
+              "context": "ci",
+              "integration_id": 15368
+            }
+          ]
+        }
+      }
+    ],
+    "node_id": "RRS_lACqUmVwb3NpdG9yec5EXLt2zgC8K48",
+    "created_at": "2026-02-01T01:00:09.378Z",
+    "updated_at": "2026-12-25T18:00:00.000Z",
+    "current_user_can_bypass": "never",
+    "bypass_actors": [
+      {
+        "actor_id": 5,
+        "actor_type": "RepositoryRole",
+        "bypass_mode": "always"
+      }
+    ]
+  },
+  "before": {
+    "id": 12331919,
+    "name": "main",
+    "target": "branch",
+    "source_type": "Repository",
+    "source": "cybermonklabs/legion",
+    "enforcement": "active",
+    "conditions": {
+      "ref_name": {
+        "exclude": [],
+        "include": ["~DEFAULT_BRANCH"]
+      }
+    },
+    "rules": [
+      {
+        "type": "deletion"
+      },
+      {
+        "type": "non_fast_forward"
+      },
+      {
+        "type": "required_linear_history"
+      },
+      {
+        "type": "pull_request",
+        "parameters": {
+          "required_approving_review_count": 1,
+          "dismiss_stale_reviews_on_push": false,
+          "required_reviewers": [],
+          "require_code_owner_review": true,
+          "dismissal_restriction": {
+            "enabled": false,
+            "allowed_actors": []
+          },
+          "require_last_push_approval": false,
+          "required_review_thread_resolution": false,
+          "require_extra_approval_for_unattributed_changes": true,
+          "allowed_merge_methods": ["squash"]
+        }
+      },
+      {
+        "type": "required_status_checks",
+        "parameters": {
+          "strict_required_status_checks_policy": false,
+          "do_not_enforce_on_create": false,
+          "required_status_checks": [
+            {
+              "context": "merge-bot",
+              "integration_id": 5341240
+            }
+          ]
+        }
+      }
+    ],
+    "node_id": "RRS_lACqUmVwb3NpdG9yec5EXLt2zgC8K48",
+    "created_at": "2026-02-01T01:00:09.378Z",
+    "updated_at": "2026-12-25T16:00:00.000Z",
+    "current_user_can_bypass": "never",
+    "bypass_actors": [
+      {
+        "actor_id": 5,
+        "actor_type": "RepositoryRole",
+        "bypass_mode": "always"
+      }
+    ]
+  },
+  "main_rules": [
+    {
+      "type": "deletion",
+      "ruleset_source_type": "Repository",
+      "ruleset_source": "cybermonklabs/legion",
+      "ruleset_id": 12331919
+    },
+    {
+      "type": "non_fast_forward",
+      "ruleset_source_type": "Repository",
+      "ruleset_source": "cybermonklabs/legion",
+      "ruleset_id": 12331919
+    },
+    {
+      "type": "required_linear_history",
+      "ruleset_source_type": "Repository",
+      "ruleset_source": "cybermonklabs/legion",
+      "ruleset_id": 12331919
+    },
+    {
+      "type": "pull_request",
+      "ruleset_source_type": "Repository",
+      "ruleset_source": "cybermonklabs/legion",
+      "ruleset_id": 12331919,
+      "parameters": {
+        "required_approving_review_count": 1,
+        "dismiss_stale_reviews_on_push": false,
+        "required_reviewers": [],
+        "require_code_owner_review": true,
+        "dismissal_restriction": {
+          "enabled": false,
+          "allowed_actors": []
+        },
+        "require_last_push_approval": false,
+        "required_review_thread_resolution": false,
+        "require_extra_approval_for_unattributed_changes": true,
+        "allowed_merge_methods": ["squash"]
+      }
+    },
+    {
+      "type": "required_status_checks",
+      "ruleset_source_type": "Repository",
+      "ruleset_source": "cybermonklabs/legion",
+      "ruleset_id": 12331919,
+      "parameters": {
+        "strict_required_status_checks_policy": false,
+        "do_not_enforce_on_create": false,
+        "required_status_checks": [
+          {
+            "context": "ci",
+            "integration_id": 15368
+          }
+        ]
+      }
+    }
+  ],
+  "main_protection": {
+    "http_status": 404,
+    "message": "Branch not protected"
+  },
+  "ci_workflow": {
+    "path": ".github/workflows/ci.yaml",
+    "ref": "main",
+    "sha": "6cf76a90494465bc909eefd83adb9aa64044bcdc",
+    "text": "on:\n  pull_request:\n    types: [opened, reopened, synchronize, ready_for_review]\n  push:\n    branches: ['automation/merge-bot/**']\njobs:\n  ci:\n    runs-on: ubuntu-24.04\n    steps:\n      # A step that names merge_group is not a trigger.\n      - run: echo merge_group"
+  }
+}
