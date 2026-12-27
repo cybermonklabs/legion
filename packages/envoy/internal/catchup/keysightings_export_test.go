@@ -19,7 +19,7 @@ const (
 // SetKeySightingReads tells f, with the session, of what each confirming read of cfg's missing-key
 // sightings did, and of each drop, once the replica's sightings and series show it. SetHooks sets
 // every point anew, so call it after SetHooks.
-func SetKeySightingReads(cfg *Config, f func(sid string, outcome KeySightingOutcome)) {
+func SetKeySightingReads(cfg *Config, f func(sid string, outcome KeySightingOutcome, at time.Time)) {
 	cfg.hooks.keySightingRead = f
 }
 

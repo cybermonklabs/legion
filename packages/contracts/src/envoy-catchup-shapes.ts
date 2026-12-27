@@ -572,7 +572,7 @@ export const CATCHUP_SHAPES = {
   },
   CatchupTailResult: {
     kind: "body",
-    doc: "What a tail check answers for a registered context: the identity it captured with the stream's tail and the time before that, the newest item of the mailboxes the context reads, whether a predecessor holds a copy that can reach the context or a retention gap item the context is owed, the restored_through of the restore that made the identity, and the registration it answers for.",
+    doc: "What a tail check answers for a registered context: the identity it captured with the stream's tail and the time before that, the newest item of the mailboxes the context reads, whether an inherited read must inspect a non-live predecessor's unhandled mail, the restored_through of the restore that made the identity, and the registration it answers for.",
     fields: [
       ...tailFields(
         "The newest item of the mailboxes that the context's next read would read, never above the tail that the service captured, and 0 where they hold none: all the session's mailboxes until the context's position says activated, and its own from then on."
@@ -581,7 +581,7 @@ export const CATCHUP_SHAPES = {
         name: PREDECESSOR_MAIL_FIELD,
         go: "PredecessorMail",
         type: { of: "object", shape: "CatchupPredecessorMail" },
-        doc: "Whether a predecessor in the session's chain holds a copy that can reach the context, or, above the context's progress through it, a copy not for the context before which a retention gap was told, whose gap item the inherited read sends; after either the library sends an inherited read.",
+        doc: "Whether an inherited read must inspect a non-live predecessor's mail above the context's progress: an eligible copy, a copy awaiting a visibility decision, an item the frame builder refuses, a stored gap marker above its mailbox owner's floor, or a copy not for the context before which a retention gap was told. The library then sends an inherited read.",
       },
       {
         name: RESTORED_THROUGH_FIELD,
@@ -736,13 +736,13 @@ export const CATCHUP_SHAPES = {
   CatchupProgressReport: {
     kind: "native",
     native: "progress_report",
-    doc: "A progress report (ProgressReport of the native catch-up codec): for each predecessor, its session id and the last sequence of its copies the library handled since its last report.",
+    doc: "A progress report (ProgressReport of the native catch-up codec): for each predecessor, its session id and the last sequence of its copies or gap frames the library handled since its last report.",
     fields: [],
   },
   CatchupPredecessorMail: {
     kind: "native",
     native: "predecessor_mail",
-    doc: "The tail check's predecessor answer (PredecessorMail of the native catch-up codec): true where a predecessor holds a copy that can reach the context, or a copy not for the context, above its progress, before which a retention gap was told, whose gap item the inherited read sends.",
+    doc: "The tail check's predecessor answer (PredecessorMail of the native catch-up codec): whether an inherited read must inspect a non-live predecessor's mail above the context's progress. It includes eligible or undecided copies, items the frame builder refuses, stored gap markers above their mailbox owner's floor, and copies not for the context before which a retention gap was told.",
     fields: [],
   },
   CatchupInheritedRequest: {
@@ -2339,13 +2339,13 @@ export const CATCHUP_SHAPES = {
         name: "progress",
         go: "Progress",
         type: seq(),
-        doc: "The sequence of the last copy of P's that N handled, never above sent_through.",
+        doc: "The sequence of the last copy or gap frame of P's that N handled, never above sent_through.",
       },
       {
         name: "sent_through",
         go: "SentThrough",
         type: seq(),
-        doc: "The sequence of the last frame of P's mailboxes that the service sent N, a copy or a gap item in a copy's place, raised once the read that sends it has sent its frames, so no progress report it stores or refusal it accepts names a copy above it.",
+        doc: "The sequence of the last frame of P's mailboxes that the service sent N: a copy, a stored gap marker or a gap item in a copy's place. Raised once the read has sent its frames, so no progress report it stores or refusal it accepts names a sequence above it.",
       },
       {
         name: "unsent",

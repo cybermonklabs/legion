@@ -19,11 +19,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsurl"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // The settings of envoy-catchup's table (Settings), which ReadSettings alone reads.
 const (
-	// NATSURLsSetting is the store account's NATS servers, which both connections dial.
+	// NATSURLsSetting is the store account's NATS servers, which every connection dials.
 	NATSURLsSetting = "ENVOY_CATCHUP_NATS_URLS"
 	// IdentitySetting is the catch-up identity the deployed grant of catchup-answer names: the
 	// answering connection takes every answer to its own requests under that identity's reply
@@ -102,14 +103,14 @@ func Settings() []serviceboot.Setting {
 		return fmt.Sprintf("Go duration such as 30s, at least %s", minimum)
 	}
 	return []serviceboot.Setting{
-		{Name: NATSURLsSetting, Type: "URL list", Default: "none", RuleText: "nonempty comma-separated NATS server URLs", Required: "always", Description: "the NATS servers of the store account, which both connections dial"},
+		{Name: NATSURLsSetting, Type: "URL list", Default: "none", RuleText: "nonempty comma-separated NATS server URLs", Required: "always", Description: "the NATS servers of the store account, which every connection dials"},
 		{Name: IdentitySetting, Type: "string", Default: "none", RuleText: identityRule, Required: "always", Description: "the catch-up identity the deployed grant of catchup-answer names, whose reply prefix _INBOX_envoy.catchup.<identity> the answering connection takes its answers under; the deployment that first runs catch-up gives it"},
 		{Name: NATSTokenFileSetting, Type: "file", Default: "none", RuleText: "readable file holding the projected ServiceAccount token", Required: "always", Description: "the token every connection presents, as the storage or the answering identity's CONNECT user"},
 		{Name: HealthPortSetting, Type: "port", Default: strconv.Itoa(defaultHealthPort), RuleText: "decimal port 1 to 65535", Description: "the port of /healthz, /readyz and /metrics"},
 		{Name: ContextCapSetting, Type: "integer", Default: "none", RuleText: fmt.Sprintf("whole number from %d to %d", minContextCap, listenerwire.CatchupSlotsMax), Required: "always", Description: "the most contexts one session holds at once"},
 		{Name: ReadBoundSetting, Type: "duration", Default: defaultReadBound.String(), RuleText: readBoundRuleText, Description: "D, the longest the reads of one request run before it answers and the library asks again"},
 		{Name: MaxQueueAgeSetting, Type: "duration", Default: defaultMaxQueueAge.String(), RuleText: duration(minMaxQueueAge), Description: "Q, the oldest a queued request may be when a replica takes it and still runs it"},
-		{Name: ResponseThresholdSetting, Type: "duration", Default: defaultResponseThreshold.String(), RuleText: fmt.Sprintf("%s, and above %s + 2 × %s + %s + %s", duration(minResponseThreshold), MaxQueueAgeSetting, contracts.ClockSkewBound, ReadBoundSetting, answerMinute), Description: "R, the response threshold of the session export the store account renders"},
+		{Name: ResponseThresholdSetting, Type: "duration", Default: defaultResponseThreshold.String(), RuleText: fmt.Sprintf("%s, at most %s (%s MaxAge), and above %s + 2 × %s + %s + %s", duration(minResponseThreshold), topology.CatchupRequestsMaxAge, topology.CatchupRequestsStream, MaxQueueAgeSetting, contracts.ClockSkewBound, ReadBoundSetting, answerMinute), Description: "R, the response threshold of the session export the store account renders"},
 		{Name: PageBytesSetting, Type: "bytes", Default: "the stored-read page budget of one source at ENVOY_NOTIFICATIONS's source limit, read at start", RuleText: "positive whole number of bytes, at least that budget", Description: "the byte bound of one stored-read page"},
 		{Name: DrainLimitSetting, Type: "duration", Default: defaultDrainLimit.String(), RuleText: fmt.Sprintf("Go duration such as 45s, at least %s + %s", RequestTimeSetting, drainPastRequestTime), Description: "how long a stop may take to answer the requests in flight"},
 		{Name: bus.SenderMessagesPerMinuteEnvVar, Type: "integer", Default: "unset, no limit", RuleText: fmt.Sprintf("whole number from 0 to %d; 0 or blank is no limit", bus.MaxSenderMessagesPerMinute), Description: "the messages each sending session sends a minute"},
@@ -322,6 +323,9 @@ func (v Values) checkUnder(readWait, drainPast time.Duration) error {
 		if d.value < d.minimum {
 			return fmt.Errorf("invalid %s %s: want at least %s", d.name, d.value, d.minimum)
 		}
+	}
+	if v.ResponseThreshold > topology.CatchupRequestsMaxAge {
+		return fmt.Errorf("invalid %s %s: want at most %s, the MaxAge of %s", ResponseThresholdSetting, v.ResponseThreshold, topology.CatchupRequestsMaxAge, topology.CatchupRequestsStream)
 	}
 	// A stored read that waits its whole wait_ms and then sends its read fence, which may wait up to
 	// landing_wait, stays inside request_time only where both together fit (readBounds).

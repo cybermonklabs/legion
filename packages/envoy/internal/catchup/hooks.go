@@ -40,10 +40,7 @@ type hooks struct {
 	readAdmitted func(kind listenerwire.CatchupStoredReadKind, slots []int, at time.Duration, order uint64)
 	// readWaits is called when a stored read or a daemon read that found nothing to answer begins
 	// its wait, with the subject it reads. A message stored here is read only as the wait ends.
-	readWaits func(ctx context.Context, subject string)
-	// pagePassed is told of each pass a read makes of one page (readOnce), with the subject, the
-	// first sequence the page reads, the pass's number from 1, and whether a pass after the first
-	// fell short of the first pass's last item, so a test counts the leader passes of each page.
+	readWaits  func(ctx context.Context, subject string)
 	pagePassed func(ctx context.Context, subject string, firstSeq uint64, pass int, short bool)
 	// recordWriting is called before each conditional write of a context record or a dead-letter
 	// record, after the reads the write is conditional on, with the record's subject: a write
@@ -174,7 +171,8 @@ type hooks struct {
 	pinnedRenewBefore time.Duration
 	// sendingLife takes the place of L, the most a sending connection's user lives, so a test
 	// runs a lease of seconds; zero keeps L.
-	sendingLife time.Duration
+	sendingLife      time.Duration
+	serverExpiryOnly bool
 	// confirmMargin takes the place of M, the margin past L a confirmation's writer waits; zero
 	// keeps M.
 	confirmMargin time.Duration
@@ -222,6 +220,8 @@ type hooks struct {
 	// socketDialed is told, with the test host's clock, when the replica dials each sending
 	// connection, named connection.
 	socketDialed func(connection string, at time.Time)
+
+	sendingInstalled func(ctx context.Context, connection string)
 	// socketClosed is told, with the test host's clock, when the replica itself closes the socket
 	// of each sending connection, named connection.
 	socketClosed func(connection string, at time.Time)
@@ -282,7 +282,7 @@ type hooks struct {
 
 	keyWindow       time.Duration
 	keyDrop         time.Duration
-	keySightingRead func(sid string, outcome keyOutcome)
+	keySightingRead func(sid string, outcome keyOutcome, at time.Time)
 
 	transferKeyReadFails func(ctx context.Context, sid string) error
 
@@ -512,9 +512,9 @@ func (h hooks) conditional(ctx context.Context, kind writeKind, subject string, 
 	return nil
 }
 
-func (h hooks) keySightingSettled(sid string, outcome keyOutcome) {
+func (h hooks) keySightingSettled(sid string, outcome keyOutcome, at time.Time) {
 	if h.keySightingRead != nil {
-		h.keySightingRead(sid, outcome)
+		h.keySightingRead(sid, outcome, at)
 	}
 }
 

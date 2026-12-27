@@ -372,7 +372,7 @@ ${constBlock(
   ]
 )}
 ${constBlock(
-  "// The version every catch-up request and answer of catchup.go carries in its v, the field of a\n// heartbeat tail check's request and of an inherited-read request that holds the progress report,\n// the field of a tail check's answer that says whether a predecessor holds a copy that can reach\n// its successor, and the field of a tail answer that names a restore's restored_through.",
+  "// The version every catch-up request and answer of catchup.go carries in its v, the field of a\n// heartbeat tail check's request and of an inherited-read request that holds the progress report,\n// the field of a tail check's answer that asks the library to inspect a predecessor's unhandled\n// mail, and the field of a tail answer that names a restore's restored_through.",
   [
     ["CatchupFormVersion", CATCHUP_FORM_VERSION],
     ["ProgressReportField", PROGRESS_REPORT_FIELD],

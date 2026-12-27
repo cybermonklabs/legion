@@ -49,6 +49,8 @@ type Service struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 	replyGate func() error
+	mu        sync.Mutex
+	stopped   bool
 }
 
 // ServiceRequest is one request an endpoint or a queue server received, with its answer. Respond
@@ -148,13 +150,19 @@ func refusableDiscovery(name, subject string) bool {
 // endpoint's subscription, one request at a time; a handler that answers later hands its
 // ServiceRequest to a goroutine of its own. Before it returns nil, it flushes the subscription on
 // the service's original connection, bounded by the client's request wait (flushBound) and Stop.
-// A name or subject micro refuses, a subscription nats.go refuses, or a failed flush is its error;
-// a refusal while the connection reconnects is ErrReconnecting. It never retries a failed add or
-// flush.
+// A call once Stop has begun subscribes nothing and returns an error. A name or subject micro
+// refuses, a subscription nats.go refuses, or a failed flush is its error; a refusal while the
+// connection reconnects is ErrReconnecting. It never retries a failed add or flush.
 func (s *Service) AddEndpoint(name, subject string, handle func(context.Context, *ServiceRequest)) error {
+	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+		return fmt.Errorf("bus: add the endpoint %s on %s: the service has stopped", name, subject)
+	}
 	err := s.service.AddEndpoint(name, micro.HandlerFunc(func(request micro.Request) {
 		handle(s.ctx, &ServiceRequest{request: request, replyGate: s.replyGate})
 	}), micro.WithEndpointSubject(subject))
+	s.mu.Unlock()
 	if err != nil {
 		return fmt.Errorf("bus: add the endpoint %s on %s: %w", name, subject, Reconnecting(err))
 	}
@@ -174,11 +182,15 @@ func (s *Service) Connected() bool {
 	return s.client.ConnectedConn() == s.conn
 }
 
-// Stop ends the context of every handler of the service and stops the service: it drains each of
-// its subscriptions, so the server sends it no request once it has read the drain, and a request
-// that the server had sent before is still handed to its handler, under the ended context.
+// Stop ends the context of every handler of the service and stops the service: it refuses later
+// AddEndpoint calls and drains each of its subscriptions, so the server sends it no request once
+// it has read the drain, and a request that the server had sent before is still handed to its
+// handler, under the ended context.
 func (s *Service) Stop() error {
 	s.cancel()
+	s.mu.Lock()
+	s.stopped = true
+	s.mu.Unlock()
 	if err := s.service.Stop(); err != nil {
 		return fmt.Errorf("bus: stop the NATS service: %w", err)
 	}

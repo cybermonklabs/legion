@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A tail check reports undecided predecessor mail so the client starts an
+  inherited read and the visibility-wait alert can observe the blocked copy.
+  Tail checks no longer count GitHub copies as withheld without a content read.
+  Gap frames carry no stored body or body-byte charge, and duplicate predecessor
+  headers count as persisting mailbox refusals only when a content read meets
+  them above its floor; a tail check reports the unread record without counting.
+time: 2026-12-27T05:58:00Z
+custom:
+    Issue: INFRA-8632

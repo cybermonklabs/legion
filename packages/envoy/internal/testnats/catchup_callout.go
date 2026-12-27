@@ -30,8 +30,8 @@ const catchupCalloutQueue = "catchup-callout"
 // projected Kubernetes token names it.
 const catchupServiceAccount = "system:serviceaccount:envoy:catchup"
 
-// CatchupAnswerMode is how a catch-up cluster's callout answers a dial as
-// natscred.CatchupAnswerUser (CatchupCallout.SetAnswerMode).
+// CatchupAnswerMode selects a catch-up cluster's issued-user policy (CatchupCallout.SetAnswerMode).
+// SetSendingMode can override the policy for sending-user admissions.
 type CatchupAnswerMode int32
 
 const (
@@ -46,18 +46,20 @@ const (
 	AnswerSilent
 	// AnswerRefused refuses every dial as the answering user.
 	AnswerRefused
+	// AnswerStoreOnlyCapped, selected with SetAnswerMode, gives answer users token expiry and
+	// storage users the short sending lifetime, or AnswerLife if unset, with unchanged grants.
+	AnswerStoreOnlyCapped
 )
 
 // CatchupCalloutRequest is one authorization request a catch-up cluster's callout read.
 type CatchupCalloutRequest struct {
-	Connection string
-	Expires    time.Time
-	// User and Token are the request's CONNECT user and password, and Name its connection's name.
+	Connection        string
+	Expires           time.Time
 	User, Name, Token string
-	// IssuedAt is the request's iat, the member's clock when it sent the request.
-	IssuedAt time.Time
-	// Admitted reports whether the callout admitted the user.
-	Admitted bool
+	IssuedAt          time.Time
+	Admitted          bool
+	AuthorizationJWT  string
+	IssuedUserJWT     string
 }
 
 // CatchupCallout is the auth callout of a catch-up cluster (CatchupClusterConfig.Callout), which
@@ -66,7 +68,8 @@ type CatchupCalloutRequest struct {
 // (CatchupCluster.TokenFile), placing the user in CatchupStoreAccount with its kind's grant
 // (CatchupKindGrant), a storage user's replaced by the one SetStoreGrant gave where a test gave one,
 // and refuses every other request: every other user of the cluster is static and never reaches it.
-// A storage user expires with the token, an answering user as its mode says.
+// A storage user expires with the token unless AnswerStoreOnlyCapped caps it, an answering user
+// as its mode says.
 type CatchupCallout struct {
 	// AnswerLife is the most an answering user lives from its request's iat (AnswerCapped,
 	// AnswerLongExpiry): zero uses contracts.CatchupSendingLife.
@@ -82,7 +85,8 @@ type CatchupCallout struct {
 	watchers       []chan CatchupCalloutRequest
 }
 
-// SetAnswerMode sets how the callout answers each later dial as the answering user.
+// SetAnswerMode selects the policy for later CONNECTs, including storage expiry under
+// AnswerStoreOnlyCapped; it changes no user that was already admitted.
 func (c *CatchupCallout) SetAnswerMode(mode CatchupAnswerMode) { c.mode.Store(int32(mode)) }
 
 // SetStoreGrant is the grant of each later storage user in place of CatchupKindGrant's: a test's
@@ -125,7 +129,8 @@ func (c *CatchupCallout) SetSendingMode(mode CatchupAnswerMode) {
 	c.sendingModeSet.Store(true)
 }
 
-// SetSendingLife shortens only sending users' claims, not the endpoint client's claim.
+// SetSendingLife sets the short sending lifetime, also used for storage users under
+// AnswerStoreOnlyCapped; it leaves endpoint clients' lifetime unchanged.
 func (c *CatchupCallout) SetSendingLife(life time.Duration) {
 	c.sendingLife.Store(int64(life))
 }
@@ -174,6 +179,8 @@ func (c *CatchupCallout) expiry(mode CatchupAnswerMode, iat, tokenExpiry time.Ti
 		return time.Time{}
 	case AnswerLongExpiry:
 		return iat.Add(life + time.Minute)
+	case AnswerStoreOnlyCapped:
+		return tokenExpiry
 	}
 	if capped := iat.Add(life); capped.Before(tokenExpiry) {
 		return capped
@@ -252,9 +259,12 @@ func (c *CatchupCallout) answer(msg *natsgo.Msg, cluster *CatchupCluster, issuer
 		return
 	}
 	request := CatchupCalloutRequest{
-		User: claims.ConnectOptions.Username, Name: claims.ConnectOptions.Name, Token: claims.ConnectOptions.Password,
-		IssuedAt:   time.Unix(claims.IssuedAt, 0),
-		Connection: strings.TrimPrefix(strings.SplitN(claims.ConnectOptions.Name, " ", 2)[0], "envoy-catchup-send-"),
+		User:             claims.ConnectOptions.Username,
+		Name:             claims.ConnectOptions.Name,
+		Token:            claims.ConnectOptions.Password,
+		IssuedAt:         time.Unix(claims.IssuedAt, 0),
+		Connection:       strings.TrimPrefix(strings.SplitN(claims.ConnectOptions.Name, " ", 2)[0], "envoy-catchup-send-"),
+		AuthorizationJWT: string(data),
 	}
 	mode := CatchupAnswerMode(c.mode.Load())
 	if c.sendingModeSet.Load() && strings.HasPrefix(request.Name, "envoy-catchup-send") {
@@ -284,6 +294,13 @@ func (c *CatchupCallout) answer(msg *natsgo.Msg, cluster *CatchupCluster, issuer
 		expires = c.answerExpiry(mode, request.IssuedAt, tokenExpiry)
 	default:
 		expires = tokenExpiry
+		if mode == AnswerStoreOnlyCapped {
+			life := time.Duration(c.sendingLife.Load())
+			if life == 0 {
+				life = c.AnswerLife
+			}
+			expires = c.expiry(AnswerCapped, request.IssuedAt, tokenExpiry, life)
+		}
 		c.mu.Lock()
 		if c.storeGrant != nil {
 			grant = *c.storeGrant
@@ -292,7 +309,6 @@ func (c *CatchupCallout) answer(msg *natsgo.Msg, cluster *CatchupCluster, issuer
 	}
 	request.Admitted = refusal == ""
 	request.Expires = expires
-	c.record(request)
 	response := jwt.NewAuthorizationResponseClaims(claims.UserNkey)
 	response.Audience = claims.Server.ID
 	if request.Admitted {
@@ -308,11 +324,14 @@ func (c *CatchupCallout) answer(msg *natsgo.Msg, cluster *CatchupCluster, issuer
 		user.Sub.Allow.Add(grant.Subscribe.Allow...)
 		user.Sub.Deny.Add(grant.Subscribe.Deny...)
 		if response.Jwt, err = user.Encode(issuer); err != nil {
+			c.record(request)
 			return
 		}
+		request.IssuedUserJWT = response.Jwt
 	} else {
 		response.Error = refusal
 	}
+	c.record(request)
 	encoded, err := response.Encode(issuer)
 	if err != nil {
 		return

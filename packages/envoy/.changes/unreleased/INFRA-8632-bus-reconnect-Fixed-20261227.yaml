@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Reports a live bus reconnect before waiting for the NATS connection lock,
+  so a blocked write does not leave the client's connected flag false.
+  Declares the ordinary and observation listener binaries used by listenertest
+  so its tests run without a host Go compiler under Bazel.
+time: 2026-12-27T12:05:00Z
+custom:
+    Issue: INFRA-8632

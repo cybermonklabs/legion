@@ -35,7 +35,7 @@ type Hooks struct {
 	ReadWaits func(ctx context.Context, subject string)
 	// PagePassed is told of each pass a read makes of one page, with the subject, the first
 	// sequence the page reads, the pass's number from 1, and whether a pass after the first fell
-	// short of the first pass's last item.
+	// short of the last sequence the first pass passed.
 	PagePassed func(ctx context.Context, subject string, firstSeq uint64, pass int, short bool)
 	// RecordWriting is called before each conditional write of a context record or a dead-letter
 	// record, after its reads, with the record's subject.
@@ -134,6 +134,11 @@ type Hooks struct {
 	// SendingLife is L and ConfirmMargin M of R9's sending lease, zero for the program's own.
 	SendingLife   time.Duration
 	ConfirmMargin time.Duration
+	// ServerExpiryOnly isolates server-enforced expiry by disabling the target's local expiry
+	// timer, expiry admission read and renewal after its first installed sender. Physical
+	// connection loss and shutdown still close that sender; identity, hub, witness and form
+	// checks still apply. Production has no way to enable this test-only control.
+	ServerExpiryOnly bool
 	// PassReadFails fails each read of ENVOY_CONTROL's pass subject with the error it answers, nil
 	// for none, before the read is sent.
 	PassReadFails func(ctx context.Context) error
@@ -162,6 +167,9 @@ type Hooks struct {
 	PinnedEnded func(cause string)
 	// SocketDialed is told when the replica dials each sending connection.
 	SocketDialed func(connection string, at time.Time)
+	// SendingInstalled permits a bounded observation before the installed sender's diagnostic.
+	// Its lifecycle context ends on shutdown; a callback that waits must return then.
+	SendingInstalled func(ctx context.Context, connection string)
 	// SocketClosed is told when the replica closes each sending connection's socket, SendHeld holds
 	// a send between its check and its hand-over, and FlushHeld holds a sending connection's
 	// flush.
@@ -259,6 +267,7 @@ func SetHooks(cfg *Config, h Hooks) {
 		requestEnded:            h.RequestEnded,
 		pinnedRenewBefore:       h.PinnedRenewBefore,
 		sendingLife:             h.SendingLife,
+		serverExpiryOnly:        h.ServerExpiryOnly,
 		confirmMargin:           h.ConfirmMargin,
 		passReadFails:           h.PassReadFails,
 		transferKeyReadFails:    h.TransferKeyReadFails,
@@ -270,6 +279,7 @@ func SetHooks(cfg *Config, h Hooks) {
 		recordStored:            h.RecordStored,
 		pinnedEnded:             h.PinnedEnded,
 		socketDialed:            h.SocketDialed,
+		sendingInstalled:        h.SendingInstalled,
 		socketClosed:            h.SocketClosed,
 		sendHeld:                h.SendHeld,
 		handoverHeld:            h.HandoverHeld,

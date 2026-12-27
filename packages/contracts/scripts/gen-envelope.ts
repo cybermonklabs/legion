@@ -120,10 +120,13 @@ export function renderEnvelopeTypescript(schema: Property): string {
 // biome-ignore-all format: Schema expressions retain their source order.
 import { z } from "zod";
 import { checkGoDepth } from "./envoy-native-text";
+import { lazySchema } from "./lazy-schema";
 
 const TEXT = /${TEXT_PATTERN}/u;
 export const EXPECTS_REPLY_VALUES = ${JSON.stringify(schema.properties?.expects_reply?.enum)} as const;
-export const EnvelopeSchema = ${zod(schema, true)};
+export const ENVELOPE_SOURCES = ${JSON.stringify(schema.properties?.source?.enum)} as const;
+export const ENVELOPE_URGENCIES = ${JSON.stringify(schema.properties?.urgency?.enum)} as const;
+export const EnvelopeSchema = /* @__PURE__ */ lazySchema("EnvelopeSchema", () => ${zod(schema, true)});
 export type Envelope = z.infer<typeof EnvelopeSchema>;
 
 export class UnsupportedEnvelopeFormatError extends Error {

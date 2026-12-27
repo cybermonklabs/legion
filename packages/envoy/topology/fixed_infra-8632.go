@@ -46,13 +46,11 @@ const (
 // a duplicate, so a retried store of an attempt the service has already run stores nothing.
 const catchupRequestsDuplicates = 25 * time.Minute
 
-// catchupRequestsMaxAge is the longest CatchupRequestsStream keeps a request. A request that no
-// replica takes, such as one a consumer's next-record lookup passes over while the stream's leader
-// reads it whole, holds its context's one-message subject, which refuses every later attempt of
-// that context until the request leaves; the age frees it. It stays above
-// catchupRequestsDuplicates, so a retried store inside the duplicate window still finds the first
-// one and is answered as a duplicate rather than stored again.
-const catchupRequestsMaxAge = time.Hour
+// CatchupRequestsMaxAge frees a context's one-message subject even when no replica takes its
+// request. It exceeds the duplicate window so a retry inside that window still finds the first
+// request, and bounds the session export's response threshold so an admitted request cannot age
+// out before its answer.
+const CatchupRequestsMaxAge = time.Hour
 
 // CatchupRequestsAckWait is the durable's acknowledgement wait, and the longest the catch-up
 // service starts under: a running replica sends an in-progress acknowledgement at least every
@@ -97,7 +95,7 @@ func CatchupRequestsFixedSettings(replicas int) Store {
 			MaxMsgsPerSubject:    1,
 			DiscardNewPerSubject: true,
 			Duplicates:           catchupRequestsDuplicates,
-			MaxAge:               catchupRequestsMaxAge,
+			MaxAge:               CatchupRequestsMaxAge,
 		},
 		Consumers: []Consumer{{
 			Config: nats.ConsumerConfig{

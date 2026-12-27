@@ -232,9 +232,6 @@ func TestADeadLetterOfAnExpiredCopyAboveARoleCopyEnds(t *testing.T) {
 	}
 }
 
-// A dead letter with no mailbox_stream_id or no stored_at, as a library of an older contract sends it,
-// does not decode: it is bad_request, counted once, and the replica's log names the session, the
-// context and the reason.
 func TestADeadLetterThatDoesNotDecodeIsCountedAndLogged(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	logs := &logtest.Buffer{}
@@ -257,6 +254,9 @@ func TestADeadLetterThatDoesNotDecodeIsCountedAndLogged(t *testing.T) {
 			t.Errorf("after the one with no %s the replica counts %d dead letters copy_not_found and %d bad_request, want 0 and %d", missing, notFound, bad, i+1)
 		}
 		lines := logs.Lines("catch-up refused a dead letter bad_request")
+		if n := strings.Count(lines, "\n"); n != i+1 {
+			t.Errorf("after the one with no %s the log holds %d refusal lines, want %d", missing, n, i+1)
+		}
 		for _, want := range []string{`"session":"` + rigSession + `"`, `"context":"` + c.ctx + `"`, `"reason":`, missing} {
 			if !strings.Contains(lines, want) {
 				t.Errorf("the log of the refusals lacks %s:\n%s", want, lines)

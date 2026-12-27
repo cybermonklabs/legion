@@ -363,14 +363,6 @@ func TestAStaleOpenReadAtOrBelowTheLatchBindsNothing(t *testing.T) {
 
 func TestAStaleOpenReadAfterTheSessionsLastHeadIsCollectedStaysOrdinary(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	config := r.streamInfo(transfersKV).Config
-	if config.Metadata == nil {
-		config.Metadata = map[string]string{}
-	}
-	config.Metadata[bus.StreamIDMetadataKey] = id.New()
-	if _, err := r.js.UpdateStream(testnats.Context(t), config); err != nil {
-		t.Fatal(err)
-	}
 	clock := &collectionClock{}
 	histories := catchuptest.NewHistories()
 	a := r.start("a", 0, replicaConfig{now: clock.now, histories: histories})
@@ -389,135 +381,147 @@ func TestAStaleOpenReadAfterTheSessionsLastHeadIsCollectedStaysOrdinary(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
+	snapshot := snapshotTransfers(t, r)
 	c.retired()
 	landedHead(t, r, c)
 	g.keyState = native.TransferActivated
 	g.put(g.key(native.TransferActivated, transferID, ""))
-	slot, err := native.ContextSlotKey(c.sid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var activatedReads atomic.Int64
-	restoreActivated := answerPinnedReads(t, a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
-		msg, err := leader()
-		if err == nil && read.Stream == transfersKV && read.Subject == keySubject && read.Seq == 0 {
-			key, err := native.DecodeTransfer(msg.Data)
-			if err != nil {
-				return bus.SubjectMessage{}, err
-			}
-			if key.State == native.TransferActivated {
-				activatedReads.Add(1)
-			}
-		}
-		return msg, err
-	})
+	latch := &listenerwire.CatchupSlotLatch{Transfer: transferID, Place: history.NewestMove.Place}
 	collector := passCollector(a)
-	monotonic := time.Now()
-	catchup.SetCollectorClockForTest(collector, func() time.Time { return monotonic })
 	clock.advance(73 * time.Hour)
 	collectionPass(t, collector)
 	headMarked(t, r, c.ctx)
-	latch := &listenerwire.CatchupSlotLatch{Transfer: transferID, Place: history.NewestMove.Place}
-	latchIs(t, r, "after collection of the session's last head", c.sid, latch)
-	slots, _ := slotRecord(t, r, c.sid)
-	if len(slots.Slots) != 0 {
-		t.Fatalf("the collected session still lists contexts: %+v", slots)
+	latchIs(t, r, "after collection of the last head", c.sid, latch)
+	if slots, _ := slotRecord(t, r, c.sid); len(slots.Slots) != 0 {
+		t.Fatalf("the collected session kept slot entries %+v", slots.Slots)
 	}
-	collectionPresent(t, r, slot)
-	monotonic = monotonic.Add(2 * time.Hour)
 	clock.advance(2 * time.Hour)
 	collectionPass(t, collector)
-	restoreActivated()
-	if activatedReads.Load() == 0 {
-		t.Fatal("the collector never read the activated transfer before the stale-open registration")
-	}
-	latchIs(t, r, "after another pass still reads activated", c.sid, latch)
-	var staleReads atomic.Int64
+	latchIs(t, r, "after a later pass", c.sid, latch)
+	g.deleteKey()
+	collectionPass(t, collector)
+	clock.advance(2 * time.Hour)
+	collectionPass(t, collector)
+	latchIs(t, r, "after two passes under the transfer's delete marker", c.sid, latch)
+	pending, answer := g.register(1, nil)
+	g.refused(pending, answer, listenerwire.CatchupRefusalTransferPending)
+	latchIs(t, r, "while the transfer's delete marker stands", c.sid, latch)
+	restoreTransfersFrom(t, r, snapshot)
+	afterRestore, answer := g.register(1, nil)
+	g.ordinary(afterRestore, answer)
+	var staleReads atomic.Bool
 	restore := answerPinnedReads(t, a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
 		if read.Stream == transfersKV && read.Subject == keySubject && read.Seq == 0 {
-			staleReads.Add(1)
+			staleReads.Store(true)
 			return stale, nil
 		}
 		return leader()
 	})
-	next, answer := g.register(1, nil)
+	next, answer := g.register(2, nil)
 	restore()
-	if staleReads.Load() == 0 {
+	if !staleReads.Load() {
 		t.Fatal("the registration read no earlier open transfer")
 	}
 	g.ordinary(next, answer)
 	latchIs(t, r, "after the stale-open ordinary registration", c.sid, latch)
 }
 
-// The gate reads the transfer key, the listing of its topic keys and each topic key in answers that
-// name one last sequence of envoy_transfers, read before and after them. A new context's
-// acknowledged registration writes its creation record, its step 1 and its batch in the attempt
-// whose gate reads the transfer, and the transfer key turns activated after that gate read it open,
-// while it reads a topic key: the gate reads them all again, and the registration is ordinary under
-// activated, with no activation; since the slot record holds no latch, its batch writes the latch
-// back from the activated key, at the key's place, and counts it once
-// (catchup.TransferLatchWrittenBackSeries).
+func (g *gate) remakeTransfers(key native.Transfer) {
+	g.t.Helper()
+	ctx, before := testnats.Context(g.t), g.r.streamInfo(transfersKV)
+	if err := g.r.js.DeleteStream(ctx, transfersKV); err != nil {
+		g.t.Fatalf("delete %s: %v", transfersKV, err)
+	}
+	g.r.cluster.AwaitMetaApplied(g.t)
+	config := before.Config
+	config.Metadata = map[string]string{bus.StreamIDMetadataKey: "transfers-after"}
+	if _, err := g.r.js.CreateStream(ctx, config); err != nil {
+		g.t.Fatalf("make %s again: %v", transfersKV, err)
+	}
+	g.r.cluster.AwaitStreamApplied(g.t, testnats.CatchupStoreAccount, transfersKV)
+	if last := g.r.writer.Transfer(key, transferFollowed...); last != before.State.LastSeq {
+		g.t.Fatalf("%s made again ends at %d, want the last sequence it had, %d", transfersKV, last, before.State.LastSeq)
+	}
+}
+
+// A registration binds a transfer only from one state of envoy_transfers, which the identity and
+// the last sequence of its stream name together. The transfer key turns activated after a new
+// context's registration read it open and while that registration reads a topic key: by a write,
+// which moves the last sequence, or by a restore that ends at the same last sequence, which only
+// the identity shows. Either way the registration is ordinary under activated, with no activation,
+// and since the slot record holds no latch, its batch writes the latch back from the activated key,
+// at the key's place, and counts it once (catchup.TransferLatchWrittenBackSeries).
 func TestAnActivationReadsTransferKeysAtOneLastSequence(t *testing.T) {
-	const sid = "ses_transfer_one_sequence"
-	r := newRig(t, rigConfig{sessions: []string{sid}})
-	a, histories, _ := startGate(r)
-	g := &gate{t: t, r: r, a: a, histories: histories, sid: sid, keyState: native.TransferOpen}
-	transferID := id.New()
-	histories.Set(sid, moved(t, transferID))
-	g.put(g.key(native.TransferOpen, transferID, ""))
-	digest, err := native.TopicDigest(gammaTopic)
-	if err != nil {
-		t.Fatal(err)
-	}
-	topicSubject, err := native.TransferTopicKeySubject(sid, transferID, digest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key, err := native.TransferKey(sid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	activated, err := native.EncodeTransfer(g.key(native.TransferActivated, transferID, ""))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := testnats.Context(t)
-	transfers, err := r.js.KeyValue(ctx, native.TransfersBucket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var armed, wrote atomic.Bool
-	var failed atomic.Pointer[error]
-	restore := answerPinnedReads(t, a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
-		if read.Stream == "KV_"+native.TransfersBucket && read.Subject == topicSubject && read.Seq == 0 && armed.Load() && wrote.CompareAndSwap(false, true) {
-			if _, err := transfers.Put(ctx, key, activated); err != nil {
-				failed.Store(&err)
+	for _, run := range []struct {
+		name   string
+		change func(g *gate, activated native.Transfer)
+	}{
+		{name: "changed last sequence", change: (*gate).writeKey},
+		{name: "changed identity at an unchanged last sequence", change: (*gate).remakeTransfers},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			const sid = "ses_transfer_one_sequence"
+			r := newRig(t, rigConfig{sessions: []string{sid}})
+			config := r.streamInfo(transfersKV).Config
+			config.Metadata = map[string]string{bus.StreamIDMetadataKey: "transfers-before"}
+			if _, err := r.js.UpdateStream(testnats.Context(t), config); err != nil {
+				t.Fatalf("give %s an identity: %v", transfersKV, err)
 			}
-		}
-		return leader()
-	})
-	c := r.contextOf(1, sid, 0)
-	request := c.registerRequest(betaTopic)
-	challenge := challenged(t, "the registration of a new context", c.registerWith(request))
-	g.cut[0], g.bucket = r.writer.MailboxTail(), r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
-	armed.Store(true)
-	answer := c.registerWith(acknowledging(request, challenge.Challenge))
-	g.cut[1] = r.writer.MailboxTail()
-	restore()
-	if err := failed.Load(); err != nil {
-		t.Fatalf("store the transfer key activated during the gate's reads: %v", *err)
-	}
-	if !wrote.Load() {
-		raw, _ := json.Marshal(answer)
-		t.Fatalf("the registration, answered %s, read no topic key of the transfer", raw)
-	}
-	g.ordinary(c, answer)
-	if bound := activationsOf(r, transferID, c); len(bound) != 0 {
-		t.Errorf("the contexts %v hold the activation of transfer %s, want none", bound, transferID)
-	}
-	latchIs(t, r, "the registration under activated", sid, &listenerwire.CatchupSlotLatch{Transfer: transferID, Place: 7})
-	if n := counter(t, a.service, catchup.TransferLatchWrittenBackSeries); n != 1 {
-		t.Errorf("the registration under activated counted %d latch write-backs, want one", n)
+			a, histories, _ := startGate(r)
+			g := &gate{t: t, r: r, a: a, histories: histories, sid: sid, keyState: native.TransferOpen}
+			transferID := id.New()
+			histories.Set(sid, moved(t, transferID))
+			g.put(g.key(native.TransferOpen, transferID, ""))
+			digest, err := native.TopicDigest(gammaTopic)
+			if err != nil {
+				t.Fatal(err)
+			}
+			topicSubject, err := native.TransferTopicKeySubject(sid, transferID, digest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := testnats.Context(t)
+			var armed atomic.Bool
+			reached, release := make(chan struct{}), make(chan struct{})
+			restore := answerPinnedReads(t, a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+				if read.Stream == transfersKV && read.Subject == topicSubject && read.Seq == 0 && armed.CompareAndSwap(true, false) {
+					close(reached)
+					select {
+					case <-release:
+					case <-ctx.Done():
+					}
+				}
+				return leader()
+			})
+			c := r.contextOf(1, sid, 0)
+			request := c.registerRequest(betaTopic)
+			challenge := challenged(t, "the registration of a new context", c.registerWith(request))
+			g.cut[0] = r.writer.MailboxTail()
+			armed.Store(true)
+			answers := askContextAsync[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister, encode(t, acknowledging(request, challenge.Challenge)))
+			select {
+			case <-reached:
+			case got := <-answers:
+				raw, _ := json.Marshal(got.answer)
+				t.Fatalf("the registration, answered %s (%v), read no topic key of the transfer", raw, got.err)
+			}
+			run.change(g, g.key(native.TransferActivated, transferID, ""))
+			close(release)
+			got := testwait.Receive(t, "the registration's answer", answers)
+			g.cut[1] = r.writer.MailboxTail()
+			restore()
+			if got.err != nil {
+				t.Fatalf("the registration whose transfer key turned activated among its reads: %v", got.err)
+			}
+			g.ordinary(c, got.answer)
+			if bound := activationsOf(r, transferID, c); len(bound) != 0 {
+				t.Errorf("the contexts %v hold the activation of transfer %s, want none", bound, transferID)
+			}
+			latchIs(t, r, "the registration under activated", sid, &listenerwire.CatchupSlotLatch{Transfer: transferID, Place: movedPlace})
+			if n := counter(t, a.service, catchup.TransferLatchWrittenBackSeries); n != 1 {
+				t.Errorf("the registration under activated counted %d latch write-backs, want one", n)
+			}
+		})
 	}
 }
 

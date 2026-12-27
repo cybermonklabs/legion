@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
+	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -234,12 +235,21 @@ func TestAHoldOfAKilledReplicaGoesItsTTLAfterItsRenewal(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
 	hold := holdTimes{ttl: 6 * time.Second, renewal: 4 * time.Second, attempt: 11 * time.Second, readAgain: 17 * time.Second, bound: 28 * time.Second}
-	var enabled atomic.Bool
-	a := r.start("a", 0, replicaConfig{now: clock.now, configure: hold.configure, hooks: catchup.Hooks{CollectionRecordWriting: func(context.Context, string) error {
-		if enabled.Load() {
-			return bus.ErrSubjectInFlight
+	var enabled, park atomic.Bool
+	parked, resume := make(chan struct{}, 1), make(chan struct{})
+	a := r.start("a", 0, replicaConfig{now: clock.now, configure: hold.configure, hooks: catchup.Hooks{CollectionRecordWriting: func(ctx context.Context, _ string) error {
+		if !enabled.Load() {
+			return nil
 		}
-		return nil
+		if park.Swap(false) {
+			parked <- struct{}{}
+			select {
+			case <-resume:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return bus.ErrSubjectInFlight
 	}}})
 	ahead := &collectionClock{}
 	ahead.advance(60 * time.Second)
@@ -265,24 +275,49 @@ func TestAHoldOfAKilledReplicaGoesItsTTLAfterItsRenewal(t *testing.T) {
 	enabled.Store(true)
 	done := make(chan error, 1)
 	go func() { done <- pass.Collect(testnats.Context(t)) }()
-	first := awaitContextHeld(t, r, c)
-	testwait.Until(t, "the hold's first renewal", func() (bus.SubjectMessage, bool) {
-		msg, held := collectionKey(t, r, holdKey(t, c))
-		return msg, held && msg.Sequence > first.Sequence && len(msg.Header["KV-Operation"]) == 0
-	})
+	var otherDone chan error
+	holdPast := func(fact string, sequence uint64) bus.SubjectMessage {
+		t.Helper()
+		return testwait.UntilBeforeAnswer(t, fact, "A's attempt", done, func() (bus.SubjectMessage, bool) {
+			select {
+			case err := <-otherDone:
+				t.Fatalf("B's attempt ended before %s: %v", fact, err)
+			default:
+			}
+			msg, held := collectionKey(t, r, holdKey(t, c))
+			return msg, held && msg.Sequence > sequence && len(msg.Header["KV-Operation"]) == 0
+		})
+	}
+	first := holdPast("A's hold to stand", 0)
+	holdPast("the hold's first renewal", first.Sequence)
+	park.Store(true)
+	select {
+	case <-parked:
+	case err := <-done:
+		t.Fatalf("A's attempt ended before it waited at its record: %v", err)
+	case <-testnats.Context(t).Done():
+		t.Fatal("A did not reach its record")
+	}
 	refuseOnce.Store(true)
-	otherDone := make(chan error, 1)
+	otherDone = make(chan error, 1)
 	go func() { otherDone <- other.Collect(testnats.Context(t)) }()
-	setAside := testwait.Receive(t, "B to set A's held context aside", aside)
+	var setAside time.Time
+	select {
+	case setAside = <-aside:
+	case err := <-otherDone:
+		t.Fatalf("B's attempt ended before it set A's held context aside: %v", err)
+	case err := <-done:
+		t.Fatalf("A's attempt ended before B set its context aside: %v", err)
+	case <-testnats.Context(t).Done():
+		t.Fatal("B did not set A's held context aside")
+	}
+	close(resume)
 	current := collectionPresent(t, r, holdKey(t, c))
-	renewal := testwait.Until(t, "A's next renewal", func() (bus.SubjectMessage, bool) {
-		msg, held := collectionKey(t, r, holdKey(t, c))
-		return msg, held && msg.Sequence > current.Sequence && len(msg.Header["KV-Operation"]) == 0
-	})
+	renewal := holdPast("A's next renewal", current.Sequence)
 	pinned := catchup.PinnedClientForTest(a.service)
 	pinned.Close()
 	testwait.Receive(t, "the killed holder's attempt", done)
-	testwait.Until(t, "the killed holder's last renewal to expire", func() (bool, bool) {
+	testwait.UntilBeforeAnswer(t, "the killed holder's last renewal to expire", "B's attempt", otherDone, func() (bool, bool) {
 		_, held := collectionKey(t, r, holdKey(t, c))
 		return held, !held
 	})
@@ -378,6 +413,63 @@ func TestAHeldAttemptEndedByItsContextsBoundDeletesItsHold(t *testing.T) {
 	holdsCounted(t, a.service, "timed_out")
 	collectionDeleted(t, r, holdKey(t, c), times.ttl.String())
 	refuse.Store(false)
+	collectionPass(t, collector)
+	collectionDeleted(t, r, collectionTopic(t, c.ctx, alphaTopic), "72h")
+}
+
+func TestAHeldAttemptThatLosesItsRefreshDeletesItsHoldAtOnce(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	var refuse, lose atomic.Bool
+	var holdSubject, refreshed string
+	var hold bus.SubjectMessage
+	var stored uint64
+	var rivalErr error
+	a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{
+		CollectionRecordWriting: func(context.Context, string) error {
+			if refuse.Swap(false) {
+				lose.Store(true)
+				return bus.ErrSubjectInFlight
+			}
+			return nil
+		},
+		ConditionalWrite: func(ctx context.Context, kind, subject string, revision uint64) error {
+			if kind != "collect-store-again" || !lose.Swap(false) {
+				return nil
+			}
+			refreshed = subject
+			if hold, rivalErr = (&bus.Client{Conn: r.operator}).LastBySubject(ctx, catchuptest.ContextRecordsStream, holdSubject); rivalErr == nil {
+				stored, rivalErr = storedAgainBy(r)(ctx, subject, revision)
+			}
+			return nil
+		},
+	}})
+	c := unfollowedContext(r, clock)
+	holdSubject = keyPrefixOf(holdKey(t, c))
+	collector := passCollector(a)
+	pass := collectionAttempt(t, collector, c.ctx)
+	refuse.Store(true)
+	err := pass.Collect(testnats.Context(t))
+	if refreshed == "" || rivalErr != nil {
+		t.Fatalf("the other writer's store of the key %q that the held attempt refreshes: %v", refreshed, rivalErr)
+	}
+	if len(hold.Header["KV-Operation"]) != 0 {
+		t.Fatalf("the hold as the attempt refreshes %s = %+v, want it standing", refreshed, hold)
+	}
+	if !errors.Is(err, bus.ErrWrongLastSequence) {
+		t.Fatalf("the held attempt = %v, want its refused refresh", err)
+	}
+	marker := collectionDeleted(t, r, holdKey(t, c), catchup.ContextHoldTTL.String())
+	if stood := marker.Time.Sub(hold.Time); stood >= catchup.ContextHoldTTL {
+		t.Errorf("the hold stood %s, want it deleted as its attempt ended, within its %s TTL", stood, catchup.ContextHoldTTL)
+	}
+	holdsCounted(t, a.service, "failed")
+	if key := collectionPresent(t, r, strings.TrimPrefix(refreshed, keyPrefixOf(""))); key.Sequence != stored {
+		t.Errorf("the key %s is at %d, want the other writer's store at %d", refreshed, key.Sequence, stored)
+	}
+	if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Collect != nil {
+		t.Errorf("the head after the lost refresh = %+v, want no collection record", h)
+	}
 	collectionPass(t, collector)
 	collectionDeleted(t, r, collectionTopic(t, c.ctx, alphaTopic), "72h")
 }

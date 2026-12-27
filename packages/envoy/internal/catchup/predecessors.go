@@ -162,10 +162,15 @@ func (s *Service) readProgress(ctx context.Context, conn *bus.Client, sid, cid, 
 type progressChange struct {
 	before, after listenerwire.CatchupPredecessorProgress
 	unconfirmed   []byte
+	expected      uint64
 	stored        bool
 }
 
 func (s *Service) changeProgress(ctx context.Context, conn *bus.Client, sid, cid, pred, identity string, change func(listenerwire.CatchupPredecessorProgress) (listenerwire.CatchupPredecessorProgress, bool)) (progressChange, error) {
+	return s.changeProgressObserved(ctx, conn, sid, cid, pred, identity, change, nil)
+}
+
+func (s *Service) changeProgressObserved(ctx context.Context, conn *bus.Client, sid, cid, pred, identity string, change func(listenerwire.CatchupPredecessorProgress) (listenerwire.CatchupPredecessorProgress, bool), superseded func(progressChange)) (progressChange, error) {
 	var result progressChange
 	for {
 		key, err := s.readProgress(ctx, conn, sid, cid, pred, identity)
@@ -190,12 +195,18 @@ func (s *Service) changeProgress(ctx context.Context, conn *bus.Client, sid, cid
 			if same {
 				return result, err
 			}
-			result = progressChange{before: key.value, after: next, unconfirmed: data}
+			if result.unconfirmed != nil && result.expected != key.last && superseded != nil {
+				superseded(result)
+			}
+			result = progressChange{before: key.value, after: next, unconfirmed: data, expected: key.last}
 		}
 		switch {
 		case err == nil:
 			if same && result.stored {
 				return result, nil
+			}
+			if result.unconfirmed != nil && result.expected != key.last && superseded != nil {
+				superseded(result)
 			}
 			return progressChange{before: key.value, after: next, stored: true}, nil
 		case ctx.Err() != nil:
@@ -303,12 +314,19 @@ func (s *Service) storeProgress(ctx context.Context, conn *bus.Client, sid, cid,
 }
 
 func (s *Service) raiseSentThrough(ctx context.Context, conn *bus.Client, sid, cid, pred, identity string, sends *predecessorSends) error {
-	stored, err := s.changeProgress(ctx, conn, sid, cid, pred, identity, func(value listenerwire.CatchupPredecessorProgress) (listenerwire.CatchupPredecessorProgress, bool) {
+	stored, err := s.changeProgressObserved(ctx, conn, sid, cid, pred, identity, func(value listenerwire.CatchupPredecessorProgress) (listenerwire.CatchupPredecessorProgress, bool) {
 		next, _, changed := sends.raised(value)
 		return next, changed
+	}, func(previous progressChange) {
+		s.logProgressMerges(sid, cid, pred, sends, previous)
 	})
+	s.logProgressMerges(sid, cid, pred, sends, stored)
+	return err
+}
+
+func (s *Service) logProgressMerges(sid, cid, pred string, sends *predecessorSends, stored progressChange) {
 	if !sends.merges || !stored.stored && stored.unconfirmed == nil {
-		return err
+		return
 	}
 	_, merges, _ := sends.raised(stored.before)
 	message := "catch-up merged two unsent ranges of a predecessor's progress, so a refusal of a copy between them is answered copy_not_found"
@@ -320,14 +338,8 @@ func (s *Service) raiseSentThrough(ctx context.Context, conn *bus.Client, sid, c
 			"session", sid, "context", cid, "predecessor", pred,
 			"range_first", merge.low.First, "range_last", merge.high.Last, "between_first", merge.low.Last+1, "between_last", merge.high.First-1)
 	}
-	return err
 }
 
-// predecessorSends is what an inherited read sent N of one predecessor's mailboxes: through, its
-// last frame, a copy or a gap item in a copy's place; sent, ascending, each copy it sent; unsent,
-// ascending, each copy it read and did not send that N could still inherit (inheritLater), whether
-// passed over at selection, withheld at its send or stood in for by a gap item; and merges, whether
-// the read sent a frame that the progress it read had room for only with stored ranges merged.
 type predecessorSends struct {
 	through uint64
 	sent    []uint64
@@ -335,10 +347,8 @@ type predecessorSends struct {
 	merges  bool
 }
 
-// framed records the read's frame of seq, a gap item where item holds. The read sends its frames in
-// stream order, so sent stays ascending.
-func (p *predecessorSends) framed(seq uint64, item bool) {
-	if !item {
+func (p *predecessorSends) framed(seq uint64, bare bool) {
+	if !bare {
 		p.sent = append(p.sent, seq)
 	}
 	p.through = seq
@@ -431,12 +441,7 @@ func newUnsentWalk(value listenerwire.CatchupPredecessorProgress) unsentWalk {
 	return unsentWalk{value: value, open: value.SentThrough}
 }
 
-// follow takes the walk to the page's next frame, of seq, a gap item where item holds. A frame above
-// sent_through raises it, and the copies of unsent between them, the frame's own included, join the
-// ranges as one range, which starts right after open and may hold sequences of other records too, or
-// as more of the last range where that one reaches open. So the ranges of two pages with no copy sent
-// between them join. A copy sent leaves the range that holds it.
-func (w *unsentWalk) follow(seq uint64, item bool, unsent []uint64) {
+func (w *unsentWalk) follow(seq uint64, bare bool, unsent []uint64) {
 	if seq > w.value.SentThrough {
 		first, _ := slices.BinarySearch(unsent, w.value.SentThrough+1)
 		end, _ := slices.BinarySearch(unsent, seq+1)
@@ -449,7 +454,7 @@ func (w *unsentWalk) follow(seq uint64, item bool, unsent []uint64) {
 			}
 		}
 	}
-	if item {
+	if bare {
 		return
 	}
 	w.open = max(w.open, seq)
@@ -492,6 +497,7 @@ type inheritance struct {
 	scope        contextScope
 	conn         *bus.Client
 	visibilities visibilities
+	observing    bool
 }
 
 // predecessor is one gone or unresponsive predecessor of an inherited read's walk: its chain row,
@@ -526,22 +532,29 @@ func predecessorFloors(conn *bus.Client, identity, pred string) *mergedView {
 	return &mergedView{sid: pred, identity: identity, floors: map[string]uint64{}, conn: conn}
 }
 
-// inheritVerdict is what the successor inherits of a record of a predecessor's mailboxes: nothing,
-// ever, where the record is not direct mail above the floor of its context (directMail); a copy
-// later, where only the successor's scope, a project's visibility or the link's effective end, which
-// the role service can move later, keeps it back now; and a copy now.
+// inheritVerdict is what the successor inherits of a record of a predecessor's mailboxes.
+// inheritLater is a copy that only the successor's scope, a project's visibility or the link's
+// effective end, which the role service can move later, keeps back now.
 type inheritVerdict int
 
 const (
 	inheritNever inheritVerdict = iota
 	inheritLater
 	inheritNow
+	inheritGap
 )
 
 // inheritable is the verdict of msg, a record of p's mailboxes above the successor's progress through
 // p, whose frame is frame, under applied, the applied copy a final decision reads, nil for the
 // newest.
 func (s *Service) inheritable(ctx context.Context, in *inheritance, p *predecessor, msg bus.SubjectMessage, frame native.Frame, applied *passView) (inheritVerdict, error) {
+	if frame.Mailbox == native.MailboxKindSession && frame.MailboxSession == p.row.Predecessor && frame.Item.Type == native.ItemTypeGap && frame.Item.Gap != nil {
+		floor, err := s.floor(ctx, p.floors, frame.MailboxContext)
+		if err != nil || frame.Sequence <= floor {
+			return inheritNever, err
+		}
+		return inheritGap, nil
+	}
 	direct, err := s.directMail(ctx, p.row.Predecessor, p.floors, frame)
 	if err != nil || !direct {
 		return inheritNever, err
@@ -556,9 +569,12 @@ func (s *Service) inheritable(ctx context.Context, in *inheritance, p *predecess
 		if err != nil {
 			return inheritNever, err
 		}
-		verdict, err := s.githubCopyVerdict(ctx, in.conn, view, in.scope, frame, msg.Data)
+		verdict, reason, err := s.judgeGitHubCopy(ctx, in.conn, view, in.scope, frame, msg.Data)
 		if err != nil {
 			return inheritNever, err
+		}
+		if !in.observing {
+			s.countGitHubWithhold(reason)
 		}
 		taken = verdict == copySend
 	} else if taken, err = s.permitted(ctx, in.conn, &visibilities{view: applied}, in.scope, item.OriginProject, item.OriginSubject); err != nil {
@@ -666,18 +682,17 @@ func (s *Service) nextCopies(ctx context.Context, in *inheritance, p *predecesso
 }
 
 // inheritedCopy is what the successor inherits of msg, a record of p's mailboxes: nothing at or below
-// its progress through p, and inheritable's verdict above it. A record before the link's effective
-// end, and above the floor of the context its stored subject names (aboveFloor), that the frame
-// builder refuses (storedFrame) is neither inherited nor passed over: refused is the builder's
-// refusal, and the read ends before it. One at or below that floor, which the predecessor's context
-// handled, is passed with no count, and so is one past the end.
+// its progress through p, and inheritable's verdict above it. A record in the range the read serves
+// that the frame builder refuses (storedFrame) is neither inherited nor passed over: refused is the
+// builder's refusal, and the read ends before it. One at or below its context's floor, which the
+// predecessor's context handled, is passed with no count.
 func (s *Service) inheritedCopy(ctx context.Context, in *inheritance, p *predecessor, msg bus.SubjectMessage) (inherit inheritVerdict, refused error, err error) {
 	if !aboveProgress(p, msg) {
 		return inheritNever, nil, nil
 	}
 	frame, refused := storedFrame(msg, in.identity, in.requestID)
 	if refused != nil {
-		if !beforeEnd(p, msg) {
+		if !slices.Contains(msg.Header[native.HeaderMarker], native.MarkerGap) && !beforeEnd(p, msg) {
 			return inheritNever, nil, nil
 		}
 		above, err := s.aboveFloor(ctx, p, msg.Subject, msg.Sequence)
@@ -739,14 +754,8 @@ func (s *Service) successorsGap(ctx context.Context, p *predecessor, msg bus.Sub
 	return s.aboveFloor(ctx, p, msg.Subject, missing.seq)
 }
 
-// predecessorMail reports whether a predecessor of chain holds a record the successor inherits
-// after its progress, at or below the captured tail. A record in that range that the frame builder
-// refuses (inheritedCopy) counts as such mail, so the inherited read is asked for and stops at it,
-// which counts and alerts, and so does a copy not for the successor before which the predecessor
-// check told a retention gap, so the inherited read tells the gap with an item in its place, until
-// the successor's progress names that copy. A gap told before a marker counts once the next copy
-// of the marker's mailbox is stored, never while the marker is that mailbox's last record.
 func (s *Service) predecessorMail(ctx context.Context, in *inheritance, chain []ChainRow) (bool, error) {
+	in.observing = true
 	for _, row := range chain {
 		if row.State == PredecessorLive {
 			continue
@@ -766,12 +775,9 @@ func (s *Service) predecessorMail(ctx context.Context, in *inheritance, chain []
 			}
 			for _, record := range records {
 				if record.wait != nil {
-					if owed.due(record) {
-						return true, nil
-					}
-					return false, record.wait
+					return true, nil
 				}
-				if record.inherit == inheritNow || record.refused != nil {
+				if record.inherit == inheritNow || record.inherit == inheritGap || record.refused != nil {
 					return true, nil
 				}
 				if _, item := owed.carry(in, record); item {
@@ -805,10 +811,6 @@ func (o owedGaps) missing(record inheritedRecord) uint64 {
 	return owed
 }
 
-func (o owedGaps) due(record inheritedRecord) bool {
-	return o.missing(record) != 0
-}
-
 // carry is the missing sequence of the gap record's frame tells, 0 for none, and whether a gap item
 // goes in record's place; a gap that record cannot carry stays owed by its subject.
 func (o owedGaps) carry(in *inheritance, record inheritedRecord) (missing uint64, item bool) {
@@ -818,10 +820,10 @@ func (o owedGaps) carry(in *inheritance, record inheritedRecord) (missing uint64
 	item = record.inherit != inheritNow && copyRecord(in, record.msg)
 	if record.inherit == inheritNow || item {
 		delete(o, record.msg.Subject)
-	} else {
-		o[record.msg.Subject] = missing
+		return missing, item
 	}
-	return missing, item
+	o[record.msg.Subject] = missing
+	return 0, false
 }
 
 func (s *Service) applyProgress(ctx context.Context, sid, cid string, report native.ProgressReport) error {

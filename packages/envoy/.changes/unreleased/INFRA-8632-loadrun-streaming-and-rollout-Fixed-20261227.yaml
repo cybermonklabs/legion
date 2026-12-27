@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Streams catch-up load report requests, pages, guards and leader reads to
+  temporary disk files on a dedicated writer goroutine outside every replica
+  lock, reports longest pending queue depth and per-second replica recorder
+  waits, adds harness-process GC and scheduler wait observations, and captures
+  up to 10 goroutine stack dumps when an answering read loop stands past 200 ms
+  after RECONNECTING. Revalidates full 72-slot rollout overlap coverage across
+  up to 24 bounded candidate windows and records each deficient window.
+time: 2026-12-27T11:25:00Z
+custom:
+    Issue: INFRA-8632

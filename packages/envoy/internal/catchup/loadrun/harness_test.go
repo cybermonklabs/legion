@@ -53,13 +53,16 @@ func TestTheHarnessRecordsEachSecondsAdmissionsAndRefusals(t *testing.T) {
 			t.Errorf("service metrics recorded no unavailable answer for %s", reason)
 		}
 	}
-	if artifact.Latency.Count != uint64(len(artifact.Requests)) || artifact.Latency.Unavailable == 0 || artifact.Receipts.Unavailable != artifact.Latency.Unavailable {
-		t.Fatalf("p99/receipts omit unavailable answers: latency %+v, receipts %+v, requests %d", artifact.Latency, artifact.Receipts, len(artifact.Requests))
+	if artifact.Latency.Count != uint64(artifact.Requests.Len()) || artifact.Latency.Unavailable == 0 || artifact.Receipts.Unavailable != artifact.Latency.Unavailable {
+		t.Fatalf("p99/receipts omit unavailable answers: latency %+v, receipts %+v, requests %d", artifact.Latency, artifact.Receipts, artifact.Requests.Len())
 	}
 	for _, reason := range []string{"context_held", "context_rate"} {
 		if artifact.Latency.UnavailableReasons[reason] == 0 || artifact.Receipts.UnavailableReasons[reason] == 0 {
 			t.Errorf("p99 or receipt measure omits service reason %s", reason)
 		}
+	}
+	if len(artifact.ProcessRuntime.Seconds) != len(artifact.Seconds) {
+		t.Errorf("the process runtime was observed in %d of %d measured seconds", len(artifact.ProcessRuntime.Seconds), len(artifact.Seconds))
 	}
 }
 
@@ -76,7 +79,10 @@ func TestTheRolloutReplacesEachReplicaAfterItsSuccessorIsReady(t *testing.T) {
 	if len(load.Report.Seconds) != wantSeconds {
 		t.Fatalf("rollout artifact records %d seconds, want all %d through its actual measured end", len(load.Report.Seconds), wantSeconds)
 	}
-	for _, request := range load.Report.Requests {
+	for request, err := range load.Report.Requests.All() {
+		if err != nil {
+			t.Fatal(err)
+		}
 		if !request.OfferedAt.Before(load.Report.Started.Add(run.Duration)) {
 			t.Fatalf("rollout extended offered arrivals past the configured duration: %+v", request)
 		}

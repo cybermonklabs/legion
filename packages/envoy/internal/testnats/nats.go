@@ -349,10 +349,7 @@ func (s *Server) cleanup(t testing.TB) {
 	}
 	end := time.Now().Add(testwait.CleanupShare())
 	if giveUp, bounded := testwait.GiveUpAt(t); bounded {
-		latest := testwait.DeadlineGivingUpAt(giveUp).Add(-testwait.CleanupShare())
-		if latest.Before(end) {
-			end = latest
-		}
+		end = testwait.DeadlineGivingUpAt(giveUp).Add(-testwait.CleanupShare())
 	}
 	s.stopBy(t, end, true, "when its cleanup allowance ended")
 }

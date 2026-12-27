@@ -17,7 +17,7 @@ func TestArtifactControlsRejectDroppedSecondsHeldAnswersAndEarlyStops(t *testing
 		}
 	})
 	t.Run("held-answer-left-out-of-p99", func(t *testing.T) {
-		report := Report{Parameters: Run{Duration: time.Second}, Seconds: []Second{{Index: 0}}, Requests: []Request{{Outcome: "unavailable", LatencySeconds: .25}}}
+		report := Report{Parameters: Run{Duration: time.Second}, Seconds: []Second{{Index: 0}}, Requests: Rows[Request]{held: []Request{{Outcome: "unavailable", LatencySeconds: .25}}}}
 		if err := report.CheckAccounting(); err == nil {
 			t.Fatal("artifact accepted a held answer missing from p99")
 		}
@@ -41,7 +41,7 @@ func TestPageControlsRejectUnconditionalThirdPassAndDoubleReadWhenOff(t *testing
 		{"extra-pass-when-off", true, []PagePass{{Number: 1}, {Number: 2}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			report := Report{SinglePageRead: row.single, Pages: []Page{{Stream: "ENVOY_NOTIFICATIONS", Filter: "notifications.team.load.000001", StartSequence: 1, Passes: row.passes}}}
+			report := Report{SinglePageRead: row.single, Pages: Rows[Page]{held: []Page{{Stream: "ENVOY_NOTIFICATIONS", Filter: "notifications.team.load.000001", StartSequence: 1, Passes: row.passes}}}}
 			if err := report.CheckPages(); err == nil {
 				t.Fatal("page control was accepted")
 			}

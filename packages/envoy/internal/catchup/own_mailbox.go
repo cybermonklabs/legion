@@ -11,33 +11,39 @@ import (
 )
 
 func (s *Service) ownCopyVerdict(ctx context.Context, conn *bus.Client, view passView, scope contextScope, frame native.Frame, data []byte) (copyVerdict, error) {
+	verdict, reason, err := s.judgeOwnCopy(ctx, conn, view, scope, frame, data)
+	s.countGitHubWithhold(reason)
+	return verdict, err
+}
+
+func (s *Service) judgeOwnCopy(ctx context.Context, conn *bus.Client, view passView, scope contextScope, frame native.Frame, data []byte) (copyVerdict, string, error) {
 	item := frame.Item.Copy
 	if frame.Item.Type != native.ItemTypeCopy || item == nil {
-		return copySend, nil
+		return copySend, "", nil
 	}
 	if strings.HasPrefix(item.OriginSubject, contracts.GithubTopicPrefix) {
-		return s.githubCopyVerdict(ctx, conn, view, scope, frame, data)
+		return s.judgeGitHubCopy(ctx, conn, view, scope, frame, data)
 	}
 	v := &visibilities{}
 	public := scope.permits(item.OriginProject, item.OriginSubject, native.ProjectVisibilityPublic)
 	if public == scope.permits(item.OriginProject, item.OriginSubject, native.ProjectVisibilityUnknown) {
 		if public {
-			return copySend, nil
+			return copySend, "", nil
 		}
-		return copyWithhold, nil
+		return copyWithhold, "", nil
 	}
 	notifications, err := s.newestStored(ctx, conn, v)
 	if err != nil {
-		return copyWait, err
+		return copyWait, "", err
 	}
 	allowed, err := copyProjectPermitted(view, notifications, scope, item.OriginProject, item.OriginSubject)
 	if err != nil {
-		return copyWait, err
+		return copyWait, "", err
 	}
 	if allowed {
-		return copySend, nil
+		return copySend, "", nil
 	}
-	return copyWithhold, nil
+	return copyWithhold, "", nil
 }
 
 func (s *Service) copyView(ctx context.Context, conn *bus.Client) (passView, error) {

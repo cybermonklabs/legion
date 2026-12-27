@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // The rows of envoy-catchup's settings table (packages/envoy/internal/catchup/settings.go,
@@ -128,11 +129,11 @@ type ClusteredHubCatchupArgs struct {
 	// The cap must be from 2 to listenerwire.CatchupSlotsMax, as envoy-catchup requires.
 	ContextCap int `pulumi:"contextCap"`
 	// D, Q and R, each a Go duration such as 5m: ENVOY_CATCHUP_READ_BOUND (above 20s),
-	// ENVOY_CATCHUP_MAX_QUEUE_AGE and ENVOY_CATCHUP_RESPONSE_THRESHOLD (each at least 1s). R is the
-	// session export's response threshold, so it is the value the store account's export is
-	// rendered with. Unset, each variable is unset and the program takes its default; envoy-catchup
-	// refuses to start, naming the setting, unless Q + 2S + D + 1 minute is below R, where S is the
-	// program's 5-minute clock-skew bound, a constant and no setting.
+	// ENVOY_CATCHUP_MAX_QUEUE_AGE and ENVOY_CATCHUP_RESPONSE_THRESHOLD (each at least 1s). R cannot
+	// exceed ENVOY_CATCHUP_REQUESTS's MaxAge. It is the session export's response threshold, so
+	// the store account's export uses the same value. Unset variables keep the program's defaults.
+	// envoy-catchup refuses to start, naming the setting, unless Q + 2S + D + 1 minute is below R,
+	// where S is the program's 5-minute clock-skew bound, a constant and no setting.
 	ReadBound         *string `pulumi:"readBound,optional"`
 	MaxQueueAge       *string `pulumi:"maxQueueAge,optional"`
 	ResponseThreshold *string `pulumi:"responseThreshold,optional"`
@@ -314,9 +315,14 @@ func newClusteredHubCatchup(args *ClusteredNatsHubArgs, s clusteredHubSettings) 
 		if d.value == nil {
 			continue
 		}
-		if parsed, err := time.ParseDuration(*d.value); err != nil || parsed < d.minimum {
+		parsed, err := time.ParseDuration(*d.value)
+		if err != nil || parsed < d.minimum {
 			return nil, core.InputErrorf(d.input, "%s %q must be a Go duration such as 5m, at least %s: envoy-catchup reads it as %s and refuses to start on any other",
 				d.input, *d.value, d.minimum, d.setting)
+		}
+		if d.setting == catchupResponseThresholdSetting && parsed > topology.CatchupRequestsMaxAge {
+			return nil, core.InputErrorf(d.input, "%s %q must be at most %s, the MaxAge of %s: envoy-catchup reads it as %s",
+				d.input, *d.value, topology.CatchupRequestsMaxAge, topology.CatchupRequestsStream, d.setting)
 		}
 		env = append(env, d.setting+"="+*d.value)
 	}

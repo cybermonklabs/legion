@@ -113,8 +113,8 @@ func startSightingsWith(t *testing.T, r *rig, drop time.Duration, config replica
 	config.histories, config.logger = histories, slog.New(slog.NewJSONHandler(logs, nil))
 	config.configure = func(c *catchup.Config) {
 		catchup.SetKeySightingTimes(c, sightingWindow, drop)
-		catchup.SetKeySightingReads(c, func(sid string, outcome catchup.KeySightingOutcome) {
-			reads.add(sightingRead{sid: sid, outcome: outcome, at: time.Now()})
+		catchup.SetKeySightingReads(c, func(sid string, outcome catchup.KeySightingOutcome, at time.Time) {
+			reads.add(sightingRead{sid: sid, outcome: outcome, at: at})
 		})
 		if configure != nil {
 			configure(c)
@@ -479,12 +479,86 @@ func TestANewestMoveThatChangesBeforeTheConfirmingReadDoesNotCount(t *testing.T)
 		}
 	}
 	g.missingIs("at the registration", [3]int64{})
-	reads.next(t, g.sid, catchup.KeySightingCleared, 3*sightingWindow)
+	next := func(want catchup.KeySightingOutcome) sightingRead {
+		t.Helper()
+		within := 3 * sightingWindow
+		end := time.Now().Add(within)
+		for {
+			reads.mu.Lock()
+			for reads.read < len(reads.items) {
+				item := reads.items[reads.read]
+				reads.read++
+				if item.sid != g.sid {
+					continue
+				}
+				reads.mu.Unlock()
+				if item.outcome != want {
+					t.Errorf("the next confirming read of %s's missing-key sighting %s, want one that %s", g.sid, item.outcome, want)
+				}
+				return item
+			}
+			added := reads.added
+			reads.mu.Unlock()
+			left := time.Until(end)
+			if left <= 0 {
+				t.Fatalf("no confirming read of %s's missing-key sighting %s within %s", g.sid, want, within)
+			}
+			testwait.Within[struct{}](added, left)
+		}
+	}
+	firstRead := next(catchup.KeySightingCleared)
 	g.missingIs("after the first confirming read", [3]int64{})
 	g.deleteKey()
 	began := g.pending(0)
+	registrationReturned := time.Now()
+	metricTarget := registrationReturned.Add(3 * sightingWindow)
 	g.missingIs("at the registration under no key", [3]int64{})
-	g.counted(reads, began, [3]int64{1, 1, 0}, 0)
+	read := next(catchup.KeySightingCounted)
+	if after := read.at.Sub(began); after < sightingWindow {
+		t.Errorf("the confirming read counted the sighting %s after the read that recorded it, before the window of %s", after, sightingWindow)
+	}
+	if time.Now().After(metricTarget) {
+		t.Errorf("confirming-read event handling passed the fixed metric target %s", metricTarget.Format(time.RFC3339Nano))
+	}
+	if left := time.Until(metricTarget); left > 0 {
+		testwait.Span(t, left, "the fixed post-registration metric observation")
+	}
+	metricAt := time.Now()
+	got := g.missing()
+	t.Logf("sighting terminal metric read began=%s registration_returned=%s target=%s read_at=%s elapsed=%s first_outcome=%s first_outcome_at=%s second_outcome=%s second_outcome_at=%s counter=%d gauge=%d latch_place=%d", began.Format(time.RFC3339Nano), registrationReturned.Format(time.RFC3339Nano), metricTarget.Format(time.RFC3339Nano), metricAt.Format(time.RFC3339Nano), metricAt.Sub(began), firstRead.outcome, firstRead.at.Format(time.RFC3339Nano), read.outcome, read.at.Format(time.RFC3339Nano), got[0], got[1], got[2])
+	if got != [3]int64{1, 1, 0} {
+		t.Errorf("after the confirming read that counted the sighting: the missing-key counter, the gauge and the latch-place counter read %d, %d and %d, want 1, 1 and 0", got[0], got[1], got[2])
+	}
+	lines = g.logs.naming("ERROR", g.sid)
+	if len(lines) != 1 {
+		t.Errorf("the replica logged %d errors naming %s after the count, want %d\n%s", len(lines), g.sid, 1, g.logs)
+		return
+	}
+	reading, err := g.histories.ReadProfile(testnats.Context(t), g.sid)
+	if err != nil || reading.NewestMove == nil {
+		t.Fatalf("the session's test history holds no move: %v", err)
+	}
+	transferID, _ := native.ParseTransitionReason(reading.NewestMove.Reason)
+	fields := map[string]any{
+		"transfer_id": transferID, "place": float64(reading.NewestMove.Place),
+		"key_held": false, "key_transfer_id": "", "key_session": "", "key_state": "", "key_place": float64(0),
+		"latch_held": false, "latch_transfer_id": "", "latch_place": float64(0),
+	}
+	if key, held := g.keyNow(); held {
+		fields["key_held"], fields["key_transfer_id"], fields["key_session"], fields["key_state"] = true, key.TransferID, key.SessionID, string(key.State)
+		if key.Commit != nil {
+			fields["key_place"] = float64(key.Commit.Transition.Place)
+		}
+	}
+	if slots, _ := slotRecord(t, g.r, g.sid); slots.Latch != nil {
+		fields["latch_held"], fields["latch_transfer_id"], fields["latch_place"] = true, slots.Latch.Transfer, float64(slots.Latch.Place)
+	}
+	line := lines[len(lines)-1]
+	for field, value := range fields {
+		if line[field] != value {
+			t.Errorf("the count's error line holds %s=%v, want %v: %v", field, line[field], value, line)
+		}
+	}
 }
 
 // A counted sighting ends, and a counted sighting's replacement keeps its place in the gauge (R2,
