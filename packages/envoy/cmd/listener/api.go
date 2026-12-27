@@ -1563,7 +1563,7 @@ func writeStoppedMoveView(ctx context.Context, w http.ResponseWriter, d *listene
 	case err != nil:
 		writeBusUnavailable(w, err)
 	default:
-		writeJSONError(w, http.StatusNotFound, "the session still has a registration")
+		writeJSON(w, http.StatusConflict, listenerwire.APIError{Code: listenerwire.CodeStillRegistered, Error: "the session still has a registration"})
 	}
 }
 

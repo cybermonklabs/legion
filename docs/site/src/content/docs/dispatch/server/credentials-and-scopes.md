@@ -20,6 +20,7 @@ A verified caller acts as the `session` it names in the request body, and every 
 A JWT the verifier rejects, one whose `iss` names no configured issuer among them, is `401 OIDC_TOKEN_INVALID` naming the reason class; it is never retried as a personal token.
 `DISPATCH_PROJECT_REPOSITORY_READERS` grants the repository read, `DISPATCH_ACCESS_ACCOUNTS` grants the project membership and person access reads, and `DISPATCH_PRIVACY_STORES` grants the privacy-state and acknowledgement routes.
 `DISPATCH_SESSION_MOVE_CONSUMERS` grants the session-move consume and assign routes.
+`DISPATCH_SESSION_MOVE_LEGACY_WATCH` names the one entry of that list that may assign the move of a stopped legacy pod's session; [Moving a stopped legacy pod session](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/README.md#moving-a-stopped-legacy-pod-session) describes that move and its refusals.
 When any of those settings lists an entry, a verified service token can only call routes granted by its own entries.
 Dispatch refuses it on every other API route and on `GET /ws/live` with `401 UNAUTHORIZED`.
 When none lists an entry, a token from one unnamed issuer keeps its existing access to other routes, but no service token can call a privacy-store route.

@@ -16,8 +16,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"assignment, Dispatch verifies the recorded owner in Envoy. " +
 			"Set legacy_source_sandbox_uid only for a stopped legacy source, and send the canonical full login. " +
 			"Only the configured central watch can assign a legacy move. The stopped registration must be untagged " +
-			"and keyless, or have a key for the configured legacy service. A legacy receipt includes both Sandbox UIDs " +
-			"and the generation, with prior_registration only for a keyed legacy service. " +
+			"and keyless, or have a key for the configured legacy service. A source session that still has an Envoy " +
+			"registration is refused with 409 SESSION_MOVE_SOURCE_REGISTERED; repeat the assignment once it stops. " +
+			"A legacy receipt includes both Sandbox UIDs and the generation, with prior_registration only for a " +
+			"keyed legacy service. " +
 			"An exact retry of the current legacy assignment returns the stored receipt without reading Envoy.",
 		Handler: s.assignSessionMove, Resource: "assign", Kind: kindCollection,
 		Body:  requestBody{Kind: bodyJSON, Type: sessionMoveAssignInput{}},
@@ -32,6 +34,7 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.SessionMoveRegistrationUnavailable, Code: apicode.EnvoyUnavailable},
 			{Condition: apicode.SessionMoveLegacyWatchRequired, Code: apicode.SessionMoveConsumerRequired},
 			{Condition: apicode.SessionMoveLegacyRegistryUnavailable, Code: apicode.EnvoyUnavailable},
+			{Condition: apicode.SessionMoveLegacySourceRegistered, Code: apicode.SessionMoveSourceRegistered},
 			{Condition: apicode.SessionMoveLegacyRegistrationConflict, Code: apicode.NotAuthor},
 			{Condition: apicode.SessionMoveLegacyBoxReserved, Code: apicode.AlreadyActioned},
 		},

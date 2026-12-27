@@ -74,6 +74,13 @@ var ErrReceiptTimeout = errors.New("envoy listener did not answer the send in ti
 // ErrNotFound reports that the listener has no record of the requested session.
 var ErrNotFound = errors.New("envoy listener: session not found")
 
+// ErrStillRegistered reports the listener's own answer to a stopped-move read (StoppedMoveOwner,
+// StoppedMoveRegistration) of a session that still has a registry entry: its 409 with the code
+// listenerwire.CodeStillRegistered. The session has not stopped, so it has no stopped record to
+// read yet, and the same read can be answered once it has. It is neither ErrNotFound nor
+// ErrUnavailable: the listener answered, and named the session.
+var ErrStillRegistered = errors.New("envoy listener: the session still has a registration")
+
 // ErrNoRoleHolder reports the listener's own answer to a role lookup that no live session holds the
 // role: a 404 whose refusal names no claim (roleholder.Unclaimed) or a holder that has lapsed and
 // that this client did not resolve to a record (roleholder.HolderLapsed). Every such error matches
@@ -885,7 +892,8 @@ func (c *Client) LiveMoveRegistration(ctx context.Context, sessionID string) (li
 }
 
 // StoppedMoveOwner reads the owner only for a first assignment after the live record is gone.
-// Never use it to prove a live registration for a reservation.
+// Never use it to prove a live registration for a reservation. A session with no stopped record is
+// ErrNotFound, and one that still has a registry entry ErrStillRegistered (stoppedMoveRefusal).
 func (c *Client) StoppedMoveOwner(ctx context.Context, sessionID string) (listenerwire.StoppedMoveOwner, error) {
 	route := "/v1/registry/" + url.PathEscape(sessionID)
 	response, err := c.get(ctx, route, "?view="+listenerwire.StoppedMoveOwnerView)
@@ -893,11 +901,8 @@ func (c *Client) StoppedMoveOwner(ctx context.Context, sessionID string) (listen
 		return listenerwire.StoppedMoveOwner{}, err
 	}
 	defer response.Body.Close()
-	if response.StatusCode == http.StatusNotFound {
-		return listenerwire.StoppedMoveOwner{}, ErrNotFound
-	}
 	if response.StatusCode != http.StatusOK {
-		return listenerwire.StoppedMoveOwner{}, unavailableGetStatus(response, route)
+		return listenerwire.StoppedMoveOwner{}, stoppedMoveRefusal(response, route)
 	}
 	var owner listenerwire.StoppedMoveOwner
 	if err := json.NewDecoder(response.Body).Decode(&owner); err != nil {
@@ -910,6 +915,9 @@ func (c *Client) StoppedMoveOwner(ctx context.Context, sessionID string) (listen
 	return owner, nil
 }
 
+// StoppedMoveRegistration reads the stopped registration a legacy move takes over: its principal
+// and key thumbprint. A session with no stopped record is ErrNotFound, and one that still has a
+// registry entry ErrStillRegistered (stoppedMoveRefusal).
 func (c *Client) StoppedMoveRegistration(ctx context.Context, sessionID string) (listenerwire.StoppedMoveRegistration, error) {
 	route := "/v1/registry/" + url.PathEscape(sessionID)
 	response, err := c.get(ctx, route, "?view="+listenerwire.StoppedMoveRegistrationView)
@@ -917,11 +925,8 @@ func (c *Client) StoppedMoveRegistration(ctx context.Context, sessionID string) 
 		return listenerwire.StoppedMoveRegistration{}, err
 	}
 	defer response.Body.Close()
-	if response.StatusCode == http.StatusNotFound {
-		return listenerwire.StoppedMoveRegistration{}, ErrNotFound
-	}
 	if response.StatusCode != http.StatusOK {
-		return listenerwire.StoppedMoveRegistration{}, unavailableGetStatus(response, route)
+		return listenerwire.StoppedMoveRegistration{}, stoppedMoveRefusal(response, route)
 	}
 	var registration listenerwire.StoppedMoveRegistration
 	if err := json.NewDecoder(response.Body).Decode(&registration); err != nil {
@@ -989,12 +994,37 @@ func (c *Client) get(ctx context.Context, route, query string) (*http.Response, 
 
 func unavailableGetStatus(response *http.Response, route string) error {
 	var failure listenerwire.APIError
-	if err := json.NewDecoder(response.Body).Decode(&failure); err == nil && failure.Error != "" {
-		return unavailableStatus(response.StatusCode,
-			fmt.Errorf("%w: GET %s returned %d: %s", ErrUnavailable, route, response.StatusCode, failure.Error))
+	if err := json.NewDecoder(response.Body).Decode(&failure); err != nil {
+		failure = listenerwire.APIError{}
 	}
-	return unavailableStatus(response.StatusCode,
-		fmt.Errorf("%w: GET %s returned %d", ErrUnavailable, route, response.StatusCode))
+	return unavailableGetFailure(response.StatusCode, route, failure)
+}
+
+func unavailableGetFailure(status int, route string, failure listenerwire.APIError) error {
+	if failure.Error != "" {
+		return unavailableStatus(status, fmt.Errorf("%w: GET %s returned %d: %s", ErrUnavailable, route, status, failure.Error))
+	}
+	return unavailableStatus(status, fmt.Errorf("%w: GET %s returned %d", ErrUnavailable, route, status))
+}
+
+// stoppedMoveRefusal reads a stopped-move view's answer other than 200: its 404 is ErrNotFound, its
+// 409 with the code listenerwire.CodeStillRegistered is ErrStillRegistered, and every other answer,
+// a 409 with no such code among them, is unavailableGetStatus's ErrUnavailable.
+func stoppedMoveRefusal(response *http.Response, route string) error {
+	switch response.StatusCode {
+	case http.StatusNotFound:
+		return ErrNotFound
+	case http.StatusConflict:
+		var failure listenerwire.APIError
+		if err := json.NewDecoder(response.Body).Decode(&failure); err != nil {
+			failure = listenerwire.APIError{}
+		}
+		if failure.Code == listenerwire.CodeStillRegistered {
+			return ErrStillRegistered
+		}
+		return unavailableGetFailure(response.StatusCode, route, failure)
+	}
+	return unavailableGetStatus(response, route)
 }
 
 func deliveryBody(source, text string, payload *string, key, urgency string, expectsReply contracts.ExpectsReply) (listenerwire.MessageBody, error) {

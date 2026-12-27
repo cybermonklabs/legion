@@ -1012,6 +1012,12 @@ var (
 	// unexpired: none was made for it, it expired, or it was consumed already, once being all a
 	// reservation serves.
 	SessionMoveNotFound = v2Only("SESSION_MOVE_NOT_FOUND", http.StatusNotFound)
+	// SessionMoveSourceRegistered refuses a legacy move (POST /api/v2/session-moves/assign with
+	// legacy_source_sandbox_uid) whose source session still has an Envoy registration: the listener
+	// answered the stopped registration read 409 still_registered. The source has not stopped yet,
+	// and the same assignment can succeed once it has. A listener that did not answer is
+	// ENVOY_UNAVAILABLE.
+	SessionMoveSourceRegistered = v2Only("SESSION_MOVE_SOURCE_REGISTERED", http.StatusConflict)
 
 	RunReportInput     = v2Only("RUN_REPORT_INPUT", http.StatusBadRequest)
 	RunReportForbidden = v2Only("RUN_REPORT_FORBIDDEN", http.StatusForbidden)

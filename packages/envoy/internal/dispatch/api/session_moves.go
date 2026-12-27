@@ -413,6 +413,9 @@ func (s *server) assignSessionMove(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, errSessionMoveRegistry), errors.Is(err, errSessionMoveLegacyRegistry):
 		writeError(w, r, apicode.EnvoyUnavailable, err.Error())
 		return
+	case errors.Is(err, errSessionMoveLegacySource):
+		writeError(w, r, apicode.SessionMoveSourceRegistered, err.Error())
+		return
 	case errors.Is(err, errSessionMoveNonPerson):
 		writeError(w, r, apicode.SessionMoveNonPerson, err.Error())
 		return

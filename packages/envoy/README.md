@@ -466,6 +466,42 @@ Exclusivity was established before the first one, so this means either that assu
 Wait for the restored process's next registration and read the leader again.
 Only where the leader then still names another principal is the window taken: find that process, stop it, and start this procedure again from the holder check.
 
+## Moving a stopped legacy pod session
+
+A session that ran in a pod of the shared legacy Kubernetes account can keep its session id when it moves to a person's attested Sandbox, including one in another cluster.
+The move needs three settings: on Dispatch, `DISPATCH_SESSION_MOVE_LEGACY_ACCOUNT` (the legacy account, `system:serviceaccount:<namespace>:<name>`) and `DISPATCH_SESSION_MOVE_LEGACY_WATCH` (the session watch's service account, one `DISPATCH_SESSION_MOVE_CONSUMERS` entry, which alone may assign the move); on the broker, `BROKER_SESSION_MOVE_LEGACY_ACCOUNT` (the same legacy account).
+
+1. The source pod stops. The move can be assigned once the listener no longer holds the session's registry entry.
+2. The watch calls `POST /api/v2/session-moves/assign` with `session_id`, `person` (the lowercase full login, such as `ada@example.com`), `sandbox_uid` (the destination Sandbox), `legacy_source_sandbox_uid` (the source pod's Sandbox) and `generation` (the time of the watch's record, RFC 3339 UTC).
+   Dispatch reads the stopped registration from the listener (`GET /v1/registry/<id>?view=stopped-move-registration`) and records the assignment.
+   The receipt names both uids and the generation, and `prior_registration` (the principal and the thumbprint of its key) where the stopped registration holds a key of the legacy account.
+   An exact repeat of the current assignment answers the stored receipt without reading the listener.
+3. The destination pod trades its projected service-account token at the broker. Once the broker attests the pod to a live Sandbox that records that session id, it moves its hold on the session id (the session name) from the legacy account to the person.
+4. The destination registers at the listener. Where the stopped registration had a key, the listener replaces it only when the broker's introspection of the new token carries that exact principal and thumbprint; a stopped registration with no key needs none.
+
+Dispatch refuses the assignment with these answers, and writes no assignment for any of them:
+
+| Answer | When |
+| --- | --- |
+| `409 SESSION_MOVE_SOURCE_REGISTERED` | The listener answered the stopped-registration read `409` with code `still_registered`: it still holds the source session's registry entry, live, unresponsive or gone but not yet removed. Repeat the same assignment once that entry is gone. |
+| `503 ENVOY_UNAVAILABLE` | Dispatch read no usable stopped registration: the listener did not answer, holds no stopped record (`404`), or sent an answer Dispatch cannot read. A listener from before `still_registered` answers a source that still runs `404`, so with it that case is this `503` too. |
+| `403 NOT_AUTHOR` | The stopped registration is neither empty (no principal and no key) nor the legacy account's principal with a key, or the session's current assignment names another person. |
+| `403 SESSION_MOVE_CONSUMER_REQUIRED` | The caller is not the configured watch, or the two Dispatch settings are unset. |
+| `409 ALREADY_ACTIONED` | The destination Sandbox already holds a reservation or assignment; the session's current assignment names a Sandbox other than the source, or a generation no earlier than this one; or a box session's unexpired reservation (`POST /api/v2/session-moves`) holds the session's move. |
+| `400 INVALID_ASK` | A uid is not a lowercase UUID, the two uids are equal, the login is not a lowercase full login, or the generation is not an RFC 3339 UTC timestamp. |
+
+`403 SESSION_MOVE_NON_PERSON` is not among them: it refuses a regular move whose registration names a service, and a legacy move refuses every service but the legacy account with `403 NOT_AUTHOR`.
+
+The broker refuses the destination pod's token exchange with `400 invalid_grant`, and the session name stays where it was, when another principal than the legacy account holds the name and its hold has not expired, when the broker's configuration reserves the name for another identity or holds it with no expiry, or when the pod's Sandbox records another session id or is not the Sandbox the pod's owner reference names (a recreated Sandbox).
+It refuses with `400`, and the name stays where it was, a token of a pod recreated under the same name (its uid differs from the token's) and a token of the same pod account from another cluster.
+After the move, a trade of the legacy account under the name is refused `400 invalid_grant`.
+
+The move does not end the old pod's broker access token.
+Introspection does not read the session name's hold, so the token still introspects active until it expires (`BROKER_ACCESS_TOKEN_SECONDS`, 900 seconds by default).
+Until then Dispatch accepts it as the moved session, since Dispatch holds only a person's pod token to the current assignment and this token is the legacy account's.
+The listener checks a token's key only when the session registers: it refuses a new registration with that token (`403`), because the record now holds the new key, and takes the token's other calls as the moved session.
+The watch assigns the move only after the source pod has stopped and been deleted, so only a copy of that token taken before can use this window.
+
 ## Private projects on a shared listener
 
 Every listener that is not an edge listener holds a request made with a broker token to the private projects that token names (`cmd/listener/private_projects.go`).
