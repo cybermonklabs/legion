@@ -43,8 +43,7 @@ func mpTakeoverHolder(t *testing.T, within time.Duration, first, second *mpPod) 
 // the SIGTERM within 10 s of it. A standby that waited for the lost pod's binding to end instead
 // would log "durable is push-bound by a subscriber without the lease; waiting for its binding to
 // end" and deliver nothing until that connection goes (3 min 42 s against a real nats-server
-// 2.10.29), while the server redelivers each message to that connection every ack wait until
-// MaxDeliver is spent, so a message published meanwhile is never delivered at all.
+// 2.10.29), while the server spends a delivery of each message on that connection every ack wait.
 func TestTwoPodsGracefulStopAfterANodeLossHandsOverWithin10s(t *testing.T) {
 	// Not parallel: every message published after the SIGTERM must reach its session within
 	uri := mpNATS(t)

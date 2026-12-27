@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -709,7 +710,7 @@ func main() {
 		log.Fatal(err)
 	}
 
-	dialOptions := listenerDialOptions()
+	dialOptions := slices.Clip(listenerDialOptions())
 
 	cfg, err := config.Load(9020)
 	if err != nil {

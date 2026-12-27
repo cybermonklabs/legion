@@ -2161,7 +2161,7 @@ func durableHeldElsewhere(t *testing.T, uri, consumer string) (*bus.Client, *nat
 		AckPolicy:         natsgo.AckExplicitPolicy,
 		AckWait:           60 * time.Second,
 		MaxAckPending:     consumerMaxAckPending,
-		MaxDeliver:        consumerMaxDeliver,
+		MaxDeliver:        20,
 		InactiveThreshold: consumerInactiveThreshold,
 	}); err != nil {
 		t.Fatalf("create the durable as the old build: %v", err)
@@ -4570,8 +4570,8 @@ func TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt(t *testing.T
 	if err != nil {
 		t.Fatalf("consumer info: %v", err)
 	}
-	if info.Config.AckWait != consumerAckWait || info.Config.MaxDeliver != consumerMaxDeliver {
-		t.Fatalf("corrected durable: ack wait %s, max deliver %d, want %s and %d", info.Config.AckWait, info.Config.MaxDeliver, consumerAckWait, consumerMaxDeliver)
+	if info.Config.AckWait != consumerAckWait || info.Config.MaxDeliver != durableMaxDeliver {
+		t.Fatalf("corrected durable: ack wait %s, max deliver %d, want %s and %d", info.Config.AckWait, info.Config.MaxDeliver, consumerAckWait, durableMaxDeliver)
 	}
 	bind(drifted)
 	settle(creates, 0, "second start on the corrected durable")

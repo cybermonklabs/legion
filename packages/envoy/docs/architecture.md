@@ -2456,8 +2456,8 @@ process ending and the daemon's clean stop of its session reaching the listener:
 stood, so the message was acknowledged at once before this hold and nothing woke the role
 (dispatch://INFRA-9190). The hold counts against the cap below (64 held at once): a message that
 finds the cap reached has its wake reported at once and logs WARN `listener could not hold a copy
-for its session's consumer` with `reason` `deferral_cap`, and one first seen at the stream's 20th
-and last delivery is decided there on the consumer's read with the same WARN and `reason`
+for its session's consumer` with `reason` `deferral_cap`, and one first seen at the handler's last
+try (below) is decided there on the consumer's read with the same WARN and `reason`
 `last_delivery`. A wake for a message a live session was about to take costs the daemon a mark on
 a live claim, or, for a claim still in its release, a resume once the release has recorded it.
 A listener that restarts during a hold holds the message once more
@@ -2476,7 +2476,9 @@ this one acknowledges it.
 A message to a session with no record, or with a record past the gone horizon, waits.
 Its first delivery is sent back for `ENVOY_UNPLACEABLE_RETRY_WINDOW` (default 60 s), counted from that delivery and not from the message's age in the stream, so a session that is only restarting registers again and gets the message from its consumer with no wake.
 A later delivery of a message younger than that wait is sent back for the rest of it, counted from when the stream stored the message: a pod that took the message over may be the first to handle it.
-The stream's last delivery does not wait.
+The handler's last try does not wait.
+It is the server's 200th delivery (`durableMaxDeliver`), or the 20th or a later one (`consumerMaxDeliver`) in a receive term at least five minutes old (`lastTry`).
+In a younger term a message with 20 deliveries or more that has to go back waits 30 s, because a connection that died can have spent those deliveries unseen.
 When the session still has no record at a delivery after the wait, the listener decides the message (`decideNoRecordAgentMessage`): a listener whose user holds the session consumers' calls reads the
 session's consumer first, and a message that consumer took before the session went is acknowledged
 and counted `skipped` with no wake. The listener beside envoy-dispatch makes no such read: it
@@ -2492,10 +2494,10 @@ reports no wake, and is
 acknowledged. A hand-off whose publish failed logs ERROR `listener legion hand-off failed`,
 counts `failed`, and reports no wake; so does a hand-off refused because the deployed stream does
 not capture the hand-off subject, as a read of its subjects made for the hand-off's publish
-confirms (`bus.ErrSubjectNotDeployed`). Below the stream's 20th and last delivery the
-message is sent back to be decided again; at that last delivery, after which the stream delivers
-it no more, and on a core delivery, which nothing delivers again, it ends with that ERROR line
-alone. A
+confirms (`bus.ErrSubjectNotDeployed`). Below the handler's last try the
+message is sent back to be decided again; at that try it is acknowledged with that ERROR line and
+WARN `listener ended a message whose last try failed`, and on a core delivery, which nothing
+delivers again, it ends with the ERROR line alone. A
 message no daemon took gets one wake report, on `notifications.legion.wake` and on the wake subject
 of the project the session's Legion agent registry entry names ("Wake subjects" below), keyed on
 the message's dedupe key (`agentWakeID`), as the send route's report of the same message is, so
@@ -2506,14 +2508,15 @@ the offer's read of the entry, or, where the offer made none, from one read with
 the stream to store each copy. A report whose copies are both stored, or were stored already under
 its key, logs INFO `listener agent wake reported`, counts `wake_reported`, and the message is
 acknowledged. A report the stream did not store both copies of sends the message back for the
-same wait, and at the stream's 20th and last delivery the listener logs WARN `listener agent wake
+same wait, and at the handler's last try the listener logs WARN `listener agent wake
 not stored` and acknowledges the message. A read of the record that does not answer is neither a
 record nor the lack of one: the message is sent back for the wait, the listener logs WARN
-`listener agent record unread` once for that message, and at the last delivery it decides the
+`listener agent record unread` once for that message, and at the last try it decides the
 message as for no record, the offer to the daemon first. A message to a session with no record is
 decided at once under a wait at or below zero, on a core delivery, and on a durable delivery whose
 metadata does not parse. A read that did not answer is decided at once only on the last two; under
-a wait at or below zero its message comes back with no delay until the last delivery.
+a wait at or below zero its message comes back with no delay before its 20th delivery, and after
+30 s from then on, until the last try.
 
 At most 64 deliveries wait at once, for the agent wait and for a session's consumer together
 — a quarter of the durable's 256 ack-pending slots, one
@@ -2597,4 +2600,4 @@ JetStream stores at most one report per session and subject on each wake subject
 Each listener remembers the keys that JetStream confirms for that interval, so a burst on one subject needs no repeat publish.
 The listener logs `legion wake report published` for a new report and `legion wake report was already stored` for a duplicate.
 If any report is not stored on every wake subject it needs, the listener requests redelivery of the original message.
-On the last delivery, or when there is no delivery count, it logs WARN `listener followed-topic wake not stored` for each failed report and settles the original message as usual.
+On the handler's last try, or when there is no delivery count, it logs WARN `listener followed-topic wake not stored` for each failed report and settles the original message as usual.

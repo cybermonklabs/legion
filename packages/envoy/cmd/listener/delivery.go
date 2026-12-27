@@ -248,10 +248,34 @@ func (message deliveryMessage) retryAfter(delay time.Duration) {
 	if message.mode != durableDelivery {
 		return
 	}
-	if message.cancelled() {
+	switch {
+	case message.cancelled():
 		delay = cancelledRetryDelay(message.ctx)
+	case message.metadata != nil && message.metadata.NumDelivered >= consumerMaxDeliver:
+		delay = durableRetryDelay
 	}
 	_ = answerDurable(message.ctx, message.msg, durableNak, delay)
+}
+
+func (cfg listenerDeliveryHandlerConfig) lastTry(message deliveryMessage) bool {
+	metadata := message.metadata
+	if metadata == nil || metadata.NumDelivered >= durableMaxDeliver {
+		return true
+	}
+	return metadata.NumDelivered >= consumerMaxDeliver && !message.cancelled() && !cfg.undecided.youngTerm(cfg.now())
+}
+
+const lastTryFailedLine = "listener ended a message whose last try failed"
+
+func (cfg listenerDeliveryHandlerConfig) retryFailed(message deliveryMessage, item contracts.Envelope) {
+	if message.metadata != nil && cfg.lastTry(message) {
+		cfg.logger.Warn(lastTryFailedLine, slog.String("topic", item.Topic), slog.String("event_id", item.EventID),
+			slog.Uint64("stream_seq", message.storedSeq()), slog.Uint64("delivered", message.metadata.NumDelivered))
+		message.finalize(false)
+		return
+	}
+	cfg.messagesNAKed.Inc()
+	message.finalize(true)
 }
 
 type durableHandler func(ctx context.Context, msg *nats.Msg)
@@ -910,8 +934,7 @@ func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, 
 		cfg.logger.Info("listener skipped dead session deliveries", slog.String("topic", item.Topic), slog.Int("count", deadDeliveries))
 	}
 	if failed {
-		cfg.messagesNAKed.Inc()
-		message.finalize(true)
+		cfg.retryFailed(message, item)
 	} else {
 		message.finalize(false)
 	}

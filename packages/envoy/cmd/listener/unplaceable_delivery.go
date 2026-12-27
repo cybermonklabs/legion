@@ -6,8 +6,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -107,19 +105,19 @@ func (cfg listenerDeliveryHandlerConfig) agentWait() time.Duration {
 	return max(cfg.unplaceableRetryWindow, 0)
 }
 
-func (cfg listenerDeliveryHandlerConfig) noRecordWait(metadata *nats.MsgMetadata) time.Duration {
-	if metadata == nil || metadata.NumDelivered >= consumerMaxDeliver {
+func (cfg listenerDeliveryHandlerConfig) noRecordWait(message deliveryMessage) time.Duration {
+	if cfg.lastTry(message) {
 		return 0
 	}
 	window := cfg.agentWait()
-	if metadata.NumDelivered == 1 {
+	if message.metadata.NumDelivered == 1 {
 		return window
 	}
-	return min(window, window-cfg.now().Sub(metadata.Timestamp))
+	return min(window, window-cfg.now().Sub(message.metadata.Timestamp))
 }
 
 func noRecordAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
-	if wait := cfg.noRecordWait(message.metadata); wait > 0 {
+	if wait := cfg.noRecordWait(message); wait > 0 {
 		if cfg.deferredUnplaceable.take(message.metadata.Sequence.Stream) {
 			sendAgentMessageBackAfter(cfg, message, item, sessionID, wait)
 			return
@@ -181,8 +179,8 @@ func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 		message.finalize(false)
 		return
 	}
-	if metadata := message.metadata; metadata != nil && metadata.NumDelivered < consumerMaxDeliver {
-		cfg.deferredUnplaceable.take(metadata.Sequence.Stream)
+	if !cfg.lastTry(message) {
+		cfg.deferredUnplaceable.take(message.metadata.Sequence.Stream)
 		sendAgentMessageBack(cfg, message, item, sessionID)
 		return
 	}
@@ -197,7 +195,7 @@ func unreadAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMess
 		cfg.logger.DeliveryLog(slog.LevelWarn, "listener agent record unread", sessionID, item.Topic, item.EventID, "record_unread",
 			slog.String("error", readErr.Error()))
 	}
-	if metadata == nil || metadata.NumDelivered >= consumerMaxDeliver {
+	if cfg.lastTry(message) {
 		decideNoRecordAgentMessage(cfg, message, item, sessionID)
 		return
 	}

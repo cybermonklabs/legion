@@ -1047,12 +1047,12 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			t.Errorf("want one wake line naming %s and event %s, got %+v", sessionID, run.item.EventID, reports)
 		}
 		if got := deliveryRecords(t, logs, aloneWakeNotStored); len(got) != 0 {
-			t.Errorf("%d lines say a report was not stored, want none below the stream's last delivery", len(got))
+			t.Errorf("%d lines say a report was not stored, want none below the handler's last try", len(got))
 		}
 		requireNoException(t, run)
 	})
 
-	t.Run("h: a wake report the stream never stored is logged once at the stream's last delivery", func(t *testing.T) {
+	t.Run("h: a wake report the stream never stored is logged once at the handler's last try", func(t *testing.T) {
 		t.Parallel()
 		_, uri := testnats.StartConfig(t, listenerGrantConfig(bus.LegionWakeTopic), []string{"-js"}, false)
 		uri = asListenerUser(t, uri)
@@ -1075,7 +1075,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			return true
 		}, nil)
 		if answer := acks.answer(t, run.consumer, run.seq, consumerMaxDeliver); !answer.acknowledged() {
-			t.Fatalf("the handler sent %s, want an acknowledgement of the stream's last delivery, whose report was not stored", answer)
+			t.Fatalf("the handler sent %s, want an acknowledgement of the handler's last try, whose report was not stored", answer)
 		}
 		seen.awaitSeen(t, 1)
 
@@ -1214,7 +1214,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			requireNoException(t, run)
 		})
 
-		t.Run("the read still fails at the stream's last delivery", func(t *testing.T) {
+		t.Run("the read still fails at the handler's last try", func(t *testing.T) {
 			t.Parallel()
 			sessionID := "ses_l1_j_fails_" + id.New()
 			fake := clocktest.New(time.Unix(0, 0))
@@ -1233,7 +1233,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 				t.Fatalf("the handler sent %s while the read failed, want a NAK asking the server to wait the agent wait, %s", answer, aloneWindow)
 			}
 			if answer := acks.answer(t, run.consumer, run.seq, consumerMaxDeliver); !answer.acknowledged() {
-				t.Fatalf("the handler sent %s, want an acknowledgement of the stream's last delivery, whose report was stored", answer)
+				t.Fatalf("the handler sent %s, want an acknowledgement of the handler's last try, whose report was stored", answer)
 			}
 			seen.awaitSeen(t, 2)
 
@@ -1247,7 +1247,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			awaitDurableState(t, client, run.consumer, 0, run.seq)
 		})
 
-		t.Run("the first unanswered read is at the stream's last delivery", func(t *testing.T) {
+		t.Run("the first unanswered read is at the handler's last try", func(t *testing.T) {
 			t.Parallel()
 			sessionID := "ses_l1_j_last_" + id.New()
 			fake := clocktest.New(time.Unix(0, 0))
@@ -1263,7 +1263,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			}, nil)
 			endUnansweredReads(t, fake, 1)
 			if answer := acks.answer(t, run.consumer, run.seq, consumerMaxDeliver); !answer.acknowledged() {
-				t.Fatalf("the handler sent %s, want an acknowledgement of the stream's last delivery, whose report was stored", answer)
+				t.Fatalf("the handler sent %s, want an acknowledgement of the handler's last try, whose report was stored", answer)
 			}
 			seen.awaitSeen(t, 1)
 
