@@ -5,7 +5,7 @@ title: A large test database
 
 By default `go run ./cmd/dispatch-seed` fills an empty database with the original statement-measurement corpus:
 10 projects, 20,000 issues over parent chains and `blocked_by` links, 40,000 documents with 200,000 versions, 80,000 asks, 370,000 comments, 60,000 messages, and 1,250,000 filler events at `--scale 1`, plus the ask openings and deliveries.
-Use `--profile expert-press` for the six expert-route traces at recent production sizes.
+Use `--profile expert-press` for a corpus at recent production sizes.
 It is deterministic: one fixed base time, one fixed random seed, and block ids from a counter each version's render holds, b1, b2, … in document order (`renderVersion`, `pmdoc.ParseWithBlockIDs`), so two runs at one scale write the same rows and a reading taken before a change and one taken after it read the same data.
 The text is drawn from a Zipf list of 20,000 words, so the `tsvector` columns carry real lexemes at known frequencies.
 An issue is embedded whole, through its own `embeddings` row, and a document, an ask, a comment and a message are [embedded in windows of their blocks](/legion/dispatch/server/search/) (`document_block`, `ask_part`, `comment_block` and `message_block` rows), with no row of their own kind since migrations `20261102233626` to `20261102233629`.
@@ -126,37 +126,7 @@ DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
 go test -count=1 -run '^TestExpertPressSeedProfile$' ./packages/envoy/cmd/dispatch-seed
 ```
 
-To trace the six API cases, make a fresh writable clone named `dispatch_press_trace` from the completed seed on a private PostgreSQL server listening on `127.0.0.1:5433`.
-Do not use the seed database itself or the API suite's test database.
-From the repository root, run:
-
-```sh
-DISPATCH_EXPERT_PRESS_DATABASE_URL='postgres://legion_test@127.0.0.1:5433/dispatch_press_trace?sslmode=disable' \
-DISPATCH_EXPERT_PRESS_SCALE=1 \
-go test -v -count=1 -run '^TestExpertPressRoutesOnSeededCorpus$' ./packages/envoy/internal/dispatch/api
-```
-
-Use `DISPATCH_EXPERT_PRESS_SCALE=0.001` for a clone of the reduced seed.
-The test skips when the URL is unset, and refuses other URLs, connection fallbacks, extra PostgreSQL startup parameters, pending migrations, and a census that does not match the selected scale.
-It does not migrate, truncate, seed, or drop a database.
-It does create test login state, answer two seeded asks, post two comments, and store a Send and its first delivery attempt, so discard the clone after the run, including after a failure.
-Use a fresh clone for each run; do not run this test concurrently against one clone.
-Run the trace by itself when measuring latency so other tests do not compete for CPU and PostgreSQL resources.
-
-The test uses the lower median nonempty and busiest public, open subjects, counting every row the unpaged comment and ask reads return.
-It runs the reads before the writes, with display trees on cookie requests, and traces one Send to a seeded session through a fake listener.
-The log gives the route start in UTC and PostgreSQL backend PIDs to match against separately captured server timings.
-The SQL timings in the test are client spans; batch statement markers are cumulative within the batch.
-The listener's first-byte marks are for its fake registry GET and send POST, not agent receipt.
-The first-attempt span uses the pending lookup and settlement commit where those SQL markers are present.
-The census and subject selection read the clone before measurement, so this is not a cold PostgreSQL cache or production latency check.
-
-By default, the log records only the byte count and SHA-256 of each successful response body.
-An unexpected status can print the first 512 response bytes even when raw capture is disabled.
-To keep the raw bytes for comparison, set `DISPATCH_EXPERT_PRESS_RESPONSE_DIR` to an existing private output directory outside the repository, such as one under `$TMPDIR`.
-The test logs the files it writes in a new subdirectory there; delete them when the comparison is complete.
-
-Run the statement-count regression test separately on a small fixture; it does not need a seeded clone:
+Run the statement-count regression test on a small fixture:
 
 ```sh
 DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
