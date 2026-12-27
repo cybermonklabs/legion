@@ -1,0 +1,6 @@
+kind: Added
+body: |
+  Claude Code can run Legion's controller. The pane registers with the daemon as the project's controller, claims its Envoy role, follows the project's notices, and claims again after a `/clear`. It is shown every event delivered to it, it acts on a person's Dispatch message only where Dispatch's stored copy matches, and its call of a tool this plugin serves ends at the controller's call bound (`LEGION_STALL_CALL_BOUND_MS`).
+time: 2026-12-27T18:02:37Z
+custom:
+  Issue: INFRA-8609

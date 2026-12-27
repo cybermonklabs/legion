@@ -28,6 +28,16 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   a `PreToolUse` hook, which Claude Code tells the subagent's id, denies the call before it reaches the server.
   The Codex role server refuses each thread but the one the bridge started.
 
+- A pane whose `LEGION_ROLE` is the controller claims its project, with no issue and no tree (`src/legion-controller.ts`): it registers, claims the controller's Envoy role, follows the project's notices and only then says ready.
+  It claims again under the id a `/clear` moves the session to, and a claim that fails ends the pane, so the daemon launches the controller again rather than leave one that hears nothing.
+
+- A controller is shown every event delivered to its session, the ones other sessions skip included, and a person's Dispatch message only once Dispatch's stored copy matches it, in the words Dispatch stored.
+  The check runs where the relay hands the frame over, before anything reads it as a turn, a side question or a card, and it holds the frames behind it, so a session is shown its messages in order.
+  A copy that does not match is refused to the person; a copy that could not be read sends the frame back to the relay, since a refusal would drop a request that may be good.
+
+- A controller's call of a tool this server answers ends at the bound pi-shared's stall limits give its role.
+  The server sees no other tool's call, so Claude Code's own limits and the daemon's turn limit are what end one of those.
+
 - The Codex bridge registers and readies the daemon claim with the thread ID and transcript path returned by the native app server before accepting the first task.
   The role server compares Codex's per-call `_meta.threadId` with the bridge marker and binds the daemon's claim to that thread, boot token and launch generation.
   The role process keeps the issued secret in the bridge's private temporary directory before requesting readiness.

@@ -43,6 +43,9 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 - A person's message becomes the user's own turn only through `acceptUserTurn`, which every host runs.
   Any session on the bus can publish a frame saying a person wrote it, so only Dispatch's accept makes a turn, with the body Dispatch stored.
 
+- Whether a controller may act on a person's Dispatch message is decided in one place, for every host (`src/controller-request.ts`): the message acts only where Dispatch's stored copy is that person's, stands, and records this delivery to this session.
+  The host sends a frame back where the copy could not be read, and refuses it where it does not match.
+
 - `src/role-skills.json` is the one role skill catalog, which also names the Legion skills pi-legion ships, and `src/role-skills.ts` holds the one model-invocation policy.
   Each community skill it names, one a role loads but its release keeps for a person's command, loses its `disable-model-invocation` line in that row's copy, since no person types in a role.
 
