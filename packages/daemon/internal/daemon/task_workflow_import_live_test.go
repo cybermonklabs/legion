@@ -598,8 +598,8 @@ func verifyTaskImportRollback(t *testing.T, r *lateCompletionLive, candidate, ta
 	impl, found := taskAttemptOf(replayed, run)
 	if !found || impl.Report == nil || impl.Report.ID != kept.ID || test.Report == nil || test.Report.ID != testerReceipt ||
 		len(test.Launches) != 1 || len(r.dispatch.handoffs(r.key)) != 2 || slices.ContainsFunc(replayed.Attempts, func(a dispatch.WorkflowAttempt) bool {
-			return a.Task == test.Task && a.ID != testerRun
-		}) {
+		return a.Task == test.Task && a.ID != testerRun
+	}) {
 		t.Fatalf("replay lost a report or duplicated the earlier tester: %+v", replayed.Attempts)
 	}
 	r.twoTree.stop()
