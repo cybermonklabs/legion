@@ -194,7 +194,10 @@ export const issueCommentsKey = (key: string) => ["comments", key] as const;
 export const issueAsksQuery = (key: string) =>
   queryOptions({
     queryKey: ["asks", key],
-    queryFn: () => api.listIssueAsks(key, "all"),
+    queryFn: () => {
+      console.log("PROBE every-ask sender:", new Error("every-ask").stack?.slice(0, 1500));
+      return api.listIssueAsks(key, "all");
+    },
   });
 
 export const issueOpenAsksQuery = (key: string) => ({
