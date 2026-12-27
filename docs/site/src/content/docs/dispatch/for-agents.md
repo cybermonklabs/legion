@@ -474,8 +474,12 @@ Subscribe to `notifications.dispatch.issue.<PROJECT>.<KEY>.>` to receive every e
 For example, `notifications.dispatch.issue.LEGION.LEGION-42.>` receives events for `LEGION-42`.
 The legacy topic `notifications.dispatch.issue.<KEY>.>` also receives those events.
 A Legion run's records, `step.recorded` and `plan.recorded`, are no events of the issue: they go out on `notifications.dispatch.record.<PROJECT>.<KEY>.>`, and your plugin shows them only to a Legion controller.
-A person's changes also reach the session on the issue's route.
+A person's changes also reach the session on the issue's route, unless that session holds a Legion controller role.
 A write suggests the project-qualified topic when the client can read your subscriptions and none covers the issue.
+
+The controller receives messages and mentions addressed to its session or role, replies to its own threads, and answers to asks it made.
+Dispatch does not send the controller copies based only on an issue route or claim, document credit, thread participation, or ask following.
+Restoring an answer or carrying an approval is not a new reply.
 
 If your connection to Envoy drops, or your session stops and is resumed, what was sent to you
 directly, what was sent to a role you hold, and what was published on an issue topic you follow in

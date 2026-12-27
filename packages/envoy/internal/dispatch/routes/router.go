@@ -114,6 +114,7 @@ type AppContextOptions struct {
 	PrivacyStores                api.PrivacyStores
 	NewIssueLabel                string
 	NewIssueSession              string
+	ControllerHolders            func(context.Context) (map[string]struct{}, error)
 	SpecForm                     *api.SpecForm
 	ServerURL                    string
 	ServedOrigins                []string
@@ -247,6 +248,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		PrivacyStores:                opts.PrivacyStores,
 		NewIssueLabel:                opts.NewIssueLabel,
 		NewIssueSession:              opts.NewIssueSession,
+		ControllerHolders:            opts.ControllerHolders,
 		SpecForm:                     opts.SpecForm,
 		ServerURL:                    opts.ServerURL,
 		ServedOrigins:                opts.ServedOrigins,

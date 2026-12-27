@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,16 +34,19 @@ func newIssueSettingsFrom(label, session string) (newIssueSettings, string) {
 	return set, ""
 }
 
-func (s *server) configuredNewIssue(r *http.Request) (newIssueSettings, error) {
+func (s *server) configuredNewIssue(ctx context.Context, db queryer) (newIssueSettings, error) {
 	if set := s.newIssueOverride.Load(); set != nil {
 		return *set, nil
 	}
-	pool, err := s.readyPool()
-	if err != nil {
-		return newIssueSettings{}, err
+	if db == nil {
+		pool, err := s.readyPool()
+		if err != nil {
+			return newIssueSettings{}, err
+		}
+		db = pool
 	}
 	var set newIssueSettings
-	err = pool.QueryRow(r.Context(), `select label, session from new_issue_settings where singleton`).Scan(&set.Label, &set.Session)
+	err := db.QueryRow(ctx, `select label, session from new_issue_settings where singleton`).Scan(&set.Label, &set.Session)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return newIssueSettings{Label: s.deps.NewIssueLabel, Session: s.deps.NewIssueSession}, nil
 	}
@@ -53,11 +57,22 @@ func (s *server) getNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	set, err := s.configuredNewIssue(r)
+	set, err := s.configuredNewIssue(r.Context(), nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if set.Session != "" && s.deps.ControllerHolders != nil {
+		holders, err := s.deps.ControllerHolders(r.Context())
+		if err != nil {
+			s.writeHandlerError(w, r, fmt.Errorf("read controller claims: %w", err))
+			return
+		}
+		if _, controller := holders[set.Session]; controller {
+			set.Session = ""
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
 	WriteJSON(w, http.StatusOK, set)
 }
 

@@ -37,6 +37,7 @@ import {
   getAsk,
   getComment,
   getCommentBlocks,
+  getIssue,
   getIssueArtifactText,
   getIssueEvents,
   getMyState,
@@ -1040,6 +1041,18 @@ test("a tab of a retired build keeps its refused write and its drafts through th
       saves.map((write) => write.key),
       "nothing went out under the refused write's key"
     ).toEqual([refusedKey]);
+    await changeIssueStatus(closing.key, { status: "todo" }, { ...onA, login: "bob" });
+    const refusedIndicator = indicator.filter({ hasText: `Not saved: Labels of ${closing.key}` });
+    await expect(refusedIndicator).toHaveCount(1);
+    await indicator.getByRole("button", { exact: true, name: "Retry" }).click();
+    await expect
+      .poll(async () => (await getIssue(closing.key, onA)).labels)
+      .toContain("kept-through-retire");
+    await expect.poll(() => saves).toHaveLength(2);
+    const retryKey = saves[1]?.key;
+    expect(retryKey).toMatch(/\S/);
+    expect(retryKey).not.toBe(refusedKey);
+    await expect(refusedIndicator).toHaveCount(0);
   } finally {
     await context.close();
     if (retired) await restoreRetiredBuilds();

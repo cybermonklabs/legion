@@ -87,6 +87,12 @@ func (s *server) relayIntent(
 	if !now.Before(intent.CreatedAt.Add(model.IntentMaxRetryAge)) {
 		return s.settlePastBoundIntent(ctx, intent, attempt, state.claim, fence)
 	}
+	if failure := s.searchIntakeFailure(ctx, intent, deref(send.target.SessionID)); failure != "" {
+		return settle(relaySettle{
+			claim: state.claim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
+			failure: &failure, updateAttempt: true,
+		})
+	}
 	outcome := s.sendResolvedDelivery(ctx, send)
 	fence.Answered()
 
@@ -125,6 +131,26 @@ func (s *server) relayIntent(
 		updateAttempt: true,
 		answered:      &answer.answered,
 	})
+}
+
+func (s *server) searchIntakeFailure(ctx context.Context, intent model.DeliveryIntent, resolved string) string {
+	if intent.Reason != model.IntentReasonSearchIntake {
+		return ""
+	}
+	const unread = "Dispatch could not read controller claims for this search intake message"
+	if s.deps.ControllerHolders == nil {
+		return unread
+	}
+	holders, err := s.deps.ControllerHolders(ctx)
+	if err != nil {
+		return unread
+	}
+	_, requestedIsController := holders[strings.TrimPrefix(intent.Target, "session:")]
+	_, resolvedIsController := holders[resolved]
+	if requestedIsController || resolvedIsController {
+		return "Dispatch does not send automatic search intake messages to a controller"
+	}
+	return ""
 }
 
 type relayedAttempt interface {

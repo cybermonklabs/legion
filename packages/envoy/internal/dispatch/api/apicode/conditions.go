@@ -417,7 +417,9 @@ var (
 	DeleteRacedSend = Condition{"send moved under a delete"}
 	// SuggestionDecided is an accept, a reject or a resolve of a suggestion another caller already
 	// accepted or rejected.
-	SuggestionDecided = Condition{"suggestion already decided"}
+	SuggestionDecided             = Condition{"suggestion already decided"}
+	SearchIntakeDestinationMoved  = Condition{"the configured search intake session changed"}
+	SearchIntakeReaderUnavailable = Condition{"the outbox holder cannot relay search intake messages"}
 	// MarkStateMoved is a mark write under a token or version the mark no longer stands at.
 	MarkStateMoved = Condition{"mark state moved"}
 	// CommentBodyMoved is a PUT of a comment's body whose If-Match names no ETag of the body the

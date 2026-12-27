@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -40,12 +41,14 @@ type createMessageInput struct {
 	Quote          *string      `json:"quote"`
 	Occurrence     *int         `json:"occurrence"`
 	Target         *string      `json:"target"`
+	InheritTarget  bool         `json:"inherit_target,omitempty"`
 	Delivery       *string      `json:"delivery"`
 	Urgency        *string      `json:"urgency"`
 	Actor          *model.Actor `json:"actor"`
 	sendRequestKey *string
 	liveView       bool
 	returnPending  bool
+	searchIntake   bool
 	mentionPeople  *[]string
 	recordWith     func(b *store.WriteBatch, messageID string)
 }
@@ -99,6 +102,11 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 	input.mentionPeople = &people
 	message, advice, err := s.createStoredMessage(r.Context(), "", &issueKey, input, delivery, false, actor)
 	if err != nil {
+		var rejected *pgconn.PgError
+		if input.searchIntake && errors.As(err, &rejected) && rejected.ConstraintName == "search_intake_relay_ready" {
+			writeError(w, r, apicode.EnvoyUnavailable, "the search intake relay is not ready; retry the message")
+			return
+		}
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -333,21 +341,23 @@ func (s *server) createStoredMessage(
 	thread := messageReplyThread{ReplyBody: parent.ReplyBody}
 	if input.InReplyTo != nil {
 		if input.Target == nil && actor.Kind == "user" {
-			var rootTarget *string
-			rootTarget, delivery, err = threadRootDelivery(ctx, tx, *input.InReplyTo)
+			rootTarget, inheritedDelivery, err := threadRootDelivery(ctx, tx, *input.InReplyTo)
 			if err != nil {
 				return model.Message{}, nil, err
 			}
+			delivery = inheritedDelivery
 			input.Target = rootTarget
 			thread = messageReplyThread{
-				ReplyBody:    parent.ReplyBody,
-				ThreadTarget: messageTarget(rootTarget),
+				ReplyBody:       parent.ReplyBody,
+				ThreadTarget:    messageTarget(rootTarget),
+				InheritedTarget: rootTarget != nil,
 			}
 		} else {
 			thread, err = parent.thread(ctx, tx)
 			if err != nil {
 				return model.Message{}, nil, err
 			}
+			thread.InheritedTarget = input.InheritTarget && thread.ThreadTarget != "" && thread.ThreadTarget == messageTarget(input.Target)
 		}
 	}
 	author, err := json.Marshal(actor)
@@ -493,6 +503,10 @@ func (s *server) createStoredMessage(
 				attempt, err = scanMessageDelivery(row)
 				return err
 			})
+			reason := model.IntentReasonDirect
+			if input.searchIntake {
+				reason = model.IntentReasonSearchIntake
+			}
 			queueLatestEventDeliveryIntent(b, deliveryIntentInsert{
 				postKind:      model.IntentPostMessage,
 				postID:        messageID,
@@ -500,7 +514,7 @@ func (s *server) createStoredMessage(
 				attempt:       1,
 				eventOwner:    messageEventOwnerKey(message, *message.Target),
 				addressee:     intentAddressee(*message.Target),
-				reason:        model.IntentReasonDirect,
+				reason:        reason,
 				delivery:      delivery,
 				connectedOnly: connectedOnly,
 				dedupeID:      model.MessageIdempotencyKey(messageID, delivery),
@@ -520,6 +534,18 @@ func (s *server) createStoredMessage(
 			IntentIDs: intentIDs,
 		}); err != nil {
 			return model.Message{}, nil, err
+		}
+	}
+	if input.searchIntake {
+		if _, err := tx.Exec(ctx, `lock table new_issue_settings in share mode`); err != nil {
+			return model.Message{}, nil, err
+		}
+		set, err := s.configuredNewIssue(ctx, tx)
+		if err != nil {
+			return model.Message{}, nil, err
+		}
+		if set.Session == "" || messageTarget(input.Target) != "session:"+set.Session {
+			return model.Message{}, nil, errorf(apicode.PreconditionFailed, searchIntakeChanged)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -710,8 +736,9 @@ func loadMessageReplyParent(
 }
 
 type messageReplyThread struct {
-	ReplyBody    string
-	ThreadTarget string
+	ReplyBody       string
+	ThreadTarget    string
+	InheritedTarget bool
 }
 
 func (t messageReplyThread) payload(
@@ -723,6 +750,7 @@ func (t messageReplyThread) payload(
 		ReferenceChangesPayload: model.NewReferenceChangesPayload(changes),
 		ReplyBody:               t.ReplyBody,
 		ThreadTarget:            t.ThreadTarget,
+		InheritedTarget:         t.InheritedTarget,
 	}
 	payload.Body, payload.BodyTruncated = model.EventBody(message.Body)
 	return payload

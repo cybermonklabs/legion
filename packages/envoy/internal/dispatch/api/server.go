@@ -135,8 +135,9 @@ type Deps struct {
 	// (GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue; cmd/dispatch:
 	// DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION). NewIssueLabel empty is an issue that
 	// carries no label; NewIssueSession empty is an issue made with no conversation started on it.
-	NewIssueLabel   string
-	NewIssueSession string
+	NewIssueLabel     string
+	NewIssueSession   string
+	ControllerHolders func(context.Context) (map[string]struct{}, error)
 	// SpecForm is the form of The Spec the API judges with (spec_form.go): the roots that
 	// DISPATCH_SPEC_ROOTS names, under which the form gate judges the spec and the Verification
 	// document of each issue, and each root's terms.md. The zero SpecForm names no root and covers
@@ -571,8 +572,9 @@ type DepsInput struct {
 	PrivacyStores PrivacyStores
 	// NewIssueLabel and NewIssueSession are the two new-issue settings; see Deps. A label longer
 	// than one an issue may carry, or a session id that is no session id, refuses startup.
-	NewIssueLabel   string
-	NewIssueSession string
+	NewIssueLabel     string
+	NewIssueSession   string
+	ControllerHolders func(context.Context) (map[string]struct{}, error)
 	// SpecForm is the form of The Spec the process built (NewSpecForm), which set the gate of Docs.
 	// Nil builds one that names no root, through NewSpecForm, on Docs.
 	SpecForm  *SpecForm
@@ -868,6 +870,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		PrivacyStores:                input.PrivacyStores,
 		NewIssueLabel:                newIssue.Label,
 		NewIssueSession:              newIssue.Session,
+		ControllerHolders:            input.ControllerHolders,
 		SpecForm:                     *specForm,
 		Origins:                      origins,
 		WhoamiOrigins:                input.WhoamiOrigins,

@@ -3840,9 +3840,10 @@ func ConnectedOnlyColumn(connectedOnly bool) *string {
 // event carries no text of another post.
 type MessageEventPayload struct {
 	Message
-	BodyTruncated bool   `json:"body_truncated,omitempty"`
-	ReplyBody     string `json:"reply_body,omitempty"`
-	ThreadTarget  string `json:"thread_target,omitempty"`
+	BodyTruncated   bool   `json:"body_truncated,omitempty"`
+	ReplyBody       string `json:"reply_body,omitempty"`
+	ThreadTarget    string `json:"thread_target,omitempty"`
+	InheritedTarget bool   `json:"inherited_target,omitempty"`
 	ReferenceChangesPayload
 	ThreadLogins []string `json:"thread_logins,omitzero"`
 }

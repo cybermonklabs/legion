@@ -29,6 +29,48 @@ func TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured(t *testing.T)
 	}
 }
 
+func TestNewIssueSettingsOmitAControllerButKeepAnOrdinarySession(t *testing.T) {
+	t.Parallel()
+	const controller = "session-controller"
+	handler, _, _ := newTestServer(t, testServerOptions{
+		newIssueLabel: "from-the-bar", newIssueSession: controller,
+		controllerHolders: func(context.Context) (map[string]struct{}, error) {
+			return map[string]struct{}{controller: {}}, nil
+		},
+	})
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			path := "/api/" + version + "/settings/new-issue"
+			read := func(label, session string) {
+				t.Helper()
+				response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+				if got := decodeBody[newIssueSettings](t, response); response.Code != http.StatusOK ||
+					got.Label != label || got.Session != session {
+					t.Errorf("setting = %+v (%d), want label %q and session %q", got, response.Code, label, session)
+				}
+			}
+			read("from-the-bar", "")
+			for _, target := range []string{"session-intake", controller} {
+				response := dispatchRequest(t, handler, http.MethodPut, path, map[string]any{
+					"label": "stored-label", "session": target,
+				}, "alice")
+				if response.Code != http.StatusOK {
+					t.Fatalf("set the intake destination: %d %s", response.Code, response.Body.String())
+				}
+				want := target
+				if target == controller {
+					want = ""
+				}
+				read("stored-label", want)
+			}
+			response := dispatchRequest(t, handler, http.MethodDelete, path, nil, "alice")
+			if response.Code != http.StatusNoContent {
+				t.Fatalf("restore configured settings: %d %s", response.Code, response.Body.String())
+			}
+		})
+	}
+}
+
 // A session id that is no session id, and a label longer than one an issue may carry, refuse
 // startup rather than being carried as configuration no issue can ever take.
 // If this test fails because it is brittle, delete it.

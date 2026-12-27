@@ -75,7 +75,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 		return nil, err
 	}
 	found.checkChildArchitectScopes(ctx, deps.Sessions, want.childArchitects)
-	resolved := resolveUnpinnedRoleMentions(ctx, deps, found.readings()...)
+	resolved := prepareRecipientRoles(ctx, deps, want, found)
 	if resolved == nil {
 		resolved = map[string]roleResolution{}
 	}

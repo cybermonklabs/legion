@@ -180,6 +180,7 @@ func TestNewDepsRefusesAnInputWithNoDocumentService(t *testing.T) {
 type testServerOptions struct {
 	newIssueLabel            string
 	newIssueSession          string
+	controllerHolders        func(context.Context) (map[string]struct{}, error)
 	specRoots                string
 	testHooks                bool
 	documentTestHooks        bool
@@ -462,6 +463,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Telemetry:                options.telemetry,
 		NewIssueLabel:            options.newIssueLabel,
 		NewIssueSession:          options.newIssueSession,
+		ControllerHolders:        options.controllerHolders,
 		SpecForm:                 specFormOn(t, options.specRoots, origins, documentService),
 		ServerURL:                testServerURL,
 		PushPublicKey:            options.pushPublicKey,
