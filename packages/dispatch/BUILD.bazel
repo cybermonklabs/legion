@@ -1231,6 +1231,7 @@ _MULTIPROCESS_PHASES = [
             "--shard=%d/%d" % (shard, _MULTIPROCESS_DASHBOARD_SHARDS),
         ],
         _MULTIPROCESS_DASHBOARD_SPECS + ["e2e/multiprocess-shard-weights.json"],
+        [],
     )
     for shard in range(
         1,
@@ -1241,21 +1242,25 @@ _MULTIPROCESS_PHASES = [
         "define_recovery",
         ["define-recovery"],
         ["e2e/define-lost-answer.multiprocess.e2e.ts"],
+        [],
     ),
     (
         "define_repeated_recovery",
         ["define-repeated-recovery"],
         ["e2e/define-lost-answer.multiprocess.e2e.ts"],
+        [],
     ),
     (
         "disk_stall",
         ["disk-stall"],
         ["e2e/read-marker-disk-stall.multiprocess.e2e.ts"],
+        ["cc"],
     ),
     (
         "sign_in",
         ["sign-in"],
         ["e2e/signin.multiprocess.e2e.ts"],
+        [],
     ),
 ] + [
     (
@@ -1268,6 +1273,7 @@ _MULTIPROCESS_PHASES = [
             "e2e/two-builds.multiprocess.e2e.ts",
             _MULTIPROCESS_RELEASE,
         ],
+        [],
     )
     for shard in range(1, 5)
 ]
@@ -1294,14 +1300,14 @@ _MULTIPROCESS_PHASES = [
             "cpu:2",
             "x86_64",
         ],
-        tools = _HOST_BROWSER_TOOLS + (["cc"] if phase == "disk_stall" else []),
+        tools = _HOST_BROWSER_TOOLS + tools,
     )
-    for phase, args, inputs in _MULTIPROCESS_PHASES
+    for phase, args, inputs, tools in _MULTIPROCESS_PHASES
 ]
 
 test_suite(
     name = "e2e_multiprocess",
-    tests = [":e2e_multiprocess_" + phase for phase, _, _ in _MULTIPROCESS_PHASES],
+    tests = [":e2e_multiprocess_" + phase for phase, _, _, _ in _MULTIPROCESS_PHASES],
 )
 
 bun_script_test(
