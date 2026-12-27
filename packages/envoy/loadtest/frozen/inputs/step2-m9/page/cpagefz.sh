@@ -419,7 +419,9 @@ for tree in "$HEAD_ROOT" "$BASE_ROOT"; do
   }
 done
 say "WEBS built seconds=$((SECONDS - started))"
+# A web build and the sources it was built from, which the Request changes clock reads together.
 declare -A WEB_DIST=([head]="$HEAD_ROOT/packages/dispatch/web/dist" [base]="$BASE_ROOT/packages/dispatch/web/dist")
+declare -A WEB_SRC=([head]="$HEAD_ROOT/packages/dispatch/web/src" [base]="$BASE_ROOT/packages/dispatch/web/src")
 while read -r name sha; do
   [ -n "$name" ] || continue
   over "$sha" packages/dispatch/web
@@ -428,8 +430,10 @@ while read -r name sha; do
     tail -n 40 "$W/web-ctl-$name.log"
     fail "web control $name"
   }
+  cp -r "$HEAD_ROOT/packages/dispatch/web/src" "$W/web-src-$name" || fail "keep web control $name's sources"
   restore
   WEB_DIST[$name]=$W/web-ctl-$name
+  WEB_SRC[$name]=$W/web-src-$name
   say "WEB-CONTROL $name built"
 done <<< "${CTL_WEB:-}"
 
@@ -1009,7 +1013,7 @@ pair() {
       DIAGNOSTIC_ACCEPT_PRE_DROP)
         head_env+=(DISPATCH_E2E_DIAGNOSTIC_ACCEPT_PRE_DROP=1)
         ;;
-      WEB=*) head_env+=(DISPATCH_E2E_SERVER_WEB_DIST="${WEB_DIST[${flag#WEB=}]}") ;;
+      WEB=*) head_env+=(DISPATCH_E2E_SERVER_WEB_DIST="${WEB_DIST[${flag#WEB=}]}" DISPATCH_E2E_SERVER_WEB_SRC="${WEB_SRC[${flag#WEB=}]}") ;;
       # Each statement of each save, nested ones inside the triggers included, in the server log
       # with its backend; the servers keep idle connections, so the statistics waits leave every
       # timed save on a warm connection.
@@ -1043,7 +1047,8 @@ pair() {
   local hp=$! mp=
   if [ "$with_main" = 1 ]; then
     side "$dir" main "$db_m" "$project" "$title" DISPATCH_E2E_CORPUS_MAIN=1 "${both_env[@]}" \
-      DISPATCH_E2E_SERVER_BIN="$W/dispatch-base" DISPATCH_E2E_SERVER_WEB_DIST="${WEB_DIST[base]}" &
+      DISPATCH_E2E_SERVER_BIN="$W/dispatch-base" DISPATCH_E2E_SERVER_WEB_DIST="${WEB_DIST[base]}" \
+      DISPATCH_E2E_SERVER_WEB_SRC="${WEB_SRC[base]}" &
     mp=$!
   fi
   wait "$hp" || hs=$?
