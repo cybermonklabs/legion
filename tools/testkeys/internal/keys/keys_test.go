@@ -2065,6 +2065,10 @@ func TestTheAuditReadsWhatTheBinaryCompilesAndWhereTheAssemblerLooks(t *testing.
 			files: files("../../math/fp/fp_amd64.h", nil)},
 		"an include that climbs out of its module": {files: files("../../../value.h", nil),
 			want: "dh/x25519/curve_amd64.s includes ../../../value.h, a climbing path"},
+		// The module is in the module cache at example.com/third@v1.0.0, and the go command keeps
+		// its go.mod in the cache's download directory, a file that exists outside the module.
+		"an include that climbs out of its module to a file that exists": {files: files("../../../../cache/download/example.com/third/@v/v1.0.0.mod", nil),
+			want: "dh/x25519/curve_amd64.s includes ../../../../cache/download/example.com/third/@v/v1.0.0.mod, a climbing path"},
 		"an include that climbs to a directory of its module": {files: files("../../math", nil),
 			want: "dh/x25519/curve_amd64.s includes ../../math, a climbing path"},
 		"a second package of the module is audited on its own": {files: files("../../math/fp/fp_amd64.h", map[string]string{
