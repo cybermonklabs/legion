@@ -161,6 +161,7 @@ import {
   TRANSACTION_TIMEOUT,
 } from "@legion/contracts";
 import type {
+  IssueTreeRead,
   MeInbox,
   MergeBotShadowV2,
   MergeBotStagingsV2,
@@ -692,6 +693,7 @@ export interface DispatchWriteRetry {
   readonly inFlightWithinMs: number;
   readonly runPauseMs: number;
   readonly runWithinMs: number;
+  readonly lastAskAt?: number;
   readonly pause?: (ms: number, signal: AbortSignal) => Promise<void>;
   readonly now?: () => number;
   readonly armSilence?: (ms: number, cut: () => void) => () => void;
@@ -1987,6 +1989,13 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v2", "merge-bot", "shadow"], undefined, { repo, day });
   }
 
+  async issuePlanPage(key: string, cursor: string | undefined): Promise<IssueTreeRead> {
+    return this.#json("GET", ["api", "v2", "issues", key, "tree"], undefined, {
+      view: "plan",
+      ...(cursor === undefined ? {} : { cursor }),
+    });
+  }
+
   async mergeBotStaging(repo: string, day: string): Promise<MergeBotStagingsV2> {
     return this.#json("GET", ["api", "v2", "merge-bot", "staging"], undefined, { repo, day });
   }
@@ -2218,7 +2227,8 @@ export class DispatchClient {
     timing?: {
       readonly envoy_stored_at: string;
       readonly plugin_receipt_to_accept_ms: number;
-    }
+    },
+    retainedKey?: string
   ): Promise<AcceptedMessageDelivery> {
     const proof = input.firstHandling;
     const body = proof === undefined ? input : { actor: input.actor, first_handling: proof.token };
@@ -2227,7 +2237,7 @@ export class DispatchClient {
       ["api", "v1", "messages", id, "deliveries", String(attempt), "accept"],
       WRITE_ROWS.acceptMessageDelivery,
       timing === undefined ? body : { ...body, ...timing },
-      { beforeFirstSend, key: proof?.key }
+      { beforeFirstSend, key: proof?.key ?? retainedKey }
     );
   }
 
@@ -3361,6 +3371,7 @@ export class DispatchClient {
       silenceMs,
       inFlightPauseMs,
       inFlightWithinMs,
+      lastAskAt,
       runPauseMs,
       runWithinMs,
     } = this.writeRetry;
@@ -3372,7 +3383,7 @@ export class DispatchClient {
           ? Buffer.byteLength(body.content)
           : body.content.byteLength;
     const upload = bodyBytes >= STREAMED_BODY_MIN;
-    const lastAsk = this.#madeAt + inFlightWithinMs;
+    const lastAsk = lastAskAt ?? this.#madeAt + inFlightWithinMs;
     const routeWaits = this.#retryNoRoute ? [...NO_ROUTE_RETRY_DELAYS_MS] : [];
     let state: WriteState = "nothing-sent";
     let deadTokenTold = false;
@@ -3384,6 +3395,7 @@ export class DispatchClient {
     let inFlight = false;
     let credentialFailure: unknown;
     let login: string | undefined;
+    const pastLastAsk = (): boolean => this.#now() > (runUntil ?? lastAsk);
     const attempt = async (): Promise<WriteAttempt> => {
       let presented: Readonly<Record<string, string>> | undefined;
       try {
@@ -3521,6 +3533,10 @@ export class DispatchClient {
         case "retry-at-once":
           deadTokenTold = true;
           credential.stale?.(undefined, last.sent?.with);
+          if (pastLastAsk()) {
+            event = "exhausted";
+            continue;
+          }
           last = await next();
           event = last.event;
           continue;
@@ -3535,6 +3551,10 @@ export class DispatchClient {
           } catch (error) {
             last = waitStopped(error);
             event = last.event;
+            continue;
+          }
+          if (pastLastAsk()) {
+            event = "exhausted";
             continue;
           }
           started = this.#now();
@@ -3631,7 +3651,7 @@ export class DispatchClient {
       if (answered || when < movedAt) return;
       movedAt = when;
       disarm();
-      disarm = armSilence(Math.max(0, when + silenceMs - now), silent);
+      disarm = armSilence(Math.max(0, silenceMs - (now - when)), silent);
     };
     const signal = AbortSignal.any([limit, cut.signal]);
     const sent = body === undefined ? { headers } : attemptBody(body, headers, moved);

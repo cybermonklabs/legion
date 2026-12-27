@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The description of `PUT /api/v1/issues/{key}/role-holders` no longer names an idle pod release or
+  a Legion suspension: the Legion daemon publishes a role's holder when a session is registered,
+  replaced or removed, and at a retirement and a failure.
+time: 2026-12-15T16:58:07Z
+custom:
+  Issue: INFRA-3570
