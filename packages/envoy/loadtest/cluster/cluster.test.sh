@@ -4632,6 +4632,17 @@ kill_tries() { grep -c -- 'kill -KILL' "$fake/kubectl.log" || true; }
   (FAKE_RUNNER_ENDED="Failed OOMKilled" runner_wait step-dead 7200 "$RUN_DIR/logs" >"$unreach_print" 2>"$unreach_out") || rc=$?
   { ((rc != 0)) && [ ! -s "$unreach_print" ] && grep -qF 'has ended (Failed OOMKilled)' "$unreach_out" && [ "$(grep -c '^wait step-dead poll' "$tmp/timer-unreach")" = 0 ]; } ||
     fail "a wait of 2 hours on a runner pod killed for its memory did not end at its first poll, naming why (exit $rc): $(cat "$unreach_out")"
+  for held in shape_pause_end swap_ask; do
+    rc=0
+    (export FAKE_RUNNER_ENDED="Failed OOMKilled" SHAPE_PAUSE_START_S SHAPE_PAUSE_MAX_SECONDS=7200 SWAP_ASK_SECONDS=7200 SWAP_STEP=swap SWAP_MODE=run
+      SHAPE_PAUSE_START_S=$(now)
+      runner_exec() { :; }
+      runner_put() { :; }
+      kube_read() { return 1; }
+      "$held") >"$unreach_out" 2>&1 || rc=$?
+    { ((rc != 0)) && grep -qF 'ended (Failed OOMKilled)' "$unreach_out"; } ||
+      fail "$held waited on for a runner pod that ended (exit $rc): $(cat "$unreach_out")"
+  done
   (
     rc=0
     runner_wait step-unreach 0 "$RUN_DIR/logs" "$self" "$self_start" >"$unreach_print" 2>"$unreach_out" || rc=$?
@@ -10913,6 +10924,8 @@ done
 printf 'the first SQL\n' >"$before1"
 printf 'the second SQL\n' >"$before2"
 printf '{"schema":1,"databases":[]}\n' | gzip -n >"$tmp/rj-schema.json.gz"
+files[neighbour-profile]=$tmp/rj-neighbour.json.gz
+printf 'the neighbour-profile file\n' | gzip -n >"${files[neighbour-profile]}"
 printf 'the mark\n' >"$tmp/rj-mark.sql"
 printf 'the guard\n' >"$tmp/rj-guard.sql"
 run_cluster run-job --name lt-20261222t010101-ab12 --namespace dispatch-scratch --image "$image" --active-deadline-seconds 14400 -- \
@@ -10921,7 +10934,6 @@ run_cluster run-job --name lt-20261222t010101-ab12 --namespace dispatch-scratch 
 ((RC == 0)) || fail "run-job -- prepare exited $RC: $(cat "$tmp/out")"
 run_job_doc
 jq -e '(.data["before-multiply-sql"] | rtrimstr("\n")) == "the first SQL" and (.data["before-multiply-sql-2"] | rtrimstr("\n")) == "the second SQL"
-  and (.data["neighbour-profile"] | rtrimstr("\n")) == "the neighbour-profile file"
   and .data["mark-sql"] == "the mark\n" and .data["guard-sql"] == "the guard\n"' <<<"$cm" >/dev/null ||
   fail "the Job's ConfigMap does not carry each --before-multiply-sql under a key of its own, the neighbour files and the mark and guard: $(jq -c .data <<<"$cm")"
 if jq -e '.binaryData | has("neighbour-schema")' <<<"$cm" >/dev/null; then
@@ -10933,8 +10945,10 @@ else
 fi
 cmp -s "$tmp/rj-schema.json.gz" "$tmp/rj-schema-mounted.json.gz" ||
   fail "the Job's ConfigMap changed the gzip bytes of --neighbour-schema"
+[ "$(jq -r '.binaryData["neighbour-profile"] // ""' <<<"$cm" | base64 -d | cksum)" = "$(cksum <"${files[neighbour-profile]}")" ] ||
+  fail "the Job's ConfigMap does not carry the gzip bytes of --neighbour-profile: $(jq -c '{data, binaryData}' <<<"$cm")"
 jq -e --arg d "$mountdir" '[.spec.template.spec.containers[0].args[] | select(startswith($d))] == [($d + "/before-multiply-sql/rj-before-1.sql"), ($d + "/before-multiply-sql-2/rj-before-2.sql"),
-  ($d + "/neighbour-profile/rj-neighbour.json"), ($d + "/neighbour-schema/rj-schema.json.gz"), ($d + "/mark-sql/rj-mark.sql"), ($d + "/guard-sql/rj-guard.sql")]' <<<"$job" >/dev/null ||
+  ($d + "/neighbour-profile/rj-neighbour.json.gz"), ($d + "/neighbour-schema/rj-schema.json.gz"), ($d + "/mark-sql/rj-mark.sql"), ($d + "/guard-sql/rj-guard.sql")]' <<<"$job" >/dev/null ||
   fail "the Job's --before-multiply-sql, neighbour, mark and guard args are not each its own mounted path, in order: $(jq -c '.spec.template.spec.containers[0].args' <<<"$job")"
 printf '{"name": "example-scratch-r1"}\n' >"$tmp/rj-instance.json"
 mkdir -p "$tmp/rj-check" "$tmp/rj-inputs"

@@ -7860,8 +7860,10 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	if cfg.APrimeSQL, err = keep(in.aprimeSQL, "aprime.sql"); err != nil {
 		return err
 	}
-	if cfg.NeighbourProfile, err = keep(in.neighbourProfile, "neighbour-profile.json"); err != nil {
-		return err
+	if in.neighbourProfile != "" {
+		if cfg.NeighbourProfile, err = keepGzipped(in.neighbourProfile, filepath.Join(inputs, "neighbour-profile.json.gz")); err != nil {
+			return err
+		}
 	}
 	if cfg.NeighbourTier, err = keep(cfg.NeighbourTier, "neighbour-tier.json"); err != nil {
 		return err
@@ -8338,14 +8340,14 @@ func (k kubeCampaignCluster) Room(ctx context.Context, runs []string) (campaignR
 	if len(runs) == 0 {
 		return room, nil
 	}
-	out, err = k.kubectl(ctx, "get", "pvc", "-l", "dispatch-loadtest/run in ("+strings.Join(runs, ",")+")", "-o", "json")
+	out, err = k.kubectl(ctx, "get", "pvc", "-l", "app.kubernetes.io/part-of=dispatch-loadtest", "-o", "json")
 	if err != nil {
 		return room, err
 	}
 	var claims struct {
 		Items []struct {
 			Metadata struct {
-				Labels map[string]string `json:"labels"`
+				Name string `json:"name"`
 			} `json:"metadata"`
 			Spec struct {
 				Resources struct {
@@ -8359,7 +8361,10 @@ func (k kubeCampaignCluster) Room(ctx context.Context, runs []string) (campaignR
 	}
 	room.Bound = map[string]campaignClaims{}
 	for _, pvc := range claims.Items {
-		run := pvc.Metadata.Labels["dispatch-loadtest/run"]
+		run := campaignClaimRun(pvc.Metadata.Name, runs)
+		if run == "" {
+			continue
+		}
 		b, err := parseMemoryQuantity(pvc.Spec.Resources.Requests["storage"])
 		if err != nil {
 			return room, fmt.Errorf("the run %s's PVC's storage request: %w", run, err)
@@ -8370,8 +8375,20 @@ func (k kubeCampaignCluster) Room(ctx context.Context, runs []string) (campaignR
 	return room, nil
 }
 
+// campaignClaimRun is the run of runs that made the claim: run-job --own-names puts a run's name
+// ahead of each of its objects' names, while their run label is an id cluster.sh draws in the Job.
+func campaignClaimRun(claim string, runs []string) string {
+	owner := ""
+	for _, run := range runs {
+		if len(run) > len(owner) && strings.HasPrefix(claim, run+"-") {
+			owner = run
+		}
+	}
+	return owner
+}
+
 func (k kubeCampaignCluster) runner(ctx context.Context, name string) (string, error) {
-	return k.kubectl(ctx, "get", "pods", "-l", "dispatch-loadtest/run="+name+",dispatch-loadtest/role=runner", "-o", "jsonpath={.items[0].metadata.name}")
+	return k.kubectl(ctx, "get", "pods", "-l", "job-name="+name+"-runner", "-o", "jsonpath={.items[0].metadata.name}")
 }
 
 // Yield touches the yield file of the prewarm step run name's runner is in, as /work/steps/current

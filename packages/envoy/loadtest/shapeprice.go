@@ -576,12 +576,11 @@ func pricedNeighbourInstance(tierPath, profilePath, name string) (cloudSQLDescri
 	if m := customTier.FindStringSubmatch(t.Tier); m == nil || m[1] != "" || m[2] != strconv.Itoa(t.VCPUs) || m[3] != strconv.Itoa(t.MemoryMiB) {
 		return cloudSQLDescribe{}, nil, fmt.Errorf("-neighbour-tier %s posts tier %q with %d vCPUs and %d MiB, which is no Enterprise db-custom tier of those", tierPath, t.Tier, t.VCPUs, t.MemoryMiB)
 	}
-	pb, err := os.ReadFile(profilePath)
+	pb, psha, err := neighbourProfileBytes(profilePath)
 	if err != nil {
 		return cloudSQLDescribe{}, nil, fmt.Errorf("-neighbour-profile: %w", err)
 	}
-	psum := sha256.Sum256(pb)
-	if psha := hex.EncodeToString(psum[:]); psha != f.ProfileSHA256 {
+	if psha != f.ProfileSHA256 {
 		return cloudSQLDescribe{}, nil, fmt.Errorf("-neighbour-profile %s is profile %s, and -neighbour-tier %s is of profile %s", profilePath, psha, tierPath, f.ProfileSHA256)
 	}
 	var p neighbourProfileSizes

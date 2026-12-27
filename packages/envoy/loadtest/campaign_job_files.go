@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -11,6 +14,27 @@ const (
 	campaignJobFilesLimit = 1 << 20
 	campaignJobFilesLater = 128 << 10
 )
+
+// keepGzipped keeps the profile as the runs' Jobs carry it: beside the mix, its plain JSON is over
+// what one ConfigMap holds.
+func keepGzipped(src, dst string) (string, error) {
+	b, _, err := neighbourProfileBytes(src)
+	if err != nil {
+		return "", err
+	}
+	if dst, err = filepath.Abs(dst); err != nil {
+		return "", err
+	}
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(b); err != nil {
+		return "", err
+	}
+	if err := zw.Close(); err != nil {
+		return "", err
+	}
+	return dst, os.WriteFile(dst, buf.Bytes(), 0o644)
+}
 
 func (c *campaign) refuseUncarriedRunFiles() error {
 	cfg := c.st.Config

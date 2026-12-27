@@ -623,6 +623,13 @@ func TestShapePricePricesTheNeighboursTier(t *testing.T) {
 		t.Errorf("priced %q as %s %s on %s %d GB from %q, sizing %+v; want neighbours as db-custom-48-319488 ENTERPRISE on PD_SSD 911 GB from -neighbour-profile",
 			got.Instance, got.Tier, got.Edition, got.DiskType, got.DiskGiB, got.DiskPriced, got.Sizing)
 	}
+	gzipped, err := keepGzipped(profilePath, filepath.Join(t.TempDir(), "profile.json.gz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept, err := shapePriceRun(t, "-neighbour-tier", tierPath, "-neighbour-profile", gzipped); err != nil || kept.DiskGiB != got.DiskGiB {
+		t.Errorf("the profile gzipped, as the campaign keeps it, is priced on %d GB with %v; want the plain one's %d GB", kept.DiskGiB, err, got.DiskGiB)
+	}
 	tierBytes, _ := os.ReadFile(tierPath)
 	tierSum := sha256.Sum256(tierBytes)
 	profileSum := sha256.Sum256([]byte(neighbourTierTestProfile()))

@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"slices"
@@ -379,12 +382,32 @@ type neighbourExcluded struct {
 	InstanceShare float64 `json:"instance_share"`
 }
 
+// neighbourProfileBytes reads the profile's JSON, gzipped or plain, and its sha256, which is the same
+// for both, so a profile the campaign gzips for its Jobs stays the profile its calibration ran.
+func neighbourProfileBytes(path string) ([]byte, string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, "", err
+	}
+	if bytes.HasPrefix(b, []byte{0x1f, 0x8b}) {
+		zr, err := gzip.NewReader(bytes.NewReader(b))
+		if err != nil {
+			return nil, "", err
+		}
+		if b, err = io.ReadAll(zr); err != nil {
+			return nil, "", err
+		}
+	}
+	sum := sha256.Sum256(b)
+	return b, hex.EncodeToString(sum[:]), nil
+}
+
 func readNeighbourProfile(path string) (neighbourProfile, string, error) {
 	var p neighbourProfile
 	if path == "" {
 		return p, "", fmt.Errorf("-profile is required: the profile loadgen neighbour-profile wrote")
 	}
-	b, err := os.ReadFile(path)
+	b, sum, err := neighbourProfileBytes(path)
 	if err != nil {
 		return p, "", fmt.Errorf("-profile: %w", err)
 	}
@@ -397,8 +420,7 @@ func readNeighbourProfile(path string) (neighbourProfile, string, error) {
 	if p.Multiple <= 0 {
 		return p, "", fmt.Errorf("-profile %s holds no multiple", path)
 	}
-	sum := sha256.Sum256(b)
-	return p, hex.EncodeToString(sum[:]), nil
+	return p, sum, nil
 }
 
 func neighbourChosenDatabases(p neighbourProfile, only []string) ([]neighbourDatabase, error) {

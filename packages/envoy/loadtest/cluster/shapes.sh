@@ -449,7 +449,7 @@ shape_pause_start() {
 
 shape_pause_end() {
   [ -n "$SHAPE_PAUSE_START_S" ] || return 0
-  local start ended_by=max left nap
+  local start ended_by=max left nap ended
   start=$(hold_at "$SHAPE_PAUSE_START_S")
   left=$((SHAPE_PAUSE_MAX_SECONDS - ($(now) - SHAPE_PAUSE_START_S)))
   while :; do
@@ -458,6 +458,7 @@ shape_pause_end() {
       break
     fi
     ((left > 0)) || break
+    if ended=$(runner_ended); then die "shape: the runner pod $RUNNER_POD ended ($ended) in the pause after the measured step"; fi
     nap=$((left < SHAPE_PAUSE_POLL_SECONDS ? left : SHAPE_PAUSE_POLL_SECONDS))
     sleep "$nap"
     left=$((left - nap))
@@ -772,7 +773,7 @@ swap_post_not_run() {
 }
 
 swap_ask() {
-  local deadline answer
+  local deadline answer ended
   runner_exec mkdir -p "/work/steps/$SWAP_STEP" || die "shape: mkdir /work/steps/$SWAP_STEP in the runner failed"
   # shellcheck disable=SC2016 # expanded by the runner's sh
   runner_exec sh -c 'printf "%s\n" "$1" >/work/steps/current' sh "$SWAP_STEP" || die "shape: writing /work/steps/current in the runner failed"
@@ -786,6 +787,7 @@ swap_ask() {
       SWAP_NOT_RUN="the campaign gave no answer within $SWAP_ASK_SECONDS s of its ask"
       return 1
     fi
+    if ended=$(runner_ended); then die "shape: the runner pod $RUNNER_POD ended ($ended) while the index swap waited for the campaign's answer"; fi
     sleep "$SWAP_POLL_SECONDS"
   done
   [ "$answer" = go ] && return 0
@@ -1200,7 +1202,7 @@ shape_past_60_plan() {
 }
 
 shape_past_60_watch() {
-  local name=$1 id=$PREWARM_STEP job=graphs-warm-$1 step=/work/steps/$1 dir=$RUN_DIR/steps/$1 floor got walked="" ended=""
+  local name=$1 id=$PREWARM_STEP job=graphs-warm-$1 step=/work/steps/$1 dir=$RUN_DIR/steps/$1 floor got walked="" ended="" dead
   floor=$((REPLAY_WINDOW_START_S + SHAPE_PREWARM_SECONDS))
   SHAPE_PAST_60_WRC=null
   runner_start "$job" sh -c "$(graph_walkable_script "$step/graphs-warm-$id.json" -stall-log "$step/$(prewarm_log_file "$name")" -stall-after "$SHAPE_GRAPH_STALL_AFTER")" sh
@@ -1229,6 +1231,7 @@ shape_past_60_watch() {
       [ -z "$walked" ] || ended=prewarm_end
       break
     fi
+    if dead=$(runner_ended); then die "replay-mix $name: the runner pod $RUNNER_POD ended ($dead) while the prewarm step ran past its window"; fi
     sleep "$SHAPE_PREWARM_POLL_SECONDS"
   done
   SHAPE_PAST_60_ENDED=$ended SHAPE_PAST_60_AT=$(hold_at "$(now)")

@@ -1458,7 +1458,8 @@
 #       before-multiply-sql, before-multiply-sql-2, ...) or recall's --instance-file, --command-file
 #       and --check-input (the last two each under its own name in a directory of its key), one
 #       ConfigMap holding them, mounted read-only. The gzip --neighbour-schema and
-#       --github-fake-graphql-costs go in binaryData as base64; other inputs go in data. Files over
+#       --github-fake-graphql-costs, and each file named *.gz, go in binaryData as base64; other
+#       inputs go in data. Files over
 #       1 MiB, alone or together before base64 encoding, are refused, since Kubernetes holds one
 #       ConfigMap's decoded data to 1 MiB.
 #       Carrying a sample needs loadgen sample-filter on PATH or the prebuilt
@@ -9032,8 +9033,8 @@ cmd_run_job() {
   if ((has_files)); then
     local cm_data='{"data":{}}' idx cm
     for idx in "${!found_flags[@]}"; do
-      case ${found_flags[idx]} in
-        neighbour-schema | neighbour-schema-* | github-fake-graphql-costs)
+      case ${found_flags[idx]}:${found_files[idx]} in
+        neighbour-schema:* | neighbour-schema-* | github-fake-graphql-costs:* | *.gz)
           cm_data=$(base64 -w0 <"${found_files[idx]}" | jq -Rs --arg k "${found_flags[idx]}" \
             --slurpfile cm <(printf '%s\n' "$cm_data") '. as $v | $cm[0] | .binaryData[$k] = $v') ||
             die "run-job: could not read ${found_files[idx]} for the Job's ConfigMap"

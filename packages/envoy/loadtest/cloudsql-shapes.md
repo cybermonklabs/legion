@@ -64,6 +64,7 @@ A constraint whose table already holds one of its name, as a partition holds its
 A database the snapshot names as not readable takes a set of no migration, which `neighbour-seed` makes as an empty database, records as `empty` and fills with nothing.
 The exception is a repository-backed database sized from a dry run's seed sizes (`size_source: seed`): it takes its repository's migrations and `neighbour-seed` fills it to those sizes, without clearing its hold.
 `neighbour-seed` gives each table production's live rows, the newer snapshot's inserts less its deletes, and its measured size: where those rows alone do not reach it, the rest is dead space spread among them, as production's updates leave it, and a table whose key takes no more rows reaches it the same way.
+Its databases run with `vacuum_truncate` off, since an autovacuum would cut the dead space that ends a table.
 A table left under 95% of its size ends the seed naming it, unless `neighbour-schema -accept-short SCHEMA.TABLE` put it in the schema file.
 A table whose keys take fewer rows than production's keeps those it takes, and the seed's record names it among the database's `gaps` with both counts.
 Stored and live metric intervals go to the minute containing their midpoint, with slot 0 at the replayed hour's start.
@@ -80,6 +81,7 @@ The calibration keeps all 60 minutes from minute 0, and a shorter window supplie
 With `run-job --own-names`, output-file frames use the Job's name, which `job-files-fetch -run` takes; the generated run ID still labels the workloads for teardown.
 `run-job` labels its pod with the caller's session and gives the session to the copy's pods, so the run's compute is charged to it.
 The campaign gives every copy and head run its server's commit and the base's control the base's (`--dispatch-commit`), and refuses at its start a run whose files, such as the mix, the schedule and the neighbour profile, do not fit the Job's one ConfigMap.
+It keeps the neighbour profile gzipped, since today's one and the mix do not fit it together as plain JSON; a profile's SHA-256 is that of its JSON, gzipped or not.
 The gzip schema from `neighbour-schema` is mounted byte-for-byte through the Job ConfigMap's `binaryData`; text inputs use `data`, and their combined decoded size stays within one ConfigMap's limit.
 It takes each run's verdict as it comes, once the run's measured step and its copy's recall check are done, and decides then, without waiting for other runs; the first run of a copy at the head's build to pause after its measured step hosts the copy's recall check.
 The base control reads `ghcr.io/cybermonklabs/legion/envoy:<base-commit>` first and reads `envoy:test-<base-commit>` only if the bare tag is not found.

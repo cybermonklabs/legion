@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -125,5 +127,77 @@ func TestClusterShTakesTheArgumentsOfEachCampaignJob(t *testing.T) {
 				t.Errorf("without --dispatch-commit cluster.sh created %t, want it to refuse before its first create:\n%s", created, out)
 			}
 		})
+	}
+}
+
+const testRunKubectl = `#!/usr/bin/env bash
+shift 2
+if [ "$2" = resourcequota ]; then echo '{"items": []}'; exit; fi
+labels=",app.kubernetes.io/part-of=dispatch-loadtest,dispatch-loadtest/run=lt-20261222t010101-ab12,"
+if [ "$1 $2" = "get pods" ]; then
+  labels+="dispatch-loadtest/role=runner,job-name=c1-d1-c1-runner,"
+  found=c1-d1-c1-runner-x7k2p none="" missing=1
+else
+  claim() { printf '{"metadata": {"name": "%s"}, "spec": {"resources": {"requests": {"storage": "%s"}}}}' "$1" "$2"; }
+  found="{\"items\": [$(claim c1-d1-c1-nats-js-c1-d1-c1-nats-0 10Gi), $(claim c1-d1-c1-r2-nats-js-c1-d1-c1-r2-nats-0 20Gi), $(claim c1-d1-c1-r2-nats-js-c1-d1-c1-r2-nats-1 20Gi), $(claim other-nats-js-other-nats-0 40Gi)]}"
+  none='{"items": []}' missing=0
+fi
+IFS=, read -ra terms <<<"$4"
+for term in "${terms[@]}"; do
+  [[ $labels == *",$term,"* ]] && continue
+  [ "$missing" = 0 ] || echo 'error: error executing jsonpath: array index out of bounds: index 0, length 0' >&2
+  printf '%s\n' "$none"
+  exit "$missing"
+done
+printf '%s\n' "$found"
+`
+
+// Each object of a run's copy carries the id cluster.sh drew in the Job as its run label, and the
+// Job's own name only ahead of its name, so the campaign finds a run's runner and claims by name.
+func TestCampaignFindsARunsRunnerAndClaimsByTheNameItGaveTheJob(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "kubectl"), []byte(testRunKubectl), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	k := kubeCampaignCluster{cfg: campaignConfig{Namespace: "example"}}
+	if pod, err := k.runner(t.Context(), "c1-d1-c1"); err != nil || pod != "c1-d1-c1-runner-x7k2p" {
+		t.Errorf("the runner of c1-d1-c1 is %q with %v, want c1-d1-c1-runner-x7k2p", pod, err)
+	}
+	if pod, err := k.runner(t.Context(), "c1-d1-c2"); err == nil {
+		t.Errorf("a run with no runner answered the pod %q, want the error kubectl gives", pod)
+	}
+	room, err := k.Room(t.Context(), []string{"c1-d1-c1", "c1-d1-c1-r2", "c1-d1-c2"})
+	want := map[string]campaignClaims{"c1-d1-c1": {Bytes: 10 << 30, Count: 1}, "c1-d1-c1-r2": {Bytes: 40 << 30, Count: 2}}
+	if err != nil || !maps.Equal(room.Bound, want) {
+		t.Errorf("the runs hold the claims %+v with %v, want %+v", room.Bound, err, want)
+	}
+}
+
+// Today's profile and the mix are over what one ConfigMap holds as plain JSON, and the campaign
+// gives its Jobs the profile gzipped under the sha256 its calibration recorded.
+func TestCampaignKeepsAProfileItsJobsCanCarry(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "profile.json")
+	p := testNeighbourProfile(nil, nil)
+	p.Databases[0].Gaps = []string{strings.Repeat("a statement of the replayed hour ", campaignJobFilesLimit/32)}
+	writeTestNeighbourProfile(t, src, p)
+	kept, err := keepGzipped(src, filepath.Join(t.TempDir(), "profile.json.gz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, plainSum, err := readNeighbourProfile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, sum, err := readNeighbourProfile(kept)
+	if err != nil || sum != plainSum || !reflect.DeepEqual(got, plain) {
+		t.Errorf("the kept profile reads with sha256 %s and %v, want the plain one's %s and its content", sum, err, plainSum)
+	}
+	for path, carried := range map[string]bool{src: false, kept: true} {
+		c := &campaign{st: &campaignState{}, table: shapeTable{Shapes: []tableShape{{Case: shapeShared}}}}
+		c.st.Config.NeighbourProfile = path
+		if err := c.refuseUncarriedRunFiles(); (err == nil) != carried {
+			t.Errorf("the profile %s ended the check with %v, want it carried: %t", filepath.Base(path), err, carried)
+		}
 	}
 }
