@@ -5,183 +5,203 @@
       "valid": [
         {
           "name": "a mark that stands",
-          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"title\":\"Fix the flaky test\"}",
+          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"ip-10-0-0-1\",\"title\":\"Fix the flaky test\"}",
           "decoded": {
             "state": "stands",
             "id": "0123456789abcdef0123456789abcdef",
             "at": "2026-12-27T22:00:00Z",
+            "host": "ip-10-0-0-1",
             "title": "Fix the flaky test"
           }
         },
         {
-          "name": "a mark of a session without a title",
-          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"title\":\"\"}",
+          "name": "a mark of a session without a machine label or a title",
+          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"\",\"title\":\"\"}",
           "decoded": {
             "state": "stands",
             "id": "0123456789abcdef0123456789abcdef",
             "at": "2026-12-27T22:00:00Z",
+            "host": "",
             "title": ""
           }
         },
         {
           "name": "a title of characters that JSON writes in several ways",
-          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"title\":\"a/b <é>   😀\"}",
+          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"ip-10-0-0-1\",\"title\":\"a/b <é>   😀\"}",
           "decoded": {
             "state": "stands",
             "id": "0123456789abcdef0123456789abcdef",
             "at": "2026-12-27T22:00:00Z",
+            "host": "ip-10-0-0-1",
             "title": "a/b <é>   😀"
           }
         },
         {
           "name": "an end: resumed",
-          "encoded": "{\"state\":\"ended\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"title\":\"T\",\"reason\":\"resumed\"}",
+          "encoded": "{\"state\":\"ended\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"ip-10-0-0-1\",\"title\":\"T\",\"reason\":\"resumed\"}",
           "decoded": {
             "state": "ended",
             "id": "0123456789abcdef0123456789abcdef",
             "at": "2026-12-27T22:00:00Z",
+            "host": "ip-10-0-0-1",
             "title": "T",
             "reason": "resumed"
           }
         },
         {
           "name": "an end: gave_up",
-          "encoded": "{\"state\":\"ended\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"title\":\"T\",\"reason\":\"gave_up\"}",
+          "encoded": "{\"state\":\"ended\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"ip-10-0-0-1\",\"title\":\"T\",\"reason\":\"gave_up\"}",
           "decoded": {
             "state": "ended",
             "id": "0123456789abcdef0123456789abcdef",
             "at": "2026-12-27T22:00:00Z",
+            "host": "ip-10-0-0-1",
             "title": "T",
             "reason": "gave_up"
           }
         },
         {
           "name": "an end: deleted",
-          "encoded": "{\"state\":\"ended\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"title\":\"T\",\"reason\":\"deleted\"}",
+          "encoded": "{\"state\":\"ended\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"ip-10-0-0-1\",\"title\":\"T\",\"reason\":\"deleted\"}",
           "decoded": {
             "state": "ended",
             "id": "0123456789abcdef0123456789abcdef",
             "at": "2026-12-27T22:00:00Z",
+            "host": "ip-10-0-0-1",
             "title": "T",
             "reason": "deleted"
           }
         },
         {
           "name": "an end: operator",
-          "encoded": "{\"state\":\"ended\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"title\":\"T\",\"reason\":\"operator\"}",
+          "encoded": "{\"state\":\"ended\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"ip-10-0-0-1\",\"title\":\"T\",\"reason\":\"operator\"}",
           "decoded": {
             "state": "ended",
             "id": "0123456789abcdef0123456789abcdef",
             "at": "2026-12-27T22:00:00Z",
+            "host": "ip-10-0-0-1",
             "title": "T",
             "reason": "operator"
           }
         },
         {
           "name": "an end: session",
-          "encoded": "{\"state\":\"ended\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"title\":\"T\",\"reason\":\"session\"}",
+          "encoded": "{\"state\":\"ended\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"ip-10-0-0-1\",\"title\":\"T\",\"reason\":\"session\"}",
           "decoded": {
             "state": "ended",
             "id": "0123456789abcdef0123456789abcdef",
             "at": "2026-12-27T22:00:00Z",
+            "host": "ip-10-0-0-1",
             "title": "T",
             "reason": "session"
           }
         },
         {
           "name": "an end: moved",
-          "encoded": "{\"state\":\"ended\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"title\":\"T\",\"reason\":\"moved\"}",
+          "encoded": "{\"state\":\"ended\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"ip-10-0-0-1\",\"title\":\"T\",\"reason\":\"moved\"}",
           "decoded": {
             "state": "ended",
             "id": "0123456789abcdef0123456789abcdef",
             "at": "2026-12-27T22:00:00Z",
+            "host": "ip-10-0-0-1",
             "title": "T",
             "reason": "moved"
           }
         },
         {
           "name": "the largest mark",
-          "encoded": "{\"state\":\"ended\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"9999-12-31T23:59:59.999999999Z\",\"title\":\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\",\"reason\":\"operator\"}",
+          "encoded": "{\"state\":\"ended\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"9999-12-31T23:59:59.999999999Z\",\"host\":\"\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\",\"title\":\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\",\"reason\":\"operator\"}",
           "decoded": {
             "state": "ended",
             "id": "0123456789abcdef0123456789abcdef",
             "at": "9999-12-31T23:59:59.999999999Z",
+            "host": "\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\",
             "title": "\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"",
             "reason": "operator"
           },
-          "bytes": 638
+          "bytes": 776
         }
       ],
       "refused": [
         {
           "name": "an unknown state",
-          "encoded": "{\"state\":\"paused\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"title\":\"\"}",
+          "encoded": "{\"state\":\"paused\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"\",\"title\":\"\"}",
           "names": "state"
         },
         {
           "name": "no state",
-          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"title\":\"\"}",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"\",\"title\":\"\"}",
           "names": "state"
         },
         {
           "name": "a mark that names projects of its own",
-          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"title\":\"\",\"projects\":[\"ABC\"]}",
+          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"\",\"title\":\"\",\"projects\":[\"ABC\"]}",
           "names": "projects"
         },
         {
           "name": "a standing mark with the reason of an end",
-          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"title\":\"\",\"reason\":\"resumed\"}",
+          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"\",\"title\":\"\",\"reason\":\"resumed\"}",
           "names": "reason"
         },
         {
           "name": "an end without a reason",
-          "encoded": "{\"state\":\"ended\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"title\":\"\"}",
+          "encoded": "{\"state\":\"ended\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"\",\"title\":\"\"}",
           "names": "reason"
         },
         {
           "name": "an end with an unknown reason",
-          "encoded": "{\"state\":\"ended\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"title\":\"\",\"reason\":\"tired\"}",
+          "encoded": "{\"state\":\"ended\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"\",\"title\":\"\",\"reason\":\"tired\"}",
           "names": "reason"
         },
         {
           "name": "an id of 31 characters",
-          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcde\",\"at\":\"2026-12-27T22:00:00Z\",\"title\":\"\"}",
+          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcde\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"\",\"title\":\"\"}",
           "names": "id"
         },
         {
           "name": "an id in upper case",
-          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789ABCDEF0123456789ABCDEF\",\"at\":\"2026-12-27T22:00:00Z\",\"title\":\"\"}",
+          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789ABCDEF0123456789ABCDEF\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"\",\"title\":\"\"}",
           "names": "id"
         },
         {
           "name": "a time with an offset",
-          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T23:00:00+01:00\",\"title\":\"\"}",
+          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T23:00:00+01:00\",\"host\":\"\",\"title\":\"\"}",
           "names": "at"
         },
         {
           "name": "the zero time of Go",
-          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"0001-01-01T00:00:00Z\",\"title\":\"\"}",
+          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"0001-01-01T00:00:00Z\",\"host\":\"\",\"title\":\"\"}",
           "names": "at"
         },
         {
+          "name": "no machine label",
+          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"title\":\"\"}",
+          "names": "host"
+        },
+        {
+          "name": "a machine label of 65 bytes",
+          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh\",\"title\":\"\"}",
+          "names": "host"
+        },
+        {
           "name": "no title",
-          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\"}",
+          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"\"}",
           "names": "title"
         },
         {
           "name": "a title that holds a line break",
-          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"title\":\"a\\nb\"}",
+          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"\",\"title\":\"a\\nb\"}",
           "names": "title"
         },
         {
           "name": "a title of 257 bytes",
-          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"title\":\"ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\"}",
+          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"\",\"title\":\"ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\"}",
           "names": "title"
         },
         {
           "name": "a value longer than the largest mark",
-          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"title\":\"\"}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              ",
-          "names": "638"
+          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"\",\"title\":\"\"}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        ",
+          "names": "776"
         }
       ]
     },

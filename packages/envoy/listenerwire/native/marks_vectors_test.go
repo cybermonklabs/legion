@@ -79,9 +79,9 @@ func codecOf[V any](max int, decode func([]byte) (V, error), encode func(V) ([]b
 var markCodecs = map[string]markCodec{
 	"Mark": codecOf(native.MarkMaxBytes, native.DecodeMark, native.EncodeMark, func(t *testing.T, decoded json.RawMessage) native.Mark {
 		w := markValue[struct {
-			State, ID, At, Title, Reason string
+			State, ID, At, Host, Title, Reason string
 		}](t, decoded)
-		return native.Mark{State: w.State, ID: w.ID, At: markTime(t, w.At), Title: w.Title, Reason: w.Reason}
+		return native.Mark{State: w.State, ID: w.ID, At: markTime(t, w.At), Host: w.Host, Title: w.Title, Reason: w.Reason}
 	}),
 	"Complete": codecOf(native.CompleteMaxBytes, native.DecodeComplete, native.EncodeComplete, func(t *testing.T, decoded json.RawMessage) native.Complete {
 		return native.Complete{Store: markValue[struct{ Store string }](t, decoded).Store}

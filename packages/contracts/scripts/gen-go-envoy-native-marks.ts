@@ -8,6 +8,7 @@ import {
   MARK_COMPLETE_KEY_KIND,
   MARK_END_REASONS,
   MARK_ENDED_TTL_SECONDS,
+  MARK_HOST_MAX_BYTES,
   MARK_MAX_BYTES,
   MARK_OWNER_MAX_BYTES,
   MARK_OWNER_PATTERN,
@@ -32,6 +33,7 @@ const RENDERED = new Set([
   "MARK_ENDED_TTL_SECONDS",
   "MARK_OWNER_MAX_BYTES",
   "MARK_OWNER_PATTERN",
+  "MARK_HOST_MAX_BYTES",
   "MARK_TITLE_MAX_BYTES",
   "MARK_PROJECTS_MAX",
   "MARK_MAX_BYTES",
@@ -82,10 +84,12 @@ ${goWordList("AnswerRefusal", "answerRefusalReasons", "reason", "ANSWER_REFUSAL_
 // MarkEndedTTLSeconds is how long an end stays in the store. Generated from MARK_ENDED_TTL_SECONDS.
 const MarkEndedTTLSeconds = ${MARK_ENDED_TTL_SECONDS}
 
-// The bounds of the fields: an owner token's bytes, a title's UTF-8 bytes and the most project keys.
-// Generated from MARK_OWNER_MAX_BYTES, MARK_TITLE_MAX_BYTES and MARK_PROJECTS_MAX.
+// The bounds of the fields: an owner token's bytes, the UTF-8 bytes of a machine's label and of a
+// title, and the most project keys. Generated from MARK_OWNER_MAX_BYTES, MARK_HOST_MAX_BYTES,
+// MARK_TITLE_MAX_BYTES and MARK_PROJECTS_MAX.
 const (
 	MarkOwnerMaxBytes = ${MARK_OWNER_MAX_BYTES}
+	MarkHostMaxBytes = ${MARK_HOST_MAX_BYTES}
 	MarkTitleMaxBytes = ${MARK_TITLE_MAX_BYTES}
 	MarkProjectsMax = ${MARK_PROJECTS_MAX}
 )

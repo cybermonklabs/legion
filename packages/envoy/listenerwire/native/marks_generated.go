@@ -70,10 +70,12 @@ var answerRefusalReasons = []string{AnswerRefusalNotOwner}
 // MarkEndedTTLSeconds is how long an end stays in the store. Generated from MARK_ENDED_TTL_SECONDS.
 const MarkEndedTTLSeconds = 259200
 
-// The bounds of the fields: an owner token's bytes, a title's UTF-8 bytes and the most project keys.
-// Generated from MARK_OWNER_MAX_BYTES, MARK_TITLE_MAX_BYTES and MARK_PROJECTS_MAX.
+// The bounds of the fields: an owner token's bytes, the UTF-8 bytes of a machine's label and of a
+// title, and the most project keys. Generated from MARK_OWNER_MAX_BYTES, MARK_HOST_MAX_BYTES,
+// MARK_TITLE_MAX_BYTES and MARK_PROJECTS_MAX.
 const (
 	MarkOwnerMaxBytes = 64
+	MarkHostMaxBytes  = 64
 	MarkTitleMaxBytes = 256
 	MarkProjectsMax   = 64
 )
@@ -81,7 +83,7 @@ const (
 // The encoded size of each value with every field at its bound. Generated from MARK_MAX_BYTES,
 // COMPLETE_MAX_BYTES, ANSWER_MAX_BYTES and PROJECTS_MAX_BYTES.
 const (
-	MarkMaxBytes     = 638
+	MarkMaxBytes     = 776
 	CompleteMaxBytes = 76
 	AnswerMaxBytes   = 167
 	ProjectsMaxBytes = 886

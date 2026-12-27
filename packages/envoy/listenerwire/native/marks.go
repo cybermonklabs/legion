@@ -13,12 +13,15 @@ import (
 const MarkEndedTTL = MarkEndedTTLSeconds * time.Second
 
 // Mark is the value of mark.<owner>.<session>: whether the agent is suspended, under an id that no
-// other mark ever has. At is when it was suspended, or when its mark ended. Reason is set for an
-// end alone.
+// other mark ever has. At is when it was suspended, or when its mark ended; a mark that its owner
+// writes again after a loss of the store keeps the time of the suspend. Host is the label of the
+// machine under which Dispatch groups the session. The codec refuses a Title longer than
+// MarkTitleMaxBytes, so the owner cuts one at a whole character. Reason is set for an end alone.
 type Mark struct {
 	State  string
 	ID     string
 	At     time.Time
+	Host   string
 	Title  string
 	Reason string
 }
@@ -115,12 +118,13 @@ func (r *recordReader) randomID() string { return r.matching("id", isRandomID, "
 func DecodeMark(raw []byte) (Mark, error) {
 	r := readRecord("mark", raw, MarkMaxBytes)
 	m := Mark{State: r.word("state", markStates)}
-	fields := []string{"state", "id", "at", "title"}
+	fields := []string{"state", "id", "at", "host", "title"}
 	if m.State == MarkStateEnded {
 		fields = append(fields, "reason")
 	}
 	r.keys(fields)
-	m.ID, m.At, m.Title = r.randomID(), r.time("at"), r.text("title", MarkTitleMaxBytes, false)
+	m.ID, m.At = r.randomID(), r.time("at")
+	m.Host, m.Title = r.text("host", MarkHostMaxBytes, false), r.text("title", MarkTitleMaxBytes, false)
 	if m.State == MarkStateEnded {
 		m.Reason = r.word("reason", markEndReasons)
 	}
@@ -138,6 +142,7 @@ func EncodeMark(m Mark) ([]byte, error) {
 	out := appendJSONString([]byte(`{"state":`), m.State)
 	out = appendJSONString(append(out, `,"id":`...), m.ID)
 	out = appendJSONString(append(out, `,"at":`...), canonicalTime(m.At))
+	out = appendJSONString(append(out, `,"host":`...), m.Host)
 	out = appendJSONString(append(out, `,"title":`...), m.Title)
 	if m.State == MarkStateEnded {
 		out = appendJSONString(append(out, `,"reason":`...), m.Reason)

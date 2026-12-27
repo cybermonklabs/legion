@@ -44,7 +44,9 @@ export const MARK_ENDED_TTL_SECONDS = 259_200;
 
 export const MARK_OWNER_MAX_BYTES = 64;
 export const MARK_OWNER_PATTERN = new RegExp(`^[a-z0-9-]{1,${MARK_OWNER_MAX_BYTES}}$`);
-/** A title in UTF-8 bytes. A session with no title has the empty text. */
+/** The label of the session's machine and its title, in UTF-8 bytes. A session without one has the
+ *  empty text. */
+export const MARK_HOST_MAX_BYTES = 64;
 export const MARK_TITLE_MAX_BYTES = 256;
 export const MARK_PROJECTS_MAX = 64;
 
@@ -66,6 +68,7 @@ export const MARK_MAX_BYTES = object(
   member("state", quoted("ended".length)),
   member("id", ID),
   member("at", TIME),
+  member("host", textJson(MARK_HOST_MAX_BYTES)),
   member("title", textJson(MARK_TITLE_MAX_BYTES)),
   member("reason", quoted(longest(MARK_END_REASONS)))
 );
@@ -90,8 +93,12 @@ export const PROJECTS_MAX_BYTES = object(
 
 export type Mark = {
   readonly id: string;
-  /** When the agent was suspended, or when its mark ended. */
+  /** When the agent was suspended, or when its mark ended. A mark that its owner writes again after
+   *  a loss of the store keeps the time of the suspend. */
   readonly at: string;
+  /** The label of the machine under which Dispatch groups the session. */
+  readonly host: string;
+  /** At most MARK_TITLE_MAX_BYTES bytes: the owner cuts a longer title at a whole character. */
   readonly title: string;
 } & ({ readonly state: "stands" } | { readonly state: "ended"; readonly reason: MarkEndReason });
 
@@ -153,10 +160,11 @@ const readId = (reader: RecordReader): string => reader.matching("id", isRandomI
 export function decodeMark(body: string | Uint8Array): Mark {
   const reader = RecordReader.parse("mark", body, MARK_MAX_BYTES);
   const state = reader.oneOf("state", MARK_STATES);
-  reader.keys(["state", "id", "at", "title", ...(state === "ended" ? ["reason"] : [])]);
+  reader.keys(["state", "id", "at", "host", "title", ...(state === "ended" ? ["reason"] : [])]);
   const mark = {
     id: readId(reader),
     at: reader.time("at"),
+    host: reader.text("host", MARK_HOST_MAX_BYTES),
     title: reader.text("title", MARK_TITLE_MAX_BYTES),
   };
   return state === "stands"
@@ -165,9 +173,9 @@ export function decodeMark(body: string | Uint8Array): Mark {
 }
 
 export function encodeMark(mark: Mark): string {
-  const { state, id, at, title } = mark;
+  const { state, id, at, host, title } = mark;
   return checked(
-    { state, id, at, title, ...(mark.state === "ended" ? { reason: mark.reason } : {}) },
+    { state, id, at, host, title, ...(mark.state === "ended" ? { reason: mark.reason } : {}) },
     decodeMark
   );
 }
