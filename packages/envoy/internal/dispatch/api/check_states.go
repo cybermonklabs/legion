@@ -528,7 +528,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			return computed, err
 		}
 	}
-	heads, err := c.heads.HeadsAttributedTo(ctx, c.pool, issue, delivery.HeadAnswers{}, nil)
+	heads, err := c.heads.HeadsAttributedTo(ctx, c.pool, issue, delivery.HeadAnswers{}, nil, nil)
 	if err != nil {
 		return computed, err
 	}

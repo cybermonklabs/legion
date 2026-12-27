@@ -39,11 +39,16 @@ func newReportReadWorker(t *testing.T, rig *brokerTokenRig, project, person stri
 
 func seedStepReportRead(t *testing.T, rig *brokerTokenRig, issue, person, body string) stepReportRead {
 	t.Helper()
+	worker := newReportReadWorker(t, rig, legionProjectOf(issue), person)
+	return seedStepReportForWorker(t, rig, issue, body, worker.Token, worker)
+}
+
+func seedStepReportForWorker(t *testing.T, rig *brokerTokenRig, issue, body, session string, worker tourCaller) stepReportRead {
+	t.Helper()
 	project := legionProjectOf(issue)
 	daemon := newBrokerCaller(t)
 	daemonToken := "report-read-daemon-" + daemon.jkt
 	rig.broker.Says(daemonToken, liveDaemonTokenOf(daemon.jkt, project))
-	worker := newReportReadWorker(t, rig, project, person)
 	run, binding := uuid.NewString(), uuid.NewString()
 	issuePath := "/api/v2/issues/" + issue
 	runPath := issuePath + "/runs/" + run
@@ -51,15 +56,15 @@ func seedStepReportRead(t *testing.T, rig *brokerTokenRig, issue, person, body s
 		rig.serve(daemon.presenting(t, http.MethodPut, issuePath+"/steps/"+run, daemonToken, implementerStart(daemonSessionOf(project)))), http.StatusOK)
 	wantStatus(t, "bind the report probe's worker",
 		rig.serve(daemon.presenting(t, http.MethodPut, runPath+"/launches/1", daemonToken,
-			report.Binding{Session: worker.Token, Start: 1, BindingID: binding})), http.StatusOK)
+			report.Binding{Session: session, Start: 1, BindingID: binding})), http.StatusOK)
 	const commit = "0123456789abcdef0123456789abcdef01234567"
 	facts := report.Facts{Summary: "Work for the report read probes", Commit: commit, Body: body}
 	submission := report.Submission{Launch: 1, BindingID: binding, Facts: facts}
 	receipt := decodeBody[report.Receipt](t, wantStatus(t, "accept the report probe's submission",
 		rig.serve(worker.Broker.presenting(t, http.MethodPut, runPath+"/report", worker.Token, submission)), http.StatusOK))
-	if !receipt.ForLaunch(issue, run, 1, worker.Token) || receipt.Status != report.Accepted ||
+	if !receipt.ForLaunch(issue, run, 1, session) || receipt.Status != report.Accepted ||
 		receipt.HandoffID == "" || !receipt.Facts.SameAs(facts) {
-		t.Fatalf("seeded report receipt = %+v, want the accepted report and handoff of %s/%s/1 from %s", receipt, issue, run, worker.Token)
+		t.Fatalf("seeded report receipt = %+v, want the accepted report and handoff of %s/%s/1 from %s", receipt, issue, run, session)
 	}
 	return stepReportRead{Receipt: receipt, worker: worker}
 }

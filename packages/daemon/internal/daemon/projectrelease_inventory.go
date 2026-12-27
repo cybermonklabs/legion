@@ -40,41 +40,17 @@ func (r *projectReleaser) listSandboxes(run *releaseRun, sandboxes []runtime.Pro
 			continue
 		}
 		pod := &releasePod{line: i, sandbox: s, stop: stopByIssue[s.Issue], nudge: make(chan struct{}, 1)}
-		pod.class, pod.why = classifyReleasePod(views[s.Issue])
+		pod.class = classifyReleasePod(views[s.Issue])
 		pods = append(pods, pod)
 	}
 	return pods, others
 }
 
-func classifyReleasePod(claims []supervise.ClaimView) (podClass, string) {
-	if why := heldBy(claims); why != "" {
-		return releaseLeaves, why
-	}
+func classifyReleasePod(claims []supervise.ClaimView) podClass {
 	if len(runningClaims(claims)) == 0 {
-		return releaseByLauncher, ""
+		return releaseByLauncher
 	}
-	return releaseReads, ""
-}
-
-func heldBy(claims []supervise.ClaimView) string {
-	var byOperator, byController []string
-	for _, c := range claims {
-		switch {
-		case !c.RuleHolds():
-		case c.Holder() == supervise.SuspendedByController:
-			byController = append(byController, c.Token.DisplayName(c.Role))
-		default:
-			byOperator = append(byOperator, c.Token.DisplayName(c.Role))
-		}
-	}
-	var why []string
-	if len(byOperator) > 0 {
-		why = append(why, "an operator suspended its "+strings.Join(byOperator, ", "))
-	}
-	if len(byController) > 0 {
-		why = append(why, "the controller suspended its "+strings.Join(byController, ", "))
-	}
-	return strings.Join(why, ", and ")
+	return releaseReads
 }
 
 func runningClaims(claims []supervise.ClaimView) []supervise.ClaimView {
