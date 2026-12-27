@@ -11,19 +11,19 @@ nogo_findings(
 )
 
 LINE_FIXTURES = {
-    "line_causes_findings": "testdata/cmd/listener/*.go",
-    "line_unreadable_findings": "testdata/unreadable/cmd/listener/*.go",
-    "line_untyped_findings": "testdata/untyped/cmd/listener/*.go",
-    "line_valueless_findings": "testdata/valueless/cmd/listener/*.go",
+    "line_causes_findings": "testdata/cmd/listener",
+    "line_unreadable_findings": "testdata/unreadable/cmd/listener",
+    "line_untyped_findings": "testdata/untyped/cmd/listener",
+    "line_valueless_findings": "testdata/valueless/cmd/listener",
 }
 
 [
     nogo_findings(
         name = name,
-        srcs = glob([files]),
+        srcs = glob([fixture + "/*.go"]),
         importpath = "github.com/sjawhar/envoy/cmd/listener",
     )
-    for name, files in LINE_FIXTURES.items()
+    for name, fixture in LINE_FIXTURES.items()
 ]
 
 harness_test(
@@ -32,6 +32,6 @@ harness_test(
     src = "nogocheck.test.sh",
     args = [
         "$(rootpath :fixture_findings)",
-    ] + ["$(rootpath :%s)" % name for name in LINE_FIXTURES],
+    ] + ["%s=$(rootpath :%s)" % (fixture, name) for name, fixture in LINE_FIXTURES.items()],
     data = [":fixture_findings"] + [":" + name for name in LINE_FIXTURES],
 )

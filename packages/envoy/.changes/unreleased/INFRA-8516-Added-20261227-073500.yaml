@@ -6,8 +6,9 @@ body: |-
   `registrationcauses` also reports an element of the list that is no declared cause, that repeats
   another's value or that holds `other`, a cause written as a literal outside the list, and a
   conversion or a sum that makes a cause from a value that is no constant.
-  A code rule's report below a `//line` directive names the file and line on disk, so the build no
-  longer drops one whose directive names a file outside the rule's own.
+  A report that a code rule makes through the shared reporter (`internal/lint/internal/report`)
+  names the file and line on disk where a `//line` directive in a file of the module renames them,
+  so the build no longer drops it for the name the directive gives.
 time: 2026-12-27T07:35:00Z
 custom:
   Issue: INFRA-8516
