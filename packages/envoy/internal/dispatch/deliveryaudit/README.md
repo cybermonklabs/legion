@@ -104,7 +104,8 @@ them. The outbox reads the route, the claim and the followers at the publish onl
 an older build wrote. So where one of them changed between the write and the publish,
 `owed_reasons`, `route_used` and `claim_used` can name a target the outbox did not send to, and a
 target it did send to can be listed as `addressed-only`. Neither script reads `event_recipients`,
-and the maintenance sweep deletes a role's rows there from a day and an hour after the event.
+and once the event is published, the maintenance sweep deletes a role's rows there from a day and an
+hour after the event was created.
 
 A target is one row however many reasons it has. For example, when a comment mentions the session
 that claims its issue, that session has one row with `owed_reasons` `claimant;mention`. A role
