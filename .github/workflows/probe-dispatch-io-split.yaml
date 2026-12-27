@@ -25,6 +25,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-bazel
       - name: Verify the split and planted failures
+        env:
+          LEGION_BASE_SHA: 84ba49bc38514c1f5cbf4c41c2215da8c777749c
         run: python3 "$RUNNER_TEMP/dispatch-io-split-probe/.github/scripts/probe-dispatch-io-split/run.py"
       - name: Upload split verification receipts
         if: always()
