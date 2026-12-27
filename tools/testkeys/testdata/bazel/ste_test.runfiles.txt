@@ -1,0 +1,15 @@
+target	@@//packages/envoy/internal/dispatch/specform/ste:ste_test
+made	file	@@//packages/envoy/internal/dispatch/specform/ste:ste_test	bazel-out/k8-fastbuild/bin/packages/envoy/internal/dispatch/specform/ste/ste_test	
+made	file	@@//packages/envoy/internal/dispatch/specform/ste:ste_test_inner	bazel-out/k8-fastbuild/bin/packages/envoy/internal/dispatch/specform/ste/ste_test_inner_/ste_test_inner	
+source	file	@@//packages/envoy/internal/dispatch/specform/ste:testdata/corpus-findings.jsonl	packages/envoy/internal/dispatch/specform/ste/testdata/corpus-findings.jsonl	
+source	file	@@//packages/envoy/internal/dispatch/specform/ste:testdata/corpus.jsonl	packages/envoy/internal/dispatch/specform/ste/testdata/corpus.jsonl	
+source	file	@@//packages/envoy/internal/dispatch/specform/ste:testdata/run_corpus.py	packages/envoy/internal/dispatch/specform/ste/testdata/run_corpus.py	
+source	file	@@//packages/envoy/internal/dispatch/specform/ste:testdata/ste-lint.py	packages/envoy/internal/dispatch/specform/ste/testdata/ste-lint.py	
+source	file	@@//packages/envoy/internal/dispatch/specform/ste:nofences_test.go	packages/envoy/internal/dispatch/specform/ste/nofences_test.go	
+source	file	@@//packages/envoy/internal/dispatch/specform/ste:parity_test.go	packages/envoy/internal/dispatch/specform/ste/parity_test.go	
+source	file	@@//packages/envoy/internal/dispatch/specform/ste:ste.go	packages/envoy/internal/dispatch/specform/ste/ste.go	
+source	file	@@//packages/envoy/internal/dispatch/specform/ste:ste_test.go	packages/envoy/internal/dispatch/specform/ste/ste_test.go	
+made	file	@@//bazel/casecap:check	bazel-out/k8-fastbuild/bin/bazel/casecap/check_/check	
+source	file	@@//bazel/casecap/fragments:packages/envoy/internal/dispatch/specform/ste/ste_test.tsv	bazel/casecap/fragments/packages/envoy/internal/dispatch/specform/ste/ste_test.tsv	
+source	file	@@//bazel/go:wrapper.sh	bazel/go/wrapper.sh	
+made	file	@@//packages/envoy/internal/dispatch/specform/ste:ste_test	bazel-out/k8-fastbuild/bin/packages/envoy/internal/dispatch/specform/ste/ste_test	
