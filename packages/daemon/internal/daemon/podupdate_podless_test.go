@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -229,6 +230,104 @@ func TestTheByIssueReplacementWaitsForAMachineInADecision(t *testing.T) {
 	}
 	if replaced := rig.rt.CallsOf("ReplaceRoundPodAtLaunch"); len(replaced) != 1 || replaced[0].PodUID != podUpdatePod {
 		t.Fatalf("the launch replaced %+v, want the round's pod %s once", replaced, podUpdatePod)
+	}
+}
+
+func replacementOver(by roundReplacer) podReplacement {
+	return podReplacement{issue: podUpdateIssue, round: podUpdateRound, pod: podUpdatePod, reasons: recordedReasons(podUpdateDrift), by: by}
+}
+
+func TestPastTheBoundABusyMachineDelaysNoReplacementByIssue(t *testing.T) {
+	t.Parallel()
+	const role = claim.RoleImplementer
+	rig := newPodUpdateRig(t, podlessMember(role, supervise.StateQueued, false), answeredThenSuspended(claim.RoleTester))
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	rig.settleAll()
+	rig.clockAt(podUpdateBound)
+	c := rig.claimOf(role)
+	m, _ := rig.sup.Machine(c.Token)
+	locks := holdClaimRows(t, rig.pool.Config(), c.Token)
+	letGo := sync.OnceFunc(func() {
+		for _, lock := range locks {
+			_ = lock.tx.Rollback(context.Background())
+		}
+	})
+	answered, replaced := make(chan error, 1), make(chan struct{})
+	go func() {
+		answered <- m.Handle(rig.ctx, supervise.PodUpdateSignalled{Claim: c.Token, Generation: c.Generation, Session: c.Session, Round: podUpdateRound, Head: "a1b2c3d"})
+	}()
+	testwait.Eventually(t, "the implementer's machine to stay in the write of its answer", func() bool { return m.Deciding() != nil })
+	go func() {
+		defer close(replaced)
+		rig.s.makePodReplacement(rig.ctx, replacementOver(viaIssue))
+	}()
+	t.Cleanup(func() { letGo(); <-replaced })
+	testwait.Eventually(t, "the pod to be replaced by issue while that machine stays busy", func() bool { return len(rig.issueReplacements()) == 1 })
+	if m.Deciding() == nil {
+		t.Fatal("the implementer's machine ended its decision before the replacement: the premise of this test")
+	}
+	if lines := rig.decisions(); len(lines) != 1 || lines[0]["effectiveBound"] != podUpdateBound.Format(time.RFC3339Nano) {
+		t.Fatalf("the round's decisions = %+v, want one at its bound %s", lines, podUpdateBound)
+	}
+	letGo()
+	testwait.Receive(t, "the implementer's answer to end", answered)
+}
+
+func TestPastTheBoundALaunchInADecisionIsNotReplacedUnderItsRole(t *testing.T) {
+	t.Parallel()
+	const role = claim.RoleImplementer
+	rig := newPodUpdateRig(t, podUpdateRole{role: role, state: supervise.StateQueued, session: true,
+		contract: api.DaemonAPIVersion(), round: podUpdateRound, reasons: podUpdateDrift, unasked: true})
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	rig.settleAll()
+	rig.clockAt(podUpdateBound)
+	holding, let := rig.holdNextResume(role, podUpdatePod)
+	rig.sup.post(rig.tokens[role], rig.lookStart(role))
+	testwait.Receive(t, "the implementer's launch to reach the runtime", holding)
+
+	rig.s.makePodReplacement(rig.ctx, replacementOver(viaIssue))
+	if lines := rig.decisions(); len(lines) != 1 {
+		t.Fatalf("the round's decisions = %+v, want one: a busy machine holds no decision past the bound", lines)
+	}
+	if calls := rig.issueReplacements(); len(calls) != 0 {
+		t.Fatalf("the pod was replaced by issue %+v under a launch into it, want the replacement refused", calls)
+	}
+	ops := rig.operations()
+	if len(ops) != 1 || ops[0]["outcome"] != "refused" || !strings.Contains(fmt.Sprint(ops[0]["error"]), "is in a decision") {
+		t.Fatalf("the replacement's operation = %+v, want one refused because the launch is in a decision", ops)
+	}
+	let()
+}
+
+func TestAReplacementWhoseRouteChangedAsksForAWalk(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		role podUpdateRole
+		by   roundReplacer
+	}{
+		{"the last process in the pod ended", podlessMember(claim.RoleImplementer, supervise.StateQueued, false), viaProcess},
+		{"a process started in the pod", onRecord(readyWorker(claim.RoleImplementer)), viaIssue},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pause := &orderPause{}
+			rig := newPodUpdateRigWith(t, podUpdateRigOptions{paused: pause.Paused}, tc.role)
+			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+			rig.settleAll()
+			rig.clockAt(podUpdateBound)
+			pause.id.Store(1)
+			if rig.s.makePodReplacement(rig.ctx, replacementOver(tc.by)) {
+				t.Fatal("the operation asked for a walk while the project is paused, which would walk without a pause")
+			}
+			pause.id.Store(0)
+			if !rig.s.makePodReplacement(rig.ctx, replacementOver(tc.by)) {
+				t.Fatal("the operation left the round to the next periodic walk, want a walk at once, which takes the other route")
+			}
+			if lines := rig.decisions(); len(lines) != 0 {
+				t.Fatalf("the operation decided on a route that no longer holds: %+v", lines)
+			}
+		})
 	}
 }
 

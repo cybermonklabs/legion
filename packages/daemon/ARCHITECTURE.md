@@ -305,6 +305,9 @@ A fact passes through one pipeline:
   A restart forgets that registration: the first walk after it reads the standing records from the store and registers their finish again, and until that walk a controller request is not held.
   In the scheduler, only an operation that a walk has just started decides a round, at most once and at its start, and only while the replacement's repository cache is ready; anything that would call for a later decision ends the operation for the next walk to decide.
   A launch can also replace a round's pod, before it starts its claim: once nothing of the round holds the pod, it does so on a workspace read of its own and with no decision line (`roundPodEndsAtLaunch`).
+  Past the bound a member's busy machine holds no decision.
+  Where the replacement goes by the issue, only its runtime call still waits for a launch: it runs under the pod's launch turn, and it refuses while a member whose stored row is launching is in a decision, since that launch can have started a process in the pod that no claim records yet.
+  A claim whose process starts or ends in the pod after the walk changes the replacement's route, so the operation then asks for a walk at once.
   The claims and holds can change while a check or a read waits, so whatever decides reads them after its last wait, except the hold of a pod that the runtime cannot read: the walk reads that one, and the operation does not read it again after its cache check.
   An operation writes its replacement record only after its own decision line, from a workspace read that began after that line, and no read is carried from one operation to the next.
   Under a cold cache, a round that can keep its pod reads its workspace in a probe that may keep the pod and never decides, because a read that finds work origin lacks keeps the pod whether or not the cache is ready, and a wait for the cache would hold such a round past its bound.

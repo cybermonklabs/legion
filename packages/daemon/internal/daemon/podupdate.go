@@ -572,7 +572,7 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
 	case waitsForProcessInItsPod:
 		s.log.Info("supervise: no claim of this issue records a process in this update round's pod now the sweep has reached its replacement; nothing was replaced and the round stays open",
 			"issue", issue, "round", round, "pod", pod)
-		return false
+		return !clock.held()
 	case waitsForTurn:
 		s.log.Info("supervise: a turn of this issue runs now the sweep has reached this update round's replacement, and the round's bound has not come; nothing was replaced and the round stays open",
 			"issue", issue, "round", round, "pod", pod, "working", reading.working)
@@ -1299,9 +1299,11 @@ func roundPodEnds(group []supervise.Claim, round string, clock roundClock) (bool
 }
 
 func (s *supervision) issuePodKept(group []supervise.Claim, round string, clock roundClock) error {
-	for _, c := range group {
-		if m, ok := s.supervisor.Machine(c.Token); ok && m.Deciding() != nil {
-			return fmt.Errorf("%w: the machine of the %s is in a decision", errReplacementNotDue, roundClaimName(c.Role, c.Token))
+	if !clock.pastBound(group, round) {
+		for _, c := range group {
+			if m, ok := s.supervisor.Machine(c.Token); ok && m.Deciding() != nil {
+				return fmt.Errorf("%w: the machine of the %s is in a decision", errReplacementNotDue, roundClaimName(c.Role, c.Token))
+			}
 		}
 	}
 	if through, reached := podProcess(group, round); reached {
@@ -1309,6 +1311,15 @@ func (s *supervision) issuePodKept(group []supervise.Claim, round string, clock 
 	}
 	if ends, held := roundPodEnds(group, round, clock); !ends {
 		return fmt.Errorf("%w: %s", errReplacementNotDue, held)
+	}
+	return nil
+}
+
+func (s *supervision) launchInDecision(stored []supervise.Claim) error {
+	for _, c := range stored {
+		if m, ok := s.supervisor.Machine(c.Token); ok && supervise.IsBooting(c.State) && m.Deciding() != nil {
+			return fmt.Errorf("%w: the launch of the %s is in a decision", errReplacementNotDue, roundClaimName(c.Role, c.Token))
+		}
 	}
 	return nil
 }
@@ -1337,7 +1348,8 @@ func (s *supervision) replaceIssuePodForRound(ctx context.Context, replace podRe
 	if err := s.issuePodKept(live, round, clock); err != nil {
 		s.log.Info("supervise: the pod of this update round is kept now the sweep has reached its replacement by issue; nothing was replaced and the round stays open",
 			"issue", issue, "round", round, "pod", pod, "reason", err)
-		return false
+		_, started := podProcess(live, round)
+		return started && !clock.held()
 	}
 	lost := lostClaims(told, round, earlierWork)
 	return s.replaceForRound(ctx, replace, hold, at, told, live, deciding, clock, roundCall{
@@ -1362,9 +1374,13 @@ func (s *supervision) issueReplacementDue(issue, round string, read workspaceRea
 		if err != nil {
 			return fmt.Errorf("%w: the claims of %s cannot be read: %w", errReplacementNotDue, issue, err)
 		}
-		told, live := s.liveGroup(claimsOf(claims, issue))
+		stored := claimsOf(claims, issue)
+		told, live := s.liveGroup(stored)
 		clock := s.roundClockNow()
 		if err := s.issuePodKept(live, round, clock); err != nil {
+			return err
+		}
+		if err := s.launchInDecision(stored); err != nil {
 			return err
 		}
 		if turned := turnsSince(live, read.at); len(turned) > 0 {

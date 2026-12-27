@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A busy claim no longer delays an update round's decision past its bound. Where no role runs in
+  the pod, the daemon now decides the round at its bound though a member's machine is in a
+  decision, and refuses only the replacement itself while that member's launch into the pod is
+  under way. A role whose process starts or ends in the pod just before the decision no longer
+  leaves the round to the next minute's walk.
+time: 2026-12-27T15:05:00Z
+custom:
+    Issue: INFRA-8862
