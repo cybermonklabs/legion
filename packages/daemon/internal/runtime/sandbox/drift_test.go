@@ -807,7 +807,7 @@ func TestPodDriftReadsASuspendedSandboxAsAGonePodWhateverItNames(t *testing.T) {
 	suspended("it suspended naming no replaced pod", func(s *sandbox) bool { return s.Annotations[displacedAnnotation] == "" })
 	gone("a suspended sandbox naming no replaced pod")
 
-	if _, err := g.r.suspendAnnotating(g.ctx, g.sandbox(name), displacing(types.UID(loc.Sandbox.PodUID), launchReplacement)); err != nil {
+	if _, err := g.r.suspendAnnotating(g.ctx, g.sandbox(name), displacing(types.UID(loc.Sandbox.PodUID), launchReplacement, "")); err != nil {
 		t.Fatalf("name the locator's own pod as the one a launch replaced: %v", err)
 	}
 	suspended("a launch's replacement of the locator's own pod", func(s *sandbox) bool {
@@ -816,7 +816,7 @@ func TestPodDriftReadsASuspendedSandboxAsAGonePodWhateverItNames(t *testing.T) {
 	})
 	gone("a pod a launch's replacement suspended the sandbox over")
 
-	if _, err := g.r.suspendAnnotating(g.ctx, g.sandbox(name), displacing("uid-pod-earlier", roundReplacement)); err != nil {
+	if _, err := g.r.suspendAnnotating(g.ctx, g.sandbox(name), displacing("uid-pod-earlier", roundReplacement, "")); err != nil {
 		t.Fatalf("name an earlier pod as the one the daemon replaced: %v", err)
 	}
 	suspended("it naming an earlier replaced pod", func(s *sandbox) bool {
@@ -824,7 +824,7 @@ func TestPodDriftReadsASuspendedSandboxAsAGonePodWhateverItNames(t *testing.T) {
 	})
 	gone("a suspended sandbox naming another pod as the one its round replaced")
 
-	if _, err := g.r.suspendAnnotating(g.ctx, g.sandbox(name), displacing(types.UID(loc.Sandbox.PodUID), roundReplacement)); err != nil {
+	if _, err := g.r.suspendAnnotating(g.ctx, g.sandbox(name), displacing(types.UID(loc.Sandbox.PodUID), roundReplacement, "")); err != nil {
 		t.Fatalf("name the locator's own pod as the one this round replaced: %v", err)
 	}
 	suspended("it naming the locator's own pod for its round", func(s *sandbox) bool {
@@ -839,7 +839,7 @@ func TestARoundMainsDaemonSuspendedEndsOnceAtTheUpgrade(t *testing.T) {
 	g.suspendDelay.Store(int64(time.Minute))
 	loc := g.spawn(workerSpec(t))
 	name, recorded := loc.Sandbox.Name, loc.Sandbox.PodUID
-	if _, err := g.r.suspendAnnotating(g.ctx, g.sandbox(name), displacing(types.UID(recorded), roundReplacement)); err != nil {
+	if _, err := g.r.suspendAnnotating(g.ctx, g.sandbox(name), displacing(types.UID(recorded), roundReplacement, "")); err != nil {
 		t.Fatalf("suspend the Sandbox over the pod, as the previous daemon's round did: %v", err)
 	}
 	g.eventually("the store to see the suspension the previous daemon's round made", func() bool {
@@ -1409,7 +1409,7 @@ func TestAPodUnderASuspendedSandboxDoesNotDriftOnItsSlots(t *testing.T) {
 		t.Fatal("PodSlotsDrift of the running pod, its plan naming implementer-2, is empty, so this case proves nothing: nothing below could be read as the drift that cleared")
 	}
 
-	if _, err := g.r.suspendAnnotating(g.ctx, g.sandbox(name), displacing(types.UID(loc.Sandbox.PodUID), roundReplacement)); err != nil {
+	if _, err := g.r.suspendAnnotating(g.ctx, g.sandbox(name), displacing(types.UID(loc.Sandbox.PodUID), roundReplacement, "")); err != nil {
 		t.Fatalf("suspend the sandbox as this round's replacement does: %v", err)
 	}
 	g.eventually("the sandbox store to see it suspended for this round", func() bool {
