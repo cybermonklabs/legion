@@ -1,6 +1,6 @@
 import type { Actor } from "../../../../web/src/api/types";
 import { type Ask, answers, type Endpoint, UnmodelledQuery } from "../endpoint";
-import type { AskThread, ThreadReply, World } from "../world";
+import type { AskThread, PostThread, ThreadReply, World } from "../world";
 
 function tree(text: string) {
   return { content: [{ content: [{ text, type: "text" }], type: "paragraph" }], type: "doc" };
@@ -18,68 +18,117 @@ function readThrough(thread: AskThread): string {
   return thread.readThrough ?? (thread.answer === null ? thread.at : answeredAt(thread));
 }
 
-function unread(thread: AskThread): readonly ThreadReply[] {
-  const through = Date.parse(readThrough(thread));
-  return thread.replies.filter((reply) => Date.parse(reply.at) > through);
+function unreadAfter(replies: readonly ThreadReply[], through: string): readonly ThreadReply[] {
+  const at = Date.parse(through);
+  return replies.filter((reply) => Date.parse(reply.at) > at);
 }
 
-function lastAt(thread: AskThread): string {
-  return thread.replies.at(-1)?.at ?? thread.at;
-}
-
-function row(thread: AskThread) {
-  const last = thread.replies.at(-1);
+function replyLine(last: ThreadReply | undefined) {
+  if (last === undefined) return null;
   return {
-    ask_type: "question",
-    issue: { key: thread.issue.key, title: thread.issue.title },
-    kind: "ask",
-    priority_from: null,
-    project: thread.issue.project,
-    read_through: readThrough(thread),
-    ref: `/issues/${thread.issue.key}/asks/${thread.id}`,
-    reply:
-      last === undefined
-        ? null
-        : {
-            author: actor(last.author),
-            created_at: last.at,
-            first_line: last.body,
-            first_line_tree: tree(last.body),
-            id: last.id,
-            kind: "reply",
-          },
-    resolved_priority: null,
-    root_author: actor(thread.author),
-    subject: thread.question,
-    subject_tree: tree(thread.question),
-    thread_id: thread.id,
-    unread: unread(thread).length > 0,
-    unread_count: unread(thread).length,
-    version: thread.replies.length,
+    author: actor(last.author),
+    created_at: last.at,
+    first_line: last.body,
+    first_line_tree: tree(last.body),
+    id: last.id,
+    kind: "reply",
   };
 }
 
-function listed(ask: Ask): void {
-  const kinds = ask.query.get("kind");
-  if (kinds !== null && !kinds.split(",").includes("reply")) {
-    throw new UnmodelledQuery(`GET /api/v1/me/replies models kind=reply,… only, not kind=${kinds}`);
+interface Listed {
+  readonly at: string;
+  readonly kind: "reply" | "agent";
+  readonly issue: string | null;
+  readonly row: Record<string, unknown>;
+}
+
+function askRow(thread: AskThread): Listed {
+  const unread = unreadAfter(thread.replies, readThrough(thread));
+  return {
+    at: thread.replies.at(-1)?.at ?? thread.at,
+    issue: thread.issue.key,
+    kind: "reply",
+    row: {
+      ask_type: "question",
+      issue: { key: thread.issue.key, title: thread.issue.title },
+      kind: "ask",
+      priority_from: null,
+      project: thread.issue.project,
+      read_through: readThrough(thread),
+      ref: `/issues/${thread.issue.key}/asks/${thread.id}`,
+      reply: replyLine(thread.replies.at(-1)),
+      resolved_priority: null,
+      root_author: actor(thread.author),
+      subject: thread.question,
+      subject_tree: tree(thread.question),
+      thread_id: thread.id,
+      unread: unread.length > 0,
+      unread_count: unread.length,
+      version: thread.replies.length,
+    },
+  };
+}
+
+function postRow(thread: PostThread): Listed {
+  const unread = unreadAfter(thread.replies, thread.readThrough);
+  const root =
+    thread.deleted === null
+      ? { subject: thread.body, subject_tree: tree(thread.body) }
+      : { deleted_at: thread.deleted.at, deleted_by: actor(thread.deleted.by), subject: "" };
+  return {
+    at: thread.replies.at(-1)?.at ?? thread.at,
+    issue: thread.issue.key,
+    kind: "reply",
+    row: {
+      ...root,
+      issue: { key: thread.issue.key, title: thread.issue.title },
+      kind: thread.kind,
+      priority_from: null,
+      project: thread.issue.project,
+      read_through: thread.readThrough,
+      ref: `/issues/${thread.issue.key}/${thread.kind}s/${thread.id}`,
+      reply: replyLine(thread.replies.at(-1)),
+      resolved_priority: null,
+      root_author: actor(thread.author),
+      thread_id: thread.id,
+      unread: unread.length > 0,
+      unread_count: unread.length,
+      version: 1,
+    },
+  };
+}
+
+const LISTED_KINDS: readonly Listed["kind"][] = ["reply", "agent"];
+
+function kindsAsked(ask: Ask): ReadonlySet<string> {
+  const given = ask.query.get("kind");
+  if (given === null) return new Set(LISTED_KINDS);
+  const kinds = given.split(",");
+  const unknown = kinds.filter((kind) => !LISTED_KINDS.some((listed) => listed === kind));
+  if (unknown.length > 0) {
+    throw new UnmodelledQuery(
+      `GET /api/v1/me/replies models kind=${LISTED_KINDS.join(",")}, not kind=${unknown.join(",")}`
+    );
   }
-  const state = ask.query.get("state");
-  if (state !== null && state !== "inbox") {
-    throw new UnmodelledQuery(`GET /api/v1/me/replies models state=inbox only, not state=${state}`);
-  }
+  return new Set(kinds);
 }
 
 /** The reader's reply threads, newest reply first, as the Inbox and an issue's reading pane list
- *  them. Each ask thread of the world is one row. */
+ *  them: each ask, comment and message thread of the world is one row. */
 export const myReplies: Endpoint = {
   answer: (world, ask) => {
-    listed(ask);
+    const kinds = kindsAsked(ask);
+    const state = ask.query.get("state");
+    if (state !== null && state !== "inbox") {
+      throw new UnmodelledQuery(
+        `GET /api/v1/me/replies models state=inbox only, not state=${state}`
+      );
+    }
     const issue = ask.query.get("issue");
-    const rows = [...world.threads]
-      .filter((thread) => issue === null || thread.issue.key === issue)
-      .sort((left, right) => Date.parse(lastAt(right)) - Date.parse(lastAt(left)))
-      .map(row);
+    const rows = [...world.threads.map(askRow), ...world.posts.map(postRow)]
+      .filter((listed) => kinds.has(listed.kind) && (issue === null || listed.issue === issue))
+      .sort((left, right) => Date.parse(right.at) - Date.parse(left.at))
+      .map((listed) => listed.row);
     const limit = Number(ask.query.get("limit") ?? 0);
     return answers({
       as_of: world.at,
