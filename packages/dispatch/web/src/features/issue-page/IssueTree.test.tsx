@@ -19,7 +19,15 @@ import {
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
-import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  Profiler,
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
@@ -113,7 +121,7 @@ import {
   STATE_LINES,
 } from "./page-words";
 import { nodeLineOf, Publisher, publishedNames, publishedTree } from "./projection-fixture";
-import { FollowingReaderActsProvider } from "./reader-acts";
+import { FollowingReaderActsProvider, useFollowingReaderActs } from "./reader-acts";
 import { EditorBox, ROW_EDITOR_UNDO } from "./StagedDocument";
 import type { SlotProps } from "./slot-props";
 import { BodySlot } from "./slots/body";
@@ -401,7 +409,27 @@ interface PageHold {
   writer?: OutlineWriter;
 }
 
-function PageBody({ drawn, held }: { drawn: TreeNode; held: PageHold }): ReactNode {
+/** Hands the tree the issue page's own watch of the reader's acts for the following, as the
+ *  page's body slot does. */
+function FollowedTree({ children }: { children: (acts: PageActs) => ReactNode }): ReactNode {
+  return children(useFollowingReaderActs());
+}
+
+type PageActs = ReturnType<typeof useFollowingReaderActs>;
+
+function PageBody({
+  committed,
+  drawn,
+  following = false,
+  held,
+}: {
+  /** Called at each commit of the outline, after its rows are drawn and before any of its passive
+   *  effects run: the moment between a focus the outline queues and the effect that places it. */
+  committed?: () => void;
+  drawn: TreeNode;
+  following?: boolean;
+  held: PageHold;
+}): ReactNode {
   held.ask = useAskOutline();
   held.focusBranch = useFocusBranch()[1];
   held.writer = useOutlineWriter();
@@ -410,8 +438,10 @@ function PageBody({ drawn, held }: { drawn: TreeNode; held: PageHold }): ReactNo
   held.show = setShown;
   const published = useMemo(() => publishedTree(drawn), [drawn]);
   usePublishReferenceNames(published);
-  return shown ? (
+  if (!shown) return null;
+  const tree = (addressActs?: PageActs): ReactNode => (
     <IssueTree
+      {...(addressActs === undefined ? {} : { addressActs })}
       artifacts={new Map()}
       context={new Set()}
       emptyLine="Nothing here."
@@ -426,7 +456,21 @@ function PageBody({ drawn, held }: { drawn: TreeNode; held: PageHold }): ReactNo
       root={drawn}
       rootRow
     />
-  ) : null;
+  );
+  const drawnTree = following ? (
+    <FollowingReaderActsProvider>
+      <FollowedTree>{tree}</FollowedTree>
+    </FollowingReaderActsProvider>
+  ) : (
+    tree()
+  );
+  return committed === undefined ? (
+    drawnTree
+  ) : (
+    <Profiler id="outline" onRender={committed}>
+      {drawnTree}
+    </Profiler>
+  );
 }
 
 function renderPageTree(
@@ -434,8 +478,16 @@ function renderPageTree(
   reader = "alice",
   {
     comments = [],
+    committed,
+    following = false,
     messages = [],
-  }: { readonly comments?: readonly Comment[]; readonly messages?: readonly MessageRead[] } = {}
+  }: {
+    readonly comments?: readonly Comment[];
+    readonly committed?: () => void;
+    /** Whether the tree is handed the page's watch of the reader's acts for the following. */
+    readonly following?: boolean;
+    readonly messages?: readonly MessageRead[];
+  } = {}
 ) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -453,7 +505,12 @@ function renderPageTree(
             <OutlineWriterProvider issueKey={KEY} openAsks={[]}>
               <OutlineRequestProvider>
                 <IssueScope />
-                <PageBody drawn={drawn} held={held} />
+                <PageBody
+                  {...(committed === undefined ? {} : { committed })}
+                  drawn={drawn}
+                  following={following}
+                  held={held}
+                />
               </OutlineRequestProvider>
             </OutlineWriterProvider>
           </MarginProvider>
@@ -6499,6 +6556,157 @@ test("a focus a script puts on a control before the question's landing frame sta
       document.activeElement,
       "the question's row drawn again took the focus from the control a script focused"
     ).toBe(control);
+  } finally {
+    frames.restore();
+  }
+});
+
+/** The question the page opens on, answered or not, in a thread: as an issue's own row, or one
+ *  level deeper under an older thread that a later read draws around it. Answered and nested, it
+ *  sits in a branch the outline draws closed, so only the opening that held it opens that branch
+ *  again (`unfoldTo`), and the question's row takes the focus from a queued focus after that. */
+function questionThread(open: boolean): TreeNode {
+  return node({
+    children: [
+      node({ id: "ask-mine", question: open, text: "Yours?", type: "ask", waiting: open }),
+    ],
+    held: 1,
+    id: "comment-1",
+    text: "The first words.",
+    type: "comment",
+  });
+}
+
+function questionNestedClosed(): TreeNode {
+  return node({
+    children: [
+      node({
+        children: [questionThread(false)],
+        held: 2,
+        id: "comment-0",
+        text: "Older words.",
+        type: "comment",
+      }),
+    ],
+    id: KEY,
+    type: "issue",
+  });
+}
+
+test("a question the opening opens a closed branch for again takes the focus the reader left free", async () => {
+  setViewport(1440);
+  const frames = framesByHand();
+  try {
+    const tree = renderPageTree(
+      node({ children: [questionThread(true)], id: KEY, type: "issue" }),
+      "alice",
+      {
+        following: true,
+      }
+    );
+    const { container } = tree.view;
+    await frames.run();
+    expect(focusedRow(container), "the page did not open on the question").toBe("ask-mine");
+
+    tree.redraw(questionNestedClosed());
+    await frames.run();
+    expect(
+      rowsFor(container, "ask-mine"),
+      "the opening did not open the question's branch again"
+    ).toHaveLength(1);
+    expect(
+      focusedRow(container),
+      "the question the opening opened its branch for again took no focus"
+    ).toBe("ask-mine");
+  } finally {
+    frames.restore();
+  }
+});
+
+test("a question the opening opens a closed branch for again takes no focus once the reader has taken the focus and let it go", async () => {
+  setViewport(1440);
+  const { control } = controlOutside();
+  const frames = framesByHand();
+  const reader: { container?: HTMLElement; armed: boolean; acted: boolean } = {
+    acted: false,
+    armed: false,
+  };
+  try {
+    const tree = renderPageTree(
+      node({ children: [questionThread(true)], id: KEY, type: "issue" }),
+      "alice",
+      {
+        // The commit that draws the opened branch's question comes before the effect that focuses
+        // it. The reader goes to a control of their own and lets it go again in that gap: the focus
+        // is nobody's after it, which the opening alone would read as free.
+        committed: () => {
+          const container = reader.container;
+          if (!reader.armed || reader.acted || container === undefined) return;
+          if (rowsFor(container, "ask-mine").length === 0) return;
+          reader.acted = true;
+          control.focus();
+          control.blur();
+        },
+        following: true,
+      }
+    );
+    const { container } = tree.view;
+    reader.container = container;
+    await frames.run();
+    expect(focusedRow(container), "the page did not open on the question").toBe("ask-mine");
+
+    reader.armed = true;
+    tree.redraw(questionNestedClosed());
+    await frames.run();
+    expect(reader.acted, "no commit drew the question's opened branch").toBe(true);
+    expect(
+      rowsFor(container, "ask-mine"),
+      "the opening did not open the question's branch again, so this row reads nothing"
+    ).toHaveLength(1);
+    expect(
+      focusedRow(container),
+      "the question the opening opened its branch for again took the focus the reader had let go"
+    ).toBeUndefined();
+  } finally {
+    frames.restore();
+  }
+});
+
+test("the first row's queued placement gives way to a reader who took the focus and let it go", async () => {
+  setViewport(1440);
+  const { control } = controlOutside();
+  const frames = framesByHand();
+  try {
+    const tree = renderPageTree(
+      node({
+        children: [
+          node({ id: "comment-1", text: "The first words.", type: "comment" }),
+          node({ id: "comment-2", text: "The second words.", type: "comment" }),
+        ],
+        id: KEY,
+        type: "issue",
+      }),
+      "alice",
+      { following: true }
+    );
+    const { container } = tree.view;
+    expect(
+      frames.asked().length,
+      "the opening queued no placement for its first row"
+    ).toBeGreaterThan(0);
+    // While that placement waits for its frame, the reader takes the focus to a control of their
+    // own and lets it go: the focus is nobody's again when the frame comes.
+    await act(async () => control.focus());
+    await act(async () => control.blur());
+    expect(document.activeElement, "the reader's blur left the focus somewhere").toBe(
+      document.body
+    );
+
+    await frames.run();
+    expect(
+      focusedRow(container),
+      "the first row took the focus the reader had taken and let go"
+    ).toBeUndefined();
   } finally {
     frames.restore();
   }

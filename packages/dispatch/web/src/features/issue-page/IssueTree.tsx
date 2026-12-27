@@ -637,15 +637,26 @@ export function IssueTree({
       const openedOn = held.question !== undefined;
       held.question = question;
       if (questionRow === null || questionRow === undefined) {
+        // The question's row is drawn by a later render, and its focus by an effect after that:
+        // the reader may act, or the following end, in between, so the queued focus asks again.
+        const following = addressActs?.current?.signal;
+        const stillOpening = (): boolean => {
+          if (held.done) return false;
+          if (following?.aborted === true || !openingMayFocus(body.current, held.row)) {
+            held.done = true;
+            return false;
+          }
+          return true;
+        };
         if (!openedOn) {
           holdOnFocus.current = question;
-          goToNode(question);
+          goToNode(question, stillOpening);
           return;
         }
         if (held.row?.isConnected !== false) return;
         held.row = undefined;
         holdOnFocus.current = question;
-        unfoldTo(question);
+        unfoldTo(question, stillOpening);
         return;
       }
       if (questionRow.contains(active)) return;
