@@ -35,12 +35,14 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 	entry := cmp.Or(d.Entry, d.PhaseAssignmentEntry)
 	retro := d.RetroRun != 0
 	phaseEntry := !retro && d.PlanTask != "" && entry > 0
+	legacyMerge := !retro && !d.NewsOnly && d.PlanTask == "" && entry > 0 &&
+		d.Phase == phase.Merging && cmp.Or(d.Role, c.Role) == claim.RoleMerger
 	refreshCopy := !d.HasBranchStart(c.Role) && !d.NewsOnly && strings.HasPrefix(own, "Working copy: branch ") &&
 		(retro || (phaseEntry && d.Phase != ""))
 	var target *taskTextDelivery
-	if phaseEntry || refreshCopy {
+	if phaseEntry || refreshCopy || legacyMerge {
 		target = &taskTextDelivery{claim: c.Token, role: cmp.Or(d.Role, c.Role), entry: entry,
-			phase: d.Phase, retro: retro, refreshCopy: refreshCopy}
+			phase: d.Phase, retro: retro, refreshCopy: refreshCopy, legacyMerge: legacyMerge}
 	}
 	rewritten, err := withTextInForce(ctx, w.pool, w.records, c.Issue, d.Generation, run, d.PlanTask, own, target)
 	if err != nil {
@@ -62,7 +64,7 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 
 func withTextInForce(ctx context.Context, pool *store.Pool, records record.Store, issue string, generation, run uint64, planTask, task string, target *taskTextDelivery) (string, error) {
 	hasOwnerText := workflow.HoldsTaskText(task)
-	if !hasOwnerText && (target == nil || !target.refreshCopy) {
+	if !hasOwnerText && (target == nil || !target.refreshCopy && !target.legacyMerge) {
 		return task, nil
 	}
 	rewritten := task
@@ -72,7 +74,23 @@ func withTextInForce(ctx context.Context, pool *store.Pool, records record.Store
 			return err
 		}
 		plan, err := records.Plan(ctx, tx, stored.Key, run)
-		if err != nil || plan == nil {
+		if err != nil {
+			return err
+		}
+		if plan == nil && target != nil && target.legacyMerge && stored.Phase == phase.Merging {
+			phases, err := records.Phases(ctx, tx, stored.Key)
+			if err != nil {
+				return err
+			}
+			for _, row := range phases {
+				if row.Role == target.role && row.Claim == target.claim && row.Entry == target.entry && !row.Completed() {
+					rewritten = workflow.RefreshLegacyMergerBrief(*stored, task)
+					break
+				}
+			}
+			return nil
+		}
+		if plan == nil {
 			return err
 		}
 		if hasOwnerText {
@@ -96,6 +114,7 @@ type taskTextDelivery struct {
 	phase       phase.Phase
 	retro       bool
 	refreshCopy bool
+	legacyMerge bool
 }
 
 func withCurrentWorkerText(ctx context.Context, tx pgx.Tx, records record.Store, issue *record.Issue, stored *record.StoredPlan, taskID string, target taskTextDelivery, hasOwnerText bool, task string) (string, error) {

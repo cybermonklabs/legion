@@ -20,6 +20,54 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
+func TestQueuedIssueWideMergerReceivesItsScope(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Repo: "acme/widgets",
+		GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: "Workflow", Phase: phase.Merging,
+		Generation: 1, Status: "in_progress"}
+	token := mustClaimToken(t, issue.Key, claim.RoleMerger)
+	const entry int64 = 13
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutIssue(ctx, tx, issue); err != nil {
+			return err
+		}
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleMerger, Claim: token, Entry: entry})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const opening = "Continue Workflow. Issue: LEGION-208. Phase: merging."
+	const saved = opening + " Pull request: none of its own. Linked pull requests: acme/widgets#42."
+	sender := &workflowRuntime{pool: pool, records: records}
+	c := supervise.Claim{Issue: issue.Key, Token: token, Role: claim.RoleMerger}
+	d := supervise.Delivery{Task: saved, Generation: issue.Generation, Phase: phase.Merging,
+		Role: claim.RoleMerger, PhaseAssignment: true, PhaseAssignmentEntry: entry}
+	for _, tc := range []struct {
+		name  string
+		alter func(*supervise.Delivery)
+		want  string
+	}{
+		{"current merger", func(*supervise.Delivery) {}, opening + " Merge scope: issue-wide." + strings.TrimPrefix(saved, opening)},
+		{"stale entry", func(d *supervise.Delivery) { d.PhaseAssignmentEntry-- }, saved},
+		{"notice", func(d *supervise.Delivery) { d.NewsOnly = true }, saved},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			held := d
+			tc.alter(&held)
+			got, _, err := sender.taskText(ctx, c, held)
+			if err != nil || got != tc.want {
+				t.Fatalf("sent brief = %q (%v), want %q", got, err, tc.want)
+			}
+			held.Task = got
+			again, _, err := sender.taskText(ctx, c, held)
+			if err != nil || again != got {
+				t.Fatalf("sending it again changed the brief to %q (%v)", again, err)
+			}
+		})
+	}
+}
+
 func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing.T) {
 	t.Parallel()
 	const aText, bWas, bNow = "Write the output.", "Read the input first.", "Read the input, then check it."

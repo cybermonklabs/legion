@@ -75,6 +75,11 @@ func UpgradeSavedBranchPreparation(issue record.Issue, stored *record.StoredPlan
 const noBranchInputsNote = "This start has no input commits to merge. Use the branch instructions above. Keep the rest of the saved brief."
 const replaceBranchInputsNote = "Use these branch and input instructions in place of the ones in the saved brief below."
 
+// RefreshLegacyMergerBrief upgrades generated text for a current issue-wide merge.
+func RefreshLegacyMergerBrief(issue record.Issue, brief string) string {
+	return refreshMergeScope(issue, Standing{mergeScope: mergerScopeText(TaskScope{issue: issue})}, brief)
+}
+
 // Refresh only the generated heading, never the saved pull request list or owner text.
 func refreshMergeScope(issue record.Issue, at Standing, brief string) string {
 	if at.mergeScope == "" {
