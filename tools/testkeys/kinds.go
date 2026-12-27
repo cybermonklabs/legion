@@ -46,9 +46,10 @@ var kinds = map[string]kind{
 	// those of a nats-server release. The go command takes only what the modules of go.work name, each checked
 	// by their go.sum, so the go.mod and go.sum of that release are not in the key. Its two programs are of
 	// bazel/go. A seed that a BUILD file gives it is made by a go_module_seed, which is no kind of this list, so
-	// a test that gets such a binary has no key.
+	// a test that gets such a binary has no key. Its overlay_tool is a tool, which cquery does not show, so a
+	// binary that names one has no key either.
 	"go_coverage_test_binary": {
-		defined: []definition{{"bazel/go/coverage_binary.bzl", "go_coverage_test_binary", "99aa266d6d97b495"}},
+		defined: []definition{{"bazel/go/coverage_binary.bzl", "go_coverage_test_binary", "8d81a17d470e058c"}},
 		takes:   []string{"bazel/tools/go-module-pinned.sh"},
 		modules: true,
 	},

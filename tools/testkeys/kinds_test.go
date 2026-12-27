@@ -155,7 +155,8 @@ func TestTheProgramsOfTheKindsAreBuiltFromTheirPackagesAlone(t *testing.T) {
 }
 
 // A seed is a Go build cache that an action reads, made by a kind of rule that is not listed. So a test that
-// gets a binary built from one has no key, and the reason names the seed.
+// gets a binary built from one has no key, and the reason names the seed. So has one whose binary runs an
+// overlay_tool, a tool, which cquery does not show.
 func TestABinaryThatIsBuiltFromASeedLeavesNoKey(t *testing.T) {
 	c, dir := withRule(t, "go_coverage_test_binary")
 	c.add("//x:made", "//x:seed", "go_module_seed")
@@ -163,6 +164,17 @@ func TestABinaryThatIsBuiltFromASeedLeavesNoKey(t *testing.T) {
 	const want = "the test runs what //x:seed makes, a go_module_seed, and testkeys does not know which files that kind of rule reads"
 	if _, why := c.held(dir); why != want {
 		t.Errorf("the test has no key because %q, want %q", why, want)
+	}
+	c, dir = withRule(t, "go_coverage_test_binary")
+	c.set("//x:made", "overlay_tool", "//x:tool")
+	for _, a := range list(in(c.result("//x:made"), "target", "rule")["attribute"]) {
+		if a["name"] == "overlay_tool" {
+			a["type"] = "LABEL"
+		}
+	}
+	const tool = "the test runs what //x:made is a part of, whose overlay_tool takes //x:tool, and cquery does not show that"
+	if _, why := c.held(dir); why != tool {
+		t.Errorf("with an overlay_tool, the test has no key because %q, want %q", why, tool)
 	}
 }
 
