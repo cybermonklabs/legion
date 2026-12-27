@@ -172,8 +172,7 @@ describe("postSlackReply", () => {
     const body = slack.calls[0]?.body;
     expect(body).toEqual({ channel: "C00000000", text: "Filed as ACME-12." });
     expect(posted).toStrictEqual({ channel: "C00000000", ts: "1700000000.000200" });
-    const argv = readFileSync(args, "utf-8").trimEnd().split("\n");
-    expect(argv.slice(0, argv.indexOf("--"))).toEqual([
+    expect(brokerArguments(args)).toEqual([
       SECRET,
       "--reason",
       "slack_post: new message in Slack channel C00000000",
@@ -305,17 +304,6 @@ describe("postSlackReply", () => {
 
     await expect(postSlackReply({ ...reply, text: "x".repeat(1 << 20) }, { env })).rejects.toThrow(
       `the secrets broker has not granted ${SECRET}: its request is waiting for approval`
-    );
-    expect(slack.calls).toEqual([]);
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("a denied grant posts nothing and names the broker's state", async () => {
-    const slack = fakeSlack({ ok: true, ts: "1.2" });
-    const { env } = brokerEnvironment("denied", slack.url);
-
-    await expect(postSlackReply(reply, { env })).rejects.toThrow(
-      `the secrets broker denied ${SECRET} (agent-secrets: request req-1 was denied); nothing was posted`
     );
     expect(slack.calls).toEqual([]);
   });

@@ -83,10 +83,10 @@ const SLACK_ERROR_CODES = [
   "two_factor_setup_required",
 ];
 
-function poster(secret: string): string {
+function poster(secretName: string): string {
   return `
 const codes = ${JSON.stringify(Object.fromEntries(SLACK_ERROR_CODES.map((code) => [code, true])))};
-const token = process.env[${JSON.stringify(secret)}] || "";
+const token = process.env[${JSON.stringify(secretName)}] || "";
 const out = (value) => {
   let line = JSON.stringify(value);
   if (token !== "") line = line.split(token).join("[redacted]");
@@ -107,7 +107,7 @@ let sent = false;
 try {
   const input = JSON.parse(await Bun.stdin.text());
   if (token === "") {
-    out({ unsent: ${JSON.stringify(`the poster's environment carries no ${secret}`)} });
+    out({ unsent: ${JSON.stringify(`the poster's environment carries no ${secretName}`)} });
     await exit();
   }
   const base = (process.env.SLACK_POST_API_URL || "https://slack.com/api").replace(/\\/+$/, "");
@@ -284,13 +284,13 @@ export async function postSlackReply(
       `the reply links ${internal}, an address inside the cluster nobody in Slack can open; link Dispatch's dashboard instead (dispatch prints it when DISPATCH_PUBLIC_URL is set); nothing was posted`
     );
   }
-  const secret = env[SLACK_POST_SECRET_NAME_VARIABLE];
-  if (secret === undefined || secret === "") {
+  const secretName = env[SLACK_POST_SECRET_NAME_VARIABLE];
+  if (secretName === undefined || secretName === "") {
     throw new Error(
       `${SLACK_POST_SECRET_NAME_VARIABLE} is unset or empty: slack_post posts with the secrets broker's Slack bot token that this variable names, and this session's deployment named none; post with the Slack tool your deployment's instructions name; nothing was posted`
     );
   }
-  if (!BROKER_SECRET_NAME.test(secret)) {
+  if (!BROKER_SECRET_NAME.test(secretName)) {
     throw new Error(
       `${SLACK_POST_SECRET_NAME_VARIABLE} must name a secrets broker secret, in capital letters and digits joined by single underscores, such as ACME_SLACK_BOT_TOKEN; its value is not quoted here, in case it holds a token; post with the Slack tool your deployment's instructions name; nothing was posted`
     );
@@ -313,7 +313,7 @@ export async function postSlackReply(
       ? `slack_post: new message in Slack channel ${reply.channel}`
       : `slack_post: reply in Slack channel ${reply.channel}, thread ${reply.threadTs}`;
   const child = Bun.spawn(
-    [client, secret, "--reason", reason, "--wait", "0s", "--", "bun", "-e", poster(secret)],
+    [client, secretName, "--reason", reason, "--wait", "0s", "--", "bun", "-e", poster(secretName)],
     {
       env,
       stdin: new Blob([
@@ -331,7 +331,7 @@ export async function postSlackReply(
     child.exited,
   ]).finally(() => clearTimeout(timer));
   const stderrLines = stderr.trim().split("\n").filter(Boolean);
-  const injection = `agent-secrets: ${secret} from `;
+  const injection = `agent-secrets: ${secretName} from `;
   const injectedAt = stderrLines.findIndex((line) => line.startsWith(injection));
   const beforeInjection =
     injectedAt < 0 ? stderrLines.join(" ") : stderrLines.slice(0, injectedAt).join(" ");
@@ -341,7 +341,7 @@ export async function postSlackReply(
     if (child.signalCode === "SIGKILL") {
       if (injectedAt < 0) {
         throw new Error(
-          `the secrets broker did not release ${secret} within ${timeoutMs / 1000} s${detail}; nothing was posted`
+          `the secrets broker did not release ${secretName} within ${timeoutMs / 1000} s${detail}; nothing was posted`
         );
       }
       throw new Error(`slack_post got no answer within ${timeoutMs / 1000} s: ${MAY_HAVE_POSTED}`);
@@ -349,16 +349,16 @@ export async function postSlackReply(
     if (injectedAt < 0 && stderrLines.at(-1)?.startsWith("agent-secrets:") === true) {
       if (code === 75) {
         throw new Error(
-          `the secrets broker has not granted ${secret}: its request is waiting for approval (${beforeInjection}); nothing was posted`
+          `the secrets broker has not granted ${secretName}: its request is waiting for approval (${beforeInjection}); nothing was posted`
         );
       }
       if (code === 77) {
         throw new Error(
-          `the secrets broker denied ${secret} (${beforeInjection}); nothing was posted`
+          `the secrets broker denied ${secretName} (${beforeInjection}); nothing was posted`
         );
       }
       throw new Error(
-        `the secrets broker did not release ${secret} (${beforeInjection}); nothing was posted`
+        `the secrets broker did not release ${secretName} (${beforeInjection}); nothing was posted`
       );
     }
     throw new Error(
