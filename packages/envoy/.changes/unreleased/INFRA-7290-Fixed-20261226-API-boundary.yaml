@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch reads pull-request attribution through the public attributiontext API and the listener's existing parser.
-  Versioned body inputs preserve citation order and distinguish unread lists from empty lists.
-  Historical document comparisons include the parser source, and kept-head reads declare the row-lock answers they consume.
-  Readiness concurrency checks observe the event backend waiting behind the sweep, including when an earlier statement takes the row lock.
-time: 2026-12-26T16:00:00Z
-custom:
-  Issue: INFRA-7290
