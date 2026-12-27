@@ -387,9 +387,11 @@ def env_tokens(prose):
 
 
 def read_declared_skips(path):
-    """The rows of the EXPECTED_SKIPS list of a database-skips.sh. Each row is
-    `<import path> <Test> <prose>`; the configuration is every environment variable the prose
-    names and `runs_when` is the prose. UNKNOWN where the assignment is absent or holds no row."""
+    """The rows of the EXPECTED_SKIPS list of a database-skips.sh. Each line is a JSON array of an
+    import path, a test name and a reason, so that it carries any name exactly; the configuration
+    is every environment variable the reason names and `runs_when` is the reason. UNKNOWN where
+    the assignment is absent, holds no row or holds a line of another form, which a line that an
+    apostrophe of its own cuts short is."""
     with open(path) as handle:
         text = handle.read()
     match = re.search(r"EXPECTED_SKIPS='", text)
@@ -405,10 +407,14 @@ def read_declared_skips(path):
     for offset, line in enumerate(text[start:end].split("\n")):
         if not line.strip():
             continue
-        parts = line.split(None, 2)
-        if len(parts) < 3:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            row = None
+        if (not isinstance(row, list) or len(row) != 3
+                or not all(isinstance(value, str) and value for value in row)):
             raise Incomplete(f"{path}:{first_line + offset}: malformed EXPECTED_SKIPS row {line!r}")
-        import_path, test, prose = parts
+        import_path, test, prose = row
         rows.append({
             "import_path": import_path,
             "test": test,

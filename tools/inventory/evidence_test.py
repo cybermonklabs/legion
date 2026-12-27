@@ -156,6 +156,39 @@ class DeclaredSkipTests(unittest.TestCase):
             with self.assertRaises(evidence.Incomplete):
                 evidence.read_declared_skips(path)
 
+    def read_table(self, table):
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "skips.sh"
+            path.write_text(f"#!/usr/bin/env bash\nEXPECTED_SKIPS='{table}'\n")
+            return evidence.read_declared_skips(path)
+
+    def test_a_name_with_spaces_and_an_apostrophe_is_read_whole(self):
+        """The name is one a saved report of `//packages/dispatch:e2e_multiprocess_dashboard_10`
+        holds, cut short."""
+        name = "[chromium] residual R-1: a page of this tree's build"
+        row, = self.read_table(json.dumps(
+            ["packages/dispatch", name, "needs DISPATCH_E2E_BINARY_B"]).replace("'", "\\u0027"))
+        self.assertEqual(row["test"], name)
+        self.assertEqual(row["import_path"], "packages/dispatch")
+        self.assertEqual(row["configuration"], ["DISPATCH_E2E_BINARY_B"])
+
+    def test_a_line_of_another_form_is_unknown_and_named(self):
+        held = '["p", "TestA", "needs X_Y"]\n'
+        for line in ("p TestA needs X_Y", "p [chromium] a pause asks once",
+                     '["p", "[chromium] a pause"]', '["p", "", "needs X_Y"]',
+                     '["p", "TestB", ""]', '["p", "TestB", 1]', '["p", "TestB", "a", "b"]',
+                     '{"p": 1, "TestB": 2, "a": 3}', '"abc"', '["p", "TestB", "needs'):
+            with self.subTest(line=line), self.assertRaises(evidence.Incomplete) as raised:
+                self.read_table(held + line)
+            self.assertIn(f"skips.sh:3: malformed EXPECTED_SKIPS row {line!r}",
+                          str(raised.exception))
+
+    def test_an_apostrophe_a_line_does_not_escape_is_unknown(self):
+        """It ends the shell word there, and a list cut short reads as a whole one."""
+        with self.assertRaises(evidence.Incomplete) as raised:
+            self.read_table('["p", "TestA", "needs the broker\'s URL"]\n["p", "TestB", "needs X_Y"]')
+        self.assertIn("skips.sh:2: malformed EXPECTED_SKIPS row", str(raised.exception))
+
 
 ONE_CASE = '<?xml version="1.0"?><testsuites><testsuite name="p"><testcase name="TestA"/></testsuite></testsuites>'
 
