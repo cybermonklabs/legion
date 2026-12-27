@@ -47,7 +47,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The listener hands the bus the followed topics alone, and the bus adds the own subjects (`bus.SessionConsumerFilters`): the followed topics and the agent subject, each in both forms, are reduced to filters that do not overlap, and the per-session forms join them as they are, less any filter that another contains.
   So outside the four forms' lanes the consumer takes exactly what its follows take.
   A follow may overlap a form in part, such as `notifications.dispatch.*.INFRA.>` beside `notifications.dispatch.agent.*.<session id>`: nats-server delivers a message that both match once, and refuses only a filter that another contains.
-  It takes a partial overlap from v2.12.5 on, so the listener refuses to start against an older server (`natsversion.ListenerRefusal`); a cluster needs v2.12.6 or later, since v2.12.5 can lose consumers there.
+  It takes a partial overlap from v2.12.5 on, so the listener refuses to start against an older server (`natsversion.ListenerRefusal`); the release to run is v2.15.0 or later, since an earlier server can lose a message while the listener restarts, and v2.12.5 can lose consumers of a cluster.
   While a consumer is behind, its `num_pending` can count such a message once for each filter, until the consumer reads it.
   A copy on another session's per-session form that a follow brings in is withheld at the relay and acknowledged undelivered (`another_session_form`), and the listener's own durable filters on both envoy lanes too (`bus.StreamSubjects`), while the stream's carried subjects leave them to the capture that a deployment makes.
   The session sends `done` after writing the message or deliberately skipping it.

@@ -5,10 +5,11 @@ body: |-
   them, and the publish route refuses a topic on either lane by name whatever the stream captures.
   A session's consumer filters on its followed topics as before and on its own per-session forms
   beside them. A follow may overlap one of those forms in part, which nats-server takes from
-  v2.12.5 on, so **the listener now needs nats-server v2.12.5 or later in 2.12, or v2.14.0 and
-  later**: it no longer starts against any 2.11 release or v2.12.4. On a cluster run v2.12.6 or
-  later, and upgrade every server before the listener, whose start checks only the server it is
-  connected to. The Legion daemon's floor is unchanged.
+  v2.12.5 on, so **the listener now starts only on nats-server v2.12.5 or later in 2.12, or v2.14.0
+  and later**: it no longer starts against any 2.11 release or v2.12.4. The release to run is v2.15.0
+  or later, as before. Upgrade every server of a cluster before the listener, whose start checks only
+  the server it is connected to, and at a rollback take each listener back before NATS goes under that
+  limit. The Legion daemon's floor is unchanged.
   `Envoy-Subject` names the session's agent subject for a copy on one of its own per-session forms,
   and the subject the message was stored on for every other frame. The relay writes
   `Envoy-Scope-Subject` itself, for a copy on a per-session form and for a copy whose trusted origin is

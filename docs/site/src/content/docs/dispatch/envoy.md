@@ -1694,20 +1694,23 @@ which starts 2.15.4 on the same volume, and the listener's next start sets the c
 written by nats-server 2.10.29 opens on 2.15.4 with its stream, its messages and its consumers
 intact.
 
-**The listener needs nats-server v2.12.5 or later in 2.12, or v2.14.0 and later, and the Legion
-daemon v2.11.12, v2.12.4, or v2.14.0 and later.** Each refuses to start against any other, naming
-its version and the releases it takes. From v2.10.26, and in 2.11 before v2.11.12 and 2.12 before
-v2.12.4, nats-server can skip a message on a consumer that filters on a wildcard and a literal at
-the same token, and a session's consumer does (its inbox in both forms of its name), so on such a
-server a session would lose messages with no error. No 2.10 release has the fix, so every 2.10 is
-refused, and so are the first fixed releases' own candidates.
+**The listener starts on nats-server v2.12.5 or later in 2.12, or v2.14.0 and later, and the Legion
+daemon on v2.11.12, v2.12.4, or v2.14.0 and later.** Each refuses to start against any other, naming
+its version and the releases it takes. The release to run is v2.15.0 or later: an earlier server can
+lose a message while the listener restarts ([Running the listener](#running-the-listener)). From
+v2.10.26, and in 2.11 before v2.11.12 and 2.12 before v2.12.4, nats-server can skip a message on a
+consumer that filters on a wildcard and a literal at the same token, and a session's consumer does
+(its inbox in both forms of its name), so on such a server a session would lose messages with no
+error. No 2.10 release has the fix, so every 2.10 is refused, and so are the first fixed releases'
+own candidates.
 
 The listener takes no 2.11 release and not v2.12.4 either: they refuse a consumer two of whose
 filters overlap in part. A session that follows every kind of Dispatch event of a project
 (`notifications.dispatch.*.<project>.>`) has such a consumer, since the session's own subject there
-is another of its filters. On a cluster, run v2.12.6 or later: v2.12.5 can lose consumers there when
-the stream is updated. Upgrade every server of the cluster before the listener: its start checks only
-the server it is connected to, and an older one that leads the cluster still refuses that consumer.
+is another of its filters. On a cluster, v2.12.5 can also lose consumers when the stream is updated.
+Upgrade every server of the cluster before the listener: its start checks only the server it is
+connected to, and an older one that leads the cluster still refuses that consumer. At a rollback, take
+each listener back before NATS goes under the listener's limit.
 The 2.15.4 this file pins is past all of them; a machine still on an earlier file's 2.10 moves to it
 as above.
 
