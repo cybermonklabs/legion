@@ -73,6 +73,9 @@ func callerAllowsNotModified(r *http.Request) bool {
 // NameCaller names the request's resolved caller without changing response bodies.
 // It must wrap all response writers so cached bodies and refusals use the current resolution.
 // Its cache policy must revalidate caller metadata even when the same credential's scopes change.
+// A refused read is not stored, so none is served again under its own ETag. A refused write is only
+// revalidated: a cache answers no later read from it, and a browser test that reads a refused
+// write's body lost it in some runs with no-store and in none without.
 func NameCaller(handler http.Handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		answer := &callerWriter{ResponseWriter: w, request: r}
@@ -124,11 +127,11 @@ func (w *callerWriter) name(status int) {
 			}
 		}
 	}
-	if status >= http.StatusBadRequest {
-		header.Set("Cache-Control", "private, no-store")
-	} else {
-		header.Set("Cache-Control", taggedAnswerCacheControl)
+	policy := taggedAnswerCacheControl
+	if status >= http.StatusBadRequest && (w.request.Method == http.MethodGet || w.request.Method == http.MethodHead) {
+		policy = "private, no-store"
 	}
+	header.Set("Cache-Control", policy)
 }
 
 func (w *callerWriter) WriteHeader(status int) {

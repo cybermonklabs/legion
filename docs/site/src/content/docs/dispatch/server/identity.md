@@ -168,5 +168,7 @@ A server of a release that predates the header answers without it.
 Reusable HTTP responses vary on `Authorization`, `Cookie`, `X-Dispatch-User` and `X-Goog-IAP-JWT-Assertion`, including anonymous responses and `304` answers.
 A response carrying `Dispatch-Caller` requires private revalidation, so a token whose scopes change cannot reuse an earlier caller without checking with Dispatch.
 A public read with supplied credentials that do not resolve returns the full response instead of `304`, replacing any caller fields a private cache kept before the credential stopped resolving.
-Caller-bearing errors are private and not stored; an existing `no-store` policy stays in effect.
+A refused read (`GET` or `HEAD`) that carries `Dispatch-Caller` is private and not stored.
+A refused write that carries it is private and revalidated, as a successful answer is.
+An existing `no-store` policy stays in effect for either.
 Body validators, conditional status decisions and cached list bodies do not determine the caller header.
