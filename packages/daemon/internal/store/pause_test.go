@@ -274,7 +274,8 @@ func TestAResumeEndsThePauseAndWhatItStillWaitedOn(t *testing.T) {
 	resumed, err := st.Resume(ctx, ResumeRequest{Project: "LEGION", By: operator, At: resumedAt,
 		MarkHeld: func(ctx context.Context, tx pgx.Tx, held Pause) error {
 			var err error
-			heldRows, err = records.MarkPauseHeldRows(ctx, tx, "LEGION", held.ID, resumedAt, resumedAt)
+			heldRows, err = records.MarkPauseHeldRows(ctx, tx, "LEGION", held.ID,
+				record.PauseRelease{Due: resumedAt, Released: resumedAt})
 			return err
 		},
 		Notice: pauseNoticeRow(record.ProjectResumedNotice)})

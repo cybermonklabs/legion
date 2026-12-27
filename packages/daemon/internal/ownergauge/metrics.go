@@ -17,25 +17,33 @@ const Address = ":9464"
 const (
 	resumeLoop = "resume"
 	timerLoop  = "timer"
+	outboxLoop = "outbox"
 )
 
 var active atomic.Pointer[Gauges]
 
-// Gauges is a single daemon's view of completed owner passes.
 type Gauges struct {
 	escapedOwner, escapedDeployment string
+	clock                           func() time.Time
 	mu                              sync.Mutex
 	resume, timer                   time.Time
-	outbox                          time.Time
-	overdue                         float64
+	outbox                          outboxSweep
 	ageReadFailures                 uint64
+}
+
+// No scrape shows the age without the time of the sweep that read it.
+type outboxSweep struct {
+	ran     bool
+	at      time.Time
+	overdue float64
 }
 
 func New(actors bool, project, deployment string) *Gauges {
 	if !actors {
 		return nil
 	}
-	return &Gauges{escapedOwner: labelEscaper.Replace("legion-" + project), escapedDeployment: labelEscaper.Replace(deployment)}
+	return &Gauges{escapedOwner: labelEscaper.Replace("legion-" + project), escapedDeployment: labelEscaper.Replace(deployment),
+		clock: time.Now}
 }
 
 // Serve makes g the process's owner metrics until the returned function closes the listener.
@@ -56,35 +64,32 @@ func (g *Gauges) Serve(listener net.Listener, log *slog.Logger) func() {
 	}
 }
 
-// Ran records a completed pass of the resume or timer loop.
-func Ran(loop string) {
-	g := active.Load()
-	if g == nil {
-		return
+func RanResume() {
+	if g := active.Load(); g != nil {
+		g.ran(&g.resume)
 	}
-	var lastRun *time.Time
-	switch loop {
-	case resumeLoop:
-		lastRun = &g.resume
-	case timerLoop:
-		lastRun = &g.timer
-	default:
-		return
+}
+
+func RanTimer() {
+	if g := active.Load(); g != nil {
+		g.ran(&g.timer)
 	}
-	at := time.Now()
+}
+
+func (g *Gauges) ran(loop *time.Time) {
+	at := g.clock()
 	g.mu.Lock()
-	*lastRun = at
+	*loop = at
 	g.mu.Unlock()
 }
 
-// OutboxRan publishes both gauges from the same successful outbox sweep.
 func (g *Gauges) OutboxRan(at time.Time, seconds float64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.outbox, g.overdue = at, seconds
+	g.outbox = outboxSweep{ran: true, at: at, overdue: seconds}
 }
 
-// OutboxAgeReadFailed records a failed overdue read without changing either gauge.
+// Neither gauge changes on a failed read.
 func (g *Gauges) OutboxAgeReadFailed() {
 	g.mu.Lock()
 	g.ageReadFailures++
@@ -104,7 +109,7 @@ func (g *Gauges) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.mu.Lock()
-	resume, timer, outbox, overdue := g.resume, g.timer, g.outbox, g.overdue
+	resume, timer, outbox := g.resume, g.timer, g.outbox
 	ageReadFailures := g.ageReadFailures
 	g.mu.Unlock()
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
@@ -112,14 +117,17 @@ func (g *Gauges) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	for _, loop := range [...]struct {
 		name string
 		at   time.Time
-	}{{resumeLoop, resume}, {timerLoop, timer}, {"outbox", outbox}} {
+	}{{resumeLoop, resume}, {timerLoop, timer}} {
 		if !loop.at.IsZero() {
 			_, _ = fmt.Fprintf(w, "owner_loop_last_run_timestamp_seconds{owner=\"%s\",loop=\"%s\",deployment=\"%s\"} %d\n", g.escapedOwner, loop.name, g.escapedDeployment, loop.at.Unix())
 		}
 	}
+	if outbox.ran {
+		_, _ = fmt.Fprintf(w, "owner_loop_last_run_timestamp_seconds{owner=\"%s\",loop=\"%s\",deployment=\"%s\"} %d\n", g.escapedOwner, outboxLoop, g.escapedDeployment, outbox.at.Unix())
+	}
 	_, _ = fmt.Fprintln(w, "# TYPE owner_outbox_oldest_overdue_seconds gauge")
-	if !outbox.IsZero() {
-		_, _ = fmt.Fprintf(w, "owner_outbox_oldest_overdue_seconds{owner=\"%s\",deployment=\"%s\"} %g\n", g.escapedOwner, g.escapedDeployment, overdue)
+	if outbox.ran {
+		_, _ = fmt.Fprintf(w, "owner_outbox_oldest_overdue_seconds{owner=\"%s\",deployment=\"%s\"} %g\n", g.escapedOwner, g.escapedDeployment, outbox.overdue)
 	}
 	_, _ = fmt.Fprintln(w, "# TYPE legion_outbox_overdue_age_read_failures_total counter")
 	_, _ = fmt.Fprintf(w, "legion_outbox_overdue_age_read_failures_total{owner=\"%s\",deployment=\"%s\"} %d\n",

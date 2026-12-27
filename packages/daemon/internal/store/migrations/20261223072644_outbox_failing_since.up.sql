@@ -1,5 +1,4 @@
--- The overdue gauge tracks the first failure, the end of a hold, and the slot
--- grant associated with the lease. These timestamps do not change the due time.
+-- These timestamps do not change the due time.
 -- Roll back only after every daemon using the database has stopped. An older
 -- daemon does not read these timestamps; dropping them keeps queued effects
 -- and their retry times intact.

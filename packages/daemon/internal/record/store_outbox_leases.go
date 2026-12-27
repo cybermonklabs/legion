@@ -182,7 +182,6 @@ func (s *Postgres) RefreshQueuedTick(ctx context.Context, tx pgx.Tx, project str
 	return tag.RowsAffected() > 0, nil
 }
 
-// OutboxRetry records when to retry and the outcome of the attempt that just ended.
 type OutboxRetry struct {
 	NextAt      time.Time
 	LastError   string
@@ -190,9 +189,8 @@ type OutboxRetry struct {
 	FailedAt    *time.Time
 }
 
-// RetryOutbox returns a row to the queue while leaseToken holds it, even if an enqueue marked it
-// queued again. It records another attempt, clears the lease, and applies its backoff to the new
-// payload too. The row stores storetext.FarSideError of LastError. The caller logs the whole text
+// RetryOutbox accepts a lease an enqueue marked queued again, and applies its backoff to the new
+// payload. The row stores storetext.FarSideError of LastError. The caller logs the whole text
 // with storetext.LogWhole.
 //
 // AwaitsPodAt and FailedAt set the respective column only on the first wait or failure. A nil

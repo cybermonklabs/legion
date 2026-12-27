@@ -172,7 +172,7 @@ func (r *outbox) sweepInterval() time.Duration {
 }
 
 func (r *outbox) sweep(ctx context.Context) bool {
-	if r.ownerFaults != "" && r.waitForOwnerFault(ctx, "block-outbox", "") != nil {
+	if r.stagedSweepBlock(ctx) != nil {
 		return false
 	}
 	var pauseErr error
@@ -182,49 +182,68 @@ func (r *outbox) sweep(ctx context.Context) bool {
 	if pauseErr != nil && ctx.Err() == nil {
 		r.log.Error("pause: the outbox sweep could not read whether the project is paused; the flag keeps what it held until the next sweep", "error", pauseErr)
 	}
-	readOverdue := pauseErr == nil && r.ownerMetrics != nil
-	overdue, ok := r.wakeUnfinished(ctx, readOverdue)
-	if readOverdue && ok {
-		r.ownerMetrics.OutboxRan(r.now(), overdue)
+	readAge := pauseErr == nil && r.ownerMetrics != nil
+	work, err := r.readUnfinished(ctx, readAge)
+	if err != nil && ctx.Err() != nil {
+		return false
 	}
-	return pauseErr == nil && ok
+	r.wakeLanes(work.lanes)
+	switch {
+	case work.ageErr != nil:
+		r.ownerMetrics.OutboxAgeReadFailed()
+		r.log.Error("outbox overdue age read failed; waking the lanes already read", "error", work.ageErr)
+		return false
+	case err != nil:
+		r.log.Error("outbox sweep failed; the next tick tries again", "error", err)
+		return false
+	case readAge:
+		r.ownerMetrics.OutboxRan(r.now(), work.age)
+	}
+	return pauseErr == nil
 }
 
-func (r *outbox) wakeUnfinished(ctx context.Context, readOverdue bool) (float64, bool) {
-	var lanes []record.LaneKey
-	var overdue float64
-	var ageErr error
+// unfinishedWork is one read of the lanes with work left. ageErr set means that read answered and
+// only the age did not, so its lanes are every lane the project has.
+type unfinishedWork struct {
+	lanes  []record.LaneKey
+	age    float64
+	ageErr error
+}
+
+func (r *outbox) readUnfinished(ctx context.Context, readAge bool) (unfinishedWork, error) {
+	var work unfinishedWork
 	options := pgx.TxOptions{AccessMode: pgx.ReadOnly}
-	if readOverdue {
+	if readAge {
 		options.IsoLevel = pgx.RepeatableRead
 	}
-	if err := store.TransactWith(ctx, r.pool, options, func(ctx context.Context, tx pgx.Tx) error {
+	err := store.TransactWith(ctx, r.pool, options, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		lanes, err = r.records.UnfinishedLanes(ctx, tx, r.dispatchProject)
-		if err == nil && readOverdue {
-			if r.ownerFaults != "" && r.hasOwnerFault("fail-outbox-age", "") {
-				_, ageErr = tx.Exec(ctx, `select 1/0`)
-			} else {
-				overdue, ageErr = r.records.OldestOverdueLifecycle(ctx, tx, r.dispatchProject, r.now().UTC())
-			}
-			return ageErr
+		if work.lanes, err = r.records.UnfinishedLanes(ctx, tx, r.dispatchProject); err != nil || !readAge {
+			return err
 		}
-		return err
-	}); err != nil {
-		if ctx.Err() != nil {
-			return 0, false
+		if work.ageErr = r.stagedAgeReadFault(ctx, tx); work.ageErr == nil {
+			work.age, work.ageErr = r.records.OldestOverdueLifecycle(ctx, tx, r.dispatchProject, r.now().UTC())
 		}
-		if ageErr == nil {
-			r.log.Error("outbox sweep failed; the next tick tries again", "error", err)
-			return 0, false
+		return work.ageErr
+	})
+	return work, err
+}
+
+func (r *outbox) wakeUnfinished(ctx context.Context) {
+	work, err := r.readUnfinished(ctx, false)
+	if err != nil {
+		if ctx.Err() == nil {
+			r.log.Error("the outbox could not read its unfinished lanes; the next sweep wakes them", "error", err)
 		}
-		r.ownerMetrics.OutboxAgeReadFailed()
-		r.log.Error("outbox overdue age read failed; waking the lanes already read", "error", ageErr)
+		return
 	}
+	r.wakeLanes(work.lanes)
+}
+
+func (r *outbox) wakeLanes(lanes []record.LaneKey) {
 	for _, key := range lanes {
 		r.wakeLane(key)
 	}
-	return overdue, ageErr == nil
 }
 
 func (r *outbox) wake(issue string, kind record.OutboxKind) {
@@ -454,12 +473,7 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 		return nil
 	}
 	renewal := r.renewLease(pg.Worker(ctx, pg.ClassOutbox), row, now)
-	var err error
-	if r.ownerFaults != "" && record.LaneOf(row.Kind) == record.LaneLifecycle {
-		err = r.executeOwnerFixture(ctx, row)
-	} else {
-		err = r.execute(ctx, row)
-	}
+	err := r.stagedExecute(ctx, row)
 	ended := r.nowFor(row.Kind)
 	if leaseUntil := renewal.stop(); ended.After(leaseUntil) {
 		r.log.Warn("outbox row ran past its lease; its finish or retry fences on the token, and a drop of its issue's catch-ups keeps a catch-up naming kept decisions while its claim stands",

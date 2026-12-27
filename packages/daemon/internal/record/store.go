@@ -969,9 +969,8 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 
 const startNeedsSlot = `outbox.payload->>'op' = 'start' and coalesce(outbox.payload->>'needsSlot', '') = 'true'`
 
-// startWaitsForSlot is outboxInOrder's rule for a supervise row the statement names outbox: a start
-// marked as waiting for its issue's admission slot (SuperviseRequest.NeedsSlot) while the slots
-// table names no slot of that issue.
+// The statement startWaitsForSlot joins must name the row outbox, and the mark it reads is
+// SuperviseRequest.NeedsSlot.
 const startWaitsForSlot = startNeedsSlot + ` and not exists (select 1 from slots where slots.issue = outbox.issue)`
 
 func supervisedClaimSQL(alias string) string {

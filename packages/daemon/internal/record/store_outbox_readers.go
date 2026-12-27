@@ -255,9 +255,8 @@ func (s *Postgres) UnfinishedLanes(ctx context.Context, tx pgx.Tx, project strin
 var lifecycleSlotStartSQL = builtSQL(`outbox.kind = ` + sqlText(string(OutboxKindSupervise)) + ` and ` + startNeedsSlot)
 
 // Hold time never contributes to the overdue age. A live lease still counts after admission
-// releases its slot, from the grant recorded by the claim. A lease from before this migration
-// has no recorded grant: it counts from a current slot, and not at all once that slot is gone,
-// since its grant cannot be known.
+// releases its slot, from the grant recorded by the claim. A lease with no recorded grant counts
+// from a current slot, and not at all once that slot is gone, since its grant cannot be known.
 var lifecycleOverdueSinceSQL = builtSQL(`case
 	when ` + lifecycleSlotStartSQL + ` and current_slot.issue is null
 		and (outbox.lease_until is null or outbox.lease_until <= $2 or outbox.lease_slot_admitted_at is null) then null
@@ -359,11 +358,18 @@ func (s *Postgres) PauseHeldRows(ctx context.Context, tx pgx.Tx, project string,
 	return pauseHeldRows(ctx, tx, string(pauseHeldRowsSQL), project, now)
 }
 
-func (s *Postgres) MarkPauseHeldRows(ctx context.Context, tx pgx.Tx, project string, pause int64, now, releasedAt time.Time) ([]PauseHeldRow, error) {
+// PauseRelease names the times a resume's mark takes: Due selects the rows the pause holds, and
+// Released is stamped on them.
+type PauseRelease struct {
+	Due      time.Time
+	Released time.Time
+}
+
+func (s *Postgres) MarkPauseHeldRows(ctx context.Context, tx pgx.Tx, project string, pause int64, at PauseRelease) ([]PauseHeldRow, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
-	return pauseHeldRows(ctx, tx, string(markPauseHeldRowsSQL), project, now, pause, releasedAt)
+	return pauseHeldRows(ctx, tx, string(markPauseHeldRowsSQL), project, at.Due, pause, at.Released)
 }
 
 func pauseHeldRows(ctx context.Context, tx pgx.Tx, statement, project string, now time.Time, more ...any) ([]PauseHeldRow, error) {

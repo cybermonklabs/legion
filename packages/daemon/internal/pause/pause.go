@@ -218,7 +218,8 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 			return err
 		}
 		dueUnderTheLock := s.now()
-		held, err = s.records.MarkPauseHeldRows(ctx, tx, s.project, pause.ID, dueUnderTheLock, recordedEnd)
+		held, err = s.records.MarkPauseHeldRows(ctx, tx, s.project, pause.ID,
+			record.PauseRelease{Due: dueUnderTheLock, Released: recordedEnd})
 		return err
 	}}
 	if tell {

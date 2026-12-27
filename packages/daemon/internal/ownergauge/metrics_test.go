@@ -1,12 +1,14 @@
 package ownergauge
 
 import (
-	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +19,7 @@ func TestTheGaugesAreSilentOutsideTheActorsRuntime(t *testing.T) {
 	if g != nil {
 		t.Fatal("non-actor runtime enabled owner metrics")
 	}
-	Ran("resume")
+	RanResume()
 	r := httptest.NewRecorder()
 	g.ServeHTTP(r, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	if r.Code != http.StatusNotFound || strings.Contains(r.Body.String(), "owner_") {
@@ -25,15 +27,67 @@ func TestTheGaugesAreSilentOutsideTheActorsRuntime(t *testing.T) {
 	}
 }
 
+// samples keys each scraped sample by its name and its labels in name order, so an assertion
+// holds whatever order the handler writes them in.
+func samples(t *testing.T, body string) map[string]float64 {
+	t.Helper()
+	read := map[string]float64{}
+	for line := range strings.Lines(body) {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		head, number, split := strings.Cut(line, " ")
+		name, labelled, braced := strings.Cut(head, "{")
+		if !split || !braced || !strings.HasSuffix(labelled, "}") {
+			t.Fatalf("unreadable sample %q in %q", line, body)
+		}
+		labels := map[string]string{}
+		for _, pair := range strings.Split(strings.TrimSuffix(labelled, "}"), ",") {
+			label, quoted, named := strings.Cut(pair, "=")
+			value, err := strconv.Unquote(quoted)
+			if !named || err != nil {
+				t.Fatalf("unreadable label %q in %q", pair, line)
+			}
+			labels[label] = value
+		}
+		pairs := make([]string, 0, len(labels))
+		for _, label := range slices.Sorted(maps.Keys(labels)) {
+			pairs = append(pairs, label+"="+strconv.Quote(labels[label]))
+		}
+		value, err := strconv.ParseFloat(number, 64)
+		if err != nil {
+			t.Fatalf("unreadable value in %q: %v", line, err)
+		}
+		key := name + "{" + strings.Join(pairs, ",") + "}"
+		if _, repeated := read[key]; repeated {
+			t.Fatalf("the scrape carries %s twice: %s", key, body)
+		}
+		read[key] = value
+	}
+	return read
+}
+
+func loopSample(loop string) string {
+	return `owner_loop_last_run_timestamp_seconds{deployment="test-daemon",loop="` + loop + `",owner="legion-test"}`
+}
+
+const (
+	failuresSample = `legion_outbox_overdue_age_read_failures_total{deployment="test-daemon",owner="legion-test"}`
+	ageSample      = `owner_outbox_oldest_overdue_seconds{deployment="test-daemon",owner="legion-test"}`
+)
+
 func TestTheListenerServesOnlyMetrics(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	g := New(true, "test", "test-daemon")
+	loopClock := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	g.clock = func() time.Time { return loopClock }
 	t.Cleanup(g.Serve(listener, slog.New(slog.DiscardHandler)))
 	client := &http.Client{Timeout: time.Second}
-	scrape := func(path string, code int) string {
+	scrape := func(path string, code int) map[string]float64 {
 		t.Helper()
 		resp, err := client.Get("http://" + listener.Addr().String() + path)
 		if err != nil {
@@ -44,34 +98,63 @@ func TestTheListenerServesOnlyMetrics(t *testing.T) {
 		if err != nil || resp.StatusCode != code {
 			t.Fatalf("GET %s: HTTP %d, %q, %v", path, resp.StatusCode, body, err)
 		}
-		return string(body)
+		if code != http.StatusOK {
+			return nil
+		}
+		return samples(t, string(body))
 	}
-	before := scrape("/metrics", http.StatusOK)
-	if strings.Contains(before, "owner_loop_last_run_timestamp_seconds{") || strings.Contains(before, "owner_outbox_oldest_overdue_seconds{") {
-		t.Fatalf("scrape reported a loop before it ran: %s", before)
-	}
-	if !strings.Contains(before, "legion_outbox_overdue_age_read_failures_total{owner=\"legion-test\",deployment=\"test-daemon\"} 0\n") {
-		t.Fatalf("scrape did not report zero read failures at startup: %s", before)
-	}
-	Ran("resume")
-	Ran("timer")
-	Ran("outbox")
-	if body := scrape("/metrics", http.StatusOK); strings.Contains(body, `loop="outbox"`) || strings.Contains(body, "owner_outbox_oldest_overdue_seconds{") {
-		t.Fatalf("loop timestamp call published an outbox sample before the first successful sweep: %s", body)
-	}
-	ran := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
-	g.OutboxRan(ran, 240)
-	body := scrape("/metrics", http.StatusOK)
-	for _, sample := range []string{
-		`owner_loop_last_run_timestamp_seconds{owner="legion-test",loop="resume",deployment="test-daemon"} `,
-		`owner_loop_last_run_timestamp_seconds{owner="legion-test",loop="timer",deployment="test-daemon"} `,
-		fmt.Sprintf("owner_loop_last_run_timestamp_seconds{owner=%q,loop=%q,deployment=%q} %d\n", "legion-test", "outbox", "test-daemon", ran.Unix()),
-		"owner_outbox_oldest_overdue_seconds{owner=\"legion-test\",deployment=\"test-daemon\"} 240\n",
-	} {
-		if !strings.Contains(body, sample) {
-			t.Fatalf("scrape omitted %q: %s", sample, body)
+	assertSamples := func(what string, scraped map[string]float64, want map[string]float64) {
+		t.Helper()
+		if got := slices.Sorted(maps.Keys(scraped)); !slices.Equal(got, slices.Sorted(maps.Keys(want))) {
+			t.Fatalf("%s carries %v, want %v", what, got, slices.Sorted(maps.Keys(want)))
+		}
+		for key, value := range want {
+			if scraped[key] != value {
+				t.Errorf("%s reports %s = %g, want %g", what, key, scraped[key], value)
+			}
 		}
 	}
+
+	assertSamples("a scrape before any pass", scrape("/metrics", http.StatusOK), map[string]float64{failuresSample: 0})
+
+	RanResume()
+	RanTimer()
+	assertSamples("a scrape before the first sweep", scrape("/metrics", http.StatusOK), map[string]float64{
+		failuresSample:         0,
+		loopSample(resumeLoop): float64(loopClock.Unix()),
+		loopSample(timerLoop):  float64(loopClock.Unix()),
+	})
+
+	swept := loopClock.Add(time.Minute)
+	g.OutboxRan(swept, 240)
+	assertSamples("a scrape after the first sweep", scrape("/metrics", http.StatusOK), map[string]float64{
+		failuresSample:         0,
+		ageSample:              240,
+		loopSample(resumeLoop): float64(loopClock.Unix()),
+		loopSample(timerLoop):  float64(loopClock.Unix()),
+		loopSample(outboxLoop): float64(swept.Unix()),
+	})
+
+	loopClock = loopClock.Add(2 * time.Minute)
+	RanResume()
+	RanTimer()
+	assertSamples("a scrape after a second pass of each loop", scrape("/metrics", http.StatusOK), map[string]float64{
+		failuresSample:         0,
+		ageSample:              240,
+		loopSample(resumeLoop): float64(loopClock.Unix()),
+		loopSample(timerLoop):  float64(loopClock.Unix()),
+		loopSample(outboxLoop): float64(swept.Unix()),
+	})
+
+	g.OutboxAgeReadFailed()
+	assertSamples("a scrape after a failed age read", scrape("/metrics", http.StatusOK), map[string]float64{
+		failuresSample:         1,
+		ageSample:              240,
+		loopSample(resumeLoop): float64(loopClock.Unix()),
+		loopSample(timerLoop):  float64(loopClock.Unix()),
+		loopSample(outboxLoop): float64(swept.Unix()),
+	})
+
 	scrape("/healthz", http.StatusNotFound)
 	scrape("/metrics/", http.StatusNotFound)
 }

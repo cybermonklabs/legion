@@ -42,16 +42,14 @@ func (s *Postgres) ClearSlotBinding(ctx context.Context, tx pgx.Tx, issue string
 	return s.clearSlotBindings(ctx, tx, clearedIssue, issue)
 }
 
-// clearSlotBindings ends the bindings selected by key or tree. Only issues whose binding ends
-// lose the slot mark on their queued past-review starts, in the same statement. The overdue
-// gauge keeps the grant the row aged from, and otherwise ages it from the unmark: the mark is
-// what holds a start out of that gauge, so a start whose grant no record names must age from
-// here or from its stale due time.
-// The unmark time is the database's clock and the gauge reads the daemon's, so that age is off by
+// A start whose grant no record names ages from the unmark, or from its stale due time. The
+// unmark time is the database's clock and the gauge reads the daemon's, so that age is off by
 // their skew, and never below zero.
 func (s *Postgres) clearSlotBindings(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) error {
 	var cleared bool
-	err := tx.QueryRow(ctx, `with cleared as (
+	err := tx.QueryRow(ctx, `with unmarked_at as (
+		select clock_timestamp() as at
+	), cleared as (
 		update issues set slot_binding_tree = null, slot_binding_generation = null,
 			slot_binding_task = null, slot_binding_pr = null, slot_binding_entry = null, slot_binding_head = null,
 			slot_binding_at = null, slot_binding_owed = null
@@ -59,9 +57,9 @@ func (s *Postgres) clearSlotBindings(ctx context.Context, tx pgx.Tx, by clearIss
 	), unmarked as (
 		update outbox set payload = payload - 'needsSlot',
 			hold_released_at = greatest(hold_released_at,
-				coalesce(case when lease_until > now() then lease_slot_admitted_at end,
+				coalesce(case when lease_until > (select at from unmarked_at) then lease_slot_admitted_at end,
 					(select slots.admitted_at from slots where slots.issue = outbox.issue),
-					now()))
+					(select at from unmarked_at)))
 		where issue in (select key from cleared) and `+phaseStartRow+`
 			and payload->>'needsSlot' = 'true' and payload->>'phase' = any($2)
 	)
