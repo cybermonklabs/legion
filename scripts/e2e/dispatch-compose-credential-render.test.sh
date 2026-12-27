@@ -28,7 +28,7 @@ def check(holds, name):
     failures += not holds
 
 
-def invoke(arguments, *, cwd, env, input=None):
+def invoke(what, arguments, *, cwd, env, input=None):
     process = subprocess.Popen(
         arguments, cwd=cwd, env=env, start_new_session=True,
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -40,6 +40,7 @@ def invoke(arguments, *, cwd, env, input=None):
         os.killpg(process.pid, signal.SIGKILL)
         stdout, stderr = process.communicate()
         status = 124
+        check(False, f"{what}: timed out after 10 s")
     return subprocess.CompletedProcess(arguments, status, stdout, stderr)
 
 
@@ -82,22 +83,25 @@ for argument in "$@"; do
     version | build | config | up | down | logs) phase=$argument && break ;;
   esac
 done
-printf '%s\n' "$phase" >>"$DCC_TRACE"
+case $name:${1-}:${2-} in docker:compose:* | docker:image:rm) ;; docker:*) exit 90 ;; esac
+[ -z "${DCC_TRACE-}" ] || printf '%s\n' "$phase" >>"$DCC_TRACE"
 case $name:$phase in
-  docker:version | docker:logs | docker:down) exit 0 ;;
+  docker:version) [ "$*" = "compose version" ] && exit 0 ;;
+  docker:logs | docker:down) exit 0 ;;
   docker:build)
     IFS= read -r -n 1 ready <"$DCC_STACK_READY"
     [ "$ready" = 1 ] && exit 0
     ;;
   docker:config)
-    case " $* " in *" /dev/null "*) exit 90 ;; esac
     shift
-    "$(<"$directory/compose-path")" "$@" >"$DCC_CONFIG" || exit
+    binary=$(<"$directory/compose-path")
+    [ -n "${DCC_CONFIG-}" ] || exec "$binary" "$@"
+    "$binary" "$@" >"$DCC_CONFIG" || exit
     cat "$DCC_CONFIG"
     exit
     ;;
   docker:up) exit 73 ;;
-  docker:docker) [ "${1-} ${2-}" = "image rm" ] && exit 0 ;;
+  docker:docker) [ "$1" = image ] && exit 0 ;;
   git:git)
     [ "${*:3}" = "rev-parse HEAD" ] && printf '%040d\n' 0 && exit 0
     ;;
@@ -234,6 +238,7 @@ def manual_uri_cases(work, environment, binaries):
             ready = case / "stack-ready"
             os.mkfifo(ready)
             result = invoke(
+                label,
                 ["bash", str(tree / "scripts/e2e/dispatch-compose-credential.sh")],
                 cwd=work,
                 env=environment | {
@@ -247,7 +252,12 @@ def manual_uri_cases(work, environment, binaries):
                 },
             )
             phases = trace.read_text().splitlines() if trace.is_file() else []
-            reached = result.returncode == 2 and "up" in phases and created.is_file()
+            try:
+                service = json.loads(config.read_bytes())["services"]["dispatch"]
+                emitted = service["environment"]["DATABASE_URL"].replace("$$", "$")
+            except (AttributeError, KeyError, OSError, TypeError, ValueError):
+                emitted = None
+            reached = result.returncode == 2 and "up" in phases and created.is_file() and emitted is not None
             reasons = [
                 reason for reason in (
                     "libpq", "unbound variable", "No such file or directory",
@@ -258,17 +268,25 @@ def manual_uri_cases(work, environment, binaries):
             stack = stack_log.read_text(errors="replace").splitlines()[-3:] if stack_log.is_file() else []
             detail = "" if reached else (
                 f" (exit {result.returncode}, clients {','.join(phases) or 'none'}, "
+                f"config {'unreadable' if emitted is None else 'read'}, "
                 f"diagnostics {','.join(reasons) or 'withheld'}, stand-in stack log ends {stack})"
             )
             check(reached, f"{label}: whole entry reaches Compose up without a daemon{detail}")
             if not reached:
                 continue
-            emitted = json.loads(config.read_bytes())["services"]["dispatch"]["environment"]["DATABASE_URL"].replace("$$", "$")
+            for start in ("set", "unset"):
+                passed = f"PASS render-{start} (".encode()
+                check(
+                    any(line.startswith(passed) for line in result.stdout.splitlines()),
+                    f"{label}: the entry's own render with the token directory {start} holds",
+                )
+            check(limits_of(service) == (2.0, 2147483648), f"{label}: the entry's Dispatch gets 2 CPUs and 2147483648 bytes")
             captured.append((label, original, emitted, created.read_text()))
     check(bool(captured), "manual entry: at least one URI was captured from actual Compose")
     if not captured:
         return
     result = invoke(
+        "manual entry: the libpq reader",
         [sys.executable, "-B", "-c", READ_DSNS, str(tree / "scripts/e2e/lib/loopback-dsn.py")],
         cwd=work,
         env=environment,
@@ -292,15 +310,21 @@ def manual_uri_cases(work, environment, binaries):
         check(after.get("dbname") == database, f"{label}: libpq selects the created database")
         marker = "dcc-" + database.removeprefix("dcc_") + "-$NAME-${NAME}-$$"
         check(after.get("application_name") == marker, f"{label}: libpq reads the exact dollar marker")
+    trace = work / "manual-remote-trace"
     result = invoke(
+        "manual entry: a remote host",
         ["bash", str(tree / "scripts/e2e/dispatch-compose-credential.sh")],
         cwd=work,
-        env=environment | {"LEGION_TEST_PG_DSN": "postgres://synthetic:private-canary@remote.invalid/base"},
+        env=environment | {
+            "LEGION_TEST_PG_DSN": "postgres://synthetic:private-canary@remote.invalid/base",
+            "DCC_TRACE": str(trace),
+        },
     )
     check(
         result.returncode == 2 and b"LEGION_TEST_PG_DSN or DATABASE_URL: must name 127.0.0.1" in result.stderr,
-        "manual entry: a remote host is refused before stack or build",
+        "manual entry: a remote host is refused",
     )
+    check(not trace.exists(), "manual entry: that refusal comes before any client")
     check(b"private-canary" not in result.stdout + result.stderr, "manual entry: the refusal prints no password")
 
 
@@ -344,7 +368,7 @@ with tempfile.TemporaryDirectory(
         if not binary or not Path(binary).is_absolute() or not os.access(binary, os.X_OK):
             check(False, f"Compose {version}: {variable} must name its pinned executable")
             continue
-        result = invoke([binary, "version", "--short"], cwd=work, env=environment)
+        result = invoke(f"Compose {version}: version", [binary, "version", "--short"], cwd=work, env=environment)
         valid = result.returncode == 0 and result.stdout.strip() == version.encode()
         check(valid, f"Compose {version}: pinned version")
         if valid:
@@ -352,6 +376,7 @@ with tempfile.TemporaryDirectory(
 
     for index, (row, database_url) in enumerate(rows):
         result = invoke(
+            f"{row}: shared proof writers",
             [
                 "bash", "-c",
                 'set +x; set -euo pipefail; source "$1"; '
@@ -371,6 +396,7 @@ with tempfile.TemporaryDirectory(
             for location, cwd in locations:
                 label = f"Compose {version} {location} {row}"
                 result = invoke(
+                    label,
                     [
                         binary, "--project-name", "credential-render-test", "--env-file", str(env_file),
                         "-f", str(compose_file), "-f", str(limits_file), "config", "--format", "json",
@@ -405,6 +431,7 @@ with tempfile.TemporaryDirectory(
                 )
 
     result = invoke(
+        "the writer given a directory",
         [
             "bash", "-c", 'set +x; set -euo pipefail; source "$1"; dispatch_credential_write_env "$2"',
             "credential-render-wrong-output", str(writer), str(work),
@@ -416,6 +443,7 @@ with tempfile.TemporaryDirectory(
     check(rows[0][1].encode() not in result.stdout + result.stderr, "that refusal prints no DATABASE_URL")
 
     result = invoke(
+        "the writer given no database URL",
         [
             "bash", "-c", 'set +x; set -euo pipefail; source "$1"; unset database_url; dispatch_credential_write_env "$2"',
             "credential-render-unset", str(writer), str(env_file),
