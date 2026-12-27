@@ -51,11 +51,7 @@ The manual group is not in the Bazel suite: it builds archived releases and need
 The earlier Dispatch build installs its own Bun dependencies.
 Each step owns its Dispatch and daemon databases; the archived daemon first boots on its own empty database.
 
-The staging command accepts exactly one of `--database-url <dsn>` and `--database-url-env <name>`.
-The environment form reads the complete DSN from the named variable without changing it; it refuses an empty name, an unset variable or a whitespace-only value.
-Supplying both flags is refused even when either argument is empty, and omitting both never selects an inherited `DATABASE_URL`.
 Use the environment form for a password-bearing DSN: the rollback driver puts its selected database URL in a dedicated child environment variable, so neither the URL nor its credentials enter the migration process's arguments.
-Help and refusals print no environment value.
 
 | Steps | What the manual group exercises |
 | --- | --- |

@@ -253,7 +253,8 @@ func (p *deliveryRankProof) startBase(r *rankProject) func() {
 func (p *deliveryRankProof) startLegion(r *rankProject, build rankDaemonBuild) func() {
 	t := p.t
 	archivedDatabase(r)
-	home := testtmp.Dir(t, filepath.Join("tmux-"+strconv.Itoa(os.Geteuid()), "legion-"+strings.ToLower(r.cfg.Project)))
+	tmuxServer := "legion-" + strings.ToLower(r.cfg.Project)
+	home := testtmp.Dir(t, filepath.Join("tmux-"+strconv.Itoa(os.Getuid()), tmuxServer))
 	wrapper, standinLog := standinOMP(t, home, build.contract, build.standin)
 
 	gitRoot := filepath.Join(home, "git")
@@ -331,7 +332,7 @@ github_apps:
 	stop := func() {
 		once.Do(func() {
 			stopLegion(t, cmd, exited)
-			cleanup := exec.Command(tmuxPath, "-L", "legion-"+strings.ToLower(r.cfg.Project), "kill-server")
+			cleanup := exec.Command(tmuxPath, "-L", tmuxServer, "kill-server")
 			cleanup.Env = env
 			_ = cleanup.Run()
 		})
