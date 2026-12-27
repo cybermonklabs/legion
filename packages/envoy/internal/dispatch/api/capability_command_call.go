@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
@@ -23,10 +24,14 @@ import (
 // here, an id that no row has: findNamedTargets fills in those that name a row, and the others
 // stay, so the rules that do not read them are judged and their pending answer says why the rest
 // are not (judgeStep).
+//
+// linked is the owner that the link in the call's path names. The command looks for the link's
+// short id on that owner alone.
 type commandCall struct {
 	arguments map[string]any
 	ignored   []string
 	standIns  []standIn
+	linked    refs.Scope
 	closing   *capabilityStepAnswer
 	ownerless bool
 	file      bool
@@ -69,6 +74,10 @@ func commandCallOf(command string, given map[string]any) commandCall {
 	for _, kind := range []string{"ask", "comment", "message"} {
 		if link, held := itemLink(call.text(kind)); held && link.Kind == kind {
 			call.arguments[kind] = link.ID
+			call.linked = refs.Scope{IssueKey: link.IssueKey}
+			if link.Document != "" {
+				call.linked.Document = link.Project + "/" + link.Document
+			}
 		}
 	}
 	switch command {
@@ -156,17 +165,20 @@ func (call *commandCall) document(argument, name, role string) string {
 	return call.named(target)
 }
 
-// takeOwner stands in for the owner of a call that names neither its issue nor its project: the
-// command reads it from ref, and else takes it from the session it runs in.
+// takeOwner stands in for the owner of a call that names neither its issue nor its project, and
+// for the document of an edit that names it in ref: the command reads both from ref, and takes an
+// owner that ref does not name from the session it runs in. A reply to a bare message id has no
+// owner, and one to a link has.
 func (call *commandCall) takeOwner(command string) {
-	if call.text("issue") != "" || call.text("project") != "" {
+	ref := call.text("ref")
+	owned := call.text("issue") != "" || call.text("project") != ""
+	if owned && (command != "dispatch_doc_edit" || ref == "") {
 		return
 	}
-	if command == "dispatch_artifact" {
+	if command == "dispatch_artifact" || command == "dispatch_message" && strings.HasPrefix(call.text("in_reply_to"), "dispatch://") {
 		call.arguments["issue"] = call.standIn(standIn{pending: ownerNotNamedStep()})
 		return
 	}
-	ref := call.text("ref")
 	if ref == "" {
 		call.ownerless = true
 		return
@@ -178,7 +190,9 @@ func (call *commandCall) takeOwner(command string) {
 	if call.text(named) != "" {
 		return
 	}
-	delete(call.arguments, "ref")
+	for _, read := range []string{"ref", "issue", "project"} {
+		delete(call.arguments, read)
+	}
 	call.arguments[named] = call.unresolved("ref",
 		"the command reads the issue, the project and the document of the call from ref: name them themselves")
 }

@@ -29,7 +29,7 @@ func (s *server) judgeUpload(ctx context.Context, q queryer, caller ruleCaller, 
 	if step.file {
 		return s.judgeFileUpload(ctx, q, caller, step, target)
 	}
-	input, err := jsonUploadInput(uploadBodyOf(step.decoded.body))
+	input, err := jsonUploadInput(step.decoded.body.(jsonArtifactUpload))
 	if err != nil {
 		return nil, err
 	}
@@ -103,7 +103,7 @@ var oneFileOfEachKind = []uploadFile{
 // file can have. It is refused only where each kind meets one refusal: any other answer rests on
 // the file.
 func (s *server) judgeFileUpload(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, target artifactTarget) (*ruleAtCall, error) {
-	body := uploadBodyOf(step.decoded.body)
+	body := step.decoded.body.(jsonArtifactUpload)
 	if _, err := issueWriterOf(caller, body.Actor); err != nil {
 		return nil, err
 	}

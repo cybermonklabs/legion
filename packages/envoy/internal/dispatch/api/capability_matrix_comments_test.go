@@ -41,6 +41,9 @@ const (
 	matrixResolvedAnchoredRoot = "c0aa0000-0000-4000-8000-00000000000c"
 	matrixDocumentAnchoredRoot = "c0aa0000-0000-4000-8000-00000000000d"
 	matrixDocumentGoneRoot     = "c0aa0000-0000-4000-8000-00000000000e"
+	matrixIssueTwin            = matrixTwinPrefix + "-0000-4000-8000-000000000001"
+	matrixDocumentTwin         = matrixTwinPrefix + "-0000-4000-8000-000000000002"
+	matrixTwinPrefix           = "c0aa0001"
 )
 
 const (
@@ -297,15 +300,21 @@ func fillCapabilityMatrixComments(t *testing.T, fill capabilityMatrixFill) error
 		{matrixOpenComment, matrixCommentsIssue(matrixCommentedIssue), person, "An open comment the matrix resolves."},
 		{matrixOpenCommentForActor, matrixCommentsIssue(matrixCommentedIssue), person, "An open comment a resolve naming another session asks about."},
 		{matrixResolvedOnClosed, matrixCommentsIssue(matrixClosedCommentIssue), person, "A comment the person resolved before the issue closed."},
+		{matrixIssueTwin, matrixCommentsIssue(matrixCommentedIssue), person, "A comment whose id begins as a document comment's does."},
 	} {
 		if err := fill.exec("comment "+comment.id, `insert into comments (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)`,
 			comment.id, comment.issue, comment.author, comment.body); err != nil {
 			return err
 		}
 	}
-	if err := fill.exec("the document's comment", `insert into comments (id, artifact_id, author, body) values ($1::uuid, $2::uuid, $3::jsonb, $4)`,
-		matrixDocumentComment, projectDocument, person, "A comment of the project document."); err != nil {
-		return err
+	for _, comment := range []struct{ id, body string }{
+		{matrixDocumentComment, "A comment of the project document."},
+		{matrixDocumentTwin, "A comment whose id begins as an issue comment's does."},
+	} {
+		if err := fill.exec("the document's comment "+comment.id, `insert into comments (id, artifact_id, author, body) values ($1::uuid, $2::uuid, $3::jsonb, $4)`,
+			comment.id, projectDocument, person, comment.body); err != nil {
+			return err
+		}
 	}
 	if err := fill.exec("the deleted comment", `update comments set deleted_at = now(), deleted_by = $2::jsonb where id = $1::uuid`, matrixDeletedComment, person); err != nil {
 		return err

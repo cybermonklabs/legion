@@ -193,16 +193,6 @@ func (body jsonAgentArtifactUpload) upload() jsonArtifactUpload {
 	}
 }
 
-func uploadBodyOf(arm any) jsonArtifactUpload {
-	switch body := arm.(type) {
-	case jsonAgentArtifactUpload:
-		return body.upload()
-	case jsonArtifactUpload:
-		return body
-	}
-	panic("an upload's body was decoded as a type no upload route declares")
-}
-
 func (s *server) uploadArtifact(w http.ResponseWriter, r *http.Request) {
 	issueKey := r.PathValue("key")
 	s.uploadArtifactFor(w, r, artifactTarget{IssueKey: &issueKey})

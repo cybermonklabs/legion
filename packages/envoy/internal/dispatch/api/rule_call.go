@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 type pathValues interface {
@@ -78,6 +79,7 @@ type ruleStep struct {
 	// file says the call sends a file of the caller's, which the check never sees.
 	file     bool
 	standIns []standIn
+	linked   refs.Scope
 }
 
 func (step *ruleStep) send(standIn, value string) {

@@ -149,9 +149,9 @@ func (refusedBatch) Tx() pgx.Tx                         { return nil }
 
 var errStepReadsStandIn = errors.New("a rule of the step reads an argument that the check has no value for")
 
-// standInQueryer refuses a read that names one of standIns, and makes every other.
+// standInQueryer refuses a read that names one of standIns, and makes every other on tx.
 type standInQueryer struct {
-	queryer
+	tx       pgx.Tx
 	standIns []standIn
 }
 
@@ -159,14 +159,14 @@ func (q standInQueryer) QueryRow(ctx context.Context, sql string, args ...any) p
 	if q.names(args) {
 		return refusedRow{err: errStepReadsStandIn}
 	}
-	return q.queryer.QueryRow(ctx, sql, args...)
+	return q.tx.QueryRow(ctx, sql, args...)
 }
 
 func (q standInQueryer) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	if q.names(args) {
 		return nil, errStepReadsStandIn
 	}
-	return q.queryer.Query(ctx, sql, args...)
+	return q.tx.Query(ctx, sql, args...)
 }
 
 func (q standInQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
@@ -175,7 +175,7 @@ func (q standInQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.Bat
 			return refusedBatch{err: errStepReadsStandIn}
 		}
 	}
-	return q.queryer.SendBatch(ctx, batch)
+	return q.tx.SendBatch(ctx, batch)
 }
 
 func (q standInQueryer) names(args []any) bool {
@@ -191,10 +191,11 @@ func (q standInQueryer) names(args []any) bool {
 // judgeStep judges one step of a call. A step that still sends a stand-in at its end is judged only
 // by the rules that do not read it: their refusal stands, and otherwise the answer is the
 // stand-in's.
-func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, caller ruleCaller, planned plannedStep, judge capabilityJudge) (capabilityStepAnswer, error) {
-	step := ruleStep{route: planned.route, path: planned.values, sentPath: planned.path, body: planned.body, file: planned.call.file, standIns: planned.call.standIns}
+func (s *server) judgeStep(ctx context.Context, tx pgx.Tx, r *http.Request, caller ruleCaller, planned plannedStep, judge capabilityJudge) (capabilityStepAnswer, error) {
+	step := ruleStep{route: planned.route, path: planned.values, sentPath: planned.path, body: planned.body, file: planned.call.file, standIns: planned.call.standIns, linked: planned.call.linked}
+	var q queryer = tx
 	if len(step.standIns) > 0 {
-		q = standInQueryer{queryer: q, standIns: step.standIns}
+		q = standInQueryer{tx: tx, standIns: step.standIns}
 	}
 	answer, err := s.judgeRules(ctx, q, r, caller, &step, judge)
 	pending := step.pending()

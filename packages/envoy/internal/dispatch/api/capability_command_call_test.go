@@ -8,10 +8,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // commandRequest is a request as packages/envoy-client's dispatch command sends it, written out by
@@ -134,6 +136,14 @@ func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt(t *testing.T) {
 			targets: map[string]string{"comment": "dispatch://" + capabilityTitled + "/comment/" + capabilityCommentPrefix}, policy: map[string]any{"body": "Which one?"},
 			want: wantDenied("ID_AMBIGUOUS"),
 			sent: commandRequest{method: http.MethodPatch, path: "/api/v2/comments/" + capabilityCommentPrefix, body: map[string]any{"body": "Which one?"}}},
+		{name: "a comment by a link whose short id a document's comment shares", command: "dispatch_resolve_comment", class: scoped,
+			targets: map[string]string{"comment": "dispatch://" + commented + "/comment/" + matrixTwinPrefix},
+			want:    wantAllowed(), path: "/api/v2/comments/" + matrixTwinPrefix + "/state",
+			sent: commandRequest{method: http.MethodPut, path: "/api/v2/comments/" + matrixIssueTwin + "/state", body: map[string]any{"state": "resolved"}}},
+		{name: "a document's comment by a link whose short id an issue's comment shares", command: "dispatch_resolve_comment", class: scoped,
+			targets: map[string]string{"comment": "dispatch://" + matrixComments + "/artifact/matrix-notes/comment/" + matrixTwinPrefix},
+			want:    wantAllowed(), path: "/api/v2/comments/" + matrixTwinPrefix + "/state",
+			sent: commandRequest{method: http.MethodPut, path: "/api/v2/comments/" + matrixDocumentTwin + "/state", body: map[string]any{"state": "resolved"}}},
 		{name: "an ask by a link with a short id", command: "dispatch_follow", class: scoped,
 			targets: map[string]string{"ask": "dispatch://" + commented + "/ask/" + ask[:13]},
 			want:    wantAllowed(), path: "/api/v2/asks/" + ask[:13] + "/followers/" + brokerTestSession,
@@ -178,6 +188,11 @@ func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt(t *testing.T) {
 			want: wantAllowed(),
 			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + posted + "/messages",
 				body: map[string]any{"body": "By its link.", "in_reply_to": message}}},
+		{name: "a message in reply to a link that names no issue of its own", command: "dispatch_message", class: person,
+			policy: map[string]any{"body": "On the session's issue.", "in_reply_to": "dispatch://" + posted + "/message/" + message},
+			want:   notResolved("issue"),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + posted + "/messages",
+				body: map[string]any{"body": "On the session's issue.", "in_reply_to": message}}},
 		{name: "a message in reply to a passage the message lacks", command: "dispatch_message", class: person,
 			targets: map[string]string{"issue": posted}, policy: map[string]any{"body": "On no passage.", "in_reply_to": "dispatch://" + posted + "/message/" + message + "#b-b9"},
 			want: wantDenied("INVALID_MESSAGE"),
@@ -207,6 +222,11 @@ func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt(t *testing.T) {
 			targets: map[string]string{"artifact": matrixEdited}, policy: map[string]any{"ops": matrixEditOps},
 			want: wantDenied("READ_ONLY_TOKEN"),
 			sent: commandRequest{method: http.MethodPost, path: "/api/v2/artifacts/" + edited + "/edits", body: map[string]any{"ops": matrixEditOps}}},
+		{name: "a document edit whose document is in ref", command: "dispatch_doc_edit", class: person,
+			targets: map[string]string{"issue": matrixDocumentIssue(matrixDocumentsOpen)},
+			policy:  map[string]any{"ops": matrixEditOps, "ref": "dispatch://" + matrixDocumentIssue(matrixDocumentsOpen) + "/artifact/edited-md"},
+			want:    matrixWant{verdict: "at-call", reason: "INPUT_NOT_RESOLVED", input: "ref", status: http.StatusOK},
+			sent:    commandRequest{method: http.MethodPost, path: "/api/v2/artifacts/" + edited + "/edits", body: map[string]any{"ops": matrixEditOps}}},
 		{name: "a comment whose owner is in ref", command: "dispatch_comment", class: person,
 			targets: map[string]string{"artifact": issueDocument},
 			policy:  map[string]any{"body": "By ref.", "quote": "Matrix anchors", "ref": "dispatch://" + anchors + "/artifact/matrix-anchors"},
@@ -288,6 +308,30 @@ type documentForms struct {
 	id      string
 	named   map[string]string
 	policy  map[string]any
+}
+
+// A kind that the check does not judge would leave an upload denied that its call may store.
+func TestAFileUploadIsJudgedAsEachKindThatIsStored(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	var constraint string
+	if err := database.Pool.QueryRow(t.Context(), `select pg_get_constraintdef(oid) from pg_constraint
+		where conrelid = 'public.artifacts'::regclass and conname = 'artifacts_kind_check'`).Scan(&constraint); err != nil {
+		t.Fatalf("read the kinds an artifact may have: %v", err)
+	}
+	var stored, judged []string
+	for _, kind := range regexp.MustCompile(`'(\w+)'`).FindAllStringSubmatch(constraint, -1) {
+		stored = append(stored, kind[1])
+	}
+	for _, file := range oneFileOfEachKind {
+		kind, _ := artifactKind(file.ContentType, file.ContentType, file.Content)
+		judged = append(judged, kind)
+	}
+	slices.Sort(stored)
+	slices.Sort(judged)
+	if !slices.Equal(judged, stored) {
+		t.Errorf("the check judges a file as each of %v, and an artifact's kind is one of %v (%s)", judged, stored, constraint)
+	}
 }
 
 func TestADocumentByItsNameGetsTheVerdictOfItsID(t *testing.T) {
