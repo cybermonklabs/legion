@@ -131,8 +131,8 @@ func TestARowThatCannotBeWrittenAloneLetsTheRowsBehindItGo(t *testing.T) {
 // the first one's batch of the row that cannot be written. The first moves the row before it lets
 // the lock go, so the second takes the rows behind it.
 //
-// Negative control: a move after the batch's transaction finds the row taken by the second process's
-// batch, waits behind it and is ended by the limit itself.
+// Negative control: a move after the batch's transaction can find the row taken by the second
+// process's batch, and then waits behind it and is ended by the limit itself.
 func TestTheMoveOfARowThatCannotBeWrittenIsNotLostToAnotherProcess(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -142,16 +142,17 @@ func TestTheMoveOfARowThatCannotBeWrittenIsNotLostToAnotherProcess(t *testing.T)
 		rows int
 		err  error
 	}
-	start := func() (uint32, <-chan drain) {
-		one, pid := singleConnection(t, bounded)
+	start := func(process *Store) <-chan drain {
 		ended := make(chan drain, 1)
 		go func() {
-			rows, err := one.DrainSearchItemsQueue(ctx, versions.HeadForm)
+			rows, err := process.DrainSearchItemsQueue(ctx, versions.HeadForm)
 			ended <- drain{rows, err}
 		}()
-		return pid, ended
+		return ended
 	}
-	firstPID, first := start()
+	firstProcess, firstPID := singleConnection(t, bounded)
+	secondProcess, secondPID := singleConnection(t, bounded)
+	first := start(firstProcess)
 	testwait.Until(t, "the first process's batch to hold the search items lock", func() (bool, bool) {
 		var held bool
 		if err := database.Pool.QueryRow(ctx, `select exists (select from pg_locks where pid = $1 and locktype = 'advisory' and granted)`, int32(firstPID)).Scan(&held); err != nil {
@@ -159,7 +160,7 @@ func TestTheMoveOfARowThatCannotBeWrittenIsNotLostToAnotherProcess(t *testing.T)
 		}
 		return held, held
 	})
-	secondPID, second := start()
+	second := start(secondProcess)
 	if early, answered := awaitBlockedBy(t, database, firstPID, secondPID, second); answered {
 		t.Fatalf("the second process's drain answered %+v before it waited for the first one's batch", early)
 	}

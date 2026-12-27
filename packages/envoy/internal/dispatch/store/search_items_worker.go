@@ -115,19 +115,22 @@ func (s *Store) drainSearchItemsQueueBatch(ctx context.Context, form versions.Fo
 	batch, failed := DrainSearchItemsQueueIn(ctx, savepoint, form, rows)
 	switch {
 	case failed == nil:
-		err = savepoint.Commit(ctx)
+		if err := savepoint.Commit(ctx); err != nil {
+			return 0, 0, fmt.Errorf("release the savepoint of a search items worker batch: %w", err)
+		}
 	case batch.Taken == 1 && ReadCancellation(ctx, failed) == TimedOut:
-		failed = fmt.Errorf("write the search item of %s %s alone, which now waits at the queue's end: %w", batch.first.kind, batch.first.id, failed)
-		if err = savepoint.Rollback(ctx); err == nil {
+		err := savepoint.Rollback(ctx)
+		if err == nil {
 			_, err = tx.Exec(ctx, moveSearchItemToQueueEndQuery, batch.first.kind, batch.first.id)
 		}
+		if err != nil {
+			return 0, 0, fmt.Errorf("move %s %s, whose search item the time limit ended alone, to the queue's end: %w", batch.first.kind, batch.first.id, err)
+		}
+		failed = fmt.Errorf("write the search item of %s %s alone, which now waits at the queue's end: %w", batch.first.kind, batch.first.id, failed)
 	default:
 		return batch.Taken, 0, failed
 	}
-	if err == nil {
-		err = tx.Commit(ctx)
-	}
-	if err != nil {
+	if err := tx.Commit(ctx); err != nil {
 		return 0, 0, fmt.Errorf("commit a search items worker batch: %w", err)
 	}
 	return batch.Taken, 0, failed
