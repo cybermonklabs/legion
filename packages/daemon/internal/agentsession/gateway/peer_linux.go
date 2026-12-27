@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -17,89 +18,167 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func inspectUnixPeer(ctx context.Context, conn *net.UnixConn, accepted unix.Timespec, delegated string, lookup SessionCgroupLookup, forceFallback bool) (UnixPeer, error) {
-	if conn == nil || lookup == nil || delegated == "" || path.Clean(delegated) != delegated || !strings.HasPrefix(delegated, "/") {
-		return UnixPeer{}, errors.New("invalid Unix peer policy")
+// peerMode is how the gateway holds a Unix peer's process. The service decides it once, at start,
+// from what the kernel supports; an error in one connection never changes it.
+type peerMode int
+
+const (
+	// peerPidfdSocket takes the socket's own pidfd (SO_PEERPIDFD, Linux 6.5): the process that
+	// connected, whatever happened to its pid since.
+	peerPidfdSocket peerMode = iota + 1
+	// peerPidfdOpen opens a pidfd for the pid SO_PEERCRED names, and accepts it only for a process
+	// that started before the accept. A connector that exits while its connection waits in the
+	// backlog, with its pid reused before the accept, still passes (D31).
+	peerPidfdOpen
+)
+
+func (m peerMode) String() string {
+	switch m {
+	case peerPidfdSocket:
+		return "SO_PEERPIDFD"
+	case peerPidfdOpen:
+		return "pidfd_open of the SO_PEERCRED pid, started before the accept"
 	}
+	return "unknown"
+}
+
+func probePeerMode() (peerMode, error) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return 0, fmt.Errorf("probe SO_PEERPIDFD: %w", err)
+	}
+	defer unix.Close(fds[0])
+	defer unix.Close(fds[1])
+	pidfd, err := unix.GetsockoptInt(fds[0], unix.SOL_SOCKET, unix.SO_PEERPIDFD)
+	switch {
+	case err == nil:
+		_ = unix.Close(pidfd)
+		return peerPidfdSocket, nil
+	case errors.Is(err, unix.ENOPROTOOPT):
+		return peerPidfdOpen, nil
+	}
+	return 0, fmt.Errorf("probe SO_PEERPIDFD: %w", err)
+}
+
+// peerProbe names the process at the other end of an accepted Unix connection.
+type peerProbe struct {
+	mode      peerMode
+	hz        uint64
+	procRoot  string
+	delegated string
+	lookup    SessionCgroupLookup
+	peerPidfd func(sock int) (int, error)
+	held      func(pid int)
+}
+
+func newPeerProbe(mode peerMode, delegated string, lookup SessionCgroupLookup) (peerProbe, error) {
+	if lookup == nil || !filepath.IsAbs(delegated) || path.Clean(delegated) != delegated {
+		return peerProbe{}, errors.New("gateway: a local socket needs the delegated cgroup root and its session lookup")
+	}
+	hz, err := clockTicks()
+	if err != nil {
+		return peerProbe{}, err
+	}
+	return peerProbe{mode: mode, hz: hz, procRoot: "/proc", delegated: delegated, lookup: lookup, peerPidfd: socketPeerPidfd}, nil
+}
+
+func socketPeerPidfd(sock int) (int, error) {
+	return unix.GetsockoptInt(sock, unix.SOL_SOCKET, unix.SO_PEERPIDFD)
+}
+
+// inspect reads the peer's uid and cgroup. bound is a time read before the accept4 that returned
+// conn. Every /proc read comes before the pidfd's liveness check, so a reading that passes belongs
+// to the process the pidfd holds and not to a process that took its pid.
+func (p peerProbe) inspect(ctx context.Context, conn *net.UnixConn, bound unix.Timespec) (UnixPeer, error) {
 	raw, err := conn.SyscallConn()
 	if err != nil {
-		return UnixPeer{}, fmt.Errorf("read Unix peer socket: %w", err)
+		return UnixPeer{}, fmt.Errorf("read the peer's socket: %w", err)
 	}
-	var cred *unix.Ucred
-	var peerFD = -1
-	var sockErr error
+	var (
+		cred    *unix.Ucred
+		pidfd   = -1
+		credErr error
+		fdErr   error
+	)
 	if err := raw.Control(func(fd uintptr) {
-		cred, sockErr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
-		if sockErr != nil || forceFallback {
-			return
+		cred, credErr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
+		if credErr == nil && p.mode == peerPidfdSocket {
+			pidfd, fdErr = p.peerPidfd(int(fd))
 		}
-		peerFD, sockErr = unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_PEERPIDFD)
 	}); err != nil {
-		return UnixPeer{}, fmt.Errorf("read Unix peer socket: %w", err)
+		return UnixPeer{}, fmt.Errorf("read the peer's socket: %w", err)
 	}
-	if cred == nil || cred.Pid <= 0 {
-		return UnixPeer{}, errors.New("Unix peer has no process identity")
+	if credErr != nil {
+		return UnixPeer{}, fmt.Errorf("read the peer's credentials: %w", credErr)
 	}
-	mode := "socket"
-	if forceFallback || errors.Is(sockErr, unix.ENOPROTOOPT) || errors.Is(sockErr, unix.EINVAL) || errors.Is(sockErr, unix.EOPNOTSUPP) {
-		mode = "pidfd_open"
-		peerFD, err = unix.PidfdOpen(int(cred.Pid), 0)
-		if err != nil {
-			return UnixPeer{}, fmt.Errorf("open Unix peer pidfd: %w", err)
-		}
-		start, err := processStartTicks(int(cred.Pid))
-		if err != nil {
-			_ = unix.Close(peerFD)
-			return UnixPeer{}, err
-		}
-		hz, err := clockTicks()
-		if err != nil {
-			_ = unix.Close(peerFD)
-			return UnixPeer{}, err
-		}
-		if accepted.Sec < 0 || accepted.Nsec < 0 || accepted.Nsec >= 1_000_000_000 {
-			_ = unix.Close(peerFD)
-			return UnixPeer{}, errors.New("invalid Unix accept timestamp")
-		}
-		acceptedTicks := uint64(accepted.Sec)*hz + uint64(accepted.Nsec)*hz/1_000_000_000
-		if start > acceptedTicks {
-			_ = unix.Close(peerFD)
-			return UnixPeer{}, errors.New("Unix peer process started after accept")
-		}
-	} else if sockErr != nil {
-		return UnixPeer{}, fmt.Errorf("read Unix peer pidfd: %w", sockErr)
+	if cred.Pid <= 0 {
+		return UnixPeer{}, errors.New("the peer has no process")
 	}
-	defer unix.Close(peerFD)
-	cgroup, err := processCgroup(int(cred.Pid))
+	switch p.mode {
+	case peerPidfdSocket:
+		if fdErr != nil {
+			return UnixPeer{}, fmt.Errorf("take the peer's pidfd: %w", fdErr)
+		}
+	case peerPidfdOpen:
+		if pidfd, err = unix.PidfdOpen(int(cred.Pid), 0); err != nil {
+			return UnixPeer{}, fmt.Errorf("open the peer's pidfd: %w", err)
+		}
+	default:
+		return UnixPeer{}, errors.New("the gateway has no peer mode")
+	}
+	defer unix.Close(pidfd)
+	if p.held != nil {
+		p.held(int(cred.Pid))
+	}
+	state, start, err := p.processStat(int(cred.Pid))
 	if err != nil {
 		return UnixPeer{}, err
 	}
-	if err := unix.PidfdSendSignal(peerFD, 0, nil, 0); err != nil && !errors.Is(err, unix.EPERM) {
-		return UnixPeer{}, fmt.Errorf("Unix peer no longer live: %w", err)
+	if state == 'Z' || state == 'X' {
+		return UnixPeer{}, errors.New("the peer has exited")
+	}
+	if p.mode == peerPidfdOpen && !startedBefore(start, bound, p.hz) {
+		return UnixPeer{}, errors.New("the peer's process did not start before the accept")
+	}
+	cgroup, err := p.processCgroup(int(cred.Pid))
+	if err != nil {
+		return UnixPeer{}, err
+	}
+	if err := unix.PidfdSendSignal(pidfd, 0, nil, 0); err != nil && !errors.Is(err, unix.EPERM) {
+		return UnixPeer{}, fmt.Errorf("the peer has exited: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
 		return UnixPeer{}, err
 	}
-	peer := UnixPeer{UID: cred.Uid, PIDFDMode: mode}
-	if cgroup != delegated && !strings.HasPrefix(cgroup, strings.TrimSuffix(delegated, "/")+"/") {
+	peer := UnixPeer{UID: cred.Uid, PIDFDMode: p.mode.String()}
+	if cgroup != p.delegated && !strings.HasPrefix(cgroup, strings.TrimSuffix(p.delegated, "/")+"/") {
 		return peer, nil
 	}
-	sid, found, err := lookup.SessionForCgroup(ctx, cgroup)
+	sid, found, err := p.lookup.SessionForCgroup(ctx, cgroup)
 	if err != nil {
-		return UnixPeer{}, fmt.Errorf("resolve Unix peer cgroup: %w", err)
+		return UnixPeer{}, fmt.Errorf("resolve the peer's cgroup: %w", err)
 	}
 	if !found || sid == uuid.Nil {
-		return UnixPeer{}, errors.New("Unix peer is in an unregistered service cgroup")
+		return UnixPeer{}, errors.New("the peer is in the service's cgroup but in no session's")
 	}
 	peer.IsTool, peer.Session = true, sid
 	return peer, nil
 }
 
-func processCgroup(pid int) (string, error) {
-	name := "/proc/" + strconv.Itoa(pid) + "/cgroup"
-	data, err := os.ReadFile(name)
+// startedBefore reports whether a process whose start is start, in clock ticks since boot, began
+// before bound. A start in bound's own tick may have come after it, so it does not count.
+func startedBefore(start uint64, bound unix.Timespec, hz uint64) bool {
+	if bound.Sec < 0 || bound.Nsec < 0 || bound.Nsec >= 1_000_000_000 || hz == 0 {
+		return false
+	}
+	ticks := uint64(bound.Sec)*hz + uint64(bound.Nsec)*hz/1_000_000_000
+	return start < ticks
+}
+
+func (p peerProbe) processCgroup(pid int) (string, error) {
+	data, err := os.ReadFile(filepath.Join(p.procRoot, strconv.Itoa(pid), "cgroup"))
 	if err != nil {
-		return "", fmt.Errorf("read Unix peer cgroup: %w", err)
+		return "", fmt.Errorf("read the peer's cgroup: %w", err)
 	}
 	var found string
 	for _, line := range strings.Split(string(data), "\n") {
@@ -107,41 +186,41 @@ func processCgroup(pid int) (string, error) {
 		if len(parts) != 3 || parts[0] != "0" || parts[1] != "" {
 			continue
 		}
-		if found != "" || parts[2] == "" || !strings.HasPrefix(parts[2], "/") || path.Clean(parts[2]) != parts[2] {
-			return "", errors.New("Unix peer has invalid unified cgroup")
+		if found != "" || !strings.HasPrefix(parts[2], "/") || path.Clean(parts[2]) != parts[2] {
+			return "", errors.New("the peer's unified cgroup is not one clean path")
 		}
 		found = parts[2]
 	}
 	if found == "" {
-		return "", errors.New("Unix peer has no unified cgroup")
+		return "", errors.New("the peer has no unified cgroup")
 	}
 	return found, nil
 }
 
-func processStartTicks(pid int) (uint64, error) {
-	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+func (p peerProbe) processStat(pid int) (byte, uint64, error) {
+	data, err := os.ReadFile(filepath.Join(p.procRoot, strconv.Itoa(pid), "stat"))
 	if err != nil {
-		return 0, fmt.Errorf("read Unix peer start time: %w", err)
+		return 0, 0, fmt.Errorf("read the peer's process state: %w", err)
 	}
 	end := strings.LastIndexByte(string(data), ')')
 	if end < 0 {
-		return 0, errors.New("invalid Unix peer process stat")
+		return 0, 0, errors.New("the peer's process state has no command")
 	}
 	fields := strings.Fields(string(data[end+1:]))
-	if len(fields) < 20 {
-		return 0, errors.New("short Unix peer process stat")
+	if len(fields) < 20 || len(fields[0]) != 1 {
+		return 0, 0, errors.New("the peer's process state is short")
 	}
 	start, err := strconv.ParseUint(fields[19], 10, 64)
 	if err != nil {
-		return 0, fmt.Errorf("read Unix peer start time: %w", err)
+		return 0, 0, fmt.Errorf("read the peer's start time: %w", err)
 	}
-	return start, nil
+	return fields[0][0], start, nil
 }
 
 func clockTicks() (uint64, error) {
 	data, err := os.ReadFile("/proc/self/auxv")
 	if err != nil {
-		return 0, fmt.Errorf("read clock tick rate: %w", err)
+		return 0, fmt.Errorf("read the clock tick rate: %w", err)
 	}
 	width := strconv.IntSize / 8
 	for len(data) >= 2*width {
@@ -151,13 +230,13 @@ func clockTicks() (uint64, error) {
 		} else {
 			tag, value = uint64(binary.NativeEndian.Uint32(data[:4])), uint64(binary.NativeEndian.Uint32(data[4:8]))
 		}
-		if tag == 17 && value != 0 {
+		if tag == unix.AT_CLKTCK && value != 0 {
 			return value, nil
 		}
-		if tag == 0 {
+		if tag == unix.AT_NULL {
 			break
 		}
 		data = data[2*width:]
 	}
-	return 0, errors.New("clock tick rate missing from process auxiliary vector")
+	return 0, errors.New("the clock tick rate is missing from the auxiliary vector")
 }

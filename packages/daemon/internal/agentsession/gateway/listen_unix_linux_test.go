@@ -6,14 +6,17 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
+	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
@@ -51,14 +54,14 @@ func peerRig(t *testing.T, peers map[uint32]PeerUser) (*rig, *createRecord, net.
 		record.Log = log
 		return record
 	})
-	ln, err := net.Listen("unix", filepath.Join(t.TempDir(), "acp.sock"))
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(t.TempDir(), "acp.sock"), Net: "unix"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
 	go func() {
 		defer ln.Close()
-		_ = r.g.Serve(r.ctx, ln, nil)
+		_ = r.g.ServeUnix(r.ctx, ln)
 	}()
 	return r, record, ln.Addr()
 }
@@ -99,6 +102,96 @@ func TestAnUnmappedUnixPeerIsNotAdmitted(t *testing.T) {
 func TestAListenerWithNoIdentityIsRefused(t *testing.T) {
 	t.Parallel()
 	if err := (&Gateway{}).Serve(t.Context(), &countingListener{}, []access.Caller{}); err == nil {
-		t.Fatal("a listener with neither callers nor peer users was served")
+		t.Fatal("a token listener with no callers was served")
+	}
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(t.TempDir(), "acp.sock"), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if err := (&Gateway{opts: Options{Logger: slog.Default()}}).ServeUnix(t.Context(), ln); err == nil {
+		t.Fatal("a local socket with no peer users was served")
+	}
+}
+
+// The bound a connection is judged by is read in the same attempt as the accept4 that took it:
+// after any wait, and before the call.
+func TestTheBoundIsReadRightBeforeTheAcceptThatTakesTheConnection(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "acp.sock")
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	a, err := newUnixAcceptor(ln)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	var (
+		mu    sync.Mutex
+		calls []string
+		reads int64
+	)
+	waiting := make(chan struct{})
+	a.now = func() (unix.Timespec, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		reads++
+		calls = append(calls, "clock")
+		return unix.Timespec{Sec: reads}, nil
+	}
+	inner := a.accept
+	a.accept = func(fd int) (int, error) {
+		nfd, err := inner(fd)
+		mu.Lock()
+		calls = append(calls, "accept")
+		first := len(calls) == 2
+		mu.Unlock()
+		if first && errors.Is(err, unix.EAGAIN) {
+			close(waiting)
+		}
+		return nfd, err
+	}
+	type result struct {
+		conn  *net.UnixConn
+		bound unix.Timespec
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		conn, bound, err := a.next()
+		done <- result{conn, bound, err}
+	}()
+	select {
+	case <-waiting:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first accept found a connection before any was made")
+	}
+	client, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	var got result
+	select {
+	case got = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the acceptor never took the connection")
+	}
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	defer got.conn.Close()
+	mu.Lock()
+	defer mu.Unlock()
+	for i := 0; i < len(calls); i += 2 {
+		if calls[i] != "clock" || i+1 >= len(calls) || calls[i+1] != "accept" {
+			t.Fatalf("calls = %v; want the clock read before each accept4", calls)
+		}
+	}
+	if len(calls) < 4 || got.bound.Sec != reads {
+		t.Fatalf("bound %d after calls %v; want the clock read of the attempt that took the connection (%d)", got.bound.Sec, calls, reads)
 	}
 }

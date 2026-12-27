@@ -9,7 +9,7 @@ import (
 	"log/slog"
 	"maps"
 	"net"
-	"strings"
+	"path"
 	"sync"
 	"time"
 
@@ -84,7 +84,7 @@ func New(ctx context.Context, log Log, opts Options) (*Gateway, error) {
 	if err := validatePeerUsers(opts.ToolUsers, opts.PeerUsers); err != nil {
 		return nil, fmt.Errorf("gateway: %w", err)
 	}
-	if len(opts.PeerUsers) != 0 && (opts.PeerSessions == nil || !strings.HasPrefix(opts.PeerCgroupRoot, "/")) {
+	if len(opts.PeerUsers) != 0 && (opts.PeerSessions == nil || !path.IsAbs(opts.PeerCgroupRoot) || path.Clean(opts.PeerCgroupRoot) != opts.PeerCgroupRoot) {
 		return nil, errors.New("gateway: peer users need the delegated cgroup root and its session lookup")
 	}
 	opts.ToolUsers = maps.Clone(opts.ToolUsers)
@@ -192,8 +192,7 @@ func (g *Gateway) ServeStdio(ctx context.Context, in io.Reader, out io.Writer) e
 }
 
 func (g *Gateway) Serve(ctx context.Context, ln net.Listener, callers []access.Caller) error {
-	peered := len(g.opts.PeerUsers) != 0
-	if len(callers) == 0 && !peered {
+	if len(callers) == 0 {
 		return errors.New("gateway: a listener needs at least one caller")
 	}
 	identities := make([]tokenCaller, 0, len(callers))
@@ -215,6 +214,16 @@ func (g *Gateway) Serve(ctx context.Context, ln net.Listener, callers []access.C
 		seen[sum] = caller.Actor
 		identities = append(identities, tokenCaller{actor: caller.Actor, digest: sum, toolUser: caller.ToolUser})
 	}
+	return g.acceptLoop(ctx, ln, identities, func() (net.Conn, identify, error) {
+		nc, err := ln.Accept()
+		return nc, nil, err
+	})
+}
+
+// identify names an accepted connection before it is served: its actor and tool user.
+type identify func(context.Context) (event.Actor, string, error)
+
+func (g *Gateway) acceptLoop(ctx context.Context, ln io.Closer, callers []tokenCaller, accept func() (net.Conn, identify, error)) error {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	ctx, cancel := context.WithCancelCause(ctx)
@@ -228,7 +237,7 @@ func (g *Gateway) Serve(ctx context.Context, ln net.Listener, callers []access.C
 		_ = ln.Close()
 	}()
 	for {
-		nc, err := ln.Accept()
+		nc, who, err := accept()
 		if err != nil {
 			if ctx.Err() != nil {
 				return context.Cause(ctx)
@@ -245,14 +254,14 @@ func (g *Gateway) Serve(ctx context.Context, ln net.Listener, callers []access.C
 			defer stop()
 			defer nc.Close()
 			actor, toolUser := event.Actor{}, ""
-			if peered {
+			if who != nil {
 				var err error
-				if actor, toolUser, err = g.peerIdentity(ctx, nc); err != nil {
+				if actor, toolUser, err = who(ctx); err != nil {
 					g.opts.Logger.Warn("gateway: refused a connection", "error", err)
 					return
 				}
 			}
-			_ = g.serve(ctx, nc, nc, identities, actor, toolUser)
+			_ = g.serve(ctx, nc, nc, callers, actor, toolUser)
 		}()
 	}
 }
