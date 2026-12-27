@@ -82,7 +82,7 @@ func recordVectorAt(t *testing.T, s *Store, version string) {
 
 func runVectorMigration(t *testing.T, s *Store) {
 	t.Helper()
-	if applied, err := s.MigrateVersions(context.Background(), nil, []int{vectorUpdateVersion}); err != nil || len(applied) != 1 {
+	if applied, err := withTestDeadline(t, s).MigrateVersions(context.Background(), nil, []int{vectorUpdateVersion}); err != nil || len(applied) != 1 {
 		t.Fatalf("run %d as a boot runs it: applied %v, %v", vectorUpdateVersion, applied, err)
 	}
 }
