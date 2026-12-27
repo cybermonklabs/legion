@@ -195,24 +195,27 @@ func (g *poolGitHub) peakOf(read string) int {
 }
 
 type poolRig struct {
-	handler http.Handler
-	served  *server
-	deps    Deps
-	github  *poolGitHub
-	issues  int
+	handler  http.Handler
+	served   *server
+	deps     Deps
+	github   *poolGitHub
+	listener *listenerCIRig
+	issues   int
 }
 
 func newPoolRig(t *testing.T) *poolRig {
 	t.Helper()
 	github := newPoolGitHub(t)
+	listener := newListenerCIRig(t)
 	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)},
 		githubAPIBase: github.upstream(t),
 		stagedCI:      true,
+		ciRecords:     listener.reader,
 	})
 	standingResultsClock(served)
 	warmDefaultBranch(t, served, parityRepo)
-	return &poolRig{handler: handler, served: served, deps: deps, github: github}
+	return &poolRig{handler: handler, served: served, deps: deps, github: github, listener: listener}
 }
 
 func warmDefaultBranch(t *testing.T, served *server, repo string) {
@@ -254,6 +257,7 @@ func (r *poolRig) ciIssue(t *testing.T, name, project string, heads int) poolRea
 		sha := fmt.Sprintf("c1%038x", r.issues*100+index)
 		writeHead(t, r.served.deps.Store, parityRepo, 100+index, sha, "open", read.issue)
 		r.github.passesAt(sha, int64(5000+index))
+		deliverListenerCIRuns(t, r.listener, parityRepo, 100+index, sha, []map[string]any{completedRun(int64(5000+index), ciCheckRun, "success")})
 		read.commits = append(read.commits, sha)
 	}
 	r.github.owns(name, read.commits...)
