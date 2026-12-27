@@ -150,6 +150,9 @@ var ItemRowWriters = map[string]map[string]string{
 		"writeAskBatch": "the owner locks of the batch's asks, taken first in the transaction it " +
 			"opens (lockAskOwners, events.LockOwnerRows)",
 	},
+	"internal/dispatch/outbox/intents_adoption.go": {
+		"adoptAttempt": relayClaimException,
+	},
 	"internal/dispatch/refs/comment_nodes.go": {
 		"Queue": "the owner lock of every comment it names, which each of its callers takes before it " +
 			"reads the rows (LockCommentOwners): the backfill's comment batch (graphcensus's " +
@@ -196,11 +199,6 @@ var ItemRowWriters = map[string]map[string]string{
 	"internal/dispatch/store/meaning_vectors_partitions.go": {
 		"attachMeaningVectorPartitionInTx": "none, and none to take: it moves vector rows from the " +
 			"default partition and queues repairs, not item rows",
-	},
-	"internal/dispatch/store/moved_posts_copy.go": {
-		"owedQueueSteps": "none, and none to take: its tables are the owed-record queues " +
-			"movedOwedQueues names at run time, no item row, which the copy of the moved posts " +
-			"(store.CopyMovedPosts) writes in committed batches before any process of this release serves",
 	},
 	"internal/dispatch/store/storetest/base_message_index.go": {
 		"IndexBaseMessage": baseIndexFixtureException,

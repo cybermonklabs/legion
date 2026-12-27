@@ -9,7 +9,7 @@ func (tx) Exec(sql string, args ...any) {}
 // unreadReplies is the base's read of a session's unread replies: a message table after a comma of
 // a from list.
 func unreadReplies(t tx) {
-	t.Exec("select r.reply_id from user_agent_reply_read, messages, user_agent_read where true") // want `^messagetables: internal/dispatch/api/refused\.go: unreadReplies names a message table or a column that names a message, "from user_agent_reply_read, messages", in "select r\.reply_id from user_agent_reply_read, messages, user_agent_read where true"\. every stored message is a comment with the same id, which the migrations' triggers keep the message tables equal to: read and write the comment side, or, for a reader of the base release that its own change has not moved yet, name it in messagetables\.Allowed$`
+	t.Exec("select r.reply_id from user_agent_reply_read, messages, user_agent_read where true") // want `^messagetables: internal/dispatch/api/refused\.go: unreadReplies names a message table or a column that names a message, "from user_agent_reply_read, messages", in "select r\.reply_id from user_agent_reply_read, messages, user_agent_read where true"\. every stored message is a comment with the same id, and the bridge's triggers alone carry an act between the two: read and write the comment side, or, for a reader of the base release that its own change has not moved yet, name it in messagetables\.Allowed$`
 }
 
 // keywords names each message table after each keyword that names a table, in capitals across

@@ -1,9 +1,8 @@
 // Package messagetables holds the rule that the module's Go code reads and writes no message
 // table and no column that names a message, but under the exemptions Exemptions names and in the
-// readers Allowed lists. Every stored message is a comment with the same id, and the triggers of
-// the migrations that made the comment side keep the message tables equal to it for a build that
-// still reads them, so a Go statement that reads a message table reads what a comment already
-// holds, and one that writes it writes past the comment side.
+// readers Allowed lists. Every stored message is a comment with the same id, and the bridge's
+// triggers alone carry an act between the two, so a Go statement that reads a message table reads
+// what a comment already holds, and one that writes it writes past the comment.
 //
 // The rule reads every Go string of each non-test file of the module, but those of a helper
 // package of tests (a package whose name ends in test, such as storetest) and of the migrations,
@@ -91,16 +90,13 @@ type Exemption struct {
 
 // movedPostsCopyReason is the reason of each exemption of the copy of the moved posts, each of its
 // file alone, so a holder of the same name in another file of store, an init among them, is judged.
-const movedPostsCopyReason = "it copies each pair's message side to the comment side until the message tables are deleted"
+const movedPostsCopyReason = "it makes the comment of each message until the message tables are deleted"
 
 // Exemptions is every place that may name a message table for as long as the message tables
 // exist. No entry is reported for naming none: an exemption outlasts any one reader.
 var Exemptions = []Exemption{
 	{Package: "internal/dispatch/store", File: "moved_posts_copy.go", Holder: "movedPostsCopySteps", Reason: movedPostsCopyReason},
-	{Package: "internal/dispatch/store", File: "moved_posts_copy.go", Holder: "movedThreadWalk", Reason: movedPostsCopyReason},
-	{Package: "internal/dispatch/store", File: "moved_posts_copy_rootless.go", Holder: "movedRootlessComments", Reason: movedPostsCopyReason},
-	{Package: "internal/dispatch/store", File: "moved_posts_copy.go", Holder: "owedQueueSteps", Reason: movedPostsCopyReason},
-	{Package: "internal/dispatch/store", File: "moved_posts_copy.go", Holder: "MarkMovedPostsCopyDone", Reason: "the copy verifies aliases, witnesses and physical twins before recording completion, and reads only the completion record after contraction"},
+	{Package: "internal/dispatch/store", File: "moved_posts_copy.go", Holder: "MarkMovedPostsCopyDone", Reason: movedPostsCopyReason},
 	{Package: "internal/dispatch/asof", Holder: "shadows", Reason: "the list of the tables a past-time read shadows names each table the database holds while it holds it"},
 	{Package: "internal/dispatch/asof", Holder: "CutReadTables", Reason: "the list of the tables a past-time read reads under a predicate names each table the database holds while it holds it"},
 	{Package: "internal/lint/itemwriters", Holder: "itemRowTables", Reason: "a code rule's own list of the tables it holds writers of"},

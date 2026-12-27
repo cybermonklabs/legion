@@ -139,7 +139,6 @@ var IndexPasses = map[string]string{
 	"refs/block_nodes.go#queueRehomed":                           "the version's render, and the node each of the document's surviving block_refs rows names",
 	"refs/decision_nodes.go#Queue":                               "the version's render and the credential its write proved",
 	"refs/refs.go#queueStamp":                                    "the event that recorded the write",
-	"store/moved_posts_copy.go#movedPostsCopySteps":              "each message, and each row that names one, that a batch of the copy of the moved posts reads `for share` from its record's cursor on, and the comment-side twin it makes equal",
 	"store/storetest/listseed/listseed.go#Seed":                  "the list seed's own plan",
 	"store/storetest/listseed/listseed.go#seedPerson":            "the list seed's own plan",
 }
