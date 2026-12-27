@@ -118,9 +118,17 @@ func descriptionAct(holder map[string]any) bool {
 	return field == "description"
 }
 
+var targetNamesWithoutATree = map[string]string{
+	"issue":     "an issue's title is plain text",
+	"artifact":  "a document's name is plain text",
+	"component": "a component's title is plain text",
+	"block":     "text_tree draws the block the name is cut from",
+}
+
 func nameTreeTarget(holder map[string]any) bool {
 	gone, _ := holder["gone"].(bool)
-	return !gone && slices.Contains(nameTreeKinds, memberString(holder, "kind"))
+	_, bare := targetNamesWithoutATree[memberString(holder, "kind")]
+	return !gone && !bare
 }
 
 var storedTextRegistry = []storedTextField{
@@ -200,6 +208,140 @@ var storedTextRegistry = []storedTextField{
 	{displaymodel.ReferenceTarget{}, "Name", treeSibling, kindMode, "the reference targets reads", nameTreeTarget},
 	{displaymodel.ReferenceTargetPin{}, "Text", treeSibling, nil, "a document block's historical text in the reference targets reads", nil},
 	{model.Event{}, "Payload", treeEventEnvelope, nil, "the event logs", nil},
+}
+
+type plainTextField struct {
+	row        any
+	field, why string
+}
+
+const (
+	plainIssueTitle   = "an issue's title is plain text"
+	plainDocumentName = "a document's name is plain text"
+)
+
+var plainTextFields = []plainTextField{
+	{model.Issue{}, "Title", plainIssueTitle},
+	{model.IssueChild{}, "Title", plainIssueTitle},
+	{model.IssueBlocker{}, "Title", plainIssueTitle},
+	{displaymodel.IssueSummary{}, "Title", plainIssueTitle},
+	{issueSummary{}, "Title", plainIssueTitle},
+	{inboxIssue{}, "Title", plainIssueTitle},
+	{issueMapHead{}, "Title", plainIssueTitle},
+	{issueMapOutside{}, "Title", plainIssueTitle},
+	{legionBoardCard{}, "Title", plainIssueTitle},
+	{model.OpenAskIssue{}, "Title", plainIssueTitle},
+	{model.PriorityIssue{}, "Title", plainIssueTitle},
+	{model.SearchIssue{}, "Title", plainIssueTitle},
+	{model.FinishedIssue{}, "Title", plainIssueTitle},
+	{model.ArchitectureTreeIssue{}, "Title", plainIssueTitle},
+	{model.ArchitectureTreeIssueRef{}, "Title", plainIssueTitle},
+	{model.ArchitectureTreeNone{}, "Title", plainIssueTitle},
+	{displaymodel.IssueTreeParent{}, "FirstLine", "it names the parent, whose own row carries the tree of its text"},
+	{model.Artifact{}, "Name", plainDocumentName},
+	{artifactV2{}, "Name", plainDocumentName},
+	{documentSummary{}, "Name", plainDocumentName},
+	{issueSummaryDocument{}, "Name", plainDocumentName},
+	{inboxDocument{}, "Name", plainDocumentName},
+	{model.OpenAskDocument{}, "Name", plainDocumentName},
+	{model.MyReviewDocument{}, "Name", plainDocumentName},
+	{model.SearchArtifact{}, "Name", plainDocumentName},
+	{displaymodel.ReferenceTarget{}, "DocumentName", plainDocumentName},
+	{displaymodel.Priority{}, "Title", "a priority's title is plain text"},
+	{model.ArchitectureTreeComponent{}, "Title", "a component's title is plain text"},
+}
+
+func TestATitleThatIsPlainTextHasNoTreeBesideIt(t *testing.T) {
+	t.Parallel()
+	for _, problem := range plainTextProblems(plainTextFields) {
+		t.Error(problem)
+	}
+}
+
+func plainTextProblems(fields []plainTextField) []string {
+	var problems []string
+	plain := map[reflect.Type]map[string]plainTextField{}
+	unreached := map[string]bool{}
+	for _, entry := range fields {
+		row := reflect.TypeOf(entry.row)
+		if plain[row] == nil {
+			plain[row] = map[string]plainTextField{}
+		}
+		plain[row][entry.field] = entry
+		unreached[row.String()+"."+entry.field] = true
+	}
+	for _, route := range (&server{}).routes() {
+		shape := route.shape()
+		bodies := []any{shape.Response}
+		for _, answer := range shape.Also {
+			bodies = append(bodies, answer.Body)
+		}
+		walked := map[reflect.Type]bool{}
+		for _, body := range bodies {
+			if body == nil {
+				continue
+			}
+			walkAnswerObjects(reflect.TypeOf(body), walked, func(object reflect.Type, members map[string]reflect.StructField, holders map[string]reflect.Type) {
+				for name, member := range members {
+					entry, listed := plain[holders[name]][member.Name]
+					if !listed {
+						continue
+					}
+					delete(unreached, holders[name].String()+"."+member.Name)
+					for _, tree := range []string{name + "_tree", name + "_trees"} {
+						if _, beside := members[tree]; beside {
+							problems = append(problems, fmt.Sprintf("%s %s answers %s beside %s of %s, but %s", route.Method, route.Pattern, tree, name, object, entry.why))
+						}
+					}
+				}
+			})
+		}
+	}
+	for name := range unreached {
+		problems = append(problems, "no route answers "+name+", which the list says stays plain")
+	}
+	sort.Strings(problems)
+	return problems
+}
+
+func walkAnswerObjects(row reflect.Type, walked map[reflect.Type]bool, visit func(reflect.Type, map[string]reflect.StructField, map[string]reflect.Type)) {
+	switch row.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Map:
+		walkAnswerObjects(row.Elem(), walked, visit)
+		return
+	case reflect.Struct:
+	default:
+		return
+	}
+	if walked[row] {
+		return
+	}
+	walked[row] = true
+	members, holders := map[string]reflect.StructField{}, map[string]reflect.Type{}
+	var flatten func(reflect.Type)
+	flatten = func(holder reflect.Type) {
+		for holder.Kind() == reflect.Pointer {
+			holder = holder.Elem()
+		}
+		if holder.Kind() != reflect.Struct {
+			return
+		}
+		for position := range holder.NumField() {
+			field := holder.Field(position)
+			if field.Anonymous && field.Tag.Get("json") == "" {
+				flatten(field.Type)
+				continue
+			}
+			if name, encoded := jsonName(field); encoded {
+				members[name], holders[name] = field, holder
+			}
+		}
+	}
+	flatten(row)
+	visit(row, members, holders)
+	for _, member := range members {
+		walkAnswerObjects(member.Type, walked, visit)
+	}
 }
 
 func storedTextIndex(t *testing.T) map[reflect.Type]map[string]storedTextField {
@@ -475,9 +617,11 @@ var storedTextReads = map[string]storedTextRead{
 		why: "the drive reads the lenses on the issue, and the seed's stand on the spec"},
 	"GET /api/v2/lenses": {also: []string{"/api/v2/lenses?on=$specRef", "/api/v2/lenses?on=$lensRef", "/api/v2/lenses?on=$premortemRef", "/api/v2/lenses?chain=$lensRef"},
 		why: "the drive reads the lenses on the issue, and the seed's stand on the spec"},
-	"GET /api/v1/reference-targets": {also: []string{"/api/v1/reference-targets?ref=$lensRef&ref=$riskRef&ref=$constraintRef&ref=$specRef%23b-r1%40v1"},
+	"GET /api/v1/reference-targets": {also: []string{"/api/v1/reference-targets?ref=$lensRef&ref=$riskRef&ref=$constraintRef&ref=$specRef%23b-r1%40v1",
+		"/api/v1/reference-targets?ref=$issueRef%2Fask%2F$ask&ref=$issueRef%2Fcomment%2F$comment&ref=$issueRef%2Fmessage%2F$message&ref=$resultRef&ref=$runRef"},
 		why: "the drive names an issue and a document, whose names carry no tree"},
-	"GET /api/v2/reference-targets": {also: []string{"/api/v2/reference-targets?ref=$lensRef&ref=$riskRef&ref=$constraintRef&ref=$specRef%23b-r1%40v1"},
+	"GET /api/v2/reference-targets": {also: []string{"/api/v2/reference-targets?ref=$lensRef&ref=$riskRef&ref=$constraintRef&ref=$specRef%23b-r1%40v1",
+		"/api/v2/reference-targets?ref=$issueRef%2Fask%2F$ask&ref=$issueRef%2Fcomment%2F$comment&ref=$issueRef%2Fmessage%2F$message&ref=$resultRef&ref=$runRef"},
 		why: "the drive names an issue and a document, whose names carry no tree"},
 }
 

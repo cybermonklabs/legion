@@ -857,8 +857,12 @@ func ExcerptedNodes(ctx context.Context, q store.Queryer, who model.Actor, targe
 // on a Gone entry its post's; "" for a node of no project, such as a file of an agent's
 // conversation. TargetNames applies the node rule alone: whether the reader may see that project
 // is the project rule's (access), which a caller that answers across projects asks of it.
+//
+// Piece is that Name starts inside the target's text rather than at its start, so a U+FEFF it
+// starts with is its first character and no byte order mark.
 type TargetName struct {
 	Name         string
+	Piece        bool
 	Gone         bool
 	EditedAt     *time.Time
 	DeletedAt    *time.Time
@@ -912,6 +916,7 @@ func TargetNames(ctx context.Context, q store.Queryer, who model.Actor, targets 
 		name := TargetName{
 			Name: node.name(origins), EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
 			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status, Project: node.Project,
+			Piece: node.piece,
 		}
 		if itemTarget(key[0]) && len(node.MadeBy) > 0 {
 			name.Author = &node.MadeBy[0]
@@ -1122,6 +1127,7 @@ type resolvedNode struct {
 	askPart      string
 	documentName string
 	status       string
+	piece        bool
 }
 
 // name is the words shown for the node in place of its text: its own text's first excerptRunes

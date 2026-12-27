@@ -16,6 +16,9 @@ body: |-
   Issue-tree reads, including `view=plan`, include the display trees of each node's text and of its
   known prose attributes only with `Dispatch-Trees: 1`, using one indexed document revision for
   block text and rendering context.
+  With the same header, `GET /api/v1/reference-targets` and `GET /api/v2/reference-targets` give
+  `name_tree` on a member that names an ask, a comment, a message or a check result, as they do on
+  one that names a reasoning node.
   A check appears under one reachable parent, permanently unprojectable block addresses do not
   cause endless index retries, and generated status comments conceal private-child details.
   Search SQL and Go conceal those generated lines by the same project-extraction grammar,

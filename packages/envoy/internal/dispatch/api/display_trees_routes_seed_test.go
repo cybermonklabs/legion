@@ -163,10 +163,12 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 		map[string]any{"body": `{"summary":"Shipped the **parser**.","proof":["` + "`go test ./...`" + ` passes.","The *second* proof."]}`},
 		http.StatusCreated)
 
-	if recorded := recordResult(t, w.rig.handler, issue, resultBody("k1", "pass", headCommit,
-		map[string]any{"observed": "The server **recorded** the result."})); recorded.Code != http.StatusCreated {
-		t.Errorf("seed a check result with an observed text: status=%d body=%s", recorded.Code, cutBody(recorded.Body.String()))
+	recorded := recordResult(t, w.rig.handler, issue, resultBody("k1", "pass", headCommit,
+		map[string]any{"observed": "The server **recorded** the result."}))
+	if recorded.Code != http.StatusCreated {
+		t.Fatalf("seed a check result with an observed text: status=%d body=%s", recorded.Code, cutBody(recorded.Body.String()))
 	}
+	w.values["resultRef"] = url.QueryEscape("dispatch://result/" + decodeBody[recordedResult](t, recorded).Result.ID)
 
 	guideComment := decodeBody[model.Comment](t, write("a comment whose head a reference excerpts", http.MethodPost,
 		"/api/v1/artifacts/"+w.values["guide"]+"/comments",
