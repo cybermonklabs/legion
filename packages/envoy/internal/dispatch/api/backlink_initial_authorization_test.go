@@ -240,14 +240,17 @@ func TestAnAccessChangeStopsAQueuedBacklinkNotice(t *testing.T) {
 	}
 }
 
-func TestABacklinkNoticeRejectsAccessResolvedBeforeInvalidation(t *testing.T) {
+func TestABacklinkFrameRejectsAccessResolvedBeforeInvalidation(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name   string
 		reader string
+		first  bool
 	}{
 		{name: "revoked", reader: "alice"},
 		{name: "retained", reader: "bob"},
+		{name: "first-frame-revoked", reader: "alice", first: true},
+		{name: "first-frame-retained", reader: "bob", first: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -265,7 +268,18 @@ func TestABacklinkNoticeRejectsAccessResolvedBeforeInvalidation(t *testing.T) {
 			notices.hub.Handle(store.AccessChangedChannel, func(string) { signalOnce(invalidated) })
 			notices.run(t)
 			client := rig.dialBuild(t, "dev", asUser(row.reader))
-			client.subscribeBacklink(t, "b", target)
+			if row.first {
+				if !rig.relay.holdSubscribe(target) {
+					t.Fatal("the subscription hold was already armed")
+				}
+				testcleanup.Add(t, func() { rig.relay.releaseSubscribe(target) })
+				client.send(t, backlinkSubscribe(t, "b", target))
+				testwait.Eventually(t, "the admitted subscription to reach its hold", func() bool {
+					return rig.relay.subscribeHeld(target)
+				})
+			} else {
+				client.subscribeBacklink(t, "b", target)
+			}
 			rig.listening(t)
 			rig.scans(t, 1)
 
@@ -278,8 +292,12 @@ func TestABacklinkNoticeRejectsAccessResolvedBeforeInvalidation(t *testing.T) {
 				close(resolved)
 				<-proceed
 			})
-			rig.recount(t, target)
-			testwait.Receive(t, "the notice's access check after its viewer was resolved", resolved)
+			if row.first {
+				rig.relay.releaseSubscribe(target)
+			} else {
+				rig.recount(t, target)
+			}
+			testwait.Receive(t, "the frame's access check after its viewer was resolved", resolved)
 			rig.makePrivate(t, "ACME", "bob")
 			testwait.Receive(t, "the access notice to invalidate the resolved viewer", invalidated)
 			release()
@@ -288,7 +306,11 @@ func TestABacklinkNoticeRejectsAccessResolvedBeforeInvalidation(t *testing.T) {
 				client.refusal(t, "b", apicode.NotFound.V1Name())
 				return
 			}
-			requireBacklinkFrame(t, client.backlinkMembers(t, "the notice after access is resolved again"), "b", target, "")
+			count := ""
+			if row.first {
+				count = storedCount(t, rig.handler, target, row.reader)
+			}
+			requireBacklinkFrame(t, client.backlinkMembers(t, "the frame after access is resolved again"), "b", target, count)
 		})
 	}
 }
