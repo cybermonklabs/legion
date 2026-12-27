@@ -376,7 +376,7 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	}
 	r.board.show(queued, "todo")
 	r.applyFact("dispatch", "issue-queued", intake.DispatchIssue{Key: queued, Seq: 1, Type: "task", Status: "todo", Title: queued, Rank: "U",
-		HandedOver: true, ResolvedRepo: liveRepo})
+		HandedOver: true, ResolvedRepo: liveRepo, Eligible: new(true)})
 	state := r.state()
 	if !slices.Contains(state.Admission.Waiting, queued) || slices.Contains(state.Admission.Active, queued) {
 		t.Fatalf("issue %s is not waiting in the admission line while the project is paused: %+v", queued, state.Admission)
