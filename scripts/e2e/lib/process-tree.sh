@@ -451,11 +451,13 @@ bounds_shown() {
 procs_naming() {
   local dir=$1 proc=${proc_root:-/proc} p pid before status=0 name err empties complaint line rest shell comm unread='' naming
   local child child_start at lost='' lineage='' found held again shown walk_snap hold hold_seconds exec_seconds deadline='' incomplete=''
+  # grep reads the stats for awk: mawk ends at one that opens and then cannot be read, as a process that ends in between leaves it.
   local batch='awk_failed=
-before=$(awk "$NAMING_SNAP" "$@" 2>/dev/null) || awk_failed="the bounds read before grep (awk exited $?)"
-said=$(grep -lzF "$@" 2>&1 >&3 3>&- 4>&-)
+bounds() { grep -aH "" "${@/%environ/stat}" 2>/dev/null | awk "$NAMING_SNAP"; }
+before=$(bounds "${@:$1}") || awk_failed="the bounds read before grep (awk exited $?)"
+said=$(grep -lzF "${@:2}" 2>&1 >&3 3>&- 4>&-)
 status=$?
-after=$(awk "$NAMING_SNAP" "$@" 2>/dev/null) || awk_failed="${awk_failed:+$awk_failed, }the bounds read after grep (awk exited $?)"
+after=$(bounds "${@:$1}") || awk_failed="${awk_failed:+$awk_failed, }the bounds read after grep (awk exited $?)"
 { printf "%s\n" "$before"; echo --; printf "%s\n" "$after"; } | awk -F "\t" "$NAMING_MOVED" >&4 ||
   awk_failed="${awk_failed:+$awk_failed, }the bounds compared (awk exited $?)"
 [ -z "$said" ] || printf "%s\n" "$said" >&2
@@ -469,15 +471,8 @@ case $status in
     ;;
 esac
 exit 2'
-  local snap='BEGIN {
-  for (i = 1; i < ARGC; i++) {
-    if (ARGV[i] == "-e") { i++; continue }
-    s = ARGV[i]; sub(/environ$/, "stat", s); line = ""
-    if ((getline line < s) > 0) { sub(/^.*\) /, "", line); n = split(line, v, " "); print ARGV[i] "\t" (n >= 48 && v[24] != 0 ? v[48] : 0) }
-    close(s)
-  }
-  exit
-}'
+  local snap='{ entry = substr($0, 1, index($0, "/stat:")) "environ" }
+entry != last { last = entry; sub(/^.*\) /, ""); n = split($0, v, " "); print entry "\t" (n >= 48 && v[24] != 0 ? v[48] : 0) }'
   local moved='!past { if ($0 == "--") { past = 1; next } start[$1] = $2; next }
 ($1 in start) && (start[$1] != $2 || start[$1] == 0 || $2 == 0) { print $1 }'
   bounds_shown shown
@@ -530,7 +525,7 @@ exit 2'
   }
   empties=$err/empty err=$err/said
   naming=$(printf '%s\0' "${entries[@]}" |
-    NAMING_SNAP=$walk_snap NAMING_MOVED=$moved LC_ALL=C xargs -0 sh -c "$batch" procs_naming "${naming_patterns[@]}" 3>&1 2>"$err" 4>"$empties" || exit "$?") || status=$?
+    NAMING_SNAP=$walk_snap NAMING_MOVED=$moved LC_ALL=C xargs -0 bash -c "$batch" procs_naming "$((${#naming_patterns[@]} + 2))" "${naming_patterns[@]}" 3>&1 2>"$err" 4>"$empties" || exit "$?") || status=$?
   [ -z "$naming" ] || mapfile -t naming_files <<<"$naming"
   mapfile -t empty_files <"$empties"
   complaint=
