@@ -39,6 +39,10 @@ func callerReplyOf(t *testing.T, sent string, status int, header http.Header, bo
 		t.Errorf("%s answered %d with the Idempotency-Key values %q to a request that sent %q: an answer names the request's own key back, once, or carries none",
 			sent, status, keys, key)
 	}
+	callers := header.Values(callerHeader)
+	if len(callers) > 1 {
+		t.Errorf("%s answered %d with the %s values %q: an answer names one caller, or none", sent, status, callerHeader, callers)
+	}
 	reply := callerReply{status: status, challenge: header.Get("WWW-Authenticate"), connection: header.Get("Connection"),
 		cacheControl: header.Get("Cache-Control"), namesKey: named, namesExpiry: header.Get(tokenExpiresHeader) != "",
 		caller: header.Get(callerHeader)}
@@ -139,10 +143,17 @@ type callerAnswer struct {
 	NamedCaller                                     string
 }
 
+func (reply callerReply) withCaller() string {
+	if reply.caller == "" {
+		return reply.String()
+	}
+	return reply.String() + ", naming " + reply.caller
+}
+
 func (answer callerAnswer) naming(got callerAnswer) callerAnswer {
 	answer.NamedCaller = got.NamedCaller
 	switch {
-	case got.NamedCaller == "" || strings.Contains(answer.CacheControl, "no-store"):
+	case got.NamedCaller == "" || got.Status == http.StatusSwitchingProtocols || strings.Contains(answer.CacheControl, "no-store"):
 	case got.Status >= http.StatusBadRequest && got.Method == http.MethodGet:
 		answer.CacheControl = "private, no-store"
 	default:

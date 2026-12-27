@@ -1648,9 +1648,6 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// handler's own - and reads whatever value the handler resolved for it (v1_successor.go).
 		served = linkSuccessor(route, served)
 	}
-	// Outermost of the writers, so the Dispatch-Caller it sets when the status is written follows
-	// every layer's answer, as the Link does, and names the caller whichever layer resolved it
-	// (caller_header.go).
 	return withMountedRoute(route, loneCRWarner{callers: &s.loneCRCallers, clock: s.clock()}, NameCaller(served))
 }
 
@@ -2378,20 +2375,15 @@ func pressesOnAPage(page pageCaller) bool {
 	return page.human || page.caller.Credential.TokenID != ""
 }
 
-func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
+func (s *server) optionalActor(r *http.Request) (actor model.Actor, human bool, err error) {
 	if caller, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); ok {
 		return caller.actor, caller.human, caller.err
 	}
-	actor, human, err := s.resolveActor(r)
-	if err == nil {
-		holdCaller(r.Context(), actor, human)
-	}
-	return actor, human, err
-}
-
-// resolveActor is optionalActor's resolution of a caller nothing has decided yet, by the
-// credential r presents.
-func (s *server) resolveActor(r *http.Request) (model.Actor, bool, error) {
+	defer func() {
+		if err == nil {
+			holdCaller(r.Context(), actor, human)
+		}
+	}()
 	timed := authTimeOf(r.Context())
 	timed.start()
 	defer timed.stop()
@@ -2430,7 +2422,6 @@ func (s *server) resolveActor(r *http.Request) (model.Actor, bool, error) {
 		return model.Actor{}, false, err
 	}
 	accesslog.Note(r.Context(), accesslog.KindUser, login)
-	// A person at a browser is the person (signedInPerson).
 	return signedInPerson(login), true, nil
 }
 

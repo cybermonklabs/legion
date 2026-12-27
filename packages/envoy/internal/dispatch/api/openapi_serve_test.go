@@ -496,7 +496,7 @@ func TestAPrivateCacheDropsTheCallerOnceTheSameCredentialStopsResolving(t *testi
 			}
 			var reads []cachedPublicRead
 			for _, route := range served.routes() {
-				if route.Method != http.MethodGet || route.Auth != authPublic {
+				if route.Method != http.MethodGet || route.Caller.Kind != callerNone {
 					continue
 				}
 				t.Run(route.Pattern+" anonymous", func(t *testing.T) {
