@@ -1685,7 +1685,9 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 	}, nil
 }
 
-func hasTableAnchorMutation(ops []model.EditOp) bool {
+// HasTableAnchorMutation is whether ops delete a table's row or column, whose anchors ApplyOps
+// checks before it checks the precondition.
+func HasTableAnchorMutation(ops []model.EditOp) bool {
 	for _, op := range ops {
 		if op.Op == "delete_row" || op.Op == "delete_column" {
 			return true

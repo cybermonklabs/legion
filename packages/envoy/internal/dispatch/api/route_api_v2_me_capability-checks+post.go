@@ -35,7 +35,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"comment, a message, an edit or a handoff, a new ask's question, the reason of an ask's resolution or of a " +
 			"retraction, an approval request's summary, a project's name, an issue's spec, and an upload's content may be " +
 			"left out: the verdict then assumes the call gives valid prose or file bytes. An issue that only says where a " +
-			"document is found may be left out too, when the call names the document by its id. " +
+			"document is found may be left out too, when the call names the document by its id, and so may the title of an " +
+			"issue that external imports, since the call then takes the link as the title. " +
 			"Every credential class gets an answer; the answer is advice and authorizes no call. The route writes " +
 			"nothing, and an Idempotency-Key changes nothing and is stored nowhere.",
 		Handler: s.postCapabilityCheck,

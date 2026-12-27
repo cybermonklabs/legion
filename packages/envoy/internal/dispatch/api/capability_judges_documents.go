@@ -39,8 +39,10 @@ func (s *server) judgeDocumentEdit(ctx context.Context, q queryer, caller ruleCa
 		return nil, err
 	}
 	if input.Precondition != nil {
-		if err := docs.ValidateEditPrecondition(*input.Precondition); err != nil {
-			return nil, err
+		if !docs.HasTableAnchorMutation(input.Ops) {
+			if err := docs.ValidateEditPrecondition(*input.Precondition); err != nil {
+				return nil, err
+			}
 		}
 		return ruleAtCallOf(apicode.PreconditionFailed,
 			"the document service holds the precondition to the live document's tokens, which only the call itself reads"), nil

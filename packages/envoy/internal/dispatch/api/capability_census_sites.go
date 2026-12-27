@@ -723,7 +723,7 @@ var oneRowStops = map[string]map[string]OneRowStop{
 		"that insert returns no row only where a row of the id exists and its update's WHERE refused, and no statement deletes a near_copy_checks row"}},
 	"api.threadRootDelivery": {"f7325e21a1fb6fd1": {Reason: "its select after the WITH has no FROM, only scalar subselects over the WITH, " +
 		"so it answers one row, a missing thread reading as null"}},
-	"api.readThreadFollowState": {"0000000000000000": {Reason: "it selects from (select 1) with only a left join on the primary key of comment_thread_follows, beside a scalar subselect, " +
+	"api.readThreadFollowState": {"1c26afbb048894df": {Reason: "it selects from (select 1) with only a left join on the primary key of comment_thread_follows, beside a scalar subselect, " +
 		"so it answers that one row, a session with no place in the thread reading as null"}},
 	"asks.PlanFollowAuthor":                   {"64547c5c638ba776": {Reason: "it selects from (select 1) with only a left join, so it answers that one row"}},
 	"api.server.insertMessageDeliveryAttempt": {"1f99403242075852": {Reason: oneValuesRow, Insert: "message_deliveries"}},

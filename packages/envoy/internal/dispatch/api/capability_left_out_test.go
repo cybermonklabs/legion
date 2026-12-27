@@ -124,6 +124,7 @@ var assumedArguments = map[string][]string{
 	"dispatch_edit_comment":     {"body"},
 	"dispatch_edit_message":     {"body"},
 	"dispatch_handoff_write":    {"body"},
+	"dispatch_issue":            {"title"},
 	"dispatch_message":          {"body"},
 	"dispatch_plan_approve":     {"issue"},
 	"dispatch_project":          {"name"},
