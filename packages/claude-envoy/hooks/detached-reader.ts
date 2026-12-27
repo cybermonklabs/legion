@@ -101,7 +101,16 @@ export async function startReader(
   leaveTree: boolean,
 ): Promise<number | undefined> {
   const bunArgs = host === "codex" ? ["--no-env-file", "--config=/dev/null"] : []
-  const reader = [process.execPath, ...bunArgs, entry, "answers-refresh", session, cwd, "--host", host]
+  const reader = [
+    process.execPath,
+    ...bunArgs,
+    entry,
+    "answers-refresh",
+    session,
+    cwd,
+    "--host",
+    host,
+  ]
   if (!leaveTree) {
     const child = Bun.spawn(reader, {
       stdin: "ignore",

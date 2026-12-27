@@ -5,7 +5,8 @@ Where it cannot name the file, it refuses the command by name and says why.
 It answers `{ read, refused, sourcedAt }`: every file it read, each refusal as `<path>:<line>: <command>: <why>` or `<path>: <why>` for a script it cannot parse, and the `<path>:<line>` of every source command it ran.
 A refusal is never a skip: a source whose file is not known fails the row that asks for no refusal, so a library the scan could not read is never read as clean.
 
-It reads shell through `tools/shelltree`, which prints the typed JSON syntax tree from the `mvdan.cc/sh/v3` library that `tools/go.mod` pins.
+It reads shell through `tools/shelltree`, which takes a JSON array of scripts and prints one line for each, in order: the typed JSON syntax tree from the `mvdan.cc/sh/v3` library that `tools/go.mod` pins, or the error.
+Of the library's positions, the tree keeps each node's `Pos` offset and line and its `End` offset.
 A source is therefore a command in any command position: after `;`, `&&` or `||`, in a branch, a loop, a block or a function, in a substitution or a test, behind `builtin` or `command`, and in the text of a trap.
 Text inside quotes or a heredoc is no command.
 The scan walks the scripts in the order the shell runs them and carries what each variable, each argument of the running function, `$0`, `${BASH_SOURCE[0]}` and the working directory hold, so a source is read through what the shell holds at that line, and not through an assignment below it or in a subshell.
