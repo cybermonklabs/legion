@@ -198,6 +198,7 @@ the_run() {
     fail "the stub of $second, pid $stub_pid, does not ignore SIGTERM: its SigIgn is $ignored"
   pane=$(pane_rig_at "$(pane_rig_claim "$second")" locator.tmux.pane)
   said=$evidence/logs/pane-$second.log
+  : >"$said"
   TMUX_TMPDIR=$tmux_tmpdir tmux -L "$daemon_socket" pipe-pane -o -t "$pane" "cat >>'$said'" ||
     fail "the output of the pane $pane of $second could not be sent to $said"
   started=$(date +%s%3N)

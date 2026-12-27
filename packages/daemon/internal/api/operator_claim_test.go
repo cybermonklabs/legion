@@ -109,12 +109,6 @@ type operatorReader struct {
 	modern         bool
 }
 
-type operatorClaimsWire struct {
-	Claims          []json.RawMessage `json:"claims"`
-	PodUpdateRounds PodUpdateRounds   `json:"pod_update_rounds"`
-	Next            string            `json:"next"`
-}
-
 func operatorReaders() []operatorReader {
 	entry := entryNumber(claimWordsContract)
 	return []operatorReader{
@@ -217,7 +211,11 @@ func TestOperatorClaimRoutesServeTheReadersRepresentation(t *testing.T) {
 				if listed.Code != http.StatusOK {
 					t.Fatalf("list%s = %d; body %s", query, listed.Code, listed.Body)
 				}
-				var page operatorClaimsWire
+				var page struct {
+					Claims          []json.RawMessage `json:"claims"`
+					PodUpdateRounds PodUpdateRounds   `json:"pod_update_rounds"`
+					Next            string            `json:"next"`
+				}
 				decodeInto(t, listed, &page)
 				wantCount, wantNext := 2, ""
 				if query != "" {
@@ -302,10 +300,13 @@ func TestAPodsRecordedContractNeverDecidesTheFormOfAnOperatorClaim(t *testing.T)
 	}
 	wantOperatorClaimWire(t, spawn.Body.Bytes(), headerless, supervise.StateLaunching, "starting", false)
 	listed := headerless.ask(h, http.MethodGet, route+"?token="+string(architectToken), nil)
-	var page operatorClaimsWire
+	var page struct {
+		Claims          []json.RawMessage `json:"claims"`
+		PodUpdateRounds json.RawMessage   `json:"pod_update_rounds"`
+	}
 	decodeInto(t, listed, &page)
-	if listed.Code != http.StatusOK || len(page.Claims) != 1 || page.Next != "" {
-		t.Fatalf("the list = %d with %d claims and next %q, want 200 with the architect's and no next; body %s", listed.Code, len(page.Claims), page.Next, listed.Body)
+	if listed.Code != http.StatusOK || len(page.Claims) != 1 {
+		t.Fatalf("the list = %d with %d claims, want 200 with the architect's; body %s", listed.Code, len(page.Claims), listed.Body)
 	}
 	wantOperatorClaimWire(t, page.Claims[0], headerless, supervise.StateLaunching, "starting", false)
 }

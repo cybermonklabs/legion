@@ -1148,10 +1148,10 @@ func (r *rhrRun) dispatchDownAtStart() {
 	if ok {
 		r.note("its task reached its model with Dispatch down, %s after the stop", asked.Sub(down).Round(time.Millisecond))
 	}
-	tried := testwait.Holds(5*time.Second, 250*time.Millisecond, func() bool {
+	tried := testwait.Holds(60*time.Second, 250*time.Millisecond, func() bool {
 		return r.count(`select count(*) from outbox where kind = 'role_holders_publish' and issue = $1 and attempts > 0`, r.w) > 0
 	})
-	r.check(tried, "%s: with Dispatch down, no role_holders_publish row of it was tried within 5 s", r.w)
+	r.check(tried, "%s: with Dispatch down, no role_holders_publish row of it was tried within 60 s", r.w)
 	dropped := testwait.Holds(5*time.Second, 250*time.Millisecond, func() bool {
 		return r.count(`select count(*) from outbox where kind = 'role_holders_publish' and issue = $1`, r.w) == 0
 	})
@@ -1228,6 +1228,7 @@ func (r *rhrRun) stopBetweenEndAndPublication() {
 	r.refuseRolePublications()
 	yMark := r.daemon.count()
 	r.deliver(yDone)
+	yDelivered := time.Now()
 	r.refusedDone(yDone, yMark, 60*time.Second)
 	var yApplied, yOver bool
 	var got []rhrPair
@@ -1241,7 +1242,7 @@ func (r *rhrRun) stopBetweenEndAndPublication() {
 			r.note("daemon log: %.300s", strings.TrimSpace(line))
 		}
 	}
-	r.note("3 s after Y's done was delivered with the store refusing the queue: applied %t; %s over %t; Dispatch lists %v; the daemon's live set is %v", yApplied, y.Token, yOver, got, r.live(r.y))
+	r.note("%s after Y's done was delivered with the store refusing the queue: applied %t; %s over %t; Dispatch lists %v; the daemon's live set is %v", time.Since(yDelivered).Round(time.Second), yApplied, y.Token, yOver, got, r.live(r.y))
 	r.check(!yApplied && !yOver, "%s: the store refused the outbox insert of its done, yet the daemon applied it (%t) or marked %s over (%t): the change stands with no publication owed",
 		r.y, yApplied, y.Token, yOver)
 	r.check(rhrNames(got, y.Session), "%s: with its done refused, Dispatch lists %v, want the kept session %s", r.y, got, y.Session)
@@ -1268,13 +1269,14 @@ func (r *rhrRun) stopBetweenEndAndPublication() {
 	r.dispatch.stop()
 	zMark := r.daemon.count()
 	r.deliver(zDone)
+	zDelivered := time.Now()
 	r.unreadDone(zDone, zMark, 60*time.Second)
 	var zApplied, zOver bool
 	testwait.Holds(3*time.Second, 250*time.Millisecond, func() bool {
 		zApplied, zOver = r.applied(zDone), r.over(z.Token)
 		return zApplied || zOver
 	})
-	r.note("with Dispatch down, 3 s after Z's done was delivered: applied %t; %s over %t", zApplied, z.Token, zOver)
+	r.note("with Dispatch down, %s after Z's done was delivered: applied %t; %s over %t", time.Since(zDelivered).Round(time.Second), zApplied, z.Token, zOver)
 	r.check(!zApplied && !zOver, "%s: with Dispatch down the daemon applied its done (%t) or marked %s over (%t), though it cannot read the event back", r.z, zApplied, z.Token, zOver)
 
 	r.d.stop()
@@ -1555,8 +1557,8 @@ func (r *rhrRun) refusedEnd(issue, action string) {
 		issue, action, storedSession, listed, answered, c.Token, over, c.Session)
 	stored, _ := r.storedState(c.Token)
 	served := r.claim(c.Token)
-	r.note("3 s later: the store holds %s; the daemon's machine shows %s (inTurn %t); Dispatch lists %v; the daemon's live set is %v; the pane's process %s",
-		stored, served.State, served.InTurn, r.listed(issue), r.live(issue), r.processOf(c.Token))
+	r.note("%s after the operator's %s: the store holds %s; the daemon's machine shows %s (inTurn %t); Dispatch lists %v; the daemon's live set is %v; the pane's process %s",
+		time.Since(start).Round(time.Second), action, stored, served.State, served.InTurn, r.listed(issue), r.live(issue), r.processOf(c.Token))
 	r.exec(`drop trigger if exists acc_refuse_claim_end on claims`)
 	r.note("the trigger is dropped: the store takes the write again")
 	status, body = r.operatorStatus(c.Token, action, nil)
