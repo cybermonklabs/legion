@@ -32,7 +32,6 @@
 ["TestAnEdgeShowsNoReplacementOverARepublishedRecord"]	120
 ["TestAnOpenSocketClosesAfterAResetRevokesItsLogin"]	120
 ["TestAnOpenSocketClosesWhenItsPersonIsHeld"]	120
-["TestAnOpenSocketClosesWhenItsPersonLosesTheProject"]	120
 ["TestAnOpenSocketClosesWhenItsPersonsDeadlinePasses"]	120
 ["TestAnOpenSocketClosesWhenItsTokenIsRevoked"]	120
 ["TestAnOpenSocketClosesWhenTheAnswersProjectsChange"]	120

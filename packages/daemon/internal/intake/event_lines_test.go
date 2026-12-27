@@ -18,16 +18,14 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The intake writes one envoy.durable_ack line for each answer it sends on its legion-go-PROJECT-*
-// durables, run in process as TestAWatchedRunsAlertWithNoTopicIsAcknowledgedAndGivesNothingUp
-// runs it: an applied Dispatch fact's acknowledgement and a watched run's on the GitHub durable,
+// durables, run in process: an applied Dispatch fact's acknowledgement and a captured pull-request
+// message's on the GitHub durable,
 // the nak of a Dispatch fact whose handler fails, and that fact's give-up at its second delivery,
 // which the server takes as a term, as its advisory of the terminated message shows, and which
 // writes one give_up line and no term line. Each line names the durable's logical name, the
@@ -123,9 +121,6 @@ func answerLinesOnFixedNames(t *testing.T) {
 	spec := boundSpec(&lockedBuffer{}, 2, time.Nanosecond)
 	spec.HandlerLimit, _ = HandlerLimitFor(spec.AckWait)
 	spec.AckWait = testwait.Remaining(t)
-	spec.WatchedWorkflows = []config.WatchedWorkflow{
-		{Repository: ghrepo.MustParse("acme/gadgets"), File: "nightly.yaml", Events: []string{"schedule"}},
-	}
 	consumers, err := OpenConsumers(testwait.Context(t), js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
@@ -135,9 +130,7 @@ func answerLinesOnFixedNames(t *testing.T) {
 	dispatch, github := dispatchConsumerName(spec.Project), githubConsumerName(spec.Project)
 	nextTerm := watchTerms(t, js, dispatch)
 	applied := publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
-	run := publish(t, js, "notifications.github.acme.gadgets.default_branch.workflow.nightly_yaml.completed.schedule",
-		watchedRunEnvelope(t, "watched-run-succeeded", map[string]any{
-			"repo": "acme/gadgets", "path": ".github/workflows/nightly.yaml", "event": "schedule", "conclusion": "success", "run_id": "71"}))
+	run := publish(t, js, "notifications.github.sjawhar.legion.pr.42", capturedGitHubEnvelope(t, "pr-opened.json"))
 	failing := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	waitGivenUp(t, pool, dispatch, failing.Sequence)
 	assertAcknowledgedThrough(t, stream, dispatch, failing)

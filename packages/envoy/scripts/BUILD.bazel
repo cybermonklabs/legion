@@ -253,6 +253,14 @@ _FORCED_ORDER_V2_10_29_SOURCES = [
 ]
 
 # keep
+harness_test(
+    name = "forced_order_prepare_test",
+    size = "small",
+    src = "forced-order-prepare.test.sh",
+    data = ["forced-order.sh"],
+)
+
+# keep
 go_source_tree(
     name = "forced_order_intake_tree",
     testonly = True,

@@ -145,7 +145,7 @@ func (p *process) stopCleanly(status int, line string) error {
 	}
 	state := p.cmd.ProcessState
 	if line != "" {
-		if !logged(p.stderr.String(), line) {
+		if !logged(p.stderr.String(), line, nil) {
 			return fmt.Errorf("%s ended with %s after SIGTERM and logged no %q, the line of its ordered stop", p.name, state, line)
 		}
 	} else if wait, ok := state.Sys().(syscall.WaitStatus); ok && wait.Signaled() && wait.Signal() == syscall.SIGTERM {
@@ -157,13 +157,13 @@ func (p *process) stopCleanly(status int, line string) error {
 	return nil
 }
 
-func logged(stderr, msg string) bool {
+func logged(stderr, msg string, entry any) bool {
 	for line := range strings.Lines(stderr) {
-		var entry struct {
+		var head struct {
 			Msg string `json:"msg"`
 		}
-		if json.Unmarshal([]byte(line), &entry) == nil && entry.Msg == msg {
-			return true
+		if json.Unmarshal([]byte(line), &head) == nil && head.Msg == msg {
+			return entry == nil || json.Unmarshal([]byte(line), entry) == nil
 		}
 	}
 	return false
@@ -257,7 +257,7 @@ type observation struct {
 	took                     time.Duration
 }
 
-func (r *run) observe(t *testing.T, p program, process *process, metrics string, before []string, started time.Time) observation {
+func (r *run) observe(t *testing.T, p program, process *process, metrics string, started time.Time) observation {
 	t.Helper()
 	var o observation
 	if metrics != "" {
@@ -265,13 +265,13 @@ func (r *run) observe(t *testing.T, p program, process *process, metrics string,
 		o.status, o.series = status, seriesNames(t, metrics, status, body)
 	}
 	o.held = r.state(t)
-	o.made = without(o.held, before)
+	o.made = without(o.held, r.before)
 	o.censusKeys = r.censusKeys(t)
 	if err := process.stopCleanly(p.stopStatus, p.stopLine); err != nil {
 		t.Errorf("%s: %v", r.kind.label, err)
 	}
 	o.heldAfterExit = r.state(t)
-	o.madeAfterExit = without(o.heldAfterExit, before)
+	o.madeAfterExit = without(o.heldAfterExit, r.before)
 	o.censusKeysAfterExit = r.censusKeys(t)
 	for _, request := range r.proxy.Traffic().APIRequests {
 		if o.requests == nil {

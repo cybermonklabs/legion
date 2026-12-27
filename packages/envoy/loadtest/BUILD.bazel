@@ -67,6 +67,8 @@ go_library(
         "pgstats.go",
         "pgwire.go",
         "plandocs.go",
+        "process_cpus_linux.go",
+        "process_cpus_other.go",
         "proxy.go",
         "reconnect.go",
         "recovery.go",
@@ -154,7 +156,15 @@ go_library(
         "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_oauth2//google",
         "@org_golang_x_sync//errgroup",
-    ],
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 # gazelle:exclude polls_mix_test.go
@@ -243,6 +253,7 @@ go_test(
         "opendocs_series_test.go",
         "pgpoll_test.go",
         "replay_bundle_requests_test.go",
+        "replay_record_linux_test.go",
         "replay_request_sizes_test.go",
         "routecost_test.go",
         "run_test.go",
@@ -296,7 +307,15 @@ go_test(
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@in_gopkg_yaml_v3//:yaml_v3",
-    ],
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 # keep

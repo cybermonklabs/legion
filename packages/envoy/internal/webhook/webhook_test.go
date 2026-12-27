@@ -58,19 +58,20 @@ func (m *mockPublisher) PublishStoredEachWithin(ctx context.Context, item contra
 }
 
 type mockRecorder struct {
-	calls         []contracts.CIObservation
-	suiteCalls    []contracts.CIObservation
-	eventCalls    []contracts.SuiteEventObservation
-	heldCalls     []contracts.CIObservation
-	statusCalls   []contracts.StatusObservation
-	heldRecords   []cistore.HeldRecord
-	heldEvents    []cistore.HeldRecord
-	statusRecords []cistore.HeldRecord
-	err           error
-	suiteErr      error
-	eventErr      error
-	heldErr       error
-	statusErr     error
+	calls          []contracts.CIObservation
+	suiteCalls     []contracts.CIObservation
+	eventCalls     []contracts.SuiteEventObservation
+	heldCalls      []contracts.CIObservation
+	heldEventCalls []contracts.SuiteEventObservation
+	statusCalls    []contracts.StatusObservation
+	heldRecords    []cistore.HeldRecord
+	heldEvents     []cistore.HeldRecord
+	statusRecords  []cistore.HeldRecord
+	err            error
+	suiteErr       error
+	eventErr       error
+	heldErr        error
+	statusErr      error
 }
 
 func (m *mockRecorder) Record(_ context.Context, observation contracts.CIObservation) (cistore.Decision, error) {
@@ -98,8 +99,8 @@ func (m *mockRecorder) RecordSuiteEvent(_ context.Context, observation contracts
 }
 
 func (m *mockRecorder) RecordSuiteEventHeld(_ context.Context, observation contracts.SuiteEventObservation) ([]cistore.HeldRecord, error) {
-	m.eventCalls = append(m.eventCalls, observation)
-	return m.heldEvents, m.eventErr
+	m.heldEventCalls = append(m.heldEventCalls, observation)
+	return m.heldEvents, m.heldErr
 }
 
 func (m *mockRecorder) RecordHeld(_ context.Context, observation contracts.CIObservation) ([]cistore.HeldRecord, error) {
