@@ -562,6 +562,15 @@ test("a run the map does not name is refused, not reported clean", () => {
   expect(search(stray).code).toBe(2);
 });
 
+// The script walks each name of a view, and a hosted runner holds its toolchains in these: a view's
+// programs load nothing from them. The rig's own views have them, so no view here says that a name in
+// them gives no false hit.
+const emptied = ["/usr", "/usr/lib"].flatMap((dir) =>
+  readdirSync(dir, { withFileTypes: true })
+    .filter(({ name }) => !/^s?bin$|^lib(32|64|x32)?$|-linux-gnu/.test(name))
+    .flatMap((entry) => (entry.isDirectory() ? ["--tmpfs", path.join(dir, entry.name)] : []))
+);
+
 function viewArgs(run: string, binds: readonly string[]): string[] {
   const view = ["--ro-bind", "/usr", "/usr"];
   for (const dir of ["/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32"]) {
@@ -571,10 +580,8 @@ function viewArgs(run: string, binds: readonly string[]): string[] {
     } catch {}
   }
   view.push("--bind", path.join(run, "cwd"), path.join(run, "cwd"));
-  // The script walks each name of a view, and a hosted runner holds its toolchains in these two. The
-  // rig's own views have them, so no view here says that a name in them gives no false hit. They come
-  // after a bind of the run: the script reads as system binds only those before the first other mount.
-  view.push("--tmpfs", "/usr/local", "--tmpfs", "/usr/share");
+  // After a bind of the run: the script reads as system binds only those before the first other mount.
+  view.push(...emptied);
   for (const bind of binds) view.push("--ro-bind", bind, bind);
   view.push("--proc", "/proc", "--dev", "/dev", "--unshare-pid", "--die-with-parent");
   return view;
