@@ -138,8 +138,12 @@ A role-form record also carries the holder pair of its refusal, `holder` (a sess
 `identity` names `mailbox_subject` and `mailbox_seq`, plus the refusing `context` for session and inherited forms.
 A session or inherited recipient names `session_id` and `context`; a role recipient names `project` and `role`, which both codecs hold to `roleDeadLetterSubject` (`notifications.envoy.deadletter.r.<project>.<role>`).
 `reason.kind` is the refusal reason, with a required `case` for `agent_input_refused` and no case for other reasons.
-Sender routing names `session_id` and the concrete notification `subject` on which to tell that sender.
-`deadLetterIdentity` and `DeadLetterIdentity` return the canonical JSON identity of the refused copy.
+Session and inherited sender routing is exactly `{session_id, subject}`, with a nonempty `session_id`; its encoded bytes are unchanged.
+A role record accepts that routing or exactly `{kind, subject}`, with `kind` equal to `dispatch` or `daemon` and no `session_id` key, even an empty or null one.
+Session routing refuses any `kind` key; both variants refuse missing, extra or mixed keys.
+The concrete notification `subject` is where the sender's notice goes, not proof of a caller or a grant to publish; the same subject syntax and byte limits apply to both variants.
+Every dead-letter reader must run a release with both routing decoders before any writer emits a service variant.
+`deadLetterIdentity` and `DeadLetterIdentity` validate the complete record before returning the canonical JSON identity of the refused copy; routing is not part of that identity.
 A session or inherited form's is the refusing context with `mailbox_subject` and `mailbox_seq`, so two predecessor mailboxes at one sequence remain distinct, while a repeated report retains its identity.
 A role form's is `mailbox_stream_id`, `mailbox_subject` and `mailbox_seq`, with no part of the holder pair, so a record stored after a holder change names the same copy, and a reused subject and sequence under another stream identity names another.
 

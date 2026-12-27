@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Role dead letters accept explicit Dispatch or daemon notice routing without a
+  fabricated session. Go and TypeScript validate the same tagged routing variants;
+  session and inherited records keep their existing session-only encoding. Readers
+  must understand service routing before a writer emits it.
+time: 2026-12-27T01:10:00Z
+custom:
+    Issue: INFRA-9913

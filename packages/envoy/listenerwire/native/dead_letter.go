@@ -1,6 +1,7 @@
 package native
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"unicode/utf8"
@@ -75,8 +76,13 @@ func DecodeDeadLetter(body []byte) (DeadLetter, error) {
 		r.fail("agent_input_refused requires its case, and other reasons carry none")
 	}
 	routing := r.object("sender_routing", r.fields["sender_routing"])
-	routing.keys([]string{"session_id", "subject"})
-	d.SenderRouting.SessionID = routing.matching("session_id", nonempty, "a sender session id")
+	if d.Form == DeadLetterFormRole && routing.has("kind") {
+		routing.keys([]string{"kind", "subject"})
+		d.SenderRouting.Kind = routing.word("kind", deadLetterServiceKinds)
+	} else {
+		routing.keys([]string{"session_id", "subject"})
+		d.SenderRouting.SessionID = routing.matching("session_id", nonempty, "a sender session id")
+	}
 	d.SenderRouting.Subject = routing.matching("subject", validOriginSubject, "a sender routing subject")
 	if err := r.failed(); err != nil {
 		return DeadLetter{}, err
@@ -85,7 +91,15 @@ func DecodeDeadLetter(body []byte) (DeadLetter, error) {
 }
 
 func EncodeDeadLetter(d DeadLetter) ([]byte, error) {
-	texts := []string{d.Identity.Context, d.Identity.MailboxSubject, d.Recipient.SessionID, d.Recipient.Context, d.Recipient.Project, d.Recipient.Role, d.MailboxStreamID, d.Reason.Kind, d.Reason.Case, d.SenderRouting.SessionID, d.SenderRouting.Subject}
+	if d.SenderRouting.Kind != "" {
+		if d.Form != DeadLetterFormRole {
+			return nil, errors.New("native: dead letter sender_routing: unknown field kind")
+		}
+		if d.SenderRouting.SessionID != "" {
+			return nil, errors.New("native: dead letter sender_routing: unknown field session_id")
+		}
+	}
+	texts := []string{d.Identity.Context, d.Identity.MailboxSubject, d.Recipient.SessionID, d.Recipient.Context, d.Recipient.Project, d.Recipient.Role, d.MailboxStreamID, d.Reason.Kind, d.Reason.Case, d.SenderRouting.Kind, d.SenderRouting.SessionID, d.SenderRouting.Subject}
 	if d.DeadLetterHolder != nil {
 		texts = append(texts, d.Holder)
 	}

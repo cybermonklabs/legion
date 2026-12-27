@@ -114,3 +114,27 @@ describe("TestRoleDeadLetterVectors", () => {
     });
   }
 });
+
+describe("TestDeadLetterRoutingVectors", () => {
+  const refusals = [...vectors.routing.raw, ...vectors.routing.typed] as {
+    name: string;
+    form: DeadLetter["form"];
+    routing: string;
+    reason?: string;
+  }[];
+  const codecs: Record<string, (json: string, host: DeadLetter) => unknown> = {
+    decodeDeadLetter: (json) => decodeDeadLetter(json),
+    encodeDeadLetter: (_json, host) => encodeDeadLetter(host),
+    deadLetterIdentity: (_json, host) => deadLetterIdentity(host),
+  };
+
+  for (const [codec, use] of Object.entries(codecs)) {
+    for (const row of refusals) {
+      test(`${codec} refuses ${row.name}`, () => {
+        const json = vectors.routing.records[row.form].replace("ROUTING", () => row.routing);
+        const host = JSON.parse(json) as DeadLetter;
+        expect(refusalOf(() => use(json, host))).toEndWith(row.reason ?? "");
+      });
+    }
+  }
+});
