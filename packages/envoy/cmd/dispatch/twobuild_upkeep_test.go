@@ -172,6 +172,7 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 	for name, value := range model.env {
 		olderEnv[name] = value
 	}
+	requireUpkeepItemsMatchSource(t, db, releaseBeforeShape)
 	requireKeptCountsMatchSource(t, db)
 	recount := holdInTransaction(t, db, holdEarlierRecount)
 	older := b.launchPrevious(t, olderEnv)
@@ -282,6 +283,7 @@ func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
 	windows := upkeepWindows(t, db, releaseBeforeShape)
 	stop(t, head)
 	failedCalls := calls.Load()
+	requireUpkeepItemsKept(t, headItems, requireUpkeepItemsMatchSource(t, db, releaseBeforeShape))
 	requireKeptCountsMatchSource(t, db)
 	recount := holdInTransaction(t, db, holdEarlierRecount)
 	older := b.startPrevious(t, env)
