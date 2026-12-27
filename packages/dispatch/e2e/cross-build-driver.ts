@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { constants } from "node:os";
+import type { JSONReport } from "@playwright/test/reporter";
 import {
   previousPgDigestVariable,
   previousPgKeyVariable,
@@ -152,6 +153,14 @@ export async function runWithPrivateStack(
   return externalSignal === undefined ? status : 128 + constants.signals[externalSignal];
 }
 
+export function requireExecutedCases(
+  stats: Pick<JSONReport["stats"], "expected" | "skipped">
+): void {
+  if (!(stats.expected > 0 && stats.skipped === 0)) {
+    throw new Error(`cross-build-run: every selected case must run: ${JSON.stringify(stats)}`);
+  }
+}
+
 if (import.meta.main) {
   const archive = process.env[previousPgTemplateVariable];
   if (
@@ -215,5 +224,11 @@ if (import.meta.main) {
         await stopPool?.(keepLogs);
       }
     );
+    if (process.exitCode === 0 && process.env.DISPATCH_E2E_REQUIRE_ALL_CASES === "1") {
+      const report: JSONReport = await Bun.file(
+        `${process.env.TEST_UNDECLARED_OUTPUTS_DIR}/playwright-report.json`
+      ).json();
+      requireExecutedCases(report.stats);
+    }
   }
 }
