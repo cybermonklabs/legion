@@ -681,17 +681,52 @@ commit_migration_versions() {
   done <<<"$files"
 }
 
+check_build_record() {
+  local record=$1 binary=${1%.json} digest
+  jq -e 'has("dispatch_binary_sha256")' "$record" >/dev/null || return 0
+  digest=$(jq -r .dispatch_binary_sha256 "$record")
+  [[ $digest =~ ^[0-9a-f]{64}$ && $digest == "$(sha256_of "$binary")" ]] ||
+    die "$record does not describe $binary: its dispatch_binary_sha256 '$digest' is not that file's sha256, so it may be another build's. Run stack.sh setup again before seeding or reusing a seed"
+}
+
+BOOT_FILLS=(priority_members_fill priority_members_fields_fill priority_members_order_fill issue_resolved_fill)
+
+# The migrations, cmd/dispatch-seed and the loadgen name these tables in a build that runs no fill
+# too, so only what the server runs counts: the Go of its own packages, less tests and comments.
+tree_boot_fills() {
+  local tree=$1 lines status=0 fill named=""
+  lines=$(grep -rhE --include='*.go' --exclude='*_test.go' \
+    "^([^/]|/[^/])*($(IFS='|' && printf '%s' "${BOOT_FILLS[*]}"))" "$tree/cmd/dispatch" "$tree/internal/dispatch") || status=$?
+  ((status <= 1)) || die "cannot read the Go of Dispatch's server in $tree, so the boot fills that build runs are unknown"
+  for fill in "${BOOT_FILLS[@]}"; do
+    [[ $lines != *"$fill"* ]] || named+=${named:+,}$fill
+  done
+  printf '%s\n' "${named:-none}"
+}
+
+commit_boot_fills() (
+  set -o pipefail
+  tree=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-source.XXXXXX") || exit 1
+  trap 'rm -rf -- "$tree"' EXIT
+  git -C "$1" archive "$2" packages/envoy/cmd/dispatch packages/envoy/internal/dispatch | tar -C "$tree" -xf - ||
+    die "cannot read Dispatch $2's source in $1, so the boot fills it runs are unknown; make that commit available before seeding"
+  tree_boot_fills "$tree/packages/envoy"
+)
+
+record_boot_fills() {
+  [ -f "$1" ] || die "no Dispatch build record at $1; run stack.sh setup first"
+  check_build_record "$1"
+  jq -er '.boot_fills | strings | select(. != "")' "$1" ||
+    die "$1 does not say which boot fills its Dispatch runs; run stack.sh setup again with this stack.sh"
+}
+
 stack_build_migration_versions() {
-  local record=$ROOT/bin/envoy-dispatch.json binary=$ROOT/bin/envoy-dispatch digest
+  local record=$ROOT/bin/envoy-dispatch.json
   if [ ! -f "$record" ]; then
     build_migration_versions "$DISPATCH_SRC/packages/envoy/internal/dispatch/store/migrations"
     return
   fi
-  if jq -e 'has("dispatch_binary_sha256")' "$record" >/dev/null; then
-    digest=$(jq -r .dispatch_binary_sha256 "$record")
-    [[ $digest =~ ^[0-9a-f]{64}$ && $digest == "$(sha256_of "$binary")" ]] ||
-      die "$record does not describe $binary: its dispatch_binary_sha256 '$digest' is not that file's sha256, so its migrations may be another build's. Run stack.sh setup again before reusing a seed"
-  fi
+  check_build_record "$record"
   if jq -e 'has("migrations")' "$record" >/dev/null; then
     jq -r '.migrations[]' "$record" || die "cannot read the migrations in $record; run stack.sh setup again"
   else
@@ -715,7 +750,7 @@ seed_reuse_check() {
     elif [[ $'\n'$seed$'\n' == *$'\n'"$creator"$'\n'* ]]; then
       continue
     fi
-    die "cannot reuse $what: the build under test holds migration $creator, which creates the progress table of a one-time fill that Dispatch no longer runs, and the seed lacks it, so nothing would fill the seed's rows. Seed again with this build: on the local stack, stack.sh seed --force; on a cluster copy, seed one that holds no template; on a VM deployment whose databases serve only load tests, drop both cloudsql.template and cloudsql.database, remove seed.json from paths.remote_work on the load machine, then run vm.sh up and vm.sh seed. Never drop a database that anything else uses. An old replay dump needs its fills finished first (README.md, Finishing the seed's one-time fills)"
+    die "cannot reuse $what: the build under test holds migration $creator, which creates the progress table of a one-time fill that Dispatch no longer runs, and the seed lacks it, so nothing would fill the seed's rows. Seed again with this build: on the local stack, stack.sh seed --force, with the seed's own --corpus if it has one; on a cluster copy, seed one that holds no template; on a VM deployment whose databases serve only load tests, drop both cloudsql.template and cloudsql.database, remove seed.json from paths.remote_work on the load machine, then run vm.sh up and vm.sh seed. Never drop a database that anything else uses. An old replay dump needs its fills finished first (README.md, Finishing the seed's one-time fills)"
   done
 }
 
@@ -936,6 +971,45 @@ retired_fills_refusal() {
     "They are finished when the query under Migrations in docs/site/src/content/docs/dispatch/running-dispatch.md answers 0."
 }
 
+# shellcheck disable=SC2034 # stack.sh's cmd_seed reads it
+SEED_CORPORA=(dispatch-seed issue-lists)
+
+dispatch_seed_tree() {
+  local tree
+  [ -f "$1" ] || die "no Dispatch build record at $1; run stack.sh setup first"
+  tree=$(jq -r '.dispatch_src // empty' "$1") || die "$1 cannot be read"
+  [ -n "$tree" ] || die "$1 names no dispatch_src, the tree its Dispatch was built from; run stack.sh setup again with this stack.sh"
+  [ -d "$tree/cmd/dispatch-seed" ] || die "the tree the Dispatch build was made from, $tree, holds no cmd/dispatch-seed"
+  printf '%s\n' "$tree"
+}
+
+run_dispatch_seed() {
+  local tree=$1 url=$2 log=$3
+  local -a env=()
+  case $tree in "$ROOT"/dispatch-src/*) env=(GOWORK=off GOTOOLCHAIN=local) ;; esac
+  (set -o pipefail; cd -- "$tree" && env "${env[@]}" go run ./cmd/dispatch-seed --database-url "$url" --scale 1 --no-migrate 2>&1 | tee "$log" >&2)
+}
+
+seed_writes() {
+  local corpus=$1 polls=$2 boot_fills=$3 tree
+  seed_step start-dispatch
+  if [ "$corpus" = dispatch-seed ]; then
+    tree=$(dispatch_seed_tree "$ROOT/bin/envoy-dispatch.json") || exit 1
+    seed_step stop-dispatch
+    note "filling the database with cmd/dispatch-seed --scale 1 --no-migrate from $tree (about 80 minutes, cmd/dispatch/README.md); log $ROOT/logs/dispatch-seed-corpus.log"
+    run_dispatch_seed "$tree" "$(seed_database_url)" "$ROOT/logs/dispatch-seed-corpus.log" ||
+      die "cmd/dispatch-seed failed; see $ROOT/logs/dispatch-seed-corpus.log"
+    seed_step start-dispatch
+  fi
+  [ "$corpus" != issue-lists ] || seed_step seed-issue-lists
+  seed_step seed
+  seed_step seed-refs
+  [ "$polls" != true ] || seed_step seed-polls
+  [ "$corpus" != dispatch-seed ] || seed_step seed-lists
+  [ "$corpus" != issue-lists ] || seed_step seed-tokens
+  seed_step seed-finish "$boot_fills"
+  seed_step stop-dispatch
+}
 
 replay_download() {
   [ -n "${DISPATCH_URL:-}" ] || die "DISPATCH_URL is not set: set it and DISPATCH_TOKEN_FILE to download the replay's parts, or pass --from-dir"

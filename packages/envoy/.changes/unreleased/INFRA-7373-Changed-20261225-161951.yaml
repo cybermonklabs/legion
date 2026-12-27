@@ -11,7 +11,9 @@ body: |-
   before upgrading further. A failed completion query does not confirm that the fills finished.
   Seed reuse refuses a seed that lacks a retired fill's creating migration held by the build under
   test. For a build holding any of those migrations, replay preparation and reset also refuse
-  unfinished or unreadable fill records. Search rows can be rebuilt through the ordinary queue
+  unfinished or unreadable fill records. `loadgen seed-finish` requires `-boot-fills`, the boot fills
+  that the seeding build runs, or `none`, and waits for those alone; the issue-list measurement no
+  longer reads with a fill unfinished. Search rows can be rebuilt through the ordinary queue
   without resetting a fill marker; the Search guide gives the SQL.
   A corpus copy rebuilds `issue_resolved` and `priority_members` before it is offered. It refuses
   an export from before any retired fill's creating migration, or one with an owned vector that

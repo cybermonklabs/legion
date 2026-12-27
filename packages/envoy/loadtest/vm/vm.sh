@@ -269,6 +269,7 @@ source "$here/../common.sh"
 export LC_ALL=C TZ=UTC
 
 PACKAGE_DIR=$(cd -- "$here/.." && pwd -P)
+REPO_DIR=$(cd -- "$PACKAGE_DIR/../../.." && pwd -P)
 
 VM_ROOT=${LOADTEST_VM_ROOT:-${TMPDIR:-/tmp}/dispatch-loadtest-vm}
 MAX_RUN_DURATION=259200
@@ -1418,6 +1419,9 @@ cmd_seed() {
     seed_adopt "$template" "$work" "$t0"
     return 0
   fi
+  local commit boot_fills
+  commit=$(vm_dispatch_commit) || exit 1
+  boot_fills=$(commit_boot_fills "$REPO_DIR" "$commit") || exit 1
   : >"$RUN_DIR/seed.phases.jsonl"
   endpoints
   local pg_file token_file
@@ -1437,7 +1441,7 @@ cmd_seed() {
   seed_phase push-seed put_file "$LOAD_VM" "$seed" "$work/loopseed.seed.json"
   seed_phase production-seed seed_production "$work" "$workers"
   seed_phase finish loadgen_local seed-finish \
-    -pg-file "$pg_file" \
+    -pg-file "$pg_file" -boot-fills "$boot_fills" \
     -url "$(dispatch_url)" -token-file "$token_file" \
     -embed-timeout "$embed_timeout" -embed-progress "$RUN_DIR/seedfinish.embed.json"
   seed_phase template seed_template "$template"
@@ -1540,13 +1544,19 @@ seed_adopt() {
 }
 
 
-vm_build_migration_versions() {
+vm_dispatch_commit() {
   local image commit
   image=$(container_image dispatch)
   commit=$(docker_on "$DISPATCH_VM" image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image") ||
-    die "cannot read Dispatch image $image's revision before reusing a seed"
-  [[ $commit =~ ^[0-9a-f]{40}$ ]] || die "Dispatch image $image has no full revision label; refusing seed reuse"
-  commit_migration_versions "$(cd -- "$PACKAGE_DIR/../../.." && pwd -P)" "$commit"
+    die "cannot read Dispatch image $image's revision, which names the build a seed is made or reused with"
+  [[ $commit =~ ^[0-9a-f]{40}$ ]] || die "Dispatch image $image has no full revision label, which names the build a seed is made or reused with"
+  printf '%s\n' "$commit"
+}
+
+vm_build_migration_versions() {
+  local commit
+  commit=$(vm_dispatch_commit) || exit 1
+  commit_migration_versions "$REPO_DIR" "$commit"
 }
 
 reset_deployment() {

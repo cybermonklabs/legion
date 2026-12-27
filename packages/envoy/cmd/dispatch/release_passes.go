@@ -38,7 +38,8 @@ type releasePassEnv struct {
 }
 
 const (
-	versionCountsReleasePass = iota
+	issueLastEventReleasePass = iota
+	versionCountsReleasePass
 	taskRunStartsReleasePass
 	decisionsReleasePass
 	parentStatusReleasePass
@@ -47,6 +48,19 @@ const (
 )
 
 var releasePasses = [...]releasePass{
+	issueLastEventReleasePass: {
+		Name: readiness.PassIssueLastEventFill,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			filled, err := env.Database.FillIssueLastEventIDs(ctx)
+			if err != nil {
+				return err
+			}
+			if filled > 0 {
+				slog.Info("dispatch: filled issue_last_event for the events stored before this release", "rows", filled)
+			}
+			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassIssueLastEventFill, env.Build)
+		},
+	},
 	versionCountsReleasePass: {
 		Name: readiness.PassVersionCountsFill,
 		Run: func(ctx context.Context, env releasePassEnv) error {

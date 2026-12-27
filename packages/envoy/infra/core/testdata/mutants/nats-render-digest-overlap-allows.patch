@@ -1,0 +1,24 @@
+# nats-render-digest-overlap-allows: the deny digest also takes each user's publish allows that overlap a required deny subject, so narrowing or widening a custom static allow across a flow-control form rolls the pods.
+# package: ./infra/core/
+# must fail: TestTheDenyDigestChangesExactlyWithADeny/custom-allow-narrowed
+# must fail: TestTheDenyDigestChangesExactlyWithADeny/custom-allow-widened
+--- a/packages/envoy/infra/core/deny_render.go
++++ b/packages/envoy/infra/core/deny_render.go
+@@ -230,6 +230,7 @@
+ 	type deniedUser struct {
+ 		Name                       string
+ 		PublishDeny, SubscribeDeny []string
++		Overlap                    []string
+ 	}
+ 	var digest []deniedUser
+ 	for _, u := range users {
+@@ -236,6 +237,9 @@
+ 		denied := deniedUser{Name: u.Name}
+ 		if u.Publish != nil {
+ 			denied.PublishDeny = u.Publish.Deny
++			denied.Overlap = slices.DeleteFunc(slices.Clone(u.Publish.Allow), func(allow string) bool {
++				return AdmittedRequiredDenySubjects(&Rules{Allow: []string{allow}}) == nil
++			})
+ 		}
+ 		if u.Subscribe != nil {
+ 			denied.SubscribeDeny = u.Subscribe.Deny

@@ -666,15 +666,33 @@ EOF
 cat >"$bin/git" <<'EOF'
 #!/usr/bin/env bash
 [ "${1:-}" != -C ] || shift 2
-[ "${1:-}" = ls-tree ] || exit 2
-case "${*: -1}" in
-  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:packages/envoy/internal/dispatch/store/migrations)
-    printf '%s\n' 0114_old.up.sql 20261101182501_document_search_backfill.up.sql 20261206095644_priority_members_order_fill.up.sql 20261225111033_new.up.sql
+case ${1:-} in
+  ls-tree)
+    case "${*: -1}" in
+      aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:packages/envoy/internal/dispatch/store/migrations)
+        printf '%s\n' 0114_old.up.sql 20261101182501_document_search_backfill.up.sql 20261206095644_priority_members_order_fill.up.sql 20261225111033_new.up.sql
+        ;;
+      bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:packages/envoy/internal/dispatch/store/migrations)
+        printf '%s\n' 0001_old.up.sql 0114_old.up.sql
+        ;;
+      *) exit 1 ;;
+    esac
     ;;
-  bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:packages/envoy/internal/dispatch/store/migrations)
-    printf '%s\n' 0001_old.up.sql 0114_old.up.sql
+  archive)
+    case ${2:-} in
+      aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) source='var fill = "priority_members_fill"' ;;
+      bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb) source='// priority_members_fill is a build after this one'\''s.' ;;
+      *) exit 128 ;;
+    esac
+    d=$(mktemp -d)
+    mkdir -p "$d/packages/envoy/cmd/dispatch" "$d/packages/envoy/internal/dispatch/store"
+    printf 'package store\n\n%s\n' "$source" >"$d/packages/envoy/internal/dispatch/store/fill.go"
+    tar -C "$d" -cf - "${@:3}"
+    rc=$?
+    rm -rf -- "$d"
+    exit "$rc"
     ;;
-  *) exit 1 ;;
+  *) exit 2 ;;
 esac
 EOF
 
@@ -1062,6 +1080,8 @@ pass "every ssh accepts a new host key into the run's own known_hosts file and r
 
 run_vm seed --config "$config" --embed-timeout 8h
 ((RC == 0)) || fail "the seed of the credential case failed: see the output above"
+[[ $(grep '^seed-finish ' "$fake/loadgen.log") == *' -boot-fills priority_members_fill '* ]] ||
+  fail "seed-finish was not told the boot fill that the image runs: $(grep '^seed-finish ' "$fake/loadgen.log")"
 run_vm step --config "$config" 1x 1 --duration 10m
 ((RC == 0)) || fail "the step of the credential case failed: see the output above"
 
@@ -1157,6 +1177,13 @@ done
 ! grep -rqF -- "$(jq -r '.cloudsql.password' "$config")" "$(run_dir)" ||
   fail "the instance's password is in a file the run keeps: $(grep_first -rlF -- "$(jq -r '.cloudsql.password' "$config")" "$(run_dir)")"
 pass "both collectors read the step database over a file of mode 600 under the run's directory on this pod, which the step removes when it ends"
+
+rm -- "$fake/db/dispatch_seed" "$(run_dir)/seed.json"
+: >"$fake/loadgen.log"
+FAKE_DISPATCH_COMMIT=unknown run_vm seed --config "$config"
+((RC != 0)) || fail 'seed took an image with no revision, whose boot fills it cannot know'
+[ ! -s "$fake/loadgen.log" ] || fail "seed ran loadgen before it refused the image: $(<"$fake/loadgen.log")"
+pass "seed waits for the boot fill that the image's own commit runs, and refuses an image of no known commit before it writes"
 
 [ -d "$run_secrets" ] || fail "the run wrote no credential directory on the load machine before down"
 run_vm down --config "$config"

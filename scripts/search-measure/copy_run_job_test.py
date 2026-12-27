@@ -18,7 +18,8 @@ from unittest.mock import Mock, patch
 
 import copy_run_job as job
 from copy_frames import MAX_LINE_BYTES, FrameWriter, read_frames
-from copy_run import Refused, encode_run_plan, environment_parts, load_profile, load_spec
+from copy_run import Refused, encode_run_plan, environment_parts, load_spec
+from copy_run_test import example_profile
 from quality_dispatch import read_seeded_items
 from quality_run import read_saved_run, write_saved_run
 
@@ -54,7 +55,7 @@ class ProbeTest(unittest.TestCase):
         self.versions = {"kind": "versions", "packages": {"postgresql-18": "18.1"}, "pg_textsearch": "1.3.1"}
 
     def run_spec(self, spec_name="probe.json"):
-        profile = load_profile(HERE / "testdata" / "copy_run_profile.example.json")
+        profile = example_profile()
         spec = load_spec(HERE / "runs" / spec_name, profile, env={"COPY_RUN_RECORD_ISSUE": "ACME-1"})
         plan = spec | {"tool_commit": "a" * 40, "run_id": "example-run"}
         with (patch.object(job, "installed_versions", return_value=self.versions),
@@ -277,7 +278,7 @@ class JobFixture(unittest.TestCase):
             20261101182501, 20261109120100, 20261117100016, 20261124011834, 20261201082431,
             20261203101734, 20261204124952, 20261205103102, 20261206010102, 20261206095644,
         ))
-        self.profile = load_profile(HERE / "testdata/copy_run_profile.example.json")
+        self.profile = example_profile()
         self.commit, self.other = "a" * 40, "b" * 40
         self.plan = {"source": {"kind": "seeded", "scale": 0.01}, "profile": self.profile,
                      "tool_commit": self.commit, "main_commit": self.commit, "run_id": "example-run", "test": {},
@@ -923,7 +924,7 @@ class RoundTripTest(unittest.TestCase):
                 job.omit_dump_version(dump, 23)
 
     def test_the_round_trip_and_seed_commit_are_refused_on_an_export(self):
-        profile = load_profile(HERE / "testdata/copy_run_profile.example.json")
+        profile = example_profile()
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory, "run.json")
             for key, value in (("round_trip", {"omit_version": 23}), ("seed_commit", "main")):

@@ -198,6 +198,7 @@ case_record_readers() (
   commit=$(jq -er .dispatch_commit "$record")
   fixture_migration=$(jq -er .newest_migration "$record")
   fixture_versions=$(jq -ec .migrations "$record")
+  json_set "$record" '.boot_fills = "none"'
   launch
   local pprof=DISPATCH_PPROF_PORT
   if jq -e '.dispatch_pprof_overlay == true' "$record" >/dev/null; then pprof=LOADTEST_DISPATCH_PPROF_PORT; fi
@@ -249,7 +250,8 @@ BASH
   }
   loadgen() {
     case $1 in
-      seed | seed-refs | seed-finish | replay-seed) : ;;
+      seed | seed-refs | replay-seed) : ;;
+      seed-finish) [ "${2:-}" != -h ] || echo '  -boot-fills string' ;;
       replay-check-seed) printf '{"passed":true}\n' >"${*: -1}" ;;
       *) fail "unexpected loadgen command: $*" ;;
     esac
@@ -526,6 +528,17 @@ case_seed_reuse() (
   : >"$trace"
   cmd_seed
   expect_trace 'trigger dispatch_seed'
+  json_set "$SEED_META" '.corpus = "issue-lists"'
+  : >"$trace"
+  cmd_seed --corpus issue-lists
+  expect_trace 'trigger dispatch_seed'
+  : >"$trace"
+  if (cmd_seed --corpus dispatch-seed) 2>"$ROOT/notes"; then fail 'seed reused a template of another corpus'; fi
+  grep -qF -- '--force --corpus dispatch-seed' "$ROOT/notes" || fail 'the refusal of another corpus did not say how to seed it'
+  expect_trace ''
+  printf '[114,20261225111033]\n' >"$ROOT/ledger.json"
+  if (cmd_seed --corpus issue-lists) 2>"$ROOT/notes"; then fail 'seed reused a template of the same corpus missing a creator'; fi
+  expect_trace ''
   : >"$trace"
   printf '[]\n' >"$ROOT/ledger.json"
   if (cmd_reset) 2>"$ROOT/notes"; then fail 'reset accepted an empty template ledger'; fi
@@ -594,6 +607,104 @@ case_seed_reuse() (
   grep -qx dispatch "$trace" || fail 'no-record reset did not use the Dispatch checkout migrations'
 )
 
+case_start_dispatch() (
+  rig start-dispatch
+  json_set "$STACK" '.dispatch_db = "dispatch_kept"'
+  printf '{"dispatch_commit":"new","migrations":[114,20261206095644]}\n' >"$BIN/envoy-dispatch.json"
+  local kept_ledger='[114,20261206095644]'
+  running() { [ "$1" = postgres ]; }
+  start_dispatch() { printf 'start %s\n' "$3" >>"$trace"; }
+  sql() {
+    case "$1 $2" in
+      "postgres select count(*) from pg_database where datname = 'dispatch_kept'") echo 1 ;;
+      'dispatch_kept select coalesce(json_agg(version order by version)'*) printf '%s\n' "$kept_ledger" ;;
+      *) fail "unexpected SQL: $*" ;;
+    esac
+  }
+  cmd_start_dispatch
+  expect_trace 'start dispatch_kept'
+  : >"$trace"
+  kept_ledger='[114]'
+  if (cmd_start_dispatch) 2>"$ROOT/notes"; then fail 'start-dispatch started a build on a database that lacks a creator the build holds'; fi
+  grep -qF 20261206095644 "$ROOT/notes" || fail 'the start-dispatch refusal did not name the missing creator'
+  expect_trace ''
+)
+
+case_boot_fills() (
+  rig boot-fills
+  local tree=$ROOT/tree store=$ROOT/tree/internal/dispatch/store record=$BIN/envoy-dispatch.json damage
+  mkdir -p -- "$tree/cmd/dispatch-seed" "$tree/loadtest" "$tree/internal/dispatch/api" "$store/migrations"
+  # shellcheck disable=SC2016 # Go's raw string quotes
+  printf 'package main\n\nconst settled = `update priority_members_fill set done = true`\n' >"$tree/cmd/dispatch-seed/settle.go"
+  printf 'package main\n\nvar seedFills = []string{"issue_resolved_fill"}\n' >"$tree/loadtest/seedfinish.go"
+  printf 'package store\n\n// priority_members_fill stays for the build before this one.\n' >"$store/members.go"
+  printf 'package store\n\nconst kept = "priority_members_order_fill"\n' >"$store/members_test.go"
+  printf 'create table issue_resolved_fill (done boolean not null);\n' >"$store/migrations/0002_issue_resolved_fill.up.sql"
+  printf '#!/usr/bin/env bash\necho "postgres (PostgreSQL) 18.6"\n' >"$PGBIN/postgres"
+  chmod +x -- "$PGBIN/postgres"
+  running() { [ "$1" = postgres ]; }
+  stop_one() { :; }
+  start_dispatch() { :; }
+  build_commit() { echo checkout; }
+  build_dirty() { echo false; }
+  sql() {
+    case "$2" in
+      'select count(*) from pg_database'*) echo 0 ;;
+      'select max(version)'*) echo 2 ;;
+      'select coalesce(json_agg'*) echo '[1,2]' ;;
+      'select json_build_object('*) echo '{}' ;;
+      'drop database '* | 'create database '* | 'alter database '*) printf '%s\n' "$2" >>"$trace" ;;
+      *) fail "unexpected SQL: $*" ;;
+    esac
+  }
+  local finish_help='-boot-fills string'
+  loadgen() {
+    case "$1 ${2:-}" in
+      'seed-finish -h') printf '  %s\n' "$finish_help" >&2 ;;
+      seed-finish*) printf '%s\n' "$*" >"$ROOT/seed-finish" ;;
+    esac
+  }
+  seeds_with() {
+    write_fixture_record "$BIN/envoy-dispatch" '{"migrate", migrateCommand},'
+    cmd_seed
+    [[ "$(<"$ROOT/seed-finish") " == *" -boot-fills $1 "* ]] || fail "$2 was seeded with '$(<"$ROOT/seed-finish")', not -boot-fills $1"
+  }
+
+  seeds_with none 'a build that runs no boot fill'
+  printf 'package store\n\nvar fill = cursorFill{table: "priority_members_fill"}\n' >"$store/fill.go"
+  seeds_with priority_members_fill 'a build that runs one boot fill'
+  # shellcheck disable=SC2016 # Go's raw string quotes
+  printf 'package api\n\nconst done = `select done from issue_resolved_fill, priority_members_order_fill, priority_members_fields_fill`\n' \
+    >"$tree/internal/dispatch/api/done.go"
+  seeds_with priority_members_fill,priority_members_fields_fill,priority_members_order_fill,issue_resolved_fill \
+    'a build that runs every boot fill'
+
+  finish_help='-timeout duration'
+  : >"$trace"
+  if (cmd_seed) 2>"$ROOT/notes"; then fail 'seed took a loadgen whose seed-finish takes no -boot-fills'; fi
+  grep -qF -- '-boot-fills' "$ROOT/notes" || fail "the refusal of an older loadgen does not name -boot-fills: $(<"$ROOT/notes")"
+  expect_trace ''
+  finish_help='-boot-fills string'
+
+  cp -- "$record" "$ROOT/record.json"
+  for damage in 'del(.boot_fills)' '.boot_fills = ""' '.boot_fills = null' '.dispatch_binary_sha256 = "0"'; do
+    cp -- "$ROOT/record.json" "$record"
+    json_set "$record" "$damage"
+    : >"$trace"
+    if (cmd_seed) 2>"$ROOT/notes"; then fail "seed took a build record changed by $damage"; fi
+    grep -qF 'stack.sh setup' "$ROOT/notes" || fail "the refusal of a build record changed by $damage does not name stack.sh setup: $(<"$ROOT/notes")"
+    expect_trace ''
+  done
+  printf 'unreadable\n' >"$record"
+  if (cmd_seed) 2>"$ROOT/notes"; then fail 'seed took an unreadable build record'; fi
+  expect_trace ''
+  rm -- "$record"
+  if (cmd_seed) 2>"$ROOT/notes"; then fail 'seed took a build with no record'; fi
+  expect_trace ''
+  rm -r -- "$tree/internal"
+  if (tree_boot_fills "$tree") >"$ROOT/notes" 2>&1; then fail "a tree without the server's packages was read as a build that runs $(<"$ROOT/notes")"; fi
+)
+
 case_replay_manifest_reuse() (
   rig replay-manifest-reuse
   cp -- "$fixtures/build-record-migrate-step.json" "$BIN/envoy-dispatch.json"
@@ -633,10 +744,10 @@ run_case() {
 
 failed=0
 case ${1:-all} in
-  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers | replay-fills | seed-reuse | replay-manifest-reuse) ;;
+  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers | replay-fills | seed-reuse | start-dispatch | boot-fills | replay-manifest-reuse) ;;
   *) fail "unknown case: $1" ;;
 esac
-for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers replay-fills seed-reuse replay-manifest-reuse; do
+for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers replay-fills seed-reuse start-dispatch boot-fills replay-manifest-reuse; do
   [[ ${1:-all} == all || $1 == "$name" ]] || continue
   case $name in
     no-metadata)

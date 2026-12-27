@@ -24,6 +24,7 @@ const (
 	noRepair      = "delete from release_pass_receipts where pass = 'parent-status-repair'"
 	noDecisions   = "delete from release_pass_receipts where pass = 'decisions-phase-1'"
 	noCounts      = "delete from release_pass_receipts where pass = 'version-counts-fill'"
+	noLastEvent   = "delete from release_pass_receipts where pass = 'issue-last-event-fill'"
 )
 
 var readinessCases = []struct {
@@ -33,6 +34,8 @@ var readinessCases = []struct {
 	{name: "every prerequisite met"},
 	{name: "middle migration unrecorded", change: `delete from schema_migrations where version = 136`, missing: middleMissing},
 	{name: "version from a newer build", change: `insert into schema_migrations (version) values (99991231235959)`},
+	{name: "issue last event receipt absent", change: noLastEvent, missing: "pass issue-last-event-fill"},
+	{name: "issue last event receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'issue-last-event-fill'`, missing: "pass issue-last-event-fill"},
 	{name: "version counts receipt absent", change: noCounts, missing: "pass version-counts-fill"},
 	{name: "version counts receipt absent with no dashboard index", change: noCounts, missing: "pass version-counts-fill", configure: func(build *readiness.Build) { build.DashboardBuild = "" }},
 	{name: "version counts receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'version-counts-fill'`, missing: "pass version-counts-fill"},
@@ -64,7 +67,7 @@ func TestReadinessNamesEachIncompletePrerequisite(t *testing.T) {
 		database, build := readyBuild(t)
 		exec(t, database, `drop table release_pass_receipts`)
 		build.HoldDecisionsStep, build.ParentStatusRepair = true, false
-		requireMissing(t, database, build, "pass version-counts-fill", "pass task-run-starts-fill")
+		requireMissing(t, database, build, "pass issue-last-event-fill", "pass version-counts-fill", "pass task-run-starts-fill")
 	})
 	for _, tc := range readinessCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -151,7 +154,7 @@ func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 			from unnest(array['assets/main.js', 'assets/style.css', 'assets/other.js']) as paths(path);
 		insert into dashboard_build_assets (build, path)
 			values ('dashboard', 'assets/main.js'), ('dashboard', 'assets/style.css')`)
-	for _, pass := range []string{readiness.PassVersionCountsFill, readiness.PassTaskRunStartsFill, readiness.PassDecisionsPhase1, readiness.PassParentStatusRepair} {
+	for _, pass := range []string{readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill, readiness.PassTaskRunStartsFill, readiness.PassDecisionsPhase1, readiness.PassParentStatusRepair} {
 		if err := readiness.RecordPassReceipt(t.Context(), database.Pool, pass, build.ReleaseBuild); err != nil {
 			t.Fatal(err)
 		}

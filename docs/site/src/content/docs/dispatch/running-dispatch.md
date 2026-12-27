@@ -506,8 +506,9 @@ order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
-  `pass version-counts-fill`, `pass task-run-starts-fill` and `pass decisions-phase-1`
-  (while this build's receipt is missing), `pass parent-status-repair` (with a project in
+  `pass issue-last-event-fill`, `pass version-counts-fill`, `pass task-run-starts-fill` and
+  `pass decisions-phase-1` (while this build's receipt is missing),
+  `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
   `pass project-owners`.
 - `assets` when this version's dashboard build or its asset links are not stored.
@@ -1384,10 +1385,11 @@ files and configuration that its servers will use:
    again and applies pending migrations. It refuses a `text_trees` that a rollback left a plain
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
-   release passes in this order: the `artifact_version_counts` fill, the readable task-run starts
-   fill, the decisions step's first phase, the parent status repair (with a project in
-   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the project owners pass, and the dashboard assets'
-   publication and pruning. It logs how many asks are outside the anchor artifact index, zero included. After the release passes, it builds the
+   release passes in this order: the `issue_last_event` fill, the `artifact_version_counts` fill,
+   the readable task-run starts fill, the decisions step's first phase, the parent status repair
+   (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the project owners pass, and the
+   dashboard assets' publication and pruning. It logs how many asks are outside the anchor
+   artifact index, zero included. After the release passes, it builds the
    search indexes where any is missing and the search table holds at most 64 MiB, and otherwise
    leaves them to the new servers, which build them in the background once they are ready; a
    failed build is logged and does not fail `migrate`. A failed migration, pass, count,
@@ -1452,6 +1454,12 @@ the step off only logs a warning for that count.
 
 What the release passes leave, and how each one fails:
 
+- The `issue_last_event` fill writes the row of each issue whose events were stored before the
+  table's triggers; `changed_after=` would miss such an issue without its row. It reads the event
+  log once, 20,000 events at a time, and locks at most 100 issues at a time, only to write their
+  rows. A later run finds no such issue and stops, but telling that looks at every issue, so the
+  pass records a receipt in `release_pass_receipts` for this build, as the
+  `artifact_version_counts` fill does.
 - The `artifact_version_counts` fill stores the version count of each document that has none, in
   batches of up to 1,000 documents. A document with no stored count is counted when it is read, so
   the fill changes no answer. No table can say when the fill is done, because a document made
