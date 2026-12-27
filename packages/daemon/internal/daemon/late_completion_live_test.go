@@ -99,7 +99,7 @@ type lateAnswer struct {
 	lines  []loggedRecord
 }
 
-func TestLateCompletionObserverWaitsForTurnEndAcrossAPIVersions(t *testing.T) {
+func TestTurnEndedReadsEachClaimStateAcrossAPIVersions(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name    string

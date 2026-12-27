@@ -43,7 +43,7 @@ _KEPT_PROPERTY = [
 
 _STEP_MODELS_CHAIN = [
     "TestLateCompletionsThroughTheRealClaudeLegionToolLive",
-    "TestLateCompletionObserverWaitsForTurnEndAcrossAPIVersions",
+    "TestTurnEndedReadsEachClaimStateAcrossAPIVersions",
     "TestScriptedStandinIdentifiesOnlyIssuedSystemContexts",
     "TestScriptedStandinRetainsEachIssuedSubagentContext",
     "TestStepModelsLive",
