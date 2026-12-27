@@ -30,18 +30,18 @@ def setUpModule():
     import rerun_jobs
 
     replay = rerun()
-    interval = replay._interval
+    estimate = replay._interval
     intervals = {}
 
-    def cached_interval(counts, other=None):
-        key = tuple(counts), None if other is None else tuple(other)
+    def cached_interval(*groups):
+        key = tuple(None if group is None else tuple(group) for group in groups)
         if key not in intervals:
-            intervals[key] = interval(counts, other)
+            result = estimate(*key)
+            intervals[key] = None if result is None else tuple(result)
         result = intervals[key]
-        return None if result is None else result.copy()
+        return None if result is None else list(result)
 
     unittest.enterModuleContext(patch.object(replay, '_interval', cached_interval))
-    unittest.enterModuleContext(patch.object(rerun_jobs, '_interval', cached_interval))
 
 
 def sha(body):
