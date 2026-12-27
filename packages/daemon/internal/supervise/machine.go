@@ -399,6 +399,7 @@ type Deps struct {
 	DeliveryWaits           func(c Claim, reviews bool, source string) error
 	DeliveryHoldEnds        func(c Claim, source string)
 	ReviewHead              func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
+	CommentReviews          bool
 	FirstMessageKeepEnds    func(ctx context.Context, c Claim) (time.Time, error)
 	StepStands              func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	WaitHolds               func(ctx context.Context, c Claim, d Delivery) (bool, error)
