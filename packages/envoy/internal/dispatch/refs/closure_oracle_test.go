@@ -236,7 +236,7 @@ func TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument(t *testing.T) {
 		if err != nil {
 			t.Fatalf("frozen read for %s: %v", edgeReaderName(who), err)
 		}
-		openDocuments := map[string]string{}
+		openDocuments, withheld := map[string]string{}, map[string]bool{}
 		for _, source := range cases {
 			index := slices.IndexFunc(want.LinkedFrom, func(link model.ReferenceLink) bool {
 				return link.Node.ID == source.id
@@ -270,8 +270,11 @@ func TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument(t *testing.T) {
 						NamedDocument: model.NamedDocument{QuestionDocument: parentScope},
 					}
 					want.LinkedFrom[index].Node.ParentVersion = nil
-					openDocuments[source.id] = fact.document
-					openDocument = true
+					withheld[source.id] = true
+					if source.id == reserved {
+						openDocuments[source.id] = fact.document
+						openDocument = true
+					}
 				}
 			}
 			node := want.LinkedFrom[index].Node
@@ -291,19 +294,17 @@ func TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument(t *testing.T) {
 			t.Fatalf("current read for %s: %v", edgeReaderName(who), err)
 		}
 		for _, link := range got.LinkedFrom {
-			if document, open := openDocuments[link.Node.ID]; open {
-				if link.Node.ID == reserved {
-					if link.Node.QuestionDocument != none {
-						t.Errorf("%s names scope %#v for %s, who may not read its own anchor %s; want %#v", link.Node.ID, link.Node.QuestionDocument, edgeReaderName(who), document, none)
-					}
-				} else if link.Node.QuestionDocument.Document == document {
-					t.Errorf("%s names document %s through a parent %s may not read", link.Node.ID, document, edgeReaderName(who))
-				}
-				fact := reservations[link.Node.ID]
-				if parent := link.Node.Parent; parent == nil || parent.Kind != "issue" || parent.ID != fact.issue || link.Node.ParentVersion != nil {
-					t.Errorf("%s for %s names parent %#v version %v, want its own fixture issue %s with no version",
-						link.Node.ID, edgeReaderName(who), parent, link.Node.ParentVersion, fact.issue)
-				}
+			if !withheld[link.Node.ID] {
+				continue
+			}
+			fact := reservations[link.Node.ID]
+			if link.Node.QuestionDocument != none {
+				t.Errorf("%s names scope %#v for %s, who may not read the document %s it reaches; want %#v",
+					link.Node.ID, link.Node.QuestionDocument, edgeReaderName(who), fact.document, none)
+			}
+			if parent := link.Node.Parent; parent == nil || parent.Kind != "issue" || parent.ID != fact.issue || link.Node.ParentVersion != nil {
+				t.Errorf("%s for %s names parent %#v version %v, want its own fixture issue %s with no version",
+					link.Node.ID, edgeReaderName(who), parent, link.Node.ParentVersion, fact.issue)
 			}
 		}
 		compared := func(answer References) string {
