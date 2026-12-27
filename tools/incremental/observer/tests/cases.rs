@@ -3,6 +3,8 @@
 //! Each case runs one small program under the recorder and asks the record at once. Then it changes one input and asks
 //! again. The controls hide one call at a time from the recorder: at least one case must then fail, or no case rests on it.
 
+mod small;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -78,6 +80,11 @@ fn case(name: &'static str, command: &[&str], want: Want) -> Case {
 /// A case of the program `odd`.
 fn odd(name: &'static str, way: &[&str], want: Want) -> Case {
     case(name, &[&[ODD], way].concat(), want)
+}
+
+/// A line of the shell, in the directory of the case.
+fn sh(name: &'static str, line: &str, want: Want) -> Case {
+    case(name, &["/bin/sh", "-c", line], want)
 }
 
 impl Case {
@@ -510,6 +517,7 @@ fn cases() -> Vec<Case> {
         &["raw", "pidfd_open", &me],
         gap("process: it asks for a process"),
     ));
+    all.extend(small::cases());
     let mut own_net =
         odd("a server of its own, in a network of its own", &["netns-own"], gap("a question about the network"));
     own_net.lacks = Some("network: ");

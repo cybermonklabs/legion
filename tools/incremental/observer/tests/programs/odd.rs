@@ -276,6 +276,18 @@ fn main() {
             let d = must(open(c(s(1)).as_ptr(), O_RDONLY | O_DIRECTORY) as _, "open");
             show_fd(must(openat(d, c(s(2)).as_ptr(), O_RDONLY) as _, "openat"));
         },
+        // In a directory, by a rule, and with a mode where the file is to be made.
+        "openat2-rule" => unsafe {
+            let dir = must(open(c(s(1)).as_ptr(), O_DIRECTORY) as _, "open");
+            let (rule, mode): (u64, u64) = (s(3).parse().unwrap(), s(4).parse().unwrap());
+            let how = [if mode == 0 { 0 } else { (O_CREAT | O_RDWR) as u64 }, mode, rule];
+            let f = syscall(SYS_openat2, dir, c(s(2)).as_ptr(), how.as_ptr(), 24) as i32;
+            if f < 0 && std::io::Error::last_os_error().raw_os_error() == Some(ENOSYS) {
+                must(-1, "openat2");
+            }
+            let mut b = [0u8; 64];
+            println!("{} {}", f >= 0, if f >= 0 { read(f, b.as_mut_ptr().cast(), 64) } else { -1 });
+        },
         "openat2" => unsafe {
             let how = [O_RDONLY as u64, 0, 0];
             show_fd(must(syscall(SYS_openat2, AT_FDCWD, c(s(1)).as_ptr(), &how, 24), "openat2"));

@@ -20,6 +20,15 @@ pub struct Made {
     pub by: usize,
     /// Nothing was there before the run.
     pub new: bool,
+    /// What was moved there, by its device and its inode. The kernel can refuse a move, and then this is not what is there.
+    moved: Option<(u64, u64)>,
+}
+
+impl Made {
+    fn is_there(&self, path: &[u8]) -> bool {
+        let is_it = |moved| answer::stat(path, false).is_ok_and(|there| (there.st_dev, there.st_ino) == moved);
+        self.moved.is_none_or(is_it)
+    }
 }
 
 /// Whose the answer to a question is.
@@ -107,7 +116,9 @@ impl Owned {
         // A made link counts where the kernel goes through it: anywhere above the last name, and at the last name where the
         // call follows.
         let through = |at: &[u8]| {
-            (follow || at.len() < path.len()) && self.links.contains(at) && self.made.get(at).is_some_and(|made| is_own(made.by))
+            (follow || at.len() < path.len())
+                && self.links.contains(at)
+                && self.made_at(at).is_some_and(|made| is_own(made.by))
         };
         let is_dotted = path.windows(4).any(|part| part == b"/../") || path.ends_with(b"/..");
         // What `..` leads to depends on what is before it. If the span made that, the path means nothing without it.
@@ -127,13 +138,15 @@ impl Owned {
     }
 
     fn is_own(&self, path: &[u8], kind: u8, target: usize, is_own: &dyn Fn(usize) -> bool) -> bool {
+        // Who wrote last says what is in a file, whoever made it.
+        if kind == FILE
+            && let Some(by) = self.written.get(path)
+        {
+            return is_own(*by);
+        }
         // Below a directory that belongs to no unit, another unit can have made something, or can make it at the next run.
         // So there only the very path tells.
-        let made = ups(path).find_map(|at| self.made.get(at).map(|made| (made.by, at.len() == path.len())));
-        if made.is_some_and(|(by, is_exact)| by == target || (is_exact && is_own(by))) {
-            return true;
-        }
-        if kind == FILE && self.written.get(path).is_some_and(|by| is_own(*by)) {
+        if self.nearest(path).is_some_and(|(made, is_exact)| made.by == target || (is_exact && is_own(made.by))) {
             return true;
         }
         self.taken.get(path).is_some_and(|by| is_own(*by)) && answer::stat(path, false).is_err()
@@ -141,34 +154,38 @@ impl Owned {
 
     /// What the work made at this very path.
     pub fn made_at(&self, path: &[u8]) -> Option<&Made> {
-        self.made.get(path)
+        self.made.get(path).filter(|made| made.is_there(path))
+    }
+
+    /// What the work made at a path or the closest above it, and whether that is the very path.
+    fn nearest(&self, path: &[u8]) -> Option<(&Made, bool)> {
+        ups(path).find_map(|at| Some((self.made_at(at)?, at.len() == path.len())))
     }
 
     /// Whether these spans made it, or a directory above it, where nothing was before the run.
     pub fn is_new(&self, path: &[u8], is_own: &dyn Fn(usize) -> bool) -> bool {
-        ups(path).any(|at| self.made.get(at).is_some_and(|made| made.new && is_own(made.by)))
+        ups(path).any(|at| self.made_at(at).is_some_and(|made| made.new && is_own(made.by)))
     }
 
     /// Which span made what is at a path, wrote to it or took it away.
     pub fn doer(&self, path: &[u8]) -> Option<usize> {
         let at = self.written.get(path).or_else(|| self.taken.get(path)).copied();
-        at.or_else(|| ups(path).find_map(|at| self.made.get(at)).map(|made| made.by))
+        at.or_else(|| self.nearest(path).map(|(made, _)| made.by))
     }
 
     /// Whether all in a directory is this span's own.
     pub fn is_alone_in(&self, dir: &[u8], target: usize) -> bool {
-        let by = ups(dir).find_map(|at| self.made.get(at)).map(|made| made.by);
-        by == Some(target) && !self.mixed.contains(dir)
+        self.nearest(dir).is_some_and(|(made, _)| made.by == target) && !self.mixed.contains(dir)
     }
 
-    /// The names that these spans made new or took away in these directories. They are no part of the question for the
-    /// names there: what was made was not there, and what was taken away has a question of its own.
+    /// The names that these spans made or took away in these directories. They are no part of the question for the names
+    /// there: before it made or took one away, the span asked what was there.
     pub fn names(&self, dirs: &HashSet<&[u8]>, is_own: &dyn Fn(usize) -> bool) -> HashMap<Vec<u8>, Vec<Vec<u8>>> {
         let mut own: HashMap<Vec<u8>, Vec<Vec<u8>>> = HashMap::new();
         if dirs.is_empty() {
             return own;
         }
-        let made = self.made.iter().filter(|(_, made)| made.new).map(|(path, made)| (path, made.by));
+        let made = self.made.iter().map(|(path, made)| (path, made.by));
         let taken = self.taken.iter().map(|(path, by)| (path, *by));
         for (path, _) in made.chain(taken).filter(|(_, by)| is_own(*by)) {
             let (dir, name) = split(path);
@@ -227,14 +244,14 @@ impl Owned {
                 self.links.remove(&path);
             }
             self.written.remove(&path);
-            self.taken.remove(&path);
+            let was_taken = self.taken.remove(&path).is_some();
             let dir = split(&path).0;
-            if ups(dir).find_map(|at| self.made.get(at)).is_some_and(|made| made.by != by) {
+            if self.nearest(dir).is_some_and(|(made, _)| made.by != by) {
                 self.mixed.insert(dir.to_vec());
             }
             // What a run makes, takes away and makes again was not there before it either.
-            let new = new && self.made.get(&path).is_none_or(|before| before.new);
-            self.made.insert(path, Made { by, new });
+            let new = self.made.get(&path).map_or(new && !was_taken, |before| before.new);
+            self.made.insert(path, Made { by, new, moved: None });
         }
         if is_link {
             self.real_dirs.clear();
@@ -243,10 +260,17 @@ impl Owned {
 
     /// What is at `from`, a directory if `is_dir`, is about to be at `to`.
     pub fn rename(&mut self, from: &[u8], to: &[u8], by: usize, new: bool, is_link: bool, is_dir: bool) {
-        let links: Vec<Vec<u8>> = self.links.iter().filter(|link| below(link, from) && link.len() > from.len()).cloned().collect();
+        let links: Vec<Vec<u8>> =
+            self.links.iter().filter(|link| below(link, from) && link.len() > from.len()).cloned().collect();
         let is_mixed = self.mixed.contains(from);
+        let moved = answer::stat(from, false).ok().map(|there| (there.st_dev, there.st_ino));
         self.take(from, by, is_dir || is_link);
         self.make(to, by, new, is_link);
+        for path in self.both(to) {
+            if let Some(made) = self.made.get_mut(&path) {
+                made.moved = moved;
+            }
+        }
         if is_mixed {
             self.mixed.insert(to.to_vec());
         }
