@@ -1942,7 +1942,7 @@ test("Use Send instead is disabled when the target does not advertise steer", as
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
     await expand(user, planner, "Planner");
     const retry = await within(planner).findByRole("button", { name: "Use Send instead" });
-    expect(retry.hasAttribute("disabled")).toBe(true);
+    expect(retry).toHaveAttribute("aria-disabled", "true");
     expect(retry).not.toHaveAttribute("title");
     await within(planner).findByText(wholeText("Planner does not support Send — use BTW."));
     expect(within(planner).getByRole("button", { name: "Retry" })).not.toHaveAttribute("disabled");

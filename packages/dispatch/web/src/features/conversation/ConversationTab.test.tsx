@@ -2984,7 +2984,10 @@ test("a mention's other mode its agent does not take is held, and says why", asy
   try {
     const list = await screen.findByRole("list", { name: "Mention deliveries" });
     await within(list).findByText(wholeText("Worker does not support BTW."));
-    expect(within(list).getByRole("button", { name: OTHER_MODE })).toBeDisabled();
+    expect(within(list).getByRole("button", { name: OTHER_MODE })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
     expect(within(list).getByRole("button", { name: "Retry" })).toBeEnabled();
   } finally {
     view.unmount();

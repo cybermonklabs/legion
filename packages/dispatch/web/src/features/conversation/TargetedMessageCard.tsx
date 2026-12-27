@@ -9,7 +9,7 @@ import type { Actor, AgentStateRow, MessageDeliveryMode } from "../../api/types"
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { surfaceMutedHoverBg, textPrimaryOnSurface } from "../../theme/classes";
-import { textMutedOnSurface } from "../../theme/shell-classes";
+import { secondaryButtonBorder, textMutedOnSurface } from "../../theme/shell-classes";
 import { type AgentPart, AgentParts } from "../refs/AgentName";
 import type { PostDeletion } from "../refs/post-marks";
 import type { DwellRef } from "../shell/useDwell";
@@ -232,9 +232,7 @@ export function DeliveryRetry({
           <Button
             {...heldPress(retrying, () => onRetry(mode))}
             pending={retrying}
-            refused={
-              takes(taken, mode) ? undefined : `${MODE_LABELS[mode]} is not supported here`
-            }
+            refused={takes(taken, mode) ? undefined : `${MODE_LABELS[mode]} is not supported here`}
           >
             Retry
           </Button>
