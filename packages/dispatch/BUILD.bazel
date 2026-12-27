@@ -1178,7 +1178,7 @@ _BUILT_RUNFILES = {
 
 _MULTIPROCESS_RELEASE = "//packages/envoy/scripts:dispatch_previous_release"
 
-_MULTIPROCESS_DASHBOARD_SHARDS = 18
+_MULTIPROCESS_DASHBOARD_SHARDS = 21
 
 _MULTIPROCESS_DASHBOARD_SPECS = glob(
     ["e2e/**/*.multiprocess.e2e.ts"],
@@ -1361,7 +1361,11 @@ _CROSS_BUILD_PATTERNS = [
     ),
     (
         "write_recovery",
-        _CROSS_BUILD_TITLE + r"(?:a page of .+ syncs writable on the server of .+ while a writer holds the document's lock, and its saved rows are applied|a kept write a page of [AB] kept while Dispatch was unreachable lands once from a page of [AB] after a reload in the same tab|a tab of a retired build keeps its refused write and its drafts through the reload Dispatch asks for, into build A)$",
+        _CROSS_BUILD_TITLE + r"(?:a page of .+ syncs writable on the server of .+ while a writer holds the document's lock, and its saved rows are applied|a tab of a retired build keeps its refused write and its drafts through the reload Dispatch asks for, into build A)$",
+    ),
+    (
+        "kept_writes",
+        _CROSS_BUILD_TITLE + r"a kept write a page of [AB] kept while Dispatch was unreachable lands once from a page of [AB] after a reload in the same tab$",
     ),
     (
         "comments",
