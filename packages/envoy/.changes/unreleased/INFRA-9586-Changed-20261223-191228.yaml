@@ -41,7 +41,8 @@ body: |-
   so a lost or silent outbox connection releases the publisher hold even while the server's
   shared connection stays up. The controller-claims bucket watch and the API's role reads
   remain on the shared connection; a watch that ends, as when that connection is closed and
-  replaced, starts again within about a second and wakes the feeds of the claims it finds.
+  replaced, starts again after about a second and wakes the feeds of the claims it finds, and one
+  that keeps failing, as while the role bucket does not exist, is tried at waits up to 30 seconds.
   `/healthz` and `/readyz` read that outcome directly, with no cache: a confirmed subscription is
   ready and a refused one is not, and before any outcome has settled a subscription sent and not
   yet confirmed is not ready and one not yet sent is ready, so a Dispatch started while NATS is

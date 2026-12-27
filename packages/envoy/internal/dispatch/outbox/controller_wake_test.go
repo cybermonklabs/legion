@@ -16,26 +16,31 @@ import (
 
 func TestAControllerClaimWatchThatEndsStartsAgainWhileItsTurnGoesOn(t *testing.T) {
 	t.Parallel()
+	noBucket := errors.New("open the role bucket: nats: bucket not found")
 	for _, row := range []struct {
-		name  string
-		ended error
+		name   string
+		ends   []error
+		waits  []time.Duration
+		warned int
 	}{
-		{"its connection was closed under it", nil},
-		{"it could not open the bucket", errors.New("open the role bucket: no servers")},
+		{"its connection was closed under it", []error{nil}, []time.Duration{time.Second}, 1},
+		{"its bucket does not exist, and a watch that ran ends once it does",
+			[]error{noBucket, noBucket, noBucket, noBucket, noBucket, noBucket, noBucket, nil},
+			[]time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 30 * time.Second, 30 * time.Second, time.Second}, 2},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			start := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
-			timers := clocktest.New(start)
+			at := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+			timers := clocktest.New(at)
 			var logs lockedBuffer
-			calls := make(chan int, 4)
+			calls := make(chan int, len(row.ends)+2)
 			watches := 0
-			outbox := New(Deps{Logger: slog.New(slog.NewTextHandler(&logs, nil)),
+			outbox := New(Deps{Logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 				WatchControllerClaims: func(ctx context.Context, wake func(project string)) error {
 					watches++
 					calls <- watches
-					if watches == 1 {
-						return row.ended
+					if watches <= len(row.ends) {
+						return row.ends[watches-1]
 					}
 					wake("TT")
 					<-ctx.Done()
@@ -43,29 +48,29 @@ func TestAControllerClaimWatchThatEndsStartsAgainWhileItsTurnGoesOn(t *testing.T
 				}})
 			outbox.clock = timers
 			wakes, stop := outbox.startControllerWakes(t.Context())
-			testwait.Receive(t, "the turn's watch", calls)
-			due := start.Add(controllerWatchRetry)
-			timers.AwaitArmedAt(t, "the wait before the watch starts again", due)
-			timers.Set(due.Add(-time.Nanosecond))
-			select {
-			case <-calls:
-				t.Fatal("the watch started again before its wait ended")
-			default:
+			for i, wait := range row.waits {
+				if call := testwait.Receive(t, "the next watch", calls); call != i+1 {
+					t.Fatalf("watch %d started, want %d", call, i+1)
+				}
+				at = at.Add(wait)
+				timers.AwaitArmedAt(t, "the wait after a watch that ended", at)
+				timers.Set(at.Add(-time.Nanosecond))
+				if len(calls) != 0 {
+					t.Fatalf("the watch started again before its wait of %s ended", wait)
+				}
+				timers.Set(at)
 			}
-			timers.Set(due)
-			if call := testwait.Receive(t, "the watch started again", calls); call != 2 {
-				t.Fatalf("watch %d started, want the second", call)
-			}
-			testwait.Receive(t, "the wake of the claim the second watch found", wakes.ready)
+			testwait.Receive(t, "the wake of the claim the last watch found", wakes.ready)
 			if projects := wakes.take(); !slices.Equal(projects, []string{"TT"}) {
-				t.Fatalf("the second watch woke %q, want TT", projects)
+				t.Fatalf("the last watch woke %q, want TT", projects)
 			}
 			stop()
-			if armed := timers.Armed(); len(armed) != 0 || len(calls) != 0 {
-				t.Fatalf("after the turn ended a wait is due at %v and %d more watches started, want none", armed, len(calls))
+			if armed := timers.Armed(); len(armed) != 0 || len(calls) != 1 {
+				t.Fatalf("once the turn ended a wait is due at %v and %d watches had started since the last wait, want none and one", armed, len(calls))
 			}
-			if warned := strings.Count(logs.String(), "level=WARN"); warned != 1 || !strings.Contains(logs.String(), "the controller claim watch ended") {
-				t.Fatalf("logged %q, want one warning, of the watch that ended while its turn went on", logs.String())
+			lines, warned := strings.Count(logs.String(), "the controller claim watch ended"), strings.Count(logs.String(), "level=WARN")
+			if lines != len(row.ends) || warned != row.warned {
+				t.Fatalf("logged %d ends, %d of them as warnings, want %d and %d: %s", lines, warned, len(row.ends), row.warned, logs.String())
 			}
 		})
 	}

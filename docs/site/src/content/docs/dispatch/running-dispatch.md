@@ -770,9 +770,9 @@ Its buckets run from 1 ms to 50 ms, each at most 1.25 times the one below, and a
 `DISPATCH_OUTBOX_LANE_WINDOW` sets how many publishes a run holds: a whole number from 1 to 1000, default 200.
 `1` sends one publish at a time and hands nothing to a batch; a window of `2` also never batches because a batch requires at least three sends; a value outside the permitted range refuses startup.
 A stopped run's rest goes again at once, one publish at a time.
+So does every event that an earlier pass or holder may have sent, one whose form was recorded before the pass read it: on a stream with more than one copy a fast batch counts as stored a message the stream has not committed yet, where a single publish answers that it is still in process and the outbox backs it off.
 In a run that went unanswered on a live connection, the first event the stream did not confirm backs off with one attempt counted, and the events behind it wait for it.
 Only a lost connection or a stopped pass releases a run's unconfirmed events to go again on the next scan with no attempt counted.
-So does every event that an earlier pass or holder may have sent, one whose form was recorded before the pass read it: on a stream with more than one copy a fast batch counts as stored a message the stream has not committed yet, where a single publish answers that it is still in process and the outbox backs it off.
 After a take of the publisher hold that names no build of this server's, a take-over from an earlier build or the first take on a database with no hold row, the revert records today's form on every non-pending unsent event with a companion, so that backlog goes one publish at a time and events committed after the take go in runs again.
 `one_at_a_time` means none of the run was sent, whether a gate or a pre-send refusal stopped it.
 When the stream or its server disallows fast batches, the outbox logs `dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time` at WARN once, then `dispatch outbox: the stream takes fast batches again` once a batch goes whole.
