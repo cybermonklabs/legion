@@ -8,9 +8,15 @@ if [ "$#" -gt 1 ]; then
   echo "usage: ${0##*/} [PART]" >&2
   exit 2
 fi
-if [[ $group != all && " ${parts[*]} " != *" $group "* ]]; then
+known=
+for part in all "${parts[@]}"; do [ "$group" != "$part" ] || known=1; done
+if [ -z "$known" ]; then
   printf 'Unknown Go name lists test part: %s\n' "$group" >&2
   exit 2
+fi
+if [[ ${GO_NAME_LISTS_DECLARED_PARTS-${parts[*]}} != "${parts[*]}" ]]; then
+  printf 'bazel/go/BUILD.bazel declares the parts [%s], and this script has [%s]\n' "$GO_NAME_LISTS_DECLARED_PARTS" "${parts[*]}" >&2
+  exit 1
 fi
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -1269,12 +1275,6 @@ rm "$root/$dir/unsupported_race_test.go"
 fi
 
 if [[ $group == all || $group == wrappers ]]; then
-
-if [ -n "${GO_NAME_LISTS_DECLARED_PARTS+set}" ]; then
-  echo "case: bazel/go/BUILD.bazel declares a target for each part of this script and for no other"
-  check "it declares [$GO_NAME_LISTS_DECLARED_PARTS], and this script has [${parts[*]}]" \
-    "$(is "$GO_NAME_LISTS_DECLARED_PARTS" "${parts[*]}")"
-fi
 
 echo "case: a wrapper whose args name its inner in no \$(rootpath) fails by name"
 defaults
