@@ -1,0 +1,17 @@
+# nats-catchup-next-single-answer: every catch-up storage call's export takes one answer, the MSG.NEXT pulls' included, so a pull for two messages returns one.
+# package: ./natslayout/
+# must fail: TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone
+# package: ./infra/core/
+# must fail: TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone
+# must fail: TestTheCatchupStoreReachesItsStorageThroughItsImports
+--- a/packages/envoy/natslayout/catchup.go
++++ b/packages/envoy/natslayout/catchup.go
+@@ -171,7 +171,7 @@
+ // shares keeps one response.
+ func catchupResponse(c CatchupStorageCall) Response {
+ 	if c.Response == topology.ResponseStream {
+-		return streamedResponse
++		return Response{}
+ 	}
+ 	return Response{}
+ }

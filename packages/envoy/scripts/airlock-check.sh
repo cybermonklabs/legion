@@ -35,9 +35,9 @@ without them.
 bound-github starts the stack with DEV_AIRLOCK_PROXIED_GITHUB=1, so GitHub's names reach its GitHub
 stand, and runs the GitHub CLI release it pins, fetched from github.com and held to its SHA-256.
 
---keep-stack does not work with k6: k6 starts a second stack (its --no-kind control) after the
-first, and with the first kept up the second cannot bind (listen tcp 127.0.0.2:443: bind: address
-already in use). Use --keep-stack with the other checks.
+--keep-stack does not work with k5, k6 and k9: each starts a second stack after the first, and with
+the first kept up both write the one log this script reads the second's exports from. Use
+--keep-stack with the other checks.
 
 It exits 0 only when every property passed, 1 when one did not, 2 on a usage error, and 3 when
 every property it judged passed and one it could not judge here (an UNKNOWN: or DEFERRED: line),
@@ -114,11 +114,7 @@ cleanup() {
 		echo "airlock-check: stop it with kill $STACK_PID, which drops its databases" >&2
 		return
 	fi
-	if [ -n "$STACK_PID" ] && kill -0 "$STACK_PID" 2>/dev/null; then
-		kill "$STACK_PID" 2>/dev/null || true
-		wait "$STACK_PID" 2>/dev/null || true
-	fi
-	[ -z "$STACK_PID" ] || await_inner_stop_lines "$STACK_LOG"
+	stack_stop "$STACK_PID" "$STACK_LOG"
 	if [ "$KEEP_STACK" = true ]; then
 		echo "airlock-check: work directory kept at $WORK_DIR" >&2
 	else
@@ -223,7 +219,7 @@ await_intermediate() {
 start_stack() {
 	echo "airlock-check: starting the stack (dev-airlock.sh $*)..." >&2
 	: >"$STACK_LOG"
-	bash "$SCRIPT_DIR/dev-airlock.sh" "$@" >"$STACK_LOG" 2>&1 &
+	bash "$SCRIPT_DIR/dev-airlock.sh" "$@" >>"$STACK_LOG" 2>&1 &
 	STACK_PID=$!
 	await "the stack" "$STACK_LOG" "^${DEV_AIRLOCK_BANNER[1]//./\\.}\$" "$STACK_PID"
 	rig_banner_export "$STACK_LOG" "${DEV_BROKER_BANNER[@]}"
@@ -256,8 +252,7 @@ stop_stack() {
 	EXTRA_BROKER_PIDS=()
 	if [ -n "$STACK_PID" ] && kill -0 "$STACK_PID" 2>/dev/null; then
 		echo "airlock-check: stopping the stack..." >&2
-		kill "$STACK_PID" 2>/dev/null || true
-		wait "$STACK_PID" 2>/dev/null || true
+		stack_stop "$STACK_PID" "$STACK_LOG"
 	fi
 	STACK_PID=""
 }
@@ -284,8 +279,7 @@ write_backends() {
 	local file="$AIRLOCK_DIR/$1"
 	shift
 	printf '%s\n' "$@" >"$file" && return
-	echo "airlock-check: the backends file $file could not be written, so its front would keep the brokers it has" >&2
-	exit 1
+	await_fail "the backends file $file could not be written, so its front would keep the brokers it has"
 }
 front_backends() {
 	write_backends api-backends "$1"
@@ -313,21 +307,7 @@ stack_facts() {
 	local settings
 	settings="$(curl -sS "$AGENT_SECRETS_URL/v1/settings")"
 	STACK_SECRETS_PREFIX="$(printf '%s' "$settings" | jq -r .secrets_prefix)"
-	STACK_DIAL_ALLOW=""
-	STACK_RESOLVE=""
-	local host addr
-	while read -r host addr; do
-		[ -n "$host" ] || continue
-		STACK_DIAL_ALLOW="${STACK_DIAL_ALLOW:+$STACK_DIAL_ALLOW }$host:443"
-		STACK_RESOLVE="${STACK_RESOLVE:+$STACK_RESOLVE }$host=$addr"
-	done <<-EOF
-		s.airlock.test 127.0.0.2
-		t.airlock.test 127.0.0.3
-		microsoft.airlock.test 127.0.0.4
-		azure-resource.airlock.test 127.0.0.4
-		aws.airlock.test 127.0.0.5
-		api.anthropic.com 127.0.0.6
-	EOF
+	STACK_DIAL_ALLOW="s.airlock.test:443 t.airlock.test:443 microsoft.airlock.test:443 azure-resource.airlock.test:443 aws.airlock.test:443 api.anthropic.com:443"
 }
 
 
@@ -383,11 +363,7 @@ release_approved() {
 			return 1
 		}
 		if ! failed="$(approve_record "$record" 2>&1 >/dev/null)"; then
-			if grep -qxF "$record" "$WORK_DIR/approve/policy-stale" 2>/dev/null; then
-				echo "airlock-check: the approval of the request for $1 answered 503 POLICY_STALE" >&2
-			else
-				echo "airlock-check: the approval of the request for $1 failed: $failed" >&2
-			fi
+			echo "airlock-check: the approval of the request for $1 failed: $failed" >&2
 			return 1
 		fi
 		grant_read "$1" "$request" || return 1
@@ -554,7 +530,7 @@ check_k1() {
 		"the header is $(shape "$K1_HEADER") and the minted token is $(shape "$github_token"), compared by SHA-256 and length"
 	k1_judge_places "the minted token"
 	local proxy_token tokens_after revokes_after proxy_status
-	proxy_token="$(printf '%s' "${K1_HEADER#Bearer }" | jq -Rr '(fromjson? | .installations[]?.token) // empty' | head -n 1)"
+	proxy_token="$(printf '%s' "${K1_HEADER#Bearer }" | jq -Rr '(fromjson? | objects | .installations[]?.token) // empty' | head -n 1)"
 	tokens_after="$(github_tokens)"
 	revokes_after="$(github_revokes)"
 	proxy_status="$(printf 'Authorization: Bearer %s' "$proxy_token" | curl -sS -o /dev/null -w '%{http_code}' -H @- "$AIRLOCK_GITHUB_URL/repos/acme-org/k1")"
@@ -1086,7 +1062,7 @@ approve_record() {
 	printf '%s\n' "$answer" >>"$d/decisions"
 	if [ "${answer%% *}" = 503 ] && grep -q 'policy is behind the committed policy revision' "$d/decided.html"; then
 		printf '%s\n' "$rec" >>"$d/policy-stale"
-		echo "airlock-check: the approval of record $rec answered 503 POLICY_STALE" >&2
+		echo "the decision answered 503 POLICY_STALE" >&2
 		return 1
 	fi
 	case "$answer" in
@@ -1901,7 +1877,7 @@ check_k9() {
 	proxy="$(proxy_for "${AIRLOCK_PROXY_URL##*://}")"
 	demo_value="$(stored_value "${STACK_SECRETS_PREFIX}airlock-demo-token")"
 
-	"$STANDS_BIN" load tunnel --listen 127.0.0.1:0 --to 127.0.0.2:443 >"$WORK_DIR/k9/tunnel.addr" 2>"$WORK_DIR/k9/tunnel.log" &
+	"$STANDS_BIN" load tunnel --listen 127.0.0.1:0 --to "$AIRLOCK_S_ADDRESS:443" >"$WORK_DIR/k9/tunnel.addr" 2>"$WORK_DIR/k9/tunnel.log" &
 	local tunnel_pid=$! plain
 	HELPER_PIDS+=("$tunnel_pid")
 	await "k9's plain tunnel" "$WORK_DIR/k9/tunnel.addr" '^127\.0\.0\.1:[1-9][0-9]*$' "$tunnel_pid" "$WORK_DIR/k9/tunnel.log"
@@ -2242,6 +2218,23 @@ k47_log_since() {
 	done
 }
 
+K47_REFUSED_CALLS=(token messages put)
+K47_ALLOWED_CALLS=(get post delete)
+
+k47_call_steps() {
+	local call
+	for call in "$@"; do
+		case "$call" in
+		token) printf '%s\n' "call token POST /v1/oauth/token '{\"grant_type\":\"k47\"}'" ;;
+		messages) printf '%s\n' "call messages POST /v1/messages '{\"model\":\"k47\"}'" ;;
+		put) printf '%s\n' "call put PUT /v1/organizations/workspaces/w1 '{\"name\":\"k47\"}'" ;;
+		get) printf '%s\n' "call get GET /v1/organizations/workspaces" ;;
+		post) printf '%s\n' "call post POST /v1/organizations/workspaces '{\"name\":\"k47\"}'" ;;
+		delete) printf '%s\n' "call delete DELETE /v1/organizations/workspaces/w1" ;;
+		esac
+	done
+}
+
 k47_steps() {
 	local label="$1" name="$2" mode="$3" d="$WORK_DIR/k47"
 	{
@@ -2262,20 +2255,12 @@ call() {
 }
 EOF
 		case "$mode" in
-		all)
-			printf '%s\n' "call token POST /v1/oauth/token '{\"grant_type\":\"k47\"}'" \
-				"call messages POST /v1/messages '{\"model\":\"k47\"}'" \
-				"call put PUT /v1/organizations/workspaces/w1 '{\"name\":\"k47\"}'" \
-				"call get GET /v1/organizations/workspaces" \
-				"call post POST /v1/organizations/workspaces '{\"name\":\"k47\"}'" \
-				"call delete DELETE /v1/organizations/workspaces/w1"
-			;;
-		get) printf '%s\n' "call get GET /v1/organizations/workspaces" ;;
-		messages) printf '%s\n' "call messages POST /v1/messages '{\"model\":\"k47\"}'" ;;
+		all) k47_call_steps "${K47_REFUSED_CALLS[@]}" "${K47_ALLOWED_CALLS[@]}" ;;
+		get | messages) k47_call_steps "$mode" ;;
 		gated)
 			printf '%s\n' ": >$(printf %q "$d/ready-$label") || { echo \"k47's $label command could not write its ready file, so it makes no call\" >&2; exit 1; }" \
-				"until [ -e $(printf %q "$d/go-$label") ]; do kill -0 $$ 2>/dev/null || exit 1; sleep 1; done" \
-				"call get GET /v1/organizations/workspaces"
+				"until [ -e $(printf %q "$d/go-$label") ]; do kill -0 $$ 2>/dev/null || exit 1; sleep 1; done"
+			k47_call_steps get
 			;;
 		esac
 	} >"$d/steps-$label.sh"
@@ -2365,7 +2350,7 @@ check_k47() {
 		k47_log_mark
 		k47_steps "$label" "$name" all
 		k47_run "$label" "$name" 1h "secret $name sends the Admin API's three allowed requests and three it refuses"
-		k47_await_lines "$label" "$STACK_BROKER_PID" "$STACK_BROKER_LOG" get post delete
+		k47_await_lines "$label" "$STACK_BROKER_PID" "$STACK_BROKER_LOG" "${K47_ALLOWED_CALLS[@]}"
 		k47_log_since >"$d/log-$label.jsonl"
 		records anthropic | jq --argjson n "$api_mark" '.[$n:]' >"$d/api-$label.json"
 		records anthropic-token | jq --argjson n "$exchange_mark" '.[$n:]' >"$d/exchange-$label.json"
@@ -2492,9 +2477,7 @@ check_k47() {
 	tokens_before="$(curl -sS "$AIRLOCK_ANTHROPIC_TOKENS_URL" | jq length)"
 	curl -sS -X POST -H 'Content-Type: application/json' --data '{"expires_in": 3601}' "$AIRLOCK_ANTHROPIC_ANSWER_URL" >"$d/answer-3601.json"
 	if ! : >"$d/go-fresh"; then
-		awaited
-		echo "airlock-check: k47's go file $d/go-fresh could not be written, so its fresh run cannot make its call" >&2
-		exit 1
+		await_fail "k47's go file $d/go-fresh could not be written, so its fresh run cannot make its call"
 	fi
 	awaiting "k47's fresh run to make its call and end" "$d/cli.err"
 	wait "$pid"

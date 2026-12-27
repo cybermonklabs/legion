@@ -1,32 +1,36 @@
 #!/usr/bin/env bash
-#
-# asks it rather than keeping a copy. Which targets it builds is release-push.sh legion-targets,
-# beside this script, which the build runs and a reader runs itself:
+# Builds the static `legion`, `legiond`, `legion-harness` and `legion-toolwrap` release archives
+# for every target in `release-push.sh legion-targets`, and exposes inspection modes so callers
+# query the exact Go build environment rather than keeping a copy:
 #
 #   .github/scripts/release-build-legion.sh
 #   .github/scripts/release-build-legion.sh list <os>/<arch> <go list flag>...
+#   .github/scripts/release-build-legion.sh listd <os>/<arch> <go list flag>...
 #   .github/scripts/release-build-legion.sh env <os>/<arch> <go env argument>...
 #   .github/scripts/release-build-legion.sh modules <os>/<arch>
 #   .github/scripts/release-build-legion.sh link <os>/<arch>
+#   .github/scripts/release-build-legion.sh linkd <os>/<arch>
 #
 # No argument: the build. It reads six variables of the step's environment: $VERSION, the
 # version this run releases, $PI_LEGION_VERSION and $PI_ENVOY_VERSION, the plugin pair this
-# binary links, and $LEGION_CONTRACT_ORDER, the stamp of this commit's contract entries in main's
-# merge order (scripts/daemon-contract-order.sh --stamp), which the step's `env:` carries from the
-# version, plugin_versions and contract_order steps, and $GITHUB_SHA and $GITHUB_WORKSPACE, which
-# the runner sets. It reads the targets and writes out/ and assets/ of the checkout, and stops,
+# binary links (carried from plan_and_reserve's plan output), $LEGION_CONTRACT_ORDER, the stamp
+# of this commit's contract entries in main's merge order (scripts/daemon-contract-order.sh
+# --stamp, carried from the contract_order step), and $GITHUB_SHA and $GITHUB_WORKSPACE, which
+# the runner sets. It reads the targets and writes out/ and assets/ of the checkout.
 #
 # The stamp is linked in as api.contractOrder, from which the daemon numbers each entry by its
 # rank, so a released daemon gives each entry the number every older build of main gave it. The
 # build refuses to start without one, before it reads the targets: an unstamped binary numbers its
 # entries by id instead, and the stamp of a commit of no entry is `v1:`, never an empty value.
 #
+# list / listd: `go list <flag>...` in packages/daemon for the CLI commands or `./cmd/legiond`.
 # env: `go env <go env argument>...` in packages/daemon with that environment, such as GOWORK, the
 # go.work that target's build reads.
-# modules: `go list -m` in packages/daemon with that environment, the go.mod of each main module:
-# in workspace mode each module the go.work uses, whose require lines all feed the one version
-# selection the binary is built with, whether or not a package of it is linked.
-# The modes read none of the build's six variables, $LEGION_CONTRACT_ORDER among them, and write
+# modules: `go list -m -f '{{.GoMod}}'` in packages/daemon with that environment, the go.mod of
+# each main module: in workspace mode each module the go.work uses, whose require lines all feed
+# the one version selection the binary is built with, whether or not a package of it is linked.
+# link / linkd: test-link `./cmd/legion` or `./cmd/legiond` to `/dev/null` with placeholder flags.
+# The inspection modes read none of the build's six variables, $LEGION_CONTRACT_ORDER among them.
 #
 # Run from the repository root.
 # CI runs the build in release.yaml's legion_build job, at the step "Build legion".
@@ -60,8 +64,7 @@ go_build() {
 build() {
   local list target dir flags daemon_flags command
   local -a each
-  # The stamp, here and not at the top: the modes, which the Bazel checks the header names run,
-  # have none and need none.
+  # The stamp, here and not at the top: the modes have none and need none.
   : "${LEGION_CONTRACT_ORDER:?is unset or empty: set it to the stamp scripts/daemon-contract-order.sh --stamp prints for this commit}"
   list=$("$(dirname -- "${BASH_SOURCE[0]}")/release-push.sh" legion-targets)
   flags=$(release_ldflags "$GITHUB_SHA" "v$VERSION" "$PI_LEGION_VERSION" "$PI_ENVOY_VERSION" "$LEGION_CONTRACT_ORDER")
