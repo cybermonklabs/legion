@@ -228,8 +228,6 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	sweep.adopted = false
 }
 
-// handOverTakenRoles runs the handovers of every taken role without a walk, so a pass that cannot
-// read where its last walk ended still serves other roles' pending handovers.
 func handOverTakenRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
 	taken := takenRoles(ctx, cfg)
 	roleNames := make([]string, 0, len(taken))
@@ -252,8 +250,6 @@ func handOverTakenRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	}
 }
 
-// handOverSweptRoleOnce runs role's handover in a drain while holding the sweep slot the caller
-// took; false when the drains admit no more work.
 func handOverSweptRoleOnce(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep, role string, taken map[string][]bus.StoredTakeoverRecord, left []keptLane) bool {
 	records, takenRole := taken[role]
 	if !takenRole && len(left) == 0 {

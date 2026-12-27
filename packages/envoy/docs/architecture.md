@@ -1846,8 +1846,11 @@ on a keep-time lane takes the message id the same send's copy on the default lan
 sequence a duplicate names (`readKeptRoleAt`, under the kept prefix) takes the message on
 whichever of the role's lanes holds it: a repeat whose copy is still kept names that copy's
 `kept_until` whatever keep time it asks, and a repeat whose copy ended stores a new copy under the
-`:after:<seq>` rule on the lane of the keep time it asks. The copy carries the keep time and the
-send's own dedupe key (`publish.<idempotency_key>` for a publish, the send's key for a send) in
+`:after:<seq>` rule on the lane of the keep time it asks. A repeat whose copy the stream lists but
+cannot read is taken as ended and stores a second copy, so an unreadable older copy gives a
+duplicate, never a loss; the holder keeps one, since both forwards carry the event's message id on
+its subject. The copy carries the keep time and the send's own dedupe key
+(`publish.<idempotency_key>` for a publish, the send's key for a send) in
 the NATS headers `Envoy-Keep-For` and `Envoy-Keep-Key` (`bus.KeptKeepForHeader`,
 `bus.KeptKeepKeyHeader`, read into `bus.StoredMessage.Keep` by `bus.KeepOf`), which only the
 listener writes, and only after it proved Dispatch's principal, so every reader of the copy

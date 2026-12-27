@@ -264,13 +264,14 @@ func (c *Client) PublishKeptSweepStart(ctx context.Context, start KeptSweepStart
 
 // ReadKeptSweepStart is the last KeptSweepStart the stream holds, and false when it holds none or
 // holds one of another form than KeptSweepVersion. It counts the subject's messages first
-// (LastStoredSequence), so a stream that holds no record answers no API error.
+// (LastStoredSequence), so a stream that holds no record answers no API error. A record the stream
+// lists as its newest but cannot read answers ErrUnreadableSubject.
 func (c *Client) ReadKeptSweepStart(ctx context.Context) (KeptSweepStart, bool, error) {
 	seq, err := c.LastStoredSequence(ctx, KeptSweepSubject)
 	if err != nil || seq == 0 {
 		return KeptSweepStart{}, false, err
 	}
-	stored, err := c.StoredMessageAt(ctx, seq)
+	stored, err := c.StoredMessageAtOn(ctx, KeptSweepSubject, seq)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return KeptSweepStart{}, false, fmt.Errorf("bus: read the kept-role sweep's record at %d, which the stream listed: %v", seq, err)
 	}
