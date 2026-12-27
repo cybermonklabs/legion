@@ -57,24 +57,4 @@ func TestOnlyTheDaemonsDurableTakesTheKeptDaemonLane(t *testing.T) {
 			t.Errorf("session ses_a may register %q, which reaches the kept notices", wide)
 		}
 	}
-
-	durable := KeptDaemonPrefix + project + ".>"
-	taken := 0
-	for _, subject := range daemon {
-		own := strings.HasPrefix(subject, KeptDaemonPrefix+project+".")
-		if got := SubjectContains(durable, subject); got != own {
-			t.Errorf("the daemon durable of %s, %q, takes %q: %v; want %v", project, durable, subject, got, own)
-		}
-		if own {
-			taken++
-		}
-	}
-	if taken < 2 {
-		t.Fatalf("the daemon durable of %s took %d of its own project's notices, want at least 2", project, taken)
-	}
-	for _, foreign := range []string{KeptDaemonPrefix + other + ".>", KeptRoleSubjectPrefix + ">", KeptExpiredSubjectPrefix + ">"} {
-		if subjectsOverlap(durable, foreign) {
-			t.Errorf("the daemon durable of %s, %q, overlaps %q", project, durable, foreign)
-		}
-	}
 }

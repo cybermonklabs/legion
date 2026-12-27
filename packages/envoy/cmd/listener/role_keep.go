@@ -156,7 +156,7 @@ func (c *roleKeepLaneCursor) confirm(ctx context.Context, cursor bus.KeptRoleCur
 	if bus.RequestUnsent(err) {
 		return false, &unsentCursorWrite{lane: c, cursor: cursor, err: err}
 	}
-	stored, readErr := readBackKeptCursor(ctx, c.cfg.client, c.role, c.subject)
+	stored, readErr := c.cfg.client.ReadKeptRoleCursorAt(ctx, c.role, c.subject)
 	switch {
 	case lostConnection(readErr) != nil:
 		return false, &unsettledConfirm{role: c.role, holder: c.holder, subject: c.subject, kept: cursor.Kept, err: err, readErr: readErr}
@@ -179,28 +179,6 @@ func (c *roleKeepLaneCursor) confirm(ctx context.Context, cursor bus.KeptRoleCur
 		slog.Uint64("claiming", stored.Cursor.Claiming),
 		slog.String("error", err.Error()))
 	return true, fmt.Errorf("role %s's kept-lane cursor went on from kept %d, which this walk wrote: %w", c.role, cursor.Kept, bus.ErrCursorMoved)
-}
-
-const keptCursorReadTry = 5 * time.Second
-
-type keptCursorReader interface {
-	ReadKeptRoleCursorAt(ctx context.Context, role, subject string) (bus.StoredKeptRoleCursor, error)
-}
-
-func readBackKeptCursor(ctx context.Context, reader keptCursorReader, role, subject string) (bus.StoredKeptRoleCursor, error) {
-	return readKeptCursorInTries(ctx, keptCursorReadTry, reader, role, subject)
-}
-
-func readKeptCursorInTries(ctx context.Context, limit time.Duration, reader keptCursorReader, role, subject string) (bus.StoredKeptRoleCursor, error) {
-	for {
-		try, cancel := context.WithTimeout(ctx, limit)
-		stored, err := reader.ReadKeptRoleCursorAt(try, role, subject)
-		unanswered := err != nil && try.Err() != nil && ctx.Err() == nil
-		cancel()
-		if !unanswered {
-			return stored, err
-		}
-	}
 }
 
 type unsettledConfirm struct {
@@ -1358,7 +1336,7 @@ func keptRoleReceipt(owed bus.KeptReceipt, item contracts.Envelope, holder strin
 		"The key of the message is " + owed.Key + ".",
 	}, "\n")
 	return contracts.Envelope{
-		EventID:         rolenotice.KeyedEventID(owed.ID),
+		EventID:         id.Keyed(owed.ID),
 		Source:          "envoy",
 		SourceEventID:   item.EventID,
 		SourceDedupeKey: owed.Key,

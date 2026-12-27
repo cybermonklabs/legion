@@ -1,5 +1,13 @@
 package listenerwire
 
+// ReasonExpired and ReasonRecipientRefused are the final reasons of a stored notice
+// (RoleLaneException.Reason): the message's keep window ended with no read of it, and the session
+// that held the role took it and refused it.
+const (
+	ReasonExpired          = "expired"
+	ReasonRecipientRefused = "recipient_refused"
+)
+
 // RoleLaneException is the one body of a report that a message was not delivered: the payload of
 // the exception envelope the listener publishes on notifications.envoy.exceptions.<the original
 // topic> for a role lane's forward or a followed topic's fan-out it could not complete
@@ -16,7 +24,7 @@ type RoleLaneException struct {
 	EventID       string `json:"event_id"`
 	// Reason is why the message was not delivered: one of the listener's reasons
 	// (delivery_failed, no_holder, unclaimed, holder_lapsed), or a stored notice's final reason
-	// (expired, recipient_refused). It is an open string.
+	// (ReasonExpired, ReasonRecipientRefused). It is an open string.
 	Reason           string `json:"reason"`
 	RecipientSession string `json:"recipient_session,omitempty"`
 	PayloadSummary   string `json:"payload_summary"`

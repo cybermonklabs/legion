@@ -272,7 +272,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
 
-- A role dead letter is built only by `internal/rolenotice`, which imports `internal/contracts` alone, so it links no NATS.
+- A role dead letter is built only by `internal/rolenotice`, which imports only `internal/contracts`, `internal/id` and `listenerwire`, so it links no NATS.
   Every producer of a role dead letter imports it and renders no letter of its own.
   It cuts a long field and refuses none, because a letter the bus refuses would end a message in silence.
 

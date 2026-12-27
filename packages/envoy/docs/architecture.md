@@ -1777,11 +1777,11 @@ role-routed events do not cross the lane: the outbox keeps its own copies on the
 and knows neither caller: each hands in what only it can read, such as the key the sender gave the
 message (`rolenotice.Notice.Key`). Either letter is from source `envoy` and names the message, the
 role, when Envoy kept and dropped the message, and why (`rolenotice.Drop`). Its trace id is
-`KeyedEventID` of its event id, so one notice builds the same bytes every time.
+`id.Keyed` of its event id, so one notice builds the same bytes every time.
 
 The listener's letter keeps its identity and its words: message id
 `envoy.dead-letter.<role>.<sequence>` of the whole role, an event id of the first 32 hexadecimal
-characters of that key's SHA-256 (`rolenotice.KeyedEventID`), and the same key as its dedupe key,
+characters of that key's SHA-256 (`id.Keyed`), and the same key as its dedupe key,
 with the role rendered at its cap, so listeners of two versions store one letter for one copy. A
 letter about a message a Legion daemon published under its own session with receipts asked (the
 listener's `daemonReports`) goes to that daemon's report subject in place of the sender's agent
@@ -2624,7 +2624,7 @@ The send route and every listener's durable therefore store one wake of each mes
 The route derives the base from the request envelope at each answer that reports a wake: a stored send, a repeat, `404`, the delivery-mode `403`, connected-only `409` and a failed publish.
 A repeat reads no stored copy for its wake key; `requestRecord.held` identifies only the copy returned in its answer.
 The key is never the message's own stream message id (`bus.ForwardMsgID`): the wake subjects and the agent subjects are one stream, which would drop the wake as a duplicate of the message.
-The event id of every report is made of its key (`rolenotice.KeyedEventID`).
+The event id of every report is made of its key (`id.Keyed`).
 
 Every wake subject is under `notifications.legion.>`, a private stream subject, so no session may register an interest reaching one (`bus.ReachesPrivateStreamSubject`), and a project copy causes no delivery and no wake in a listener whose durable reads it, as the shared copy causes none.
 A daemon that reads `notifications.legion.wake` alone, as every daemon does today, gets every wake.
