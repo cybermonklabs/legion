@@ -373,14 +373,17 @@ func scratchSplit(t *testing.T, store *telemetrytest.Store, f *timelineFixture) 
 	f.publish = f.publish[:cut]
 	f.send(store)
 	t.Logf("FORCED the first %d of %d messages are stored; the refresh is %s", cut, cut+len(rest), store.Query(t, telemetrytest.Admin, scratchStatus))
+	if strings.Contains(t.Name(), "NewYear") {
+		scratchNewYear(t, store)
+	}
 	testwait.Until(t, "the late refresh to end", func() (string, bool) {
 		got := store.Query(t, telemetrytest.Admin, scratchStatus)
 		return got, got != "Running" && got != "Scheduling"
 	})
 	rows := store.Query(t, telemetrytest.Admin, "SELECT count(), max(through) FROM events.issue_timeline_rows")
 	t.Logf("FORCED before the rest: %s", rows)
-	if strings.Contains(t.Name(), "WithNoWait") && strings.HasPrefix(rows, "0\t") {
-		t.Fatal("FORCED the late refresh stored nothing: the order was not made")
+	if (strings.Contains(t.Name(), "WithNoWait") || strings.Contains(t.Name(), "NewYearEvery")) && strings.HasPrefix(rows, "0\t") {
+		t.Fatal("FORCED the refresh stored nothing: the order was not made")
 	}
 	f.publish = rest
 	f.send(store)
@@ -420,4 +423,42 @@ func TestScratchPlantedOldChange(t *testing.T) {
 		}
 		scratchMove(t, store)
 	})
+}
+
+// scratchNewYear sets the clock of the timeline's refresh to 5 s after midnight on 1 January, waits
+// until the view has its next refresh later than that, and gives it the server's clock again.
+func scratchNewYear(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	admin := store.Client(telemetrytest.Admin)
+	const next = "SELECT status, next_refresh_time FROM system.view_refreshes WHERE database = 'events' AND view = '" + timelineRefresh + "'"
+	t.Logf("FORCED before New Year: %s", store.Query(t, telemetrytest.Admin, next))
+	if err := admin.Exec(t.Context(), "SYSTEM TEST VIEW events."+timelineRefresh+" SET FAKE TIME '2027-01-01 00:00:05'"); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the view's next refresh after New Year", func() (string, bool) {
+		got := store.Query(t, telemetrytest.Admin, "SELECT status = 'Scheduled' AND next_refresh_time > toDateTime('2027-01-02 00:00:00') FROM system.view_refreshes WHERE database = 'events' AND view = '"+timelineRefresh+"'")
+		return got, got == "1"
+	})
+	t.Logf("FORCED after New Year: %s", store.Query(t, telemetrytest.Admin, next))
+	if err := admin.Exec(t.Context(), "SYSTEM TEST VIEW events."+timelineRefresh+" UNSET FAKE TIME"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func scratchHoldEveryAndWait(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	scratchHoldNoWait(t, store)
+	for _, view := range []string{timelineRefresh, timelineReconcile} {
+		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM WAIT VIEW events."+view); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestScratchNewYearEvery(t *testing.T) {
+	unknownMigrationCase(t, scratchHoldEveryAndWait, scratchSplit, scratchMove)
+}
+
+func TestScratchNewYearAfter(t *testing.T) {
+	unknownMigrationCase(t, holdTimelineRefreshes, scratchSplit, scratchMove)
 }
