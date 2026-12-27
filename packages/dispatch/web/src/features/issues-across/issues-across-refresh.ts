@@ -49,7 +49,8 @@ function refreshRankAfterList(client: QueryClient, list: Query, rank: Query, off
     finish();
 
     const pages = (list.state.data as IssuesPages | undefined)?.pages ?? [];
-    const keys = pages.map(pageRankKey);
+    const viewer = String(list.queryKey[1]);
+    const keys = pages.map((page) => pageRankKey(viewer, page));
     if (keys.some((key) => key !== undefined && hashKey(key) === rank.queryHash)) {
       refreshQueries(client, [{ exact: true, queryKey: rank.queryKey }]);
     } else {
@@ -105,8 +106,9 @@ export function issuesAcrossTargets({
         });
         if (client === undefined || list === undefined) return true;
         const pages = (list.state.data as IssuesPages | undefined)?.pages;
+        const viewer = String(list.queryKey[1]);
         const page = pages?.find((item) => {
-          const queryKey = pageRankKey(item);
+          const queryKey = pageRankKey(viewer, item);
           return queryKey !== undefined && hashKey(queryKey) === rank.queryHash;
         });
         if (page === undefined || listTarget.when?.(list.state.data, list) !== true) return true;

@@ -18,7 +18,7 @@ import {
 import { buildInboxPath } from "./features/inbox/inbox-route";
 import { ROUTES, type RouteEntry, type RouteId } from "./route-data";
 import { RouteRedirect } from "./route-redirect";
-import { ROUTE_COMPONENTS, routeAt } from "./route-table";
+import { preloadRoute, ROUTE_COMPONENTS, routeAt } from "./route-table";
 
 const entries: readonly (RouteEntry & { readonly id: RouteId })[] = ROUTES;
 
@@ -133,4 +133,17 @@ test("T15: routeAt answers the entry the router draws at a path, with its Markdo
   expect(routeAt("/settings")).toMatchObject({ id: "settings", markdown: false });
   expect(routeAt("/priorities/zlib")?.markdown).toBe(false);
   expect(routeAt("/no-such-page")?.markdown).not.toBe(true);
+});
+
+test("T16: a preview route preloads nothing until a reader of this browser turns it on", () => {
+  const key = "dispatch.issues.across:alice";
+  window.localStorage.removeItem(key);
+  try {
+    expect(preloadRoute(routeAt("/issues"))).toBeUndefined();
+    expect(preloadRoute(routeAt("/priorities/zlib"))).toBeDefined();
+    window.localStorage.setItem(key, "on");
+    expect(preloadRoute(routeAt("/issues"))).toBeDefined();
+  } finally {
+    window.localStorage.removeItem(key);
+  }
 });

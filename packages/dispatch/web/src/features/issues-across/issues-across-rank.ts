@@ -9,6 +9,8 @@ type RankPage = Extract<RankAnswer, { order: unknown }>;
 
 const rankQueryPrefix = ["issues-across-rank"] as const;
 
+export type RankKey = readonly [...typeof rankQueryPrefix, string, readonly string[]];
+
 export type RankExplanation = RankPage["order"][number];
 export type RankStackLoan = RankPage["stack_lending"][number];
 
@@ -35,19 +37,19 @@ function rankByIssue(reads: readonly UseQueryResult<RankAnswer>[]): IssueRanks {
   return { entries, loans };
 }
 
-export function pageRankKey({ items }: IssuesPage) {
+export function pageRankKey(viewer: string, { items }: IssuesPage): RankKey | undefined {
   if (!items?.length) return undefined;
-  return [...rankQueryPrefix, items.map(({ key }) => key).sort()] as const;
+  return [...rankQueryPrefix, viewer, items.map(({ key }) => key).sort()];
 }
 
-export function useIssuesAcrossRank(pages: readonly IssuesPage[]) {
+export function useIssuesAcrossRank(viewer: string, pages: readonly IssuesPage[]) {
   return useQueries({
     queries: pages.flatMap((page) => {
-      const queryKey = pageRankKey(page);
+      const queryKey = pageRankKey(viewer, page);
       if (queryKey === undefined) return [];
       return [
         queryOptions({
-          queryFn: ({ signal }) => api.readDeliveryRank(queryKey[1], signal),
+          queryFn: ({ signal }) => api.readDeliveryRank([...queryKey[2]], signal),
           queryKey,
           refetchOnReconnect: false,
           refetchOnWindowFocus: false,

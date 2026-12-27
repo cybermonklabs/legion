@@ -335,7 +335,7 @@ test.each(["new", "cached"] as const)(
     const { client, reads, rankReads } = renderPage(items, undefined, listAnswer.promise);
     expect(await screen.findAllByText("Own delivery rank")).toHaveLength(2);
     if (settled === "cached") {
-      client.setQueryData(["issues-across-rank", ["AA-2"]], {
+      client.setQueryData(["issues-across-rank", "alice", ["AA-2"]], {
         order: [
           { done_boundary: [], inherits: false, issue: "AA-2", rank_chain: [], rank_inputs: [] },
         ],
@@ -493,7 +493,9 @@ test("the end drawn while a reread waits offline reads the next page once back o
   onlineManager.setOnline(false);
   try {
     await createIssueLive(client, items, "AA-102");
-    expect(client.getQueryState(["issues-across", "open-rank"])?.fetchStatus).toBe("paused");
+    expect(client.getQueryState(["issues-across", "alice", "open-rank"])?.fetchStatus).toBe(
+      "paused"
+    );
     await scrollTo(screen.getByTestId("issues-across-scroll"), 48 * 100, true);
     expect(screen.getByRole("row", { name: "AA-100 Work AA-100" })).toBeVisible();
     expect(reads).toEqual(["?limit=100&offset=0&open=true&sort=rank"]);
@@ -546,7 +548,9 @@ test("a reread that settles with the end drawn reads the next page then, and non
   try {
     reread.resolve();
     await waitFor(() =>
-      expect(client.getQueryState(["issues-across", "open-rank"])?.fetchStatus).toBe("idle")
+      expect(client.getQueryState(["issues-across", "alice", "open-rank"])?.fetchStatus).toBe(
+        "idle"
+      )
     );
     await scrollTo(scroller, 0, true);
   } finally {
@@ -576,16 +580,20 @@ test("a page that lands before it renders binds the next press and its failure t
     act(() => showMore.click());
     await waitFor(() =>
       expect(
-        client.getQueryData<{ pages: unknown[] }>(["issues-across", "open-rank"])?.pages
+        client.getQueryData<{ pages: unknown[] }>(["issues-across", "alice", "open-rank"])?.pages
       ).toHaveLength(2)
     );
     await waitFor(() =>
-      expect(client.getQueryState(["issues-across", "open-rank"])?.fetchStatus).toBe("idle")
+      expect(client.getQueryState(["issues-across", "alice", "open-rank"])?.fetchStatus).toBe(
+        "idle"
+      )
     );
     act(() => showMore.click());
     await waitFor(() => expect(reads.at(-1)).toBe("?limit=100&offset=200&open=true&sort=rank"));
     await waitFor(() =>
-      expect(client.getQueryState(["issues-across", "open-rank"])?.fetchStatus).toBe("idle")
+      expect(client.getQueryState(["issues-across", "alice", "open-rank"])?.fetchStatus).toBe(
+        "idle"
+      )
     );
   } finally {
     lag.release();
@@ -630,14 +638,16 @@ test("a Show more press made while a reread starts and settles before any render
           "alice"
         )
       );
-      while (client.getQueryState(["issues-across", "open-rank"])?.fetchStatus !== "fetching") {
+      while (
+        client.getQueryState(["issues-across", "alice", "open-rank"])?.fetchStatus !== "fetching"
+      ) {
         await Bun.sleep(5);
       }
       showMore.click();
       reread.resolve();
       while (
         reads.length < 2 ||
-        client.getQueryState(["issues-across", "open-rank"])?.fetchStatus !== "idle"
+        client.getQueryState(["issues-across", "alice", "open-rank"])?.fetchStatus !== "idle"
       ) {
         await Bun.sleep(5);
       }

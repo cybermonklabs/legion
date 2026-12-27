@@ -3,6 +3,7 @@ import {
   hashKey,
   type InfiniteData,
   useInfiniteQuery,
+  useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import type { CellContext } from "@tanstack/react-table";
@@ -19,6 +20,7 @@ import {
 
 import { api } from "../../api/client";
 import type { Json200, Op } from "../../api/paths";
+import { whoAmIQuery } from "../../api/queries";
 import type { IssueSummary } from "../../api/types";
 import {
   DataTable,
@@ -64,7 +66,11 @@ import {
 type IssuesPage = Json200<Op<"/api/v2/issues", "get">>;
 
 const PAGE_SIZE = 100;
-const ISSUES_QUERY_KEY = ["issues-across", "open-rank"] as const;
+const ISSUES_QUERY_PREFIX = "issues-across";
+
+function issuesQueryKey(viewer: string) {
+  return [ISSUES_QUERY_PREFIX, viewer, "open-rank"] as const;
+}
 const NEAR_END_ROWS = 20;
 const COLUMNS = ["status", "key", "title", "project", "labels", "claim", "created"] as const;
 const COLUMN_LAYOUT = issueTableLayout(["project"], COLUMNS, {}, 0, ["key"]);
@@ -255,12 +261,14 @@ function IssuesAcrossTable({
   );
 }
 
-function IssuesAcross(): ReactNode {
+function IssuesAcross({ viewer }: { viewer: string }): ReactNode {
   useDocumentTitle("Issues · Dispatch");
+  const listKey = useMemo(() => issuesQueryKey(viewer), [viewer]);
   const issues = useInfiniteQuery({
     getNextPageParam: nextIssuesOffset,
+    gcTime: 0,
     initialPageParam: 0,
-    queryKey: ISSUES_QUERY_KEY,
+    queryKey: listKey,
     queryFn: ({ pageParam }) =>
       api.get(
         "/api/v2/issues",
@@ -270,29 +278,28 @@ function IssuesAcross(): ReactNode {
     refetchOnWindowFocus: false,
     staleTime: 0,
   });
-  const rank = useIssuesAcrossRank(issues.data?.pages ?? []);
+  const rank = useIssuesAcrossRank(viewer, issues.data?.pages ?? []);
   const { fetchNextPage } = issues;
   const loadMore = useCallback(() => fetchNextPage({ cancelRefetch: false }), [fetchNextPage]);
   const client = useQueryClient();
   const listNow = useCallback(() => {
-    const pages =
-      client.getQueryData<InfiniteData<IssuesPage, number>>(ISSUES_QUERY_KEY)?.pages ?? [];
+    const pages = client.getQueryData<InfiniteData<IssuesPage, number>>(listKey)?.pages ?? [];
     const last = pages.at(-1);
     const keys = new Set(pages.flatMap((page) => (page.items ?? []).map((issue) => issue.key)));
     return {
       loaded: keys.size,
       nextOffset: last === undefined ? undefined : nextIssuesOffset(last),
-      status: client.getQueryState(ISSUES_QUERY_KEY)?.fetchStatus ?? "idle",
+      status: client.getQueryState(listKey)?.fetchStatus ?? "idle",
     };
-  }, [client]);
+  }, [client, listKey]);
   const onListChange = useCallback(
     (listener: () => void) => {
-      const hash = hashKey(ISSUES_QUERY_KEY);
+      const hash = hashKey(listKey);
       return client.getQueryCache().subscribe((event) => {
         if (event.query.queryHash === hash) listener();
       });
     },
-    [client]
+    [client, listKey]
   );
   const rows = useMemo(() => {
     const byKey = new Map<string, IssueSummary>();
@@ -339,5 +346,8 @@ function IssuesAcross(): ReactNode {
 
 export function IssuesAcrossPage(): ReactNode {
   const [shown] = useIssuesAcrossPreview();
-  return shown ? <IssuesAcross /> : <NotFoundPage />;
+  const viewer = useQuery(whoAmIQuery()).data?.login;
+  if (!shown) return <NotFoundPage />;
+  if (viewer === undefined) return <LoadingSkeleton label="Loading open issues" />;
+  return <IssuesAcross key={viewer} viewer={viewer} />;
 }
