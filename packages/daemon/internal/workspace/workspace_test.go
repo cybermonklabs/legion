@@ -118,6 +118,7 @@ type recordingRunner struct {
 	commands       []Command
 	killClone      bool
 	failReadTree   bool
+	failLsRemote   bool
 	beforeLsRemote func()
 }
 
@@ -145,6 +146,9 @@ func (r *recordingRunner) Run(ctx context.Context, command Command) (Result, err
 	}
 	if r.beforeLsRemote != nil && command.Argv[0] == "git" && slices.Contains(command.Argv, "ls-remote") {
 		r.beforeLsRemote()
+	}
+	if r.failLsRemote && command.Argv[0] == "git" && slices.Contains(command.Argv, "ls-remote") {
+		return Result{ExitCode: 128, Stderr: "forced ls-remote failure for test"}, nil
 	}
 
 	actual := command
@@ -622,14 +626,6 @@ func TestProvisionClonesThroughTemporarySiblingWithCredentialReset(t *testing.T)
 	if clone.Timeout > CloneTimeout || clone.Timeout < CloneTimeout-time.Minute {
 		t.Errorf("the clone was given %s, want what remained of one %s CloneTimeout from its start", clone.Timeout, CloneTimeout)
 	}
-	read := findCall(t, run.Calls(), "git", "ls-remote", "--symref")
-	if read.Dir != clone.Argv[4] || commandEnv(read, "GIT_CEILING_DIRECTORIES") != filepath.Dir(clone.Argv[4]) {
-		t.Errorf("the format read ran in %s under GIT_CEILING_DIRECTORIES=%q, want the clone's temporary sibling %s under its parent", read.Dir, commandEnv(read, "GIT_CEILING_DIRECTORIES"), clone.Argv[4])
-	}
-	assertCredentialedEnvironmentBounded(t, read, read.Timeout)
-	if read.Timeout > CloneTimeout || read.Timeout < CloneTimeout-time.Minute {
-		t.Errorf("the format read was given %s, want what remained of one %s CloneTimeout", read.Timeout, CloneTimeout)
-	}
 	fetch := findCall(t, run.Calls(), "jj", "git", "fetch")
 	assertCredentialedEnvironment(t, fetch)
 
@@ -657,10 +653,11 @@ func TestProvisionClonesThroughTemporarySiblingWithCredentialReset(t *testing.T)
 
 func TestTheFormatReadOfACloneDiscoversNoRepositoryAboveIt(t *testing.T) {
 	t.Parallel()
-	for _, path := range []string{"tmux", "issue pod"} {
+	for path, format := range map[string]string{"tmux": "sha256", "issue pod": "sha1"} {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
-			run := newLocalRunner(t)
+			run := newFormatOrigin(t, format).runner()
+			run.tools["jj"] = sha1DefaultCloneJJ(t, run.tools["jj"], run.tools["git"])
 			req := provisionRequest(t)
 			if path == "issue pod" {
 				req.Source = ForIssuePod(staticToken(testInstallationToken), t.TempDir(), "", "", newTestClock(), 0, procgroup.NoReaper, req.Log)
@@ -680,6 +677,18 @@ func TestTheFormatReadOfACloneDiscoversNoRepositoryAboveIt(t *testing.T) {
 			}
 			if _, err := Provision(context.Background(), run, req); err != nil {
 				t.Fatalf("Provision with a repository planted beside the clone: %v", err)
+			}
+			if path == "issue pod" {
+				return
+			}
+			clone := findCall(t, run.Calls(), "jj", "git", "clone")
+			read := findCall(t, run.Calls(), "git", "ls-remote", "--symref")
+			if read.Dir != clone.Argv[4] || commandEnv(read, "GIT_CEILING_DIRECTORIES") != filepath.Dir(clone.Argv[4]) {
+				t.Errorf("the format read ran in %s under GIT_CEILING_DIRECTORIES=%q, want the clone's temporary sibling %s under its parent", read.Dir, commandEnv(read, "GIT_CEILING_DIRECTORIES"), clone.Argv[4])
+			}
+			assertCredentialedEnvironmentBounded(t, read, read.Timeout)
+			if read.Timeout > time.Minute || read.Timeout < 50*time.Second {
+				t.Errorf("the format read was given %s, want its own minute of the clone's %s", read.Timeout, CloneTimeout)
 			}
 		})
 	}

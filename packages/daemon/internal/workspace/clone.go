@@ -31,6 +31,8 @@ func init() {
 	programbound.Register(&CloneBound)
 }
 
+const formatReadBound = time.Minute
+
 const provisioningTokenFileEnv = "LEGION_PROVISIONING_TOKEN_FILE"
 
 const provisioningHelper = `#!/bin/sh
@@ -307,14 +309,8 @@ func ensureRepoClone(ctx context.Context, run Runner, clock Clock, cloneDir, rem
 		if err := issuePodClone(ctx, run, steps, temporary, source); err != nil {
 			return err
 		}
-	} else {
-		listing, err := steps.listRemote(ctx, run, temporary, remote)
-		if err != nil {
-			return err
-		}
-		if err := steps.run(ctx, run, slices.Concat([]string{"jj", "git", "clone"}, listing.objectHashArgs(), []string{remote, temporary}), source.env); err != nil {
-			return err
-		}
+	} else if err := steps.clone(ctx, run, remote, temporary); err != nil {
+		return err
 	}
 	complete, err := pathExists(filepath.Join(temporary, ".jj"))
 	if err != nil {
@@ -675,6 +671,41 @@ func (s cloneSteps) output(ctx context.Context, run Runner, dir string, argv, en
 	result, err := runCommandTimeout(ctx, run, argv, env, dir, left)
 	result.Stderr = s.credential.scrub(result.Stderr)
 	return checkedResult(argv, result, err)
+}
+
+func (s cloneSteps) within(bound time.Duration) cloneSteps {
+	if deadline := s.clock.Now().Add(bound); deadline.Before(s.deadline) {
+		s.deadline, s.bound = deadline, bound
+	}
+	return s
+}
+
+func (s cloneSteps) clone(ctx context.Context, run Runner, url, temporary string) error {
+	clone := func(objectHash ...string) error {
+		return s.run(ctx, run, slices.Concat([]string{"jj", "git", "clone"}, objectHash, []string{url, temporary}), s.credential.env)
+	}
+	first := clone()
+	if first == nil || ctx.Err() != nil {
+		return first
+	}
+	if err := rolefile.RemoveTree(temporary); err != nil {
+		return errors.Join(first, fmt.Errorf("empty the temporary clone directory: %w", err))
+	}
+	if err := os.Mkdir(temporary, 0o700); err != nil {
+		return errors.Join(first, fmt.Errorf("empty the temporary clone directory: %w", err))
+	}
+	listing, err := s.within(formatReadBound).listRemote(ctx, run, temporary, url)
+	if err != nil {
+		return errors.Join(first, err)
+	}
+	objectHash := listing.objectHashArgs()
+	if len(objectHash) == 0 {
+		return first
+	}
+	if err := clone(objectHash...); err != nil {
+		return errors.Join(first, err)
+	}
+	return nil
 }
 
 func (s cloneSteps) listRemote(ctx context.Context, run Runner, empty, url string) (remoteListing, error) {

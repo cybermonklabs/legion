@@ -132,8 +132,9 @@ func TestATmuxCloneTakesItsOriginsFormat(t *testing.T) {
 
 func TestATmuxCloneReachesAnOriginThroughTheUsersGitSettings(t *testing.T) {
 	t.Parallel()
-	origin := newFormatOrigin(t, "sha1")
+	origin := newFormatOrigin(t, "sha256")
 	run := origin.runner()
+	run.tools["jj"] = sha1DefaultCloneJJ(t, run.tools["jj"], run.tools["git"])
 	run.remote = filepath.Join(t.TempDir(), "unreachable.git")
 	settings := filepath.Join(t.TempDir(), "gitconfig")
 	rewrite := "[url \"file://" + origin.remote + "\"]\n\tinsteadOf = file://" + run.remote + "\n\tinsteadOf = " + run.remote + "\n"
@@ -146,6 +147,48 @@ func TestATmuxCloneReachesAnOriginThroughTheUsersGitSettings(t *testing.T) {
 		t.Fatalf("the tmux provision from an origin that only the user's Git settings reach: %v", err)
 	}
 	origin.requireCloneOf(working.Clone)
+}
+
+func TestATmuxCloneOfASHA1OriginNeedsNoFormatRead(t *testing.T) {
+	t.Parallel()
+	origin := newFormatOrigin(t, "sha1")
+	run := origin.runner()
+	run.failLsRemote = true
+	working, err := Provision(context.Background(), run, provisionRequest(t))
+	if err != nil {
+		t.Fatalf("the tmux provision from a SHA-1 origin whose listing fails: %v", err)
+	}
+	origin.requireCloneOf(working.Clone)
+	for _, call := range run.Calls() {
+		if slices.Contains(call.Argv, "ls-remote") {
+			t.Errorf("the provision ran %q, want no listing for a SHA-1 origin", call.Argv)
+		}
+	}
+}
+
+func TestATmuxClonesSecondCloneStartsInAnEmptyDirectory(t *testing.T) {
+	t.Parallel()
+	origin := newFormatOrigin(t, "sha256")
+	run := origin.runner()
+	run.killClone = true
+	run.beforeLsRemote = func() { run.killClone = false }
+	working, err := Provision(context.Background(), run, provisionRequest(t))
+	if err != nil {
+		t.Fatalf("the tmux provision after a first clone that was killed and left a file: %v", err)
+	}
+	origin.requireCloneOf(working.Clone)
+}
+
+func TestATmuxCloneThatFailsTwiceNamesBothClones(t *testing.T) {
+	t.Parallel()
+	run := newFormatOrigin(t, "sha256").runner()
+	run.killClone = true
+	_, err := Provision(context.Background(), run, provisionRequest(t))
+	for _, clone := range []string{"jj git clone https://github.com/acme/widgets ", "jj git clone --object-hash sha256 https://github.com/acme/widgets "} {
+		if err == nil || !strings.Contains(err.Error(), clone) {
+			t.Errorf("the tmux provision whose two clones fail = %v, want an error that names %q", err, clone)
+		}
+	}
 }
 
 func TestTheCacheTakesItsOriginsFormat(t *testing.T) {
