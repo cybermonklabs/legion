@@ -111,6 +111,7 @@ type connectOpts struct {
 	reconnectWait               time.Duration
 	requestWait                 time.Duration
 	connectedVersion            func(context.Context, *nats.Conn) (string, error)
+	unreadable                  unreadableSeries
 }
 
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
@@ -465,6 +466,7 @@ type Client struct {
 	dialClock               clock.Clock
 	requestWait             time.Duration
 	connectedVersion        func(context.Context, *nats.Conn) (string, error)
+	unreadable              unreadableSeries
 	finishedTakeovers       finishedTakeovers
 	acknowledgedSends       atomic.Pointer[func(time.Duration)]
 	batchVersionMu          sync.Mutex
@@ -655,6 +657,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		dialClock:                   opts.dialClock,
 		requestWait:                 opts.requestWait,
 		connectedVersion:            opts.connectedVersion,
+		unreadable:                  opts.unreadable,
 		requestExpiry:               opts.requestExpiry,
 		closedHook:                  opts.closedHook,
 		closeSettleBound:            opts.closeSettleBound,
