@@ -6,7 +6,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testrollback"
 )
 
@@ -37,8 +39,25 @@ func stopMarkClaim(issue, token, role, state string, lastStart, stoppedStart int
 }
 
 func stopMarkStart(id int, issue, payload string) string {
+	return stopMarkOutbox(id, "supervise", issue, payload)
+}
+
+func stopMarkOutbox(id int, kind, issue, payload string) string {
 	return fmt.Sprintf(`insert into outbox (id, kind, issue, payload, attempts, next_at, last_error, lease_token)
-		values (%d, 'supervise', '%s', '%s', 0, now(), '', '')`, id, issue, payload)
+		values (%d, '%s', '%s', '%s', 0, now(), '', '')`, id, kind, issue, payload)
+}
+
+// stopMarkHandover encodes the person's handover through record, so the row carries the field name
+// the gate writes for a stopped root's approval and the guard reads.
+func stopMarkHandover(t *testing.T, approvalSeq int64) string {
+	t.Helper()
+	write := record.PersonHandoverStatusWrite("todo", "backlog")
+	write.ApprovalSeq = approvalSeq
+	row, err := record.NewOutboxRow("LEGION-1", write, time.Now())
+	if err != nil {
+		t.Fatalf("encode the person's handover: %v", err)
+	}
+	return string(row.Payload)
 }
 
 // stopMarkSnapshot reads what the stop marks' way back and the ways back before it change, the
@@ -90,6 +109,8 @@ func TestTheStopMarksWayBackRefusesWhileAStopIsHeld(t *testing.T) {
 		{name: "another claim that took over the stopped claim's work", refused: "a stop released " + stoppedChecker + " of LEGION-3,",
 			seed: []string{stopMarkIssue("LEGION-3", "in_progress", "in_progress", ""), stopMarkClaim("LEGION-3", stoppedChecker, "tester", "queued", 39, 40),
 				stopMarkClaim("LEGION-3", lookWorker, "tester", "queued", 41, 0)}},
+		{name: "a person's handover queued while its root was stopped, the root's own todo since", refused: "the outbox holds row 50 of LEGION-1,",
+			seed: []string{stopMarkIssue("LEGION-1", "todo", "todo", ""), stopMarkOutbox(50, "dispatch_status", "LEGION-1", stopMarkHandover(t, 7))}},
 		{name: "a newer authorized start, the older work gone",
 			seed: []string{stopMarkIssue("LEGION-3", "in_progress", "in_progress", ""), stopMarkStart(41, "LEGION-3", stopMarkStartPayload),
 				stopMarkClaim("LEGION-3", stoppedClaim, "implementer", "queued", 41, 40)}},
@@ -98,6 +119,12 @@ func TestTheStopMarksWayBackRefusesWhileAStopIsHeld(t *testing.T) {
 		{name: "another claim that took over the stopped claim's work, its issue closed since",
 			seed: []string{stopMarkIssue("LEGION-3", "done", "done", ""), stopMarkClaim("LEGION-3", stoppedChecker, "tester", "queued", 39, 40),
 				stopMarkClaim("LEGION-3", lookWorker, "tester", "queued", 41, 0)}},
+		{name: "that person's handover once the outbox has sent it",
+			seed: []string{stopMarkIssue("LEGION-1", "todo", "todo", ""), stopMarkOutbox(50, "dispatch_status", "LEGION-1", stopMarkHandover(t, 7)),
+				`update outbox set lease_token = 'run-1', lease_until = now() + interval '1 minute' where id = 50`,
+				`delete from outbox where id = 50 and lease_token = 'run-1'`}},
+		{name: "a person's handover queued while no stop held its root, which carries no approvalSeq",
+			seed: []string{stopMarkIssue("LEGION-1", "todo", "todo", ""), stopMarkOutbox(50, "dispatch_status", "LEGION-1", stopMarkHandover(t, 0))}},
 	} {
 		for _, at := range []string{ownVersion, grouped, separately} {
 			if at == separately && tc.refused == "" {
@@ -131,12 +158,12 @@ func TestTheStopMarksWayBackRefusesWhileAStopIsHeld(t *testing.T) {
 					where table_schema = current_schema() and column_name in ('stopped_by', 'stopped_start_row') order by 1`)
 				if tc.refused == "" {
 					if err != nil || len(columns) != 0 {
-						t.Fatalf("the way back with no stop held = %v, leaving %v; want it run and both columns gone", err, columns)
+						t.Fatalf("the way back = %v, leaving %v; want it run and both columns gone", err, columns)
 					}
 					return
 				}
 				if err == nil || !strings.Contains(err.Error(), tc.refused) {
-					t.Fatalf("the way back while a stop is held = %v, want a refusal naming %q", err, tc.refused)
+					t.Fatalf("the way back = %v, want a refusal naming %q", err, tc.refused)
 				}
 				if want := []string{"claims.stopped_start_row", "issues.stopped_by"}; !reflect.DeepEqual(columns, want) {
 					t.Fatalf("the columns after the refusal = %q, want %q", columns, want)
