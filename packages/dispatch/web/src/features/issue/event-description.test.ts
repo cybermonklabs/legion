@@ -3,6 +3,7 @@ import {
   CHECK_CI_CASES_ENDED,
   CHECK_CI_CASES_NOT_ENDED,
   DELETED_POST_DELIVERY_ERROR,
+  type RoleUndeliveredEventPayload,
 } from "@legion/contracts";
 import { issue } from "../../__tests__/issue-picks";
 import type { DispatchEvent } from "../../api/types";
@@ -865,6 +866,105 @@ test("the issue log reads a receipt the post's delete appended as the delete end
   expect(
     eventDescription(receipt("message.delivery", "failed", false, "no live session planner"))
   ).toEqual(["Message failed: Aside"]);
+});
+
+const keptUndelivered = {
+  dropped_at: "2026-12-26T13:00:00Z",
+  event_id: 41,
+  event_type: "comment.created",
+  keeps: 3,
+  kept_at: "2026-12-26T12:00:00Z",
+  role: "reviewer",
+};
+
+const sendUndelivered = {
+  event_id: 42,
+  event_type: "comment.created",
+  first_attempt_at: "2026-12-26T12:00:00.5+02:00",
+  post: { attempt: 1, id: "comment-1", kind: "comment" as const },
+  publication_id: "publication-42",
+  role: "reviewer",
+  stopped_at: "2026-12-29T12:01:59.9+02:00",
+};
+
+const triedAndStopped =
+  "Dispatch first tried at 2026-12-26 10:00 UTC and stopped at 2026-12-29 10:01 UTC";
+
+test.each<{
+  readonly name: string;
+  readonly payload: RoleUndeliveredEventPayload;
+  readonly history: string;
+  readonly activity: string;
+}>([
+  {
+    name: "a kept copy that no session took",
+    payload: { ...keptUndelivered, reason: "expired" },
+    history:
+      "Not delivered to role reviewer: event 41 (comment.created) was kept 3 times for an hour and no session took it",
+    activity:
+      "did not deliver event 41 (comment.created) to role reviewer: it was kept 3 times for an hour and no session took it",
+  },
+  {
+    name: "a kept copy that was gone",
+    payload: { ...keptUndelivered, keeps: 1, reason: "copy_gone" },
+    history:
+      "Not delivered to role reviewer: event 41 (comment.created) was kept 1 time and Envoy no longer held it to keep again",
+    activity:
+      "did not deliver event 41 (comment.created) to role reviewer: Envoy no longer held it after 1 keep",
+  },
+  {
+    name: "a send with a known reason",
+    payload: { ...sendUndelivered, reason: "hold_expired" },
+    history: `Not delivered to role reviewer: event 42 (comment.created); ${triedAndStopped}, because no outcome came within 72 hours (hold_expired)`,
+    activity: `did not deliver event 42 (comment.created) to role reviewer: ${triedAndStopped}, because no outcome came within 72 hours (hold_expired)`,
+  },
+  {
+    name: "a send with a reason this build does not know",
+    payload: { ...sendUndelivered, reason: "recipient_refused" },
+    history: `Not delivered to role reviewer: event 42 (comment.created); ${triedAndStopped}, because the role service gave this reason (recipient_refused)`,
+    activity: `did not deliver event 42 (comment.created) to role reviewer: ${triedAndStopped}, because the role service gave this reason (recipient_refused)`,
+  },
+  {
+    name: "a send with no recorded first attempt",
+    payload: { ...sendUndelivered, first_attempt_at: null, reason: "expired" },
+    history:
+      "Not delivered to role reviewer: event 42 (comment.created); no first attempt is on record, and Dispatch stopped at 2026-12-29 10:01 UTC, because no session took it in time (expired)",
+    activity:
+      "did not deliver event 42 (comment.created) to role reviewer: no first attempt is on record, and Dispatch stopped at 2026-12-29 10:01 UTC, because no session took it in time (expired)",
+  },
+  {
+    name: "an expired send that a session may have read",
+    payload: { ...sendUndelivered, read_state: "unknown", reason: "expired" },
+    history: `Not delivered to role reviewer: event 42 (comment.created); ${triedAndStopped}, because its 72 hours ended, and it is not confirmed whether a session had read it (expired)`,
+    activity: `did not deliver event 42 (comment.created) to role reviewer: ${triedAndStopped}, because its 72 hours ended, and it is not confirmed whether a session had read it (expired)`,
+  },
+  {
+    name: "a lost send that a session may have read",
+    payload: { ...sendUndelivered, read_state: "unknown", reason: "lost" },
+    history: `Not delivered to role reviewer: event 42 (comment.created); ${triedAndStopped}, because its copy was lost, and nobody can say whether it was read (lost)`,
+    activity: `did not deliver event 42 (comment.created) to role reviewer: ${triedAndStopped}, because its copy was lost, and nobody can say whether it was read (lost)`,
+  },
+  {
+    name: "a send with a time that is no time",
+    payload: { ...sendUndelivered, reason: "too_large", stopped_at: "soon" },
+    history:
+      "Not delivered to role reviewer: event 42 (comment.created); Dispatch first tried at 2026-12-26 10:00 UTC and stopped at soon, because it was too large, also without its content (too_large)",
+    activity:
+      "did not deliver event 42 (comment.created) to role reviewer: Dispatch first tried at 2026-12-26 10:00 UTC and stopped at soon, because it was too large, also without its content (too_large)",
+  },
+])("both event views say why a role missed an event: $name", ({ payload, history, activity }) => {
+  const event: DispatchEvent = {
+    actor: { id: "dispatch-outbox", kind: "system" },
+    created_at: "2026-12-29T10:01:00Z",
+    id: 50,
+    issue_key: "CORE-1",
+    notify: false,
+    payload,
+    seq: 50,
+    type: "role.undelivered",
+  };
+  expect(eventDescription(event)).toEqual([history]);
+  expect(activityDescription(event)).toEqual([activity]);
 });
 
 test.each([

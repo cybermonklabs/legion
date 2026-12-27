@@ -5,6 +5,7 @@ import type {
   IssueEventPayload,
   IssuePullRequestClosedEventPayload,
   MessageDeliveryEventPayload,
+  RoleUndeliveredEventPayload,
 } from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
 import type { DispatchEvent } from "../../api/types";
@@ -128,6 +129,46 @@ export function pullRequestCloseLine(
 export function noRoleRecorder(actorKind: string, issue: string | undefined): string {
   const recorder = actorKind === "user" ? "a person" : "a session";
   return `${recorder} with no role${issue ? ` of ${issue}` : ""}`;
+}
+
+type UndeliveredSend = Extract<RoleUndeliveredEventPayload, { readonly publication_id: string }>;
+
+function undeliveredSendReason({ reason, read_state }: UndeliveredSend): string {
+  switch (reason) {
+    case "hold_expired":
+      return "no outcome came within 72 hours";
+    case "expired":
+      return read_state === undefined
+        ? "no session took it in time"
+        : "its 72 hours ended, and it is not confirmed whether a session had read it";
+    case "lost":
+      return "its copy was lost, and nobody can say whether it was read";
+    case "copy_gone":
+      return "Envoy no longer held its copy to keep it again";
+    case "too_large":
+      return "it was too large, also without its content";
+    case "mailbox_full":
+    case "lease_store_full":
+    case "role_move_failed":
+    case "sender_rate_limited":
+      return "no outcome came within 72 hours, and this was the service's last reason";
+    default:
+      return "the role service gave this reason";
+  }
+}
+
+function utcMinute(at: string): string {
+  const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return at;
+  return `${date.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
+export function undeliveredSendSentence(send: UndeliveredSend): string {
+  const tried =
+    send.first_attempt_at === null
+      ? "no first attempt is on record, and Dispatch"
+      : `Dispatch first tried at ${utcMinute(send.first_attempt_at)} and`;
+  return `${tried} stopped at ${utcMinute(send.stopped_at)}, because ${undeliveredSendReason(send)} (${send.reason})`;
 }
 
 function deliveryReceipt(
@@ -376,6 +417,9 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "issue.pull_request_closed":
       return pullRequestCloseLine(event.payload, "Closed");
     case "role.undelivered": {
+      if ("publication_id" in event.payload) {
+        return `Not delivered to role ${event.payload.role}: event ${event.payload.event_id} (${event.payload.event_type}); ${undeliveredSendSentence(event.payload)}`;
+      }
       const kept = `Not delivered to role ${event.payload.role}: event ${event.payload.event_id} (${event.payload.event_type}) was kept ${event.payload.keeps} time${event.payload.keeps === 1 ? "" : "s"}`;
       return event.payload.reason === "expired"
         ? `${kept} for an hour and no session took it`

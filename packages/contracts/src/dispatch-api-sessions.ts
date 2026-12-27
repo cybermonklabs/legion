@@ -38,17 +38,38 @@ export const SubscriptionRemovedEventPayloadSchema = /* @__PURE__ */ lazySchema(
 export const RoleUndeliveredEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "RoleUndeliveredEventPayloadSchema",
   () =>
-    z
-      .strictObject({
-        event_id: z.number().int().positive(),
-        event_type: z.string(),
-        role: z.string(),
-        keeps: z.number().int().positive(),
-        kept_at: z.string(),
-        dropped_at: z.string(),
-        reason: z.enum(["expired", "copy_gone"]),
-      })
-      .readonly()
+    z.union([
+      z
+        .strictObject({
+          event_id: z.number().int().positive(),
+          event_type: z.string(),
+          role: z.string(),
+          keeps: z.number().int().positive(),
+          kept_at: z.string(),
+          dropped_at: z.string(),
+          reason: z.enum(["expired", "copy_gone"]),
+        })
+        .readonly(),
+      z
+        .strictObject({
+          event_id: z.number().int().positive(),
+          event_type: z.string(),
+          post: z
+            .strictObject({
+              kind: z.enum(["comment", "message"]),
+              id: z.string(),
+              attempt: z.number().int().positive(),
+            })
+            .optional(),
+          publication_id: z.string(),
+          role: z.string(),
+          first_attempt_at: z.string().nullable(),
+          stopped_at: z.string(),
+          reason: z.string(),
+          read_state: z.string().optional(),
+        })
+        .readonly(),
+    ])
 );
 
 export type RoleUndeliveredEventPayload = z.output<typeof RoleUndeliveredEventPayloadSchema>;

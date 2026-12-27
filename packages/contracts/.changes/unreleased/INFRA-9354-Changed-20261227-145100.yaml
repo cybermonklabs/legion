@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `RoleUndeliveredEventPayload` also has the form of a send that ended undelivered, which alone has a
+  `publication_id`; nothing writes it yet.
+time: 2026-12-27T14:51:00Z
+custom:
+    Issue: INFRA-9354

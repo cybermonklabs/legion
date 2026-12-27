@@ -40,6 +40,7 @@ go_test(
         "event_body_test.go",
         "issue_relations_test.go",
         "reference_changes_test.go",
+        "role_undelivered_payload_test.go",
         "units16_cases_test.go",
     ],
     # It skips model_check_states_test's tests, which that target runs, so a run of the package
@@ -53,6 +54,7 @@ go_test(
         "testdata/cases/ask-answer-lines.json",
         "//packages/contracts:fixtures/dispatch-event-body.json",  # keep
         "//packages/contracts:fixtures/dispatch-events/check-state-changed.json",  # keep
+        "//packages/contracts:fixtures/dispatch-events/role-undelivered.json",  # keep
         "//packages/contracts:src/dispatch-api-issues.ts",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
     ],

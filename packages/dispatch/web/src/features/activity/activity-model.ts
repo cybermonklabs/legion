@@ -7,6 +7,7 @@ import {
   checkStateSentence,
   noRoleRecorder,
   pullRequestCloseLine,
+  undeliveredSendSentence,
 } from "../issue/event-description";
 import { textSourceOf } from "../refs/text-references";
 import { askQuestionProse, askResolvedParts, eventProse, type SentencePart } from "./SentenceParts";
@@ -352,6 +353,9 @@ function describe(
       return pullRequestCloseLine(event.payload, "closed");
     case "role.undelivered": {
       const head = `did not deliver event ${event.payload.event_id} (${event.payload.event_type}) to role ${event.payload.role}`;
+      if ("publication_id" in event.payload) {
+        return `${head}: ${undeliveredSendSentence(event.payload)}`;
+      }
       const keeps = event.payload.keeps;
       return event.payload.reason === "expired"
         ? `${head}: it was kept ${keeps} time${keeps === 1 ? "" : "s"} for an hour and no session took it`

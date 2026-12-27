@@ -13,6 +13,7 @@ import {
   DocumentRetiredEventPayloadSchema,
   MessageDeliverySchema,
   MessageWithdrawnEventPayloadSchema,
+  RoleUndeliveredEventPayloadSchema,
   WrittenAskEditEventPayloadSchema,
   WrittenAskEventPayloadSchema,
   WrittenAskFollowerEventPayloadSchema,
@@ -71,6 +72,37 @@ describe("check.state_changed as Go writes it", () => {
         false
       );
     }
+  });
+});
+
+describe("role.undelivered in its two forms", () => {
+  const fixture = JSON.parse(
+    readFileSync(
+      path.join(SOURCE, "..", "fixtures", "dispatch-events", "role-undelivered.json"),
+      "utf8"
+    )
+  ) as Record<"kept_form" | "send_form" | "notice_form", Record<string, unknown>>;
+  const reads = (payload: unknown) => RoleUndeliveredEventPayloadSchema.safeParse(payload).success;
+
+  for (const form of ["kept_form", "send_form", "notice_form"] as const) {
+    test(`the schema reads the ${form} whole`, () => {
+      const parsed: unknown = RoleUndeliveredEventPayloadSchema.parse(fixture[form]);
+      expect(parsed).toEqual(fixture[form]);
+    });
+  }
+
+  test("only the form with a publication id reads a reason it does not know", () => {
+    expect(reads({ ...fixture.send_form, reason: "recipient_refused" })).toBe(true);
+    expect(reads({ ...fixture.kept_form, reason: "recipient_refused" })).toBe(false);
+  });
+
+  test("a payload that mixes the forms, or leaves out the first attempt, is refused", () => {
+    const { publication_id: _id, ...unnamed } = fixture.send_form;
+    const { first_attempt_at: _first, ...undated } = fixture.send_form;
+    expect(reads(unnamed)).toBe(false);
+    expect(reads(undated)).toBe(false);
+    expect(reads({ ...fixture.send_form, keeps: 3 })).toBe(false);
+    expect(reads({ ...fixture.kept_form, publication_id: "publication-41" })).toBe(false);
   });
 });
 

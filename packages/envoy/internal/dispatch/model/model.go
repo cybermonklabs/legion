@@ -2049,18 +2049,41 @@ const (
 // RoleUndeliveredReasons are the reasons an undelivered role copy may be recorded.
 var RoleUndeliveredReasons = []string{RoleUndeliveredExpired, RoleUndeliveredCopyGone}
 
-// RoleUndeliveredEventPayload is the payload of role.undelivered (RoleUndeliveredEventType): the
-// event whose copy reached no session (EventID, EventType), the role it was routed to, how many
-// times its copy was kept on the role's kept lane, when the last copy was kept and when Envoy
-// dropped it, and why the outbox stopped.
+// RoleUndeliveredEventPayload is the payload of role.undelivered (RoleUndeliveredEventType), in
+// either of its two forms: the event that reached no session (EventID, EventType), the role it was
+// routed to and why Dispatch stopped. The form of a kept copy adds how many times the copy was kept
+// on the role's kept lane, when the last copy was kept and when Envoy dropped it, and its
+// UndeliveredSend is nil. The form of a send adds UndeliveredSend, and Keeps, KeptAt and DroppedAt
+// are zero. JSON leaves out the fields of the other form.
 type RoleUndeliveredEventPayload struct {
 	EventID   int64     `json:"event_id"`
 	EventType string    `json:"event_type"`
 	Role      string    `json:"role"`
-	Keeps     int       `json:"keeps"`
-	KeptAt    time.Time `json:"kept_at"`
-	DroppedAt time.Time `json:"dropped_at"`
+	Keeps     int       `json:"keeps,omitzero"`
+	KeptAt    time.Time `json:"kept_at,omitzero"`
+	DroppedAt time.Time `json:"dropped_at,omitzero"`
 	Reason    string    `json:"reason"`
+	*UndeliveredSend
+}
+
+// UndeliveredSend is what a role.undelivered payload holds of a send that ended undelivered: the
+// post the event is about, for a mention or a message, the delivery's first publication id, when
+// Dispatch first tried (nil, written as null, where that is not recorded), when it stopped, and a
+// final notice's read state.
+type UndeliveredSend struct {
+	Post           *UndeliveredPost `json:"post,omitempty"`
+	PublicationID  string           `json:"publication_id"`
+	FirstAttemptAt *time.Time       `json:"first_attempt_at"`
+	StoppedAt      time.Time        `json:"stopped_at"`
+	ReadState      string           `json:"read_state,omitempty"`
+}
+
+// UndeliveredPost names the post of an UndeliveredSend, a comment or a message (Kind), and which
+// attempt to deliver it this was.
+type UndeliveredPost struct {
+	Kind    string `json:"kind"`
+	ID      string `json:"id"`
+	Attempt int    `json:"attempt"`
 }
 
 // ArtifactHumanEditedEventPayload is the payload of artifact.human_edited, which Dispatch appends

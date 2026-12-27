@@ -52,6 +52,7 @@ bun_test(
         "testdata/entry-fixture-examples/**",
     ]) + [
         "fixtures/dispatch-events/check-state-changed.json",
+        "fixtures/dispatch-events/role-undelivered.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/subject-project.json",
         "scripts/openapi-files.ts",
@@ -423,6 +424,12 @@ exports_files(
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/envoy/internal/dispatch/model:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["fixtures/dispatch-events/role-undelivered.json"],
+    visibility = ["//packages/envoy/internal/dispatch/model:__pkg__"],
 )
 
 # keep

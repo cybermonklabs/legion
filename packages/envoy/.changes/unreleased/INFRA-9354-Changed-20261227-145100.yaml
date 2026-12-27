@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Dispatch: an issue's history can say when Dispatch first tried to send an event to a role, when it
+  stopped and why, once a later release records them.
+time: 2026-12-27T14:51:00Z
+custom:
+    Issue: INFRA-9354
