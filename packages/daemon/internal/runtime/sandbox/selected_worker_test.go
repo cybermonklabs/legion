@@ -108,10 +108,11 @@ func TestARestartedRuntimeStillSelectsTheWarmPodItAdopted(t *testing.T) {
 	if adoptions != 0 {
 		t.Fatalf("the restarted runtime holds %d adoptions in memory, want none: this case proves nothing otherwise", adoptions)
 	}
-	g.eventually("the restarted runtime's store to hold both warm pods", func() bool {
-		s, err := r2.storedSandbox(other.Name)
-		held, _ := r2.storedSandbox(adopted)
-		return err == nil && s != nil && held != nil
+	// The store's first list holds both warm pods before start returns; this waits on the adopted one
+	// alone, so a restarted runtime that deletes the other fails at the check below, not here.
+	g.eventually("the restarted runtime's store to hold the warm pod it adopted", func() bool {
+		held, err := r2.storedSandbox(adopted)
+		return err == nil && held != nil
 	})
 	r2.keepWarmPool(g.ctx)
 	if s := g.sandbox(other.Name); s == nil || s.DeletionTimestamp != nil {
