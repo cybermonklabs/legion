@@ -842,7 +842,10 @@ func (st *stepping) mergeAttested(ti int) bool {
 		}
 	}
 	if onMain(t) {
-		return true
+		// The work is delivered, and nothing here undoes that: the pull stands merged and its
+		// delivery is recorded elsewhere. What a real merge does not do is answer R24, so the
+		// independent pass stays owed and visible until it arrives.
+		return independentlyAttested(st.s, t)
 	}
 	return passedHeadCurrent(st.s, t) && inputsDone(st.s.Tasks, t) && joinedCurrent(st.s.Tasks, t) &&
 		taskAttested(st.s, t.ID) && attesterCovered(st.s, t, t.ID) && containsAttestationHeads(st.s, t) &&
