@@ -2,8 +2,10 @@ package bus_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -132,5 +134,126 @@ func TestSessionAccessReportsAndItemsHaveIndependentBoundedPools(t *testing.T) {
 			}
 			t.Logf("held allowed=%d busy=%d independent allowed=1", allowed, busy)
 		})
+	}
+}
+
+func TestSessionAccessEdgeAnswersContainOnlyAVerdict(t *testing.T) {
+	t.Parallel()
+	client := keptClient(t)
+	want := bus.DispatchSessionAccessAnswer{
+		Allowed: true, Payload: `{"title":"private session title","ask_sessions":["private-follower"]}`,
+		PayloadSummary: "private summary", OmitInReplyTo: true,
+	}
+	stop, err := bus.ServeDispatchSessionAccess(t.Context(), client, func(context.Context, bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		return want, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+	conn := client.Connection()
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name, reply string
+		edge        bool
+	}{
+		{"cluster", "_INBOX_envoy._session_access.answer", false},
+		{"edge", "_INBOX_envoy._session_access_edge.edge-a.answer", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			sub, err := conn.SubscribeSync(row.reply)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = sub.Unsubscribe() }()
+			if err := conn.PublishRequest(bus.DispatchSessionAccessSubject, row.reply, []byte(`{"session":"another-persons-session","item":{"source":"dispatch"}}`)); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			message, err := sub.NextMsgWithContext(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !row.edge {
+				var answer bus.DispatchSessionAccessAnswer
+				if err := json.Unmarshal(message.Data, &answer); err != nil || answer != want {
+					t.Fatalf("cluster answer = %s, %v; want %+v", message.Data, err, want)
+				}
+				return
+			}
+			var answer map[string]any
+			if err := json.Unmarshal(message.Data, &answer); err != nil {
+				t.Fatal(err)
+			}
+			if len(answer) != 3 || answer["allowed"] != false || answer["settled"] != false || answer["part_hidden"] != true {
+				t.Fatalf("edge answer = %s; want only a refusal with part_hidden", message.Data)
+			}
+		})
+	}
+}
+
+func TestSessionAccessAnswersNoReplyAddressOutsideItsTwoForms(t *testing.T) {
+	t.Parallel()
+	client := keptClient(t)
+	conn := client.Connection()
+	handled := make(chan string, 16)
+	stop, err := bus.ServeDispatchSessionAccess(t.Context(), client, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		handled <- request.Session
+		return bus.DispatchSessionAccessAnswer{Allowed: true}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	replies, err := conn.SubscribeSync(">")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asked []string
+	ask := func(session, reply string) {
+		t.Helper()
+		asked = append(asked, reply)
+		if err := conn.PublishRequest(bus.DispatchSessionAccessSubject, reply, []byte(`{"session":"`+session+`"}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, reply := range []string{
+		"_INBOX.answer", "elsewhere.answer", "_INBOX_envoy_edge_edge-a._session_access.answer",
+		"_INBOX_envoy._session_access", "_INBOX_envoy._session_access_edge.answer", "_INBOX_envoy._session_access_edge.edge-a",
+		"_INBOX_envoy._session_access_other.edge-a.answer",
+	} {
+		ask("refused at "+reply, reply)
+	}
+	ask("cluster", "_INBOX_envoy._session_access.answer")
+	ask("edge", "_INBOX_envoy._session_access_edge.edge-a.answer")
+	served := []string{testwait.Receive(t, "the first served request", handled), testwait.Receive(t, "the second served request", handled)}
+	slices.Sort(served)
+	stop()
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	close(handled)
+	for session := range handled {
+		t.Errorf("Dispatch judged a request that came with no answerable address: %s", session)
+	}
+	if want := []string{"cluster", "edge"}; !slices.Equal(served, want) {
+		t.Errorf("Dispatch served %q, want %q", served, want)
+	}
+	var answered []string
+	for {
+		message, err := replies.NextMsg(time.Millisecond)
+		if err != nil {
+			break
+		}
+		if slices.Contains(asked, message.Subject) {
+			answered = append(answered, message.Subject)
+		}
+	}
+	slices.Sort(answered)
+	if want := []string{"_INBOX_envoy._session_access.answer", "_INBOX_envoy._session_access_edge.edge-a.answer"}; !slices.Equal(answered, want) {
+		t.Errorf("answers went to %q, want %q", answered, want)
 	}
 }

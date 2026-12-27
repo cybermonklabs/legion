@@ -1402,11 +1402,14 @@ func main() {
 		wakes = newWakeReporter(wakesCtx, client)
 	}
 
-	sessionAccess := bus.NewDispatchSessionAccess(client)
+	var sessionAccess *bus.DispatchSessionAccess
 	var handoff *legionHandoff
 	if edge == nil {
+		sessionAccess = bus.NewDispatchSessionAccess(client)
 		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents,
 			sessionAccess: sessionAccess, privacy: privacy, logger: logger}
+	} else {
+		sessionAccess = bus.NewEdgeDispatchSessionAccess(client, cfg.MachineID)
 	}
 	var private *privateProjects
 	var stopPrivate func()

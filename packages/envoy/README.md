@@ -477,6 +477,7 @@ A token sees no private project unless it names it, whatever its project scope.
   A refused item on the session's own agent subject, and any item whose verdict is unread, is given back to the consumer unacknowledged and uncounted.
   Where Dispatch's answer carries the event as the session may read it, the relay writes that payload and summary into the session's frame, and leaves the stored event alone.
   It takes `in_reply_to` out of the envelope where the answer says that the session may not read the item it names, and leaves the rest of the envelope alone.
+  Dispatch answers an edge listener with the verdict alone: an event that still names something the session may not read, once the edge has taken away hidden followers, writers and references, is acknowledged undelivered on every subject under `reason="recipient_part_hidden"`, and the log names its id and type.
 
 - **Unknown scope**: a session entry an earlier build wrote naming no project carries no record of its credential, so it may be a broker token's of no project or a service's, and a known-session record an earlier build wrote names no scope at all.
   The rule holds such a session as one of a private project the token does not name while any such project exists: it is hidden from reads, sends to it are answered `404`, and a frame of a private project, or one the readers cannot place, is given back to its consumer until its next registration rewrites the entry; with no such project it is served as every session was before the rule.

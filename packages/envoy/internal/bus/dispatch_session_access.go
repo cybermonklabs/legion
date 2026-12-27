@@ -22,8 +22,19 @@ const DispatchSessionAccessSubject = "dispatch.session-access.v1"
 // DispatchSessionAccessQueue shares the requests among Dispatch processes.
 const DispatchSessionAccessQueue = "dispatch-session-access"
 
-// DispatchSessionAccessReplyPrefix starts each reply subject. No session's grant reaches it.
+// DispatchSessionAccessReplyPrefix starts each reply subject of a listener in the cluster. No session's grant and no
+// edge listener's reaches it.
 const DispatchSessionAccessReplyPrefix = "_INBOX_envoy._session_access."
+
+// DispatchSessionAccessEdgeReplyPrefix starts each reply subject of an edge listener, whose machine's token follows
+// (EdgeSessionAccessReplyPrefix). An answer there holds no content of an item.
+const DispatchSessionAccessEdgeReplyPrefix = "_INBOX_envoy._session_access_edge."
+
+// EdgeSessionAccessReplyPrefix starts the reply subjects of the edge listener of machineID, which its grant alone
+// subscribes. ListenerSpelling makes the id one token, so no id reaches another machine's answers.
+func EdgeSessionAccessReplyPrefix(machineID string) string {
+	return DispatchSessionAccessEdgeReplyPrefix + ListenerSpelling(machineID) + "."
+}
 
 const dispatchSessionAccessTimeout = 5 * time.Second
 
@@ -40,24 +51,41 @@ type DispatchSessionAccessRequest struct {
 // DispatchSessionAccessAnswer is Dispatch's answer. Settled is false while a later identical use
 // can still place the session. Payload and PayloadSummary replace those of an allowed item for its
 // receiver, and each is empty where the item keeps its own. OmitInReplyTo is true where the item's
-// InReplyTo names what its receiver may not read.
+// InReplyTo names what its receiver may not read. An edge listener gets none of the three: PartHidden
+// is true where its item is refused because one of them would have changed it.
 type DispatchSessionAccessAnswer struct {
 	Allowed        bool   `json:"allowed"`
 	Settled        bool   `json:"settled"`
 	Payload        string `json:"payload,omitempty"`
 	PayloadSummary string `json:"payload_summary,omitempty"`
 	OmitInReplyTo  bool   `json:"omit_in_reply_to,omitempty"`
+	PartHidden     bool   `json:"part_hidden,omitempty"`
 	Error          string `json:"error,omitempty"`
+}
+
+// verdict is what the answer tells an edge listener. It names each field that it keeps, so a new one that holds
+// content stays in the cluster until someone adds it here.
+func (answer DispatchSessionAccessAnswer) verdict() DispatchSessionAccessAnswer {
+	changes := answer.Payload != "" || answer.PayloadSummary != "" || answer.OmitInReplyTo
+	return DispatchSessionAccessAnswer{
+		Allowed: answer.Allowed && !changes, Settled: answer.Settled, PartHidden: answer.Allowed && changes, Error: answer.Error,
+	}
 }
 
 // DispatchSessionAccess asks Dispatch over one client's connection.
 type DispatchSessionAccess struct {
-	client *Client
+	client  *Client
+	replies string
 }
 
-// NewDispatchSessionAccess asks over client.
+// NewDispatchSessionAccess asks over client as a listener in the cluster.
 func NewDispatchSessionAccess(client *Client) *DispatchSessionAccess {
-	return &DispatchSessionAccess{client: client}
+	return &DispatchSessionAccess{client: client, replies: DispatchSessionAccessReplyPrefix}
+}
+
+// NewEdgeDispatchSessionAccess asks over client as the edge listener of machineID.
+func NewEdgeDispatchSessionAccess(client *Client, machineID string) *DispatchSessionAccess {
+	return &DispatchSessionAccess{client: client, replies: EdgeSessionAccessReplyPrefix(machineID)}
 }
 
 // Request answers once Dispatch does. An error authorizes nothing.
@@ -73,7 +101,7 @@ func (s *DispatchSessionAccess) Request(ctx context.Context, request DispatchSes
 	if conn == nil {
 		return answer, errors.New("session access: no NATS connection")
 	}
-	reply := DispatchSessionAccessReplyPrefix + strings.TrimPrefix(nats.NewInbox(), nats.InboxPrefix)
+	reply := s.replies + strings.TrimPrefix(nats.NewInbox(), nats.InboxPrefix)
 	sub, err := conn.SubscribeSync(reply)
 	if err != nil {
 		return answer, Reconnecting(err)
@@ -104,7 +132,11 @@ func ServeDispatchSessionAccess(ctx context.Context, client *Client, handle func
 	var running sync.WaitGroup
 	var mu sync.Mutex
 	stopped := false
+	atAnEdge := func(reply string) bool { return SubjectContains(DispatchSessionAccessEdgeReplyPrefix+"*.*", reply) }
 	respond := func(msg *nats.Msg, answer DispatchSessionAccessAnswer) {
+		if atAnEdge(msg.Reply) {
+			answer = answer.verdict()
+		}
 		if data, err := json.Marshal(answer); err == nil {
 			_ = msg.Respond(data)
 		}
@@ -125,7 +157,7 @@ func ServeDispatchSessionAccess(ctx context.Context, client *Client, handle func
 		respond(msg, answer)
 	}
 	sub, err := client.SubscribeCore(DispatchSessionAccessSubject, func(msg *nats.Msg) {
-		if !strings.HasPrefix(msg.Reply, DispatchSessionAccessReplyPrefix) {
+		if !atAnEdge(msg.Reply) && !SubjectContains(DispatchSessionAccessReplyPrefix+"*", msg.Reply) {
 			return
 		}
 		mu.Lock()

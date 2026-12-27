@@ -325,7 +325,11 @@ func TestRenderedSessionAccessPermissionsKeepRequestsAndRepliesOnServiceAccounts
 				{"publish requests", publish, "dispatch.session-access.v1", requesters[name]},
 				{"publish replies", publish, "_INBOX_envoy._session_access.test", name == "dispatch"},
 				{"subscribe requests", subscribe, "dispatch.session-access.v1", name == "dispatch"},
-				{"subscribe replies", subscribe, "_INBOX_envoy._session_access.test", requesters[name]},
+				{"subscribe replies", subscribe, "_INBOX_envoy._session_access.test", requesters[name] && name != "edge"},
+				{"publish edge replies", publish, "_INBOX_envoy._session_access_edge.example-host-a.test", name == "dispatch"},
+				{"subscribe own edge replies", subscribe, "_INBOX_envoy._session_access_edge.example-host-a.test", name == "edge"},
+				{"subscribe another edge's replies", subscribe, "_INBOX_envoy._session_access_edge.example-host-b.test", false},
+				{"subscribe the whole reply root", subscribe, "_INBOX_envoy.another_service.test", false},
 			} {
 				require.Equal(t, row.want, slices.ContainsFunc(row.entries, func(entry string) bool {
 					return subjectAdmits(entry, row.subject)

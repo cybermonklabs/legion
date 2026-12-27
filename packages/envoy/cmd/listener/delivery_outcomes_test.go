@@ -2511,6 +2511,8 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 		"refusal/" + withheldFrameUnread: {"the private-project rule's verdict on an agent-subject frame no read can place (acknowledgeWithheld)",
 			privateRefusalRow(withheldFrameUnread)},
 		"refusal/" + withheldRecipientRefused: {"Dispatch's refusal of an event on a followed topic to the session's credential (acknowledgeWithheld)", recipientRefusalRow},
+		"refusal/" + withheldRecipientPartHidden: {"Dispatch's verdict on an edge frame that still holds what the session may not read (acknowledgeWithheld)",
+			recipientPartHiddenRow},
 		"refusal/socket": {"the socket bridge's marked answer (relaySocket.withhold, onReply)", func(t *testing.T) {
 			rig, frames := socketRefusal(t)
 			testwait.Receive(t, "the socket's refused frame", frames)

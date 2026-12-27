@@ -190,11 +190,14 @@ func (d *listenerDeps) knownReceivingCredential(r *http.Request) []listenerwire.
 
 const withheldRecipientRefused = "recipient_refused"
 
+const withheldRecipientPartHidden = "recipient_part_hidden"
+
 type recipientOutcome uint8
 
 const (
 	recipientUndecided recipientOutcome = iota
 	recipientRefused
+	recipientPartHidden
 	recipientAllowed
 )
 
@@ -224,10 +227,13 @@ func (cfg listenerDeliveryHandlerConfig) judgeRecipient(ctx context.Context, ses
 			return recipientVerdict{}, err
 		}
 		if !verdict.Allowed {
-			if recorded && cfg.refusalStands(ctx, sessionID, entry, item) {
-				return recipientVerdict{outcome: recipientRefused}, nil
+			switch {
+			case !recorded || !cfg.refusalStands(ctx, sessionID, entry, item):
+				return recipientVerdict{}, nil
+			case verdict.PartHidden:
+				return recipientVerdict{outcome: recipientPartHidden}, nil
 			}
-			return recipientVerdict{}, nil
+			return recipientVerdict{outcome: recipientRefused}, nil
 		}
 		current, found, err := cfg.sessions.StoredByWriter(ctx, sessionID)
 		if err != nil || !found || !entry.SameReceivingRegistration(current) {
@@ -310,6 +316,8 @@ func (m *sessionRelays) recipientWithholds(ctx context.Context, sessionID string
 	switch {
 	case recipient.outcome == recipientRefused && strings.HasPrefix(msg.Subject, bus.DispatchTopicPrefix):
 		return frameDrops(withheldRecipientRefused)
+	case recipient.outcome == recipientPartHidden:
+		return frameDrops(withheldRecipientPartHidden)
 	case err != nil || recipient.outcome != recipientAllowed:
 		return frameGivesBack()
 	case recipient.payload == "" && recipient.payloadSummary == "" && !recipient.omitInReplyTo:

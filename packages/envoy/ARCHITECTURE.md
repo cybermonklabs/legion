@@ -188,8 +188,11 @@ The three share one module, which pins their dependency versions, and one image;
   The application gives the outbox its access checks as callbacks, so the outbox imports no project policy.
   Dispatch's own refusal, to the credential that still holds the registration, ends an event on a topic that the session follows: the listener acknowledges it and counts it as `recipient_refused`.
   A refused item on the session's own subject, and a copy that waits for a role, is given back, because the access or the holder can change before it expires.
-  An item verdict carries the event's payload and summary as its receiver may read them where Dispatch's one event projection changes them, and the listener writes them into that session's frame alone.
-  The verdict also says where the envelope's `in_reply_to` leaves that frame, which is where the projected payload does not name the item that it answers.
+  The verdict on an item that a cluster listener asks about carries the event's payload and summary as its receiver may read them where Dispatch's one event projection changes them, and the listener writes them into that session's frame alone.
+  That verdict also says where the envelope's `in_reply_to` leaves that frame, which is where the projected payload does not name the item that it answers.
+  An edge listener gets a verdict and no content, on a reply address that its grant alone reads, because its server stands at a public address and Dispatch cannot check the credential that a question names.
+  It asks about the event as its own projection leaves it, without the followers, writers and references that the session may not see.
+  Where Dispatch's projection would still change that event the verdict is no, and the edge listener ends the event, counts it as `recipient_part_hidden` and logs its id and type.
   A projection that fails, or that has no receiver to project for, is an unread verdict.
   Dispatch's announcement of the build it serves has no stored item to judge and names no project, so it passes without a verdict.
   A role's kept copy stays private until a current eligible holder can take it.

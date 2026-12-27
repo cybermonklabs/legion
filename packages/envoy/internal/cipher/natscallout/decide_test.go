@@ -570,7 +570,7 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 		"_INBOX_envoy_edge_host%2Eexample%2Einternal.>",
 		"notifications.envoy.deliver.*",
 		"notifications.envoy.relayreply.host%2Eexample%2Einternal.>",
-		bus.DispatchSessionAccessReplyPrefix + ">",
+		"_INBOX_envoy._session_access_edge.host%2Eexample%2Einternal.>",
 	}, grant.Subscribe)
 	durable := bus.ListenerDurable(machineID)
 	require.Equal(t, "listener-host%2Eexample%2Einternal", durable)
@@ -578,6 +578,28 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	require.Contains(t, grant.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS."+durable+".>")
 	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, grant.PublishDeny)
 	require.Nil(t, guard(config.GlobalNATSAccount, Decision{Grant: grant}))
+}
+
+func TestSessionAccessAnswersBelongToOneEdgeInCalloutGrants(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []config.NATSServiceKind{config.NATSEdgeListener, config.NATSListener, config.NATSWebhookListener, config.NATSDispatch, config.NATSDaemon} {
+		grant := serviceGrant(config.NATSService{Kind: kind, MachineID: "edge.a", Projects: []string{"PRIV"}, AllProjects: kind != config.NATSEdgeListener})
+		admits := func(subject string) bool {
+			return slices.ContainsFunc(grant.Subscribe, func(entry string) bool {
+				return bus.SubjectContains(strings.Fields(entry)[0], subject)
+			})
+		}
+		require.Equal(t, kind == config.NATSEdgeListener, admits("_INBOX_envoy._session_access_edge.edge%2Ea.answer"), "%s's own edge answer", kind)
+		require.False(t, admits("_INBOX_envoy._session_access_edge.edge%2Eb.answer"), "%s's other edge answer", kind)
+		require.False(t, admits("_INBOX_envoy.unrelated.answer"), "%s's whole reply-root grant", kind)
+		if kind == config.NATSEdgeListener {
+			require.False(t, admits("_INBOX_envoy._session_access.cluster"), "the edge's shared cluster answer")
+		}
+	}
+	for _, machine := range []string{"edge.*", "edge.>"} {
+		grant := serviceGrant(config.NATSService{Kind: config.NATSEdgeListener, MachineID: machine, Projects: []string{"PRIV"}})
+		require.Equal(t, natsgrant.Permissions{}, grant)
+	}
 }
 
 func TestAnEdgeEntryWhoseProjectsEdgeRefusesGetsNoGrant(t *testing.T) {

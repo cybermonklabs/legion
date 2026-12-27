@@ -1005,6 +1005,12 @@
   },
   {
     "kind": "dispatch",
+    "operation": "core-publish",
+    "subject": "_INBOX_envoy._session_access_edge.e1.x",
+    "crosses": false
+  },
+  {
+    "kind": "dispatch",
     "operation": "kv-put",
     "subject": "$KV.envoy_webhook_redelivery.k1",
     "crosses": true

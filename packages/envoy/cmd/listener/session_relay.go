@@ -2426,7 +2426,9 @@ func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bu
 		verdict = m.edgeWithholds(sessionID, msg)
 	}
 	if verdict.action == framePass {
-		if recipient := m.recipientWithholds(ctx, sessionID, msg); recipient.action != framePass {
+		judged := msg
+		judged.Data = verdict.data(msg.Data)
+		if recipient := m.recipientWithholds(ctx, sessionID, judged); recipient.action != framePass {
 			return recipient, roleFrameResult{}
 		}
 	}
@@ -2460,9 +2462,19 @@ func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.
 		return false
 	}
 	m.endRefusal(sessionID, streamID, msg.StreamSeq, relayRefusalEndEdgeWithheld)
-	m.logger.Info(who+" withheld a frame from a session",
-		slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("reason", reason))
+	attrs := []slog.Attr{slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("reason", reason)}
+	if reason == withheldRecipientPartHidden {
+		attrs = append(attrs, withheldEventAttrs(msg.Data)...)
+	}
+	m.logger.Info(who+" withheld a frame from a session", attrs...)
 	return true
+}
+
+// withheldEventAttrs names a frame's event by its id and type, and by nothing that the event holds.
+func withheldEventAttrs(data []byte) []slog.Attr {
+	eventID, _, _ := exactFrameField(data, "event_id")
+	event, _, _ := dispatchFrameEvent(data)
+	return []slog.Attr{slog.String("event_id", eventID), slog.String("event_type", jsonText(event["type"]))}
 }
 
 func (m *sessionRelays) giveBackWithheld(sessionID string, msg bus.SessionMessage, err error) {

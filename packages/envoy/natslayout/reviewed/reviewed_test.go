@@ -401,6 +401,26 @@ func TestTheReviewedKindsAreNatsgrantKinds(t *testing.T) {
 	}
 }
 
+func TestNoReviewedEdgeGrantReadsAnotherListenersSessionAccessAnswer(t *testing.T) {
+	judged := 0
+	for _, step := range steps {
+		for occupant, grant := range CutWriters(step) {
+			if occupant.Kind != natsgrant.KindEdgeListener {
+				continue
+			}
+			judged++
+			for _, answer := range []string{"_INBOX_envoy._session_access.x", "_INBOX_envoy._session_access_edge.other.x"} {
+				if slices.ContainsFunc(grant.Subscribe, func(entry string) bool { return bus.SubjectContains(entry, answer) }) {
+					t.Errorf("%s's %+v subscribes %q, which holds %s", step, occupant, grant.Subscribe, answer)
+				}
+			}
+		}
+	}
+	if judged == 0 {
+		t.Fatal("no step reviews a grant of an edge listener, so the test judged nothing")
+	}
+}
+
 func outside(values, known []string) []string {
 	var out []string
 	for _, value := range values {

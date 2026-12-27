@@ -29,6 +29,7 @@ import (
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	dispatchstoretest "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1551,6 +1552,7 @@ func TestEveryUndecidedRecipientAnswerGivesItsFrameBack(t *testing.T) {
 	unread := errors.New("the session store cannot answer")
 	replaced := func(entry *session.SessionEntry) { entry.AdmissionToken = id.New() }
 	allows := bus.DispatchSessionAccessAnswer{Allowed: true, Payload: `{}`, PayloadSummary: "projected"}
+	partHidden := bus.DispatchSessionAccessAnswer{PartHidden: true}
 	for _, row := range []struct {
 		name           string
 		answer         bus.DispatchSessionAccessAnswer
@@ -1579,6 +1581,8 @@ func TestEveryUndecidedRecipientAnswerGivesItsFrameBack(t *testing.T) {
 		{name: "an allowed item once the privacy answer is unknown", answer: allows, during: func(state rigState) { state.answer.view.Store(nil) }, action: frameGiveBack},
 		{name: "a refusal of a role that another session holds", holder: privIntruder, action: frameGiveBack},
 		{name: "an allowed item of a role that another session holds", answer: allows, holder: privIntruder, action: frameGiveBack},
+		{name: "an item with a hidden part on the session's own subject", answer: partHidden, own: true, outcome: recipientPartHidden, action: frameDrop},
+		{name: "an item with a hidden part for an earlier registration", answer: partHidden, during: stored(replaced, true, nil), action: frameGiveBack},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1714,6 +1718,10 @@ func TestSessionAccessAnswersReadBetweenBuildsWithAndWithoutAPayload(t *testing.
 	if got := payloadJSON(t, bus.DispatchSessionAccessAnswer{Allowed: true}); got != unchanged {
 		t.Errorf("an answer that changes nothing = %s, want the earlier build's %s", got, unchanged)
 	}
+	partHidden := payloadJSON(t, bus.DispatchSessionAccessAnswer{PartHidden: true})
+	if err := json.Unmarshal([]byte(partHidden), &earlier); err != nil || earlier != (earlierAnswer{}) {
+		t.Errorf("an earlier listener reads %s as %+v, %v; want it refused", partHidden, earlier, err)
+	}
 	for name, answer := range map[string]string{
 		"an earlier Dispatch": unchanged,
 		"a later Dispatch":    `{"allowed":true,"settled":false,"a_later_field":{"holds":1}}`,
@@ -1729,6 +1737,190 @@ func TestSessionAccessAnswersReadBetweenBuildsWithAndWithoutAPayload(t *testing.
 			got, err := bus.NewDispatchSessionAccess(client).Request(testwait.Context(t), bus.DispatchSessionAccessRequest{Session: "receiving", Item: &contracts.Envelope{Source: "dispatch"}})
 			if err != nil || got != (bus.DispatchSessionAccessAnswer{Allowed: true}) {
 				t.Errorf("the listener reads %s as %+v, %v; want it allowed with no payload", answer, got, err)
+			}
+		})
+	}
+}
+
+// newEdgeAccessRig is an edge listener of the projects INFRA and PRIV that asks Dispatch at its own address while
+// something is private. Its met holds the delivery series, and its edgeRig's met the edge's own.
+func newEdgeAccessRig(t *testing.T) *privateRig {
+	t.Helper()
+	met := metrics.New()
+	edge := newEdgeRigServing(t, []string{"INFRA", "PRIV"}, func(relays *sessionRelays) {
+		relays.nakDelay = time.Millisecond
+		outcomes := newDeliveryOutcomes(met)
+		relays.delivery.outcomes = outcomes
+		outcomes.follow(relays)
+	})
+	access := bus.NewEdgeDispatchSessionAccess(edge.harness.client, "test-machine")
+	edge.deps.sessionAccess, edge.deps.delivery.sessionAccess, edge.relays.cfg.sessionAccess = access, access, access
+	answer := listenerPrivacyAnswer(t, edge.harness.client, bus.PrivacyAnswerRestricted)
+	pollPrivacyAnswer(t, answer)
+	edge.deps.privacy, edge.deps.delivery.privacy, edge.relays.cfg.privacy = answer, answer, answer
+	return &privateRig{edgeRig: edge, met: met}
+}
+
+func TestAnEdgeSessionGetsAnEventWhoseHiddenPartsItsListenerTakesAway(t *testing.T) {
+	t.Parallel()
+	rig := newEdgeAccessRig(t)
+	database := seedPrivateItems(t)
+	const pullRequest = "acme/private#7"
+	var judged atomic.Int32
+	serveListenerAccess(t, rig.url, database, func(ctx context.Context, q dispatchstore.Queryer, actor model.Actor, item contracts.Envelope) (bool, error) {
+		if strings.Contains(item.Payload, pullRequest) {
+			judged.Add(1)
+		}
+		return withRecipientAccess(outbox.Deps{}).RecipientMayReadEnvelope(ctx, q, actor, item)
+	})
+	receiver := startSessionStandIn(t, rig.url, privIntruder, answerDone)
+	token := rig.personToken(privIntruder, "INFRA", "PRIV")
+	requireStatus(t, rig.subscribe(t, token, privIntruder, contracts.DispatchIssueSubject("INFRA", "INFRA-1", ">")), http.StatusOK, "the edge session's registration")
+	publish := func(kind string, payload map[string]any) contracts.Envelope {
+		t.Helper()
+		subject := contracts.DispatchIssueSubject("INFRA", "INFRA-1", kind)
+		item := listenerStoredEvent(t, database, "INFRA-1", kind, payload)
+		item.Topic = subject
+		publishItem(t, rig, subject, item)
+		return item
+	}
+
+	for _, event := range []struct {
+		name, kind string
+		payload    map[string]any
+		hidden     []string
+	}{
+		{"a hidden follower and the hidden writer who added it", "ask.follower_added", map[string]any{
+			"session_id": "ses_hidden_follower", "by": map[string]string{"kind": "session", "id": "legion-daemon-OTHER", "project": "OTHER"},
+		}, []string{"ses_hidden_follower", "OTHER"}},
+		{"a delivery to a hidden session", "comment.created", map[string]any{
+			"id": "00000000-0000-4000-8000-000000010021", "body": "Read this", "deliveries": []map[string]any{{
+				"comment_id": "00000000-0000-4000-8000-000000010021", "target": "role:reviewer", "attempt": 1, "delivery": "steer",
+				"session_id": "ses_hidden_recipient", "envelope_id": "evt_hidden_recipient", "duplicate": false, "state": "failed",
+				"error": "ses_hidden_recipient did not answer", "resolve_error": nil, "reply_id": nil, "created_at": "2026-12-27T00:00:00Z",
+			}},
+		}, []string{"hidden_recipient"}},
+		{"a reference to an issue of a project the edge does not serve", "issue.updated", map[string]any{
+			"key": "INFRA-1", "references_changed": []map[string]string{{"kind": "issue", "id": "OTHER-1"}},
+		}, []string{"OTHER"}},
+	} {
+		item := publish(event.kind, event.payload)
+		frame := receiver.noneBefore(t, item).msg.Data
+		for _, hidden := range event.hidden {
+			if bytes.Contains(frame, []byte(hidden)) {
+				t.Errorf("the frame of an event with %s names %q: %s", event.name, hidden, frame)
+			}
+		}
+	}
+	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 0})
+
+	// The session's token lists PRIV, so its listener keeps the reference. Its person lost PRIV, which only Dispatch knows.
+	hidden := publish("issue.updated", map[string]any{
+		"key": "INFRA-1", "references_changed": []map[string]string{{"kind": "pull_request", "id": pullRequest, "project": "PRIV"}},
+	})
+	marker := publish("issue.updated", map[string]any{"key": "INFRA-1"})
+	receiver.noneBefore(t, marker)
+	testwait.Until(t, "the consumer to have every message acknowledged", func() (*natsgo.ConsumerInfo, bool) {
+		info := consumerInfo(t, rig, privIntruder)
+		return info, info.NumPending == 0 && info.NumAckPending == 0
+	})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries("recipient_part_hidden"): 1})
+	if got := rig.edgeRig.withheld(t, "recipient_part_hidden"); got != 1 {
+		t.Errorf("the edge counted %d events with a hidden part, want one", got)
+	}
+	if got := judged.Load(); got != 1 {
+		t.Errorf("Dispatch judged the event with a hidden part %d times, want once", got)
+	}
+	logged := rig.harness.logs.String()
+	lines := edgeLogLines(logged, "INFO", "edge listener withheld a frame from a session")
+	if len(lines) != 1 || lines[0]["event_id"] != hidden.EventID || lines[0]["event_type"] != "issue.updated" {
+		t.Errorf("the edge logged %v, want one line with the event's id %s and its type", lines, hidden.EventID)
+	}
+	if strings.Contains(logged, pullRequest) {
+		t.Errorf("the log names the hidden pull request: %s", logged)
+	}
+}
+
+// A message on the session's own subject ends as well, where an ordinary refusal would be given back.
+func recipientPartHiddenRow(t *testing.T) {
+	rig := newEdgeAccessRig(t)
+	var judged atomic.Int32
+	service := setupPublishTestClientOn(t, rig.url)
+	stop, err := bus.ServeDispatchSessionAccess(t.Context(), service, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		answer := bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}
+		if request.Item != nil && strings.HasPrefix(request.Item.EventID, "hidden-") {
+			judged.Add(1)
+			answer.Payload = `{}`
+		}
+		return answer, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+	if err := service.Connection().Flush(); err != nil {
+		t.Fatal(err)
+	}
+	const sessionID = "ses_outcome_part_hidden"
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	requireStatus(t, rig.subscribe(t, rig.personToken(sessionID, "PRIV"), sessionID), http.StatusOK, "the registration of "+sessionID)
+	storePRIVEvent(t, rig.relayRig, sessionID, "hidden-")
+	marker := storePRIVEvent(t, rig.relayRig, sessionID, "done-")
+	standIn.noneBefore(t, marker)
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries("recipient_part_hidden"): 1})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 1})
+	if got := judged.Load(); got != 1 {
+		t.Errorf("Dispatch judged the message with a hidden part %d times, want once", got)
+	}
+}
+
+func TestDispatchProjectsContentOnlyIntoClusterSessionAccessAnswers(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	database := seedPrivateItems(t)
+	canonicalListenerAccess(t, rig, database)
+	item := listenerStoredEvent(t, database, "INFRA-1", "ask.follower_added", map[string]any{
+		"session_id": "private-follower", "by": map[string]string{"kind": "session", "id": "private-follower", "project": "PRIV"},
+	})
+	item.PayloadSummary = "INFRA-1 private session title"
+	request := bus.DispatchSessionAccessRequest{Session: "someone-elses-session",
+		Credential: &listenerwire.SessionCredential{Person: "outside@example.com", Projects: []string{"INFRA"}, Broker: true}, Item: &item}
+	for _, row := range []struct {
+		name, reply string
+		allowed     bool
+	}{
+		{"cluster", "_INBOX_envoy._session_access.content", true},
+		{"edge", "_INBOX_envoy._session_access_edge.test-machine.content", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			conn := rig.harness.client.Connection()
+			sub, err := conn.SubscribeSync(row.reply)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = sub.Unsubscribe() }()
+			if err := conn.PublishRequest(bus.DispatchSessionAccessSubject, row.reply, []byte(payloadJSON(t, request))); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			message, err := sub.NextMsgWithContext(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var answer map[string]any
+			if err := json.Unmarshal(message.Data, &answer); err != nil {
+				t.Fatal(err)
+			}
+			if answer["allowed"] != row.allowed {
+				t.Fatalf("%s answer = %s; want allowed %t", row.name, message.Data, row.allowed)
+			}
+			if row.allowed {
+				if answer["payload"] == nil || answer["payload_summary"] == nil {
+					t.Errorf("cluster answer lost its projected content: %s", message.Data)
+				}
+			} else if len(answer) != 3 || answer["part_hidden"] != true {
+				t.Errorf("edge answer holds more than a hidden-part refusal: %s", message.Data)
 			}
 		})
 	}

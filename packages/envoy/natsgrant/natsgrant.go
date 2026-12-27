@@ -114,7 +114,8 @@ func ConsumerRepairs() []string {
 //
 // No listener reads the Legion task bucket, and this grant holds no subject of it.
 // Listener alone, and the listener variants built on it, publish session-access requests and
-// subscribe to their replies. Host and session grants reach neither.
+// subscribe to their replies: Edge to those of its own machine, each other one to those of every
+// listener in the cluster. Host and session grants reach neither.
 func Listener(machineID string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
@@ -259,10 +260,12 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // names its frames' receipts under (cmd/listener's startSessionRelays), so a receipt a relay socket
 // publishes for a frame reaches the machine that relayed it, whichever replica serves the socket.
 // Neither is a reply inbox, which no session's grant reaches at the edge: an edge session answers
-// its frames over its relay socket. It subscribes no role lane, so it
-// takes no share of any project's role messages: a shared listener resolves a role's holder and
-// forwards the message to the holder's agent subject, which the holder's session consumer
-// delivers. Its lists name no agent stream subject. nats-server 2.15.4 refuses it a subscription
+// its frames over its relay socket. It takes Dispatch's session-access answers on its own machine's
+// address (bus.EdgeSessionAccessReplyPrefix) in place of the one that the listeners in the cluster
+// share, whose answers hold content of items that this edge's sessions may not read. It subscribes
+// no role lane, so it takes no share of any project's role messages: a shared listener resolves a
+// role's holder and forwards the message to the holder's agent subject, which the holder's session
+// consumer delivers. Its lists name no agent stream subject. nats-server 2.15.4 refuses it a subscription
 // to notifications.envoy.deliver.> under the allow entry notifications.envoy.deliver.*: it checks
 // a subscription against the allow list as a filter (client.go:3474-3480, Sublist.MatchFilter at
 // sublist.go:565-596), and that entry covers a filter of one token past the prefix, not ">"
@@ -373,7 +376,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	}
 	return built(Permissions{
 		Publish:     publish,
-		Subscribe:   []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>", bus.DispatchSessionAccessReplyPrefix + ">"},
+		Subscribe:   []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>", bus.EdgeSessionAccessReplyPrefix(machineID) + ">"},
 		PublishDeny: listener.PublishDeny,
 	}), nil
 }
@@ -520,7 +523,8 @@ func DispatchReservedDurables() []string {
 // hub takes them by a reload and no deny digest changes. Subscribe: every session's agent stream
 // frames, the document-room subjects, and the session-access requests and replies.
 // Dispatch also serves listener session-access requests on DispatchSessionAccessQueue and
-// publishes their replies. Its co-located listener can ask the same service.
+// publishes their replies, to the listeners in the cluster and to each edge listener. Its
+// co-located listener can ask the same service as one of the cluster's.
 //
 // The topology declares dispatch-ci on ENVOY_CI_COPIES and dispatch-ci-receipts on
 // ENVOY_CI_RECEIPTS, and Dispatch's CI intake only binds them, so the grant holds no create of
@@ -618,7 +622,7 @@ func Dispatch(machineID string) Permissions {
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", migrationNames)
-	publish = append(publish, bus.DispatchSessionAccessReplyPrefix+">")
+	publish = append(publish, bus.DispatchSessionAccessReplyPrefix+">", bus.DispatchSessionAccessEdgeReplyPrefix+"*.>")
 	publish = append(publish, bus.DispatchSessionAccessSubject, kvSubjects+bus.PrivacyAnswerBucket+"."+bus.PrivacyAnswerKey)
 	publish = append(publish, DispatchControlReads()...)
 	return built(Permissions{
