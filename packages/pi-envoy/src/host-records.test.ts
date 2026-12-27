@@ -482,6 +482,9 @@ describe("a handled message stays handled while its conversation lasts", () => {
         await settlement(older, inbox);
         expect(older.settled(inbox)).toEqual(["done"]);
       }
+      expect(older.dispatch.replies.map(({ body }) => body)).toMatchObject([
+        { command_outcome: "ran" },
+      ]);
       const kept = journal.reopened("all");
       const dispatch = new RecordedDispatch(older.dispatch);
       const answers = dispatch.replies.length;
