@@ -4,6 +4,7 @@ set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 python3 - "$script_dir/ci-failed-targets.py" <<'PY'
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -91,6 +92,26 @@ class FailedTargets(unittest.TestCase):
         self.assertEqual(record['event_file'], 'missing')
         self.assertEqual(record['tests_judged'], 0)
         self.assertEqual(record['failed_targets'], [])
+
+    def test_a_test_that_the_build_left_no_time_for_is_the_one_that_timed_out(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / 'built.json').write_text(''.join(json.dumps(e) + '\n' for e in [start('build'), finish('SUCCESS', 0)]))
+            result = subprocess.run(['bash', '-euo', 'pipefail', '-c', '''
+                source "$1"
+                mkdir -p "$BEP_DIR" "$state"
+                ci_bazel_binary=$(type -P true) ci_bazel_deadline=$((SECONDS + 60))
+                ci_bazel_run build
+                mv "$RUNNER_TEMP/built.json" "$BEP_DIR/build.json"
+                ci_bazel_deadline=$SECONDS
+                status=0; ci_bazel_run test || status=$?
+                test "$status" = 124
+                record fixture unit-1
+            ''', 'bash', str(Path(writer).with_name('ci-build-and-test.sh'))], capture_output=True, text=True,
+                env={**os.environ, 'RUNNER_TEMP': directory, 'BEP_DIR': directory + '/bep', 'TESTED_SHA': 'a' * 40})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            record = json.loads((Path(directory) / 'bep' / 'ci-failed-targets.json').read_text())
+        self.assertEqual((record['command'], record['termination'], record['exit_code'], record['event_file']),
+                         ('test', 'timed_out', 124, 'missing'))
 
     def test_cut_event_file_is_incomplete(self):
         record = self.record('test', 'exited', 3, [start('test')], tail=b'{"id":')
