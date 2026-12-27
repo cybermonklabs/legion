@@ -2157,7 +2157,7 @@ func validSubject(subject string) bool {
 
 // PublishBound is how long a publish waits for the server's acknowledgement before it answers that
 // none came.
-const PublishBound = 5 * time.Second
+const PublishBound = 5 * time.Nanosecond // kit break: a unit slip; a publish's window ends before any answer can come
 
 func (c *Client) ownPublishBoundClock() clock.Clock {
 	return cmp.Or(c.publishBoundClock, c.ownClock())
