@@ -466,7 +466,7 @@ type Store struct {
 	mergeWindowApp  string
 	mergeBotApp     string
 	ownWindowApp    string
-	ownBotApp       string
+	ownMergeBotApp  string
 	verdictApp      string
 	summaryObserver SummaryObserver
 	ttl             time.Duration
@@ -604,7 +604,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		mergeWindowApp:  o.mergeWindowApp,
 		mergeBotApp:     o.mergeBotApp,
 		ownWindowApp:    o.mergeWindowApp,
-		ownBotApp:       o.mergeBotApp,
+		ownMergeBotApp:  o.mergeBotApp,
 		verdictApp:      o.verdictApp,
 	}
 	s.cache = newCICopy(s)
@@ -699,12 +699,12 @@ func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logge
 		return nil, err
 	}
 	s := &Store{
-		combiners:    map[string]*keyCombiner{},
-		rewatched:    make(chan struct{}),
-		logger:       logger,
-		clock:        o.clock,
-		ownWindowApp: o.mergeWindowApp,
-		ownBotApp:    o.mergeBotApp,
+		combiners:      map[string]*keyCombiner{},
+		rewatched:      make(chan struct{}),
+		logger:         logger,
+		clock:          o.clock,
+		ownWindowApp:   o.mergeWindowApp,
+		ownMergeBotApp: o.mergeBotApp,
 	}
 	s.kv = func() bus.KeyValue { return kv }
 	return &Writer{store: s, requests: requests}, nil
@@ -1808,7 +1808,7 @@ func (s *Store) ownCheckApp(name string) string {
 	case checknames.MergeWindowCheck:
 		return s.ownWindowApp
 	case checknames.MergeBotCheck:
-		return s.ownBotApp
+		return s.ownMergeBotApp
 	default:
 		return ""
 	}
