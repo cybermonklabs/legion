@@ -2,93 +2,280 @@ package workflowcore_test
 
 import (
 	"context"
+	"fmt"
+	"maps"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	engine "github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// TestTheSoleReviewerThatPreparesReachesTheMergeDecision drives the shape the release before refuses
-// at registration — a task whose only step is a review that prepares the branch — to the merge
-// decision, with the input task's implementer holding the same agent key as that reviewer. It
-// observes whether the merge is released or refused; it reads no gate probe for the answer.
-func TestTheSoleReviewerThatPreparesReachesTheMergeDecision(t *testing.T) {
+// soleReviewHead is the head a passes at, the head b joins on, and the head b's review reads: both
+// arms stand on the same commit, so the agent key of b's reviewer is the only difference between them.
+const soleReviewHead = "ha"
+
+type soleReviewArm struct {
+	name     string
+	key      string
+	state    workflow.State
+	b        workflow.Task
+	ran      bool
+	reported bool
+}
+
+// released reads whether b stands at the merge its line ends with.
+func (arm soleReviewArm) released() bool {
+	b := arm.b
+	return b.At >= 1 && b.At <= int64(len(b.Line)) && b.Line[b.At-1].Phase == workflow.Merging
+}
+
+// heldAtGate reads whether b reached its merge decision and the gate refused it, as opposed to
+// never having reached it at all. The product's own predicate names that stand.
+func (arm soleReviewArm) heldAtGate() bool {
+	return workflow.WaitsAtMergeGate(arm.b)
+}
+
+func (arm soleReviewArm) describe() string {
+	b := arm.b
+	at := "no place"
+	if b.At >= 1 && b.At <= int64(len(b.Line)) {
+		at = fmt.Sprintf("%s (place %d of %d)", b.Line[b.At-1].Phase, b.At, len(b.Line))
+	}
+	return fmt.Sprintf("b at %s, %s, waiting for %q; released %t, held at its merge gate %t; evidence %s",
+		at, b.State, b.Wait, arm.released(), arm.heldAtGate(), describeEvidence(arm.state.Evidence))
+}
+
+func describeEvidence(evidence []workflow.Attestation) string {
+	if len(evidence) == 0 {
+		return "none"
+	}
+	var read []string
+	for _, a := range evidence {
+		read = append(read, fmt.Sprintf("%s by %s at %d: %s of %s read at %s", a.Task, a.Attester, a.Position, a.Verdict, a.SourceHead, a.ReadHead))
+	}
+	return strings.Join(read, "; ")
+}
+
+// TestTheSoleAttestingReviewerReachesTheMergeDecision drives the shape the release before refuses
+// at registration — a task whose only step is a review, which attests over the input it merges — to
+// its merge decision through the real runner, and reads where it stands afterwards. Every conjunct
+// of the gate is computed from the records the runner loads: the test writes no state into the
+// stepping, holds no gate open, and reads no gate probe for its answer.
+//
+// The author arm's reviewer is the agent that implemented the input it attests. The independent
+// arm's reviewer is an agent of its own. Two controls make the reading mean something: the
+// independent arm must reach its merge, which proves this test can see a release; and an arm whose
+// joined read does not stand must wait at its merge gate, which proves this test can see the gate
+// refuse. Without both, neither arm's stand tells anything.
+func TestTheSoleAttestingReviewerReachesTheMergeDecision(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, key string }{
-		{name: "the reviewer holds the input implementer's agent key", key: "k"},
-		{name: "control: the reviewer holds a key of its own", key: "j"},
-	} {
-		t.Run(tc.name, func(t *testing.T) { soleReviewerMergeDecision(t, tc.key) })
+	author := soleReviewerArm(t, "author arm", "k", true)
+	independent := soleReviewerArm(t, "independent arm", "j", true)
+	refused := soleReviewerArm(t, "control: the joiner's read does not stand", "j", false)
+	for _, arm := range []soleReviewArm{author, independent, refused} {
+		t.Logf("%s (reviewer key %q): %s", arm.name, arm.key, arm.describe())
+	}
+	if !refused.heldAtGate() {
+		t.Fatalf("NO VERDICT: the control whose read does not stand did not wait at its merge gate, so this test cannot see the gate refuse at all: %s",
+			refused.describe())
+	}
+	if !independent.released() {
+		t.Fatalf("NO VERDICT: the independent arm did not reach its merge, so nothing the author arm does tells whether the merge decision reads who attests: %s",
+			independent.describe())
+	}
+	if author.released() {
+		t.Fatalf("THE POSITIONAL DEFECT IS REAL: b's sole reviewer, the agent that implemented a, attested a and b stands at its merge: %s",
+			author.describe())
+	}
+	if !author.heldAtGate() {
+		t.Errorf("the author arm neither reached its merge nor waits at its merge gate, so what held it is not the merge decision: %s",
+			author.describe())
 	}
 }
 
-func soleReviewerMergeDecision(t *testing.T, reviewerKey string) {
-	t.Parallel()
-	const head = "prepared-head"
+func soleReviewerArm(t *testing.T, name, reviewerKey string, readStands bool) soleReviewArm {
+	t.Helper()
 	r := newRig(t, phase.Admitted)
+	seedSoleReviewer(t, r, name, reviewerKey, readStands)
+	arm := soleReviewArm{name: name, key: reviewerKey}
+
+	before := r.load(workflow.NewSettle(0))
+	if len(before.Tasks) != 2 || !before.Attests {
+		t.Fatalf("%s: the store loads %s (attests %t), want a's and b's rows on an attesting plan: this arm proves nothing",
+			name, describeTasks(before), before.Attests)
+	}
+	a, b := before.Tasks[0], before.Tasks[1]
+	if len(b.Line) == 0 || !workflow.Merges(b) || !b.Line[0].Attests {
+		t.Fatalf("%s: b's line %+v does not reach a merge behind an attesting first step: this arm proves nothing", name, b.Line)
+	}
+	compared := comparedHead(b.ReadCompared, "a")
+	if a.State != workflow.TaskDone || a.PassedHead != soleReviewHead || b.JoinedHead != soleReviewHead ||
+		!b.ReadComparedKnown || (compared == soleReviewHead) != readStands {
+		t.Fatalf("%s: the store loads %s; a passed at %q, b joined at %q and its read (known %t) compared a at %q; want a done at %s, b joined on it, and its read standing %t: this arm proves nothing",
+			name, describeTasks(before), a.PassedHead, b.JoinedHead, b.ReadComparedKnown, compared, soleReviewHead, readStands)
+	}
+	t.Logf("%s: loaded %s; a's implementer key %q agent %q claim %q; b's reviewer key %q agent %q claim %q; the same agent %t; b's line %s",
+		name, describeTasks(before), a.Line[0].Key, a.Line[0].Agent, a.Line[0].Claim, b.Line[0].Key, b.Line[0].Agent, b.Line[0].Claim,
+		a.Line[0].Agent == b.Line[0].Agent && a.Line[0].Agent != "", describeLine(b))
+
+	seedSoleReviewerWork(t, r, b.Line[0])
+
+	r.apply(name+":settle:1", workflow.NewSettle(0))
+	started := r.load(workflow.NewSettle(0))
+	run, ran := runOfTask(started, "b", string(claim.RoleReviewer))
+	arm.ran = ran
+	row, _ := rowOfTask(started, "b", string(claim.RoleReviewer))
+	t.Logf("%s: after the first settle %s; b's reviewer run %+v (found %t); b's pull %q at %q, the subject pull %q at %q, merge state %q; b's row decision %+v",
+		name, describeTasks(started), run, ran, started.Tasks[1].PullState, started.Tasks[1].PullHead,
+		started.PullRequest.State, started.PullRequest.Head, started.PullRequest.MergeState, row.Decision)
+	if ran {
+		reported := workflow.Report{Key: name + ":sole-review", Task: "b", Role: string(claim.RoleReviewer), Claim: run.Claim,
+			Generation: 7, Serving: 7, Entry: run.Entry, Commit: soleReviewHead, Summary: "Reviewed a's work on the joined head.",
+			Verdict: workflow.VerdictPass, Record: "rec-sole-review", Version: 1, Body: `{"head":"` + soleReviewHead + `"}`,
+			Session: "ses-sole-reviewer"}
+		result := r.apply(reported.Key, workflow.NewReport(200, reported))
+		arm.reported = true
+		for _, f := range workflowEffects(result.Effects) {
+			if f.Kind == workflow.EffectRefuse {
+				t.Logf("%s: REFUSED %s: %s", name, f.Refuse.Code, f.Refuse.Words)
+				arm.reported = false
+			}
+		}
+		t.Logf("%s: after the reviewer's report %s; effects %v", name, describeTasks(r.load(workflow.NewSettle(0))), kindsOf(workflowEffects(result.Effects)))
+	}
+
+	r.apply(name+":settle:2", workflow.NewSettle(300))
+	after := r.load(workflow.NewSettle(0))
+	arm.state, arm.b = after, after.Tasks[1]
+	return arm
+}
+
+func describeLine(t workflow.Task) string {
+	var read []string
+	for i, step := range t.Line {
+		read = append(read, fmt.Sprintf("%d:%s/%s attests=%t prepares=%t", i+1, step.Phase, step.Role, step.Attests, step.ReviewPreparesForLaterReview))
+	}
+	return strings.Join(read, " ")
+}
+
+func runOfTask(s workflow.State, task, role string) (workflow.Run, bool) {
+	var found workflow.Run
+	ran := false
+	for _, run := range s.Runs {
+		if run.Task == task && run.Role == role && (!ran || run.Entry > found.Entry) {
+			found, ran = run, true
+		}
+	}
+	return found, ran
+}
+
+func rowOfTask(s workflow.State, task, role string) (workflow.Row, bool) {
+	for _, row := range s.Rows {
+		if row.Task == task && row.Role == role {
+			return row, true
+		}
+	}
+	return workflow.Row{}, false
+}
+
+func comparedHead(inputs []workflow.Input, key string) string {
+	for _, in := range inputs {
+		if in.Key == key {
+			return in.Head
+		}
+	}
+	return ""
+}
+
+// seedSoleReviewer writes the arm's world through the record store alone: a's plan rows, the head
+// it passed at, its implementer's completion, and the read b answered over it, which the stored
+// plan's own reader computes. With readStands false it writes the digest of another read beside
+// that answer, which is what a joiner whose read has moved on holds, and which the gate refuses.
+func seedSoleReviewer(t *testing.T, r *rig, name, reviewerKey string, readStands bool) {
+	t.Helper()
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		if err := putContractPlan(ctx, tx, true,
 			contractTask{id: "a", roles: []string{"implementer"}, keys: []string{"k"}},
 			contractTask{id: "b", needs: []string{"a"}, roles: []string{"reviewer"}, keys: []string{reviewerKey}}); err != nil {
 			return err
 		}
+		records := record.NewStore()
+		if err := records.SetPassedHead(ctx, tx, issueKey, 7, "a", soleReviewHead); err != nil {
+			return err
+		}
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, Role: claim.RoleImplementer, StepTask: "a",
+			StepPlace: 1, HandoffCommit: soleReviewHead, CompletedAt: epoch.Add(-30 * time.Minute)}); err != nil {
+			return err
+		}
 		if err := standTask(ctx, tx, "a", contractStep(1), record.TaskDone); err != nil {
 			return err
 		}
-		if err := standTask(ctx, tx, "b", contractStep(1), record.TaskRunning); err != nil {
+		stored, err := records.Plan(ctx, tx, issueKey, 7)
+		if err != nil {
 			return err
 		}
-		records := record.NewStore()
-		if err := records.SetPassedHead(ctx, tx, issueKey, 7, "a", head); err != nil {
+		read, ready := stored.ReadInputs("b", nil)
+		if !ready {
+			return fmt.Errorf("%s: the read inputs of b are not ready with a done at %s", name, soleReviewHead)
+		}
+		joined := map[string]string{record.HeadReadKey("b"): soleReviewHead}
+		maps.Copy(joined, read)
+		compared := read
+		if !readStands {
+			compared = map[string]string{}
+			for key := range read {
+				compared[key] = "another-head"
+			}
+		}
+		joined[record.ReadInputsKey("b")] = record.ReadInputsDigest(compared)
+		joined[record.ReadComparedKey("b")] = record.ReadComparedValue(compared)
+		if err := records.SetJoinedHeads(ctx, tx, issueKey, 7, "b", soleReviewHead, joined); err != nil {
 			return err
 		}
-		return records.SetJoinedHeads(ctx, tx, issueKey, 7, "b", head, map[string]string{"a": head})
+		return standTask(ctx, tx, "b", contractStep(1), record.TaskRunning)
 	})
+}
 
-	s := r.load(workflow.Event{})
-	a, b := s.Tasks[0], s.Tasks[1]
-	t.Logf("a's implementer agent %q, b's reviewer agent %q, attests %t, prepares-for-later %t",
-		a.Line[0].Agent, b.Line[0].Agent, b.Line[0].Attests, b.Line[0].ReviewPreparesForLaterReview)
-	if len(b.Line) == 0 || !workflow.Merges(b) {
-		t.Fatalf("b's line %+v does not reach a merge: this case proves nothing", b.Line)
-	}
-	if !b.Line[0].Attests {
-		t.Logf("REFUSED AT THE LINE: b's only step does not attest, so it releases no merge of a")
-	}
-	t.Logf("a's implementer claim %q, b's reviewer claim %q, shared key: %t",
-		a.Line[0].Claim, b.Line[0].Claim, a.Line[0].Claim == b.Line[0].Claim)
-
-	s.Tasks[1].PullState, s.Tasks[1].PullHead = workflow.PullRequestOpen, head
-	s.Tasks[1].ReadComparedKnown = true
-	s.Tasks[1].PassedHead = head
-	s.PullRequest = workflow.PullRequest{State: workflow.PullRequestOpen, Head: head,
-		MergeState: workflow.MergeStateClean, Mergeability: workflow.MergeabilityMergeable,
-		HeadChecks: "concluded", ReviewRequestsRead: true, StateReadAt: 100}
-	s.Runs = []workflow.Run{{Task: "b", Place: 1, Role: b.Line[0].Role, Claim: b.Line[0].Claim, Entry: 1, Given: true}}
-	s.Rows = append(s.Rows, workflow.Row{Task: "b", Place: 1, Role: b.Line[0].Role,
-		Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: head}})
-
-	next, effects := workflow.Step(s, workflow.NewReport(200, workflow.Report{
-		Key: "sole-review", Task: "b", Role: b.Line[0].Role, Claim: b.Line[0].Claim, Generation: 7, Serving: 7, Entry: 1,
-		Commit: head, Summary: "Prepared the branch and reviewed it.", Verdict: workflow.VerdictPass,
-		Record: "review", Version: 1, Body: `{"head":"prepared-head"}`,
-	}))
-	t.Logf("evidence after the sole reviewer's pass: %+v", next.Evidence)
-	for _, e := range effects {
-		if e.Kind == workflow.EffectRefuse {
-			t.Logf("REFUSE %s: %s", e.Refuse.Code, e.Refuse.Words)
+// seedSoleReviewerWork writes what b's review stands on: the pull request its branch carries at
+// the joined head, the run its reviewer works, and the approval its review decided. Each is written
+// through the record store the daemon writes them through. None of them is a term of the merge
+// gate: the gate reads the records.
+func seedSoleReviewerWork(t *testing.T, r *rig, step workflow.LineStep) {
+	t.Helper()
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		none := 0
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issueKey, Task: "b", Repo: "sjawhar/legion",
+			Number: 42, Branch: claim.IssueBranch(issueKey), HeadSHA: soleReviewHead, State: record.PullRequestOpen,
+			MergeState: record.MergeStateClean, Mergeability: record.MergeabilityMergeable, HeadChecks: record.HeadChecksConcluded,
+			ReviewsRequested: &none, StateReadAt: epoch, EvidenceReadAt: epoch, HeadUpdatedAt: epoch.Add(-time.Hour),
+			Generation: 7, Failing: []string{}}); err != nil {
+			return err
 		}
-	}
-	settled, more := workflow.Step(next, workflow.NewSettle(300))
-	_ = more
-	at := settled.Tasks[1]
-	released := at.At >= 1 && at.At <= int64(len(at.Line)) && at.Line[at.At-1].Phase == workflow.Merging && at.Wait == ""
-	t.Logf("POSITIONAL RESULT: merge released = %t (place %d of %d, wait %q, state %s)",
-		released, at.At, len(at.Line), at.Wait, at.State)
-	if released {
-		t.Fatalf("RELEASED: the sole preparing reviewer of b, sharing a's implementer key, stands at its merge with no gate")
-	}
+		id, err := recordtest.TaskOf(ctx, tx, records, issueKey, 7, "b")
+		if err != nil {
+			return err
+		}
+		started := epoch.Add(-15 * time.Minute)
+		place := contractStep(1)
+		if _, err := records.StartRun(ctx, tx, id, place, record.RunStart{Claim: claim.Token(step.Claim), StartedAt: started,
+			Entry: record.RunEntry{Entry: 1, Task: "Review a's work."},
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: engine.StepID(issueKey, 7, ref.Place(), ref.Starts()), Task: "b", Step: place.Position,
+					Kind: place.Kind, Role: step.Role, Type: step.Type, Agent: step.Claim, Generation: 7, StartedAt: &started}
+			}}); err != nil {
+			return err
+		}
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, Role: claim.Role(step.Role), Claim: claim.Token(step.Claim),
+			StepTask: "b", StepPlace: place.Position, Entry: 1,
+			Decision: &record.ReviewDecision{State: workflow.DecisionApproved, Head: soleReviewHead}})
+	})
 }

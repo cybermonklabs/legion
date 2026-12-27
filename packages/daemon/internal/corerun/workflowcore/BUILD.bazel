@@ -88,6 +88,7 @@ go_test(
         "owner_step_test.go",
         "place_zero_save_test.go",
         "point_way_back_test.go",
+        "positional_self_merge_test.go",
         "project_state_test.go",
         "report_test.go",
         "rig_test.go",
