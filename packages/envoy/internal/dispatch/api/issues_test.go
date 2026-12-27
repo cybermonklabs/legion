@@ -1980,3 +1980,52 @@ func TestIssueChildrenSubtreeRollup(t *testing.T) {
 		t.Fatalf("leaf external links = %#v, want none", leafRow.ExternalLinks)
 	}
 }
+
+func TestAParentCreatedAfterAPatchReadItIsRefusedAndLeftUnlinked(t *testing.T) {
+	t.Parallel()
+	var (
+		hookMu sync.Mutex
+		onLoad func(key string)
+	)
+	handler, database, _ := newTestServer(t, testServerOptions{
+		afterIssueLoad: func(_ context.Context, key string) {
+			hookMu.Lock()
+			load := onLoad
+			hookMu.Unlock()
+			if load != nil {
+				load(key)
+			}
+		},
+	})
+	key := createTestIssue(t, handler, "LATE", "Child")
+	var next int64
+	if err := database.Pool.QueryRow(t.Context(), `select next_number from projects where key = 'LATE'`).Scan(&next); err != nil {
+		t.Fatalf("read LATE's next issue number: %v", err)
+	}
+	unborn := fmt.Sprintf("LATE-%d", next)
+	var created string
+	hookMu.Lock()
+	onLoad = func(loaded string) {
+		if loaded != key || created != "" {
+			return
+		}
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "LATE", "title": "Late parent"}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create LATE's next issue while the PATCH of %s holds its locks: status=%d body=%s", key, response.Code, response.Body.String())
+		}
+		created = decodeBody[model.Issue](t, response).Key
+	}
+	hookMu.Unlock()
+	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"parent": unborn}, "alice")
+	if created != unborn {
+		t.Fatalf("the issue created while the PATCH of %s held its locks is %q, want %s", key, created, unborn)
+	}
+	requireRefused(t, response, http.StatusBadRequest, "PARENT_INPUT")
+	var parent *string
+	if err := database.Pool.QueryRow(t.Context(), `select parent_key from issues where key = $1`, key).Scan(&parent); err != nil {
+		t.Fatalf("read %s's parent: %v", key, err)
+	}
+	if parent != nil {
+		t.Fatalf("%s's parent is %s after its PATCH was refused, want none", key, *parent)
+	}
+}

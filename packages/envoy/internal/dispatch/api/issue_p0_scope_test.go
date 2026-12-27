@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
 type p0Verdict int
@@ -453,6 +455,118 @@ func TestTheP0RefusalComesBeforeTheClosedAndChangedRefusals(t *testing.T) {
 				refusal.require(t, response, "ISSUE_CHANGED")
 				requireP0IssueKept(t, rig.database, key, before)
 			})
+		}
+	})
+}
+
+func TestTheP0RefusalOfAWriteUnderAParentNotYetCreatedComesAtOnce(t *testing.T) {
+	t.Parallel()
+	rig := newLegionStatusRig(t)
+	for _, write := range []struct {
+		name string
+		body map[string]any
+	}{
+		{"a move", map[string]any{"priority": 0}},
+		{"a close", map[string]any{"status": "done", "priority": 0}},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			key := rig.issue(t, nil, "", "")
+			before := readP0Issue(t, rig.database, key)
+			var next int64
+			if err := rig.database.Pool.QueryRow(t.Context(), `select next_number from projects where key = $1`, brokerTestProject).Scan(&next); err != nil {
+				t.Fatalf("read %s's next issue number: %v", brokerTestProject, err)
+			}
+			unborn := fmt.Sprintf("%s-%d", brokerTestProject, next)
+			hold := lockstep.HoldOwner(t, rig.database, &lockstep.Hold{Name: unborn + "'s owner lock"}, store.IssueOwner(unborn))
+			handler, pid := oneConnectionHandler(t, rig.served.deps)
+			body := maps.Clone(write.body)
+			body["parent"], body["actor"] = unborn, sessionActor()
+			request := brokerRequest(t, http.MethodPatch, "/api/v1/issues/"+key, body, "Bearer agent-token", "")
+			response, early := storetest.WaitForQueuedBehind(t, hold.Tx, pid, startResultRequest(handler, request))
+			if !early {
+				_ = hold.Tx.Rollback(context.Background())
+				t.Fatalf("%s of %s with priority 0 and parent %s queued behind %s, want the p0 refusal at once", write.name, key, unborn, hold.Name)
+			}
+			hold.Release()
+			requireP0Refusal(t, response)
+			requireP0IssueKept(t, rig.database, key, before)
+		})
+	}
+}
+
+func TestACloseUnderAParentNotYetCreatedKeepsItsRefusalsAndSettlementBeforeTheParent(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	root := rig.issue(t, []string{"legion"}, "", "in_progress")
+	rig.publishRoles(t, root, architectOf(childStatusArchitect))
+	unbornParent := func(t *testing.T) (string, *lockstep.Hold) {
+		t.Helper()
+		var next int64
+		if err := rig.database.Pool.QueryRow(t.Context(), `select next_number from projects where key = $1`, brokerTestProject).Scan(&next); err != nil {
+			t.Fatalf("read %s's next issue number: %v", brokerTestProject, err)
+		}
+		unborn := fmt.Sprintf("%s-%d", brokerTestProject, next)
+		return unborn, lockstep.HoldOwner(t, rig.database, &lockstep.Hold{Name: unborn + "'s owner lock"}, store.IssueOwner(unborn))
+	}
+	atOnce := func(t *testing.T, what string, request *http.Request, hold *lockstep.Hold) *httptest.ResponseRecorder {
+		t.Helper()
+		handler, pid := oneConnectionHandler(t, rig.served.deps)
+		response, early := storetest.WaitForQueuedBehind(t, hold.Tx, pid, startResultRequest(handler, request))
+		hold.Release()
+		if !early {
+			t.Fatalf("%s queued behind %s, want its answer at once", what, hold.Name)
+		}
+		return response
+	}
+
+	for _, closing := range []struct {
+		name   string
+		send   func(t *testing.T, path string, body map[string]any) *http.Request
+		status int
+		code   string
+	}{
+		{"a close its caller may not make", func(t *testing.T, path string, body map[string]any) *http.Request {
+			body["actor"] = sessionActor()
+			return brokerRequest(t, http.MethodPatch, path, body, "Bearer agent-token", "")
+		}, http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED"},
+		{"a close by the architect's token, which names one project", func(t *testing.T, path string, body map[string]any) *http.Request {
+			architect := newBrokerCaller(t)
+			answer := liveNamedToken(architect.jkt)
+			answer.Session = childStatusArchitect
+			token := "token." + architect.jkt
+			rig.broker.Says(token, answer)
+			return architect.presenting(t, http.MethodPatch, path, token, body)
+		}, http.StatusBadRequest, "PARENT_INPUT"},
+	} {
+		t.Run(closing.name, func(t *testing.T) {
+			child := rig.issue(t, nil, root, "triage")
+			unborn, hold := unbornParent(t)
+			before := childStatusSnapshotOf(t, rig, root, child)
+			response := atOnce(t, "the close of "+child, closing.send(t, "/api/v1/issues/"+child, map[string]any{"status": "done", "parent": unborn}), hold)
+			if code := decodeBody[refusalAnswer](t, response).Code; response.Code != closing.status || code != closing.code {
+				t.Fatalf("the close of %s under %s: status=%d body=%s, want %d %s as the base answers",
+					child, unborn, response.Code, response.Body.String(), closing.status, closing.code)
+			}
+			requireChildStatusUnchanged(t, rig, before, root, child)
+		})
+	}
+
+	t.Run("a close its caller may make", func(t *testing.T) {
+		child := rig.personIssue(t, map[string]any{"spec": "Context\n"})
+		if _, err := replaceDocumentText(rig.database, rig.served.deps.Docs, child.PrimaryArtifactID,
+			"Context\n\n:::ask{#child-close urgency=\"high\" multiple=\"false\"}\nShip it now?\n:::\n",
+			model.Actor{Kind: "user", ID: brokerTestPerson}); err != nil {
+			t.Fatal(err)
+		}
+		versions := uploadedVersionCount(t, rig.database, child.PrimaryArtifactID)
+		unborn, hold := unbornParent(t)
+		response := atOnce(t, "a person's close of "+child.Key, withPerson(brokerRequest(t, http.MethodPatch, "/api/v1/issues/"+child.Key,
+			map[string]any{"status": "done", "parent": unborn}, "", ""), brokerTestPerson), hold)
+		if code := decodeBody[refusalAnswer](t, response).Code; response.Code != http.StatusBadRequest || code != "PARENT_INPUT" {
+			t.Fatalf("a person's close of %s under %s: status=%d body=%s, want 400 PARENT_INPUT", child.Key, unborn, response.Code, response.Body.String())
+		}
+		if after := uploadedVersionCount(t, rig.database, child.PrimaryArtifactID); after <= versions {
+			t.Errorf("the close refused for its parent left %d document versions, as before it: want its pending edit settled first", after)
 		}
 	})
 }
