@@ -96,7 +96,10 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
 
 **What stays recorded.**
 A migration that carries no way back, and one whose way back keeps its version row, stays in `schema_version` after the rollback.
-The earlier release's `Migrate` applies only the migrations it holds that the store lacks, and the roll forward finds such a version recorded and applies nothing of it again, so what that migration added stays in place across both.
+After the rollback, a release may start on the store only where each version the store still records is one that release holds, one whose way back ran and kept its version row, or one that stands for it: a version that carries no way back and that the release is proven to run with.
+This build proves that for one release only, `6ca8f1c4` (the migrations of `legion-v34.1.0`): the `rollback` of a refused boot's log line marks each version that stands for it as `standing`, with its reason, and a version it marks `unknown` keeps `6ca8f1c4` from starting while the store records it.
+For any other release, nothing proves that it runs with a version that carries no way back, so such a version keeps that release from starting: remove the stop the refusal's findings name and start the release that refused again instead.
+A roll forward finds a version that stayed recorded and applies nothing of it again, so what that migration added stays in place across both.
 The highest version the store records, which `legion state` reports, can then be one the earlier release does not hold.
 
 **Queued rows of an outbox kind the target release does not know.**
