@@ -8,8 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 var objectFormats = []string{"sha1", "sha256"}
@@ -64,6 +66,12 @@ func (o *formatOrigin) requireCloneOf(clone string) {
 	}
 }
 
+func reviewRun(t *testing.T) (Runner, string) {
+	t.Helper()
+	git := fixturegit.CompiledGit(t)
+	return NewRunnerIn(procgroup.NoReaper, setupEnvironment(), CommandTimeout, map[string]string{"git": git}), git
+}
+
 func TestAnIssuePodCloneTakesItsOriginsFormat(t *testing.T) {
 	t.Parallel()
 	for _, format := range objectFormats {
@@ -75,6 +83,51 @@ func TestAnIssuePodCloneTakesItsOriginsFormat(t *testing.T) {
 			working, err := Provision(context.Background(), origin.runner(), req)
 			if err != nil {
 				t.Fatalf("an issue pod's provision from a %s origin: %v", format, err)
+			}
+			origin.requireCloneOf(working.Clone)
+		})
+	}
+}
+
+// sha1DefaultCloneJJ wraps jj so that jj git clone without --object-hash first fetches the origin
+// into a SHA-1 repository and fails as that fetch fails, as jj 0.44 to 0.47 do: they make the
+// clone's repository SHA-1 unless told otherwise, and git refuses a SHA-256 origin's objects there.
+// jj 0.48 takes the origin's format by itself, and the daemon still runs on jj from 0.44 on.
+func sha1DefaultCloneJJ(t *testing.T, jj, git string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "jj")
+	git = shellprefix.Literal(git)
+	script := "#!/bin/sh\n" +
+		"case \" $* \" in\n" +
+		"*\" --object-hash \"*) ;;\n" +
+		"*\" git clone \"*)\n" +
+		"\tfor arg; do remote=$destination; destination=$arg; done\n" +
+		"\tsha1=$(mktemp -d) || exit 1\n" +
+		"\t" + git + " init --quiet --bare --object-format=sha1 \"$sha1\" && " + git + " --git-dir=\"$sha1\" fetch --quiet \"$remote\"\n" +
+		"\tfetched=$?\n" +
+		"\trm -rf \"$sha1\"\n" +
+		"\t[ $fetched -eq 0 ] || exit 1\n" +
+		"\t;;\n" +
+		"esac\n" +
+		"exec " + shellprefix.Literal(jj) + " \"$@\"\n"
+	if err := execfile.Write(path, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestATmuxCloneTakesItsOriginsFormat(t *testing.T) {
+	t.Parallel()
+	t.Logf("jj --version: %s", runSetup(t, t.TempDir(), "jj", "--version"))
+	for _, format := range objectFormats {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			origin := newFormatOrigin(t, format)
+			run := origin.runner()
+			run.tools["jj"] = sha1DefaultCloneJJ(t, run.tools["jj"], run.tools["git"])
+			working, err := Provision(context.Background(), run, provisionRequest(t))
+			if err != nil {
+				t.Fatalf("the tmux provision from a %s origin: %v", format, err)
 			}
 			origin.requireCloneOf(working.Clone)
 		})
@@ -114,40 +167,171 @@ func TestTheCacheTakesItsOriginsFormat(t *testing.T) {
 	}
 }
 
-func TestProvisionRestoresAWorkspaceWithNoRealParentCommitInEitherFormat(t *testing.T) {
+func TestTheReviewStoreReadsACloneOfEitherFormat(t *testing.T) {
 	t.Parallel()
 	for _, format := range objectFormats {
 		t.Run(format, func(t *testing.T) {
 			t.Parallel()
 			origin := newFormatOrigin(t, format)
-			req := provisionRequest(t)
-			req.Source = ForIssuePod(staticToken(testInstallationToken), t.TempDir(), "", "", newTestClock(), 0, procgroup.NoReaper, req.Log)
-			working, err := Provision(context.Background(), origin.runner(), req)
+			working, err := Provision(context.Background(), origin.runner(), provisionRequest(t))
 			if err != nil {
-				t.Fatalf("an issue pod's provision from a %s origin: %v", format, err)
+				t.Fatalf("the provision from a %s origin: %v", format, err)
 			}
-			other := filepath.Join(t.TempDir(), "other")
-			runSetup(t, working.Clone, "jj", "workspace", "add", "--name", "other", "-r", "root()", other, "-R", working.Clone)
-			admin := gitWorktreeAdmin(t, other)
-			if err := os.RemoveAll(admin); err != nil {
-				t.Fatal(err)
+			base := origin.head
+			head := origin.commit("notes.txt", "reviewed\n")
+			if _, err := (fixturegit.Runner{TB: t, Env: setupEnvironment()}).Try(working.Clone, "git", "cat-file", "-e", head); err == nil {
+				t.Fatalf("the shared clone holds %s already, so the preparation would fetch nothing", head)
 			}
-			var logged []string
-			err = restoreGitWorktree(context.Background(), NewRunner(procgroup.NoReaper, testTimeout, testTools(t)), Workspace{Dir: other, Clone: working.Clone}, func(line string) {
-				logged = append(logged, line)
-			})
-			if err != nil {
-				t.Fatalf("restore a workspace with no real parent commit: %v", err)
+			run, git := reviewRun(t)
+			if err := PrepareReviewObjects(context.Background(), run, working.Dir, base, head, OriginWithToken(origin.remote, staticToken(testInstallationToken), t.TempDir())); err != nil {
+				t.Fatalf("the preparation of %s at %s: %v", base, head, err)
 			}
-			if head, err := os.ReadFile(filepath.Join(admin, "HEAD")); err != nil || strings.TrimSpace(string(head)) != rootHeadRef {
-				t.Errorf("HEAD = %q (%v), want %q", head, err, rootHeadRef)
-			}
-			if got := strings.TrimSpace(runSetup(t, other, "git", "status", "--porcelain")); got != "" {
-				t.Errorf("git status in the restored workspace = %q, want empty", got)
-			}
-			if !slices.ContainsFunc(logged, func(line string) bool { return strings.Contains(line, "fresh, with no real commit yet") }) {
-				t.Errorf("provisioning logged no fresh restoration: %q", logged)
+			runSetup(t, working.Clone, "git", "cat-file", "-e", head)
+			if data, err := ReadReviewFile(context.Background(), procgroup.NoReaper, git, working.Dir, head, "notes.txt"); err != nil || string(data) != "reviewed\n" {
+				t.Errorf("the head's notes.txt reads %q (%v), want the head's file", data, err)
 			}
 		})
+	}
+}
+
+// A task's working copy provisions on a clone of either format, and its bookmark's rows, local and
+// origin's, parse at the branch's head.
+func TestATaskWorkspaceParsesItsBookmarksInEitherFormat(t *testing.T) {
+	t.Parallel()
+	for _, format := range objectFormats {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			origin := newFormatOrigin(t, format)
+			run := origin.runner()
+			req := provisionRequest(t)
+			issue, err := Provision(context.Background(), run, req)
+			if err != nil {
+				t.Fatalf("the provision from a %s origin: %v", format, err)
+			}
+			const branch = "legion/WIDGETS-42.d"
+			head := pushRemoteBranch(t, origin.remote, branch, "d.txt")
+			working, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, branch, req.Log)
+			if err != nil {
+				t.Fatalf("ProvisionTask(%s): %v", branch, err)
+			}
+			if parent := commitOf(t, working.Dir, "@-"); parent != head {
+				t.Errorf("the working copy of %s starts at %s, want origin's head of the branch %s", branch, parent, head)
+			}
+			rows, err := readBookmark(context.Background(), run, working, branch)
+			if err != nil {
+				t.Fatalf("the rows of %s: %v", branch, err)
+			}
+			if !rows.local.present || !slices.Equal(rows.local.added, []string{head}) || !rows.origin.present || !slices.Equal(rows.origin.added, []string{head}) {
+				t.Errorf("the rows of %s are %+v, want local and origin's at %s", branch, rows, head)
+			}
+		})
+	}
+}
+
+// A review read of a clone of either format reads the launch head: a file, the paths of its tree,
+// and the diff from the previous head, an ancestor the read verifies, or from the merge base.
+func TestAReviewReadReadsTheLaunchHeadInEitherFormat(t *testing.T) {
+	t.Parallel()
+	for _, format := range objectFormats {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			origin := newFormatOrigin(t, format)
+			base := origin.head
+			head := origin.commit("notes.txt", "reviewed\n")
+			working, err := Provision(context.Background(), origin.runner(), provisionRequest(t))
+			if err != nil {
+				t.Fatalf("the provision from a %s origin: %v", format, err)
+			}
+			_, git := reviewRun(t)
+			ctx := context.Background()
+			if data, err := ReadReviewFile(ctx, procgroup.NoReaper, git, working.Dir, head, "notes.txt"); err != nil || string(data) != "reviewed\n" {
+				t.Errorf("the head's notes.txt reads %q (%v), want the head's file", data, err)
+			}
+			if paths, err := ReadReviewPaths(ctx, procgroup.NoReaper, git, working.Dir, head); err != nil || string(paths) != "README.md\nnotes.txt\n" {
+				t.Errorf("the head's paths read %q (%v), want README.md and notes.txt", paths, err)
+			}
+			incremental, err := ReadReviewPullDiff(ctx, procgroup.NoReaper, git, working.Dir, base, head, base)
+			if err != nil || incremental.Full != "" || incremental.From != base || !strings.Contains(string(incremental.Patch), "+reviewed") {
+				t.Errorf("the diff from the previous head is %q, from %s, full %q (%v); want the incremental diff from %s adding notes.txt", incremental.Patch, incremental.From, incremental.Full, err, base)
+			}
+			full, err := ReadReviewPullDiff(ctx, procgroup.NoReaper, git, working.Dir, base, head, "")
+			if err != nil || full.Full == "" || full.From != base || !strings.Contains(string(full.Patch), "+reviewed") {
+				t.Errorf("the diff with no previous head is %q, from %s, full %q (%v); want the full diff from the merge base %s", full.Patch, full.From, full.Full, err, base)
+			}
+		})
+	}
+}
+
+// The workspace read of a clone of either format takes the final head of a merged pull request:
+// given it, a working copy on that head after a squash merge holds no work, and given none, the
+// head is the work.
+func TestAWorkspaceReadTakesTheMergedHeadsInEitherFormat(t *testing.T) {
+	t.Parallel()
+	for _, format := range objectFormats {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			origin := newFormatOrigin(t, format)
+			run := origin.runner()
+			merged := pushRemoteBranch(t, origin.remote, Bookmark("WIDGETS-42"), "feature.txt")
+			f := newMergedFixture(t, run, merged)
+			f.squashMerge(Bookmark("WIDGETS-42"), "feature.txt")
+			f.fetch()
+			if err := CheckMergedHeads([]string{merged}); err != nil {
+				t.Errorf("CheckMergedHeads of the %s head %s: %v", format, merged, err)
+			}
+			for _, read := range mergedReads {
+				if changed, work := f.readIn(read.read, merged); changed || len(work) != 0 {
+					t.Errorf("%s given the merged head says changed %v and lists %v, want no change and no work", read.name, changed, work)
+				}
+				if changed, work := f.readIn(read.read); changed || !sameCommits(work, []string{merged}) {
+					t.Errorf("%s given no merged head says changed %v and lists %v, want no change and %s", read.name, changed, work, merged)
+				}
+			}
+		})
+	}
+}
+
+// A workspace of the tmux runtime's clone or an issue pod's, in either format, whose working copy
+// has no real parent commit, its @- the root commit whose id is all zeros in the clone's format,
+// restores its lost git worktree entry with jj's own unborn ref and an empty index.
+func TestProvisionRestoresAWorkspaceWithNoRealParentCommitInEitherFormat(t *testing.T) {
+	t.Parallel()
+	for _, format := range objectFormats {
+		for _, path := range []string{"tmux", "issue pod"} {
+			t.Run(format+" "+path, func(t *testing.T) {
+				t.Parallel()
+				origin := newFormatOrigin(t, format)
+				req := provisionRequest(t)
+				if path == "issue pod" {
+					req.Source = ForIssuePod(staticToken(testInstallationToken), t.TempDir(), "", "", newTestClock(), 0, procgroup.NoReaper, req.Log)
+				}
+				working, err := Provision(context.Background(), origin.runner(), req)
+				if err != nil {
+					t.Fatalf("the %s provision from a %s origin: %v", path, format, err)
+				}
+				other := filepath.Join(t.TempDir(), "other")
+				runSetup(t, working.Clone, "jj", "workspace", "add", "--name", "other", "-r", "root()", other, "-R", working.Clone)
+				admin := gitWorktreeAdmin(t, other)
+				if err := os.RemoveAll(admin); err != nil {
+					t.Fatal(err)
+				}
+				var logged []string
+				err = restoreGitWorktree(context.Background(), NewRunner(procgroup.NoReaper, testTimeout, testTools(t)), Workspace{Dir: other, Clone: working.Clone}, func(line string) {
+					logged = append(logged, line)
+				})
+				if err != nil {
+					t.Fatalf("restore a workspace with no real parent commit: %v", err)
+				}
+				if head, err := os.ReadFile(filepath.Join(admin, "HEAD")); err != nil || strings.TrimSpace(string(head)) != rootHeadRef {
+					t.Errorf("HEAD = %q (%v), want %q", head, err, rootHeadRef)
+				}
+				if got := strings.TrimSpace(runSetup(t, other, "git", "status", "--porcelain")); got != "" {
+					t.Errorf("git status in the restored workspace = %q, want empty", got)
+				}
+				if !slices.ContainsFunc(logged, func(line string) bool { return strings.Contains(line, "fresh, with no real commit yet") }) {
+					t.Errorf("provisioning logged no fresh restoration: %q", logged)
+				}
+			})
+		}
 	}
 }
