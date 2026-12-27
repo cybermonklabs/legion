@@ -309,8 +309,8 @@ forced_order_binaries(
     srcs = ["forced-order.sh"] + _FORCED_ORDER_V2_10_29_SOURCES,
     module = "packages/envoy",
     packages = _FORCED_ORDER_V2_10_29,
-    server = "2.10.29",
     seed = ":forced_order_seed",
+    server = "2.10.29",
 )
 
 # keep
