@@ -479,7 +479,8 @@ func loadAnchorRefreshedCommentMentions(ctx context.Context, tx pgx.Tx, ids []st
 
 func loadAnchorRefreshedCommentDeliveries(ctx context.Context, tx pgx.Tx, ids []string, comments map[string]model.Comment) error {
 	rows, err := tx.Query(ctx, `
-		select comment_id::text, target, attempt, delivery, session_id, envelope_id, duplicate, state, error, resolve_error, reply_id::text, created_at
+		select comment_id::text, target, attempt, delivery, session_id, envelope_id, duplicate, state, error, resolve_error, reply_id::text, created_at,
+		       error_session_id, coalesce(shown_as_comment, false)
 		from comment_deliveries
 		where comment_id = any($1::uuid[])
 		order by comment_id, target, attempt
@@ -493,7 +494,7 @@ func loadAnchorRefreshedCommentDeliveries(ctx context.Context, tx pgx.Tx, ids []
 		if err := rows.Scan(
 			&delivery.CommentID, &delivery.Target, &delivery.Attempt, &delivery.Delivery, &delivery.SessionID,
 			&delivery.EnvelopeID, &delivery.Duplicate, &delivery.State, &delivery.Error, &delivery.ResolveError,
-			&delivery.ReplyID, &delivery.CreatedAt,
+			&delivery.ReplyID, &delivery.CreatedAt, &delivery.ErrorSessionID, &delivery.ShownAsComment,
 		); err != nil {
 			return fmt.Errorf("scan refreshed comment delivery: %w", err)
 		}

@@ -4,6 +4,7 @@ import {
   deliveryOutcomeState,
   keptForRole,
   rowAnsweredWithError,
+  rowShownAsComment,
 } from "../conversation/delivery";
 import type { ReplyDelivery } from "../conversation/ReplyTurn";
 import type {
@@ -40,6 +41,7 @@ export function deliveryAttempts(
       duplicate: attempt.duplicate,
       error: attempt.error,
       keptForRole: state === "queued" && keptForRole(target, attempt.session_id),
+      shownAsComment: rowShownAsComment(attempt),
       state,
       targetName:
         attempt.session_id === ""

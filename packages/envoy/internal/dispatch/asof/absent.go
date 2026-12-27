@@ -243,7 +243,9 @@ func postFields(prefix string, attempt []string) []AbsentField {
 	for _, member := range attempt {
 		fields = append(fields, AbsentField{prefix + "/deliveries/*/" + member, reasonDeliveryState})
 	}
-	return fields
+	return append(fields,
+		AbsentField{prefix + "/deliveries/*/error_session_id", reasonNoEvent},
+		AbsentField{prefix + "/deliveries/*/shown_as_comment", reasonNoEvent})
 }
 
 func askFields(prefix string) []AbsentField {

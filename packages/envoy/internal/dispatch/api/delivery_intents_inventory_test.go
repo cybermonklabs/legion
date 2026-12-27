@@ -51,6 +51,8 @@ func TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction(t *testing.T
 			"and it opens no attempt and makes no delivery",
 		"POST /api/v2/comments/{id}/replies": "a session's reply to a mention: its target names the attempt it answers, " +
 			"and it opens no attempt and makes no delivery",
+		"POST /api/v2/delivery-reports": "a listener's report of a stored frame: its target names the attempt it reports, " +
+			"and it opens no attempt and makes no delivery",
 	}
 	selected := deliveryWriteRoutes()
 	covered := map[string][]string{}

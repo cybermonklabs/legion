@@ -24,6 +24,7 @@ import {
   MODE_LABELS,
   queuedAttemptParts,
   resendable,
+  shownAsCommentText,
   withGuidance,
 } from "./delivery";
 import { ReplyButton } from "./ReplyButton";
@@ -59,6 +60,7 @@ export interface TargetedMessageAttempt {
   readonly duplicate?: boolean;
   readonly error?: string | null;
   readonly keptForRole?: boolean;
+  readonly shownAsComment?: boolean;
   readonly state: DeliveryAttemptState;
   readonly targetName?: AgentPart;
   readonly withdrawnAt?: string | null;
@@ -144,11 +146,17 @@ export function DeliveryStatus({
         <AgentParts parts={headline.parts} />
         {headline.asking ? <Timestamp at={delivery?.createdAt ?? ""} /> : null}
       </p>
+      {answeredBy === undefined && delivery?.shownAsComment === true ? (
+        <p className={`mt-1 text-xs ${textMutedOnSurface}`}>{shownAsCommentText}</p>
+      ) : null}
       {deliveries.length > 1 ? (
         <div className={`mt-2 flex flex-col gap-1 text-xs ${textMutedOnSurface}`}>
           {deliveries.slice(0, -1).map((attempt) => (
             <span key={attempt.attempt}>
               Attempt {attempt.attempt}: <AgentParts parts={attemptSummary(attempt, targetName)} />
+              {answeredBy === undefined && attempt.shownAsComment === true ? (
+                <span className="block">{shownAsCommentText}</span>
+              ) : null}
             </span>
           ))}
         </div>

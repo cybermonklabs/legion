@@ -3514,6 +3514,12 @@ type CommentDelivery struct {
 	ResolveError *string   `json:"resolve_error"`
 	ReplyID      *string   `json:"reply_id"`
 	CreatedAt    time.Time `json:"created_at"`
+	// ErrorSessionID is the session that answered with an error, also where the error came after the
+	// attempt had failed. A listener's report never sets it.
+	ErrorSessionID *string `json:"error_session_id"`
+	// ShownAsComment says that the session's plugin showed this btw as an ordinary comment, so no
+	// answer comes.
+	ShownAsComment bool `json:"shown_as_comment"`
 }
 
 // CommentDeliveryEventPayload is the durable outcome of one mention delivery attempt.
@@ -3856,6 +3862,10 @@ type MessageDelivery struct {
 	AcceptedAt  *time.Time `json:"accepted_at"`
 	AcceptedAs  *string    `json:"accepted_as"`
 	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
+	// ErrorSessionID and ShownAsComment are those of the comment attempt that this attempt is
+	// (CommentDelivery), and null and false for a message with no comment row.
+	ErrorSessionID *string `json:"error_session_id"`
+	ShownAsComment bool    `json:"shown_as_comment"`
 }
 
 const connectedOnlyMark = "connected_only"

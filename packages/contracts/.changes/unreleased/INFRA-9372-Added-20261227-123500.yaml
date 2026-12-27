@@ -1,0 +1,5 @@
+kind: Added
+body: The comment and message delivery schemas read `error_session_id` and `shown_as_comment`, both optional, so an answer from an older Dispatch still parses.
+time: 2026-12-27T12:35:00Z
+custom:
+  Issue: INFRA-9372

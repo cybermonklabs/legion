@@ -951,6 +951,15 @@ var (
 	// CallerConsumesNoSessionMoves is a move assignment or consume by an authenticated caller
 	// that is not a listed session watch.
 	CallerConsumesNoSessionMoves = Condition{"caller consumes no session moves"}
+	// CallerIsNoListener is a delivery report by an authenticated caller that no entry of
+	// DISPATCH_LISTENER_ACCOUNTS names.
+	CallerIsNoListener = Condition{"caller is no listed Envoy listener"}
+	// ReportedSessionElsewhere is a delivery report of a session that the reporting listener's machine
+	// does not hold, or that did not replace the session which the attempt names.
+	ReportedSessionElsewhere = Condition{"the reported session is not the reporting listener's, or did not replace the attempt's"}
+	// DeliveryReportInvalid is a delivery report under a reason that no listener reports, or one that
+	// names no attempt.
+	DeliveryReportInvalid = Condition{"delivery report invalid"}
 	// SessionMoveUnheld is a consume with neither a live reservation nor an assignment for the Sandbox.
 	SessionMoveUnheld = Condition{"no live session move or assignment names the Sandbox"}
 	// SessionMoveSandboxHeld is an assignment for a Sandbox already reserved or assigned elsewhere.

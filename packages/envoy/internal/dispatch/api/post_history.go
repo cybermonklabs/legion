@@ -222,10 +222,16 @@ func (kind postAttempts[A]) read(pending []A) pendingAttemptsRead {
 	}
 }
 
-func queueDeletedPostSettlement(b *store.WriteBatch, itemID string, read pendingAttemptsRead) {
-	for _, lock := range attemptRowLocks(read.witness, `d.comment_id = $1 and d.state = 'pending'`) {
+// queuePendingAttemptLocks comes before the write that clears a deleted post's body. The later
+// release's mirror locks a mention's row in that write, and an attempt's sender takes the attempt's
+// row before it.
+func queuePendingAttemptLocks(b *store.WriteBatch, itemID string, w model.AttemptWitness) {
+	for _, lock := range attemptRowLocks(w, `d.comment_id = $1 and d.state = 'pending'`) {
 		b.QueueLockWait("", lock, itemID)
 	}
+}
+
+func queueDeletedPostSettlement(b *store.WriteBatch, itemID string, read pendingAttemptsRead) {
 	b.Queue("", `
 		update `+read.table+` d set state = 'failed', error = $2, claimed_at = now()
 		where d.`+read.owner+` = $1 and d.state = 'pending' and not `+read.laterRelease+`

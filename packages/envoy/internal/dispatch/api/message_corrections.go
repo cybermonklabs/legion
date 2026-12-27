@@ -238,6 +238,7 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 	appended := make([]model.Event, 0, len(receipts)+1)
 	collect := func(event model.Event) { appended = append(appended, event) }
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
+		queuePendingAttemptLocks(b, message.ID, schema.witness)
 		if err := clear(b); err != nil {
 			return err
 		}

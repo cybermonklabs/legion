@@ -112,6 +112,7 @@ type AppContextOptions struct {
 	Admins                       []string
 	AccessAccounts               []api.ServiceSubject
 	PrivacyStores                api.PrivacyStores
+	ListenerAccounts             api.ListenerAccounts
 	NewIssueLabel                string
 	NewIssueSession              string
 	SpecForm                     *api.SpecForm
@@ -245,6 +246,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Admins:                       opts.Admins,
 		AccessAccounts:               opts.AccessAccounts,
 		PrivacyStores:                opts.PrivacyStores,
+		ListenerAccounts:             opts.ListenerAccounts,
 		NewIssueLabel:                opts.NewIssueLabel,
 		NewIssueSession:              opts.NewIssueSession,
 		SpecForm:                     opts.SpecForm,

@@ -30,19 +30,23 @@ type ServiceSubject struct {
 }
 
 type serviceSubjectList struct {
-	entries []ServiceSubject
-	stores  PrivacyStores
-	routes  []string
+	entries  []ServiceSubject
+	stores   PrivacyStores
+	machines ListenerAccounts
+	routes   []string
 }
 
 var projectRepositoriesRoutes = []string{projectRepositoriesRoute}
 
-func (s *server) serviceSubjectLists() [4]serviceSubjectList {
+var listedAloneRoutes = slices.Concat(privacyStoreRoutes, deliveryReportRoutes)
+
+func (s *server) serviceSubjectLists() [5]serviceSubjectList {
 	return [...]serviceSubjectList{
 		{entries: s.deps.ProjectRepositoryReaders, routes: projectRepositoriesRoutes},
 		{entries: s.deps.AccessAccounts, routes: accessAnswerRoutes},
 		{stores: s.deps.PrivacyStores, routes: privacyStoreRoutes},
 		{entries: s.deps.SessionMoveConsumers, routes: sessionMoveWatchRoutes},
+		{machines: s.deps.ListenerAccounts, routes: deliveryReportRoutes},
 	}
 }
 
@@ -52,12 +56,13 @@ func listsAnySubject(lists []serviceSubjectList) bool {
 
 func servesServiceToken(ctx context.Context, lists []serviceSubjectList, issuer, subject string) bool {
 	route := routeName(ctx)
-	if !listsAnySubject(lists) && !slices.Contains(privacyStoreRoutes, route) {
+	if !listsAnySubject(lists) && !slices.Contains(listedAloneRoutes, route) {
 		return issuer == ""
 	}
 	pair := ServiceSubject{Issuer: issuer, Subject: subject}
 	for _, list := range lists {
-		if slices.Contains(list.routes, route) && (slices.Contains(list.entries, pair) || list.stores[pair] != "") {
+		if slices.Contains(list.routes, route) &&
+			(slices.Contains(list.entries, pair) || list.stores[pair] != "" || list.machines[pair] != "") {
 			return true
 		}
 	}
@@ -66,7 +71,7 @@ func servesServiceToken(ctx context.Context, lists []serviceSubjectList, issuer,
 
 func (s *server) decideServiceToken(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if lists := s.serviceSubjectLists(); !listsAnySubject(lists[:]) && !slices.Contains(privacyStoreRoutes, routeName(r.Context())) {
+		if lists := s.serviceSubjectLists(); !listsAnySubject(lists[:]) && !slices.Contains(listedAloneRoutes, routeName(r.Context())) {
 			handler(w, r)
 			return
 		}
@@ -137,8 +142,13 @@ func (s *server) getProjectRepositories(w http.ResponseWriter, r *http.Request) 
 }
 
 func listsServiceAccount(caller model.Actor, subjects []ServiceSubject) bool {
+	subject, proven := provenServiceSubject(caller)
+	return proven && slices.Contains(subjects, subject)
+}
+
+func provenServiceSubject(caller model.Actor) (ServiceSubject, bool) {
 	if caller.Service == nil || caller.Owner != nil || caller.Credential == nil || !caller.Credential.ServiceAccount {
-		return false
+		return ServiceSubject{}, false
 	}
-	return slices.Contains(subjects, ServiceSubject{Issuer: caller.Credential.ServiceAccountIssuer, Subject: *caller.Service})
+	return ServiceSubject{Issuer: caller.Credential.ServiceAccountIssuer, Subject: *caller.Service}, true
 }

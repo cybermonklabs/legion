@@ -42,6 +42,12 @@
         "string"
       ]
     },
+    "error_session_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "message_id": {
       "type": "string"
     },
@@ -63,6 +69,9 @@
     },
     "session_id": {
       "type": "string"
+    },
+    "shown_as_comment": {
+      "type": "boolean"
     },
     "state": {
       "type": "string"
@@ -89,6 +98,8 @@
     "requested_by",
     "accepted_at",
     "accepted_as",
+    "error_session_id",
+    "shown_as_comment",
     "body"
   ],
   "type": "object"

@@ -1,0 +1,15 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "recorded": {
+      "type": "integer"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "recorded"
+  ],
+  "type": "object"
+}

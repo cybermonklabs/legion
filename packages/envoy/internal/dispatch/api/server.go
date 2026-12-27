@@ -130,6 +130,9 @@ type Deps struct {
 	AccessAccounts []ServiceSubject
 	// PrivacyStores maps verified service-account pairs to the stores they represent.
 	PrivacyStores PrivacyStores
+	// ListenerAccounts maps verified service-account pairs to the machine whose Envoy listener each
+	// is (cmd/dispatch: DISPATCH_LISTENER_ACCOUNTS; delivery_reports.go).
+	ListenerAccounts ListenerAccounts
 	// NewIssueLabel and NewIssueSession configure the issue the dashboard's search bar files
 	// from the words a person typed when those words match nothing it found
 	// (GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue; cmd/dispatch:
@@ -569,6 +572,8 @@ type DepsInput struct {
 	AccessAccounts []ServiceSubject
 	// PrivacyStores is the configured service-account-to-store list. See Deps.
 	PrivacyStores PrivacyStores
+	// ListenerAccounts is the configured service-account-to-machine list. See Deps.
+	ListenerAccounts ListenerAccounts
 	// NewIssueLabel and NewIssueSession are the two new-issue settings; see Deps. A label longer
 	// than one an issue may carry, or a session id that is no session id, refuses startup.
 	NewIssueLabel   string
@@ -866,6 +871,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Admins:                       input.Admins,
 		AccessAccounts:               input.AccessAccounts,
 		PrivacyStores:                input.PrivacyStores,
+		ListenerAccounts:             input.ListenerAccounts,
 		NewIssueLabel:                newIssue.Label,
 		NewIssueSession:              newIssue.Session,
 		SpecForm:                     *specForm,

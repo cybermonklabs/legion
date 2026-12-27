@@ -84,6 +84,8 @@ import {
   MODE_LABELS,
   queuedAttemptParts,
   resendable,
+  rowShownAsComment,
+  shownAsCommentText,
   withGuidance,
 } from "./delivery";
 import { ReplyButton } from "./ReplyButton";
@@ -598,6 +600,9 @@ function CommentDeliveryList({
                 : ` · ${guidance === undefined ? delivery.error : withGuidance(delivery.error, guidance)}`}
               {delivery.error === null && guidance !== undefined ? ` · ${guidance}` : ""}
             </span>
+            {rowShownAsComment(delivery) ? (
+              <span className={textMutedOnSurface}>{shownAsCommentText}</span>
+            ) : null}
             {!canRetry || !safeRetry ? null : (
               <button
                 className={`min-h-8 font-medium refused:cursor-not-allowed refused:opacity-50 ${linkText}`}

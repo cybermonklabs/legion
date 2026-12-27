@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Dispatch takes an Envoy listener's report of a delivery at `POST /api/v2/delivery-reports`. A send that a listener withheld from its session reads not delivered with the reason, and so does a later repeat of it. A side question that a listener showed as an ordinary comment keeps its state, and the page says so beside it.
+  `DISPATCH_LISTENER_ACCOUNTS` lists each listener's machine and service account. While it is unset, Dispatch refuses each report. Each delivery attempt in the API has `error_session_id` and `shown_as_comment`.
+time: 2026-12-27T12:35:00Z
+custom:
+  Issue: INFRA-9372

@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "build_floor": {
+      "type": "integer"
+    },
     "commit": {
       "type": "string"
     },
@@ -10,7 +13,8 @@
   },
   "required": [
     "id",
-    "commit"
+    "commit",
+    "build_floor"
   ],
   "type": "object"
 }

@@ -568,7 +568,7 @@ func (s *server) createStoredMessage(
 		}
 		s.awaitRelayOutcome(ctx, write, intentIDs,
 			func(ctx context.Context) (bool, error) {
-				settled, err := loadMessageDeliveryAttempt(ctx, s.deps.Store.Pool, messageID, attempt.Attempt)
+				settled, err := s.loadReturnedAttempt(ctx, s.deps.Store.Pool, messageID, attempt.Attempt)
 				if err != nil {
 					return false, err
 				}

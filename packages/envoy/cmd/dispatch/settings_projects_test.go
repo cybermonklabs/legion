@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -122,6 +123,57 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, settings, "no issuer")
 		settings["DISPATCH_PRIVACY_STORES"] = "archive/" + subject + "=first,other/" + subject + "=first"
 		refusedWith(t, settings, "more than one store")
+	},
+	"DISPATCH_LISTENER_ACCOUNTS": func(t *testing.T) {
+		const listed, unlisted = "system:serviceaccount:envoy:listener", "system:serviceaccount:legion:worker"
+		const store = "system:serviceaccount:stores:archive"
+		issuer := oidctest.New(t)
+		key := issuer.PublishKey(t, "listener")
+		bare := map[string]string{"DISPATCH_OIDC_ISSUER": issuer.URL(), "DISPATCH_OIDC_AUDIENCE": "dispatch"}
+		with := maps.Clone(bare)
+		with["DISPATCH_LISTENER_ACCOUNTS"] = "machine-1/ " + listed + ", ,machine-1/system:serviceaccount:envoy:second"
+		beside := maps.Clone(with)
+		beside["DISPATCH_PRIVACY_STORES"] = "archive/" + store
+		named := maps.Clone(bare)
+		named["DISPATCH_OIDC_ISSUER"], named["DISPATCH_LISTENER_ACCOUNTS"] = "first="+issuer.URL(), "machine-1/"+listed+"=first"
+		database := storetest.Open(t)
+		for _, row := range []struct {
+			name, subject  string
+			settings       map[string]string
+			whoami, report int
+			code           string
+		}{
+			{"an unlisted account beside no list", unlisted, bare, http.StatusOK, http.StatusUnauthorized, "UNAUTHORIZED"},
+			{"an unlisted account beside this list alone", unlisted, with, http.StatusOK, http.StatusUnauthorized, "UNAUTHORIZED"},
+			{"the listed account, this list alone", listed, with, http.StatusOK, http.StatusBadRequest, "INVALID_BODY"},
+			{"the listed account beside another list", listed, beside, http.StatusUnauthorized, http.StatusBadRequest, "INVALID_BODY"},
+			{"an unlisted account beside another list", unlisted, beside, http.StatusUnauthorized, http.StatusUnauthorized, "UNAUTHORIZED"},
+			{"the other list's account", store, beside, http.StatusUnauthorized, http.StatusUnauthorized, "UNAUTHORIZED"},
+			{"the listed account of a named issuer, this list alone", listed, named, http.StatusUnauthorized, http.StatusBadRequest, "INVALID_BODY"},
+		} {
+			boot := resolveWith(t, row.settings)
+			handler := routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: serviceTokenVerifier(boot)})
+			call := func(method, path, body string) *httptest.ResponseRecorder {
+				request := httptest.NewRequest(method, path, strings.NewReader(body))
+				request.Header.Set("Authorization", "Bearer "+issuer.Mint(t, key, issuer.Claims(row.subject, "dispatch")))
+				request.Header.Set("Content-Type", "application/json")
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
+				return response
+			}
+			if read := call(http.MethodGet, "/api/v1/whoami", ""); read.Code != row.whoami {
+				t.Errorf("%s reads whoami: %d %s, want %d", row.name, read.Code, read.Body.String(), row.whoami)
+			}
+			if report := call(http.MethodPost, "/api/v2/delivery-reports", `{}`); report.Code != row.report || errorCode(report) != row.code {
+				t.Errorf("%s reports: %d %s, want %d %s", row.name, report.Code, report.Body.String(), row.report, row.code)
+			}
+		}
+		refusedWith(t, map[string]string{"DISPATCH_LISTENER_ACCOUNTS": listed}, "<machine id>/<subject>")
+		refusedWith(t, map[string]string{"DISPATCH_LISTENER_ACCOUNTS": "machine-1/" + listed + "=first"}, "one bare issuer URL")
+		with["DISPATCH_LISTENER_ACCOUNTS"] = "machine-1/" + listed + ",machine-2/" + listed
+		refusedWith(t, with, "more than one machine id")
+		with["DISPATCH_OIDC_ISSUER"], with["DISPATCH_LISTENER_ACCOUNTS"] = "first="+issuer.URL(), "machine-1/"+listed
+		refusedWith(t, with, "no issuer")
 	},
 	"DISPATCH_PROJECT_OWNER_FALLBACK": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": " operator@example.com "}); boot.ProjectOwnerFallback != "operator@example.com" {

@@ -1,0 +1,26 @@
+{
+  "properties": {
+    "attempt": {
+      "type": "integer"
+    },
+    "event_id": {
+      "type": "string"
+    },
+    "mode": {
+      "type": "string"
+    },
+    "post": {
+      "$ref": "#/components/schemas/DispatchPost"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "target": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

@@ -292,6 +292,10 @@ func (m *messageRelay) ownerEvent() model.Event {
 	return messageDeliveryReceipt(m.message, m.actor, model.MessageDelivery{}, m.intent.Target, "")
 }
 
+func (m *messageRelay) lockRow(ctx context.Context, tx pgx.Tx) error {
+	return lockMessageAttemptTx(ctx, tx, m.intent.PostID, m.intent.Attempt)
+}
+
 func (m *messageRelay) settleRow(ctx context.Context, tx pgx.Tx, in relaySettle) (settledAttempt, error) {
 	intent := m.intent
 	answered := in.answered != nil
@@ -317,11 +321,12 @@ func (m *messageRelay) settleRow(ctx context.Context, tx pgx.Tx, in relaySettle)
 		return m.settled(row), err
 	}
 	if _, err := tx.Exec(ctx, `
-		update comment_deliveries set kept_sequence = nullif($4::bigint, 0)
+		update comment_deliveries
+		set kept_sequence = nullif($4::bigint, 0), shown_as_comment = shown_as_comment or $5::boolean
 		where comment_id = $1 and target = $2 and attempt = $3
-		  and kept_sequence is distinct from nullif($4::bigint, 0)
-	`, intent.PostID, m.send.facts.Target, m.send.facts.Attempt, int64(in.keptSequence)); err != nil {
-		return settledAttempt{}, fmt.Errorf("store the kept copy of message %s's attempt %d: %w", intent.PostID, intent.Attempt, err)
+		  and (kept_sequence is distinct from nullif($4::bigint, 0) or ($5::boolean and shown_as_comment is not true))
+	`, intent.PostID, m.send.facts.Target, m.send.facts.Attempt, int64(in.keptSequence), in.shown); err != nil {
+		return settledAttempt{}, fmt.Errorf("store the send of message %s's attempt %d on its comment row: %w", intent.PostID, intent.Attempt, err)
 	}
 	return m.settled(row), nil
 }
