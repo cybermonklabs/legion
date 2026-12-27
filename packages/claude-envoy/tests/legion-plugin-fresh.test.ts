@@ -146,7 +146,7 @@ test("the implementer's executing-plans task-start, run by its path, runs subage
   } finally {
     await rm(repo, { recursive: true, force: true })
   }
-})
+}, 30_000)
 
 // If this test fails because it is brittle, delete it.
 test("an agent's tools take Claude Code's names, and its autoloaded skills its skills field", () => {

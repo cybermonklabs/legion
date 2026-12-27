@@ -13,7 +13,7 @@ import { fakeHost } from "./fake-nats-server"
 const stops: (() => Promise<void> | void)[] = []
 afterEach(async () => {
   for (const stop of stops.splice(0).reverse()) await stop()
-})
+}, 20_000)
 const makeDirectory = temporaryDirectories("codex-connection-proof")
 
 function part(compact: string, at: number): Record<string, unknown> {

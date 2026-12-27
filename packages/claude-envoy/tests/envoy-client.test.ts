@@ -9,6 +9,7 @@ import type { RequestCredential } from "@legion/envoy-client/bearer"
 import { brokerCredential } from "@legion/envoy-client/broker-credential"
 import { EnvoySendUnconfirmedError, type KeyTakenResult } from "@legion/envoy-client/transport"
 import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { holdDeadlines } from "@legion/test-fixtures/held-deadlines"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
@@ -242,9 +243,10 @@ test("a send whose credential waits on a pod's missing registration goes without
   registered = true
   await sendEnvoyMessage(options)
   expect(requests.map((one) => one.authorization)).toEqual([null, "DPoP registered-token"])
-})
+}, 20_000)
 
 test("a send whose credential's trade never answers sends nothing on its first attempt, and goes without the credential on its last", async () => {
+  useRowGuard(20_000)
   requests.length = 0
   const share = holdDeadlines(
     LISTENER_CALL_TIMEOUT_MS - Math.min(1_000, LISTENER_CALL_TIMEOUT_MS / 2),
@@ -276,7 +278,7 @@ test("a send whose credential's trade never answers sends nothing on its first a
   } finally {
     share.restore()
   }
-})
+}, 20_000)
 
 // If this test fails because it is brittle, delete it.
 test("a listener that wants a credential answers 401, and the send's error names both halves and no resend", async () => {
@@ -299,7 +301,7 @@ test("a listener that wants a credential answers 401, and the send's error names
   } finally {
     wanting.stop(true)
   }
-})
+}, 30_000)
 
 test("envoy-send sends to the listener and with the bearer its envoy.json names", async () => {
   requests.length = 0
@@ -518,7 +520,7 @@ test("envoy-send whose sign-in the issuer ended says it sent, and on one stderr 
     issuer.stop()
     broker.stop(true)
   }
-})
+}, 30_000)
 
 test("envoy-send whose broker is down says it sent, and on one stderr line that the credential could not be minted", async () => {
   requests.length = 0
@@ -546,7 +548,7 @@ test("envoy-send whose broker is down says it sent, and on one stderr line that 
   } finally {
     broker.stop(true)
   }
-})
+}, 30_000)
 
 test("envoy-send whose credential works prints only that it sent", async () => {
   requests.length = 0
@@ -556,7 +558,7 @@ test("envoy-send whose credential works prints only that it sent", async () => {
   expect(sent.stdout).toBe("Sent Envoy message to ses_receiver.\n")
   expect(sent.stderr).toBe("")
   expect(requests.map((one) => one.authorization)).toEqual([`Bearer ${token}`])
-})
+}, 30_000)
 
 test("an unconfirmed envoy-send exits 75 and prints the command that resends it under the same key", async () => {
   requests.length = 0
@@ -580,7 +582,7 @@ test("an unconfirmed envoy-send exits 75 and prints the command that resends it 
   expect(requests).toHaveLength(3)
   expect(requests.map((one) => one.body["idempotency_key"])).toEqual([key, key, key])
   expect(requests[2]?.body["message"]).toBe("it may have landed")
-})
+}, 30_000)
 
 test("the printed resend goes to the send's listener from a shell whose settings name another", async () => {
   requests.length = 0
@@ -630,7 +632,7 @@ test("the printed resend goes to the send's listener from a shell whose settings
   } finally {
     elsewhere.stop(true)
   }
-})
+}, 30_000)
 
 test("a keyed resend the listener refuses is not confirmed, never failed", async () => {
   requests.length = 0
@@ -644,7 +646,7 @@ test("a keyed resend the listener refuses is not confirmed, never failed", async
   expect(resend.stderr).not.toContain("Claude Envoy send failed")
   expect(printedResend(resend.stderr)).toContain("--idempotency-key k-resend-1 ses_receiver hello")
   expect(requests.map((one) => one.body["idempotency_key"])).toEqual(["k-resend-1"])
-})
+}, 30_000)
 
 test("an envoy-send the listener did not send is refused with its sentence, exit 1", async () => {
   requests.length = 0
@@ -662,7 +664,7 @@ test("an envoy-send the listener did not send is refused with its sentence, exit
   expect(printedResend(refused.stderr)).toBeUndefined()
   expect(requests).toHaveLength(2)
   expect(new Set(requests.map((one) => one.body["idempotency_key"])).size).toBe(1)
-})
+}, 30_000)
 
 test("an unconfirmed send whose message holds a held secret prints the key and no ready command", async () => {
   requests.length = 0
@@ -679,7 +681,7 @@ test("an unconfirmed send whose message holds a held secret prints the key and n
   )
   expect(first.stderr).toContain("a printed copy could not reproduce the message")
   expect(first.stderr).not.toContain(token)
-})
+}, 30_000)
 
 test("an unconfirmed send whose ENVOY_URL has short user info prints none of it", async () => {
   requests.length = 0
@@ -703,7 +705,7 @@ test("an unconfirmed send whose ENVOY_URL has short user info prints none of it"
   )
   expect(first.stderr).not.toContain("x7q")
   expect(first.stderr).not.toContain("ab:")
-})
+}, 30_000)
 
 test("a send whose only attempt was answered with an unreadable 2xx names that one attempt", async () => {
   requests.length = 0

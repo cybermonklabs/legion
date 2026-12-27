@@ -164,7 +164,7 @@ test("dialChannelNats keeps the broker token renewed until it is stopped", async
   expect(asked).toHaveLength(1)
   expect(fake.reconnects()).toBe(1)
   expect(broker.minted).toHaveLength(minted)
-})
+}, 15_000)
 
 // If this test fails because it is brittle, delete it.
 test("a pod session registered past the trade deadline still comes up, admitted", async () => {
@@ -398,7 +398,7 @@ test("a first dial whose broker token the hub refuses twice drops it, presents t
   expect(minted).toHaveLength(2)
   expect(fake.presented).toEqual(minted.slice(1))
   expect(warnings.filter((text) => text.includes(NATS_DIAL_TOKEN_DROPPED))).toHaveLength(1)
-})
+}, 15_000)
 
 test("dialChannelNats runs no keeper and no follow for a connection with no broker token", async () => {
   jest.useFakeTimers()

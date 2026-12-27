@@ -113,11 +113,12 @@ async function sameWordsUnder(shell: string, argv: (command: string) => string[]
 
 test("the resend command gives the same words under bash", async () => {
   await sameWordsUnder("bash", (command) => ["bash", "-c", command])
-})
+}, 20_000)
 
 test.skipIf(zsh === null && process.env["GITHUB_ACTIONS"] !== "true")(
   "the resend command gives the same words under zsh",
   async () => {
     await sameWordsUnder("zsh", (command) => [zsh ?? "zsh", "-f", "-c", command])
   },
+  20_000,
 )

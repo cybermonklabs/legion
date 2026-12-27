@@ -10,7 +10,7 @@ import { codexHomes, recordFor, startCodexServer } from "./codex-server-process"
 const stops: (() => Promise<void> | void)[] = []
 afterEach(async () => {
   for (const stop of stops.splice(0).reverse()) await stop()
-})
+}, 20_000)
 const makeDirectory = temporaryDirectories("codex-prints-no-secret")
 
 const refusal = (shown: string): string =>

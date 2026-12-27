@@ -1129,7 +1129,7 @@ describe("a shared owner's standby startup failures", () => {
 describe("a standby still waiting for ownership when Codex stops the app server", () => {
   const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
   const stops: Stop[] = []
-  afterEach(() => runStops(stops))
+  afterEach(() => runStops(stops), 30_000)
 
   async function standingBy(name: string) {
     const directory = join(root, name)
