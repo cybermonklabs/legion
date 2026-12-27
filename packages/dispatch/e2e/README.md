@@ -508,7 +508,8 @@ bazel query 'tests(//packages/dispatch:e2e_multiprocess)'
 ```
 
 Each target uses Bazel's declared Chromium and starts its own PostgreSQL from Bazel's declared binaries.
-The dashboard tests set up the disk stall that the read-mark test needs.
+Bazel builds the library their Chromium preloads (`:cross-build-chromium-netlink.so`) once, for these targets and the cross-build targets below.
+`//packages/dispatch:e2e_multiprocess_disk_stall` alone runs the read-mark test, whose disk stall needs a second library that the harness compiles at each start.
 
 To run the disk-stall case outside Bazel, point the harness at a local PostgreSQL installation:
 
@@ -616,7 +617,8 @@ normal preflight against that target's stack. The launcher stops the stack on ex
 Bazel start from an empty database instead.
 
 The `e2e_multiprocess_two_builds_*` targets use only the declared previous release's web app for B,
-served by this tree's server. To supply B's web app outside Bazel:
+served by this tree's server. The walk opens the search bar's answer card, which needs the stand-in
+answer model that `DISPATCH_E2E_MODELS=fake` turns on. To supply B's web app outside Bazel:
 
 ```bash
 DISPATCH_E2E_MODELS=fake DISPATCH_E2E_WEB_DIST_B=<dir>/web \
@@ -633,13 +635,6 @@ Outside Bazel, where the pair lacks a witness in either direction, the retention
 witnesses both ways. The tool prints the pair's verdict and builds candidate release tags from newest
 to oldest with `build-dispatch-build.sh`. Its last line is the selected build directory, or empty
 when the supplied pair already qualifies.
-
-Both direct walks and outgoing retained-tab walks select interactions from the page's actual dist, including R when retention rows run.
-When that dist emits GoingCard, the first Inbox visit opens Search, queries `rollout canary`, waits for the scripted answer to finish and dismisses Search.
-Those walks require the isolated harness with `DISPATCH_E2E_MODELS=fake`; the native two-build targets set it.
-When the page dist emits DeliveryPage, the walk opens the June 1–2, 2024 window, requires the timeline heading and chart canvas, then clicks List and checks both seeded PR identities and titles.
-The current page instead must redirect `/delivery` to Inbox.
-The manual interaction inventory supplements the unchanged requirement that every emitted JavaScript and CSS file answer 200.
 
 The walk rows also check browser RUM where the run serves it.
 While B runs this tree's server (no `DISPATCH_E2E_BINARY_B`), the harness gives both servers fixture RUM settings that forward to the loopback round-robin proxy's `POST /api/v2/rum` receiver, never Datadog.
@@ -2319,7 +2314,8 @@ which this user alone reads and no other run names; the teardown removes it. A m
 `cc` fails the run there. A run whose caller names the library in `DISPATCH_E2E_CHROMIUM_NETLINK`
 builds and removes nothing, and stops there only if it cannot read that file:
 `e2e/visual-run.sh` builds the library on the host, since its pinned Playwright image has no
-`cc`, and mounts it into the container read-only.
+`cc`, and mounts it into the container read-only, and `e2e/multiprocess-run.sh` names the one
+Bazel built.
 
 `webServer`:
 The one server `e2e/playwright.config.ts` declares itself, and it serves files: the built SPA, for the
