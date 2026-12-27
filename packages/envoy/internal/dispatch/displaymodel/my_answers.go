@@ -16,7 +16,10 @@ type MyAnswerReply struct {
 	model.NamedDocument
 }
 
-type MyAnswerItem struct {
+// MyAnswerAsk is what an item of the caller's answer history says whatever its kind: the kind,
+// when the answer or reply was made, and the ask's id, link, question, kind, state, last edit and
+// owner.
+type MyAnswerAsk struct {
 	Kind         string             `json:"kind"`
 	At           time.Time          `json:"at"`
 	AskID        string             `json:"ask_id"`
@@ -27,9 +30,13 @@ type MyAnswerItem struct {
 	AskState     string             `json:"ask_state"`
 	EditedAt     *string            `json:"edited_at"`
 	Owner        model.OpenAskOwner `json:"owner"`
-	Answer       *AskAnswerWithTree `json:"answer,omitempty"`
-	Current      bool               `json:"current"`
-	Reply        *MyAnswerReply     `json:"reply,omitempty"`
+}
+
+type MyAnswerItem struct {
+	MyAnswerAsk
+	Answer  *AskAnswerWithTree `json:"answer,omitempty"`
+	Current bool               `json:"current"`
+	Reply   *MyAnswerReply     `json:"reply,omitempty"`
 	model.NamedDocument
 }
 

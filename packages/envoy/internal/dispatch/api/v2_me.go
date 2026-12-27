@@ -198,11 +198,16 @@ type myAnswersV2Query struct {
 	pageQuery
 }
 
-// myAnswerItemV2 is one item of GET /api/v2/me/answers, keyed by kind: an answer the caller gave
-// (myAnswerV2) or a reply they wrote on an ask (myReplyV2). Only an answer carries its event, the
-// token it was made through and the caller's agree mark on it.
+// myAnswerArms is the arm of each kind of item GET /api/v2/me/answers lists. The document keys the
+// union by it (itemUnions), and readMyAnswersV2 writes each item as the arm its kind names here, so
+// an item's kind is always the one the document gives its shape.
+var myAnswerArms = map[string]any{"answer": myAnswerV2{}, "reply": myReplyV2{}}
+
+// myAnswerItemV2 is one item of GET /api/v2/me/answers, written as its arm alone: an answer the
+// caller gave (myAnswerV2) or a reply they wrote on an ask (myReplyV2). Kind declares the union's
+// key to the document, which enumerates its values from myAnswerArms.
 type myAnswerItemV2 struct {
-	Kind string `json:"kind" enum:"answer,reply"`
+	Kind string `json:"kind"`
 	arm  any
 }
 
@@ -210,30 +215,38 @@ func (item myAnswerItemV2) MarshalJSON() ([]byte, error) {
 	return json.Marshal(item.arm)
 }
 
-// myAnswerV2 is an answer the caller gave: the id of its ask.answered event, which an agree mark
-// names; the personal token it was made through, null for an answer given in the browser; the
-// caller's agree mark on it, null where they made none; and the person its ask waits on.
+// myAnswerV2 is an answer the caller gave: the answer and whether it is still its ask's current
+// one; the id of its ask.answered event, which an agree mark names; the personal token it was made
+// through, null for an answer given in the browser; the caller's agree mark on it, null where they
+// made none; and the person its ask waits on.
 type myAnswerV2 struct {
-	displaymodel.MyAnswerItem
+	displaymodel.MyAnswerAsk
+	Answer  displaymodel.AskAnswerWithTree `json:"answer"`
+	Current bool                           `json:"current"`
+	model.NamedDocument
 	EventID         int64                `json:"event_id"`
 	ThroughToken    *model.MyAnswerToken `json:"through_token"`
 	Agreement       *myAgreementV2       `json:"agreement"`
 	WaitingOnPerson *string              `json:"waiting_on_person"`
 }
 
-// myReplyV2 is a reply the caller wrote on an ask, with the person that ask waits on.
+// myReplyV2 is a reply the caller wrote on an ask, with the person that ask waits on. Its current
+// is false: only an answer is its ask's current one.
 type myReplyV2 struct {
-	displaymodel.MyAnswerItem
+	displaymodel.MyAnswerAsk
+	Current bool                       `json:"current"`
+	Reply   displaymodel.MyAnswerReply `json:"reply"`
+	model.NamedDocument
 	WaitingOnPerson *string `json:"waiting_on_person"`
 }
 
 // waitingOnPerson is the person an ask waits on, as /api/v1 gives it (its asked-of person, else its
 // issue's assignee, else its project's default assignee), and null where it has none of them.
-func waitingOnPerson(row displaymodel.MyAnswerRow) *string {
-	if row.WaitingOnPerson == "" {
+func waitingOnPerson(person string) *string {
+	if person == "" {
 		return nil
 	}
-	return &row.WaitingOnPerson
+	return &person
 }
 
 // myAgreementV2 is the caller's agree mark on one answer: when they made it, the first answer the
@@ -252,42 +265,68 @@ func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[myAnswersV2Query](r).pageQuery
-	answers, err := s.readMyAnswers(r, caller, query.Limit, query.Offset, historyFilters{})
-	if err == nil && len(answers.Rows) == 0 && query.Offset > 0 {
-		var first displaymodel.MyAnswersResponse
-		first, err = s.readMyAnswers(r, caller, 1, 0, historyFilters{})
-		answers.Total = first.Total
-	}
-	var events []int64
-	for _, row := range answers.Rows {
-		if row.Kind == "answer" {
-			events = append(events, *row.EventID)
-		}
-	}
-	var marks map[int64]model.MyAgreementRow
-	if err == nil {
-		marks, err = s.readAgreementsOn(r.Context(), model.CanonicalLogin(caller.ID), events)
-	}
+	items, total, err := s.readMyAnswersV2(r, caller, query)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	WriteJSON(w, http.StatusOK, newPage(items, total, query))
+}
+
+// readMyAnswersV2 reads a page of the caller's answers and replies and the caller's agree marks on
+// its answers in one snapshot, so each mark is read beside the answers as they stood then.
+func (s *server) readMyAnswersV2(r *http.Request, caller model.Actor, query pageQuery) ([]myAnswerItemV2, int, error) {
+	ctx := r.Context()
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, 0, fmt.Errorf("read my answers: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	answers, err := s.readMyAnswers(r, tx, caller, query.Limit, query.Offset, historyFilters{})
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(answers.Rows) == 0 && query.Offset > 0 {
+		first, err := s.readMyAnswers(r, tx, caller, 1, 0, historyFilters{})
+		if err != nil {
+			return nil, 0, err
+		}
+		answers.Total = first.Total
+	}
 	items := make([]myAnswerItemV2, len(answers.Rows))
+	var given []*myAnswerV2
 	for index, row := range answers.Rows {
-		if row.Kind != "answer" {
-			items[index] = myAnswerItemV2{Kind: row.Kind, arm: myReplyV2{MyAnswerItem: row.MyAnswerItem, WaitingOnPerson: waitingOnPerson(row)}}
-			continue
+		switch myAnswerArms[row.Kind].(type) {
+		case myAnswerV2:
+			answer := &myAnswerV2{
+				MyAnswerAsk: row.MyAnswerAsk, Answer: *row.Answer, Current: row.Current, NamedDocument: row.NamedDocument,
+				EventID: *row.EventID, ThroughToken: row.ThroughToken, WaitingOnPerson: waitingOnPerson(row.WaitingOnPerson),
+			}
+			given = append(given, answer)
+			items[index].arm = answer
+		case myReplyV2:
+			items[index].arm = myReplyV2{
+				MyAnswerAsk: row.MyAnswerAsk, Current: row.Current, Reply: *row.Reply, NamedDocument: row.NamedDocument,
+				WaitingOnPerson: waitingOnPerson(row.WaitingOnPerson),
+			}
+		default:
+			return nil, 0, fmt.Errorf("the answers read gave a row of kind %q, which names no arm of myAnswerArms", row.Kind)
 		}
-		answer := myAnswerV2{
-			MyAnswerItem: row.MyAnswerItem, EventID: *row.EventID, ThroughToken: row.ThroughToken,
-			WaitingOnPerson: waitingOnPerson(row),
-		}
-		if mark, marked := marks[*row.EventID]; marked {
+	}
+	events := make([]int64, len(given))
+	for index, answer := range given {
+		events[index] = answer.EventID
+	}
+	marks, err := readAgreementsOn(ctx, tx, model.CanonicalLogin(caller.ID), events)
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, answer := range given {
+		if mark, marked := marks[answer.EventID]; marked {
 			answer.Agreement = &myAgreementV2{AgreedAt: mark.AgreedAt, Change: mark.Change, ThroughToken: mark.ThroughToken}
 		}
-		items[index] = myAnswerItemV2{Kind: row.Kind, arm: answer}
 	}
-	WriteJSON(w, http.StatusOK, newPage(items, answers.Total, query))
+	return items, answers.Total, nil
 }
 
 type markV2 struct {

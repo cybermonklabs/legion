@@ -1,7 +1,8 @@
 kind: Changed
 body: |-
   `MyAnswerRow` of `@legion/contracts/dispatch-api-v2`, the item of `GET /api/v2/me/answers`, is now
-  keyed by `kind`: `MyAnswerRowAnswer` for `answer` and `MyAnswerRowReply` for `reply`. Both carry
+  keyed by `kind`: `MyAnswerRowAnswer` for `answer` and `MyAnswerRowReply` for `reply`. An answer
+  requires `answer` and has no `reply`; a reply requires `reply` and has no `answer`. Both carry
   `waiting_on_person`, required and nullable: the person the ask waits on, as `/api/v1` gives it, and
   null where it names nobody. An answer carries three more required members: `event_id`, the id of
   its `ask.answered` event; `through_token` (`MyAnswerToken`), the personal token it was made

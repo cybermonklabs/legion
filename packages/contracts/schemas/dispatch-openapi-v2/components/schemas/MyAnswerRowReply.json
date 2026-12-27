@@ -1,9 +1,6 @@
 {
   "additionalProperties": false,
   "properties": {
-    "answer": {
-      "$ref": "#/components/schemas/AskAnswerWithTrees"
-    },
     "ask_id": {
       "type": "string"
     },
@@ -78,6 +75,7 @@
     "edited_at",
     "owner",
     "current",
+    "reply",
     "waiting_on_person"
   ],
   "type": "object"

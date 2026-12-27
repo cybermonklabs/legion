@@ -77,9 +77,13 @@ func (o Object) names(member string) bool {
 // its answer holds no object. An answer whose objects hold no tree, an error's body, gives
 // Classes.Check nothing to hold to a class. The walk of an answer follows each $ref, each member
 // of `properties`, `items`, the schema of `additionalProperties` and each arm of `allOf`, `oneOf`
-// and `anyOf`, whose members it reads as the members of one object where they are an allOf's. It
-// does not enter a schema that is already on the path it walks, so a recursive shape (a reply
-// holding replies) is read once at each place it stands, and not again inside itself.
+// and `anyOf`. It reads the members of an allOf's arms as the members of one object, and walks
+// each arm of a oneOf or anyOf at the union's path. Where the union's top level declares members
+// (the key of a union keyed by kind), it reads them as members of each arm, beside the arm's own,
+// and records no object for the top level alone; each arm keeps its schema's name, or takes the
+// union's where it has none (an arm that only lists the members it requires). It does not enter a
+// schema that is already on the path it walks, so a recursive shape (a reply holding replies) is
+// read once at each place it stands, and not again inside itself.
 func (d *Document) Answers(method, path string) (map[string][]Object, error) {
 	item, ok := d.paths[path].(map[string]any)
 	if !ok {
@@ -99,7 +103,7 @@ func (d *Document) Answers(method, path string) (map[string][]Object, error) {
 			continue
 		}
 		w := walker{schemas: d.schemas, found: map[string]Object{}}
-		w.walk(media["schema"], "")
+		w.walk(media["schema"], "", shape{})
 		if w.err != nil {
 			return nil, fmt.Errorf("%s %s at status %s: %w", method, path, status, w.err)
 		}
@@ -129,29 +133,35 @@ type shape struct {
 	entered      []string
 }
 
-func (w *walker) walk(node any, path string) {
+func (w *walker) walk(node any, path string, union shape) {
 	s := shape{members: map[string]any{}}
+	maps.Copy(s.members, union.members)
 	w.flatten(node, &s)
 	if w.err != nil {
 		return
 	}
+	s.name = cmp.Or(s.name, union.name)
 	w.onPath = append(w.onPath, s.entered...)
 	defer func() { w.onPath = w.onPath[:len(w.onPath)-len(s.entered)] }()
+	var shared shape
+	if len(s.alternatives) > 0 && len(s.members) > 0 {
+		shared, s.members = shape{name: s.name, members: s.members}, nil
+	}
 	names := slices.Sorted(maps.Keys(s.members))
 	if len(s.members) > 0 {
 		w.record(path, s, names)
 	}
 	for _, name := range names {
-		w.walk(s.members[name], step(path, name))
+		w.walk(s.members[name], step(path, name), shape{})
 	}
 	for _, element := range s.elements {
-		w.walk(element, path+"[]")
+		w.walk(element, path+"[]", shape{})
 	}
 	for _, value := range s.values {
-		w.walk(value, path+"{}")
+		w.walk(value, path+"{}", shape{})
 	}
 	for _, alternative := range s.alternatives {
-		w.walk(alternative, path)
+		w.walk(alternative, path, shared)
 	}
 }
 

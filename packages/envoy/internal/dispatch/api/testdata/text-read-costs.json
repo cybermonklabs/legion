@@ -2881,22 +2881,22 @@
   },
   "GET /api/v2/me/answers": {
     "cold": {
-      "statements": 3,
-      "round_trips": 6
+      "statements": 6,
+      "round_trips": 10
     },
     "warm": {
-      "statements": 3,
-      "round_trips": 3
+      "statements": 6,
+      "round_trips": 6
     }
   },
   "GET /api/v2/me/answers trees": {
     "cold": {
-      "statements": 3,
-      "round_trips": 6
+      "statements": 6,
+      "round_trips": 10
     },
     "warm": {
-      "statements": 3,
-      "round_trips": 3
+      "statements": 6,
+      "round_trips": 6
     }
   },
   "GET /api/v2/me/inbox": {

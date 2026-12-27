@@ -253,7 +253,7 @@ func (s *server) listMyAgreements(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readMyAgreements(ctx context.Context, login string, askIDs []string, limit, offset int) (model.MyAgreementsResponse, error) {
-	rows, total, err := s.queryAgreements(ctx, `
+	rows, total, err := queryAgreements(ctx, s.deps.Store.Pool, `
 			select g.ask_id, g.answer_event_id, g.answer_at, g.agreed_at, g.token_id, g.session, count(*) over () as total
 			from answer_agreements g
 			where g.login = $1 and ($2::uuid[] is null or g.ask_id = any($2::uuid[]))
@@ -267,12 +267,12 @@ func (s *server) readMyAgreements(ctx context.Context, login string, askIDs []st
 
 // readAgreementsOn reads the person's agree marks on the answers named by the ids of their
 // ask.answered events, keyed by that id: one read by the table's key, for a page of answers.
-func (s *server) readAgreementsOn(ctx context.Context, login string, answerEvents []int64) (map[int64]model.MyAgreementRow, error) {
+func readAgreementsOn(ctx context.Context, q queryer, login string, answerEvents []int64) (map[int64]model.MyAgreementRow, error) {
 	marks := make(map[int64]model.MyAgreementRow, len(answerEvents))
 	if len(answerEvents) == 0 {
 		return marks, nil
 	}
-	rows, _, err := s.queryAgreements(ctx, `
+	rows, _, err := queryAgreements(ctx, q, `
 			select g.ask_id, g.answer_event_id, g.answer_at, g.agreed_at, g.token_id, g.session, 0::bigint as total
 			from answer_agreements g
 			where g.login = $1 and g.answer_event_id = any($2::bigint[])`, login, answerEvents)
@@ -288,8 +288,8 @@ func (s *server) readAgreementsOn(ctx context.Context, login string, answerEvent
 // queryAgreements reads the agree marks that page, a select over answer_agreements g, lists, in its
 // order: for each, whether its answer is still its ask's current one, the first answer the ask took
 // after it, and the token it was made through. total is the page's own total column.
-func (s *server) queryAgreements(ctx context.Context, page string, args ...any) ([]model.MyAgreementRow, int, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `
+func queryAgreements(ctx context.Context, q queryer, page string, args ...any) ([]model.MyAgreementRow, int, error) {
+	rows, err := q.Query(ctx, `
 		with page as (`+page+`
 		)
 		select g.ask_id::text, g.answer_event_id, g.answer_at, g.agreed_at, marked.payload->'answer',

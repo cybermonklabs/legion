@@ -200,7 +200,7 @@ type itemUnion struct {
 
 var itemUnions = map[reflect.Type]itemUnion{
 	reflect.TypeOf(markItemV2{}):     {Key: "kind", Arms: markArms},
-	reflect.TypeOf(myAnswerItemV2{}): {Key: "kind", Arms: map[string]any{"answer": myAnswerV2{}, "reply": myReplyV2{}}},
+	reflect.TypeOf(myAnswerItemV2{}): {Key: "kind", Arms: myAnswerArms},
 }
 
 var (

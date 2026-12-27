@@ -138,7 +138,7 @@ var storedTextRegistry = []storedTextField{
 	{model.AskEditPrevious{}, "Question", treeSibling, nil, "an ask's recorded rewordings", nil},
 	{rewriteWordingRead{}, "Body", treeSibling, nil, "an ask rewrite's original question", nil},
 	{openAsk{}, "Question", treeSibling, nil, "GET /api/v1/asks/open", nil},
-	{displaymodel.MyAnswerItem{}, "Question", treeSibling, nil, "the caller's answer history, the row of /api/v2 and the item /api/v1's row embeds", nil},
+	{displaymodel.MyAnswerAsk{}, "Question", treeSibling, nil, "the caller's answer history, the row of /api/v1 and each item of /api/v2, answer or reply", nil},
 	{displaymodel.SessionAnswerWithTrees{}, "Text", treeSibling, kindMode, "the session answers reads", nil},
 	{displaymodel.SessionAnswerWithTrees{}, "Selected", treeSiblingList, nil, "the session answers reads", nil},
 	{model.SessionAnswerAsk{}, "Question", treeSibling, nil, "the session answers reads", nil},

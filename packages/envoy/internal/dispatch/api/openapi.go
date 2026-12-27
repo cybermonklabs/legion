@@ -1255,8 +1255,13 @@ func (e *openAPIEmitter) writeItemUnions() error {
 			continue
 		}
 		union := itemUnions[goType]
-		if properties, _ := own["properties"].(map[string]any); properties[union.Key] == nil {
+		properties, _ := own["properties"].(map[string]any)
+		key, _ := properties[union.Key].(map[string]any)
+		if key == nil {
 			return fmt.Errorf("itemUnions keys %s by %s, which is no member of it", openAPIGoTypeName(goType), union.Key)
+		}
+		if _, enumerated := key["enum"]; !enumerated {
+			key["enum"] = slices.Sorted(maps.Keys(union.Arms))
 		}
 		arms, err := e.unionArms(union.Arms)
 		if err != nil {

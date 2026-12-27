@@ -71,9 +71,6 @@
     "ref": {
       "type": "string"
     },
-    "reply": {
-      "$ref": "#/components/schemas/MyAnswerReply"
-    },
     "through_token": {
       "anyOf": [
         {
@@ -101,6 +98,7 @@
     "ask_state",
     "edited_at",
     "owner",
+    "answer",
     "current",
     "event_id",
     "through_token",

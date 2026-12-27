@@ -234,7 +234,7 @@ func TestTheAnswersReadNamesThePersonalTokenAnAnswerWasMadeThrough(t *testing.T)
 			filteredRow.Project, filteredRow.Root, issue.Key)
 	}
 
-	items := v2AnswerItems(t, handler, "alice", "?limit=200")
+	items := v2AnswerItems(t, v2AnswersRead(t, handler, "alice", "?limit=200"))
 	if len(items) != len(page.Rows) {
 		t.Fatalf("/api/v2 lists %d of alice's answers and replies, want the %d /api/v1 lists", len(items), len(page.Rows))
 	}
@@ -273,18 +273,24 @@ func personOrNone(person *string) string {
 	return *person
 }
 
-// v2AnswerItems reads login's answers on /api/v2 with query, each item as its members.
-func v2AnswerItems(t *testing.T, handler http.Handler, login, query string) []map[string]json.RawMessage {
+// v2AnswersRead reads login's answers on /api/v2 with query, and fails unless it is answered 200.
+func v2AnswersRead(t *testing.T, handler http.Handler, login, query string) *httptest.ResponseRecorder {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/me/answers"+query, nil, login)
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s's answers on /api/v2%s: status=%d body=%s", login, query, response.Code, response.Body.String())
 	}
+	return response
+}
+
+// v2AnswerItems is the items of a read of /api/v2's answers, each as its members.
+func v2AnswerItems(t *testing.T, response *httptest.ResponseRecorder) []map[string]json.RawMessage {
+	t.Helper()
 	var read struct {
 		Items []map[string]json.RawMessage `json:"items"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
-		t.Fatalf("decode %s's answers on /api/v2%s: %v", login, query, err)
+		t.Fatalf("decode a read of /api/v2's answers: %v", err)
 	}
 	return read.Items
 }
@@ -729,90 +735,124 @@ type v2Agreement struct {
 	ThroughToken *markToken `json:"through_token"`
 }
 
+// One page of /api/v2's answers holds both kinds of item and holds to the committed document, and
+// each answer carries alice's own mark as /api/v1's agreements read gives it, member by member: its
+// time, the change after it, and the token the mark was made through, which is the mark's and not
+// the answer's (two answers are marked another way than they were given). bob's mark on one of her
+// answers is not hers, and every page of one item is the item the whole read holds at its offset.
 func TestTheAnswersReadOnAPIV2CarriesTheCallersOwnMarkOnEachAnswer(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	route, mounted := tourRouteIndex(served)[http.MethodGet+" /api/v2/me/answers"]
+	if !mounted {
+		t.Fatal("the server mounts no GET /api/v2/me/answers")
+	}
 	issue := createInteractionIssue(t, handler, "MARKS", "Marks on the answers read", "A spec")
 	proxy := mintPersonalToken(t, handler, "alice", "owner-proxy", []string{model.ScopePerson, model.ScopeApprove})
-
-	browserMarked := openAskAs(t, handler, issue.Key, "session-asking", "Marked in the browser?")
-	browserAnswer(t, handler, browserMarked, "alice", "Yes", nil)
-	tokenMarked := openAskAs(t, handler, issue.Key, "session-asking", "Marked through the token?")
-	tokenAnswer(t, handler, tokenMarked, proxy.Token, "session-owner-proxy", "Yes")
-	unmarked := openAskAs(t, handler, issue.Key, "session-asking", "Marked by bob only?")
-	browserAnswer(t, handler, unmarked, "alice", "No", nil)
-	changed := openAskAs(t, handler, issue.Key, "session-asking", "Changed after the mark?")
-	browserAnswer(t, handler, changed, "alice", "Yes", nil)
-	browserEvent := answerEventIDsOf(t, database, browserMarked)[0]
-	tokenEvent := answerEventIDsOf(t, database, tokenMarked)[0]
-	unmarkedEvent := answerEventIDsOf(t, database, unmarked)[0]
-	firstEvent := answerEventIDsOf(t, database, changed)[0]
-
-	agreeWith(t, handler, "alice", browserMarked, browserEvent, true)
-	tokenMarks(t, handler, proxy.Token, "session-owner-proxy", tokenMarked, tokenEvent, true)
-	agreeWith(t, handler, "alice", changed, firstEvent, true)
+	answered := func(question string, throughToken bool) (string, int64) {
+		ask := openAskAs(t, handler, issue.Key, "session-asking", question)
+		if throughToken {
+			tokenAnswer(t, handler, ask, proxy.Token, "session-owner-proxy", "Yes")
+		} else {
+			browserAnswer(t, handler, ask, "alice", "Yes", nil)
+		}
+		return ask, answerEventIDsOf(t, database, ask)[0]
+	}
+	markAnswer := func(ask string, event int64, throughToken bool) {
+		if throughToken {
+			tokenMarks(t, handler, proxy.Token, "session-owner-proxy", ask, event, true)
+		} else {
+			agreeWith(t, handler, "alice", ask, event, true)
+		}
+	}
+	for _, way := range []struct {
+		question                     string
+		answeredByToken, markByToken bool
+	}{
+		{"Answered and marked in the browser?", false, false},
+		{"Answered and marked through the token?", true, true},
+		{"Answered in the browser and marked through the token?", false, true},
+		{"Answered through the token and marked in the browser?", true, false},
+	} {
+		ask, event := answered(way.question, way.answeredByToken)
+		markAnswer(ask, event, way.markByToken)
+	}
+	bobMarked, bobEvent := answered("Marked by bob alone?", false)
+	agreeWith(t, handler, "bob", bobMarked, bobEvent, true)
+	changed, firstEvent := answered("Changed after the mark?", false)
+	markAnswer(changed, firstEvent, false)
 	first := doneRowOf(t, doneAnswers(t, handler, "alice"), changed, "answer")
 	browserAnswer(t, handler, changed, "alice", "No", &first.Answer.At)
 	changeEvent := answerEventIDsOf(t, database, changed)[1]
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into answer_agreements (login, ask_id, answer_event_id, answer_at)
-		select 'bob', $1::uuid, id, created_at from events where id = $2`, unmarked, unmarkedEvent); err != nil {
-		t.Fatalf("store bob's mark on alice's answer %d: %v", unmarkedEvent, err)
-	}
 	if replied := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]string{
-		"ask_id": unmarked, "body": "Alice's reply.",
+		"ask_id": bobMarked, "body": "Alice's reply.",
 	}, "alice"); replied.Code != http.StatusCreated {
 		t.Fatalf("alice replies: status=%d body=%s", replied.Code, replied.Body.String())
 	}
 
+	if bobs := agreementsOf(t, handler, "bob", "").Rows; len(bobs) != 1 || bobs[0].AnswerEventID != bobEvent {
+		t.Fatalf("bob's agreements on /api/v1 = %+v, want his one mark on alice's answer %d", bobs, bobEvent)
+	}
 	marks := map[int64]agreementRow{}
 	for _, row := range agreementsOf(t, handler, "alice", "").Rows {
 		marks[row.AnswerEventID] = row
 	}
-	if len(marks) != 3 {
-		t.Fatalf("alice's agreements on /api/v1 = %+v, want her three marks", marks)
+	if len(marks) != 5 || marks[firstEvent].Change == nil || marks[firstEvent].Change.AnswerEventID != changeEvent {
+		t.Fatalf("alice's agreements on /api/v1 = %+v, want her five marks, the one on answer %d changed by %d", marks, firstEvent, changeEvent)
 	}
-	full := v2AnswerItems(t, handler, "alice", "?limit=200")
-	answers := map[int64]*v2Agreement{}
+	response := v2AnswersRead(t, handler, "alice", "?limit=200")
+	newTourContract(t).hold(t, route, response)
+	full := v2AnswerItems(t, response)
+	kinds := map[string]int{}
+	agreements := map[int64]*v2Agreement{}
+	answerTokens := map[int64]*doneToken{}
 	for _, item := range full {
-		if itemMember[string](t, item, "kind") == "reply" {
-			if _, carried := item["agreement"]; carried {
-				t.Fatalf("alice's reply on /api/v2 carries agreement, which only an answer carries: %v", item)
+		kind := itemMember[string](t, item, "kind")
+		kinds[kind]++
+		if kind == "reply" {
+			for _, property := range []string{"event_id", "through_token", "agreement"} {
+				if _, carried := item[property]; carried {
+					t.Fatalf("alice's reply on /api/v2 carries %s, which only an answer carries: %v", property, item)
+				}
 			}
 			continue
 		}
-		answers[itemMember[int64](t, item, "event_id")] = itemMember[*v2Agreement](t, item, "agreement")
+		event := itemMember[int64](t, item, "event_id")
+		agreements[event] = itemMember[*v2Agreement](t, item, "agreement")
+		answerTokens[event] = itemMember[*doneToken](t, item, "through_token")
 	}
-	if len(full) != 6 || len(answers) != 5 {
-		t.Fatalf("alice's answers on /api/v2 hold %d items and %d answers, want her five answers and one reply", len(full), len(answers))
+	if len(full) != 8 || kinds["answer"] != 7 || kinds["reply"] != 1 || len(agreements) != 7 {
+		t.Fatalf("alice's page on /api/v2 holds %d items of kinds %v, want her seven answers and one reply on one page", len(full), kinds)
 	}
-	for event, got := range answers {
-		mark, marked := marks[event]
-		switch {
-		case !marked && got != nil:
-			t.Fatalf("answer event %d carries agreement %+v, want null: alice made no mark on it", event, *got)
-		case marked && (got == nil || !got.AgreedAt.Equal(mark.AgreedAt)):
-			t.Fatalf("answer event %d carries agreement %+v, want alice's mark of %s", event, got, mark.AgreedAt)
+	for event := range marks {
+		if _, listed := agreements[event]; !listed {
+			t.Fatalf("alice's mark on answer event %d is on no answer of her page on /api/v2", event)
 		}
 	}
-	if got := answers[browserEvent]; got.ThroughToken != nil || got.Change != nil {
-		t.Fatalf("the browser mark carries through_token %+v and change %+v, want neither", got.ThroughToken, got.Change)
+	crossed := 0
+	for event, got := range agreements {
+		mark, marked := marks[event]
+		if !marked {
+			if got != nil {
+				t.Fatalf("answer event %d carries agreement %+v, want null: alice made no mark on it", event, *got)
+			}
+			continue
+		}
+		want, _ := json.Marshal(v2Agreement{AgreedAt: mark.AgreedAt, Change: mark.Change, ThroughToken: mark.ThroughToken})
+		if held, _ := json.Marshal(got); string(held) != string(want) {
+			t.Fatalf("answer event %d carries agreement %s, want alice's mark as /api/v1's agreements read gives it: %s", event, held, want)
+		}
+		if (mark.ThroughToken == nil) != (answerTokens[event] == nil) {
+			crossed++
+		}
 	}
-	if got := answers[tokenEvent].ThroughToken; got == nil || got.Session != "session-owner-proxy" || got.TokenName != "owner-proxy" {
-		t.Fatalf("the token's mark carries through_token %+v, want session-owner-proxy's token owner-proxy", got)
-	}
-	change := answers[firstEvent].Change
-	if change == nil || change.AnswerEventID != changeEvent || change.By.Kind != "user" || change.By.ID != "alice" ||
-		marks[firstEvent].Change == nil || !change.At.Equal(marks[firstEvent].Change.At) {
-		t.Fatalf("the mark on the changed answer carries change %+v, want alice's change, event %d, as /api/v1 gives it", change, changeEvent)
-	}
-	if answers[changeEvent] != nil || answers[unmarkedEvent] != nil {
-		t.Fatalf("the change carries agreement %+v and the answer bob marked carries %+v, want null for both",
-			answers[changeEvent], answers[unmarkedEvent])
+	if crossed != 2 {
+		t.Fatalf("UNKNOWN: %d of alice's marks were made another way than their answer was given, want 2: "+
+			"without them a mark's token taken from its answer passes", crossed)
 	}
 
 	for offset := range full {
-		paged := v2AnswerItems(t, handler, "alice", "?limit=1&offset="+strconv.Itoa(offset))
+		paged := v2AnswerItems(t, v2AnswersRead(t, handler, "alice", "?limit=1&offset="+strconv.Itoa(offset)))
 		want, _ := json.Marshal(full[offset])
 		if got, _ := json.Marshal(paged); len(paged) != 1 || string(got) != "["+string(want)+"]" {
 			t.Fatalf("the page at offset %d = %s, want the item the whole read holds there: %s", offset, got, want)
