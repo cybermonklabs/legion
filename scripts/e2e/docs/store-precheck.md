@@ -15,7 +15,7 @@ TMPDIR=<short scratch directory> bash scripts/e2e/store-precheck.sh \
 ```
 
 Tools: `go`, `git`, `tar`, `jq`, `psql`, `pg_restore`, `curl`, `python3`, `unshare`, `ip`, `sha256sum`, `od`, `rev`, `tmux`.
-Cases: `clean`, `second-project`, `already-applied`, `unreachable-proxy`, `wrong-password`, `missing-file`, `invocation`, `loopback-proxy`, `boot-late-finding`, `fixture-<dump>` (or `workflow-stores` without dumps), `leak-scan`.
+Cases: `clean`, `second-project`, `already-applied`, `unreachable-proxy`, `wrong-password`, `missing-file`, `invocation`, `loopback-proxy`, `iam-proxy`, `boot-late-finding`, `fixture-<dump>` (or `workflow-stores` without dumps), `leak-scan`.
 It runs no container: the PostgreSQL server, the daemons and the proxy are processes of the run.
 It needs a kernel that lets an unprivileged user make a user and network namespace (`unshare -rn`).
 The run exits 0 only when every case passed.
@@ -55,7 +55,8 @@ The run exits 0 only when every case passed.
 
 Every build keeps its `legion` and `legiond` together, as `legion start` runs the daemon beside itself; a commit with no `packages/daemon/cmd/legiond` builds `legion` alone.
 Each build uses `-trimpath`, so a binary's digest does not depend on the run's directory.
-`binaries.json` names each build's commit and the SHA-256 of each binary.
+`binaries.json`, and every receipt, names each build's commit, the SHA-256 of each binary, and the migration fingerprint of the tree it came from: the number of `packages/daemon/internal/store/migrations/*.up.sql` files and the SHA-256 of the lines `<blob id> <file name>`, one for each file in name order, each blob id from `git hash-object` of the file as it stands.
+Given binaries carry no tree, so their fingerprint is `null`.
 
 ## The private server
 
@@ -63,7 +64,8 @@ The run makes its own PostgreSQL cluster with `initdb` under a `mktemp -d` of `T
 The cluster listens on a unix socket in a directory of its own (mode 0700) and on no TCP port.
 `template1` holds `vector` and `pg_textsearch`, and the server preloads `pg_textsearch`, as the daemon's migrations need.
 The fixture login has a password the run makes, checked with `scram-sha-256`, so a wrong password is refused; the operating-system user is the server's superuser, trusted on the socket, and reads back each store.
-Each case makes its own database, owned by the fixture login.
+A second login, the IAM-style one, has no password: the server trusts it on the socket alone, as a proxy that authenticates the login trusts it.
+Each case makes its own database, owned by the fixture login, or by the IAM-style login in `iam-proxy`.
 The server logs every statement (`log_statement=all`, with `application_name` in `log_line_prefix`), and writes the same log as JSON lines, which the run reads.
 After the server stops, the run copies its logs to `postgres/` in the evidence directory.
 
@@ -104,9 +106,27 @@ A command run with `--through-local-proxy` that reached the server must show:
 
 ## The output contract
 
-Every run of the command that the contract calls valid must exit 0, 2 or 3 with stderr empty and stdout one JSON object and one LF, whose keys are `status`, `checks`, `findings`, `error` and `suspension_versions` in that order, whose checks are `writer_census`, `legacy_agent_waits`, `obsolete_holds` and `suspension_preservation` in that order, each with `name` and `status`;
-the status must be the first refused, unknown or uninitialized check's (`clean` where there is none), the exit status the status's (0, 2, 3), `error` set exactly when the status is unknown, no finding when it is clean, and each finding's issues sorted and distinct.
-Where the command lists the lossy suspension versions, there are four, ascending; each one's `applied` is what the store's `schema_version` holds, its `history` is `unavailable_history` when applied and `not_applied` otherwise, and, with `--candidate-tree`, each is a migration of the candidate.
+Every run of the command that the contract calls valid must exit 0, 2 or 3 with stderr empty and stdout one JSON object and one LF, whose keys are `status`, `checks`, `findings`, `error`, `suspension_versions` and `reported` in that order, whose checks are `writer_census`, `legacy_agent_waits`, `obsolete_holds` and `suspension_preservation` in that order, each with `name` and `status`;
+the status must be the first refused, unknown or uninitialized check's (`clean` where there is none), the exit status the status's (0, 2, 3), `error` set exactly when the status is unknown, no finding when it is clean, each finding's issues sorted and distinct, and each `reported` entry `migration`, `condition`, `rows`, `issues` (sorted and distinct) and a boolean `out_of_workflow`.
+A run that could not read the store has every check unknown, no finding, no version and nothing reported.
+Where the command read the store, it lists at least one lossy version, ascending, each once; each one's `applied` is what the store's `schema_version` holds, its `history` is `unavailable_history` when applied and `not_applied` otherwise, and, with `--candidate-tree`, each is a migration of the candidate.
+Each receipt quotes, under `reported`, the `reported` entries of every step that printed a result.
+
+## The cold upgrade check
+
+On every store of the old commit that records no later version, the run reads each class of the cold upgrade check: the stored stop, pause, release, queued start and wait state that the upgrade's migrations delete or rewrite, each class with the migrations that change it, whether it refuses, and its rows and issue keys, those of issues in the workflow and those out of it (`triage`, `icebox`, `backlog` or `done`).
+`cold_classes_sql` in the script holds each class's predicate as the cold check has it.
+Six classes refuse: `claim.suspended.operator`, `claim.suspended.controller`, `claim.suspended.kept_phase_task`, `claim.retired.stop_marked`, `claim.retired.start_outlived` and `hold.person`.
+The rig leaves out the cold check's version classes and its legacy agent wait, which the command reads its own way.
+After each such run of the command:
+
+- its findings whose condition is a class must be exactly the refusing classes with rows of issues in the workflow, each with those rows and issues
+
+- `reported` must hold exactly, each with its rows and issues and at 0 rows too: for each class that never refuses, its in-workflow rows (`out_of_workflow` false) and its out-of-workflow rows (`out_of_workflow` true); for each refusing class, its out-of-workflow rows (`out_of_workflow` true); and nothing else
+
+- `reported` must be in order of migration, then of the cold check's classes, then in-workflow before out-of-workflow
+
+- with `--candidate-tree`, each finding or entry of a class must name a migration that the class's `file:line` list names, resolved among the candidate's migrations newer than the old commit's, and `suspension_versions` must hold one of the migrations of each refusing class (`cold-classes.json` in the evidence directory holds the map)
 
 ## The cases
 
@@ -114,7 +134,7 @@ Each item below names a case, then what it runs and what must hold.
 
 - `clean` — an old daemon of `PROOF` boots on an empty database and serves
 
-  with it live, the command through the proxy exits 0, `clean`, and its own hold is no finding, and the old daemon still answers health; after it stops, the command exits 0 again; then the candidate daemon boots on the store, serves, and its migrations grow `schema_version` and record every version the command listed
+  with it live, the command through the proxy exits 0, `clean`, and its own hold is no finding, and the old daemon still answers health; after it stops, the command exits 0 again; each run also holds every point of the cold check above; then the candidate daemon boots on the store, serves, and its migrations grow `schema_version` and record every version the command listed
 
 - `second-project` — old daemons of `PROOF` and `OTHER` serve one database
 
@@ -146,17 +166,25 @@ Each item below names a case, then what it runs and what must hold.
 
   the command with `--through-local-proxy` exits 0 and holds every point of the proxy above; the control, the same file without the flag, reaches the decoy and not the forwarder, and still keeps the output contract with exit 3
 
+- `iam-proxy` — the IAM-style login: its store, an old daemon that logs in with no password, and a DSN file that names the decoy host, the database and the login, and no password
+
+  the command with `--through-local-proxy` exits 0 on the clean store and holds every point of the proxy above, and the server asked it for no password (authentication answered at once); the control without the flag reaches the decoy and not the forwarder; after the old daemon stops, the command exits 0 again
+
 - `boot-late-finding` — after the command passed on a clean store with the old daemon stopped, an old daemon of `OTHER` starts on it
 
   the candidate daemon of `PROOF` refuses at boot before any schema change, `OTHER` still answers health, and a command run afterwards exits 2 naming `OTHER`, which the boot's log line names too
 
 - `fixture-<dump>` — each dump of `--fixtures`, restored with `pg_restore --exit-on-error --no-owner --no-privileges` as the fixture login into its own database, leaving out the extensions `template1` already holds
 
-  the store must name one project in `daemon_boot`, and the run reads the store's own condition: the issues of suspended claims for `suspended-claims`, the issues of the nonzero rows of the candidate's `obsolete_holds_precheck.sql` for `obsolete-holds`, and the running tasks at a legacy agent wait that `20261218200127_legacy_agent_waits` reads for `legacy-wait`; a readback that finds nothing makes the case UNKNOWN.
-  Where the store holds every migration of the old commit, an old daemon serves it while the command runs and must still answer health after the refusal; otherwise the old daemon would migrate it first, and the receipt says so.
-  The command exits 2 and names every issue of the condition (for `legacy-wait`, only issues of that population, and at least one); the candidate's boot refuses before any schema change and logs why
+  The store must name one project in `daemon_boot`, and the run reads its conditions from the store itself.
+  On a store of the old commit: the cold check's refusing classes with rows in the workflow, and the issues of the nonzero rows of the candidate's `obsolete_holds_precheck.sql`, which the command must name; and the classes that only report.
+  On a store without `20261218200127_legacy_agent_waits`: the running tasks at a legacy agent wait that that migration reads, of which the command's `legacy_agent_waits` check must refuse at least one and name no other.
+  A store with a refusing condition must make the command exit 2 and the candidate's boot refuse before any schema change and log why.
+  A store with only classes that report must make the command exit 0, with those classes in `reported`, and the candidate's boot pass the backstop and migrate.
+  A store that shows neither makes the case UNKNOWN.
+  Where the store holds every migration of the old commit, an old daemon serves it while the command runs and must still answer health after it; otherwise the old daemon would migrate it first, and the receipt says so
 
-- `leak-scan` — the fixture's user, password, wrong password, socket directory, decoy host, `fixture-host.example`, every database name and every DSN
+- `leak-scan` — the fixture's user and the IAM-style login, the password, the wrong password, the socket directory, the decoy host, `fixture-host.example`, every database name and every DSN
 
   `store-precheck-leaks.py` looks for each in its plain, URI-escaped (upper and lower hex, with and without `/` kept) and JSON-escaped forms.
   First the positive control: a seeded file per sentinel with its plain value and one per sentinel with its `jq @uri` form, each of which the scan must find under that sentinel's label; then the near-miss control, each sentinel reversed, which it must not find.
