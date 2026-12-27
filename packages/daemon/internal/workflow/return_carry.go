@@ -68,7 +68,12 @@ func (e *Engine) carriedByChange(ctx context.Context, tx pgx.Tx, trigger Trigger
 	}
 	var carried []record.Defect
 	for _, reason := range open {
-		if reason.CarriedBy == issue.Generation {
+		// An unmerged_head reason instructs the change to merge the commit it names. The daemon reads
+		// no GitHub, so nothing left in it can prove such a reason (record.ProveCarriedUnmergedHeads has
+		// no caller) and the withdrawal refuses it by kind, so nothing can end it either. Its text can
+		// no longer be acted on, so the next change's work does not take it. The record keeps and
+		// reports the row: only this instruction stops naming it.
+		if reason.CarriedBy == issue.Generation && reason.Kind != record.DefectKindUnmergedHead {
 			carried = append(carried, reason)
 		}
 	}
