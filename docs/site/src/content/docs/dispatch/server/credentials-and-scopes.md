@@ -443,6 +443,8 @@ The bind and the retirement of a run's launch, and the return and the applicatio
 The handler then takes a report only from the launch's own worker, or from the issue's daemon that forwards that worker's report, and shows a receipt only to its worker or to the issue's daemon.
 A step record and its commits, for a run of role `acceptance` alone, may also be written by the issue's assignee on a credential that holds the `person` scope (`stepWriter`, `refuseAllButTheAssignee` in `internal/dispatch/api/steps.go`).
 A broker token that proves the daemon's session but holds no `legion-status` writes none of those records as the daemon.
+`POST /api/v2/issues/{key}/notice-comments` reads the daemon's proven session and project and asks for no `legion-status`.
+It takes only a token that proves `legion-daemon:<PROJECT>` for the issue's own project, with that session as the body's actor (`403 NOTICE_DAEMON_REQUIRED`, `403 PROJECT_SCOPE` for another project's daemon, `403 ACTOR_SESSION_MISMATCH` for another actor).
 A Legion issue's status, its `legion` label and its parent are written by every credential that may write the project, as any other issue's are.
 
 ## Project scope

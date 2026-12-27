@@ -369,6 +369,7 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 	}{
 		{"a blank defect", " \n\t ", defectHead, "", "DEFECT_TEXT_REQUIRED"},
 		{"a defect of more blocks than Dispatch holds a body to", strings.TrimSuffix(strings.Repeat("y\n\n", dispatchbody.ItemBlocks), "\n\n"), defectHead, "", "DEFECT_TEXT_TOO_LONG"},
+		{"a defect whose canonical JSON exceeds one MiB", strings.Repeat(strings.Repeat("&", 30000)+"\n\n", 7), defectHead, "", "DEFECT_TEXT_TOO_LONG"},
 		{"a defect holding a decision block", "The retry never stops.\n\n" + theDecisionBlock + "\n", defectHead, "", "DEFECT_TEXT_DECISION_BLOCK"},
 		{"no head", defectText, "", "", "DEFECT_HEAD_REQUIRED"},
 		{"a short head", defectText, "4d2f6a0", "", "DEFECT_HEAD_REQUIRED"},
@@ -532,6 +533,7 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 		name, reason, code string
 	}{
 		{"a reason of more blocks than Dispatch holds a body to", strings.TrimSuffix(strings.Repeat("y\n\n", dispatchbody.ItemBlocks), "\n\n"), "DEFECT_REASON_TOO_LONG"},
+		{"a reason whose canonical JSON exceeds one MiB", strings.Repeat(strings.Repeat("&", 30000)+"\n\n", 7), "DEFECT_REASON_TOO_LONG"},
 		{"a reason holding a decision block", "Fixed by the retro.\n\n" + theDecisionBlock + "\n", "DEFECT_REASON_DECISION_BLOCK"},
 	} {
 		t.Run(tc.name+" is refused "+tc.code, func(t *testing.T) {
