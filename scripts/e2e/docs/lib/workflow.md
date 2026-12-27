@@ -8,7 +8,7 @@ The Claude Code backend proof sources it after [`lib/rig.sh`](./rig.md#librigsh)
 . "$root/scripts/e2e/lib/workflow.sh"     # sourced, never run
 ```
 
-The caller sets `work` (holding `legion`, `legion.yaml`, `operator-token`, `dispatch-auth-header` and `dispatch-human-header`, the last two written by the caller), `project`, `repo`, `dispatch_base`, `dispatch_actor` (the session every proof-human write names as its actor, or empty), and `pg_container` (the daemon's Postgres).
+The caller sets `work` (holding `legion`, `legion.yaml`, `operator-token`, `dispatch-auth-header` and `dispatch-human-header`, the last two written by the caller), `project`, `repo`, `dispatch_base`, `dispatch_actor` (the session every proof-human write names as its actor, or empty), and `pg_url` (the daemon's Postgres, which [`lib/tmux-deployment.sh`](./tmux-deployment.md#libtmux-deploymentsh)'s `start_postgres` or `lib/rig-services.sh`'s `start_docker_postgres` starts), and sources [`lib/rig-services.sh`](./rig-services.md#librig-servicessh), through whose `pg_dsn` `db_value` reads that Postgres with `psql`.
 It defines `note` and `fail`, and the runtime seam, the only reads that depend on where an agent runs:
 
 | seam | the caller's definition |

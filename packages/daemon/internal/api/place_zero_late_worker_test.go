@@ -23,6 +23,7 @@ import (
 // entry-2 run current: the worker check reads it, under own, and refuses the report 409
 // HANDOFF_NOT_THE_STEPS_WORKER, its key unspent. Only the report the core takes is written to Dispatch.
 func TestALatePassIgnoresAnEntryReplacedByAnEntryZeroRun(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		replaced bool
@@ -81,6 +82,7 @@ func TestALatePassIgnoresAnEntryReplacedByAnEntryZeroRun(t *testing.T) {
 // newer run, and the report is taken on t's own row. Only the report the core takes is written to
 // Dispatch.
 func TestALateReportBesideTheRolesNewerRunOfTheSameTask(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		newer bool
@@ -144,6 +146,7 @@ func TestALateReportBesideTheRolesNewerRunOfTheSameTask(t *testing.T) {
 // the role's newest run, and its left-phase rule refuses the report 409 HANDOFF_NOT_CURRENT_PHASE,
 // spending its key, whatever m runs. The refusal writes no handoff record.
 func TestALateReportOfAStepItsRoleKeepsAnotherPlaceForAnswersAsTheCore(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		mTester bool

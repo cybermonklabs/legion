@@ -65,6 +65,35 @@ func TestWindowSnapshotConsumesSelectedLayer(t *testing.T) {
 	}
 }
 
+// The window's fork fact reaches the snapshot the merge bot judges (mergebot.Ready): a pull
+// request whose head branch is in a fork is CrossRepository, one from a branch of the repository
+// is not.
+func TestWindowSnapshotCarriesTheForkFact(t *testing.T) {
+	t.Parallel()
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Issue("ACME-1", "ACME", 1, "A")
+	base := h.Origin.SHA("main")
+	own := h.Commit(base, "own branch", map[string]string{"o.txt": "own\n"})
+	forked := h.Commit(base, "fork branch", map[string]string{"f.txt": "fork\n"})
+	h.OpenFrom(1, "ACME-1", own, "own", "main", mergewindowtest.Repo)
+	h.OpenFrom(2, "", forked, "fork-branch", "main", "fork/r")
+	h.Approve(1, own)
+	h.Settle(1, own)
+	h.Approve(2, forked)
+	h.Settle(2, forked)
+	snapshot, err := delivery.NewAttributor().LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, databaseNow(t, h))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cross := map[int]bool{}
+	for _, pr := range snapshot.PullRequests {
+		cross[pr.Number] = pr.CrossRepository
+	}
+	if want := map[int]bool{1: false, 2: true}; !maps.Equal(cross, want) {
+		t.Fatalf("CrossRepository by number = %v, want %v", cross, want)
+	}
+}
+
 func TestWindowSnapshotCarriesPriorityAndRanksByTheBoardAlone(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
@@ -170,7 +199,11 @@ func TestWindowSnapshotReadsEachEffectiveRankAcrossProjects(t *testing.T) {
 	h.BlockedBy("BETA-95", "ACME-90")
 	h.BlockedBy("OTHER-1", "ACME-60")
 	h.Done("OTHER-1")
+	h.Exec(`alter table issues disable trigger issues_embeddings_enqueue,
+		disable trigger search_coverage_issues_rows`)
 	h.Dependents("ACME-70", "FAN", deliveryrank.MaxClosure+1)
+	h.Exec(`alter table issues enable trigger issues_embeddings_enqueue,
+		enable trigger search_coverage_issues_rows`)
 	base := h.Origin.SHA("main")
 	for n, issue := range map[int]string{1: "ACME-90", 2: "ACME-50", 3: "ACME-60", 4: "ACME-70"} {
 		head := h.Commit(base, issue, map[string]string{issue + ".txt": issue + "\n"})

@@ -16,13 +16,13 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
-	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -227,7 +227,7 @@ func TestANewGenerationStopsTheEarlierOneFirst(t *testing.T) {
 	}
 }
 
-func TestEveryRolesPrivateVolumesMountInItsContainerAlone(t *testing.T) {
+func TestOnlyTheRolesContainerMountsTheSlotStorageAndCredentialProjection(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
 	opts.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour}
@@ -237,23 +237,17 @@ func TestEveryRolesPrivateVolumesMountInItsContainerAlone(t *testing.T) {
 	}
 	l := launchOf(t, r, rootSpec(t))
 	pod := r.podTemplate(l).Spec
-	containers := append(slices.Clone(pod.InitContainers), pod.Containers...)
-	for _, role := range claim.Roles {
-		for volume, dir := range map[string]string{
-			roleVolume(claim.SlotVolumeLauncher, role): launcher.RoleLauncherDir, roleVolume(claim.SlotVolumePrivate, role): launcher.RolePrivateDir,
-			roleVolume(claim.SlotVolumeState, role): launcher.RoleStateDir, roleVolume(claim.SlotVolumeAgentSecretsKey, role): launcher.RoleAgentSecretsDir,
-			roleVolume(claim.SlotVolumeGH, role): launcher.RoleGHDir,
-		} {
-			var mountedAt []string
-			for _, c := range containers {
-				for _, m := range c.VolumeMounts {
-					if m.Name == volume {
-						mountedAt = append(mountedAt, c.Name+":"+m.MountPath)
-					}
+	for _, c := range append(slices.Clone(pod.InitContainers), pod.Containers...) {
+		for _, mount := range c.VolumeMounts {
+			switch mount.Name {
+			case roleSecretsVolume:
+				if c.Name != workerContainer || mount.MountPath != RolesDir+"/.credentials" || !mount.ReadOnly || mount.SubPath != "" {
+					t.Errorf("credential mount in %s is %+v, want one read-only volume in the roles container", c.Name, mount)
 				}
-			}
-			if want := workerContainer + ":" + roleDir(role) + "/" + dir; len(mountedAt) != 1 || mountedAt[0] != want {
-				t.Errorf("%s is mounted at %v, want %s alone", volume, mountedAt, want)
+			case roleRuntimeVolume:
+				if c.Name != workerContainer || mount.MountPath != RolesDir || mount.ReadOnly {
+					t.Errorf("runtime mount in %s is %+v, want one writable volume in the roles container", c.Name, mount)
+				}
 			}
 		}
 	}
@@ -261,25 +255,24 @@ func TestEveryRolesPrivateVolumesMountInItsContainerAlone(t *testing.T) {
 	for _, v := range pod.Volumes {
 		volumes[v.Name] = v
 	}
-	for _, role := range claim.Roles {
-		token := volumes[roleVolume(claim.SlotVolumeLauncher, role)].Secret
-		if token == nil || len(token.Items) != 1 || token.Items[0].Key != LauncherTokenFile {
-			t.Errorf("%s's launcher volume projects %+v, want only the launcher token", role, token)
-		}
-		gh := volumes[roleVolume(claim.SlotVolumeGH, role)].Secret
-		var want []corev1.KeyToPath
+	projection := volumes[roleSecretsVolume].Projected
+	if projection == nil || projection.DefaultMode == nil || *projection.DefaultMode != 0o440 || len(projection.Sources) != len(claim.Roles) {
+		t.Fatalf("role credential volume is %+v, want one read-only projection of all slot Secrets", projection)
+	}
+	if memory := volumes[roleRuntimeVolume].EmptyDir; memory == nil || memory.Medium != corev1.StorageMediumMemory {
+		t.Fatalf("role runtime volume is %+v, want a memory volume", memory)
+	}
+	for i, role := range claim.Roles {
+		prefix := string(role) + "/gh/"
+		want := []corev1.KeyToPath{{Key: LauncherTokenFile, Path: string(role) + "/launcher/LAUNCHER_TOKEN"}}
 		for _, owner := range staticDirs {
-			want = append(want, corev1.KeyToPath{Key: GitHubHostsKey(owner), Path: owner + "/" + ghconfig.HostsFile},
-				corev1.KeyToPath{Key: GitHubConfigKey(owner), Path: owner + "/" + ghconfig.ConfigFile})
+			want = append(want, corev1.KeyToPath{Key: GitHubHostsKey(owner), Path: prefix + owner + "/" + ghconfig.HostsFile},
+				corev1.KeyToPath{Key: GitHubConfigKey(owner), Path: prefix + owner + "/" + ghconfig.ConfigFile})
 		}
-		want = append(want, corev1.KeyToPath{Key: GitHubPairsKey, Path: ghconfig.PairsFile},
-			corev1.KeyToPath{Key: PrepushRepositoriesKey, Path: ghconfig.PrepushRepositoriesFile})
-		if gh == nil || gh.SecretName != roleSecretName(l.name, role) || !slices.Equal(gh.Items, want) || gh.DefaultMode == nil || *gh.DefaultMode != 0o440 {
-			t.Errorf("%s's gh volume projects %+v, want %s's %+v, read-only", role, gh, roleSecretName(l.name, role), want)
-		}
-		mount := mountHolding(containerNamed(t, pod, workerContainer), roleDir(role)+"/"+launcher.RoleGHDir)
-		if mount == nil || mount.Name != roleVolume(claim.SlotVolumeGH, role) || !mount.ReadOnly {
-			t.Errorf("the container mounts %+v at %s's gh directory, want its gh volume read-only", mount, role)
+		want = append(want, corev1.KeyToPath{Key: GitHubPairsKey, Path: prefix + ghconfig.PairsFile},
+			corev1.KeyToPath{Key: PrepushRepositoriesKey, Path: prefix + ghconfig.PrepushRepositoriesFile})
+		if source := projection.Sources[i].Secret; source == nil || source.Name != roleSecretName(l.name, role) || !slices.Equal(source.Items, want) {
+			t.Errorf("%s's projection is %+v, want %s's items %+v", role, source, roleSecretName(l.name, role), want)
 		}
 	}
 	start := map[string]string{}
@@ -296,7 +289,7 @@ func TestEveryRolesPrivateVolumesMountInItsContainerAlone(t *testing.T) {
 	}
 }
 
-func TestTheGhVolumeProjectsThePrepushListReadOnly(t *testing.T) {
+func TestEachRoleGetsTheTrustedPrepushListFromItsSecret(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
 	opts.PrepushRepositories = []string{"https://github.com/cybermonklabs/legion.git"}
@@ -323,13 +316,14 @@ func TestTheGhVolumeProjectsThePrepushListReadOnly(t *testing.T) {
 			t.Errorf("%s's gh volume projects %+v, want the trusted list right after the pairs file", role, gh.Items)
 		}
 	}
-	issue := r.podTemplate(launchOf(t, r, rootSpec(t))).Spec
-	for _, role := range podKindFor(claim.RoleArchitect).roles(r.issueRoles) {
-		projected(t, issue, role)
-		dir := roleDir(role) + "/" + launcher.RoleGHDir
-		if mount := mountHolding(containerNamed(t, issue, workerContainer), dir+"/"+ghconfig.PrepushRepositoriesFile); mount == nil ||
-			mount.Name != roleVolume(claim.SlotVolumeGH, role) || mount.MountPath != dir || !mount.ReadOnly {
-			t.Errorf("the roles container mounts %+v over %s's list, want its gh volume read-only at %s", mount, role, dir)
+	l := launchOf(t, r, rootSpec(t))
+	issue := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: l.name}, Spec: r.podTemplate(l).Spec}
+	for _, role := range claim.Roles {
+		source := slotSecretProjection(issue, role)
+		want := item
+		want.Path = string(role) + "/gh/" + want.Path
+		if source == nil || len(source.Items) < 2 || source.Items[len(source.Items)-1] != want || source.Items[len(source.Items)-2].Key != GitHubPairsKey {
+			t.Errorf("%s's projection is %+v, want its trusted list last after the pairs file at %s", role, source, want.Path)
 		}
 	}
 	controller := r.podTemplate(launchOf(t, r, controllerSpec(t))).Spec
