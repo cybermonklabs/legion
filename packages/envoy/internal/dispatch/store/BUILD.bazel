@@ -13,6 +13,24 @@ ISOLATED = {
     "store_drop_index_wait_test": "TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts",
 }
 
+# keep
+RANKERS = {
+    "postgres": (
+        "store_bm25_ranker_test",
+        [
+            "TestACreationOfPgTextsearchWaitsForAnotherSessions",
+            "TestAMoveIsReadFromItsRecordAlone",
+        ],
+    ),
+    "postgres17": (
+        "store_builtin_ranker_test",
+        [
+            "TestAnEarlierReleasesDatabaseMigratesWithoutPgTextsearch",
+            "TestTheRepackLineNamesOnlyVersionsBelow170",
+        ],
+    ),
+}
+
 go_library(
     name = "store",
     srcs = glob(
@@ -56,7 +74,11 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values()),
+        anchored(ISOLATED.values() + [
+            test
+            for _, tests in RANKERS.values()
+            for test in tests
+        ]),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -173,6 +195,25 @@ go_test(
         tools = ["postgresql"],
     )
     for name, test in ISOLATED.items()
+]
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "store_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+        deadline = 60,
+        services = [service],
+        shared = service == "postgres",
+        tags = ["cpu:3"],
+    )
+    for service, (name, tests) in RANKERS.items()
 ]
 
 # keep
