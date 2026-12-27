@@ -3,13 +3,36 @@
 package launcher
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
+
+// requireNamespaceParents skips where the kernel cannot name a user namespace's parent. gVisor answers
+// NS_GET_PARENT with ENOTTY, so the launcher cannot end the processes left in a user namespace it holds
+// there. Any other answer, an error such as EPERM included, lets the case run and judge that itself.
+// In GitHub Actions the ENOTTY answer fails the case instead (skipOutsideCI).
+func requireNamespaceParents(t *testing.T) {
+	t.Helper()
+	own, err := os.Open("/proc/self/ns/user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = own.Close() }()
+	parent, err := namespaceParent(own)
+	if parent != nil {
+		_ = parent.Close()
+	}
+	if errors.Is(err, unix.ENOTTY) {
+		skipOutsideCI(t, "this kernel cannot name a user namespace's parent (NS_GET_PARENT: %v), as under gVisor, so the launcher cannot end the processes left in a user namespace it holds", err)
+	}
+}
 
 func TestARoleInitsDescendantsAreListedEveryProcessAfterItsAncestors(t *testing.T) {
 	t.Parallel()

@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testexec"
-	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -481,25 +480,6 @@ func TestTheLaunchersWorkspaceReadReachesNoLauncherToken(t *testing.T) {
 	}
 	if _, err := os.Stat(planted); err != nil {
 		t.Fatalf("control: the in-launcher read's stand-in left no %s (%v), so this row could not see a write to the reviews directory", planted, err)
-	}
-}
-
-// requireNamespaceParents skips where the kernel cannot name a user namespace's parent. gVisor answers
-// NS_GET_PARENT with ENOTTY, so the launcher's sweep of a read's user namespace cannot run there. Any
-// other answer, an error such as EPERM included, lets the case run and judge the sweep itself.
-func requireNamespaceParents(t *testing.T) {
-	t.Helper()
-	own, err := os.Open("/proc/self/ns/user")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer own.Close()
-	parent, err := namespaceParent(own)
-	if parent != nil {
-		_ = parent.Close()
-	}
-	if errors.Is(err, unix.ENOTTY) {
-		skipOutsideCI(t, "this kernel cannot name a user namespace's parent (NS_GET_PARENT: %v), as under gVisor, so the launcher cannot sweep the read's user namespace", err)
 	}
 }
 
