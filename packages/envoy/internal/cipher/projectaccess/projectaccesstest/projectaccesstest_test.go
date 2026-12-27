@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"reflect"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -18,7 +20,7 @@ var membershipRoutes = []string{currentMembershipRoute, releasedMembershipRoute}
 
 func fixtureRequest(t *testing.T, server *Server, method, path, bearer string) (int, map[string]any) {
 	t.Helper()
-	request, err := http.NewRequestWithContext(t.Context(), method, server.URL+path, nil)
+	request, err := http.NewRequestWithContext(testwait.Context(t), method, server.URL+path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

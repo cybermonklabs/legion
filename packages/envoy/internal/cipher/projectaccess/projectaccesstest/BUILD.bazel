@@ -18,4 +18,5 @@ go_test(
     size = "small",
     srcs = ["projectaccesstest_test.go"],
     embed = [":projectaccesstest"],
+    deps = ["//packages/envoy/internal/testwait"],
 )
