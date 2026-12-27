@@ -313,7 +313,6 @@ func removedBlockPinSQL(document, block string) string {
 func pinnedParentSQL(kindExpr, idExpr string, reader *placementReader) string {
 	held, pinnedReadable := "", ""
 	if reader != nil {
-		held = ` and ` + documentBlockReadable("held_block", reader.seen, reader.viewer)
 		pinnedReadable = `
 			and ` + documentReadable("pinned_document", reader.seen, reader.viewer)
 		if reader.riskPlacement != "" {
