@@ -616,7 +616,9 @@ export async function resolveOwnerArguments(
   const legionIssue = (context.env ?? process.env).LEGION_ISSUE;
   if (!legionIssue) {
     problems.push(
-      tool === "dispatch_comment" && typeof replyTo === "string"
+      tool === "dispatch_comment" &&
+        typeof replyTo === "string" &&
+        normalizeUUID(replyTo) === undefined
         ? `${ownerRequiredProblem}, or give reply_to a whole comment id, which needs neither`
         : ownerRequiredProblem
     );

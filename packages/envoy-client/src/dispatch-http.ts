@@ -230,6 +230,7 @@ export interface DirectReplyInput {
 export interface DirectReplyRead {
   readonly id: string;
   readonly body: string;
+  readonly reply_to: string | null;
   readonly answers?: string | null;
   readonly duplicate?: boolean;
 }

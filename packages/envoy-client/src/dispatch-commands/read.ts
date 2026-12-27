@@ -80,6 +80,7 @@ import {
   optionText,
   postHistorySummary,
 } from "./render-item";
+import { ownerOfComment } from "./results";
 
 export async function readCommand(
   context: ReadingContext<CommandContext>
@@ -139,15 +140,13 @@ export async function readCommand(
       .catch((error: unknown) => {
         throw refuseMissingPost(error, { kind: "comment", id });
       });
-    const { issue_key: issueKey, artifact_id: documentId } = thread.comment;
-    const document =
-      issueKey !== null || documentId === null
-        ? undefined
-        : await client.getArtifact(documentId, cut);
+    const owner = await ownerOfComment(client, thread.comment, cut);
     const ownerRef =
-      issueKey !== null
-        ? dispatchIssueRef(issueKey)
-        : document && dispatchDocumentRef(document.project, document.slug);
+      owner.kind === "issue"
+        ? dispatchIssueRef(owner.issue)
+        : owner.kind === "document"
+          ? dispatchDocumentRef(owner.artifact.project, owner.artifact.slug)
+          : undefined;
     const [pictures, graph] = await Promise.all([
       picturesOf(datedBodies([thread.comment, ...(thread.replies ?? [])])),
       ownerRef === undefined
@@ -158,8 +157,8 @@ export async function readCommand(
       text: commentSummary(thread, [...pictures.lines, ...graph], cut?.asOf),
       details: {
         comment: id,
-        ...(issueKey === null ? {} : { issue: issueKey }),
-        ...(document === undefined ? {} : { project: document.project }),
+        ...(owner.kind === "issue" ? { issue: owner.issue } : {}),
+        ...(owner.kind === "document" ? { project: owner.artifact.project } : {}),
       },
       ...showImages(pictures),
     };
