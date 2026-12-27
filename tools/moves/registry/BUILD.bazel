@@ -2,6 +2,15 @@ load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 load("//bazel/go:module_proxy.bzl", "go_module_proxy")  # keep
 load(":inputs.bzl", "registry_gazelle_cache", "registry_test_files")
 
+FIXTURE_TESTS = [
+    "TestDeclaredRegistryFixtureExecutionModes",
+    "TestDeclaredRegistryRefusesAPatchesBaseOffMain",
+    "TestDeclaredRegistryRequiresABaseOrAnExplicitNoBase",
+    "TestRegistryReportChecksAMergeGroupByEntryAndABranchByItsHead",
+    "TestRegistryReportPreservesRangeHistoryAndReadFailures",
+    "TestRegistryReportRefusesARangeItCannotHoldTheCheckoutTo",
+]
+
 registry_test_files(
     name = "test_files",
     srcs = ["inputs.bzl"],
@@ -54,8 +63,8 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_FOLD_TESTS + _FORMAT_TESTS),
-    ],
+        anchored(_FOLD_TESTS + _FORMAT_TESTS + FIXTURE_TESTS),
+    ],  # keep
     data = [
         "//bazel/tools:go",
         "//tools/moves/internal/registryinputs",
@@ -82,6 +91,18 @@ go_test(
         "//tools/moves/internal/testrepo",
         "//tools/moves/internal/tsbridge",
     ],
+)
+
+# keep
+go_test_part(
+    name = "registry_fixtures_test",
+    of = "registry_test",
+    args = [
+        "-test.run",
+        anchored(FIXTURE_TESTS),
+    ],
+    deadline = 30,
+    shared = True,
 )
 
 go_test_part(

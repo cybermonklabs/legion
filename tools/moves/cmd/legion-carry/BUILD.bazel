@@ -11,6 +11,16 @@ GIT_PATCH_TESTS = ["TestPatchConflictGit"]
 
 LATER_PATCH_TESTS = ["TestPatchConflictLaterMap"]
 
+OUTPUT_BASE_TESTS = ["TestApplyLeavesTheOutputBaseAnRcNames"]
+
+NATIVE_CLOCK_TESTS = [
+    "TestNativeClockCarriedIsPinned",
+    "TestNativeClockResults",
+    "TestNativeClockLeftOutParts",
+    "TestNativeClockBuildIsSandboxed",
+    "TestNativeClockCompatibilityPatch",
+]
+
 go_library(
     name = "legion-carry_lib",
     srcs = [
@@ -54,7 +64,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(JJ_PATCH_TESTS + GIT_PATCH_TESTS + LATER_PATCH_TESTS),
+        anchored(JJ_PATCH_TESTS + GIT_PATCH_TESTS + LATER_PATCH_TESTS + OUTPUT_BASE_TESTS + NATIVE_CLOCK_TESTS),
     ],  # keep
     data = [
         ":legion-carry",  # keep
@@ -101,7 +111,7 @@ go_test_part(
     of = "legion-carry_test",
     args = [
         "-test.run",
-        anchored(["TestApplyLeavesTheOutputBaseAnRcNames"]),
+        anchored(OUTPUT_BASE_TESTS),
     ],
     data = [
         ":legion-carry",
@@ -182,13 +192,7 @@ go_test_part(
     of = "legion-carry_test",
     args = [
         "-test.run",
-        anchored([
-            "TestNativeClockCarriedIsPinned",
-            "TestNativeClockResults",
-            "TestNativeClockLeftOutParts",
-            "TestNativeClockBuildIsSandboxed",
-            "TestNativeClockCompatibilityPatch",
-        ]),
+        anchored(NATIVE_CLOCK_TESTS),
     ],
     data = [
         "native_clock_compatibility.diff",

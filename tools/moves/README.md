@@ -739,7 +739,8 @@ CI runs it as three Bazel targets, and one function, `registryTargetOf` in `tool
 Each target checks the maps sent to the label that Bazel runs it as (`TEST_TARGET`), since the three run one shared test binary.
 `//tools/moves/registry:registry_format_test` checks each map that sets `bazel_format`, whose check runs a nested Bazel, and runs the `bazel_format` fixture; it declares that Bazel's inputs and the module tree of a `module_merge`.
 `//tools/moves/registry:registry_fold_test` checks each other `module_merge` map, and runs the fold's fixtures; it declares their module trees.
-`//tools/moves/registry:registry_test` checks every other map, and that no map `main` has merged was edited, and runs every other test of the package; it declares none of those tools or trees.
+`//tools/moves/registry:registry_test` checks every other map, and that no map `main` has merged was edited, and runs `TestRegistryTargetsTestEveryMap` and the ordinary-map fixture (`TestDeclaredRegistryReadsPatchesBaseFromThePack`); it declares none of those tools or trees.
+The six non-label-bound synthetic comparison and projection fixtures run in `//tools/moves/registry:registry_fixtures_test`, sharing the compiled test executable with its own 30-second deadline.
 `TestRegistryTargetsTestEveryMap` requires each kind of map, with and without `bazel_format`, to go to the one target that declares what its check runs.
 The ordinary-map, fold and formatter fixtures each check a nonempty comparison under their assigned label and both other labels.
 Under Bazel, each fixture requires that assigned label to match `TEST_TARGET`; a direct Go run uses the fixture's assigned label without a target override.
