@@ -157,6 +157,7 @@ test(
 test(
   "a stop while the server dials a new NATS connection ends the dials, and the server exits leaving no connection open",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const run = await startServer()
     const { broker, gate, server, stderr, state } = run
     await run.closeForGood()
