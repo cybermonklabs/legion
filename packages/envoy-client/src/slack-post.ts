@@ -4,6 +4,9 @@ const SLACK_POST_SECRET_NAME_VARIABLE = "SLACK_POST_SECRET_NAME";
 const BROKER_SECRET_NAME = /^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$/;
 
 const SLACK_POST_API_URL_VARIABLE = "SLACK_POST_API_URL";
+const SLACK_API_URL = "https://slack.com/api";
+
+const POSTER_TOKEN_VARIABLE = "SLACK_POST_BOT_TOKEN";
 
 const SLACK_ANSWER_MS = 10_000;
 
@@ -86,7 +89,7 @@ const SLACK_ERROR_CODES = [
 function poster(secretName: string): string {
   return `
 const codes = ${JSON.stringify(Object.fromEntries(SLACK_ERROR_CODES.map((code) => [code, true])))};
-const token = process.env[${JSON.stringify(secretName)}] || "";
+const token = process.env.${POSTER_TOKEN_VARIABLE} || "";
 const out = (value) => {
   let line = JSON.stringify(value);
   if (token !== "") line = line.split(token).join("[redacted]");
@@ -107,10 +110,10 @@ let sent = false;
 try {
   const input = JSON.parse(await Bun.stdin.text());
   if (token === "") {
-    out({ unsent: ${JSON.stringify(`the poster's environment carries no ${secretName}`)} });
+    out({ unsent: ${JSON.stringify(`the poster's environment carries no ${POSTER_TOKEN_VARIABLE}, the token of ${secretName}`)} });
     await exit();
   }
-  const base = (process.env.SLACK_POST_API_URL || "https://slack.com/api").replace(/\\/+$/, "");
+  const base = String(input.api).replace(/\\/+$/, "");
   let status = 0;
   let raw = "";
   try {
@@ -269,9 +272,11 @@ function insideCluster(host: string, dispatchHost: string | undefined, fromUrl: 
 /**
  * Posts `reply` to Slack with the bot token in the secrets broker secret that
  * `SLACK_POST_SECRET_NAME` names. The broker's client, `agent-secrets`, releases the token to the
- * one process that calls Slack, never to the session. When the variable is unset, empty or not an
- * uppercase broker secret name, it asks the broker nothing and throws an error that says nothing
- * was posted.
+ * one process that calls Slack, never to the session, and puts it in that process's
+ * `SLACK_POST_BOT_TOKEN` (its `NAME=VARIABLE` form), so a secret named as another variable the
+ * process reads cannot replace that variable. When `SLACK_POST_SECRET_NAME` is unset, empty or not
+ * an uppercase broker secret name, it asks the broker nothing and throws an error that says
+ * nothing was posted.
  */
 export async function postSlackReply(
   reply: SlackReply,
@@ -301,6 +306,7 @@ export async function postSlackReply(
       `${SLACK_POST_API_URL_VARIABLE} must be an https URL, or http on a loopback host; nothing was posted`
     );
   }
+  const api = override === undefined || override === "" ? SLACK_API_URL : override;
   const { PATH: searchPath = "" } = env;
   const client = Bun.which("agent-secrets", { PATH: searchPath });
   if (client === null) {
@@ -313,11 +319,27 @@ export async function postSlackReply(
       ? `slack_post: new message in Slack channel ${reply.channel}`
       : `slack_post: reply in Slack channel ${reply.channel}, thread ${reply.threadTs}`;
   const child = Bun.spawn(
-    [client, secretName, "--reason", reason, "--wait", "0s", "--", "bun", "-e", poster(secretName)],
+    [
+      client,
+      `${secretName}=${POSTER_TOKEN_VARIABLE}`,
+      "--reason",
+      reason,
+      "--wait",
+      "0s",
+      "--",
+      "bun",
+      "-e",
+      poster(secretName),
+    ],
     {
       env,
       stdin: new Blob([
-        JSON.stringify({ channel: reply.channel, thread_ts: reply.threadTs, text: reply.text }),
+        JSON.stringify({
+          api,
+          channel: reply.channel,
+          thread_ts: reply.threadTs,
+          text: reply.text,
+        }),
       ]),
       stdout: "pipe",
       stderr: "pipe",

@@ -6,8 +6,9 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { postSlackReply, trailingPunctuationReads } from "../slack-post";
 
 const FAKE_AGENT_SECRETS = `#!/bin/sh
-printf '%s\\n' "$@" > "$FAKE_ARGS"
-name=$1
+{ printf '%s\\n' "$@"; echo '<end of call>'; } >> "$FAKE_ARGS"
+name=\${1%%=*}
+variable=\${1#*=}
 case "$FAKE_BROKER" in
   retry-*)
     echo '2026/12/21 11:36:20 WARN retrying after HTTP 503 POLICY_STALE operation="request a grant" retry=1 wait=1s' >&2 ;;
@@ -40,12 +41,12 @@ if [ "$FAKE_BROKER" = crash-after-inject ]; then
   exit 1
 fi
 if [ "$FAKE_BROKER" = wrong-variable ]; then
-  exec env "OTHER_SECRET=xoxb-granted" "$@"
+  exec env -u "$name" "OTHER_SECRET=xoxb-granted" "$@"
 fi
 if [ "$FAKE_BROKER" = no-reply ]; then
-  exec env "$name=xoxb-granted" "$@" < /dev/null
+  exec env -u "$name" "$variable=xoxb-granted" "$@" < /dev/null
 fi
-exec env "$name=xoxb-granted" "$@"
+exec env -u "$name" "$variable=xoxb-granted" "$@"
 `;
 
 interface SlackCall {
@@ -122,10 +123,21 @@ function brokerEnvironment(mode: string, slackURL: string, secretName: string | 
   return { args, env };
 }
 
+function brokerCalls(args: string): string[][] {
+  return readFileSync(args, "utf-8")
+    .split("<end of call>\n")
+    .filter((call) => call !== "")
+    .map((call) => call.trimEnd().split("\n"));
+}
+
 function brokerArguments(args: string): string[] {
-  const argv = readFileSync(args, "utf-8").trimEnd().split("\n");
+  const calls = brokerCalls(args);
+  expect(calls).toHaveLength(1);
+  const argv = calls[0] ?? [];
   return argv.slice(0, argv.indexOf("--"));
 }
+
+const ASKED = `${SECRET}=SLACK_POST_BOT_TOKEN`;
 
 const reply = { channel: "C00000000", threadTs: "1700000000.000100", text: "Filed as ACME-12." };
 
@@ -148,14 +160,14 @@ describe("postSlackReply", () => {
         body: { channel: "C00000000", thread_ts: "1700000000.000100", text: "Filed as ACME-12." },
       },
     ]);
-    const argv = readFileSync(args, "utf-8").trimEnd().split("\n");
-    expect(argv.slice(0, argv.indexOf("--"))).toEqual([
-      SECRET,
+    expect(brokerArguments(args)).toEqual([
+      ASKED,
       "--reason",
       "slack_post: reply in Slack channel C00000000, thread 1700000000.000100",
       "--wait",
       "0s",
     ]);
+    const argv = brokerCalls(args)[0] ?? [];
     expect(argv.slice(argv.indexOf("--") + 1, argv.indexOf("--") + 3)).toEqual(["bun", "-e"]);
   });
 
@@ -173,7 +185,7 @@ describe("postSlackReply", () => {
     expect(body).toEqual({ channel: "C00000000", text: "Filed as ACME-12." });
     expect(posted).toStrictEqual({ channel: "C00000000", ts: "1700000000.000200" });
     expect(brokerArguments(args)).toEqual([
-      SECRET,
+      ASKED,
       "--reason",
       "slack_post: new message in Slack channel C00000000",
       "--wait",
@@ -182,7 +194,14 @@ describe("postSlackReply", () => {
   });
 
   describe("asks the broker for the secret SLACK_POST_SECRET_NAME names, and for no other", () => {
-    for (const name of ["LEGION_SLACK_BOT_TOKEN", "OTHER_SLACK_TOKEN", "A", "X9_Y2"]) {
+    for (const name of [
+      "LEGION_SLACK_BOT_TOKEN",
+      "OTHER_SLACK_TOKEN",
+      "A",
+      "X9_Y2",
+      "SLACK_POST_API_URL",
+      "SLACK_POST_BOT_TOKEN",
+    ]) {
       test(name, async () => {
         const slack = fakeSlack({ ok: true, channel: "C00000000", ts: "1700000000.000200" });
         const { env, args } = brokerEnvironment("granted", slack.url, name);
@@ -192,8 +211,10 @@ describe("postSlackReply", () => {
         expect(posted.ts).toBe("1700000000.000200");
         expect(slack.calls.map((call) => call.authorization)).toEqual(["Bearer xoxb-granted"]);
         const asked = brokerArguments(args);
-        expect(asked[0]).toBe(name);
-        expect(asked.filter((arg) => /^[A-Z][A-Z0-9_]*$/.test(arg))).toEqual([name]);
+        expect(asked[0]).toBe(`${name}=SLACK_POST_BOT_TOKEN`);
+        expect(asked.filter((arg) => /^[A-Z][A-Z0-9_]*(=|$)/.test(arg))).toEqual([
+          `${name}=SLACK_POST_BOT_TOKEN`,
+        ]);
       });
     }
 
@@ -314,7 +335,9 @@ describe("postSlackReply", () => {
 
     const said = await outcome(env);
 
-    expect(said).toContain(`the poster's environment carries no ${SECRET}`);
+    expect(said).toContain(
+      `the poster's environment carries no SLACK_POST_BOT_TOKEN, the token of ${SECRET}`
+    );
     expect(said).toContain("nothing was posted");
     expect(said).not.toContain("may have been posted");
     expect(slack.calls).toEqual([]);

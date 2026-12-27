@@ -506,7 +506,7 @@ test("replies in a Slack thread with slack_post, with the token the broker grant
     const dir = makeDirectory()
     writeFileSync(
       join(dir, "agent-secrets"),
-      '#!/bin/sh\nname=$1\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec env "$name=xoxb-granted" "$@"\n',
+      '#!/bin/sh\nvariable=$(echo "$1" | cut -d= -f2)\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec env "$variable=xoxb-granted" "$@"\n',
     )
     chmodSync(join(dir, "agent-secrets"), 0o755)
     const posts: unknown[] = []
