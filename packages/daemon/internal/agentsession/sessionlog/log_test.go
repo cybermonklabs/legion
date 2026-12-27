@@ -698,9 +698,13 @@ func TestAPausedWriterPastItsLeaseIsFenced(t *testing.T) {
 	if _, err := l.Write(ctx, sid, first, reply); !errors.Is(err, ErrFenced) {
 		t.Fatalf("write at the old epoch under a live new lease: %v, want ErrFenced", err)
 	}
+	before, err := l.Head(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
 	seqs, err := l.Write(ctx, sid, second, reply)
-	if err != nil || !slices.Equal(seqs, []int64{2}) {
-		t.Fatalf("write at the live epoch: %v, %v; want [2]", seqs, err)
+	if err != nil || !slices.Equal(seqs, []int64{before.HeadSeq + 1}) {
+		t.Fatalf("write at the live epoch: %v, %v; want [%d]", seqs, err, before.HeadSeq+1)
 	}
 	if err := renewOne(ctx, l, sid, second); err != nil {
 		t.Fatal(err)
@@ -1421,7 +1425,8 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 	if _, err := l.Write(ctx, child, childEpoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1})); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := l.AppendInput(ctx, child, testOwner, input(t, "during-last-turn", true, "x"), AppendOpts{}); err != nil {
+	during, _, err := l.AppendInput(ctx, child, testOwner, input(t, "during-last-turn", true, "x"), AppendOpts{})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := l.Write(ctx, child, childEpoch, mustEvent(t, event.KindTurnEnded, event.AuthorDriver,
@@ -1435,7 +1440,7 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 	}
 	next("the child's stop request", func(n Notice) bool { return n.Session == child })
 	if _, err := l.Write(ctx, child, childEpoch, mustEvent(t, event.KindStopComplete, event.AuthorDriver,
-		event.StopComplete{RequestSeq: stopSeq, DeliveryID: "stop-child"})); err != nil {
+		event.StopComplete{RequestSeq: stopSeq, DeliveryID: "stop-child", SettledInputSeqs: []int64{during}})); err != nil {
 		t.Fatal(err)
 	}
 	if err := l.Release(ctx, child, childEpoch); err != nil {

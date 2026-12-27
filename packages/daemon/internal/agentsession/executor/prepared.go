@@ -171,15 +171,25 @@ func hostReference() (string, *sessionlog.PodPlacement, error) {
 	return "host:" + strings.TrimSpace(string(machine)) + ":" + strings.TrimSpace(string(boot)), nil, nil
 }
 
+// Evidence kinds an executor may register. These are the only two the log's table allows: a
+// value it refuses would stop the executor before it serves, so they are named here rather than
+// written as strings at the point of use.
+const (
+	// EvidenceReaper is group evidence from a delegated cgroup v2 subtree.
+	EvidenceReaper = "reaper"
+	// EvidenceFenceOnly is what an executor can say without such a subtree: only what its own
+	// fence covers, with the reason recorded beside it.
+	EvidenceFenceOnly = "fence_only"
+)
+
 // evidenceKind is the evidence this executor can actually produce, which is a fact about this
-// process and never something a caller may assert. A delegated cgroup v2 subtree lets it offer
-// group evidence; without one it can only speak for the processes it tracks.
+// process and never something a caller may assert.
 func evidenceKind(cfg *Config) (string, []string) {
 	if cfg.CgroupRoot == "" {
-		return "processes", []string{"this executor has no delegated cgroup v2 subtree, so it can give no group evidence"}
+		return EvidenceFenceOnly, []string{"this executor has no delegated cgroup v2 subtree, so it can give no group evidence"}
 	}
 	if err := cgroupWritable(cfg.CgroupRoot); err != nil {
-		return "processes", []string{err.Error()}
+		return EvidenceFenceOnly, []string{err.Error()}
 	}
-	return "reaper", nil
+	return EvidenceReaper, nil
 }

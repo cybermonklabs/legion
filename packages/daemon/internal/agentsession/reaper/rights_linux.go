@@ -67,7 +67,7 @@ func (s *Supervisor) forkWithRights(req request, stdio [stdioRights]*os.File) (C
 			_ = f.Close()
 		}
 	}()
-	return s.startWith(req.Attempt, req.Argv, req.Dir, stdio)
+	return s.startWith(req.Attempt, req.Argv, req.Dir, stdio, req.Namespace)
 }
 
 // Identity is the reaper's own consume-time tuple: the process that takes every fork right of
@@ -83,18 +83,19 @@ func (c *Client) Identity() (Child, error) {
 }
 
 // Launch asks the reaper to fork the attempt's tool with these three descriptors as its stdio.
-// The reaper is the forking process, so the tool's parent is the reaper and not this caller, and
-// the identity recorded for the fork is the reaper's own.
-func (c *Client) Launch(id uuid.UUID, argv []string, dir string, stdio [stdioRights]*os.File) (Child, error) {
-	return c.launchFiles(id, argv, dir, stdio[:])
+// The reaper is the forking process, so the tool's parent is the reaper and the identity recorded
+// for the fork is the reaper's own. namespaced asks for the one approved process-attribute set,
+// the tool namespaces; no other attribute can be asked for.
+func (c *Client) Launch(id uuid.UUID, argv []string, dir string, stdio [stdioRights]*os.File, namespaced bool) (Child, error) {
+	return c.launchFiles(id, argv, dir, stdio[:], namespaced)
 }
 
 // launchFiles is Launch over a slice, so a test can hand over the wrong number of descriptors
 // and see the reaper refuse.
-func (c *Client) launchFiles(id uuid.UUID, argv []string, dir string, files []*os.File) (Child, error) {
+func (c *Client) launchFiles(id uuid.UUID, argv []string, dir string, files []*os.File, namespaced bool) (Child, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	req := request{Op: "launch", Generation: c.generation, Attempt: id, Argv: argv, Dir: dir}
+	req := request{Op: "launch", Generation: c.generation, Attempt: id, Argv: argv, Dir: dir, Namespace: namespaced}
 	line, err := json.Marshal(req)
 	if err != nil {
 		return Child{}, fmt.Errorf("reaper: launch: %w", err)

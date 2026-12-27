@@ -91,7 +91,7 @@ func openGenerationFor(t *testing.T, l *PG, sid uuid.UUID, id, dir string, incar
 	if err := l.Release(ctx, sid, epoch); err != nil {
 		t.Fatal(err)
 	}
-	return event.ToolStarted{ExecutorID: id, WorkspaceDir: dir, Generation: 1,
+	return event.ToolStarted{ExecutorID: id, WorkspaceDir: dir, Generation: 1, CgroupID: 1,
 		ExecutorIncarnation: incarnation.String()}
 }
 

@@ -107,10 +107,19 @@ func TestLaunchTicketIsReservedOnceAndConsumedOnce(t *testing.T) {
 		t.Fatalf("a reservation with no start left awaiting %v, %v; want the session to owe evidence", head.AwaitingEvidence, err)
 	}
 
-	// The executor's own process is not the reaper the generation registered, even with the
-	// bound launcher and a live credential: an inside right stays unconsumed.
-	if granted, err := l.ConsumeLaunchTicket(ctx, sid, reporter, req.AttemptID, req.LauncherID, testForker(4242)); err != nil || granted {
-		t.Fatalf("the executor's own tuple took the reaper's right: %v, %v", granted, err)
+	// The process that took the right to create the reaper is not the reaper: the executor's own
+	// recorded tuple, every field as the log stored it at that consume, takes no inside right,
+	// and neither does an unrelated one. Only the reaper the handoff named is granted.
+	for _, tc := range []struct {
+		name   string
+		forker Forker
+	}{
+		{"the recorded consumer of the reaper's own right", executorForker()},
+		{"an unrelated process", testForker(4242)},
+	} {
+		if granted, err := l.ConsumeLaunchTicket(ctx, sid, reporter, req.AttemptID, req.LauncherID, tc.forker); err != nil || granted {
+			t.Fatalf("%s took the reaper's right: %v, %v", tc.name, granted, err)
+		}
 	}
 	granted, err := l.ConsumeLaunchTicket(ctx, sid, reporter, req.AttemptID, req.LauncherID, reaperForker())
 	if err != nil || !granted {

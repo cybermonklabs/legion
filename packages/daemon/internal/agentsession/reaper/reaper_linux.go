@@ -22,6 +22,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/procreap"
 )
 
@@ -105,21 +106,34 @@ type Supervisor struct {
 	listener       net.Listener
 	reportsPath    string
 	generationPath string
+	exitsPath      string
 
 	mu               sync.Mutex
 	attempts         map[uuid.UUID]*attempt
 	clients          int
 	since            time.Time
 	reports          map[string]Observation
+	exits            map[uuid.UUID]Exit
 	generationRecord *generationRecord
 	paused           bool
 }
 
+// logf writes the reaper's own failures where its operator can see them. A reaper that cannot
+// keep a result says so rather than losing it quietly.
+func (s *Supervisor) logf(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, format+"\n", args...)
+}
+
 // Listen captures a socket for generation and owns it until Close. It reads back what an earlier
-// reaper on this socket recorded: the cgroup instance this generation is bound to, and the drain
-// reports it already answered, so a restart repeats them rather than answering afresh.
+// reaper on this socket recorded: the cgroup instance this generation is bound to, the drain
+// reports it already answered, and what became of the children it reaped, so a restart answers
+// from the record rather than afresh.
 func Listen(socket string, generation int64) (*Supervisor, error) {
 	kept, err := readReports(reportsPath(socket))
+	if err != nil {
+		return nil, err
+	}
+	ended, err := readExits(exitsPath(socket))
 	if err != nil {
 		return nil, err
 	}
@@ -143,9 +157,11 @@ func Listen(socket string, generation int64) (*Supervisor, error) {
 		listener:         l,
 		reportsPath:      reportsPath(socket),
 		generationPath:   generationPath(socket),
+		exitsPath:        exitsPath(socket),
 		attempts:         map[uuid.UUID]*attempt{},
 		since:            time.Now(),
 		reports:          kept,
+		exits:            ended,
 		generationRecord: bound,
 	}, nil
 }
@@ -216,6 +232,10 @@ type request struct {
 	Argv       []string  `json:"argv,omitempty"`
 	Dir        string    `json:"dir,omitempty"`
 	Instance   uint64    `json:"instance,omitempty"`
+	// Namespace asks for the one approved set of process attributes: the tool namespaces the
+	// helper is started with. The caller names the mode it wants, never the attributes
+	// themselves, so a client cannot ask this reaper to fork with attributes of its choosing.
+	Namespace bool `json:"namespace,omitempty"`
 }
 
 type response struct {
@@ -225,6 +245,7 @@ type response struct {
 	Attempts []Attempt `json:"attempts,omitempty"`
 	Instance uint64    `json:"instance,omitempty"`
 	NoFork   bool      `json:"no_fork,omitempty"`
+	Exit     *Exit     `json:"exit,omitempty"`
 }
 
 // answer serves one client. Every read takes the request and any descriptors that came with it
@@ -328,6 +349,11 @@ func (s *Supervisor) do(req request) response {
 		return response{}
 	case "identity":
 		return response{Child: s.Identity()}
+	case "exit":
+		if exit, found := s.Exit(req.Attempt); found {
+			return response{Exit: &exit}
+		}
+		return response{}
 	case "claim":
 		return fail(s.Claim(req.Attempt))
 	case "abort":
@@ -401,13 +427,13 @@ func (s *Supervisor) Abort(id uuid.UUID) error {
 // one, and a second start. It also refuses before the generation has durably named the cgroup
 // instance its children belong to, so no process can exist that no record covers.
 func (s *Supervisor) Start(id uuid.UUID, argv []string, dir string) (Child, error) {
-	return s.startWith(id, argv, dir, [stdioRights]*os.File{})
+	return s.startWith(id, argv, dir, [stdioRights]*os.File{}, false)
 }
 
 // startWith forks the attempt's process with the given stdio, which is what a launch over the
 // socket supplies. A zero stdio leaves the child with none, which is what a caller in this
 // process asks for.
-func (s *Supervisor) startWith(id uuid.UUID, argv []string, dir string, stdio [stdioRights]*os.File) (Child, error) {
+func (s *Supervisor) startWith(id uuid.UUID, argv []string, dir string, stdio [stdioRights]*os.File, namespaced bool) (Child, error) {
 	s.mu.Lock()
 	at, held := s.attempts[id]
 	switch {
@@ -437,12 +463,21 @@ func (s *Supervisor) startWith(id uuid.UUID, argv []string, dir string, stdio [s
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = dir
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdio[0], stdio[1], stdio[2]
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// The only attributes this reaper applies are its own: a process group of its own always,
+	// and the one approved namespace set when the caller asked for that mode. A caller never
+	// supplies attributes, so it cannot ask this reaper to fork with any of its choosing.
+	if namespaced {
+		cmd.SysProcAttr = toolwrap.NamespaceAttrs()
+	} else {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	}
 	if err := cmd.Start(); err != nil {
 		return Child{}, fmt.Errorf("reaper: start: %w", err)
 	}
 	child := consumeIdentity(cmd.Process.Pid)
-	go func() { _ = cmd.Wait() }()
+	// The reaper is the parent, so the reaper waits. What became of the child is kept durably
+	// under its attempt, for an executor that asks later or after its own restart.
+	go s.recordExit(id, cmd)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	at.state, at.child = StateStarted, child
