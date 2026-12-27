@@ -64,8 +64,13 @@ for i in $(seq 0 $((parts - 1))); do
     -seed "$seed" -n "$changes" -part "$i/$parts" -out "$work/out/$i.jsonl" >"$work/out/$i.log" 2>&1 &
   pids+=($!)
 done
-# What is found so far, for a person who follows a long run.
-(while sleep 120; do cat "$work"/out/*.jsonl | grep -vc '"skipped"' || true; grep -h 'wrong_keeps' "$work"/out/*.jsonl || true; done) &
+# Each change as it is made, for a person who follows a long run, and so that a time limit loses none.
+touch "$work/rows.before"
+(while sleep 60; do
+  cat "$work"/out/*.jsonl | grep -v '"skipped"' | sort -u >"$work/rows.now" || true
+  comm -13 "$work/rows.before" "$work/rows.now"
+  mv "$work/rows.now" "$work/rows.before"
+done) &
 follower=$!
 code=0
 for pid in "${pids[@]}"; do wait "$pid" || code=1; done

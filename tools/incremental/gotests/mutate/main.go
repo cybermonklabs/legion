@@ -58,6 +58,7 @@ type bench struct {
 	was                  *analysis.Binary
 	processes            []marks.Process
 	together, bites      bool
+	limit                time.Duration
 	base                 string
 	options              analysis.Options
 }
@@ -83,6 +84,7 @@ func run() error {
 	flag.StringVar(&part, "part", "0/1", "which of the changes this program makes, as <i>/<k>")
 	flag.BoolVar(&b.together, "together", false, "the marks are of a run with one process for all tests")
 	flag.BoolVar(&b.bites, "bites", false, "count only changes that break a test, and none that makes a function panic")
+	flag.DurationVar(&b.limit, "timeout", 2*time.Minute, "how long one process of tests may take; a change can make a test wait for ever")
 	flag.StringVar(&out, "out", "", "the file that gets one line of JSON for each change")
 	flag.Parse()
 	var mine, parts int
@@ -317,7 +319,7 @@ func (b *bench) inOne(ctx context.Context, binary string, names []string) (passe
 	for i, name := range names {
 		quoted[i] = regexp.QuoteMeta(name)
 	}
-	cmd := exec.CommandContext(ctx, binary, "-test.v=test2json", "-test.count=1", "-test.timeout=10m", "-test.run=^("+strings.Join(quoted, "|")+")$")
+	cmd := exec.CommandContext(ctx, binary, "-test.v=test2json", "-test.count=1", "-test.timeout="+b.limit.String(), "-test.run=^("+strings.Join(quoted, "|")+")$")
 	cmd.Dir = b.dir
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
