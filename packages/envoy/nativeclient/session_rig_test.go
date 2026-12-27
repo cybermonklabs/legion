@@ -81,6 +81,17 @@ func awaitRecorded[T, V any](t *testing.T, what string, r *recorded[T], match fu
 	})
 }
 
+func awaitPresenceWritten(t *testing.T, s *nativeclient.Session) {
+	t.Helper()
+	testwait.Until(t, "the end of the presence write in flight", func() (struct{}, bool) {
+		writing, err := nativeclient.PresenceWriting(testwait.Context(t), s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return struct{}{}, !writing
+	})
+}
+
 // fakeBucket is the positions bucket the rig's connections share: the context's key, its value
 // and revision, how many stores it took, and each read and write the session sent it, in order.
 type fakeBucket struct {

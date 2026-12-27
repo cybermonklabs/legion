@@ -143,16 +143,68 @@ func inheritedTailReports(t *testing.T, r *liveRig, tap *wireTap, pred string, s
 	}
 }
 
-func inheritedRefusals(t *testing.T, tap *wireTap, ctx string) int {
+type wireRead struct {
+	inherited        bool
+	request          native.InheritedReadRequest
+	sent, answeredAt int
+	refused          bool
+	next             string
+}
+
+func readsOnWire(t *testing.T, tap *wireTap, ctx string) []wireRead {
 	t.Helper()
-	requests, refused := inheritedRequests(t, tap, ctx), 0
-	for _, msg := range messagesOf(tap.carried.all(), false) {
-		answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupInheritedAnswer](msg.body)
-		if err == nil && answer.Refusal != nil && slices.ContainsFunc(requests, func(q native.InheritedReadRequest) bool { return q.Request == answer.RequestID }) {
-			refused++
+	inherited, own := serviceSubject(t, listenerwire.CatchupVerbInherited, ctx), serviceSubject(t, listenerwire.CatchupVerbCatchup, ctx)
+	var reads []wireRead
+	at := map[string]int{}
+	for i, e := range wireOrder(tap.carried.all()) {
+		switch {
+		case e.sent && e.subject == inherited:
+			req, err := native.DecodeInheritedReadRequest(e.body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			at[req.Request] = len(reads)
+			reads = append(reads, wireRead{inherited: true, request: req, sent: i + 1})
+		case e.sent && e.subject == own:
+			req, err := listenerwire.DecodeCatchup[listenerwire.CatchupCatchupRequest](e.body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			at[req.RequestID] = len(reads)
+			reads = append(reads, wireRead{sent: i + 1})
+		case !e.sent:
+			if answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupInheritedAnswer](e.body); err == nil {
+				if n, ok := at[answer.RequestID]; ok && reads[n].answeredAt == 0 {
+					reads[n].answeredAt, reads[n].refused = i+1, answer.Refusal != nil
+					if answer.Result != nil {
+						reads[n].next = answer.Result.Next
+					}
+				}
+			} else if answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupCatchupAnswer](e.body); err == nil {
+				if n, ok := at[answer.RequestID]; ok && reads[n].answeredAt == 0 {
+					reads[n].answeredAt, reads[n].refused = i+1, answer.Refusal != nil
+				}
+			}
 		}
 	}
-	return refused
+	return reads
+}
+
+func (w wireRead) answered() bool { return w.answeredAt != 0 && !w.refused }
+
+func ownReadsWait(t *testing.T, reads []wireRead) {
+	t.Helper()
+	var last *wireRead
+	for i, read := range reads {
+		if read.inherited {
+			last = &reads[i]
+			continue
+		}
+		if last == nil || last.answeredAt == 0 || last.answeredAt > read.sent || !last.refused && last.next != "" {
+			t.Fatalf("read %d, of the session's own mailbox, went before an inherited read that was still due: %+v", i, reads)
+		}
+		last = nil
+	}
 }
 
 func (r *liveRig) inheritedPending(s *nativeclient.Session) bool {
@@ -237,6 +289,7 @@ func TestLibsVProtocolInheritedPagesBeforeAndAfterActivation(t *testing.T) {
 				}
 			}
 			own = proxy.Withhold(serviceSubject(t, listenerwire.CatchupVerbCatchup, r.ctx), "")
+			began := len(readsOnWire(t, tap, r.ctx))
 			budget, err := native.StoredReadPageBudgetBytes(64 << 10)
 			if err != nil {
 				t.Fatal(err)
@@ -271,11 +324,8 @@ func TestLibsVProtocolInheritedPagesBeforeAndAfterActivation(t *testing.T) {
 				s = r.startWith([]string{proxy.URL()}, "inherited-"+t.Name(), func(cfg *nativeclient.SessionConfig) { tap.on(cfg); cfg.Host = host.run(nil) })
 			}
 			r.heldBack("own read after every inherited page", own)
-			// The session reads its own mailbox while a refused inherited read waits for its retry.
-			for refused := 0; r.inheritedPending(s); refused++ {
-				if inheritedRefusals(t, tap, r.ctx) <= refused {
-					t.Fatalf("own read sent before an inherited page that catch-up did not refuse: %+v", inheritedRequests(t, tap, r.ctx))
-				}
+			for r.inheritedPending(s) {
+				ownReadsWait(t, readsOnWire(t, tap, r.ctx)[began:])
 				own.Drop()
 				own = proxy.Withhold(serviceSubject(t, listenerwire.CatchupVerbCatchup, r.ctx), "")
 				r.settled()
@@ -286,11 +336,21 @@ func TestLibsVProtocolInheritedPagesBeforeAndAfterActivation(t *testing.T) {
 				t.Fatalf("inherited stored host order %v, want %v", got, seqs)
 			}
 			requests := inheritedRequests(t, tap, r.ctx)
-			next := slices.IndexFunc(requests, func(q native.InheritedReadRequest) bool { return q.From != "" })
-			if next < 1 || slices.ContainsFunc(requests[next:], func(q native.InheritedReadRequest) bool {
-				return q.From != inheritedP0 || !slices.Equal(q.Progress, native.ProgressReport{{Session: inheritedP, LastSeq: seqs[1]}})
-			}) {
-				t.Fatalf("page continuation/progress: %+v", requests)
+			reads := readsOnWire(t, tap, r.ctx)[began:]
+			ownReadsWait(t, reads)
+			pages := slices.DeleteFunc(reads, func(w wireRead) bool { return !w.inherited })
+			first := slices.IndexFunc(pages, wireRead.answered)
+			for i, page := range pages {
+				from, progress := "", native.ProgressReport(nil)
+				if i > first {
+					from, progress = inheritedP0, native.ProgressReport{{Session: inheritedP, LastSeq: seqs[1]}}
+				}
+				if page.request.From != from || !slices.Equal(page.request.Progress, progress) {
+					t.Fatalf("inherited read %d asks from %q with progress %+v, want %q and %+v: %+v", i, page.request.From, page.request.Progress, from, progress, pages)
+				}
+			}
+			if first < 0 || first == len(pages)-1 {
+				t.Fatalf("no inherited read goes on from the first page: %+v", pages)
 			}
 			v, err := s.View(testwait.Context(t))
 			if err != nil || v.ReadSeq != r.marker || v.MailboxSeq != r.marker || v.SourceSeq != 1 || v.Activated != late {

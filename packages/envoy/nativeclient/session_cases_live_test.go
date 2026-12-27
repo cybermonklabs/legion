@@ -741,6 +741,7 @@ func TestLibsVClocksThePresenceIsWrittenAgainOnlyWhenTheHeldClockReachesItsPerio
 		})
 	}
 	first := presence("the presence the session writes as it connects", func(jetstream.KeyValueEntry) bool { return true })
+	awaitPresenceWritten(t, s)
 	r.awaitView(s, "the session's start", func(v nativeclient.ContextView) bool { return v.Held != "" && !v.Reading })
 	due := armedWithin(t, r.clock, "the next presence write one period after the start", before.Add(period), r.clock.Now().Add(period))
 

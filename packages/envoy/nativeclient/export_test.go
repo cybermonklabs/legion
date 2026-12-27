@@ -307,6 +307,11 @@ func TailPending(m *Machine, cid string) bool {
 	return c != nil && c.tail != nil
 }
 
+// SessionTailPending is TailPending of session s's machine, read on the session's owner loop.
+func SessionTailPending(ctx context.Context, s *Session, cid string) (bool, error) {
+	return onLoop(s, ctx, func() bool { return TailPending(s.m, cid) })
+}
+
 // InheritedPending reports whether context cid of session s has an inherited read wanted, waiting
 // for its retry or open, read on the session's owner loop.
 func InheritedPending(ctx context.Context, s *Session, cid string) (bool, error) {
@@ -314,6 +319,12 @@ func InheritedPending(ctx context.Context, s *Session, cid string) (bool, error)
 		c := s.m.contexts[cid]
 		return c != nil && (c.inherited.wanted || c.inherited.attempt != nil)
 	})
+}
+
+// PresenceWriting reports whether a presence write of session s is in flight, read on the session's
+// owner loop. A presence period that falls due meanwhile writes none.
+func PresenceWriting(ctx context.Context, s *Session) (bool, error) {
+	return onLoop(s, ctx, func() bool { return s.presenceBusy })
 }
 
 // SessionRoleView is the session's machine's RoleView, read on the session's owner loop.

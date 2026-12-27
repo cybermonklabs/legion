@@ -299,15 +299,20 @@ func awaitAnswered(t *testing.T, r *liveRig, host *gapItemHost) []hostAnswer {
 
 func releaseReport(t *testing.T, r *liveRig, s *nativeclient.Session, tap *wireTap, host *gapItemHost) {
 	t.Helper()
-	own := serviceSubject(t, listenerwire.CatchupVerbCatchup, r.ctx)
-	reads := len(sentOn(tap.carried.all(), own))
+	ownAnswered := func(w wireRead) bool { return !w.inherited && w.answered() }
+	before := readsOnWire(t, tap, r.ctx)
 	owed := r.view(s, "the view while the host holds the gap item's report", func(nativeclient.ContextView) bool { return true }).Reading
+	if !owed && !slices.ContainsFunc(before, ownAnswered) {
+		t.Fatalf("the session owes no own read while the host holds the gap's report, and catch-up answered none: %+v", before)
+	}
 	close(host.release)
 	if answers := awaitAnswered(t, r, host); len(answers) != 1 || answers[0].outcome != nativeclient.HostApplied {
 		t.Fatalf("the host answered %+v, want applied once", answers)
 	}
 	if owed {
-		r.until("the session's own read after the host answered the gap item's report", func() bool { return len(sentOn(tap.carried.all(), own)) > reads })
+		r.until("catch-up's answer to an own read sent after the host answered the gap's report", func() bool {
+			return slices.ContainsFunc(readsOnWire(t, tap, r.ctx)[len(before):], ownAnswered)
+		})
 	}
 }
 
@@ -332,6 +337,13 @@ func heldThenPassed(t *testing.T, r *liveRig, s *nativeclient.Session, tap *wire
 	sent := len(sentOn(tap.carried.all(), tail))
 	r.clock.Advance(sessionPeriods.Heartbeat)
 	r.until("a tail check while the host holds the gap item's report", func() bool { return len(sentOn(tap.carried.all(), tail)) > sent })
+	r.until("the end of that tail check, which catch-up can refuse and the session then sends again", func() bool {
+		pending, err := nativeclient.SessionTailPending(testwait.Context(t), s, r.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return !pending
+	})
 	before := progressReports(t, tap, r.ctx)
 	for _, report := range before {
 		for _, p := range report {

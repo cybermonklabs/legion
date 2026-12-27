@@ -403,6 +403,8 @@ func TestTheTimersAndPeriodsRunOnTheSessionsClock(t *testing.T) {
 	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), nil)
 	r.connect(2)
 	r.readDone()
+	awaitRecorded(t, "the first presence write", r.presence, func(all []native.Presence) (int, bool) { return len(all), len(all) > 0 })
+	awaitPresenceWritten(t, r.s)
 	if n := len(r.presence.all()); n != 1 {
 		t.Fatalf("the session wrote its presence %d times before its period, want once at its start", n)
 	}
