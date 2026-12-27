@@ -45,9 +45,10 @@ body: >-
   alone binds nothing: without a held repository ID Dispatch asks GitHub nothing, and the report
   stays pending with HTTP 503 `RUN_REPORT_PULL_IDENTITY_UNAVAILABLE`, which names the missing
   evidence and the record that supplies it: a pull request of that repository attributed to the
-  issue and recorded under that name from GitHub's `pull_request` webhook at its next event.
-  After a rename GitHub's events arrive under the new name, so for such a launch the evidence
-  stays missing. Dispatch records the confirmed IDs on the launch. A report also stays pending
+  issue and recorded under that name from GitHub's `pull_request` webhook at its next new event,
+  such as a push or an edit; a redelivery of a delivery Dispatch already applied records nothing.
+  After a rename GitHub's new events arrive under the new name and supply nothing for such a
+  launch. Dispatch records the confirmed IDs on the launch. A report also stays pending
   (503) while GitHub does not answer with the IDs it must match, or answers that a pull request
   Dispatch holds an observation of does not exist.
   Refused with HTTP 409 `RUN_REPORT_CONFLICT`, each with its reason:

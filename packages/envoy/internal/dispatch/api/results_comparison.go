@@ -1138,11 +1138,12 @@ func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha strin
 		return compared.answer
 	}
 	var carry *delivery.BranchCarry
+	write := c.server.branchWrite()
 	if c.readOnly {
-		carry = &c.carried
+		carry, write = &c.carried, nil
 	}
 	answer, stored := c.server.branches.ObserveCommitOnBranch(
-		ctx, c.server.branchWrite(), c.server.deps.Store.Pool, c.server.deps.resultsGitHub(), c.answers,
+		ctx, write, c.server.deps.Store.Pool, c.server.deps.resultsGitHub(), c.answers,
 		carry, repo, branch, sha, c.server.resultsNow(), c.branchFetches[memo])
 	delete(c.branchFetches, memo)
 	c.commits[memo] = comparedBranchCommit{answer: answer, stored: stored}

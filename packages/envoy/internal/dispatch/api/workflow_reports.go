@@ -348,8 +348,8 @@ func (write *runReportWrite) resolveReportPull(pull *report.ResultPullRequest, l
 			"its launch recorded no GitHub IDs, and the evidence that would confirm them is missing: Dispatch holds no repository ID for %s "+
 				"from this attempt's receipts or from %s's attributed pull requests under that name. A pull request of %s attributed to %s "+
 				"and recorded with its IDs under that name supplies it; GitHub's pull_request webhook (/webhook/github) records one at the "+
-				"pull request's next event, such as a push, an edit or a redelivery. After a rename GitHub's events arrive under the new "+
-				"name and supply nothing here, so the evidence stays missing",
+				"pull request's next new event, such as a push or an edit. After a rename GitHub's new events arrive under the new "+
+				"name and supply nothing here",
 			placement.Repository, write.issue, placement.Repository, write.issue))
 	}
 	read := write.pullRead
