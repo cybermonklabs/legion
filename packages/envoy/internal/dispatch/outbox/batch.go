@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 // destination is one subject an event is sent to, named by label and id in what a failure reports
@@ -107,7 +108,7 @@ func destinationKey(subject string) string {
 	if strings.HasPrefix(subject, dispatchTopicPrefix) {
 		return ownerTopicKey
 	}
-	return subject
+	return subjectnames.OldForm(subject)
 }
 
 // key is the destination's key (destinationKey). A role route's forward goes to its holder's agent
@@ -131,30 +132,8 @@ func (d destination) key() string {
 
 type batchEvent struct {
 	pendingEvent
-	item contracts.Envelope
-	// delivered is the set of the event's published_destinations (publishedDestinationSet) and
-	// of its refused_destinations: every subject the event sends nothing to again.
-	// destinationsOf are every destination the event has; resolveErr is why the list ends short,
-	// when it does, and resolveLost that the error is the batch's context ending (a
-	// recipient read the process's stop cancelled), which releases the event rather than backing
-	// it off; mentionPending is a copy of the event a mention still being sent holds back, which
-	// blocks the event (eventDestinations, settleEvent): a mentioned session's own copy, left out
-	// of the list by the mention rule (destinations.leftTo), or a copy that stays in the list
-	// marked waiting - a role route's (destination.waiting, resolveRoleHolders), and the copy of
-	// a session the owner's own work names while an attempt that names no session yet may yet be
-	// pinned to it (destinations.addWorkingSession).
-	//
-	// The two differ because what else delivers the comment differs. A mentioned session's copy
-	// is left out and holds none of the owner's later events back: the mention is on its way to
-	// that very session - its own attempt names it, or an unpinned attempt this read resolved to
-	// it does - so the session has the comment before the owner's later events reach it,
-	// whichever way the send ends. A role copy is nobody else's to deliver - a keep waits up to
-	// its hour for the role's next live holder, and a forward is the holder's one copy - and a
-	// copy waiting on an attempt whose holder could not be named is nobody else's either, that
-	// mention being as likely to be pinned elsewhere, so leaving either out would let the
-	// owner's next event overtake it at that session, and it stays in the list holding its key
-	// instead (planChains).
-	delivered      map[string]struct{}
+	item           contracts.Envelope
+	delivered      recordedSubjects
 	destinationsOf []destination
 	resolveErr     error
 	resolveLost    bool
@@ -468,7 +447,7 @@ func planChains(events []*batchEvent) []*chain {
 			after = topic.sends[len(topic.sends)-1]
 		}
 		for _, dest := range event.destinationsOf {
-			if _, ok := event.delivered[dest.subject]; ok {
+			if event.delivered.has(dest.subject) {
 				continue
 			}
 			if dest.heldAsARow {
@@ -530,13 +509,16 @@ func planChains(events []*batchEvent) []*chain {
 				hold.by = blocker{until: event.nextAttempt}
 			}
 			for _, dest := range event.destinationsOf {
-				if _, ok := event.delivered[dest.subject]; ok {
+				if event.delivered.has(dest.subject) {
 					continue
 				}
 				hold.named[dest.key()] = struct{}{}
 			}
-			for subject := range event.delivered {
-				hold.named[destinationKey(subject)] = struct{}{}
+			for key := range event.delivered {
+				if strings.HasPrefix(key, dispatchTopicPrefix) {
+					key = ownerTopicKey
+				}
+				hold.named[key] = struct{}{}
 			}
 			unknown[event.owner] = append(unknown[event.owner], hold)
 		}
@@ -704,7 +686,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		}
 		switch forward := send.dest.forward; {
 		case forward == nil:
-			send.answer = sender.PublishAsync(routed)
+			send.answer = publishCopy(sender, routed)
 		case forward.err != nil:
 			send.answer = failedAnswer(forward.err)
 		default:
@@ -898,6 +880,13 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			}
 		}
 	}
+}
+
+func publishCopy(sender bus.Sender, item contracts.Envelope) <-chan error {
+	if old := subjectnames.OldForm(item.Topic); old != item.Topic {
+		return sender.PublishStoredAsync(item.Topic, item, bus.EnvelopeMsgIDOn(item, old))
+	}
+	return sender.PublishAsync(item)
 }
 
 // forwardUnanswered reports whether a role forward NATS took is left unanswered rather than

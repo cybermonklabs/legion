@@ -18,6 +18,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -86,6 +87,7 @@ func (unreadableRoleClaims) ReleaseExpiredRoleClaim(context.Context, string, str
 type roleRig struct {
 	url      string
 	client   *bus.Client
+	notices  *envoybus.KeptExpiries
 	conn     *natsgo.Conn
 	registry *envoystore.Registry
 	sessions *session.SessionRegistry
@@ -145,8 +147,18 @@ func newRoleRigOn(t *testing.T, url string, client *bus.Client, conn *natsgo.Con
 	bustest.Fixture(conn)
 	registry := listenertest.OpenRoleRegistry(t, conn)
 	sessions := listenertest.OpenSessionRegistry(t, conn, session.WithSessionClock(roleRigNow))
-	return &roleRig{url: url, client: client, conn: conn, registry: registry, sessions: sessions,
+	return &roleRig{url: url, client: client, notices: connectNotices(t, url), conn: conn, registry: registry, sessions: sessions,
 		database: storetest.Open(t), broker: events.NewBroker()}
+}
+
+func connectNotices(t *testing.T, url string) *envoybus.KeptExpiries {
+	t.Helper()
+	notices, err := envoybus.ConnectKeptExpiries("outbox-test", []string{url}, func(string) (string, bool) { return "", false }, "")
+	if err != nil {
+		t.Fatalf("connect the expiry notices' reader: %v", err)
+	}
+	t.Cleanup(notices.Close)
+	return notices
 }
 
 // deps is the outbox's dependencies as cmd/dispatch wires them: role routes resolved through
@@ -164,8 +176,12 @@ func (r *roleRig) depsJudgedBy(windows roles.Windows) Deps {
 		windows.Now = roleRigNow
 	}
 	holders := roles.NewBuckets(r.client, windows)
-	return Deps{Store: r.database, Publisher: r.client, Broker: r.broker, RoleClaims: holders, Sessions: holders,
+	deps := Deps{Store: r.database, Publisher: r.client, Broker: r.broker, RoleClaims: holders, Sessions: holders,
 		KeptLanes: r.client}
+	if r.notices != nil {
+		deps.KeptExpiryNotices = r.notices
+	}
+	return deps
 }
 
 // claim makes holder role's holder, registered with entry, as a session plugin's registration

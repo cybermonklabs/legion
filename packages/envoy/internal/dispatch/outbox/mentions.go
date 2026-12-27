@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 // fallbackClaim is how long one fallback pass's claim keeps a comment_fallback_copies row out of
@@ -143,7 +142,7 @@ type mentionDeliveries struct {
 	// held holds each destination of the comment a fallback row owns (comment_fallback_copies):
 	// the fallback pass publishes or settles it, and the event's own publish skips it
 	// (destinations.addDestination).
-	held map[string]struct{}
+	held recordedSubjects
 	// unpinned is what the attempts of the comment that name no session yet and whose send is
 	// still coming decide (unpinnedRoleMentions): the roles they target and the state each of
 	// those attempts is in, read here, and the holders those roles resolve to, which the batch
@@ -161,7 +160,7 @@ func newMentionDeliveries() mentionDeliveries {
 		settledKeys:        map[string]string{},
 		deliveredMentions:  map[string]struct{}{},
 		targetFallbackKeys: map[string]string{},
-		held:               map[string]struct{}{},
+		held:               recordedSubjects{},
 		unpinned:           newUnpinnedRoleMentions(),
 	}
 }
@@ -900,7 +899,7 @@ type mentionAction struct {
 // mentionHolds.named rather than of the state read here, the two readings differing by the fold
 // this one keeps (unpinnedRoleMentions.resendingUnnamed).
 func (d *destinations) leftTo(holds mentionHolds, key, destination string, unnamed bool) copyHold {
-	if _, ok := d.mentions.held[destination]; ok {
+	if d.mentions.held.has(destination) {
 		return copyLeftToTheMention
 	}
 	state := holds.state(key)
@@ -925,7 +924,7 @@ func (d *destinations) leftTo(holds mentionHolds, key, destination string, unnam
 		d.mentionPending = true
 		return copyLeftToTheMention
 	case mentionResending:
-		if _, ok := d.delivered[destination]; ok {
+		if d.delivered.has(destination) {
 			return copyLeftToTheMention
 		}
 		d.planMention(mentionAction{
@@ -1165,7 +1164,7 @@ type fallbackCopy struct {
 // the holder it reaches (suppressesCurrentRoute, holdsTheForwardAsARow,
 // roleCopyWaitsForAMention).
 func (c fallbackCopy) ofASessionsOwnTopic() bool {
-	return c.kind == sessionMentions && c.destination == contracts.LegacyAgentSubject(c.key)
+	return c.kind == sessionMentions && subjectnames.OldForm(c.destination) == contracts.LegacyAgentSubject(c.key)
 }
 
 // fallbackEvent is the comment.created event a fallback copy is the envelope of, and the slug of
@@ -1423,7 +1422,7 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 			release(held, 0)
 			continue
 		}
-		if sessionID, direct := strings.CutPrefix(held.destination, contracts.AgentTopicPrefix); direct && !native.ValidSubjectToken(sessionID) {
+		if refusedAgentSubject(held.destination) {
 			deps.held.forget(held)
 			records = append(records, fallbackRecord{held: held, settled: true, invalidSubject: true})
 			continue
@@ -1540,7 +1539,7 @@ type fallbackSend struct {
 func (s fallbackSend) send(ctx context.Context, deps Deps, sender bus.Sender, handed *keptHandovers) <-chan error {
 	switch {
 	case s.forward == nil:
-		return sender.PublishAsync(s.item)
+		return publishCopy(sender, s.item)
 	case s.forward.err != nil:
 		return failedAnswer(s.forward.err)
 	}
@@ -1668,7 +1667,11 @@ func decideFallbackCopy(
 	// and holds nothing of its own back: the owner's later events go on. The pass counts and
 	// reports what it waits on (heldCopies).
 	key := fallbackCopyKey(held.destination, forward)
-	if by, err := copyHolder(ctx, deps, held.eventID, key, strings.TrimPrefix(key, contracts.AgentTopicPrefix)); err != nil {
+	session := key
+	if named, ok := subjectnames.AgentSession(key); ok {
+		session = named
+	}
+	if by, err := copyHolder(ctx, deps, held.eventID, key, session); err != nil {
 		return 0, fallbackSend{}, err
 	} else if by != nil {
 		return fallbackWaitsForAnEarlierEvent, fallbackSend{heldBy: by}, nil

@@ -488,8 +488,9 @@ func readsTheTouchedItemsByID(t testing.TB, plan json.RawMessage, subject string
 // under the plan made for its values, both run, the render and the reach read events only through
 // the indexes of the touched items' payload ids (readsTheTouchedItemsByID), over the answers
 // fixture, whose window holds 4,000 events delivered to other sessions and the reader's own
-// deliveries of a week. The control is the full read (query), which reads the session's window
-// through its topic: the same check must fail on it.
+// deliveries of a week, each statement bound with every form of the reader's topic, as an after
+// read binds them (sessionForms). The control is the full read (query), which reads the session's
+// window through its topic: the same check must fail on it.
 func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
@@ -500,14 +501,18 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 	}
 	defer connection.Release()
 	since := time.Now().Add(-7 * 24 * time.Hour)
+	forms, err := sessionForms(ctx, f.database.Pool, answersReader)
+	if err != nil {
+		t.Fatal(err)
+	}
 	comments := []string{f.items.onIssue.ID, f.items.mention.ID, f.items.inAnswersThread.ID}
 	messages := []string{f.items.onIssueMessage.ID, f.items.aimed.ID}
 	touched := []any{
-		answersReader, since, agentTopic(answersReader),
+		answersReader, since, forms,
 		[]string{f.items.answered.ID, f.items.declined.ID}, comments, messages, comments, messages,
 		serverVisibility,
 	}
-	full := []any{answersReader, since, agentTopic(answersReader), serverVisibility}
+	full := []any{answersReader, since, forms, serverVisibility}
 	for number, text := range []struct {
 		name, statement string
 		arguments       []any

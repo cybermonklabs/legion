@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 const personWordsEvent = `e.actor->>'kind' = 'user' and e.type in ` + model.PersonWordsEventTypesSQL
@@ -25,14 +26,15 @@ var StartQuery = `
 	from events e
 	where ` + DeliveredPersonEvent
 
-const SessionsQuery = `
-	select substr(reached.topic, length('` + contracts.AgentTopicPrefix + `') + 1),
+var SessionsQuery = `
+	select ` + subjectnames.AgentSessionSQL("reached.topic") + `,
 	       count(*) filter (where e.created_at >= $1),
 	       count(*) filter (where e.created_at < $1)
 	from events e
 	cross join lateral unnest(e.published_destinations) reached (topic)
 	where ` + personWordsEvent + `
 	  and reached.topic like '` + contracts.AgentTopicPrefix + `%'
+	  and ` + subjectnames.AgentSessionSQL("reached.topic") + ` is not null
 	group by 1
 	order by 1`
 
