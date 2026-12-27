@@ -254,7 +254,8 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     ts.forEachChild(node, collect);
   }
   collect(source);
-  // More than one declaration of the name gives it a value, so it is an alias of none of them.
+  // More than one declaration of the name gives it a value. Its first value is still bound, and
+  // a Bun, global object or registration value marks it, since a later value may be the one used.
   const redeclared = (key) =>
     (key?.declarations ?? []).filter((declaration) => {
       if (ts.isFunctionDeclaration(declaration) || ts.isClassDeclaration(declaration))
@@ -269,7 +270,6 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
       if (passesBun) transformAt(name);
       if (passesBun || root === "*" || root === "unknown" || roots.has(root) || mockRoots.has(root))
         unread.set(name, "a Bun registration bound to a name declared more than once is UNKNOWN");
-      return;
     }
     if (ts.isIdentifier(name)) {
       bind(symbol(name), value);

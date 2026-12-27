@@ -101,6 +101,8 @@ def track_words(words):
     includes, excludes, preloads = [], [], []
     args = iter(words)
     for word in args:
+        if word.startswith("-r") and len(word) > 2 and word[2] != "=":
+            word = "-r=" + word[2:]  # Bun also reads `-r./pre.ts` as a preload.
         flag, equals, value = word.partition("=")
         if flag in VALUE_FLAGS and not equals:
             value = next(args, "")
