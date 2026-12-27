@@ -178,17 +178,21 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	if err := r.launchHolds(ctx, m, launch); err != nil {
 		return err
 	}
-	taken, published := r.publishTo(ctx, row, notify.RoleTopicPrefix+string(m.token), message, message, m.role)
+	meantFor := launch.Generation
+	if first := row.FirstPublish; first != nil && first.Launch != 0 {
+		meantFor = first.Launch
+	}
+	taken, published := r.sendAttempt(ctx, row, notify.RoleTopicPrefix+string(m.token), message, message, false, []claim.Role{m.role}, meantFor)
 	if outcome, over := unreadEnd(taken, published); over {
 		r.log.Info("outbox message to a role finished with no session told", append(m.attributes, "outcome", outcome)...)
 		if m.end != nil {
-			return m.end(ctx, false, launch.Generation)
+			return m.end(ctx, false, meantFor)
 		}
 		return nil
 	}
 	switch {
 	case published == nil && taken.Holder != "" && !launch.HoldsSession(taken.Holder):
-		if err := r.countAttempt(ctx, row, nil); err != nil {
+		if err := r.countAttempt(ctx, row); err != nil {
 			return fmt.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d, and counting the take did not confirm its commit: %w",
 				m.what, taken.Holder, launch.Session, m.role, launch.Generation, err)
 		}

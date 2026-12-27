@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -11,13 +12,21 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func TestEachSenderHasTheSameOutcomeOnEitherSide(t *testing.T) {
@@ -147,7 +156,7 @@ func TestStoredEndsTheSendAndTellsNobody(t *testing.T) {
 
 		t.Run(reply.name+", a conflict notice", func(t *testing.T) {
 			t.Parallel()
-			row := refusalRows[slices.IndexFunc(refusalRows, func(r refusalRow) bool { return r.name == "a merge-conflict notice" })]
+			row := rowNamed(t, "a merge-conflict notice")
 			r := row.served(t, reply)
 			r.run(t, 0)
 			launch, err := r.runner.heldClaim(t.Context(), nil, claim.Token(r.role))
@@ -161,8 +170,47 @@ func TestStoredEndsTheSendAndTellsNobody(t *testing.T) {
 			if notice.Delivered || notice.SentLaunch != launch.Generation {
 				t.Fatalf("the notice is recorded as %+v, want it not delivered and sent to launch %d", notice, launch.Generation)
 			}
+			engine := workflow.New(r.runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+			for i, state := range []record.Mergeability{record.MergeabilityMergeable, record.MergeabilityConflicting, record.MergeabilityConflicting} {
+				read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1", Mergeable: state,
+					MergeState: record.MergeStateDirty, ReadAt: time.Now().Add(time.Duration(i) * time.Minute)}
+				if state == record.MergeabilityMergeable {
+					read.MergeState = record.MergeStateClean
+				}
+				applyFact(t, r.runner.pool, "github", fmt.Sprintf("conflict-again-%d", i), read, engine)
+			}
 			if again := roleMessageRows(t, r.runner.pool, "LEGION-208"); len(again) != 0 {
 				t.Fatalf("a second conflict notice waits for the same launch: %+v", again)
+			}
+		})
+
+		t.Run(reply.name+", a conflict notice whose answer is heard only once a new launch is ready", func(t *testing.T) {
+			t.Parallel()
+			unheard := reply
+			unheard.unheard = true
+			r := rowNamed(t, "a merge-conflict notice").served(t, unheard)
+			r.run(t, 0)
+			first, err := r.runner.heldClaim(t.Context(), nil, claim.Token(r.role))
+			if err != nil {
+				t.Fatal(err)
+			}
+			relaunchedOn(t, r.runner, r.role, "ses_second")
+			r.service.holds(r.role, launchSession(t, r.runner, r.role), 0)
+			r.runner = restarted(r.runner)
+			r.service.answers(reply)
+			r.run(t, 5*time.Minute)
+			if keys := r.service.keys(); len(keys) != 2 || keys[0] != keys[1] || r.waits(t) {
+				t.Fatalf("the notice went out under %v and waits: %t; want one id twice and the row finished", keys, r.waits(t))
+			}
+			var notice record.ConflictNoticeState
+			if err := r.runner.pool.QueryRow(t.Context(), `select conflict_notice from pull_requests where number = 86`).Scan(&notice); err != nil {
+				t.Fatal(err)
+			}
+			if notice.Delivered || notice.SentLaunch != first.Generation {
+				t.Fatalf("the notice is recorded as %+v, want it sent to launch %d, which it was meant for", notice, first.Generation)
+			}
+			if again := roleMessageRows(t, r.runner.pool, "LEGION-208"); len(again) != 1 {
+				t.Fatalf("%d conflict notices wait for the new launch, want one: %+v", len(again), again)
 			}
 		})
 
@@ -230,12 +278,20 @@ func TestStoredEndsTheSendAndTellsNobody(t *testing.T) {
 
 func tellOwner(t *testing.T, r *acceptanceRig, service *roleServiceStandIn) (told string) {
 	t.Helper()
+	told, _ = tellOwnerLogged(t, r, service, nil)
+	return told
+}
+
+func tellOwnerLogged(t *testing.T, r *acceptanceRig, service *roleServiceStandIn, event workerEventQueue) (told string, superseded []map[string]any) {
+	t.Helper()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	if _, _, err := createPinnedForTest(t, sup, r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: r.issue.Key, Issue: r.issue.Key,
 		Role: claim.RoleArchitect, State: supervise.StateIdle, Session: "ses-owner", SessionFile: "/tmp/ses-owner.jsonl", Generation: 1}); err != nil {
 		t.Fatalf("create the owner's claim: %v", err)
 	}
 	runner := ownerRunner(r.pool, r.records, service, sup, time.Now)
+	logs := &syncBuffer{}
+	runner.log, runner.queueWorkerEvent = slog.New(slog.NewJSONHandler(logs, nil)), event
 	step := &record.NoticeStep{Task: r.task, Kind: "step", Place: 5, Starts: 1}
 	notice := record.Notice{Kind: record.OwnerStepNotice, Role: claim.RoleArchitect, Reason: "accept the widget", OwnerStep: step}
 	row := leasedOutboxRow(t, r.pool, r.records, mustOutboxRow(t, r.issue.Key, notice, time.Now()))
@@ -249,12 +305,46 @@ func tellOwner(t *testing.T, r *acceptanceRig, service *roleServiceStandIn) (tol
 		r.issue.Key).Scan(&told); err != nil {
 		t.Fatalf("read whom the owner step reached: %v", err)
 	}
-	return told
+	return told, loggedLines(t, logs.String(), "superseded")
+}
+
+// raiseUntilTheWriteWaits raises the epoch of r's role in a transaction that stays open until another one waits for it,
+// or until the caller calls ended.
+func raiseUntilTheWriteWaits(t *testing.T, r *servedRow, epoch uint64) (ended func()) {
+	t.Helper()
+	pool := r.runner.pool
+	raised, stop, committed := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		committed <- store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `update role_epochs set epoch = $2 where role = $1`, r.role, int64(epoch)); err != nil {
+				return err
+			}
+			close(raised)
+			for waits := false; !waits; {
+				select {
+				case <-stop:
+					return nil
+				case <-time.After(10 * time.Millisecond):
+				}
+				if err := pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity where datname = current_database() and `+lockwaittest.Waiting+`)`).Scan(&waits); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}()
+	testwait.Receive(t, "the transaction to raise the epoch", raised)
+	return func() {
+		close(stop)
+		if err := testwait.Receive(t, "the transaction that raised the epoch to commit", committed); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestAFormerHolderChangesNothing(t *testing.T) {
 	t.Parallel()
-	notice := refusalRows[slices.IndexFunc(refusalRows, func(r refusalRow) bool { return r.name == "an architect's notice" })]
+	notice := rowNamed(t, "an architect's notice")
 	type told struct {
 		events []workerevent.Event
 		logs   *syncBuffer
@@ -287,11 +377,13 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 			seenEpoch(t, r.runner, r.role, tc.seen)
 			const other = "legion-legion-legion-2-tester"
 			seenEpoch(t, r.runner, other, 3)
+			settled := func() {}
 			if tc.raceTo != 0 {
-				r.service.answered = func(roleReply) { seenEpoch(t, r.runner, r.role, tc.raceTo) }
+				r.service.answered = func(roleReply) { settled = raiseUntilTheWriteWaits(t, r, tc.raceTo) }
 			}
 			seen := watched(r)
 			r.run(t, 0)
+			settled()
 			if keys := r.service.keys(); len(keys) != 1 || r.waits(t) {
 				t.Fatalf("the message went out under %v and waits: %t; want one send and the row finished", keys, r.waits(t))
 			}
@@ -366,11 +458,86 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 			base := time.Now().UTC().Truncate(time.Second)
 			rig := newOwnerRig(t, ownerAt{state: supervise.StateIdle, stepped: base.Add(-time.Minute), started: base.Add(-time.Hour)})
 			rig.exec(`insert into role_epochs (role, epoch) values ($1, $2)`, string(rig.token), int64(tc.seen))
-			if told := tellOwner(t, rig, newRoleService(t, serviceDelivers("ses-owner", 6))); told != tc.want {
+			told, lines := tellOwnerLogged(t, rig, newRoleService(t, serviceDelivers("ses-owner", 6)), nil)
+			if told != tc.want {
 				t.Fatalf("the owner step counts as told to %q, want %q", told, tc.want)
+			}
+			if want := map[bool]int{true: 1, false: 0}[tc.want == ""]; len(lines) != want {
+				t.Fatalf("the log has %d superseded lines, want %d: %v", len(lines), want, lines)
 			}
 		})
 	}
+
+	t.Run("the owner step, a newer holder seen between the notice's record and the mark", func(t *testing.T) {
+		t.Parallel()
+		base := time.Now().UTC().Truncate(time.Second)
+		rig := newOwnerRig(t, ownerAt{state: supervise.StateIdle, stepped: base.Add(-time.Minute), started: base.Add(-time.Hour)})
+		told, lines := tellOwnerLogged(t, rig, newRoleService(t, serviceDelivers("ses-owner", 6)), func(ctx context.Context, _ pgx.Tx, _ workerevent.Event) error {
+			pg.OnCommit(ctx, func() { rig.exec(`update role_epochs set epoch = 7 where role = $1`, string(rig.token)) })
+			return nil
+		})
+		if told != "" || len(lines) != 1 || lines[0]["epoch"] != float64(6) || lines[0]["highestEpoch"] != float64(7) {
+			t.Fatalf("the owner step counts as told to %q with the superseded lines %v, want nobody and one line with the epochs 6 and 7", told, lines)
+		}
+	})
+
+	t.Run("a notice under the project's own key raises the controller's epoch", func(t *testing.T) {
+		t.Parallel()
+		r := rowNamed(t, "a controller's notice").served(t, serviceDelivers("ses_controller", 6))
+		if _, err := r.runner.pool.Exec(t.Context(), `update outbox set issue = 'LEGION' where id = $1`, r.id); err != nil {
+			t.Fatal(err)
+		}
+		seen := watched(r)
+		r.run(t, 0)
+		if len(seen.events) != 0 || r.waits(t) {
+			t.Fatalf("the worker lane has %+v and the notice waits: %t; want no event for a key that is no issue's, and the row finished", seen.events, r.waits(t))
+		}
+		if got := epochOf(t, r.runner, claim.Token(r.role)); got != 6 {
+			t.Fatalf("the highest epoch of the controller is %d, want 6 from the answer", got)
+		}
+	})
+
+	t.Run("a running controller whose fresh session is refused starts again at its keeper's next pass", func(t *testing.T) {
+		t.Parallel()
+		pool := isolatedOutboxPool(t)
+		st := openClaimsStore(t, pool)
+		sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+		onTheClaimsStore(sup, st, false)
+		token, taker := claim.ControllerToken("legion"), mustClaimToken(t, "LEGION-1", claim.RoleTester)
+		held := supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController, State: supervise.StateIdle, Generation: 1,
+			Session: "ses-controller", SessionFile: controllerSessionFile,
+			Locator: &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "31999:999999", Tmux: &runtime.TmuxLocator{Window: "@99", Pane: "%99"}}}
+		if holders, err := st.HoldSessions(t.Context(), "legion", taker, supervise.RecordedHolds(held.Session, held.SessionFile)); err != nil || holders[0] != taker {
+			t.Fatalf("UNKNOWN: hold the controller's session for another claim: %v %v", holders, err)
+		}
+		asked := 0
+		sup.deps.RoleHolder = func(context.Context, string) (notify.Holder, error) {
+			asked++
+			if asked == 2 {
+				seenEpoch(t, &outbox{pool: pool}, string(token), 6)
+				return notify.Holder{Session: "ses_other", State: notify.StateLive, Epoch: 5, Side: notify.RoleService}, nil
+			}
+			return notify.Holder{Session: "ses_other", State: notify.StateLive, Epoch: uint64(min(4+asked, 6)), Side: notify.RoleService}, nil
+		}
+		sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+		if _, _, err := createPinnedForTest(t, sup, t.Context(), held); err != nil {
+			t.Fatalf("create the controller's claim: %v", err)
+		}
+		k := newControllerKeeper(t.Context(), sup, "legion", time.Minute, 90*time.Minute, quietLogger())
+		m, _ := sup.Machine(token)
+		if err := m.Handle(t.Context(), supervise.RequestFreshSession{Claim: token, By: supervise.AskedByOperator}); !errors.Is(err, supervise.ErrForgetWaitsForRole) {
+			t.Fatalf("the fresh session = %v, want it refused, since a newer holder was seen after the process ended", err)
+		}
+		if c := controllerOf(t, sup); c.Session != held.Session || c.State != supervise.StateQueued {
+			t.Fatalf("UNKNOWN: the refused clear left the controller %s on %q, want it queued on %s, or this case tests nothing", c.State, c.Session, held.Session)
+		}
+		keepOnce(t, k)
+		testwait.Returns(t, "the controller's decisions in flight to end", m.Wait)
+		if c := controllerOf(t, sup); c.Session != "" || c.Abandoned.Session != held.Session || len(rt.CallsOf("Spawn")) != 1 || len(rt.CallsOf("Resume")) != 0 {
+			t.Fatalf("after the keeper's pass the controller is %s on %q with %d spawns and %d resumes, want one fresh agent and %s left behind",
+				c.State, c.Session, len(rt.CallsOf("Spawn")), len(rt.CallsOf("Resume")), held.Session)
+		}
+	})
 }
 
 func TestWhatCannotBeReadIsNeverNobody(t *testing.T) {
@@ -425,6 +592,23 @@ func TestWhatCannotBeReadIsNeverNobody(t *testing.T) {
 		}
 	}
 
+	t.Run("a message for an agent's phase that the daemon itself holds back ends at its hour", func(t *testing.T) {
+		t.Parallel()
+		runner, id, _, _ := queueForAnUnheldSession(t, func(claim.Token) record.OutboxPayload {
+			return record.PhaseEnded{Role: claim.RoleTester, From: endedByTheWait.From, To: endedByTheWait.To, Reason: endedByTheWait.Reason}
+		})
+		service := newRoleService(t, serviceDelivers("ses-shared", 0))
+		runner.notices = service
+		runRowAt(t, runner, id, 0)
+		if _, waits := outboxRowOf(t, runner.pool, id); !waits {
+			t.Fatal("the held message ended within its hour")
+		}
+		runRowAt(t, runner, id, 61*time.Minute)
+		if _, waits := outboxRowOf(t, runner.pool, id); waits || len(service.keys()) != 0 {
+			t.Fatalf("after its hour the held message waits: %t, and went out under %v; want it ended with no send", waits, service.keys())
+		}
+	})
+
 	for _, row := range refusalRows {
 		if !row.heldMessage {
 			continue
@@ -450,44 +634,89 @@ func TestWhatCannotBeReadIsNeverNobody(t *testing.T) {
 	}
 }
 
+// alertRig runs rows in the outbox that a daemon's boot attaches, with each run followed by the outbox's own sweep.
+type alertRig struct {
+	t      *testing.T
+	runner *outbox
+	alerts *fleetalert.Writer
+	logs   *syncBuffer
+	start  time.Time
+}
+
+func (r *servedRow) alerting(t *testing.T) *alertRig {
+	t.Helper()
+	a := &alertRig{t: t, logs: &syncBuffer{}, start: time.Now()}
+	a.alerts = fleetalert.New(slog.New(slog.NewJSONHandler(a.logs, nil)), "LEGION")
+	sup := r.runner.supervisor
+	if sup == nil {
+		sup, _ = newOutboxSupervisor(t, "legion", t.TempDir())
+	}
+	w := &workflowRuntime{pool: r.runner.pool, records: r.runner.records, projectID: r.runner.project, dispatchProject: r.runner.dispatchProject,
+		stateDir: t.TempDir(), log: quietLogger()}
+	w.attach(&supervision{supervisor: sup, log: quietLogger(), alerts: a.alerts})
+	a.runner = w.outbox
+	a.runner.notices, a.runner.owedDelivered, a.runner.corePoint, a.runner.coreNow = r.service, r.runner.owedDelivered, r.runner.corePoint, r.runner.coreNow
+	return a
+}
+
+func (a *alertRig) at(after time.Duration) {
+	a.t.Helper()
+	a.runner.now = func() time.Time { return a.start.Add(after) }
+	if err := a.runner.RunOnce(a.t.Context()); err != nil {
+		a.t.Fatalf("run the due rows: %v", err)
+	}
+	a.runner.sweep(a.t.Context())
+}
+
+func (a *alertRig) opened() []map[string]any {
+	a.t.Helper()
+	return loggedLines(a.t, a.logs.String(), fleetalert.Prefix)
+}
+
+func (a *alertRig) wantOpened(when string, want int) {
+	a.t.Helper()
+	if lines := a.opened(); len(lines) != want {
+		a.t.Fatalf("%s %d alerts have opened, want %d: %v", when, len(lines), want, lines)
+	}
+}
+
+func (a *alertRig) wantClosed(when, fault string) {
+	a.t.Helper()
+	if !a.alerts.Open(fleetalert.SendFault(fault), "") {
+		a.t.Fatalf("%s the alert for %s is still open", when, fault)
+	}
+	a.alerts.Close(fleetalert.SendFault(fault), "")
+}
+
+func rowNamed(t *testing.T, name string) refusalRow {
+	t.Helper()
+	i := slices.IndexFunc(refusalRows, func(r refusalRow) bool { return r.name == name })
+	if i < 0 {
+		t.Fatalf("UNKNOWN: no sender is called %q", name)
+	}
+	return refusalRows[i]
+}
+
 func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 	t.Parallel()
 	for _, reply := range []roleReply{serviceCaller, serviceProject, serviceUnreadable} {
 		t.Run(reply.name+" while the daemon runs", func(t *testing.T) {
 			t.Parallel()
-			row := refusalRows[slices.IndexFunc(refusalRows, func(r refusalRow) bool { return r.name == "a hook prompt" })]
-			r := row.served(t, reply)
+			r := rowNamed(t, "a hook prompt").served(t, reply)
 			for i, role := range []claim.Role{claim.RoleReviewer, claim.RoleTester} {
 				enqueueOutbox(t, r.runner.pool, r.runner.records, mustOutboxRow(t, "LEGION-208", record.PhaseEnded{Role: role, From: endedByTheWait.From,
 					To: endedByTheWait.To, Reason: endedByTheWait.Reason}, time.Now().Add(time.Duration(i)*time.Second)))
 			}
-			logs := &syncBuffer{}
-			alerts := fleetalert.New(slog.New(slog.NewJSONHandler(logs, nil)), "LEGION")
-			r.runner.setupAlerts = alerts
-			start := time.Now()
-			at := func(after time.Duration) {
-				t.Helper()
-				r.runner.now = func() time.Time { return start.Add(after) }
-				if err := r.runner.RunOnce(t.Context()); err != nil {
-					t.Fatalf("run the due rows: %v", err)
-				}
-				r.runner.watchSendFaults(t.Context())
-			}
-			opened := func() []map[string]any { return loggedLines(t, logs.String(), fleetalert.Prefix) }
-
-			at(time.Minute)
-			at(30 * time.Minute)
-			if lines := opened(); len(lines) != 0 {
-				t.Fatalf("an alert opened after half an hour: %v", lines)
-			}
-			at(62 * time.Minute)
-			at(90 * time.Minute)
-			lines := opened()
-			if len(lines) != 1 {
-				t.Fatalf("%d alerts opened for one fault, want one: %v", len(lines), lines)
-			}
-			if lines[0]["roles"] != float64(3) || lines[0]["oldestRole"] != r.role || !strings.Contains(fmt.Sprint(lines[0]["case"]), fmt.Sprint(lines[0]["fault"])) {
-				t.Fatalf("the alert is %v, want it to name the fault, three roles and %s as the oldest", lines[0], r.role)
+			a := r.alerting(t)
+			a.at(time.Minute)
+			a.at(30 * time.Minute)
+			a.wantOpened("after half an hour", 0)
+			a.at(62 * time.Minute)
+			a.at(90 * time.Minute)
+			a.wantOpened("for one fault", 1)
+			line := a.opened()[0]
+			if line["roles"] != float64(3) || line["oldestRole"] != r.role || !strings.Contains(fmt.Sprint(line["case"]), fmt.Sprint(line["fault"])) {
+				t.Fatalf("the alert is %v, want it to name the fault, three roles and %s as the oldest", line, r.role)
 			}
 			if queued := outboxRowsOfKindAnywhere(t, r.runner.pool, record.OutboxKindControllerNotice); queued != 0 {
 				t.Fatalf("%d notices wait for the controller, want none", queued)
@@ -501,30 +730,107 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 			}
 
 			r.service.answers(serviceDelivers("ses_live", 0))
-			at(95 * time.Minute)
+			a.at(95 * time.Minute)
 			if reached := r.service.keysThatReached("ses_live"); len(reached) != 3 {
 				t.Fatalf("%d of the three messages reached their role once the setup was right: %v", len(reached), reached)
 			}
-			if again := alerts.Open(fleetalert.SendFault(fmt.Sprint(lines[0]["fault"])), ""); !again {
-				t.Fatal("the alert is still open, though nothing waits for the fault")
-			}
+			a.wantClosed("once nothing waits", fmt.Sprint(line["fault"]))
 		})
 	}
 
-	t.Run("control: a message that waits for its holder raises no alert", func(t *testing.T) {
+	for _, name := range []string{"the merger's message that its pull request left the merge queue", "a controller's notice"} {
+		t.Run(name+", refused at the question who holds the role", func(t *testing.T) {
+			t.Parallel()
+			r := rowNamed(t, name).served(t, serviceDelivers("ses_live", 0))
+			r.service.unread = &notify.SetupError{Fault: notify.FaultCaller, Role: r.role, Fix: "a row is missing"}
+			a := r.alerting(t)
+			a.at(5 * time.Minute)
+			a.at(66 * time.Minute)
+			a.wantOpened("after an hour of refused questions", 1)
+			if line := a.opened()[0]; line["oldestRole"] != r.role || line["roles"] != float64(1) || len(r.service.keys()) != 0 {
+				t.Fatalf("the alert is %v and the message went out under %v, want %s alone in it and no send", line, r.service.keys(), r.role)
+			}
+			r.service.unread = nil
+			r.service.answers(serviceDelivers(r.target, 0))
+			a.at(80 * time.Minute)
+			if r.waits(t) {
+				t.Fatal("the message waits, though its role's holder can be read")
+			}
+			a.wantClosed("once nothing waits", notify.FaultCaller)
+		})
+	}
+
+	t.Run("a repaired setup, and a message that then waits for its holder", func(t *testing.T) {
 		t.Parallel()
-		row := refusalRows[slices.IndexFunc(refusalRows, func(r refusalRow) bool { return r.name == "a controller's notice" })]
-		r := row.served(t, serviceUnclaimed)
-		logs := &syncBuffer{}
-		r.runner.setupAlerts = fleetalert.New(slog.New(slog.NewJSONHandler(logs, nil)), "LEGION")
-		for range 4 {
-			r.run(t, 25*time.Minute)
-			r.runner.watchSendFaults(t.Context())
-		}
-		if lines := loggedLines(t, logs.String(), fleetalert.Prefix); len(lines) != 0 {
-			t.Fatalf("a wait for a holder raised %v", lines)
+		r := rowNamed(t, "a controller's notice").served(t, serviceCaller)
+		a := r.alerting(t)
+		a.at(time.Minute)
+		a.at(50 * time.Minute)
+		r.service.answers(serviceUnclaimed)
+		a.at(58 * time.Minute)
+		a.at(70 * time.Minute)
+		a.at(3 * time.Hour)
+		a.wantOpened("while the message waits for its holder", 0)
+
+		r.service.answers(serviceCaller)
+		a.at(4 * time.Hour)
+		a.at(4*time.Hour + 50*time.Minute)
+		a.wantOpened("within an hour of the second fault", 0)
+		r.service.answers(serviceUnavailable)
+		a.at(5*time.Hour + 10*time.Minute)
+		a.wantOpened("after an hour whose last answer decided nothing", 1)
+		r.service.answers(serviceUnclaimed)
+		a.at(5*time.Hour + 30*time.Minute)
+		a.wantClosed("once the message waits for its holder again", notify.FaultCaller)
+		if !r.waits(t) {
+			t.Fatal("the message ended, want it to wait for its holder")
 		}
 	})
+
+	t.Run("the way back to the listener", func(t *testing.T) {
+		t.Parallel()
+		r := rowNamed(t, "a controller's notice").served(t, serviceCaller)
+		a := r.alerting(t)
+		a.at(time.Minute)
+		a.at(63 * time.Minute)
+		a.wantOpened("after an hour on the service's side", 1)
+		listener := newListenerStandIn(t, 0, "")
+		listener.answersAsRoleService(refusedUnclaimed)
+		listener.holds(r.role, r.target)
+		a.runner.notices = listener.publisher
+		a.at(80 * time.Minute)
+		a.wantClosed("while the listener serves", notify.FaultCaller)
+	})
+}
+
+// queueForAnUnheldSession queues a message to a tester whose recorded session another claim holds, so that the daemon
+// itself holds the message back until the caller calls freed.
+func queueForAnUnheldSession(t *testing.T, payload func(tester claim.Token) record.OutboxPayload) (runner *outbox, id int64, topic string, freed func()) {
+	t.Helper()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	st := openClaimsStore(t, pool)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	onTheClaimsStore(sup, st, true)
+	putOutboxIssue(t, pool, records, runningRoot("LEGION-209", endedByTheWait.From))
+	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
+	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester,
+		State: supervise.StateQueued, Generation: 1, Session: "ses-shared"}
+	if _, err := st.PutClaim(t.Context(), c); err != nil {
+		t.Fatalf("store the tester's claim: %v", err)
+	}
+	other := mustClaimToken(t, "LEGION-210", claim.RoleTester)
+	if holders, err := st.HoldSessions(t.Context(), "legion", other, supervise.RecordedHolds(c.Session, c.SessionFile)); err != nil || holders[0] != other {
+		t.Fatalf("UNKNOWN: hold the session for another claim: %v %v", holders, err)
+	}
+	loadOverMachine(t, sup, token)
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-209", payload(token), time.Now()))
+	runner = &outbox{supervisor: sup, project: "legion", dispatchProject: "LEGION", pool: pool, records: records, log: quietLogger(), now: time.Now}
+	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(token), func() {
+		t.Helper()
+		if _, err := pool.Exec(t.Context(), `delete from claim_sessions where claim = $1`, string(other)); err != nil {
+			t.Fatalf("end the hold: %v", err)
+		}
+	}
 }
 
 func TestASendAfterTheDaemonsOwnHoldKeepsItsKey(t *testing.T) {
@@ -533,38 +839,29 @@ func TestASendAfterTheDaemonsOwnHoldKeepsItsKey(t *testing.T) {
 		t.Run(fmt.Sprintf("a kept message: %t", keep), func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
-			pool, records := isolatedOutboxPool(t), record.NewStore()
-			st := openClaimsStore(t, pool)
-			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-			onTheClaimsStore(sup, st, true)
-			putOutboxIssue(t, pool, records, runningRoot("LEGION-209", endedByTheWait.From))
-			token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
-			c := putOverClaim(t, st, pool, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209",
-				Role: claim.RoleTester, Session: "ses-shared"})
-			other := mustClaimToken(t, "LEGION-210", claim.RoleTester)
-			held := supervise.RecordedHolds(c.Session, c.SessionFile)
-			if holders, err := st.HoldSessions(ctx, "legion", other, held); err != nil || holders[0] != other {
-				t.Fatalf("UNKNOWN: hold the session for another claim: %v %v", holders, err)
-			}
-			loadOverMachine(t, sup, token)
-			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-209", record.RoleMessage{Role: string(token), Body: "message"}, time.Now()))
-			id := noticeRowID(t, pool)
-			first := publishKey(t, pool, id)
+			runner, id, topic, freed := queueForAnUnheldSession(t, func(tester claim.Token) record.OutboxPayload {
+				return record.RoleMessage{Role: string(tester), Body: "message"}
+			})
+			first := publishKey(t, runner.pool, id)
 			listener := newListenerStandIn(t, 0, "")
 			listener.answersAsRoleService(answeredTaken).holderTakes()
-			runner := &outbox{supervisor: sup, project: "legion", pool: pool, records: records, log: quietLogger(), notices: listener.publisher, now: time.Now}
-			row := claimedRow(t, runner, id)
+			runner.notices = listener.publisher
 			send := runner.publishTo
 			if keep {
 				send = runner.publishKept
 			}
-			if _, err := send(ctx, row, notify.RoleTopicPrefix+string(token), "message", "message"); err == nil || len(listener.publishes()) != 0 {
-				t.Fatalf("UNKNOWN: the held topic was published to: %v", err)
+			row := claimedRow(t, runner, id)
+			_, held := send(ctx, row, topic, "message", "message")
+			if held == nil || len(listener.publishes()) != 0 {
+				t.Fatalf("UNKNOWN: the held topic was published to: %v", held)
 			}
-			if _, err := pool.Exec(ctx, `delete from claim_sessions where claim = $1`, string(other)); err != nil {
-				t.Fatalf("end the hold: %v", err)
+			if err := runner.retry(ctx, row, held); err != nil {
+				t.Fatalf("settle the held attempt: %v", err)
 			}
-			if _, err := send(ctx, row, notify.RoleTopicPrefix+string(token), "message", "message"); err != nil {
+			freed()
+			later := time.Now().Add(5 * time.Minute)
+			runner.now = func() time.Time { return later }
+			if _, err := send(ctx, claimedRow(t, runner, id), topic, "message", "message"); err != nil {
 				t.Fatalf("the send after the hold = %v", err)
 			}
 			if keys := publishedKeys(listener); !slices.Equal(keys, []string{first}) {

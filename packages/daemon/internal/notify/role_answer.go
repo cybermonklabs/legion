@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -31,16 +32,16 @@ func (a RoleAnswer) Published(topic string) (Published, error) {
 	case "ended":
 		return Published{}, a.failed(topic, &EndedError{Reason: a.Reason})
 	case "refused":
-		return Published{}, refusedPublish{a.failed(topic, a.refusal())}
+		return Published{}, refusedPublish{a.failed(topic, a.refusal(strings.TrimPrefix(topic, RoleTopicPrefix)))}
 	}
-	return Published{}, retryAfter{after: a.RetryAfter, error: a.failed(topic, errors.New("no session is known to have the message"))}
+	return Published{}, &UndecidedError{After: a.RetryAfter, Err: a.failed(topic, errors.New("no session is known to have the message"))}
 }
 
 func (a RoleAnswer) failed(topic string, err error) error {
 	return fmt.Errorf("publish notice to %s: %s answered %s (%s): %w", topic, RoleService, a.Outcome, a.Reason, err)
 }
 
-func (a RoleAnswer) refusal() error {
+func (a RoleAnswer) refusal(role string) error {
 	switch a.Reason {
 	case "unclaimed":
 		return ErrNoHolder
@@ -54,9 +55,9 @@ func (a RoleAnswer) refusal() error {
 	case "too_large":
 		return ErrMessageRefused{Status: http.StatusRequestEntityTooLarge, Message: a.Reason}
 	case FaultCaller:
-		return &SetupError{Fault: FaultCaller, Fix: "the service does not take this daemon as a caller: its entry in " + trustedScopes + " is missing or is not the one that the daemon states"}
+		return &SetupError{Fault: FaultCaller, Role: role, Fix: "the service does not take this daemon as a caller: its entry in " + trustedScopes + " is missing or is not the one that the daemon states"}
 	case FaultProject:
-		return &SetupError{Fault: FaultProject, Fix: "this daemon's entry in " + trustedScopes + " does not name the project of the role"}
+		return &SetupError{Fault: FaultProject, Role: role, Fix: "this daemon's entry in " + trustedScopes + " does not name the project of the role"}
 	}
 	return errors.New("the message waits, and goes out again as a new one")
 }
@@ -66,10 +67,10 @@ func RoleServiceError(topic string, code int, text string) error {
 	err := fmt.Errorf("publish notice to %s: %s answered with the error %d: %s", topic, RoleService, code, text)
 	switch code {
 	case http.StatusBadRequest:
-		return refusedPublish{fmt.Errorf("%w: %w", err, &SetupError{Fault: FaultRequest,
+		return refusedPublish{fmt.Errorf("%w: %w", err, &SetupError{Fault: FaultRequest, Role: strings.TrimPrefix(topic, RoleTopicPrefix),
 			Fix: "the role service cannot read what this daemon sends, so the releases of the daemon and of the role service do not fit"})}
 	case http.StatusForbidden, http.StatusConflict:
 		return refusedPublish{err}
 	}
-	return err
+	return &UndecidedError{Err: err}
 }

@@ -70,25 +70,25 @@ var SetupFaults = []string{FaultCaller, FaultProject, FaultRequest}
 type SetupError struct {
 	// Fault is one word for the fault, the same for each message that waits for it.
 	Fault string
+	// Role is the role of the send or of the question that met the fault.
+	Role string
 	// Fix says what an operator has to put right.
 	Fix string
 }
 
 func (e *SetupError) Error() string { return e.Fault + ": " + e.Fix }
 
-type retryAfter struct {
-	after time.Duration
-	error
+// UndecidedError is an outcome that says nothing about a send or about who holds a role: no answer, one that cannot
+// be read, or the role service's `unavailable`.
+type UndecidedError struct {
+	// After is the time that the answer asks its caller to wait, or 0 where it asks none.
+	After time.Duration
+	Err   error
 }
 
-func (e retryAfter) Unwrap() error { return e.error }
+func (e *UndecidedError) Error() string { return e.Err.Error() }
 
-// RetryAfter is the time that the answer behind err asks a sender to wait, or 0 where it asks none.
-func RetryAfter(err error) time.Duration {
-	var asked retryAfter
-	errors.As(err, &asked)
-	return asked.after
-}
+func (e *UndecidedError) Unwrap() error { return e.Err }
 
 type ErrNotDelivered struct {
 	Reason  string

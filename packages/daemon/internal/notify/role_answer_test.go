@@ -54,8 +54,12 @@ func TestEachAnswerOfTheRoleServiceHasTheOutcomeOfItsListenerTwin(t *testing.T) 
 			if err == nil {
 				return
 			}
-			if errors.Is(err, ErrPublishRefused) != tc.refused || RetryAfter(err) != tc.after {
-				t.Errorf("%v is a refusal: %t, with a wait of %s; want %t and %s", err, errors.Is(err, ErrPublishRefused), RetryAfter(err), tc.refused, tc.after)
+			var asked time.Duration
+			if undecided := (*UndecidedError)(nil); errors.As(err, &undecided) {
+				asked = undecided.After
+			}
+			if errors.Is(err, ErrPublishRefused) != tc.refused || asked != tc.after {
+				t.Errorf("%v is a refusal: %t, with a wait of %s; want %t and %s", err, errors.Is(err, ErrPublishRefused), asked, tc.refused, tc.after)
 			}
 			for _, twin := range []error{ErrNoHolder, ErrHolderUnresponsive, ErrRefusedByHolder{Holder: "ses_a"}, ErrMessageRefused{Status: 413, Message: "too_large"}, ErrPublishDenied{}} {
 				if want := twin == tc.is; errors.Is(err, twin) != want {

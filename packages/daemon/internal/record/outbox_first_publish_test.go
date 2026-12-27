@@ -83,7 +83,7 @@ func TestARowKeepsItsFirstPublishUntilItIsGone(t *testing.T) {
 	}
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.NoteOutboxRefusal(ctx, tx, id, again.LeaseToken, nil))
+		must(t, records.NoteOutboxRefusal(ctx, tx, id, again.LeaseToken))
 		must(t, records.RetryOutbox(ctx, tx, id, again.LeaseToken, now, "the listener refused the publish", nil))
 	})
 	counted := claim(now)
@@ -259,11 +259,11 @@ func TestACountUnderALeaseThatNoLongerHoldsTheRowCountsNothing(t *testing.T) {
 	if holding.LeaseToken == stale.LeaseToken {
 		t.Fatalf("UNKNOWN: the claim after the lease lapsed kept the lease %q", holding.LeaseToken)
 	}
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.NoteOutboxRefusal(ctx, tx, id, stale.LeaseToken, nil)) })
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.NoteOutboxRefusal(ctx, tx, id, stale.LeaseToken)) })
 	if row := read(); row.Refusals != 0 || row.FirstPublish == nil || *row.FirstPublish != first {
 		t.Fatalf("after a count under the lapsed lease the row counts %d refusals and keeps %+v; want 0 and %+v", row.Refusals, row.FirstPublish, first)
 	}
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.NoteOutboxRefusal(ctx, tx, id, holding.LeaseToken, nil)) })
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.NoteOutboxRefusal(ctx, tx, id, holding.LeaseToken)) })
 	if row := read(); row.Refusals != 1 || row.FirstPublish != nil {
 		t.Fatalf("after a count under the holding lease the row counts %d refusals and keeps %+v; want 1 and none", row.Refusals, row.FirstPublish)
 	}

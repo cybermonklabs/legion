@@ -41,22 +41,31 @@ func ownerStepRunsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue
 	return err == nil && ran && run.Mark == record.RunOpen, err
 }
 
-func (r *outbox) ownerStepTold(ctx context.Context, issue string, step record.NoticeStep, told supervise.Claim, owner claim.Token, taken notify.Published) error {
+// ownerStepTold marks whom the owner step reached. recorded is what sendPublication says of the notice's own record:
+// a superseded one has logged the epochs already, so the mark that is refused with it logs nothing.
+func (r *outbox) ownerStepTold(ctx context.Context, row record.OutboxRow, step record.NoticeStep, told supervise.Claim, owner claim.Token, taken notify.Published, recorded bool) error {
 	mark, ok := ownerToldMark(told, taken.Holder)
 	if !ok || taken.Kept {
 		return nil
 	}
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
-		if superseded, err := earlierHolder(ctx, tx, string(owner), taken); err != nil || superseded != nil {
+		superseded, err := earlierHolder(ctx, tx, string(owner), taken)
+		if err != nil {
 			return err
 		}
-		run, ok, err := r.records.RunOfNotice(ctx, tx, issue, step)
+		if superseded != nil {
+			if recorded {
+				r.logSuperseded(ctx, row, superseded)
+			}
+			return nil
+		}
+		run, ok, err := r.records.RunOfNotice(ctx, tx, row.Issue, step)
 		if err != nil || !ok {
 			return err
 		}
 		return r.records.MarkOwnerStepTold(ctx, tx, run.Ref, mark)
 	}); err != nil {
-		return fmt.Errorf("record whom the owner-step of %s reached: %w", issue, err)
+		return fmt.Errorf("record whom the owner-step of %s reached: %w", row.Issue, err)
 	}
 	return nil
 }

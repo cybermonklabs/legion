@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// SendFault is a fault of the daemon's setup that refused a role message, first at Since.
+// SendFault is a fault of the daemon's setup that a role message waits for, first met at Since.
 type SendFault struct {
 	Fault string
 	Role  string
@@ -19,6 +19,22 @@ type SendFault struct {
 type WaitingFault struct {
 	SendFault
 	Roles int
+}
+
+// SettleSendFault keeps on an outbox row the fault of the setup that its attempt met, nil for none. The row keeps
+// the time at which it first met a fault for as long as each attempt since then has met the same one.
+func (s *Postgres) SettleSendFault(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, met *SendFault) error {
+	var err error
+	if met == nil {
+		_, err = tx.Exec(ctx, `update outbox set send_fault = null where id = $1 and send_fault is not null and `+heldUnder("$2"), id, leaseToken)
+	} else {
+		_, err = tx.Exec(ctx, `update outbox set send_fault = jsonb_build_object('fault', $3::text, 'role', $4::text, 'since', $5::timestamptz)
+			where id = $1 and send_fault->>'fault' is distinct from $3 and `+heldUnder("$2"), id, leaseToken, met.Fault, met.Role, met.Since)
+	}
+	if err != nil {
+		return fmt.Errorf("keep the setup fault that outbox row %d met: %w", id, err)
+	}
+	return nil
 }
 
 func (s *Postgres) SendFaults(ctx context.Context, tx pgx.Tx, project string) ([]WaitingFault, error) {

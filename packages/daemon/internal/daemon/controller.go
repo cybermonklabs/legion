@@ -136,8 +136,11 @@ func (k *controllerKeeper) keep() error {
 		return nil
 	}
 	err = m.Handle(ctx, request)
-	if retry, ok := request.(supervise.RequestRetry); ok && !retry.FreshSession && supervise.IsSessionHeldElsewhere(err) {
+	if supervise.IsSessionHeldElsewhere(err) {
 		request = supervise.RequestRetry{Claim: token, FreshSession: true}
+		if state == supervise.StateQueued {
+			request = supervise.RequestFreshSession{Claim: token, By: supervise.AskedByDaemon}
+		}
 		err = m.Handle(ctx, request)
 	}
 	var refusedLookup *notify.RoleLookupRefused

@@ -3,6 +3,7 @@ package supervise
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ type clearRig struct {
 	*harness
 	old     string
 	holder  notify.Holder
+	unread  error
 	asked   int
 	refused []WriteRefusal
 }
@@ -32,7 +34,7 @@ func newClearRig(t *testing.T, epoch uint64) *clearRig {
 	r.must(StreamTurnEnd{Claim: r.token})
 	r.deps.RoleHolder = func(context.Context, string) (notify.Holder, error) {
 		r.asked++
-		return r.holder, nil
+		return r.holder, r.unread
 	}
 	r.deps.ClaimWriteRefused = func(w WriteRefusal) { r.refused = append(r.refused, w) }
 	r.store.setHold(sessionID(r.old), clearTaker)
@@ -190,11 +192,47 @@ func TestARefusedClearClearsNothing(t *testing.T) {
 		if err := r.gone(); err == nil {
 			t.Fatal("the launch's write landed, want it to fail")
 		}
+		r.wantKept("while the store has not taken the clear")
+		if err := r.m.HoldsItsSession(r.ctx); err == nil {
+			t.Fatal("the claim says that it holds its session, though its row still names one that another claim holds")
+		}
+		if lines := r.records.of(sessionAgedOutLine); len(lines) != 0 {
+			t.Fatalf("the log says %d times that a fresh session starts, though the store has not taken the clear", len(lines))
+		}
 		r.store.fail("PutClaim", nil)
 		r.store.seenEpoch(string(r.token), 7)
 		r.advance(testProbe)
 		if stored := r.store.load(r.token); stored.Session != "" || stored.Abandoned.Session != r.old {
 			t.Fatalf("the claim records %q and abandoned %q after the repeated write, want %s left behind", stored.Session, stored.Abandoned.Session, r.old)
+		}
+		if lines := r.records.of(sessionAgedOutLine); len(lines) != 1 {
+			t.Fatalf("the log says %d times that a fresh session starts, want once", len(lines))
+		}
+	})
+
+	t.Run("the replacement of an old session raises the epoch, and its number does not stay on the claim", func(t *testing.T) {
+		r := newClearRig(t, 7)
+		r.age()
+		_ = r.gone()
+		role := string(r.token)
+		if stored := r.store.load(r.token); stored.Session != "" || r.store.epochs[role] != 7 {
+			t.Fatalf("the claim records %q and the epoch seen is %d, want the clear done at 7", stored.Session, r.store.epochs[role])
+		}
+		r.store.seenEpoch(role, 8)
+		r.connect()
+		r.register()
+		r.ready()
+		if stored := r.store.load(r.token); stored.Session != session || stored.State != StateReady || r.store.epochs[role] != 8 {
+			t.Fatalf("after a newer holder the claim is %s on %q with the epoch %d, want ready on %s with 8", stored.State, stored.Session, r.store.epochs[role], session)
+		}
+	})
+
+	t.Run("the epoch already seen allows the clear", func(t *testing.T) {
+		r := newClearRig(t, 7)
+		r.store.seenEpoch(string(r.token), 7)
+		r.must(RequestFreshSession{Claim: r.token, By: AskedByOperator})
+		if stored := r.store.load(r.token); stored.Session != "" {
+			t.Fatalf("the claim still records %q, want it cleared", stored.Session)
 		}
 	})
 
@@ -207,6 +245,99 @@ func TestARefusedClearClearsNothing(t *testing.T) {
 		}
 		if got := r.store.epochs[string(r.token)]; got != 6 {
 			t.Fatalf("the epoch seen for the role is %d, want 6 unchanged", got)
+		}
+	})
+}
+
+func TestASessionIsClearedOnlyOnAnAnswer(t *testing.T) {
+	t.Parallel()
+	const hours = 3 * time.Hour
+	answering := func(t *testing.T, holder notify.Holder, unread error) *clearRig {
+		r := newClearRig(t, 0)
+		r.holder, r.unread = holder, unread
+		return r
+	}
+	own := func(r *clearRig, state string) notify.Holder {
+		return notify.Holder{Session: r.old, State: state, Gone: state == "gone", Epoch: 7, Side: notify.RoleService}
+	}
+
+	for _, unread := range []error{
+		errors.New("the role service answered unavailable"),
+		errors.New("the role service's answer cannot be read"),
+		errors.New("the role service did not answer"),
+		errors.New("the role service answered not_allowed"),
+	} {
+		t.Run(unread.Error()+" for hours, to a clear somebody asks for", func(t *testing.T) {
+			r := answering(t, notify.Holder{}, unread)
+			spawns := len(r.calls("Spawn"))
+			for range 3 {
+				err := r.handle(RequestFreshSession{Claim: r.token, By: AskedByOperator})
+				var refused *RefusedError
+				if !errors.As(err, &refused) || !errors.Is(err, ErrForgetWaitsForRole) || !strings.Contains(err.Error(), unread.Error()) {
+					t.Fatalf("the fresh session = %v, want a refusal that waits and names %q", err, unread)
+				}
+				r.wantKept("while nobody has said who holds the role")
+				r.advance(hours / 3)
+			}
+			if got := len(r.calls("Spawn")); got != spawns {
+				t.Fatalf("%d agents started in the place of the session, want none", got-spawns)
+			}
+			r.unread = nil
+			r.must(RequestFreshSession{Claim: r.token, By: AskedByOperator})
+			if stored := r.store.load(r.token); stored.Session != "" || r.asked < 4 {
+				t.Fatalf("after an answer the claim records %q, and the holder was asked for %d times; want the clear done and a question at each request", stored.Session, r.asked)
+			}
+		})
+
+		t.Run(unread.Error()+" to the replacement of an old session", func(t *testing.T) {
+			r := answering(t, notify.Holder{}, unread)
+			r.age()
+			_, spawns := r.startsSoFar()
+			_ = r.gone()
+			if r.asked == 0 {
+				t.Fatal("UNKNOWN: the launch asked nobody, so this case tests nothing")
+			}
+			r.wantKeptThrough(spawns)
+		})
+	}
+
+	t.Run("an agent that the daemon stopped keeps its session while its role has no holder", func(t *testing.T) {
+		r := answering(t, notify.Holder{}, nil)
+		r.must(RequestEnd{Claim: r.token})
+		r.advance(hours)
+		r.restart()
+		r.advance(hours)
+		r.wantKept("while the agent is stopped")
+		if r.asked != 0 {
+			t.Fatalf("the daemon asked %d times who holds the role of a stopped agent, want never", r.asked)
+		}
+		r.must(RequestFreshSession{Claim: r.token, By: AskedByOperator})
+		if stored := r.store.load(r.token); stored.Session != "" {
+			t.Fatalf("the clear that somebody asked for left %q, want it cleared: nobody holds the role", stored.Session)
+		}
+	})
+
+	for _, state := range []string{notify.StateLive, notify.StateUnresponsive} {
+		t.Run("the claim's own session holds the role and is "+state, func(t *testing.T) {
+			r := answering(t, notify.Holder{}, nil)
+			r.holder = own(r, state)
+			err := r.handle(RequestFreshSession{Claim: r.token, By: AskedByOperator})
+			if !errors.Is(err, ErrForgetWaitsForRole) || !strings.Contains(err.Error(), string(notify.RoleService)) || !strings.Contains(err.Error(), state) {
+				t.Fatalf("the fresh session = %v, want a refusal that names %s and the state %s", err, notify.RoleService, state)
+			}
+			r.wantKept("while the session holds the role")
+		})
+	}
+
+	t.Run("the claim's own session holds the role and is gone", func(t *testing.T) {
+		r := answering(t, notify.Holder{}, nil)
+		r.holder = own(r, "gone")
+		r.must(RequestFreshSession{Claim: r.token, By: AskedByOperator})
+		if stored := r.store.load(r.token); stored.Session != "" {
+			t.Fatalf("the claim still records %q, want it cleared", stored.Session)
+		}
+		if got := r.store.epochs[string(r.token)]; got != 7 {
+			t.Fatalf("the epoch seen for the role is %d, want 7 from the answer", got)
 		}
 	})
 }

@@ -268,7 +268,7 @@ func (l *Loop) settle(ctx context.Context, q store.AnswerQuestion, origin Origin
 	switch {
 	case q.ReplyKind == string(answer.None):
 		return l.drop(ctx, &q, "the message asks the agent nothing; its exchange is in the conversation")
-	case q.PassReason == string(answer.ToolList):
+	case q.PassReason == string(answer.ToolList), endedUnanswered(q):
 		return l.passOnUnposted(ctx, q, origin)
 	}
 	if q.State != store.QuestionAppended {
@@ -832,7 +832,14 @@ func (l *Loop) forwardEnded(ctx context.Context, q store.AnswerQuestion, origin 
 
 func (l *Loop) passOnEnded(ctx context.Context, q store.AnswerQuestion, origin Origin) error {
 	q.PassReason = string(ReasonNotAnswered)
-	return l.passOn(ctx, q, origin, q.State)
+	if err := l.move(ctx, &q, store.QuestionReceived, q.State); err != nil {
+		return err
+	}
+	return l.passOnUnposted(ctx, q, origin)
+}
+
+func endedUnanswered(q store.AnswerQuestion) bool {
+	return q.ForwardDelivered && q.PassReason != "" && q.ReplyKind == "" && q.ReplyText == ""
 }
 
 func changeNote(issue string, facts IssueFacts) string {

@@ -570,7 +570,7 @@ type Machine struct {
 	ranTask               string
 	completedTask         string
 	workAdvance           WorkAdvance
-	clearedAtEpoch        uint64
+	leaving               *leavingSession
 	restoredDoubt         restoredDoubt
 	carryPending          bool
 	turnOutcomeFailed     bool
@@ -724,7 +724,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.restoreIssued(m.claim.Pending)
 	m.shimCopy = restoredShimCopy(c)
 	m.completedTask = ""
-	m.workAdvance, m.clearedAtEpoch = WorkAdvance{}, 0
+	m.workAdvance, m.leaving = WorkAdvance{}, nil
 	m.askFirst, m.unansweredAsks, m.asked, m.askConfirmed, m.askRetired = false, 0, askedTask{}, "", nil
 	m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, nil, false
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.replaced, m.carried = "", false, "", "", sentences{}
@@ -1885,9 +1885,6 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 	m.awaitRecord(m.letGo(ctx, cause))
 	m.awaitsPod, m.credentialSince = awaits, credentialSince
 	m.refusedEarlierRelease = 0
-	if !m.replaceEndedSession(ctx) {
-		m.replaceAgedSession(ctx, exempt)
-	}
 	return m.launchTries(ctx, launchTry{intent: intent, charged: charged, exempt: exempt, requested: requested, waiting: waiting,
 		stopFirst: stopsFirst(cause), credentialWaits: credentialWaits}, nil)
 }
@@ -1896,6 +1893,8 @@ type launchTry struct {
 	intent                                                 *pluginIntent
 	charged, exempt, requested, waiting, stopFirst, review bool
 	credentialWaits                                        int
+	// sessionKept says that this launch has read whether the controller's session is due to be left, and keeps it.
+	sessionKept bool
 }
 
 var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
@@ -1953,8 +1952,14 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if granted != nil {
 			token, hold, granted = granted.token, granted.hold, nil
 		} else {
+			if !l.sessionKept {
+				m.leaving = m.replacedSession(starting, l.exempt)
+				l.sessionKept = m.leaving == nil
+			}
 			var err error
-			if token, err = m.writeTry(starting, l); err != nil {
+			token, err = m.writeTry(starting, l)
+			m.leaving = nil
+			if err != nil {
 				return err
 			}
 			if l.charged {
@@ -3416,10 +3421,12 @@ func (m *Machine) putClaim(ctx context.Context) error {
 	}
 	c := m.stored()
 	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) { return m.deps.Store.PutClaim(ctx, c) })
-	m.publishAnswered(err)
 	if err == nil {
 		m.confirmWork(c.WorkAdvance)
 		m.rowState = c.State
+	}
+	m.publishAnswered(err)
+	if err == nil {
 		m.settleOwedWrite(ctx, "PutClaim")
 	}
 	m.recorded(ctx, err)
@@ -3629,7 +3636,11 @@ func (m *Machine) stored() Claim {
 	}
 	m.claim.AnsweredModel = m.endedAnswer()
 	c := StoredClaim(m.claim)
-	c.WorkAdvance, c.ClearedAtEpoch = m.workAdvance, m.clearedAtEpoch
+	c.WorkAdvance = m.workAdvance
+	if leaving := m.leaving; leaving != nil {
+		forgetStored(&c, leaving.abandoned)
+		c.ClearedAtEpoch = leaving.epoch
+	}
 	if m.deps.WakePace.Pacer != nil {
 		c.WakePlace = m.keptPlace.Save()
 	}

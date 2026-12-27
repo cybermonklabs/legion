@@ -183,14 +183,14 @@ func (r *outbox) publish(ctx context.Context, row record.OutboxRow, topic, messa
 }
 
 func (r *outbox) publishTo(ctx context.Context, row record.OutboxRow, topic, message string, payload any, roles ...claim.Role) (notify.Published, error) {
-	return r.sendAttempt(ctx, row, topic, message, payload, false, roles, nil)
+	return r.sendAttempt(ctx, row, topic, message, payload, false, roles, 0)
 }
 
 func (r *outbox) publishKept(ctx context.Context, row record.OutboxRow, topic, message string, payload any, roles ...claim.Role) (notify.Published, error) {
-	return r.sendAttempt(ctx, row, topic, message, payload, true, roles, nil)
+	return r.sendAttempt(ctx, row, topic, message, payload, true, roles, 0)
 }
 
-func (r *outbox) sendAttempt(ctx context.Context, row record.OutboxRow, topic, message string, payload any, keep bool, roles []claim.Role, withholding *record.Withholding) (notify.Published, error) {
+func (r *outbox) sendAttempt(ctx context.Context, row record.OutboxRow, topic, message string, payload any, keep bool, roles []claim.Role, launch uint64) (notify.Published, error) {
 	key, err := r.sendKey(ctx, row)
 	if err != nil {
 		return notify.Published{}, err
@@ -198,35 +198,38 @@ func (r *outbox) sendAttempt(ctx context.Context, row record.OutboxRow, topic, m
 	if err := r.heldBack(ctx, topic, key); err != nil {
 		return notify.Published{}, err
 	}
-	first, payload, err := r.firstPublish(ctx, row, message, payload, key, withholding)
+	first, payload, err := r.firstPublish(ctx, row, record.FirstPublish{Message: message, DedupeKey: key, Launch: launch}, payload, nil)
 	if err != nil {
 		return notify.Published{}, err
 	}
-	return r.sendPublication(ctx, row, topic, first, payload, keep, roles)
+	published, _, err := r.sendPublication(ctx, row, topic, first, payload, keep, roles)
+	return published, err
 }
 
-func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topic string, first record.FirstPublish, payload any, keep bool, roles []claim.Role) (notify.Published, error) {
-	if before, sent := r.sentBefore(ctx, row); sent {
-		return before.published, nil
+// sendPublication sends row's publication. recorded says that the record of whom it reached is committed and names
+// that session: a superseded record names none, and one that the store did not take yet comes with the row's finish.
+func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topic string, first record.FirstPublish, payload any, keep bool, roles []claim.Role) (published notify.Published, recorded bool, err error) {
+	if before, recorded, sent := r.sentBefore(ctx, row); sent {
+		return before.published, recorded, nil
 	}
 	if row.Kind == record.OutboxKindUpdateAsk {
 		if err := store.KeepPublishedNoticeKey(ctx, r.pool, first.DedupeKey); err != nil {
-			return notify.Published{}, fmt.Errorf("keep the key of update ask %d before publishing: %w", row.ID, err)
+			return notify.Published{}, false, fmt.Errorf("keep the key of update ask %d before publishing: %w", row.ID, err)
 		}
 	}
 	publish := r.notices.Publish
 	if keep {
 		publish = r.notices.PublishKept
 	}
-	published, err := publish(ctx, topic, first.Message, payload, first.DedupeKey)
+	published, err = publish(ctx, topic, first.Message, payload, first.DedupeKey)
 	if err == nil {
-		r.recordRoleNotice(ctx, row, topic, first.Message, published, payload, first.DedupeKey, roles)
+		recorded = r.recordRoleNotice(ctx, row, topic, first, published, payload, roles)
 	}
 	if ended := (*notify.EndedError)(nil); errors.As(err, &ended) {
 		r.logger().Warn("outbox message ended: it was kept for its role and no session read it; it is not sent again",
 			"row", row.ID, "kind", row.Kind, "issue", row.Issue, "topic", topic, "reason", ended.Reason)
 	}
-	return published, r.noteRefusal(ctx, row, topic, err)
+	return published, recorded, r.noteRefusal(ctx, row, err)
 }
 
 // unreadEnd says that the send behind an answer is over while no session has its message: the side keeps the
@@ -258,17 +261,17 @@ func (r *outbox) sendKey(ctx context.Context, row record.OutboxRow) (string, err
 	return record.SendKey(row, payload, r.project, legacyCopy)
 }
 
-func (r *outbox) noteRefusal(ctx context.Context, row record.OutboxRow, topic string, published error) error {
+func (r *outbox) noteRefusal(ctx context.Context, row record.OutboxRow, published error) error {
 	if !errors.Is(published, notify.ErrPublishRefused) {
 		return published
 	}
-	if err := r.countAttempt(ctx, row, r.sendFault(topic, published)); err != nil {
+	if err := r.countAttempt(ctx, row); err != nil {
 		return fmt.Errorf("%w; counting the refusal on outbox row %d did not confirm its commit: %w", published, row.ID, err)
 	}
 	return published
 }
 
-func (r *outbox) countAttempt(ctx context.Context, row record.OutboxRow, fault *record.SendFault) error {
+func (r *outbox) countAttempt(ctx context.Context, row record.OutboxRow) error {
 	if row.LeaseToken == "" {
 		return nil
 	}
@@ -278,11 +281,11 @@ func (r *outbox) countAttempt(ctx context.Context, row record.OutboxRow, fault *
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
-		return r.records.NoteOutboxRefusal(ctx, tx, row.ID, row.LeaseToken, fault)
+		return r.records.NoteOutboxRefusal(ctx, tx, row.ID, row.LeaseToken)
 	})
 }
 
-func (r *outbox) firstPublish(ctx context.Context, row record.OutboxRow, message string, payload any, key string, withholding *record.Withholding) (record.FirstPublish, any, error) {
+func (r *outbox) firstPublish(ctx context.Context, row record.OutboxRow, composed record.FirstPublish, payload any, withholding *record.Withholding) (record.FirstPublish, any, error) {
 	if first := row.FirstPublish; first != nil {
 		return *first, json.RawMessage(first.Payload), nil
 	}
@@ -293,7 +296,7 @@ func (r *outbox) firstPublish(ctx context.Context, row record.OutboxRow, message
 	if err != nil {
 		return record.FirstPublish{}, nil, fmt.Errorf("encode the payload of outbox row %d: %w", row.ID, err)
 	}
-	composed := record.FirstPublish{Message: message, Payload: string(encoded), DedupeKey: key}
+	composed.Payload = string(encoded)
 	var kept record.FirstPublish
 	keeping, cancel := pg.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
 	defer cancel()
@@ -834,7 +837,10 @@ func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) e
 	if after, _ := githubrest.RetryAfter(cause); after > delay {
 		delay = after
 	}
-	nextAt := now.Add(max(delay, notify.RetryAfter(cause)))
+	if undecided := (*notify.UndecidedError)(nil); errors.As(cause, &undecided) {
+		delay = max(delay, undecided.After)
+	}
+	nextAt := now.Add(delay)
 	if at, ok := wait.UntilAt(cause); ok && at.After(now) {
 		nextAt = at.UTC()
 		r.log.Debug("outbox row waits until", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "until", nextAt)
@@ -859,6 +865,9 @@ func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.
 	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
+			return err
+		}
+		if err := r.settleSendFault(ctx, tx, row, cause); err != nil {
 			return err
 		}
 		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), awaitsPodAt)
@@ -2208,7 +2217,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {
 		return r.noticeAnswered(ctx, row, payload, tree, architect, dedupeKey, notify.Published{}, err)
 	}
-	first, sent, err := r.firstPublish(ctx, row, noticeSummary(payload.Kind, row.Issue), notice, dedupeKey, withholding)
+	first, sent, err := r.firstPublish(ctx, row, record.FirstPublish{Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: dedupeKey}, notice, withholding)
 	if err != nil {
 		return err
 	}
@@ -2216,9 +2225,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err := store.KeepPublishedNoticeKey(ctx, r.pool, dedupeKey); err != nil {
 		return fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)
 	}
-	taken, published := r.sendPublication(ctx, row, topic, first, sent, false, nil)
+	taken, recorded, published := r.sendPublication(ctx, row, topic, first, sent, false, nil)
 	if published == nil && payload.OwnerStep != nil {
-		if err := r.ownerStepTold(ctx, row.Issue, *payload.OwnerStep, told, architect, taken); err != nil {
+		if err := r.ownerStepTold(ctx, row, *payload.OwnerStep, told, architect, taken, recorded); err != nil {
 			return err
 		}
 	}
@@ -2606,12 +2615,12 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 	if err = r.heldBack(ctx, topic, key); err == nil {
 		var first record.FirstPublish
 		var sent any
-		first, sent, err = r.firstPublish(ctx, row, noticeSummary(payload.Kind, row.Issue), marked, key, nil)
+		first, sent, err = r.firstPublish(ctx, row, record.FirstPublish{Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: key}, marked, nil)
 		if err == nil {
 			if err := store.RetainControllerNotice(ctx, r.pool, r.dispatchProject, row.ID, row.Issue, []byte(first.Payload), r.now()); err != nil {
 				return fmt.Errorf("record the controller notice for %s before its publish: %w", row.Issue, err)
 			}
-			taken, err = r.sendPublication(ctx, row, topic, first, sent, false, []claim.Role{claim.RoleController})
+			taken, _, err = r.sendPublication(ctx, row, topic, first, sent, false, []claim.Role{claim.RoleController})
 		}
 	}
 	if outcome, over := unreadEnd(taken, err); over {

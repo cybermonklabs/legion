@@ -32,16 +32,16 @@ type roleNotice struct {
 	sent      record.FirstPublish
 }
 
-func noticeContent(payload any) (sent []byte, content string, header noticeHeader, err error) {
-	sent, err = json.Marshal(payload)
+func noticeContent(payload any) (content string, header noticeHeader, err error) {
+	sent, err := json.Marshal(payload)
 	if err != nil {
-		return nil, "", noticeHeader{}, err
+		return "", noticeHeader{}, err
 	}
 	if json.Unmarshal(sent, &content) == nil {
-		return sent, content, noticeHeader{}, nil
+		return content, noticeHeader{}, nil
 	}
 	_ = json.Unmarshal(sent, &header)
-	return sent, string(sent), header, nil
+	return string(sent), header, nil
 }
 
 type noticeHeader struct {
@@ -51,24 +51,44 @@ type noticeHeader struct {
 	OwnerStep *record.NoticeStep `json:"ownerStep"`
 }
 
-func (r *outbox) recordRoleNotice(ctx context.Context, row record.OutboxRow, topic, message string, published notify.Published, payload any, dedupeKey string, roles []claim.Role) {
+// recordRoleNotice records whom a send reached: the session on the worker lane, and the epoch of the role.
+// recorded says that the record is committed and names that session, so a superseded one is not recorded.
+func (r *outbox) recordRoleNotice(ctx context.Context, row record.OutboxRow, topic string, first record.FirstPublish, published notify.Published, payload any, roles []claim.Role) (recorded bool) {
 	token, roleTopic := strings.CutPrefix(topic, notify.RoleTopicPrefix)
-	if r.queueWorkerEvent == nil || !roleTopic || !claim.IsIssueKey(row.Issue) {
-		return
+	if !roleTopic {
+		return false
 	}
+	notice := roleNotice{published: published, role: token, lease: row.LeaseToken, sent: first}
+	if r.queueWorkerEvent != nil && claim.IsIssueKey(row.Issue) {
+		r.describeRoleNotice(row, topic, payload, roles, &notice)
+	}
+	if notice.event.Kind == "" && published.Epoch == 0 {
+		return false
+	}
+	recorded, err := r.writeRoleNoticeAlone(ctx, row, notice)
+	if err != nil {
+		r.oweNotice(row.ID, notice)
+		r.logger().Warn(roleNoticeOwedLine, "row", row.ID, "issue", row.Issue, "role", token, "error", err)
+	}
+	return recorded
+}
+
+const roleNoticeOwedLine = "outbox role notice not recorded on the worker lane yet: the row's finish, retry or end records it"
+
+func (r *outbox) describeRoleNotice(row record.OutboxRow, topic string, payload any, roles []claim.Role, notice *roleNotice) {
 	var role claim.Role
 	if len(roles) > 0 {
 		role = roles[0]
 	}
 	if role == "" {
-		_, name, _ := claim.Token(token).Cut()
+		_, name, _ := claim.Token(notice.role).Cut()
 		role = claim.Role(name)
 	}
 	if role == "" {
 		r.log.Error("outbox role notice not recorded on the worker lane: its topic names no role", "row", row.ID, "issue", row.Issue, "topic", topic)
 		return
 	}
-	sent, content, header, err := noticeContent(payload)
+	content, header, err := noticeContent(payload)
 	if err != nil {
 		r.log.Error("outbox role notice not recorded on the worker lane: its payload does not encode", "row", row.ID, "issue", row.Issue, "error", err)
 		return
@@ -78,62 +98,56 @@ func (r *outbox) recordRoleNotice(ctx context.Context, row record.OutboxRow, top
 	if kind == string(record.OwnerStepNotice) {
 		reason = "owner decision required"
 	}
-	notice := roleNotice{
-		event: workerevent.Event{Kind: workerevent.Notice, Issue: row.Issue, Role: string(role), Session: published.Holder,
-			Notice: kind, Reason: reason, TextSHA256: workerevent.TextDigest(content)},
-		published: published, role: token, lease: row.LeaseToken,
-		sent: record.FirstPublish{Message: message, Payload: string(sent), DedupeKey: dedupeKey},
-	}
+	notice.event = workerevent.Event{Kind: workerevent.Notice, Issue: row.Issue, Role: string(role), Session: notice.published.Holder,
+		Notice: kind, Reason: reason, TextSHA256: workerevent.TextDigest(content)}
 	if header.OwnerStep != nil {
 		notice.ownerStep, notice.ownerRole, notice.task = header.OwnerStep, header.Role, header.Reason
 	}
-	if err := r.writeRoleNoticeAlone(ctx, row, notice); err != nil {
-		r.oweNotice(row.ID, notice)
-		r.log.Warn("outbox role notice not recorded on the worker lane yet: the row's finish, retry or end records it", "row", row.ID,
-			"issue", row.Issue, "role", role, "error", err)
-	}
 }
 
-func (r *outbox) writeRoleNotice(ctx context.Context, tx pgx.Tx, row record.OutboxRow, notice roleNotice) error {
+func (r *outbox) writeRoleNotice(ctx context.Context, tx pgx.Tx, row record.OutboxRow, notice roleNotice) (recorded bool, err error) {
 	fresh, err := record.AcceptRoleNotice(ctx, tx, row)
 	if err != nil || !fresh {
-		return err
+		return err == nil, err
 	}
 	superseded, err := earlierHolder(ctx, tx, notice.role, notice.published)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if superseded != nil {
-		pg.OnCommit(ctx, func() {
-			r.logger().Warn(supersededRecordLine, "row", row.ID, "issue", row.Issue, "role", superseded.Role,
-				"epoch", superseded.Epoch, "highestEpoch", superseded.Highest)
-		})
-		return nil
+		r.logSuperseded(ctx, row, superseded)
+		return false, nil
+	}
+	if notice.event.Kind == "" {
+		return true, nil
 	}
 	if err := r.queueWorkerEvent(ctx, tx, notice.event); err != nil {
-		return err
+		return false, err
 	}
 	if notice.ownerStep == nil || notice.published.Kept {
-		return nil
+		return true, nil
 	}
 	back, err := record.TakeOwnerSendBack(ctx, tx, row.Issue, notice.ownerRole, *notice.ownerStep)
 	if err != nil || back.Kind == "" {
-		return err
+		return err == nil, err
 	}
 	back.TextSHA256 = workerevent.TextDigest(notice.task)
-	return r.queueWorkerEvent(ctx, tx, back)
+	err = r.queueWorkerEvent(ctx, tx, back)
+	return err == nil, err
 }
 
-func (r *outbox) writeRoleNoticeAlone(ctx context.Context, row record.OutboxRow, notice roleNotice) error {
+func (r *outbox) writeRoleNoticeAlone(ctx context.Context, row record.OutboxRow, notice roleNotice) (recorded bool, err error) {
 	bounded, cancel := pg.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
 	defer cancel()
-	return store.Transact(bounded, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.writeRoleNotice(ctx, tx, row, notice); err != nil {
+	err = store.Transact(bounded, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if recorded, err = r.writeRoleNotice(ctx, tx, row, notice); err != nil {
 			return err
 		}
 		pg.OnCommit(ctx, func() { r.forgetNotice(row.ID, notice) })
 		return nil
 	})
+	return recorded && err == nil, err
 }
 
 func (r *outbox) oweNotice(id int64, notice roleNotice) {
@@ -168,23 +182,23 @@ func (r *outbox) recordOwedNotice(ctx context.Context, tx pgx.Tx, row record.Out
 	if !ok {
 		return nil
 	}
-	if err := r.writeRoleNotice(ctx, tx, row, notice); err != nil {
-		return fmt.Errorf("record the role notice the listener took for outbox row %d: %w", row.ID, err)
+	if _, err := r.writeRoleNotice(ctx, tx, row, notice); err != nil {
+		return fmt.Errorf("record the role notice taken for outbox row %d: %w", row.ID, err)
 	}
 	pg.OnCommit(ctx, func() { r.forgetNotice(row.ID, notice) })
 	return nil
 }
 
-func (r *outbox) sentBefore(ctx context.Context, row record.OutboxRow) (roleNotice, bool) {
+func (r *outbox) sentBefore(ctx context.Context, row record.OutboxRow) (notice roleNotice, recorded, sent bool) {
 	notice, ok := r.owedNotice(row)
 	if !ok || notice.lease == row.LeaseToken {
-		return roleNotice{}, false
+		return roleNotice{}, false, false
 	}
-	if err := r.writeRoleNoticeAlone(ctx, row, notice); err != nil {
-		r.log.Warn("outbox role notice not recorded on the worker lane yet: the row's finish, retry or end records it", "row", row.ID,
-			"issue", row.Issue, "error", err)
+	recorded, err := r.writeRoleNoticeAlone(ctx, row, notice)
+	if err != nil {
+		r.log.Warn(roleNoticeOwedLine, "row", row.ID, "issue", row.Issue, "error", err)
 	}
-	return notice, true
+	return notice, recorded, true
 }
 
 func (w *workflowRuntime) queueWorkerEvent(ctx context.Context, tx pgx.Tx, event workerevent.Event) error {

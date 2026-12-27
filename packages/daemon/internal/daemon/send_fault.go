@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -16,12 +15,17 @@ import (
 
 const sendFaultAlertAfter = time.Hour
 
-func (r *outbox) sendFault(topic string, published error) *record.SendFault {
-	var setup *notify.SetupError
-	if !errors.As(published, &setup) {
+// settleSendFault keeps on row whether the attempt that ended with cause met a fault of the setup, at its send or at
+// the question before it. An attempt without an answer changes nothing, since it says nothing about the setup.
+func (r *outbox) settleSendFault(ctx context.Context, tx pgx.Tx, row record.OutboxRow, cause error) error {
+	if !row.Kind.WaitsForRole() || errors.As(cause, new(*notify.UndecidedError)) {
 		return nil
 	}
-	return &record.SendFault{Fault: setup.Fault, Role: strings.TrimPrefix(topic, notify.RoleTopicPrefix), Since: r.now().UTC()}
+	var met *record.SendFault
+	if setup := (*notify.SetupError)(nil); errors.As(cause, &setup) {
+		met = &record.SendFault{Fault: setup.Fault, Role: setup.Role, Since: r.now().UTC()}
+	}
+	return r.records.SettleSendFault(ctx, tx, row.ID, row.LeaseToken, met)
 }
 
 func (r *outbox) watchSendFaults(ctx context.Context) {

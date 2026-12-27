@@ -99,7 +99,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	}
 	if leave {
 		forgetStored(&c, abandoned)
-		c.ClearedAtEpoch = max(c.ClearedAtEpoch, epoch)
+		c.ClearedAtEpoch = epoch
 	}
 	if session.newCodexHome || another {
 		c.authorizeFreshCodexLaunch()

@@ -20,6 +20,8 @@ type roleReply struct {
 	answer notify.RoleAnswer
 	code   int
 	lost   bool
+	// unheard is a decision whose answer does not reach the daemon.
+	unheard bool
 }
 
 var (
@@ -99,13 +101,13 @@ func (s *roleServiceStandIn) Publish(_ context.Context, topic, message string, p
 			s.reached[reply.answer.Holder] = append(s.reached[reply.answer.Holder], key)
 		}
 	}
-	answered := s.answered
+	answered, unheard := s.answered, s.reply.unheard
 	s.mu.Unlock()
 	if answered != nil {
 		answered(reply)
 	}
 	switch {
-	case reply.lost:
+	case reply.lost, unheard:
 		return notify.Published{}, errServiceNoAnswer
 	case reply.code != 0:
 		return notify.Published{}, notify.RoleServiceError(topic, reply.code, "refused by the stand-in")
