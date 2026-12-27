@@ -83,3 +83,4 @@ Initial, restore data-chunk and final API refusals retain their supplied error c
 Failed snapshot terminal statuses remain admitted errors with their status and description, without an invented API error code.
 The test hub explicitly refuses session credentials; it admits only its configured services and static users.
 Each operation and readiness wait has a deadline; a failure names the request or reader that did not finish.
+A hub server's fatal error ends the run at once and names the server.

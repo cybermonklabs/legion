@@ -88,10 +88,16 @@ func (g *auditSocketGate) Write(p []byte) (int, error) {
 }
 
 func (g *auditSocketGate) Read(p []byte) (int, error) {
-	if len(g.pending) == 0 {
+	for len(g.pending) == 0 {
 		frame, err := g.reader.ReadBytes('\n')
 		if err != nil {
 			return 0, err
+		}
+		if string(frame) == "PING\r\n" {
+			if _, err := io.WriteString(g.Conn, "PONG\r\n"); err != nil {
+				return 0, err
+			}
+			continue
 		}
 		fields := bytes.Fields(frame)
 		if len(fields) > 0 && (string(fields[0]) == "MSG" || string(fields[0]) == "HMSG") {

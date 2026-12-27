@@ -28,10 +28,7 @@ body: |-
   rising bound marks every undecided minute since the last successful sample, through actual observation.
   Renewal schedules conservatively
   from admission bounds and applies a limiting-token condition to the credential presented to CONNECT.
-  Account-move refusals keep the stream named in their subject. The source harness distinguishes an
-  unanswered initial request from a refusal or admitted transfer failure, retains supplied API codes
-  including non-EOF restore refusals, and reports failed snapshot terminal statuses as admitted errors.
-  It refuses unsupported session logins without ending its test hub.
+  Account-move refusals keep the stream named in their subject.
   Every audit answer requires a readable type; an unreadable answer counts as a drop even when its
   subject names no stream write. Startup refuses empty or hostless server URLs, URL credentials and
   replica names over 512 bytes of JSON.

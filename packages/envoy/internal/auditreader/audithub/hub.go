@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -59,9 +60,13 @@ type Settings struct {
 	LameDuck, LameDuckGrace time.Duration
 }
 
+// Hub is the servers and their callouts. It holds its six ports from Start to Close, whether or not
+// their servers run: an outgoing connection of any process can otherwise take a port that no server
+// listens on, and clients keep dialing a stopped server's address.
 type Hub struct {
 	settings Settings
 	host     string
+	holds    []int
 	clients  []int
 	routes   []int
 	keys     testnats.CalloutKeys
@@ -69,29 +74,62 @@ type Hub struct {
 	refused  atomic.Pointer[string]
 	refusals atomic.Int64
 	callouts []*natscallout.Service
+	launched sync.WaitGroup
+	closing  sync.Once
 
 	mu      sync.Mutex
 	servers []*natsserver.Server
+	starts  [Servers]*serverStart
 }
 
+type serverStart struct {
+	server   string
+	returned chan struct{}
+	fatal    context.Context
+	fail     context.CancelCauseFunc
+}
+
+func newServerStart(server string) *serverStart {
+	fatal, fail := context.WithCancelCause(context.Background())
+	return &serverStart{server: server, returned: make(chan struct{}), fatal: fatal, fail: fail}
+}
+
+func (s *serverStart) Fatalf(format string, args ...any) {
+	s.fail(fmt.Errorf("%s logged a fatal error: %s", s.server, fmt.Sprintf(format, args...)))
+}
+
+func (*serverStart) Noticef(string, ...any) {}
+func (*serverStart) Warnf(string, ...any)   {}
+func (*serverStart) Errorf(string, ...any)  {}
+func (*serverStart) Debugf(string, ...any)  {}
+func (*serverStart) Tracef(string, ...any)  {}
+
 // Start starts the hub and returns once its servers have a JetStream leader and the callout serves.
-func Start(ctx context.Context, settings Settings) (_ *Hub, err error) {
+func Start(ctx context.Context, settings Settings) (*Hub, error) {
 	h := &Hub{settings: settings, servers: make([]*natsserver.Server, Servers), secret: make([]byte, 32)}
+	started := false
 	defer func() {
-		if err != nil {
+		if !started {
 			h.Close()
 		}
 	}()
 	_, _ = rand.Read(h.secret)
+	var err error
 	if h.keys, err = testnats.MakeCalloutKeys(); err != nil {
 		return nil, err
 	}
 	if err := h.keys.WriteSeeds(settings.Dir); err != nil {
 		return nil, err
 	}
-	var ports []int
-	if h.host, ports, err = testport.LoopbackPorts(2 * Servers); err != nil {
-		return nil, err
+	address := testport.LoopbackIP()
+	h.host = address.String()
+	ports := make([]int, 2*Servers)
+	for i := range ports {
+		hold, port, err := testport.Reserve(&syscall.SockaddrInet4{Addr: [4]byte(address)})
+		if err != nil {
+			return nil, fmt.Errorf("hold the hub's ports: %w", err)
+		}
+		h.holds, ports[i] = append(h.holds, hold), port
 	}
 	h.clients, h.routes = ports[:Servers], ports[Servers:]
 	if err := h.StartServers(ctx, 0, 1, 2); err != nil {
@@ -116,6 +154,7 @@ func Start(ctx context.Context, settings Settings) (_ *Hub, err error) {
 			return nil, err
 		}
 	}
+	started = true
 	return h, nil
 }
 
@@ -136,11 +175,20 @@ func MemoryDir(t testing.TB) string {
 	return dir
 }
 
+// Close ends the hub: it stops the callouts and the servers, and releases the hub's ports once every
+// server the hub ever started has stopped. A further Close does nothing. No StartServers may run
+// beside it.
 func (h *Hub) Close() {
-	for _, callout := range h.callouts {
-		callout.Close()
-	}
-	h.StopServers(0, 1, 2)
+	h.closing.Do(func() {
+		for _, callout := range h.callouts {
+			callout.Close()
+		}
+		h.StopServers(0, 1, 2)
+		h.launched.Wait()
+		for _, hold := range h.holds {
+			_ = syscall.Close(hold)
+		}
+	})
 }
 
 func Name(i int) string { return "n" + strconv.Itoa(i+1) }
@@ -178,7 +226,8 @@ cluster {
 
 // StartServers starts the servers of the indexes in which, together, and waits for the clients,
 // route pools, reply interests and JetStream leader that the hub's requests need. Being current
-// with Raft does not establish the leader's statistics-backed view of its running peers.
+// with Raft does not establish the leader's statistics-backed view of its running peers. A fatal
+// error that a running server logs ends the wait and is returned, even where the hub looks ready.
 func (h *Hub) StartServers(ctx context.Context, which ...int) error {
 	poolSize := natsserver.DEFAULT_ROUTE_POOL_SIZE
 	for _, i := range which {
@@ -192,71 +241,111 @@ func (h *Hub) StartServers(ctx context.Context, which ...int) error {
 		}
 		options.Host, options.Port, options.NoSigs = h.host, h.clients[i], true
 		options.LameDuckDuration, options.LameDuckGracePeriod = h.settings.LameDuck, h.settings.LameDuckGrace
-		options.NoLog = true
 		h.admitSystem(options)
 		server, err := natsserver.NewServer(options)
 		if err != nil {
 			return fmt.Errorf("make %s: %w", Name(i), err)
 		}
 		poolSize = options.Cluster.PoolSize
+		start := newServerStart(server.Name())
+		server.SetLoggerV2(start, false, false, false)
 		h.mu.Lock()
-		h.servers[i] = server
+		h.servers[i], h.starts[i] = server, start
 		h.mu.Unlock()
-		go server.Start()
+		h.launched.Go(func() {
+			server.Start()
+			close(start.returned)
+			server.WaitForShutdown()
+		})
 	}
-	return h.awaitReady(ctx, poolSize, which)
+	return h.awaitServing(ctx, poolSize, which)
 }
 
-// AwaitReady waits for the running servers' routes, reply interests and current JetStream leader.
+// AwaitReady waits for the running servers' routes, reply interests and current JetStream leader. It
+// returns a running server's fatal error as StartServers does.
 func (h *Hub) AwaitReady(ctx context.Context) error {
-	return h.awaitReady(ctx, natsserver.DEFAULT_ROUTE_POOL_SIZE, nil)
+	return h.awaitServing(ctx, natsserver.DEFAULT_ROUTE_POOL_SIZE, nil)
+}
+
+func (h *Hub) awaitServing(ctx context.Context, poolSize int, which []int) error {
+	waiting, cancel := context.WithCancel(ctx)
+	defer cancel()
+	h.mu.Lock()
+	starts := h.starts
+	h.mu.Unlock()
+	for _, start := range starts {
+		if start != nil {
+			defer context.AfterFunc(start.fatal, cancel)()
+		}
+	}
+	err := h.awaitReady(waiting, poolSize, which)
+	for _, start := range starts {
+		if start != nil {
+			if fatal := context.Cause(start.fatal); fatal != nil {
+				err = errors.Join(err, fatal)
+			}
+		}
+	}
+	return err
 }
 
 func (h *Hub) awaitReady(ctx context.Context, poolSize int, which []int) error {
+	var unready error
 	err := h.until(ctx, "the hub's full route pools and system routes, clients, and one current JetStream leader whose online peer view contains exactly the running servers", func() bool {
-		leaders, running := 0, h.running()
-		for _, server := range running {
-			if !server.ReadyForConnections(poll) || !server.JetStreamIsCurrent() {
-				return false
-			}
-			routes, err := server.Routez(&natsserver.RoutezOptions{})
-			if err != nil {
-				return false
-			}
-			for _, other := range running {
-				if other == server {
-					continue
-				}
-				pooled, system := 0, 0
-				for _, route := range routes.Routes {
-					if route.RemoteName != other.Name() {
-						continue
-					}
-					switch route.Account {
-					case "":
-						pooled++
-					case natsserver.DEFAULT_SYSTEM_ACCOUNT:
-						system++
-					}
-				}
-				if pooled != poolSize || system != 1 {
-					return false
-				}
-			}
-			if server.JetStreamIsLeader() {
-				leaders++
-				online := server.JetStreamClusterPeers()
-				if len(online) != len(running) || slices.ContainsFunc(running, func(peer *natsserver.Server) bool { return !slices.Contains(online, peer.Name()) }) {
-					return false
-				}
-			}
-		}
-		return leaders == 1 && len(running) > Servers/2
+		unready = h.unready(poolSize)
+		return unready == nil
 	})
 	if err != nil {
-		return err
+		return fmt.Errorf("%w; at the last read %w, and no later condition was read", err, unready)
 	}
 	return h.awaitReplyRoutes(ctx, which)
+}
+
+func (h *Hub) unready(poolSize int) error {
+	leaders, running := 0, h.running()
+	for _, server := range running {
+		if !server.ReadyForConnections(poll) {
+			return fmt.Errorf("%s took no connections", server)
+		}
+		if !server.JetStreamIsCurrent() {
+			return fmt.Errorf("%s was not current with a JetStream leader", server)
+		}
+		routes, err := server.Routez(&natsserver.RoutezOptions{})
+		if err != nil {
+			return fmt.Errorf("%s did not list its routes: %w", server, err)
+		}
+		for _, other := range running {
+			if other == server {
+				continue
+			}
+			pooled, system := 0, 0
+			for _, route := range routes.Routes {
+				if route.RemoteName != other.Name() {
+					continue
+				}
+				switch route.Account {
+				case "":
+					pooled++
+				case natsserver.DEFAULT_SYSTEM_ACCOUNT:
+					system++
+				}
+			}
+			if pooled != poolSize || system != 1 {
+				return fmt.Errorf("%s had %d of %d pooled routes and %d of 1 system routes to %s", server, pooled, poolSize, system, other)
+			}
+		}
+		if server.JetStreamIsLeader() {
+			leaders++
+			online := server.JetStreamClusterPeers()
+			if len(online) != len(running) || slices.ContainsFunc(running, func(peer *natsserver.Server) bool { return !slices.Contains(online, peer.Name()) }) {
+				return fmt.Errorf("the JetStream leader %s saw %s online while %s ran", server, online, running)
+			}
+		}
+	}
+	if leaders != 1 || len(running) <= Servers/2 {
+		return fmt.Errorf("%d servers led JetStream (want 1) and %d ran (want more than %d)", leaders, len(running), Servers/2)
+	}
+	return nil
 }
 
 const (
@@ -368,12 +457,9 @@ func (h *Hub) running() []*natsserver.Server {
 func (h *Hub) StopServers(which ...int) {
 	var stopping sync.WaitGroup
 	for _, i := range which {
-		h.mu.Lock()
-		server := h.servers[i]
-		h.servers[i] = nil
-		h.mu.Unlock()
-		if server != nil {
+		if server, start := h.take(i); server != nil {
 			stopping.Go(func() {
+				<-start.returned
 				server.Shutdown()
 				server.WaitForShutdown()
 			})
@@ -382,13 +468,19 @@ func (h *Hub) StopServers(which ...int) {
 	stopping.Wait()
 }
 
+func (h *Hub) take(i int) (*natsserver.Server, *serverStart) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	server, start := h.servers[i], h.starts[i]
+	h.servers[i], h.starts[i] = nil, nil
+	return server, start
+}
+
 // RetireServer stops server i as an update of the hub does: it tells its clients first, and closes
 // them after the grace.
 func (h *Hub) RetireServer(i int) {
-	h.mu.Lock()
-	server := h.servers[i]
-	h.servers[i] = nil
-	h.mu.Unlock()
+	server, start := h.take(i)
+	<-start.returned
 	server.LameDuckShutdown()
 	server.WaitForShutdown()
 }
