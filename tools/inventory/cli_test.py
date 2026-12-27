@@ -131,6 +131,12 @@ class Scene:
 
 
 class PlanTests(unittest.TestCase):
+    def setUp(self):
+        """Bazel runs these tests in a tree git knows nothing of."""
+        listed = mock.patch.object(cli.bun_timeouts, "tracked_files", return_value=set())
+        listed.start()
+        self.addCleanup(listed.stop)
+
     def test_a_tree_whose_files_git_does_not_list_is_named(self):
         """A Bun target's files are picked from the tracked ones, so a listing that failed and a
         tree with no Bun file are otherwise one plan."""

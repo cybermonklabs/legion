@@ -385,6 +385,18 @@ class ReferenceQualityTests(unittest.TestCase):
         document = compare.compare(inventory(), [full()], references=[first, second])
         self.assertEqual(document["verdict"], "pass")
 
+    def test_a_reference_that_did_not_end_an_expected_test_is_incomplete(self):
+        """It is no unchanged run with nothing left out, whatever the run under test did."""
+        for state in ("skip", "unfinished"):
+            with self.subTest(state=state):
+                held = reference()
+                held["targets"][0]["tests"][1]["result"] = state
+                document = compare.compare(inventory(), [full()], references=[held])
+                self.assertEqual(document["verdict"], "incomplete")
+                finding, = [row for row in named(document, "reference-incomplete")
+                            if row["run"] == "reference-run"][:1]
+                self.assertIn("TestC/sub1", finding["detail"])
+
     def test_a_run_that_does_not_name_itself_a_reference_is_incomplete(self):
         document = compare.compare(inventory(), [full()],
                                    references=[reference(role="under-test")])
@@ -1175,6 +1187,46 @@ class ObservationRowTests(unittest.TestCase):
         finding, = [row for row in named(document, "observation-unknown")
                     if "came from a cache" in row["detail"]]
         self.assertEqual(finding["label"], "//p:api_test_shard_7")
+
+
+class NameFilterTests(unittest.TestCase):
+    """A case that a Bun target's own name filter leaves out. Bun reports it as skipped, which the
+    inventory says beforehand; the same case ended says that the pattern is read wrong."""
+
+    LEFT_OUT = '["b/x.test.ts","ends"]'
+
+    def judged(self, result, *, filtered=True, of_reference="skip"):
+        held = inventory()
+        held["targets"][2]["absent"] = [{"name": self.LEFT_OUT, "reason": "-t adds",
+                                         **({"filter": "adds"} if filtered else {})}]
+        documents = [full(), reference()]
+        for document, state in zip(documents, (result, of_reference)):
+            document["targets"][2]["tests"].append(
+                {"name": self.LEFT_OUT, "result": state, "attempt": attempt()})
+        return compare.compare(held, documents[:1], references=documents[1:])
+
+    def test_a_case_the_filter_leaves_out_and_bun_reports_skipped_is_no_finding(self):
+        document = self.judged("skip")
+        self.assertEqual(document["verdict"], "pass", document["findings"])
+        self.assertEqual(document["summary"]["tests"], 4)
+
+    def test_a_case_the_filter_leaves_out_and_the_run_ended_is_a_finding(self):
+        for result in ("pass", "fail", "unfinished"):
+            with self.subTest(result=result):
+                document = self.judged(result)
+                self.assertEqual(document["verdict"], "incomplete")
+                finding, = named(document, "unexpected-test")
+                self.assertIn(self.LEFT_OUT, finding["detail"])
+
+    def test_a_case_the_filter_leaves_out_and_a_reference_ended_is_a_finding(self):
+        document = self.judged("skip", of_reference="pass")
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertIn(self.LEFT_OUT, named(document, "inventory-trimmed")[0]["detail"])
+
+    def test_a_skip_of_a_name_that_is_absent_for_another_reason_is_a_finding(self):
+        document = self.judged("skip", filtered=False)
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertTrue(named(document, "unexpected-test"))
 
 
 class UnexpectedTargetTests(unittest.TestCase):

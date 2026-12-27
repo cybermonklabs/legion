@@ -151,6 +151,40 @@ class BunCommandTests(unittest.TestCase):
         line, = by_label(document)["//c:bun_test"]["unknown"]
         self.assertIn("//c:bun_test: its Bun command runs no tracked file", line)
 
+    def filtered(self, *more, script="bun test"):
+        """The Bun section of a target whose command ends in these words."""
+        graph = RuleGraph([rule(
+            "//c:bun_test", "sh_test", tags=["bun-case-cap", "bun-runner"],
+            args=[self.BUN, "--directory", "packages/contracts", "--junit", "--",
+                  "bun", "run", "test", *more])])
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "packages/contracts").mkdir(parents=True)
+            (root / "packages/contracts/package.json").write_text(
+                json.dumps({"scripts": {"test": script}}))
+            document = plan.plan(graph, ["packages/contracts/package.json",
+                                         "packages/contracts/src/x.test.ts"], root=root)
+        return by_label(document)["//c:bun_test"]
+
+    def test_the_commands_own_name_filter_is_carried(self):
+        """Bazel takes the quotes off an argument, and a script's words have none."""
+        for more, script, pattern in (
+                ((), "bun test", None),
+                (("-t", "'^a (held|silent) Send'"), "bun test", "^a (held|silent) Send"),
+                (("--test-name-pattern", '"a person\'s Send"'), "bun test", "a person's Send"),
+                ((), "bun test -t adds", "adds"),
+                (("--timeout", "50000"), "bun test", None)):
+            with self.subTest(more=more, script=script):
+                target = self.filtered(*more, script=script)
+                self.assertEqual(target["unknown"], [])
+                self.assertEqual(target["bun"]["filter"], pattern)
+
+    def test_a_command_with_two_name_filters_is_unknown(self):
+        target = self.filtered("-t", "'one'", "-t", "'two'")
+        self.assertNotIn("bun", target)
+        line, = target["unknown"]
+        self.assertIn("does not give one name pattern", line)
+
     def test_without_the_manifest_it_says_what_it_could_not_read(self):
         with TemporaryDirectory() as temp:
             document = plan.plan(self.graph(), ["packages/contracts/src/x.test.ts"],

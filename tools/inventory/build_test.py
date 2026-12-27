@@ -3,6 +3,7 @@
 import json
 import subprocess
 import os
+import re
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -1090,6 +1091,87 @@ class BunConditionalTests(unittest.TestCase):
         condition = tests_by_name(target)['["b/x.test.ts","adds"]']["conditional"]
         self.assertEqual(condition["configuration"], ["CONTRACTS_SERVER"])
         self.assertIn("declared:s.sh:7", condition["evidence"])
+
+
+class BunFilterTests(unittest.TestCase):
+    """A Bun target whose own command holds `-t`. Bun reports each case the pattern leaves out as
+    skipped, so such a target expects the others alone, as a Go target with a `-test.run` does.
+    The reading of the pattern is held to the run, and the targets that split a file to each
+    other."""
+
+    FILE = "b/x.test.ts"
+    CASES = {("adds",): "adds", ("a group", "adds"): "a group adds", ("a group", "ends"): "a group ends"}
+
+    def report(self, skipped):
+        def case(parts):
+            inner = "<skipped/>" if parts in skipped else ""
+            return f'<testcase name="{parts[-1]}" file="{self.FILE}" line="4">{inner}</testcase>'
+        return ('<?xml version="1.0"?><testsuites name="bun test"><testsuite name="x">'
+                + case(("adds",)) + '<testsuite name="a group">' + case(("a group", "adds"))
+                + case(("a group", "ends")) + "</testsuite></testsuite></testsuites>")
+
+    def built(self, **patterns):
+        """The targets of a run in which Bun left out what each pattern does not match, except
+        where a target's own `reported` says which it skipped."""
+        entries, targets = [], {}
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            for name, given in patterns.items():
+                pattern, skipped = given if isinstance(given, tuple) else (given, None)
+                if skipped is None:
+                    skipped = {parts for parts, text in self.CASES.items()
+                               if pattern and not re.search(pattern, text)}
+                label = f"//b:{name}"
+                scene.report(label, self.report(skipped))
+                entries.append({"label": label, "runner": "bun", "unknown": [], "bun": {
+                    "directory": "", "files": [self.FILE], "filter": pattern}})
+            document = scene.build({"targets": entries}, census=[], cases=[],
+                                   bun_rows={self.FILE: {"staticRows": []}})
+        for target in document["targets"]:
+            targets[target["label"].removeprefix("//b:")] = target
+        return targets
+
+    def named(self, *parts):
+        return evidence.bun_case_id([self.FILE, *parts])
+
+    def test_two_targets_that_split_a_file_expect_their_own_cases(self):
+        targets = self.built(first="^a group ", second="^(?!a group )")
+        self.assertEqual([target["unknown"] for target in targets.values()], [[], []])
+        self.assertEqual([target["status"] for target in targets.values()], ["complete"] * 2)
+        self.assertEqual(list(tests_by_name(targets["first"])),
+                         [self.named("a group", "adds"), self.named("a group", "ends")])
+        self.assertEqual(list(tests_by_name(targets["second"])), [self.named("adds")])
+        row, = targets["first"]["absent"]
+        self.assertEqual((row["name"], row["filter"]), (self.named("adds"), "^a group "))
+        self.assertIn("-t ^a group  does not match it", row["reason"])
+
+    def test_a_case_that_no_pattern_takes_is_unknown_in_each_target(self):
+        """`a group ends` is in the gap between the two patterns, so no target runs it."""
+        targets = self.built(first="^a group adds", second="^adds")
+        for target in targets.values():
+            line, = target["unknown"]
+            self.assertIn(self.named("a group", "ends"), line)
+            self.assertIn("no target of the inventory expects it", line)
+            self.assertEqual(target["status"], "unknown")
+
+    def test_a_case_the_pattern_leaves_out_and_the_run_ended_is_unknown(self):
+        """The run did not do what the pattern was read to say."""
+        targets = self.built(first=("^a group ", set()), second="^(?!a group )")
+        line, = targets["first"]["unknown"]
+        self.assertIn(f"{self.named('adds')}: the evidence run ended it", line)
+
+    def test_a_case_the_pattern_takes_and_the_run_skipped_is_unknown(self):
+        targets = self.built(first=("^a group ", {("adds",), ("a group", "ends")}),
+                             second="^(?!a group )")
+        line, = targets["first"]["unknown"]
+        self.assertIn(f"{self.named('a group', 'ends')}: run 1 of the evidence reported it "
+                      "skipped", line)
+
+    def test_a_pattern_that_cannot_be_read_is_named_and_leaves_no_case_out(self):
+        targets = self.built(first=("(", set()))
+        line, = targets["first"]["unknown"]
+        self.assertIn("its name filter '(' cannot be read", line)
+        self.assertEqual(len(targets["first"]["tests"]), 3)
 
 
 class BunComputedNameTests(unittest.TestCase):

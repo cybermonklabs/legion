@@ -10,6 +10,9 @@ reader (`inventory.outcomes`): an expected test it did not end leaves its target
 subtests that test would have named are in no list.
 """
 
+import json
+import re
+
 from inventory import evidence, outcomes
 
 SCHEMA = "legion.inventory.v1"
@@ -200,6 +203,15 @@ def _bun_file_prefix(path):
     """The start of every case identity of a Bun file: the compact JSON array of its path, left
     open for the describes and the case name that follow it."""
     return evidence.bun_case_id([path])[:-1] + ","
+
+
+def _left_out(names, pattern):
+    """The cases among these that a Bun name filter leaves out. Bun matches the pattern against the
+    names of the enclosing describes and of the case, a space between them: over the 10,902 cases
+    that 30 filtered targets reported in real runs, that reading is right for all but one name,
+    which skips itself."""
+    taken = re.compile(pattern)
+    return {name for name in names if not taken.search(" ".join(json.loads(name)[1:]))}
 
 
 def _read_optional(directory, name, unknown):
@@ -411,6 +423,7 @@ def _bun_target(target, *, bun_rows, run, skips, skips_path, hand):
         "runner": target["runner"],
         "bun": section,
         "tests": [],
+        "absent": [],
         "computed": [],
         "unknown": unknown,
     }
@@ -445,7 +458,23 @@ def _bun_target(target, *, bun_rows, run, skips, skips_path, hand):
         for parts in row.get("staticRows") or ():
             static.add(evidence.bun_case_id(parts))
 
-    for name in sorted(run_cases | static | hand_cases):
+    # The target's own filter is a part of what it runs. Bun reports each case it leaves out as
+    # skipped, which is no skip of the test: such a case is not expected here, and `compare` holds
+    # each run to it. An end of one says that the pattern is read wrong.
+    pattern, left_out = section.get("filter"), set()
+    if pattern is not None:
+        try:
+            left_out = _left_out(run_cases | static | hand_cases, pattern)
+        except re.error as error:
+            unknown.append(f"{label}: its name filter {pattern!r} cannot be read: {error}")
+    ended = set().union(*outcomes.ended_names(found).values())
+    for name in sorted(left_out):
+        out["absent"].append({"name": name, "filter": pattern,
+                              "reason": f"the target's own -t {pattern} does not match it"})
+        if name in ended:
+            unknown.append(f"{label}: {name}: the evidence run ended it, and the target's own "
+                           f"-t {pattern} is read as leaving it out")
+    for name in sorted((run_cases | static | hand_cases) - left_out):
         kinds = {kind for kind, names in (("run", run_cases), ("source", static),
                                           ("hand", hand_cases)) if name in names}
         out["tests"].append({"name": name, "kind": "case", "evidence": _order(kinds)})
@@ -522,6 +551,19 @@ def _harness_target(target, *, run, skips, skips_path):
         _hold_run(label, out["tests"], found, Skips(label, skips, skips_path), run, unknown)
     out["status"] = target_status(out["tests"], unknown)
     return out
+
+
+def _unexpected_anywhere(targets):
+    """Name each case that a target's own name filter leaves out and no target expects. Targets
+    that split a file by patterns run all of it only where the patterns leave no gap."""
+    expected = {test["name"] for target in targets for test in target["tests"]}
+    for target in targets:
+        for row in target.get("absent", ()):
+            if row.get("filter") is not None and row["name"] not in expected:
+                target["unknown"].append(
+                    f"{target['label']}: {row['name']}: {row['reason']}, and no target of the "
+                    "inventory expects it, so nothing says that it runs at all")
+                target["status"] = target_status(target["tests"], target["unknown"])
 
 
 def read_labels(path):
@@ -633,6 +675,7 @@ def build(plan_doc, *, census, cases, bun_rows, lists_dir, shard_lists_dir, run_
                 bun = _bun_target(target, bun_rows=bun_rows, hand=hand, **declared)
                 built["bun"] = bun["bun"]
                 built["tests"].extend(bun["tests"])
+                built["absent"].extend(bun["absent"])
                 built["computed"].extend(bun["computed"])
                 built["unknown"].extend(line for line in bun["unknown"]
                                         if line not in built["unknown"])
@@ -643,6 +686,7 @@ def build(plan_doc, *, census, cases, bun_rows, lists_dir, shard_lists_dir, run_
             built = _harness_target(target, **declared)
         targets.append(built)
 
+    _unexpected_anywhere(targets)
     if not targets:
         unknown.append("the inventory names no target")
     complete = not unknown and all(target["status"] == "complete" for target in targets)

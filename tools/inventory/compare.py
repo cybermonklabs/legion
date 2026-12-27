@@ -392,6 +392,11 @@ def compare(inventory, observations, *, require_uncached=False, references=(), s
     expected = {target["label"]: {test["name"] for test in target["tests"]}
                 for target, whole in compared if whole}
 
+    # The cases a Bun target's own name filter leaves out, which Bun reports as skipped.
+    left_out_by_filter = {target["label"]: {row["name"] for row in target.get("absent") or ()
+                                            if row.get("filter") is not None}
+                          for target, _ in compared}
+
     if not references:
         _finding(findings, "reference-missing",
                  "no reference run was given, so a name taken out of the inventory by hand "
@@ -473,6 +478,10 @@ def compare(inventory, observations, *, require_uncached=False, references=(), s
             if not whole:
                 continue
             for name in sorted(set().union(*view[label].values()) - expected[label]):
+                if name in left_out_by_filter[label] and all(
+                        names[name].state == outcomes.SKIPPED
+                        for names in view[label].values() if name in names):
+                    continue
                 _finding(findings, "unexpected-test",
                          f"{name}: reported but the inventory does not expect it",
                          run=run, label=label)

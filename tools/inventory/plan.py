@@ -9,6 +9,7 @@ executable in its implementation, so `bazel query` does not hold it, and the ent
 the configured graph, which `collect.sh` asks with the flags of the run it serves.
 """
 
+import shlex
 from pathlib import Path
 
 from bazel_patterns import path_of
@@ -54,10 +55,30 @@ def go_binary(graph, label, chain, request):
     return found[0]
 
 
+def name_filter(words, arguments):
+    """The pattern of the Bun command's own `-t`, which chooses the cases the target runs as
+    `-test.run` chooses a Go target's tests, or None where the command has none. A word of the
+    rule's arguments still holds the quotes that Bazel takes off; a word of a script does not."""
+    found = []
+    rest = iter(words)
+    for word in rest:
+        flag, equals, value = word.partition("=")
+        given = word
+        if flag in bun_timeouts.VALUE_FLAGS and not equals:
+            given = value = next(rest, "")
+        if flag in ("-t", "--test-name-pattern"):
+            found.append(shlex.split(value) if given in arguments else [value])
+    if not found:
+        return None
+    if len(found) > 1 or len(found[0]) != 1:
+        raise ValueError(f"its command does not give one name pattern: {found}")
+    return found[0][0]
+
+
 def bun_section(graph, label, files, root):
-    """The Bun command's directory and the tracked repository files it runs. A runner that runs
-    `bun run <script>` names its command only in the package.json of its directory, so the
-    manifests are read from the tree rather than left empty."""
+    """The Bun command's directory, its name filter and the tracked repository files it runs. A
+    runner that runs `bun run <script>` names its command only in the package.json of its
+    directory, so the manifests are read from the tree rather than left empty."""
     runner = bun_timeouts.expanded_bun_runner(graph, label)
     manifests = {}
     for path in files:
@@ -69,6 +90,7 @@ def bun_section(graph, label, files, root):
     directory, words = bun_timeouts.runner_command(graph, runner, manifests)
     return {
         "directory": directory,
+        "filter": name_filter(words, set(graph.values(runner, "args"))),
         "files": sorted(path for path in files if bun_timeouts.applies(path, directory, words)),
     }
 

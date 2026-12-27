@@ -25,21 +25,25 @@ from inventory import build, compare, evidence, outcomes
 from inventory.testrun import Run, bazel_report, case_xml, go_report, write_run
 
 COMMIT = "c0ffee"
-GO, SPLIT, BUN = "//p:api_test", "//p:split_test", "//b:bun_test"
+GO, SPLIT = "//p:api_test", "//p:split_test"
+# The two Bun targets run one file, each with a name filter of its own.
+BUN, REST = "//b:bun_test", "//b:bun_rest_test"
+FILTERS = {BUN: "^a", REST: "^(?!a)"}
 SHELL, SHARDED, LIVE = "//p:shell_test", "//p:sharded_test", "//p:live_test"
 HERE, THERE = "//p:here_test", "//p:there_test"
 RUNS = ("under", "reference", "evidence")
 
-BUN_REPORT = """<?xml version="1.0"?>
-<testsuites name="bun test" tests="2">
-  <testsuite name="b/x.test.ts">
-    <testcase name="adds" file="b/x.test.ts" line="4" time="0.1"></testcase>
-    <testsuite name="a group">
-      <testcase name="nested" file="b/x.test.ts" line="7" time="0.2"></testcase>
-    </testsuite>
-  </testsuite>
-</testsuites>
-"""
+
+def bun_report(label):
+    """The report of a file of three cases, in which Bun skips those the target's filter leaves."""
+    def case(line, name):
+        inner = "" if (name == "drops") == (label == REST) else "<skipped/>"
+        return f'<testcase name="{name}" file="b/x.test.ts" line="{line}">{inner}</testcase>'
+    return ('<?xml version="1.0"?><testsuites name="bun test"><testsuite name="b/x.test.ts">'
+            + case(4, "adds") + case(5, "drops") + '<testsuite name="a group">' + case(7, "nested")
+            + "</testsuite></testsuite></testsuites>")
+
+
 # The names of each Go target's tests, by the binary's own listing and the census of its sources.
 DECLARED = {GO: ["TestA", "TestB", "TestFails"], SPLIT: ["TestMatrix", "TestOne", "TestTwo"],
             HERE: ["TestAlways", "TestNeeds"], THERE: ["TestNeeds"]}
@@ -61,7 +65,8 @@ def whole_run(invocation):
             run.add(SPLIT, go_report([(own, result), ("TestMatrix", "pass"),
                                       (f"TestMatrix/cell{shard}", "pass")]),
                     shard=shard, shards=2, attempt=attempt, attempts=2)
-    run.add(BUN, BUN_REPORT)
+    for label in FILTERS:
+        run.add(label, bun_report(label))
     run.add(SHELL, bazel_report("p/shell_test"))
     for shard in (1, 2):
         run.add(SHARDED, bazel_report(f"p/sharded_test_shard_{shard}/2"), shard=shard, shards=2)
@@ -74,8 +79,9 @@ def whole_run(invocation):
 def plan():
     entries = [{"label": label, "runner": "go", "binary": "//p:inner", "unknown": [],
                 "variant": {"Label": label, "Shard": 0, "Shards": 1}} for label in DECLARED]
-    entries.append({"label": BUN, "runner": "bun", "unknown": [],
-                    "bun": {"directory": "", "files": ["b/x.test.ts"]}})
+    entries += [{"label": label, "runner": "bun", "unknown": [],
+                 "bun": {"directory": "", "files": ["b/x.test.ts"], "filter": pattern}}
+                for label, pattern in FILTERS.items()]
     entries += [{"label": label, "runner": "target", "unknown": [], "shards": shards,
                  "executable": label[2:].replace(":", "/")}
                 for label, shards in ((SHELL, 0), (SHARDED, 2), (LIVE, 0))]
@@ -127,10 +133,22 @@ def report_change(path, text):
     return lambda files: files.reports.update({path: text})
 
 
+def left_out(label, case):
+    """Whether this is a case that the target's own name filter leaves out."""
+    return label in FILTERS and "<skipped" in case.group(0)
+
+
 def case_losses(label, path, text):
-    """Each case of a report left out, ended in nothing, or cut off with all that follow it."""
-    cases = list(CASE.finditer(text))
+    """Each case of a report left out, ended in nothing, or cut off with all that follow it. A
+    case that the target's own filter leaves out has no end to lose, and an end of it says that
+    the run did not do what the filter says."""
+    cases = [case for case in CASE.finditer(text) if not left_out(label, case)]
     bazels = 'status="run"' in text
+    for case in CASE.finditer(text):
+        if left_out(label, case):
+            yield Loss("filtered case ended", (label, case.group(1)), report_change(
+                path, text[:case.start()] + case.group(0).replace("<skipped/>", "")
+                + text[case.end():]))
     for place, case in enumerate(cases):
         name = case.group(1)
         head, tail = text[:case.start()], text[case.end():]
@@ -164,7 +182,7 @@ def report_losses(label, path, text):
 
 def replaced_reports(label, path, text):
     """The report Bazel writes where the test wrote none, in place of the report of a run."""
-    names = [case.group(1) for case in CASE.finditer(text)]
+    names = [case.group(1) for case in CASE.finditer(text) if not left_out(label, case)]
     bazels = 'status="run"' in text
     name = names[0] if bazels else label[2:].replace(":", "/")
     yield Loss("report Bazel wrote for a failure", (label, *names),
@@ -256,8 +274,14 @@ def losses(files):
 
 def superseded(files):
     """The same damages to an attempt that a later attempt of its shard replaced. The later one
-    ended each test, so nothing is lost: this is why a flaky target is run again."""
+    ended each test, so nothing is lost: this is why a flaky target is run again. Nor is anything
+    lost with a case that the target's own name filter leaves out."""
     for number, ids, path, stands in standing(files):
+        for case in CASE.finditer(files.reports[path]):
+            if left_out(ids["label"], case):
+                text = files.reports[path]
+                yield Loss("filtered case left out", (ids["label"], case.group(1)),
+                           report_change(path, text[:case.start()] + text[case.end():]))
         if not stands:
             yield from stopped(number, ids)
             yield from (loss for loss in replaced_reports(ids["label"], path, files.reports[path])
@@ -298,7 +322,7 @@ class Scene:
         return evidence.observe(
             root / "bep.json", root / "testlogs", commit=COMMIT, unreadable=[],
             configuration="bazel test --config=ci --nocache_test_results", run_id=name,
-            bun_directories={BUN: ""}, role="reference" if name == "reference" else "under-test")
+            bun_directories=dict.fromkeys(FILTERS, ""), role="reference" if name == "reference" else "under-test")
 
     def verdict(self, damaged=None, loss=None):
         documents = dict(self.documents)
@@ -362,19 +386,24 @@ class LossesTests(unittest.TestCase):
         made = 0
         for name in RUNS:
             for loss in superseded(self.scene.files[name]):
+                if name == "evidence" and loss.kind == "filtered case left out":
+                    continue  # The list then does not hold the case, which the other run reports.
                 made += 1
                 with self.subTest(run=name, named=loss.named):
                     self.assertEqual(self.scene.verdict(name, loss)["findings"], [])
         self.assertGreater(made, 0)
 
     def test_the_cases_catch_a_comparison_that_takes_a_lost_end_for_an_end(self):
-        """The control of the generator: it finds what it is there to find."""
-        for ended in (("pass", "fail", outcomes.SKIPPED), ("pass", "fail", outcomes.UNFINISHED)):
-            with self.subTest(ended=ended), mock.patch.object(outcomes, "ENDED", ended):
-                missed = list(self.scene.missed(collections.Counter(), damaged=("under",)))
-                self.assertTrue([wrong for _, kind, wrong in missed
-                                 if kind == f"case ended as {ended[-1]}"
-                                 and wrong.endswith("passes")])
+        """The control of the generator: it finds what it is there to find. Where a skip is an
+        end, the whole run is refused as well, for the cases its Bun filters leave out."""
+        with mock.patch.object(outcomes, "ENDED", ("pass", "fail", outcomes.UNFINISHED)):
+            self.assertEqual(self.scene.verdict()["verdict"], "pass")
+            missed = list(self.scene.missed(collections.Counter(), damaged=("under",)))
+        self.assertTrue([wrong for _, kind, wrong in missed
+                         if kind == "case ended as unfinished" and wrong.endswith("passes")])
+        with mock.patch.object(outcomes, "ENDED", ("pass", "fail", outcomes.SKIPPED)):
+            self.assertEqual({row["kind"] for row in self.scene.verdict()["findings"]},
+                             {"inventory-trimmed"})
 
 
 if __name__ == "__main__":
