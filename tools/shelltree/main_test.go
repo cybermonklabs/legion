@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -67,8 +68,8 @@ func TestTheTreeIsTypedjsonsWithOnlyThePositionsTheScanReads(t *testing.T) {
 
 func TestEachScriptHasItsAnswerInItsPlace(t *testing.T) {
 	scripts := []string{"echo first", "if", ""}
-	for range 200 {
-		scripts = append(scripts, "echo later")
+	for at := range 200 {
+		scripts = append(scripts, fmt.Sprintf("echo later%d", at))
 	}
 	got := answers(t, scripts...)
 	if len(got) != len(scripts) {
@@ -79,9 +80,10 @@ func TestEachScriptHasItsAnswerInItsPlace(t *testing.T) {
 		if want := at == 1; failed != want {
 			t.Errorf("script %d, %q: failed %v, want %v: %v", at, script, failed, want, got[at])
 		}
-	}
-	if text, _ := json.Marshal(got[0]); !bytes.Contains(text, []byte(`"first"`)) {
-		t.Errorf("the first answer is %s, want the tree of the first script", text)
+		word := strings.TrimPrefix(script, "echo ")
+		if text, _ := json.Marshal(got[at]); word != script && !bytes.Contains(text, []byte(`"`+word+`"`)) {
+			t.Errorf("answer %d is %s, want the tree of %q", at, text, script)
+		}
 	}
 }
 
