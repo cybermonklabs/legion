@@ -97,6 +97,7 @@ import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { decisionReadinessQuery } from "./decision-readiness";
 import {
   installInboxApiMocks,
+  installInboxIssueAskReads,
   issueAsk,
   mockAskReads,
   mockCommentThreadReads,
@@ -116,6 +117,7 @@ beforeAll(async () => {
 });
 
 installInboxApiMocks();
+installInboxIssueAskReads("CORE-1");
 
 let getArtifact: Mock<typeof api.getArtifact>;
 let defaultGetArtifactVersion: Mock<typeof api.getArtifactVersion>;
@@ -444,7 +446,6 @@ function renderPane({
               <AnswerWrites>
                 <HandOnWrites onOut={recordHandOnsOut}>
                   <SnoozeWrites onOut={recordOut}>
-                    {}
                     <AskAssignWritesProvider>
                       {targets === undefined ? (
                         pane
@@ -525,7 +526,6 @@ test("Approve hands the focus on once its write lands", async () => {
   const tree = (selected: boolean) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        {}
         <SnoozeWrites>
           <AskAssignWritesProvider>
             <main>

@@ -2,7 +2,6 @@ import "./module-timing";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, devices, type Project, type ReporterDescription } from "@playwright/test";
-import { baseUrl } from "./api";
 import { heldFromHostNetwork } from "./chromium-network";
 import {
   busSpecPattern,
@@ -18,7 +17,9 @@ import {
   timingFileWithoutProject,
   verifiedGithubSpecs,
 } from "./configurations";
+import { previousPgTemplateVariable } from "./cross-build-channel";
 import { expectTimeout } from "./expect-timeout";
+import { baseUrlOf } from "./harness-ports";
 import { binaryB, harnessProcessCount } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
 import { measuring } from "./measure";
@@ -35,7 +36,6 @@ const phoneRowTagged = [phoneTagged, phoneOnlyTagged];
 // and the twin that greps the row records and replays it (e2e/README.md, "The Playwright
 // configuration").
 const engineOnlyTagged = tagged("engine-only");
-const webkitPhoneDeliveryRow = /on a phone the delivery page/;
 const webkitTagged = tagged("webkit");
 const firefoxTagged = tagged("firefox");
 // The rows WebKit on an iPhone 13 runs, each by its title, because an extra tag in an OR array
@@ -44,7 +44,6 @@ const firefoxTagged = tagged("firefox");
 // Playwright configuration").
 const webkitPhoneRows = [
   /on a phone the live view|a document-scrolling route|covers none of|a capped model name|the header shows the session's reported model|a tab holds one live socket for every live view/,
-  webkitPhoneDeliveryRow,
   /on a phone the Inbox lists its first row/,
   /on a phone an opened item's strip hides on scroll/,
   /on a phone with the keyboard up an opened item/,
@@ -178,11 +177,7 @@ const parallelProjects = [
       stubSpecs,
       nestingLayoutSpecs,
     ],
-    grepInvert: [
-      phoneOnlyTagged,
-      webkitPhoneDeliveryRow,
-      ...(namesParityRun ? [] : [parityReopenRow]),
-    ],
+    grepInvert: namesParityRun ? phoneOnlyTagged : [phoneOnlyTagged, parityReopenRow],
     use: { ...devices["Desktop Chrome"] },
   },
   {
@@ -218,7 +213,7 @@ const parallelProjects = [
   {
     name: "webkit-iphone",
     testMatch: [
-      /\/(?:agent-view|agent-view-settings|phone-conversation|delivery-live|live-socket|inbox-phone|inbox|inbox-reading-pane|ask-card-rewrite-instructions)\.e2e\.ts$/,
+      /\/(?:agent-view|agent-view-settings|phone-conversation|live-socket|inbox-phone|inbox|inbox-reading-pane|ask-card-rewrite-instructions)\.e2e\.ts$/,
       /\/agent-attach-file\.e2e\.ts$/,
     ],
     grep: webkitPhoneRows,
@@ -368,7 +363,7 @@ function stubUse(name: string) {
   return {
     ...devices[project.device],
     browserName: project.engine,
-    baseURL: stub.recording ? baseUrl : stubOrigin(),
+    baseURL: stub.recording ? baseUrlOf() : stubOrigin(),
   };
 }
 
@@ -427,6 +422,9 @@ function shardWeightsFile(): string | undefined {
 }
 
 export default defineConfig({
+  build: process.env[previousPgTemplateVariable]
+    ? { external: ["**/packages/contracts/dist/**"] }
+    : undefined,
   captureGitInfo: { commit: false, diff: false },
   metadata: process.env.DISPATCH_E2E_LEG_ROWS_DIR ? { ci: {} } : undefined,
   testDir: ".",
@@ -473,7 +471,7 @@ export default defineConfig({
   use: {
     ...devices["Desktop Chrome"],
     actionTimeout,
-    baseURL: baseUrl,
+    baseURL: baseUrlOf(),
     headless: true,
     trace: {
       mode: "retain-on-first-failure",

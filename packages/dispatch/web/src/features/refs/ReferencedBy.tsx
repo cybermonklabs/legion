@@ -6,6 +6,7 @@ import { Link } from "react-router-dom";
 import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { InboxOpenTextBox } from "../../components/InboxOpenTextBox";
+import { Timestamp } from "../../components/list/age";
 import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { pageRowAct } from "../../theme/classes";
 import {
@@ -29,9 +30,8 @@ import { referencesQuery, standsFailed, useNewIssuePageFreshness } from "./refer
 import { referenceTriggerProps } from "./reference-trigger";
 import type { DispatchReferenceRoute } from "./routes";
 import { parseNodeReference, referenceHref } from "./routes";
-import { Timestamp } from "./Timestamp";
 import { EMPTY_CUT } from "./task-comments";
-import { type TextSource, textSourceKind, textSourceOf } from "./text-references";
+import { excerptSource, type TextSource } from "./text-references";
 
 const NODE_LABELS: Record<GraphEdge["node"]["kind"], string> = {
   artifact: "Artifact",
@@ -236,13 +236,6 @@ function excerptIsWholeText(edge: GraphEdge): boolean {
   return parent?.kind !== "artifact" && parent?.kind !== "comment" && parent?.kind !== "message";
 }
 
-function excerptSource(node: GraphEdge["node"]): TextSource | undefined {
-  const holder = node.kind === "block" ? node.parent : node;
-  return holder === null
-    ? undefined
-    : textSourceOf(textSourceKind(holder.kind), holder.id, node.issue_key);
-}
-
 function ExcerptTitle({
   children,
   className,
@@ -297,7 +290,6 @@ function Excerpt({
         className={`mt-1 whitespace-pre-wrap text-sm [overflow-wrap:anywhere] ${tokens.excerpt}`}
         shows={text}
       >
-        {}
         {text}
       </ExcerptTitle>
     );
@@ -337,12 +329,11 @@ function Excerpt({
           className={`mt-1 whitespace-pre-wrap text-sm ${clamped ? "line-clamp-3" : ""} ${tokens.excerpt}`}
           shows={text}
         >
-          {}
           {text}
         </ExcerptTitle>
       )}
       {clampable ? (
-        // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
+        // biome-ignore lint/plugin/native-control: The design Button has no className prop for the excerpt control's layout.
         <button
           aria-expanded={expanded}
           className={`min-h-11 text-xs font-medium ${tokens.link}`}
@@ -389,7 +380,7 @@ export function ReferencedByToggle({
   }
 
   return (
-    // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
+    // biome-ignore lint/plugin/native-control: The design Button has no className prop for the references toggle's layout.
     <button
       aria-controls={controls}
       aria-expanded={expanded}
@@ -415,7 +406,7 @@ export function ReferencedBy({
   page?: boolean;
   pages?: {
     readonly drawn: number;
-    // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+    // biome-ignore lint/plugin/free-element-prop: The caller renders its own pager and measures the visible rows.
     readonly more: (
       count: number,
       entry: (index: number) => Element | null | undefined
@@ -471,8 +462,7 @@ export function ReferencedBy({
       {failed ? (
         <p className={`flex flex-wrap items-center gap-2 text-sm ${tokens.line}`}>
           <span>Referenced by unavailable.</span>
-          {}
-          {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+          {/* biome-ignore lint/plugin/native-control: The retry control uses heldPress to keep focus while the read is pending. */}
           <button
             className={`font-medium underline ${tokens.link}`}
             {...heldPress(query.isFetching, retry)}
@@ -552,7 +542,6 @@ export function ReferencedBy({
                           </>
                         )}
                       </div>
-                      {}
                       {deleted !== null ? (
                         <DeletedCitation deleted={deleted} />
                       ) : edge.excerpt === undefined || edge.excerpt.text === "" ? null : (

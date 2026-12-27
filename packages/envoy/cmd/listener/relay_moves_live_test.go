@@ -13,6 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const (
+	pacedHealthInterval = time.Second
+	pacedSessionAckWait = 12 * time.Second
+	pacedPullExpires    = 6 * time.Second
+)
+
 func moveListenerBinary(t *testing.T) string {
 	t.Helper()
 	return listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}, X: []string{"main.storeRequestWaitBuild=150s"}})
@@ -21,6 +27,25 @@ func moveListenerBinary(t *testing.T) string {
 func fastHealthMoveListenerBinary(t *testing.T) string {
 	t.Helper()
 	return listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}, X: []string{"main.storeRequestWaitBuild=150s", "main.selfHealthIntervalBuild=250ms"}})
+}
+
+func pacedMoveListenerBinary(t *testing.T) string {
+	t.Helper()
+	return listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}, X: []string{
+		"main.storeRequestWaitBuild=150s",
+		"main.selfHealthIntervalBuild=" + pacedHealthInterval.String(),
+		"main.sessionAckWaitBuild=" + pacedSessionAckWait.String(),
+		"main.sessionPullExpiresBuild=" + pacedPullExpires.String(),
+	}})
+}
+
+func pacedPullListenerBinary(t *testing.T) string {
+	t.Helper()
+	return listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}, X: []string{
+		"main.storeRequestWaitBuild=150s",
+		"main.sessionAckWaitBuild=1h",
+		"main.sessionPullExpiresBuild=" + pacedPullExpires.String(),
+	}})
 }
 
 func startMoveListener(t *testing.T, uri, machine string, held bool, env ...string) *listenertest.Listener {

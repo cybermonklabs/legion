@@ -14,8 +14,9 @@ import {
 } from "../__tests__/laid-out-rows";
 import { tableFilterActive } from "../theme/classes";
 import type { BarLook } from "./bar-look";
-import { ControlRow } from "./ControlRow";
+
 import { holdHandOff } from "./focus-place";
+import { ControlRow } from "./list/ControlRow";
 import { MultiSelect } from "./MultiSelect";
 import { PanelTrigger } from "./PanelTrigger";
 

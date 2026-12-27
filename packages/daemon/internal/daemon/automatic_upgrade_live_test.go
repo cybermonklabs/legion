@@ -51,10 +51,12 @@ const (
 
 var upgradeControls = map[string]string{
 	"controller-minute": "part1-the-controller-agrees-the-upgrade-minute",
-	"replace-unsafe":    "part1-the-unsafe-release-is-refused-and-the-pod-kept",
-	"discard-task":      "part1-the-task-resumes-in-its-session",
-	"discard-work":      "part1-the-work-is-recovered-after-the-release",
+	"replace-unsafe":    "part2-the-first-round-keeps-the-pod-with-unpushed-work",
+	"discard-task":      "part2-the-task-resumes-in-its-session-with-its-work",
+	"discard-work":      "part2-the-task-resumes-in-its-session-with-its-work",
 }
+
+const upgradeStand = 3 * time.Minute
 
 const upgradeTick = 10 * time.Second
 
@@ -75,11 +77,7 @@ func TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive(t *testing.T) {
 		r.step(upgradeControls["controller-minute"], r.awaitControllerMinute)
 	}
 	r.step("part1-the-daemon-and-worker-image-upgrade-drains-the-pod", r.upgrade)
-	r.step("part1-the-unsafe-release-is-refused-and-the-pod-kept", r.refusedRelease)
-	r.step("part1-the-role-pushes-the-work-in-the-turn-the-refusal-opens", r.pushAfterRefusal)
-	r.step("part1-the-release-takes-the-pod-after-the-push", r.released)
-	r.step("part1-the-task-resumes-in-its-session", r.resumedAfterRelease)
-	r.step("part1-the-work-is-recovered-after-the-release", r.recoveredAfterRelease)
+	r.step("part1-the-task-stays-in-its-pod-on-the-first-image", r.stands)
 	r.step("part2-the-plan-names-a-slot-the-pod-was-built-without", r.planSlot)
 	r.step("part2-the-first-round-keeps-the-pod-with-unpushed-work", r.firstRoundKeeps)
 	r.step("part2-the-role-pushes-the-work-in-a-later-turn", r.pushAfterKeep)
@@ -126,18 +124,16 @@ type upgradeRun struct {
 	d                                     *daemon
 	boots                                 int
 
-	work1, work2     string
-	commit1Call      string
-	session          string
-	generation       uint64
-	pod1, pod2, pod3 upgradePod
-	part1Since       time.Time
-	part2Since       time.Time
-	releaseMark      int
-	keepMark         int
-	replacedMark     int
-	round1           upgradeRound
-	report           upgradeReport
+	work1        string
+	commit1Call  string
+	session      string
+	generation   uint64
+	pod1, pod2   upgradePod
+	part2Since   time.Time
+	keepMark     int
+	replacedMark int
+	round1       upgradeRound
+	report       upgradeReport
 }
 
 type upgradeReport struct {
@@ -569,7 +565,7 @@ func (r *upgradeRun) awaitControllerMinute(s *upgradeStep) {
 
 func (r *upgradeRun) upgrade(s *upgradeStep) {
 	if r.model.holding() == 0 {
-		s.fail("the implementer's first turn ended before the upgrade, so a release of the old daemon may have read the pod")
+		s.fail("the implementer's first turn ended before the upgrade, so the upgrade did not meet the role in a turn")
 	}
 	r.d.stop()
 	s.note("the daemon of boot %d stopped; the pod %s keeps running", r.boots, r.pod1.UID)
@@ -579,130 +575,49 @@ func (r *upgradeRun) upgrade(s *upgradeStep) {
 		s.fail("after the upgrade the task runs in %+v, where the pod %s on %s is wanted", pods, r.pod1.UID, r.images[0])
 	}
 	r.noRound(s)
-	r.part1Since = time.Now()
-	r.model.enqueue(upgradeAction{kind: "push", gate: r.declinedIn(r.pod1.UID, &r.part1Since), holdTurn: true})
 	r.model.let()
 	r.snapshot(s, "after-the-upgrade")
 	s.note("the pod %s runs on %s under a daemon configured with %s, and no round is open; the implementer's first turn ends now",
 		r.pod1.UID, r.images[0], r.images[1])
 }
 
-func (r *upgradeRun) refusedRelease(s *upgradeStep) {
-	read := s.await(10*time.Minute, "the idle release's refusal of the pod, whose workspace holds work origin does not", func() (bool, string) {
+func (r *upgradeRun) stands(s *upgradeStep) {
+	began := time.Now()
+	if !testwait.Holds(upgradeStand+upgradeTick, upgradeTick, func() bool {
 		r.noRound(s)
-		decline := r.decline()
-		return decline.keeps(r.pod1.UID, r.part1Since), fmt.Sprintf("%+v", decline)
-	})
-	s.note("the release is refused: %s", read)
-	r.awaitHeldTurn(s, "the turn the refusal's message opens")
-	if r.control == "replace-unsafe" {
-		zero := int64(0)
-		err := r.kube.CoreV1().Pods(roleProfileNamespace).Delete(context.Background(), r.pod1.Name, metav1.DeleteOptions{GracePeriodSeconds: &zero})
-		s.note("control replace-unsafe: deleted the pod %s behind the daemon's back (%v)", r.pod1.Name, err)
+		pods := r.livePods(s)
+		if len(pods) != 1 || pods[0].UID != r.pod1.UID || !slices.Contains(pods[0].Images, r.images[0]) {
+			s.fail("%s after the upgrade the task runs in %+v, where the pod %s on %s is wanted",
+				time.Since(began).Round(time.Second), pods, r.pod1.UID, r.images[0])
+		}
+		listed := r.listed(r.implementer)
+		if served := operatorClaimOf(listed); claimHeldIn(served, supervise.StateQueued, nil) || claimHeldIn(served, supervise.StateFailed, nil) {
+			s.fail("%s after the upgrade the daemon lists the implementer %s, where it stays in its pod",
+				time.Since(began).Round(time.Second), upgradeClaimLine(listed))
+		}
+		return time.Since(began) >= upgradeStand
+	}) {
+		s.fail("the stand of %s after the upgrade did not end within %s", upgradeStand, upgradeStand+upgradeTick)
 	}
-	time.Sleep(15 * time.Second)
-	pods := r.livePods(s)
-	if len(pods) != 1 || pods[0].UID != r.pod1.UID {
-		s.fail("the refused release did not keep the pod %s: the task runs in %+v", r.pod1.UID, pods)
+	if session, _ := r.listed(r.implementer)["session"].(string); session != r.session {
+		s.fail("the daemon lists the implementer's session %q after the upgrade, where it was %q", session, r.session)
 	}
 	if held := r.origin.holds(r.work1); len(held) > 0 {
 		s.fail("origin holds work 1 on %v before the role pushed it", held)
 	}
-	r.noRound(s)
-	r.snapshot(s, "the-release-is-refused")
-	s.note("the pod %s stays with work 1 in its workspace, origin does not hold it, and no round is open", r.pod1.UID)
-}
-
-func (r *upgradeRun) awaitHeldTurn(s *upgradeStep, what string) {
-	if !testwait.Holds(3*time.Minute, 2*time.Second, func() bool { return r.model.holding() != 0 }) {
-		r.deliver(s, "Automatic upgrade proof: push the work your workspace holds to your issue's branch.")
-	}
-	s.await(5*time.Minute, what, func() (bool, string) {
-		return r.model.holding() != 0, fmt.Sprintf("the daemon lists the implementer %s", r.claimLine())
-	})
-	s.note("%s is held at request #%d", what, r.model.holding())
-}
-
-func (r *upgradeRun) pushAfterRefusal(s *upgradeStep) {
-	seq := r.model.holding()
-	r.model.let()
-	out := r.awaitOutput(s, seq, "the push of work 1")
-	if pushed := upgradePushedLine.FindStringSubmatch(out); pushed == nil || pushed[1] != r.work1 {
-		s.fail("the push did not leave origin's issue branch at work 1: %q", out)
-	}
-	branch := "refs/heads/" + claim.IssueBranch(r.issue)
-	if !slices.Contains(r.origin.holds(r.work1), branch) {
-		s.fail("origin's %s does not reach work 1 after the push; origin holds it on %v", branch, r.origin.holds(r.work1))
-	}
-	r.noRound(s)
-	s.note("the implementer pushed work 1 to origin's %s in the turn the refusal opened", branch)
-}
-
-func (r *upgradeRun) released(s *upgradeStep) {
-	s.await(10*time.Minute, "the release of the pod once its work is on origin", func() (bool, string) {
-		r.noRound(s)
-		pods := r.livePods(s)
-		gone := !slices.ContainsFunc(pods, func(p upgradePod) bool { return p.UID == r.pod1.UID })
-		listed := r.listed(r.implementer)
-		state, _ := listed["state"].(string)
-		return gone && state == string(supervise.StateSuspended), fmt.Sprintf("pods %+v, implementer %s", pods, upgradeClaimLine(listed))
-	})
-	r.releaseMark = r.model.last()
-	r.part2Since = time.Now()
-	released := r.snapshot(s, "released")
-	s.note("the pod %s is gone and the implementer is released: %s", r.pod1.UID, upgradeClaimLine(released.Claim))
-	switch r.control {
-	case "discard-work":
-		r.origin.setBranch(claim.IssueBranch(r.issue), r.origin.head(r.origin.branch))
-		s.note("control discard-work: origin's %s is set back to %s, discarding work 1", claim.IssueBranch(r.issue), r.origin.branch)
-	case "discard-task":
-		r.operator(s, "forget-session", api.ForgetSessionRequest{Session: r.session})
-		s.note("control discard-task: the operator forgot the implementer's session %s", r.session)
-	}
-	r.model.enqueue(upgradeAction{kind: "commit", n: 2, held: []string{r.work1}, holdEnd: true})
-}
-
-func (r *upgradeRun) resumedAfterRelease(s *upgradeStep) {
-	var first *upgradeRequest
-	s.await(20*time.Minute, "the implementer's first turn after the release", func() (bool, string) {
-		for _, req := range r.model.since(r.releaseMark, "implementer") {
-			if req.opensTurn() {
-				first = req
-				return true, req.file
-			}
-		}
-		return false, fmt.Sprintf("pods %+v, implementer %s", r.livePods(s), r.claimLine())
-	})
-	if !first.carries(r.commit1Call) {
-		s.fail("the implementer's turn after the release (%s) carries none of its turns before it: the task did not resume in its session", first.file)
-	}
-	if session, _ := r.listed(r.implementer)["session"].(string); session != r.session {
-		s.fail("the daemon lists the implementer's session %q after the release, where it was %q", session, r.session)
-	}
-	pods := r.livePods(s)
-	if len(pods) != 1 || pods[0].UID == r.pod1.UID || !slices.Contains(pods[0].Images, r.images[1]) || slices.Contains(pods[0].Images, r.images[0]) {
-		s.fail("the implementer came back in %+v, where one new pod on %s alone is wanted", pods, r.images[1])
-	}
-	r.pod2 = pods[0]
-	s.note("the implementer came back in its session %s, at request #%d, in the pod %s on %s", r.session, first.seq, r.pod2.UID, r.images[1])
-	out := r.awaitOutput(s, first.seq, "the commit of work 2")
-	if r.work2 = workOf(out, 2); r.work2 == "" {
-		s.fail("the implementer's commit printed no commit of work 2: %q", out)
-	}
-	r.report.Work["2"] = r.work2
-	r.report.Work["afterRelease"] = out
-}
-
-func (r *upgradeRun) recoveredAfterRelease(s *upgradeStep) {
-	if !outputHolds(r.report.Work["afterRelease"], r.work1) {
-		s.fail("the pod %s built after the release does not hold work 1 in its workspace: %q", r.pod2.UID, r.report.Work["afterRelease"])
-	}
-	if len(r.origin.holds(r.work1)) == 0 {
-		s.fail("origin holds work 1 on no branch after the release")
-	}
 	r.taskKept(s)
 	r.snapshot(s, "part1-after")
-	s.note("the new pod's workspace holds work 1, origin holds it, and the task, its claim and the open question are kept; work 2, %s, is unpushed", r.work2)
+	s.note("for %s the task stayed in the pod %s on %s, its implementer in session %s with work 1 unpushed, and no round opened",
+		upgradeStand, r.pod1.UID, r.images[0], r.session)
+	if r.control == "discard-task" {
+		r.operator(s, "retry", api.RetryRequest{FreshSession: true})
+		s.await(3*time.Minute, "the operator's fresh session of the implementer", func() (bool, string) {
+			listed := r.listed(r.implementer)
+			fresh, _ := listed["session"].(string)
+			return fresh != r.session, upgradeClaimLine(listed)
+		})
+		s.note("control discard-task: the operator asked a fresh session of the implementer, leaving session %s behind", r.session)
+	}
 }
 
 func (r *upgradeRun) taskKept(s *upgradeStep) {
@@ -711,7 +626,7 @@ func (r *upgradeRun) taskKept(s *upgradeStep) {
 		s.fail("the task's record reads %+v (%v), where %s in implementing at generation %d is wanted", issue, err, r.issue, r.generation)
 	}
 	listed := r.listed(r.implementer)
-	if listed == nil || listed["state"] == string(supervise.StateFailed) {
+	if listed == nil || claimHeldIn(operatorClaimOf(listed), supervise.StateFailed, nil) {
 		s.fail("the daemon lists the implementer %v", listed)
 	}
 	ask, err := r.rootAsk()
@@ -721,14 +636,12 @@ func (r *upgradeRun) taskKept(s *upgradeStep) {
 }
 
 func (r *upgradeRun) planSlot(s *upgradeStep) {
-	if r.model.holding() == 0 {
-		s.fail("the implementer's turn of work 2 ended before the plan names the slot, so a release may have read the pod first")
-	}
+	r.part2Since = time.Now()
 	agent := r.nameSecondImplementer(s)
-	r.model.enqueue(upgradeAction{kind: "push", gate: r.declinedIn(r.pod2.UID, &r.part2Since), holdEnd: true})
+	r.model.enqueue(upgradeAction{kind: "push", gate: r.declinedIn(r.pod1.UID, &r.part2Since), holdEnd: true})
 	read := s.await(5*time.Minute, "the update round the plan's slot opens over the pod", func() (bool, string) {
 		round := r.round()
-		return round.Round == "pod:"+r.pod2.UID && round.OpenedAt != nil, fmt.Sprintf("%+v", round)
+		return round.Round == "pod:"+r.pod1.UID && round.OpenedAt != nil, fmt.Sprintf("%+v", round)
 	})
 	r.round1 = r.round()
 	r.report.Rounds = append(r.report.Rounds, r.round1)
@@ -745,7 +658,10 @@ func (r *upgradeRun) upgradePlan(version int) planmodel.Plan {
 		return planmodel.Plan{ArtifactID: upgradePlanDocument, Version: version, Tasks: []planmodel.Task{a, b}}
 	}
 	b.Steps = []planmodel.Step{{Role: string(claim.RoleImplementer), Key: "followup"}}
-	c := planmodel.Task{ID: "c", Text: "automatic upgrade proof: the review of the work of " + r.issue, Needs: []string{"a", "b"}, Steps: reviewer}
+	c := planmodel.Task{
+		ID: "c", Text: "automatic upgrade proof: the review of the work of " + r.issue, Needs: []string{"a", "b"},
+		Steps: []planmodel.Step{{Role: string(claim.RoleImplementer)}, {Role: string(claim.RoleReviewer)}},
+	}
 	return planmodel.Plan{ArtifactID: upgradePlanDocument, Version: version, Tasks: []planmodel.Task{a, b, c}}
 }
 
@@ -772,26 +688,30 @@ func (r *upgradeRun) nameSecondImplementer(s *upgradeStep) claim.Agent {
 func (r *upgradeRun) firstRoundKeeps(s *upgradeStep) {
 	read := s.await(8*time.Minute, "the first round's read and its keep of the pod", func() (bool, string) {
 		decline, round := r.decline(), r.round()
-		kept := decline.keeps(r.pod2.UID, r.part2Since)
+		kept := decline.keeps(r.pod1.UID, r.part2Since)
 		return kept && round.Round == "", fmt.Sprintf("decline %+v, round %+v", decline, round)
 	})
-	pods := r.livePods(s)
-	if len(pods) != 1 || pods[0].UID != r.pod2.UID {
-		s.fail("the round that kept the pod %s did not keep it: the task runs in %+v", r.pod2.UID, pods)
+	if r.control == "replace-unsafe" {
+		zero := int64(0)
+		err := r.kube.CoreV1().Pods(roleProfileNamespace).Delete(context.Background(), r.pod1.Name, metav1.DeleteOptions{GracePeriodSeconds: &zero})
+		s.note("control replace-unsafe: deleted the pod %s behind the daemon's back (%v)", r.pod1.Name, err)
 	}
-	if held := r.origin.holds(r.work2); len(held) > 0 {
-		s.fail("origin holds work 2 on %v before the role pushed it", held)
+	time.Sleep(15 * time.Second)
+	pods := r.livePods(s)
+	if len(pods) != 1 || pods[0].UID != r.pod1.UID {
+		s.fail("the round that kept the pod %s did not keep it: the task runs in %+v", r.pod1.UID, pods)
+	}
+	if held := r.origin.holds(r.work1); len(held) > 0 {
+		s.fail("origin holds work 1 on %v before the role pushed it", held)
 	}
 	r.snapshot(s, "the-first-round-keeps-the-pod")
-	s.note("the round %s ended with no replacement and the pod %s stays with work 2 unpushed: %s", r.round1.Round, r.pod2.UID, read)
+	s.note("the round %s ended with no replacement and the pod %s stays with work 1 unpushed: %s", r.round1.Round, r.pod1.UID, read)
 	r.keepMark = r.model.last()
-	r.model.let()
-	s.note("the implementer's turn of work 2 ends now")
 }
 
 func (r *upgradeRun) pushAfterKeep(s *upgradeStep) {
 	var push *upgradeRequest
-	s.await(8*time.Minute, "the implementer's turn after the keep that pushes work 2", func() (bool, string) {
+	s.await(8*time.Minute, "the implementer's turn after the keep that pushes work 1", func() (bool, string) {
 		for _, req := range r.model.since(r.keepMark, "implementer") {
 			if req.opensTurn() && strings.HasPrefix(req.toolUse, "upgrade_push_") {
 				push = req
@@ -800,43 +720,52 @@ func (r *upgradeRun) pushAfterKeep(s *upgradeStep) {
 		}
 		return false, fmt.Sprintf("implementer %s", r.claimLine())
 	})
-	out := r.awaitOutput(s, push.seq, "the push of work 2")
+	out := r.awaitOutput(s, push.seq, "the push of work 1")
 	branch := "refs/heads/" + claim.IssueBranch(r.issue)
-	if pushed := upgradePushedLine.FindStringSubmatch(out); pushed == nil || pushed[1] != r.work2 || !slices.Contains(r.origin.holds(r.work2), branch) {
-		s.fail("the push did not leave origin's %s at work 2: %q; origin holds it on %v", branch, out, r.origin.holds(r.work2))
+	if pushed := upgradePushedLine.FindStringSubmatch(out); pushed == nil || pushed[1] != r.work1 || !slices.Contains(r.origin.holds(r.work1), branch) {
+		s.fail("the push did not leave origin's %s at work 1: %q; origin holds it on %v", branch, out, r.origin.holds(r.work1))
 	}
-	s.note("the implementer pushed work 2 to origin's %s at request #%d, a turn that opened after the keep", branch, push.seq)
+	s.note("the implementer pushed work 1 to origin's %s at request #%d, a turn that opened after the keep", branch, push.seq)
 }
 
 func (r *upgradeRun) secondRoundReplaces(s *upgradeStep) {
 	var second upgradeRound
 	var replacement upgradePod
+	discarded := false
 	s.await(15*time.Minute, "a second round over the pod and its replacement", func() (bool, string) {
 		round := r.round()
-		if round.Round == "pod:"+r.pod2.UID && round.OpenedAt != nil && round.OpenedAt.After(*r.round1.OpenedAt) && second.OpenedAt == nil {
+		if round.Round == "pod:"+r.pod1.UID && round.OpenedAt != nil && round.OpenedAt.After(*r.round1.OpenedAt) && second.OpenedAt == nil {
 			second = round
 		}
 		pods := r.livePods(s)
-		gone := !slices.ContainsFunc(pods, func(p upgradePod) bool { return p.UID == r.pod2.UID })
+		gone := !slices.ContainsFunc(pods, func(p upgradePod) bool { return p.UID == r.pod1.UID })
+		if gone && r.control == "discard-work" && !discarded {
+			r.origin.setBranch(claim.IssueBranch(r.issue), r.origin.head(r.origin.branch))
+			discarded = true
+			s.note("control discard-work: origin's %s is set back to %s, discarding work 1", claim.IssueBranch(r.issue), r.origin.branch)
+		}
 		for _, p := range pods {
-			if p.UID != r.pod1.UID && p.UID != r.pod2.UID {
+			if p.UID != r.pod1.UID {
 				replacement = p
 			}
 		}
 		return second.OpenedAt != nil && gone && replacement.UID != "", fmt.Sprintf("round %+v, pods %+v", round, pods)
 	})
 	r.replacedMark = r.model.last()
-	r.pod3 = replacement
+	r.pod2 = replacement
 	r.report.Rounds = append(r.report.Rounds, second)
 	agent := claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber)
-	spec, _ := json.Marshal(r.pod3.spec)
+	spec, _ := json.Marshal(r.pod2.spec)
 	if !strings.Contains(string(spec), string(agent)) {
-		s.fail("the pod %s that replaced %s is built without the slot %s", r.pod3.UID, r.pod2.UID, agent)
+		s.fail("the pod %s that replaced %s is built without the slot %s", r.pod2.UID, r.pod1.UID, agent)
+	}
+	if !slices.Contains(r.pod2.Images, r.images[1]) || slices.Contains(r.pod2.Images, r.images[0]) {
+		s.fail("the pod %s that replaced %s runs %v, where %s alone is wanted", r.pod2.UID, r.pod1.UID, r.pod2.Images, r.images[1])
 	}
 	r.snapshot(s, "the-second-round-replaces-the-pod")
-	s.note("the second round, opened %s, replaced the pod %s by %s, which is built with the slot %s",
-		second.OpenedAt.UTC().Format(time.RFC3339), r.pod2.UID, r.pod3.UID, agent)
-	r.model.enqueue(upgradeAction{kind: "verify", held: []string{r.work1, r.work2}})
+	s.note("the second round, opened %s, replaced the pod %s by %s, which is built with the slot %s from %s",
+		second.OpenedAt.UTC().Format(time.RFC3339), r.pod1.UID, r.pod2.UID, agent, r.images[1])
+	r.model.enqueue(upgradeAction{kind: "verify", held: []string{r.work1}})
 }
 
 func (r *upgradeRun) resumedAfterRound(s *upgradeStep) {
@@ -865,17 +794,17 @@ func (r *upgradeRun) resumedAfterRound(s *upgradeStep) {
 	}
 	out := r.awaitOutput(s, turn.seq, "the read of the replacement pod's workspace")
 	r.report.Work["afterRound"] = out
-	if !outputHolds(out, r.work1) || !outputHolds(out, r.work2) {
-		s.fail("the replacement pod's workspace does not hold both works: %q", out)
+	if !outputHolds(out, r.work1) {
+		s.fail("the replacement pod's workspace does not hold work 1: %q", out)
 	}
 	pods := r.livePods(s)
-	if len(pods) != 1 || pods[0].UID != r.pod3.UID {
-		s.fail("the task runs in %+v, where the replacement pod %s alone is wanted", pods, r.pod3.UID)
+	if len(pods) != 1 || pods[0].UID != r.pod2.UID {
+		s.fail("the task runs in %+v, where the replacement pod %s alone is wanted", pods, r.pod2.UID)
 	}
 	r.taskKept(s)
 	r.snapshot(s, "part2-after")
-	s.note("the implementer resumed in its session %s in the pod %s, whose workspace holds work 1 and work 2; the task and the open question are kept",
-		r.session, r.pod3.UID)
+	s.note("the implementer resumed in its session %s in the pod %s, whose workspace holds work 1; the task and the open question are kept",
+		r.session, r.pod2.UID)
 }
 
 func (r *upgradeRun) noController(s *upgradeStep) {

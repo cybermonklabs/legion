@@ -7,8 +7,34 @@ check_script="$script_dir/check-readers-place.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# shellcheck source=.github/scripts/test-lib.sh
-source "$script_dir/test-lib.sh"
+PASS=0
+FAIL=0
+
+check() {
+  local desc="$1" result="$2"
+  if [ "$result" = "true" ]; then
+    echo "  PASS: $desc"
+    PASS=$((PASS + 1))
+  else
+    echo "  FAIL: $desc"
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+is() { [ "$1" = "$2" ] && echo true || echo false; }
+
+# A pipe to grep -q can hide a match when the writer gets SIGPIPE under pipefail.
+contains() { grep -q -- "$2" <<<"$1" && echo true || echo false; }
+
+summary() {
+  echo
+  echo "---"
+  echo "Results: $PASS passed, $FAIL failed"
+  if [ "$FAIL" -gt 0 ]; then
+    exit 1
+  fi
+  echo "PASS: $1"
+}
 
 fixture() {
   local root="$work/$1"

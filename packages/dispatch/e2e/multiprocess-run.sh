@@ -14,6 +14,7 @@ if [[ -z "${DISPATCH_E2E_PG_IMAGE:-}" && -z "${DISPATCH_E2E_PG_BIN:-}" ]]; then
   done
   export DISPATCH_E2E_PG_BIN=$PGBIN
 fi
+export DISPATCH_E2E_CHROMIUM_NETLINK="${TEST_SRCDIR:?}/${BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK:?the target must declare the library Chromium preloads}"
 
 : "${TEST_TMPDIR:?Bazel must supply a scratch directory}"
 : "${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must supply a test output directory}"
@@ -23,15 +24,23 @@ shard_pattern='^--shard=[1-9][0-9]*/[1-9][0-9]*$'
 case "${1:-}" in
   dashboard)
     [[ $# == 2 && $2 =~ $shard_pattern ]] || exit 2
-    export DISPATCH_E2E_PG_STALL_DIR="$TEST_TMPDIR/pg-stall"
     export DISPATCH_E2E_DASHBOARD_SHARD=1
     exec bun run e2e:multiprocess:run -- \
       --project=chromium --output "$output" "$2"
     ;;
-  define-recovery)
+  disk-stall)
     [[ $# == 1 ]] || exit 2
+    export DISPATCH_E2E_PG_STALL_DIR="$TEST_TMPDIR/pg-stall"
     exec bun run e2e:multiprocess:run -- \
-      --project=chromium --output "$output" e2e/define-lost-answer.multiprocess.e2e.ts
+      --project=chromium --output "$output" e2e/read-marker-disk-stall.multiprocess.e2e.ts
+    ;;
+  define-recovery|define-repeated-recovery)
+    [[ $# == 1 ]] || exit 2
+    filter=--grep-invert
+    if [[ $1 == define-repeated-recovery ]]; then filter=--grep; fi
+    exec bun run e2e:multiprocess:run -- \
+      --project=chromium --output "$output" "$filter" 'Define ends after 3 model processes stop$' \
+      e2e/define-lost-answer.multiprocess.e2e.ts
     ;;
   sign-in)
     [[ $# == 1 ]] || exit 2
@@ -49,11 +58,12 @@ case "${1:-}" in
     bun e2e/tools/retention-pair.ts --a "${DISPATCH_E2E_WEB_DIST:?}" --b "$previous/web" \
       --out "$TEST_TMPDIR/dispatch-retention" --declared-only
     export DISPATCH_E2E_WEB_DIST_B="$previous/web"
+    export DISPATCH_E2E_MODELS=fake
     exec bun run e2e:multiprocess:run -- \
       --project=chromium --output "$output" "$2" e2e/two-builds.multiprocess.e2e.ts
     ;;
   *)
-    echo 'usage: multiprocess-run.sh <dashboard --shard=N/M|define-recovery|sign-in|two-builds --shard=N/M>' >&2
+    echo 'usage: multiprocess-run.sh <dashboard --shard=N/M|disk-stall|define-recovery|define-repeated-recovery|sign-in|two-builds --shard=N/M>' >&2
     exit 2
     ;;
 esac

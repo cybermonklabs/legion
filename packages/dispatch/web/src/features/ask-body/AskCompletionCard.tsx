@@ -10,6 +10,7 @@ import type {
   AskWithTrees,
 } from "../../api/types";
 import { InboxOpenWordsBox } from "../../components/InboxOpenWordsBox";
+import { Timestamp } from "../../components/list/age";
 import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
 import {
@@ -39,7 +40,6 @@ import type { AgentNames } from "../conversation/CachedAuthor";
 import { askResolutionReason } from "../refs/actor";
 import { WRAPPING_NAME_CLASS } from "../refs/byline-classes";
 import { type DocumentOwner, issueArtifactItemPath } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 import { askTextSource } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import type { QuoteRef } from "../threads/quote-reply";
@@ -100,6 +100,7 @@ export function AskEditHistory({
     return null;
   }
   const tones = TONES[palette];
+  const source = askTextSource(ask);
   return (
     <div className={`mt-2 text-xs ${tones.quiet}`}>
       <p>
@@ -119,7 +120,7 @@ export function AskEditHistory({
                 <div className={`font-medium ${tones.ink}`}>
                   {renderText({
                     markdown: edit.previous.question,
-                    source: askTextSource(ask),
+                    source,
                     surface: "ask-edit-history",
                     tree: edit.previous.question_tree,
                   })}
@@ -129,7 +130,7 @@ export function AskEditHistory({
                   palette={palette}
                   renderText={renderText}
                   selected={[]}
-                  source={askTextSource(ask)}
+                  source={source}
                 />
                 <p className="mt-1">
                   {`${ASK_RECORD_WORDS.reworded_by} `}
@@ -152,7 +153,7 @@ export function AskAnswerHistory({
   renderText,
 }: {
   answers: AskAnswerWithTrees[];
-  ask: Pick<Ask, "block_artifact" | "id" | "issue_key">;
+  ask: Pick<Ask, "block_artifact" | "id" | "issue_key" | "question_document">;
   palette?: AskPalette;
   renderText: AskTextRenderer;
 }): ReactNode {
@@ -183,7 +184,6 @@ export function AskAnswerHistory({
                     {selected.map((label, index) => (
                       <Fragment key={label}>
                         {index === 0 ? null : ", "}
-                        {}
                         {renderText({
                           markdown: label,
                           source,
@@ -265,7 +265,7 @@ function AskRecord({
   const identifier = useInboxOpenElementTiming();
   return (
     <article
-      // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+      // biome-ignore lint/plugin/literal-style: notch clearance depends on where the record is drawn.
       className={`relative rounded-xl p-4 text-sm ${spaced ? "mt-3" : ""} ${tone}`}
       data-ask-record={askId}
       data-testid={`ask-${askId}`}
@@ -326,6 +326,7 @@ function AnsweredAsk({
   const inBlock = frame === "block";
   const notchRoom = useNotchRoom(ask, inBlock);
   const tones = TONES[palette];
+  const source = askTextSource(ask);
   const otherText =
     (ask.options ?? []).length > 0 && answer !== null && chosen.length === 0 ? answer.text : null;
   return (
@@ -335,7 +336,6 @@ function AnsweredAsk({
       spaced={inBlock || notchRoom}
       tone={tones.answered}
     >
-      {}
       <AskHeader
         agentNames={agentNames}
         ask={ask}
@@ -369,7 +369,7 @@ function AnsweredAsk({
           <div className={`font-medium ${tones.answeredInk}`}>
             {renderText({
               markdown: ask.question,
-              source: askTextSource(ask),
+              source,
               surface: "answered-ask",
               tree: ask.question_tree,
             })}
@@ -392,7 +392,7 @@ function AnsweredAsk({
           palette={palette}
           renderText={renderText}
           selected={chosen}
-          source={askTextSource(ask)}
+          source={source}
         />
         {otherText !== null && otherText !== "" ? (
           <div className="mt-2">
@@ -400,7 +400,7 @@ function AnsweredAsk({
             <div className="mt-1">
               {renderText({
                 markdown: otherText,
-                source: askTextSource(ask),
+                source,
                 surface: "answered-ask",
                 tree: answer?.text_tree,
               })}
@@ -410,7 +410,7 @@ function AnsweredAsk({
           <div className="mt-1">
             {renderText({
               markdown: answer.text,
-              source: askTextSource(ask),
+              source,
               surface: "answered-ask",
               tree: answer.text_tree,
             })}
@@ -419,7 +419,7 @@ function AnsweredAsk({
       </AskHeader>
       <AskAnswerHistory answers={answers} ask={ask} palette={palette} renderText={renderText} />
       {onChangeAnswer === undefined ? null : (
-        // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
+        // biome-ignore lint/plugin/native-control: the design Button cannot apply the answered record's ink.
         <button
           className={`mt-2 min-h-11 text-sm font-semibold underline ${tones.answeredInk}`}
           data-ask-change-answer=""
@@ -457,6 +457,7 @@ function ResolvedAsk({
   const { resolution } = ask;
   const inBlock = frame === "block";
   const notchRoom = useNotchRoom(ask, inBlock);
+  const source = askTextSource(ask);
   const reason = askResolutionReason(resolution);
   const reasonBox = useInboxOpenElementTiming();
   const reasonWords =
@@ -464,7 +465,7 @@ function ResolvedAsk({
       ? null
       : renderText({
           markdown: reason,
-          source: askTextSource(ask),
+          source,
           surface: "resolved-ask",
           tree: ask.resolution.reason_tree,
           variant: "inline",
@@ -477,7 +478,6 @@ function ResolvedAsk({
       spaced={inBlock || notchRoom}
       tone={tones.resolved}
     >
-      {}
       <AskHeader
         agentNames={agentNames}
         ask={ask}
@@ -516,7 +516,7 @@ function ResolvedAsk({
           <div className={`font-medium ${tones.ink}`}>
             {renderText({
               markdown: ask.question,
-              source: askTextSource(ask),
+              source,
               surface: "resolved-ask",
               tree: ask.question_tree,
             })}
@@ -532,7 +532,7 @@ function ResolvedAsk({
           palette={palette}
           renderText={renderText}
           selected={[]}
-          source={askTextSource(ask)}
+          source={source}
         />
         <AskEditHistory
           agentNames={agentNames}

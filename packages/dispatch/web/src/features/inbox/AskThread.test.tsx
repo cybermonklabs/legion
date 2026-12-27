@@ -136,7 +136,9 @@ test("an Inbox reply's `#q2` names the question of the document its comment is a
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  const thread = { data: read } as unknown as AskThreadQuery;
+  const thread = {
+    data: { ...read, replies: [{ ...reply, question_document: "artifact-design" }] },
+  } as unknown as AskThreadQuery;
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -151,7 +153,7 @@ test("an Inbox reply's `#q2` names the question of the document its comment is a
         anchor.getAttribute("data-dispatch-ref")
       );
     await waitFor(() => expect(linked()).toEqual(["dispatch://CORE-1/ask/ask-design"]));
-    expect(getReferenceQuestions).toHaveBeenCalledWith("comment", "comment-1");
+    expect(getReferenceQuestions.mock.calls).toEqual([["artifact", "artifact-design"]]);
     expect(listIssueAsks).not.toHaveBeenCalled();
   } finally {
     view.unmount();

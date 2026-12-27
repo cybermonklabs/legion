@@ -1,11 +1,11 @@
 import { type ReactNode, useEffect } from "react";
 
 import { InboxOpenTextBox } from "../../components/InboxOpenTextBox";
+import { Timestamp } from "../../components/list/age";
 import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { AgentName } from "./AgentName";
 import { POST_MARK_WORDS, type PostDeletion } from "./post-marks";
-import { Timestamp } from "./Timestamp";
 
 export function DeletedBody({
   actorName,

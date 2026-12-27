@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 
 import type { Ask } from "../../api/types";
 import { InboxOpenTextBox } from "../../components/InboxOpenTextBox";
+import { Timestamp } from "../../components/list/age";
 import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
 import { textPrimaryOnSurface } from "../../theme/classes";
@@ -14,7 +15,6 @@ import type { AskAnswered } from "../ask-body/ask-writes";
 import { AskCard } from "../inbox/AskCard";
 import { blockFragment } from "../refs/block-reference";
 import { type DocumentOwner, parseNodeReference, referenceHref, shortForm } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 import { askTextSource } from "../refs/text-references";
 import type { AskBlockFooterChoice, AskBlockHeaderChoice } from "./ask-block-footer";
 import type { AskBlockFacts } from "./typed-block-drawing";
@@ -202,7 +202,6 @@ function AttributeRecord({
       : "";
   return (
     <div className="mt-3 space-y-2" data-dispatch-ask-record="">
-      {}
       <AskOptionList
         options={facts.options}
         rowClassName={surfaceBg}

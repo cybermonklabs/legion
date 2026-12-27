@@ -9,7 +9,6 @@ import { hashKey, type QueryClient, type QueryKey, useQueryClient } from "@tanst
 import { useSyncExternalStore } from "react";
 
 import { applyDelta, applyRevs } from "../features/delivery/lib/applyDelta";
-import type { DeliveryFreshness } from "../features/delivery/lib/freshness";
 import { armE2EDelay, E2E_DELAY_BUILD } from "../lib/e2e-delay";
 import { noteLiveFrame } from "../lib/read-observation";
 import type { SocketRoundTrip } from "../lib/timing-contract";
@@ -56,7 +55,6 @@ const REPLACED = 4000;
 
 const ERROR_STATUS: Readonly<Partial<Record<string, number>>> = {
   BUILD_RETIRED: 410,
-  DELIVERY_NOT_CONFIGURED: 404,
   INVALID_FRAME: 400,
   INVALID_QUERY: 400,
 };
@@ -69,17 +67,10 @@ const BUILD_RETIRED: LiveError = {
 
 export type LiveSocketConnection = "connecting" | "open" | "reconnecting" | "closed";
 
-interface DeliveryLiveVerdict {
-  readonly freshness: DeliveryFreshness;
-  readonly stale: readonly string[];
-}
-
 export interface LiveSocketState {
   readonly state: LiveSocketConnection;
   readonly since: number | null;
   readonly stuck: boolean;
-  readonly changedAt: string | null;
-  readonly verdict: DeliveryLiveVerdict | null;
 }
 
 export interface EventsHandlers {
@@ -209,10 +200,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     state: "closed",
     since: null,
     stuck: false,
-    changedAt: null,
-    verdict: null,
   };
-  let changedSeq: bigint | null = null;
   let socket: WebSocket | null = null;
   let isOpen = false;
   let cancelReconnect: (() => void) | undefined;
@@ -291,13 +279,6 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     return sub as Extract<Subscription, { kind: K }>;
   };
 
-  const noteChange = (seq: string, changedAt: string | null) => {
-    const position = BigInt(seq);
-    if (changedSeq !== null && position < changedSeq) return;
-    changedSeq = position;
-    if (changedAt !== current.changedAt) update({ changedAt });
-  };
-
   const onSnapshot = (frame: DeliveryLiveSnapshot) => {
     const sub = held(frame.sub, "delivery");
     if (sub === undefined) return;
@@ -306,7 +287,6 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     queryClient.setQueryData(sub.queryKey, frame.body);
     sub.pending?.resolve(frame.body);
     sub.pending = null;
-    noteChange(frame.seq, frame.changed_at);
   };
 
   const onDelta = (frame: DeliveryLiveDelta) => {
@@ -322,10 +302,6 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     );
     sub.seq = frame.seq;
     sub.revs = applyRevs(sub.revs, frame.revs);
-    noteChange(frame.seq, frame.changed_at);
-    for (const run of frame.items.runs?.upsert ?? []) {
-      void queryClient.invalidateQueries({ exact: true, queryKey: ["delivery", "run", run.id] });
-    }
   };
 
   const onAgent = (frame: LiveAgentFrame, receivedAt: number, roundTrip: SocketRoundTrip) => {
@@ -437,7 +413,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       case "delta":
         return onDelta(frame);
       case "freshness":
-        return update({ verdict: { freshness: frame.freshness, stale: frame.stale } });
+        return;
       case "events_start": {
         const sub = held(frame.sub, "events");
         if (sub === undefined) return;
@@ -750,11 +726,6 @@ export function onLiveFeedBack(
   return () => {
     listeners.delete(listener);
   };
-}
-
-export function useLiveSocketState(): LiveSocketState {
-  const live = liveSocketFor(useQueryClient());
-  return useSyncExternalStore(live.onState, live.state);
 }
 
 export type LiveSocketPill = "none" | "reconnecting" | "stuck";

@@ -79,9 +79,9 @@ import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
 import { ReadTogether } from "../refs/reference-reads-together";
 import { watchPicturePath } from "../refs/reference-target";
-import { buildDispatchReference, documentRoute } from "../refs/routes";
+import { buildDispatchReference, type DocumentOwner, documentRoute } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { textSourceOf, uniquePrefixMatch } from "../refs/text-references";
+import { documentSourceOf, uniquePrefixMatch } from "../refs/text-references";
 import { keyTokens, useKeymap, useKeymapScope } from "../shell/keymap";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -100,6 +100,7 @@ import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
 import type { Highlight } from "./highlight";
+import { useKeptServedAsks } from "./kept-served-asks";
 import {
   blockOffsets,
   blockPlacements as collectBlockPlacements,
@@ -414,7 +415,7 @@ export function ProofDocument({
   marginRef.current = margin;
   const queryClient = useQueryClient();
   const textSource = useMemo(
-    () => textSourceOf("artifact", artifact.id, artifact.issue_key),
+    () => documentSourceOf(artifact.id, artifact.issue_key),
     [artifact.id, artifact.issue_key]
   );
   const followReference = useReferenceClick();
@@ -551,12 +552,16 @@ export function ProofDocument({
       return byBlock.get(blockId);
     };
   }, [artifact.id, asksQuery.data, liveTextQuery.data]);
-  const servedAsks = new Map(
-    askBlockHosts.map((host) => {
-      const blockId = String(host.node.attrs.blockId);
-      return [blockId, servedAsk(blockId)] as const;
-    })
+  const documentProject = owner.kind === "document" ? owner.project : undefined;
+  const documentSlug = owner.kind === "document" ? owner.slug : undefined;
+  const blockOwner = useMemo<DocumentOwner | undefined>(
+    () =>
+      documentProject === undefined || documentSlug === undefined
+        ? undefined
+        : { project: documentProject, slug: documentSlug },
+    [documentProject, documentSlug]
   );
+  const servedAsks = useKeptServedAsks(askBlockHosts, servedAsk);
   const askStates = useRef<ReadonlyMap<string, string>>(new Map());
   askStates.current = new Map(
     [...servedAsks].flatMap(([blockId, served]) =>
@@ -1343,7 +1348,7 @@ export function ProofDocument({
             Rebuilding discards the unreadable document history and restores its latest saved
             version.
           </p>
-          {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+          {/* biome-ignore lint/plugin/native-control: the control holds focus while the rebuild is pending. */}
           <button
             className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${tooltips ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}` : controlOnPage}`}
             {...heldPress(rebuild.isPending, () => {
@@ -1361,7 +1366,6 @@ export function ProofDocument({
           </button>
           {rebuild.isError ? (
             <p className={failedText}>
-              {}
               {rebuild.error instanceof SendStoppedError
                 ? stoppedWriteNote(`the rebuild of ${artifact.name}`, "made", {
                     anew: "Rebuilding again sends a new rebuild.",
@@ -1373,9 +1377,7 @@ export function ProofDocument({
           ) : null}
         </div>
       )}
-      {}
       {schemaReadOnly && !isClosed && connection === "connected" ? <p>Reload to edit.</p> : null}
-      {}
       {page && version === undefined && openDecision !== undefined ? (
         <nav
           aria-label="Open decisions"
@@ -1388,7 +1390,6 @@ export function ProofDocument({
               ? "1 open decision"
               : `${openBlockAsks.length} open decisions`}
           </span>
-          {}
           <PlainText
             taskComments={WHOLE_TEXT}
             markdown={openDecision.question}
@@ -1420,7 +1421,7 @@ export function ProofDocument({
             )}
           </PlainText>
           {openBlockAsks.length > 1 ? (
-            // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
+            // biome-ignore lint/plugin/native-control: the icon-only control fits in the open-decision strip.
             <button
               aria-label="Next open decision"
               className={`ml-auto flex min-h-11 min-w-11 items-center justify-center rounded-full md:min-h-7 md:min-w-7 ${tooltips ? `${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText}` : controlOnPage}`}
@@ -1457,7 +1458,7 @@ export function ProofDocument({
       editor already handles keyboard activation of its own links. */}
       <article
         aria-label="Document"
-        // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+        // biome-ignore lint/plugin/literal-style: only documents with a reference rail reserve room for it.
         className={`dispatch-doc relative${hasBlockReferences ? " pr-12" : ""}`}
         {...{ [DOCUMENT_DRAWN_ATTRIBUTE]: editorHandle !== undefined || undefined }}
         data-read-only={isClosed || schemaReadOnly}
@@ -1474,7 +1475,6 @@ export function ProofDocument({
             requirements={requirementCoverage.requirements}
           />
         ) : null}
-        {}
         <ReadTogether
           waiting={
             version === undefined &&
@@ -1502,7 +1502,7 @@ export function ProofDocument({
                   inBody={false}
                   inboxResult={selected?.threadId}
                   onAnswered={blockAnswered}
-                  owner={owner.kind === "document" ? owner : undefined}
+                  owner={blockOwner}
                   readOnly={blocksReadOnly}
                   rowResolution={isClosed}
                   served={servedAsks.get(blockId)}
@@ -1514,10 +1514,9 @@ export function ProofDocument({
         {hasBlockReferences && blockReferencesQuery.data !== undefined ? (
           <aside
             aria-label="Block references"
-            // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+            // biome-ignore lint/plugin/literal-style: the rail overlays the document without intercepting its clicks.
             className="pointer-events-none absolute top-0 right-0 z-10 w-8"
           >
-            {}
             <ul>
               {blockReferencesQuery.data
                 .filter((block) => block.references.comments + block.references.asks > 0)
@@ -1525,7 +1524,7 @@ export function ProofDocument({
                   const count = block.references.comments + block.references.asks;
                   return (
                     <li key={block.id}>
-                      {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+                      {/* biome-ignore lint/plugin/native-control: the control aligns to its block in the reference rail. */}
                       <button
                         aria-label={`${count} references on block`}
                         className={`pointer-events-auto absolute right-0 flex min-h-11 min-w-11 items-center justify-center rounded-full text-xs font-semibold ${countChip}${tooltips ? "" : " border"}`}

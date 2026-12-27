@@ -12,6 +12,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -37,6 +38,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
@@ -204,6 +206,7 @@ func main() {
 	fatal(refuseAirlockTestSettingsInProduction(cfg, storeBackend))
 	fatal(refuseTestTimeUnitInOrdinaryBuild(cfg, testTimeUnitAllowed))
 	fatal(refuseHoldReadWithoutOperator(cfg))
+	giveUp, apiClock := testGiveUp(cfg)
 	profiles, err := readProfiles(cfg.ProfilesFile, serviceNames(cfg))
 	fatal(err)
 	fileRules := profiles.FileRules()
@@ -296,11 +299,14 @@ func main() {
 	if persons != nil {
 		cfg.Identity = cfg.Identity.WithPersonPods(persons)
 	}
-	identities, err := identityboot.Open(ctx, cfg.Identity, issuerKeys)
+	identities, err := identityboot.Open(ctx, cfg.Identity.WithWaitArm(giveUp), issuerKeys(giveUp))
 	fatal(err)
 	fatal(recordFirstIssuer(ctx, st, identities.Issuers))
 	pod := identities.Pods
 	edgeListeners := cfg.NATS.EdgeListeners()
+
+	airlockTLS, err := airlockTLSBind(cfg, proxied)
+	fatal(err)
 
 	senderID := uuid.NewString()
 	started, err := boot(ctx, brokerBoot{
@@ -315,13 +321,14 @@ func main() {
 				Refresh:     peerReread(current, dropAirlockName),
 			}).Run(serving)
 		},
-		Listen:        listenTCP(cfg.ListenAddr),
-		ListenAirlock: airlockListen(cfg, proxied),
-		ListenEdge:    edgeListen(cfg),
-		ListenMetrics: listenTCP(cfg.MetricsListenAddr),
-		ListenWait:    rereadListenWait,
-		Catchup:       func(serving context.Context, current *policy.Current) error { return current.Refresh(serving) },
-		Log:           slog.Default(),
+		Listen:           listenTCP(cfg.ListenAddr),
+		ListenAirlock:    airlockListen(cfg, proxied),
+		ListenAirlockTLS: airlockTLS,
+		ListenEdge:       edgeListen(cfg),
+		ListenMetrics:    listenTCP(cfg.MetricsListenAddr),
+		ListenWait:       rereadListenWait,
+		Catchup:          func(serving context.Context, current *policy.Current) error { return current.Refresh(serving) },
+		Log:              slog.Default(),
 	})
 	fatal(err)
 	if started.Serving == nil {
@@ -339,6 +346,9 @@ func main() {
 	slog.Info("broker listening", "addr", listener.Addr().String())
 	if started.AirlockListener != nil {
 		slog.Info("airlock proxy listening", "addr", started.AirlockListener.Addr().String())
+	}
+	if started.AirlockTLSListener != nil {
+		slog.Info("airlock TLS proxy listening", "addr", started.AirlockTLSListener.Addr().String())
 	}
 	if started.EdgeListener != nil {
 		logEdgeListening(started.EdgeListener.Addr().String(), &cfg)
@@ -382,7 +392,7 @@ func main() {
 	fatal(err)
 	exchangeConfig := oauth.ExchangeConfig{Registry: identities.Registry, MachineCredentials: enr.MachineCredentials(),
 		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors,
-		PaneRegistrars: cfg.PaneRegistrars}
+		PaneRegistrars: cfg.PaneRegistrars, ActorPilot: cfg.ActorPilot, KeysWaitArm: giveUp}
 	logIntrospectors(cfg)
 	slog.Info("pane-session registrars", "entries", len(cfg.PaneRegistrars))
 	var holdGate *hold.Gate
@@ -459,7 +469,7 @@ func main() {
 	if !cfg.PolicyConfiguration.SignInOff {
 		page, err = approval.New(approval.Config{
 			SignIn: cfg.SignIn, PublicURL: cfg.PublicURL, MachineLoginURL: cfg.MachineLoginURL,
-			Store: st, Machine: reqMachine, Hold: holdGate,
+			Store: st, Machine: reqMachine, Hold: holdGate, WaitArm: giveUp,
 		})
 		fatal(err)
 	}
@@ -479,7 +489,7 @@ func main() {
 	}
 	sweeper := newBrokerSweeper(cfg, enr, reqMachine, mach, oauthStore, waker)
 	if page != nil {
-		go runClientChecks(ctx, cfg.SignIn, st)
+		go runClientChecks(ctx, cfg.SignIn, giveUp, st)
 	}
 
 	rereadRate := api.NewRereadRate(storeBackend.RereadBudget(), slog.Default())
@@ -489,7 +499,7 @@ func main() {
 	fatal(settingsfields.Merge(settingsFields, identities.SettingsFields))
 	detached := &api.Detached{}
 	natsTokens := natscallout.PlatformTokens{Verifiers: identities.Registry.Callers(identity.UseNATS)}
-	deps := api.Deps{PublicURL: cfg.PublicURL, RereadRate: rereadRate, Detached: detached,
+	deps := api.Deps{PublicURL: cfg.PublicURL, RereadRate: rereadRate, Detached: detached, Clock: apiClock,
 		APIAccounts: cfg.APIAccounts, Callers: identities.Registry.Callers(identity.UseAPI),
 		PodRegistrars: cfg.PodRegistrars, PodRegistrationTokens: identities.PodRegistration,
 		EdgeListeners: edgeListeners, ProjectRepositories: projectRepositories,
@@ -650,12 +660,18 @@ func main() {
 	go replica.HandOver(ctx, listener.Addr().String())
 	context.AfterFunc(ctx, func() { replica.Draining(serving) })
 	if proxyServer != nil {
-		go func() {
-			if err := proxyServer.Serve(started.AirlockListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				slog.Error("broker: airlock proxy serve", "error", err)
-				stopNotify()
-			}
-		}()
+		serves := []func() error{func() error { return proxyServer.Serve(started.AirlockListener) }}
+		if started.AirlockTLSListener != nil {
+			serves = append(serves, func() error { return proxyServer.ServeBoundOnly(started.AirlockTLSListener) })
+		}
+		for _, serve := range serves {
+			go func() {
+				if err := serve(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+					slog.Error("broker: airlock proxy serve", "error", err)
+					stopNotify()
+				}
+			}()
+		}
 	}
 	if edgeServer != nil {
 		go func() {
@@ -874,21 +890,40 @@ func publicURLPortZero(publicURL string) bool {
 // cipher_test_time_unit sets it true (test_time_unit.go), and only tests make that build.
 var testTimeUnitAllowed = false
 
-// refuseTestTimeUnitInOrdinaryBuild refuses BROKER_TEST_SECOND and
-// BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL in every ordinary build, on a development store outside a
-// cluster too, so no deployment and no local stack a person runs takes either of them. main runs it
-// beside refuseAirlockTestSettingsInProduction, before the database opens or a socket binds.
 func refuseTestTimeUnitInOrdinaryBuild(cfg config.Config, allowed bool) error {
 	if allowed {
 		return nil
 	}
-	if cfg.TestSecond != 0 {
-		return errors.New("BROKER_TEST_SECOND is for tests alone and is refused by this build; take it out")
-	}
-	if cfg.ProjectAccessTestFailureTTL != 0 {
-		return errors.New("BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL is for tests alone and is refused by this build; take it out")
+	for _, setting := range []struct {
+		name string
+		set  bool
+	}{
+		{"BROKER_TEST_SECOND", cfg.TestSecond != 0},
+		{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", cfg.ProjectAccessTestFailureTTL != 0},
+		{"BROKER_TEST_GIVE_UP", !cfg.TestGiveUp.IsZero()},
+	} {
+		if setting.set {
+			return fmt.Errorf("%s is for tests alone and is refused by this build; take it out", setting.name)
+		}
 	}
 	return nil
+}
+
+type giveUpClock struct {
+	clock.Clock
+	deadline clock.Deadline
+}
+
+func (c giveUpClock) WithTimeout(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+	return c.deadline.WithTimeout(clock.Real(), ctx, bound)
+}
+
+func testGiveUp(cfg config.Config) (oidc.WaitArm, clock.Clock) {
+	if cfg.TestGiveUp.IsZero() {
+		return nil, nil
+	}
+	c := giveUpClock{Clock: clock.Real(), deadline: cfg.TestGiveUp}
+	return c.WithTimeout, c
 }
 
 // brokerSweep is BROKER_SWEEP_SECONDS in the broker's time unit (config.Config.TimeUnit), the one
@@ -953,6 +988,7 @@ func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.
 		{"BROKER_AIRLOCK_TEST_GITHUB_API_HOST", cfg.AirlockTestGitHubAPIHost != ""},
 		{"BROKER_RESULT_GRANT_TEST_SECONDS", cfg.ResultGrantTestSeconds != 0},
 		{"BROKER_TEST_SECOND", cfg.TestSecond != 0},
+		{"BROKER_TEST_GIVE_UP", !cfg.TestGiveUp.IsZero()},
 		{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", cfg.ProjectAccessTestFailureTTL != 0},
 		{"BROKER_PROXY_TEST_CA_URL", cfg.ProxyTestCAURL != ""},
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", cfg.ProxyTestClockOffsetFile != ""},
@@ -1263,6 +1299,20 @@ func airlockListen(cfg config.Config, proxied []string) func() (net.Listener, er
 	return listenTCP(cfg.AirlockListenAddr)
 }
 
+func airlockTLSBind(cfg config.Config, proxied []string) (func() (net.Listener, error), error) {
+	if cfg.AirlockTLSListenAddr == "" && cfg.AirlockTLSCertFile == "" && cfg.AirlockTLSKeyFile == "" {
+		return nil, nil
+	}
+	if len(proxied) == 0 || cfg.AirlockTLSListenAddr == "" || cfg.AirlockTLSCertFile == "" || cfg.AirlockTLSKeyFile == "" {
+		return nil, errors.New("airlock TLS needs proxy profiles and all BROKER_AIRLOCK_TLS_* listener settings")
+	}
+	cert, err := tls.LoadX509KeyPair(cfg.AirlockTLSCertFile, cfg.AirlockTLSKeyFile)
+	if err != nil {
+		return nil, fmt.Errorf("load airlock TLS key pair: %w", err)
+	}
+	return func() (net.Listener, error) { return listenAirlockTLS(cfg.AirlockTLSListenAddr, cert) }, nil
+}
+
 // edgeListen is brokerBoot.ListenEdge in production: the bind on BROKER_EDGE_LISTEN_ADDR, and nil
 // for a deployment that names no edge, which binds nothing for one.
 func edgeListen(cfg config.Config) func() (net.Listener, error) {
@@ -1356,7 +1406,7 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		githubApp,
 		secrets.GoogleLogin{TokenURL: cfg.AirlockTestGoogleTokenURL, Retry: retry},
 		secrets.AzureLogin{TokenFile: cfg.AzureTokenFile, SecretName: cfg.PolicyConfiguration.AzureLoginSecret, Issuer: cfg.AzureIssuer, Kubernetes: azureKubernetes(cfg), Retry: retry},
-		&secrets.GoogleServiceAccount{Accounts: cfg.PolicyConfiguration.ServiceAccounts, Retry: retry},
+		&secrets.GoogleServiceAccount{Accounts: cfg.PolicyConfiguration.ServiceAccounts, MintSources: cfg.GoogleMintSources, Retry: retry},
 		&secrets.AnthropicFederation{
 			Accounts:      cfg.PolicyConfiguration.ServiceAccounts,
 			IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: cfg.AirlockTestIAMCredentialsURL}).Read,
@@ -1724,17 +1774,12 @@ func serviceNames(cfg config.Config) []string {
 	return cfg.PolicyConfiguration.RegisteredServices
 }
 
-// issuerKeys reads issuer's published signing keys at boot, for Google's and GitHub's issuers: the
-// source a token's own key is resolved against, both for the verifier that answers whether a
-// token verifies and for the RFC 8693 exchange, which needs the key itself. It takes the same
-// boot deadline discovery does: an issuer that accepts the connection and never answers refuses
-// the boot rather than hanging it with no health endpoint serving. No key is fetched here; the
-// first token read reads the set. The Kubernetes provider reads the issuers BROKER_K8S_OIDC_ISSUER
-// names itself, in the background, so none of them refuses the boot.
-func issuerKeys(ctx context.Context, issuer string) (*oidc.Keys, error) {
-	discovery, cancel := context.WithTimeout(ctx, oidc.DiscoveryTimeout)
-	defer cancel()
-	return oidc.NewKeys(discovery, issuer)
+func issuerKeys(arm oidc.WaitArm) identityboot.KeysFunc {
+	return func(ctx context.Context, issuer string) (*oidc.Keys, error) {
+		discovery, cancel := context.WithTimeout(ctx, oidc.DiscoveryTimeout)
+		defer cancel()
+		return oidc.NewKeys(discovery, issuer, oidc.WithWaitArm(arm))
+	}
 }
 
 // typeMinters registers each type's mint and metadata read together. The metadata answers from
@@ -1904,12 +1949,10 @@ type clientCheckLog struct {
 	unwritten bool
 }
 
-// runClientChecks checks the sign-in client at once and every clientCheckInterval after, until
-// ctx ends, holding what the passes logged.
-func runClientChecks(ctx context.Context, signIn approval.SignIn, st *store.Store) {
+func runClientChecks(ctx context.Context, signIn approval.SignIn, arm oidc.WaitArm, st *store.Store) {
 	var logged clientCheckLog
 	for {
-		checkSignInClient(ctx, signIn, st, &logged)
+		checkSignInClient(ctx, signIn, arm, st, &logged)
 		select {
 		case <-ctx.Done():
 			return
@@ -1918,23 +1961,8 @@ func runClientChecks(ctx context.Context, signIn approval.SignIn, st *store.Stor
 	}
 }
 
-// checkSignInClient takes one pass of the client check and writes what it found, with the time,
-// into the row GET /signin/status answers. A test drives this rather than waiting an hour for
-// the loop above to take its second pass.
-//
-// Neither half can stop the broker. A provider that cannot be asked is the answer
-// issuer_unreachable and a line in the log, not a boot that fails: people sign in through a
-// path that reads the discovery document again on its own, so a check that fails says nothing
-// about whether the next sign-in works. A write that fails loses this pass's answer and the
-// next pass writes again.
-//
-// Each half logs only a change from what logged holds, which it then updates: the check
-// logs clientCheckFailedMessage when it finds a state that is not ready and not the one logged
-// last, and clientCheckReadyMessage when it finds ready after one that was not; the write logs
-// clientCheckUnwrittenMessage when it fails after one that did not, and clientCheckWrittenMessage
-// when it succeeds after one that failed.
-func checkSignInClient(ctx context.Context, signIn approval.SignIn, st *store.Store, logged *clientCheckLog) {
-	check, err := oidc.CheckClient(ctx, signIn.Issuer, signIn.ClientID, signIn.ClientSecret)
+func checkSignInClient(ctx context.Context, signIn approval.SignIn, arm oidc.WaitArm, st *store.Store, logged *clientCheckLog) {
+	check, err := oidc.CheckClient(ctx, signIn.Issuer, signIn.ClientID, signIn.ClientSecret, oidc.WithWaitArm(arm))
 	if ctx.Err() != nil {
 		return
 	}

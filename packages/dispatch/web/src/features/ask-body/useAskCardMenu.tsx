@@ -24,9 +24,9 @@ export interface AskCardMenu {
   readonly asksBack: boolean;
   readonly define: () => (() => void) | undefined;
   readonly handOn: AskHandOnWrite;
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: these dialogs keep the state of the card that opened them.
   readonly overlays: ReactNode;
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: the action label and pending state follow the form.
   readonly splitButton: (state: { onRefusedPress?: () => void; reasonId?: string }) => ReactNode;
 }
 
@@ -162,9 +162,14 @@ export function useAskCardMenu({
           define,
           handOn: isOpen && !handOnHeld ? () => setHandOnOpen(true) : undefined,
           hasSelection: () => wordsInCard() !== null,
-          rewrite: isApproval || !isOpen || !rewritable ? undefined : rewriting.start,
+          rewrite:
+            isApproval || !isOpen || !rewritable
+              ? undefined
+              : () => rewriting.start(document.activeElement),
           rewriteWithInstructions:
-            isApproval || !isOpen || !rewritable ? undefined : rewriting.startWithInstructions,
+            isApproval || !isOpen || !rewritable
+              ? undefined
+              : () => rewriting.startWithInstructions(document.activeElement),
           send: () => {
             if (!uploading) formRef.current?.requestSubmit();
           },
@@ -277,7 +282,6 @@ export function useAskCardMenu({
   );
   const overlays = (
     <>
-      {}
       {declinable ? (
         <DeclineControl
           ask={displayedAsk}

@@ -8,6 +8,7 @@ import { createContext, type MouseEventHandler, type ReactNode, useContext, useS
 
 import type { Actor } from "../../api/types";
 import { InboxOpenTextBox } from "../../components/InboxOpenTextBox";
+import { relativeTimeLabel } from "../../components/list/relative-time";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
 import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_NAMING_ATTRIBUTE } from "../../lib/timing-contract";
@@ -33,7 +34,6 @@ import {
   WRAPPING_NAME_CLASS,
 } from "./byline-classes";
 import { buildAgentLivePath } from "./page-routes";
-import { relativeTimeLabel } from "./relative-time";
 import { WorkspaceLink } from "./WorkspaceLink";
 
 export { AGENT_SPAN_CLASS } from "./byline-classes";
@@ -100,7 +100,7 @@ export type AgentVariant =
     }
   | {
       kind: "control";
-      // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+      // biome-ignore lint/plugin/free-element-prop: The caller supplies the interactive control that displays the resolved name.
       control: (name: ReactNode) => ReactNode;
       onNavigate?: never;
       replace?: never;

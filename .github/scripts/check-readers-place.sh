@@ -9,7 +9,6 @@ import sys
 from pathlib import Path
 
 ROOTS = (Path("packages/dispatch/web/src"), Path("packages/proof-editor/src"))
-# The one module a reader's place is read and written through, in its two files.
 PLACE = Path("packages/dispatch/web/src/features/doc/readers-place.ts")
 OFFSET = Path("packages/dispatch/web/src/lib/readers-offset.ts")
 MODULE = (PLACE, OFFSET)
@@ -20,12 +19,8 @@ READ = re.compile(
 # An assignment: an `=` that is no comparison and no arrow, or any compound one - `+=`, `*=`,
 # `**=`, `??=`, `||=`, `>>>=` and the rest.
 ASSIGN = r"\s*(?:\*\*|\?\?|\|\||&&|>>>|<<|>>|[-+*/%&|^])?=(?![=>])"
-# `scrollTop` by name or by bracketed name.
 TOP = r"""(?:\.scrollTop|\[\s*["'`]scrollTop["'`]\s*\])"""
-# The calls that move a scroll, written once: the call by name and the call by bracketed name
-# are both built from this one list.
 NAMES = r"(?:scrollTo|scrollBy|scrollIntoView|scrollIntoViewIfNeeded|scroll)"
-# A call, plain or optional, or made through `.call` or `.apply`.
 CALL = r"\s*(?:(?:\?\.|\.)\s*(?:call|apply)\s*)?(?:\?\.)?\("
 WRITE = re.compile(
     TOP + ASSIGN

@@ -28,34 +28,41 @@ type outcomesProof struct {
 	t             *testing.T
 	uri           string
 	binary        string
+	recordAge     time.Duration
 	publisher     *bus.Client
 	a, b, c, d, e *listenertest.Listener
 	beat          *pacedBeat
 }
 
 const (
-	outcomesMachineA = "outcomes-a"
-	outcomesMachineB = "outcomes-b"
+	outcomesMachineA  = "outcomes-a"
+	outcomesMachineB  = "outcomes-b"
+	outcomesRecordAge = 2 * time.Minute
 )
 
-func newOutcomesProof(t *testing.T) *outcomesProof {
+func outcomesListenerBinary(t *testing.T) string {
 	t.Helper()
-	_, uri := testnats.StartConfig(t, "max_payload: 65536\n", []string{"-js"}, true)
-	p := &outcomesProof{t: t, uri: uri}
-	p.binary = listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}, X: []string{
+	return listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}, X: []string{
 		"main.storeRequestWaitBuild=150s", "main.roleKeepWindowBuild=20s",
 	}})
+}
+
+func newOutcomesProof(t *testing.T, binary string, recordAge time.Duration) *outcomesProof {
+	t.Helper()
+	_, uri := testnats.StartConfig(t, "max_payload: 65536\n", []string{"-js"}, true)
+	provisionRecordAge(t, uri, recordAge)
+	p := &outcomesProof{t: t, uri: uri, binary: binary, recordAge: recordAge}
 	p.a = p.listener(t, outcomesMachineA, false, readyLine, relayLogOn)
 	p.b = p.listener(t, outcomesMachineB, false, readyLine,
 		"ENVOY_SESSION_REAP_INTERVAL="+testwait.Remaining(t, 0).String())
 	p.publisher = connectPublisher(t, uri)
-	p.beat = startPacedBeat(t, gapRecordAge/5)
+	p.beat = startPacedBeat(t, recordAge/5)
 	return p
 }
 
 func (p *outcomesProof) listener(t *testing.T, machine string, held bool, wait string, env ...string) *listenertest.Listener {
 	t.Helper()
-	settings := append([]string{bus.SessionMaxAgeEnvVar + "=" + gapRecordAge.String(),
+	settings := append([]string{bus.SessionMaxAgeEnvVar + "=" + p.recordAge.String(),
 		"ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL=" + reapWiringSweepInterval(p.t).String(),
 		"ENVOY_SESSION_REAP_INTERVAL=1s"}, env...)
 	options := listenertest.Options{Binary: p.binary, NATSURL: p.uri, MachineID: machine, Token: listenerTestToken, Observe: true, Env: settings}
@@ -79,8 +86,7 @@ func (p *outcomesProof) listener(t *testing.T, machine string, held bool, wait s
 func (p *outcomesProof) registerAt(t *testing.T, l *listenertest.Listener, id, epoch string) {
 	t.Helper()
 	body := consumerRegistration(id, epoch)
-	registerAnswer(t, l.Port, body)
-	p.beat.set(id, l.Port, body)
+	p.beat.register(t, id, l.Port, body)
 }
 
 func (p *outcomesProof) session(t *testing.T, id string, rule listenertest.Rule) (*listenertest.StandIn, uint64) {
@@ -88,8 +94,7 @@ func (p *outcomesProof) session(t *testing.T, id string, rule listenertest.Rule)
 	stand := listenertest.StartStandIn(p.t, testnats.Connect(p.t, p.uri), id, rule)
 	hold := p.a.Control.Arm(t, barrierRelayAfterRestartBeforePull, listenertest.Selector{SessionID: id})
 	body := consumerRegistration(id, "epoch-1")
-	registerAnswer(t, p.a.Port, body)
-	p.beat.set(id, p.a.Port, body)
+	p.beat.register(t, id, p.a.Port, body)
 	p.a.Control.AwaitReached(t, 0, hold)
 	start := awaitLogRecords(t, p.a, relayEventStart, map[string]any{"session_id": id}, 1)[0]
 	boundary := recordNumber(t, start, "last_seq")
@@ -567,13 +572,13 @@ func (p *outcomesProof) lapsedRecord(t *testing.T) {
 	const id = "ses_outcomes_o4"
 	var answer atomic.Bool
 	stand, boundary := p.session(t, id, answerWhen(&answer))
-	p.beat.drop(id)
 	before := outcomeSnapshot(t, p.a)
 	mark := p.a.Control.Seq(t)
 	owed := p.owedFrames(t, stand, id, "O4 owed 1", "O4 owed 2")
 	if owed[0] <= boundary {
 		t.Fatalf("UNKNOWN: O4's messages from %d are not above A's recorded H %d", owed[0], boundary)
 	}
+	p.beat.drop(id)
 	p.a.Control.Await(t, mark, id+"'s relay to end as its record lapses", func(e listenertest.Event) bool {
 		return e.Kind == listenertest.EventRunExit && e.SessionID == id && e.Reason == relayCancelSessionGone.String()
 	})
@@ -1041,10 +1046,13 @@ func (p *outcomesProof) overlapKept(t *testing.T) {
 	p.registerAt(t, p.b, id, "epoch-1")
 	p.a.Control.AwaitReached(t, mark, heard)
 	p.b.Control.AwaitReached(t, 0, bPull)
+	aBefore := p.a.Control.Arm(t, barrierRelayBeforePull, listenertest.Selector{SessionID: id})
+	p.a.Control.AwaitReached(t, mark, aBefore)
 	uSeq := storeFor(t, p.publisher, contracts.LegacyAgentSubject(id), "O7d U")
+	aPull := p.a.Control.Arm(t, barrierRelayBeforePull, listenertest.Selector{SessionID: id})
+	p.a.Control.Release(t, aBefore.ID)
 	atA := nextOf(t, stand, "O7d U")
 	awaitAtLeast(t, p.a, outcomeSeries(outcomeReceived), beforeA[outcomeSeries(outcomeReceived)]+1)
-	aPull := p.a.Control.Arm(t, barrierRelayBeforePull, listenertest.Selector{SessionID: id})
 	p.a.Control.AwaitReached(t, mark, aPull)
 	p.b.Control.Release(t, bPull.ID)
 	atB := movedFrame(t, stand, "O7d U", relayInbox(atA), "2")
@@ -1114,6 +1122,9 @@ func awaitGainRelays(t *testing.T, l *listenertest.Listener, mark uint64, sessio
 func (p *outcomesProof) rollingDeploy(t *testing.T) {
 	const fresh = "ses_outcomes_binding_new"
 	bMachine := processSeries(t, p.b, moveSeries(moveMachine))
+	if bMachine == 0 {
+		t.Fatal("UNKNOWN: B counted no machine move before the deploy, so it relays no session moved to it")
+	}
 	if got := processSeries(t, p.a, moveSeries(moveMachine)); got != 0 {
 		t.Errorf("A counted %g machine moves, want none: no session moved to it", got)
 	}
@@ -1248,13 +1259,19 @@ func (p *outcomesProof) firstBind(t *testing.T) {
 	requireProcessMoves(t, p.e, 0, 0)
 }
 
-// Each named step is one D12 case, driven through the processes' own routes and barriers.
-func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceipts(t *testing.T) {
+// The named step is the D12 case of a frame gap with a framed copy, driven through the processes'
+// own routes and barriers.
+func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceiptsOfAFrameGap(t *testing.T) {
 	t.Parallel()
-	p := newOutcomesProof(t)
-	if !t.Run("O6 frame gap with a framed copy", p.frameGap) {
-		return
-	}
+	p := newOutcomesProof(t, outcomesListenerBinary(t), outcomesRecordAge)
+	t.Run("O6 frame gap with a framed copy", p.frameGap)
+}
+
+// Each named step is one D12 case of a relayed frame's resend, replacement, duplicate receipt or
+// refusal, driven through the processes' own routes and barriers.
+func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceiptsOfResentAndRefusedFrames(t *testing.T) {
+	t.Parallel()
+	p := newOutcomesProof(t, outcomesListenerBinary(t), outcomesRecordAge)
 	if !t.Run("O1 delivery one resend after a pause", p.pauseResend) {
 		return
 	}
@@ -1264,21 +1281,38 @@ func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceipts(t *testin
 	if !t.Run("O2 duplicate received and nak", p.nak) {
 		return
 	}
-	if !t.Run("O3 done is itself a receipt", p.doneOnly) {
-		return
-	}
 	if !t.Run("O-refusal oversized frame leaves the next deliverable", p.refusal) {
 		return
 	}
+}
+
+// Each named step is one D12 case of a kept role copy, which ends unanswered or as a dead letter,
+// driven through the processes' own routes and barriers.
+func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceiptsOfKeptCopies(t *testing.T) {
+	t.Parallel()
+	p := newOutcomesProof(t, outcomesListenerBinary(t), outcomesRecordAge)
 	if !t.Run("O-never unanswered frames and kept window", p.neverAnswers) {
 		return
 	}
 	if !t.Run("O-dead-letter holder lacks the kept copy mode", p.deadLetter) {
 		return
 	}
-	if !t.Run("O4 a lapsed record whose consumer stays", p.lapsedRecord) {
-		return
-	}
+}
+
+// The named step is the D12 case of a session record that lapses out of the short-lived bucket
+// while its consumer stays, driven through the processes' own routes and barriers.
+func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceiptsOfALapsedRecord(t *testing.T) {
+	t.Parallel()
+	p := newOutcomesProof(t, outcomesListenerBinary(t), gapRecordAge)
+	t.Run("O4 a lapsed record whose consumer stays", p.lapsedRecord)
+}
+
+// Each named step is one D12 case of a session that stops, is reaped or reads unresponsive, or
+// of a framed message removed from the stream, driven through the processes' own routes and
+// barriers.
+func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceiptsOfStopsReapsAndRemovals(t *testing.T) {
+	t.Parallel()
+	p := newOutcomesProof(t, outcomesListenerBinary(t), outcomesRecordAge)
 	if !t.Run("O-clean-stop owed messages expire as session_gone", p.cleanStop) {
 		return
 	}
@@ -1291,13 +1325,38 @@ func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceipts(t *testin
 	if !t.Run("O5 an interior removal of a framed message", p.interiorRemoval) {
 		return
 	}
+}
+
+// The named step is the D12 case of an overlap of two listeners with a recreation, on the build
+// whose session consumers' pull expiry is short and whose ack wait ends in no test, since the step
+// waits for no redelivery of the server's own, driven through the processes' own routes and
+// barriers.
+func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceiptsAcrossAnOverlapWithARecreation(t *testing.T) {
+	t.Parallel()
+	p := newOutcomesProof(t, pacedPullListenerBinary(t), outcomesRecordAge)
+	t.Run("O7c an overlap with a recreation", p.overlapRecreation)
+}
+
+// The named step is the D12 case of an overlap of two listeners with no recreation, on the build
+// whose session consumers' ack wait and pull expiry are short, driven through the processes' own
+// routes and barriers.
+func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceiptsAcrossAnOverlapWithNoRecreation(t *testing.T) {
+	t.Parallel()
+	p := newOutcomesProof(t, pacedMoveListenerBinary(t), outcomesRecordAge)
+	t.Run("O7d an overlap with no recreation", p.overlapKept)
+}
+
+// Each named step is one D12 case: a done that is itself a receipt, a two-listener hand-over that
+// moves two sessions to B, then a rolling deploy while B relays them, which counts no move at B, and
+// a first bind with no holder, whose gain counts that session's consumer, driven through the
+// processes' own routes and barriers.
+func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceiptsAcrossADeploy(t *testing.T) {
+	t.Parallel()
+	p := newOutcomesProof(t, outcomesListenerBinary(t), outcomesRecordAge)
+	if !t.Run("O3 done is itself a receipt", p.doneOnly) {
+		return
+	}
 	if !t.Run("O7 a two-listener hand-over", p.handOver) {
-		return
-	}
-	if !t.Run("O7c an overlap with a recreation", p.overlapRecreation) {
-		return
-	}
-	if !t.Run("O7d an overlap with no recreation", p.overlapKept) {
 		return
 	}
 	if !t.Run("O-binding a rolling deploy", p.rollingDeploy) {

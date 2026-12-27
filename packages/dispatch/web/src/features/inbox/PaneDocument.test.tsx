@@ -25,7 +25,11 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DWELL_MS } from "../shell/useDwell";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { COLUMN_LIMIT_MS, DOCUMENT_SETTLE_MS } from "./column-limit";
-import { installInboxApiMocks, mockCommentThreadReads } from "./inbox-fixture";
+import {
+  installInboxApiMocks,
+  installInboxIssueAskReads,
+  mockCommentThreadReads,
+} from "./inbox-fixture";
 import {
   DocumentOwner,
   DocumentPane,
@@ -40,6 +44,7 @@ beforeAll(async () => {
 });
 
 installInboxApiMocks();
+installInboxIssueAskReads("CORE-1");
 
 let getArtifact: Mock<typeof api.getArtifact>;
 let getArtifactText: Mock<typeof api.getArtifactText>;
@@ -198,9 +203,9 @@ function renderPane(
     client.setQueryData(["artifact", id, "text"], { markdown: "", version: null });
     client.setQueryData(["artifact", id, "blocks"], []);
     client.setQueryData(["artifact", id, "asks"], []);
+    client.setQueryData(issueDocumentAsksQuery("CORE-1", id).queryKey, []);
   }
   client.setQueryData(["asks", "CORE-1"], []);
-  client.setQueryData(issueDocumentAsksQuery("CORE-1", "artifact-1").queryKey, []);
   seed(client);
   const tree = (row: MyReplyThreadRow) => (
     <AtCommitEnd read={atCommitEnd}>
@@ -208,7 +213,6 @@ function renderPane(
         <QueryClientProvider client={client}>
           <DocumentRuntime.Provider value={runtime}>
             <MarginProvider>
-              {}
               <button type="button">The selected row</button>
               <ThreadPane thread={row} />
             </MarginProvider>

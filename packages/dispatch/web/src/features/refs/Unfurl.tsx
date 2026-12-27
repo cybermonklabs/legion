@@ -45,12 +45,20 @@ interface GitHubIssue {
 
 const CARD_BODY_CLASS = `mt-1 ${textSecondaryOnSurface}`;
 
-function cardRecord(route: DispatchReferenceRoute): TextSource | undefined {
+function cardRecord(
+  route: DispatchReferenceRoute,
+  questionDocument: string | null | undefined
+): TextSource | undefined {
   if (route.kind === "ask" || route.kind === "comment" || route.kind === "message") {
-    return { id: route.id, issue: route.key, kind: route.kind };
+    return { document: questionDocument, id: route.id, issue: route.key, kind: route.kind };
   }
   if (route.kind === "document" && route.item !== undefined) {
-    return { id: route.item.id, issue: undefined, kind: route.item.kind };
+    return {
+      document: questionDocument,
+      id: route.item.id,
+      issue: undefined,
+      kind: route.item.kind,
+    };
   }
   return undefined;
 }
@@ -89,9 +97,8 @@ function CardTitle({
 }
 
 function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
-  const { title, deleted, description, descriptionTree, edited } = useReferenceTarget(card.route, {
-    text: true,
-  });
+  const { title, deleted, description, descriptionTree, edited, questionDocument } =
+    useReferenceTarget(card.route, { text: true });
   const href = useReferenceHref(card.route);
   const inboxOpenTiming = useInboxOpenElementTiming();
 
@@ -114,7 +121,7 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
                 className={CARD_BODY_CLASS}
                 lines={2}
                 markdown={description}
-                source={cardRecord(card.route)}
+                source={cardRecord(card.route, questionDocument)}
                 surface="dispatch-reference-card"
                 tree={descriptionTree}
                 wholeText={targetTextIsWhole(card.route)}

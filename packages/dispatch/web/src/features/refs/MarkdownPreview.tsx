@@ -23,18 +23,19 @@ const CLAMP_CLASS: Record<1 | 2 | 3, string> = {
 
 export function MarkdownPreview(props: MarkdownPreviewProps): ReactNode {
   const { fullTitle = false, markdown, source, surface, taskComments, tree } = props;
-  const { reads, text: title } = usePlainHeadline(
-    fullTitle ? tree : undefined,
-    fullTitle ? markdown : undefined,
+  const { reads, text: headline } = usePlainHeadline(
+    fullTitle === true ? tree : undefined,
+    fullTitle === true ? markdown : undefined,
     { source, surface, taskComments }
   );
+  const title = typeof fullTitle === "string" ? fullTitle : headline?.text;
   const inboxOpenTiming = useInboxOpenElementTiming();
   const shows = inboxOpenTiming === undefined ? undefined : `${inboxOpenTiming}\0${markdown}`;
   const [completed, setCompleted] = useState<string>();
   const complete = useCallback(() => setCompleted(shows), [shows]);
   if (shows === undefined) {
     return (
-      <PreviewRoot {...props} title={title?.text}>
+      <PreviewRoot {...props} title={title}>
         {reads}
       </PreviewRoot>
     );
@@ -46,7 +47,7 @@ export function MarkdownPreview(props: MarkdownPreviewProps): ReactNode {
       inboxOpenTiming={inboxOpenTiming}
       key={`${shows}\0${done ? 1 : 0}`}
       onComplete={done ? undefined : complete}
-      title={title?.text}
+      title={title}
     >
       {reads}
     </PreviewRoot>
@@ -56,7 +57,7 @@ export function MarkdownPreview(props: MarkdownPreviewProps): ReactNode {
 interface MarkdownPreviewProps {
   className?: string;
   elementTiming?: string;
-  fullTitle?: boolean;
+  fullTitle?: boolean | string;
   highlightClassName?: string;
   lead?: string;
   lines: 1 | 2 | 3;
@@ -181,7 +182,6 @@ function PreviewRoot({
       {...timing}
     >
       {children}
-      {}
       <SearchHighlightClassName.Provider value={highlightClassName}>
         <RecordIssue.Provider value={source?.issue}>{portals}</RecordIssue.Provider>
       </SearchHighlightClassName.Provider>

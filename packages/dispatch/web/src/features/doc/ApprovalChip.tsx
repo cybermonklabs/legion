@@ -19,6 +19,7 @@ import {
 } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { InboxOpenTextBox } from "../../components/InboxOpenTextBox";
+import { Timestamp } from "../../components/list/age";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -60,9 +61,8 @@ import {
 import { MentionField } from "../conversation/MentionField";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
-import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { textSourceOf } from "../refs/text-references";
+import { documentSourceOf } from "../refs/text-references";
 import { focusIsLoose } from "../shell/roving";
 import { useDialog } from "../shell/useDialog";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
@@ -171,13 +171,13 @@ function ReviewsDialog({
     <>
       <div
         aria-hidden="true"
-        // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+        // biome-ignore lint/plugin/literal-style: the backdrop covers the viewport rather than the document pane.
         className={`fixed inset-0 z-40 ${page === null ? backdrop40 : ON_PAGE.backdrop}`}
         onClick={onClose}
       />
-      {/* biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open */}
+      {/* biome-ignore lint/plugin/literal-style: only the dialog receives pointer events; the backdrop handles dismissal. */}
       <div className="pointer-events-none fixed inset-0 z-40 flex items-start justify-center p-4 pt-20">
-        {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+        {/* biome-ignore lint/plugin/native-control: this dialog shares its placement with a separate backdrop. */}
         <div
           aria-label="Reviews"
           aria-modal="true"
@@ -191,7 +191,7 @@ function ReviewsDialog({
             >
               Reviews
             </h2>
-            {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+            {/* biome-ignore lint/plugin/native-control: the design Button cannot apply the dialog header's ink. */}
             <button
               className={`text-sm font-medium ${page === null ? textMutedOnSurface : ON_PAGE.dismiss}`}
               onClick={onClose}
@@ -230,7 +230,7 @@ function ReviewsDialog({
                       <MarkdownBody
                         taskComments={WHOLE_TEXT}
                         markdown={review.reason}
-                        source={textSourceOf("artifact", artifactId, issueKey)}
+                        source={documentSourceOf(artifactId, issueKey)}
                         surface="approval-review-reason"
                         tree={review.reason_tree}
                         wholeText
@@ -280,13 +280,13 @@ function RequestChangesDialog({
     <>
       <div
         aria-hidden="true"
-        // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+        // biome-ignore lint/plugin/literal-style: the backdrop covers the viewport rather than the document pane.
         className={`fixed inset-0 z-40 ${page === null ? backdrop40 : ON_PAGE.backdrop}`}
         onClick={onClose}
       />
-      {/* biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open */}
+      {/* biome-ignore lint/plugin/literal-style: only the dialog receives pointer events; the backdrop handles dismissal. */}
       <div className="pointer-events-none fixed inset-0 z-40 flex items-start justify-center p-4 pt-20">
-        {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+        {/* biome-ignore lint/plugin/native-control: this dialog shares its placement with a separate backdrop. */}
         <div
           aria-label="Request changes"
           aria-modal="true"
@@ -299,7 +299,6 @@ function RequestChangesDialog({
           >
             Request changes
           </h2>
-          {}
           <MentionField
             className={`text-sm ${growingField}`}
             body={reason}
@@ -334,7 +333,6 @@ function RequestChangesDialog({
           )}
           {error === null ? null : (
             <p className={`text-sm ${page === null ? dangerText : ON_PAGE.failure}`} role="alert">
-              {}
               {isCapExceeded(error)
                 ? error.message
                 : error instanceof SendStoppedError
@@ -354,9 +352,9 @@ function RequestChangesDialog({
             </p>
           )}
           <div className="flex items-center justify-end gap-2">
-            {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+            {/* biome-ignore lint/plugin/native-control: the held press prevents dismissal while the review is saving. */}
             <button
-              // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+              // biome-ignore lint/plugin/literal-style: the control follows the dialog's page or surface palette.
               className={`rounded-lg border px-3 py-1.5 text-sm font-medium ${page === null ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}` : ON_PAGE.action}`}
               {...heldPress(page === null && saving, onClose)}
               type="button"
@@ -658,7 +656,7 @@ export function ApprovalChip({
       className={layout === "contents" ? "contents" : "inline-flex flex-wrap items-center gap-2"}
       ref={chipRef}
     >
-      {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+      {/* biome-ignore lint/plugin/native-control: the chip opens the dialog without taking on the design Button's padding. */}
       <button
         aria-haspopup="dialog"
         className={approvalPillClassName(approval.state, size, page !== null)}
@@ -691,12 +689,12 @@ export function ApprovalChip({
       {variant === "header" && showActions ? (
         <ActionsGroup together={keepActionsTogether}>
           {!approve || approval.state === "approved" ? null : (
-            // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
+            // biome-ignore lint/plugin/native-control: the approve control carries the write state in the chip's compact layout.
             <button
               aria-label={actionNames?.approve}
               className={
                 size === "compact"
-                  ? // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+                  ? // biome-ignore lint/plugin/literal-style: compact actions share the chip's line height.
                     `inline-flex min-h-6 shrink-0 items-center rounded-[7px] border px-2.5 text-xs leading-5 font-medium refused:cursor-not-allowed refused:opacity-50 md:min-h-0 md:py-px ${pageInkBorder} ${pageInkFill} ${focusVisibleRing}`
                   : `min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${page === null ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}` : ON_PAGE.filled}`
               }
@@ -726,7 +724,7 @@ export function ApprovalChip({
               {approveLabel}
             </button>
           )}
-          {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+          {/* biome-ignore lint/plugin/native-control: the request control shares the chip's compact action row. */}
           <button
             aria-label={submittingChanges ? requestChangesLabel : actionNames?.requestChanges}
             className={
@@ -748,7 +746,6 @@ export function ApprovalChip({
           </button>
         </ActionsGroup>
       ) : null}
-      {}
       {drawsActions && !requestChangesOpen && review.late !== undefined ? (
         <LateStatus
           className="basis-full"

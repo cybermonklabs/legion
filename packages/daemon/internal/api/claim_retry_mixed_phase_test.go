@@ -22,6 +22,7 @@ import (
 // An operator retry or controller fresh session of that claim must ask the workflow for its
 // work rather than relaunching only the process.
 func TestRetryOfAWorkerOutsideTheIssueDisplayPhaseAppliesItsFact(t *testing.T) {
+	t.Parallel()
 	const root, issue = "LEGION-208", "LEGION-209"
 	const reviewerEntry = 11
 	const reviewer = claim.RoleReviewer
@@ -108,8 +109,8 @@ func TestRetryOfAWorkerOutsideTheIssueDisplayPhaseAppliesItsFact(t *testing.T) {
 			}
 
 			path := "/legion/v1/operator/claims/" + string(token)
-			if got := h.operator(http.MethodPost, path+"/stop", nil); got.Code != http.StatusOK || h.stored(token).State != supervise.StateRetired {
-				t.Fatalf("stop reviewer = %d %s, claim %s; want a retired reviewer", got.Code, got.Body, h.stored(token).State)
+			if got := h.operator(http.MethodPost, path+"/stop", nil); got.Code != http.StatusOK || h.stored(token).State != supervise.StateQueued {
+				t.Fatalf("stop reviewer = %d %s, claim %s; want a queued reviewer", got.Code, got.Body, h.stored(token).State)
 			}
 			standing := readIssue(t, h, issue)
 			if standing == nil || standing.Phase != phase.Implementing || standing.RunsAt(phase.Implementing, reviewer) {
@@ -150,7 +151,7 @@ func TestRetryOfAWorkerOutsideTheIssueDisplayPhaseAppliesItsFact(t *testing.T) {
 					if applied := facts.recorded()[before:]; len(applied) != 0 {
 						t.Errorf("refused fresh session applied %#v", applied)
 					}
-					if after := h.stored(token); after.State != supervise.StateRetired || after.Session != "ses_reviewer" {
+					if after := h.stored(token); after.State != supervise.StateQueued || after.Session != "ses_reviewer" {
 						t.Errorf("refused fresh session changed reviewer to %s in %q", after.State, after.Session)
 					}
 					return

@@ -24,6 +24,10 @@ export function isGitHubQuery(query: Pick<Query, "meta">): boolean {
   return query.meta?.github === true;
 }
 
+export function isSourceBindingQuery(query: Pick<Query, "meta">): boolean {
+  return query.meta?.sourceBinding === true;
+}
+
 /** Whether a query's last answer was a 404: the record it reads does not exist. A refresh that
  *  only the event creating that record could change asks it no further (`RefreshTarget.when`). */
 export function answeredNotFound(query: Pick<Query, "state">): boolean {
@@ -704,17 +708,9 @@ export function refreshOnFocus(queryClient: QueryClient, queryKey: QueryKey, del
 }
 
 /**
- * Refreshes the queries `targets` reach, or, with no targets, every query the app holds but the
- * live-owned ones and GitHub reads (the whole-cache refresh after an incomplete replay), through
- * the rules above. The queries a component reports on screen (`queryScreenState`) come first, then
- * the rest, each part in the order it was reached. With `heard`, `targets` are the feed's batch of
- * events, each heard as it arrived (`hearRefresh`): a query one of them reached by a target with no
- * test of its data is owed from the arrival of the last of them that reaches it, and one whose
- * answer a fetch begun after that arrival has already brought is paid, so nothing is marked or read
- * for it. Any other refresh is owed from now: of a query only tested targets reached, whose first
- * read may have taken a sibling's answer from before the event inside the window, since no debt
- * was heard for it; the whole cache's after a gap, whose events nothing heard; and one asked apart
- * from the feed.
+ * In a feed batch, a fetch begun after the last matching event can pay the refresh before the
+ * batch runs, provided an unconditional target had reached that query. A query reached only by
+ * data checks may have reused a pre-event answer, so its refresh is dated at the flush instead.
  */
 export function refreshQueries(
   queryClient: QueryClient,
@@ -733,6 +729,9 @@ export function refreshQueries(
       // GitHub query's own interval while the page is shown read it, rather than every incomplete
       // replay.
       if (isGitHubQuery(query)) {
+        continue;
+      }
+      if (isSourceBindingQuery(query)) {
         continue;
       }
       reached.set(query, true);

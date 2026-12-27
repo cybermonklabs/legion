@@ -16,6 +16,8 @@ import { whoAmIQuery } from "../../api/queries";
 import type { AskOptionWithTrees, AskRewriteAnswer } from "../../api/types";
 import { ARM_ON_PRESS, firstFocusableIn, movePageFocus } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
+import { UrgencyWord } from "../../components/list/urgency";
+import { askUrgency } from "../../components/list/urgency-words";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
@@ -53,7 +55,6 @@ import { clarificationFailure } from "../inbox/answer-failure";
 import type { OwnedAsk } from "../inbox/ask-name";
 import { originalOption } from "../inbox/ask-rewrite";
 import { askTurnHolder } from "../inbox/ask-turn";
-import { askUrgency } from "../inbox/ask-urgency";
 import { useBlockQuestion } from "../inbox/block-question";
 import { RewriteBadge } from "../inbox/RewriteBadge";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
@@ -284,10 +285,7 @@ export function AskBody({
     [askedBack, formRef, takeChoiceFocus]
   );
   const urgency = askUrgency(displayedAsk.urgency);
-  const urgencyText =
-    kindWords && (urgency === "blocking" || urgency === "high")
-      ? ASK_LINE_WORDS.urgency[urgency]
-      : undefined;
+  const drawsUrgencyWord = kindWords && (urgency === "blocking" || urgency === "high");
   const turnHolder = askTurnHolder(displayedAsk, (threadQuery.data?.replies ?? []).at(-1));
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
@@ -593,11 +591,9 @@ export function AskBody({
           {dot}
         </>
       ) : null}
-      {urgencyText === undefined ? null : (
+      {!drawsUrgencyWord ? null : (
         <>
-          <span className="shrink-0 font-semibold" {...marks?.pageChrome}>
-            {urgencyText}
-          </span>
+          <UrgencyWord urgency={urgency} {...marks?.pageChrome} />
           {dot}
         </>
       )}

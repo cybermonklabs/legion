@@ -41,6 +41,7 @@ import type {
 import { afterComponents } from "../../components/after-components";
 import { InboxOpenTextBox } from "../../components/InboxOpenTextBox";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { Timestamp } from "../../components/list/age";
 import { useSending } from "../../hooks/useSending";
 import { useE2EDrawnValue } from "../../lib/e2e-delay";
 import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
@@ -88,7 +89,6 @@ import { EditedMark } from "../refs/PostMarks";
 import { buildAgentLivePath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { ReadTogether } from "../refs/reference-reads-together";
-import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
@@ -126,6 +126,7 @@ interface ThreadTurn {
   readonly created_at: string;
   readonly kind: "comment" | "message";
   readonly issue: string | null;
+  readonly questionDocument: string | null | undefined;
   readonly deleted: PostDeletion | null;
   readonly edited: string | null;
   readonly tree?: DisplayTree;
@@ -142,7 +143,6 @@ function ThreadQuote({ thread }: { thread: MyReplyRow }): ReactNode {
       className={`mt-2 border-l-2 pl-2 text-sm ${quoteAccentBorder} ${quoteBodyText}`}
       data-inbox-thread-quote=""
     >
-      {}
       {quote}
     </blockquote>
   );
@@ -187,7 +187,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
           deleted={turn.deleted}
           markdown={turn.body}
           preservePaintedNodes
-          source={textSourceOf(turn.kind, turn.id, turn.issue)}
+          source={textSourceOf(turn.kind, turn.id, turn.issue, turn.questionDocument)}
           surface="inbox-thread-turn"
           tree={turn.tree}
           wholeText
@@ -558,20 +558,46 @@ function CommentThreadBody({
             onSent={noReturn}
             owner={owner}
             replyParent={root}
-            replyTo={{ actor: root.author, excerpt: "", id: root.id, parentKind: "comment" }}
+            replyTo={{
+              actor: root.author,
+              excerpt: "",
+              id: root.id,
+              parentKind: "comment",
+              questionDocument: root.question_document,
+            }}
             standing
           />
         )
       }
       dataAt={comments.dataUpdatedAt}
-      markNewest={markNewest}
-      openAtFirstUnread={openAtFirstUnread}
-      replies={replies}
-      root={commentTurn(root)}
-      sending={sending}
-      thread={thread}
+      {...issueThreadTurns(
+        thread,
+        commentTurn(root),
+        replies,
+        markNewest,
+        openAtFirstUnread,
+        sending
+      )}
     />
   );
+}
+
+function issueThreadTurns(
+  thread: MyReplyThreadRow,
+  rootTurn: ThreadTurn,
+  replies: readonly ThreadTurn[],
+  markNewest: DwellRef,
+  openAtFirstUnread: boolean,
+  sending: boolean
+): Omit<Parameters<typeof QuotableReplyThread>[0], "composer" | "dataAt"> {
+  return {
+    markNewest,
+    openAtFirstUnread,
+    replies,
+    root: rootTurn,
+    sending,
+    thread,
+  };
 }
 
 function commentTurn(comment: CommentWithTrees): ThreadTurn {
@@ -584,6 +610,7 @@ function commentTurn(comment: CommentWithTrees): ThreadTurn {
     id: comment.id,
     issue: comment.issue_key,
     kind: "comment",
+    questionDocument: comment.question_document,
     tree: comment.body_tree,
   };
 }
@@ -598,6 +625,7 @@ function messageTurn(message: MessageWithTrees, note?: ReactNode): ThreadTurn {
     id: message.id,
     issue: message.issue_key,
     kind: "message",
+    questionDocument: message.question_document,
     tree: message.body_tree,
     ...(note === undefined ? {} : { note }),
   };
@@ -655,6 +683,7 @@ function MessageThreadBody({
               excerpt: "",
               id: root.id,
               parentKind: "message",
+              questionDocument: root.question_document,
               ...(target === null
                 ? {}
                 : {
@@ -666,12 +695,7 @@ function MessageThreadBody({
         )
       }
       dataAt={messages.dataUpdatedAt}
-      markNewest={markNewest}
-      openAtFirstUnread={openAtFirstUnread}
-      replies={replies}
-      root={rootTurn}
-      sending={sending}
-      thread={thread}
+      {...issueThreadTurns(thread, rootTurn, replies, markNewest, openAtFirstUnread, sending)}
     />
   );
 }
@@ -704,7 +728,6 @@ function AskThreadBody({
   }
   return (
     <div className="mt-2" data-inbox-thread={thread.thread_id} ref={markNewest}>
-      {}
       <AskCard
         ask={read.data.ask}
         initialThread={read.data}
@@ -816,7 +839,6 @@ const AgentThreadView = memo(function AgentThreadView({
                     </p>
                   </>
                 ) : null}
-                {}
                 <AgentMessageComposer
                   agent={agent}
                   hold={hold}
@@ -843,7 +865,6 @@ const AgentThreadView = memo(function AgentThreadView({
           unread={unreadWrites(thread, turns)}
         />
       </QuotableText>
-      {}
       {!ended ? null : endedBox === undefined ? (
         <p className={endedClass} data-testid="agent-session-ended">
           {ENDED_SESSION_LINE}

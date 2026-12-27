@@ -8,14 +8,18 @@ files its build constraints leave out among them, or the facts and export data o
 change, so a change re-vets the packages it changes and those whose imports' export data changed,
 nothing else. Every other Go package is analyzed only for the facts those packages import, as go
 vet does a package's dependencies. A code rule reports only in packages/envoy's own files
-(nogo_config).
+(nogo_config.bzl).
 
 A vet test reads nogo's findings under each requested platform and tag set.
 Its vet twins keep the test's build inputs without its runfiles, race flag or tags;
 Bazel does not link their binaries.
 
 A darwin_arm64 variant's tag sets, and a host variant's where the vet says they are derived, follow
-the module's build constraints. `<name>_tag_sets` compares them with .github/scripts/go_build_tags.py.
+the module's build constraints. `<name>_tag_sets` compares them with bazel/go/go_build_tags.py.
+A darwin_arm64 variant analyzes every Go target of the module on a platform with no registered
+C/C++ toolchain, where rules_go compiles without cgo. So `vet_targets` fails the package of a vetted
+target whose `cdeps` apply on every platform; the Go rules of //bazel/go:defs.bzl leave them out
+where rules_go compiles without cgo.
 Supplemental vets read findings from their library and test archive inputs. Files declared only
 on a binary, such as the daemon's pre-push fixture, are vetted when Bazel builds that binary.
 """
@@ -126,11 +130,19 @@ _vet_inputs = rule(
 )
 
 def _vet_targets_impl(name, visibility, children):
-    local = sorted([
-        ":" + target["name"]
+    targets = [
+        target
         for target in native.existing_rules().values()
         if target["kind"] in ["go_library", "nogo_test_findings"]
-    ])
+    ]
+    for target in targets:
+        if type(target.get("cdeps")) != "select" and target.get("cdeps"):
+            fail((
+                "//%s:%s: its cdeps apply on every platform, so a darwin_arm64 vet cannot analyze it: " +
+                "that platform has no C/C++ toolchain. Declare it with go_library or go_test of " +
+                "//bazel/go:defs.bzl, which leave cdeps out where rules_go compiles without cgo."
+            ) % (native.package_name(), target["name"]))
+    local = sorted([":" + target["name"] for target in targets])
     _vet_inputs(name = name, deps = local, tags = ["manual"], testonly = True, visibility = visibility)
     _vet_inputs(
         name = name + "_tree",
@@ -273,7 +285,7 @@ def go_vet(name, variants, data = [":vet_inputs_tree"], derived_host = False, ta
         name = name + "_tag_sets_command",
         srcs = ["//bazel/sh:checkout.sh"],
         data = tag_sources + [
-            "//.github/scripts:go_build_tags.py",
+            "//bazel/go:go_build_tags.py",
             "//bazel/go:vet-tag-sets.sh",
         ],
     )
@@ -324,28 +336,6 @@ go_vet_suite_test = rule(
     test = True,
     toolchains = ["@rules_go//go:toolchain"],
     doc = "Compares the analyzers in the built nogo tools with cmd/vet and cmd/code-rules.",
-)
-
-_ENVOY_FILES = {"^packages/envoy/": "packages/envoy, the module whose code rules these are"}
-_ENVOY_OTHER_MODULES = {"^packages/envoy/infra/": "packages/envoy/infra, a Go module of its own"}
-
-def _nogo_config_impl(ctx):
-    config = ctx.actions.declare_file(ctx.label.name + ".json")
-    ctx.actions.write(config, json.encode_indent({
-        name: {
-            "exclude_files": _ENVOY_OTHER_MODULES,
-            "only_files": _ENVOY_FILES,
-        }
-        for name in ctx.attr.envoy
-    }))
-    return [DefaultInfo(files = depset([config]))]
-
-nogo_config = rule(
-    implementation = _nogo_config_impl,
-    attrs = {
-        "envoy": attr.string_list(mandatory = True, doc = "The names of packages/envoy's code-rule analyzers."),
-    },
-    doc = "The config of //bazel/go:nogo: each code rule of packages/envoy reports in that module's files alone.",
 )
 
 nogo_test_findings = go_test_nogo_rule()

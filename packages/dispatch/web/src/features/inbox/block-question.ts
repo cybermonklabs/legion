@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useCallback } from "react";
 
 import { artifactTextWithBlocksQuery } from "../../api/queries";
+import type { ArtifactText } from "../../api/types";
 import type { CitedBlock } from "./citation-label";
 
 export function blockQuestionMarkdown(
@@ -30,12 +31,16 @@ export function useBlockQuestion(ask: {
 }): string | undefined {
   const artifactId = ask.block_artifact?.id;
   const blockId = ask.block_id ?? undefined;
-  const text = useQuery({
+  const select = useCallback(
+    (text: ArtifactText) =>
+      blockId === undefined
+        ? undefined
+        : blockQuestionMarkdown(text.markdown, text.blocks ?? [], blockId),
+    [blockId]
+  );
+  return useQuery({
     ...artifactTextWithBlocksQuery(artifactId ?? ""),
     enabled: artifactId !== undefined && blockId !== undefined,
+    select,
   }).data;
-  return useMemo(() => {
-    if (text === undefined || blockId === undefined) return undefined;
-    return blockQuestionMarkdown(text.markdown, text.blocks ?? [], blockId);
-  }, [text, blockId]);
 }

@@ -1,3 +1,0 @@
-exit 0
-PASS	ci.yaml:suite>called.yaml:wide-a	inputs.full	-
-PASS	ci.yaml:suite>called.yaml:wide-b	inputs.full	-
