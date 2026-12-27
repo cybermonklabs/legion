@@ -986,6 +986,11 @@ func TestJudgeHoldsAWindowWithNoDegradedMarkUnmeasured(t *testing.T) {
 	if m := measureByID(t, unmarked, "search.degraded"); m.State != measurePass || m.Value == nil || *m.Value != 0 || !strings.Contains(m.Reason, "no line carries search_degraded") {
 		t.Errorf("a window of unmarked search lines gives search.degraded %+v, want 0 read from the shapes, saying so", m)
 	}
+	proven := searchLinesRun(t, searchAnswers(winStart.Add(time.Minute), 10, ""))
+	proven.Void.MarksProven = true
+	if m := measureByID(t, runJudgeMeasures(proven), "void.search.cold_graph"); m.State != measurePass || m.Value == nil || *m.Value != 0 {
+		t.Errorf("a window of unmarked search lines of a build known to mark gives void.search.cold_graph %+v, want a pass at 0", m)
+	}
 	marked := runJudgeMeasures(searchLinesRun(t, searchAnswers(winStart.Add(time.Minute), 10, ` search_degraded=""`)))
 	if m := measureByID(t, marked, "void.search.cold_graph"); m.State != measurePass || m.Value == nil || *m.Value != 0 {
 		t.Errorf("a window of empty marks gives void.search.cold_graph %+v, want a pass at 0", m)

@@ -182,6 +182,7 @@ type campaignState struct {
 	Catalog         *campaignCatalog         `json:"catalog"`
 	NeighbourSchema string                   `json:"neighbour_schema,omitempty"`
 	InstancesAfter  string                   `json:"instances_after,omitempty"`
+	CheckFault      string                   `json:"check_fault,omitempty"`
 	AloneExtra      string                   `json:"alone_extra,omitempty"`
 	HeldRulings     []string                 `json:"held_rulings,omitempty"`
 	WindowRulings   []string                 `json:"window_rulings,omitempty"`
@@ -1241,6 +1242,9 @@ func (c *campaign) run(ctx context.Context) error {
 	}
 	if err := c.swapDryRunEnd(); err != nil {
 		return err
+	}
+	if c.st.CheckFault != "" {
+		return errors.New(c.st.CheckFault)
 	}
 	if c.st.Outcome.Named != "" {
 		c.say("the named shape is %s; %s, %s and %s are in %s", c.st.Outcome.Named, campaignResultFile, campaignPostDatabase, campaignPostStorage, c.dir)
@@ -3486,19 +3490,19 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 		if setup {
 			c.say("dump %d: the dry run's recall check of the copy %s stopped at setup, not ready (%s), on a head without the pass indexes: neither a pass nor a failure; post its E line (post in %s) for the check's owner; the version waits for a dry run on a head that carries them",
 				j.Dump, cp.Key, proof.SetupStop, record)
-			return nil, fmt.Errorf("the dry run's recall check of the copy %s on %s (Job %s) stopped at setup, not ready (%s): it proves no version", cp.Key, a.Instance, j.Name, proof.SetupStop)
+			return nil, c.dryRunCheckFailed(cp, a, record, fmt.Errorf("the dry run's recall check of the copy %s on %s (Job %s) stopped at setup, not ready (%s): it proves no version", cp.Key, a.Instance, j.Name, proof.SetupStop))
 		}
 		if incomplete {
 			c.say("dump %d: the dry run's recall check of the copy %s was cancelled at its limit, incomplete (%s): neither a pass nor a failure, and it runs no rerun; post its LIMIT line and record (post in %s) for the check's owner as a finding",
 				j.Dump, cp.Key, proof.IncompleteAtLimit, record)
-			return nil, fmt.Errorf("the dry run's recall check of the copy %s on %s (Job %s) was incomplete at its limit (%s): it proves no version", cp.Key, a.Instance, j.Name, proof.IncompleteAtLimit)
+			return nil, c.dryRunCheckFailed(cp, a, record, fmt.Errorf("the dry run's recall check of the copy %s on %s (Job %s) was incomplete at its limit (%s): it proves no version", cp.Key, a.Instance, j.Name, proof.IncompleteAtLimit))
 		}
 		if why != "" {
 			if proof.InputFault != "" {
 				c.say("dump %d: the dry run's recall check of the copy %s refused an input the campaign passed (%s): post it for the architect, not the check's owner; its record is %s",
 					j.Dump, cp.Key, proof.InputFault, record)
 			}
-			return nil, fmt.Errorf("the dry run's recall check of the copy %s on %s (Job %s) %s", cp.Key, a.Instance, j.Name, why)
+			return nil, c.dryRunCheckFailed(cp, a, record, fmt.Errorf("the dry run's recall check of the copy %s on %s (Job %s) %s", cp.Key, a.Instance, j.Name, why))
 		}
 		c.say("dump %d: the dry run's recall check of the copy %s ended %s with the inputs %s (the source of each value in %s); %s records the check's version for the campaigns that start with it",
 			j.Dump, cp.Key, outcome, strings.Join(proof.Inputs, ", "), record, c.path(campaignDryRunCheckFile))
@@ -3644,7 +3648,11 @@ func (c *campaign) loseHosts(d *campaignDump) error {
 			continue
 		}
 		if c.st.Config.DryRun {
-			return fmt.Errorf("the dry run's recall check of dump %d's copy %s did not run: no run of the copy at the head's build is left to host it", d.Index, cp.Key)
+			fault := fmt.Errorf("the dry run's recall check of dump %d's copy %s did not run: no run of the copy at the head's build is left to host it", d.Index, cp.Key)
+			if err := c.dryRunCheckFailed(cp, nil, "", fault); err != nil {
+				return err
+			}
+			continue
 		}
 		rc := cp.Recall
 		if last := lastHosted(rc); last != nil {
@@ -4188,6 +4196,19 @@ func (c *campaign) recallOf(d *campaignDump, cp *campaignCopy) *campaignCopyReca
 	return cp.Recall
 }
 
+func (c *campaign) dryRunCheckFailed(cp *campaignCopy, a *campaignRecallAttempt, record string, fault error) error {
+	if c.st.Config.RecallOnly {
+		return fault
+	}
+	if a != nil {
+		a.Record, a.Failure = record, fault.Error()
+	}
+	cp.Recall.NotRun = "its check gave no result"
+	c.st.CheckFault = cmp.Or(c.st.CheckFault, fault.Error())
+	c.say("%s; the dry run goes on for its other readings and fails at its end", fault)
+	return c.save()
+}
+
 func (c *campaign) checkedCopy(d *campaignDump, cp *campaignCopy) *campaignCopy {
 	if !c.st.Config.OneRecallCheck || cp.Role != campaignRoleDerive {
 		return cp
@@ -4452,6 +4473,20 @@ func afterHourCountText(c afterHourCounts) string {
 		return strconv.FormatInt(*p, 10)
 	}
 	return fmt.Sprintf("search_items_queue %s and search_term_queue %s at %s", n(c.SearchItemsQueue), n(c.SearchTermQueue), stampUTC(c.At))
+}
+
+func undrainedText(j *campaignJob) string {
+	rec, _ := afterHourOf(j)
+	text := ""
+	for _, q := range []struct {
+		table string
+		queue *afterHourQueue
+	}{{queueCountTable, rec.SearchItemsQueue}, {searchTermQueueTable, rec.SearchTermQueue}} {
+		if q.queue != nil && q.queue.Mark != "" {
+			text += "; " + afterHourQueueText(q.table, q.queue)
+		}
+	}
+	return text
 }
 
 func afterHourQueueText(table string, q *afterHourQueue) string {
@@ -4811,7 +4846,7 @@ func (c *campaign) judge(ctx context.Context, j *campaignJob) error {
 			args = append(args, "-floors", floorsTenfold)
 		}
 		if j.Kind != shapeKindControl {
-			args = append(args, "-named-changes", cfg.NamedChanges)
+			args = append(args, "-named-changes", cfg.NamedChanges, "-repo", cfg.Repo, "-degraded-marks-proven")
 		}
 		code, err := c.tools.Loadgen(ctx, args)
 		if err != nil {
@@ -6313,7 +6348,7 @@ func (c *campaign) writeResults() error {
 		rec, _, _ := readStepFile[struct {
 			Steps []campaignStep `json:"steps"`
 		}](filepath.Join(j.Dir, shapeRecordFile), "shape record", "a shape.json", true)
-		fmt.Fprintf(&b, "| %s | %d | %d | %s | %s | %s | %s | %s | %s | %s |\n", j.Name, j.Dump, j.Wave, j.Shape, j.Kind, j.Fleet, end, cmp.Or(verdicts[j.Dir], "not judged"), cmp.Or(stepsText(rec.Steps), "-"), j.Dir)
+		fmt.Fprintf(&b, "| %s | %d | %d | %s | %s | %s | %s | %s | %s | %s |\n", j.Name, j.Dump, j.Wave, j.Shape, j.Kind, j.Fleet, end, cmp.Or(verdicts[j.Dir], "not judged")+undrainedText(j), cmp.Or(stepsText(rec.Steps), "-"), j.Dir)
 	}
 	b.WriteString(c.catalogText())
 	if !c.st.Config.DryRun {

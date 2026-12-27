@@ -152,7 +152,7 @@ Query calls (`input_type` `query`) use `-sample`, or the stated `-latency` fallb
 Document batches (`input_type` `document`) use `-documents-latency` independently.
 The `/loadgen/served` counters and `-describe` output distinguish `embed` queries from `embed_documents` batches.
 
-`-query-delays <file>` adds a uniformly drawn delay to each successful query call, independently of those answer times.
+`-query-delays <file>` adds a delay from the file to each successful query call, independently of those answer times: it deals the file's delays in a random order, each once before any repeats, so a short window keeps the file's quantiles.
 The file holds one whole number of microseconds, 0 or more, per nonblank line: the non-null `embed_us` values of `GET /api/v2/search-records` for the measured window.
 Read every page of the window, since the route returns at most 500 records per page; `jq -r '.items[].embed_us // empty'` extracts each page's values.
 A missing or unreadable file, an invalid or negative value, and a file with no times are refused before the stub takes its port.

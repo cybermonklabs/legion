@@ -1348,7 +1348,7 @@ func searchMarkedOf(v *voidReadings) (*searchDegradedReading, string) {
 	switch {
 	case s == nil:
 		return nil, reason
-	case s.Marked == 0:
+	case s.Marked == 0 && !v.MarksProven:
 		return nil, fmt.Sprintf("none of the window's %d search answers' request lines carries %s, not even empty: the run's build writes no degraded mark, "+
 			"so an answer without a warm meaning graph cannot be told from the others", s.Answers, searchDegradedField)
 	}

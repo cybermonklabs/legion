@@ -726,14 +726,13 @@ func TestCampaignRecordsADryRunCheckIncompleteAtItsLimitWithoutARerun(t *testing
 	f.writeClaim(t)
 	f.installKubectl(t, "success")
 	for pass := range 2 {
-		err := finishRecallRetention(t, c)
-		if err == nil || !strings.Contains(err.Error(), "limit") {
-			t.Fatalf("pass %d: the dry run whose check was cancelled at its limit ended with %v, want it to stop naming the limit; it printed:\n%s", pass, err, f.log)
+		if err := finishRecallRetention(t, c); err != nil || !strings.Contains(c.st.CheckFault, "limit") {
+			t.Fatalf("pass %d: the dry run whose check was cancelled at its limit gave %v and the fault %q, want it to go on and keep the limit for its end; it printed:\n%s", pass, err, c.st.CheckFault, f.log)
 		}
 	}
 	rc := c.st.Dumps[0].Copies[0].Recall
-	if len(rc.Attempts) != 1 || rc.Attempts[0].Failure != "" || rc.Passed != nil || rc.Held != "" || !slices.Equal(f.cluster.creates, []string{f.attempt.Name}) {
-		t.Errorf("the check incomplete at its limit left attempts %+v, passed %v, held %q and creates %v; want its one attempt, neither passed nor failed nor held, and no rerun",
+	if len(rc.Attempts) != 1 || rc.Attempts[0].Failure != c.st.CheckFault || rc.Passed != nil || rc.Held != "" || !slices.Equal(f.cluster.creates, []string{f.attempt.Name}) {
+		t.Errorf("the check incomplete at its limit left attempts %+v, passed %v, held %q and creates %v; want its one attempt naming the limit, neither passed nor held, and no rerun",
 			rc.Attempts, rc.Passed, rc.Held, f.cluster.creates)
 	}
 	record, _, err := readStepFile[map[string]json.RawMessage](filepath.Join(f.attempt.Dir, "recall-record.json"), "recall check", "a recall record", false)

@@ -35,6 +35,9 @@ func TestTheCopyRefusesATableNoRuleNames(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, commitTriggerSQL); err != nil {
 		t.Fatalf("install the commit-time trigger as seed-finish does: %v", err)
 	}
+	if _, err := database.Pool.Exec(ctx, replayIDsDDL); err != nil {
+		t.Fatalf("make the tables of ids that the replay seed carries: %v", err)
+	}
 	if _, err := database.Pool.Exec(ctx, `create table copy_unruled_widgets (id integer primary key, name text)`); err != nil {
 		t.Fatal(err)
 	}

@@ -51,6 +51,7 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 	toFlag := fs.String("to", "", "the end of the Job log's time range, RFC3339 (with -job)")
 	loggingAPI := fs.String("logging-api", loggingBase, "Cloud Logging's base URL, for a test server (with -job)")
 	monitoringAPI := fs.String("monitoring-api", cloudsqlMonitoringBase, "Cloud Monitoring's base URL, for a test server (with -job)")
+	marksProven := fs.Bool("degraded-marks-proven", false, "the run's build is known to mark a degraded search answer (campaign's -degraded-mark-evidence), so a window with no marked answer had none (default: such a window leaves void.search.cold_graph unmeasured)")
 	namedChanges := fs.String("named-changes", "", "a JSON list of named changes the run's Dispatch build may lack, each "+
 		`{"name": "cybermonklabs/legion#7011", "link": "<its pull request>", "commit": "<its merge commit, or its branch head before it merges>", `+
 		`"summary": "<what it changes, one sentence>", "routes": ["POST /api/v1/issues", "<method and pattern, as the report names a route>"]}: `+
@@ -175,6 +176,9 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		return err
 	}
 	in.Floors, in.DiskLimits, in.ProjectionBytes = *floors, limits, *projection
+	if in.Void != nil {
+		in.Void.MarksProven = *marksProven
+	}
 	if in.NamedChanges, err = namedChangesHeld(ctx, *repo, run2, changes); err != nil {
 		return err
 	}

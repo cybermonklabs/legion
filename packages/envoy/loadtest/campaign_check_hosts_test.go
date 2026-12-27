@@ -233,6 +233,23 @@ func TestCampaignRefusesACheckWithoutItsCopysFrozenAt(t *testing.T) {
 // line, a verdict word other than pass, miss, no_proof and invalid, depths other than those passed),
 // readings that walked a slice without its graph, or a copy whose guard did not refuse it before its
 // mark, fail the dry run.
+func TestCampaignDryRunWhoseCheckGaveNoResultKeepsItsReadingsAndFailsAtItsEnd(t *testing.T) {
+	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-none"}})
+	err := tc.run(append(testDryRunStart(tc.start), "-one-recall-check", "-no-controls")...)
+	st := tc.stateNow()
+	if err == nil || !strings.Contains(err.Error(), "has no result") || st.Outcome == nil || st.Outcome.Named == "" {
+		t.Fatalf("the dry run whose check gave no result ended with %v and %+v, want its shape named and then the failure; it printed:\n%s", err, st.Outcome, &tc.out)
+	}
+	for _, j := range st.Jobs {
+		if j.Role == campaignRoleShape && !j.Judged {
+			t.Errorf("%s's %s run was not judged", j.Shape, j.Kind)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(tc.state, campaignResultFile)); err != nil || !strings.Contains(string(b), "its check gave no result") {
+		t.Errorf("%s does not say that the check gave no result (%v)", campaignResultFile, err)
+	}
+}
+
 func TestCampaignDryRunGoesOnPastARecallMiss(t *testing.T) {
 	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-miss"}})
 	err := tc.run(testDryRunStart(tc.start)...)

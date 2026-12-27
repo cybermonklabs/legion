@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -78,7 +79,8 @@ func TestCampaignDryRunPostsAMarkAtItemTwosBoundAndGoesOn(t *testing.T) {
 		t.Fatalf("the dry run whose prod-32 run marked search_items_queue at item 2's bound ended with %v and %+v, want the mark posted and a shape named; it printed:\n%s", err, st.Outcome, &marked.out)
 	}
 	b, err := os.ReadFile(filepath.Join(marked.state, campaignResultFile))
-	if err != nil || !strings.Contains(string(b), ", marked "+afterHourMarkNotDrained+" at the bound") {
+	row := regexp.MustCompile(`(?m)^\| [^|]+ \| 1 \| 1 \| prod-32 \| first \|.*; search_items_queue \d+ at [0-9TZ:-]+, marked ` + afterHourMarkNotDrained + ` at the bound`)
+	if err != nil || !row.Match(b) {
 		t.Errorf("%s does not give the marked queue on its run's row (%v):\n%s", campaignResultFile, err, b)
 	}
 }

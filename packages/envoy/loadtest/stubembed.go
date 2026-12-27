@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -60,7 +61,9 @@ type stubEmbedder struct {
 	latency          time.Duration
 	draws            *stubDraws[time.Duration]
 	documentsLatency time.Duration
+	deck             sync.Mutex
 	queryDelays      []time.Duration
+	dealt            int
 	batches          atomic.Int64
 	lg               *log.Logger
 }
@@ -173,9 +176,20 @@ func (s *stubEmbedder) answer(r *http.Request) stubEmbedAnswer {
 	}
 	answer := batch(stubEmbedAnswer{status: http.StatusOK, body: stubEmbedResponse{Data: data}})
 	if request.InputType == "query" && len(s.queryDelays) > 0 {
-		answer.delay, answer.drawn = s.queryDelays[mathrand.IntN(len(s.queryDelays))], true
+		answer.delay, answer.drawn = s.drawQueryDelay(), true
 	}
 	return answer
+}
+
+func (s *stubEmbedder) drawQueryDelay() time.Duration {
+	s.deck.Lock()
+	defer s.deck.Unlock()
+	if s.dealt%len(s.queryDelays) == 0 {
+		mathrand.Shuffle(len(s.queryDelays), func(i, j int) { s.queryDelays[i], s.queryDelays[j] = s.queryDelays[j], s.queryDelays[i] })
+		s.dealt = 0
+	}
+	s.dealt++
+	return s.queryDelays[s.dealt-1]
 }
 
 func stubEmbedVectorOf(text string) []float32 {

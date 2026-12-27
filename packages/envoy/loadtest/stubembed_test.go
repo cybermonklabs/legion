@@ -232,6 +232,27 @@ func TestStubEmbedAnswersAQueryCallAfterADrawnDelayAndABatchAtOnce(t *testing.T)
 	t.Logf("a query call answered in %v after a drawn %v; the stub logged:\n%s", took, delay, logged.String())
 }
 
+func TestStubEmbedDealsEachQueryDelayOnceBeforeItRepeatsOne(t *testing.T) {
+	want := make([]time.Duration, 200)
+	for i := range want {
+		want[i] = time.Duration(i) * time.Millisecond
+	}
+	s := &stubEmbedder{queryDelays: slices.Clone(want)}
+	for pass := range 3 {
+		dealt := make([]time.Duration, len(want))
+		for i := range dealt {
+			dealt[i] = s.drawQueryDelay()
+		}
+		if slices.IsSorted(dealt) {
+			t.Errorf("pass %d dealt the delays in the file's order", pass)
+		}
+		slices.Sort(dealt)
+		if !slices.Equal(dealt, want) {
+			t.Errorf("pass %d dealt %v, want each delay once", pass, dealt)
+		}
+	}
+}
+
 func TestStubEmbedAnswersAQueryCallAtOnceWithNoTimesGiven(t *testing.T) {
 	endpoint, client, logged := serveStubEmbed(t, stubEmbedOptions{key: "stub-key"})
 	azure := azureClientFor(t, endpoint, "stub-key", client)

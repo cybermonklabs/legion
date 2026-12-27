@@ -364,6 +364,7 @@ type voidReadings struct {
 	EmbedQuery     embedQueryReading      `json:"embed_query"`
 	DispatchCPU    []podCPUReading        `json:"dispatch_cpu"`
 	SearchDegraded *searchDegradedReading `json:"search_degraded,omitempty"`
+	MarksProven    bool                   `json:"-"`
 }
 
 type searchDegradedReading struct {
