@@ -36,9 +36,9 @@ to that SDK so the cover subprocess, which opens source paths without applying -
 real replacement and added files. A repository file the JSON names is among the srcs.
 
 A target that sets neither passes the runner its ten arguments; the two arguments more and the
-tool come only with a target that sets one. The runner is a
-tool of every target's action, so any change to it, its handling of these two attributes too,
-makes Bazel build each target's binary again, the dispatch API's among them.
+tool come only with a target that sets one. The runner is a tool of every target's action, so any
+change to it, its handling of these two attributes too, makes Bazel build each target's binary
+again, the dispatch API's among them.
 
 seed names a go_module_seed (bazel/go/module_seed.bzl) of the same flags, so that the build compiles
 this repository's packages alone. A coverpkg that names slices, sort or maps changes the archive of
@@ -103,7 +103,9 @@ def _go_coverage_test_binary_impl(ctx):
     sources.set_param_file_format("multiline")
     sources.use_param_file("%s", use_always = True)
     sources.add_all(ctx.files.srcs, map_each = _source_pair)
-    arguments, tools = [args, sources], [sdk.go] + (seeded_go + [ctx.executable._seedcache] if seed else [])
+    arguments, tools = [args, sources], [sdk.go]
+    if seed:
+        tools = tools + seeded_go + [ctx.executable._seedcache]
     tool = ctx.attr.overlay_tool
     if ctx.attr.std_coverpkg or tool:
         extended = ctx.actions.args()
@@ -142,7 +144,7 @@ go_coverage_test_binary = rule(
         "modules": attr.output(doc = "Instead of coverpkg, count every non-standard dependency and write the package to module mapping to this file."),
         "overlay_tool": attr.label(executable = True, cfg = "exec", doc = "A tool the action runs as `<tool> <GOROOT> <file>` before go test -c: it writes go's overlay JSON at <file> and a private SDK at <directory of file>/goroot, which the action selects as GOROOT."),
         "seed": attr.label(allow_single_file = True, doc = "The go_module_seed of this build's flags."),
-        "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The source files the build reads, at their workspace paths: //:go_work, a go_srcs (bazel/go/srcs.bzl) over the package's test, or over its library beside the test files to run, and each file overlay_tool's overlay adds."),
+        "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The source files the build reads, at their workspace paths: //:go_work; a go_srcs (bazel/go/srcs.bzl) over the package's test, or over its library beside the test files to run; and each file overlay_tool's overlay adds."),
         "std_coverpkg": attr.string_list(doc = "Standard-library packages the binary also counts, added to the -coverpkg that modules derives."),
         "_proxy": attr.label(default = Label("@go_module_proxy//:proxy"), allow_single_file = True, doc = "The declared module tree, go's one module source."),
         "_seedcache": attr.label(default = Label("//bazel/go/internal/seedcache"), executable = True, cfg = "exec"),
