@@ -20,6 +20,8 @@ const (
 	deniedEnv        = "ENVOY_TOPOLOGY_DENIED_FAMILIES"
 	accountsBlockEnv = "ENVOY_TOPOLOGY_ACCOUNTS_BLOCK"
 	authConfEnv      = "ENVOY_TOPOLOGY_AUTH_CONF"
+	setupEnv         = "ENVOY_TOPOLOGY_SETUP"
+	authConfFileEnv  = "ENVOY_TOPOLOGY_AUTH_CONF_FILE"
 )
 
 type grant int
@@ -59,16 +61,23 @@ type podInput struct {
 	denied         deniedFamilies
 	accountsBlock  string
 	authConf       *configMapName
+
+	setup        string
+	authConfFile string
 }
 
 type deniedFamilies struct {
-	passed   bool
-	wait     bool
-	families []string
+	passed     bool
+	wait       bool
+	ownRelease bool
+	families   []string
 }
 
 const (
 	deniedWait        = "wait"
+	deniedOwnRelease  = "own-release"
+	setupCompose      = "compose"
+	setupAWS          = "aws"
 	accountsBlockNone = "none"
 )
 
@@ -130,6 +139,9 @@ func readPodInput(lookup func(string) (string, bool)) (podInput, error) {
 		}
 		input.authConf = &name
 	}
+	if err := input.readSetup(lookup); err != nil {
+		return podInput{}, err
+	}
 	report, ok := lookup(reportEnv)
 	if !ok || report == "" {
 		return input, nil
@@ -148,6 +160,22 @@ func readPodInput(lookup func(string) (string, bool)) (podInput, error) {
 	return input, nil
 }
 
+func (p *podInput) readSetup(lookup func(string) (string, bool)) error {
+	p.setup, _ = lookup(setupEnv)
+	p.authConfFile, _ = lookup(authConfFileEnv)
+	switch {
+	case !slices.Contains([]string{"", setupCompose, setupAWS}, p.setup):
+		return fmt.Errorf("%s is %q: want compose, aws or unset", setupEnv, p.setup)
+	case p.denied.ownRelease != (p.setup != ""):
+		return fmt.Errorf("%s=compose or aws and %s=own-release are passed only together", setupEnv, deniedEnv)
+	case p.denied.ownRelease && (p.authConfFile == "" || p.authConf != nil):
+		return fmt.Errorf("%s is own-release: want %s, the path of the hub's rendered configuration, and no %s", deniedEnv, authConfFileEnv, authConfEnv)
+	case !p.denied.ownRelease && p.authConfFile != "":
+		return fmt.Errorf("%s is passed only with %s=own-release", authConfFileEnv, deniedEnv)
+	}
+	return nil
+}
+
 func readDeniedFamilies(lookup func(string) (string, bool)) (deniedFamilies, error) {
 	raw, passed := lookup(deniedEnv)
 	switch {
@@ -155,6 +183,8 @@ func readDeniedFamilies(lookup func(string) (string, bool)) (deniedFamilies, err
 		return deniedFamilies{}, nil
 	case raw == deniedWait:
 		return deniedFamilies{passed: true, wait: true}, nil
+	case raw == deniedOwnRelease:
+		return deniedFamilies{passed: true, ownRelease: true}, nil
 	case raw == "":
 		return deniedFamilies{passed: true}, nil
 	}

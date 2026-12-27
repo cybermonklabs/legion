@@ -1172,7 +1172,7 @@ type Config struct {
 	// it signed, presented as the password of the CONNECT user clickhouse (natscred.ClickHouseUser),
 	// with ClickHouse's grant (natsgrant.ClickHouse) in the account BROKER_NATS_ACCOUNT names, until
 	// the JWT's expiry, at most 30 days after its issue, or 900 seconds after the decision began,
-	// whichever comes first (natscallout's userLife). Changing the setting ends no connection
+	// whichever comes first (natsgrant.UserLife). Changing the setting ends no connection
 	// already admitted, and from then every JWT the old key signed is refused, the reader's
 	// included: once the reader connects again or restarts, it is refused until a JWT the new key
 	// signed is in its Secret. To revoke a leaked JWT or the old key, take both steps. First, set

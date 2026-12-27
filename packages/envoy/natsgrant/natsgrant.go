@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/nats-io/nats.go"
@@ -17,6 +18,9 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
+
+// UserLife caps an admitted user's grant from the start of its authorization decision.
+const UserLife = 900 * time.Second
 
 type Permissions struct {
 	Publish, Subscribe         []string

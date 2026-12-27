@@ -468,8 +468,6 @@ func asRefusal(err error) *Refusal {
 	return refuse(labelServiceFailed, "the service failed").because(err)
 }
 
-const userLife = 900 * time.Second
-
 func admit(account string, req Request, anchor time.Time, decision Decision, refused *Refusal) (*jwt.UserClaims, *Refusal) {
 	if refused != nil {
 		return nil, refused
@@ -480,7 +478,7 @@ func admit(account string, req Request, anchor time.Time, decision Decision, ref
 	if refused := guard(account, decision); refused != nil {
 		return nil, refused
 	}
-	expires := anchor.Add(userLife)
+	expires := anchor.Add(natsgrant.UserLife)
 	if decision.Expires.Before(expires) {
 		expires = decision.Expires
 	}

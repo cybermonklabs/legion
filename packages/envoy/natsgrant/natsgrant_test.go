@@ -962,22 +962,6 @@ func listenerStreamOwners() []string {
 	return names
 }
 
-// A grant that holds the create or the update of a stream outside topology.Declared() can give
-// that stream a configuration whose source is a declared stream, ENVOY_CI_EVENTS among them, and
-// read the copies through any read of that stream it holds (the comment on natsgrant.Measure).
-// This indirect read stays open until the production cut. This inventory names, for each row of
-// grantTable that holds such a call (undeclaredStreamChanges), the cut that removes stream creates
-// and updates from serving
-// grants in production and in the grant table. The held operator keeps those calls: after the
-// cut it alone makes and changes a stream, inside a writer hold that refuses every other client.
-// Topology() is walked and holds none, since each of its stream calls names a declared stream, and
-// Host() holds none at all (TestOnlyAStreamsOwnersMayCreateUpdateOrRestoreIt). So a grant that
-// gains such a call, or one that loses its last, fails here, naming it. It asserts no read:
-// whether a read through such a source succeeds is no claim of it. The control is the reader
-// itself: a wildcard over the JetStream API or over the stream token, and an undeclared stream's
-// name, count; a declared stream's create, a stream's info, a consumer's create and an entry a
-// deny covers whole do not.
-// If this test fails because it is brittle, delete it.
 func TestEachGrantThatCanSourceADeclaredStreamNamesTheCutThatRemovesIt(t *testing.T) {
 	var declared []string
 	for _, store := range topology.Declared() {
@@ -988,7 +972,7 @@ func TestEachGrantThatCanSourceADeclaredStreamNamesTheCutThatRemovesIt(t *testin
 		cut  = "dispatch://INFRA-8495's cut in production; dispatch://INFRA-7052's task s-grant-cut in natsgrant"
 		kept = "no cut: after it the held operator alone makes and changes a stream, inside a writer hold, and R7 excepts it"
 	)
-	want := map[string]string{"Operator(held)": kept, "OperatorHeldIn(ENVOY_NOTIFICATIONS)": kept}
+	want := map[string]string{"Operator(held)": kept}
 	for _, name := range listenerStreamOwners() {
 		want[name] = cut
 	}

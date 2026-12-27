@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/staticcensus"
@@ -80,7 +81,11 @@ type Fixture struct {
 }
 
 func (f Fixture) Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	return run(ctx, args, stdout, stderr, surroundings{clock: clock.Real(), families: tableOf(f.Families, f.Builders),
+	return f.CommandWithClock(ctx, args, stdout, stderr, &fixtureClock{Fake: clocktest.New(time.Now())})
+}
+
+func (f Fixture) CommandWithClock(ctx context.Context, args []string, stdout, stderr io.Writer, c waitClock) int {
+	return run(ctx, args, stdout, stderr, surroundings{clock: c, families: tableOf(f.Families, f.Builders),
 		configMap: func(name configMapName) configMaps {
 			held, ok := f.ConfigMaps[name.String()]
 			if !ok {
@@ -89,6 +94,18 @@ func (f Fixture) Command(ctx context.Context, args []string, stdout, stderr io.W
 			held.Named = name.String()
 			return held
 		}})
+}
+
+type fixtureClock struct {
+	*clocktest.Fake
+}
+
+func (c *fixtureClock) Sleep(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.Advance(d)
+	return nil
 }
 
 type absentConfigMap struct{ name configMapName }

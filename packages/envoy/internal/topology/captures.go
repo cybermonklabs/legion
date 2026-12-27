@@ -46,15 +46,21 @@ func AddedCaptures(ctx context.Context, conn Requester, stores []topology.Store,
 				return added, fmt.Errorf("read %s: %w", named(name, ""), err)
 			}
 			declared, _, _ := declaredSubjects(store, deployed.Subjects)
-			for _, subject := range declared {
-				if !slices.Contains(deployed.Subjects, subject) {
-					subjects = append(subjects, subject)
-				}
-			}
+			subjects = addedSubjects(declared, deployed.Subjects)
 		}
 		if len(subjects) > 0 {
 			added = append(added, Capture{Stream: name, Subjects: subjects})
 		}
 	}
 	return added, nil
+}
+
+func addedSubjects(declared, deployed []string) []string {
+	var added []string
+	for _, subject := range declared {
+		if !slices.Contains(deployed, subject) {
+			added = append(added, subject)
+		}
+	}
+	return added
 }

@@ -69,7 +69,18 @@ func startHub(t *testing.T) *hub {
 	if runtime.GOOS == "linux" {
 		start = testnats.LargeFileStoreLimit.StartClusterOnMemoryFilesystem
 	}
-	cluster := start(t, 3)
+	return hubOn(t, start(t, 3))
+}
+
+func hubOn(t *testing.T, cluster *testnats.Cluster) *hub {
+	t.Helper()
+	t.Cleanup(func() {
+		if t.Failed() {
+			for _, member := range cluster.Servers {
+				t.Logf("server %s log:\n%s", member.StoreDir(), member.Log())
+			}
+		}
+	})
 	conn := testnats.Connect(t, cluster.Servers[0].URL(), nats.CustomInboxPrefix(natsgrant.TopologyInbox))
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))

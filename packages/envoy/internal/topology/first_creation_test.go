@@ -270,6 +270,173 @@ func TestApplyOwesAReservedStreamAdmitDoesNotPass(t *testing.T) {
 	}
 }
 
+func TestApplyOwesAWideningUpdateAdmitDoesNotPass(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		answer error
+		owing  reconcile.Owing
+	}{
+		{"refused", errors.New("the fixture refuses the added capture"), reconcile.OwedAdmissionRefused},
+		{"waiting", fmt.Errorf("the fixture waits: %w", reconcile.ErrAdmissionWaits), reconcile.OwedAdmissionWaits},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := startServer(t, 1<<30)
+			store := plainRow("WIDENING", 2<<20)
+			store.Stream.Subjects = []string{"test.WIDENING.old.>", "test.WIDENING.added.>"}
+			store.Consumers = []topology.Consumer{
+				{Config: nats.ConsumerConfig{Durable: "first", AckPolicy: nats.AckExplicitPolicy, AckWait: 30 * time.Second, FilterSubject: "test.WIDENING.old.>"}},
+				{Config: nats.ConsumerConfig{Durable: "second", AckPolicy: nats.AckExplicitPolicy, AckWait: 30 * time.Second, FilterSubject: "test.WIDENING.old.>"}},
+			}
+			deployed := store.Config()
+			deployed.Subjects, deployed.MaxBytes = []string{"test.WIDENING.old.>"}, 1<<20
+			first := store.Consumers[0].Config
+			first.AckWait = time.Minute
+			s.make(t, deployed, first)
+			s.make(t, plainRow("PLAIN", 1<<20).Config())
+			asked := admissions{answer: func(string) error { return row.answer }}
+			var writes []string
+			conn := requestFunc(func(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
+				for _, pattern := range writeSubjects {
+					if strings.HasPrefix(subject, strings.TrimSuffix(pattern, ">")) {
+						writes = append(writes, subject)
+						break
+					}
+				}
+				return s.api.RequestWithContext(ctx, subject, body)
+			})
+			changes, err := reconcile.Apply(testwait.Context(t), conn, []topology.Store{store, plainRow("PLAIN", 2<<20)}, reconcile.Options{Admit: asked.admit})
+			if err != nil {
+				t.Fatalf("apply: %v", err)
+			}
+			if !slices.Equal(writes, []string{"$JS.API.STREAM.UPDATE.PLAIN"}) {
+				t.Errorf("apply sent writes %v, want only the later store's update", writes)
+			}
+			if len(asked.asked) != 1 || asked.asked[0].stream != "WIDENING" ||
+				!slices.Equal(asked.asked[0].captures, []string{"test.WIDENING.added.>"}) {
+				t.Errorf("Admit was asked %+v, want only WIDENING's added capture once", asked.asked)
+			}
+			if config, there := s.streamConfig(t, "WIDENING"); !there || config.MaxBytes != 1<<20 || !slices.Equal(config.Subjects, deployed.Subjects) {
+				t.Errorf("WIDENING holds %+v, present %t; want its subjects and byte limit unchanged", config, there)
+			}
+			if config, there := s.consumerConfig(t, "WIDENING", "first"); !there || config.AckWait != time.Minute {
+				t.Errorf("first holds %+v, present %t; want its existing ack wait unchanged", config, there)
+			}
+			if _, there := s.consumerConfig(t, "WIDENING", "second"); there {
+				t.Error("apply made second while its stream's widening admission did not pass")
+			}
+			if config, _ := s.streamConfig(t, "PLAIN"); config.MaxBytes != 2<<20 {
+				t.Errorf("PLAIN holds a byte limit of %d, want its later update to proceed", config.MaxBytes)
+			}
+			owed := map[changeKey]bool{}
+			for _, change := range changes {
+				if change.Stream != "WIDENING" {
+					continue
+				}
+				if change.Owing != row.owing || !strings.Contains(change.Owed, row.answer.Error()) {
+					t.Errorf("apply returned %+v, want it owed to the stream's capture admission", change)
+				}
+				if change.Owing == reconcile.OwedStoreUnmade || change.Owed == reconcile.ConsumerOfUnmadeStream {
+					t.Errorf("apply described the existing stream's change as unmade: %+v", change)
+				}
+				if change.Consumer != "second" && strings.Contains(change.String(), "unmade") {
+					t.Errorf("apply described an existing stream or consumer as unmade: %s", change)
+				}
+				owed[changeKey{change.Stream, change.Consumer, change.Field}] = true
+			}
+			for _, key := range []changeKey{{"WIDENING", "", "subjects"}, {"WIDENING", "first", ""}, {"WIDENING", "second", ""}} {
+				if !owed[key] {
+					t.Errorf("apply returned %v, which does not owe %v to capture admission", changes, key)
+				}
+			}
+		})
+	}
+}
+
+func TestApplyAdmitsOnlySubjectsAnUpdateAdds(t *testing.T) {
+	t.Parallel()
+	s := startServer(t, 1<<30)
+	store := plainRow("WIDENING", 1<<20)
+	store.Stream.Subjects = []string{"test.WIDENING.old.>", "test.WIDENING.added.>", "test.WIDENING.lane.>", "test.WIDENING.create.>"}
+	store.HeldSubjects = []string{"test.WIDENING.lane.>"}
+	store.CreateOnlySubjects = []string{"test.WIDENING.create.>"}
+	deployed := store.Config()
+	deployed.Subjects = []string{"test.WIDENING.old.>"}
+	s.make(t, deployed)
+	var asked admissions
+	for run := range 2 {
+		changes, err := reconcile.Apply(testwait.Context(t), s.api, []topology.Store{store}, reconcile.Options{Admit: asked.admit})
+		got := findingsOf(err)
+		if keys := refusedKeys(got); !slices.Equal(keys, []changeKey{{"WIDENING", "", "subjects"}}) || len(got.missing)+len(got.rooms)+len(got.other) > 0 {
+			t.Fatalf("apply %d returned %v, want only the missing create-only capture refused", run+1, err)
+		}
+		appliedSubjects := slices.ContainsFunc(changes, func(change reconcile.Change) bool {
+			return change.Stream == "WIDENING" && change.Field == "subjects" && change.Owed == ""
+		})
+		if appliedSubjects != (run == 0) {
+			t.Errorf("apply %d returned %v, want subjects updated only on the first run", run+1, changes)
+		}
+		if got := owings(changes); got[changeKey{"WIDENING", "", "subjects"}] != reconcile.OwedLane {
+			t.Errorf("apply %d owed %v, want the keyed lane still owed", run+1, got)
+		}
+		if config, _ := s.streamConfig(t, "WIDENING"); !sameSet(config.Subjects, []string{"test.WIDENING.old.>", "test.WIDENING.added.>"}) {
+			t.Errorf("apply %d left the subjects %v, want only the existing and admitted captures", run+1, config.Subjects)
+		}
+		if len(asked.asked) != 1 || asked.asked[0].stream != "WIDENING" ||
+			!slices.Equal(asked.asked[0].captures, []string{"test.WIDENING.added.>"}) {
+			t.Errorf("after apply %d Admit was asked %+v, want the added capture once and no existing, keyed or create-only capture", run+1, asked.asked)
+		}
+	}
+}
+
+func TestApplyUpdatesWithoutCaptureAdmissionWhenSubjectsDoNotWiden(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		subjects []string
+	}{
+		{"unchanged", []string{"test.PLAIN.one.>", "test.PLAIN.two.>"}},
+		{"reordered", []string{"test.PLAIN.two.>", "test.PLAIN.one.>"}},
+		{"narrowed", []string{"test.PLAIN.one.>", "test.PLAIN.two.>", "test.PLAIN.extra.>"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := startServer(t, 1<<30)
+			store := plainRow("PLAIN", 2<<20)
+			store.Stream.Subjects = []string{"test.PLAIN.one.>", "test.PLAIN.two.>"}
+			store.Consumers = []topology.Consumer{
+				{Config: nats.ConsumerConfig{Durable: "reader", AckPolicy: nats.AckExplicitPolicy, AckWait: 30 * time.Second, FilterSubject: "test.PLAIN.one.>"}},
+			}
+			deployed := store.Config()
+			deployed.Subjects, deployed.MaxBytes = row.subjects, 1<<20
+			reader := store.Consumers[0].Config
+			reader.AckWait = time.Minute
+			s.make(t, deployed, reader)
+			asked := admissions{answer: func(string) error { return errors.New("no added capture may pass") }}
+			changes, err := reconcile.Apply(testwait.Context(t), s.api, []topology.Store{store}, reconcile.Options{Admit: asked.admit})
+			if err != nil {
+				t.Fatalf("apply: %v", err)
+			}
+			if got := asked.streams(); len(got) != 0 {
+				t.Errorf("Admit was asked for %v, want no admission for existing subjects", got)
+			}
+			if config, _ := s.streamConfig(t, "PLAIN"); config.MaxBytes != 2<<20 || !sameSet(config.Subjects, []string{"test.PLAIN.one.>", "test.PLAIN.two.>"}) {
+				t.Errorf("PLAIN holds %+v, want its declared subjects and raised byte limit", config)
+			}
+			if config, _ := s.consumerConfig(t, "PLAIN", "reader"); config.AckWait != 30*time.Second {
+				t.Errorf("reader holds an ack wait of %s, want its update to proceed", config.AckWait)
+			}
+			if got := owings(changes); len(got) != 0 {
+				t.Errorf("apply owed %v, want no admission or other owed change", got)
+			}
+			if differences, err := reconcile.Check(testwait.Context(t), s.api, []topology.Store{store}); err != nil || len(differences) != 0 {
+				t.Errorf("after the apply Check returned %v (%v), want nothing", differences, err)
+			}
+		})
+	}
+}
+
 type racingCreate struct {
 	reconcile.Requester
 	subject string

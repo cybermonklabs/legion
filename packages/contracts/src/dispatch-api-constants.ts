@@ -660,6 +660,18 @@ export const DELIVERY_DUPLICATE_WINDOW_MS = 72 * 60 * 60 * 1000;
 export const DELIVERY_DUPLICATE_WINDOW_HOURS = DELIVERY_DUPLICATE_WINDOW_MS / 3_600_000;
 
 /**
+ * The bound on the skew between the clock of an Envoy program that weighs a stored time and the
+ * clock of each NATS server that stored it: five minutes. A program takes a message as gone from
+ * a stream by its stored time only once it is more than the stream's age
+ * (`DELIVERY_DUPLICATE_WINDOW_MS` for the notification stream) and this bound older than its own
+ * clock reads, so a clock that far ahead of the server's still takes no message the stream keeps
+ * as gone. Fan-out and catch-up both read this one declaration, so neither can lower the bound
+ * alone and leave the other's margin short of the skew. `scripts/gen-go.ts` emits it as
+ * `contracts.ClockSkewBound`.
+ */
+export const CLOCK_SKEW_BOUND_MS = 5 * 60 * 1000;
+
+/**
  * The cause a delivery attempt records when the listener never answered its send. The listener
  * publishes before it answers, so a send whose answer missed the window may already have reached
  * the recipient — which is what makes re-sending in another mode a genuine second delivery, and

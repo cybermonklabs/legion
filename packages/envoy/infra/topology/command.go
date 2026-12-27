@@ -73,21 +73,32 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
       an update the hub has no file-store room for included, exits 0. off holds nothing, makes no
       missing reserved stream and refuses it, and a refusal exits 1.
     The deny read judges each protected family, a capture production does not hold such as
-      notifications.envoy.mailbox.> or notifications.envoy.control.>, before apply makes a stream
-      whose create captures it. A family passes only where a row of the release's family table
+      notifications.envoy.mailbox.> or notifications.envoy.control.>, before apply creates a stream
+      or widens its subjects to capture it. A family passes only where a row of the release's family table
       covers it, the auth service denies that row's capture, and no builder of the release and no
       static user of the hub that the row does not name a writer can publish on the family; and
       the layout gate passes. It reads:
       ENVOY_TOPOLOGY_DENIED_FAMILIES, the families the auth service denies, sorted and
-        comma-separated, empty for none, or wait while the render cannot read them yet;
+        comma-separated, empty for none, wait while the render cannot read them yet, or own-release
+        only with ENVOY_TOPOLOGY_SETUP=compose or aws and a live unclustered connection;
       ENVOY_TOPOLOGY_AUTH_CONF, <namespace>/<name> of the ConfigMap whose key auth.conf holds the
         hub's static users, read through the pod's Kubernetes API access;
+      ENVOY_TOPOLOGY_AUTH_CONF_FILE, the final hub render's path, required for own-release in place
+        of ENVOY_TOPOLOGY_AUTH_CONF. The canonical release families and builders supply its deny list;
       ENVOY_TOPOLOGY_ACCOUNTS_BLOCK, none where the render holds no accounts block, or the 64
         lowercase hex digits of the applied block, which the key layout of the ConfigMap
-        envoy-deny-proofs in ENVOY_TOPOLOGY_REPORT's namespace must name.
+        envoy-deny-proofs in ENVOY_TOPOLOGY_REPORT's namespace must name. Own-release ignores it
+        and compares the final render's accounts, users, exports, imports and mappings against
+        the release's declared layout for the setup.
       Under wait apply makes nothing of that stream, prints it owed and exits 0, and deny-check
       prints the family not judged and exits 0. Any other refusal, an empty family table, an unset
       input and a failed read among them, makes nothing of the stream, prints it owed, and exits 1.
+    Before apply adds a protected capture, by creation or widening, old grants must have expired.
+      Each run uses its own start plus the canonical user-grant lifetime and clock-skew bound,
+        on every setup and first install included, with no override. Elapsed admission time counts.
+      apply closes before the remaining wait, then signs in again and rereads the live hub,
+        deny/config/captures and grant probe.
+      No new protected capture means no wait; deny-check never waits for old grants.
     ENVOY_COPIED_BUCKET_REPAIR, create or restore, names the repair of a missing copied bucket:
       plain envoy-infra buckets create, or the held buckets restore. Unset names the runbook's.
     ENVOY_TOPOLOGY_AUTH_SWITCH (on, off, mixed or empty), ENVOY_TOPOLOGY_STAND_UP (1 or unset)
@@ -142,6 +153,7 @@ type surroundings struct {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, around surroundings) int {
 	c := around.clock
+	started := c.Now()
 	word := ""
 	if len(args) > 0 {
 		word = args[0]
@@ -217,8 +229,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, around su
 	if err != nil {
 		return usage(err.Error())
 	}
-	stores, err := withFixtures(topology.DeclaredFor(topology.Inputs{SessionMaxAge: sessionMaxAge}), capacities.values, msgSizes.values)
-	if err != nil {
+	if _, err := withFixtures(topology.DeclaredFor(topology.Inputs{SessionMaxAge: sessionMaxAge}), capacities.values, msgSizes.values); err != nil {
 		return usage(err.Error())
 	}
 	if word != "apply" {
@@ -262,22 +273,39 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, around su
 	if googleAudience != "" {
 		reader = natscred.ServiceGoogle(googleAudience, "--google-audience")
 	}
-	conn, err := awaitAdmission(work, c, *servers, *seedFile, reader, *admitWait, stderr, handler)
+	dial := func(ctx context.Context) (*nats.Conn, podInput, []topology.Store, error) {
+		conn, err := awaitAdmission(ctx, c, *servers, *seedFile, reader, *admitWait, stderr, handler)
+		if err != nil {
+			return nil, podInput{}, nil, err
+		}
+		live, err := livePodInput(ctx, conn, pod, around.families, around.configMap, program, stdout)
+		if err != nil {
+			conn.Close()
+			return nil, podInput{}, nil, err
+		}
+		freshStores, err := withFixtures(topology.DeclaredFor(topology.Inputs{SessionMaxAge: sessionMaxAge}), capacities.values, msgSizes.values)
+		if err != nil {
+			conn.Close()
+			return nil, podInput{}, nil, err
+		}
+		if conn.ConnectedClusterName() == "" {
+			reconcile.CapReplicas(freshStores, 1)
+		}
+		return conn, live, freshStores, nil
+	}
+	conn, live, stores, err := dial(work)
 	if err != nil {
 		stderrf(stderr, "%s: connect: %v\n", program, err)
 		return 1
 	}
 	defer conn.Close()
-	if conn.ConnectedClusterName() == "" {
-		reconcile.CapReplicas(stores, 1)
-	}
 	switch word {
 	case "apply":
 		applying := applyRun{program: program, stdout: stdout, stderr: stderr, clock: c, placementWait: *placementWait,
-			stores: stores, pod: pod, configMap: around.configMap, families: around.families}
+			stores: stores, pod: live, configMap: around.configMap, families: around.families, retirement: grantRetirement{commandStarted: started}, redial: dial}
 		return applying.run(work, conn, probed)
 	case "deny-check":
-		return denyCheckRun{program: program, stdout: stdout, stderr: stderr, stores: stores, pod: pod,
+		return denyCheckRun{program: program, stdout: stdout, stderr: stderr, stores: stores, pod: live,
 			configMap: around.configMap, families: around.families}.run(work, conn)
 	}
 	differences, err := reconcile.Check(work, conn, stores)
