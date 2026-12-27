@@ -7,6 +7,5 @@ paths:
   - packages/envoy/internal/dispatch/dbgauge/dbgaugetest
   - packages/envoy/cmd/dispatch-upkeep-test
   - packages/envoy/cmd/dispatch-gauge-test
-  - packages/envoy/cmd/dispatch-cycle-acceptance
   - scripts/e2e/index-upkeep-copy
 ---
