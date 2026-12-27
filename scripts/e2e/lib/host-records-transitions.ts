@@ -952,7 +952,6 @@ type RestoreHost = {
   stackCommand(operation: string): Promise<void>;
   dispatchSql(sql: string): Promise<Json[]>;
   follow(topic: string): Promise<void>;
-  /** Waits until the message shows in one row and its frame is answered. */
   handled(words: string, delivery: Json): Promise<void>;
   rows(words: string): Promise<number>;
 };

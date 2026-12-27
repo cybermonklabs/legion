@@ -200,10 +200,6 @@ function isForeign(binding: Binding, record: unknown): boolean {
   );
 }
 
-/**
- * An Oh My Pi that confirms nothing gives a journal no id, so its records name the session in that place. They stay the
- * session's own once a later Oh My Pi has given the journal an id.
- */
 function rebound(binding: Binding, record: unknown): unknown {
   const { sessionId, journalId } = binding;
   if (typeof record !== "object" || record === null) return record;
