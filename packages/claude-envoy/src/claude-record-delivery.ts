@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts"
-import { outage } from "@legion/contracts/http-status"
 import { type ConsumerGapNotice, gapNoticeText } from "@legion/envoy-client/consumer-delivery"
 import {
   type DeliveryReplyArgs,
@@ -14,9 +13,8 @@ import {
 import { envoyNoticeText } from "@legion/envoy-client/delivery-ledger"
 import {
   type DispatchClient,
-  DispatchNoRouteError,
-  DispatchServiceError,
   DispatchWriteLandedError,
+  refusedForGood,
 } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { deliveryTarget, frameIdentity } from "@legion/envoy-client/host/frame-identity"
@@ -160,16 +158,6 @@ export interface ClaudeRecordRuntime {
   idle(): Promise<void>
   /** Ends every wait of this conversation at once, and resolves once no store call still runs. */
   close(): Promise<void>
-}
-
-function refusedForGood(error: unknown): boolean {
-  return (
-    error instanceof DispatchServiceError &&
-    error.fromDispatch &&
-    !(error instanceof DispatchNoRouteError) &&
-    error.status !== 401 &&
-    !outage(error.status)
-  )
 }
 
 /** Another hook gave the person's row other words, so the row is not the person's message. */

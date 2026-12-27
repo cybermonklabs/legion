@@ -1,7 +1,6 @@
 import { DELIVERY_DUPLICATE_WINDOW_MS, type MessageRead } from "@legion/contracts";
-import { outage } from "@legion/contracts/http-status";
 import type { DispatchDelivery } from "@legion/envoy-client/delivery";
-import { DispatchNoRouteError, DispatchServiceError } from "@legion/envoy-client/dispatch-http";
+import { DispatchServiceError, refusedForGood } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
 import { attemptKey, type HandledIdentity } from "@legion/envoy-client/host/identity";
 import type { NoDisplayOutcome, RecordView } from "@legion/envoy-client/host/records";
@@ -59,16 +58,6 @@ type Attempt = Pick<DispatchDelivery, "id" | "attempt" | "mode">;
 interface ShownAttempt {
   readonly body: string;
   readonly delivery: NonNullable<MessageRead["message"]["deliveries"]>[number];
-}
-
-function refusedForGood(error: unknown): boolean {
-  return (
-    error instanceof DispatchServiceError &&
-    error.fromDispatch &&
-    !(error instanceof DispatchNoRouteError) &&
-    error.status !== 401 &&
-    !outage(error.status)
-  );
 }
 
 async function readAttempt(

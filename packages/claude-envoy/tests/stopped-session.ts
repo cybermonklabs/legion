@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { renderInbound } from "@legion/envoy-client/delivery"
+import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { sessionConfigFile } from "@legion/envoy-client/session-settings"
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
@@ -17,7 +18,6 @@ import type { ModCallArguments, ModRowAttribution } from "../hooks/mod-protocol"
 import { createMessageWriter, type WriterHost } from "../hooks/mod-writer"
 import { claudeHostRecordsFile, createClaudeHostRecords } from "../src/claude-host-records"
 import {
-  claudeHandledIdentity,
   createClaudeRecordRuntime,
   type DeliveryRecords,
 } from "../src/claude-record-delivery"
@@ -121,7 +121,7 @@ export class Machine {
   async begun(raw: string, ...steps: readonly ("queued" | "started" | "withdrawn")[]) {
     const runtime = createClaudeRecordRuntime({ binding: PEOPLE, records: this.#records() })
     const rendered = renderInbound(raw, SESSION, legacyAgentSubject(SESSION))
-    const identity = claudeHandledIdentity(PEOPLE, rendered)
+    const identity = frameIdentity(PEOPLE.sessionId, rendered)
     const command = rendered.delivery?.body ?? ""
     await runtime.append([
       runtime.record("initialization", { firstUpgradedAt: 1, checkpoint: { sources: [] } }),

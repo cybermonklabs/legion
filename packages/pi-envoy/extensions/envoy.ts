@@ -99,6 +99,7 @@ import {
 import {
   DispatchServiceError,
   DispatchWriteLandedError,
+  refusedForGood,
   stillRunningText,
   writeStillRunning,
 } from "@legion/envoy-client/dispatch-http";
@@ -862,17 +863,6 @@ const failedOutcome = (reason: string): HandledOutcome => ({
   shown: false,
   reason,
 });
-
-function refusedForGood(error: unknown): boolean {
-  return (
-    error instanceof DispatchServiceError &&
-    error.fromDispatch &&
-    error.status < 500 &&
-    error.status !== 401 &&
-    error.status !== 408 &&
-    error.status !== 429
-  );
-}
 
 function commandNotKnownReply(state: CommandReceipt["state"] | undefined): string {
   if (state === "shell-started") {

@@ -497,6 +497,17 @@ export class DispatchNoRouteError extends DispatchServiceError {
   }
 }
 
+/** Whether Dispatch itself refused a request in a way that no later try changes. */
+export function refusedForGood(error: unknown): boolean {
+  return (
+    error instanceof DispatchServiceError &&
+    error.fromDispatch &&
+    !(error instanceof DispatchNoRouteError) &&
+    error.status !== 401 &&
+    !outage(error.status)
+  );
+}
+
 export class DispatchUnreachableError extends Error {
   readonly code: string | undefined;
 
