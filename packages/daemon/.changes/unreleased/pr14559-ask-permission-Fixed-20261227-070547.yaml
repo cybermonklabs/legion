@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+    The shared Ask prompt distinguishes a declined question from an explicit refusal by the decision owner, including the work's reviewer. Agents cite the governing restriction or actual denial and check permitted alternatives before stopping or escalating.
+time: 2026-12-27T07:05:47Z
+custom:
+    Issue: INFRA-7125
