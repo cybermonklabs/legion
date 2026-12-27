@@ -52,18 +52,16 @@ func TestAWriteGoesOnOnceTheIdleHolderOfItsLockIsEnded(t *testing.T) {
 
 func TestAWriteWhoseIdleSessionWasEndedAnswersAsALostConnection(t *testing.T) {
 	t.Parallel()
-	for _, stall := range []struct {
-		name  string
-		match func(pgx.TraceQueryStartData) bool
-	}{
-		{"before its statement", func(data pgx.TraceQueryStartData) bool { return strings.Contains(data.SQL, "insert into comments") }},
-		{"before its commit", func(data pgx.TraceQueryStartData) bool { return data.SQL == "commit" }},
-	} {
-		t.Run(stall.name, func(t *testing.T) {
+	for _, atCommit := range []bool{false, true} {
+		name := "before its last statement"
+		if atCommit {
+			name = "before its commit"
+		}
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			answers := make(map[string]string)
 			for _, end := range []string{"idle", "terminated"} {
-				answers[end] = answerOfAnEndedSession(t, end == "terminated", stall.match)
+				answers[end] = answerOfAnEndedSession(t, end == "terminated", atCommit)
 			}
 			if answers["idle"] != answers["terminated"] {
 				t.Errorf("a write whose session was ended for being idle answered %s, want the answer of a lost connection, %s", answers["idle"], answers["terminated"])
@@ -72,7 +70,7 @@ func TestAWriteWhoseIdleSessionWasEndedAnswersAsALostConnection(t *testing.T) {
 	}
 }
 
-func answerOfAnEndedSession(t *testing.T, terminate bool, match func(pgx.TraceQueryStartData) bool) string {
+func answerOfAnEndedSession(t *testing.T, terminate, atCommit bool) string {
 	t.Helper()
 	const key = "ended-session"
 	plain := storetest.Open(t)
@@ -84,7 +82,7 @@ func answerOfAnEndedSession(t *testing.T, terminate bool, match func(pgx.TraceQu
 		return keyedRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "Stored once."}, "alice", key)
 	}
 	reached := false
-	gate.Arm(match, func(_ context.Context, conn *pgx.Conn) {
+	stall := func(_ context.Context, conn *pgx.Conn) {
 		reached = true
 		pid := conn.PgConn().PID()
 		if opened := storetest.ReadBackend(plain, pid); !opened.IdleInTransaction() {
@@ -99,6 +97,24 @@ func answerOfAnEndedSession(t *testing.T, terminate bool, match func(pgx.TraceQu
 			backend := storetest.ReadBackend(plain, pid)
 			return backend, backend.Err == nil && !backend.There
 		})
+	}
+	gate.Arm(func(data pgx.TraceQueryStartData) bool {
+		return strings.Contains(data.SQL, "update request_keys set committed_at")
+	}, func(ctx context.Context, conn *pgx.Conn) {
+		if !atCommit {
+			stall(ctx, conn)
+			return
+		}
+		isCommit := func(data pgx.TraceQueryStartData) bool { return data.SQL == "commit" }
+		var ofTheWrite func(context.Context, *pgx.Conn)
+		ofTheWrite = func(ctx context.Context, committing *pgx.Conn) {
+			if committing == conn {
+				stall(ctx, conn)
+				return
+			}
+			gate.Arm(isCommit, ofTheWrite)
+		}
+		gate.Arm(isCommit, ofTheWrite)
 	})
 	stalled := send()
 	if !reached {
