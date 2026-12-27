@@ -58,19 +58,30 @@ func messageEventOwnerKey(message model.Message, target string) string {
 }
 
 func queueMentionAttempt(
-	ledger *docs.Ledger, commentID string, mention model.Mention, attempt *model.CommentDelivery,
+	ledger *docs.Ledger, commentID string, mention model.Mention, active bool, attempt *model.CommentDelivery,
 ) error {
 	return ledger.Queue(func(b *store.WriteBatch) error {
+		readAttempt := func(row pgx.Row) error {
+			read, err := scanCommentDelivery(row)
+			*attempt = read
+			return err
+		}
+		if active {
+			b.Queue("", `
+				insert into comment_deliveries (comment_id, target, attempt, post_attempt, delivery, session_id, resolve_error, state, claimed_at)
+				select $1, $2, p.comment_attempt, p.post_attempt, $3, null, null, 'pending', now()
+				from public.reserve_post_attempt($1, $2) p
+				returning `+inboxsql.CommentDeliveryColumns,
+				commentID, mention.Target, mention.Delivery,
+			).QueryRow(readAttempt)
+			return nil
+		}
 		b.Queue("", `
 			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, resolve_error, state, claimed_at)
 			values ($1, $2, 1, $3, null, null, 'pending', now())
 			returning `+inboxsql.CommentDeliveryColumns,
 			commentID, mention.Target, mention.Delivery,
-		).QueryRow(func(row pgx.Row) error {
-			read, err := scanCommentDelivery(row)
-			*attempt = read
-			return err
-		})
+		).QueryRow(readAttempt)
 		return nil
 	})
 }

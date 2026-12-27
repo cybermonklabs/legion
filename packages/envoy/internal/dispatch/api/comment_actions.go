@@ -276,6 +276,14 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	slices.SortFunc(allMentions, func(a, b model.Mention) int {
 		return strings.Compare(a.Target, b.Target)
 	})
+	var attemptActive bool
+	if len(addedMentions) > 0 {
+		attemptActive, err = store.EnterPostAttemptWrite(r.Context(), tx, []string{comment.ID})
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	editedAt, err := ledger.Now(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -302,7 +310,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if err := queueMentionAttempt(ledger, comment.ID, mention, &addedAttempts[index]); err != nil {
+		if err := queueMentionAttempt(ledger, comment.ID, mention, attemptActive, &addedAttempts[index]); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

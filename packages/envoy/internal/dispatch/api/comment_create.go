@@ -618,6 +618,15 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	tx, status, resolvedMentions := start.tx, start.status, start.mentions
 	mentions := append([]model.Mention{}, resolvedMentions...)
 	defer tx.Rollback(r.Context())
+	rowID := commentRowID()
+	var attemptActive bool
+	if len(resolvedMentions) > 0 {
+		attemptActive, err = store.EnterPostAttemptWrite(r.Context(), tx, []string{rowID})
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	if !isSuggestion {
@@ -642,7 +651,6 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	input.AskID = threadTarget.AskID
 	replyRoot := threadTarget.ReplyRoot
 	turn := threadTarget.replyTurn(actor, input.Turn)
-	rowID := commentRowID()
 	markKind := docs.MarkComment
 	if input.Suggestion != nil {
 		markKind = docs.MarkSuggestion
@@ -785,7 +793,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if err := queueMentionAttempt(ledger, comment.ID, mention, &attempts[index]); err != nil {
+		if err := queueMentionAttempt(ledger, comment.ID, mention, attemptActive, &attempts[index]); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
