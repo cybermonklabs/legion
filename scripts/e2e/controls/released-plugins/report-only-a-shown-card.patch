@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/delivery_report.go
++++ b/packages/envoy/cmd/listener/delivery_report.go
+@@ -238,7 +238,7 @@
+ 		return ""
+ 	case withheld && listenerwire.IsWithheldReason(reason):
+ 		return reason
+-	case !withheld && f.card:
++	case !withheld && f.card && f.sentSeq == f.delivered:
+ 		return listenerwire.ReportBtwShownAsComment
+ 	}
+ 	return ""
