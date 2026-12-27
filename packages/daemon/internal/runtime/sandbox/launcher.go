@@ -732,6 +732,10 @@ const (
 )
 
 func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod, l *launch) (string, error) {
+	return r.launcherBinding(ctx, s, string(pod.UID), l)
+}
+
+func (r *Runtime) launcherBinding(ctx context.Context, s *sandbox, podUID string, l *launch) (string, error) {
 	roles := templateRoles(s)
 	if len(roles) == 0 {
 		return unboundTemplate, nil
@@ -744,12 +748,15 @@ func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod
 			return unboundLaunchers, nil
 		case err != nil:
 			return "", fmt.Errorf("read launcher secret %s: %w", name, err)
-		case !ownedBySandbox(secret.OwnerReferences, s.UID) || secret.Annotations[launcherPodUIDAnnotation] != string(pod.UID):
+		case !ownedBySandbox(secret.OwnerReferences, s.UID) || secret.Annotations[launcherPodUIDAnnotation] != podUID:
 			return unboundLaunchers, nil
 		}
 		recorded, ok := secret.Data[GitHubDefaultKey]
 		if !ok {
 			return unboundLaunchers, nil
+		}
+		if l == nil {
+			continue
 		}
 		l.gitHubDefault = string(recorded)
 		if len(secret.Data[LauncherTokenFile]) > 0 {

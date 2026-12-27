@@ -74,6 +74,9 @@ func (r *Runtime) PodDrift(_ context.Context, k runtime.Known) (runtime.DriftRea
 	if r.gone[k.Claim] {
 		return nil, runtime.ErrPodGone
 	}
+	if k.Locator.Sandbox != nil && r.decided[k.Locator.Sandbox.PodUID] {
+		return nil, runtime.ErrPodDecided
+	}
 	if k.Locator.Sandbox != nil && r.roundTook[k.Locator.Sandbox.PodUID] {
 		return nil, nil
 	}
@@ -91,6 +94,9 @@ func (r *Runtime) IssuePodDrift(_ context.Context, issue, podUID string, _ []cla
 	now, live := r.podNow(pod)
 	if !read || !live || now != podUID {
 		return nil, runtime.ErrPodGone
+	}
+	if r.decided[podUID] {
+		return nil, runtime.ErrPodDecided
 	}
 	if r.roundTook[podUID] {
 		return nil, nil
@@ -170,8 +176,7 @@ func (r *Runtime) ReplacePod(ctx context.Context, k runtime.Known, due func(cont
 		return 0, err
 	}
 	delete(r.drift, k.Claim)
-	r.took[pod] = true
-	r.roundTook[pod] = true
+	r.decided[pod] = true
 	return runtime.Marked, nil
 }
 
@@ -243,7 +248,7 @@ func (r *Runtime) podGone(issue, pod string) bool {
 }
 
 func (r *Runtime) podTaken(issue, pod string) bool {
-	return r.took[pod] || r.podGone(issue, pod)
+	return r.took[pod] || r.decided[pod] || r.podGone(issue, pod)
 }
 
 func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) (runtime.RoundMark, error) {
@@ -284,8 +289,7 @@ func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due
 	if err := r.failures["ReplaceIssuePod"]; err != nil {
 		return 0, err
 	}
-	r.replaced[podUID] = ""
-	r.roundTook[podUID] = true
+	r.decided[podUID] = true
 	return runtime.Marked, nil
 }
 
@@ -313,5 +317,7 @@ func (r *Runtime) EvictIssuePod(_ context.Context, issue string, pod runtime.Pod
 		return runtime.Replaced, nil
 	}
 	r.buildIn(now)
+	delete(r.decided, now)
+	r.roundTook[now] = true
 	return runtime.Evicted, nil
 }

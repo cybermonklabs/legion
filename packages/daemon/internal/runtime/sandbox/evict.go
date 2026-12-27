@@ -80,14 +80,20 @@ func (r *Runtime) evictWithin(ctx context.Context, name string, uid types.UID) (
 	}
 }
 
-// builtFromTemplate tells whether pod was built from template, where both could be: every value the
-// template sets is the pod's. Admission adds containers, env entries, volumes, mounts and default
-// resources, so what the pod carries beyond the template is not read. It decides only which template
-// the Sandbox keeps as the record of a pod; it never replaces one.
-func builtFromTemplate(pod *corev1.Pod, template corev1.PodSpec) bool {
-	return pod != nil && serviceAccountOr(pod.Spec.ServiceAccountName) == serviceAccountOr(template.ServiceAccountName) &&
-		heldVolumes(pod.Spec.Volumes, template.Volumes) &&
-		sameRender(pod.Spec.InitContainers, template.InitContainers) && sameRender(pod.Spec.Containers, template.Containers)
+func builtFromTemplate(pod *corev1.Pod, template podTemplate) bool {
+	return pod != nil && serviceAccountOr(pod.Spec.ServiceAccountName) == serviceAccountOr(template.Spec.ServiceAccountName) &&
+		heldValues(pod.Labels, template.Metadata.Labels) && heldValues(pod.Annotations, template.Metadata.Annotations) &&
+		heldVolumes(pod.Spec.Volumes, template.Spec.Volumes) &&
+		sameRender(pod.Spec.InitContainers, template.Spec.InitContainers) && sameRender(pod.Spec.Containers, template.Spec.Containers)
+}
+
+func heldValues(built, rendered map[string]string) bool {
+	for key, want := range rendered {
+		if got, held := built[key]; !held || got != want {
+			return false
+		}
+	}
+	return true
 }
 
 func heldVolumes(built, rendered []corev1.Volume) bool {

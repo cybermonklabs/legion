@@ -141,6 +141,11 @@ type ActRead func(ctx context.Context, act RecordedAct) (ActState, error)
 
 var ErrPodGone = errors.New("the pod the locator records is not there")
 
+// ErrPodDecided is answered for the pod a round or a launch decided to replace and that stands
+// until the next launch into its Sandbox evicts it. The decision is the act: no reader may read
+// that pod as gone, no drift of it opens a round, and each member's pod replacement hold stands.
+var ErrPodDecided = errors.New("the daemon decided to replace the pod, which stands until the next launch evicts it")
+
 type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
 }

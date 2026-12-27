@@ -256,17 +256,28 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 		return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, runtime.ErrPodGone)
 	}
 	marks := u.GetAnnotations()
-	if marks[roundDisplacedAnnotation] == podUID {
-		return nil, nil
-	}
-	if mode, _, _ := unstructured.NestedString(u.Object, "spec", "operatingMode"); mode == modeSuspended || marks[displacedAnnotation] == podUID {
+	if mode, _, _ := unstructured.NestedString(u.Object, "spec", "operatingMode"); mode == modeSuspended {
 		return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, runtime.ErrPodGone)
+	}
+	if decidedMarks(marks, podUID) {
+		return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, runtime.ErrPodDecided)
 	}
 	s, err := decodeSandbox(u)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
 	}
-	return r.podDrift(ctx, s, pod, roles, of)
+	reasons, err := r.podDrift(ctx, s, pod, roles, of)
+	if err != nil {
+		return nil, err
+	}
+	unbound, err := r.launcherBinding(ctx, s, podUID, nil)
+	if err != nil {
+		return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
+	}
+	if unbound != "" {
+		reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftLauncherBinding, Text: unbound})
+	}
+	return reasons, nil
 }
 
 // podDrift reads the drift of one pod of a Sandbox the caller holds. The record it judges against is
@@ -398,7 +409,7 @@ func (r *Runtime) actState(ctx context.Context, name string, act runtime.Recorde
 				return runtime.ActUncertain, err
 			}
 		}
-		if podTaken(s, pod, act.Target) {
+		if podTaken(s, pod, act.Target) || decidedPod(s, pod, act.Target) {
 			return runtime.ActMade, nil
 		}
 		return runtime.ActNotMade, nil
@@ -423,6 +434,14 @@ func (r *Runtime) actState(ctx context.Context, name string, act runtime.Recorde
 
 func podTaken(s *sandbox, pod *corev1.Pod, uid string) bool {
 	return s == nil || s.mode() == modeSuspended || !ownedBy(pod, s.UID) || string(pod.UID) != uid
+}
+
+func decidedMarks(marks map[string]string, podUID string) bool {
+	return marks[roundDisplacedAnnotation] == podUID || marks[displacedAnnotation] == podUID
+}
+
+func decidedPod(s *sandbox, pod *corev1.Pod, uid string) bool {
+	return !podTaken(s, pod, uid) && decidedMarks(s.Annotations, uid)
 }
 
 func (r *Runtime) apiPod(ctx context.Context, name string) (*corev1.Pod, error) {
@@ -512,6 +531,9 @@ func (r *Runtime) livePodOf(issue string) (*corev1.Pod, error) {
 	pod := r.storedPod(name)
 	if !r.livePod(s, pod) {
 		return nil, nil
+	}
+	if decidedPod(s, pod, string(pod.UID)) {
+		return nil, runtime.ErrPodDecided
 	}
 	return pod, nil
 }

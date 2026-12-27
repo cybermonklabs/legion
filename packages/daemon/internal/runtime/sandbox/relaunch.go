@@ -249,10 +249,14 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 				unbound = ""
 			}
 		}
-		replace = unbound != ""
-		if covered && replace {
-			took = unbound
+		if covered && unbound != "" {
+			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
+				Pod: r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
+				Reason: fmt.Sprintf("pod %s is live and %s; no launch evicts it with no round's decision of its own, "+
+					"so no role starts in it, nothing is written to it, and its update round decides it", pod.UID, unbound),
+			})
 		}
+		replace = unbound != ""
 	}
 	if !replace {
 		unserved, err := r.controllerDefaultUnserved(bounded, pod, l)
@@ -495,7 +499,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			if ending != "" {
 				inPlaceOf = "pod " + string(ending)
 			}
-			if !builtFromTemplate(pod, running.Spec.PodTemplate.Spec) {
+			if !builtFromTemplate(pod, running.Spec.PodTemplate) {
 				if err := r.restoreTemplate(bounded, running, was); err != nil {
 					return fail("restore the template its pod in place was built from", err)
 				}
