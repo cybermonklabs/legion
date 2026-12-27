@@ -66,7 +66,7 @@ const modernValues = declarations(css, true);
 const fallbackValues = declarations(css, false);
 
 const names = Object.keys(frozen);
-if (names.length !== 284) throw new Error(`Expected 284 preserved colour roles, got ${names.length}`);
+if (names.length !== 265) throw new Error(`Expected 265 preserved colour roles, got ${names.length}`);
 const differences: string[] = [];
 for (const [index, scheme] of (["light", "dark"] as const).entries()) {
   for (const [mode, values, expectedOverrides] of [

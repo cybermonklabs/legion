@@ -180,7 +180,7 @@ async function inlinePadding(page: Page): Promise<void> {
 }
 
 const BAR_SEARCH = (wrapper: string, height = 36) =>
-  `<span class="${wrapper}" data-search-wrapper="" style="display: block; position: relative; height: ${height}px; width: 160px"><input aria-label="Search" style="position: absolute; inset-inline: -1px; top: 50%; translate: 0 -50%; width: calc(100% + 2px); height: 44px; border: 0; padding: 0 8px; font-size: 16px" type="search" /></span>`;
+  `<span class="${wrapper}" data-search-wrapper="" style="display: block; position: relative; margin-top: 8px; height: ${height}px; width: 160px"><input aria-label="Search" style="position: absolute; inset-inline: -1px; top: 50%; translate: 0 -50%; width: calc(100% + 2px); height: 44px; border: 0; padding: 0 8px; font-size: 16px" type="search" /></span>`;
 
 export async function auditControlsWithFinger(page: Page): Promise<void> {
   const audits: readonly DesignAudit[] = ["presses", ...MOUSE_AUDITS];
@@ -226,6 +226,16 @@ async function pressSquares(page: Page): Promise<void> {
   const bare = await read(page, narrow(control), audits);
   expect(fired(bare)).toEqual(["presses"]);
   expect((bare.presses ?? []).join("\n")).toContain("presses on its 44 px square miss it");
+  await page.setContent(
+    `<div style="display: grid; padding: 16px">
+      <button style="height: 36px">Above</button>
+      <button style="height: 36px" id="middle">Middle</button>
+      <button style="height: 36px">Below</button>
+    </div>`
+  );
+  expect((await designFindings(page, "#middle", "presses")).join("\n")).toContain(
+    "presses on its 44 px square miss it"
+  );
   const short = await read(
     page,
     narrow(`${PRESS_SQUARE_STYLE}${control.replace("height: 36px", "height: 28px")}`),

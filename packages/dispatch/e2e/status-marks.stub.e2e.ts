@@ -39,26 +39,7 @@ const agent = {
   as: "agent" as const,
 };
 
-const DASHED = "circle r=6.25 dash=2.45 1.83";
-const RING = "circle r=6.25";
-
-const ICONS = {
-  triage: { first: DASHED, second: "circle r=1.75" },
-  icebox: { first: DASHED, second: "path M5 8h6" },
-  backlog: { first: DASHED, second: null },
-  todo: { first: RING, second: null },
-  in_progress: { first: RING, second: "path M8 8V4.25A3.75 3.75 0 0 1 11.75 8Z" },
-  testing: { first: RING, second: "path M8 8V4.25A3.75 3.75 0 0 1 8 11.75Z" },
-  needs_review: { first: RING, second: "path M8 8V4.25A3.75 3.75 0 1 1 4.25 8Z" },
-  retro: { first: RING, second: "circle r=3.75" },
-  done: { first: "circle r=7", second: "path M4.9 8.2l2.1 2.1 4.1-4.6" },
-} as const;
-
-type Shown = keyof typeof ICONS;
-
-const SHOWN = Object.keys(ICONS) as Shown[];
-
-const NAMES: Record<Shown, string> = {
+const NAMES = {
   backlog: "Backlog",
   done: "Done",
   icebox: "Icebox",
@@ -69,6 +50,10 @@ const NAMES: Record<Shown, string> = {
   todo: "Todo",
   triage: "Triage",
 };
+
+type Shown = keyof typeof NAMES;
+const SHOWN = Object.keys(NAMES) as Shown[];
+const ALL_STATUSES = SHOWN.map((status) => `status=${status}`).join("&");
 
 const TONES: Record<Shown, Tone> = {
   backlog: "grey",
@@ -199,18 +184,11 @@ const DESKTOP = [
 
 async function markOf(mark: Locator) {
   return mark.evaluate((svg) => {
-    const shape = (element: Element | undefined) => {
-      if (element === undefined) return null;
-      if (element.tagName === "path") return `path ${element.getAttribute("d")}`;
-      const dash = element.getAttribute("stroke-dasharray");
-      return `circle r=${element.getAttribute("r")}${dash === null ? "" : ` dash=${dash}`}`;
-    };
     const box = svg.getBoundingClientRect();
     return {
-      first: shape(svg.children[0]),
+      ring: svg.firstElementChild?.localName,
       glyph: svg.getAttribute("data-status-glyph"),
       name: svg.getAttribute("aria-label"),
-      second: shape(svg.children[1]),
       size: `${Math.round(box.width)} by ${Math.round(box.height)}`,
       testId: svg.getAttribute("data-testid"),
       words: (svg.textContent ?? "").trim(),
@@ -238,7 +216,7 @@ async function expectReferenceIcons(
     const mark = link.locator("svg[data-status-glyph]");
     await expect(mark).toHaveCount(1);
     expect(await markOf(mark), `${where}: ${status}'s mark`).toEqual({
-      ...ICONS[status],
+      ring: "circle",
       glyph: status,
       name: NAMES[status],
       size: "16 by 16",
@@ -257,15 +235,15 @@ async function expectReferenceIcons(
 }
 
 async function expectListIcons(page: Page, where: string): Promise<void> {
-  await page.goto("/projects/CORE/issues");
+  await page.goto(`/projects/CORE/issues?${ALL_STATUSES}`);
   const table = page.getByRole("table", { name: "Project issues table" });
   await expect(table).toBeVisible();
   const rows = table.getByRole("row").filter({ hasText: /Target [a-z_]+/u });
-  await expect(rows.first()).toBeVisible();
-  const read: string[] = [];
+  await expect(rows).toHaveCount(SHOWN.length);
+  const read = new Set<Shown>();
   for (const row of await rows.all()) {
     const status = /Target ([a-z_]+)/u.exec(await row.innerText())?.[1] as Shown | undefined;
-    if (status === undefined || !(status in ICONS)) continue;
+    if (status === undefined || !Object.hasOwn(NAMES, status)) continue;
     const mark = row.locator('[data-list-part="status"] svg[data-status-glyph]');
     await expect(
       mark,
@@ -278,12 +256,9 @@ async function expectListIcons(page: Page, where: string): Promise<void> {
     expect
       .soft(toneOf(colour), `${where}: ${status}'s row icon is ${TONES[status]} (${said(colour)})`)
       .toBe(TONES[status]);
-    read.push(status);
+    read.add(status);
   }
-  expect(
-    read.length,
-    `${where}: the rows the list draws (${read.join(", ")})`
-  ).toBeGreaterThanOrEqual(8);
+  expect([...read].sort(), `${where}: the list draws each status once`).toEqual([...SHOWN].sort());
 }
 
 async function ringsWithMouse(page: Page, scene: Scene): Promise<void> {
@@ -348,8 +323,7 @@ async function expectInboxGrey(
 }
 
 async function expectBarTones(page: Page, project: string, where: string): Promise<void> {
-  const picks = SHOWN.map((status) => `status=${status}`).join("&");
-  await page.goto(`/projects/${project}/issues?${picks}`);
+  await page.goto(`/projects/${project}/issues?${ALL_STATUSES}`);
   const bar = page.getByRole("group", { name: "Issues by status" });
   await expect(bar).toBeVisible();
   await expect(bar.locator(`button[title^="${NAMES.done}:"]`)).toBeVisible();

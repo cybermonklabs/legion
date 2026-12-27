@@ -172,7 +172,7 @@ export function FieldClear({
   const tooltips = useTooltips();
   return (
     <div
-      className={`sticky -bottom-1 -mb-1 border-t pt-1 pb-1 ${tooltips ? `${borderDefault} ${card}` : ON_PAGE.panel}`}
+      className={`sticky -bottom-1 -mb-1 border-t pt-1 pb-1 any-pointer-coarse:pointer-fine:py-2 ${tooltips ? `${borderDefault} ${card}` : ON_PAGE.panel}`}
       ref={footRef}
     >
       <ListboxAction

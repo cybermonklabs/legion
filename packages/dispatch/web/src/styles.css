@@ -181,8 +181,7 @@ html[data-issue-page-drawn] {
 @media (any-pointer: coarse) {
   [data-inbox-phone-bar] {
     position: relative;
-    /* design-allow layer: keep the bar above the neighboring checkbox's 1 px overlap. */
-    z-index: 1;
+    z-index: var(--layer-rail-overlap);
   }
 }
 
@@ -201,13 +200,34 @@ html[data-issue-page-drawn] {
 }
 
 @media (any-pointer: coarse) {
-  .field-search::after {
+  .field-search + [role="listbox"] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    padding-block: 8px 4px;
+  }
+
+  .field-control {
+    isolation: isolate;
+  }
+
+  .field-search::before {
     content: "";
     position: absolute;
     inset-inline: 0;
-    /* design-allow spacing: grow the 44 px press square toward the inset only, not the choices. */
-    top: min(0px, calc(100% - 44px));
-    bottom: 0;
+    /* design-allow spacing: center the 44 px label target behind the native search input. */
+    inset-block: min(0px, calc(50% - 22px));
+  }
+
+  .field-search > input {
+    position: relative;
+  }
+}
+
+@media (any-pointer: coarse) and (pointer: fine) {
+  .field-search + [role="listbox"] {
+    gap: 16px;
+    padding-block: 16px 8px;
   }
 }
 
