@@ -18,7 +18,7 @@ const (
 func holdBlockerRefreshes(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	for _, view := range []string{blockerWaitsRefresh, blockedByEdgesRefresh} {
-		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events."+view+" MODIFY REFRESH AFTER 1 YEAR APPEND"); err != nil {
+		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events."+view+" MODIFY REFRESH EVERY 50 YEAR APPEND"); err != nil {
 			t.Fatalf("hold events.%s's schedule: %v", view, err)
 		}
 	}

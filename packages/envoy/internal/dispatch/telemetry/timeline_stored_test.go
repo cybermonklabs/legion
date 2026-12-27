@@ -30,7 +30,7 @@ func holdTimelineRefreshes(t *testing.T, store *telemetrytest.Store) {
 		if count(t, store, "SELECT count() FROM system.tables WHERE database = 'events' AND name = '"+view+"'") == 0 {
 			continue
 		}
-		for _, statement := range []string{"ALTER TABLE events." + view + " MODIFY REFRESH AFTER 1 YEAR APPEND", "SYSTEM WAIT VIEW events." + view} {
+		for _, statement := range []string{"ALTER TABLE events." + view + " MODIFY REFRESH EVERY 50 YEAR APPEND", "SYSTEM WAIT VIEW events." + view} {
 			if err := store.Client(telemetrytest.Admin).Exec(t.Context(), statement); err != nil {
 				t.Fatalf("hold events.%s: %s: %v", view, statement, err)
 			}
