@@ -1150,6 +1150,15 @@ run_check model_missing
 check "exits 1" "$(is "$status" 1)"
 check "names the nonexistent test and the manifest" "$(contains "$out" "tests/models/manifest.json.*TestGhost")"
 
+echo "case: a model's subtest covers no skip of its whole test"
+cat > "$root/tests/models/manifest.json" <<'JSON'
+{"schema":1,"models":[{"id":"fixture","kind":"quint","properties":[{"name":"modelAgrees","kind":"hold","go_test":"replay"}],"go_tests":[{"name":"replay","module":"packages/daemon","package":"./internal/daemon","run":"^TestB$/row"}],"depths":{"ci":{"legs":[{"name":"quint","stages":["typecheck"]},{"name":"go-tests","stages":["go-tests"]}]}}}]}
+JSON
+run_check model_subtest
+check "exits 1" "$(is "$status" 1)"
+check "names the manifest and the subtest" "$(contains "$out" "^tests/models/manifest.json: fixture go_tests replay: its run names a subtest")"
+check "names TestB as uncovered" "$(contains "$out" "^$pkg:daemon_test: its -test.skip takes TestB")"
+
 echo "case: a model test selected only at deep does not cover a CI skip"
 cat > "$root/tests/models/manifest.json" <<'JSON'
 {"schema":1,"models":[{"id":"fixture","kind":"quint","properties":[{"name":"modelAgrees","kind":"hold","go_test":"replay","depths":["deep"]}],"go_tests":[{"name":"replay","module":"packages/daemon","package":"./internal/daemon","run":"^TestB$"}],"depths":{"ci":{},"deep":{}}}]}
@@ -1892,7 +1901,34 @@ run_check shared_skip_of_a_subtest
 check "exits 1 while one alternative of a -test.skip names a subtest, which would run nowhere" "$(is "$status" 1)"
 check "names the wrapper and the flag" "$(contains "$out" "^$pkg:daemon_shared_test: its -test.skip names a subtest")"
 check "names it once, not once for each shard" "$(is "$(grep -c . <<<"$out")" 1)"
-rm "$root/$dir/smoke_long_test.go" "$root/$dir/legacy_line_test.go"
+extra="$(shared_wrapper -test.run '^TestSmokeLong$$/(?i)child')"$'\n'"$long_part"$'\n'
+run_check shared_run_of_a_flagged_subtest
+check "exits 1 while a -test.run names a subtest by a pattern Python cannot read" "$(is "$status" 1)"
+check "names the wrapper and the flag" "$(contains "$out" "^$pkg:daemon_shared_test: its -test.run names a subtest")"
+check "says nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
+extra="$(shared_wrapper -test.skip '^TestSmoke(?i)long$$')"$'\n'"$long_part"$'\n'
+run_check shared_unread_skip
+check "exits 1 while a -test.skip is a pattern Python cannot read" "$(is "$status" 1)"
+check "names the wrapper and the flag" "$(contains "$out" "^$pkg:daemon_shared_test: this check cannot read its -test.skip")"
+check "says nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
+both_part=$(shared_part daemon_both_test -test.run '^(TestSmokeLong|TestSmokeWide)$$')
+extra="$(shared_wrapper -test.skip '(?i)^testsmokewide$$|^testsmokelong$$')"$'\n'"$both_part"$'\n'
+run_check shared_flag_of_one_alternative
+check "exits 1 while the flag of one alternative of a skip does not reach the next" "$(is "$status" 1)"
+check "names the test the skip lacks" \
+  "$(twice daemon_shared_test "its -test.skip does not take" TestSmokeLong daemon_both_test)"
+check "names nothing of the test the skip takes" "$(is "$(grep -c TestSmokeWide, <<<"$out")" 0)"
+extra="$(shared_wrapper -test.skip '(?i)^testsmokewide$$|(?i)^testsmokelong$$')"$'\n'"$both_part"$'\n'
+run_check shared_flag_of_each_alternative
+check "the control: exits 0 once each alternative has the flag" "$(is "$status" 0)"
+check "the control says nothing" "$(is "$out" "")"
+printf '//go:build smoke\n\npackage daemon\n\nconst fixture = `\nfunc TestB(t *testing.T) {}\n`\n' > "$root/$dir/smoke_fixture_test.go"
+extra="$(shared_wrapper)"$'\n'"$(shared_part daemon_other_tests -test.run '^(TestB)$$')"$'\n'
+run_check shared_name_in_a_fixture
+check "exits 1 while a tagged file's string names an untagged test, which the wrapper then runs" "$(is "$status" 1)"
+check "names that test as run twice" \
+  "$(twice daemon_shared_test "it gives no -test.skip to take" TestB daemon_other_tests)"
+rm "$root/$dir/smoke_long_test.go" "$root/$dir/legacy_line_test.go" "$root/$dir/smoke_fixture_test.go"
 extra=
 
 echo "case: rules 3 and 4 count a part's test only where the part's own build compiles it"
@@ -1912,6 +1948,16 @@ check "names nothing else" "$(is "$(grep -c . <<<"$out")" 3)"
 extra="$wrapper"$'\n'"$(RULE_GOTAGS=smoke part daemon_long_test auto '^(TestSmokeLong|TestSmokePlain)$$')"$'\n'
 run_check part_with_the_tag
 check "the control: exits 0 once the part is built with their tag" "$(is "$status" 0)"
+check "the control says nothing" "$(is "$out" "")"
+whole() { rule "$pkg:daemon_whole_plain_test" go_test auto - "$pkg:all_files"; }
+extra="$(whole)"$'\n'
+run_check whole_without_the_tag
+check "exits 1 while the whole plain target is built without the test's tag" "$(is "$status" 1)"
+check "names that test as run by no plain target" "$(contains "$out" "^$pkg: TestSmokePlain runs only in a plain build")"
+check "names nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
+extra="$(RULE_GOTAGS=smoke whole)"$'\n'
+run_check whole_with_the_tag
+check "the control: exits 0 once the whole plain target is built with it" "$(is "$status" 0)"
 check "the control says nothing" "$(is "$out" "")"
 rm "$root/$dir/smoke_long_test.go"
 extra=
