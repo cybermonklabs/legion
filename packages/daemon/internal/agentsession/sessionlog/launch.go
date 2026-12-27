@@ -183,7 +183,7 @@ func settleEvidence(ctx context.Context, tx pg.Tx, sid uuid.UUID, executorID str
 	if cgroupEvidence {
 		basis = event.BasisSessionCgroup
 	}
-	ev, err := event.New(event.KindEvidenceSettled, event.AuthorDriver, event.EvidenceSettled{
+	ev, err := event.New(event.KindEvidenceSettled, event.AuthorExecutor, event.EvidenceSettled{
 		Incarnation:    event.Incarnation{ExecutorID: executorID, Incarnation: incarnation},
 		CoveredThrough: covered, Basis: basis})
 	if err != nil {
@@ -201,8 +201,8 @@ func settleEvidence(ctx context.Context, tx pg.Tx, sid uuid.UUID, executorID str
 
 // revokeLaunchTickets closes every right of the session that was never taken, which a stop or a
 // seal does before anything observes emptiness.
-func revokeLaunchTickets(ctx context.Context, tx pg.Tx, sid uuid.UUID) error {
-	_, err := tx.Exec(ctx, pg.Write(`select public.agentsession_revoke_launch_tickets($1)`, sid))
+func revokeLaunchTickets(ctx context.Context, tx pg.Tx, sid uuid.UUID, requestSeq int64) error {
+	_, err := tx.Exec(ctx, pg.Write(`select public.agentsession_revoke_launch_tickets($1, $2)`, sid, requestSeq))
 	return err
 }
 

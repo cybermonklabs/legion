@@ -1306,18 +1306,16 @@ $$;
 revoke execute on function public.agentsession_confirm_drained(uuid, text, uuid, text, bigint, uuid, bigint, bigint) from public;
 grant execute on function public.agentsession_confirm_drained(uuid, text, uuid, text, bigint, uuid, bigint, bigint) to agentsession_executor;
 
-create function public.agentsession_revoke_launch_tickets(p_sid uuid) returns integer
+create function public.agentsession_revoke_launch_tickets(p_sid uuid, p_request bigint) returns integer
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
     revoked integer;
 begin
-    -- Only a committed stop or a retired instance revokes a right: execute by role alone must
-    -- not let a caller turn an outstanding fork right into no-fork evidence.
-    if not exists (select 1 from public.sessions s
-        where s.id = p_sid and (cardinality(s.stop_pending) > 0
-            or exists (select 1 from jsonb_each(s.reapers) r
-                where r.value -> 'retired_cgroup_ids' <> '{}'::jsonb))) then
-        raise sqlstate 'P1020' using message = 'no pending stop or retired instance revokes a launch right';
+    -- The caller names the stop it writes, and the log checks that the row is there: execute by
+    -- role alone must not turn an outstanding fork right into no-fork evidence.
+    if not exists (select 1 from public.events e where e.session_id = p_sid and e.seq = p_request
+        and e.kind in ('stop_requested', 'cgroup_retired')) then
+        raise sqlstate 'P1020' using message = 'no stop of this session at that sequence revokes a launch right';
     end if;
     update public.launch_tickets set state = 'closed', closed_reason = 'revoked'
     where session_id = p_sid and state = 'reserved';
@@ -1325,8 +1323,8 @@ begin
     return revoked;
 end
 $$;
-revoke execute on function public.agentsession_revoke_launch_tickets(uuid) from public;
-grant execute on function public.agentsession_revoke_launch_tickets(uuid)
+revoke execute on function public.agentsession_revoke_launch_tickets(uuid, bigint) from public;
+grant execute on function public.agentsession_revoke_launch_tickets(uuid, bigint)
     to agentsession_gateway, agentsession_driver;
 
 -- The cutoff this raises is derived here, never supplied, so a caller cannot clear an
@@ -1345,6 +1343,14 @@ begin
     select greatest(coalesce((entry ->> 'cutoff')::bigint, 0), coalesce(max(t.seq), 0)),
         coalesce((entry ->> 'last_started')::bigint, 0) > coalesce((entry ->> 'cutoff')::bigint, 0)
             or count(*) filter (where t.state <> 'closed') > 0
+            -- A handed-off right became a process that still owes a report: only an abort, a
+            -- revocation or a no-fork proof discharges a right without one.
+            or count(*) filter (where t.closed_reason = 'handoff'
+                and coalesce((entry ->> 'fenced')::boolean, false) = false
+                and not exists (select 1 from public.events e
+                    where e.session_id = p_sid and e.seq > t.seq
+                        and e.kind in ('processes_ended', 'processes_lost', 'cgroup_retired', 'calls_fenced')
+                        and e.body ->> 'incarnation' = p_incarnation::text)) > 0
             or jsonb_array_length(coalesce(entry -> 'lost', '[]'::jsonb)) > 0
     into covered, owed
     from public.launch_tickets t
