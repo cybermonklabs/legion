@@ -358,6 +358,20 @@ func TestAStoppedHarnessIsRecoveredFromItsRunningExecutable(t *testing.T) {
 
 func recoverStoppedHarness(t *testing.T, fault string) {
 	t.Helper()
+	stage := shortTempDir(t)
+	t.Setenv("TMPDIR", stage)
+	checkStaging := func() {
+		t.Helper()
+		entries, err := os.ReadDir(stage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), ".g-") {
+				t.Fatalf("abandoned private staging directory %s", entry.Name())
+			}
+		}
+	}
 	if err := helperCopyRefusal(); err != nil {
 		t.Fatal(err)
 	}
@@ -487,9 +501,13 @@ func recoverStoppedHarness(t *testing.T, fault string) {
 		}
 		got = g.answer(response).(shimwire.LauncherStartResult)
 	}
+	checkStaging()
 	if fault == "wrong installed digest" {
 		if got.OK || got.PreservedGeneration != 1 || got.Recovery != nil || !running() {
 			t.Fatalf("unverified installed executable did not preserve the running generation: %+v", got)
+		}
+		if data, err := os.ReadFile(filepath.Join(g.generationDir(1), "boot")); err != nil || string(data) != "1" {
+			t.Fatalf("lost the serving credential: %v", err)
 		}
 		return
 	}
@@ -544,6 +562,7 @@ func recoverStoppedHarness(t *testing.T, fault string) {
 		t.Fatalf("recovery credential: %q, %v", data, err)
 	}
 	g.stop(3)
+	checkStaging()
 	if _, err := os.Lstat(g.generationDir(3)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the successfully recovered generation left private files after exit: %v", err)
 	}

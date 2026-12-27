@@ -156,7 +156,7 @@ func (m *manager) verifyIsolatedClient(ctx context.Context, file *os.File, h shi
 		RoleCover: m.cfg.cover(), Role: m.role, Generation: 1, HarnessProbe: true,
 		MicroVM: m.cfg.MicroVM, launch: m.cfg.roleInitLaunch,
 		Argv: []string{"/proc/self/fd/3", "--version"},
-	}, []string{"DISABLE_AUTOUPDATER=1", "PATH=/usr/bin:/bin", shimwire.PreparedHarnessFDVariable + "=" + strconv.Itoa(shimwire.RoleInitHarnessFD)}, output, m.stderr)
+	}, []string{"DISABLE_AUTOUPDATER=1", "PATH=/usr/bin:/bin", shimwire.PreparedHarnessFDVariable + "=" + strconv.Itoa(shimwire.RoleInitHarnessFD)}, output, nil)
 	if err != nil {
 		return err
 	}
@@ -190,13 +190,26 @@ func (m *manager) verifyIsolatedClient(ctx context.Context, file *os.File, h shi
 	if err := errors.Join(ctx.Err(), waitErr, err); err != nil {
 		return fmt.Errorf("run the isolated %s version check: %w", h.Tool, err)
 	}
+	if err := checkProbeStatus(h.Tool, raw); err != nil {
+		return err
+	}
 	if output.over() {
 		return fmt.Errorf("the isolated %s version exceeds 4096 bytes", h.Tool)
 	}
-	if status := parseStatus(raw); status == nil || !status.Exited() || status.ExitStatus() != 0 {
-		return fmt.Errorf("the isolated %s version check failed (private scratch limit: 1 MiB)", h.Tool)
-	}
 	return checkReportedVersion(h, output.buf.Bytes())
+}
+
+func checkProbeStatus(tool string, raw []byte) error {
+	status := parseStatus(raw)
+	switch {
+	case status != nil && status.Signaled():
+		return fmt.Errorf("isolated %s version check: signal: %s", tool, status.Signal())
+	case status == nil || !status.Exited():
+		return fmt.Errorf("isolated %s version check: no valid exit status", tool)
+	case status.ExitStatus() != 0:
+		return fmt.Errorf("isolated %s version check: exit status %d", tool, status.ExitStatus())
+	}
+	return nil
 }
 
 func verifyClient(ctx context.Context, file *os.File, h shimwire.HarnessIdentity) error {

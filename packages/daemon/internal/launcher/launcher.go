@@ -1049,7 +1049,8 @@ func (m *manager) startPrepared(ctx context.Context, command shimwire.LauncherSt
 	var keeper *claudeKeeper
 	abandon := func(cause error) shimwire.LauncherStartResult {
 		keeper.close()
-		endSession(proxy, dir)
+		m.closeSessionProxy(command.Generation, proxy)
+		m.clearGenerationFiles(command.Generation, dir)
 		return refuse(cause)
 	}
 	if err != nil {
@@ -1186,7 +1187,7 @@ func (m *manager) startPrepared(ctx context.Context, command shimwire.LauncherSt
 			return abandon(fmt.Errorf("place generation %d's prepared session files: %w", command.Generation, err))
 		}
 		if err := writeStartCredentials(target, command); err != nil {
-			_ = rolefile.RemoveTree(target)
+			m.clearGenerationFiles(command.Generation, target)
 			return abandon(err)
 		}
 		if proxy != nil {
@@ -1195,11 +1196,11 @@ func (m *manager) startPrepared(ctx context.Context, command shimwire.LauncherSt
 				err = writeCredential(filepath.Join(target, ompsessions.DSNFileName), string(dsn))
 			}
 			if err != nil {
-				_ = rolefile.RemoveTree(target)
+				m.clearGenerationFiles(command.Generation, target)
 				return abandon(fmt.Errorf("place generation %d's prepared session URL: %w", command.Generation, err))
 			}
 			if err := proxy.Relocate(filepath.Join(target, ompsessions.SocketName)); err != nil {
-				_ = rolefile.RemoveTree(target)
+				m.clearGenerationFiles(command.Generation, target)
 				return abandon(err)
 			}
 			if keeper != nil {
@@ -1207,7 +1208,7 @@ func (m *manager) startPrepared(ctx context.Context, command shimwire.LauncherSt
 				keeper.sessions.clientURL = endpoint.ClientURL()
 			}
 		}
-		_ = rolefile.RemoveTree(dir)
+		m.clearGenerationFiles(command.Generation, dir)
 		dir = target
 	}
 	m.mu.Lock()
@@ -1463,18 +1464,14 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 		end = time.Now().Add(m.cfg.StopGrace)
 	}
 	active.keeper.finish(end.Add(-sessionDrain))
-	if active.proxy != nil {
-		_ = active.proxy.Close()
-	}
+	m.closeSessionProxy(active.generation, active.proxy)
 	active.harness.close()
 	m.mu.Lock()
 	if m.child == active {
 		m.child = nil
 		m.lastExit = &exit
 	}
-	if err := rolefile.RemoveTree(active.dir); err != nil {
-		m.logf("launcher: cannot clear credentials for generation %d: %v", active.generation, err)
-	}
+	m.clearGenerationFiles(active.generation, active.dir)
 	close(active.done)
 	m.mu.Unlock()
 	_ = m.state()
@@ -1569,7 +1566,7 @@ func (m *manager) writeFiles(command shimwire.LauncherStart, stage bool) (string
 	}
 	if !stage {
 		if err := writeStartCredentials(dir, command); err != nil {
-			_ = rolefile.RemoveTree(dir)
+			m.clearGenerationFiles(command.Generation, dir)
 			return "", err
 		}
 	}
@@ -1726,11 +1723,18 @@ func (m *manager) proofTimeout() time.Duration { return m.cfg.StopGrace / 2 }
 
 const sessionDrain = time.Second
 
-func endSession(proxy *sessionproxy.Proxy, dir string) {
+func (m *manager) closeSessionProxy(generation uint64, proxy *sessionproxy.Proxy) {
 	if proxy != nil {
-		_ = proxy.Close()
+		if err := proxy.Close(); err != nil {
+			m.logf("launcher: cannot close session proxy for generation %d: %v", generation, err)
+		}
 	}
-	_ = rolefile.RemoveTree(dir)
+}
+
+func (m *manager) clearGenerationFiles(generation uint64, dir string) {
+	if err := rolefile.RemoveTree(dir); err != nil {
+		m.logf("launcher: cannot clear credentials for generation %d: %v", generation, err)
+	}
 }
 
 func resumable(ctx context.Context, env []string, file, clientURL string, lookup resumeLookup, log io.Writer) (recreated bool, conn *ompsessions.Conn, err error) {

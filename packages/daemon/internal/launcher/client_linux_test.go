@@ -216,6 +216,42 @@ func TestCancelledClientFetchDoesNotWaitForAnotherPublisher(t *testing.T) {
 	}
 }
 
+func TestProbeFailureReportsTheChildStatus(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ raw, want string }{
+		{fmt.Sprint(7 << 8), "exit status 7"},
+		{fmt.Sprint(int(unix.SIGKILL)), "signal: killed"},
+		{"unexpected private output", "no valid exit status"},
+	} {
+		err := checkProbeStatus("omp", []byte(tc.raw))
+		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "private") {
+			t.Fatalf("want only the child outcome %q, got %v", tc.want, err)
+		}
+	}
+	if err := checkProbeStatus("omp", []byte("0\n")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPrivateCleanupReportsOnlyTheFailedGeneration(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	boot := filepath.Join(root, "boot")
+	if err := os.WriteFile(boot, []byte("serving"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	m := manager{stderr: &log}
+	// A regular file cannot be the parent of a disposable staging directory.
+	m.clearGenerationFiles(2, filepath.Join(boot, ".g-failed"))
+	if !strings.Contains(log.String(), "generation 2") || strings.Contains(log.String(), "serving") {
+		t.Fatalf("missing cleanup failure or leaked a credential: %s", log.String())
+	}
+	if data, err := os.ReadFile(boot); err != nil || string(data) != "serving" {
+		t.Fatalf("serving credential changed: %v", err)
+	}
+}
+
 func TestPreparedVersionRunsWithoutSiblingCredentials(t *testing.T) {
 	t.Parallel()
 	for _, microVM := range []bool{false, true} {

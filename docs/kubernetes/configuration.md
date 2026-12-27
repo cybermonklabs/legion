@@ -99,8 +99,10 @@ client must update that file too. Each file holds the full version and the
 executable SHA-256 separated by a space.
 
 In a shared role container the launcher checks `--version` in an isolated
-namespace with the role credentials hidden. The serving generation keeps
-its boot token and activity report until the launcher confirms it stopped.
+namespace with the role credentials hidden. A failed check reports the
+client's exit status or signal when available, not its standard error.
+The serving generation keeps its boot token and activity report until
+the launcher confirms it stopped.
 The replacement waits for the daemon to record its new token before starting.
 Stopping the role cancels a pending fetch. `harness-runtime --fetch` checks
 the image minimum and executable digest but never runs the client. Before
