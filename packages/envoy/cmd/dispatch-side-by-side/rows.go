@@ -23,6 +23,20 @@ type tableShape struct {
 	Serial map[string]string `json:"serial,omitempty"`
 }
 
+// worldShapes names each sequence of shapes after world too: each world has a database of its own,
+// so one number names other rows in two worlds.
+func worldShapes(world string, shapes map[string]tableShape) map[string]tableShape {
+	named := make(map[string]tableShape, len(shapes))
+	for table, shape := range shapes {
+		serial := make(map[string]string, len(shape.Serial))
+		for column, domain := range shape.Serial {
+			serial[column] = world + ": " + domain
+		}
+		named[table] = tableShape{Key: shape.Key, Serial: serial}
+	}
+	return named
+}
+
 // leftOutTables are the tables whose rows the run does not compare, each with its reason.
 var leftOutTables = map[string]string{
 	"duty_holds":  "a background duty's lease, which each server's own process takes and renews on its own clock",

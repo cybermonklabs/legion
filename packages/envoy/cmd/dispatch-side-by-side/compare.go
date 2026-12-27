@@ -8,9 +8,12 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 type side int
@@ -74,6 +77,7 @@ type comparer struct {
 	back    map[string]string
 	probing bool
 	windows [2][]window
+	boot    [2]window
 	lag     struct {
 		known    bool
 		low, top time.Duration
@@ -96,16 +100,27 @@ func (c *comparer) window(s side, at int, start, end time.Time) {
 	}
 	c.windows[s][at] = window{start: start, end: end}
 	if at < len(c.windows[base]) && at < len(c.windows[head]) && !c.windows[base][at].start.IsZero() && !c.windows[head][at].start.IsZero() {
-		left, right := c.windows[base][at], c.windows[head][at]
-		lag := right.start.Sub(left.start)
-		spread := left.end.Sub(left.start) + right.end.Sub(right.start) + time.Second
-		low, top := lag-spread, lag+spread
-		if !c.lag.known {
-			c.lag.known, c.lag.low, c.lag.top = true, low, top
-			return
-		}
-		c.lag.low, c.lag.top = min(c.lag.low, low), max(c.lag.top, top)
+		c.lagOf(c.windows[base][at], c.windows[head][at])
 	}
+}
+
+// bootWindow records the span from a side's start to the end of its first settle.
+func (c *comparer) bootWindow(s side, start, end time.Time) {
+	c.boot[s] = window{start: start, end: end}
+	if !c.boot[base].start.IsZero() && !c.boot[head].start.IsZero() {
+		c.lagOf(c.boot[base], c.boot[head])
+	}
+}
+
+func (c *comparer) lagOf(left, right window) {
+	lag := right.start.Sub(left.start)
+	spread := left.end.Sub(left.start) + right.end.Sub(right.start) + time.Second
+	low, top := lag-spread, lag+spread
+	if !c.lag.known {
+		c.lag.known, c.lag.low, c.lag.top = true, low, top
+		return
+	}
+	c.lag.low, c.lag.top = min(c.lag.low, low), max(c.lag.top, top)
 }
 
 type placeKind int
@@ -122,18 +137,19 @@ type place struct {
 	at   int
 }
 
+const atBoot = -1
+
 func (c *comparer) place(s side, t time.Time) place {
+	if boot := c.boot[s]; !boot.start.IsZero() && !t.Before(boot.start.Add(-windowSlack)) && !t.After(boot.end.Add(windowSlack)) {
+		return place{kind: during, at: atBoot}
+	}
 	spans := c.windows[s]
 	if len(spans) == 0 || t.Before(spans[0].start.Add(-windowSlack)) {
 		return place{kind: beforeRun}
 	}
-	last := 0
-	for k, span := range spans {
-		if span.start.IsZero() || t.Before(span.start.Add(-windowSlack)) {
-			break
-		}
-		last = k
-	}
+	last := sort.Search(len(spans), func(k int) bool {
+		return spans[k].start.IsZero() || t.Before(spans[k].start.Add(-windowSlack))
+	}) - 1
 	switch {
 	case !t.After(spans[last].end.Add(windowSlack)):
 		return place{kind: during, at: last}
@@ -313,6 +329,40 @@ func (c *comparer) answers(at int, left, right answer) []difference {
 	}
 	c.values("body ", "", lv, rv, func(where, l, r string) { differ(where, l, r) })
 	return found
+}
+
+// published compares what each side published on the bus while it served request at: the outbox
+// relay's envelopes and the agent publisher's, each lane in its order.
+func (c *comparer) published(at int, left, right sidebyside.Published) []difference {
+	var found []difference
+	differ := func(where, l, r string) {
+		found = append(found, difference{Request: at, Where: where, Base: l, Head: r})
+	}
+	for _, lane := range []struct {
+		name        string
+		left, right []json.RawMessage
+	}{{"outbox", left.Outbox, right.Outbox}, {"agents", left.Agents, right.Agents}} {
+		l, lerr := decodeEnvelopes(lane.left)
+		r, rerr := decodeEnvelopes(lane.right)
+		if lerr != nil || rerr != nil {
+			differ("published "+lane.name, fmt.Sprint(lerr), fmt.Sprint(rerr))
+			continue
+		}
+		c.values("published "+lane.name+" ", "", l, r, differ)
+	}
+	return found
+}
+
+func decodeEnvelopes(envelopes []json.RawMessage) ([]any, error) {
+	decoded := make([]any, 0, len(envelopes))
+	for _, envelope := range envelopes {
+		value, err := decodeJSON(envelope)
+		if err != nil {
+			return nil, fmt.Errorf("decode a published envelope: %w", err)
+		}
+		decoded = append(decoded, value)
+	}
+	return decoded, nil
 }
 
 func headerText(values []string, present bool) string {

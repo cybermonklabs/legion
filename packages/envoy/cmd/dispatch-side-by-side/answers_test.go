@@ -1,10 +1,13 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 var runStart = time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
@@ -138,6 +141,22 @@ func TestAnIDBothSidesAnsweredAlikeCannotLaterMeetAnother(t *testing.T) {
 	}
 }
 
+func TestATimeEachServerMadeAtItsBootMatches(t *testing.T) {
+	t.Parallel()
+	run := newComparer()
+	run.bootWindow(base, runStart.Add(-time.Minute), runStart.Add(-50*time.Second))
+	run.bootWindow(head, runStart.Add(-58*time.Second), runStart.Add(-40*time.Second))
+	run.window(base, 0, runStart, runStart.Add(time.Second))
+	run.window(head, 0, runStart.Add(2*time.Second), runStart.Add(3*time.Second))
+	booted := func(at time.Duration) string { return runStart.Add(at).Format(time.RFC3339Nano) }
+	if got := run.answers(0, jsonAnswer(200, `{"t":"`+booted(-55*time.Second)+`"}`), jsonAnswer(200, `{"t":"`+booted(-45*time.Second)+`"}`)); len(got) != 0 {
+		t.Fatalf("times each made at its boot: got %+v, want no difference", got)
+	}
+	if got := run.answers(0, jsonAnswer(200, `{"t":"`+booted(-55*time.Second)+`"}`), jsonAnswer(200, `{"t":"`+booted(2500*time.Millisecond)+`"}`)); len(got) != 1 {
+		t.Fatalf("a time made at the base's boot and in the head's request 0: got %+v, want one difference", got)
+	}
+}
+
 func TestATimeMadeInTheSameRequestOnEachSideMatches(t *testing.T) {
 	t.Parallel()
 	run := onePlainRequest()
@@ -193,6 +212,24 @@ func TestABodyThatIsNotJSONIsComparedAsText(t *testing.T) {
 	right := answer{Status: 200, Header: http.Header{"Content-Type": {"text/markdown"}}, Body: []byte("# One\n\nother line\n")}
 	want := []difference{{Request: 0, Where: "body", Base: "# One\n\nline\n", Head: "# One\n\nother line\n"}}
 	if got := run.answers(0, left, right); !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestAnEnvelopeOnlyOneSidePublishedIsNamedByItsLaneAndPlace(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	got := run.published(0,
+		sidebyside.Published{Outbox: []json.RawMessage{
+			json.RawMessage(`{"topic":"notifications.dispatch.issue.ACME-1.comment","payload":{"body":"hello"}}`),
+			json.RawMessage(`{"topic":"notifications.dispatch.issue.ACME-1.updated","payload":{}}`),
+		}},
+		sidebyside.Published{Outbox: []json.RawMessage{
+			json.RawMessage(`{"topic":"notifications.dispatch.issue.ACME-1.comment","payload":{"body":"hello"}}`),
+		}})
+	want := []difference{{Request: 0, Where: "published outbox /1",
+		Base: `{"payload":{},"topic":"notifications.dispatch.issue.ACME-1.updated"}`, Head: absent}}
+	if !slices.Equal(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
 }
