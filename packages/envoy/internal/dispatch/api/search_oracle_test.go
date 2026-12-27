@@ -2498,12 +2498,10 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fak
 }
 
 type statementAnswer struct {
-	rows, uncapped, asMain []string
-	total, reachable       int64
-	items                  []string
+	rows, uncapped   []string
+	total, reachable int64
+	items            []string
 }
-
-var searchPageAddedColumns = []string{"hit_covers", "hit_query"}
 
 func readStatementAnswer(t *testing.T, ctx context.Context, database *store.Store, statement string, arguments []any, settings []string) statementAnswer {
 	t.Helper()
@@ -2518,14 +2516,7 @@ func (a *statementAnswer) read(row pgx.CollectableRow) error {
 		return err
 	}
 	a.rows = append(a.rows, fmt.Sprint(values...))
-	var asMain []any
-	for at, field := range row.FieldDescriptions() {
-		if !slices.Contains(searchPageAddedColumns, field.Name) {
-			asMain = append(asMain, values[at])
-		}
-	}
-	a.asMain = append(a.asMain, fmt.Sprint(asMain...))
-	a.uncapped = append(a.uncapped, fmt.Sprint(asMain[:len(asMain)-1]...))
+	a.uncapped = append(a.uncapped, fmt.Sprint(values[:len(values)-1]...))
 	var kind, id *string
 	columns := make([]any, len(values))
 	columns[0], columns[1], columns[2], columns[14] = &a.total, &a.reachable, &kind, &id
@@ -3075,9 +3066,9 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	for _, c := range cases {
 		if passed := t.Run(c.name, func(t *testing.T) {
 			got := read(t, c.live, c.arguments, c.settings)
-			if !slices.Equal(got.asMain, c.main.asMain) {
+			if !slices.Equal(got.rows, c.main.rows) {
 				t.Fatalf("this build's statement at the cut, on the table under the rule, answered\n%s\nwant main's on the table the fill wrote\n%s",
-					strings.Join(got.asMain, "\n"), strings.Join(c.main.asMain, "\n"))
+					strings.Join(got.rows, "\n"), strings.Join(c.main.rows, "\n"))
 			}
 			if c.unfiltered && (!slices.Contains(got.items, "comment/"+edited) || slices.Contains(got.items, "comment/"+late)) {
 				t.Fatalf("the unfiltered first page at the cut holds %v, want the comment %s edited after the cut and not "+

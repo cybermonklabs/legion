@@ -2,15 +2,11 @@ package refs
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -158,13 +154,8 @@ var itemBlockNodeScopes = sync.OnceValue(func() map[ItemKind]string {
 })
 
 func CurrentItemBlockText(ctx context.Context, q store.Queryer, kind ItemKind, nodeID string) (string, error) {
-	switch kind {
-	case ItemComment, ItemMessage:
-		texts, err := commentBlockTexts(ctx, q, []string{movedPostBlockNode(nodeID)})
-		if err != nil {
-			return "", fmt.Errorf("read the text of %s block %s: %w", string(kind), nodeID, err)
-		}
-		return texts[movedPostBlockNode(nodeID)], nil
+	if kind == ItemMessage {
+		kind, nodeID = ItemComment, movedPostBlockNode(nodeID)
 	}
 	tables, err := kind.tables()
 	if err != nil {
@@ -178,55 +169,6 @@ func CurrentItemBlockText(ctx context.Context, q store.Queryer, kind ItemKind, n
 		return "", fmt.Errorf("read the text of %s block %s: %w", string(kind), nodeID, err)
 	}
 	return current, nil
-}
-
-const commentBlockTextsQuery = `
-	select b.node_id, b.position, b.text_sha256, b.excerpt, c.id::text, c.body, recorded.text
-	from comment_blocks b
-	join comments c on c.id = b.comment_id
-	left join comment_block_texts recorded
-	  on recorded.comment_id = b.comment_id and recorded.block_id = b.block_id and recorded.revision = b.changed_revision
-	where b.node_id = any($1) and b.position is not null and c.deleted_at is null`
-
-func commentBlockTexts(ctx context.Context, q store.Queryer, nodes []string) (map[string]string, error) {
-	rows, err := q.Query(ctx, commentBlockTextsQuery, nodes)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	texts := make(map[string]string, len(nodes))
-	split := map[string][]itemblocks.Block{}
-	for rows.Next() {
-		var nodeID, sum, excerpt, commentID, body string
-		var position int
-		var recorded *string
-		if err := rows.Scan(&nodeID, &position, &sum, &excerpt, &commentID, &body, &recorded); err != nil {
-			return nil, err
-		}
-		if recorded != nil {
-			texts[nodeID] = *recorded
-			continue
-		}
-		blocks, held := split[commentID]
-		if !held {
-			blocks = itemblocks.Split(body)
-			split[commentID] = blocks
-		}
-		texts[nodeID] = commentBlockText(blocks, position, sum, excerpt)
-	}
-	return texts, rows.Err()
-}
-
-func commentBlockText(blocks []itemblocks.Block, position int, sum, excerpt string) string {
-	if position >= 0 && position < len(blocks) && blocks[position].Hash == sum {
-		return blocks[position].Text
-	}
-	for _, block := range blocks {
-		if block.Hash == sum {
-			return block.Text
-		}
-	}
-	return excerpt
 }
 
 func itemBlockParent(issueKey *string, project, slug, nodeID string, named model.NamedDocument) *model.NodeParent {
@@ -250,54 +192,15 @@ func ItemBlockAt(ctx context.Context, q store.Queryer, kind ItemKind, itemID, bl
 	}
 	var read ItemBlockRevision
 	var removed *int
-	if kind != ItemComment {
-		if err := q.QueryRow(ctx, `
-			select coalesce((select s.revision from `+tables.state+` s where s.`+tables.item+` = $1::uuid), 0),
-			       `+itemBlockTextAtSQL(tables, "$1::uuid", "$2", "$3::bigint")+`,
-			       `+itemRemovedAtSQL(tables, "$1::uuid", "$2")+`
-		`, itemID, blockID, revision).Scan(&read.Current, &read.Text, &removed); err != nil {
-			return ItemBlockRevision{}, fmt.Errorf("read block %q of %s %s at revision %d: %w", blockID, string(kind), itemID, revision, err)
-		}
-		if removed != nil {
-			read.RemovedRevision = *removed
-		}
-		return read, nil
-	}
-	var deleted bool
-	var position, changed *int
-	var sum, excerpt *string
-	var body string
-	var recorded *string
-	err = q.QueryRow(ctx, `
-		select coalesce(s.revision, 0), c.deleted_at is not null, b.position, b.changed_revision, b.text_sha256, b.excerpt, c.body, recorded.text,
-		       `+itemBlockTextAtSQL(tables, "c.id", "$2", "$3::bigint")+`,
-		       `+itemRemovedAtSQL(tables, "c.id", "$2")+`
-		from comments c
-		left join comment_block_state s on s.comment_id = c.id
-		left join comment_blocks b on b.comment_id = c.id and b.block_id = $2
-		left join comment_block_texts recorded on recorded.comment_id = c.id and recorded.block_id = $2 and recorded.revision = b.changed_revision
-		where c.id = $1::uuid
-	`, itemID, blockID, revision).Scan(&read.Current, &deleted, &position, &changed, &sum, &excerpt, &body, &recorded, &read.Text, &removed)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ItemBlockRevision{}, nil
-	}
-	if err != nil {
-		return ItemBlockRevision{}, fmt.Errorf("read block %q of comment %s at revision %d: %w", blockID, itemID, revision, err)
+	if err := q.QueryRow(ctx, `
+		select coalesce((select s.revision from `+tables.state+` s where s.`+tables.item+` = $1::uuid), 0),
+		       `+itemBlockTextAtSQL(tables, "$1::uuid", "$2", "$3::bigint")+`,
+		       `+itemRemovedAtSQL(tables, "$1::uuid", "$2")+`
+	`, itemID, blockID, revision).Scan(&read.Current, &read.Text, &removed); err != nil {
+		return ItemBlockRevision{}, fmt.Errorf("read block %q of %s %s at revision %d: %w", blockID, string(kind), itemID, revision, err)
 	}
 	if removed != nil {
 		read.RemovedRevision = *removed
-	}
-	switch {
-	case deleted:
-		read.Text = nil
-	case position != nil && *changed <= revision:
-		if recorded == nil {
-			text := commentBlockText(itemblocks.Split(body), *position, *sum, *excerpt)
-			recorded = &text
-		}
-		read.Text = recorded
-	case position == nil && revision >= read.Current:
-		read.Text = nil
 	}
 	return read, nil
 }

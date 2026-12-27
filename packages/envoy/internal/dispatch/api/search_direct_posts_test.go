@@ -20,7 +20,7 @@ import (
 
 // TestNoSearchFindsADirectPost writes five posts of no issue and no document, each holding a word
 // no other post holds: a direct post written on this build; a direct message the base wrote, which
-// the mirror carries as S's direct post; a message to a role that no attempt has brought to a
+// the bridge carries as S's direct post; a message to a role that no attempt has brought to a
 // session, carried as a post no session owns; one whose attempt a base relay later sent to S,
 // which then takes S as its owner; and a broadcast's copy to S. Each is given what a comment of an issue holds for search, its
 // search vector and the keyword table's version of it, which the comment side's conditions keep
@@ -37,7 +37,7 @@ import (
 // to bob, bob's agent token, T or carol.
 //
 // Negative controls: with the comment arms' filter (searchCommentOwned) answering true, and the
-// page reading a hit's missing issue key as empty (scanSearchPage fails on a hit of no owner, which
+// page reading a hit's missing issue key as empty (scanSearchRows fails on a hit of no owner, which
 // no arm offers while the filter stands), the search at a cut names each post to every caller,
 // alice among them. With comment_block_state_owner (20261227170031) dropped, each post holds a
 // window after the passes.
@@ -225,7 +225,7 @@ func TestNoSearchFindsADirectPost(t *testing.T) {
 }
 
 // baseDirectMessage writes, as a base process writes it, alice's direct message of body to
-// session with its attempt sent there, and answers its id: the mirror carries it as session's
+// session with its attempt sent there, and answers its id: the bridge carries it as session's
 // direct post.
 func (rig *directPostRig) baseDirectMessage(t *testing.T, session, body string) string {
 	t.Helper()
@@ -306,7 +306,7 @@ func (rig *releaseOneRig) drainSearchItems(t *testing.T) {
 }
 
 // baseEditOfAMovedPost writes body as the new body of the moved post id, as a base process edits
-// a message, which the mirror carries to its comment; a post of this build, which has no message
+// a message, whose comment the bridge makes; a post of this build, which has no message
 // side, it leaves as it is. The related-item check lists one item of each issue, so a reader of
 // it singles a post out by words no other post of the rig's issue holds.
 func (rig *releaseOneRig) baseEditOfAMovedPost(t *testing.T, id, body string) {

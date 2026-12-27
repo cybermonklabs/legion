@@ -606,11 +606,7 @@ func (s *server) relatedSearch(
 		return displaymodel.SearchResponse{}, err
 	}
 	defer rows.Close()
-	response, picks, err := scanSearchPage(rows, relatedSearchQuery(picked.Terms), suggestionSearchDepth, 0, trees)
-	if err != nil {
-		return displaymodel.SearchResponse{}, err
-	}
-	return response, pickCoveredCommentBlocks(ctx, q, &response, picks)
+	return scanSearchRows(rows, relatedSearchQuery(picked.Terms), suggestionSearchDepth, 0, trees)
 }
 
 func relatedSearchQuery(terms []relatedTerm) string {

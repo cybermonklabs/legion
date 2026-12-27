@@ -3,6 +3,8 @@ package refs
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -42,27 +44,6 @@ func BlockTexts(ctx context.Context, q store.Queryer, who model.Actor, targets [
 	}
 	if err := itemBlockTexts(ctx, q, ids, texts); err != nil {
 		return nil, nil, err
-	}
-	if nodes := ids[ItemAsk.BlockKind()]; len(nodes) > 0 {
-		tables, err := ItemAsk.tables()
-		if err != nil {
-			return nil, nil, err
-		}
-		rows, err := q.Query(ctx, `
-			select b.node_id, held.text
-			from `+tables.blocks+` b
-			join lateral (
-				select t.text from `+tables.texts+` t
-				where t.`+tables.item+` = b.`+tables.item+` and t.block_id = b.block_id
-				order by t.revision desc limit 1
-			) held on true
-			where b.node_id = any($1) and b.position is not null and held.text is not null`, nodes)
-		if err != nil {
-			return nil, nil, fmt.Errorf("read the texts of ask blocks: %w", err)
-		}
-		if err := scanBlockTexts(rows, ItemAsk.BlockKind(), texts); err != nil {
-			return nil, nil, fmt.Errorf("read the texts of ask blocks: %w", err)
-		}
 	}
 	if nodes := ids[graphstore.KindLensBlock]; len(nodes) > 0 {
 		rows, err := q.Query(ctx, `
@@ -107,27 +88,44 @@ func scanBlockTexts(rows pgx.Rows, kind string, texts map[Target]string) error {
 }
 
 func itemBlockTexts(ctx context.Context, q store.Queryer, ids map[string][]string, texts map[Target]string) error {
-	asked := map[string][]Target{}
-	var nodes []string
-	for _, kind := range []ItemKind{ItemComment, ItemMessage} {
-		for _, id := range ids[kind.BlockKind()] {
-			comment := movedPostBlockNode(id)
-			if _, held := asked[comment]; !held {
-				nodes = append(nodes, comment)
-			}
-			asked[comment] = append(asked[comment], Target{Kind: kind.BlockKind(), ID: id})
+	for _, item := range []ItemKind{ItemComment, ItemAsk} {
+		tables, err := item.tables()
+		if err != nil {
+			return err
 		}
-	}
-	if len(nodes) == 0 {
-		return nil
-	}
-	read, err := commentBlockTexts(ctx, q, nodes)
-	if err != nil {
-		return fmt.Errorf("read the texts of comment blocks: %w", err)
-	}
-	for comment, text := range read {
-		for _, target := range asked[comment] {
-			texts[target] = text
+		asked := map[string][]Target{}
+		for _, id := range ids[item.BlockKind()] {
+			asked[id] = append(asked[id], Target{Kind: item.BlockKind(), ID: id})
+		}
+		if item == ItemComment {
+			for _, id := range ids[ItemMessage.BlockKind()] {
+				comment := movedPostBlockNode(id)
+				asked[comment] = append(asked[comment], Target{Kind: ItemMessage.BlockKind(), ID: id})
+			}
+		}
+		if len(asked) == 0 {
+			continue
+		}
+		rows, err := q.Query(ctx, `
+			select b.node_id, held.text
+			from `+tables.blocks+` b
+			join lateral (
+				select t.text from `+tables.texts+` t
+				where t.`+tables.item+` = b.`+tables.item+` and t.block_id = b.block_id
+				order by t.revision desc limit 1
+			) held on true
+			where b.node_id = any($1) and b.position is not null and held.text is not null`, slices.Collect(maps.Keys(asked)))
+		if err != nil {
+			return fmt.Errorf("read the texts of %s blocks: %w", string(item), err)
+		}
+		var node, text string
+		if _, err := pgx.ForEachRow(rows, []any{&node, &text}, func() error {
+			for _, target := range asked[node] {
+				texts[target] = text
+			}
+			return nil
+		}); err != nil {
+			return fmt.Errorf("read the texts of %s blocks: %w", string(item), err)
 		}
 	}
 	return nil

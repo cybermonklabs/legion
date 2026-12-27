@@ -314,7 +314,7 @@ func searchPageAndTailReading(legsSource, texts, shown string, seen int) string 
 select p.total, p.reachable, p.kind, p.owner_kind,
        p.issue_key, p.issue_title, p.issue_status,
        p.owner_project, p.owner_slug, p.owner_artifact_id, p.owner_name,
-       p.artifact_slug, p.artifact_name, p.artifact_is_primary, p.id, p.block_id, p.hit_block_id, p.hit_covers, p.hit_query, p.score::float8,
+       p.artifact_slug, p.artifact_name, p.artifact_is_primary, p.id, p.block_id, p.hit_block_id, p.score::float8,
        p.headline, p.text, p.start_sel, p.stop_sel, p.is_free,
        p.window_start, p.origin_text, p.origin_pieces,
        %[6]s, p.capped
@@ -323,8 +323,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        r.issue_key, r.issue_title, r.issue_status,
        r.owner_project, r.owner_slug, r.owner_artifact_id::text as owner_artifact_id, r.owner_name,
        ar.slug as artifact_slug, ar.name as artifact_name, coalesce(ar.is_primary, false) as artifact_is_primary,
-       r.id, r.block_id, hit.block_id as hit_block_id, pending.block_ids as hit_covers,
-       case when pending.block_ids is not null then q.tsq::text end as hit_query, r.score,
+       r.id, r.block_id, hit.block_id as hit_block_id, r.score,
        %[4]s, t.capped,
        r.own_lead, r.updated_at
   from totals t cross join q
@@ -354,10 +353,8 @@ func searchSnippetLaterals(texts string, seen int) string {
   ) src on true
 %[3]s
 %[4]s  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
-  -- text comes from the table its indexer writes it to: a document's per version and an ask's per
-  -- revision, the latest being the current text. A comment block's is the text
-  -- comment_block_texts records at the block's own changed_revision, which each index of the
-  -- comment records with the block.
+  -- text comes from the table its indexer writes it to: a document's, a comment's and an ask's
+  -- block texts are kept per version or revision, the latest being the current text.
   left join lateral (
     select covered.block_id
       from unnest(r.covers) with ordinality as covered(block_id, ord)
@@ -366,10 +363,9 @@ func searchSnippetLaterals(texts string, seen int) string {
           when 'document' then (select x.text from document_block_texts x
                                  where x.artifact_id = r.artifact_id and x.block_id = covered.block_id
                                  order by x.version desc limit 1)
-          when 'comment' then (select x.text from comment_blocks b
-                                 join comment_block_texts x
-                                   on x.comment_id = b.comment_id and x.block_id = b.block_id and x.revision = b.changed_revision
-                                 where b.comment_id = r.id::uuid and b.block_id = covered.block_id and b.position is not null)
+          when 'comment' then (select x.text from comment_block_texts x
+                                 where x.comment_id = r.id::uuid and x.block_id = covered.block_id
+                                 order by x.revision desc limit 1)
           when 'ask' then (select x.text from ask_block_texts x
                                  where x.ask_id = r.id::uuid and x.block_id = covered.block_id
                                  order by x.revision desc limit 1)
@@ -379,19 +375,6 @@ func searchSnippetLaterals(texts string, seen int) string {
      order by ts_rank_cd(to_tsvector('english', search_text(coalesce(block.text, ''))), q.tsq) desc, covered.ord
      limit 1
   ) hit on true
-  -- A comment row that covers such a block the reader may see answers the blocks it may see, in
-  -- the window's order, and the query, and the block is picked again from each block's current
-  -- text, which only Go splits from the body (searchCoveredPick).
-  left join lateral (
-    select array_agg(covered.block_id order by covered.ord) as block_ids
-      from unnest(r.covers) with ordinality as covered(block_id, ord)
-     where r.kind = 'comment' and %[2]s
-    having bool_or(exists (select from comment_blocks b
-                            where b.comment_id = r.id::uuid and b.block_id = covered.block_id and b.position is not null
-                              and not exists (select from comment_block_texts x
-                                               where x.comment_id = b.comment_id and x.block_id = b.block_id
-                                                 and x.revision = b.changed_revision)))
-  ) pending on true
 `, texts, visibleBlock, searchOriginLateral(seen), searchSentinelLateralSQL, pmdoc.SearchWindowChars)
 }
 
@@ -408,8 +391,6 @@ snippets as (
          r.block_id, r.score, r.own_lead, r.updated_at, r.passage_id, r.passage_score,
          ar.slug as ar_slug, ar.name as ar_name, ar.is_primary as ar_is_primary,
          hit.block_id as match_block_id,
-         pending.block_ids as hit_covers,
-         case when pending.block_ids is not null then q.tsq::text end as hit_query,
          %[3]s
     from page r cross join q
     left join artifacts ar on ar.id = r.artifact_id
@@ -417,7 +398,7 @@ snippets as (
 select p.total, p.reachable, p.kind, p.owner_kind,
        p.issue_key, p.issue_title, p.issue_status,
        p.owner_project, p.owner_slug, p.owner_artifact_id, p.owner_name,
-       p.ar_slug, p.ar_name, p.ar_is_primary, p.id, p.block_id, p.hit_block_id, p.hit_covers, p.hit_query, p.score,
+       p.ar_slug, p.ar_name, p.ar_is_primary, p.id, p.block_id, p.hit_block_id, p.score,
        p.headline, p.text, p.start_sel, p.stop_sel, p.is_free,
        p.window_start, p.origin_text, p.origin_pieces,
        %[5]s, p.capped
@@ -427,7 +408,6 @@ select t.total, t.reachable, x.kind, case when x.owner_artifact_id is null then 
        x.owner_project, x.owner_slug, x.owner_artifact_id::text as owner_artifact_id, x.owner_name,
        x.ar_slug, x.ar_name, coalesce(x.ar_is_primary, false) as ar_is_primary, x.id, x.block_id,
        x.match_block_id as hit_block_id,
-       x.hit_covers, x.hit_query,
        x.score::float8 as score,
        case when p.id is not null then p.headline else x.headline end as headline,
        case when p.id is not null then p.text else x.text end as text,
@@ -1958,11 +1938,8 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	}
 	defer rows.Close()
 
-	response, picks, err := scanSearchPage(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
+	response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
 	if err != nil {
-		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
-	}
-	if err := pickCoveredCommentBlocks(ctx, tx, &response, picks); err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
 	response.Query.Broadened = broadened
@@ -2075,11 +2052,8 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	defer rows.Close()
 
-	response, picks, err := scanSearchPage(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
+	response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
 	if err != nil {
-		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
-	}
-	if err := pickCoveredCommentBlocks(ctx, tx, &response, picks); err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
 	response.Query.Broadened = read.broadened
@@ -2163,9 +2137,8 @@ const embeddingProjectKeysFilledQuery = `select done from embeddings_project_key
 
 const searchLabelFillDone = `(select done from embeddings_project_key_backfill)`
 
-func scanSearchPage(rows pgx.Rows, q string, limit, offset int, trees bool) (displaymodel.SearchResponse, []searchCoveredPick, error) {
+func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (displaymodel.SearchResponse, error) {
 	response := displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: limit, Offset: offset}
-	var picks []searchCoveredPick
 	for rows.Next() {
 		var result displaymodel.SearchResult
 		var kind, ownerKind, id, headline, source *string
@@ -2179,8 +2152,6 @@ func scanSearchPage(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 		var primary bool
 		var blockID *string
 		var matchBlockID *string
-		var pendingCovers []string
-		var pendingQuery *string
 		var rank *float64
 		if err := rows.Scan(
 			&response.Total,
@@ -2200,8 +2171,6 @@ func scanSearchPage(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 			&id,
 			&blockID,
 			&matchBlockID,
-			&pendingCovers,
-			&pendingQuery,
 			&rank,
 			&headline,
 			&source,
@@ -2215,7 +2184,7 @@ func scanSearchPage(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 			&textParts,
 			&response.TotalCapped,
 		); err != nil {
-			return displaymodel.SearchResponse{}, nil, err
+			return displaymodel.SearchResponse{}, err
 		}
 		if kind == nil {
 			continue
@@ -2267,67 +2236,12 @@ func scanSearchPage(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 			result.SnippetTreeTaskComments = eligible
 		}
 		result.Href = searchHref(result.Kind, result.Owner, result.Artifact, primary, result.ID, blockID, matchBlockID, q)
-		if pendingCovers != nil && pendingQuery != nil {
-			picks = append(picks, searchCoveredPick{result: len(response.Results), comment: result.ID, covers: pendingCovers, query: *pendingQuery})
-		}
 		response.Results = append(response.Results, result)
 	}
 	if err := rows.Err(); err != nil {
-		return displaymodel.SearchResponse{}, nil, err
+		return displaymodel.SearchResponse{}, err
 	}
-	return response, picks, nil
-}
-
-type searchCoveredPick struct {
-	result         int
-	comment, query string
-	covers         []string
-}
-
-const searchCoveredPickQuery = `
-	select distinct on (c.hit) c.hit, c.block_id
-	  from unnest($1::integer[], $2::text[], $3::text[], $4::integer[], $5::text[]) as c (hit, block_id, text, ord, query)
-	 order by c.hit, ts_rank_cd(search_vector('', search_text(c.text)), c.query::tsquery) desc, c.ord`
-
-func pickCoveredCommentBlocks(ctx context.Context, db store.Queryer, response *displaymodel.SearchResponse, picks []searchCoveredPick) error {
-	if len(picks) == 0 {
-		return nil
-	}
-	node := func(comment, block string) refs.Target {
-		return refs.Target{Kind: refs.ItemComment.BlockKind(), ID: refs.ItemComment.WindowOwnerKey(comment) + "#" + block}
-	}
-	var targets []refs.Target
-	for _, pick := range picks {
-		for _, block := range pick.covers {
-			targets = append(targets, node(pick.comment, block))
-		}
-	}
-	texts, _, err := refs.BlockTexts(ctx, db, model.Actor{}, targets)
-	if err != nil {
-		return fmt.Errorf("read the covered blocks' texts of %d comment hits: %w", len(picks), err)
-	}
-	var hits, places []int32
-	var blocks, held, queries []string
-	for at, pick := range picks {
-		for place, block := range pick.covers {
-			hits, places = append(hits, int32(at)), append(places, int32(place))
-			blocks, held, queries = append(blocks, block), append(held, texts[node(pick.comment, block)]), append(queries, pick.query)
-		}
-	}
-	rows, err := db.Query(ctx, searchCoveredPickQuery, hits, blocks, held, places, queries)
-	if err != nil {
-		return fmt.Errorf("pick the covered blocks of %d comment hits: %w", len(picks), err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var at int32
-		var block string
-		if err := rows.Scan(&at, &block); err != nil {
-			return fmt.Errorf("pick the covered blocks of %d comment hits: %w", len(picks), err)
-		}
-		response.Results[picks[at].result].BlockID = &block
-	}
-	return rows.Err()
+	return response, nil
 }
 
 const searchEmbeddingUnavailableLine = "dispatch search: query embedding unavailable, answering keyword-only"
