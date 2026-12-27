@@ -529,8 +529,8 @@ func (m *projectMove) checkCarriedStartDelivered(t *testing.T, rd *moveRelease, 
 		prompts++
 		prompted = message.At
 		check(message)
-		if message.Text != start.request.Task {
-			t.Errorf("the moved claim %s was served task %q for %s, want its original task %q",
+		if !strings.HasPrefix(message.Text, start.request.Task) {
+			t.Errorf("the moved claim %s was served task %q for %s, want its original task %q first, before the step's guidance",
 				token, message.Text, delivery, start.request.Task)
 		}
 	}
