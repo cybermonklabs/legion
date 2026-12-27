@@ -362,6 +362,7 @@
         "resolved": false,
         "resolved_at": null,
         "resolved_by": null,
+        "send_key_form": "message",
         "suggestion": null,
         "turn": null,
         "write_recipients": {
@@ -409,6 +410,7 @@
         "resolved": false,
         "resolved_at": null,
         "resolved_by": null,
+        "send_key_form": "message",
         "suggestion": null,
         "turn": null,
         "write_recipients": {
@@ -456,6 +458,7 @@
         "resolved": false,
         "resolved_at": null,
         "resolved_by": null,
+        "send_key_form": "message",
         "suggestion": null,
         "turn": null,
         "write_recipients": {
@@ -498,6 +501,7 @@
         "resolved": false,
         "resolved_at": null,
         "resolved_by": null,
+        "send_key_form": "message",
         "suggestion": null,
         "turn": null,
         "write_recipients": {

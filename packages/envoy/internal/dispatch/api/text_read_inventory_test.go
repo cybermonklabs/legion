@@ -134,6 +134,8 @@ var (
 	scopedMeInboxThreads = []scopedTextAt{{path: "items[].thread", id: "thread_id"}, {path: "items[].thread", kind: scopedReadThreadReply}}
 	scopedMeInboxItems   = slices.Concat(scopedMeInboxAsks, scopedMeInboxThreads)
 
+	scopedConversationItems = []scopedTextAt{{path: "items[]", kind: "comment"}, {path: "items[].replies[]", kind: "comment"},
+		{path: "items[].reply_block", id: scopedReadHolder}, {path: "items[].replies[].reply_block", id: scopedReadHolder}}
 	scopedMessageRows = []scopedTextAt{{path: "[].message", kind: "message"}, {path: "[].replies[]", kind: "message"},
 		{path: "[].message.reply_block", id: scopedReadHolder}, {path: "[].replies[].reply_block", id: scopedReadHolder}}
 	scopedMessagePage = []scopedTextAt{{path: "threads[].message", kind: "message"}, {path: "threads[].replies[]", kind: "message"},
@@ -499,6 +501,10 @@ func scopedReadInventory() []scopedRead {
 				{path: "open_questions[].thread.replies[].reply_block", id: scopedReadHolder}},
 			expect: scopedNames("bq1", "bq2")},
 
+		{route: "/api/v1/agents/{session_id}/comments", kinds: comment,
+			target: fixed("/api/v1/agents/" + scopedReadSession + "/comments"), texts: scopedConversationItems, expect: agentConversations},
+		{route: "/api/v2/agents/{session_id}/comments", kinds: comment,
+			target: fixed("/api/v2/agents/" + scopedReadSession + "/comments?limit=200"), texts: scopedConversationItems, expect: agentConversations},
 		{route: "/api/v1/agents/{session_id}/messages", kinds: message,
 			target: fixed("/api/v1/agents/" + scopedReadSession + "/messages"), texts: scopedMessageRows, expect: agentConversations},
 		{route: "/api/v2/agents/{session_id}/messages", kinds: message,
@@ -659,6 +665,8 @@ var scopedReadForms = map[string][]string{
 	"GET /api/v2/me/answers":                   {""},
 	"GET /api/v1/issues/{key}/decisions":       {""},
 	"GET /api/v2/issues/{key}/decisions":       {"open questions"},
+	"GET /api/v1/agents/{session_id}/comments": {""},
+	"GET /api/v2/agents/{session_id}/comments": {""},
 	"GET /api/v1/agents/{session_id}/messages": {""},
 	"GET /api/v2/agents/{session_id}/messages": {""},
 	"GET /api/v1/broadcasts/{id}":              {""},

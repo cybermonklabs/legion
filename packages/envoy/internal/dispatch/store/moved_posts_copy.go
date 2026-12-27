@@ -130,7 +130,7 @@ var movedPostsCopySteps = []copyStep{
 	// the mirror uses (20261227170020). comments.moved is set on every carried row, also on a comment
 	// the mirror inserted first, and a comment with no issue whose owner the mirror already moved
 	// keeps it.
-	{name: "comments", keys: 3, batch: 500, sql: `
+	{name: "comments", keys: 3, batch: 350, sql: `
 		with batch as (
 		  select t.depth, t.created_at, t.id from moved_posts_copy_threads t
 		  where $1::integer is null or (t.depth, t.created_at, t.id) > ($1::integer, $2::timestamptz, $3::uuid)
@@ -238,7 +238,7 @@ var movedPostsCopySteps = []copyStep{
 		select count(*) over (), kind, id from pending order by kind desc, id desc limit 1`},
 	// A message with a target and an attempt gives its comment the mention of that target, with the
 	// delivery of its first attempt and, for session:<id>, that session as resolved_session_id.
-	{name: "comment_mentions", keys: 1, batch: 5000, sql: `
+	{name: "comment_mentions", keys: 1, batch: 1750, sql: `
 		with batch as (
 		  select m.id, m.target from messages m
 		  where m.target is not null and ($1::uuid is null or m.id > $1::uuid)
@@ -262,7 +262,7 @@ var movedPostsCopySteps = []copyStep{
 		          is distinct from (excluded.delivery, coalesce(excluded.resolved_session_id, c.resolved_session_id))
 		)
 		select count(*) over (), id::text from batch order by id desc limit 1`},
-	{name: "comment_deliveries", keys: 2, batch: 2500, sql: `
+	{name: "comment_deliveries", keys: 2, batch: 300, sql: `
 		with batch as (
 		  select d.message_id, d.attempt from message_deliveries d
 		  where $1::uuid is null or (d.message_id, d.attempt) > ($1::uuid, $2::integer)

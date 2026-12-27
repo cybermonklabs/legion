@@ -30,12 +30,16 @@ export interface CodexUserTurnOptions {
   readonly ask: (question: string) => Promise<string>
   readonly taken: UserTurnRouterOptions["taken"]
   readonly warn: (text: string) => void
-  readonly managedAcceptance?: ((sessionId: string) => (UserTurnAcceptance & {
-    readonly handoff: (
-      delivery: DispatchDelivery,
-      item: CodexInboxItem & { readonly dispatchMessageId: string },
-    ) => Promise<void>
-  }) | undefined) | undefined
+  readonly managedAcceptance?:
+    | ((sessionId: string) =>
+        | (UserTurnAcceptance & {
+            readonly handoff: (
+              delivery: DispatchDelivery,
+              item: CodexInboxItem & { readonly dispatchMessageId: string },
+            ) => Promise<void>
+          })
+        | undefined)
+    | undefined
 }
 
 export const CODEX_COMMAND_REFUSAL =

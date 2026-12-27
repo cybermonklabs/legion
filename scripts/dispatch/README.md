@@ -645,3 +645,84 @@ category and the build commit. Anything the server answers that is none of these
 a URL, the token, a response body, an exception's text, an issue title, or the output of the
 `dispatch` command it runs, of which only the exit status and whether the line appeared leave the
 run. This repository is public, and such a line carries private hosts and names.
+
+## Cases of an older plugin
+
+`older-plugin-cases.ts` counts the cases in which an agent on an older plugin sees a comment twice or never.
+It counts them after a release, beside the last full working day before it.
+It looks for each comment's cards in the stored transcript of every session that Dispatch records the comment as sent to: by an attempt of a mention (`comment_deliveries`), or as the session's own copy (`events.published_destinations`).
+It writes nothing: it reads Dispatch's database in read-only transactions, and the transcripts with `tq sql`.
+
+```bash
+# OLDER_PLUGIN_CASES_DATABASE_URL holds the URL of a read-only login.
+
+# The day before the release, which needs no session list.
+bun scripts/dispatch/older-plugin-cases.ts --release-at 2026-12-28T10:00:00Z --day 2026-12-25
+
+# At the end of the first full working day after it.
+bun scripts/dispatch/older-plugin-cases.ts --release-at 2026-12-28T10:00:00Z \
+  --from 2026-12-28T10:00:00Z --to 2026-12-30T00:00:00Z \
+  --sessions-attached attached-hub-a.json --sessions-now now-hub-a.json
+
+# After seven days.
+bun scripts/dispatch/older-plugin-cases.ts --release-at 2026-12-28T10:00:00Z \
+  --from 2026-12-28T10:00:00Z --to 2027-01-04T10:00:00Z \
+  --sessions-attached attached-hub-a.json --sessions-now now-hub-a.json
+```
+
+The database URL is read from the environment variable alone, so that it stands in no process list.
+`--release-at` is the time from which production runs the release.
+A window that ends by then is counted as one before the release, on its own.
+Any other window starts at the release or later, and the day before is counted beside it.
+That day is the last one from Monday to Friday, in UTC; `--before-day` names another, such as when that day was a holiday.
+
+`--sessions-attached` is the list of sessions without `comment-once` that was attached before the release.
+`--sessions-now` is a read of `GET /v1/sessions?include=unresponsive` at the time of the count.
+Each repeats, one file for each hub.
+Without `--sessions-now` no session counts as live, and the report says so.
+
+`--json` prints the same numbers and every pair as one JSON object on stdout.
+`--transcripts FILE` reads saved transcripts in place of `tq`, and `--counted-at` gives the time of the count.
+
+### What is a card
+
+A card is a row that a plugin writes for a delivery, and it is matched by the id of the comment or of its event, never by its words.
+So the output of `dispatch read` is no card.
+
+| Program | Rows |
+| --- | --- |
+| Oh My Pi | `custom:envoy-message` |
+| Claude Code | `user:meta` with the plugin's `<channel>` tag, and `user` that starts with `The claude-envoy plugin sent a message:` |
+| Codex | `user` that starts with `envoy:`, and `developer:harness` or `developer` with every message that came during a turn, each its own `envoy:` block |
+
+The card of a reply on an ask has no comment id, so only its event's id names it.
+The line that says that a comment was shown before is no card.
+
+### How a pair is sorted
+
+Each number is a pair of a comment and a session.
+The records show some conditions of the cases and not others:
+
+| Case | What the count takes for it |
+| --- | --- |
+| 1 | On Claude Code or Codex, a second card that meets no other case. No record shows that the plugin's list was lost. |
+| 2 | A second card more than 72 hours after the last one |
+| 3 | On Claude Code or Codex, a card in a fork, where its parent had one before the fork |
+| 4 | A card after the card of a Retry |
+| 5 | The card of a Retry, after an attempt in the same mode that is `queued`, or `failed` with a cause that says it may have been delivered |
+| 6 | No card, on Oh My Pi or Claude Code, where another session with the same host and working directory had one and ended before this session's next turn |
+| 7 | No card of the session's own copy, where a mention of a role went to another session. No record shows that this session held the role. |
+
+An edit's card, any other Retry and any other repeat are counted apart.
+A missing card is a loss where a later turn began, or where the session is live and in no turn.
+A turn begins at a prompt or a delivery that follows the agent's last words, so the rest of the turn in which the frame was sent is no later turn.
+A session of the attached list that has the rules now loaded them at a time that no list gives, so each repeat and each loss of it is also under "Report at once".
+
+### The planted rows
+
+This makes a scratch database on the server that `LEGION_TEST_PG_DSN` names, with only the tables that the count reads, each from the store's migrations.
+It plants one row for each case and for each exclusion, prints the report and a verdict for each row, and drops the database:
+
+```bash
+bun scripts/dispatch/__fixtures__/older-plugin-cases/run.ts
+```

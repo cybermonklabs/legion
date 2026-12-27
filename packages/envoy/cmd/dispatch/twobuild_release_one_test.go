@@ -956,14 +956,18 @@ func TestTheHeadsDirectReplyAnswersAreTheFixture(t *testing.T) {
 
 // ───── (15) a base repeat of a release-1 keyed message write is retryable ───
 
-// releaseOneKeyedDigest is the digest of the tables a keyed message write fills, by table.
+// releaseOneKeyedDigest is the digest of the tables a keyed message write fills, by table: the
+// attempts by their keys alone, since release 1's own first try can write its attempt after the
+// write has answered.
 func releaseOneKeyedDigest(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	all := releaseOneTableDigests(t, database)
 	digest := map[string]string{}
-	for _, table := range []string{"comments", "comment_deliveries", "comment_mentions", "broadcasts", "messages", "message_deliveries", "delivery_intents", "events"} {
+	for _, table := range []string{"comments", "comment_mentions", "broadcasts", "messages", "message_deliveries", "delivery_intents", "events"} {
 		digest[table] = all[table]
 	}
+	digest["comment_deliveries"] = strings.Join(releaseOneStrings(t, database, "list the attempts",
+		`select comment_id::text || ' ' || target || ' ' || attempt from comment_deliveries order by 1`), "\n")
 	return digest
 }
 

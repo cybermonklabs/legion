@@ -426,13 +426,19 @@ function holdsContent(tree: unknown): boolean {
   return Array.isArray(tree.content) && tree.content.length > 0;
 }
 
+function asksForNoTrees(url: URL): boolean {
+  return url.pathname.endsWith("/results") && url.searchParams.get("comparisons") === "none";
+}
+
 function checkTrees(file: string, checks: TreeChecks = treeChecks): number {
   const { storedTextFields, withTrees } = checks;
   let events = 0;
   const har = JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har;
   for (const entry of har.log.entries) {
     if (entry.response.status !== 200) continue;
-    const path = new URL(entry.request.url).pathname;
+    const url = new URL(entry.request.url);
+    if (asksForNoTrees(url)) continue;
+    const path = url.pathname;
     const contract = contractFor(path);
     if (contract === undefined) continue;
     const route = routeOf(contract, path);
