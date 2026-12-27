@@ -121,6 +121,10 @@ Each item below names a status and code, then its meaning.
 
   The dashboard and the `dispatch` command retry `503 WRITE_CONFLICT` under the same key after their backoff.
 
+  The browser's own writes run the same way without a key: the sign-out, and the start and the completion of a GitHub link.
+  A sign-out that gets this answer can be sent again.
+  A link then starts again in Settings, because every answer of its completion, this one included, deletes the link's cookie.
+
 - `409 KEY_IN_FLIGHT`, `Retry-After: 1`
 
   A repeat while the key's first request still runs (its lease renewed every 20 s while it does); nothing ran, and the caller asks again under the same key.
