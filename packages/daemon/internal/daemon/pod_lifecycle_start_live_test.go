@@ -599,6 +599,11 @@ func (p *podLife) startOverUnboundLauncher(s *upgradeStep, held bool) {
 		return !time.Now().Before(quiet), "observing"
 	})
 	s.note("pod %s of Sandbox %s (%s) kept running for 20s without the launcher Secret %s", r.pod1.UID, r.pod1.Sandbox, sandbox, secret)
+	if held {
+		if ok, read := p.active(s, "running turn"); !ok {
+			s.fail("UNKNOWN: the implementer's turn ended after the launcher Secret %s went and before any start: %s", secret, read)
+		}
+	}
 	answered := p.spawnSibling(s)
 	window := podLifeStartWindow
 	if !held {
@@ -618,7 +623,11 @@ func (p *podLife) startOverUnboundLauncher(s *upgradeStep, held bool) {
 			s.fail("UNKNOWN: the start's suspension names pod %s, but no recorded act of the start gives %q for it: %s", caught.Displaced, podLifeUnboundReason, podLifeActLine(p.issueActs(s)))
 		}
 		s.note("the start judged pod %s with %q (operation %s) and sent its suspension at %s", judged.PodUID, podLifeUnboundReason, judged.Operation, caught.At.Format(time.RFC3339Nano))
-		if held && running {
+		if held && !running {
+			s.fail("the implementer's turn ended before the driver ended it, and the start's suspension of pod %s came at %s: %s; %s", r.pod1.UID,
+				caught.At.Format(time.RFC3339Nano), read, p.siblingSeen(s, "running turn"))
+		}
+		if held {
 			p.failSuspendedOverTurn(s, w, caught, turn, read)
 		}
 	} else {
