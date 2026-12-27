@@ -4334,7 +4334,7 @@ func TestAParentHeadsSettleReadsItsRowByItsOwnKeyInLegacyMode(t *testing.T) {
 		rig.exec(t, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, 70, $2, now())`, parent, formerH5)
 
 		subjects, err := checkStateSubjects(t.Context(), rig.database.Pool, []delivery.AttributedHead{{
-			Repo: ciJobRepository, PullRepo: parent, Number: 70, HeadSHA: settledH6, Open: true,
+			Repo: ciJobRepository, PullRepo: parent, Number: 70, HeadSHA: settledH6, Open: true, Proven: true,
 		}})
 		if err != nil {
 			t.Fatalf("read the subjects of %s#70: %v", parent, err)

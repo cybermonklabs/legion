@@ -1381,7 +1381,10 @@ func TestEqualSHAUnprovenBasesAreIndependentOfLearnedOrder(t *testing.T) {
 					parityRepo, mergedHeadsAt.Add(openAt)); err != nil {
 					t.Fatal(err)
 				}
-				rig.github.answer(parityPull+" of "+parityRepo, discoveryServerError)
+				for _, number := range []int{62, 63} {
+					stampStoredHead(t, rig.stack.rig.database, parityRepo, number, "head-reconcile",
+						"GitHub answered 500", rig.clock.now())
+				}
 				read, _ := rig.read(t, caller, "equal-SHA merged and open unproven rows beside a failing proven head")
 				check := checkOf(t, read, "k1")
 				if check.PassStands.Answer != model.PassStandsUnknown {
