@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -120,7 +122,8 @@ func TestOnlyGraphBuildsGetSizedMemoryOrWorkers(t *testing.T) {
 	if _, err := writer.Exec(ctx, `lock table `+pgx.Identifier{"public", partitions[1]}.Sanitize()+` in row exclusive mode`); err != nil {
 		t.Fatal(err)
 	}
-	fake := FakeClockForTest(s)
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	s.locking.Clock = fake
 	type result struct {
 		built []string
 		err   error

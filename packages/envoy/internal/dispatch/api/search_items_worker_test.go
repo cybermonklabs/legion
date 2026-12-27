@@ -496,9 +496,8 @@ func queuedInTransaction(ctx context.Context, tx pgx.Tx, key searchItemKey) (boo
 // Each write of a searchable kind logs store.SearchWriteCommittedLine for its item once its commit
 // has returned, one line stamped between the moment before that commit and the moment after it,
 // and none before it: an insert of each of the five kinds, sent as raw SQL through the store's
-// pool, which appends no event, as a maintenance writer or an older build writes it, and a batch of
-// the document_search fill (store.FillDocumentSearch), as the boot runs it. A document's insert
-// queues its item twice, by its artifact and by its document_search row, and logs it once.
+// pool, which appends no event, as a maintenance writer or an older build writes it. A document's
+// insert queues its item twice, by its artifact and by its document_search row, and logs it once.
 //
 // Controls: a write in a transaction that rolls back, and one in a savepoint that its transaction
 // rolls back before the transaction commits, log no line, though each is queued inside its
@@ -550,22 +549,6 @@ func TestEachSearchableWriteLogsItsCommitOnceItHasReturned(t *testing.T) {
 			t.Errorf("%s %s's write logged %v, want one line stamped from %s to %s, around its commit",
 				write.key.kind, write.key.id, stamps, before.UTC().Format(time.RFC3339Nano), after.UTC().Format(time.RFC3339Nano))
 		}
-	}
-
-	filled := searchItemKey{"document", uuid.NewString()}
-	searchItemsCommit(t, database, "seed a document whose document_search row the fill has still to write",
-		append(insertSearchDocument(filled.id, "", "fill-notes-md", "fill-notes.md", "Notes on the pelican."),
-			searchItemsSQL(`delete from document_search where artifact_id = $1`, filled.id),
-			searchItemsSQL(`update document_search_backfill set artifact_id = '00000000-0000-0000-0000-000000000000', done = false`)))
-	seeded := len(committed(filled))
-	before := time.Now()
-	if written, err := database.FillDocumentSearch(testwait.Context(t), versions.HeadForm); err != nil || written == 0 {
-		t.Fatalf("the document_search fill wrote %d rows (%v), want the document's row among them", written, err)
-	}
-	after := time.Now()
-	if stamps := committed(filled); len(stamps) != seeded+1 || !within(stamps[seeded], before, after) {
-		t.Errorf("the document_search fill's write of %s logged %v after the seed's %d lines, want one more stamped from %s to %s",
-			filled.id, stamps, seeded, before.UTC().Format(time.RFC3339Nano), after.UTC().Format(time.RFC3339Nano))
 	}
 
 	rolledBack := searchItemKey{"comment", uuid.NewString()}

@@ -133,7 +133,7 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 			t.Fatalf("ExplainSearch with the arms on: %v", err)
 		}
 		documents, _ := parseSearchKinds([]string{"document"})
-		own, _ := meaningStatementFor(&documents.statements().searchMeaningForms, "", false, false)
+		own, _ := meaningStatementFor(&documents.statements().searchMeaningForms, "", false)
 		if off.Shape != searchShapeMeaningEvery || off.Statement != own || len(off.Items) != 0 {
 			t.Errorf("with the arms off ExplainSearch answers the shape %q, the set's own form %t and %d items, want %q, the own form and none",
 				off.Shape, off.Statement == own, len(off.Items), searchShapeMeaningEvery)

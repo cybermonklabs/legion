@@ -136,7 +136,7 @@ func ExplainSearch(ctx context.Context, db SearchPlanBeginner, request SearchPla
 		if len(arms) > 0 {
 			forms = statements.bound
 		}
-		plan.Statement, plan.Shape = meaningStatementFor(forms, "", false, false)
+		plan.Statement, plan.Shape = meaningStatementFor(forms, "", false)
 		if len(arms) > 0 {
 			plan.Shape += searchShapeVectors
 		}
