@@ -88,6 +88,7 @@ func codeMeanings() (map[Code]string, error) {
 	fset := token.NewFileSet()
 	files := map[string]*ast.File{}
 	meanings := make(map[Code]string, len(all))
+	declaredBy := make(map[string]Code, len(all))
 	for index, code := range all {
 		at := sites[index]
 		file, parsed := files[at.file]
@@ -105,6 +106,10 @@ func codeMeanings() (map[Code]string, error) {
 		if !found {
 			return nil, fmt.Errorf("%s is declared at %s:%d, where no package-level var of one name is", code, at.file, at.line)
 		}
+		if other, shared := declaredBy[at.file+":"+ident]; shared {
+			return nil, fmt.Errorf("%s and %s are both declared by var %s in %s, so the page would read one meaning for both", other, code, ident, at.file)
+		}
+		declaredBy[at.file+":"+ident] = code
 		meanings[code] = docMeaning(doc, ident)
 	}
 	return meanings, nil

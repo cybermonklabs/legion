@@ -35,7 +35,6 @@ body: |-
 
   The new package `github.com/sjawhar/envoy/dispatchwire` exports `Problem` and `QueryKeyUnknown`
   for a Go client.
-  The `errorbody` analyzer counts every `+json` content type as JSON.
 time: 2026-12-21T17:00:00Z
 custom:
     Issue: INFRA-7350

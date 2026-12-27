@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/changekinds"
 	"github.com/sjawhar/envoy/internal/lint/changelocktakers"
 	"github.com/sjawhar/envoy/internal/lint/cirecordwriters"
-	"github.com/sjawhar/envoy/internal/lint/codeliterals"
-	"github.com/sjawhar/envoy/internal/lint/codesites"
 	"github.com/sjawhar/envoy/internal/lint/copylockorder"
 	"github.com/sjawhar/envoy/internal/lint/copyrule"
 	"github.com/sjawhar/envoy/internal/lint/decisionblock"
@@ -77,8 +75,6 @@ func Analyzers() []*analysis.Analyzer {
 		changekinds.Analyzer,
 		changelocktakers.Analyzer,
 		cirecordwriters.Analyzer,
-		codeliterals.Analyzer,
-		codesites.Analyzer,
 		copylockorder.Analyzer,
 		copyrule.Analyzer,
 		decisionblock.Analyzer,

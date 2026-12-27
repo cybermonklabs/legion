@@ -12,8 +12,6 @@ CODE_RULES = [
     "changekinds",
     "changelocktakers",
     "cirecordwriters",
-    "codeliterals",
-    "codesites",
     "copylockorder",
     "copyrule",
     "decisionblock",

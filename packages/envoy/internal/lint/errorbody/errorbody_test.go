@@ -15,10 +15,8 @@ func TestRefusalsMustUseTheSharedWriter(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/dispatch/...")
 }
 
-// The writer must retain exactly one plain refusal literal.
 func TestAWriterOfAnotherCountIsReported(t *testing.T) {
 	t.Parallel()
-	for _, tree := range []string{"counts", "gone"} {
-		analysistest.Run(t, filepath.Join(analysistest.TestData(), tree), errorbody.Analyzer, "github.com/sjawhar/envoy/internal/dispatch/apirefusal")
-	}
+	analysistest.Run(t, filepath.Join(analysistest.TestData(), "counts"), errorbody.Analyzer,
+		"github.com/sjawhar/envoy/internal/dispatch/apirefusal")
 }

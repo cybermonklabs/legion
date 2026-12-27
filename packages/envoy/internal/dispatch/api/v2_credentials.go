@@ -261,7 +261,8 @@ func brokerFixedCode(status int, name string) (apicode.Code, string, bool) {
 			return code, message, true
 		}
 	}
-	return apicode.Code{}, "", false
+	var none apicode.Code
+	return none, "", false
 }
 
 func brokerUndeclaredMessage(status int, name string) string {

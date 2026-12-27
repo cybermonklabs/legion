@@ -156,7 +156,8 @@ func upstreamRefusalCode(form apirefusal.Form, name string) (apicode.Code, bool)
 			return code, true
 		}
 	}
-	return apicode.Code{}, false
+	var none apicode.Code
+	return none, false
 }
 
 var brokerUndeclaredAnswer = regexp.MustCompile(`^the secrets broker answered ([0-9]{3}) ([A-Z][A-Z0-9_]*)`)

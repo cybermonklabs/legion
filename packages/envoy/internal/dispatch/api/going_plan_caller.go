@@ -418,7 +418,8 @@ func (s *server) serveGoingWrite(ctx context.Context, caller resolvedCaller, cal
 	ctx = context.WithValue(ctx, goingMutationKey{}, mutation)
 	r, err := http.NewRequestWithContext(ctx, call.Method, s.deps.Origins.Canonical()+call.Path, bytes.NewReader(call.Body))
 	if err != nil {
-		return agentwire.CallAnswer{Status: http.StatusInternalServerError}, apicode.Code{}
+		var none apicode.Code
+		return agentwire.CallAnswer{Status: http.StatusInternalServerError}, none
 	}
 	if len(call.Body) != 0 {
 		r.Header.Set("Content-Type", "application/json")

@@ -58,6 +58,16 @@ func TestJoinedMeaningsHoldEachSentenceOnce(t *testing.T) {
 	}
 }
 
+// Every code reads its meaning from a declaration of its own: apicode embeds the file that declares
+// it, a package-level var of one name stands at its line, and no other code is made in that var,
+// whose meaning the page would then read for both.
+func TestEveryCodeReadsTheMeaningOfADeclarationOfItsOwn(t *testing.T) {
+	t.Parallel()
+	if _, err := ProblemTypes(nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The page of problem types takes a code's meaning from the doc comment of the var that declares
 // it, from the sentence that begins with the code's identifier to the end of that paragraph: a
 // comment that describes a run of codes, a group's comment, a later paragraph and a sentence that
