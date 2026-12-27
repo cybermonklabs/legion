@@ -325,7 +325,7 @@ export const ASK_TURNS = ["human", "agent"] as const;
 
 /** `row` as the shape its own `kind` names. The route answers both kinds under one schema - the
  *  fields of each are optional on `MyReplyRow`, and `kind` is the open string the Go field
- *  carries - so a surface that reads a field only one kind has can narrow here rather than widen
+ *  carries - so a surface that reads a field only one kind has narrows here rather than widening
  *  itself. A `kind` this build does not know
  *  reads as a Reply row, which is what every surface already draws for one. */
 export function inboxThreadRow(row: MyReplyRow): MyReplyThreadRow | MyReplyAgentRow {
@@ -390,8 +390,9 @@ export const INBOX_DISMISS_ROW_PREFIXES = { reply: "reply:", agent: "agent:" } a
  * The closed list of targeted-delivery modes a session can advertise as
  * capabilities on the Envoy listener (`/v1/interests/subscribe`) and that
  * Dispatch can request for a message. `MessageDeliveryMode`, the delivery event payload schema and
- * the envoy-client targeted-frame schema derive from this constant. The listener (`isDeliveryMode`)
- * and the Dispatch server (`validDelivery`) spell the set by hand, so a new mode changes them too.
+ * the envoy-client targeted-frame schema derive from this constant. The listener (`isDeliveryMode`),
+ * the Dispatch server (`validDelivery`), the tool schema (`dispatch-tools.ts`) and three CHECK
+ * constraints of Dispatch's database spell the set by hand, so a new mode changes them too.
  */
 export const DELIVERY_CAPABILITIES = ["aside", "btw", "steer"] as const;
 
@@ -828,7 +829,8 @@ export const AUTH_NO_IDENTITY = "NO_IDENTITY";
  * names another person than the one the process last tied the session to, or when the process's
  * memory of 4096 sessions dropped it), or a personal token's last use. No sign-in or other scope
  * makes the refused request possible for that token. The document socket admits a read-only
- * personal token as a read, so there this code refuses only a read-only token the secrets broker
+ * personal token that also holds `person`, as a read, so there this code refuses only a read-only
+ * token the secrets broker
  * issued.
  */
 export const DISPATCH_READ_ONLY_TOKEN = "READ_ONLY_TOKEN";
@@ -894,9 +896,10 @@ export const DOCUMENT_SCHEMA_CLOSE_CODE = 4409;
  * two builds serve one database during a release. It completes the upgrade and closes with this
  * code, and `DOCUMENT_NEWER_CONTENT_CLOSE_REASON`, before any sync, so a browser editor never
  * receives a tree it would write back without that element. The pinned `@hocuspocus/provider`
- * (2.15) reconnects on this code with its backoff (`HocuspocusProviderWebsocket.ts` `onClose`), and
- * a later attempt can reach a build that reads the
- * document. 425 is HTTP's "Too Early". Generated into Go as
+ * (2.15.3) stops reconnecting only on 4401, on 1009 and, unless its `quiet` is set, on 4403
+ * (`HocuspocusProviderWebsocket.ts` `onClose`), so it reconnects on this code with its backoff, and
+ * a later attempt can reach a build that reads the document. 425 is HTTP's "Too Early". Generated
+ * into Go as
  * `contracts.DocumentNewerContentCloseCode`.
  */
 export const DOCUMENT_NEWER_CONTENT_CLOSE_CODE = 4425;

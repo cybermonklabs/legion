@@ -29,7 +29,7 @@
 # Google account through the metadata server.
 #
 # Sizing (references/sizing.md): no run of this kind (theorem.dev/kind dispatch-lists-load) has
-# been measured, so every number is [placeholder]. loadtest/README.md gives the figures that the
+# been measured, so every size is [placeholder]. loadtest/README.md gives the figures that the
 # deadline and the storage claim were estimated from. A timed comparison of two builds: CPU
 # request = limit and theorem.dev/cpu-qos "guaranteed", so the CPU-burst policy keeps the request
 # (references/timing.md). No runtimeClassName: Postgres and Dispatch are timed without gVisor's

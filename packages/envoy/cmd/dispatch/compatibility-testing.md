@@ -24,6 +24,7 @@ bazel test //packages/envoy/cmd/dispatch:dispatch_multiprocess_test
 ## Forward repair
 
 The forward-repair rows also accept image directories through optional `DISPATCH_SERVED_BUILD`, `DISPATCH_FAILED_BUILD`, `DISPATCH_REPAIR_BUILD` and `DISPATCH_BROKER_BUILD` (R/F/N/B).
+Unset, R uses `DISPATCH_PREVIOUS_BUILD`, and F, N and B are built from this checkout; with neither of R's two set, the test skips.
 From `packages/envoy`, extract each immutable image without running it, with crane (and jq) or Docker:
 
 ```sh

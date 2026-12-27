@@ -456,7 +456,7 @@ For a recorded one-job staging run, the reader takes `bep.json` from the root of
 The Bazel Build Event Protocol can name failed tests and actions, but not the input files needed
 to attribute them. A test signal leaves the cause unknown unless Bazel reports a pass for that
 test in the same configuration. Build failures caused by infrastructure or a signal, or without
-a failure class and diagnostic, also stay unknown. Missing evidence leaves the
+a failure class and diagnostic, also stay unknown. Missing or unusable evidence leaves the
 cause unknown and splits a group, or ends a one-unit group as `unknown`.
 
 A known failed test or target action can end a one-unit staging as `failed_alone` only if
@@ -491,8 +491,7 @@ uses the bot's latest judged window evaluation. If this process has no judged ev
 or the window's recorded input has moved past that evaluation, the verdict waits; the stall
 bounds still apply. Outside-cancel recovery runs before this read and can restart the same
 staging without waiting for a judgement. Once the evaluation matches the recorded input, a
-failed read of a member's issue facts, or a fact that is read and fails, is not ready. A failed
-read of a person's order leaves the verdict waiting, unless an earlier member was read not ready.
+failed read of that input or of a member's issue facts, or a fact that is read and fails, is not ready.
 
 A moved head keeps the staging's existing run-verdict rule: the landing rereads each head before
 its merge. In stage mode, where GitHub's queue may still take and land members, a member queued at
@@ -529,7 +528,7 @@ its own result, and the group splits rather than runs again. Setup
 evidence matches the check-run ID, not the display name; it does not search failure-message
 words. A real failed work step prevents setup recovery from hiding the test failure.
 Beside a setup failure, any other job conclusion except empty, `success`, `neutral`, `skipped`
-or `cancelled` is a test failure, but for four kinds of job: a setup-only one, `ci-ok`, the run's
+or `cancelled` is a test failure, but for four kinds of job: a setup-only one, `ci-ok` unless it timed out, the run's
 `private-names` job, and one that failed with no steps or no failed step (a lost runner, which
 restarts the run). In particular, setup plus
 `timed_out` work does not rerun as a setup-only failure.

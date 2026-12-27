@@ -41,7 +41,7 @@ A deployment that sets it also gives the daemon these:
   An entry that fixes its session needs no pod-session registration.
 
 - **Dispatch** decides broker tokens (`DISPATCH_AGENT_SECRETS_URL`, [The Dispatch identity the broker can issue](the-dispatch-identity-the-broker-can-issue.md#the-dispatch-identity-the-broker-can-issue)), and its `DISPATCH_PROOF_ORIGINS` names the in-cluster address that every daemon and pod calls it at, where that address is not the origin of `DISPATCH_SERVER_URL`.
-  A client with a broker login signs each DPoP proof for the URL it calls, and a client with token files signs the origin of `DISPATCH_PUBLIC_URL` where that is set ([For agents](https://cybermonklabs.github.io/legion/dispatch/for-agents/)); Dispatch refuses a proof for an origin that neither setting names (`docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md`, "Bearer credentials").
+  A client with a broker login signs each DPoP proof for the URL it calls, and a client with token files signs the origin of `DISPATCH_PUBLIC_URL` where that is set ([For agents](https://cybermonklabs.github.io/legion/dispatch/for-agents/)); Dispatch refuses a proof for an origin that its settings do not name (`docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md`, "Bearer credentials").
 
 - **No providers Secret key gives a pod a Dispatch token**: `provider_keys` names neither `DISPATCH_TOKEN` nor `DISPATCH_TOKEN_FILE`.
   A role in a pod that carries the exchange identity is told `DISPATCH_TOKEN_BROKER=1`, and its `legion worker-shim` then refuses to start, naming the key and its file, when its `--provider-env-dir` holds either key (`ReadProviderEnv`, `packages/daemon/internal/shim/config.go`).

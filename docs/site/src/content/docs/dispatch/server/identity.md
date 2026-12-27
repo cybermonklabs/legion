@@ -15,7 +15,7 @@ An issuer that lists neither method is asked by Basic and, where it refuses, by 
 A Cognito app client with a secret accepts both methods; Google's discovery document names both, and a 2026-11-21 probe of Google's installed-app client accepted both (no web client was probed).
 
 Through a Cognito pool, remove the pool user for a reassigned address from `DISPATCH_SIGNIN_GROUP` or disable it: group mode ends no session because the account subject changed, so reassignment alone does not end the old holder's cookies.
-The address's new holder is the same pool user, so before you let that user back in, end the old holder's sessions: `update user_sessions set generation = generation + 1 where login = '<address>'`.
+The address's new holder is the same pool user, so before you let that user back in, end the old holder's sessions: `update user_sessions set generation = generation + 1 where login = '<address>'`, with the address in lower case; on `UPDATE 0`, check its spelling.
 
 A refresh token stored in plain text can be redeemed with a copy of the row and the app client's secret; deleting the row does not revoke that copy.
 

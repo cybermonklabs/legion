@@ -1484,7 +1484,7 @@ payload's delivery mode; and `504` with `reason`, `event_id`, `dedupe_key`, `hol
 `attempts` once the four seconds passed, which keeps nothing, since keeping is the 202 answer
 above. That reason is always `delivery_failed`, the one 504 reason the route gives: the message
 is not known to have been stored for its holder (no live holder to forward to, a holder lookup
-that failed or ran out of time, or a publish that never left). A forward a send stored itself - a new copy, or a duplicate of a send
+that failed or ran out of time, or a publish that was not stored). A forward a send stored itself - a new copy, or a duplicate of a send
 of its own that went out unanswered - later than `roles.ForwardFenceAge` and the route's 3.5 s
 budget after the resolution that chose its holder (`roles.ForwardStoredTooLate`) may sit on a
 holder that lost the role. The route first judges that by the listener's clock when the stream
@@ -1540,7 +1540,7 @@ copy on the kept lane ended its hour with no holder taking it, a later retry tha
 as a duplicate is answered `200` while no session receives the message. The sender had the copy's
 dead letter, which tells it to send the message again as a new message with a new key, when its
 publish named a sender session (`judgeKeptRoleCopy`), whatever the copy's age: a stale copy, one kept with no keep time that no
-walk claimed until more than an hour after its keep window ended (`roleKeepStaleAfter`), gets it too,
+walk claimed until more than two hours after it was stored (`roleKeepStaleAfter`), gets it too,
 and its drop line and count name it stale. A copy of a publish that named no sender session ends
 with the drop line (`listener dropped a kept role message older than the keep window`) and no
 notice to anyone: the retry's `200` is the only answer that sender gets. Dispatch's own copies end

@@ -1140,7 +1140,8 @@ const DispatchApproveOnlyToken = "APPROVE_ONLY_TOKEN"
 const DispatchDelegationOnlyToken = "DELEGATION_ONLY_TOKEN"
 
 // DispatchAsOfTokenNotServed is the code of the 403 for a request by a read-only token that
-// carries a cut (as_of) to a route that cannot answer it as of the cut. The refused route ran
+// carries a cut (as_of) to a read that holds no past answer, except whoami, me, the
+// reference-reads routes and the caller-introspection routes, which answer. The refused route ran
 // nothing rather than answer with the present.
 // Generated from DISPATCH_AS_OF_TOKEN_NOT_SERVED in packages/contracts so the server's refusal and
 // every client's reading of it cannot drift apart.

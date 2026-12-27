@@ -136,7 +136,8 @@ ends them should the refreshed sign-in name another account. Through a Cognito p
 such record: the old holder of a reassigned address keeps the sessions they already have until
 their cookie expires, 30 days after it was issued, unless the pool user is removed from
 `DISPATCH_SIGNIN_GROUP` or disabled. Before that user is let back in, for the new holder, end the
-old holder's sessions: `update user_sessions set generation = generation + 1 where login = '<address>'`.
+old holder's sessions: `update user_sessions set generation = generation + 1 where login = '<address>'`,
+with the address in lower case; on `UPDATE 0`, check its spelling.
 
 Moving a deployment from the Cognito pool to a domain needs no session-generation bump: the first
 sign-in under the domain records a subject the address's row did not hold before, which ends
@@ -1078,8 +1079,8 @@ is longer than about 20 seconds therefore closes neither while these messages co
 
 `DISPATCH_TRUSTED_PROXY_RANGES` lists the proxies whose `X-Forwarded-For` Dispatch trusts: comma-separated CIDR ranges, each written as its network, such as `10.129.0.0/23`.
 It is empty by default, so Dispatch trusts no proxy, and a range of length 0, such as `0.0.0.0/0`, refuses the start.
-Do not list a narrower range that covers every peer: a caller could then choose the address that Dispatch logs and limits.
 So does an IPv4-mapped IPv6 range, such as `::ffff:10.129.0.0/119`, which no peer is ever inside, since Dispatch reads each peer's address as the IPv4 address it holds: write it as an IPv4 range.
+Do not list a narrower range that covers every peer: a caller could then choose the address that Dispatch logs and limits.
 The setting decides the caller address of each request, which the access log names in `address` and the broker token check's per-address limit counts.
 From a listed proxy, the caller address is the entry second from the right of the one `X-Forwarded-For` line: the client address that a proxy such as Google's internal Application Load Balancer appends before the address of its forwarding rule.
 From a listed proxy, an IPv6 client's caller address is the /64 that holds its address, since one host or one site holds a whole /64.
