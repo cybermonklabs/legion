@@ -263,7 +263,11 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 		// The set does not serve a refused file entry, but its row holds the entry's scope, tier and
 		// proxy limits. The entry's requesters and maxGrant are in no row: they limit a permit, and a
 		// refused entry gets none.
-		if entry := in.Profiles.Lookup(name); entry != nil {
+		entry := in.Profiles.Lookup(name)
+		if entry == nil && profiles[name].BindingAppID == "" {
+			addDecisionDifference(report, Case{Credential: credential, Profile: name, Variant: "profile row"}, "no such profile", "a converted row")
+		}
+		if entry != nil {
 			if entry.Source != credential {
 				addDecisionDifference(report, Case{Credential: credential, Profile: name, Operation: string(policy.ActionUse), Variant: "credential"}, entry.Source, credential)
 			}
@@ -365,6 +369,10 @@ func compareDecisionScope(in Inputs, legacy policy.Secret, converted policyrev.P
 	if legacy.Profile.Tier != converted.Tier {
 		c.Variant = "tier"
 		addDecisionDifference(report, c, legacy.Profile.Tier, converted.Tier)
+	}
+	if converted.BindingAppID != "" {
+		c.Variant = "binding"
+		addDecisionDifference(report, c, "a profile people use", "a binding of App "+converted.BindingAppID)
 	}
 	return nil
 }

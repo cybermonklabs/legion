@@ -3424,9 +3424,12 @@ A limit that the conversion loses is then a difference, even where no compared r
 A profile behind a proxy kind counts once under `proxy kinds` in `sources`.
 It compares each field of a converted App with the App's own tags, and its owner with the owner table.
 It also checks what a permit that someone adds later could allow: for each App and profile, whether a use could be automatic, approved by the model judge or approved by a person.
-A converted policy that leaves more or less open than the current tags do is a difference.
+It checks the same for a profile that someone adds later to each App, and for an App that someone adds later.
+A converted limit that leaves more or less open than the conversion intends is a difference.
+This check asks as an unknown workload, so it does not see a limit that exempts a requester by name.
 The full report lists under `not_converted` each GitHub profile that the conversion leaves out for a known reason: the broker does not serve its App today, or its secret is not a GitHub App.
-A GitHub profile whose source is not in the secret listing is unknown, and the gate then exits 3 even on an empty database.
+A GitHub profile is unknown if its source is not in the secret listing, or if the `type` tag of that secret is wrong or missing.
+The gate then exits 3, even on an empty database.
 The full report names credentials the broker could not compare because it refused their stored value or binding.
 It reports pending or malformed App values as unknown, not as unchanged refusals.
 Both the summary and full report count installation tokens minted and revoked.

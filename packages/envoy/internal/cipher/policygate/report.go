@@ -442,10 +442,11 @@ func (r *Report) checkCounts() {
 }
 
 // nameUnconvertedProfiles accounts for every GitHub profile of the file that has no converted row,
-// since no comparison reaches one. A profile of an App today's broker does not serve, or of a
-// secret that is no App, is out of this conversion for that reason, and is listed. A profile of a
-// served App must have a row, so one without is a difference. Any other names a source the secret
-// listing does not hold: what became of it is unknown, and the run cannot pass.
+// since no comparison reaches one. A profile of an App today's broker does not serve is out of this
+// conversion for that reason, and is listed. So is one of a github-installations secret, the one
+// other type a github block fits. A profile of a served App must have a row, so one without is a
+// difference. Any other names a source that is not listed, or whose type tag is wrong or missing:
+// it may be an App, so what becomes of it is unknown and the run cannot pass.
 func nameUnconvertedProfiles(in Inputs, rows policyrev.Rows, report *Report) {
 	converted := make(map[string]bool, len(rows.Profiles))
 	for _, row := range rows.Profiles {
@@ -464,8 +465,11 @@ func nameUnconvertedProfiles(in Inputs, rows policyrev.Rows, report *Report) {
 		case app:
 			addDecisionDifference(report, Case{Credential: entry.Source, Profile: name, Variant: "profile row"}, "a profile of a served App", "no converted row")
 			continue
-		case other:
+		case kind == policy.TypeGitHubInstallations:
 			reason = "its source is a secret of type " + kind + ", not a GitHub App"
+		case other:
+			report.missingPopulation("GitHub profile " + name + ": its source " + entry.Source + " is a listed secret of type " + kind + ", which no GitHub profile fits")
+			continue
 		default:
 			report.missingPopulation("GitHub profile " + name + ": its source " + entry.Source + " is not in the secret listing")
 			continue

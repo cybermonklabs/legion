@@ -36,6 +36,8 @@ func TestGitHubAppConversionSourcesReadTheSameListing(t *testing.T) {
 	})
 	empty := app("EMPTY_APP", "", policy.TypeGitHubAppKMS)
 	empty.Tags[policy.TagJudge] = "soon"
+	pending := app("PENDING_TOKENS", "shared", policy.TypeGitHubInstallations)
+	pending.Value = ""
 	store := memory.New(
 		without,
 		empty,
@@ -46,6 +48,10 @@ func TestGitHubAppConversionSourcesReadTheSameListing(t *testing.T) {
 		app("GROUP_APP", "group:people@example.com", policy.TypeGitHubApp),
 		app("PERSON_APP", "ada@example.com", policy.TypeGitHubApp),
 		app("INSTALLATION_TOKENS", "shared", policy.TypeGitHubInstallations),
+		app("REFUSED_TOKENS", "unregistered", policy.TypeGitHubInstallations),
+		pending,
+		app("MISTYPED_APP", "shared", "github-apps"),
+		policytest.Secret("UNTYPED", "shared", policy.TierAgent, "fixture"),
 	)
 	set, err := policytest.Loader(store, "legion-daemon").Load(t.Context())
 	if err != nil {
@@ -76,8 +82,11 @@ func TestGitHubAppConversionSourcesReadTheSameListing(t *testing.T) {
 	if sources["EMPTY_APP"].Judge != 0 {
 		t.Fatalf("a judge tag that does not parse gave the judge a refused App: %+v", sources["EMPTY_APP"])
 	}
-	if got := set.OtherSecretTypes(policytest.Prefix); !maps.Equal(got, map[string]string{"INSTALLATION_TOKENS": policy.TypeGitHubInstallations}) {
-		t.Fatalf("other secrets = %v; want the one that is no App, though no profile serves it", got)
+	if got := set.OtherSecretTypes(policytest.Prefix); !maps.Equal(got, map[string]string{
+		"INSTALLATION_TOKENS": policy.TypeGitHubInstallations, "REFUSED_TOKENS": policy.TypeGitHubInstallations,
+		"PENDING_TOKENS": policy.TypeGitHubInstallations, "MISTYPED_APP": "github-apps", "UNTYPED": "none",
+	}) {
+		t.Fatalf("other secrets = %v; want each that is no App with its type, served, refused and pending alike", got)
 	}
 	delete(sources, "SHARED_APP")
 	delete(unserved, "MISSING_APP")

@@ -36,7 +36,8 @@ func changePolicy(t *testing.T, rows *policyrev.Rows, id, old, now string) {
 }
 
 func TestGateComparesWhatEachFloorLeavesOpen(t *testing.T) {
-	const app, read, refused = "the App", decisionRead, "EXAMPLE_REFUSED"
+	const app, laterApp, read, refused = "the App", "a later App", decisionRead, "EXAMPLE_REFUSED"
+	later := laterProfile(decisionApp)
 	const asked, withheld = "floor", "floor of a withheld use"
 	judged := map[string]string{policy.TagJudge: "600"}
 	for _, tc := range []struct {
@@ -48,7 +49,9 @@ func TestGateComparesWhatEachFloorLeavesOpen(t *testing.T) {
 		{name: "agent tier", owner: decisionOwner, tier: policy.TierAgent},
 		{name: "human tier", owner: decisionOwner, tier: policy.TierHuman},
 		{name: "human tier with a judge", owner: decisionOwner, tier: policy.TierHuman, tags: judged},
-		{name: "admin with a judge", owner: decisionOwner, tier: policy.TierHuman, tags: map[string]string{policy.TagJudge: "600", policy.TagAdmin: policy.AdminTrue}},
+		{name: "admin with a judge", owner: decisionOwner, tier: policy.TierHuman, tags: map[string]string{
+			policy.TagJudge: "600", policy.TagAdmin: policy.AdminTrue, policy.TagRequesters: decisionOwner, policy.TagMaxGrant: "1h",
+		}},
 		{name: "shared", owner: policy.OwnerShared, tier: policy.TierAgent},
 		{name: "a service's own", owner: decisionService, tier: policy.TierAgent},
 		{
@@ -56,19 +59,33 @@ func TestGateComparesWhatEachFloorLeavesOpen(t *testing.T) {
 			change: func(t *testing.T, rows *policyrev.Rows) {
 				changePolicy(t, rows, "converted/EXAMPLE_APP/floor", `context.decision == "person"`, `context.decision == "judge" || context.decision == "person"`)
 			},
-			names: []string{app, read, refused}, variants: []string{asked, withheld},
+			names: []string{app, later, read, refused}, variants: []string{asked, withheld},
 		},
 		{
 			name: "the judge kept from an App it decides", owner: decisionOwner, tier: policy.TierHuman, tags: judged,
 			change: func(t *testing.T, rows *policyrev.Rows) {
 				changePolicy(t, rows, "converted/EXAMPLE_APP/floor", `context.decision == "judge" || `, "")
 			},
-			names: []string{app, read, refused}, variants: []string{asked, withheld},
+			names: []string{app, later, read, refused}, variants: []string{asked, withheld},
 		},
 		{
 			name: "a human-tier App's floor lost", owner: decisionOwner, tier: policy.TierHuman,
 			change: func(t *testing.T, rows *policyrev.Rows) { dropPolicy(t, rows, "converted/EXAMPLE_APP/floor") },
-			names:  []string{app, read, refused}, variants: []string{asked, withheld},
+			names:  []string{app, later, read, refused}, variants: []string{asked, withheld},
+		},
+		{
+			name: "a floor that binds the App and none of its profiles", owner: decisionOwner, tier: policy.TierHuman,
+			change: func(t *testing.T, rows *policyrev.Rows) {
+				changePolicy(t, rows, "converted/EXAMPLE_APP/floor", `resource in Credential::`, `resource == Credential::`)
+			},
+			names: []string{later, read, refused}, variants: []string{asked, withheld},
+		},
+		{
+			name: "a floor that spares a session's grant", owner: decisionOwner, tier: policy.TierHuman,
+			change: func(t *testing.T, rows *policyrev.Rows) {
+				changePolicy(t, rows, "converted/EXAMPLE_APP/floor", `context.decision == "person"`, `context.decision == "person" || context.session`)
+			},
+			names: []string{app, later, read, refused}, variants: []string{asked, withheld},
 		},
 		{
 			name: "a refused profile's own floor lost", owner: decisionOwner, tier: policy.TierAgent,
@@ -80,7 +97,14 @@ func TestGateComparesWhatEachFloorLeavesOpen(t *testing.T) {
 		{
 			name: "the withholding floor lost", owner: decisionOwner, tier: policy.TierAgent,
 			change: func(t *testing.T, rows *policyrev.Rows) { dropPolicy(t, rows, "converted/withheld-floor") },
-			names:  []string{app, read}, variants: []string{withheld},
+			names:  []string{app, later, laterApp, read}, variants: []string{withheld},
+		},
+		{
+			name: "a withholding floor of today's Apps alone", owner: decisionOwner, tier: policy.TierAgent,
+			change: func(t *testing.T, rows *policyrev.Rows) {
+				changePolicy(t, rows, "converted/withheld-floor", `, resource) when`, `, resource in Credential::"EXAMPLE_APP") when`)
+			},
+			names: []string{laterApp}, variants: []string{withheld},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -93,14 +117,17 @@ func TestGateComparesWhatEachFloorLeavesOpen(t *testing.T) {
 			if err := compareFloors(t.Context(), in, decisionSnapshot(t, rows), nil, &report); err != nil {
 				t.Fatal(err)
 			}
-			if report.Sources["floors"] != 3 {
-				t.Fatalf("asked of %d names, want the App and its two profiles", report.Sources["floors"])
+			if report.Sources["floors"] != 5 {
+				t.Fatalf("asked of %d names, want the App, its two profiles, a later profile and a later App", report.Sources["floors"])
 			}
 			var got, want []string
 			for _, d := range report.Differences {
 				name := d.Case.Profile
 				if name == "" {
 					name = app
+				}
+				if d.Case.Credential != decisionApp {
+					name = laterApp
 				}
 				got = append(got, name+": "+d.Case.Variant)
 			}
@@ -134,9 +161,15 @@ func TestRunMakesTheChecksNoDecisionShows(t *testing.T) {
 			extra.Name = "EXTRA_APP"
 			rows.Credentials = append(rows.Credentials, extra)
 		}, []string{"credential row"}},
+		{"a row of a profile nobody wrote", func(_ *testing.T, rows *policyrev.Rows) {
+			extra := rows.Profiles[0]
+			extra.Name = "EXTRA_READ"
+			rows.Profiles = append(rows.Profiles, extra)
+		}, []string{"profile row"}},
+		{"a profile's row that is a binding", func(_ *testing.T, rows *policyrev.Rows) { rows.Profiles[0].BindingAppID = "999" }, []string{"binding"}},
 		{"a floor that lets the judge in", func(t *testing.T, rows *policyrev.Rows) {
 			changePolicy(t, rows, "converted/EXAMPLE_APP/floor", `context.decision == "person"`, `context.decision == "judge" || context.decision == "person"`)
-		}, []string{"floor", "floor", "floor of a withheld use", "floor of a withheld use"}},
+		}, []string{"floor", "floor", "floor", "floor of a withheld use", "floor of a withheld use", "floor of a withheld use"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := decisionFixture(t, decisionOwner, policy.TierHuman, nil, policytest.ProfilesFile(decisionProfile, absent))
