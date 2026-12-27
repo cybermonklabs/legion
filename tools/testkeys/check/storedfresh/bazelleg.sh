@@ -61,10 +61,13 @@ export BZ_TREE BZ_HOME
 install_bazel || { stage_note 90-no-bazel "the pins of this commit gave no Bazel"; exit 70; }
 
 # ---------------------------------------------------------------- the change base
+# bazel/stage-change-base.py makes this directory itself and refuses one that is already there
+# ("snapshot destination already exists"), so nothing here makes it and each attempt starts from
+# nothing.
 snapshots=$W/change-base
-mkdir -p "$snapshots" || exit 70
 staged=0
 for attempt in "--fetch-missing-blobs" ""; do
+	rm -rf "$snapshots"
 	say "staging the change base of $base${attempt:+ with $attempt}"
 	# shellcheck disable=SC2086 # the empty attempt must disappear
 	if (cd "$root" && timeout -k 30 1800 python3 bazel/stage-change-base.py $attempt "$base" "$snapshots") \
