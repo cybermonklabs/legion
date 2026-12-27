@@ -734,27 +734,6 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 	return nil
 }
 
-func (s *Postgres) PutTaskSteps(ctx context.Context, tx pgx.Tx, task TaskID, steps []PlanStep) error {
-	describe := fmt.Sprintf("put the steps of task %s of %s at generation %d", task.id, task.issue, task.generation)
-	if task.zero() {
-		return fmt.Errorf("%s: %w", describe, errNoTask)
-	}
-	for _, step := range steps {
-		if step.Issue != task.issue || step.Generation != task.generation || step.Task != task.id {
-			return fmt.Errorf("%s: step %d is of task %s of %s at generation %d", describe, step.Position, step.Task, step.Issue, step.Generation)
-		}
-	}
-	if _, err := tx.Exec(ctx, `delete from plan_steps where issue = $1 and generation = $2 and task = $3`,
-		task.issue, int64(task.generation), task.id); err != nil {
-		return fmt.Errorf("%s: %w", describe, err)
-	}
-	if err := putSteps(ctx, tx, task.issue, task.generation, steps); err != nil {
-		return fmt.Errorf("%s: %w", describe, err)
-	}
-	noteRecordWrite(ctx)
-	return nil
-}
-
 func putSteps(ctx context.Context, tx pgx.Tx, issue string, generation uint64, steps []PlanStep) error {
 	for _, step := range steps {
 		if _, err := tx.Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent, together)
@@ -771,18 +750,6 @@ func putSteps(ctx context.Context, tx pgx.Tx, issue string, generation uint64, s
 		}
 	}
 	return nil
-}
-
-func (s *Postgres) TaskRan(ctx context.Context, tx pgx.Tx, task TaskID) (bool, error) {
-	if task.zero() {
-		return false, fmt.Errorf("read whether a task ran: %w", errNoTask)
-	}
-	var ran bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from step_starts where issue = $1 and generation = $2 and task = $3)`,
-		task.issue, int64(task.generation), task.id).Scan(&ran); err != nil {
-		return false, fmt.Errorf("read whether task %s of %s at generation %d ran: %w", task.id, task.issue, task.generation, err)
-	}
-	return ran, nil
 }
 
 func (s *Postgres) PutPlanRoles(ctx context.Context, tx pgx.Tx, issue string, generation uint64, version int, roles []PlanRole) error {
