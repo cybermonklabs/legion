@@ -102,9 +102,6 @@ func (s *server) replacementRendering(r *http.Request) func(markdown string) (st
 }
 
 func (s *server) decodeRoundTrip(w http.ResponseWriter, r *http.Request, pattern string, input any) bool {
-	if !s.requireAuthenticated(w, r) {
-		return false
-	}
 	limit, tooLarge := routeBody(http.MethodPost, pattern)
 	body, err := readJSONBodyAllowingNUL(r, input, limit, tooLarge)
 	if err != nil {
