@@ -332,7 +332,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("%s=%q: OIDCGiveUp = %q, want %q", name, want, got, want)
 			}
 		}
-		for _, invalid := range []string{"not-a-deadline", "10s", "2026-12-07"} {
+		for _, invalid := range []string{"not-a-deadline", "10s", "0", "2026-12-07"} {
 			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
 				fmt.Sprintf("%s=%q (expected an RFC 3339 moment, or none for no end)", name, invalid))
 		}

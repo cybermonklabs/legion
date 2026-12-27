@@ -79,6 +79,7 @@ go_test(
         "airlock_test.go",
         "airlock_variables_test.go",
         "approvers_test.go",
+        "assignee_parent_test.go",
         "azurelogin_test.go",
         "both_credentials_read_test.go",
         "bounded_reads_test.go",
