@@ -118,10 +118,7 @@ $$;
 --
 -- Deleting a row, or making a table, gives the transaction its id, and no write may hold one while it
 -- waits for its owner's lock: the readers of events wait for the oldest id. So a write reaches
--- kept_values_begin only through the triggers, after its lock. Before the first transaction that
--- Pool.Begin or Pool.BeginTx opens to write on a connection, the server calls it once there, in a
--- transaction of its own (store.setUpForWrites). A write that comes to a connection another way
--- first, or from an older build, makes the tables in its own transaction.
+-- kept_values_begin only through the triggers, after its lock.
 create function public.kept_values_begin() returns void language plpgsql as $$
 begin
   if coalesce(pg_catalog.current_setting('dispatch.kept_values_begun', true), '') = 'on' then
@@ -245,20 +242,5 @@ create function public.kept_values_settle() returns trigger language plpgsql as 
 begin
   perform public.kept_values_settle_now();
   return null;
-end;
-$$;
-
--- A connection's first settlement plans its statements inside its issue's lock. The server has the
--- ones of every event planned ahead, in the place where it calls kept_values_begin: this counts a
--- session that does not exist and rolls that back at its end. Plans do not roll back. The commit
--- that makes the tables discards the plans that read them, so the server calls it in the next
--- transaction.
-create function public.kept_values_warm() returns void language plpgsql
-  set plan_cache_mode = force_generic_plan as $$
-begin
-  perform public.agent_activity_refresh(array[pg_catalog.gen_random_uuid()::text]);
-  raise exception 'the kept values are warm' using errcode = 'KVW01';
-exception when sqlstate 'KVW01' then
-  null;
 end;
 $$;
