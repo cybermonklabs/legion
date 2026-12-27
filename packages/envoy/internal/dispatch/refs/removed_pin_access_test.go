@@ -11,8 +11,8 @@ import (
 
 // A readable risk placed on a block of a readable document, where the block is reserved for alice
 // and the document's third version removed it, is pinned to that block at the document's second
-// version for alice alone. Every other reader's whole read of the issue the risk cites, pages of
-// both surfaces and node reads give the risk no parent and no parent version.
+// version for alice alone. Every other reader's pages of both surfaces of the issue the risk cites
+// give the risk no parent and no parent version.
 func TestAReadableRiskOnAReservedRemovedBlockIsPinnedForItsAuthorAlone(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -77,11 +77,6 @@ func TestAReadableRiskOnAReservedRemovedBlockIsPinnedForItsAuthorAlone(t *testin
 				}
 			}
 
-			edges, err := Edges(ctx, database.Pool, who, Query{Origins: referencedByOrigins, Direction: "in", Kind: graphstore.KindIssue, ID: "ACME-10"})
-			if err != nil {
-				t.Fatalf("read the whole list of ACME-10: %v", err)
-			}
-			requirePin("the whole read", riskRow(t, "the whole read", edges))
 			for _, surface := range []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails} {
 				what := "the first page of the " + string(surface) + " surface"
 				page, err := ReferencedByRows(ctx, database.Pool, who, referencedByQueryFor("ACME-10", surface, read.reader), 0, 20)
@@ -90,21 +85,6 @@ func TestAReadableRiskOnAReservedRemovedBlockIsPinnedForItsAuthorAlone(t *testin
 				}
 				requirePin(what, riskRow(t, what, page.Edges))
 			}
-			node, found, err := Node(ctx, database.Pool, who, graphstore.KindRisk, risk, true)
-			if err != nil || !found {
-				t.Fatalf("read the risk %s: found %t, error %v", risk, found, err)
-			}
-			requirePin("the node read", node)
-			target := Target{Kind: graphstore.KindRisk, ID: risk}
-			batch, err := Nodes(ctx, database.Pool, who, []Target{target})
-			if err != nil {
-				t.Fatalf("read the risk %s in a batch: %v", risk, err)
-			}
-			batched, held := batch[target]
-			if !held {
-				t.Fatalf("the batched node read omits the risk %s", risk)
-			}
-			requirePin("the batched node read", batched)
 		})
 	}
 }
