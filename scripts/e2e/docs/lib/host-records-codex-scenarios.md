@@ -18,6 +18,7 @@ The long message has several paragraphs, because Dispatch takes at most 32,000 c
 The record-count load and 71/73-hour cases explicitly mutate isolated saved records; the messages under test remain real.
 The record-count load also takes the card's marks out of its row, so that only the oldest record can suppress the repeat.
 The stream backup is taken while a message is unanswered, so that its restore owes that message again.
+Four messages are handled after the backup, since a start puts messages of its own on the stream, and a new one then has to reuse the sequence of one of the four.
 Unknown runners are refused.
 
 `close()` disposes tracked hosts in reverse order so a shared home's parent is last.
