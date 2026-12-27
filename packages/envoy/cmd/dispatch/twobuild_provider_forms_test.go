@@ -240,7 +240,7 @@ func assertProviderKeepAgain(t *testing.T, builds *twoBuilds, stream *publishert
 	testwait.Until(t, "the other build keeping the first build's expired role copy again", func() (string, bool) {
 		last, err := stream.LastStored(t, ctx, envoybus.KeptRoleSubject(role))
 		if err != nil {
-			t.Fatal(err)
+			return err.Error(), false
 		}
 		return last.MsgID, last.MsgID == wantID
 	})
