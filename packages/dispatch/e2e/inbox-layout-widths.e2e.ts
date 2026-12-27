@@ -111,6 +111,32 @@ test("crossing the split width keeps the open item", async ({ browser }) => {
   }
 });
 
+for (const [start, end] of [[1279, 1280], [1280, 1279]] as const) {
+  // SLOW(>=2s): seed a real Inbox, then type across the change in the navigation layout.
+  test(`Search keeps its input and selection from ${start} to ${end}`, async ({ page }) => {
+    await seedQuestions(2, (index) => `Mirror replay window ${index + 1}?`);
+    await openInbox(page, start, 2);
+    const search = page.getByRole("searchbox", { name: "Search asks" });
+    await search.fill("Mirror replay");
+    const query = () => new URL(page.url()).searchParams.get("q");
+    await expect.poll(query).toBe("Mirror replay");
+    await search.press("End");
+    await search.press("Shift+ArrowLeft");
+    const input = await search.elementHandle();
+    await page.setViewportSize({ width: end, height: HEIGHT });
+    await nextFrames(page);
+    await expect(search).toBeVisible();
+    expect(await input.evaluate((node) => node.isConnected)).toBe(true);
+    await expect(search).toBeFocused();
+    await expect(search).toHaveValue("Mirror replay");
+    expect(await search.evaluate((node: HTMLInputElement) => [node.selectionStart, node.selectionEnd]))
+      .toEqual([12, 13]);
+    await page.keyboard.type("s");
+    await expect(search).toHaveValue("Mirror replas");
+    await expect.poll(query).toBe("Mirror replas");
+  });
+}
+
 // SLOW(>=2s): seed the Inbox and cross the breakpoint once for each visible focus destination.
 test("resizing from Search hands focus to the visible reading or selection view", async ({ page }) => {
   const { asks } = await seedQuestions(3, (index) => `Mirror replay window ${index + 1}?`);

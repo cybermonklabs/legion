@@ -1641,10 +1641,10 @@ function InboxBody({
   };
   const doneControl = <DoneControl done={done} onPress={toggleDone} />;
   const headerLineOf = (controls?: ReactNode, insideColumns = false): ReactNode =>
-    insideColumns !== (columns && tightHead) ? null : header.kind === "page" ? (
+    insideColumns !== columns ? null : header.kind === "page" ? (
       columns ? (
         <div
-          className={tightHead ? "col-start-1 row-start-1 mb-2 pr-3" : "mb-4"}
+          className={tightHead ? "col-start-1 row-start-2 mb-2 pr-3" : "col-span-full row-start-1 mb-4"}
           data-inbox-head=""
         >
           <h1 className="sr-only">Inbox</h1>
@@ -4911,31 +4911,34 @@ function InboxBody({
                 {...pressHandlers}
                 aria-label="Inbox"
                 className={`focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${
-                  mode === "columns" || readingView
-                    ? `flex min-h-0 flex-1 flex-col ${phonePage && bulkBarShown ? "" : tightHead ? "gap-2" : "gap-4"}`
-                    : phonePage
-                      ? ""
-                      : "space-y-4"
+                  mode === "columns"
+                    ? "grid min-h-0 flex-1 grid-rows-[auto_auto_minmax(0,1fr)]"
+                    : readingView
+                      ? `flex min-h-0 flex-1 flex-col ${phonePage && bulkBarShown ? "" : "gap-4"}`
+                      : phonePage
+                        ? ""
+                        : "space-y-4"
                 }`}
                 onFocus={noteFocus}
                 ref={regionRef}
+                style={columns ? { gridTemplateColumns: columnTemplate(listWidth, subject !== undefined) } : undefined}
               >
                 {/* The selection bar stays mounted in one place for its focus hand-off. On a phone
                 it takes the usual 44 px slot, in flow above any notices. The wrapper keeps the
                 region's spacing off the fixed bar without adding a layout box. */}
-                <div className="contents">{chrome?.bar}</div>
-                <div hidden={readingView}>{chrome?.above}</div>
-                {chrome?.notices}
+                {columns ? headerLineOf(chrome?.controls, true) : null}
+                <div
+                  className={columns
+                    ? `col-span-full flex min-w-0 flex-col ${tightHead ? "row-start-1 mb-2 gap-2" : "row-start-2 mb-4 gap-4"}`
+                    : "contents"}
+                >
+                  <div className="contents">{chrome?.bar}</div>
+                  <div hidden={readingView}>{chrome?.above}</div>
+                  {chrome?.notices}
+                </div>
                 {mode === "columns" ? (
-                  <div
-                    className="grid min-h-0 flex-1"
-                    style={{
-                      gridTemplateColumns: columnTemplate(listWidth, subject !== undefined),
-                      gridTemplateRows: "auto minmax(0, 1fr)",
-                    }}
-                  >
-                    {headerLineOf(chrome?.controls, true)}
-                    <div className="col-start-1 row-start-2 flex min-h-0 min-w-0 flex-col">
+                  <>
+                    <div className="col-start-1 row-start-3 flex min-h-0 min-w-0 flex-col">
                       {listColumn}
                     </div>
                     {subject === undefined ? null : (
@@ -4945,8 +4948,8 @@ function InboxBody({
                         <div
                           className={`col-start-3 flex min-h-0 min-w-0 flex-col ${
                             tightHead
-                              ? "row-span-2 row-start-1 [&_[data-inbox-pane-body]>[data-inbox-thread-body]]:pt-0 [&_[data-inbox-thread-body]_[data-inbox-thread]]:mt-0"
-                              : "row-start-2"
+                              ? "row-span-2 row-start-2 [&_[data-inbox-pane-body]>[data-inbox-thread-body]]:pt-0 [&_[data-inbox-thread-body]_[data-inbox-thread]]:mt-0"
+                              : "row-start-3"
                           } ${show === "done" ? "[&_[data-ask-answer-result]+time]:whitespace-nowrap" : ""}`}
                           onBlur={forgetPaneReturn}
                           onFocusCapture={(event) => {
@@ -4973,7 +4976,7 @@ function InboxBody({
                         </div>
                       </>
                     )}
-                  </div>
+                  </>
                 ) : (
                   <>
                     <div hidden={readingView}>{listColumn}</div>
