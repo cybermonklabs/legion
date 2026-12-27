@@ -328,6 +328,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		"ControllerTick":      {rule: runsItsPass, arrange: waiting(intake.ControllerTick{})},
 		"SignalDeadline":      {rule: runsItsPass, arrange: waiting(intake.SignalDeadline{})},
 		"P0BoundChanged":      {rule: runsItsPass, arrange: waiting(intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}})},
+		"AdmissionRefused":    {rule: runsItsPass, arrange: waiting(intake.AdmissionRefused{})},
 		"LingerDeadline":      {rule: judgesTheBlock, arrange: waiting(intake.LingerDeadline{})},
 		"EntrySweep":          {rule: sweepsTheEntries, arrange: waiting(intake.EntrySweep{})},
 		"MergeRead":           {rule: runsItsPass, arrange: waiting(intake.MergeRead{})},

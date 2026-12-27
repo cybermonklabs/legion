@@ -90,6 +90,9 @@ func (s *Postgres) AdmissionWritePending(ctx context.Context, tx pgx.Tx, issue s
 }
 
 func (s *Postgres) QueuedTreeStarts(ctx context.Context, tx pgx.Tx, tree string) ([]OutboxRow, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
 		where kind = $1 and payload->>'op' = 'start' and payload->>'tree' = $2
 		order by id`, string(OutboxKindSupervise), tree)
