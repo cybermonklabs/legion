@@ -28,12 +28,13 @@ import {
   observe,
   observedEach,
   positionWhen,
-  START_MS,
-  type StoredCopy,
+  requestsAnswered,
   serverOf,
   sessionUser,
+  START_MS,
   startSession,
   storeCopy,
+  type StoredCopy,
   watchPosition,
 } from "../../test/native/session-harness";
 import { nativePeriods } from "../native/clock";
@@ -191,10 +192,13 @@ function stepAt(host: HostStandIn, sid: string, key: string, step: "called" | "a
       const watch = await watchPosition(harness, LIMIT);
       try {
         const seen = await observe(cluster, open, LIMIT);
-        const { host, controls } = await begin(LIMIT, [first.digest]);
+        const { clock, host, controls } = await begin(LIMIT, [first.digest]);
         await until("sixteen calls started", () => called(host, LIMIT.sid).length >= 16);
         expect(called(host, LIMIT.sid)).toEqual(copies.slice(0, 16).map((copy) => copy.digest));
         expect(host.heldCalls()).toEqual([first.digest]);
+        await until("calls 2 to 16 answered", () =>
+          copies.slice(1, 16).every((copy) => answered(host, LIMIT.sid, copy.digest).length === 1)
+        );
         // The copies, stored before the session started, reach it in its read's catch-up frames.
         await until("the read's frames on the live subject", () =>
           observedEach(
@@ -203,6 +207,10 @@ function stepAt(host: HostStandIn, sid: string, key: string, step: "called" | "a
             "catchup"
           )
         );
+        // A heartbeat's answer has the session look for a call to start, now that 15 are answered.
+        await requestsAnswered(clock, periods);
+        clock.advance(periods.heartbeatMs);
+        await requestsAnswered(clock, periods);
         await fence(harness, LIMIT.sid, controls);
         expect(called(host, LIMIT.sid)).not.toContain(seventeenth.digest);
         expect(watch.writes.filter((write) => write.mailbox_seq >= first.seq)).toEqual([]);
