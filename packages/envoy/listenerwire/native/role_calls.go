@@ -52,7 +52,10 @@ type RoleMailCopy struct {
 }
 
 // RoleCatchupAnswer answers a read: RoleCatchupResultPage with Next, More, GapAt (0 where the role has
-// no gap) and Copies, RoleCatchupResultUnavailable with RetryAfterMs, or another result alone.
+// no gap) and Copies, RoleCatchupResultUnavailable with RetryAfterMs, or another result alone. Next is
+// the After of the next request, and lies above this request's while More is true. It can lie above
+// the last copy, and a page can be empty: the service passes over a copy that the caller may not see,
+// and over one that it cannot write in this form.
 type RoleCatchupAnswer struct {
 	Result       string
 	Next         uint64
@@ -372,6 +375,9 @@ func DecodeRoleCatchupAnswer(raw []byte) (RoleCatchupAnswer, error) {
 	}
 	if a.Next < last {
 		r.fail("next %d is below the last copy %d", a.Next, last)
+	}
+	if a.More && a.Next == 0 {
+		r.fail("more beside a next of 0")
 	}
 	return roleCallResult(r, a)
 }

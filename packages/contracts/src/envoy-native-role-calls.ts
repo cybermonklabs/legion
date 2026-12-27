@@ -92,6 +92,11 @@ export interface RoleMailCopy {
   readonly body: string;
 }
 
+/**
+ * `next` is the `after` of the next request, and lies above this request's while `more` is true. It
+ * can lie above the last copy, and a page can be empty: the service passes over a copy that the
+ * caller may not see, and over one that it cannot write in this form.
+ */
 export type RoleCatchupAnswer =
   | {
       readonly result: "page";
@@ -372,6 +377,7 @@ export function decodeRoleCatchupAnswer(body: string | Uint8Array): RoleCatchupA
     last = copy.seq;
   });
   if (next < last) reader.fail(`next ${next} is below the last copy ${last}`);
+  if (more && next === 0n) reader.fail("more beside a next of 0");
   return { result, next, more, gap_at: gapAt, copies };
 }
 

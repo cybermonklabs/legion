@@ -592,6 +592,17 @@
       }
     },
     {
+      "name": "an empty page with more to come, since the caller may not see what was passed over",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":true,\"gap_at\":null,\"copies\":[]}",
+      "decoded": {
+        "result": "page",
+        "next": 48213,
+        "more": true,
+        "gap_at": null,
+        "copies": []
+      }
+    },
+    {
       "name": "a page whose next is the largest sequence",
       "body": "{\"protocol\":1,\"result\":\"page\",\"next\":9007199254740991,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
       "decoded": {
@@ -971,6 +982,12 @@
       "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48209,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
       "refused": true,
       "reason": "next 48209 is below the last copy 48210"
+    },
+    {
+      "name": "more beside a next of 0",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":0,\"more\":true,\"gap_at\":null,\"copies\":[]}",
+      "refused": true,
+      "reason": "more beside a next of 0"
     },
     {
       "name": "a copy name that is no digest",
