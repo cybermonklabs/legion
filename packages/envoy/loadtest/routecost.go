@@ -43,13 +43,34 @@ func routeCostTagReferences(req *http.Request) {
 		key, _, _ := strings.Cut(field, "=")
 		switch key {
 		case "to":
-			req.Header.Set("User-Agent", routeCostReferencesTo)
+			routeCostSetReferenceAgent(req, routeCostReferencesTo)
 			return
 		case "from":
-			req.Header.Set("User-Agent", routeCostReferencesFrom)
+			routeCostSetReferenceAgent(req, routeCostReferencesFrom)
 			return
 		}
 	}
+}
+
+func routeCostSetReferenceAgent(req *http.Request, agent string) {
+	current := req.Header.Get("User-Agent")
+	if current == "" {
+		req.Header.Set("User-Agent", agent)
+	} else if _, _, tag, ok := requestAgentParts(current); ok && tag == "" {
+		req.Header.Set("User-Agent", current+" "+strings.TrimPrefix(agent, "Go-http-client/1.1 "))
+	}
+}
+
+func routeCostAgent(agent string) string {
+	if _, _, tag, ok := requestAgentParts(agent); ok {
+		switch tag {
+		case "loadgen-route-cost/references-to", "loadgen-route-cost/references-from":
+			return "Go-http-client/1.1 " + tag
+		default:
+			return tag
+		}
+	}
+	return agent
 }
 
 type routeCostReport struct {
@@ -170,9 +191,12 @@ func routeCostRows(dir string) (routeCostReport, []string, error) {
 		if fields["method"] == "" || fields["route"] == "" {
 			return routeCostReport{}, nil, fmt.Errorf("%s line %d is an access line with no method or route: it was cut, and may be a line of a route this report needs", path, n)
 		}
+		if fields["user_agent"] == "loadgen-preflight/1" {
+			continue
+		}
 		name := fields["method"] + " " + fields["route"]
 		unvalidated := false
-		switch agent := fields["user_agent"]; {
+		switch agent := routeCostAgent(fields["user_agent"]); {
 		case name == "GET /api/v1/references":
 			switch agent {
 			case routeCostReferencesTo:

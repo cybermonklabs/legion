@@ -114,7 +114,8 @@ var (
 	scopedCommentThread   = []scopedTextAt{{path: "comment", kind: "comment"}, {path: "replies[]", kind: "comment"},
 		{path: "comment.reply_block", id: scopedReadHolder}, {path: "replies[].reply_block", id: scopedReadHolder}}
 	scopedCommentThreadV2 = []scopedTextAt{{path: "", kind: "comment"}, {path: "replies[]", kind: "comment"},
-		{path: "reply_block", id: scopedReadHolder}, {path: "replies[].reply_block", id: scopedReadHolder}}
+		{path: "reply_block", id: scopedReadHolder}, {path: "replies[].reply_block", id: scopedReadHolder},
+		{path: "blocks.item"}, {path: "blocks.item.parent"}}
 	scopedCommentPage = []scopedTextAt{{path: "threads[].comment", kind: "comment"}, {path: "threads[].replies[]", kind: "comment"},
 		{path: "threads[].comment.reply_block", id: scopedReadHolder}, {path: "threads[].replies[].reply_block", id: scopedReadHolder}}
 	scopedAskRows = []scopedTextAt{{path: "[]", kind: "ask"}, {path: "[].thread.replies[]", kind: "comment"},
@@ -140,7 +141,8 @@ var (
 	scopedMessageThread = []scopedTextAt{{path: "message", kind: "message"}, {path: "replies[]", kind: "message"},
 		{path: "message.reply_block", id: scopedReadHolder}, {path: "replies[].reply_block", id: scopedReadHolder}}
 	scopedMessageThreadV2 = []scopedTextAt{{path: "", kind: "message"}, {path: "replies[]", kind: "message"},
-		{path: "reply_block", id: scopedReadHolder}, {path: "replies[].reply_block", id: scopedReadHolder}}
+		{path: "reply_block", id: scopedReadHolder}, {path: "replies[].reply_block", id: scopedReadHolder},
+		{path: "blocks.item"}, {path: "blocks.item.parent"}}
 	scopedMessageItems = []scopedTextAt{{path: "items[]", kind: "message"}, {path: "items[].replies[]", kind: "message"},
 		{path: "items[].reply_block", id: scopedReadHolder}, {path: "items[].replies[].reply_block", id: scopedReadHolder}}
 	scopedRecipients = []scopedTextAt{{path: "recipients[].message", kind: "message"}, {path: "recipients[].replies[]", kind: "message"},
@@ -289,6 +291,10 @@ func scopedReadInventory() []scopedRead {
 			target: item("/api/v2/comments/", "cD3", ""), texts: scopedCommentThreadV2, expect: scopedNames("cD3", "cD3r")},
 		{route: "/api/v2/comments/{id}", form: "with its blocks", kinds: comment,
 			target: item("/api/v2/comments/", "cD2", "?include=blocks"), texts: scopedCommentThreadV2, expect: scopedNames("cD2", "cD2r")},
+		{route: "/api/v2/comments/{id}", form: "a reply with its blocks", kinds: comment,
+			target: item("/api/v2/comments/", "cD2r", "?include=blocks"), texts: scopedCommentThreadV2, expect: scopedNames("cD2r", "cD2")},
+		{route: "/api/v2/comments/{id}", form: "a reply to an ask with its blocks", kinds: askAndComment,
+			target: item("/api/v2/comments/", "aRvr", "?include=blocks"), texts: scopedCommentThreadV2, expect: scopedNames("aRvr", "aRv")},
 		{route: "/api/v2/comments/{id}", form: "a short id", kinds: comment, status: http.StatusConflict,
 			target: fixed("/api/v2/comments/" + scopedReadCommentPrefix), texts: scopedCandidates, expect: scopedNames("pc1", "pc2")},
 
@@ -341,6 +347,11 @@ func scopedReadInventory() []scopedRead {
 			target: issue("/asks?thread=1&order=activity"), texts: scopedAskPage, expect: askThreads},
 		{route: "/api/v1/issues/{key}/asks", form: "at a cut", kinds: ask,
 			target: atCut(issue("/asks")), texts: scopedAskRows, expect: scopedNames("aS", "aD2", "aD3"), asOf: true},
+		{route: "/api/v1/issues/{key}/asks", form: "one document", kinds: ask,
+			target: func(f *scopedReadFixture) string {
+				return "/api/v1/issues/" + f.issue + "/asks?document=" + f.notes
+			},
+			texts: scopedAskRows, expect: scopedNames("aD2", "bn1")},
 		{route: "/api/v1/asks/{id}", form: "an ask on the spec", kinds: askAndComment,
 			target: item("/api/v1/asks/", "aS", ""), texts: scopedAskThread, expect: scopedNames("aS", "aSr")},
 		{route: "/api/v1/asks/{id}", form: "an ask on the second document", kinds: askAndComment,
@@ -419,6 +430,9 @@ func scopedReadInventory() []scopedRead {
 			target: item("/api/v2/messages/", "mR", ""), texts: scopedMessageThreadV2, expect: scopedNames("mR", "mRr")},
 		{route: "/api/v2/messages/{id}", form: "with its blocks", kinds: message,
 			target: item("/api/v2/messages/", "mS", "?include=blocks"), texts: scopedMessageThreadV2, expect: scopedNames("mS", "mSr")},
+		{route: "/api/v2/messages/{id}", form: "a reply with its blocks", kinds: message,
+			target: item("/api/v2/messages/", "mSr", "?include=blocks"),
+			texts:  []scopedTextAt{{path: "blocks.item"}, {path: "blocks.item.parent"}}, expect: scopedNames("mSr", "mS")},
 		{route: "/api/v2/messages/{id}", form: "a short id", kinds: message, status: http.StatusConflict,
 			target: fixed("/api/v2/messages/" + scopedReadMessagePrefix), texts: scopedCandidates, expect: scopedNames("pm1", "pm2")},
 
@@ -625,15 +639,16 @@ var scopedReadForms = map[string][]string{
 	"GET /api/v1/comments/{id}": {"a thread on the spec", "a thread on the second document", "a thread on the reserved document",
 		"a reply", "a reply to an ask", "a thread on a project document", "at a cut", "a short id", "a reply to a block",
 		"a reply to a block of the reserved comment"},
-	"GET /api/v2/issues/{key}/comments":   {"", "one document"},
-	"GET /api/v2/comments/{id}":           {"a thread on the spec", "a thread on the reserved document", "with its blocks", "a short id"},
+	"GET /api/v2/issues/{key}/comments": {"", "one document"},
+	"GET /api/v2/comments/{id}": {"a thread on the spec", "a thread on the reserved document", "with its blocks",
+		"a reply with its blocks", "a reply to an ask with its blocks", "a short id"},
 	"GET /api/v1/artifacts/{id}/comments": {"", "at a cut", "a short id"},
 	"GET /api/v1/artifacts/{id}/asks":     {"", "at a cut", "a short id"},
 	"GET /api/v1/artifacts/{id}/events":   {"", "at a cut", "a short id"},
 	"GET /api/v2/artifacts/{id}/comments": {"", "a short id"},
 	"GET /api/v2/artifacts/{id}/asks":     {"", "with threads", "a short id"},
 	"GET /api/v2/artifacts/{id}/events":   {"", "a short id"},
-	"GET /api/v1/issues/{key}/asks":       {"", "every state", "with threads", "thread page", "at a cut"},
+	"GET /api/v1/issues/{key}/asks":       {"", "every state", "with threads", "thread page", "at a cut", "one document"},
 	"GET /api/v1/asks/{id}": {"an ask on the spec", "an ask on the second document", "a block ask", "an ask on the reserved document",
 		"an ask on a project document", "at a cut", "a short id"},
 	"GET /api/v2/issues/{key}/asks": {"", "with threads"},
@@ -645,9 +660,10 @@ var scopedReadForms = map[string][]string{
 	"GET /api/v1/messages/{id}": {"a thread on the spec", "a thread read by its reply", "a thread on a reserved spec",
 		"a direct conversation", "at a cut", "a short id", "a reply to a block"},
 	"GET /api/v2/issues/{key}/messages": {"", "an issue whose spec is reserved"},
-	"GET /api/v2/messages/{id}":         {"a thread on the spec", "a thread on a reserved spec", "with its blocks", "a short id"},
-	"GET /api/v1/inbox":                 {"", "assigned to me", "one project", "at a cut"},
-	"GET /api/v2/asks":                  {"", "open with threads", "waiting on me", "a short source", "waiting on a login nobody signed in as"},
+	"GET /api/v2/messages/{id}": {"a thread on the spec", "a thread on a reserved spec", "with its blocks",
+		"a reply with its blocks", "a short id"},
+	"GET /api/v1/inbox": {"", "assigned to me", "one project", "at a cut"},
+	"GET /api/v2/asks":  {"", "open with threads", "waiting on me", "a short source", "waiting on a login nobody signed in as"},
 	"GET /api/v2/me/inbox": {"", "unread threads", "waiting on anyone", "waiting on one person", "one issue",
 		"one document", "one type", "at a cut", "counts", "waiting on a login nobody signed in as", "two owners"},
 	"GET /api/v1/me/replies":                   {"", "replies and agents", "every row of the Inbox"},
@@ -1266,7 +1282,7 @@ func requireScopedSeedDecides(t *testing.T, database *store.Store, f *scopedRead
 		who  model.Actor
 		want string
 	}{
-		{"cS", reader, f.spec}, {"aS", reader, f.spec}, {"mS", reader, f.spec}, {"bq1", reader, f.spec},
+		{"cS", reader, f.spec}, {"aS", reader, f.spec}, {"mS", reader, f.spec}, {"mSr", reader, f.spec}, {"bq1", reader, f.spec},
 		{"cD2", reader, f.notes}, {"cD2r", reader, f.notes}, {"aD2", reader, f.notes}, {"aD2r", reader, f.notes},
 		{"bn1", reader, f.notes}, {"bn1a", reader, f.notes}, {"cOld", reader, f.notes}, {"pc2", reader, f.notes},
 		{"cP", reader, f.project}, {"aP", reader, f.project}, {"aPr", reader, f.project},

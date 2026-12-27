@@ -698,7 +698,7 @@ prepare_stack() {
   stack=$(dirname -- "${BASH_SOURCE[0]}")/stack.sh
   "$stack" setup
   "$stack" start
-  "$stack" seed
+  "$stack" seed "$@"
   local build_json=$ROOT/bin/envoy-dispatch.json build_versions build_what only_highest=""
   if [ -f "$build_json" ]; then
     build_what="Dispatch $(jq -r .dispatch_commit "$build_json")"
