@@ -903,7 +903,7 @@ func cutReadsSchedule(t *testing.T, database *store.Store, cohort *cutCrowdCohor
 	for _, every := range cutReadsChangeEveries {
 		if every > 0 {
 			if cohort == nil {
-				cutReadsChangeEvery(t, database, every, nil)
+				cutReadsChangeEvery(t, database, every, cutReadsExchange{})
 			} else {
 				cohort.changeEvery(t, database, every)
 			}
@@ -944,17 +944,13 @@ type cutReadsExchange struct {
 	include, exclude string
 }
 
-func cutReadsChangeEvery(t *testing.T, database *store.Store, every int, exchange *cutReadsExchange) {
+func cutReadsChangeEvery(t *testing.T, database *store.Store, every int, exchange cutReadsExchange) {
 	t.Helper()
-	include, exclude := "", ""
-	if exchange != nil {
-		include, exclude = exchange.include, exchange.exclude
-	}
 	if _, err := database.Pool.Exec(t.Context(), `update public.search_text_versions set body = body || ' (then)'
 		where body not like '% (then)' and
 		  ((hashtext(id) % $1 = 0 and not (kind = 'message' and id = $3))
-		   or (kind = 'message' and id = $2))`, every, include, exclude); err != nil {
-		t.Fatalf("mutate the one-in-%d cohort: %v", every, err)
+		   or (kind = 'message' and id = $2))`, every, exchange.include, exchange.exclude); err != nil {
+		t.Fatalf("mutate the one-in-%d cohort (include=%q, exclude=%q): %v", every, exchange.include, exchange.exclude, err)
 	}
 	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public.search_text_versions"); err != nil {
 		t.Fatal(err)

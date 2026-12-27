@@ -171,13 +171,13 @@ func cutCrowdExchange(ctx context.Context, database *store.Store, crowd string, 
 
 func (c *cutCrowdCohort) changeEvery(t *testing.T, database *store.Store, every int) {
 	t.Helper()
-	var exchange *cutReadsExchange
+	var exchange cutReadsExchange
 	original := c.twentieth
 	if every == 2 {
 		original = c.half
 	}
 	if original != c.changed {
-		exchange = &cutReadsExchange{include: c.message, exclude: c.exchange}
+		exchange = cutReadsExchange{include: c.message, exclude: c.exchange}
 		if !c.changed {
 			exchange.include, exchange.exclude = exchange.exclude, exchange.include
 		}
