@@ -552,6 +552,15 @@ func (k *claudeKeeper) confirmResume(ctx context.Context) error {
 	if err == nil && info.Size() < f.saved {
 		err = errors.New("the Claude Code transcript was shortened during resume")
 	}
+	if err == nil {
+		sum, readErr := transcriptSum(file, f.saved)
+		if readErr != nil {
+			return readErr
+		}
+		if sum != k.restoredSum {
+			err = errors.New("the recorded messages in the Claude Code transcript changed during resume")
+		}
+	}
 	if err != nil {
 		if sum, readErr := transcriptSum(file, info.Size()); readErr == nil && sum != k.restoredSum {
 			k.rejected = &rejectedTranscript{file: info, original: k.restoredSum, written: sum}

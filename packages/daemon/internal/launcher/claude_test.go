@@ -605,11 +605,15 @@ func TestClaudeInitializeCannotApproveAnotherSessionsTranscript(t *testing.T) {
 	_, dsn := testdb.DSNFile(t, "legion_claude_confirm_resume")
 	const saved = `{"type":"user","sessionId":"` + claudeSession + `","message":{"role":"user","content":"original"}}` + "\n"
 	other := strings.Replace(saved, claudeSession, claudelaunch.NewSessionID(), 1)
+	rewritten := strings.Replace(saved, "original", "tampered", 1)
 	for _, tc := range []struct {
 		name, local string
 		accepted    bool
 	}{
 		{"wrong conversation under the requested filename", other, false},
+		{"equal length same session rewrite", rewritten, false},
+		{"rewritten prefix before a valid append", rewritten + saved, false},
+		{"matching conversation append", saved + saved, true},
 		{"a different conversation appended after restore", saved + other, false},
 		{"no conversation", `{"type":"file-history-snapshot"}` + "\n", false},
 		{"matching conversation and metadata", saved + `{"type":"file-history-snapshot"}` + "\n", true},

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -19,6 +20,45 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
+
+func TestPreparedVersionRunsWithoutSiblingCredentials(t *testing.T) {
+	t.Parallel()
+	root := namespaceScratch(t, "")
+	layout, err := LayOutRole(root, "worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sibling := filepath.Join(layout.RolesDir, "sibling.probe")
+	if err := os.WriteFile(sibling, []byte("sentinel"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Appendf(nil, "#!/bin/sh\n[ \"$1\" = --version ] || exit 2\nif [ -r %q ]; then echo visible; else echo 2.1.311; fi\n", sibling)
+	h := shimwire.HarnessIdentity{Tool: "claude", Version: "2.1.311", SHA256: fmt.Sprintf("%x", sha256.Sum256(body))}
+	dir := filepath.Join(root, h.Tool, h.Version, h.SHA256)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, h.Tool)
+	if err := os.WriteFile(path, body, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "min-claude"), []byte(h.Version), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.CommandContext(t.Context(), "/bin/sh", path, "--version").Output(); err != nil || string(out) != "visible\n" {
+		t.Fatalf("unisolated control could not see the sibling probe: %q %v", out, err)
+	}
+	m := manager{role: "worker", namespaced: true, guard: &pidGuard{}, stderr: io.Discard, cfg: Config{
+		RolesDir: layout.RolesDir, roleHome: layout.Home, roleHomeMounts: layout.HomeMounts, roleFixedRoot: layout.FixedRoot,
+		roleInitLaunch: roleInitByTestBinary(t), harnessDefaults: root,
+	}}
+	env := append(h.Environment(), "LEGION_HARNESS_CACHE_DIR="+root)
+	p, result := m.prepareHarness(t.Context(), shimwire.LauncherPrepareHarness{ID: "isolation", Generation: 2, Harness: h, Env: env}, nil)
+	defer p.close()
+	if !result.OK || result.Harness != h || p == nil {
+		t.Fatalf("the prepared client must report its version with sibling credentials hidden: %s", result.Error)
+	}
+}
 
 func TestNativeHarnessMinimum(t *testing.T) {
 	t.Parallel()

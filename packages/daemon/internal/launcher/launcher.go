@@ -430,6 +430,11 @@ func (m *manager) serve(ctx context.Context, address string) (acknowledged bool,
 			if m.recovery != nil && command.PreparedHarness == m.recovery.request.ID {
 				prepared = m.recovery
 			}
+			if command.AwaitCredential {
+				next.mark.publish = func(stopped uint64) error {
+					return commands.credential(ctx, writer, command.ID, stopped, next.mark)
+				}
+			}
 			result := m.startPrepared(ctx, command, next.mark, prepared)
 			m.mu.Lock()
 			handed := m.child != nil && m.child.harness == prepared
@@ -474,6 +479,7 @@ type startMark struct {
 	received        time.Time
 	stopped         chan struct{}
 	connectionEnded <-chan struct{}
+	publish         func(stopped uint64) error
 }
 
 func (m startMark) harnessStartAllowed() error {
@@ -488,11 +494,12 @@ func (m startMark) harnessStartAllowed() error {
 }
 
 type commandQueue struct {
-	mu     sync.Mutex
-	frames []readCommand
-	ready  chan struct{}
-	starts map[uint64][]chan struct{}
-	ended  chan struct{}
+	mu              sync.Mutex
+	frames          []readCommand
+	ready           chan struct{}
+	starts          map[uint64][]chan struct{}
+	credentialReady chan shimwire.LauncherCredentialReady
+	ended           chan struct{}
 }
 
 func newCommandQueue() *commandQueue {
@@ -511,6 +518,15 @@ func (q *commandQueue) read(reader *shimwire.Reader, decoded func(shimwire.Frame
 		case shimwire.LauncherStart:
 			next.mark = startMark{received: time.Now(), stopped: make(chan struct{}), connectionEnded: q.ended}
 			q.starts[command.Generation] = append(q.starts[command.Generation], next.mark.stopped)
+		case shimwire.LauncherCredentialReady:
+			if q.credentialReady != nil {
+				select {
+				case q.credentialReady <- command:
+				default:
+				}
+			}
+			q.mu.Unlock()
+			continue
 		case shimwire.LauncherStop:
 			if command.Validate() != nil {
 				break
@@ -530,6 +546,39 @@ func (q *commandQueue) read(reader *shimwire.Reader, decoded func(shimwire.Frame
 			close(q.ended)
 			return
 		}
+	}
+}
+
+func (q *commandQueue) credential(ctx context.Context, writer *shimwire.Writer, id string, stopped uint64, mark startMark) error {
+	ready := make(chan shimwire.LauncherCredentialReady, 1)
+	q.mu.Lock()
+	q.credentialReady = ready
+	q.mu.Unlock()
+	defer func() {
+		q.mu.Lock()
+		q.credentialReady = nil
+		q.mu.Unlock()
+	}()
+	challenge := randomID()
+	if err := writer.WriteFrame(shimwire.LauncherStartResult{ID: id, StoppedGeneration: stopped, Challenge: challenge}); err != nil {
+		return err
+	}
+	timer := time.NewTimer(time.Minute)
+	defer timer.Stop()
+	select {
+	case reply := <-ready:
+		if reply.ID != id || reply.Challenge != challenge || !reply.Ready {
+			return errors.New("the daemon did not publish the replacement credential")
+		}
+		return mark.harnessStartAllowed()
+	case <-mark.connectionEnded:
+		return errConnectionEnded
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-mark.stopped:
+		return errors.New("the pending replacement was stopped")
+	case <-timer.C:
+		return errors.New("the replacement credential handoff timed out")
 	}
 }
 
@@ -1037,6 +1086,9 @@ func (m *manager) startPrepared(ctx context.Context, command shimwire.LauncherSt
 	m.mu.Lock()
 	current := m.child
 	m.mu.Unlock()
+	if command.AwaitCredential && (current == nil || mark.publish == nil || command.Replace == nil || current.generation != command.Replace.Generation) {
+		return abandon(errors.New("the serving generation is not available for credential handoff"))
+	}
 	if current != nil && command.Replace != nil {
 		if err := ctx.Err(); err != nil {
 			return abandon(err)
@@ -1059,6 +1111,14 @@ func (m *manager) startPrepared(ctx context.Context, command shimwire.LauncherSt
 		}
 		if stopErr != nil {
 			return abandon(stopErr)
+		}
+		if command.AwaitCredential {
+			if !oldStopped {
+				return abandon(errors.New("the old client did not release its generation"))
+			}
+			if err := mark.publish(stoppedGeneration); err != nil {
+				return abandon(err)
+			}
 		}
 	}
 	if prepared != nil && keeper != nil {

@@ -554,7 +554,31 @@ func (d *launchers) start(ctx context.Context, token claim.Token, session *launc
 	if d.beforeStart != nil {
 		d.beforeStart(ctx, token)
 	}
+	publish := runtime.HarnessCredentialFrom(ctx)
+	if publish != nil {
+		if command.PreparedHarness == "" || command.Replace == nil {
+			return runtime.ErrHarnessUnconfirmed
+		}
+		command.AwaitCredential = true
+	}
 	answer, _, err := d.requestSession(ctx, session, command, command.ID)
+	published := false
+	if publish != nil && err == nil {
+		if receipt, ok := answer.(shimwire.LauncherStartResult); ok && receipt.Challenge != "" {
+			if receipt.OK || receipt.ID != command.ID || receipt.StoppedGeneration != command.Replace.Generation ||
+				receipt.PreservedGeneration != 0 || receipt.Recovery != nil || receipt.RunningGeneration != 0 {
+				session.close()
+				return runtime.ErrHarnessUnconfirmed
+			}
+			denied := publish(ctx)
+			published = denied == nil
+			reply := shimwire.LauncherCredentialReady{ID: command.ID, Challenge: receipt.Challenge, Ready: published}
+			answer, _, err = d.requestSession(ctx, session, reply, command.ID)
+			if denied != nil && err != nil {
+				err = errors.Join(denied, err)
+			}
+		}
+	}
 	if err != nil && command.PreparedHarness != "" {
 		answer, err = d.reconcilePrepared(ctx, token, session, command)
 	}
@@ -564,6 +588,9 @@ func (d *launchers) start(ctx context.Context, token claim.Token, session *launc
 	result, ok := answer.(shimwire.LauncherStartResult)
 	if !ok {
 		return fmt.Errorf("launcher %s start: got %T", token, answer)
+	}
+	if publish != nil && (result.Challenge != "" || result.ID != command.ID || result.OK && !published || result.PreservedGeneration != 0 && published) {
+		return runtime.ErrHarnessUnconfirmed
 	}
 	if !result.OK {
 		if command.PreparedHarness != "" && command.Replace != nil && result.PreservedGeneration == command.Replace.Generation {

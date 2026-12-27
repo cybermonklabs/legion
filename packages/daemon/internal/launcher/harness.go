@@ -239,7 +239,7 @@ func (m *manager) prepareHarness(ctx context.Context, command shimwire.LauncherP
 	}
 	prepare := m.cfg.prepareClient
 	if prepare == nil {
-		prepare = prepareClient
+		prepare = m.prepareClient
 	}
 	bounded, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()

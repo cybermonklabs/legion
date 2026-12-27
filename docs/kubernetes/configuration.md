@@ -94,10 +94,16 @@ or `/opt/legion/harness-defaults/claude`. A derived image that changes an instal
 client must update that file too. Each file holds the full version and the
 executable SHA-256 separated by a space.
 
+In a shared role container the launcher checks `--version` in an isolated
+namespace with the role credentials hidden. The serving generation keeps
+its boot token and activity report until the launcher confirms it stopped.
+The replacement waits for the daemon to record its new token before starting.
+
 Claude Code's initialization reply does not identify the conversation it loaded.
 Before accepting a prepared resume or saving changes to the session store, the
-launcher checks that the restored transcript is still in place and that its user
-and assistant messages belong to the recorded session.
+launcher checks that the restored transcript is still in place, starts with
+the original bytes, and contains only user and assistant messages from the
+recorded session apart from metadata.
 If a rejected generation changed the verified transcript in place, recovery
 keeps that file as `.legion-rejected-<id>` beside the journal and
 restores the original from the session store. If the stored session changed,

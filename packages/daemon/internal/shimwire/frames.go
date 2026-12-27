@@ -44,6 +44,7 @@ const (
 	TypeLauncherState                = "launcher_state"
 	TypeLauncherStart                = "launcher_start"
 	TypeLauncherStartResult          = "launcher_start_result"
+	TypeLauncherCredentialReady      = "launcher_credential_ready"
 	TypeLauncherStop                 = "launcher_stop"
 	TypeLauncherStopResult           = "launcher_stop_result"
 	TypeLauncherRestored             = "launcher_restored"
@@ -342,6 +343,7 @@ type LauncherStart struct {
 	GitHubCredential *LauncherGitHubCredential `json:"gitHubCredential,omitempty"`
 	PreparedHarness  string                    `json:"preparedHarness,omitempty"`
 	Replace          *LauncherStop             `json:"replace,omitempty"`
+	AwaitCredential  bool                      `json:"awaitCredential,omitempty"`
 }
 
 type LauncherGitHubCredential struct {
@@ -379,6 +381,14 @@ type LauncherStartResult struct {
 	Session             SessionRefusal           `json:"session,omitempty"`
 	PreservedGeneration uint64                   `json:"preservedGeneration,omitempty"`
 	Recovery            *LauncherHarnessRecovery `json:"recovery,omitempty"`
+	StoppedGeneration   uint64                   `json:"stoppedGeneration,omitempty"`
+	Challenge           string                   `json:"challenge,omitempty"`
+}
+
+type LauncherCredentialReady struct {
+	ID        string `json:"id"`
+	Challenge string `json:"challenge"`
+	Ready     bool   `json:"ready"`
 }
 
 type LauncherHarnessRecovery struct {
@@ -588,6 +598,7 @@ func (LauncherHelloAck) FrameType() string             { return TypeLauncherHell
 func (LauncherState) FrameType() string                { return TypeLauncherState }
 func (LauncherStart) FrameType() string                { return TypeLauncherStart }
 func (LauncherStartResult) FrameType() string          { return TypeLauncherStartResult }
+func (LauncherCredentialReady) FrameType() string      { return TypeLauncherCredentialReady }
 func (LauncherStop) FrameType() string                 { return TypeLauncherStop }
 func (LauncherStopResult) FrameType() string           { return TypeLauncherStopResult }
 func (WorkspaceWork) FrameType() string                { return TypeWorkspaceWork }
@@ -719,6 +730,11 @@ func (f LauncherStart) MarshalJSON() ([]byte, error) {
 func (f LauncherStartResult) MarshalJSON() ([]byte, error) {
 	type plain LauncherStartResult
 	return marshalFrame(TypeLauncherStartResult, plain(f))
+}
+
+func (f LauncherCredentialReady) MarshalJSON() ([]byte, error) {
+	type plain LauncherCredentialReady
+	return marshalFrame(TypeLauncherCredentialReady, plain(f))
 }
 
 func (f LauncherStop) MarshalJSON() ([]byte, error) {
@@ -1048,6 +1064,8 @@ func (f LauncherStart) Validate() error {
 		return fmt.Errorf("%w: launcher_start carries no id", ErrMalformedFrame)
 	case f.Generation == 0:
 		return fmt.Errorf("%w: launcher_start carries no generation", ErrMalformedFrame)
+	case f.AwaitCredential && f.Replace == nil:
+		return fmt.Errorf("%w: a credential handoff needs a previous generation", ErrMalformedFrame)
 	case len(f.Argv) == 0:
 		return fmt.Errorf("%w: launcher_start carries no argv", ErrMalformedFrame)
 	}
@@ -1298,6 +1316,8 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherStart](trimmed)
 	case TypeLauncherStartResult:
 		return decodeInto[LauncherStartResult](trimmed)
+	case TypeLauncherCredentialReady:
+		return decodeInto[LauncherCredentialReady](trimmed)
 	case TypeLauncherPrepareHarness:
 		return decodeInto[LauncherPrepareHarness](trimmed)
 	case TypeLauncherPrepareHarnessResult:

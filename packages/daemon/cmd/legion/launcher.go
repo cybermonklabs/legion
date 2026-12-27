@@ -131,6 +131,7 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 	flags := cmd.Flags()
 	cover := launcher.RoleCoverFlags(flags)
 	microVM := flags.Bool(launcher.MicroVMFlag, false, launcher.MicroVMFlagUsage)
+	probe := flags.Bool("harness-probe", false, "check the sealed executable with all role credentials hidden")
 	role := flags.String("role", "", "the role whose namespaces this process is the init of")
 	generation := flags.Uint64("generation", 0, "the generation this role-init runs, which names its own overlay work directory")
 	statusFD := flags.Int("status-fd", 0, "the descriptor to report the shim's own wait status on")
@@ -149,7 +150,8 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 		}
 		if err := roleInit(ctx, launcher.RoleInitConfig{
 			RoleCover: cover(), Role: *role, Generation: *generation, StatusFD: *statusFD,
-			Argv: argv, MicroVM: *microVM, Stdout: stdout, Stderr: stderr,
+			HarnessProbe: *probe,
+			Argv:         argv, MicroVM: *microVM, Stdout: stdout, Stderr: stderr,
 		}); err != nil {
 			fmt.Fprintln(own, err)
 			return launcher.RoleInitSetupFailedExit

@@ -69,7 +69,7 @@ func RunClient(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		}
 		env = shimwire.WithoutEnv(env, shimwire.PreparedHarnessFDVariable)
 	} else {
-		client, _, err = prepareClient(ctx, h, env, stderr)
+		client, _, err = prepareClient(ctx, h, env, stderr, harnessDefaults, verifyClient)
 		if err != nil {
 			return err
 		}
@@ -109,8 +109,16 @@ func checkMinimum(h shimwire.HarnessIdentity, minimum string) error {
 	return nil
 }
 
-func prepareClient(ctx context.Context, h shimwire.HarnessIdentity, env []string, stderr io.Writer) (*os.File, os.FileInfo, error) {
-	floor, err := os.ReadFile(filepath.Join(harnessDefaults, "min-"+h.Tool))
+func (m *manager) prepareClient(ctx context.Context, h shimwire.HarnessIdentity, env []string, stderr io.Writer) (*os.File, os.FileInfo, error) {
+	check := verifyClient
+	if m.namespaced {
+		check = m.verifyIsolatedClient
+	}
+	return prepareClient(ctx, h, env, stderr, cmp.Or(m.cfg.harnessDefaults, harnessDefaults), check)
+}
+
+func prepareClient(ctx context.Context, h shimwire.HarnessIdentity, env []string, stderr io.Writer, defaults string, check func(context.Context, *os.File, shimwire.HarnessIdentity) error) (*os.File, os.FileInfo, error) {
+	floor, err := os.ReadFile(filepath.Join(defaults, "min-"+h.Tool))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -125,11 +133,59 @@ func prepareClient(ctx context.Context, h shimwire.HarnessIdentity, env []string
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := verifyClient(ctx, client, h); err != nil {
+	if err := check(ctx, client, h); err != nil {
 		client.Close()
 		return nil, nil, err
 	}
 	return client, info, nil
+}
+
+func (m *manager) verifyIsolatedClient(ctx context.Context, file *os.File, h shimwire.HarnessIdentity) error {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	output := newAnswerBuffer(4096)
+	probe, err := newRoleProcess(RoleInitConfig{
+		RoleCover: m.cfg.cover(), Role: m.role, Generation: 1, HarnessProbe: true,
+		MicroVM: m.cfg.MicroVM, launch: m.cfg.roleInitLaunch,
+		Argv: []string{"/proc/self/fd/3", "--version"},
+	}, []string{"DISABLE_AUTOUPDATER=1", "PATH=/usr/bin:/bin", shimwire.PreparedHarnessFDVariable + "=" + strconv.Itoa(shimwire.RoleInitHarnessFD)}, output, m.stderr)
+	if err != nil {
+		return err
+	}
+	defer probe.status.Close()
+	probe.cmd.ExtraFiles = append(probe.cmd.ExtraFiles, file)
+	pid, err := m.guard.start(probe.cmd)
+	_ = probe.write.Close()
+	if err != nil {
+		return fmt.Errorf("start the isolated %s version check: %w", h.Tool, err)
+	}
+	defer m.guard.done(pid)
+	var user *os.File
+	if m.cfg.MicroVM {
+		user, err = holdRoleNamespace(pid)
+		if err != nil {
+			ended := endUnheldRoleInit(pid)
+			_ = probe.cmd.Wait()
+			return errors.Join(err, ended)
+		}
+		defer user.Close()
+	}
+	stop := context.AfterFunc(ctx, func() { _ = probe.cmd.Process.Kill() })
+	waitErr := probe.cmd.Wait()
+	stop()
+	if user != nil {
+		if err := sweepUserNamespace(user); err != nil {
+			return err
+		}
+	}
+	raw, err := io.ReadAll(probe.status)
+	if err := errors.Join(ctx.Err(), waitErr, err); err != nil {
+		return fmt.Errorf("run the isolated %s version check: %w", h.Tool, err)
+	}
+	if status := parseStatus(raw); status == nil || !status.Exited() || status.ExitStatus() != 0 || output.over() {
+		return fmt.Errorf("the isolated %s version check did not complete successfully", h.Tool)
+	}
+	return checkReportedVersion(h, output.buf.Bytes())
 }
 
 func verifyClient(ctx context.Context, file *os.File, h shimwire.HarnessIdentity) error {
@@ -143,6 +199,10 @@ func verifyClient(ctx context.Context, file *os.File, h shimwire.HarnessIdentity
 	if err != nil {
 		return fmt.Errorf("run %s --version: %w", h.Tool, err)
 	}
+	return checkReportedVersion(h, output)
+}
+
+func checkReportedVersion(h shimwire.HarnessIdentity, output []byte) error {
 	want := h.Version
 	if h.Tool == "omp" {
 		v, _, _ := strings.Cut(want, "-")

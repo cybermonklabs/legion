@@ -67,6 +67,17 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 		}
 		syscall.CloseOnExec(shimwire.RoleInitHarnessFD)
 	}
+	if cfg.HarnessProbe {
+		// Nothing from the running generation, not even its overlay work
+		// directory, belongs in a version check. Keep the nested uid boundary.
+		if err := containEveryRoleCover(cfg.RoleCover, "", cfg.MicroVM); err != nil {
+			return fmt.Errorf("role-init: isolate the harness probe: %w", err)
+		}
+		if err := coverWatchmanProjection(); err != nil {
+			return fmt.Errorf("role-init: hide the gateway projection: %w", err)
+		}
+		return runRoleShim(stop, cfg, exits)
+	}
 	if err := prepareRoleNamespace(cfg); err != nil {
 		return fmt.Errorf("role-init: %w", err)
 	}

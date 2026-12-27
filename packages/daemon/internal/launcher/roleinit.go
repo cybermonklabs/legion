@@ -245,14 +245,15 @@ func (c RoleCover) requiredUnder(root string) []string {
 
 type RoleInitConfig struct {
 	RoleCover
-	Role       string    `json:"role"`
-	Generation uint64    `json:"generation"`
-	StatusFD   int       `json:"statusFd"`
-	Argv       []string  `json:"argv"`
-	MicroVM    bool      `json:"microVM"`
-	Stdout     io.Writer `json:"-"`
-	Stderr     io.Writer `json:"-"`
-	launch     roleInitLauncher
+	Role         string    `json:"role"`
+	Generation   uint64    `json:"generation"`
+	StatusFD     int       `json:"statusFd"`
+	Argv         []string  `json:"argv"`
+	MicroVM      bool      `json:"microVM"`
+	HarnessProbe bool      `json:"harnessProbe,omitempty"`
+	Stdout       io.Writer `json:"-"`
+	Stderr       io.Writer `json:"-"`
+	launch       roleInitLauncher
 }
 
 type roleInitLauncher func(cfg RoleInitConfig) (argv, env []string, err error)
@@ -411,6 +412,9 @@ func roleInitLaunch(cfg RoleInitConfig) (argv, env []string, err error) {
 	argv = append([]string{self, "launcher", RoleInitSubcommand}, cfg.flags()...)
 	if cfg.MicroVM {
 		argv = append(argv, "--"+MicroVMFlag)
+	}
+	if cfg.HarnessProbe {
+		argv = append(argv, "--harness-probe")
 	}
 	argv = append(argv,
 		"--role", cfg.Role, "--generation", strconv.FormatUint(cfg.Generation, 10),

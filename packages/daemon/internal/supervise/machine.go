@@ -2017,6 +2017,9 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if l.harnessContext != nil {
 			launching = l.harnessContext(starting)
 		}
+		if l.serving != nil {
+			launching = runtime.WithHarnessCredential(launching, m.publishTry)
+		}
 		loc, way, specRepository, err := m.start(launching, token, l.serving)
 		if starting.Err() != nil && l.serving != nil && errors.Is(context.Cause(starting), context.DeadlineExceeded) {
 			// A completed or stopped start can be confirmed after the request
@@ -2211,15 +2214,12 @@ func (m *Machine) writeTry(starting context.Context, l launchTry) (token string,
 	if m.claim.SessionRun.Profile == "" && (m.claim.Session != "" || m.claim.SessionFile != "") {
 		m.claim.SessionRun.Profile = cmp.Or(m.claim.LaunchProfile, runtime.LegacyRoleProfile)
 	}
-	if err = m.persist(starting); err != nil {
-		if l.serving != nil {
-			return "", m.keepHarnessServing(starting, &l, err)
+	// A speculative generation write would invalidate the live boot token
+	// and erase its activity even if the replacement refuses before stop.
+	if l.serving == nil {
+		if err = m.publishTry(starting); err != nil {
+			return "", m.tryUnwritten(starting, l, err)
 		}
-		return "", m.tryUnwritten(starting, l, err)
-	}
-	if m.launchWritten != nil {
-		close(m.launchWritten)
-		m.launchWritten = nil
 	}
 	if l.charged {
 		if err = m.backOff(starting); err != nil {
@@ -2227,6 +2227,17 @@ func (m *Machine) writeTry(starting context.Context, l launchTry) (token string,
 		}
 	}
 	return token, nil
+}
+
+func (m *Machine) publishTry(ctx context.Context) error {
+	if err := m.persist(ctx); err != nil {
+		return err
+	}
+	if m.launchWritten != nil {
+		close(m.launchWritten)
+		m.launchWritten = nil
+	}
+	return nil
 }
 
 func (m *Machine) keepHarnessServing(ctx context.Context, l *launchTry, cause error) error {

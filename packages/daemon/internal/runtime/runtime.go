@@ -104,6 +104,19 @@ type HarnessStartRecovery struct {
 func (e *HarnessStartRecovery) Error() string { return e.Cause.Error() }
 func (e *HarnessStartRecovery) Unwrap() error { return e.Cause }
 
+type harnessCredentialKey struct{}
+
+// WithHarnessCredential keeps the serving token valid until its launcher
+// confirms the old process has stopped. The new shim must not dial before then.
+func WithHarnessCredential(ctx context.Context, publish func(context.Context) error) context.Context {
+	return context.WithValue(ctx, harnessCredentialKey{}, publish)
+}
+
+func HarnessCredentialFrom(ctx context.Context) func(context.Context) error {
+	publish, _ := ctx.Value(harnessCredentialKey{}).(func(context.Context) error)
+	return publish
+}
+
 type harnessRecoveryKey struct{}
 
 func WithHarnessRecovery(ctx context.Context, recovery *HarnessStartRecovery) context.Context {
