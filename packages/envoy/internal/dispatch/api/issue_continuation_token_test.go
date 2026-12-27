@@ -52,16 +52,12 @@ var testPageToken = continuation.Token{
 // The target of a page's rel="next" link is the request's path as it was sent, then its query as
 // the decoder accepted it without offset, continuation and page_token, encoded with its keys in
 // sorted order and each key's values in the order sent (url.Values.Encode), then
-// page_token=<token> last (dispatch://INFRA-7641/spec, "The link"), on both lists: a repeated key
-// keeps its values' order, a later page's offset, continuation and old page_token are gone, the
-// session is kept, and an escaped project key stays escaped. The link is the target in angle
-// brackets with rel="next". Each target is followed as a reader follows it, through the same
-// decoder: it decodes, its page_token is the token, and it reads the same filters and limit, so
-// the continuation's filter digest and the request's agree. The decoder's own record of the query
-// is left as the request sent it.
-//
-// Base verdict: fails at the base commit (continuation and page_token are 400 QUERY_KEY_UNKNOWN on
-// both rows, and neither v2QueryValues nor package continuation exists).
+// page_token=<token> last, on both lists: a repeated key keeps its values' order, a later page's
+// offset, continuation and old page_token are gone, the session is kept, and an escaped project
+// key stays escaped. The link is the target in angle brackets with rel="next". Each target is
+// followed as a reader follows it, through the same decoder: it decodes, its page_token is the
+// token, and it reads the same filters and limit, so the continuation's filter digest and the
+// request's agree. The decoder's own record of the query is left as the request sent it.
 func TestTheNextLinkKeepsTheQueryButItsPagingKeys(t *testing.T) {
 	t.Parallel()
 	routes := issueListRoutesV2(t)
@@ -159,6 +155,11 @@ var digestFilterValues = map[string][2]string{
 	"project":       {"P", "Q"},
 	"ref":           {"P-1", "owner/repo#5"},
 	"sort":          {"status", "rank"},
+	"q":             {"cursor", "stream"},
+	"open_asks":     {"true", "false"},
+	"unread":        {"true", "false"},
+	"claim":         {"takeable", "unclaimed"},
+	"roots":         {"true", "false"},
 }
 
 func queryFieldsOf(route apiRoute) map[string]queryField {
@@ -176,18 +177,14 @@ func queryFieldsOf(route apiRoute) map[string]queryField {
 var digestPagingKeys = []string{"limit", "offset", "continuation", "page_token"}
 
 // The filter digest is the SHA-256, in lower-case hex, of the request's query as the decoder
-// accepted it without limit, offset, continuation and page_token, encoded as the link encodes it
-// (dispatch://INFRA-7641/spec, "The filter digest"). Over both lists, through their decoders: two
-// queries that differ only in a paging key, or in the order of two keys, digest alike; a changed
-// value of each filter the row's query type declares, the response option moved among them, and a
-// filter sent or left out, digest otherwise, and so does one key's two values in another order and
-// another session, which the decoder reads beside every route and so belongs to the request's
-// decoded query (dispatch://INFRA-7641/spec, "The filter digest"). The filters are the keys each row's
-// query type declares, read from its query tags (queryFieldsOf), so a filter a later change adds
-// without a row in digestFilterValues fails here.
-//
-// Base verdict: fails at the base commit (continuation and page_token are 400 QUERY_KEY_UNKNOWN on
-// both rows, and neither v2QueryValues nor continuation.FilterDigest exists).
+// accepted it without limit, offset, continuation and page_token, encoded as the link encodes it.
+// Over both lists, through their decoders: two queries that differ only in a paging key, or in
+// the order of two keys, digest alike; a changed value of each filter the row's query type
+// declares, the response option moved among them, and a filter sent or left out, digest
+// otherwise, and so does one key's two values in another order and another session, which the
+// decoder reads beside every route and so belongs to the request's decoded query. The filters are
+// the keys each row's query type declares, read from its query tags (queryFieldsOf), so a filter
+// a later change adds without a row in digestFilterValues fails here.
 func TestTheFilterDigestCoversEveryFilterAndMovedAndNoPagingKey(t *testing.T) {
 	t.Parallel()
 	routes := issueListRoutesV2(t)

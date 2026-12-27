@@ -14,15 +14,12 @@ import (
 )
 
 // A page token is the base64url text, with no padding, of 29 bytes: the version byte 1, the
-// continuation's 16-byte id, the place as a 4-byte unsigned big-endian integer and the expiry as an
-// 8-byte big-endian count of Unix microseconds (dispatch://INFRA-7641/spec, "The token"). Each
-// token Encode writes decodes to the id, place and expiry it was written from, laid out byte for
-// byte as the spec says, and DecodeToken refuses every other text with ErrTokenInvalid alone: text
-// that is not base64url, padding, 28 or 30 bytes, a version byte of 0 or 2, and the texts that
-// base64 would read as one of its 29 bytes though they are not the text Encode writes.
-//
-// Base verdict: fails at the base commit (package continuation, its Token and DecodeToken do not
-// exist).
+// continuation's 16-byte id, the place as a 4-byte unsigned big-endian integer and the expiry as
+// an 8-byte big-endian count of Unix microseconds. Each token Encode writes decodes to the id,
+// place and expiry it was written from, laid out byte for byte as the spec says, and DecodeToken
+// refuses every other text with ErrTokenInvalid alone: text that is not base64url, padding, 28 or
+// 30 bytes, a version byte of 0 or 2, and the texts that base64 would read as one of its 29 bytes
+// though they are not the text Encode writes.
 func TestAContinuationTokenRoundTripsAndRefusesEveryOtherShape(t *testing.T) {
 	t.Parallel()
 	id := uuid.MustParse("6f1c2a5e-9b3d-4e7f-8a21-c4d5e6f70819")

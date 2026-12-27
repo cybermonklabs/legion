@@ -97,15 +97,26 @@ type walkProjectSeed struct {
 	label    string
 	priority string
 	advances string
+	word     string
+	orphan   string
+	ref      []string
 }
 
-func arrangeWalkProject(t *testing.T, database *store.Store, owner, reader, advances string) walkProjectSeed {
+const (
+	walkLiveSession = "walk-live"
+	walkGoneSession = "walk-gone"
+	walkNumber      = "owner/repo#7641"
+)
+
+func arrangeWalkProject(t *testing.T, database *store.Store, owner, reader, advances, hiddenParent string) walkProjectSeed {
 	t.Helper()
 	ctx := context.Background()
 	const (
 		project = "WALK"
 		total   = 120
 		label   = "walk-label"
+		word    = "walkword"
+		orphan  = "WALK-119"
 	)
 	if _, err := database.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee, next_number)
@@ -119,7 +130,7 @@ func arrangeWalkProject(t *testing.T, database *store.Store, owner, reader, adva
 			'WALK-' || n,
 			'WALK',
 			n,
-			'Walk issue ' || n,
+			'Walk issue ' || n || case when n % 4 = 0 then ' ' || $4::text else '' end,
 			case
 				when n = 1 then 'todo'
 				when n between 2 and 21 then 'backlog'
@@ -133,12 +144,12 @@ func arrangeWalkProject(t *testing.T, database *store.Store, owner, reader, adva
 			end,
 			jsonb_build_object('kind', 'user', 'id', $1::text),
 			'm' || lpad(n::text, 7, '0'),
-			case when n between 2 and 41 then 'WALK-1' when n between 98 and 113 then 'WALK-' || (n - 16) else null end,
+			case when n between 2 and 41 then 'WALK-1' when n between 98 and 113 then 'WALK-' || (n - 16) when 'WALK-' || n = $5::text then $6::text end,
 			case when n between 42 and 61 then 'role:walk-unknown' else null end,
 			case when n % 5 = 0 then array[$3::text] else '{}'::text[] end,
 			case when n % 4 = 0 then 1::smallint end
 		from generate_series(1, $2::int) as n
-	`, owner, total, label); err != nil {
+	`, owner, total, label, word, orphan, hiddenParent); err != nil {
 		t.Fatalf("insert issues for %s: %v", project, err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
@@ -156,11 +167,34 @@ func arrangeWalkProject(t *testing.T, database *store.Store, owner, reader, adva
 	`, prioritystore.KindIssue, prioritystore.RelationAdvances, prioritystore.KindPriority, advances, owner, prioritystore.NoEvent); err != nil {
 		t.Fatalf("state %s on WALK-82..WALK-97: %v", advances, err)
 	}
+	ref := []string{"WALK-114", "WALK-116"}
+	for what, statement := range map[string]string{
+		"claim every third issue by the live session and every fifth of the rest by one that is gone": `
+			update issues set claimed_at = now(), claimed_by = jsonb_build_object('kind', 'session', 'id',
+				case when number % 3 = 0 then '` + walkLiveSession + `' else '` + walkGoneSession + `' end)
+			where project_key = 'WALK' and (number % 3 = 0 or number % 5 = 0)`,
+		"link two issues to one number": `
+			insert into issue_external_links (issue_key, url, kind)
+			values ('WALK-114', 'https://github.com/owner/repo/issues/7641', 'url'), ('WALK-116', 'https://github.com/owner/repo/pull/7641', 'url')`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into user_issue_state (login, issue_key, last_read_seq)
+		select $1, key, 1000 from issues where project_key = 'WALK' and number % 7 = 0
+		on conflict (login, issue_key) do update set last_read_seq = excluded.last_read_seq`, reader); err != nil {
+		t.Fatalf("read every seventh issue as %s: %v", reader, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update issues set last_seq = greatest(last_seq, 1) where project_key = 'WALK'`); err != nil {
+		t.Fatalf("give each issue a last_seq of an event: %v", err)
+	}
 	all := make([]string, total)
 	for i := range total {
 		all[i] = fmt.Sprintf("%s-%d", project, i+1)
 	}
-	return walkProjectSeed{project: project, root: "WALK-1", all: all, label: label, priority: "1", advances: advances}
+	return walkProjectSeed{project: project, root: "WALK-1", all: all, label: label, priority: "1", advances: advances, word: word, orphan: orphan, ref: ref}
 }
 
 func continuationTablesCounts(t *testing.T, database *store.Store) (continuations, keyRows int) {
@@ -210,30 +244,24 @@ func builtTotalText(total *int) string {
 	return strconv.Itoa(*total)
 }
 
-// TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer is check c-continuation on the
-// built server: envoy-dispatch built from this tree (cmdtest.Build), running with a 1 s
-// maintenance sweep interval against AccessTree, arrangeChangedAfterPages's padding, and project
-// WALK (120 issues: a 40-issue subtree, 20 routed issues, 20 pinned issues, and the named label,
-// priority and advances values of walkProjectSeed). It proves opt-in behaviour, single-page
-// no-write, cut-token 403 AS_OF_TOKEN_NOT_SERVED through a stub broker with DPoP, whole-list
-// continued walks under concurrent HTTP writers (plain in each of sort=status, -status, rank and
-// -rank, route_status=unknown, pinned=true, ancestor=, key= with next_number, a read-only personal
-// token, priority=, advances=, advances= with own=true, whose lists it first holds apart, label=,
-// and each of updated_from=, updated_to=, closed_from= and closed_to=, whose first pages read the
-// times of issue_list_times), each compared with the same filters' list read whole just before its
-// first page. Before each window's read it updates, closes and reopens an issue of WALK over HTTP,
-// with the bound taken from the database's times so that each write moves its issue across the
-// window's edge (the close and the reopen alone under a closed window, whose edge no update moves),
-// and holds that read to the new times. Beside the walks stand an offset negative control and a
-// window control: with issue_list_times's update trigger dropped, the same writes make each
-// window's continued walk differ from its list read whole, after which the trigger is made again
-// as its migration made it and the table synced. It also proves every row of plan section 13's
-// refusal table including the 1 s sweep's deletion of expired rows (row 7 and row 9 held FOR KEY
-// SHARE), access loss between pages, and the changed_after rel="next" cursor link. When
+// TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer walks the continued lists of an
+// envoy-dispatch built from this tree (cmdtest.Build), running with a 1 s maintenance sweep interval
+// against AccessTree, arrangeChangedAfterPages's padding, project WALK (arrangeWalkProject) and a
+// listener that lists one claiming session live. It proves opt-in behaviour, single-page no-write,
+// cut-token 403 AS_OF_TOKEN_NOT_SERVED through a stub broker with DPoP, and whole-list continued
+// walks under concurrent HTTP writers, each compared with the same filters' list read whole just
+// before its first page: the plain list in each sort, each filter of the two lists, and the
+// Board's filters in sort=status and sort=rank, roots=true as a reader who may not read the parent
+// of one of the project's issues; and ref= of a number that names two issues. Before each time
+// window's read it updates, closes and reopens an issue of WALK over HTTP, with the bound taken
+// from the database's times so that each write moves its issue across the window's edge (the close
+// and the reopen alone under a closed window, whose edge no update moves), and holds that read to
+// the new times. Beside the walks stand an offset negative control and a window control: with
+// issue_list_times's update trigger dropped, the same writes make each window's continued walk
+// differ from its list read whole, after which the trigger is made again as its migration made it
+// and the table synced. It also proves each refusal of a continued list, the 1 s sweep's deletion
+// of expired rows, access loss between pages, and the changed_after rel="next" cursor link. When
 // ISSUE_CONTINUATION_CAPTURE_DIR is set, it also captures the load client and judge fixtures there.
-//
-// Base verdict: fails at the base commit (continuation=true and page_token are each 400
-// QUERY_KEY_UNKNOWN on both /api/v2 issue-list routes).
 func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -272,7 +300,8 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 	if len(corpus.Priorities) == 0 {
 		t.Fatal("AccessTree names no priority for WALK's issues to advance")
 	}
-	walkSeed := arrangeWalkProject(t, database, corpus.Owner, corpus.Member, corpus.Priorities[0].ID)
+	walkSeed := arrangeWalkProject(t, database, corpus.Owner, corpus.Member, corpus.Priorities[0].ID, corpus.HiddenMiddle)
+	roster := startV1Roster(t, []string{walkLiveSession, "walk-unresponsive", walkGoneSession})
 
 	owner, member, outsider := corpus.Owner, corpus.Member, corpus.Outsider
 	broker := ciphertokentest.NewStubBroker(t)
@@ -291,7 +320,8 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 	const continuationServerOrigin = "https://dispatch.example.test"
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		Env: map[string]string{
-			"DISPATCH_SERVER_URL":                       continuationServerOrigin,
+			"ENVOY_URL":           roster.server.URL,
+			"DISPATCH_SERVER_URL": continuationServerOrigin,
 			"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL":  "1s",
 			"DISPATCH_AGENT_SECRETS_URL":                broker.Server.URL,
 			"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": accountTokenFile,
@@ -307,6 +337,12 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 	sendAs := func(t *testing.T, login, method, path, body string) httpAnswer {
 		t.Helper()
 		return process.send(t, method, path, body, asUser(login))
+	}
+	for n := 1; n < len(walkSeed.all); n += 2 {
+		key := walkSeed.all[n]
+		if ans := sendAs(t, owner, http.MethodPost, "/api/v1/issues/"+key+"/asks", `{"question":"Which way?"}`); ans.status != http.StatusCreated {
+			t.Fatalf("ask an open question on %s: %s", key, ans)
+		}
 	}
 	sendWithUA := func(t *testing.T, login, userAgent, path string) httpAnswer {
 		t.Helper()
@@ -621,7 +657,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 					}
 					w.statusMoved = cand.Key
 					switch {
-					case closedList || w.filters.Has("updated_to"):
+					case closedList || w.filters.Has("updated_to") || w.filters.Has("status"):
 						assertLeftTheList("status move", cand.Key)
 					case !rankOrder:
 						assertNowInReadPages("status move", cand.Key)
@@ -666,11 +702,11 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			creates++
 			payload := map[string]any{
 				"project": walkSeed.project,
-				"title":   fmt.Sprintf("Walk writer created issue %d", creates),
+				"title":   fmt.Sprintf("Walk writer created issue %d of the %s", creates, walkSeed.word),
 				"status":  "todo",
 				"force":   true,
 			}
-			if w.filters.Has("ancestor") {
+			if w.filters.Has("ancestor") || w.filters.Has("parent") {
 				payload["parent"] = walkSeed.root
 			}
 			if w.filters.Has("label") {
@@ -727,6 +763,9 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 					t.Fatalf("close %s: %s", cand.Key, ans)
 				}
 				w.closed = cand.Key
+				if w.filters.Has("status") || w.filters.Has("open") || w.filters.Has("open_asks") {
+					assertLeftTheList("close", cand.Key)
+				}
 				break
 			}
 		}
@@ -757,6 +796,10 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 	readAsMember := func(t *testing.T, target string) httpAnswer {
 		t.Helper()
 		return sendAs(t, member, http.MethodGet, target, "")
+	}
+	readAsOutsider := func(t *testing.T, target string) httpAnswer {
+		t.Helper()
+		return sendAs(t, outsider, http.MethodGet, target, "")
 	}
 	readAsReadOnlyToken := func(t *testing.T, target string) httpAnswer {
 		t.Helper()
@@ -889,10 +932,13 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		{"plain sort=-status", url.Values{"sort": {"-status"}}, 25, false, readAsMember, ""},
 		{"plain sort=rank", url.Values{"sort": {"rank"}}, 25, false, readAsMember, ""},
 		{"plain sort=-rank", url.Values{"sort": {"-rank"}}, 25, false, readAsMember, ""},
-		{"route_status=unknown", url.Values{"route_status": {model.RouteUnknown}}, 4, false, readAsMember, ""},
+		{"route_status=no_holder", url.Values{"route_status": {model.RouteNoHolder}}, 4, false, readAsMember, ""},
 		{"pinned=true", url.Values{"pinned": {"true"}}, 4, false, readAsMember, ""},
 		{"ancestor=", url.Values{"ancestor": {walkSeed.root}}, 4, false, readAsMember, ""},
+		{"parent=", url.Values{"parent": {walkSeed.root}}, 4, false, readAsMember, ""},
 		{"key=", url.Values{}, 4, true, readAsMember, ""},
+		{"status=", url.Values{"status": {"backlog", "todo"}}, 4, false, readAsMember, ""},
+		{"open=true", url.Values{"open": {"true"}}, 4, false, readAsMember, ""},
 		{"read-only personal token", url.Values{}, 25, false, readAsReadOnlyToken, ""},
 		{"priority=", url.Values{"priority": {walkSeed.priority}}, 4, false, readAsMember, ""},
 		{"advances=", url.Values{"advances": {walkSeed.advances}}, 4, false, readAsMember, ""},
@@ -903,6 +949,45 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		{"closed_from=", url.Values{}, 4, false, readAsMember, "closed_from"},
 		{"closed_to=", url.Values{}, 4, false, readAsMember, "closed_to"},
 	}
+	boardCases := []struct {
+		name, key, value string
+		send             func(t *testing.T, target string) httpAnswer
+	}{
+		{"q=", "q", walkSeed.word, readAsMember},
+		{"open_asks=true", "open_asks", "true", readAsMember},
+		{"unread=true", "unread", "true", readAsMember},
+		{"claim=takeable", "claim", "takeable", readAsMember},
+		{"claim=unclaimed", "claim", "unclaimed", readAsMember},
+		{"roots=true as a reader who may not read a parent", "roots", "true", readAsOutsider},
+	}
+	for _, board := range boardCases {
+		for _, sort := range []string{"status", "rank"} {
+			filters := url.Values{board.key: {board.value}, "sort": {sort}}
+			walkCases = append(walkCases, struct {
+				name    string
+				filters url.Values
+				limit   int
+				keyWalk bool
+				send    func(t *testing.T, target string) httpAnswer
+				window  string
+			}{board.name + " sort=" + sort, filters, 4, false, board.send, ""})
+		}
+	}
+
+	t.Run("each of the Board's filters leaves out an issue of the project", func(t *testing.T) {
+		list := "/api/v2/projects/" + walkSeed.project + "/issues?limit=250"
+		whole := builtPage(t, list, readAsMember(t, list)).keys()
+		for _, board := range boardCases {
+			target := list + "&" + board.key + "=" + board.value
+			if kept := builtPage(t, target, board.send(t, target)).keys(); len(kept) >= len(whole) {
+				t.Errorf("%s answers %d issues of the project's %d, so its walks would show nothing of the filter", target, len(kept), len(whole))
+			}
+		}
+		roots := list + "&roots=true"
+		if slices.Contains(builtPage(t, roots, readAsMember(t, roots)).keys(), walkSeed.orphan) || !slices.Contains(builtPage(t, roots, readAsOutsider(t, roots)).keys(), walkSeed.orphan) {
+			t.Errorf("%s answers %s, whose parent is private, to the member or not to the outsider, want it to the outsider alone", roots, walkSeed.orphan)
+		}
+	})
 
 	t.Run("advances= and advances= with own=true read different lists", func(t *testing.T) {
 		lists := map[string][]string{}
@@ -1036,6 +1121,33 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			})
 		}
 	}
+
+	t.Run("walk ref= of a number that names two issues on GET /api/v2/issues", func(t *testing.T) {
+		list := "/api/v2/issues?ref=" + url.QueryEscape(walkNumber)
+		statusOf := func(key, status string) {
+			if ans := sendAs(t, owner, http.MethodPatch, "/api/v1/issues/"+key, `{"status":"`+status+`"}`); ans.status != http.StatusOK {
+				t.Fatalf("set %s to %s: %s", key, status, ans)
+			}
+		}
+		statusOf(walkSeed.ref[0], "backlog")
+		statusOf(walkSeed.ref[1], "todo")
+		kept := builtPage(t, "whole ref=", readAsMember(t, list+"&limit=250")).keys()
+		if !slices.Equal(kept, walkSeed.ref) {
+			t.Fatalf("ref= names %v, want %v", kept, walkSeed.ref)
+		}
+		first := readAsMember(t, list+"&limit=1&continuation=true")
+		got := builtPage(t, "page 1 of ref=", first).keys()
+		secondTarget, _ := continuationNextTarget(t, "page 1 of ref=", first)
+		statusOf(walkSeed.ref[1], model.IssueStatusTriage)
+		if today := builtPage(t, "ref= as it stands", readAsMember(t, list+"&limit=250")).keys(); len(today) != 2 || today[0] != walkSeed.ref[1] {
+			t.Fatalf("after the status change ref= names %v, want %s first", today, walkSeed.ref[1])
+		}
+		second := readAsMember(t, secondTarget)
+		got = append(got, builtPage(t, "page 2 of ref=", second).keys()...)
+		if links := continuationNextLinks(second.header); !slices.Equal(got, kept) || len(links) != 0 {
+			t.Errorf("the walk of ref= answers %v and then links %v, want %v in two pages", got, links, kept)
+		}
+	})
 
 	t.Run("negative control: without the update trigger of issue_list_times each window walk differs from its list read whole", func(t *testing.T) {
 		const trigger = "issues_issue_list_times_update"
@@ -1184,7 +1296,7 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		t.Logf("offset negative control: repeated=%v skipped=%v", repeated, skipped)
 	})
 
-	t.Run("section 13 decision table on the built server", func(t *testing.T) {
+	t.Run("each refusal on the built server", func(t *testing.T) {
 		issuesPath := "/api/v2/issues"
 		paPath := "/api/v2/projects/" + corpus.PublicProject + "/issues"
 		pbPath := "/api/v2/projects/" + corpus.PrivateProject + "/issues"

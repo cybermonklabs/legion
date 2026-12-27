@@ -7,32 +7,22 @@ import (
 	"maps"
 	"net"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 )
 
 const (
 	continuationFilteredRequests   = 50
 	continuationFilteredUnanswered = 2
-	continuationFilteredPrefix     = "filtered-"
-	continuationLimitedList        = "limited"
 )
-
-type continuationFilter struct {
-	Name     string `json:"name"`
-	Query    string `json:"query"`
-	Value    string `json:"value,omitempty"`
-	windowed bool
-}
 
 type continuationFilteredGroup struct {
 	Form          string             `json:"form"`
 	Target        string             `json:"target"`
 	Caller        string             `json:"caller"`
 	Pages         relationVisibility `json:"issues_pages_at_start"`
+	Limit         int                `json:"limit"`
 	Keys          int                `json:"keys"`
 	Totals        []int              `json:"totals,omitempty"`
 	Sent          int                `json:"sent"`
@@ -44,7 +34,7 @@ type continuationFilteredGroup struct {
 }
 
 func (g continuationFilteredGroup) judged() bool {
-	return g.Keys > continuationLimit || g.Unanswered > 0
+	return g.Keys > g.Limit || g.Unanswered > 0
 }
 
 type continuationLimitedCaller struct {
@@ -53,112 +43,8 @@ type continuationLimitedCaller struct {
 	Unreadable int    `json:"unreadable"`
 }
 
-func (r *continuationCost) chooseFilters(ctx context.Context) ([]continuationFilter, error) {
-	values, err := r.db.filterValues(ctx)
-	if err != nil {
-		return nil, err
-	}
-	largest := func(form string, values []string, query func(string) string) (string, error) {
-		chosen, most := "", -1
-		for _, value := range values {
-			page, err := r.client.get(ctx, continuationIssues.Path+"?limit="+strconv.Itoa(continuationLimit)+"&"+query(value), "choose-"+form)
-			if err != nil {
-				return "", err
-			}
-			if page.Status != http.StatusOK {
-				return "", fmt.Errorf("choose the %s filter: %s answered %s", form, query(value), page.answer())
-			}
-			if page.Total > most {
-				chosen, most = value, page.Total
-			}
-		}
-		if chosen == "" {
-			return "", fmt.Errorf("choose the %s filter: no value to choose from", form)
-		}
-		return chosen, nil
-	}
-	level, err := largest("priority", []string{"0", "1", "2", "3"}, func(v string) string { return "priority=" + v })
-	if err != nil {
-		return nil, err
-	}
-	advances, err := largest("advances", values.Priorities, func(v string) string { return "advances=" + url.QueryEscape(v) })
-	if err != nil {
-		return nil, err
-	}
-	labelQuery := "label=" + url.QueryEscape(values.Label)
-	filters := []continuationFilter{
-		{Name: "open", Query: "open=true"},
-		{Name: "label", Query: labelQuery, Value: values.Label},
-		{Name: "priority", Query: "priority=" + level, Value: level},
-		{Name: "priority-none", Query: "priority=none"},
-		{Name: "priority-every", Query: "priority=0&priority=1&priority=2&priority=3&priority=none"},
-		{Name: "priority-levels", Query: "priority=0&priority=1&priority=2&priority=3"},
-		{Name: "advances", Query: "advances=" + url.QueryEscape(advances), Value: advances},
-		{Name: "advances-every", Query: "advances=none&advances=any"},
-		{Name: "advances-any", Query: "advances=any"},
-	}
-	for _, w := range []struct {
-		key   string
-		times []time.Time
-	}{{"updated", values.Updated}, {"closed", values.Closed}} {
-		for i, suffix := range []string{"", "50", "10"} {
-			at := w.times[i].UTC().Format(time.RFC3339Nano)
-			query := w.key + "_from=" + url.QueryEscape(at)
-			filters = append(filters,
-				continuationFilter{Name: w.key + suffix, Query: query, Value: at, windowed: true},
-				continuationFilter{Name: w.key + suffix + "-label", Query: query + "&" + labelQuery, Value: at + ", " + values.Label, windowed: true})
-		}
-	}
-	return append(filters, continuationFilter{Name: "route-no-holder", Query: "route_status=no_holder"}), nil
-}
-
-func filteredTarget(list continuationList, sort string, filter continuationFilter) string {
-	return list.Path + "?" + strings.Join([]string{"limit=" + strconv.Itoa(continuationLimit), "sort=" + sort, filter.Query, "continuation=true"}, "&")
-}
-
-type filteredPlan struct {
-	form, target, caller string
-	client               *continuationClient
-	windowed             bool
-}
-
 func (r *continuationCost) filteredGroups(ctx context.Context) error {
-	filters, err := r.chooseFilters(ctx)
-	if err != nil {
-		return err
-	}
-	r.summary.Filters = filters
-	var plans []filteredPlan
-	for _, list := range r.summary.Lists {
-		for _, sort := range []string{"status", "rank"} {
-			for _, filter := range filters {
-				plans = append(plans, filteredPlan{continuationFilteredPrefix + list.Name + "-" + sort + "-" + filter.Name, filteredTarget(list.continuationList, sort, filter), r.summary.Caller, r.client, filter.windowed})
-			}
-		}
-	}
-	if r.limited != nil {
-		everyone, err := r.client.get(ctx, continuationIssues.Path+"?limit="+strconv.Itoa(continuationLimit), "limited-count")
-		if err != nil {
-			return err
-		}
-		readable, err := r.limited.get(ctx, continuationIssues.Path+"?limit="+strconv.Itoa(continuationLimit), "limited-count")
-		if err != nil {
-			return err
-		}
-		if everyone.Status != http.StatusOK || readable.Status != http.StatusOK {
-			return fmt.Errorf("count the limited caller's issues: %s answered %s, and %s answered %s", r.summary.Caller, everyone.answer(), r.summary.Limited.Caller, readable.answer())
-		}
-		r.summary.Limited.Readable, r.summary.Limited.Unreadable = readable.Total, everyone.Total-readable.Total
-		if readable.Total >= everyone.Total-readable.Total {
-			return fmt.Errorf("the limited caller %s may read %d issues and may not read %d: a caller who may read fewer than it may not is needed", r.summary.Limited.Caller, readable.Total, everyone.Total-readable.Total)
-		}
-		for _, filter := range filters {
-			if filter.Name == "priority" || filter.Name == "priority-none" {
-				plans = append(plans, filteredPlan{continuationFilteredPrefix + continuationLimitedList + "-" + filter.Name, filteredTarget(continuationIssues, "status", filter), r.summary.Limited.Caller, r.limited, false})
-			}
-		}
-	}
-	for _, p := range plans {
+	for _, p := range r.plans {
 		if err := r.sendFilteredGroup(ctx, p); err != nil {
 			return err
 		}
@@ -174,7 +60,7 @@ func (r *continuationCost) sendFilteredGroup(ctx context.Context, p filteredPlan
 	if err != nil {
 		return fmt.Errorf("before %s: %w", p.form, err)
 	}
-	g := continuationFilteredGroup{Form: p.form, Target: p.target, Caller: p.caller, Pages: pages}
+	g := continuationFilteredGroup{Form: p.form, Target: p.target, Caller: p.caller, Pages: pages, Limit: p.limit}
 	for range continuationFilteredRequests {
 		page, err := p.client.get(ctx, p.target, p.form)
 		var timeout net.Error
@@ -198,7 +84,7 @@ func (r *continuationCost) sendFilteredGroup(ctx context.Context, p filteredPlan
 			switch {
 			case page.Next != "":
 				g.Continuations++
-			case page.Total > continuationLimit:
+			case page.Total > p.limit:
 				g.Unlinked++
 			}
 		}
@@ -206,7 +92,7 @@ func (r *continuationCost) sendFilteredGroup(ctx context.Context, p filteredPlan
 	slices.Sort(g.Totals)
 	fmt.Printf("continuation-cost: %s: %d first pages, %d unanswered, %d made a continuation, %d answered more keys than a page and made none, totals %v\n",
 		g.Form, g.Sent, g.Unanswered, g.Continuations, g.Unlinked, g.Totals)
-	if p.windowed {
+	if p.filter.compared {
 		if err := r.readPlainTotal(ctx, p, &g); err != nil {
 			return err
 		}
@@ -219,15 +105,17 @@ func (r *continuationCost) windowDirtyGroups(ctx context.Context) error {
 	total := r.summary.Lists[0].FirstTotal
 	half := total/2 + total%2
 	for _, filter := range r.summary.Filters {
-		form := continuationFilteredPrefix + continuationIssues.Name + "-status-" + filter.Name
+		form := filteredForm(continuationIssues.Name, "status", filter.Name)
 		i := slices.IndexFunc(r.summary.FilteredGroups, func(g continuationFilteredGroup) bool { return g.Form == form })
-		if !filter.windowed || i < 0 || r.summary.FilteredGroups[i].Keys < half {
+		if !filter.dirtied || i < 0 || r.summary.FilteredGroups[i].Keys < half {
 			continue
 		}
 		phase := form + continuationDirtySuffix
 		err := r.dirtyIssues(ctx, phase, nil)
 		if err == nil {
-			err = r.sendFilteredGroup(ctx, filteredPlan{phase, r.summary.FilteredGroups[i].Target, r.summary.Caller, r.client, true})
+			err = r.sendFilteredGroup(ctx, filteredPlan{
+				form: phase, target: r.summary.FilteredGroups[i].Target, caller: r.summary.Caller, client: r.client, limit: continuationLimit, filter: filter,
+			})
 		}
 		if rerr := r.restore(ctx, continuationAutovacuumResetStatement); rerr != nil {
 			err = errors.Join(err, rerr)
@@ -306,14 +194,11 @@ func refusedAnswers(lines []accessLine) string {
 const continuationPlainTotalPrefix = "total-"
 
 func (r *continuationCost) readPlainTotal(ctx context.Context, p filteredPlan, g *continuationFilteredGroup) error {
-	target, err := url.Parse(p.target)
+	target, err := withoutContinuation(p.target)
 	if err != nil {
-		return fmt.Errorf("parse the target of %s: %w", p.form, err)
+		return err
 	}
-	query := target.Query()
-	query.Del("continuation")
-	target.RawQuery = query.Encode()
-	page, err := p.client.get(ctx, target.String(), continuationPlainTotalPrefix+p.form)
+	page, err := p.client.get(ctx, target, continuationPlainTotalPrefix+p.form)
 	var timeout net.Error
 	switch {
 	case errors.As(err, &timeout) && timeout.Timeout():

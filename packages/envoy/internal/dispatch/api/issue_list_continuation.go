@@ -296,13 +296,20 @@ func issuePlainIndexContinuedV2Query(oneProject bool, order v2Order) string {
 		issueContinuedKeyWrite(param, limit, order, false)
 }
 
-func issueStoredContinuedV2Query(oneProject bool, order v2Order, drops bool) string {
-	param := nextParameters(issueListFiltersV2WithAccessParameters)
+func issueStoredContinuedV2Query(oneProject, pinned bool, order v2Order, drops, routes bool) string {
+	param, _, _, pinnedJoin := issueFilteredParameters(v2IssueFilterSet{}, pinned)
+	columns := issueContinuedColumns
+	if routes {
+		columns = issueFilteredRouteColumns
+	}
+	with := issueChainFilterTermsV2Stored(drops) + `, ` +
+		issueContinuedFiltered("issues i", pinnedJoin, columns, `where `+issuePlainProjectFilterV2(oneProject)+`
+		  and `+issuePlainStoredFilterArmsOver(drops, issueListArmsOverSets))
+	if routes {
+		return issueFilteredRoutesText(with, order)
+	}
 	limit := param()
-	return `with recursive ` + issueChainFilterTermsV2Stored(drops) + `, ` +
-		issueContinuedFiltered("issues i", "", issueContinuedColumns, `where `+issuePlainProjectFilterV2(oneProject)+`
-		  and `+issuePlainStoredFilterArmsOver(drops, issueListWindowsSide)) + `, ` +
-		issueContinuedKeyWrite(param, limit, order, true)
+	return `with recursive ` + with + `, ` + issueContinuedKeyWrite(param, limit, order, true)
 }
 
 func issueContinuedListingV2Query(f v2IssueFilterSet, pinned bool, terms v2IssueFilterTerms, routes bool, order v2Order) string {
@@ -348,7 +355,7 @@ func issueContinuedPlainTerms(terms v2IssueFilterTerms) string {
 }
 
 func issueContinuedPlainFilters(oneProject bool, terms v2IssueFilterTerms) string {
-	filters := `where ` + issueFilteredRowFilterOver(oneProject, true, issueListWindowsSide)
+	filters := `where ` + issueFilteredRowFilterOver(oneProject, true, issueListArmsOverSets)
 	if terms.Priority {
 		filters += "\n\t\t  and " + issueListPriorityFilter
 	} else {
@@ -373,11 +380,13 @@ func issueContinuedFiltered(from, pinnedJoin, columns, filters string) string {
 	)`
 }
 
-var issueListWindowsSide = issueListWindows{
+var issueListArmsOverSets = issueListArms{
 	updatedFrom: `($4::timestamptz is null or i.key in (select l.key from issue_list_times l where l.updated_at >= $4))`,
 	updatedTo:   `($18::timestamptz is null or i.key in (select l.key from issue_list_times l where l.updated_at < $18))`,
 	closed: `(($9::timestamptz is null and $10::timestamptz is null) or i.key in (select l.key from issue_list_times l
 		      where ($9::timestamptz is null or l.closed_at >= $9) and ($10::timestamptz is null or l.closed_at < $10)))`,
+	board: `
+		  and ` + issueBoardOpenAsksArmV2 + issueBoardWalkArmsV2("$19", "$23", "$24", "$25", "$22", "$20"),
 }
 
 const issueContinuationFilteredProjects = `array(select p.key from projects p where exists (select 1 from filtered i where i.project_key = p.key) order by p.key)`

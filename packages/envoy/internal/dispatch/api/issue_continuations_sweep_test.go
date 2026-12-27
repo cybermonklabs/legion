@@ -85,9 +85,6 @@ func requireIssueContinuationsLeft(t *testing.T, database *store.Store, label st
 // expires in 15 minutes, one maintenance pass (maintenancePass, the work RunMaintenanceSweep runs
 // at each tick) deletes the first and its key rows and keeps the second with its own. The test
 // triggers the pass rather than running the loop on a shortened interval.
-//
-// Base verdict: fails at the base commit (no migration creates issue_continuations, and no pass
-// deletes a continuation).
 func TestTheMaintenancePassDeletesTheExpiredContinuationAndKeepsTheLiveOne(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -103,9 +100,6 @@ func TestTheMaintenancePassDeletesTheExpiredContinuationAndKeepsTheLiveOne(t *te
 // maintenance pass deletes the 1,000 that expired first with their key rows and leaves the last of
 // them to expire, and the second pass deletes it. The live one stays through both, so no statement
 // on the tables runs long however many lists expired at once.
-//
-// Base verdict: fails at the base commit (no migration creates issue_continuations, and no pass
-// deletes a continuation).
 func TestOnePassOfTheContinuationSweepDeletesAtMostOneThousandOldestFirst(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -123,9 +117,6 @@ func TestOnePassOfTheContinuationSweepDeletesAtMostOneThousandOldestFirst(t *tes
 // names no table, the maintenance pass logs the failure and still runs the sweeps after it: the same
 // pass deletes a search record past its 90 days (sweepSearchRecords, the pass's last sweep) and
 // keeps one inside them.
-//
-// Base verdict: fails at the base commit (no migration creates issue_continuations, so there is no
-// table to rename).
 func TestAFailedContinuationSweepStillLetsTheNextSweepRun(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

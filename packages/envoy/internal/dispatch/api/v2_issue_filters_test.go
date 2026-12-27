@@ -503,16 +503,6 @@ func newFakeListenerServer(t *testing.T, roster *fakeRoster) string {
 // parent=). Each reads the same oracle, so the two answer the same: both readers read priority=
 // from the stored tables, the member advances= too, and the non-member, who sees every project but
 // PB, reads advances= from them less each entry a hidden issue cuts.
-//
-// Base verdict: fails at the base commit (ancestor is 400 QUERY_KEY_UNKNOWN and no access clause).
-// A build that ends a row's priority at the first issue its reader may not read answers the
-// non-member g2, h1, e5 and f6 no resolved_priority and fails; a build that names c3 as g2's or h1's
-// priority_from to the non-member fails; a build that gives the non-member g2 under ancestor=p, c3
-// in p's progress, or g2's and e5's access-01 entries fails; and a build that serves the stored
-// advances rows to every reader fails the run with the fills done, where the non-member gets g2 and
-// e5 under advances=access-01. The read with the fills recorded not done is this test, and the read
-// with them done is TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayReadFilled,
-// so that neither holds Bazel's 60 s case cap.
 func TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayRead(t *testing.T) {
 	t.Parallel()
 	ancestorFilterAnswersWhatTheReaderMayRead(t, false)
@@ -1090,8 +1080,6 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 // /api/v2 issue-list routes over issuelistseed.AccessTree: readable subset in list order, deduplication,
 // 250-key bound (250 accepted, 251 distinct and 251 duplicate refused 400 INVALID_QUERY naming 250),
 // missing/unreadable keys yielding empty list (never whole list), intersection with `ref=`, and paging.
-//
-// Base verdict: fails at the base commit (key is 400 QUERY_KEY_UNKNOWN and no access clause).
 func TestTheKeyFilterAnswersExactlyTheReadableIssuesItNames(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1297,8 +1285,6 @@ func TestTheKeyFilterAnswersExactlyTheReadableIssuesItNames(t *testing.T) {
 // which api_norace_test and the Job's scale-tests mode run with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set
 // (requireIssueListScaleTests). AccessTree's subtest holds the same chains and key= to the same
 // bounds. The plain list's `parent=` arm fails the same measurement.
-//
-// Base verdict: fails at the base commit (filters are 400 QUERY_KEY_UNKNOWN).
 func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1729,9 +1715,6 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRowsOnProduction(t *testing.T) {
 // its own: this one and its parts 2 to 6, each the rows whose place in the inventory falls to it
 // (v2InventoryParts), so that none holds Bazel's 60 s case cap. This one also holds the table to
 // the builder and runs the 404 and the negative control.
-//
-// Base verdict: fails at the base commit (plain /api/v2 text leaks PB to non-member, and the new
-// filters are 400 QUERY_KEY_UNKNOWN).
 func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 	t.Parallel()
 	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 0)
@@ -2276,27 +2259,37 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		expected: func(c accessCred) []storedIssueMeta { return filterOracle(c, isLiveRoute) },
 	})
 	for _, stored := range []struct {
-		name, query string
-		keep        func(storedIssueMeta) bool
+		prefix, query string
+		keep          func(storedIssueMeta) bool
 	}{
-		{"plain_stored_continued", "", func(storedIssueMeta) bool { return true }},
-		{"plain_project_stored_continued", "project=" + corpus.PrivateProject, func(m storedIssueMeta) bool { return m.Project == corpus.PrivateProject }},
+		{"plain", "", func(storedIssueMeta) bool { return true }},
+		{"plain_project", "project=" + corpus.PrivateProject, func(m storedIssueMeta) bool { return m.Project == corpus.PrivateProject }},
 	} {
 		target := withQuery("/api/v2/issues", "continuation=true&limit=1&priority="+strconv.Itoa(int(keptLevel))+"&advances=any")
 		if stored.query != "" {
 			target = withQuery(target, stored.query)
 		}
-		row := textRow{
-			name: stored.name, target: target, continued: true, stored: true,
-			expected: func(c accessCred) []storedIssueMeta {
-				return filterOracle(c, func(m storedIssueMeta) bool {
-					return stored.keep(m) && keptPriority(c, m) && keptAdvances(c, m, false)
+		for _, set := range []struct{ pinned, routes bool }{{false, false}, {false, true}, {true, false}, {true, true}} {
+			setTarget := target
+			if set.pinned {
+				setTarget = withQuery(setTarget, "pinned=true")
+			}
+			if set.routes {
+				setTarget = withQuery(setTarget, "route_status=live")
+			}
+			for _, drops := range []bool{false, true} {
+				inventory = append(inventory, textRow{
+					name: storedKeyStatementName(stored.prefix, set.pinned, drops, set.routes), target: setTarget,
+					pinned: set.pinned, continued: true, stored: true, drops: drops,
+					expected: func(c accessCred) []storedIssueMeta {
+						return filterOracle(c, func(m storedIssueMeta) bool {
+							return stored.keep(m) && (!set.pinned || isPinned(c, m)) && (!set.routes || isLiveRoute(m)) &&
+								keptPriority(c, m) && keptAdvances(c, m, false)
+						})
+					},
 				})
-			},
+			}
 		}
-		inventory = append(inventory, row)
-		row.name, row.drops = strings.Replace(row.name, "_stored", "_stored_drops", 1), true
-		inventory = append(inventory, row)
 	}
 	for _, row := range slices.Clone(inventory) {
 		if !isKeyStatementName(row.name) {
@@ -2611,9 +2604,6 @@ func TestAV2ProjectReadOfAMissingProjectAnswersProjectNotFound(t *testing.T) {
 // TestTheV2IssueListServesNoReadAtACut verifies that both /api/v2 issue-list routes, plain and
 // with each new filter, refuse as_of= with 400 QUERY_KEY_UNKNOWN naming as_of, and refuse a
 // read-only broker token carrying a cut with 403 AS_OF_TOKEN_NOT_SERVED.
-//
-// Base verdict: fails at the base commit (ancestor=, key= and changed_after= are themselves unknown
-// query keys, so a request carrying ancestor=&as_of= can refuse ancestor before as_of).
 func TestTheV2IssueListServesNoReadAtACut(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -3288,10 +3278,6 @@ func cutChangedAfterRead(t *testing.T, fake *clocktest.Fake, handler http.Handle
 // text with no limit of 1,000 examines all 1,500 changes of the sparse row, the project-wide
 // priority terms read every issue of the project, and a scan of every issue's changes in order for
 // key= reads the 1,500 other changes; the count names each.
-//
-// Base verdict: fails at the base commit (changed_after is 400 QUERY_KEY_UNKNOWN, and no item
-// carries last_event_id). At #6938's head 121f2e14 and at be0567fb the private project's row
-// fails: the outsider's examined 1,000 are private changes and its changed_through names one.
 func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -3977,6 +3963,90 @@ func unkeyedChildReads(t *testing.T, plan json.RawMessage, planned map[string]bo
 	return unkeyed
 }
 
+// TestEveryV2IssueListReadAnswersTheComponentsReasonTree holds every /api/v2 issue-list read - the
+// plain page, changed_after, key and ancestor, each with and without a route_status the roster
+// judges, on GET /api/v2/issues and on the project's route - to the display tree every listing
+// carries: under `Dispatch-Trees: 1` an issue whose components touch none answers
+// components_reason_tree, the tree its own read (GET /api/v1/issues/{key}) answers for that reason,
+// and without the header it answers none. A read that writes its page around writeIssueListPageV2
+// answers no tree and fails here.
+func TestEveryV2IssueListReadAnswersTheComponentsReasonTree(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee, next_number) values ('P01', 'Reason rows', 'alice', 10)`,
+		`insert into issues (key, project_key, number, title, status, created_by, rank, parent_key, route)
+			values ('P01-1', 'P01', 1, 'The anchor', 'todo', '{"kind":"user","id":"alice"}', '00000001', null, null),
+			       ('P01-2', 'P01', 2, 'Below the anchor', 'todo', '{"kind":"user","id":"alice"}', '00000002', 'P01-1', 'role:` + changedAfterLiveRole + `')`,
+		`insert into issue_components (issue_key, mode, reason)
+			values ('P01-2', 'none', 'It touches no **component**: it changes a read alone.')`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("write the rows: %v", err)
+		}
+	}
+	(&changedAfterFixture{t: t, database: database}).change("P01-1", "P01-2")
+	roster := &fakeRoster{}
+	roster.set("ses_reason_tree_live", changedAfterLiveRole)
+	handler, _, _ := newTestServer(t, testServerOptions{
+		store: database, envoyURL: newFakeListenerServer(t, roster), clock: clocktest.Held(), settle: pastTheRun,
+	})
+	read := func(target string, trees bool) []byte {
+		t.Helper()
+		request := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
+		if trees {
+			request.Header.Set(displayTreesHeader, "1")
+		}
+		response := httptest.NewRecorder()
+		underTheSharedWait(t, "GET "+target, handler).ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s (trees %t): status=%d body=%s", target, trees, response.Code, response.Body.String())
+		}
+		return response.Body.Bytes()
+	}
+	type reasonTree struct {
+		Key  string `json:"key"`
+		Tree any    `json:"components_reason_tree"`
+	}
+	var own reasonTree
+	if err := json.Unmarshal(read("/api/v1/issues/P01-2", true), &own); err != nil || own.Tree == nil {
+		t.Fatalf("UNKNOWN: P01-2's own read answered no components_reason_tree (%v), so no listing is held to it", err)
+	}
+	var targets []string
+	for _, target := range []string{
+		"/api/v2/issues?limit=50",
+		"/api/v2/projects/P01/issues?limit=50",
+		"/api/v2/issues?changed_after=0",
+		"/api/v2/projects/P01/issues?changed_after=0",
+		"/api/v2/issues?key=P01-2",
+		"/api/v2/projects/P01/issues?key=P01-2",
+		"/api/v2/issues?ancestor=P01-1",
+		"/api/v2/projects/P01/issues?ancestor=P01-1",
+	} {
+		targets = append(targets, target, target+"&route_status=live")
+	}
+	for _, target := range targets {
+		for _, trees := range []bool{false, true} {
+			var page struct {
+				Items []reasonTree `json:"items"`
+			}
+			if err := json.Unmarshal(read(target, trees), &page); err != nil {
+				t.Fatalf("GET %s (trees %t): decode: %v", target, trees, err)
+			}
+			index := slices.IndexFunc(page.Items, func(item reasonTree) bool { return item.Key == "P01-2" })
+			switch {
+			case index < 0:
+				t.Errorf("GET %s (trees %t) lists no P01-2: %+v", target, trees, page.Items)
+			case trees && !reflect.DeepEqual(page.Items[index].Tree, own.Tree):
+				t.Errorf("GET %s under the header answers P01-2's components_reason_tree %v, want its own read's %v", target, page.Items[index].Tree, own.Tree)
+			case !trees && page.Items[index].Tree != nil:
+				t.Errorf("GET %s without the header answers P01-2's components_reason_tree %v, want none", target, page.Items[index].Tree)
+			}
+		}
+	}
+}
+
 // TestAUnionThatKeepsEveryIssueAnswersAsNoFilter holds the two unions that keep every issue their
 // reader may read (answerIssueListV2), over AccessTree with one issue that resolves no priority,
 // for a reader who sees both projects (Member) and one who may not read the private one
@@ -3993,10 +4063,6 @@ func unkeyedChildReads(t *testing.T, plan json.RawMessage, planned map[string]bo
 // the lists of each value read the stored membership, and over one whose fills do not, so they walk
 // the parent chain. Its control reads priority= of every level without none, which keeps fewer
 // issues, so the partition and the comparison can fail.
-//
-// Base verdict: passes at the base commit, which tests each issue against each union's filter on
-// both paths; the base verdict of the continued union's index form is
-// TestAPlainContinuedFirstPagePinsItsKeyStatementAlone's.
 func TestAUnionThatKeepsEveryIssueAnswersAsNoFilter(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

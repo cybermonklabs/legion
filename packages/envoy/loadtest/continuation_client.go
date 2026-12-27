@@ -38,7 +38,7 @@ type continuationClient struct {
 	token     string
 	http      *http.Client
 	sent      int
-	afterEach func(ctx context.Context, sent int) error
+	afterEach func(ctx context.Context) error
 }
 
 const continuationClientTimeout = 2 * time.Minute
@@ -114,7 +114,7 @@ func (c *continuationClient) get(ctx context.Context, target, form string) (cont
 	}
 	c.sent++
 	if c.afterEach != nil {
-		if err := c.afterEach(ctx, c.sent); err != nil {
+		if err := c.afterEach(ctx); err != nil {
 			return page, err
 		}
 	}
@@ -164,6 +164,13 @@ func (w continuationWalk) complete(expected int) error {
 	}
 	if len(w.Keys) != expected {
 		return fmt.Errorf("the walk read %d keys of the expected %d", len(w.Keys), expected)
+	}
+	seen := make(map[string]struct{}, len(w.Keys))
+	for _, key := range w.Keys {
+		if _, repeated := seen[key]; repeated {
+			return fmt.Errorf("the walk read %s twice", key)
+		}
+		seen[key] = struct{}{}
 	}
 	pages := max(1, 1+(expected-1)/continuationLimit)
 	if w.Pages != pages {

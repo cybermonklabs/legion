@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -97,7 +99,10 @@ func TestContinuationPeakSamplingIncludesTheLimitedCaller(t *testing.T) {
 	cost := issuesCost(t, db.fakeWindowDB, fake)
 	cost.db = db
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		db.requests++
+		if form := strings.TrimPrefix(r.Header.Get("User-Agent"), continuationAgent); !strings.HasPrefix(form, "preflight-") &&
+			!strings.HasPrefix(form, "choose-") && !strings.HasPrefix(form, "count-") && form != "limited-count" {
+			db.requests++
+		}
 		if r.Header.Get("Authorization") == "Bearer limited-fixture" {
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "total": 500})
 			return
@@ -116,7 +121,7 @@ func TestContinuationPeakSamplingIncludesTheLimitedCaller(t *testing.T) {
 	if err := cost.run(context.Background(), 0); err != nil {
 		t.Fatal(err)
 	}
-	want := db.requests - 2
+	want := db.requests
 	if cost.requests != want || len(db.sampled) == 0 || db.sampled[len(db.sampled)-1] != want/continuationSizeEvery*continuationSizeEvery {
 		t.Fatalf("sampled %v with count %d after %d HTTP requests, want shared count %d", db.sampled, cost.requests, db.requests, want)
 	}
@@ -126,6 +131,84 @@ func TestContinuationPeakSamplingIncludesTheLimitedCaller(t *testing.T) {
 	for i, sent := range db.sampled {
 		if sent != (i+1)*continuationSizeEvery {
 			t.Fatalf("sample %d follows request %d, want %d", i, sent, (i+1)*continuationSizeEvery)
+		}
+	}
+}
+
+// TestAContinuationWalkIsRefusedWhereItMissesOrRepeatsAKey holds each refusal of
+// continuationWalk.complete, a walk of the right count that read one key twice among them.
+func TestAContinuationWalkIsRefusedWhereItMissesOrRepeatsAKey(t *testing.T) {
+	keys := make([]string, 600)
+	for i := range keys {
+		keys[i] = "K-" + strconv.Itoa(i)
+	}
+	whole := continuationWalk{Total: 600, Keys: keys, Pages: 3, Second: "second", Last: "last"}
+	if err := whole.complete(600); err != nil {
+		t.Fatalf("a whole walk was refused: %v", err)
+	}
+	for _, c := range []struct {
+		name, want string
+		change     func(w *continuationWalk)
+	}{
+		{"another total", "a total of 599, expected 600", func(w *continuationWalk) { w.Total = 599 }},
+		{"a missing key", "599 keys of the expected 600", func(w *continuationWalk) { w.Keys = keys[:599] }},
+		{"a repeated key", "read K-3 twice", func(w *continuationWalk) {
+			w.Keys = slices.Clone(keys)
+			w.Keys[599] = "K-3"
+		}},
+		{"a missing page", "2 pages of the expected 3", func(w *continuationWalk) { w.Pages = 2 }},
+		{"no later page's target", "no second or last page target", func(w *continuationWalk) { w.Second = "" }},
+		{"one target for two pages", "the same target", func(w *continuationWalk) { w.Last = "second" }},
+	} {
+		walk := whole
+		c.change(&walk)
+		if err := walk.complete(600); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: the walk's refusal is %v, want it to say %q", c.name, err, c.want)
+		}
+	}
+}
+
+// TestAWindowWhoseCountersDidNotMoveIsMeasuredAgain holds counterWindow.measure to a later page's
+// reads: a window whose counters after the request equal those before it, and one whose counters
+// moved for the header row alone or for the key rows alone, measured no page, so each is measured
+// again and the growth judge refuses it.
+func TestAWindowWhoseCountersDidNotMoveIsMeasuredAgain(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		frozen []string
+	}{
+		{"every counter frozen", []string{headerTable, keysTable}},
+		{"the header row alone read", []string{keysTable}},
+		{"the key rows alone read", []string{headerTable}},
+	} {
+		window := cloneWindow(counterFixture(t)["second"])
+		before := window.Before[len(window.Before)-1]
+		for _, reading := range window.After {
+			for _, name := range c.frozen {
+				reading.Tables[name] = before.Tables[name]
+			}
+		}
+		read, again, err := window.measure()
+		if err != nil || !strings.Contains(again, "hold no row read of "+c.frozen[0]) || read != (pageRead{}) {
+			t.Errorf("%s: measured %+v, again %q (%v), want it measured again for %s", c.name, read, again, err, c.frozen[0])
+		}
+		var windows []counterWindow
+		for _, name := range []string{"measure-second-issues", "measure-last-issues", "measure-second-project", "measure-last-project"} {
+			good := counterFixture(t)["second"]
+			good.Name = name
+			windows = append(windows, good)
+		}
+		if _, err := judgeContinuationGrowth(windows, 2600); err != nil {
+			t.Fatalf("four windows that each read a page were refused: %v", err)
+		}
+		for i, good := range windows {
+			frozen := window
+			frozen.Name = good.Name
+			windows[i] = frozen
+			if growth, err := judgeContinuationGrowth(windows, 2600); err == nil || !strings.Contains(err.Error(), good.Name) {
+				t.Errorf("%s in %s alone: the growth judge answered %+v (%v), want a refusal that names the window", c.name, good.Name, growth, err)
+			}
+			windows[i] = good
 		}
 	}
 }

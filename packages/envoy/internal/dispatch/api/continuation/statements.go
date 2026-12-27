@@ -5,7 +5,7 @@ package continuation
 // projects, total and expires_at, each null where no row has the id. So a later page judges the
 // token's own expiry against the database's now() before any other check of the row, and a token
 // whose row the sweep has deleted answers that its list has expired rather than that it names no
-// list (dispatch://INFRA-7641/spec, "The order of the refusals").
+// list.
 const HeaderStatement = `select clock.now, c.owner, c.route, c.path, c.filters, c.projects, c.total, c.expires_at
   from (select now() as now) as clock
   left join issue_continuations c on c.id = $1`

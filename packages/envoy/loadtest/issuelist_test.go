@@ -1974,9 +1974,6 @@ func holdV1BigProjectBytes(t *testing.T, db *store.Store, read issuelistseed.Cor
 // production's 17,502, the counts it reads back by SQL hold production's 25 projects, each at its
 // size scaled to 8,751, within one, summing to 8,751, the largest P01, as the corpus it answers and
 // the corpus file it writes both say.
-//
-// Base verdict: fails at the base commit, whose seed-issue-lists takes no --issues and seeds
-// Production or Tenfold alone.
 func TestTheIssueListSeedWritesTheProfileItIsAsked(t *testing.T) {
 	production, tenfold := issuelistseed.Production.String(), issuelistseed.Tenfold.String()
 	if profile, err := issueListProfile(production, 0); err != nil || profile != issuelistseed.Production {
@@ -2544,37 +2541,15 @@ func TestTheV2FormsEnumerateConcreteValuesWithoutSchedulingThem(t *testing.T) {
 	}
 }
 
-func writeIssueListHarness(t *testing.T, work, script string) string {
-	t.Helper()
-	common, err := os.ReadFile("job/run-common.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(work, "run-common.sh"), common, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(work, "run.sh")
-	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
-func scriptDefinitions(t *testing.T, path string) string {
-	t.Helper()
-	source, err := os.ReadFile(path)
+func TestTheV2SetAsideRetainsVisibilityInputs(t *testing.T) {
+	source, err := os.ReadFile(heapOnlyScript)
 	if err != nil {
 		t.Fatal(err)
 	}
 	definitions, _, found := strings.Cut(string(source), "# ---- main ")
 	if !found {
-		t.Fatalf("%s holds no line # ---- main to end its definitions", path)
+		t.Fatal("cannot load the harness functions")
 	}
-	return definitions
-}
-
-func TestTheV2SetAsideRetainsVisibilityInputs(t *testing.T) {
-	definitions := scriptDefinitions(t, heapOnlyScript)
 	for _, tc := range []struct {
 		name, output string
 		status       int
@@ -2616,7 +2591,11 @@ chmod +x "$lt/run-step.sh"
 export LOADTEST_ROOT
 load_step
 `
-			cmd := exec.Command("bash", writeIssueListHarness(t, work, script))
+			scriptPath := filepath.Join(work, "run.sh")
+			if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("bash", scriptPath)
 			cmd.Env = append(os.Environ(), "TEST_WORK="+work, "TEST_OUTPUT="+tc.output, "TEST_STATUS="+strconv.Itoa(tc.status))
 			output, runErr := cmd.CombinedOutput()
 			var exit *exec.ExitError
@@ -2646,7 +2625,14 @@ load_step
 // is not.
 func TestTheV2GateJudgesTheMedianOfEachPagesReadsAfterAWarmUp(t *testing.T) {
 	t.Parallel()
-	definitions := scriptDefinitions(t, heapOnlyScript)
+	source, err := os.ReadFile(heapOnlyScript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definitions, _, found := strings.Cut(string(source), "# ---- main ")
+	if !found {
+		t.Fatal("cannot load the harness functions")
+	}
 	for _, tc := range []struct {
 		name, elapsed, status, lost, verdict, referred string
 	}{
@@ -2703,7 +2689,11 @@ v2_explain_report
 jq -r '[.priority_gate.reads[] | select(.fills == "done" and .referred)] | length' "$out/explain-v2.json"
 jq -r .priority_gate.verdict "$out/explain-v2.json"
 `
-			cmd := exec.Command("bash", writeIssueListHarness(t, work, script))
+			scriptPath := filepath.Join(work, "run.sh")
+			if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("bash", scriptPath)
 			cmd.Env = append(os.Environ(), "TEST_WORK="+work, "TEST_ELAPSED="+tc.elapsed, "TEST_STATUS="+tc.status, "TEST_LOST="+tc.lost)
 			output, err := cmd.CombinedOutput()
 			if err != nil {

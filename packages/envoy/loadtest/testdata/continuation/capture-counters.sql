@@ -1,5 +1,4 @@
--- capture-counters.sql: the PostgreSQL output the continuation cost run reads (dispatch://INFRA-7641,
--- plan section 17), captured for the tests of its reading and its judge
+-- capture-counters.sql: the PostgreSQL output the continuation cost run reads, captured for the tests of its reading and its judge
 -- (TestTheContinuationCostReadsTheServersOwnExecutions, TestTheContinuationJudgeNamesEachGroupAndTheGrowth):
 -- the per-table counters of pg_stat_user_tables and pg_statio_user_tables around the server's own
 -- statements, into table-counters.tsv, and pg_stat_wal's wal_bytes around a first page's write, into
