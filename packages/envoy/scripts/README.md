@@ -1791,14 +1791,10 @@ hub with a private project refuses every static client user). It publishes exact
 `$SYS.REQ.SERVER.PING.CONNZ`, `$JS.API.STREAM.PURGE.ENVOY_NOTIFICATIONS`,
 `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS`, `$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS` and
 `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`, and subscribes `_INBOX_legacy_cutover.>` alone.
-Its Jobs run in `envoy` as the ServiceAccount `legacy-cutover`, mount its nkey seed through the
-SecretProviderClass `legacy-cutover-nats-seed` as the file `nats-seed`, and take the inbox prefix
-`_INBOX_legacy_cutover`. The deployment grants that ServiceAccount alone the read of the seed, and
-no developer box's own identity reads it, but any principal that may create pods in `envoy` can
-start one as that ServiceAccount with that class mounted, as these Jobs do, and read the seed:
-the gate's operator already holds that role. So while the deployment keeps the user, the boundary
-around its grant, the purge of `ENVOY_NOTIFICATIONS` among it, is who may create pods in `envoy`,
-the boundary the listener's own seed has.
+The Jobs use the `legacy-cutover` ServiceAccount in `LEGACY_SUBJECTS_NAMESPACE`.
+They mount its NKey seed as `nats-seed` through the `legacy-cutover-nats-seed` SecretProviderClass and use the inbox prefix `_INBOX_legacy_cutover`.
+Restrict who can create pods in that namespace.
+Anyone who can create a pod using that ServiceAccount and mount the class can read the seed and use the grant, including the purge of `ENVOY_NOTIFICATIONS`.
 
 ### legacy-subjects-purge.sh
 
@@ -1862,7 +1858,7 @@ What it reads, all of it read-only:
   machine is read trimmed of white space, as the listener reads it. A listener container that lists
   `ENVOY_MACHINE_ID` or `NATS_URLS` more than once prints `UNKNOWN`, naming every value: the
   kubelet takes the last entry of a name, and the gate would read the first.
-- **Over NATS**, from a one-off Job in namespace `envoy` that connects as the in-cluster listener
+- **Over NATS**, from a one-off Job in `LEGACY_SUBJECTS_NAMESPACE` that connects as the in-cluster listener
   does (`lib/legacy-subjects-gate-nats.sh`): who the server says the connection is
   (`$SYS.REQ.USER.INFO`, which the in-cluster listener's static grant refuses, so the gate then
   names the credential: the seed's nkey user, or the token's subject); the stream's info; every
@@ -1949,17 +1945,15 @@ It writes the reading to `--record` in every case, as a new file in a directory 
 the gate starts: a file made at that path meanwhile is left as it is, and the reading prints
 `UNKNOWN`. A second reading that opened is a first reading for the next one. A usage error exits
 2 and reads nothing. It
-needs `kubectl` signed in to the cluster as an account that may list pods in every namespace, read
-the logs of the listener pods in each namespace that runs one, read the listener Deployment, and
-create, read, read the logs of and delete Jobs and pods in `envoy` (a developer box's account: list
-through its `container.viewer` role, the rest through its `edit` role in `envoy` and its `pods/log`
-read in `dispatch`), plus `jq`, `curl` and `base64`; at a second reading, `gh` (read access to
-cybermonklabs/legion), read of the hub StatefulSet and of the ConfigMaps its pods mount in `envoy`,
-with `--broker` read of that Deployment in its namespace, and what `daemon-release-gate.sh` needs.
+needs `kubectl`, `jq`, `curl` and `base64`.
+The operator must be able to list pods across namespaces and read logs in each namespace that runs a listener.
+In `LEGACY_SUBJECTS_NAMESPACE`, the operator must be able to read the listener Deployment, create, read and delete Jobs and pods, and read pod logs.
+The second reading also needs `gh` with read access to `cybermonklabs/legion`, read access to the hub StatefulSet and its mounted ConfigMaps in that namespace, and the inputs of `daemon-release-gate.sh`.
+With `--broker`, the operator must be able to read that Deployment in its own namespace.
 
 ## Measuring search on a copy of the corpus
 
-Measure search against a copy of the production corpus in a `builds` Job as the evaluation account.
+Measure search against a copy of the production corpus in a Job using the namespace and evaluation account from the copy profile.
 Start the Job with the command in [The copy run](../../../scripts/search-measure/README.md#the-copy-run).
 The copy stays in the Job.
 
@@ -3243,7 +3237,7 @@ the refresh of the issues' state rows, then the issue's group, the window kinds'
 After each recount it checks that the kept counts and `main`'s two statements answer the same rows in one snapshot, for the state's configured identity (the new one from `embedder` on).
 It drops the database before the next scale.
 
-It runs as a Job in the cluster's `builds` namespace, never in an issue pod.
+Run the Job in the operator's build namespace, never in an issue pod.
 It starts a Postgres of its own on 127.0.0.1:5433 with `legion-testpg ensure`, where an issue pod's own test server already listens,
 and a corpus of production's size is more disk than an issue pod may use;
 the script refuses to start where a server already answers on that port.
@@ -3298,7 +3292,7 @@ It then vacuums and analyzes `events` and `issues`, checkpoints, and times `Migr
 A run fails when its store holds fewer events than the floor, when the span's runner applied anything but the four (its failure still reads `Migrate applied <n> of the slice's 4 migrations`), when the fill left a session without its title, or when the span took more than 60 s,
 the bound that, with the boot's 30 s database probe and its other steps before `/healthz`, keeps the boot inside the compose deployer's 90 s (`wait_for_health` in `deploy/scripts/autodeploy.sh`).
 
-It runs as a Job in the cluster's `builds` namespace, beside a Postgres of the Job's own, never against a server that holds anything of value.
+Run the Job in the operator's build namespace, beside a Postgres of the Job's own, never against a server that holds anything of value.
 The Job runs it from `packages/envoy` of a clone of the commit under test:
 
 ```bash

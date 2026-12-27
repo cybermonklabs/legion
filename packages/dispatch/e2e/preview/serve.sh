@@ -5,6 +5,17 @@ die() { echo "serve.sh: $*" >&2; exit 1; }
 session=${OMP_SESSION_ID:-${DISPATCH_SESSION_ID:-${PI_SESSION_ID:-}}}
 title=${PREVIEW_TITLE:-Dispatch preview}
 hostname=${PREVIEW_HOSTNAME:-dispatch-preview}
+placement=()
+case ${1:-} in
+  build) placement=(PREVIEW_BUILD_CLASS PREVIEW_BUILD_RUNTIME) ;;
+  serve) placement=(PREVIEW_SERVE_CLASS) ;;
+esac
+if ((${#placement[@]})); then
+  placement+=(PREVIEW_COMPUTE_LABEL PREVIEW_STORAGE_CLASS)
+  for key in "${placement[@]}"; do
+    [[ -n ${!key:-} ]] || die "set $key in the preview deployment profile"
+  done
+fi
 if [ "${1:-}" != copy ]; then
   : "${KUBECONFIG:?set KUBECONFIG to a kubeconfig whose current context is the MultiKueue manager}"
   manager=$(kubectl config current-context)
@@ -16,6 +27,7 @@ render() {
   text=$(< "$here/$template")
   shift
   for pair; do values[${pair%%=*}]=${pair#*=}; done
+  for key in "${placement[@]}"; do values[$key]=${!key}; done
   while [[ $text =~ $pattern ]]; do
     marker=${BASH_REMATCH[0]}
     key=${BASH_REMATCH[1]}

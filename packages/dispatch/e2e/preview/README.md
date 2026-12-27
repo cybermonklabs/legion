@@ -78,6 +78,10 @@ server answers only its own `Host`, `127.0.0.1:8766`, so any other local port is
 - A kubeconfig whose current context is the MultiKueue manager and whose other contexts are the build workers.
   Use the cluster names, locations and project from the installation you operate.
 
+- Set `PREVIEW_COMPUTE_LABEL` to the node selector key and `PREVIEW_STORAGE_CLASS` to the work volume's storage class for both Jobs.
+  Supply `PREVIEW_BUILD_CLASS` and `PREVIEW_SERVE_CLASS` as the selector values for the two modes.
+  Set `PREVIEW_BUILD_RUNTIME` to the build sandbox's runtime class.
+
 - `PREVIEW_BUCKET` for `build` and `serve`, set to the same Google Cloud Storage bucket name.
   The build worker needs permission to create objects there and the serve worker needs permission to read them.
 
@@ -103,6 +107,11 @@ Replace the example values with the values from the installation.
 Build a commit that includes these preview scripts, since the build runs the selected commit's `build.sh` and the serving Job uses the scripts from that archive.
 
 ```bash
+export PREVIEW_COMPUTE_LABEL=scheduling.example/class
+export PREVIEW_STORAGE_CLASS=example-work
+export PREVIEW_BUILD_CLASS=example-build
+export PREVIEW_SERVE_CLASS=example-serve
+export PREVIEW_BUILD_RUNTIME=example-sandbox
 export PREVIEW_BUCKET=example-preview-bucket
 export PREVIEW_ARCHIVE_PREFIX=previews/dispatch
 export PREVIEW_SERVICE_ACCOUNT=example-preview-server

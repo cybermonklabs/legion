@@ -80,7 +80,7 @@ func busyRunVerdict(answer error, ci bool) (skip, fail string) {
 		return "", ""
 	case answer == nil:
 		reason := "this kernel ran a program this process held open for writing rather than refuse it with ETXTBSY, as gVisor does, " +
-			blind + "; run it on a native Linux kernel, which refuses such a run (a build pod's --class build-nosandbox-spot)"
+			blind + "; run it on a native Linux kernel that refuses execution of a file open for writing"
 		if ci {
 			return "", reason + "; CI's runners run Linux, so this runner is broken"
 		}
