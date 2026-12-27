@@ -123,6 +123,7 @@ The three lines in angle brackets are the only ones a role fills in: the issue k
 sequence=$(mktemp "${TMPDIR:-/tmp}/sequence.XXXXXX")              # not the checkout: see above
 cat > "$sequence" <<'SEQUENCE'
 set -euo pipefail
+export KUBECONFIG=/dev/null                    # the pod's own cluster
 echo "sequence: process $$; a deliberate stop is: kill -TERM -- -$$"
 workload=""                                    # the Job's create sets it; the trap reads it
 run=$(python3 -c 'import secrets; print(secrets.token_hex(4))')
@@ -139,27 +140,27 @@ cleanup() {
   set +e
   if [ -z "$workload" ]; then                  # no name read: find this run's Job by its label
     echo "cleanup: no Job name was read; deleting by label sequence-run=$run"
-    KUBECONFIG=/dev/null setsid -w kubectl delete job -l sequence-run="$run" --cascade=foreground --ignore-not-found \
+    setsid -w kubectl delete job -l sequence-run="$run" --cascade=foreground --ignore-not-found \
       || { echo "cleanup: the Job's delete failed"; [ "$status" -ne 0 ] || status=1; }
-    KUBECONFIG=/dev/null setsid -w kubectl get jobs -l sequence-run="$run"   # empty is no proof none is left: see below
+    setsid -w kubectl get jobs -l sequence-run="$run"   # empty is no proof none is left: see below
     rm -rf "$dir"
     echo "sequence: exit $status"
     exit "$status"
   fi
   if [ "$status" -ne 0 ]; then                 # what the readings below send a role to look at
-    KUBECONFIG=/dev/null setsid -w kubectl get pods -l job-name="$workload" --show-labels
-    KUBECONFIG=/dev/null setsid -w kubectl logs -l job-name="$workload" --tail=20
-    KUBECONFIG=/dev/null setsid -w kubectl get pods -l job-name="$workload" \
+    setsid -w kubectl get pods -l job-name="$workload" --show-labels
+    setsid -w kubectl logs -l job-name="$workload" --tail=20
+    setsid -w kubectl get pods -l job-name="$workload" \
       -o jsonpath='{range .items[*].status.containerStatuses[*]}{.name}: {.state}{"\n"}{end}'
-    KUBECONFIG=/dev/null setsid -w kubectl get service "$workload" --ignore-not-found \
+    setsid -w kubectl get service "$workload" --ignore-not-found \
       -o jsonpath='{range .spec.ports[*]}port {.port} -> targetPort {.targetPort}{"\n"}{end}'
   fi
-  KUBECONFIG=/dev/null setsid -w kubectl delete job "$workload" --cascade=foreground --ignore-not-found \
+  setsid -w kubectl delete job "$workload" --cascade=foreground --ignore-not-found \
     || { echo "cleanup: the Job's delete failed"; [ "$status" -ne 0 ] || status=1; }
-  KUBECONFIG=/dev/null setsid -w kubectl wait --for=delete service/"$workload" --timeout=60s \
+  setsid -w kubectl wait --for=delete service/"$workload" --timeout=60s \
     || { echo "cleanup: the Service is still there"; [ "$status" -ne 0 ] || status=1; }
-  KUBECONFIG=/dev/null setsid -w kubectl get job,service "$workload" --ignore-not-found   # nothing once both are gone
-  KUBECONFIG=/dev/null setsid -w kubectl get pods -l job-name="$workload"                 # "No resources found"
+  setsid -w kubectl get job,service "$workload" --ignore-not-found   # nothing once both are gone
+  setsid -w kubectl get pods -l job-name="$workload"                 # "No resources found"
   rm -rf "$dir"
   echo "sequence: exit $status"
   exit "$status"
@@ -207,7 +208,7 @@ spec:
         - name: shm
           emptyDir: { medium: Memory, sizeLimit: 1Gi }
 YAML
-created=$(KUBECONFIG=/dev/null kubectl create -o jsonpath='{.metadata.name} {.metadata.uid}' -f "$dir/job.yaml")
+created=$(kubectl create -o jsonpath='{.metadata.name} {.metadata.uid}' -f "$dir/job.yaml")
 workload=${created% *} uid=${created#* }       # the name it was given, and what the Service must name
 echo "workload: $workload"                     # the name the recovery line below needs
 
@@ -223,10 +224,10 @@ spec:
   selector: { batch.kubernetes.io/controller-uid: $uid }   # its owner's pods, no one else's
   ports: [{ port: 5432, targetPort: 5432 }]
 YAML
-KUBECONFIG=/dev/null kubectl apply -f "$dir/service.yaml"
+kubectl apply -f "$dir/service.yaml"
 
-KUBECONFIG=/dev/null kubectl wait --for=create pod -l job-name="$workload" --timeout=120s   # it does not exist yet
-KUBECONFIG=/dev/null kubectl wait --for=condition=Ready pod -l job-name="$workload" --timeout=300s
+kubectl wait --for=create pod -l job-name="$workload" --timeout=120s   # it does not exist yet
+kubectl wait --for=condition=Ready pod -l job-name="$workload" --timeout=300s
 ns=$(cat /var/run/secrets/kubernetes.io/serviceaccount/namespace)
 address="$workload.$ns.svc.cluster.local"
 python3 - "$address" 5432 <<'PY'                                  # does it answer yet?
@@ -251,7 +252,7 @@ while True:
             sys.exit(1)
         time.sleep(2)
 PY
-KUBECONFIG=/dev/null kubectl logs -l job-name="$workload" --tail=5                    # and what it says it is doing
+kubectl logs -l job-name="$workload" --tail=5                    # and what it says it is doing
 
 # The work itself goes here, inside this script: "$address" port 5432, user postgres, password
 # "$password". The trap above tries to remove the workload on every exit it runs on, and prints

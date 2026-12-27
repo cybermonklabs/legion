@@ -1,0 +1,19 @@
+# nats-read-skips-rollout-end: the barrier read takes the auth service's rollout as ended whatever its Deployment's observed generation and Progressing condition say, so a hub behind an auth service still rolling passes.
+# package: ./infra/barrierread/
+# must fail: TestTheBarrierReadRefusesBeforeTheAuthRolloutEnds/held-render/replica-set-updated
+# must fail: TestTheBarrierReadRefusesBeforeTheAuthRolloutEnds/held-render/unobserved-generation
+# must fail: TestTheBarrierReadRefusesBeforeTheAuthRolloutEnds/release-render/replica-set-updated
+# must fail: TestTheBarrierReadRefusesBeforeTheAuthRolloutEnds/release-render/unobserved-generation
+# must fail: TestTheBarrierReadRefusesBeforeTheAuthRolloutEnds/step-render/replica-set-updated
+# must fail: TestTheBarrierReadRefusesBeforeTheAuthRolloutEnds/step-render/unobserved-generation
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -204,6 +204,8 @@
+ 		if err != nil {
+ 			return Result{}, err
+ 		}
++		auth.deployment.ObservedGeneration = auth.deployment.Generation
++		auth.deployment.Progressing.Status, auth.deployment.Progressing.Reason = "True", progressingDone
+ 		if rolloutEnded, err = checkFloor(ctx, rel, in.AuthFloor, auth); err != nil {
+ 			return Result{}, err
+ 		}
