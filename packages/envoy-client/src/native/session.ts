@@ -1577,7 +1577,9 @@ class Session implements NativeSession {
    * follow set it read at its start, and its answer, a retry's after a lost answer included, puts
    * that set back, so a commit applied while it is under way would be lost. A commit under the
    * registration the position holds is applied, and so is one under a registration a tail check
-   * names in force, as another instance of the session made it. False, with nothing applied, for a
+   * names in force, as another instance of the session made it, which becomes the context's by
+   * that check's answer (`takeTailRegistration`): only it carries the first watermark, which
+   * catch-up lowers to an older stored position's. False, with nothing applied, for a
    * commit under any other registration: a later registration replaced the follow set without the
    * change, so the change is in force on no registration and its pair is not the context's.
    */
@@ -1594,21 +1596,22 @@ class Session implements NativeSession {
         position.registration_seq === commit.registration_seq &&
         position.registration_stream === commit.registration_stream
       ) {
-        this.applied(verb, topics, commit);
+        this.applied(verb, topics);
         return true;
       }
       const reply = await this.tailDecides(() => this.sendTail());
       if (this.recovery !== undefined) continue;
       if (this.stopped) throw stoppedBefore(verb);
-      const inForce =
-        reply !== undefined && "result" in reply ? reply.result.registration : undefined;
+      if (reply === undefined || !("result" in reply)) return false;
+      const { registration } = reply.result;
       if (
-        inForce?.seq !== commit.registration_seq ||
-        inForce.stream !== commit.registration_stream
+        registration.seq !== commit.registration_seq ||
+        registration.stream !== commit.registration_stream
       ) {
         return false;
       }
-      this.applied(verb, topics, commit);
+      this.takeTailRegistration(reply.result);
+      this.applied(verb, topics);
       return true;
     }
   }
@@ -1650,36 +1653,13 @@ class Session implements NativeSession {
     this.takeRegistration(tailRegistrationAnswer(result.registration, result.mailbox_stream_id));
   }
 
-  /**
-   * An applied change's commit answer: the follow set takes its topics, and the registration it
-   * names is the context's. A registration other than the context's own, which another instance of
-   * the session made since, becomes its registration in force as a registration's answer makes one
-   * (`takeRegistration`), with the commit answer's watermark as its first.
-   */
-  private applied(
-    verb: NativeChangeVerb,
-    topics: readonly string[],
-    commit: EnvoyContextCommitAnswer
-  ): void {
+  /** An applied change: the follow set takes its topics. */
+  private applied(verb: NativeChangeVerb, topics: readonly string[]): void {
     const held = this.follows ?? [];
     this.follows =
       verb === "follow"
         ? [...held, ...topics.filter((topic) => !held.includes(topic))]
         : held.filter((topic) => !topics.includes(topic));
-    const position = (this.keeper as PositionKeeper).current();
-    if (
-      position.registration_seq === commit.registration_seq &&
-      position.registration_stream === commit.registration_stream
-    ) {
-      return;
-    }
-    this.takeRegistration({
-      commit,
-      mailbox_stream_id: position.mailbox_stream_id as string,
-      accounted_seq: commit.watermark.seq,
-      accounted_at: commit.watermark.at,
-    });
-    this.requestCatchup();
   }
 
   /**

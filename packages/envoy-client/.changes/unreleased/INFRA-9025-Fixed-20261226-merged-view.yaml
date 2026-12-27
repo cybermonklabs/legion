@@ -6,6 +6,8 @@ body: |-
   older copy that only the new registration admits. While a host holds a page's copies, the
   session no longer reads that page again and again. A change of scope or a return to the legacy
   path tells the host the counts of withheld copies that still wait.
+  A follow or unfollow that commits under a registration another process of the session made
+  takes the first watermark catch-up names for it, so mail that expired unread is told as a gap.
 time: 2026-12-26T23:30:00Z
 custom:
   Issue: INFRA-9025

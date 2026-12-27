@@ -11,10 +11,14 @@ import {
   ENVOY_CONTEXT_SYNC_KEY_SUBJECT,
   ENVOY_CONTEXT_SYNC_SUBJECT,
   ENVOY_MAILBOXES_STREAM,
+  ENVOY_POSITIONS_BUCKET,
   type EnvoyContextBinding,
   type EnvoyNativePosition,
   encodeCatchup,
+  encodeEnvoyNativePosition,
+  envoyNativePositionKey,
   envoyTopicDigest,
+  formatNatsTimeStamp,
   nativePositionKeySubject,
   registrationStream,
   sessionMailboxSubject,
@@ -25,8 +29,9 @@ import {
 } from "@legion/contracts/envoy-native";
 import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { until } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { jetstream, jetstreamManager } from "@nats-io/jetstream";
+import { Kvm } from "@nats-io/kv";
 import type {
   NatsConnection,
   Payload,
@@ -75,6 +80,7 @@ import {
   copyEnvelope,
   PROJECT,
   positionWhen,
+  readPosition,
   requestsAnswered,
   type SessionStart,
   START_MS,
@@ -85,8 +91,10 @@ import {
   TOKEN,
   watchPosition,
 } from "../../test/native/session-harness";
+import { CatchupClient } from "../native/catchup-client";
 import { nativePeriods } from "../native/clock";
-import { randomId128 } from "../native/ids";
+import { cryptoRandomBytes, randomId128 } from "../native/ids";
+import { ContextInbox } from "../native/inbox";
 import type { NativeSession } from "../native/session";
 
 const clusterDirectory = useNativeClusterDirectory();
@@ -140,6 +148,7 @@ const HISTORIES = (
 }));
 const EQUAL = sessionUser("sess-pair-equal");
 const RETRIED = sessionUser("sess-pair-retried");
+const ELSEWHERE = sessionUser("sess-pair-registered-elsewhere");
 const LATE = sessionUser("sess-pair-late-marker");
 const KEPT = contextOf(NAMED, "sess-pair-kept-marker");
 const KEPT_SIBLING = contextOf(SIBLING, KEPT.sid);
@@ -260,6 +269,7 @@ function retryingClock(start: number): DrivenClock {
         ...HISTORIES.map(({ user }) => user),
         EQUAL,
         RETRIED,
+        ELSEWHERE,
         LATE,
         KEPT,
         ...ORDERS.map(({ user }) => user),
@@ -1070,6 +1080,69 @@ function retryingClock(start: number): DrivenClock {
         });
         expect(registered.accounted_at).toBe(answer?.accounted_at);
         expect(registered.accounted_at).not.toBe(before.accounted_at);
+      } finally {
+        watch.stop();
+      }
+    });
+
+    /** Registers `user`'s context with `topics` as another process of its session does, and returns
+     *  its commit answer. No marker of it is stored, so the first process learns of it only from an
+     *  answer. */
+    async function registerElsewhere(user: NativeSessionUser, topics: readonly string[]) {
+      service.leaveUnmarked(user);
+      const connection = await cluster.connectSession(user.sid, user.ctx);
+      const context = { session: user.sid, context: user.ctx, random: cryptoRandomBytes };
+      const inbox = new ContextInbox({ ...context, connection, clock: drivenClock(origin) });
+      try {
+        await connection.flush();
+        const client = new CatchupClient({ ...context, inbox, periods });
+        const { scope, read_only, projects } = TOKEN;
+        const change = client.newChangeId();
+        const outcome = await settled(
+          "the other process's registration",
+          client.change(
+            client.stageChange("register", { change, scope, read_only, projects, topics }),
+            client.newRequestId()
+          )
+        );
+        if (outcome.type !== "answer" || !("result" in outcome.value)) {
+          throw new Error(`the other process's registration ended ${JSON.stringify(outcome)}`);
+        }
+        return outcome.value.result.commit;
+      } finally {
+        inbox.close();
+        await connection.close();
+      }
+    }
+
+    test("a follow that commits under a registration another process made takes the first watermark of the tail check's answer, not the commit's own: a context whose stored position is older than retention is told a retention gap", async () => {
+      const { sid, ctx } = ELSEWHERE;
+      const { host, session } = await active(ELSEWHERE);
+      const stored = await readPosition(harness, ELSEWHERE);
+      if (stored === undefined) throw new Error("the context stored no position");
+      const aged = formatNatsTimeStamp(BigInt(Date.now() - 80 * 60 * 60 * 1000) * 1_000_000n);
+      await (await new Kvm(harness).open(ENVOY_POSITIONS_BUCKET)).update(
+        envoyNativePositionKey(sid, ctx),
+        encodeEnvoyNativePosition({ ...stored.position, accounted_at: aged }),
+        stored.revision
+      );
+      const elsewhere = await registerElsewhere(ELSEWHERE, [OTHER_TOPIC]);
+      const reported = host.reports().length;
+      const watch = await watchPosition(harness, ELSEWHERE);
+      try {
+        const commit = await settled(
+          "the follow",
+          session.follow([`notifications.dispatch.issue.${PROJECT}.*.comment.created`])
+        );
+        expect(commit.registration_seq).toBe(elsewhere.registration_seq);
+        const registered = await until("the other registration's write", () =>
+          watch.writes.find((write) => write.registration_seq === elsewhere.registration_seq)
+        );
+        expect(registered).toMatchObject({ outcome: "registered", accounted_at: aged });
+        await until("the retention gap told", () => host.reports().length > reported);
+        expect(host.reports().slice(reported)).toEqual([
+          expect.objectContaining({ mailbox: "session", kind: "retention" }),
+        ]);
       } finally {
         watch.stop();
       }
