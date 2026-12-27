@@ -81,10 +81,29 @@ func byTable(changes []change) map[string][]change {
 func (c *comparer) table(at int, table string, shape tableShape, left, right []change) []difference {
 	var found []difference
 	paired := make([]bool, len(right))
+	identity := rowIdentity(table, shape)
+	exact := map[string][]int{}
+	if len(identity) > 0 {
+		for k, r := range right {
+			key := r.Op + "\x00" + identityOf(identity, image(r))
+			exact[key] = append(exact[key], k)
+		}
+	}
 	for _, l := range left {
 		best, bestScore := -1, 0
+		if len(identity) > 0 {
+			for _, k := range exact[l.Op+"\x00"+identityOf(identity, image(l))] {
+				if !paired[k] {
+					best = k
+					break
+				}
+			}
+		}
 		for k, r := range right {
-			if paired[k] || r.Op != l.Op || !c.sameRow(table, shape, l, r) {
+			if best >= 0 && bestScore == 0 {
+				break
+			}
+			if paired[k] || r.Op != l.Op || !c.sameRow(identity, shape, l, r) {
 				continue
 			}
 			if score := c.score(shape, l, r); best < 0 || score < bestScore {
@@ -113,17 +132,28 @@ func image(written change) map[string]any {
 	return written.New
 }
 
-// sameRow holds two changes to name one row: its key, or for an event its owner and number, the
-// ids of the run matched without being learned.
-func (c *comparer) sameRow(table string, shape tableShape, l, r change) bool {
+// rowIdentity is what names a row of table: its key, or for an event its owner and number.
+func rowIdentity(table string, shape tableShape) []string {
+	if table == eventsTable {
+		return []string{"issue_key", "artifact_id", "project_key", "seq"}
+	}
+	return shape.Key
+}
+
+func identityOf(columns []string, values map[string]any) string {
+	parts := make([]string, len(columns))
+	for k, column := range columns {
+		parts[k] = render(values[column])
+	}
+	return strings.Join(parts, "\x00")
+}
+
+// sameRow holds two changes to name one row, the ids of the run matched without being learned.
+func (c *comparer) sameRow(identity []string, shape tableShape, l, r change) bool {
 	c.probing = true
 	defer func() { c.probing = false }()
-	keys := shape.Key
-	if table == eventsTable {
-		keys = []string{"issue_key", "artifact_id", "project_key", "seq"}
-	}
 	li, ri := image(l), image(r)
-	for _, column := range keys {
+	for _, column := range identity {
 		if !c.sameColumn(shape, column, li[column], ri[column]) {
 			return false
 		}

@@ -37,10 +37,12 @@ type answer struct {
 }
 
 // difference is one place where the two servers disagree, charged to the request at index Request
-// of the run: Where names the answer's status, a header or a JSON pointer into its body, or a
-// table and column, or an event.
+// of the run, or to the servers' boot (atBoot) or to the end of the run (past the last request), of
+// World: Where names the answer's status, a header or a JSON pointer into its body, or a table and
+// column, or an event.
 type difference struct {
 	Request int    `json:"request"`
+	World   string `json:"world,omitempty"`
 	Where   string `json:"where"`
 	Row     string `json:"row,omitempty"`
 	Base    string `json:"base"`

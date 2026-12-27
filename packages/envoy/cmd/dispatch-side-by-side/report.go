@@ -18,6 +18,8 @@ type runLog struct {
 	Differences []difference
 	Changed     map[string]bool
 	Owed        map[string]map[string]bool
+	// Unbuilt is the recorder's reason for each mount it built no request for.
+	Unbuilt map[string]string
 	// NotCovered is what the run itself found it could not compare.
 	NotCovered []notCovered
 }
@@ -36,10 +38,9 @@ type routeCount struct {
 // located is a difference with the request it is charged to.
 type located struct {
 	difference
-	World  string `json:"world"`
 	Route  string `json:"route"`
-	Caller string `json:"caller"`
-	Target string `json:"target"`
+	Caller string `json:"caller,omitempty"`
+	Target string `json:"target,omitempty"`
 }
 
 type report struct {
@@ -51,6 +52,7 @@ type report struct {
 	NotSent         []notCovered `json:"not_sent"`
 	UnchangedTables []string     `json:"unchanged_tables"`
 	LeftOut         []notCovered `json:"left_out"`
+	Matched         []notCovered `json:"matched_not_held_equal"`
 	Background      []notCovered `json:"background_not_covered"`
 	NotCovered      []notCovered `json:"not_covered"`
 	Differences     []located    `json:"differences"`
@@ -80,6 +82,9 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog) report {
 			continue
 		}
 		why := "the recorder built no request for it"
+		if reason, ok := run.Unbuilt[mount.Name()]; ok {
+			why = reason
+		}
 		if !mount.Driven {
 			why = "no drive holds a request for it"
 		}
@@ -106,8 +111,16 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog) report {
 	}
 	r.NotCovered = run.NotCovered
 	for _, found := range run.Differences {
-		request := run.Requests[found.Request]
-		r.Differences = append(r.Differences, located{difference: found, World: request.World, Route: request.Mount, Caller: request.Caller, Target: request.Target})
+		switch {
+		case found.Request < 0:
+			r.Differences = append(r.Differences, located{difference: found, Route: "(the servers' boot)"})
+		case found.Request >= len(run.Requests):
+			r.Differences = append(r.Differences, located{difference: found, Route: "(after the last request)"})
+		default:
+			request := run.Requests[found.Request]
+			found.World = request.World
+			r.Differences = append(r.Differences, located{difference: found, Route: request.Mount, Caller: request.Caller, Target: request.Target})
+		}
 	}
 	return r
 }
@@ -153,6 +166,7 @@ func (r report) markdown() string {
 	line("")
 	line("%s", strings.Join(r.UnchangedTables, ", "))
 	section("Fields left out of the comparison", r.LeftOut)
+	section("Values matched rather than held equal", r.Matched)
 	section("Background work not covered", r.Background)
 	section("Not covered", r.NotCovered)
 	return text.String()

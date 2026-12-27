@@ -65,3 +65,34 @@ func TestTheReportNamesWhatTheRunDidNotCover(t *testing.T) {
 		}
 	}
 }
+
+func TestTheReportChargesABootDifferenceToItsWorldAndGivesTheRecordersReason(t *testing.T) {
+	t.Parallel()
+	input := []sidebyside.Mount{
+		{Method: "GET", Pattern: "/api/v2/asks", Driven: true},
+		{Method: "GET", Pattern: "/api/v2/broken", Driven: true},
+	}
+	run := &runLog{
+		Requests: []sidebyside.Request{{World: "reads, test hooks off", Mount: "GET /api/v2/asks", Caller: "cookie"}},
+		Changed:  map[string]bool{},
+		Owed:     map[string]map[string]bool{},
+		Unbuilt:  map[string]string{"GET /api/v2/broken": "its drive failed to build its request"},
+		Differences: []difference{
+			{Request: atBoot, World: "writes, test hooks off", Where: "table issues column title", Base: `"a"`, Head: `"b"`},
+			{Request: 1, World: "reads, test hooks off", Where: "table made_later", Base: "inserted", Head: absent},
+		},
+	}
+	got := newReport(input, nil, run)
+	if want := []notCovered{{What: "GET /api/v2/broken", Why: "its drive failed to build its request"}}; !slices.Equal(got.NotSent, want) {
+		t.Errorf("routes sent nothing: %+v, want %+v", got.NotSent, want)
+	}
+	if len(got.Differences) != 2 {
+		t.Fatalf("differences: %+v, want two", got.Differences)
+	}
+	if boot := got.Differences[0]; boot.Route != "(the servers' boot)" || boot.World != "writes, test hooks off" {
+		t.Errorf("the boot's difference: %+v, want it charged to the boot of its world", boot)
+	}
+	if end := got.Differences[1]; end.Route != "(after the last request)" || end.World != "reads, test hooks off" {
+		t.Errorf("the end's difference: %+v, want it charged to the end of the run of its world", end)
+	}
+}

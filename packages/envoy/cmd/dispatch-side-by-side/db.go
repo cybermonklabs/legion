@@ -103,47 +103,43 @@ begin
 end $$;
 `
 
-// installChangeLog adds the change log and its triggers to every table of public that has none
-// yet, and answers the tables it watches.
-func installChangeLog(ctx context.Context, pool *pgxpool.Pool) ([]string, error) {
-	if _, err := pool.Exec(ctx, changeLog); err != nil {
-		return nil, fmt.Errorf("add the change log: %w", err)
-	}
+// publicTables answers the tables of public, a partitioned table once and none of its partitions.
+func publicTables(ctx context.Context, pool *pgxpool.Pool) ([]string, error) {
 	rows, err := pool.Query(ctx, `
-		select c.relname, exists (select 1 from pg_trigger g where g.tgrelid = c.oid and g.tgname = 'zz_side_by_side_rows')
-		from pg_class c join pg_namespace n on n.oid = c.relnamespace
+		select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
 		where n.nspname = 'public' and (c.relkind = 'p' or (c.relkind = 'r' and not c.relispartition))
 		order by c.relname`)
 	if err != nil {
 		return nil, fmt.Errorf("list the tables: %w", err)
 	}
-	type table struct {
-		name    string
-		watched bool
-	}
-	tables, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (table, error) {
-		var t table
-		return t, row.Scan(&t.name, &t.watched)
-	})
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return nil, fmt.Errorf("list the tables: %w", err)
 	}
-	var watched []string
-	for _, t := range tables {
-		watched = append(watched, t.name)
-		if t.watched {
-			continue
-		}
-		name := "public." + pgx.Identifier{t.name}.Sanitize()
+	return tables, nil
+}
+
+// installChangeLog adds the change log and its triggers to every table of public, and answers the
+// tables it watches.
+func installChangeLog(ctx context.Context, pool *pgxpool.Pool) ([]string, error) {
+	if _, err := pool.Exec(ctx, changeLog); err != nil {
+		return nil, fmt.Errorf("add the change log: %w", err)
+	}
+	tables, err := publicTables(ctx, pool)
+	if err != nil {
+		return nil, err
+	}
+	for _, table := range tables {
+		name := "public." + pgx.Identifier{table}.Sanitize()
 		if _, err := pool.Exec(ctx, `
-			create trigger zz_side_by_side_rows after insert or update or delete on `+name+` for each row execute function side_by_side.log();
+			create or replace trigger zz_side_by_side_rows after insert or update or delete on `+name+` for each row execute function side_by_side.log();
 			alter table `+name+` enable always trigger zz_side_by_side_rows;
-			create trigger zz_side_by_side_truncate after truncate on `+name+` for each statement execute function side_by_side.log();
+			create or replace trigger zz_side_by_side_truncate after truncate on `+name+` for each statement execute function side_by_side.log();
 			alter table `+name+` enable always trigger zz_side_by_side_truncate;`); err != nil {
-			return nil, fmt.Errorf("watch the table %s: %w", t.name, err)
+			return nil, fmt.Errorf("watch the table %s: %w", table, err)
 		}
 	}
-	return watched, nil
+	return tables, nil
 }
 
 // readChanges answers the changes logged after seq, in the order they were logged, and the last
