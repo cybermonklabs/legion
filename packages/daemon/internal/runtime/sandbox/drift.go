@@ -485,10 +485,22 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, op r
 	// missed it would not refuse another operation and would mark again instead of replaying.
 	s, err := r.readSandbox(ctx, name)
 	if err != nil {
+		// The launch's own read of its Sandbox classifies with the same rules (relaunch.go:1051). A
+		// refusal the API server will give again (Forbidden, Invalid) is the caller's to see and
+		// charge; waiting on it would retry the round for ever with no signal.
+		if class := fault.Kubernetes(fault.KubeSandboxGet, err).Class; class == fault.Permanent || class == fault.CallerFault {
+			return 0, fmt.Errorf("replace %s's pod: read its sandbox %s: %w", of, name, err)
+		}
 		return 0, fmt.Errorf("replace %s's pod: %w", of, errors.Join(&runtime.AwaitingPodRound{
 			Pod:    r.roundLocator(name, podUID),
 			Reason: fmt.Sprintf("its Sandbox could not be read from the API server (%v); nothing is written, and the next try reads it", err),
 		}, ctx.Err()))
+	}
+	// The store selects this project's Sandboxes (sandbox.go:465), and the launch refuses another's
+	// (relaunch.go:1081); the live read checks it the same way, so no round marks a Sandbox that is
+	// not this project's.
+	if s != nil && s.Labels[labelProject] != r.project {
+		return 0, fmt.Errorf("replace %s's pod: sandbox %s exists but is not project %s's (%s=%q)", of, name, r.project, labelProject, s.Labels[labelProject])
 	}
 	held, _ := r.storedSandbox(name)
 	storeHeld := s != nil && held != nil && held.UID == s.UID
