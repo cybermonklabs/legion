@@ -44,9 +44,7 @@
 // Stops, declared in internal/dispatch/api's ignored capability_census*.go files, is the census of
 // where the rule stops, each entry with its reason; an entry that names a function the program
 // does not hold, or a route the census does not cover, is reported at the package clause of the
-// package it names, so a rename cannot leave one behind. go vet does not key its cache on those
-// files, so after an edit of a table alone it can repeat an old pass: use a fresh GOCACHE, or
-// //packages/envoy:code_rules_vet. Each entry holds
+// package it names, so a rename cannot leave one behind. Each entry holds
 // only what its reason was written for: a site stop the refusals of its code its function makes,
 // by their count, and a walk or a route stop the lines Census.Held pins for it, the refusals in and
 // beneath the function it names and that function's callers among them. A stop whose holdings
@@ -56,6 +54,10 @@
 // carry no error out (drops), pins each panic and channel send of a value that can hold an error in
 // its function's own body (leaves) and each write beneath it (writes.go), and counts each refusal
 // its own body makes at a sink as a rule all the same, since a status it writes is the answer.
+//
+// After an edit of a table file alone, run //packages/envoy:code_rules_vet, or go vet with a fresh
+// GOCACHE. go vet's cache key leaves those files out, so it can repeat the result from before the
+// edit.
 //
 // Every walk but the pin walk of Census.DepsReads, which follows the functions main stores in the
 // fields it wires in and reads beneath them (depsReadFaults), takes its edges from one iterator

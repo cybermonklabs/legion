@@ -2820,7 +2820,8 @@ func routeScopeRefusal(credential *model.Credential, scopes routeScopeSet) error
 // read-only credential (model.Credential.ReadOnly) to the read class, a results-only one
 // (model.Credential.ResultsOnly) to the routes that state ResultsScope, and an approve-only one
 // (model.Credential.ApproveOnly) to the routes the approve list names. Caller-introspection
-// routes are the exception (routeRow.CallerIntrospection). name identifies the mounted route.
+// routes are the exception (routeRow.CallerIntrospection). A socket is held by
+// refuseSocketLimitedToken, which names its route.
 // GET /ws/live and a broker-issued token on GET /ws/doc/{room} pass an empty route, so neither
 // is a read. A personal bearer on the document socket passes a read of the present, so an
 // otherwise eligible read-only personal bearer can join read-only. The gate reads every

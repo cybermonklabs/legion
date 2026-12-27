@@ -216,10 +216,7 @@ func (r *tableReader) decode(expr ast.Expr, into reflect.Value, elided bool) err
 		}
 		if x.Kind == token.INT && into.Type() == reflect.TypeFor[int]() {
 			number, err := strconv.Atoi(x.Value)
-			if err != nil {
-				return err
-			}
-			if strconv.Itoa(number) != x.Value {
+			if err != nil || strconv.Itoa(number) != x.Value {
 				return r.fault(x, "an integer in a census table is plain decimal")
 			}
 			into.SetInt(int64(number))

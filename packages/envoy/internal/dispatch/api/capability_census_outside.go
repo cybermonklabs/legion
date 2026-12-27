@@ -357,6 +357,15 @@ var thirdParty = map[string]ThirdPartyRead{
 		Reason: "store.argumentReleaser.TraceRelease closes the connection the pool's release hands it where its overwrite of a large " +
 			"statement's kept arguments failed; pgxpool destroys a closed connection rather than keep it (pgxpool/conn.go), so the close ends " +
 			"one connection of the pool and changes no row"},
+	pgxModule + "/pgxpool.Pool.Acquire": {Module: pgxModule, Version: pgxVersion,
+		Reason: "it takes an idle connection or opens one, and may ping it first (pgxpool/pool.go); store.open sets no PrepareConn, BeforeAcquire " +
+			"or AfterRelease, and its new-connection hooks only register timestamp codecs (scanTimestampsInUTC) and keep the session's default " +
+			"timeout in a session-local setting (recordDefaultStatementTimeout), changing no row; its acquire tracer records request timing",
+		Followed: []string{"store.requestTimer.TraceAcquireStart", "store.requestTimer.TraceAcquireEnd"}},
+	pgxModule + "/pgxpool.Conn.Release": {Module: pgxModule, Version: pgxVersion,
+		Reason: "it runs the pool's release tracer before returning the connection (pgxpool/conn.go), then keeps or destroys it; store.open sets " +
+			"no AfterRelease, and its argumentReleaser.TraceRelease sends only the SELECT that overwrites retained arguments or closes the connection",
+		Followed: []string{"store.argumentReleaser.TraceRelease"}},
 	goldmarkModule + "/ast.Node.Kind":                      goldmarkRead,
 	goldmarkModule + "/ast.Node.Type":                      goldmarkRead,
 	goldmarkModule + "/ast.Node.Parent":                    goldmarkRead,

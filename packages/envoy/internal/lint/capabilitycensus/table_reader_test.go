@@ -114,9 +114,14 @@ func TestTableReaderRefusesMalformedDeclarations(t *testing.T) {
 			want:  "bare nil",
 		},
 		{
-			name:  "nondecimal count",
+			name:  "octal count",
 			files: map[string]string{"capability_census.go": minimalStopsSource(map[string]string{"Sites": `map[string]map[string]SiteStop{"api.f": {"NOT_FOUND": {Count: 011, Reason: "one row"}}}`}, "")},
-			want:  "plain decimal",
+			want:  "an integer in a census table is plain decimal",
+		},
+		{
+			name:  "hexadecimal count",
+			files: map[string]string{"capability_census.go": minimalStopsSource(map[string]string{"Sites": `map[string]map[string]SiteStop{"api.f": {"NOT_FOUND": {Count: 0x10, Reason: "one row"}}}`}, "")},
+			want:  "an integer in a census table is plain decimal",
 		},
 		{
 			name:  "function call",
@@ -362,7 +367,7 @@ func TestPerPackageUnreadDeletesReportsMissingAndUndeclared(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(factFile, []byte(strings.Replace(string(factSource), "package indexer",
-		"package indexer // want package:`3 shared work faults`", 1)), 0o644); err != nil {
+		"package indexer // want package:`shared work faults`", 1)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	wipeFile := filepath.Join(indexerDir, "wipe.go")

@@ -1606,6 +1606,7 @@ returns api.server.optionalActor	oidc.IAPVerifier.Verify returns built github.co
 returns api.server.optionalActor	oidc.Verifier.verify returns field oidc.keySetError.err error	1
 returns api.server.optionalActor	peoplestore.PgPeopleStore.MembershipOn returns row q.QueryRow(ctx, ` + "`" + `select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1` + "`" + `, email)	1
 returns api.server.optionalActor	peoplestore.PgSessionStore.CurrentSessionGenerationOn returns row q.QueryRow(ctx, ` + "`" + `select generation from user_sessions where login = $1` + "`" + `, login)	1
+returns api.server.optionalActor	store.Pool.Acquire returns call github.com/jackc/pgx/v5/pgxpool.Pool.Acquire (c *pgxpool.Conn, err error)	1
 returns api.server.prepareCarryResult	api.server.prepareResultCarry returns row the census cannot follow	1
 returns api.server.prepareCarryResult	pmdoc.browserListSpacing returns call github.com/yuin/goldmark/ast.Walk error	1
 returns api.server.prepareCarryResult	pmdoc.inlineNesting returns built github.com/sjawhar/envoy/internal/dispatch/pmdoc.nestingError	1
@@ -3021,8 +3022,8 @@ value bus.severableConn.Read	bus.severableConn.Read runs docs.awarenessLimitConn
 value bus.severableConn.Read	bus.severableConn.Read runs the methods encoding/json runs	1
 value bus.severableConn.Write	bus.severableConn.Write calls net.Conn.Write	1
 value bus.severableConn.Write	bus.severableConn.Write runs bus.severableConn.Write	1
-value bus.severableConn.Write	bus.severableConn.Write runs docs.processHeaderConn.Write	1
 value bus.severableConn.Write	bus.severableConn.Write runs docs.socketEndConn.Write	1
+value bus.severableConn.Write	bus.severableConn.Write runs docs.upgradeHeaderConn.Write	1
 value docs.awarenessLimitConn.Read	docs.awarenessLimitConn.Read calls bufio.Reader.Read	1
 value docs.awarenessLimitConn.Read	docs.awarenessLimitConn.collect calls github.com/reearth/ygo/encoding.Decoder.ReadVarBytes through github.com/sjawhar/envoy/internal/dispatch/docs.awarenessLimitConn.allowed	1
 value docs.awarenessLimitConn.Read	docs.awarenessLimitConn.collect calls github.com/reearth/ygo/encoding.Encoder.WriteVarBytes through github.com/sjawhar/envoy/internal/dispatch/docs.awarenessLimitConn.writeAwareness	1
@@ -3035,15 +3036,15 @@ value docs.awarenessLimitConn.Read	docs.awarenessLimitConn.drop calls io.CopyN	1
 value docs.awarenessLimitConn.Read	docs.awarenessLimitConn.readFrame calls io.ReadFull	2
 value docs.awarenessLimitConn.Read	docs.awarenessLimitConn.readFrame runs the methods log/slog runs	1
 value docs.awarenessLimitConn.Read	docs.awarenessLimitConn.skip calls github.com/reearth/ygo/encoding.Encoder.WriteVarBytes through github.com/sjawhar/envoy/internal/dispatch/docs.awarenessLimitConn.writeAwareness	1
-value docs.processHeaderConn.Write	docs.processHeaderConn.Write calls net.Conn.Write	3
-value docs.processHeaderConn.Write	docs.processHeaderConn.Write runs bus.severableConn.Write	3
-value docs.processHeaderConn.Write	docs.processHeaderConn.Write runs docs.processHeaderConn.Write	3
-value docs.processHeaderConn.Write	docs.processHeaderConn.Write runs docs.socketEndConn.Write	3
 value docs.socketEndConn.Write	docs.socketEndConn.Write calls net.Buffers.WriteTo	1
 value docs.socketEndConn.Write	docs.socketEndConn.Write calls net.Conn.Write	1
 value docs.socketEndConn.Write	docs.socketEndConn.Write runs bus.severableConn.Write	1
-value docs.socketEndConn.Write	docs.socketEndConn.Write runs docs.processHeaderConn.Write	1
 value docs.socketEndConn.Write	docs.socketEndConn.Write runs docs.socketEndConn.Write	1
+value docs.socketEndConn.Write	docs.socketEndConn.Write runs docs.upgradeHeaderConn.Write	1
+value docs.upgradeHeaderConn.Write	docs.upgradeHeaderConn.Write calls net.Conn.Write	3
+value docs.upgradeHeaderConn.Write	docs.upgradeHeaderConn.Write runs bus.severableConn.Write	3
+value docs.upgradeHeaderConn.Write	docs.upgradeHeaderConn.Write runs docs.socketEndConn.Write	3
+value docs.upgradeHeaderConn.Write	docs.upgradeHeaderConn.Write runs docs.upgradeHeaderConn.Write	3
 walk api.blockContent	caller the function literal #1 in api.visitTypedBlocks	1
 walk api.blockContent	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 walk api.blockContent	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
@@ -3249,18 +3250,18 @@ walk api.server.missingDocumentAnswer	api.server.missingDocumentAnswer a code it
 walk api.server.missingDocumentAnswer	caller the function literal #1 in api.server.hiddenDocumentAnswer	1
 walk api.server.missingDocumentAnswer	caller the function literal #2 in api.server.hiddenDocumentAnswer	1
 walk api.server.optionalActor	access.TieSession 404 NOT_FOUND	1
+walk api.server.optionalActor	api.brokerTokenRefusal 401 BROKER_TOKEN_KEY_MISMATCH	1
+walk api.server.optionalActor	api.brokerTokenRefusal 401 BROKER_TOKEN_NOT_ACTIVE	1
+walk api.server.optionalActor	api.brokerTokenRefusal 401 BROKER_TOKEN_NOT_A_SESSION	1
+walk api.server.optionalActor	api.brokerTokenRefusal 401 BROKER_TOKEN_PROOF_INVALID	1
 walk api.server.optionalActor	api.server.brokerTokenActor 401 BROKER_TOKEN_NOT_A_SESSION	1
 walk api.server.optionalActor	api.server.brokerTokenActor 401 UNAUTHORIZED	1
-walk api.server.optionalActor	api.server.brokerTokenRefusal 401 BROKER_TOKEN_KEY_MISMATCH	1
-walk api.server.optionalActor	api.server.brokerTokenRefusal 401 BROKER_TOKEN_NOT_ACTIVE	1
-walk api.server.optionalActor	api.server.brokerTokenRefusal 401 BROKER_TOKEN_NOT_A_SESSION	1
-walk api.server.optionalActor	api.server.brokerTokenRefusal 401 BROKER_TOKEN_PROOF_INVALID	1
-walk api.server.optionalActor	api.server.brokerTokenRefusal 429 BROKER_TOKEN_RATE_LIMITED	1
 walk api.server.optionalActor	api.server.optionalActor 401 UNAUTHORIZED	2
 walk api.server.optionalActor	api.server.personalTokenActor 401 TOKEN_EXPIRED	1
 walk api.server.optionalActor	api.server.personalTokenActor 401 TOKEN_REVOKED	1
 walk api.server.optionalActor	api.server.serviceTokenActor 401 OIDC_TOKEN_INVALID	1
 walk api.server.optionalActor	api.server.serviceTokenActor 401 UNAUTHORIZED	1
+walk api.server.optionalActor	api.server.verifyRefusal 429 BROKER_TOKEN_RATE_LIMITED	1
 walk api.server.optionalActor	caller api.readVisibleDay	1
 walk api.server.optionalActor	caller api.server.accessAccount	1
 walk api.server.optionalActor	caller api.server.actingPersonWithCredential	1
