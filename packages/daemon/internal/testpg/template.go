@@ -131,7 +131,7 @@ const bazelTemplate = "legion_daemon_test_template"
 func Main(prefix string, run func() int) int {
 	check := func() int { return sqlcheck.Check(run) }
 	if os.Getenv("LEGION_TEST_PG_SNAPSHOT") == "1" {
-		return shared.MainPrepared(prefix, bazelTemplate, loadCatalog, check)
+		return shared.MainPrepared(prefix, bazelTemplate, store.SchemaDigest, loadCatalog, check)
 	}
 	return shared.Main(prefix, migrateAndLoadCatalog, check)
 }
@@ -161,7 +161,17 @@ func BuildBazelTemplate(socketDir string) error {
 		return fmt.Errorf("open daemon template: %w", err)
 	}
 	defer st.Close()
-	return migrateAndIndex(ctx, st)
+	if err := migrateAndIndex(ctx, st); err != nil {
+		return err
+	}
+	digest, err := store.SchemaDigest()
+	if err != nil {
+		return fmt.Errorf("identify daemon template: %w", err)
+	}
+	if _, err := admin.Exec(ctx, "comment on database "+bazelTemplate+" is '"+digest+"'"); err != nil {
+		return fmt.Errorf("mark daemon template: %w", err)
+	}
+	return nil
 }
 
 func migrateAndIndex(ctx context.Context, st *store.Store) error {

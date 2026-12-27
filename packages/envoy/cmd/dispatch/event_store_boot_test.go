@@ -50,6 +50,7 @@ func openEventStorePostgres(t *testing.T) *store.Store {
 	if err != nil {
 		t.Fatalf("open Dispatch's database: %v", err)
 	}
+	storetest.WithTestDeadline(t, database)
 	t.Cleanup(database.Pool.Close)
 	storetest.WithTestDeadline(t, database)
 	if err := database.Migrate(t.Context()); err != nil {

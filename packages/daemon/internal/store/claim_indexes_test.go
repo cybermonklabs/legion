@@ -19,6 +19,39 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+func TestSchemaDigestChangesWhenAnExistingMigrationOrClaimIndexChanges(t *testing.T) {
+	t.Parallel()
+	migration := migrations.Migration{Version: 1, Name: "0001_claims.up.sql", SQL: "create table claims (a int, b int)"}
+	index := claimIndex{name: "by_id", build: "create index by_id on claims (a)"}
+	digest := func(m migrations.Migration, i claimIndex) string {
+		return schemaDigest([]migrations.Migration{m}, []claimIndex{i})
+	}
+	original := digest(migration, index)
+	if digest(migration, index) != original {
+		t.Fatal("identical schema inputs produced different template identities")
+	}
+	changedMigration := migration
+	changedMigration.SQL = "create table claims (a int, b bit)"
+	if digest(changedMigration, index) == original {
+		t.Fatal("a template built with the old column type still matches")
+	}
+	renamed := migration
+	renamed.Name = "0001_basics.up.sql"
+	if digest(renamed, index) == original {
+		t.Fatal("a template with the old migration name still matches")
+	}
+	renumbered := migration
+	renumbered.Version++
+	if digest(renumbered, index) == original {
+		t.Fatal("a template with the old recorded version still matches")
+	}
+	changedIndex := index
+	changedIndex.build = "create index by_id on claims (b)"
+	if digest(migration, changedIndex) == original {
+		t.Fatal("a template with an index on the wrong column still matches")
+	}
+}
+
 type claimStorage struct {
 	table   int64
 	indexes map[string]int64
