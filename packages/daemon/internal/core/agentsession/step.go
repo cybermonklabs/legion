@@ -78,6 +78,8 @@ func step(s State, e Event, reuseCalls bool) (State, []Effect) {
 		return processesLost(s, e)
 	case CallsFenced:
 		return callsFenced(s, e)
+	case LaunchReserved:
+		return launchReserved(s, e)
 	case EvidenceAsked:
 		return evidenceAsked(s, e)
 	}
@@ -119,6 +121,8 @@ func seqOf(e Event) int64 {
 	case ProcessesLost:
 		return e.Seq
 	case CallsFenced:
+		return e.Seq
+	case LaunchReserved:
 		return e.Seq
 	case EvidenceAsked:
 		return e.Seq

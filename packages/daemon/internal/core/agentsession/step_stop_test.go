@@ -730,6 +730,7 @@ func TestWorkEffectsRespectStopInvariant(t *testing.T) {
 		TurnEnded{Seq: 11, Turn: 1, Code: CodeCancelled},
 		Checkpoint{Seq: 11, CoversTo: 8}, ContextFull{Method: "soft"}, CompactFailed{},
 		CompactFailed{Stopping: true}, CompactFailed{Stopping: true, HistoryRefused: true},
+		CompactFailed{Interrupted: true}, CompactFailed{Interrupted: true, HistoryRefused: true},
 		LimitReached{Turn: 1}, StopRequested{Seq: 11, Origins: []string{"root"}},
 		ChildrenStopping{Seq: 11, Request: 7}, ChildStopped{Seq: 11, Child: "child", Request: 7},
 		StopComplete{Seq: 11, Request: 7}, HoldSet{Seq: 11, Origins: []string{"root"}},
@@ -737,6 +738,7 @@ func TestWorkEffectsRespectStopInvariant(t *testing.T) {
 		ProcessesEnded{Seq: 11, Incarnation: incI, Cutoff: 10},
 		ProcessesLost{Seq: 11, Incarnation: incI}, CallsFenced{Seq: 11, Incarnation: incI},
 		EvidenceAsked{Seq: 11, Request: 7, Unresolved: []Incarnation{incI}},
+		LaunchReserved{Seq: 11, Incarnation: incI},
 	}
 	for status := ResultOK; status <= ResultNotStarted; status++ {
 		events = append(events, ToolResult{Seq: 11, Call: "c", Status: status})
@@ -848,5 +850,72 @@ func TestEveryStopEventAdvancesSeq(t *testing.T) {
 		if s, effects := Step(idle, e(10)); !reflect.DeepEqual(s, idle) || effects != nil {
 			t.Errorf("%T at seq 10 changed the state at seq 10: %+v, %#v", e(10), s, effects)
 		}
+	}
+}
+
+func TestLaunchReservationOwesEvidenceBeforeAnyStart(t *testing.T) {
+	s, effects := steps(idle,
+		LaunchReserved{Seq: 11, Incarnation: incI},
+		StopRequested{Seq: 12},
+		ChildrenStopping{Seq: 13, Request: 12},
+	)
+	if len(s.Calls) != 0 || s.Phase != Idle || s.Turn != idle.Turn {
+		t.Fatalf("a reservation changed call or turn state: %+v", s)
+	}
+	want := []EvidenceWait{{Incarnation: incI, LastStarted: 11}}
+	if !reflect.DeepEqual(s.AwaitingEvidence, want) {
+		t.Fatalf("evidence waits %+v, want %+v", s.AwaitingEvidence, want)
+	}
+	wantEffects(t, "the record asks the reserved incarnation for evidence", effects[2],
+		[]Effect{EndProcesses{Request: 12, Incarnations: []Incarnation{incI}}})
+
+	_, stale := Step(s, ProcessesEnded{Seq: 14, Incarnation: incI, Generation: 1})
+	wantEffects(t, "a report below the reservation", stale, nil)
+	covered, ended := Step(s, ProcessesEnded{Seq: 14, Incarnation: incI, Generation: 1, Cutoff: 11})
+	wantEffects(t, "a report covering the reservation", ended, []Effect{CompleteStop{Request: 12}})
+	if len(covered.AwaitingEvidence) != 0 {
+		t.Fatalf("waits %+v after the covering report; want none", covered.AwaitingEvidence)
+	}
+}
+
+func TestLaunchReservationKeepsTheNewestWatermark(t *testing.T) {
+	s, _ := steps(idle,
+		LaunchReserved{Seq: 14, Incarnation: incI},
+		LaunchReserved{Seq: 12, Incarnation: incI},
+		LaunchReserved{Seq: 14, Incarnation: incI},
+	)
+	want := []EvidenceWait{{Incarnation: incI, LastStarted: 14}}
+	if !reflect.DeepEqual(s.AwaitingEvidence, want) || s.Seq != 14 {
+		t.Fatalf("after an older and a repeated reservation: seq %d, waits %+v; want seq 14 and %+v", s.Seq, s.AwaitingEvidence, want)
+	}
+	started, _ := Step(s, ToolStarted{Seq: 15, Call: "c1", Incarnation: incI})
+	if started.AwaitingEvidence[0].LastStarted != 15 {
+		t.Fatalf("a start after the reservation left the watermark at %d", started.AwaitingEvidence[0].LastStarted)
+	}
+	reserved, _ := Step(started, LaunchReserved{Seq: 16, Incarnation: incI})
+	if reserved.AwaitingEvidence[0].LastStarted != 16 {
+		t.Fatalf("a reservation after the start left the watermark at %d", reserved.AwaitingEvidence[0].LastStarted)
+	}
+}
+
+func TestInterruptedCompactionClearsWithoutEndingTheTurn(t *testing.T) {
+	running := State{
+		Seq: 10, Turn: 1, Phase: Running, Calling: true, Code: CodeCostLimit,
+		Compacting: true, Method: "soft", CoversTo: 5,
+	}
+	want := running
+	want.Compacting, want.Method, want.CoversTo = false, "", 0
+	for _, refused := range []bool{false, true} {
+		got, effects := Step(running, CompactFailed{Interrupted: true, HistoryRefused: refused})
+		wantEffects(t, "an interrupted terminal ends no turn", effects, nil)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("the interrupted terminal changed more than compaction state: %+v; want %+v", got, want)
+		}
+	}
+	stopping, _ := steps(idle, ContextFull{Method: "soft"}, StopRequested{Seq: 11}, ChildrenStopping{Seq: 12, Request: 11})
+	cleared, effects := Step(stopping, CompactFailed{Interrupted: true})
+	wantEffects(t, "the interrupted terminal retries the pending stop", effects, []Effect{CompleteStop{Request: 11}})
+	if cleared.Compacting {
+		t.Fatalf("the interrupted terminal left the compaction pending: %+v", cleared)
 	}
 }

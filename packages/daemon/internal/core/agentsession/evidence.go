@@ -54,6 +54,15 @@ func callsFenced(s State, e CallsFenced) (State, []Effect) {
 	return completeReadyStops(s)
 }
 
+func launchReserved(s State, e LaunchReserved) (State, []Effect) {
+	s.AwaitingEvidence = withWait(s.AwaitingEvidence, e.Incarnation, func(w EvidenceWait) EvidenceWait {
+		w.LastStarted = max(w.LastStarted, e.Seq)
+		return w
+	})
+	s.EvidenceRound = 0
+	return s, nil
+}
+
 func evidenceAsked(s State, e EvidenceAsked) (State, []Effect) {
 	if len(s.Stops) > 0 && e.Request == newestStopRequestSeq(s) {
 		s.EvidenceRound = e.Request

@@ -21,7 +21,7 @@ func compactFailed(s State, e CompactFailed) (State, []Effect) {
 	s.Compacting = false
 	s.Method = ""
 	s.CoversTo = 0
-	if e.Stopping {
+	if e.Stopping || e.Interrupted {
 		return completeReadyStops(s)
 	}
 	code := CodeContextOverflow
