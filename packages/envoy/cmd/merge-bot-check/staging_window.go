@@ -473,8 +473,10 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 		out.fail("run %d ended, and the bot's journal holds no staging that pushed %s", id, p.branch())
 	}
 	if bep := r.BazelBEP; bep != nil && r.Run.HeadSHA != "" && bep.Identity == (cacheIdentity{RunID: id, HeadSHA: r.Run.HeadSHA}) {
-		if !slices.ContainsFunc(bep.Invocations, func(i cacheInvocation) bool { return i.Command == "build" }) {
-			out.unread("the %s artifact of run %d holds no build invocation, so the cache settings of the build that ci.yaml runs before its test are unread", runner.BazelBEPArtifact, id)
+		if !slices.ContainsFunc(bep.Invocations, func(i cacheInvocation) bool {
+			return i.Command == "build" || i.Command == "test" && i.Options["build_tests_only"] == "0"
+		}) {
+			out.unread("the %s artifact of run %d holds no build invocation or test invocation that includes builds, so its build cache settings are unread", runner.BazelBEPArtifact, id)
 		}
 		if windowStepConclusion(r.Jobs, runner.BazelBuildStep) == cievidence.ConclusionSuccess && !slices.ContainsFunc(bep.Invocations, func(i cacheInvocation) bool { return i.Command == "test" }) {
 			out.unread("run %d's %q step succeeded, and its %s artifact holds no test invocation, so the cache settings of its bazel test are unread", id, runner.BazelBuildStep, runner.BazelBEPArtifact)

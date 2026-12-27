@@ -139,15 +139,15 @@ Both help forms accept `-h` and exit successfully without reading an API.
   `retry`. A lost run with no artifact passes only where its attempt-1 job record shows why: a
   step before `Build and test` failed, a job was cancelled, or a job failed with no failed step,
   the lost runner. Each Bazel invocation in a run's `bazel-bep` must use the shared cache, as
-  above. The artifact must hold the build invocation that `ci.yaml` runs before its test, and,
-  where the `Build and test` step succeeded, its test invocation too; a red run's artifact may
-  hold the build invocation alone. UNKNOWN: a read that fails; a record whose activity, runs,
+  above. The artifact must account for builds, either in the combined `bazel test` stream
+  or in a separate `bazel build` stream. If `Build and test` succeeded, the artifact must also
+  account for tests. UNKNOWN: a read that fails; a record whose activity, runs,
   jobs or journal were not read; an activity read that ended before `--since`; a journal push
   under the prefix sent inside the window that the activity read does not list; a journal row
   with no list of pushes, or with a verdict a run gives and no push; a verdict the check does not
   know; a run list or a job list shorter than its `total_count`, or with no `total_count`; a run
   that has not completed or records no status; a job with no status; a run with no artifact whose
-  jobs hold no steps; a `bazel-bep` artifact with no build invocation, or with no test invocation
+  jobs hold no steps; a `bazel-bep` artifact that does not account for builds, or for tests
   where `Build and test` succeeded; and a run whose latest attempt is not 1, since the check reads
   attempt 1's jobs. Window mode does not test that a BEP stream ran to its end; it reads each
   invocation's command options.

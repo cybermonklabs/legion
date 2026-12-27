@@ -64,7 +64,7 @@ func decodeCacheInvocation(reader io.Reader) (cacheInvocation, error) {
 			}
 			for _, option := range section.Options.Options {
 				switch option.Name {
-				case "remote_cache", "remote_upload_local_results", "remote_accept_cached", "cache_test_results":
+				case "remote_cache", "remote_upload_local_results", "remote_accept_cached", "cache_test_results", "build_tests_only":
 					if _, exists := result.Options[option.Name]; exists {
 						return fmt.Errorf("canonical invocation repeats %s", option.Name)
 					}
