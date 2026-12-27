@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -109,6 +110,64 @@ func TestADeliveredFailureLeavesNoCycleBeforeItsCorrection(t *testing.T) {
 	}
 	if carried != 1 {
 		t.Errorf("%d next-change notices carry a's defect; want the one: the corrective change is the one that owes a's independent pass", carried)
+	}
+
+	// The corrective task: the architect gives generation 2 a minimal plan through registration — one
+	// task that implements and an independent tester — and its first turn must start.
+	corrective := plan.Task{ID: "a", Text: "Correct the defect a's reviewer found.", Steps: []plan.Step{{Role: "implementer"}, {Role: "tester"}}}
+	given := applyFactsRaw(t, f.pool, f.engine)("corrective-plan", ownersPlan(t, f.issue.Key, 2, 1, corrective))
+	t.Logf("the corrective plan: %+v", given)
+	if given.Refusal != nil || given.Duplicate {
+		t.Fatalf("the corrective plan was not taken: %+v", given)
+	}
+	firstStep(t, f.pool, f.engine, f.issue.Key)
+	gen2 := issueOf(t, f.pool, f.engine, f.issue.Key)
+	runs2 := cycleOpenRuns(t, f)
+	t.Logf("after the corrective plan: issue phase %s generation %d; open runs %+v", gen2.Phase, gen2.Generation, runs2)
+	if len(runs2) != 1 || runs2[0].Ref.Generation() != 2 || runs2[0].Ref.Task().String() != "a" || runs2[0].Ref.Kind() != record.PlaceStep ||
+		runs2[0].Role != claim.RoleImplementer {
+		t.Fatalf("the open runs after the corrective plan = %+v; want the corrective task's first turn: generation 2, task a, its implementing step", runs2)
+	}
+
+	// The old report cannot pass the corrective work. Generation 1 holds a pass of a by an agent that
+	// wrote none of it — the old evidence — and generation 2's a has passed its implementation at a
+	// new head. Until a fresh independent pass of generation 2's a stands, the corrective merge is
+	// refused; once one stands, it is not.
+	records := record.NewStore()
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		if err := records.PutAttestation(t.Context(), tx, record.Attestation{Issue: f.issue.Key, Generation: 1, Task: "a", Attester: "c",
+			Position: 1, Entry: 1, SourceHead: "head-a", ReadHead: "head-a", Verdict: "pass", Report: "old-review"}); err != nil {
+			return err
+		}
+		return records.SetPassedHead(t.Context(), tx, f.issue.Key, 2, "a", "head-a2")
+	})
+	independent := func(what string) bool {
+		t.Helper()
+		var stands bool
+		seedRecord(t, f.pool, func(tx pgx.Tx) error {
+			stored, err := records.Plan(t.Context(), tx, f.issue.Key, 2)
+			if err != nil {
+				return err
+			}
+			evidence, err := records.Attestations(t.Context(), tx, f.issue.Key, 2)
+			if err != nil {
+				return err
+			}
+			stands = everyMergedImplementationIndependent(stored, "a", evidence, nil)
+			t.Logf("%s: generation 2 evidence %d rows; the corrective merge independently attested %t", what, len(evidence), stands)
+			return nil
+		})
+		return stands
+	}
+	if independent("with only generation 1's pass of a") {
+		t.Errorf("the corrective merge reads independently attested on generation 1's pass of a: the old report must not pass the corrective work")
+	}
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		return records.PutAttestation(t.Context(), tx, record.Attestation{Issue: f.issue.Key, Generation: 2, Task: "a", Attester: "a",
+			Position: 2, Entry: 1, SourceHead: "head-a2", ReadHead: "head-a2", Verdict: "pass", Report: "fresh-test"})
+	})
+	if !independent("with a fresh pass of generation 2's a by its tester") {
+		t.Errorf("the corrective merge does not read independently attested once its own tester passed it: a fresh independent pass must clear it")
 	}
 }
 
