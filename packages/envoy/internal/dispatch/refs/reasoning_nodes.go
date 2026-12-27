@@ -323,8 +323,6 @@ func pinnedParentSQL(kindExpr, idExpr string, reader *placementReader) string {
 		if reader.riskPlacement != "" {
 			riskBlock := reader.riskBlock(kindExpr, idExpr)
 			heldAt = `(case when ` + riskBlock + ` then ` + blockHeldAt("held_block", idExpr) + ` else ` + heldAt + ` end)`
-			pinnedReadable += `
-			and (not ` + riskBlock + ` or ` + unhiddenKind(BlockNodeKind, idExpr, reader.seen) + `)`
 		}
 	}
 	block := `substr(` + idExpr + `, length(pinned_document.ref_key) + 2)`
