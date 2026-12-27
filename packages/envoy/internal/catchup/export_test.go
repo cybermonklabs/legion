@@ -35,7 +35,7 @@ type Hooks struct {
 	ReadWaits func(ctx context.Context, subject string)
 	// PagePassed is told of each pass a read makes of one page, with the subject, the first
 	// sequence the page reads, the pass's number from 1, and whether a pass after the first fell
-	// short of the first pass's last item.
+	// short of the last sequence the first pass passed.
 	PagePassed func(ctx context.Context, subject string, firstSeq uint64, pass int, short bool)
 	// RecordWriting is called before each conditional write of a context record or a dead-letter
 	// record, after its reads, with the record's subject.
