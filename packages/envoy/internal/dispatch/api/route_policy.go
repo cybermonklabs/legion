@@ -56,12 +56,19 @@ func (route apiRoute) refusalPolicy() *apirefusal.RoutePolicy {
 	if route.Version != apiV2 || !route.columns {
 		return nil
 	}
+	handlerCodes := append(route.handlerRefusalCodes(), apicode.DatabaseUnavailable)
+	if goingWriteRoute(route.Method, route.Pattern) {
+		handlerCodes = append(handlerCodes, apicode.GoingPlanChanged)
+	}
 	policy := &apirefusal.RoutePolicy{
 		Route: route.Method + " " + route.Pattern,
 		// A server built with no store answers DATABASE_UNAVAILABLE from any handler
 		// (writeHandlerError), so every handler is held to it, though no row declares it and the
-		// published document leaves it out: no deployment builds such a server.
-		HandlerCodes: codeSet(append(route.handlerRefusalCodes(), apicode.DatabaseUnavailable)),
+		// published document leaves it out: no deployment builds such a server. A command plan's
+		// review or reversal writes through a route goingWriteRoute names with a mutation whose
+		// checks answer GOING_PLAN_CHANGED, which the plan's own route declares and relays; no
+		// request from outside carries that mutation, so the route's document leaves it out too.
+		HandlerCodes: codeSet(handlerCodes),
 		CheckLayer:   route.v2Bound(),
 		Report:       routePolicyReport,
 	}
