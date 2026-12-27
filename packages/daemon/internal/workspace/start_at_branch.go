@@ -279,7 +279,7 @@ func checkStartMergedHead(workspace, bookmark, mergedHead string) error {
 	if mergedHead == "" {
 		return fmt.Errorf("The start of %s in %s was given no merged head: without the merged pull request's final head the start cannot tell that pull request's commits from work only %s holds. The working copy did not move. Start again with the final head of the pull request whose merge the next change starts from.", bookmark, workspace, workspace)
 	}
-	if !commitid.Valid(mergedHead) {
+	if !commitID.MatchString(mergedHead) {
 		return fmt.Errorf("The start of %s in %s was given %q as the merged head, not a commit id: a merged head subtracts its ancestry from the work a move would leave behind. The working copy did not move. Start again with the final head of the pull request whose merge the next change starts from.", bookmark, workspace, mergedHead)
 	}
 	return nil
@@ -291,7 +291,7 @@ func startAtBranch(run func(args ...string) (string, error), jj, workspace, book
 		return StartedAt{}, err
 	}
 	from, parents, ok := strings.Cut(before, "|")
-	if !ok || !commitid.Valid(from) {
+	if !ok || !commitID.MatchString(from) {
 		return StartedAt{}, fmt.Errorf("jj answered %q for the working copy of %s, not its commit and its parents. The working copy did not move.", before, workspace)
 	}
 	left, err := run(jj, "log", "-r", leftBehindRevset(keptHead), "--no-graph", "-T", `commit_id ++ "\n"`, "--ignore-working-copy", "--color=never", "-R", workspace)
