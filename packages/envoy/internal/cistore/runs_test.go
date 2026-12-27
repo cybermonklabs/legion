@@ -469,6 +469,7 @@ func TestAListingRechecksTheIdentityOfAnotherSpelling(t *testing.T) {
 		{"stored_spelling_does_not_match_key", false, false, func(st *State) { st.Owner = recordRunsOwner }},
 		{"identity_changes_before_write", true, true, func(st *State) { st.SHA = "another-sha" }},
 		{"alias_becomes_complete_before_write", true, false, func(st *State) { st.RunsWhole = true }},
+		{"alias_overflows_before_write", true, false, func(st *State) { st.Overflowed = true }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
@@ -525,7 +526,7 @@ func TestAListingRechecksTheIdentityOfAnotherSpelling(t *testing.T) {
 				return
 			}
 			if entry.Revision() != revision || !reflect.DeepEqual(after, alias) {
-				t.Fatalf("the listing wrote a record of another head: before %+v after %+v", alias, after)
+				t.Fatalf("the listing wrote a record of another head or one that overflowed: before %+v after %+v", alias, after)
 			}
 		})
 	}
