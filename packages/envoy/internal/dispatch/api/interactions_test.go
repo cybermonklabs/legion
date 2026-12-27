@@ -2867,10 +2867,3 @@ func TestInboxGroupsAsksWaitingOnTheirAskerAfterThoseNeedingAHuman(t *testing.T)
 		t.Fatalf("third row = %#v, want the human-replied ask with a user last_reply", rows[2])
 	}
 }
-
-func execNamed(t *testing.T, runner frozenRunner, what, statement string, arguments ...any) {
-	t.Helper()
-	if _, err := runner.Exec(context.Background(), statement, arguments...); err != nil {
-		t.Fatalf("%s: %v", what, err)
-	}
-}

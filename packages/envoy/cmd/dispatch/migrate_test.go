@@ -510,9 +510,6 @@ func TestANewBuildsMigrateFillsTheKeptValuesAgainAndLeavesTheirRows(t *testing.T
 		insert into messages (issue_key, author, body, target, in_reply_to)
 		select null, '{"kind":"session","id":"ses_1"}', 'Here.', 'session:ses_1', id
 		from messages where body = 'Are you there?';
-		insert into comments (issue_key, author, body, anchor)
-		values ('REL-1', '{"kind":"user","id":"alice"}', 'A remark on the document.',
-			jsonb_build_object('artifact_id', '00000000-0000-0000-0000-000000000001'));
 		insert into route_roster (answered, sessions, sent_at, expires_at)
 		values (true, '[{"session_id":"ses_1","last_seen":1,"state":"live"}]', now(), now() + interval '1 hour');`)
 	written := keptValueRows(t, db)

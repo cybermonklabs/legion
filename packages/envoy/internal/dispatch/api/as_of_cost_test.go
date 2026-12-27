@@ -64,24 +64,21 @@ func deriveAsOfCorpusWith(t *testing.T, database *store.Store, statements string
 func fillReusedAsOfCorpus(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, fill := range []struct {
-		tables []string
-		run    func(context.Context) (int64, error)
+		table string
+		run   func(context.Context) (int64, error)
 	}{
-		{[]string{"agent_activity"}, database.FillAgentProjection},
-		{[]string{"user_agent_unread"}, database.FillUserAgentUnread},
+		{"agent_activity", database.FillAgentProjection},
+		{"user_agent_unread", database.FillUserAgentUnread},
 	} {
-		filled := strings.Join(fill.tables, " and ")
 		started := time.Now()
 		written, err := fill.run(t.Context())
 		if err != nil {
-			t.Fatalf("fill %s on the copy an earlier run derived: %v", filled, err)
+			t.Fatalf("fill %s on the copy an earlier run derived: %v", fill.table, err)
 		}
-		for _, table := range fill.tables {
-			if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public."+table); err != nil {
-				t.Fatalf("vacuum public.%s: %v", table, err)
-			}
+		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public."+fill.table); err != nil {
+			t.Fatalf("vacuum public.%s: %v", fill.table, err)
 		}
-		t.Logf("filled %s on the copy an earlier run derived: %d rows in %v", filled, written, time.Since(started).Round(time.Millisecond))
+		t.Logf("filled %s on the copy an earlier run derived: %d rows in %v", fill.table, written, time.Since(started).Round(time.Millisecond))
 	}
 }
 
@@ -126,7 +123,6 @@ func deriveSmallAsOfCorpus(t *testing.T) *store.Store {
 	const (
 		specID     = "11111111-1111-4111-8111-111111111111"
 		commentID  = "22222222-2222-4222-8222-222222222222"
-		anchoredID = "33333333-3333-4333-8333-333333333333"
 		askID      = "44444444-4444-4444-8444-444444444444"
 		rootMsgID  = "55555555-5555-4555-8555-555555555555"
 		replyMsgID = "66666666-6666-4666-8666-666666666666"
@@ -163,34 +159,28 @@ func deriveSmallAsOfCorpus(t *testing.T) *store.Store {
 			at:      base.Add(2 * time.Minute),
 		},
 		{
-			id: 4, issueKey: "TEST-1", project: "TEST", seq: 3, eventType: "comment.created",
-			actor:   `{"kind":"user","id":"alice"}`,
-			payload: `{"id":"` + anchoredID + `","author":{"kind":"user","id":"alice"},"body":"Anchored note","anchor":{"artifact_id":"` + specID + `","quote":"Context","version":1}}`,
+			id: 4, issueKey: "TEST-1", project: "TEST", seq: 3, eventType: "ask.opened",
+			actor:   `{"kind":"session","id":"ses-corpus-1"}`,
+			payload: `{"id":"` + askID + `","author":{"kind":"session","id":"ses-corpus-1"},"question":"Proceed?","state":"open"}`,
 			at:      base.Add(3 * time.Minute),
 		},
 		{
-			id: 5, issueKey: "TEST-1", project: "TEST", seq: 4, eventType: "ask.opened",
-			actor:   `{"kind":"session","id":"ses-corpus-1"}`,
-			payload: `{"id":"` + askID + `","author":{"kind":"session","id":"ses-corpus-1"},"question":"Proceed?","state":"open"}`,
+			id: 5, seq: 0, eventType: "message.created",
+			actor:   `{"kind":"user","id":"alice"}`,
+			payload: `{"id":"` + rootMsgID + `","author":{"kind":"user","id":"alice"},"body":"Status?","target":"session:ses-corpus-2"}`,
 			at:      base.Add(4 * time.Minute),
 		},
 		{
-			id: 6, seq: 0, eventType: "message.created",
-			actor:   `{"kind":"user","id":"alice"}`,
-			payload: `{"id":"` + rootMsgID + `","author":{"kind":"user","id":"alice"},"body":"Status?","target":"session:ses-corpus-2"}`,
+			id: 6, seq: 0, eventType: "message.answered",
+			actor:   `{"kind":"session","id":"ses-corpus-2"}`,
+			payload: `{"id":"` + replyMsgID + `","author":{"kind":"session","id":"ses-corpus-2"},"body":"All clear","target":"session:ses-corpus-2","in_reply_to":"` + rootMsgID + `"}`,
 			at:      base.Add(5 * time.Minute),
 		},
 		{
-			id: 7, seq: 0, eventType: "message.answered",
-			actor:   `{"kind":"session","id":"ses-corpus-2"}`,
-			payload: `{"id":"` + replyMsgID + `","author":{"kind":"session","id":"ses-corpus-2"},"body":"All clear","target":"session:ses-corpus-2","in_reply_to":"` + rootMsgID + `"}`,
-			at:      base.Add(6 * time.Minute),
-		},
-		{
-			id: 8, seq: 0, eventType: "message.created",
+			id: 7, seq: 0, eventType: "message.created",
 			actor:   `{"kind":"user","id":"bob"}`,
 			payload: `{"id":"` + quietMsgID + `","author":{"kind":"user","id":"bob"},"body":"Ping","target":"session:ses-corpus-1"}`,
-			at:      base.Add(7 * time.Minute),
+			at:      base.Add(6 * time.Minute),
 		},
 	}
 	for _, event := range seed {

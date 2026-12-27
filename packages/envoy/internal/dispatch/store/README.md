@@ -711,6 +711,11 @@ The guards take no source-row locks.
 Writes that owe any kept value refuse higher isolation with SQLSTATE `55000`, since a fixed snapshot cannot see a writer that committed during the wait.
 A session event takes its activity row before its title row: `agent_activity_event_written_settled` sorts before `events_session_title`, so deferred triggers preserve that order.
 
+A transaction may mark a comment list (`comment_list_mark`) before its settlement or after it, so the two have no order of their own.
+They cannot deadlock because a quote stays with its owner: a reply quotes only an ask or a comment of its own issue or document, and every writer of either holds that owner's lock first.
+The server refuses a reply across owners (`describeAsk`, `loadOwnedComment`) and moves no ask or comment to another owner, but the database has no rule against such a row.
+A change that lets a quote cross owners orders the two locks first.
+
 An unresolved reply-read UUID is still a synchronization identity.
 Reply publication guards that UUID too, so publication and a read or deletion of a surviving read cannot both settle while missing each other's source changes.
 Old-view ancestry rebuilding reuses the result for a resolved component, including cycles and missing ends; every cycle keeps its least UUID as representative.
@@ -728,10 +733,13 @@ After a load that skipped triggers, an explicit `ALTER TABLE ... DISABLE TRIGGER
 The data must not be served by a process that reads these derived tables until rebuilding finishes.
 
 Run the following statements at `READ COMMITTED`, in this order.
-The roster fill skips a stored roster that the kept state is as new as, so its rows go first.
+The receipts go first, so `envoy-dispatch migrate wait` of this build is not ready until both fills have run again.
+The roster fill skips a stored roster that the kept state is as new as, so its rows go before the fill.
 Each cursor statement resets an existing cursor or inserts a missing one.
 
 ```sql
+delete from public.release_pass_receipts
+where pass in ('agent-projection-fill', 'user-agent-unread-fill');
 delete from public.agent_roster;
 delete from public.agent_roster_state;
 insert into public.agent_activity_fill default values
@@ -742,7 +750,6 @@ on conflict (singleton) do update set login = '', session_id = '';
 
 Then run `envoy-dispatch migrate` with the deployment's normal database configuration.
 Its `agent-projection-fill` and `user-agent-unread-fill` release passes reconstruct the values before serving.
-An earlier pass receipt does not skip a reset cursor.
 The roster fill copies the stored answered roster after its rows were cleared; an absent source roster leaves both roster tables empty.
 
 ## Retired indexes

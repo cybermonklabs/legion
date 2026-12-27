@@ -63,8 +63,8 @@ const (
 	delete from user_agent_reply_read
 	using locked
 	where user_agent_reply_read.login = $1 and user_agent_reply_read.reply_id = locked.reply_id`
-	frozenUnreadCounts = `
-	with recursive` + frozenUnreadDirectRepliesCTE + `,
+	liveUnreadCounts = `
+	with recursive` + unreadDirectRepliesCTE + `,
 	unread as (
 		select session_id, count(*)::int as unread from unread_direct_replies group by session_id
 	)
@@ -95,20 +95,20 @@ func liveUnread(t *testing.T, database *store.Store) map[unreadPair]int {
 	}
 	live := map[unreadPair]int{}
 	for _, login := range people {
-		counts, err := database.Pool.Query(ctx, frozenUnreadCounts, login, login, nil)
+		counts, err := database.Pool.Query(ctx, liveUnreadCounts, login, login, nil)
 		if err != nil {
-			t.Fatalf("run the frozen walk for %s: %v", login, err)
+			t.Fatalf("run the live walk for %s: %v", login, err)
 		}
 		for counts.Next() {
 			var session string
 			var unread int
 			if err := counts.Scan(&session, &unread); err != nil {
-				t.Fatalf("read the frozen walk for %s: %v", login, err)
+				t.Fatalf("read the live walk for %s: %v", login, err)
 			}
 			live[unreadPair{login, session}] = unread
 		}
 		if counts.Close(); counts.Err() != nil {
-			t.Fatalf("read the frozen walk for %s: %v", login, counts.Err())
+			t.Fatalf("read the live walk for %s: %v", login, counts.Err())
 		}
 	}
 	return live
@@ -830,9 +830,8 @@ func counterRaceRows() []counterRow {
 
 // TestTheKeptUnreadCountEqualsTheWalkAfterEachWrite: after each writer of the walk's inputs, a pod
 // of the older build, a rollback, two replies at once and the fill among them, every person's kept
-// count of every session's unread replies is what the base's walk answers
-// (frozenUnreadDirectRepliesCTE, counted as userAgentStatesQuery counts it), with a row only where
-// the count is above zero.
+// count of every session's unread replies is what the conversation window's walk answers
+// (unreadDirectRepliesCTE), with a row only where the count is above zero.
 func TestTheKeptUnreadCountEqualsTheWalkAfterEachWrite(t *testing.T) {
 	t.Parallel()
 	t.Run(asOfCorpusDeriveRowName, func(t *testing.T) {

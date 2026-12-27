@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -92,6 +93,9 @@ func TestTheReleaseFillsRebuildKeptValuesAfterSkippedTriggers(t *testing.T) {
 			}
 			requireRosterKept(t, database, roster, "before skipping triggers")
 			beforeActivity, beforeUnread := liveActivity(t, database), liveUnread(t, database)
+			execAll(t, database.Pool, "record the receipts of an earlier migrate",
+				`insert into public.release_pass_receipts (pass, build, completed_at)
+				 select pass, 'rebuild', now() from unnest(array['agent-projection-fill', 'user-agent-unread-fill', 'decisions-phase-1']) as earlier (pass)`)
 
 			if !tc.replica {
 				execAll(t, database.Pool, "disable the source triggers",
@@ -156,6 +160,13 @@ func TestTheReleaseFillsRebuildKeptValuesAfterSkippedTriggers(t *testing.T) {
 					`insert into public.user_agent_unread_fill (login, session_id) select login, session_id from public.user_agent_unread order by login desc, session_id desc limit 1`)
 			}
 			prepareKeptValuesRebuild(t, database.Pool)
+			var receipts []string
+			if err := database.Pool.QueryRow(testwait.Context(t), `select array_agg(pass) from public.release_pass_receipts where build = 'rebuild'`).Scan(&receipts); err != nil {
+				t.Fatalf("read the receipts the rebuild left: %v", err)
+			}
+			if !slices.Equal(receipts, []string{"decisions-phase-1"}) {
+				t.Errorf("the rebuild left the receipts %v, want only the one of the pass it does not run again, decisions-phase-1", receipts)
+			}
 
 			fillRebuildKeptValues(t, database)
 			t.Run("activity", func(t *testing.T) { requireActivityKept(t, database, "the release rebuild") })

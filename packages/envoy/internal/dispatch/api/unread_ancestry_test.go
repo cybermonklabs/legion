@@ -798,7 +798,7 @@ func TestAnUncommittedReplyAndItsReadByIDSettleTogether(t *testing.T) {
 						commitTx(t, waiter, "the second settlement")
 					}
 					if live := liveUnread(t, rig.database)[unreadPair{"carol", "s1"}]; live != want {
-						t.Fatalf("the frozen walk counts %d replies after %s, want %d", live, schedule, want)
+						t.Fatalf("the live walk counts %d replies after %s, want %d", live, schedule, want)
 					}
 					requireUnreadKept(t, rig.database, name+", "+schedule)
 				})
@@ -947,7 +947,7 @@ func TestAReplyPublicationAndMissingReadOverlapInsideDeferredCommits(t *testing.
 					}
 					if renamed {
 						if live := liveUnread(t, rig.database)[unreadPair{"carol", "s1"}]; live != 1 {
-							t.Fatalf("before renaming the reply, the frozen walk counts %d replies, want 1", live)
+							t.Fatalf("before renaming the reply, the live walk counts %d replies, want 1", live)
 						}
 						var marked int
 						if err := rig.database.Pool.QueryRow(ctx, `
@@ -1071,7 +1071,7 @@ func TestAReplyPublicationAndMissingReadOverlapInsideDeferredCommits(t *testing.
 						t.Fatalf("the second deferred commit: %v", answer)
 					}
 					if live := liveUnread(t, rig.database)[unreadPair{"carol", "s1"}]; live != want {
-						t.Fatalf("the frozen walk counts %d replies, want %d", live, want)
+						t.Fatalf("the live walk counts %d replies, want %d", live, want)
 					}
 					requireUnreadKept(t, rig.database, "overlapping default-deferred commits, "+kind+", "+name)
 				})

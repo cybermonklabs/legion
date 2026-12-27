@@ -506,6 +506,13 @@ func execAll(t *testing.T, runner frozenRunner, what string, statements ...strin
 	}
 }
 
+func execNamed(t *testing.T, runner frozenRunner, what, statement string, arguments ...any) {
+	t.Helper()
+	if _, err := runner.Exec(context.Background(), statement, arguments...); err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+}
+
 type projectionRow struct {
 	name  string
 	moves []string

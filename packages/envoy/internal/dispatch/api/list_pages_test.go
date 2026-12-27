@@ -1813,17 +1813,18 @@ type pagedCommentList struct {
 	name, path string
 	ids        []string
 	index, key string
+	statement  string
 }
 
 func commentLists(t *testing.T, database *store.Store, corpus listseed.Corpus) []pagedCommentList {
 	t.Helper()
 	return []pagedCommentList{
 		{"the issue's comments", "/api/v2/issues/" + listseed.BigIssue + "/comments?",
-			frozenCommentIDs(t, database, "issue_key", listseed.BigIssue, ""), issueCommentsIndex, issueCommentsKey},
+			frozenCommentIDs(t, database, "issue_key", listseed.BigIssue, ""), issueCommentsIndex, issueCommentsKey, issueCommentPageQuery},
 		{"the issue's comments in its document", "/api/v2/issues/" + listseed.BigIssue + "/comments?artifact=" + corpus.AnchorDocument + "&",
-			frozenCommentIDs(t, database, "issue_key", listseed.BigIssue, corpus.AnchorDocument), issueCommentsIndex, issueCommentsKey},
+			frozenCommentIDs(t, database, "issue_key", listseed.BigIssue, corpus.AnchorDocument), issueCommentsIndex, issueCommentsKey, ""},
 		{"the document's comments", "/api/v2/artifacts/" + corpus.BigDocument + "/comments?",
-			frozenCommentIDs(t, database, "artifact_id", corpus.BigDocument, ""), documentCommentsIndex, documentCommentsKey},
+			frozenCommentIDs(t, database, "artifact_id", corpus.BigDocument, ""), documentCommentsIndex, documentCommentsKey, documentCommentPageQuery},
 	}
 }
 
@@ -1890,6 +1891,7 @@ func TestTheV2CommentPageReadsItsRowsThroughItsListsIndex(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s: status %d %s", what, response.Code, response.Body.String())
 			}
+			answered := decodeBody[page[shapedComment]](t, response).Items
 			page := decodeBody[commentsPage](t, response)
 			want := list.ids[min(offset, len(list.ids)):min(offset+limit, len(list.ids))]
 			if got := page.ids(); page.Total != len(list.ids) || !slices.Equal(got, want) {
@@ -1899,6 +1901,11 @@ func TestTheV2CommentPageReadsItsRowsThroughItsListsIndex(t *testing.T) {
 				requireCrossPageCommentHydration(t, response, wanted, strings.Contains(list.path, "/artifacts/"))
 			}
 			reads.log(t, what)
+			if list.statement != "" {
+				for _, over := range commentPageOverreads(reads, list.statement, answered, limit) {
+					t.Errorf("%s: %s", what, over)
+				}
+			}
 			for _, plan := range reads.plans() {
 				indexed := plan.reads[commentsTable]
 				switch {
@@ -1920,6 +1927,40 @@ func costOf(reads requestReads) commentPageCost {
 	return commentPageCost{reads.custom.heap(commentsTable), reads.generic.heap(commentsTable)}
 }
 
+func commentPageOverreads(reads requestReads, statement string, answered []shapedComment, limit int) []string {
+	beside := 0
+	for _, row := range answered {
+		if row.ReplyTo != nil {
+			beside++
+		}
+		if row.ReplyBlock != nil {
+			beside += 4
+		}
+	}
+	var over []string
+	for _, plan := range reads.plans() {
+		if read := plan.reads.heap(commentsTable); read > limit+beside {
+			over = append(over, fmt.Sprintf("the request read %d rows of comments on its %s, more than its page of %d and the %d beside it", read, plan.name, limit, beside))
+		}
+	}
+	sent := 0
+	for _, read := range reads.statements {
+		if read.sql != statement {
+			continue
+		}
+		sent++
+		for _, plan := range (requestReads{custom: read.custom, generic: read.generic}).plans() {
+			if read := plan.reads.heap(commentsTable); read > limit {
+				over = append(over, fmt.Sprintf("the page's own statement read %d rows of comments on its %s, more than its page of %d", read, plan.name, limit))
+			}
+		}
+	}
+	if sent != 1 {
+		over = append(over, fmt.Sprintf("the request sent the page's own statement %d times, want once", sent))
+	}
+	return over
+}
+
 func (cost commentPageCost) plus(more commentPageCost) commentPageCost {
 	return commentPageCost{cost.custom + more.custom, cost.generic + more.generic}
 }
@@ -1927,23 +1968,29 @@ func (cost commentPageCost) plus(more commentPageCost) commentPageCost {
 // A page answers through rows beside its own two of its comments: a reply reads the head of its
 // thread, and a quote the comment it quotes, with their ancestors. Neither reads the rest of a
 // thread, and a document's list reads no reply of the approval request that stands on it.
+//
+// commentPageOverreads takes its bound from the statements. The page's own reads each comment of
+// the page once. The scopes (refs.CommentScopes) read the head of each reply. A quote costs four:
+// refs.ReplyBlocksStatement reads the quoting comment again and the quoted one, and the scopes read
+// the quoted one and its head. Both lists stand in one table, so only the bound can see a page that
+// scans it.
 func TestTheV2CommentPageReadsNoMoreCommentRowsInALongerList(t *testing.T) {
 	t.Parallel()
 	const limit, offset, shorter, longer = 50, 500, 1000, 10000
 	_, handler, database, served := browserDocumentServer(t)
 	ctx := testwait.Context(t)
 	type list struct {
-		name, column, owner, path string
-		size                      int
-		ask                       *string
+		name, column, owner, path, statement string
+		size                                 int
+		ask                                  *string
 	}
 	issueList := func(project, name string, size int) list {
 		issue := createInteractionIssue(t, handler, project, name, "The spec.\n")
-		return list{name: name, column: "issue_key", owner: issue.Key, path: "/api/v2/issues/" + issue.Key + "/comments", size: size}
+		return list{name: name, column: "issue_key", owner: issue.Key, path: "/api/v2/issues/" + issue.Key + "/comments", statement: issueCommentPageQuery, size: size}
 	}
 	documentList := func(project, name string, size int) list {
 		document := createProjectDocument(t, handler, project, strings.ReplaceAll(name, " ", "-")+".md", "A document.\n")
-		return list{name: name, column: "artifact_id", owner: document.ID, path: "/api/v2/artifacts/" + document.ID + "/comments", size: size,
+		return list{name: name, column: "artifact_id", owner: document.ID, path: "/api/v2/artifacts/" + document.ID + "/comments", statement: documentCommentPageQuery, size: size,
 			ask: new(requestApproval(t, handler, document.ID).ID)}
 	}
 	pairs := [][2]list{
@@ -1982,13 +2029,13 @@ func TestTheV2CommentPageReadsNoMoreCommentRowsInALongerList(t *testing.T) {
 	}
 
 	rig := newRecordedRig(t, database, testServerOptions{}, nil)
-	measured := func(what string, read func(ctx context.Context, database *store.Store) error) commentPageCost {
+	measured := func(what string, read func(ctx context.Context, database *store.Store) error) requestReads {
 		t.Helper()
 		sent := &storetest.SentStatements{}
 		if err := read(ctx, storetest.SentStore(t, database, sent)); err != nil {
 			t.Fatalf("%s: %v", what, err)
 		}
-		return costOf(measureRequest(t, database, sent.Statements()))
+		return measureRequest(t, database, sent.Statements())
 	}
 	for _, pair := range pairs {
 		var costs, threads, details [2]commentPageCost
@@ -2012,6 +2059,17 @@ func TestTheV2CommentPageReadsNoMoreCommentRowsInALongerList(t *testing.T) {
 			}
 			reads.log(t, target)
 			costs[index] = costOf(reads)
+			for _, over := range commentPageOverreads(reads, listed.statement, answered.Items, limit) {
+				t.Errorf("%s: %s", listed.name, over)
+			}
+			scanning := commentPageQuery(`select id from comments where ` + listed.column + `::text || '' = $3 order by created_at, id`)
+			scanned := measured("read the page with a scan of the table", func(ctx context.Context, database *store.Store) error {
+				_, err := database.Pool.Exec(ctx, scanning, limit, offset, listed.owner)
+				return err
+			})
+			if over := commentPageOverreads(scanned, scanning, answered.Items, limit); len(over) != 4 {
+				t.Errorf("control: a page of %s read with a scan of the table is over the bounds in %q, want the request and the statement over on both plans", listed.name, over)
+			}
 
 			var heads []string
 			for _, row := range answered.Items {
@@ -2019,15 +2077,15 @@ func TestTheV2CommentPageReadsNoMoreCommentRowsInALongerList(t *testing.T) {
 					heads = append(heads, *row.ReplyTo)
 				}
 			}
-			threads[index] = costs[index].plus(measured("read the page's whole threads", func(ctx context.Context, database *store.Store) error {
+			threads[index] = costs[index].plus(costOf(measured("read the page's whole threads", func(ctx context.Context, database *store.Store) error {
 				_, err := database.Pool.Exec(ctx, `select c.body from comments c where c.reply_to = any($1::uuid[])`, heads)
 				return err
-			}))
+			})))
 			if listed.ask != nil {
-				details[index] = costs[index].plus(measured("read the document with its approval request", func(ctx context.Context, database *store.Store) error {
+				details[index] = costs[index].plus(costOf(measured("read the document with its approval request", func(ctx context.Context, database *store.Store) error {
 					_, err := served.loadArtifact(ctx, database.Pool, listed.owner)
 					return err
-				}))
+				})))
 			}
 		}
 		t.Logf("a page of %d reads %+v rows of comments in %s of %d, and %+v in %s of %d", limit, costs[0], pair[0].name, shorter, costs[1], pair[1].name, longer)

@@ -135,7 +135,6 @@ same step before and after its change, and compares the two rows.
 | `testdata/heaponly/` | Two made-up `heap-only.json` in `heap_only_summary`'s shape, a base run and a head run, over which `heaponly_test.go` runs `job/issue-list-run.sh heap-only-judge` (The issue list's checks in a Job, below) |
 | `testdata/rosterfront/sessions.json` | The stack's own listener's answer to `GET /v1/sessions?include=unresponsive` with three sessions, which `loadgen roster-front` clones its synthetic sessions from (The roster front, below) |
 | `job/lists-run.sh`, `job/lists-job.yaml` | One run of INFRA-7293's read limits in a Kubernetes Job, and its manifest (The lists run in a Job, below) |
-| `job/comment-settlement.sql` | The rows one comment's settlement reads on the seeded corpus, which `job/lists-run.sh` holds to a budget before the warm-up (The lists run in a Job, below) |
 | `job/issue-list-run.sh`, `job/issue-list-job.yaml` | Every heavy check of INFRA-7548's issue list in a Kubernetes Job, one mode a run (`load`, `heap-only`, `v2-explain`, `v2-tenfold`, `check-stream`, `v1-same`, `lint-counts`, `scale-tests`), the render of that Job, the submitter's `heap-only-judge` of c-heap-only's four runs, and its manifest (The issue list's checks in a Job, below) |
 | `job/v2-tenfold-count-cap.patch` | c-v2-tenfold's second negative control: Dispatch's `/api/v2` issue list with its `total` capped at 1,000, applied to a scratch commit of the head and never merged (The issue list's checks in a Job, below) |
 | `job/v2-tenfold-start-state.sh` | run-step.sh's `--before-window` script of the `v2-tenfold` mode: c-v2-tenfold's start state of `issues` before the probe and the warm-up, updates that change no value, read right after them and before any autovacuum (the judge's visibility recovery holds at least 50% of its heap pages not all-visible then), with each build's own settings of `issues` kept, or, with `ISSUE_LIST_V2_START_STATE=skip` on the base side alone, a reading of `issues` at that moment alone (`issue-list-run.sh`'s `v2-start-state` mode) |
@@ -4795,23 +4794,19 @@ never in an issue pod: `job/lists-job.yaml` runs `job/lists-run.sh`, which
    `LISTS_CORPUS_BOOT_SECONDS` is the wait of each of the seed's two long starts (The ten-times corpus and the list seed, above).
    The report names the corpus and how long the first of them took;
 
-3. settles a plain comment, an anchored comment and a reply on the seeded database, each in a transaction that it rolls back (`job/comment-settlement.sql`).
-   It stops before the warm-up where one of them reads more than 100 rows of `comments` or of `messages`, since the cost of writing a comment must not grow with the corpus.
-   It counts the rows sequential scans return and the entries index scans return, because an index-only scan can read a whole table and fetch none of its rows;
-
-4. starts `loadgen roster-front -pad 22890` on the stack's Postgres port plus 2000, checks that it
+3. starts `loadgen roster-front -pad 22890` on the stack's Postgres port plus 2000, checks that it
    answers 22,890 sessions, and points Dispatch's `ENVOY_URL` at it;
 
-5. runs `run-step.sh lists --probe` with the INFRA-7293 mix at 297.4 requests a second, 1,000
+4. runs `run-step.sh lists --probe` with the INFRA-7293 mix at 297.4 requests a second, 1,000
    registered sessions, writes at 20.6 a second (ten times production's ~177,700 a day), a
    5-minute warm-up and a 30-minute window.
    The quiet-box gate stands at its defaults, `LOADTEST_MAX_BUSY_BEFORE` at `0.10` and `LOADTEST_QUIET_WAIT` at `900`, unless the run sets them (A quiet box before each step, Environment, above);
 
-6. checks that the roster Dispatch stored during the window (`route_roster`) holds the front's 22,890 sessions, and runs
+5. checks that the roster Dispatch stored during the window (`route_roster`) holds the front's 22,890 sessions, and runs
    `loadgen accesslog -judge` over the window with the step's `summary.json`.
    The access lines cannot show the roster's size: their `bytes` are compressed for `loadgen`'s gzip client.
 
-It copies `run.txt`, the setup and seed logs, `seed.meta.json`, `comment-settlement.log` (the rows each of the three settlements read), the step's `TABLES.md`,
+It copies `run.txt`, the setup and seed logs, `seed.meta.json`, the step's `TABLES.md`,
 `summary.json`, `meta.json`, `run.log`, `dispatch.log.gz` and the report `report.md` to
 `$LISTS_BUCKET/<run>/` (the build bucket's output prefix for this issue) as each is made, with the pod's own Google
 identity, and prints the report to its log.
@@ -4822,7 +4817,7 @@ It reads each tool's success from the text the tool
 prints as well as its status, and exits 0 when every route met the limits, 3 when at least one
 did not (the base run's agents lists must: c-limits' negative control), and 4 when the harness
 failed; the manifest ends the Job on 3 and 4 rather than running it again.
-A settlement over its budget is a harness failure, and so is a step set aside, whose report still judges its access log for the record.
+A step set aside is a harness failure too, and its report still judges its access log for the record.
 A harness failure stops the stack and copies every log so far, the step's own under the root's `runs` among them, to `$LISTS_BUCKET/<run>/logs.tgz`.
 It also copies a corpus dump the run made and has not copied yet, so a failure after the corpus seed keeps the seed's hours for a later run's `LISTS_CORPUS_DUMP_IN`.
 
