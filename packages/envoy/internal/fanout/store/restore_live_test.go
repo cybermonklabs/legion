@@ -1083,6 +1083,130 @@ func TestACommitDuringARebuildInPlaceKeepsTheRestoreOwed(t *testing.T) {
 	}
 }
 
+func TestAnAutomaticRebuildInPlaceCommitsItsSettledCheckpoint(t *testing.T) {
+	testAutomaticRebuildInPlaceClose(t, false)
+}
+
+func TestAnAutomaticRebuildInPlaceRetriesItsRefusedClosingCheckpoint(t *testing.T) {
+	testAutomaticRebuildInPlaceClose(t, true)
+}
+
+func testAutomaticRebuildInPlaceClose(t *testing.T, refuseClose bool) {
+	t.Helper()
+	r := startRestoreRig(t)
+	at := &pointClock{at: time.Now().UTC()}
+	configure := func(cfg scan.Config) scan.Config {
+		cfg.Clock, cfg.CheckpointEvery, cfg.Batch = at.clock(), time.Hour, 10000
+		return cfg
+	}
+	o := confirmingOwnerOf(t, r.world, configure, reconnecting()...)
+	ctx := testnats.Context(t)
+	own := o.c.Register(restoreTopic)
+	o.decideThrough(t, own)
+	t.Logf("O's registration's cut lies at %d", own)
+	first := r.publish(t, restoreTopic, bus.Stream)
+	o.decide(t, first)
+	if err := o.owner.CommitStep(ctx); err != nil {
+		t.Fatalf("commit the kept source at %d: %v", first, err)
+	}
+	snap := r.snapshot(t, native.MailboxStream)
+	n := o.heads.Context(o.c.SID, testScope.Scope, testScope.ReadOnly, project, "OTHER")
+	registration := n.Register(restoreTopic)
+	later := r.publish(t, restoreTopic, bus.Stream)
+	boundary := r.lastSeq(t, bus.Stream)
+	if first >= registration || registration >= later || later != boundary {
+		t.Fatalf("the rebuild fixture has kept %d, registration %d, later copy %d and boundary %d; want kept < registration < later == boundary", first, registration, later, boundary)
+	}
+	before, ok := r.checkpoint(t, 1)
+	if !ok || before.SourceSeq != first {
+		t.Fatalf("before the restore, partition 1's checkpoint is %+v (present %t); want the kept source at %d", before, ok, first)
+	}
+	notifications := r.streamID(t, bus.Stream)
+	term := o.owner.Term()
+	const restored, recovery = "mailboxes-restored", "restore-mailboxes-close"
+	r.restore(t, native.MailboxStream, snap, restored, recovery)
+	r.holdRenewedWriter(t, o.conn, o.proxy, 1, holderA, term)
+	refused := false
+	if refuseClose {
+		held := o.proxy.Withhold(stateSubject(listenerwire.CheckpointKey(1)), `"mailbox_stream_id":"`+restored+`"`)
+		defer held.Drop()
+		turned := make(chan error, 1)
+		go func() { turned <- o.owner.Turn(ctx) }()
+		var turnErr error
+		select {
+		case <-held.Held():
+			turnErr = func() error {
+				raise := r.limitMessageSize(t, stateStream, 1)
+				defer raise()
+				held.Release()
+				return testwait.Receive(t, "the automatic rebuild's refused closing checkpoint", turned)
+			}()
+			refused = true
+		case turnErr = <-turned:
+		}
+		if turnErr != nil || o.owner.Err() != nil || o.owner.Term() != term {
+			t.Fatalf("the refused closing checkpoint deposed its owner: Turn %v, owner %v, term %d; want no errors and term %d", turnErr, o.owner.Err(), o.owner.Term(), term)
+		}
+		if refused {
+			checkpoint, ok := r.checkpoint(t, 1)
+			if !ok || checkpoint.SourceSeq != first || checkpoint.OpenRebuild == nil {
+				t.Fatalf("the refused closing checkpoint changed durable progress: %+v (present %t); want kept %d with its rebuild open", checkpoint, ok, first)
+			}
+		}
+		for turn := range 3 {
+			if err := o.owner.Turn(ctx); err != nil || o.owner.Err() != nil || o.owner.Term() != term {
+				t.Fatalf("closing-checkpoint retry Turn %d deposed its owner: Turn %v, owner %v, term %d; want no errors and term %d", turn+1, err, o.owner.Err(), o.owner.Term(), term)
+			}
+			checkpoint, ok := r.checkpoint(t, 1)
+			if ok && checkpoint.SourceSeq == boundary && checkpoint.OpenRebuild == nil {
+				break
+			}
+		}
+	} else if err := o.owner.Turn(ctx); err != nil {
+		t.Fatalf("the automatic rebuild's only Turn: %v", err)
+	}
+	checkpoint, ok := r.checkpoint(t, 1)
+	if !ok {
+		t.Fatal("the automatic rebuild left no durable checkpoint")
+	}
+	if checkpoint.SourceStreamID != notifications {
+		t.Fatalf("the automatic rebuild's durable checkpoint source identity is %q; want %q", checkpoint.SourceStreamID, notifications)
+	}
+	if checkpoint.SourceSeq != boundary {
+		t.Fatalf("the automatic rebuild's durable checkpoint source sequence is %d; want rebuild boundary %d", checkpoint.SourceSeq, boundary)
+	}
+	if checkpoint.MailboxStreamID != restored {
+		t.Fatalf("the automatic rebuild's durable checkpoint mailbox identity is %q; want %q", checkpoint.MailboxStreamID, restored)
+	}
+	if checkpoint.RecoveryID != recovery {
+		t.Fatalf("the automatic rebuild's durable checkpoint recovery is %q; want %q", checkpoint.RecoveryID, recovery)
+	}
+	if checkpoint.OpenRebuild != nil {
+		t.Fatalf("the automatic rebuild's durable checkpoint still has an open rebuild: %+v", checkpoint.OpenRebuild)
+	}
+	if checkpoint.OpenCopyFloorSeq != nil {
+		t.Fatalf("the automatic rebuild's durable checkpoint still has an open-copy floor: %d", *checkpoint.OpenCopyFloorSeq)
+	}
+	if o.owner.Term() != term {
+		t.Fatalf("the automatic rebuild changed the owner's term to %d; want %d", o.owner.Term(), term)
+	}
+	if o.owner.Settled() != boundary {
+		t.Fatalf("the automatic rebuild settled through %d; want rebuild boundary %d", o.owner.Settled(), boundary)
+	}
+	if o.owner.Committed() != boundary {
+		t.Fatalf("the automatic rebuild committed through %d; want rebuild boundary %d", o.owner.Committed(), boundary)
+	}
+	if refuseClose && !refused {
+		t.Fatal("the automatic rebuild closed its checkpoint without exercising the write refusal")
+	}
+	r.requireLog(t, mailboxOf(t, o.c.SID, o.c.Ctx),
+		native.MarkerRegistration, copyAt(notifications, first),
+		"gap "+native.GapKindStreamReplaced, native.MarkerRegistration,
+		copyAt(notifications, later), native.MarkerRegistration, native.MarkerRebuildComplete)
+	r.requireLog(t, mailboxOf(t, n.SID, n.Ctx),
+		native.MarkerRegistration, copyAt(notifications, later), native.MarkerRegistration, native.MarkerRebuildComplete)
+}
+
 // A restarted owner rebuilds through ENVOY_NOTIFICATIONS' tail, past its checkpoint, and loses no
 // copy. Owner A copies s1; ENVOY_MAILBOXES is snapshotted; A copies s2 and checkpoints it, then
 // copies s3, which no checkpoint covers. ENVOY_MAILBOXES is restored from the snapshot, which lacks

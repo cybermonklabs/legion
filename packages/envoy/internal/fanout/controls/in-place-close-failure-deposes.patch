@@ -1,0 +1,18 @@
+Control in-place-close-failure-deposes returns a recoverable closing-checkpoint error to the routed owner loop, which abandons its owner.
+It must fail TestAnAutomaticRebuildInPlaceRetriesItsRefusedClosingCheckpoint:
+  go -C packages/envoy test -race -tags natslive -count=1 -timeout 120s -run '^TestAnAutomaticRebuildInPlaceRetriesItsRefusedClosingCheckpoint$' ./internal/fanout/store/
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1041,11 +1041,7 @@
+ 		return nil
+ 	}
+ 	if err := p.CommitStep(ctx); err != nil {
+-		if stop := p.stopped(ctx); stop != nil {
+-			return stop
+-		}
+-		p.log.Warn("the owner could not commit its checkpoint after its rebuild; it retries at its next turn", "error", err)
+-		return nil
++		return err
+ 	}
+ 	p.closeRebuild = false
+ 	return nil
