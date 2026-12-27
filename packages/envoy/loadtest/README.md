@@ -882,7 +882,8 @@ packages/envoy/loadtest/stack.sh loadgen server-latency --log "$STEP_DIR/dispatc
 `--routes` are under The polls run, below (The server's time per route). With `--window` it reads
 the request lines of the sent requests in the window alone, joined by the sequence number in
 `loadgen/1 <step> <n> [<tag>]`, not by the time on the line.
-The optional tag identifies references direction or conditional mode (Conditional reads, below).
+The optional tag names the references direction, the conditional mode (Conditional reads, below) or
+the issue list's form (`loadgen-issue-list/<form>`).
 Give it the log for that step, including lines written after the window closed.
 A second line of one request, or a line of another step, stops it with no report.
 The read limits count a 429 as an error, so with `--window` alone the
