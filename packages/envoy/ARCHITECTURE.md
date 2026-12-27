@@ -220,7 +220,7 @@ The three share one module, which pins their dependency versions, and one image;
   Public keys retain their original enclosing function and source-order ordinal.
   One original occurrence/store/role owns its public key even when it reaches both native APIs; each API/call/verb alternative retains separate evidence restrictions under that key.
   Each binary root retains its own typed interface wiring.
-  The declared build judges both original source selections with that discovery before transforming the tagged selection; the ordinary code rule continues to judge no-tag sources.
+  The declared build judges both original source selections with that discovery before transforming the tagged selection.
   A declared build action uses the selected stock Go SDK and offline module proxy to generate tagged module sources, a root-specific map and a canonical pre-link input identity.
   The tagged build also generates one observation variant of the pinned NATS root package under its original import path.
   External packages keep their original sources and compile against that observed archive.
