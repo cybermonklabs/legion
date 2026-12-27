@@ -8,6 +8,8 @@ on:
     secrets:
       PRIVATE_NAME_TERMS:
         required: true
+      DEPLOY_KEY:
+        required: true
 
 permissions: {}
 
@@ -167,17 +169,24 @@ jobs:
         with:
           name: claude-envoy-notes
           path: ${{ runner.temp }}/notes/claude-envoy-notes
+      - name: Reserve the Pi Envoy release tag
+        id: pi_envoy_reserve
+        if: >-
+          !cancelled() && steps.npm.outcome == 'success' && steps.pi_envoy_package.outcome == 'success' &&
+          (fromJSON(inputs.builds).pi_envoy_build.outputs.notes != 'true' || steps.download_pi_envoy_notes.outcome == 'success')
+        env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" reserve-tag "pi-envoy-v$PI_ENVOY"'
       - name: Publish Pi Envoy
         id: pi_envoy
         if: >-
-          !cancelled() && steps.npm.outcome == 'success' && steps.pi_envoy_package.outcome == 'success' &&
+          !cancelled() && steps.pi_envoy_reserve.outcome == 'success' && steps.npm.outcome == 'success' && steps.pi_envoy_package.outcome == 'success' &&
           (fromJSON(inputs.builds).pi_envoy_build.outputs.notes != 'true' || steps.download_pi_envoy_notes.outcome == 'success')
         env: *release_token
         run: |
           mkdir -p "$RUNNER_TEMP/notes/pi-envoy-notes"
           notes="$RUNNER_TEMP/notes/pi-envoy-notes/release-notes.md"
           touch "$notes"
-          "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --reserve "pi-envoy-v$PI_ENVOY"
           "$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/pi-envoy "$PI_ENVOY" "$RUNNER_TEMP"/packages/pi-envoy-tarball/*.tgz
           "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "pi-envoy-v$PI_ENVOY" "$notes" "$RUNNER_TEMP"/packages/pi-envoy-tarball/*.tgz
       - id: pi_legion_names
@@ -193,17 +202,24 @@ jobs:
         with:
           artifact: pi-legion-notes
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
+      - name: Reserve the Pi Legion release tag
+        id: pi_legion_reserve
+        if: >-
+          !cancelled() && steps.npm.outcome == 'success' && steps.pi_legion_names.outcome == 'success' &&
+          (fromJSON(inputs.builds).pi_legion_build.outputs.notes != 'true' || steps.pi_legion_notes.outcome == 'success')
+        env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" reserve-tag "pi-legion-v$PI_LEGION"'
       - name: Publish Pi Legion
         id: pi_legion
         if: >-
-          !cancelled() && steps.npm.outcome == 'success' && steps.pi_legion_names.outcome == 'success' &&
+          !cancelled() && steps.pi_legion_reserve.outcome == 'success' && steps.npm.outcome == 'success' && steps.pi_legion_names.outcome == 'success' &&
           (fromJSON(inputs.builds).pi_legion_build.outputs.notes != 'true' || steps.pi_legion_notes.outcome == 'success')
         env: *release_token
         run: |
           mkdir -p "$RUNNER_TEMP/notes/pi-legion-notes"
           notes="$RUNNER_TEMP/notes/pi-legion-notes/release-notes.md"
           touch "$notes"
-          "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --reserve "pi-legion-v$PI_LEGION"
           "$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/pi-legion "$PI_LEGION" "$RUNNER_TEMP"/packages/pi-legion-tarball/*.tgz
           "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "pi-legion-v$PI_LEGION" "$notes" "$RUNNER_TEMP"/packages/pi-legion-tarball/*.tgz
       - id: claude_names
@@ -225,25 +241,26 @@ jobs:
         with:
           artifact: claude-envoy-notes
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
-      - name: Reserve the Claude and Codex release version
-        id: claude_reservation
+      - name: Reserve the Claude and Codex Envoy release tag
+        id: claude_reserve
         if: >-
           !cancelled() && steps.npm.outcome == 'success' && steps.source.outputs.claude == 'true' &&
           (steps.claude_names.outcome == 'success' || steps.codex_names.outcome == 'success') &&
           (fromJSON(inputs.builds).claude_envoy_build.outputs.notes != 'true' || steps.claude_notes.outcome == 'success')
-        env: *release_token
-        run: '"$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --reserve "claude-envoy-v$CLAUDE"'
+        env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" reserve-tag "claude-envoy-v$CLAUDE"'
       - name: Publish Claude Envoy to npm
         id: claude
-        if: ${{ !cancelled() && steps.claude_reservation.outcome == 'success' && steps.claude_names.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.claude_reserve.outcome == 'success' && steps.claude_names.outcome == 'success' }}
         run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/claude-envoy "$CLAUDE" "$RUNNER_TEMP"/packages/claude-envoy-tarball/*.tgz'
       - name: Publish Codex Envoy to npm
         id: codex
-        if: ${{ !cancelled() && steps.claude_reservation.outcome == 'success' && steps.codex_names.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.claude_reserve.outcome == 'success' && steps.codex_names.outcome == 'success' }}
         run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/codex-envoy "$CLAUDE" "$RUNNER_TEMP"/packages/codex-envoy-tarball/*.tgz'
       - name: Publish the Claude and Codex Envoy release
         if: >-
-          !cancelled() && steps.claude.outcome == 'success' && steps.codex.outcome == 'success'
+          !cancelled() && steps.claude_reserve.outcome == 'success' && steps.claude.outcome == 'success' && steps.codex.outcome == 'success'
         env: *release_token
         run: |
           mkdir -p "$RUNNER_TEMP/notes/claude-envoy-notes"
@@ -318,8 +335,9 @@ jobs:
           !cancelled() && steps.held.outcome == 'success' &&
           (steps.held.outputs.present == 'true' || steps.worker_attest.outcome == 'success') &&
           fromJSON(inputs.builds).legion_build.result == 'success'
-        env: *release_token
-        run: '"$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --reserve "legion-v$LEGION"'
+        env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" reserve-tag "legion-v$LEGION"'
       - name: Publish the attested worker commit tag
         id: worker
         if: ${{ !cancelled() && steps.worker_reservation.outcome == 'success' }}
@@ -365,13 +383,13 @@ jobs:
           name: legion-assets
           path: assets
       - id: legion_attest
-        if: ${{ !cancelled() && steps.legion_assets.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.worker_reservation.outcome == 'success' && steps.legion_assets.outcome == 'success' }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: assets/*.tar.gz
       - name: Publish Legion
         id: legion_release
-        if: ${{ !cancelled() && steps.legion_attest.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.worker_reservation.outcome == 'success' && steps.legion_attest.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_DIGEST: ${{ steps.worker.outputs.digest }}

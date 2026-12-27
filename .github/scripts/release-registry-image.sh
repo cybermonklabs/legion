@@ -101,21 +101,6 @@ complete_worker() {
     return 1
   fi
 
-  local targets target
-  local -a assets=(SHA256SUMS)
-  targets=$("$(dirname -- "${BASH_SOURCE[0]}")/release-push.sh" legion-targets) || return 1
-  while IFS= read -r target; do
-    assets+=("legion-${target%/*}-${target#*/}.tar.gz")
-  done <<< "$targets"
-  if ! jq -e --args '
-    .assets as $assets
-    | all($ARGS.positional[]; . as $name
-      | any($assets[]; .name == $name and .state == "uploaded" and (.size | type == "number" and . > 0)))
-  ' "${assets[@]}" <<< "$release" >/dev/null; then
-    printf 'Release %s is missing one or more required assets.\n' "$tag" >&2
-    return 1
-  fi
-
   if ! published=$(worker_release_digest "$image" <<< "$release") ||
     [[ -z $published && -n $expected ]]; then
     printf 'Release %s must contain one valid Worker image section for %s.\n' "$tag" "$image" >&2
@@ -136,6 +121,29 @@ complete_worker() {
   ' <<< "$refs") || return 1
   if [[ ! $source =~ ^[0-9a-f]{40}$ || ( -n $expected && $source != "$GITHUB_SHA" ) ]]; then
     printf 'Git tag %s does not identify the expected release commit.\n' "$tag" >&2
+    return 1
+  fi
+
+  local targets target
+  local -a assets=(SHA256SUMS)
+  if ! targets=$(git --no-replace-objects cat-file blob "$source:.github/go-release-targets.json" | jq -ers '
+       select(length == 1) | .[0].legion
+       | select(type == "array" and length > 0)
+       | select(all(.[]; type == "string" and test("\\A[a-z0-9]+/[a-z0-9]+\\z")))
+       | .[]
+     '); then
+    printf 'Could not read the Legion archive targets at %s for %s.\n' "$source" "$tag" >&2
+    return 1
+  fi
+  while IFS= read -r target; do
+    assets+=("legion-${target%/*}-${target#*/}.tar.gz")
+  done <<< "$targets"
+  if ! jq -e --args '
+    .assets as $assets
+    | all($ARGS.positional[]; . as $name
+      | any($assets[]; .name == $name and .state == "uploaded" and (.size | type == "number" and . > 0)))
+  ' "${assets[@]}" <<< "$release" >/dev/null; then
+    printf 'Release %s is missing one or more required assets.\n' "$tag" >&2
     return 1
   fi
 

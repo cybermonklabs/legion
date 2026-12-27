@@ -121,6 +121,7 @@ jq -n --arg body "$published_body" '{
            "legion-darwin-amd64.tar.gz", "legion-darwin-arm64.tar.gz"]
           | map({name: ., state: "uploaded", size: 100})
 }' > "$work/published"
+printf '%s\n' '{"legion":["linux/amd64","linux/arm64","darwin/amd64","darwin/arm64"]}' > "$work/platforms"
 cat > "$work/docker" <<'SH'
 #!/usr/bin/env bash
 ref=${!#}
@@ -155,6 +156,10 @@ esac
 SH
 cat > "$work/git" <<'SH'
 #!/usr/bin/env bash
+if [[ "$*" == "--no-replace-objects cat-file blob $TAG_COMMIT:.github/go-release-targets.json" ]]; then
+  cat "$WORK/platforms"
+  exit
+fi
 [[ "$*" == 'ls-remote origin refs/tags/legion-v1.2.3 refs/tags/legion-v1.2.3^{}' ]] || exit 2
 printf 'tag\n' >> "$WORK/github-calls"
 [ "$TAG_COMMIT" != missing ] || exit 0
@@ -249,3 +254,34 @@ TAG_COMMIT=9999999999999999999999999999999999999999 run_complete
 [ "$(<"$work/copies")" = $'copy\ncopy' ]
 [ "$(<"$work/github-calls")" = $'release\ntag\nattestation' ]
 echo 'PASS: recovery copies the published digest only from its attested release commit'
+
+rm "$work/alias"
+jq '.assets |= map(select(.name != "legion-darwin-arm64.tar.gz"))' "$work/published" > "$work/release"
+printf '%s\n' '{"legion":["linux/amd64","linux/arm64","darwin/amd64"]}' > "$work/platforms"
+TAG_COMMIT=9999999999999999999999999999999999999999 run_complete
+[ "$(<"$work/alias")" = "$actual" ]
+[ "$(<"$work/copies")" = $'copy\ncopy\ncopy' ]
+rm "$work/alias"
+printf '%s\n' '{"legion":["linux/amd64","linux/ppc64le"]}' > "$work/platforms"
+TAG_COMMIT=9999999999999999999999999999999999999999 require_complete_failure
+[ ! -e "$work/alias" ]
+[ "$(<"$work/copies")" = $'copy\ncopy\ncopy' ]
+echo 'PASS: recovery checks each archive required by the released commit'
+
+for manifest in '{"legion":[]}' '{"legion":["linux/amd64\n"]}' '{"legion":["linux/amd64"]} {"legion":["linux/arm64"]}'; do
+  printf '%s\n' "$manifest" > "$work/platforms"
+  TAG_COMMIT=9999999999999999999999999999999999999999 require_complete_failure
+  [ ! -e "$work/alias" ]
+  [ "$(<"$work/copies")" = $'copy\ncopy\ncopy' ]
+done
+echo 'PASS: recovery refuses a malformed released platform list'
+
+printf '{"legion":["linux/am\0d64"]}\n' > "$work/platforms"
+TAG_COMMIT=9999999999999999999999999999999999999999 require_complete_failure
+[ ! -e "$work/alias" ]
+[ "$(<"$work/copies")" = $'copy\ncopy\ncopy' ]
+rm "$work/platforms"
+TAG_COMMIT=9999999999999999999999999999999999999999 require_complete_failure
+[ ! -e "$work/alias" ]
+[ "$(<"$work/copies")" = $'copy\ncopy\ncopy' ]
+echo 'PASS: recovery refuses an unreadable or invalid raw platform manifest'

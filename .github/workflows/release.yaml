@@ -322,6 +322,7 @@ jobs:
       packages: write
     secrets:
       PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
     with:
       family: worker
 
@@ -355,6 +356,8 @@ jobs:
       contents: write
       id-token: write
       packages: write
+    secrets:
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
     with:
       family: infra
 
@@ -362,6 +365,8 @@ jobs:
     needs: nats_hub_build
     if: always() && !cancelled() && github.event_name == 'push' && needs.nats_hub_build.result == 'success'
     uses: ./.github/workflows/release-envoy-infra.yaml
+    secrets:
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
     permissions:
       attestations: write
       contents: write

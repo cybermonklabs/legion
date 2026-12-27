@@ -140,6 +140,15 @@ write MODULE.bazel.lock '{"fixture":"cached testing dependency"}'
 commit 'change shared Bazel test metadata'
 expect false 'unrelated Bazel setup state' HEAD^ HEAD
 
+write .github/go-release-targets.json '{"legion":["linux/amd64"],"envoy":["amd64"]}'
+commit 'record release archive platforms'
+write .github/go-release-targets.json '{"legion":["linux/amd64"],"envoy":["amd64","arm64"]}'
+commit 'add an Envoy archive platform'
+expect false 'Envoy-only archive platform change' HEAD^ HEAD
+write .github/go-release-targets.json '{"legion":["linux/amd64","linux/arm64"],"envoy":["amd64","arm64"]}'
+commit 'add a Legion archive platform'
+expect true 'changed platform of a required Legion release archive' HEAD^ HEAD
+
 cat >> "$dockerfile" <<'DOCKERFILE'
 COPY fixture/new-copy.txt /tmp/
 ADD ["fixture/new-add.txt", "/tmp/"]

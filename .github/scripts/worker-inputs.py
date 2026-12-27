@@ -10,6 +10,7 @@ import sys
 
 DOCKERFILE = "packages/daemon/docker/worker.Dockerfile"
 IGNORE_FILES = (f"{DOCKERFILE}.dockerignore", ".dockerignore")
+RELEASE_TARGETS = ".github/go-release-targets.json"
 OTHER_INPUTS = {
     ".bazelversion",
     ".github/actions/worker-notice-sources/",
@@ -293,6 +294,12 @@ def configuration_changed(path, base, head):
         return True
     before = read_blob(base, path)
     after = read_blob(head, path)
+    if path == RELEASE_TARGETS:
+        previous, current = json.loads(before), json.loads(after)
+        if not all(isinstance(value, dict) and isinstance(value.get("legion"), list)
+                   for value in (previous, current)):
+            raise ValueError(f"{path} must list the Legion archive platforms")
+        return previous["legion"] != current["legion"]
     if path in WORKER_WORKFLOW_SECTIONS:
         groups = WORKER_WORKFLOW_SECTIONS[path]
         return workflow_inputs(before, groups) != workflow_inputs(after, groups)
@@ -316,7 +323,7 @@ def changed(base_ref, head_ref):
             continue
         if path == DOCKERFILE or path in IGNORE_FILES or external_input(path):
             return True
-        if path in WORKER_WORKFLOW_SECTIONS or path in NOTICE_RULES:
+        if path == RELEASE_TARGETS or path in WORKER_WORKFLOW_SECTIONS or path in NOTICE_RULES:
             if configuration_changed(path, base, head):
                 return True
             continue

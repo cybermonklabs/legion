@@ -22,6 +22,7 @@ tool_harness_test(
     src = ".github/scripts/check-release-credentials.sh",
     data = [
         ".github/scripts/shell_commands.py",
+        ".github/scripts/verify-aws-provider.sh",
         ".github/scripts/workflow_conditions.py",
         ":workflows",
     ] + glob([".github/actions/**/action.y*ml"]),
@@ -36,11 +37,29 @@ tool_harness_test(
     data = [
         ".github/scripts/check-release-credentials.sh",
         ".github/scripts/shell_commands.py",
+        ".github/scripts/verify-aws-provider.sh",
         ".github/scripts/workflow_conditions.py",
         ".github/workflows/dispatch-ci-inputs.yaml",
         "//bazel/sh:test-lib.sh",
     ],
     tools = ["pyyaml"],
+)
+
+# keep
+tool_harness_test(
+    name = "verify_aws_provider_test",
+    size = "small",
+    timeout = "short",
+    src = ".github/scripts/verify-aws-provider.test.sh",
+    data = [
+        ".github/scripts/release-push.sh",
+        ".github/scripts/verify-aws-provider.sh",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "pyyaml",
+    ],
 )
 
 # keep
@@ -445,6 +464,8 @@ tool_harness_test(
         ".github/scripts/release-publish-npm.sh",
         ".github/scripts/release-push.sh",
         ".github/scripts/repo-paths.sh",
+        ".github/scripts/verify-aws-provider.sh",
+        ".github/workflows/aws-provider.yaml",
         ".github/workflows/release.yaml",
         ".github/workflows/release-envoy-infra.yaml",
         ".github/workflows/release-envoy-listener.yaml",
@@ -465,9 +486,7 @@ tool_harness_test(
     size = "small",
     src = ".github/scripts/release-registry-image.test.sh",
     data = [
-        ".github/go-release-targets.json",
         ".github/scripts/release-publish-index.sh",
-        ".github/scripts/release-push.sh",
         ".github/scripts/release-registry-image.sh",
     ],
     tools = [

@@ -1,8 +1,59 @@
 #!/usr/bin/env bash
-# Release support for archive validation, private-name checks, the pinned AWS
-# provider, the Dispatch comparison branch and changelog validation.
-# GitHub Releases, npm and image publication are driven by release.yaml.
 set -euo pipefail
+if [ "${1:-}" = no-credential ]; then
+  status=0
+  rc=0
+  git config --show-origin --name-only --get-regexp 'credential|insteadof|sshcommand|extraheader' >/dev/null 2>&1 || rc=$?
+  case $rc in
+    0)
+      echo "::error::Git credential or SSH configuration is present"
+      status=1
+      ;;
+    1) echo "Git credential configuration: absent" ;;
+    *)
+      echo "::error::Git configuration read failed with status $rc"
+      status=1
+      ;;
+  esac
+  if [ -d ~/.ssh/ ]; then
+    rc=0
+    ls -la ~/.ssh/ >/dev/null 2>&1 || rc=$?
+    if [ "$rc" != 0 ]; then
+      echo "::error::SSH directory listing failed with status $rc"
+      status=1
+    fi
+    rc=0
+    extra=$(find ~/.ssh/ -mindepth 1 ! -name known_hosts 2>/dev/null) || rc=$?
+    if [ "$rc" != 0 ]; then
+      echo "::error::SSH entry enumeration failed with status $rc"
+      status=1
+    elif [ -n "$extra" ]; then
+      echo "::error::SSH directory contains unsupported entries"
+      status=1
+    fi
+  elif [ -e ~/.ssh ] || [ -L ~/.ssh ]; then
+    rc=0
+    ls -la ~/.ssh >/dev/null 2>&1 || rc=$?
+    if [ "$rc" != 0 ]; then
+      echo "::error::SSH path listing failed with status $rc"
+    fi
+    echo "::error::SSH path is not a directory"
+    status=1
+  else
+    echo "SSH directory: absent"
+  fi
+  for var in GIT_SSH_COMMAND SSH_AUTH_SOCK DEPLOY_KEY ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN; do
+    if [ -n "${!var+x}" ]; then
+      echo "$var: set"
+      echo "::error::$var is set"
+      status=1
+    else
+      echo "$var: unset"
+    fi
+  done
+  if [ "$status" = 0 ]; then echo "no credential reachable"; fi
+  exit "$status"
+fi
 # A function run in a command substitution keeps -e, so a command failing in it
 # fails the assignment, as it would outside one. bash still ignores -e in a
 # function called as a condition (if, &&, ||), so a read there is checked by hand.
@@ -14,7 +65,7 @@ set -euo pipefail
 # a listing git made in full (measured on 5.2.21, Ubuntu 24.04's, and 5.2.37).
 shopt -s inherit_errexit lastpipe
 
-command=${1:?usage: release-push.sh <scan-release|add-asset|aws-provider-decision|push-pin|pin-commit|check-built|extract-built|handed|legion-targets|fold-orphans|fold-check|no-credential> ...}
+command=${1:?usage: release-push.sh <scan-release|add-asset|aws-provider-decision|reserve-tag|push-pin|pin-commit|check-built|extract-built|handed|legion-targets|fold-orphans|fold-check|no-credential> ...}
 
 # is_plain_version <value>: true when <value> is X.Y.Z, each field a number
 # without leading zeros (release-bump.sh does arithmetic on the fields, where a
@@ -432,12 +483,9 @@ check_hand_over() {
   fi
 }
 
-# handed_version <tag-prefix> <version>: refuse a <version> that is not of
-# <tag-prefix>'s version form (is_release_version), as `handed` does: it is a
-# build job's output, and the publish job names files and a tag after it.
 handed_version() {
   is_release_version "$1" "$2" ||
-    fail_error "version $(quote_all "$2") is not $(version_rule "$1"); refusing it"
+    fail_error "version is not $(version_rule "$1"); refusing it"
 }
 
 # handed_tag <tag-prefix> <version> <dir> <file>...: the `handed` command after
@@ -451,7 +499,6 @@ handed_tag() {
   printf '%s\n' "$prefix$version"
 }
 
-# `tag` and `checkout_run_commit` use the same pin and refuse a different source claim.
 run_commit_sha() {
   is_commit_sha "${GITHUB_SHA:-}" ||
     fail_error "GITHUB_SHA names the commit this run releases; $(quote_all "${GITHUB_SHA:-}") is not 40 lower-case hex"
@@ -459,6 +506,22 @@ run_commit_sha() {
   [[ "$sha" == "$GITHUB_SHA" ]] ||
     fail_error "RELEASE_SHA does not match GITHUB_SHA, the run's source commit"
   printf '%s\n' "$sha"
+}
+
+remote_tag_commit() {
+  local tag=$1 refs object ref direct='' peeled=''
+  refs=$(git ls-remote "$remote" "refs/tags/$tag" "refs/tags/$tag^{}") ||
+    fail_error "reading the remote tag $(quote_all "$tag") failed"
+  while IFS=$'\t' read -r object ref; do
+    case $ref in
+      "refs/tags/$tag") direct=$object ;;
+      "refs/tags/$tag^{}") peeled=$object ;;
+    esac
+  done <<< "$refs"
+  if [ -z "$direct" ] && [ -n "$peeled" ]; then
+    fail_error "reading the remote tag $(quote_all "$tag") returned refs/tags/$tag^{} without refs/tags/$tag"
+  fi
+  tagged_commit=${peeled:-$direct}
 }
 
 readonly pin_branch=release-pin
@@ -476,9 +539,9 @@ readonly pin_tag_prefix=legion-envoy-v
 pin_commit_for() {
   local tag=$1 listed mode text blob scratch tree date
   release_commit=$(git rev-parse -q --verify "refs/tags/$tag^{commit}") ||
-    fail_error "this clone has no tag $(quote_all "$tag")"
+    fail_error "this clone has no requested release tag"
   [ -z "${2:-}" ] || [ "$release_commit" = "$2" ] ||
-    fail_error "the tag $(quote_all "$tag") names $release_commit, not the run's commit $2"
+    fail_error "the requested release tag does not name the run's commit"
   listed=$(git ls-tree "$release_commit" -- "$pins_file") || fail_error "reading $pins_file at $release_commit failed"
   [[ $listed =~ ^(100644|100755)\ blob\ [0-9a-f]{40}$'\t' ]] ||
     fail_error "$release_commit holds no regular file $pins_file"
@@ -709,7 +772,7 @@ case "$command" in
     tag=$2 identity=$3 record=$4
     shift 4
     { [[ $tag == "$provider_prefix"* ]] && is_provider_version "${tag#"$provider_prefix"}"; } ||
-      fail_error "the tag $(quote_all "$tag") is not $provider_prefix$(version_shape "$provider_prefix"); refusing it"
+      fail_error "the tag is not $provider_prefix$(version_shape "$provider_prefix"); refusing it"
     [[ $identity =~ ^[0-9a-f]{64}$ ]] ||
       fail_error "the source identity $(quote_all "$identity") is not 64 lower-case hex; refusing it"
     for name in "$record" "$@"; do
@@ -791,11 +854,39 @@ case "$command" in
     echo "The published release $tag lacks $(quote_all "${missing[@]}"): this run builds it at its tag's commit and uploads those files alone" >&2
     echo action=finish
     ;;
+  reserve-tag)
+    [ $# -eq 2 ] || fail_error "usage: release-push.sh reserve-tag <tag>"
+    tag=$2
+    [[ $tag =~ ^(pi-envoy-v|pi-legion-v|claude-envoy-v|legion-v|legion-envoy-v|envoy-infra-v|envoy-infra-aws-v)(.*)$ ]] ||
+      fail_error "the tag has no supported release prefix; refusing it"
+    prefix=${BASH_REMATCH[1]} version=${BASH_REMATCH[2]}
+    handed_version "$prefix" "$version"
+    run_commit_sha >/dev/null
+    deploy_key_env
+    remote_tag_commit "$tag"
+    if [ -n "$tagged_commit" ]; then
+      [ "$tagged_commit" = "$GITHUB_SHA" ] ||
+        fail_error "the remote tag $tag names $tagged_commit, not the run's commit $GITHUB_SHA; it was not changed"
+      echo "tag $tag already reserves $GITHUB_SHA"
+      exit 0
+    fi
+    reservation_namespace="refs/release-reservation/${ssh_dir##*/}"
+    reservation_ref="$reservation_namespace/$tag"
+    git update-ref "$reservation_ref" "$GITHUB_SHA" '' ||
+      fail_error "creating a temporary local reservation ref failed"
+    trap 'status=$?; git update-ref -d "$reservation_ref" || status=$?; rm -rf "${exit_removes[@]}"; exit "$status"' EXIT
+    pushed=0
+    git push "$remote" "$reservation_namespace/*:refs/tags/*" || pushed=$?
+    remote_tag_commit "$tag"
+    [ "$tagged_commit" = "$GITHUB_SHA" ] ||
+      fail_error "reserving $tag failed (push exited $pushed): the remote tag names ${tagged_commit:-no commit}, not the run's commit $GITHUB_SHA"
+    echo "reserved $tag at $GITHUB_SHA"
+    ;;
   push-pin)
     [ $# -eq 2 ] || fail_error "usage: release-push.sh push-pin <tag>"
     tag=$2
     [[ $tag == "$pin_tag_prefix"* ]] ||
-      fail_error "the tag $(quote_all "$tag") is no $pin_tag_prefix* release: release-pin pins the previous Dispatch release alone"
+      fail_error "the tag is no $pin_tag_prefix* release: release-pin pins the previous Dispatch release alone"
     run_commit_sha
     pin_commit_for "$tag" "$GITHUB_SHA"
     # Before the deploy key is written at all: the branch's name and the commit's message are what
@@ -928,62 +1019,6 @@ case "$command" in
       echo "::error::release-push.sh $command: changie refuses a changelog fragment of this checkout, and the release that first ships it would fail its build job: ${joined%; }" >&2
     fi
     [ ${#unconfigured[@]} -eq 0 ] && [ ${#refused[@]} -eq 0 ] || exit 1
-    ;;
-  no-credential)
-    status=0
-    echo "git config entries matching credential|insteadof|sshcommand|extraheader (names only):"
-    # --get-regexp exits 1 on no match, in or out of a repository (outside one
-    # it still reads the global and system files); any other failure means the
-    # configuration could not be read, which is not the clean case.
-    rc=0
-    matches=$(git config --show-origin --name-only --get-regexp 'credential|insteadof|sshcommand|extraheader') || rc=$?
-    case $rc in
-      0)
-        printf '  %s\n' "${matches//$'\n'/$'\n  '}"
-        echo "::error::git holds credential or SSH configuration"
-        status=1
-        ;;
-      1) echo "  none" ;;
-      *)
-        echo "::error::git config --get-regexp exited $rc, so the git configuration could not be read"
-        status=1
-        ;;
-    esac
-    # shellcheck disable=SC2088 # the label of the listing, not a path
-    echo "~/.ssh:"
-    # The trailing slash follows a ~/.ssh that is a symlink to a directory; anything else at that
-    # path (a file, a dangling link) is no runner's own and is refused like a key.
-    if [ -d ~/.ssh/ ]; then
-      ls -la ~/.ssh/
-      # find's status is read: a listing it fails to make is no ~/.ssh
-      # holding known_hosts alone.
-      rc=0
-      extra=$(find ~/.ssh/ -mindepth 1 ! -name known_hosts) || rc=$?
-      if [ "$rc" != 0 ]; then
-        echo "::error::find exited $rc listing ~/.ssh, so what it holds could not be read"
-        status=1
-      elif [ -n "$extra" ]; then
-        echo "::error::~/.ssh holds entries other than known_hosts"
-        status=1
-      fi
-    elif [ -e ~/.ssh ] || [ -L ~/.ssh ]; then
-      ls -la ~/.ssh
-      echo "::error::~/.ssh is not a directory"
-      status=1
-    else
-      echo "  absent"
-    fi
-    for var in GIT_SSH_COMMAND SSH_AUTH_SOCK DEPLOY_KEY ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN; do
-      if [ -n "${!var+x}" ]; then
-        echo "$var: set"
-        echo "::error::$var is set"
-        status=1
-      else
-        echo "$var: unset"
-      fi
-    done
-    if [ "$status" = 0 ]; then echo "no credential reachable"; fi
-    exit "$status"
     ;;
   *)
     echo "::error::unknown release-push command: $command"
