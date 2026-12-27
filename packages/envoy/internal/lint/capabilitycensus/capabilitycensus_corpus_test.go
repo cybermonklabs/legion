@@ -24,6 +24,71 @@ func (row corpusRow) treeName() string {
 	return row.kind
 }
 
+type corpusPart int
+
+const (
+	corpusRestPart corpusPart = iota
+	corpusJudgeCarryPart
+	corpusRowsPart
+	corpusWritesPart
+	corpusWritesTreesPart
+	corpusSinkPart
+	corpusSinkTreesPart
+)
+
+var corpusRowsKinds = []string{
+	"mapping",
+	"nostop",
+	"writerreads",
+	"builtsql",
+	"layers",
+	"unread",
+}
+
+var corpusWritesTreeForms = []string{
+	"tee-writer-under-readall",
+	"context-method-module-writes",
+	"request-body-module-reader",
+	"slice-of-module-writers",
+	"pool-new-unread",
+	"method-expression-module-reader",
+	"admitted-method-expression-receiver",
+	"admitted-param-sent-pinned",
+	"param-sent-planted-session-setting",
+	"param-sent-pin-changed",
+	"param-sent-unpinned",
+	"admitted-built-read-case-end-piece",
+	"built-read-case-end-piece-beside-a-leaf",
+}
+
+var corpusSinkTreeForms = []string{
+	"wrapper-status-from-row",
+	"writer-maps-by-message",
+	"writer-fallback-refuses",
+	"ctx-err-with-module-context",
+	"default-transport-assigned",
+	"admitted-default-client-nil",
+}
+
+func (row corpusRow) part() corpusPart {
+	switch {
+	case row.kind == "judgecarry":
+		return corpusJudgeCarryPart
+	case slices.Contains(corpusRowsKinds, row.kind):
+		return corpusRowsPart
+	case row.kind == "writes" && slices.Contains(corpusWritesTreeForms, row.form):
+		return corpusWritesTreesPart
+	case row.kind == "writes":
+		return corpusWritesPart
+	case row.kind == "sink" && slices.Contains(corpusSinkTreeForms, row.form):
+		return corpusSinkTreesPart
+	case row.kind == "sink":
+		return corpusSinkPart
+	default:
+		return corpusRestPart
+	}
+}
+
 const (
 	ckAdmitted = ""
 	ckRule     = "rule"
@@ -65,26 +130,42 @@ func TestCorpus(t *testing.T) {
 			t.Errorf("corpusTables holds a table for %s, which no row names as its tree", name)
 		}
 	}
-	runCorpus(t, func(kind string) bool { return kind != "writes" && kind != "sink" })
+	runCorpus(t, corpusRestPart)
+}
+
+func TestCorpusJudgeCarry(t *testing.T) {
+	runCorpus(t, corpusJudgeCarryPart)
+}
+
+func TestCorpusRows(t *testing.T) {
+	runCorpus(t, corpusRowsPart)
 }
 
 func TestCorpusWrites(t *testing.T) {
-	runCorpus(t, func(kind string) bool { return kind == "writes" })
+	runCorpus(t, corpusWritesPart)
+}
+
+func TestCorpusWritesTrees(t *testing.T) {
+	runCorpus(t, corpusWritesTreesPart)
 }
 
 func TestCorpusSink(t *testing.T) {
-	runCorpus(t, func(kind string) bool { return kind == "sink" })
+	runCorpus(t, corpusSinkPart)
 }
 
-func runCorpus(t *testing.T, ofKind func(string) bool) {
+func TestCorpusSinkTrees(t *testing.T) {
+	runCorpus(t, corpusSinkTreesPart)
+}
+
+func runCorpus(t *testing.T, part corpusPart) {
 	trees := map[string]*corpusTree{}
 	for _, row := range corpusRows {
-		if ofKind(row.kind) && trees[row.treeName()] == nil {
+		if row.part() == part && trees[row.treeName()] == nil {
 			trees[row.treeName()] = &corpusTree{}
 		}
 	}
 	for _, row := range corpusRows {
-		if !ofKind(row.kind) {
+		if row.part() != part {
 			continue
 		}
 		t.Run(row.kind+"/"+row.form, func(t *testing.T) {
