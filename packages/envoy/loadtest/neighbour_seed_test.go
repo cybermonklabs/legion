@@ -297,6 +297,13 @@ create table bars (id integer primary key check (id = any (array[1, 2])), p text
 	if steps := strings.Count(logged.String(), `"ranks"`); steps == 0 || steps > 4*neighbourSpreads {
 		t.Errorf("the one row of ranks and its dead space took %d steps, want at most %d", steps, 4*neighbourSpreads)
 	}
+	var vacuumed int64
+	if _, err := conn.Exec(ctx, "vacuum ranks"); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.QueryRow(ctx, "select pg_table_size('ranks')").Scan(&vacuumed); err != nil || vacuumed < 1<<20 {
+		t.Errorf("a vacuum under load leaves ranks, one row before its dead space, %d bytes (%v), want its 1 MiB kept", vacuumed, err)
+	}
 	var last, pages int64
 	if err := conn.QueryRow(ctx, `select max((ctid::text::point)[0])::bigint, pg_relation_size('claims') / 8192 from claims where ((ctid::text::point)[0]) < (select pg_relation_size('claims') / 8192 / 2)`).
 		Scan(&last, &pages); err != nil {

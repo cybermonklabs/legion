@@ -219,8 +219,11 @@ func seedNeighbourDatabase(ctx context.Context, opt neighbourSeedOptions, admin 
 	if _, err := admin.Exec(ctx, neighbourCreateDatabase(name)); err != nil {
 		return out, err
 	}
-	if _, err := admin.Exec(ctx, "alter database "+pgx.Identifier{name}.Sanitize()+" set jit = off"); err != nil {
-		return out, err
+	// Dead space can end a table, and an autovacuum would cut it off, below production's size.
+	for _, setting := range []string{"jit", "vacuum_truncate"} {
+		if _, err := admin.Exec(ctx, "alter database "+pgx.Identifier{name}.Sanitize()+" set "+setting+" = off"); err != nil {
+			return out, err
+		}
 	}
 	dsn, err := neighbourDSN(opt.dsn, name)
 	if err != nil {
