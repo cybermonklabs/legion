@@ -6277,31 +6277,56 @@ test("a main handoff dropped before the first row's frame ends the opening it wa
   }
 });
 
-test("a question the opening unfolds after its answer is no reader's move, so the opening goes on", async () => {
+test("a folded question the page opens on is held and taken back under the page's reader watch", async () => {
   setViewport(1440);
-  const thread = (id: string, child: TreeNode) =>
-    node({ children: [child], held: 1, id, text: `The words of ${id}.`, type: "comment" });
-  const answered = (open: boolean) =>
-    thread(
-      "comment-1",
-      node({ id: "ask-mine", question: open, text: "Yours?", type: "ask", waiting: open })
-    );
+  const sizes = sizesByHand();
+  const scrolled = spyOn(window, "scrollBy").mockImplementation(() => {});
+  const replaced = (id: string, child: TreeNode) =>
+    node({
+      children: [child],
+      held: 1,
+      id,
+      replaced: true,
+      text: `Words of ${id}.`,
+      type: "comment",
+    });
+  const question = node({
+    id: "ask-mine",
+    question: true,
+    text: "Yours?",
+    type: "ask",
+    waiting: true,
+  });
   const page = (child: TreeNode) => node({ children: [child], id: KEY, type: "issue" });
-  const tree = renderPageTree(page(answered(true)), "alice", {
+  const tree = renderPageTree(page(replaced("comment-1", question)), "alice", {
     address: `/issues/${KEY}/conversation`,
     readerWatch: true,
   });
   const { container } = tree.view;
-  await waitFor(() => expect(focusedRow(container)).toBe("ask-mine"));
-  expect(tree.readerMoved(), "the page opened as if the reader had moved").toBe(false);
-
-  for (const drawn of [page(answered(false)), page(thread("comment-0", answered(false)))]) {
-    const before = rowsFor(container, "ask-mine")[0];
-    tree.redraw(drawn);
-    await nextFrame();
-    expect(rowsFor(container, "ask-mine")[0]).not.toBe(before);
-    expect(focusedRow(container)).toBe("ask-mine");
+  try {
+    expect(rowsFor(container, "ask-mine"), "the question is not folded at first").toHaveLength(1);
+    await waitFor(() => expect(focusedRow(container)).toBe("ask-mine"));
+    const opened = rowsFor(container, "ask-mine")[0];
+    if (opened === undefined) throw new Error("the opening drew no row for ask-mine");
     expect(tree.readerMoved(), "the page took its own unfolding for the reader's move").toBe(false);
+    spyOn(opened, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, window.innerHeight + 400, 600, 28)
+    );
+    scrolled.mockClear();
+    await sizes.resized(document.body);
+    expect(scrolled, "the unfolded question was not held on screen").toHaveBeenCalledWith(0, 436);
+
+    tree.redraw(page(replaced("comment-0", replaced("comment-1", question))));
+    await nextFrame();
+    expect(rowsFor(container, "ask-mine")[0], "the read kept the question's row").not.toBe(opened);
+    expect(focusedRow(container), "the read left the focus off the question").toBe("ask-mine");
+    expect(tree.readerMoved(), "the page took its second unfolding for the reader's move").toBe(
+      false
+    );
+  } finally {
+    tree.view.unmount();
+    sizes.restore();
+    scrolled.mockRestore();
   }
 });
 
@@ -6354,6 +6379,7 @@ test("an unrelated main focus cannot renew a cancelled opening through a redraw"
     act(() => main.focus());
     tree.redraw({ ...root, children: [...root.children] });
     await frames.run();
+    expect(document.activeElement).toBe(main);
     act(() => focusPageMain(main, tree.arrival()));
     expect(document.activeElement).toBe(main);
   } finally {
@@ -6422,72 +6448,79 @@ test("the question the page opened on takes back a focus a redraw drops, and kee
   }
 });
 
-test("the question the opening unfolded again after its answer keeps the focus through a later read", async () => {
-  setViewport(1440);
-  const sizes = sizesByHand();
-  const scrolled = spyOn(window, "scrollBy").mockImplementation(() => {});
-  try {
-    const thread = (open: boolean) =>
-      node({
-        children: [
-          node({ id: "ask-mine", question: open, text: "Yours?", type: "ask", waiting: open }),
-        ],
-        held: 1,
-        id: "comment-1",
-        text: "The first words.",
-        type: "comment",
-      });
-    const tree = renderPageTree(node({ children: [thread(true)], id: KEY, type: "issue" }));
-    const { container } = tree.view;
-    await waitFor(() => expect(focusedRow(container)).toBe("ask-mine"));
+for (const readerWatch of [false, true]) {
+  test(`the question the opening unfolded again after its answer keeps the focus through a later read${readerWatch ? " under the page's reader watch" : ""}`, async () => {
+    setViewport(1440);
+    const sizes = sizesByHand();
+    const scrolled = spyOn(window, "scrollBy").mockImplementation(() => {});
+    try {
+      const thread = (open: boolean) =>
+        node({
+          children: [
+            node({ id: "ask-mine", question: open, text: "Yours?", type: "ask", waiting: open }),
+          ],
+          held: 1,
+          id: "comment-1",
+          text: "The first words.",
+          type: "comment",
+        });
+      const tree = renderPageTree(
+        node({ children: [thread(true)], id: KEY, type: "issue" }),
+        "alice",
+        { readerWatch }
+      );
+      const { container } = tree.view;
+      await waitFor(() => expect(focusedRow(container)).toBe("ask-mine"));
 
-    tree.redraw(node({ children: [thread(false)], id: KEY, type: "issue" }));
-    await nextFrame();
-    expect(focusedRow(container), "the answer moved the focus off the question").toBe("ask-mine");
-    const unfolded = rowsFor(container, "ask-mine")[0];
-    if (unfolded === undefined) throw new Error("the answer's unfolding drew no row for ask-mine");
-    spyOn(unfolded, "getBoundingClientRect").mockReturnValue(
-      new DOMRect(0, window.innerHeight + 400, 600, 28)
-    );
-    scrolled.mockClear();
-    await sizes.resized(document.body);
-    expect(
-      scrolled,
-      "the question's row the answer unfolded again was not held on screen"
-    ).toHaveBeenCalledWith(0, 436);
+      tree.redraw(node({ children: [thread(false)], id: KEY, type: "issue" }));
+      await nextFrame();
+      expect(focusedRow(container), "the answer moved the focus off the question").toBe("ask-mine");
+      const unfolded = rowsFor(container, "ask-mine")[0];
+      if (unfolded === undefined)
+        throw new Error("the answer's unfolding drew no row for ask-mine");
+      spyOn(unfolded, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, window.innerHeight + 400, 600, 28)
+      );
+      scrolled.mockClear();
+      await sizes.resized(document.body);
+      expect(
+        scrolled,
+        "the question's row the answer unfolded again was not held on screen"
+      ).toHaveBeenCalledWith(0, 436);
 
-    tree.redraw(
-      node({
-        children: [
-          node({
-            children: [thread(false)],
-            held: 2,
-            id: "comment-0",
-            text: "Older words.",
-            type: "comment",
-          }),
-        ],
-        id: KEY,
-        type: "issue",
-      })
-    );
-    await nextFrame();
-    expect(
-      rowsFor(container, "ask-mine"),
-      "the later read left the question folded away: the answer's unfolding ended the opening"
-    ).toHaveLength(1);
-    expect(rowsFor(container, "ask-mine")[0], "the later read kept the question's row").not.toBe(
-      unfolded
-    );
-    expect(
-      focusedRow(container),
-      "the later read left the focus off the question: the answer's unfolding ended the opening"
-    ).toBe("ask-mine");
-  } finally {
-    sizes.restore();
-    scrolled.mockRestore();
-  }
-});
+      tree.redraw(
+        node({
+          children: [
+            node({
+              children: [thread(false)],
+              held: 2,
+              id: "comment-0",
+              text: "Older words.",
+              type: "comment",
+            }),
+          ],
+          id: KEY,
+          type: "issue",
+        })
+      );
+      await nextFrame();
+      expect(
+        rowsFor(container, "ask-mine"),
+        "the later read left the question folded away: the answer's unfolding ended the opening"
+      ).toHaveLength(1);
+      expect(rowsFor(container, "ask-mine")[0], "the later read kept the question's row").not.toBe(
+        unfolded
+      );
+      expect(
+        focusedRow(container),
+        "the later read left the focus off the question: the answer's unfolding ended the opening"
+      ).toBe("ask-mine");
+    } finally {
+      sizes.restore();
+      scrolled.mockRestore();
+    }
+  });
+}
 
 test("a question the page opened on that leaves the tree is gone back to once, not at every render", async () => {
   setViewport(1440);
