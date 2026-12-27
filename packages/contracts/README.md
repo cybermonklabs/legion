@@ -6,12 +6,14 @@ each stays readable as the fragment file that holds it, under `.changes/unreleas
 
 ## Browser imports
 
-Import Going's words, bounds and event types from `@legion/contracts/going`, not the root barrel, to avoid loading the barrel's unrelated schemas and command specifications.
-Other callers can still use the root exports.
+Import Going's words, bounds and event types from `@legion/contracts/going`, not the root barrel.
+The Going subpath loads no schemas or CLI specifications; the root exports remain available.
 
-`@legion/contracts/dispatch-api-constants` exports `readAgentInterruptNoAnswerCause(payload)` for synchronous Stop error classification without loading the API schemas.
-It returns a known cause only when `code` is `AGENT_NO_ANSWER` and `error` is a string; empty strings and extra fields are accepted.
+`@legion/contracts/dispatch-api-constants` exports `AGENT_INTERRUPT_NO_ANSWER_CAUSES` and the synchronous `readAgentInterruptNoAnswerCause(payload)` for Stop error classification without loading the API schemas.
+The reader returns a known cause only when `code` is `AGENT_NO_ANSWER` and `error` is a string.
+It accepts extra fields and an empty error string, and returns `undefined` for malformed responses, absent or unknown causes, arrays, null and primitives.
 The reader and `AgentInterruptNoAnswerCauseSchema` use the same cause tuple.
+Callers that need full response validation can still use `AgentInterruptNoAnswerResponseSchema`.
 
 ## Commands
 

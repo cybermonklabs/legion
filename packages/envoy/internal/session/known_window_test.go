@@ -17,7 +17,7 @@ func TestAKnownSessionAnotherListenerStoredAsTheReadStartsIsHeldWholeOnceTheRead
 	conn := kvchunktest.SmallPayloadNATS(t)
 	open := func(whose string) *KnownSessions {
 		t.Helper()
-		known, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionReplicas(1))
+		known, err := OpenKnownSessions(t.Context(), conn, append(givenUpKnownOptions(t), WithKnownSessionReplicas(1))...)
 		if err != nil {
 			t.Fatalf("open %s known-session store: %v", whose, err)
 		}
