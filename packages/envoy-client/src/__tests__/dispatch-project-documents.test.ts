@@ -234,6 +234,7 @@ describe("listProjectDocuments against a server that does not declare reference=
     [400, "QUERY_KEY_UNKNOWN", "issue"],
     [400, "QUERY_KEY_UNKNOWN", null],
     [404, "PROJECT_NOT_FOUND", null],
+    [422, "QUERY_KEY_UNKNOWN", "reference"],
     [500, "INTERNAL", null],
   ])("passes on a %i %s that names key %s", async (status, code, key) => {
     held = documents(3);
@@ -348,6 +349,37 @@ describe("listProjectDocuments of a list that changes while it is read", () => {
     countOf = () => 199;
     expect(idsOf(await client().listProjectDocuments("DSP"))).toEqual(idsOf(documents(201)));
     expect(lists).toHaveLength(2);
+  });
+
+  test("reads on past a full last page after the first one", async () => {
+    held = documents(400);
+    countOf = () => 398;
+    expect(idsOf(await client().listProjectDocuments("DSP"))).toEqual(idsOf(documents(400)));
+    expect(lists).toHaveLength(3);
+  });
+
+  test("reads again when only the last of three pages gives another total", async () => {
+    held = documents(450);
+    countOf = (list, rows) => (list === 3 ? rows + 1 : rows);
+    expect(idsOf(await client().listProjectDocuments("DSP"))).toEqual(idsOf(documents(450)));
+    expect(lists).toHaveLength(6);
+  });
+
+  test("reads again when a page in the middle lacks a document and both neighbours meet it", async () => {
+    held = documents(450);
+    answerList = (list) =>
+      list === 2
+        ? Response.json({
+            items: documents(399)
+              .slice(199)
+              .filter(({ id }) => id !== "id-300"),
+            total: 450,
+            limit: 200,
+            offset: 199,
+          })
+        : undefined;
+    expect(idsOf(await client().listProjectDocuments("DSP"))).toEqual(idsOf(documents(450)));
+    expect(lists).toHaveLength(6);
   });
 
   test("reads again when two pages give different totals", async () => {

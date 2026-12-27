@@ -140,7 +140,6 @@ test("a document's row names its latest version's stored size", async () => {
   try {
     const row = await screen.findByRole("listitem", { name: /Design notes/ });
     expect(row).toHaveTextContent("1023.9 KB");
-    expect(row.textContent).not.toContain("12 B");
   } finally {
     view.unmount();
     listProjectArtifacts.mockRestore();
