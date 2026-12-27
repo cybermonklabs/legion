@@ -738,7 +738,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_registrations_refused_total` | listener | counter | `cause`: each cause of "Registration refusals", below, and `other` | each refused `POST /v1/interests/subscribe`, once, where its answer is written | sum |
 | `envoy_sessions_without_consumer` | listener | gauge | none | sessions whose relay on this listener found no consumer and that have not registered since ("Consumers and restarts", below) | sum |
 | `envoy_session_consumer_missing_total` | listener | counter | none | each time a relay on this listener finds no consumer for its session | sum |
-| `envoy_session_consumer_restarts_total` | listener | counter | `reason`: `redeliver`, `lost`, `repair`, `other` | each recreation of a session consumer, by its reason | sum |
+| `envoy_session_consumer_restarts_total` | listener | counter | `reason`: `redeliver`, `lost`, `repair`, `other` | each time this listener, relaying a session, finds another consumer there than it last found, by its reason ("Consumers and restarts", below) | sum |
 | `envoy_listener_durable_outcomes_total` | listener | counter | `delivery_status` (above) | the outcome for each recipient of the machine durable's deliveries and of role sends, not a receipt | sum |
 | `envoy_probe_last_send_timestamp_seconds` | probe | gauge | `path`: `direct`, `role` | the time of the path's last send the listener accepted | maximum |
 | `envoy_probe_oldest_unreceived_send_timestamp_seconds` | probe | gauge | `path` | the send time of the path's oldest message with no receipt, 0 when none | per path: the probe runs as one process |
@@ -826,8 +826,9 @@ On an ordinary reply inbox the session publishes for itself, so an answer it mar
 Neither the delivery count nor a consumer's delivered position tells a message an earlier relay framed: `RestartAtFloor` recreates a consumer that still has messages waiting for an acknowledgement, and a recreated consumer reports only the position it starts from.
 So each relay keeps a boundary H for each stream identity: the stream's last sequence, read by the consumer start itself (`bus.SessionConsumerStart.LastSeq`).
 H is the reading of the relay's first start on that stream.
-Each later start of any of the relay's runs that recreated the consumer raises that stream's H to its own reading where that is higher, and a start that kept the consumer leaves H.
+Each later start of any of the relay's runs that recreated the consumer raises that stream's H to its own reading where that is higher, and a start that kept the consumer leaves H, also where something else than the relay's restart made that consumer: a message stored for a consumer that vanished, and never sent, is no hand-over.
 The exception is a create that gave the relay no start (`relayRecord.landed`, below): the next start on the stream that create named raises H to the create's reading, and one that keeps its consumer on another stream, or where the create named none, raises that stream's H to its own.
+A create that got no answer is such a create once a call finds the consumer it made, and its reading is the stream's last sequence read just before it was sent.
 The relay log records name each reading ("Relay log records", below): `relay_start`'s `last_seq`, and `consumer_recreated`'s `last_seq` and `boundary`.
 The relay's first receipt for a sequence at or below its stream's H counts in `envoy_session_delivery_handover_receipts_total`, whatever the frame's delivery count, because an earlier relay could have framed that message and counted its receipt.
 Every other first receipt counts as `received`, and a later receipt for the same message in the same relay, in any of its runs, counts nothing; a copy whose first answer comes while no client entry of the message is open is a new delivery, which counts a receipt only where the relay counted none for that message ("Outcomes", `refused`, above).
@@ -836,7 +837,7 @@ Neither a boundary nor a prior-delivered position from another stream classifies
 A consumer is created by the stream's name, so a restart that creates one reads the stream's identity again after the create.
 Where that read fails, or finds another stream than the start names or none, the restart starts no pull and is retried (`bus.UnconfirmedCreateError`), as it is where a consumer it adopted could not be given its filter, so messages of a stream made again between the restart's plan and its create are not counted under the old stream's identity, where a done sequence would fold them and hold back their role receipts.
 The read is a check and no binding: it says nothing of a stream made again after it was answered.
-The consumer exists whether or not the restart can use it, so a create that gives the relay no start still counts its recreation, invalidates the registration and checks the filter against the stored row, and the relay keeps what the create decided for its next start (`relayRecord.landed`).
+The consumer exists whether or not the restart can use it, so a create that gives the relay no start still counts its restart, invalidates the registration and checks the filter against the stored row, and the relay keeps what the create decided for its next start (`relayRecord.landed`).
 That check writes nothing where the row has not changed since the restart read it, so a filter an adopted consumer was not given is written by the next start that keeps it, before its pull.
 A start that keeps that consumer has the replaced one's creation and sends, which judge the relay's move; a start on the stream the create named has its last sequence for the boundary, its `PriorDelivered` and its gap.
 A start's gap stays with the relay until a published frame of that stream carries it (`relayRecord.gapStream`), since the server moves a consumer created below the stream's first message up to it, and a later start of that consumer finds no gap.
@@ -1090,20 +1091,68 @@ A purge stores each consumer's acknowledgement floor at the stream's first seque
 
 ### Consumers and restarts
 
-`envoy_sessions_without_consumer` counts the sessions whose relay on this listener found no consumer (`restartFailed`'s `ErrSessionConsumerNotFound`) and that have not registered since, and `envoy_session_consumer_missing_total` counts each such find.
+`envoy_sessions_without_consumer` counts the sessions whose relay on this listener found no consumer (`bus.ErrSessionConsumerNotFound`, in `sessionRelays.looked`) and that have not registered since, and `envoy_session_consumer_missing_total` counts each such find.
 A session leaves the gauge once its next registration's consumer call, a repair or a later start of its relay gives it a consumer, or once its relay leaves this listener.
-`envoy_session_consumer_restarts_total` counts each recreation of a session consumer, which is not a relay start, by `reason`:
 
-- `redeliver`: `RestartAtFloor` or `RestartAtFloorDroppingRequests` deleted and created the consumer of a relay that restarted with frames awaiting an acknowledgement, as a paused relay's rewind out of its probe does.
+`envoy_session_consumer_restarts_total` counts the restarts of session consumers (`consumerLooks`).
+The listener that relays a session counts one each time it finds that the session's consumer is not the one it last found, whoever made the new one, by whichever call, and whether or not that call got its answer.
+A consumer is known by its creation time.
+A listener relays a session while it holds its machine's binding and the session's entry names its machine, whether or not a relay of the session runs.
+
+It looks at these points, each time under the session's lock, and a read made before its last look is no look:
+
+- each start of its relay, at the consumer that the start read and at the one it ends on;
+
+- a start of its relay that finds no consumer;
+
+- each registration it serves, once that registration has written the session's entry (`consumerLooks.registered`);
+
+- each repair (`repairRegistered`);
+
+- its own delete of the consumer (`tryDelete`).
+
+The read is the look, also where the call then fails (`bus.SessionConsumerReads`).
+The first consumer it finds counts nothing, unless its relay had looked before and found none, and a consumer found again after the relay found none is the same one and counts nothing.
+
+It forgets what it last found:
+
+- when the session's record names another listener, or its registration replaced a record that did, or none;
+
+- when it binds again, unless the bind finds no other holder (branch `same`);
+
+- when the session's record ends, except for its own delete of the consumer and the repair after that delete, and at the latest at the consumer sweep's first instant two intervals after that end (`consumerLooks.prune`), which comes also where this listener makes no delete.
+
+Whatever makes it forget a session also writes the `consumer_recreated` records that the session is still owed ("Relay log records", below).
+
+The `reason` is one of these:
+
+- `redeliver`: a restart of this listener's relay replaced a consumer with messages awaiting an acknowledgement, as a paused relay's rewind out of its probe does, also where the create got no answer, or where a registration then made the consumer.
   It is the routine work of every session that stalls, so no alert reads it.
 
-- `lost`: a session whose relay found no consumer, and whose next registration made it again.
+- `lost`: the relay, or a registration this listener served, had found no consumer.
 
-- `repair`: `repairRegistered` made a consumer the session's entry lacked.
+- `repair`: this listener's repair made the consumer.
 
-- `other`: a recreation for none of these reasons, such as a restart that created the consumer at the start a failed restart left pending, created again a consumer whose next sequence was past the stream's end, or created again, after the relay's pull itself ended, was lost with its connection or failed, a consumer with nothing awaiting an acknowledgement for which the server still held a waiting pull request (`RestartAtFloorDroppingRequests`).
+- `other`: a restart of the relay replaced a consumer with nothing awaiting, such as one whose next sequence was past the stream's end or one with a waiting pull request of a lost connection (`RestartAtFloorDroppingRequests`), or something else than this listener replaced it, as at a hand-over between two processes.
 
-A start that keeps its consumer (`keepAtFloor`, `KeepListed`) counts nothing.
+The count is an estimate, because a listener knows only what it found.
+It is wrong in these cases:
+
+<!-- restart-count-windows:begin -->
+
+- `between-listeners`: a replacement between the last look of one listener and the first look of the next counts nothing, as when a listener stops, or loses the session, before its restart's create is answered.
+
+- `session-end`: a replacement between the last look and the end of the session's record, or across that end, counts nothing, unless the listener finds the consumer at its own delete or at the repair after it: another listener's sweep or the server's inactive threshold can take the consumer first.
+
+- `two-between-looks`: two replacements between two looks count as one.
+
+- `two-listeners`: a replacement counts twice where two listeners relay the session at once, also where one of them did not hear that the session had moved, as when it was cut off, and another process of its machine served the registration that brought the session back.
+
+- `same-binding`: a replacement counts twice where the process loses the binding, another process replaces the consumer and counts it, and the first binds again and finds no other holder.
+
+- `first-consumer`: a session's first consumer counts one where the relay looked before that consumer was made, as after a first registration whose create failed once it had been answered.
+
+<!-- restart-count-windows:end -->
 
 ### Maximum gauges
 
@@ -1237,11 +1286,11 @@ So the records of sessions whose events interleave split by listener, process, r
 | `bind` | each successful bind or rebind of the machine's binding, before its gain reaches the relay loop | `bind_id`; `branch`: `holder`, `same` or `none`; `holder_push_bound`, `holder_deliver_subject` and `holder_created`, from the durable info answer that judged, where it names them; `deliver_subject`, this process's own; `process_start`; `read_at`; `read_at_source`: `consumer_info` or `stream_info` |
 | `relay_start` | the relay's first successful consumer start | `cause`: `binding` for a relay a gain made, `registration` for one a registration made, `cache` for one a cache change outside a gain made, or `other`, and where notices combine, `binding` comes before `registration` and `registration` before `cache`; `last_seq`; `move_kind`, on every start: `machine` or `binding`, the kind of the move its judgment counted in `envoy_session_relay_moves_total`, or `none` for a start that counted none; for a start a gain made, `bind_id`, `consumer_created`, `consumer_delivered` and `move_counted`, the inputs and the result of its move judgment |
 | `run_replaced` | a new run replaces a run of the same relay | `cause`: `new_epoch`, `resumed_after_end`, `returning` or `other` |
-| `consumer_recreated` | a restart recreates the consumer: written at the start that create gives, or, where it gives none, at the relay's next start or its end | `run_id`, the run whose restart created it; `last_seq`, the stream's last sequence as the create read it or, where the consumer was found on another stream than the create named, as the start that found it did; and `boundary`, the relay's then, which that reading raised only where it was higher and a start took it |
+| `consumer_recreated` | once for each restart that `envoy_session_consumer_restarts_total` counted ("Consumers and restarts"): written at the relay's start that found it or, where another call found it, at the relay's next start, the relay's end, or the point where the listener forgets the session, as after its delete of the consumer; lost if the process ends first | `relay_id` and `run_id`, the relay and run whose restart began it, and otherwise those of the start that writes it, or of the last run where none does, both empty where no relay of the session ran; `last_seq`, the stream's last sequence as the create read it, and otherwise as the start that writes it read it, or an earlier reading where nothing read the stream since; and `boundary`, the relay's then, which only a restart of the relay raises, and only where its reading was higher |
 | `forget` | a run forgets its frames | `cause`: `pause`, `pull_end`, `hand_over` or `other`; `stream_seqs`, the stored sequences of the frames it forgot |
 | `relay_end` | the relay finisher ends the relay | `cause`: `not_ours`, `session_gone`, `binding_lost`, `listener_stopping` or `other`; `open_receipts`, the count the end adds to `envoy_session_delivery_open_receipts_total` |
 
-A reconnect's new pass writes no `relay_start` and no `run_replaced`: it writes the `consumer_recreated` of a recreation it makes, and the retirement of a pause's probe before it writes the `forget` of the probe's token where the session has not answered the probe `done` or `nak`.
+A reconnect's new pass writes no `relay_start` and no `run_replaced`: it writes the `consumer_recreated` of a restart it finds, and the retirement of a pause's probe before it writes the `forget` of the probe's token where the session has not answered the probe `done` or `nak`.
 A run canceled before any successful start writes no start and no end, and counts no open receipt.
 A relay end's `cause` is the one whose decision the run recorded first: the run's own lookup of its session, or a stop of the run by the relay loop or by the listener's stop, so a stop that comes after that decision records nothing and does not change it.
 A run that replaces one whose end was decided for a cause that ends its relay, as a registration of a new epoch heard after that decision does, starts a relay of its own, which writes `relay_start` rather than `run_replaced`.

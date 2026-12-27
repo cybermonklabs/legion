@@ -84,6 +84,9 @@ func TestOnChangeReportsWritesDeletesAndAnotherListenersWrites(t *testing.T) {
 	if deleted.Entry != nil || deleted.Previous == nil || deleted.Previous.MachineID != "m3" {
 		t.Fatalf("the delete of ses_remote reported previous %+v and entry %+v, want m3's entry and none", deleted.Previous, deleted.Entry)
 	}
+	if first.Revision == 0 || moved.Revision <= first.Revision || deleted.Revision != moved.Revision {
+		t.Errorf("the write, the rewrite and the delete of ses_remote reported revisions %d, %d and %d, want each write's own and the rewrite's again for the delete", first.Revision, moved.Revision, deleted.Revision)
+	}
 
 	stop()
 	if err := follower.Put("ses_after_stop", SessionEntry{MachineID: "m1"}); err != nil {

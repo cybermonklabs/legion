@@ -23,6 +23,7 @@ func TestARestartWhoseSettleLostItsConnectionReturnsForTheWaitHoldingNothing(t *
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
+	relays.looksAsHolder()
 	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
 	const sessionID = "ses_lost_settle"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))

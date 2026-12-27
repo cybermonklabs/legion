@@ -2961,21 +2961,23 @@ func (d *listenerDeps) registerPass(
 	entry := sessionEntryFromSubscribe(body, machineID, outcome, projects, brokerToken, session.SessionEntry{})
 	entry.AdmissionToken = id.New()
 	sent := sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "sessions")
-	var written uint64
-	var registeredAt int64
+	var written session.Written
 	if restore, recorded, ok := notice.toldToRestore(outcome.toldResume); ok {
 		entry.ToldResumeGap = restore
-		written, registeredAt, err = d.sessions.PutSettingTold(locked, body.SessionID, entry, recorded, sent)
+		written, err = d.sessions.PutSettingTold(locked, body.SessionID, entry, recorded, sent)
 	} else {
-		written, registeredAt, err = d.sessions.PutWithin(locked, body.SessionID, entry, sent)
+		written, err = d.sessions.PutReplacing(locked, body.SessionID, entry, sent)
 	}
 	if err != nil {
 		return registeredSession{}, false, nil, &sessionEntryWriteError{cause: err}
 	}
-	notice.recorded(outcome.toldResume, written)
+	if d.consumers != nil {
+		d.consumers.looks.registered(body.SessionID, written.Replaced, outcome.look)
+	}
+	notice.recorded(outcome.toldResume, written.Revision)
 	move.recorded()
-	registered.entryRevision, registered.registeredAt = written, registeredAt
-	if stored, revision, found := d.sessions.CachedWithRevision(body.SessionID); found && revision == written {
+	registered.entryRevision, registered.registeredAt = written.Revision, written.UpdatedAt
+	if stored, revision, found := d.sessions.CachedWithRevision(body.SessionID); found && revision == written.Revision {
 		registered.entry = stored
 	}
 	if outcome.relayed() && !outcome.creating {

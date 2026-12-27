@@ -126,7 +126,7 @@ func TestAWriteThatSetsTheToldResumePointWritesItsEntrysPoint(t *testing.T) {
 	setBack := func(what string, entry SessionEntry, want *ToldResumePoint) {
 		t.Helper()
 		entry.MachineID, entry.Title = "listener-a", what
-		if _, _, err := registry.PutSettingTold(t.Context(), sessionID, entry, recorded, nil); err != nil {
+		if _, err := registry.PutSettingTold(t.Context(), sessionID, entry, recorded, nil); err != nil {
 			t.Fatalf("%s: %v", what, err)
 		}
 		got, err := registry.Refresh(t.Context(), sessionID)

@@ -1,0 +1,446 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"sync"
+	"testing"
+
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type leftReplacement struct {
+	*landedCreateRig
+	mode     consumernames.Mode
+	replaced *jetstream.ConsumerInfo
+	relay    relayView
+}
+
+func leaveReplacement(t *testing.T, mode consumernames.Mode, landed bool) *leftReplacement {
+	t.Helper()
+	r, replaced := newLandedCreateRig(t, mode)
+	r.relays.runExited(r.run, relayCancelNotOurs)
+	left := &leftReplacement{landedCreateRig: r, mode: mode, replaced: replaced}
+	consumers := r.deps.consumers.consumers
+	unsent := func(string) error { return errors.New("the request was not sent") }
+	switch {
+	case landed:
+		r.createThen(t, replaced.Config, 3, replaced.Config.FilterSubjects, answerLost)
+	case mode == consumernames.ModeFixed:
+		consumers.SetDeleteSendFault(unsent)
+	default:
+		consumers.SetCreateFault(unsent)
+	}
+	if mode == consumernames.ModeFresh {
+		consumers.SetInfoFault(func(name string) error {
+			if name == replaced.Name {
+				return nil
+			}
+			return errors.New("the created consumer was not read")
+		})
+	}
+	r.relays.looks.relaysBy(r.relays.wanted)
+	retry := r.fake.Now().Add(relayRetryFirst)
+	r.gain(&bindEvidence{heldBefore: true})
+	r.fake.AwaitArmedAt(t, "the relay's retry of the restart that failed", retry)
+	consumers.SetCreateFault(nil)
+	consumers.SetDeleteSendFault(nil)
+	consumers.SetInfoFault(nil)
+	left.relay = r.awaitRelay(t, landedCreateSession, "wait for its retry", func(view relayView) bool { return !view.started })
+	r.requireRestarts(t, "after the restart that failed", nil, 0)
+	return left
+}
+
+func (r *landedCreateRig) gain(evidence *bindEvidence) {
+	r.relays.bindings.mu.Lock()
+	r.relays.bindings.latest = evidence
+	r.relays.bindings.mu.Unlock()
+	r.relays.setOwned(true)
+}
+
+func (r *leftReplacement) awaitNoRelay(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "the session's relay on this process to end", func() (relayView, bool) {
+		view, ok := r.relayOf(landedCreateSession)
+		return view, !ok
+	})
+}
+
+func (r *leftReplacement) restartElsewhere(t *testing.T) int {
+	t.Helper()
+	other, err := bus.ConnectSessionConsumers([]string{r.url}, 0, nil, bus.WithReplicas(1), bus.WithConsumerNames(r.mode))
+	if err != nil {
+		t.Fatalf("connect the other process: %v", err)
+	}
+	t.Cleanup(other.Close)
+	reported := 0
+	for range 3 {
+		start, err := other.RestartAtFloor(testwait.Context(t), landedCreateSession, r.replaced.Config.FilterSubjects)
+		var unconfirmed *bus.UnconfirmedCreateError
+		if errors.As(err, &unconfirmed) {
+			reported++
+			continue
+		}
+		if err != nil {
+			t.Fatalf("restart the consumer from the other process: %v", err)
+		}
+		if start.Created {
+			reported++
+		}
+		return reported
+	}
+	t.Fatal("the other process's restarts never gave it a start")
+	return reported
+}
+
+func (r *leftReplacement) endSession(t *testing.T) {
+	t.Helper()
+	if err := r.harness.sessions.Delete(testwait.Context(t), landedCreateSession); err != nil {
+		t.Fatalf("delete the session's record: %v", err)
+	}
+	r.awaitNoRelay(t)
+}
+
+func (r *leftReplacement) deleteConsumer(t *testing.T) consumerDelete {
+	t.Helper()
+	return r.deps.consumers.tryDelete(testwait.Context(t), r.deps, landedCreateSession, nil)
+}
+
+func TestARecreationIsReportedByOneProcess(t *testing.T) {
+	t.Parallel()
+	const (
+		moved     = "the session moves to another listener and back"
+		movedLost = "the session moves to another listener and back while the binding is lost"
+		held      = "another process of the machine holds the binding in between"
+		kept      = "no other process holds the binding in between"
+		stopped   = "another process of the machine holds the binding, and the session ends"
+	)
+	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
+		for _, row := range []string{moved, movedLost, held, kept, stopped} {
+			t.Run(fmt.Sprintf("names %s, %s", mode, row), func(t *testing.T) {
+				t.Parallel()
+				r := leaveReplacement(t, mode, mode == consumernames.ModeFresh || row == kept)
+				if row != moved {
+					r.relays.setOwned(false)
+				}
+				elsewhere := 0
+				if row == moved || row == movedLost {
+					registeredElsewhere(t, r.outcomeRig, landedCreateSession)
+					r.awaitNoRelay(t)
+				}
+				r.awaitNoRelay(t)
+				if row != kept {
+					if elsewhere = r.restartElsewhere(t); elsewhere != 1 {
+						t.Fatalf("the plant did not take: the other process reported %d recreations, want 1", elsewhere)
+					}
+				}
+				want, records := map[string]float64{}, 0
+				switch row {
+				case moved:
+					r.subscribe(t, consumerRegistration(landedCreateSession, "epoch-1"))
+				case movedLost:
+					r.subscribe(t, consumerRegistration(landedCreateSession, "epoch-1"))
+					r.gain(&bindEvidence{heldBefore: true})
+				case held:
+					r.gain(&bindEvidence{holder: &bindRead{}})
+				case kept:
+					want, records = map[string]float64{consumerRestartRedeliver: 1}, 1
+					r.gain(&bindEvidence{heldBefore: true})
+				case stopped:
+					r.endSession(t)
+					if done := r.deleteConsumer(t); done != consumerDeleted {
+						t.Fatalf("the delete ended %v, want the consumer deleted", done)
+					}
+					r.requireRestarts(t, "after the delete", nil, 0)
+					return
+				}
+				r.awaitStarted(t, landedCreateSession)
+				r.requireRestarts(t, "after this process's relay started again", want, records)
+			})
+		}
+	}
+}
+
+func TestADeleteReportsTheRecreationItFinds(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
+		for _, fails := range []bool{false, true} {
+			t.Run(fmt.Sprintf("names %s, the first delete fails: %t", mode, fails), func(t *testing.T) {
+				t.Parallel()
+				r := leaveReplacement(t, mode, true)
+				made := r.info(t).Name
+				r.endSession(t)
+				if fails {
+					r.deps.consumers.consumers.SetDeleteSendFault(func(name string) error {
+						if mode == consumernames.ModeFresh && name == r.replaced.Name {
+							return nil
+						}
+						r.deps.consumers.consumers.SetDeleteSendFault(nil)
+						return errors.New("the delete was not sent")
+					})
+					if done := r.deleteConsumer(t); done != consumerFailed {
+						t.Fatalf("the plant did not take: the first delete ended %v, want a failure", done)
+					}
+					if err := r.harness.client.JS().DeleteConsumer(bus.Stream, made); err != nil {
+						t.Fatalf("delete the consumer before the retry: %v", err)
+					}
+				}
+				if done := r.deleteConsumer(t); done != consumerDeleted {
+					t.Fatalf("the delete ended %v, want the consumer deleted", done)
+				}
+				wrote := r.requireRestarts(t, "after the delete", map[string]float64{consumerRestartRedeliver: 1}, 1)
+				if got := wrote[0]; got["relay_id"] != r.relay.id || got["run_id"] != r.relay.owner {
+					t.Errorf("the record names relay %q and run %q, want %q and %q", got["relay_id"], got["run_id"], r.relay.id, r.relay.owner)
+				}
+				r.subscribe(t, consumerRegistration(landedCreateSession, "epoch-1"))
+				r.awaitStarted(t, landedCreateSession)
+				r.requireRestarts(t, "after the session registered again", map[string]float64{consumerRestartRedeliver: 1}, 1)
+			})
+		}
+	}
+}
+
+func (r *landedCreateRig) holdLoop(t *testing.T) (release func()) {
+	t.Helper()
+	const other = "ses_landed_create_loop"
+	reached, let := make(chan struct{}), make(chan struct{})
+	var once, letOnce sync.Once
+	r.relays.beforeApplyLock = func(sessionID string, _ relayEvent) {
+		if sessionID == other {
+			once.Do(func() { close(reached); <-let })
+		}
+	}
+	release = func() { letOnce.Do(func() { close(let) }) }
+	t.Cleanup(release)
+	r.gain(&bindEvidence{heldBefore: true})
+	r.subscribe(t, consumerRegistration(other, "epoch-1"))
+	testwait.Receive(t, "the relay loop to stop at the other session", reached)
+	return release
+}
+
+func (r *landedCreateRig) replaceElsewhere(t *testing.T, mode consumernames.Mode) {
+	t.Helper()
+	before := r.info(t)
+	elsewhere := &leftReplacement{landedCreateRig: r, mode: mode, replaced: before}
+	if made := elsewhere.restartElsewhere(t); made != 1 || r.info(t).Created.Equal(before.Created) {
+		t.Fatalf("the plant did not take: the other process reported %d recreations, want 1", made)
+	}
+}
+
+func TestTheRestartCountBetweenTwoPassesOfTheLoop(t *testing.T) {
+	t.Parallel()
+	const (
+		moved   = "the session moves to another listener and back"
+		unheard = "the session moves to another listener and back, and the relays hear no change"
+		ended   = "the session ends and registers again"
+		held    = "another process holds the binding, and the session registers before the loop reads the gain"
+		unseen  = "another process held the binding, and this one binds again and finds no other holder"
+	)
+	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
+		for _, row := range []string{moved, unheard, ended, held, unseen} {
+			t.Run(fmt.Sprintf("names %s, %s", mode, row), func(t *testing.T) {
+				t.Parallel()
+				r, _ := newLandedCreateRig(t, mode)
+				r.relays.runExited(r.run, relayCancelNotOurs)
+				release := r.holdLoop(t)
+				r.relays.looks.relaysBy(r.relays.wanted)
+				if !r.relays.looks.remembers(landedCreateSession) {
+					t.Fatal("the plant did not take: the listener remembers no consumer of the session")
+				}
+				r.awaitStarted(t, landedCreateSession)
+				counted := &restartRig{landedCreateRig: r}
+				counted.counts = counted.reasons(t)
+				switch row {
+				case moved, unheard:
+					if row == unheard {
+						r.relays.stopChange()
+					}
+					registeredElsewhere(t, r.outcomeRig, landedCreateSession)
+					r.replaceElsewhere(t, mode)
+				case ended:
+					if err := r.harness.sessions.Delete(testwait.Context(t), landedCreateSession); err != nil {
+						t.Fatalf("delete the session's record: %v", err)
+					}
+					r.replaceElsewhere(t, mode)
+				case held, unseen:
+					r.relays.setOwned(false)
+					r.replaceElsewhere(t, mode)
+					evidence := &bindEvidence{heldBefore: true}
+					if row == held {
+						evidence = &bindEvidence{holder: &bindRead{}}
+					}
+					r.gain(evidence)
+				}
+				r.subscribe(t, consumerRegistration(landedCreateSession, "epoch-1"))
+				want := map[string]float64{}
+				if row == unseen {
+					want[metrics.Other] = 1
+				}
+				if got := counted.since(t); !maps.Equal(got, want) {
+					t.Errorf("after the registration %s counted %v, want %v", consumerRestartsMetric, got, want)
+				}
+				release()
+				r.awaitStarted(t, landedCreateSession)
+				got := counted.since(t)
+				delete(got, consumerRestartRedeliver)
+				if !maps.Equal(got, want) {
+					t.Errorf("after the relay's start %s counted %v beside its own restarts, want %v", consumerRestartsMetric, got, want)
+				}
+			})
+		}
+	}
+}
+
+func TestARegistrationWhoseEntryWriteFailsMakesNoLook(t *testing.T) {
+	t.Parallel()
+	r, _ := newLandedCreateRig(t, consumernames.ModeFixed)
+	entry, err := r.harness.sessions.Get(landedCreateSession)
+	if err != nil {
+		t.Fatalf("read the session's record: %v", err)
+	}
+	registeredElsewhere(t, r.outcomeRig, landedCreateSession)
+	if r.relays.looks.remembers(landedCreateSession) {
+		t.Fatal("the plant did not take: the listener remembers a session that moved away")
+	}
+	js, err := jetstream.New(r.admin, testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := func(size int32) {
+		t.Helper()
+		stream, err := js.Stream(testwait.Context(t), "KV_"+bus.SessionBucket)
+		if err != nil {
+			t.Fatalf("read the session bucket's stream: %v", err)
+		}
+		config := stream.CachedInfo().Config
+		config.MaxMsgSize = size
+		if _, err := js.UpdateStream(testwait.Context(t), config); err != nil {
+			t.Fatalf("limit the session bucket's records to %d bytes: %v", size, err)
+		}
+	}
+	limit(1)
+	if code := serveReconnectRoute(t, r.sessionConsumerRig, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(landedCreateSession, "epoch-1")).Code; code == http.StatusOK {
+		t.Fatal("the plant did not take: the registration whose entry the bucket refuses was answered 200")
+	}
+	limit(-1)
+	r.relays.stopChange()
+	r.replaceElsewhere(t, consumernames.ModeFixed)
+	if err := r.harness.sessions.Put(landedCreateSession, entry); err != nil {
+		t.Fatalf("register the session through another process of the machine: %v", err)
+	}
+	if next := r.restart(t); next.pull == nil {
+		next = r.restart(t)
+	}
+	series := seriesOf(t, string(r.met.Text(consumerRestartsMetric)), consumerRestartsMetric)
+	if got := series[`reason="`+metrics.Other+`"`] + series[`reason="`+consumerRestartLost+`"`]; got != 0 {
+		t.Errorf("%s counts %g for a consumer that the other listener replaced, want 0", consumerRestartsMetric, got)
+	}
+}
+
+func TestARestartLooksBeforeItLetsTheSessionsLockGo(t *testing.T) {
+	t.Parallel()
+	r, _ := newLandedCreateRig(t, consumernames.ModeFixed)
+	registered := make(chan int, 1)
+	r.deps.consumers.consumers.SetCreateFault(func(string) error {
+		r.deps.consumers.consumers.SetCreateFault(nil)
+		go func() {
+			registered <- serveReconnectRoute(t, r.sessionConsumerRig, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(landedCreateSession, "epoch-1")).Code
+		}()
+		return nil
+	})
+	if first := r.restart(t); first.pull == nil {
+		t.Fatalf("the restart = %+v, want a pull", first)
+	}
+	if code := testwait.Receive(t, "the registration that waited for the restart's lock", registered); code != http.StatusOK {
+		t.Fatalf("the registration was answered %d", code)
+	}
+	r.requireRestarts(t, "after the restart and the registration", map[string]float64{consumerRestartRedeliver: 1}, 1)
+}
+
+func TestAStartOnAnOldListIsNoLook(t *testing.T) {
+	t.Parallel()
+	r, first := newLandedCreateRig(t, consumernames.ModeFixed)
+	listed := *first
+	listed.NumAckPending = 0
+	r.run.listedAt = r.deps.consumers.mark()
+	r.remake(t, first.Name)
+	r.run.listed = &listed
+	if kept := r.restart(t); kept.pull == nil || !kept.start.CreatedAt.Equal(first.Created) {
+		t.Fatalf("the plant did not take: the start on the old list = %+v, want the listed consumer kept", kept)
+	}
+	if next := r.restart(t); next.pull == nil {
+		t.Fatalf("the next restart = %+v, want a pull", next)
+	}
+	series := seriesOf(t, string(r.met.Text(consumerRestartsMetric)), consumerRestartsMetric)
+	if lost, other := series[`reason="`+consumerRestartLost+`"`], series[`reason="`+metrics.Other+`"`]; lost != 1 || other != 0 {
+		t.Errorf("%s counts %g lost and %g other, want 1 and 0", consumerRestartsMetric, lost, other)
+	}
+}
+
+func (r *landedCreateRig) remake(t *testing.T, name string) {
+	t.Helper()
+	if err := r.harness.client.JS().DeleteConsumer(bus.Stream, name); err != nil {
+		t.Fatalf("delete the session's consumer: %v", err)
+	}
+	r.subscribe(t, consumerRegistration(landedCreateSession, "epoch-1"))
+}
+
+func TestABacklogBehindAConsumerARegistrationMadeIsNoHandOver(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
+		t.Run(fmt.Sprintf("names %s", mode), func(t *testing.T) {
+			t.Parallel()
+			r, _ := newLandedCreateRig(t, mode)
+			if first := r.restart(t); first.pull == nil {
+				t.Fatalf("the relay's first start = %+v, want a pull", first)
+			}
+			before, _ := r.relayOf(landedCreateSession)
+			_, last := storeAs(t, r.relayRig, landedCreateSession, "unsent-")
+			r.remake(t, r.info(t).Name)
+			if next := r.restart(t); next.pull == nil {
+				t.Fatalf("the relay's next start = %+v, want a pull", next)
+			}
+			after, _ := r.relayOf(landedCreateSession)
+			if after.boundary != before.boundary || after.boundary >= last {
+				t.Errorf("the relay's boundary is %d after a registration made the consumer, want %d, below the message %d that no relay sent", after.boundary, before.boundary, last)
+			}
+			wrote := r.requireRestarts(t, "after the relay's next start", map[string]float64{consumerRestartRedeliver: 1, consumerRestartLost: 1}, 2)
+			if got := wrote[1]; got["last_seq"] != float64(last) || got["boundary"] != float64(before.boundary) {
+				t.Errorf("the record of the registration's consumer says last_seq %v and boundary %v, want %d and %d", got["last_seq"], got["boundary"], last, before.boundary)
+			}
+		})
+	}
+}
+
+func TestARepairAfterADeleteCountsOnce(t *testing.T) {
+	t.Parallel()
+	r, _ := newLandedCreateRig(t, consumernames.ModeFixed)
+	entry, err := r.harness.sessions.Get(landedCreateSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.harness.sessions.Delete(testwait.Context(t), landedCreateSession); err != nil {
+		t.Fatalf("delete the session's record: %v", err)
+	}
+	r.deps.consumers.beforeDeleteRepair = func(string) {
+		if err := r.harness.sessions.Put(landedCreateSession, entry); err != nil {
+			t.Errorf("register the session through another process of the machine: %v", err)
+		}
+	}
+	if done := r.deps.consumers.tryDelete(testwait.Context(t), r.deps, landedCreateSession, nil); done != consumerDeleted {
+		t.Fatalf("the delete ended %v, want the consumer deleted", done)
+	}
+	r.requireRestarts(t, "after the delete and its repair", map[string]float64{consumerRestartRepair: 1}, 0)
+	if next := r.restart(t); next.pull == nil {
+		t.Fatalf("the relay's next start = %+v, want a pull", next)
+	}
+	r.requireRestarts(t, "after the relay's next start", map[string]float64{consumerRestartRepair: 1}, 1)
+}

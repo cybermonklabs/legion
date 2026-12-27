@@ -71,6 +71,7 @@ type sessionDeliveryOutcome struct {
 	toldResume *session.ToldResumePoint
 	creating   bool
 	warnings   []string
+	look       *consumerLook
 }
 
 func (o sessionDeliveryOutcome) relayed() bool {
@@ -95,6 +96,7 @@ type sessionDelivery struct {
 	outcomes               *deliveryOutcomes
 	gaps                   *gapNotices
 	moves                  *relayMoveMarks
+	looks                  *consumerLooks
 	heldStream             atomic.Pointer[heldStreamFront]
 	registrationsUnderWay  *relayRegistrations
 	marks                  atomic.Uint64
@@ -414,7 +416,13 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 		if m.afterRepairPlan != nil {
 			m.afterRepairPlan()
 		}
-		start, err := m.consumers.Ensure(ctx, sessionID, want.filter, want.start)
+		reading, reads := bus.WithConsumerReads(ctx)
+		start, err := m.consumers.Ensure(reading, sessionID, want.filter, want.start)
+		look := consumerLook{by: lookRepair, at: m.mark(), found: reads.Found, made: reads.Made, start: start}
+		if after == repairAfterDelete {
+			look.by = lookRepairAfterDelete
+		}
+		m.looks.look(sessionID, look)
 		result.confirmed = err == nil
 		result.created = result.created || start.Created
 		switch {
@@ -433,7 +441,7 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 			m.logger.Warn("listener created the consumer of a session the bucket holds a record for again",
 				slog.String("session_id", sessionID), slog.String("after", after), slog.Any("filter", want.filter),
 				slog.Uint64("consumer_start", want.start), slog.Uint64("ack_floor", ackFloor))
-			m.consumerCounts.repaired(sessionID)
+			m.consumerCounts.clear(sessionID)
 		case start.Updated:
 			m.logger.Warn("listener set the filter of the consumer of a session to the topics the bucket holds for it",
 				slog.String("session_id", sessionID), slog.String("after", after), slog.Any("filter", want.filter))
@@ -829,10 +837,11 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	var start bus.SessionConsumerStart
 	var create *bus.SessionConsumerCreate
 	mayHaveWritten := false
+	reading, reads := bus.WithConsumerReads(ctx)
 	if err := m.retryLeaderless(ctx, body.SessionID, func() (err error) {
-		start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, wasStopped)
+		start, create, err = m.consumers.Prepare(reading, body.SessionID, filter, startSeq, kept.start, wasStopped)
 		for m.relockAfterReconnect(ctx, body.SessionID, &unlock, err) {
-			start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, wasStopped)
+			start, create, err = m.consumers.Prepare(reading, body.SessionID, filter, startSeq, kept.start, wasStopped)
 		}
 		mayHaveWritten = mayHaveWritten || errors.Is(err, bus.ErrConsumerWriteUnconfirmed)
 		return err
@@ -841,6 +850,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		refusal.filtered = mayHaveWritten || !consumerCallAnswered(err)
 		return sessionDeliveryOutcome{}, refusal, unlock
 	}
+	readAt := m.mark()
 	if creating := m.inFlight(body.SessionID); create != nil && creating != nil {
 		gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, creating.start)
 		if err != nil {
@@ -853,7 +863,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	answered := start
 	if create == nil {
 		m.granted()
-		m.consumerCounts.registered(body.SessionID, start.Created)
+		m.consumerCounts.clear(body.SessionID)
 	} else {
 		answered = create.Start
 	}
@@ -866,6 +876,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	m.forgetKept(body.SessionID)
 	if create == nil {
 		outcome := m.consumerAnswer(body.SessionID, streamID, epoch, start, gap, false, toldResume)
+		outcome.look = &consumerLook{by: lookRegistration, at: readAt, made: reads.Made, start: start}
 		if !start.Created {
 			outcome.floor = relayConsumerFloor{streamID: streamID, created: start.CreatedAt, ackFloor: start.AckFloor, delivered: start.PriorDelivered}
 		}
@@ -929,6 +940,7 @@ type consumerCreate struct {
 	ends        time.Time
 	done        chan struct{}
 	landed      bus.SessionConsumerStart
+	landedAt    uint64
 	err         error
 	unconfirmed bool
 	detached    bool
@@ -1027,8 +1039,18 @@ func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessi
 		return sessionDeliveryOutcome{}, refusal
 	}
 	m.granted()
-	m.consumerCounts.registered(sessionID, creating.landed.Created)
-	return m.consumerAnswer(sessionID, streamID, epoch, creating.landed, gap, false, toldResume), nil
+	m.consumerCounts.clear(sessionID)
+	outcome := m.consumerAnswer(sessionID, streamID, epoch, creating.landed, gap, false, toldResume)
+	outcome.look = creating.look()
+	return outcome, nil
+}
+
+func (c *consumerCreate) look() *consumerLook {
+	look := &consumerLook{by: lookRegistration, at: c.landedAt, start: c.landed}
+	if c.landed.Created {
+		look.made = c.landed.CreatedAt
+	}
+	return look
 }
 
 // runCreate sends create within ctx, the create's own bound, on the create's goroutine: again
@@ -1073,7 +1095,7 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 		}
 	}
 	m.createsMu.Lock()
-	creating.landed, creating.err, creating.unconfirmed = landed, err, unconfirmed
+	creating.landed, creating.landedAt, creating.err, creating.unconfirmed = landed, m.mark(), err, unconfirmed
 	detached := creating.detached
 	if detached {
 		delete(m.creates, sessionID)
@@ -1113,8 +1135,9 @@ func (m *sessionDelivery) land(d *listenerDeps, sessionID string, creating *cons
 		return
 	}
 	m.granted()
-	m.consumerCounts.registered(sessionID, creating.landed.Created)
 	unlock := m.locks.lock(sessionID)
+	m.consumerCounts.clear(sessionID)
+	m.looks.look(sessionID, *creating.look())
 	ctx, cancel := clock.WithShownTimeout(m.clk(), context.Background(), m.createBound())
 	defer cancel()
 	locked := bus.WithLockHeld(ctx)

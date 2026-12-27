@@ -98,10 +98,15 @@ body: |-
   A copy sent because the session naked the one before counts in `nak`, and no longer also in
   `redelivered`, when its message was removed from the stream before the relay framed it.
   A message stored on a stream made again while a relay created its consumer sends its own role
-  receipt, where the relay took it for the old stream's message at that sequence. A restart that
-  creates or adopts a consumer and cannot confirm its stream or give it its filter still counts
-  and logs the recreation once, and the session's next heartbeat answers the consumer's new
-  `consumer_start`.
+  receipt, where the relay took it for the old stream's message at that sequence. Once a restart
+  creates or adopts a consumer and cannot confirm its stream or give it its filter, the session's
+  next heartbeat answers the consumer's new `consumer_start`.
+  `envoy_session_consumer_restarts_total` counts one each time the listener that relays a session
+  finds another consumer there than it last found, whoever made it and whether or not the create
+  was answered, and the relay log holds one `consumer_recreated` record for each. `lost` now
+  counts wherever the relay or a registration had found no consumer, and `other` counts a consumer
+  that something else than this listener replaced. A session's first consumer no longer counts
+  where a restart creates it. `docs/architecture.md` lists the cases in which the count is wrong.
   The first frame after a consumer is created below the stream's first message carries `Envoy-Gap`
   where the relay's pull failed or ended before it.
   A stream read that ends after its relay moved to another stream no longer replaces the floor the

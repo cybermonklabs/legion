@@ -335,6 +335,7 @@ func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subject
 		if err != nil {
 			return SessionConsumerStart{}, err
 		}
+		consumerReads(ctx).found(info)
 		return s.updateFound(ctx, sessionID, name, info, filters)
 	}
 }
@@ -414,7 +415,12 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 		return SessionConsumerStart{}, err
 	}
 	stream := s.joinStreamRead()
+	reads := consumerReads(ctx)
+	reads.restart = true
 	info, err := s.info(ctx, name)
+	if err == nil {
+		reads.found(info)
+	}
 	var judged *judgedEnd
 	if err == nil && mayKeepAtFloor(info, dropRequests) {
 		start, kept, past, keepErr := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
@@ -434,6 +440,7 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 		if err != nil {
 			return SessionConsumerStart{}, err
 		}
+		reads.replaces(prior)
 		s.setPendingStart(name, startSeq)
 		if _, err := s.delete(ctx, name); err != nil {
 			if errors.Is(err, errDeleteUnanswered) {
@@ -661,6 +668,7 @@ func (s *SessionConsumers) deleteSession(ctx context.Context, sessionID string, 
 		}
 		info = read
 	}
+	consumerReads(ctx).found(info)
 	floor, err := s.recordResumeFloorAt(ctx, sessionID, ackFloor(info))
 	if err != nil {
 		return SessionConsumerDelete{}, err
@@ -1335,15 +1343,19 @@ func (c *SessionConsumerCreate) Send(ctx context.Context) (SessionConsumerStart,
 
 func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart, error) {
 	s, name := c.s, c.Start.Name
+	reads := consumerReads(ctx)
+	reads.creates(c.Start)
 	s.pendingMu.Lock()
 	fault := s.createFault
 	s.pendingMu.Unlock()
 	if fault != nil {
 		if err := fault(name); err != nil {
+			reads.created(nil, err)
 			return SessionConsumerStart{}, err
 		}
 	}
 	info, err := s.upsert(ctx, name, c.config, "create")
+	reads.created(info, err)
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}

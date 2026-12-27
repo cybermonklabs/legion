@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -215,15 +216,21 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 			startSeq = bound.firstStart()
 		}
 		config := s.freshConfig(name, sessionID, startSeq, filters)
+		planned := SessionConsumerStart{Created: true, Name: name, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1,
+			LastSeq: bound.lastSeq}
+		reads := consumerReads(ctx)
+		reads.creates(planned)
 		s.pendingMu.Lock()
 		fault := s.createFault
 		s.pendingMu.Unlock()
 		if fault != nil {
 			if err := fault(name); err != nil {
+				reads.created(nil, err)
 				return nil, err
 			}
 		}
 		info, err := s.upsert(ctx, name, config, "create")
+		reads.created(info, err)
 		if errors.Is(err, ErrConsumerLimitReached) {
 			return nil, fmt.Errorf("%w: %w", consumernames.ErrConsumerLimit, err)
 		}
@@ -247,8 +254,8 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 				slog.String("stream_id", bound.id),
 				slog.Uint64("consumer_start", startSeq))
 		}
-		*result = SessionConsumerStart{Created: true, Name: name, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1,
-			LastSeq: bound.lastSeq, CreatedAt: info.Created}
+		planned.CreatedAt = info.Created
+		*result = planned
 		return info, nil
 	}
 }
@@ -330,6 +337,7 @@ func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, su
 	if created {
 		return s.published(ctx, sel, result, filters)
 	}
+	consumerReads(ctx).found(sel.Info)
 	changed, err := s.update(ctx, sessionID, sel.Record.Current, sel.Info, filters)
 	return SessionConsumerStart{Name: sel.Record.Current, StartSeq: sel.Info.Config.OptStartSeq, AckFloor: ackFloor(sel.Info), Updated: changed, CreatedAt: sel.Info.Created}.withPrior(sel.Info), err
 }
@@ -409,6 +417,8 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 	var result SessionConsumerStart
 	var judged judgedEnd
 	create := s.freshCreate(sessionID, filters, &result, nil, &judged)
+	reads := consumerReads(ctx)
+	reads.restart = true
 	for conflicts := 0; ; {
 		judged = judgedEnd{}
 		stream := s.joinStreamRead()
@@ -423,6 +433,7 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			return s.publishedOnItsStream(ctx, sel, result, filters, nil)
 		}
 		name, info := sel.Record.Current, sel.Info
+		reads.found(info)
 		if mayKeepAtFloor(info, dropRequests) {
 			start, kept, past, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
 			if err != nil || kept {
@@ -438,6 +449,7 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 		if err != nil {
 			return SessionConsumerStart{}, err
 		}
+		reads.replaces(info)
 		replaced, err := s.fresh.names.Replace(ctx, sel, startSeq, create)
 		if errors.Is(err, consumernames.ErrConflict) {
 			if conflicts++; conflicts <= consumernames.MaxConflicts {
@@ -497,6 +509,7 @@ func (s *SessionConsumers) freshDelete(ctx context.Context, sessionID string, li
 		return SessionConsumerDelete{}, nil
 	}
 	deleted, err := s.fresh.names.Delete(ctx, sessionID, listed)
+	consumerReads(ctx).found(cmp.Or(deleted.Found, deleted.Info))
 	answer := SessionConsumerDelete{Floor: deleted.Floor, Deleted: deleted.Deleted}
 	if deleted.Deleted && deleted.Info != nil {
 		answer.Owed = deleted.Info.NumPending + uint64(deleted.Info.NumAckPending)

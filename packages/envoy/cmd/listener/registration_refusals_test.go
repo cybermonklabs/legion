@@ -16,7 +16,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -120,6 +119,19 @@ func TestOnlyTheRegistrationRoutesRefusalsAreCounted(t *testing.T) {
 	}
 }
 
+func (rig *sessionConsumerRig) relaysItsSessions() {
+	looks := &consumerLooks{machineID: rig.harness.config.machineID, write: func([]relayRecreation) {}}
+	looks.relays = func(sessionID string) (bool, relayCancelReason, uint64) {
+		_, revision, err := rig.harness.sessions.GetRevision(sessionID)
+		if err != nil {
+			return false, relayCancelSessionGone, revision
+		}
+		return true, relayCancelUnknown, revision
+	}
+	looks.restarted = func(reason string) { rig.deps.consumers.consumerCounts.restarted(reason) }
+	rig.deps.consumers.looks = looks
+}
+
 // The repair that follows a registration's entry makes the session's consumer again where the
 // stream lost it after the registration's own consumer call: a restart of reason repair. The
 // consumer goes the moment the repair has planned, as a delete on another listener takes it, and
@@ -129,6 +141,7 @@ func TestARepairedConsumerIsCountedARepairRestart(t *testing.T) {
 	rig := newSessionConsumerRig(t)
 	met := metrics.New()
 	rig.deps.consumers.consumerCounts = newSessionConsumerCounts(met)
+	rig.relaysItsSessions()
 	const sessionID = "ses_repaired_consumer"
 	name, _ := bus.SessionConsumerName(sessionID)
 	var once sync.Once
@@ -154,16 +167,13 @@ func TestARepairedConsumerIsCountedARepairRestart(t *testing.T) {
 	}
 }
 
-// A registration's create of a missing consumer that meets the consumer another call created
-// first (jetstream.ErrConsumerExists, which runCreate settles by reading the consumer back) made
-// no recreation of its own: a session whose relay found its consumer missing leaves that mark,
-// and no lost restart counts, as none counts for a registration that found the consumer standing.
-// That holds for a create that ends within the registration's grace (sendCreate) and for one that
-// lands after the registration answered (land), and for a create whose answer did not come back
-// where the read finds the consumer at another start than the create's.
-func TestACreateThatFindsAConsumerAnotherCallMadeCountsNoLostRestart(t *testing.T) {
+// A session whose relay found no consumer leaves the gauge once its registration has one, also
+// where another call created the consumer first (jetstream.ErrConsumerExists, which runCreate
+// settles by reading the consumer back): for a create that ends within the registration's grace
+// (sendCreate), for one that lands after the registration answered (land), and for a create whose
+// answer did not come back where the read finds the consumer at another start than the create's.
+func TestACreateThatFindsAConsumerAnotherCallMadeLeavesTheGauge(t *testing.T) {
 	t.Parallel()
-	lostSeries := consumerRestartsMetric + `{reason="` + consumerRestartLost + `"}`
 	madeByAnother := func(t *testing.T, rig *sessionConsumerRig, sessionID string) {
 		t.Helper()
 		if _, err := rig.consumers.Ensure(testwait.Context(t), sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, 0); err != nil {
@@ -197,7 +207,7 @@ func TestACreateThatFindsAConsumerAnotherCallMadeCountsNoLostRestart(t *testing.
 		t.Cleanup(func() { consumers.SetCreateFault(nil) })
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 		rig.requireConsumer(t, sessionID)
-		requireCounts(t, met, outcomeCounts{sessionsWithoutConsumerMetric: 0, lostSeries: 0})
+		requireCounts(t, met, outcomeCounts{sessionsWithoutConsumerMetric: 0})
 	})
 	t.Run("an unanswered create that finds the consumer at another start", func(t *testing.T) {
 		t.Parallel()
@@ -225,7 +235,7 @@ func TestACreateThatFindsAConsumerAnotherCallMadeCountsNoLostRestart(t *testing.
 		if answer.Delivery == nil || answer.Delivery.ConsumerStart != elsewhere || elsewhere == fixed {
 			t.Fatalf("the registration answered %s; want consumer_start %d, the start of the consumer another call made, not the fixed %d", answer.raw, elsewhere, fixed)
 		}
-		requireCounts(t, met, outcomeCounts{sessionsWithoutConsumerMetric: 0, lostSeries: 0})
+		requireCounts(t, met, outcomeCounts{sessionsWithoutConsumerMetric: 0})
 	})
 	t.Run("after the registration answered", func(t *testing.T) {
 		t.Parallel()
@@ -249,7 +259,7 @@ func TestACreateThatFindsAConsumerAnotherCallMadeCountsNoLostRestart(t *testing.
 		held.let()
 		testwait.Receive(t, "the create's landing", landed)
 		rig.requireConsumer(t, sessionID)
-		requireCounts(t, met, outcomeCounts{sessionsWithoutConsumerMetric: 0, lostSeries: 0})
+		requireCounts(t, met, outcomeCounts{sessionsWithoutConsumerMetric: 0})
 	})
 }
 
@@ -282,22 +292,18 @@ func TestAMissingConsumerDiscoveryCannotRestoreAStoppedRelaysGauge(t *testing.T)
 		close(read)
 		testwait.Receive(t, "the missing discovery's context read to continue", release)
 	}}
-	relays := &sessionRelays{delivery: &sessionDelivery{consumerCounts: counts}, logger: logging.NewWithWriter("test", &strings.Builder{})}
-	done := make(chan relayOutcome, 1)
+	relays := &sessionRelays{delivery: &sessionDelivery{consumerCounts: counts}}
+	done := make(chan struct{})
 	go func() {
-		_, _, outcome := relays.restartFailed(held, &relayRun{sessionID: stopped}, bus.ErrSessionConsumerNotFound)
-		done <- outcome
+		defer close(done)
+		relays.looked(held, &relayRun{sessionID: stopped}, 0, &bus.SessionConsumerReads{}, bus.SessionConsumerStart{}, bus.ErrSessionConsumerNotFound)
 	}()
-	testwait.Receive(t, "restartFailed to read an uncanceled run", read)
+	testwait.Receive(t, "the discovery to read an uncanceled run", read)
 	cancel()
-	counts.left(stopped)
+	counts.clear(stopped)
 	unhold()
-	if outcome := testwait.Receive(t, "the stopped missing discovery to return", done); outcome != relayEnded {
-		t.Fatalf("the stopped restart answered %v, want relayEnded", outcome)
-	}
+	testwait.Receive(t, "the stopped missing discovery to return", done)
 	requireCounts(t, met, outcomeCounts{sessionsWithoutConsumerMetric: 1, consumerMissingMetric: 2})
-	counts.registered(stopped, true)
-	requireCounts(t, met, outcomeCounts{sessionsWithoutConsumerMetric: 1, consumerRestartsMetric + `{reason="lost"}`: 0})
-	counts.registered(genuine, true)
-	requireCounts(t, met, outcomeCounts{sessionsWithoutConsumerMetric: 0, consumerRestartsMetric + `{reason="lost"}`: 1})
+	counts.clear(genuine)
+	requireCounts(t, met, outcomeCounts{sessionsWithoutConsumerMetric: 0})
 }

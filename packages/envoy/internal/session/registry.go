@@ -303,9 +303,11 @@ type SessionRegistry struct {
 // Change is one change of a session's cached entry, as OnChange reports it: the session, the entry
 // the cache held for it before the change, nil where it held none (an entry it first loads), and
 // the entry the change left, nil where the change removed it. Both point into rows the cache no
-// longer changes, and are for reading only.
+// longer changes, and are for reading only. Revision orders the changes of one session, whose calls
+// can run out of order: it is Entry's revision, and Previous's where the change removed the entry.
 type Change struct {
 	SessionID string
+	Revision  uint64
 	Previous  *SessionEntry
 	Entry     *SessionEntry
 }
@@ -396,6 +398,9 @@ func callHooks[T any](r *SessionRegistry, hooks *map[uint64]func(T), events []T)
 }
 
 func (r *SessionRegistry) changedLocked(change Change) {
+	if r.watcher != nil {
+		change.Revision = r.cache.FenceFor(r.watcher.Epoch(), change.SessionID)
+	}
 	r.changed = append(r.changed, change)
 }
 
@@ -775,6 +780,21 @@ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
 // for none: each compare-and-swap it sends, a refused one and a retry after it included, counted
 // as it is sent (write, writeEntryAt).
 func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry SessionEntry, sent bus.Sent) (revision uint64, updatedAt int64, err error) {
+	written, err := r.PutReplacing(ctx, sessionID, entry, sent)
+	return written.Revision, written.UpdatedAt, err
+}
+
+// Written is what a registration's write did: PutWithin's revision and updatedAt, and the record
+// that the write replaced, nil where the bucket held none that decodes. The write is a
+// compare-and-swap on that record, so no other record of the session came between the two.
+type Written struct {
+	Revision  uint64
+	UpdatedAt int64
+	Replaced  *SessionEntry
+}
+
+// PutReplacing is PutWithin answering also the record that the write replaced.
+func (r *SessionRegistry) PutReplacing(ctx context.Context, sessionID string, entry SessionEntry, sent bus.Sent) (Written, error) {
 	return r.write(ctx, sessionID, func(cur SessionEntry, found bool, now int64) SessionEntry {
 		next := stampClaim(sessionID, cur, found, entry, now)
 		if next.ToldResumeGap == nil && found {
@@ -784,14 +804,14 @@ func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry
 	}, sent)
 }
 
-// PutSettingTold is PutWithin writing entry's told resume point (SessionEntry.ToldResumeGap) as it
+// PutSettingTold is PutReplacing writing entry's told resume point (SessionEntry.ToldResumeGap) as it
 // is, none included, where the stored registration still records recorded, compared by value: a
 // registration whose earlier write recorded that point as told, and whose answer then tells no gap
 // from it, sets back the point that write replaced (cmd/listener's registerPass), so a later
 // registration with the point is compared again rather than read as told. Where another write
 // since recorded another point, or none, the write keeps the stored one, as that write's answer
 // told it.
-func (r *SessionRegistry) PutSettingTold(ctx context.Context, sessionID string, entry SessionEntry, recorded *ToldResumePoint, sent bus.Sent) (revision uint64, updatedAt int64, err error) {
+func (r *SessionRegistry) PutSettingTold(ctx context.Context, sessionID string, entry SessionEntry, recorded *ToldResumePoint, sent bus.Sent) (Written, error) {
 	return r.write(ctx, sessionID, func(cur SessionEntry, found bool, now int64) SessionEntry {
 		next := stampClaim(sessionID, cur, found, entry, now)
 		if found && !sameToldPoint(cur.ToldResumeGap, recorded) {
@@ -808,7 +828,7 @@ func sameToldPoint(a, b *ToldResumePoint) bool {
 	return *a == *b
 }
 
-func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge func(cur SessionEntry, found bool, now int64) SessionEntry, sent bus.Sent) (uint64, int64, error) {
+func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge func(cur SessionEntry, found bool, now int64) SessionEntry, sent bus.Sent) (Written, error) {
 	kv, epoch := r.watcher.Handle()
 	cur, revision, found := r.cachedEntry(epoch, sessionID)
 	read, fromLeader := !found, false
@@ -816,13 +836,13 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 		if read {
 			var err error
 			if cur, revision, found, err = r.readStored(ctx, kv, epoch, sessionID, fromLeader); err != nil {
-				return 0, 0, err
+				return Written{}, err
 			}
 		}
 		entry := merge(cur, found, r.now().UnixMilli())
 		entry.SessionID = sessionID
 		if entry.MachineID == "" {
-			return 0, 0, fmt.Errorf("write session %s to the bucket: %w: the entry names no machine", sessionID, ErrEntryUnbound)
+			return Written{}, fmt.Errorf("write session %s to the bucket: %w: the entry names no machine", sessionID, ErrEntryUnbound)
 		}
 		entry.RepositoryGap = ""
 		if found {
@@ -830,14 +850,18 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 		}
 		written, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, cur.UpdatedAt, cur.WrittenAt, revision, sent)
 		if err != nil {
-			return 0, 0, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
+			return Written{}, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
 		}
 		if !lost {
-			return written, entry.UpdatedAt, nil
+			answer := Written{Revision: written, UpdatedAt: entry.UpdatedAt}
+			if found {
+				answer.Replaced = &cur
+			}
+			return answer, nil
 		}
 		read, fromLeader = true, true
 	}
-	return 0, 0, fmt.Errorf("%w: session %s", ErrWriteConflict, sessionID)
+	return Written{}, fmt.Errorf("%w: session %s", ErrWriteConflict, sessionID)
 }
 
 func (r *SessionRegistry) cachedEntry(epoch uint64, sessionID string) (SessionEntry, uint64, bool) {

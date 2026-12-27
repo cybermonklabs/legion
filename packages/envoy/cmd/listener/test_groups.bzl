@@ -71,6 +71,7 @@ def listener_order_norace_test_parts(name, cases):
 ARCHITECTURE_DOC_READERS = [
     "TestTheBindingMoveEstimateMissesALiveUnseenRelay",
     "TestTheRefusalCausesAreTheDocsList",
+    "TestTheRestartCountsWrongCasesAreTheDocsList",
 ]
 
 ORDER_TESTS = [
@@ -78,6 +79,7 @@ ORDER_TESTS = [
     "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterAProbeAsTheOracleDoes",
     "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterTwoWholeCopiesAsTheOracleDoes",
     "TestTheRelayCountsEveryOrderOfItsOwnAcknowledgementsAtTheRecordsLimitAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfPulledCopiesAsTheOracleDoes",
     "TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes",
     "TestTheRelayCountsEveryOrderOfTheRelaysOwnAcknowledgementsAsTheOracleDoes",
     "TestTheRelayCountsEveryOrderOfThreeCopiesUnderThreeFramesAsTheOracleDoes",
@@ -94,6 +96,7 @@ ORDER_NORACE_TESTS = [
     "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterAProbeAsTheOracleDoes",
     "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterTwoWholeCopiesAsTheOracleDoes",
     "TestTheRelayCountsEveryOrderOfItsOwnAcknowledgementsAtTheRecordsLimitAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfPulledCopiesAsTheOracleDoes",
     "TestTheRelayCountsEveryOrderOfTheRelaysOwnAcknowledgementsAsTheOracleDoes",
     "TestTheRelayCountsEveryOrderOfThreeCopiesUnderThreeFramesAsTheOracleDoes",
     "TestTheRelayCountsEveryOrderOfThreeCopiesUnderTwoFramesAsTheOracleDoes",
