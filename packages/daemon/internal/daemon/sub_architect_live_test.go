@@ -267,12 +267,12 @@ func (r *subArchitectLive) blockerStep() {
 		return got.Phase == phase.Admitted && got.Why != nil && got.Why.State == api.WhyBlocked && strings.Contains(got.Why.Reason, b)
 	})
 	architect := r.token(e, claim.RoleArchitect)
-	deadline := time.Now().Add(liveSettle)
-	for time.Now().Before(deadline) {
-		if got := r.issue(e); got.Phase != phase.Admitted || got.Architect != nil || r.launched(architect) {
-			t.Fatalf("while %s works, %s is %s with architect %+v (launched %v); want it admitted with no architect", b, e, got.Phase, got.Architect, r.launched(architect))
-		}
-		time.Sleep(100 * time.Millisecond)
+	var got api.Issue
+	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
+		got = r.issue(e)
+		return got.Phase != phase.Admitted || got.Architect != nil || r.launched(architect)
+	}) {
+		t.Fatalf("while %s works, %s is %s with architect %+v (launched %v); want it admitted with no architect", b, e, got.Phase, got.Architect, r.launched(architect))
 	}
 	r.note("read back over %s: %s stays %s with no architect entry and no launch of %s; why: %s — %s",
 		liveSettle, e, phase.Admitted, architect, held.Why.State, held.Why.Reason)
