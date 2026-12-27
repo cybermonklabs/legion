@@ -105,8 +105,7 @@ def Project.compile (p : Project) (m : Name) : IO Compiled := do
   unless trace.searchFree do missing := missing.push "it could load an import through the search path"
   let (used, inParts, unread) ← readsOf p reads spec.setup stage mod.setupFile
   -- Lake's own check: the answers that the compile saw are the ones that the records of its imports give
-  -- (with a table of its own for the answers, which no other thread can reach: see `answerFor`)
-  let check ← SelfCheck.compare trace {answerer with answers := ← IO.mkRef {}}
+  let check ← SelfCheck.compare trace (← ownAnswerer answerer)
   for (q, saw, now) in check.misses do
     missing := missing.push s!"it saw {saw.text} for {q.render}, and the records of its imports give {now.text}"
   let mut outputs := #[]

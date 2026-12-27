@@ -23,6 +23,8 @@ import edits
 
 HERE = pathlib.Path(__file__).resolve().parent
 PARTS = (".olean", ".olean.server", ".olean.private", ".ilean", ".ir", ".ir.sig", ".c")
+# a line of the engine about a unit: what became of it, its name, and why
+UNIT = re.compile(r"(kept|restored|ran|failed|no run)\s+([\w.]+)(.*)")
 MESSAGE = re.compile(r"\S*\.lean:\d+:\d+: ")
 
 
@@ -53,10 +55,9 @@ class Builds:
         done, took = self.run(command, tree, {"LEANPLUG_COUNTS": str(self.work / "counts.jsonl")})
         ran = {}
         for line in done.stdout.splitlines():
-            word, _, rest = line.partition(" ")
-            unit, _, why = rest.strip().partition(": ")
-            if word not in ("kept", "restored"):
-                ran[unit] = f"{word}: {why}"
+            found = UNIT.match(line)
+            if found and found[1] not in ("kept", "restored", "no run"):
+                ran[found[2]] = f"{found[1]}: {found[3]}"
         return ran, done, took
 
     def with_lake(self, tree, cache):
@@ -114,11 +115,22 @@ def compare(tree, fresh):
     return differ, len(theirs)
 
 
+INDEX = pathlib.Path("usage/v1/tci")
+
+
 def replace_tree(source, target):
+    """Makes `target` what `source` is, or removes it. Lake's index of the toolchain stays where it is: it holds nothing of
+    the project, and a copy of it is so new that Lake would not trust it."""
+    index, aside = target / INDEX, target.with_name(target.name + ".index")
+    if index.exists():
+        index.rename(aside)
     if target.exists():
         shutil.rmtree(target)
     if source is not None and source.exists():
-        shutil.copytree(source, target, symlinks=True)
+        shutil.copytree(source, target, symlinks=True, ignore=shutil.ignore_patterns(INDEX.name))
+    if aside.exists():
+        index.parent.mkdir(parents=True, exist_ok=True)
+        aside.rename(index)
 
 
 def main():
@@ -134,9 +146,12 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     trees = {who: work / who for who in ("engine", "lake", "nothing")}
     base = work / "base"
-    if not (base / "ready").exists():
-        replace_tree(None, base)
-        base.mkdir()
+    programs = [options.engine, *options.plugin.split()]
+    made_with = "\n".join(hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest() for p in programs if pathlib.Path(p).is_file())
+    ready = base / "ready"
+    if not ready.exists() or ready.read_text() != made_with:
+        shutil.rmtree(work)
+        base.mkdir(parents=True)
         for who in ("engine", "lake"):
             replace_tree(HERE / "garden", trees[who])
         ran, done, took = builds.with_engine(trees["engine"])
@@ -150,15 +165,16 @@ def main():
             sys.exit(done.stdout[-2000:] + done.stderr[-2000:])
         for name in ("engine", "lake", "engine-store", "engine-cache", "lake-cache"):
             replace_tree(work / name, base / name)
-        replace_tree(work / "lake-cache" / "usage" / "v1" / "tci", base / "tci")
-        (base / "ready").touch()
+        # an index for the build from nothing too, made by a build of something else
+        replace_tree(HERE / "garden", trees["nothing"])
+        builds.with_lake(trees["nothing"], work / "nothing-cache")
+        ready.write_text(made_with)
     rows = []
     for name in options.edits or ["none", *edits.EDITS]:
         for part in ("engine", "lake", "engine-store", "engine-cache", "lake-cache"):
             replace_tree(base / part, work / part)
         replace_tree(HERE / "garden", trees["nothing"])
         replace_tree(None, work / "nothing-cache")
-        replace_tree(base / "tci", work / "nothing-cache" / "usage" / "v1" / "tci")
         if name != "none":
             for tree in trees.values():
                 edits.apply(name, tree)

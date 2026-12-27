@@ -107,6 +107,14 @@ def Records.answerer (r : Records) (c : Closure) (githash : String) (exact? : St
     unless others.isEmpty do r.memo.duplicated.modify fun names => others.foldl (·.erase ·) names
   return a
 
+/-- `a` for one thread that asks much at once: with a table of its own for the answers (see `answerFor`), and with its
+own references to the index, for which threads would otherwise wait for each other at every question. The index of now
+holds all that the closure of `a` can give. -/
+def ownAnswerer (a : Answerer) : BaseIO Answerer :=
+  return {a with
+    answers := ← IO.mkRef {}
+    memo := {a.memo with index := ← IO.mkRef (← a.memo.index.get), duplicated := ← IO.mkRef (← a.memo.duplicated.get)}}
+
 /-- Puts the toolchain modules of `c` into the index, and looks again at the names that the project declares. -/
 def Records.addToolchain (r : Records) (c : Closure) : BaseIO Unit := r.lock.atomically (m := BaseIO) do
   discard <| r.answerer c "" fun _ => none

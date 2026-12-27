@@ -30,8 +30,19 @@ Two questions stand in for all of them.
 
 Lake computes an answer from these two alone, so while both are the same, the engine asks nothing else (`LeanPlug/Sees.lean`).
 
+To list what a module sees takes time for each module below it, and there are thousands.
+So `sees M` rests on a third question, `graph M`, which the plug-in finds from the direct imports of `M` and from what it found for each of them (`LeanPlug/Below.lean`).
+It makes the whole list only for a module that it compiles, or that the engine has to ask itself.
+
 After each compile the plug-in works out every answer again from the records of the imports, and compares it with what the compile saw.
 Where they differ, the record is called incomplete and is never used.
+
+## What makes it slow
+
+`LEANPLUG_COUNTS=FILE` appends one line of JSON for each run: how many questions the engine asked, and the time in each step.
+
+Lean never changes a value in place once another thread can reach it.
+A table that the server holds is therefore copied whole at each insertion: add to it once for a whole batch, not once for each question.
 
 ## What it does not do
 
@@ -43,5 +54,7 @@ Where they differ, the record is called incomplete and is never used.
 - `test/run_edits.py` builds the made-up project `test/garden` after each edit of `test/edits.py` in three ways: with the engine, with `lake build`, and from nothing.
   It compares every file and every message.
 - `test/by_hand.py` asks the plug-in without an engine, as the engine's own tests ask of every language.
-- `test/programs/planted.lean` is the plug-in with one thing left out on purpose, to show that the tests see it.
+- `test/controls.py` shows that `test/by_hand.py` can fail: each fault of `test/programs/planted.lean` must fail the check that is there for it.
 - `programs/replay.lean` decides captured builds of another project from their records, and holds each answer against Lake's.
+- `programs/captured.lean` serves the same captured builds as a plug-in, so that the engine decides them itself.
+- `programs/viewcost.lean` measures what it takes to find what each module of a captured build sees.
