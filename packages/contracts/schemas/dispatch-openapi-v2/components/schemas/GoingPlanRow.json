@@ -12,7 +12,8 @@
         "field",
         "link",
         "claim",
-        "create_plain"
+        "create_plain",
+        "document"
       ],
       "type": "string"
     },
@@ -42,7 +43,11 @@
     },
     "state": {
       "enum": [
-        "waiting"
+        "waiting",
+        "approved",
+        "done",
+        "failed",
+        "skipped"
       ],
       "type": "string"
     },
