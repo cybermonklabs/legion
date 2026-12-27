@@ -62,7 +62,9 @@ func logRefusal() {
 // one of them goes as the caller wrote it. Under a context with no cut, the pool sends each
 // statement as the caller wrote it.
 type Pool struct {
-	pool *pgxpool.Pool
+	pool        *pgxpool.Pool
+	backendOnce sync.Once
+	backends    *backendConnections
 	// mu guards the separate pools (rooms, roomAppends, health, listen, leases, outbox,
 	// compaction, textTrees, horizon) and leaseCallers, so that each one's creation and this
 	// pool's close take one lock and a caller that loses the race is told the pool is closed
@@ -474,12 +476,12 @@ func rawHealthConn(conn net.Conn) net.Conn {
 	return nil
 }
 
-// listenerPoolSize bounds the pool Listener and Dedicated take their connections from. Five
+// listenerPoolSize bounds the pool Listener and Dedicated take their connections from. Seven
 // connections dial through it - the delivery hub's and the event stream relay's listeners, each
 // held only while something subscribes to them, the events outbox's listener, the process's shared
 // listener hub (pglisten.Hub, on which the document rooms' room sync and cmd/dispatch's woken
-// background loops are registered, one connection for all of their channels) and the document
-// rooms' NOTIFY sender - and a sixth, the
+// background loops are registered, one connection for all of their channels), the document
+// rooms' NOTIFY sender, and the commit stamps' listener and sender - and an eighth, the
 // test hooks' (api/test_hooks_fanout.go), under DISPATCH_TEST_HOOKS alone, which production never
 // sets. Each connection is hijacked as soon as it is opened, so it leaves with its caller and the
 // pool holds none between dials: what one bounds is dials in flight, not connections held. A
@@ -490,8 +492,9 @@ const listenerPoolSize = 1
 
 // Listener returns one connection of its own for LISTEN, from a one-connection pool opened from the
 // shared pool's configuration and hijacked, so it holds no shared connection. The caller closes it.
-// The events outbox (outbox/lease.go) holds one for the life of the process, as does the test
-// hooks' fan-out (api/test_hooks_fanout.go) under DISPATCH_TEST_HOOKS; the delivery hub
+// The events outbox (outbox/lease.go) and the commit stamps' listener (events.LiveDelivery) each
+// hold one for the life of the process, as does the test hooks' fan-out
+// (api/test_hooks_fanout.go) under DISPATCH_TEST_HOOKS; the delivery hub
 // (api/delivery_live_hub.go) and the event stream relay (api/event_stream_relay.go) each hold one
 // while something subscribes to them, and close it when the last subscriber leaves. A connection
 // of the shared pool held that long would be one fewer for every request, and a LISTEN on a
@@ -515,10 +518,11 @@ func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
 // applicationName. The caller closes it. It is outside the nested-acquire guard
 // (poolguard.ErrNestedAcquire) for the reason the other separate pools are: a connection that belongs to no
 // shared-pool caller cannot close the cycle the guard prevents, so a request holding one of the
-// shared pool's transactions may use one. Two such connections are held per process: the shared
+// shared pool's transactions may use one. Three such connections are held per process: the shared
 // listener hub that cmd/dispatch dials, whose name is how every Dispatch process reads which
-// processes are listening (docs.ListenerApplicationPrefix), and the document rooms' NOTIFY sender
-// (docs/room_sync.go), which a request inside a transaction sends through.
+// processes are listening (docs.ListenerApplicationPrefix), the document rooms' NOTIFY sender
+// (docs/room_sync.go), which a request inside a transaction sends through, and the commit stamps'
+// sender (cmd/dispatch's commitStampSender), which the shutdown's close of the pools leaves open.
 func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn, error) {
 	if err := refuseAtCut(ctx, "Dedicated"); err != nil {
 		return nil, err
@@ -648,8 +652,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // The HNSW freeze also opens one direct work connection (HNSWFreezeConnections).
 // The merge window readiness repair and sweep reserve two more leases.
 // A serving process opens at most 138 connections (ConnectionsPerProcess, including
-// healthRetirementAllowance). Count serving, surge and terminating pods and other clients
-// together, and read SHOW max_connections before changing replica or roll limits.
+// healthRetirementAllowance), and the commit stamps' two besides (ListenerConnections). Count
+// serving, surge and terminating pods and other clients together, and read SHOW max_connections
+// before changing replica or roll limits.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop
@@ -860,7 +865,9 @@ func RegistryPoolSize() int32 { return registryPoolSize }
 // while the hub takes no registration once it runs. cmd/dispatch builds and runs the outbox with or
 // without NATS (with none it only relays delivery intents). The test hooks' fan-out
 // (api/test_hooks_fanout.go) holds a sixth under DISPATCH_TEST_HOOKS alone, which production never
-// sets, so it is not counted here.
+// sets, so it is not counted here. Nor are the commit stamps' LISTEN on dispatch_event_commits
+// (events.LiveDelivery) and their sender (cmd/dispatch's commitStampSender), two more held from
+// cmd/dispatch's start until its final metrics lines, which only the load test's series read.
 const ListenerConnections = 5
 
 // HNSWFreezeConnections counts the one direct per-pass connection on which hnswfreeze
@@ -884,8 +891,9 @@ const HealthRetirementConnections = healthRetirementAllowance
 // not server backends and are outside this count. A test process given DISPATCH_TEST_POOL_BUDGET
 // opens at most that budget instead (ScaledPoolSizes). The server's start check multiplies the
 // production ceiling by DISPATCH_CONNECTION_PROCESSES and refuses to start when the product passes
-// DISPATCH_CONNECTION_BUDGET (cmd/dispatch, collectConnectionBudget). One connection is not in
-// it: while a migration runs, the migration runner's lock watch (pgmigrate's Locking.watchExec)
+// DISPATCH_CONNECTION_BUDGET (cmd/dispatch, collectConnectionBudget). Three connections are not
+// in it: the commit stamps' LISTEN and sender, which ListenerConnections leaves out, and, while a
+// migration runs, the migration runner's lock watch (pgmigrate's Locking.watchExec), which
 // dials a connection of its own beside the migration's, to read what the migration's backend
 // waits for, and closes it when the migration's statement returns. So the infra component's
 // connection budget counts the lock watch as a process kind of its own, of one connection, beside
@@ -1412,9 +1420,11 @@ func (p *Pool) openSeparateLocked(field **pgxpool.Pool, size int32, name, applic
 // pg_stat_activity, or keep the shared pool's name when it is empty, and send settings in their
 // startup message beside the shared pool's (sessionSettings). The copy keeps the shared pool's
 // tracer, so its connections give back a large statement's arguments on release too
-// (argumentReleaser), and keeps any MaxConnIdleTime and HealthCheckPeriod configured on the shared
-// pool (WithMaxConnIdleTime). Each configure function then adjusts the copy before the pool opens.
-// Its caller holds mu and has checked the pool is not closed for it.
+// (argumentReleaser), with the shared pool's acquire timer replaced by one of its own under name,
+// so its waits are this pool's and observed once (namedPool), and keeps any MaxConnIdleTime and
+// HealthCheckPeriod configured on the shared pool (WithMaxConnIdleTime). Each configure function
+// then adjusts the copy before the pool opens. Its caller holds mu and has checked the pool is not
+// closed for it.
 //
 // Both minimums are written here rather than inherited: a floor the shared pool's DSN set would
 // be a target most of these pools cannot reach - pool_min_idle_conns=2 on a one-connection health
@@ -1425,6 +1435,9 @@ func (p *Pool) openSeparateLocked(field **pgxpool.Pool, size int32, name, applic
 func (p *Pool) openPoolLocked(size, minConns int32, name, applicationName string, settings map[string]string, configure ...func(*pgxpool.Config)) (*pgxpool.Pool, error) {
 	config := p.pool.Config().Copy()
 	config.MaxConns = size
+	if shared, ok := config.ConnConfig.Tracer.(*poolTracer); ok {
+		config.ConnConfig.Tracer = namedPool(shared, name, shared.timer.times)
+	}
 	config.MinConns = minConns
 	config.MinIdleConns = 0
 	if applicationName != "" || len(settings) > 0 {
@@ -1497,8 +1510,23 @@ func (p *Pool) Close() {
 	p.healthRetirementsDone.Wait()
 }
 
-// Config returns a copy of the pool's configuration.
-func (p *Pool) Config() *pgxpool.Config { return p.pool.Config() }
+// Config returns a copy without the pool's acquire timer. Its connect tracer remains attached so
+// direct connections and pools opened from the copy stay in the actual backend count.
+func (p *Pool) Config() *pgxpool.Config {
+	config := p.pool.Config()
+	config.ConnConfig.Tracer = unnamedPool(config.ConnConfig.Tracer)
+	return config
+}
+
+// NamedConfig returns a configuration whose acquire timer uses name, sharing this store's
+// histogram without attributing a copied pool's waits to the original pool.
+func (p *Pool) NamedConfig(name string) *pgxpool.Config {
+	config := p.pool.Config()
+	if tracer, ok := config.ConnConfig.Tracer.(*poolTracer); ok {
+		config.ConnConfig.Tracer = namedPool(tracer, name, tracer.timer.times)
+	}
+	return config
+}
 
 // Stat reports the pool's current connection counts.
 func (p *Pool) Stat() *pgxpool.Stat { return p.pool.Stat() }
