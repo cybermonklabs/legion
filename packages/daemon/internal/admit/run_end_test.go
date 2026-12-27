@@ -50,26 +50,28 @@ func TestTheEndOfARunReadsNoOtherIssuesRuns(t *testing.T) {
 	}
 }
 
-type wayOut struct{}
-
-func (wayOut) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
-	records := record.NewStore()
-	child, err := records.Issue(ctx, tx, planning)
-	if err != nil || child == nil {
-		return intake.Result{}, err
-	}
-	stored, err := records.Plan(ctx, tx, planning, child.Generation)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if stored == nil {
-		return intake.Result{}, fmt.Errorf("%s at generation %d has no plan rows, which its seed writes", planning, child.Generation)
-	}
-	for _, task := range stored.Tasks {
-		if err := records.MoveTask(ctx, tx, task.ID, task.Place, record.TaskLeft); err != nil {
-			return intake.Result{}, err
+func TestAStopReachedFromAnotherProjectEndsTheOpenRun(t *testing.T) {
+	t.Parallel()
+	pool, admission, engine := seedFinishingTree(t)
+	open := func(key string) int {
+		t.Helper()
+		var count int
+		if err := pool.QueryRow(t.Context(), `select count(*) from step_starts where issue = $1 and run = 'open'`, key).Scan(&count); err != nil {
+			t.Fatalf("read open runs of %s: %v", key, err)
 		}
+		return count
 	}
-	child.OwnState, child.Status = record.IssueDone, "backlog"
-	return intake.Result{}, records.PutStanding(ctx, tx, *child, record.PhaseCopy{Phase: phase.Done})
+	if open(planning) != 1 || open(inRetro) != 1 {
+		t.Fatal("premise: the reached child and its sibling must each have an open run")
+	}
+	fact := intake.StopReached{Issue: planning, By: "OTHER-1", Cause: record.StopBacklog, BySeq: 1}
+	if result, err := applyRankedFact(t, t.Context(), pool, "dispatch", "stop-reached", fact, engine, admission); err != nil || result.Refusal != nil {
+		t.Fatalf("apply the stop: refusal %+v, error %v", result.Refusal, err)
+	}
+	if got := issue(t, pool, planning); got.Phase != phase.Done || got.StoppedBy != fact.By || open(planning) != 0 {
+		t.Fatalf("the reached child = %+v with %d open runs, want it stopped with no open run", got, open(planning))
+	}
+	if open(inRetro) != 1 {
+		t.Fatal("the stop also ended a sibling's run")
+	}
 }

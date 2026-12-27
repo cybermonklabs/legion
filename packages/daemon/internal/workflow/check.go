@@ -194,6 +194,9 @@ func (e *Engine) earlierRunsOpenChecks(ctx context.Context, tx pgx.Tx, issue rec
 }
 
 func (e *Engine) startLook(ctx context.Context, tx pgx.Tx, issue record.Issue, check *record.ProductionCheck, cause, detail string, last bool) error {
+	if issue.StoppedBy != "" {
+		return nil
+	}
 	now := e.now()
 	checks, unread, target, err := e.lookChecks(ctx, tx, issue, *check)
 	if err != nil {
@@ -862,7 +865,9 @@ func (e *Engine) checkWakeDue(ctx context.Context, tx pgx.Tx, fact intake.CheckW
 		if issue, _, err = e.checkIssue(ctx, tx, *check); err != nil {
 			return intake.Result{}, err
 		}
-		if record.VerificationParked(issue) {
+		if issue.StoppedBy != "" {
+			why = "its issue is stopped by " + issue.StoppedBy
+		} else if record.VerificationParked(issue) {
 			why = "its issue is parked in " + issue.Status
 		}
 	}
@@ -895,8 +900,8 @@ func (e *Engine) checkBound(ctx context.Context, tx pgx.Tx, fact intake.CheckBou
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if record.VerificationParked(issue) {
-		e.logOnCommit(ctx, "workflow: production check bound queues and starts nothing while its issue is parked", "issue", issue.Key,
+	if issue.StoppedBy != "" || record.VerificationParked(issue) {
+		e.logOnCommit(ctx, "workflow: production check bound queues and starts nothing while its issue is stopped or parked", "issue", issue.Key,
 			"mergeCommit", check.MergeSHA, "status", issue.Status, "look", check.Looks, "lookOpen", check.LookOpen)
 		return intake.Result{}, nil
 	}

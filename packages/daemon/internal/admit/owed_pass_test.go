@@ -238,19 +238,9 @@ func TestAFactWithNoDebtOwesAsBefore(t *testing.T) {
 	}
 }
 
-type passRule int
-
-const (
-	runsItsPass passRule = iota
-	owesItsPass
-	judgesTheBlock
-	sweepsTheEntries
-)
-
 const inventoryRoot = "LEGION-101"
 
-// TestARankOrderRunsItsOwnPass keeps the RankOrder row of the retired fact-kind inventory: Dispatch's
-// committed order admits the waiting root in its own pass, which pays the pass the wake before it owed.
+// The committed order pays the pass owed by the previous wake.
 func TestARankOrderRunsItsOwnPass(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -274,6 +264,29 @@ func TestARankOrderRunsItsOwnPass(t *testing.T) {
 	if owed, paid := owedCounts(admission); owed != 1 || paid != 1 {
 		t.Fatalf("RankOrder left the owed count %d and the count paid %d, want 1 and 1: its pass pays the pass the wake before it owed",
 			owed, paid)
+	}
+}
+
+func TestAReachedStopOwesItsAdmissionPass(t *testing.T) {
+	t.Parallel()
+	const running = "LEGION-102"
+	pool := migratedPool(t)
+	admission, reads := passCounted(t, 1)
+	seedSlottedInPhase(t, pool, testProject, running, "A", phase.Planning, nil)
+	seedWaiting(t, pool, inventoryRoot, "B")
+	seedNoRankRoute(t, pool)
+	fact := intake.StopReached{Issue: running, By: "OTHER-1", Cause: record.StopBacklog, BySeq: 1}
+	applyUnsettled(t, pool, "dispatch", "stop-reached", fact, admission.engine, admission)
+
+	if got := issue(t, pool, running); got.StoppedBy != fact.By || holdsSlot(t, pool, running) {
+		t.Fatalf("premise: the remote stop must mark %s and release its slot; got %+v", running, got)
+	}
+	if owed, paid := owedCounts(admission); reads.live != 0 || owed != 1 || paid != 0 || holdsSlot(t, pool, inventoryRoot) {
+		t.Fatalf("the stop read %d live sets, owed %d and paid %d passes; want no project read, one owed pass and no admission yet",
+			reads.live, owed, paid)
+	}
+	if n := settleOwedPasses(t, pool, admission); n != 1 || !holdsSlot(t, pool, inventoryRoot) {
+		t.Fatalf("%d owed passes after the stop; want one that admits %s", n, inventoryRoot)
 	}
 }
 

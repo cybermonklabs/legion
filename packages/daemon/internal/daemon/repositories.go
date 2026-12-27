@@ -1585,7 +1585,7 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 		if !issue.StatusChanged && issue.FoldedCloseSeq == 0 && canReadFold(*recorded, issue.Status) {
 			// A later edit can arrive before the close. Read the status event before
 			// applying the edit so it cannot be mistaken for an ordinary close.
-			change, err := w.listedWrite(ctx, *recorded, issue, false)
+			change, err := w.listedWrite(ctx, *recorded, issue)
 			if err != nil {
 				return issue, err
 			}

@@ -885,11 +885,19 @@ func queuedRoots(issues []Issue, facts LineFacts) []Issue {
 	return queued
 }
 
+// QueuedRoot reports roots eligible for their first slot. A stopped root keeps its Dispatch
+// status but cannot take a slot until it resumes.
 func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	if !issue.HandedOver || !claim.IsTreeRoot(issue.Key, issue.Tree) || ran(issue, lifecycle, gate) {
-		return false
-	}
-	return !issue.AwaitingPerson() && issue.Status == "todo"
+	return issue.StoppedBy == "" && hasQueuedRootPlace(issue, lifecycle, gate)
+}
+
+func StoppedQueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
+	return issue.StoppedBy != "" && hasQueuedRootPlace(issue, lifecycle, gate)
+}
+
+func hasQueuedRootPlace(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
+	return issue.HandedOver && claim.IsTreeRoot(issue.Key, issue.Tree) &&
+		!ran(issue, lifecycle, gate) && !issue.AwaitingPerson() && issue.Status == "todo"
 }
 
 func ran(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {

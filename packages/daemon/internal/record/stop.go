@@ -9,8 +9,6 @@ const (
 	StopBacklog StopCause = "backlog"
 	// StopLabelRemoved is the removal of the issue's legion label.
 	StopLabelRemoved StopCause = "label_removed"
-	// StopAncestor is the stop of an issue above this one, in this project or another.
-	StopAncestor StopCause = "ancestor"
 	// StopCancelled is the close of the issue as cancelled.
 	StopCancelled StopCause = "cancelled"
 )
@@ -21,4 +19,7 @@ type StopInput struct {
 	Issue string
 	By    string
 	Cause StopCause
+
+	// LeaveStatus is set when the caller owns the named issue's leave.
+	LeaveStatus string
 }

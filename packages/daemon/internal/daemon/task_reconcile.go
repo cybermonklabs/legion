@@ -274,7 +274,6 @@ func (q *taskIssueQueue) configureIntake(spec *intake.ConsumerSpec) {
 	}
 }
 
-
 func (q *taskIssueQueue) wakeOutsideIssue(issue string) {
 	hint := intake.IssueHint{Issue: issue, Reload: true}
 	ctx := q.work.life
@@ -885,7 +884,12 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	// Apply the issue fact in the same transaction as its stop marker so
 	// the mirror and admission see the status even after a restart.
 	handlers := append([]intake.Handler{write}, q.lifecycleHandlers...)
-	if _, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", event, fact, handlers...); err != nil {
+	applyCtx := ctx
+	if stop {
+		// The workflow's stop releases the legacy claims of the issues this custody write marked.
+		applyCtx = workflow.WithTaskStopMarks(ctx, func(key string) bool { return slices.Contains(changed, key) })
+	}
+	if _, err := intake.ApplyFact(applyCtx, q.work.pool, "dispatch", event, fact, handlers...); err != nil {
 		return false, err
 	}
 	if len(stoppedBeforeBind) != 0 {

@@ -1,9 +1,16 @@
 package api
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 type IssueStatusRequest struct {
@@ -41,7 +48,34 @@ func (s *server) issueStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	reading := dispatch.Issue{Key: req.Issue, LastSeq: req.ExpectedSequence}
 	requester, person := ownWriteAsker(grant)
+	if requester == claim.RoleController && req.Status == "todo" && !s.controllerMayResume(w, r, req.Issue) {
+		return
+	}
 	if written, ok := s.setDispatchStatus(w, r, setStatusRoute, callerOf(grant), reading, req.Status, requester, person); ok && s.applyOwnStatusWrite(w, r, written, requester, person) {
 		s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, IssueStatusResponse{})
 	}
+}
+
+// A root can be stopped while still in verifying or while Dispatch still shows todo.
+func (s *server) controllerMayResume(w http.ResponseWriter, r *http.Request, key string) bool {
+	if s.pool == nil || s.records == nil {
+		return true
+	}
+	var stopped *record.Issue
+	if err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := s.records.Issue(ctx, tx, key)
+		if err == nil && issue != nil && claim.IsTreeRoot(issue.Key, issue.Tree) && issue.StoppedBy != "" {
+			stopped = issue
+		}
+		return err
+	}); err != nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue the status write names")
+		return false
+	}
+	if stopped == nil {
+		return true
+	}
+	s.writeFailure(w, r, http.StatusConflict, "ROOT_STOPPED", fmt.Sprintf("%s is stopped in %s. "+
+		"Nothing was written. Ask the person to move it to todo; do not set it to todo yourself.", stopped.Key, stopped.Status))
+	return false
 }

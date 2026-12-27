@@ -91,12 +91,13 @@ func OpenChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string,
 	return judgeChildren(ctx, tx, store, project, pass, children)
 }
 
+// ChildOpen judges work waits, not final close. A stop holds the child's work, not its parent's.
 func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
 	switch child.Status {
 	case "done", "icebox":
 		return false
 	}
-	if recorded != nil && recorded.Phase == phase.Verifying {
+	if recorded != nil && (recorded.Phase == phase.Verifying || recorded.StoppedBy != "") {
 		return false
 	}
 	if recorded != nil && (recorded.HandedOverFrom != "" || claim.IsTreeRoot(recorded.Key, recorded.Tree)) {

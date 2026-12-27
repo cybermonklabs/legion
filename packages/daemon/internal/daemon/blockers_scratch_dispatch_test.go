@@ -669,6 +669,16 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 			free, namedTakenBack, body)
 	}
 	for _, key := range []string{child, unlinked} {
+		var mark string
+		var links []string
+		if err := pool.QueryRow(t.Context(), `select i.stopped_by, d.blockers from issues i
+			join dispatch_issues d on d.key = i.key where i.key = $1`, key).Scan(&mark, &links); err != nil {
+			t.Fatalf("read the stop and mirrored blockers of %s: %v", key, err)
+		}
+		if mark != free || !slices.Equal(links, []string{elsewhere}) || !slices.Contains(state.Admission.Waiting, key) || state.Issues[key].Slot != nil {
+			t.Fatalf("%s has stop %q, mirrored blockers %v, waiting line %v and slot %+v; want stop by %s, waiting on %s without a slot",
+				key, mark, links, state.Admission.Waiting, state.Issues[key].Slot, free, elsewhere)
+		}
 		if waits, ok := blockedOn(state, key); !ok || !slices.Equal(waits, []string{elsewhere}) || slices.Contains(state.Admission.Active, key) {
 			t.Fatalf("the state that admitted %s shows %s blocked by %v (named %t) and active = %v; want it still waiting on %s: only the "+
 				"tree Legion takes back is exempt\nstate %s", free, key, waits, ok, state.Admission.Active, elsewhere, body)
@@ -676,13 +686,19 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	}
 
 	setDispatchStatus(t, baseURL, elsewhere, "done")
-	state, body = settled(t, d, "admit "+child+" and "+unlinked+" once "+elsewhere+" closed", func(s api.State) bool {
-		return slices.Contains(s.Admission.Active, child) && slices.Contains(s.Admission.Active, unlinked)
+	state, body = settled(t, d, "remove the finished blocker from the waiting children's blocked view", func(s api.State) bool {
+		_, childBlocked := blockedOn(s, child)
+		_, unlinkedBlocked := blockedOn(s, unlinked)
+		return !childBlocked && !unlinkedBlocked
 	})
-	t.Logf("%s closed through Dispatch, so the roots it held are admitted:\n%s", elsewhere, body)
 	for _, key := range []string{child, unlinked} {
-		if waits, ok := blockedOn(state, key); ok {
-			t.Fatalf("%s is admitted and the state still lists it blocked by %v\nstate %s", key, waits, body)
+		var mark string
+		if err := pool.QueryRow(t.Context(), `select stopped_by from issues where key = $1`, key).Scan(&mark); err != nil {
+			t.Fatalf("read the stop of %s after the blocker finished: %v", key, err)
+		}
+		if mark != free || !slices.Contains(state.Admission.Waiting, key) || slices.Contains(state.Admission.Active, key) || state.Issues[key].Slot != nil {
+			t.Fatalf("%s after its blocker finished is stopped by %q, waiting = %v and active = %v; want the same stop and queue place, but no slot\nstate %s",
+				key, mark, state.Admission.Waiting, state.Admission.Active, body)
 		}
 	}
 }

@@ -124,6 +124,18 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if left, err := e.labelRemoved(ctx, tx, *issue, fact); err != nil || left {
 		return intake.Result{}, err
 	}
+	resumed := false
+	if issue.StoppedBy != "" {
+		if !e.taskSynchronize && authorizedStoppedTodo(*issue, fact) {
+			if _, err := e.store.ResumeStopped(ctx, tx, issue.Key); err != nil {
+				return intake.Result{}, err
+			}
+			issue.StoppedBy = ""
+			resumed = true
+		} else if fact.Status != "" && !record.OutOfWorkflow(fact.Status) {
+			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
+		}
+	}
 	if reopen := intake.TaskChildReopenOf(ctx, fact); reopen != nil {
 		retained, err := e.retainTaskChildReopen(ctx, tx, *issue, reopen)
 		if err != nil {
@@ -133,23 +145,15 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, e.reenterChild(ctx, tx, *issue, fact, retained)
 		}
 	}
-	if !e.taskSynchronize && issue.StoppedBy != "" && fact.Status == "todo" &&
-		fact.StatusChanged && !fact.Observed && fact.OutdatedBy == 0 && statusMoved(issue, fact) && !staleOwnEcho(fact) &&
-		(fact.DispatchUser() != "" || !claim.IsTreeRoot(issue.Key, issue.Tree) && controllerStatusWrite(fact)) {
-		if _, err := e.store.ResumeStopped(ctx, tx, issue.Key); err != nil {
-			return intake.Result{}, err
-		}
-		issue.StoppedBy = ""
-	}
 	closedAgain := fact.Status == issue.Status && fact.Status == record.DoneStatus && issue.Phase == phase.Done &&
 		fact.Status != issue.DispatchStatus && !fact.DaemonActor
-	if fact.Status == issue.Status && !closedAgain {
+	if !resumed && fact.Status == issue.Status && !closedAgain {
 		if parkedVerificationRoot(*issue) && fact.Status != issue.DispatchStatus {
 			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 		}
 		return intake.Result{}, nil
 	}
-	if fact.Status == issue.DispatchStatus && !statusMoved(issue, fact) && !(parkedVerificationRoot(*issue) && personMovesToTodo(*issue, fact)) {
+	if !resumed && fact.Status == issue.DispatchStatus && !statusMoved(issue, fact) && !(parkedVerificationRoot(*issue) && personMovesToTodo(*issue, fact)) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	if staleOwnEcho(fact) {
@@ -186,7 +190,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			if err := e.WriteIssue(ctx, tx, left); err != nil {
 				return intake.Result{}, err
 			}
-			if record.VerificationParked(*issue) {
+			if issue.StoppedBy == "" && record.VerificationParked(*issue) {
 				if err := e.resumeChecks(ctx, tx, left); err != nil {
 					return intake.Result{}, err
 				}
@@ -199,7 +203,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 				return intake.Result{}, err
 			}
 		}
-		return intake.Result{}, e.leave(ctx, tx, left, fact.Status, movedBy(fact), kept...)
+		return intake.Result{}, e.leaveHolding(ctx, tx, left, fact.Status, movedBy(fact), fact.DispatchUser() != "" || controllerStatusWrite(fact), kept...)
 	}
 	if fact.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.Readmittable() && record.HeldFor(*issue, record.HoldTaskStopped) {
 		return intake.Result{}, e.releaseStoppedRoot(ctx, tx, *issue, fact)
@@ -280,7 +284,7 @@ func (e *Engine) labelRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue
 			return false, nil
 		}
 	}
-	return true, e.leave(ctx, tx, issue, labelRemovedLeave, movedBy(fact))
+	return true, e.leaveHolding(ctx, tx, issue, labelRemovedLeave, movedBy(fact), true)
 }
 
 func runsNextChange(issue record.Issue) bool {
@@ -295,6 +299,12 @@ func (e *Engine) keepNextChange(ctx context.Context, tx pgx.Tx, issue record.Iss
 
 func controllerStatusWrite(fact intake.DispatchIssue) bool {
 	return fact.DaemonActor && fact.Requester == claim.RoleController
+}
+
+func authorizedStoppedTodo(issue record.Issue, fact intake.DispatchIssue) bool {
+	return issue.StoppedBy != "" && fact.Status == "todo" && !fact.Observed && fact.OutdatedBy == 0 && !staleOwnEcho(fact) &&
+		(fact.StatusChanged || statusMoved(&issue, fact)) &&
+		(fact.DispatchUser() != "" || !claim.IsTreeRoot(issue.Key, issue.Tree) && controllerStatusWrite(fact))
 }
 
 func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
@@ -313,16 +323,8 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 		if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 			return false, err
 		}
-		// The park takes the same stop as every other, rather than ending the claims itself: it
-		// releases the processes, and it marks the issue, so a later stop of an issue above this
-		// one finds it already marked and does not reach its checker a second time. What stays the
-		// park's own is above: the queued status writes are dropped, the flow run ends with the
-		// park status, and the status is kept, so the issue still reads as parked, not as left.
-		return true, e.ApplyStop(ctx, tx, issue, record.StopInput{Issue: issue.Key, By: movedBy(fact), Cause: record.StopBacklog})
+		return true, e.ApplyStop(ctx, tx, issue, record.StopInput{Issue: issue.Key, By: issue.Key, Cause: record.StopBacklog})
 	case resumesPark(issue, fact):
-		if parkedVerificationRoot(issue) && !personMovesToTodo(issue, fact) {
-			return true, e.keepStatus(ctx, tx, issue, fact)
-		}
 		issue.Status = fact.Status
 		if fact.Status == "todo" {
 			issue.Status = PhaseStatus(phase.Verifying)
@@ -351,7 +353,7 @@ func personMovesToTodo(issue record.Issue, fact intake.DispatchIssue) bool {
 }
 
 func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	if fact.ActorSession == "" || record.OutOfWorkflow(fact.Status) || parkedVerificationRoot(issue) {
+	if fact.ActorSession == "" || record.OutOfWorkflow(fact.Status) {
 		return false, nil
 	}
 	agent, err := e.store.SessionClaimsTree(ctx, tx, issue.Tree, fact.ActorSession)

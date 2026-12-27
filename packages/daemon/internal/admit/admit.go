@@ -1410,6 +1410,10 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 		Title: observation.Title, Parent: observation.Parent, Rank: observation.Rank, Priority: observation.Priority, Resolved: observation.Resolved,
 		Status: observation.Status, Shown: observation.Status, Ancestry: observation.Ancestry, HandedOver: handed, Seq: observation.Seq,
 	}
+	if stored.StoppedBy != "" && !record.OutOfWorkflow(observation.Status) {
+		o.Status = stored.Status
+		return a.recordObservation(ctx, tx, stored, o)
+	}
 	if a.engine.NeedsTaskRootReopen(stored) && observation.Status != record.DoneStatus {
 		if observation.Status != "todo" || !handed || observation.Parent != "" || !intake.TaskRootReopened(ctx, observation.Key, observation.Seq) {
 			return nil
@@ -1464,7 +1468,7 @@ func nativeOrdinaryRootAdmission(stored record.Issue, observation intake.Dispatc
 
 func (a *Admission) consumeHandover(ctx context.Context, tx pgx.Tx, fact intake.Handover) error {
 	stored, err := a.store.Issue(ctx, tx, fact.Issue)
-	if err != nil || stored == nil {
+	if err != nil || stored == nil || stored.StoppedBy != "" {
 		return err
 	}
 	handover, err := a.store.Handover(ctx, tx, fact.Issue)
@@ -3257,7 +3261,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 	}
 	owed := owedStartsByIssue(owedRows)
 	wake := func(member record.Issue, carried bool) error {
-		if record.OutOfWorkflow(member.Status) {
+		if record.OutOfWorkflow(member.Status) || (member.Key != root.Key && member.StoppedBy != "") {
 			return nil
 		}
 		if !carried && member.Phase != phase.Admitted && a.usesLegacyChildWaits(ctx, member) {

@@ -19,6 +19,8 @@ type StatusWrite struct {
 	HandOverTree    string        `json:"handOverTree,omitempty"`
 	HandOverLinger  uint64        `json:"handOverLinger,omitempty"`
 	CloseGeneration uint64        `json:"closeGeneration,omitempty"`
+	// ApprovalSeq is the Dispatch sequence of the person's approval that a person hand-over row carries.
+	ApprovalSeq int64 `json:"approvalSeq,omitempty"`
 }
 
 func (StatusWrite) OutboxKind() OutboxKind { return OutboxKindDispatchStatus }

@@ -111,6 +111,21 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Dispatch decides verified close from its own evidence and commits the issue status.
   The daemon takes the closed state from Dispatch.
 
+- The retained phase workflow accepts worker requests through `handoff_complete` and `request_backward_move`.
+  People and controllers may move issues through their authorized Dispatch status writes.
+  An architect uses `sign_off`, `release_children`, `rerun_child`, `close_root` or, from accepting, `request_backward_move`.
+  Only an architect grant permits `release_children`, `rerun_child`, `sign_off` or `close_root`; the first two reach only issues beneath that architect's issue.
+
+- A session's status write is not a phase decision; the daemon can record the Dispatch status and leave the retained run in its own phase.
+  A controller may park merged verification and resume its own project's stopped child with `todo`, without dropping its checks.
+  A stopped root needs a person's own `todo` or one the daemon writes for a person's approval of its primary spec.
+  A listing can update the Dispatch status the daemon shows, but only the issue's own authorized event can resume a stop.
+  Resuming a parent does not resume its stopped descendants.
+  Stopped roots keep their queue entry and visible blockers without becoming eligible for a slot.
+  Verification parks with no stop recorded still resume on an in-workflow status.
+  Neither a session nor a controller can close it with a status write.
+  A person's manual close does not record a check pass.
+
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
   Under the main admission rule, P0 issues hold slots outside `admission_cap`, under a bound of their own where `admission_p0_bound` sets one.
 

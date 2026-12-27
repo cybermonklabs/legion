@@ -357,11 +357,11 @@ func (e dispatchEvent) daemonActor() bool {
 }
 
 type issueCloseDisposition struct {
-	Disposition string `json:"disposition"`
+	Disposition string          `json:"disposition"`
 	RequestID   json.RawMessage `json:"request_id"`
-	Reason      string `json:"reason"`
-	FoldedInto  string `json:"folded_into"`
-	Actor       dispatch.Actor `json:"actor"`
+	Reason      string          `json:"reason"`
+	FoldedInto  string          `json:"folded_into"`
+	Actor       dispatch.Actor  `json:"actor"`
 }
 
 func (e dispatchEvent) cancelledCloseSeq(status string, close issueCloseDisposition) int64 {
