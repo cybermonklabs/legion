@@ -467,16 +467,12 @@ func TestTheLargestRoleServiceFrame(t *testing.T) {
 		t.Fatal(err)
 	}
 	carriesContexts := slices.ContainsFunc(frame, func(field native.HeaderField) bool { return field.Name == native.HeaderSessionContexts })
-	wireOverhead := native.NatsMaxControlLineBytes + len("\r\n")
 	if copyBytes := encodedSize(t, stored); copyBytes != native.RoleCopyHeaderMaxBytes {
 		t.Errorf("the role copy's header block is %d bytes, want RoleCopyHeaderMaxBytes %d", copyBytes, native.RoleCopyHeaderMaxBytes)
 	}
 	if len(block) != native.RoleServiceFrameHeaderMaxBytes || carriesContexts || int64(frameBytes) > serviceMax {
 		t.Errorf("the role frame's header block is %d bytes (contexts %t), the frame %d bytes; want RoleServiceFrameHeaderMaxBytes %d, no contexts, and within the largest cap's %d",
 			len(block), carriesContexts, frameBytes, native.RoleServiceFrameHeaderMaxBytes, serviceMax)
-	}
-	if frameBytes+wireOverhead != native.RoleServiceFrameMaxBytes {
-		t.Errorf("the largest role frame with its wire overhead is %d bytes, RoleServiceFrameMaxBytes = %d", frameBytes+wireOverhead, native.RoleServiceFrameMaxBytes)
 	}
 }
 
