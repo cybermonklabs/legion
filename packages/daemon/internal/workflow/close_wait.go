@@ -199,6 +199,15 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 			stored.Production = &stored.ProductionChecks[0]
 		}
 	}
+	for _, pending := range wait.InFlight {
+		item := record.WaitHead{Task: pending.Task, Head: pending.Head, Since: now}
+		for _, was := range old.InFlight {
+			if was.Head == item.Head {
+				item.Since = was.Since
+			}
+		}
+		stored.InFlight = append(stored.InFlight, item)
+	}
 	statuses := map[string]string{}
 	for _, member := range view.members {
 		statuses[member.Key] = member.Status

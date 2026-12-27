@@ -1,0 +1,29 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "addKeyPaths": [
+        "closeWait.inFlight",
+        "closeWait.inFlight.*",
+        "closeWait.inFlight.*.head",
+        "closeWait.inFlight.*.since",
+        "closeWait.inFlight.*.task"
+      ],
+      "addValues": {}
+    },
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "issues.*.closeWait.inFlight",
+        "issues.*.closeWait.inFlight.*",
+        "issues.*.closeWait.inFlight.*.head",
+        "issues.*.closeWait.inFlight.*.since",
+        "issues.*.closeWait.inFlight.*.task"
+      ],
+      "addValues": {}
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}
