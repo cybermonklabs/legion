@@ -131,7 +131,8 @@ func TestCampaignEndsAHostsStepFourWhereANamedFixWouldNoLongerFit(t *testing.T) 
 	threshold := deleteAfter.Add(-campaignLifeMargin - 55*time.Minute - campaignRecallStart)
 	cluster := &fakeCampaignCluster{t: t, clock: clock, yields: map[string]string{}, fixRooms: map[string]string{}, steps: map[string]string{}, jobs: map[string]*fakeCampaignJob{
 		"c1a2c-d1-w1-r1": {args: []string{"--prewarm", "restart:DISPATCH_MEANING_PREWARM_SESSIONS=3"}, reads: 1, outcome: "pass"}}}
-	c := &campaign{dir: t.TempDir(), kube: cluster, now: clock.now, out: io.Discard, st: &campaignState{Schema: campaignSchema,
+	dir := t.TempDir()
+	c := &campaign{dir: dir, records: testRecordsOf(t, dir, "c1a2c"), kube: cluster, now: clock.now, out: io.Discard, st: &campaignState{Schema: campaignSchema,
 		Config:         campaignConfig{RecallTime: campaignDuration(20 * time.Minute)},
 		RecallVersions: []*campaignRecallVersion{{Hash: "v1", Time: campaignDuration(20 * time.Minute)}},
 		RecallFixes:    []string{"example-scratch-copy@" + stampUTC(testCampaignSnapshot) + "=dispatch://example/comment/fix-1"},
@@ -262,7 +263,7 @@ func TestCampaignAppliesEachNamedFixResultOnce(t *testing.T) {
 			recall := &campaignCopyRecall{ServerCommit: testFullServerCommit, File: filepath.Join(dir, "earlier-record.json"),
 				Attempts: []*campaignRecallAttempt{{Job: attempt.Name, Fix: "example/fix-one", Version: "v1"}}}
 			copy := &campaignCopy{Key: tableCopyPrepared, Role: campaignRolePrepare, Recall: recall}
-			c := &campaign{dir: dir, out: io.Discard, now: func() time.Time { return at }, st: &campaignState{Schema: campaignSchema,
+			c := &campaign{dir: dir, records: testRecordsOf(t, dir, "c1a2c"), out: io.Discard, now: func() time.Time { return at }, st: &campaignState{Schema: campaignSchema,
 				RecallVersions: []*campaignRecallVersion{{Hash: "v1", Commit: testRecallCommit}},
 				Dumps:          []*campaignDump{{Index: 1, Copies: []*campaignCopy{copy}}}, Jobs: []*campaignJob{run, attempt}}}
 			if next, err := c.recallEnded(context.Background(), attempt); err != nil || next != nil {
@@ -350,7 +351,10 @@ func TestCampaignResumesARecallFetchedBeforeItsResultWasApplied(t *testing.T) {
 			}
 			rc.File, rc.Passed, rc.Held = "", nil, ""
 			a.Record, a.Failure, job.Fetched = "", "", false
-			c := &campaign{dir: tc.state, st: st, out: &tc.out, now: tc.clock.now, kube: tc.cluster}
+			c := &campaign{dir: tc.state, records: newCampaignRecords(context.Background(), tc.records, tc.state, st.ID), st: st, out: &tc.out, now: tc.clock.now, kube: tc.cluster}
+			if err := c.records.adopt(); err != nil {
+				t.Fatal(err)
+			}
 			if err := c.fetch(context.Background(), job); err != nil {
 				t.Fatal(err)
 			}

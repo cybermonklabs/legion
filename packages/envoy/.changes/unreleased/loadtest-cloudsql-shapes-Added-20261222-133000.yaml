@@ -201,6 +201,15 @@ body: |-
   The copy, private-copy scrub and background tests whose migrated template and seeded fixture
   fill a 60-second budget run as medium tests with the moderate timeout, each in one target, and
   four fast loadtest tests give up their medium budgets for them and run as small tests.
+  A campaign survives the loss of its pod: before each act it stores `state.json` and every file a
+  resume reads on the claim `<campaign>-records`, and stops where the claim does not acknowledge
+  the write. `campaign -resume -namespace NS -campaign ID` with an empty `-state` restores them,
+  follows every Job and makes none twice; the files `-up-args`, `-replay-args` and `-prepare-args`
+  name are kept with them, samples reduced to the fields a stand-in reads. No seed part, private
+  recall file, catalog snapshot or credential is stored. `loadgen campaign-records` copies the
+  records out for reading, or deletes them once each attempt claim they name has a published
+  deletion, and `recall-dispose` on a restored state collects an attempt's private files again from
+  its own claim, held to its collection receipt.
   `loadgen graph-walkable` and `pg-statements -meaning-graphs` read every usable HNSW graph per `meaning_vectors` partition by access method and `graph_oid`, match each graph's predicate or key column against `meaning-bounds -out`'s required `-graph-kinds` record (`unknown` when unmatched, `all` for a partition's lone unfiltered graph), and carry one entry per graph with its kind and bound through the judge, prewarm report and shapes report.
 time: 2026-12-22T13:30:00Z
 custom:

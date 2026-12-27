@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: __RECORDS_NAME__
+  namespace: __NAMESPACE__
+  labels:
+    app.kubernetes.io/part-of: dispatch-loadtest
+    dispatch-loadtest/role: campaign-records
+  annotations:
+    dispatch-loadtest/campaign: __CAMPAIGN_ID__
+    dispatch-loadtest/issue: __CAMPAIGN_ISSUE__
+    dispatch-loadtest/state-dir: __STATE_DIR__
+    dispatch-loadtest/image: __RECORDS_IMAGE__
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: __RECORDS_CLAIM_BYTES__

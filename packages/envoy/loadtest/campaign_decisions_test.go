@@ -192,6 +192,7 @@ func TestCampaignClassesALateRunByItsPlaceOrItsOwnStart(t *testing.T) {
 			c := testStoreCampaign(t, testShapeTable())
 			clock := &fakeCampaignClock{at: ready.Add(tc.now)}
 			c.dir, c.now, c.out = t.TempDir(), clock.now, io.Discard
+			c.records = testRecordsOf(t, c.dir, "c1a2c")
 			c.kube = &fakeCampaignCluster{t: t, jobs: map[string]*fakeCampaignJob{}}
 			c.st.Config.Clone = campaignDuration(10 * time.Minute)
 			prepared := &campaignCopy{Key: tableCopyPrepared, Role: campaignRolePrepare, Shapes: []string{"prod-32"}, Job: "c1a2c-d1-c1", Instance: "example-scratch-p",

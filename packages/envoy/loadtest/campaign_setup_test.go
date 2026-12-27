@@ -141,7 +141,7 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 			c.tools.migrations = map[string]string{campaignMigrations + "/20261222000000_related_checks_legs.up.sql": "ALTER TABLE related_checks ADD COLUMN cross_project_ms integer;\n"}
 		}, "cross_project_dropped, cross_project_drop_reason"},
 		{"a room too small for one least store", func(c *testCampaign) { c.cluster.storage = 400 << 30 }, "ep-32-cache's first run's least store takes"},
-		{"a quota of fewer claims than one hub", func(c *testCampaign) { c.cluster.claims = 2 }, "leaves the campaign 2 claims"},
+		{"a quota of fewer claims than one hub beside the records claim", func(c *testCampaign) { c.cluster.claims = 3 }, "leaves the campaign 2 claims"},
 		{"a given time whose attempt and rerun do not fit an instance's life", func(c *testCampaign) {
 			c.start[slices.Index(c.start, "-recall-time")+1] = "16h"
 		}, "does not fit"},

@@ -69,7 +69,7 @@ The profile and run retain the zero production count beside `synthetic_statement
 `shape --schedule FILE --schedule-start-minute M` runs that schedule in the measured step alone, from minute M; its headroom, restart, prewarm and past-60 steps run at the hour's mean rate, so a headroom step's multiple means what it says. `shape` refuses before its clone a `--neighbour-start-minute` other than M, and shape.json's `schedule` names the file, M and the steps it ran in.
 The calibration keeps all 60 minutes from minute 0, and a shorter window supplies no instance-tier measurement.
 
-`loadgen campaign` runs the whole campaign from the issue pod: each dump's copies and shape runs as Jobs of `cluster.sh run-job --create`, keeping every Job in its `-state` directory before its create, so that `-resume` after a replaced pod makes none twice.
+`loadgen campaign` runs the whole campaign from the issue pod: each dump's copies and shape runs as Jobs of `cluster.sh run-job --create`, keeping every Job in its `-state` directory and off its pod before its create, so that `-resume` after a replaced or lost pod makes none twice ([The campaign's records](#the-campaigns-records-off-its-pod)).
 With `run-job --own-names`, output-file frames use the Job's name, which `job-files-fetch -run` takes; the generated run ID still labels the workloads for teardown.
 The gzip schema from `neighbour-schema` is mounted byte-for-byte through the Job ConfigMap's `binaryData`; text inputs use `data`, and their combined decoded size stays within one ConfigMap's limit.
 It takes each run's verdict as it comes, once the run's measured step and its copy's recall check are done, and decides then, without waiting for other runs; the first run of a copy at the head's build to pause after its measured step hosts the copy's recall check.
@@ -121,6 +121,47 @@ A dry run that ends with no host having run the swap's first commands fails, nam
 shapes-report reads `neighbour.json` and `neighbour-cpu.json` strictly as their writers write them: a shared run is short where its lowest minute sent less than its floor of the schedule, and SHAPES.md's neighbour rows give the hour's ratio and the ratios in the target's p95 and highest minutes, with their times.
 It copies each run's summary.json `mix.schedule` (each source minute's factor, offered, dropped and sent, as the replay counted them) and `mix_sha256` into shapes.json, and a run is short where its replay sent under 0.95 of what any minute of its schedule offered, which the judge's whole-window `load.sent_over_offered` lets pass. With `-rehearsal WHY`, shapes.json carries `rehearsal` and SHAPES.md opens with a line saying the report is a rehearsal's.
 `cluster.sh catalog` runs `loadgen catalog-fetch` in a Job whose Google identity the Cloud Billing Catalog API accepts, which writes the Cloud SQL SKUs of us-west1 and us-central1 (`-regions`) to one file; `loadgen shape-price -catalog` prices each shape from that file, regional in us-west1 at 730 hours with the zonal, committed-use and us-central1 prices beside it, and prices the neighbours' own instance at the calibration's tier for a shape that runs Dispatch alone.
+
+## The campaign's records off its pod
+
+`loadgen campaign` keeps its records on the PersistentVolumeClaim `<campaign>-records` of `-namespace`, 10 GiB, which its start makes, with a pod of the same name that mounts it, before anything else in the cluster.
+Both are labelled `app.kubernetes.io/part-of=dispatch-loadtest` and `dispatch-loadtest/role=campaign-records` and carry no `dispatch-loadtest/run`, so no run's teardown selects them.
+The claim's annotations name the campaign, its issue, the absolute path of its `-state` and the pod's image.
+Each save of `state.json` stores, before the campaign acts on it, `state.json` and every file of `inputs`, `dumps`, `runs`, `prices` and `reports` and the campaign's own files beside it: only the bytes the claim lacks, then a manifest of each path's SHA-256, size and mode under a new generation.
+The claim takes a write only over the manifest the campaign last held, and the campaign goes on only once the claim answers with the new manifest's SHA-256.
+A write with no such answer is tried once more, within 15 minutes for both, with the pod made again on the same claim where it is gone; a write that landed and lost its answer is recognised by the process's own name in the manifest.
+Where that fails too, or another process wrote the claim since, the campaign stops before the act with that error.
+No write makes the claim again: a missing claim is lost records, and an error.
+
+These parts of `-state` are never stored, and a resume does without them:
+
+- `seed-parts/`: fetched again from the seed's issue, each part's hash checked.
+
+- `recall-private/` and `recall-local/`: an attempt's private files and its local recovery, taken again from its own evidence claim.
+
+- `recall-stages/`: the prepared check's source tree and binary, built again; an attempt recorded and not yet made goes on only where the new binary has the recorded SHA-256.
+
+- `inputs/catalog-snapshots/`: read again by name and SHA-256 from the campaign's own source, only where the neighbour schema is not made yet.
+
+- the seed carriers' logs.
+
+`-rules-seed-dsn-file` under `-state` is refused.
+The files `-up-args`, `-replay-args` and `-prepare-args` name for the Jobs to carry are kept under `inputs/<flag>/`, each under its own name, and a stand-in's sample there holds only the fields the stand-in reads (`loadgen sample-filter`).
+
+The start prints the claim's name and the command that takes the campaign up on another pod:
+
+```sh
+loadgen campaign -resume -state /absolute/campaign-state -namespace NS -campaign ID
+```
+
+With an empty or absent `-state` it restores the records there, all of them or none, each file's hash checked, and goes on as any resume does.
+It refuses another path than the campaign's own, since the state holds absolute paths, and names each input outside `-state` that the pod lacks: `-repo`, `-cluster-sh`, `-harness-loadgen`, `-rules-seed-dsn-file` and the directory of `-recall-build-lock`.
+A `-state` that holds a state is compared with the claim first: where the claim is ahead, the resume is refused, and the state must be moved away for the claim's to be restored.
+
+The claim counts against the namespace's quota and `-campaign-storage-cap`, as a run's do.
+At the campaign's end its pod is deleted and the claim stays, which `instances-after.json` and `shapes-result.md` name as left, with why.
+`loadgen campaign-records -namespace NS -campaign ID -out DIR` restores the records into an empty directory, to read or compare them, and changes nothing on the claim.
+`loadgen campaign-records -namespace NS -campaign ID -delete -disposed OPERATOR-STATE` deletes the records' pod and claim alone, and refuses, naming each, while an attempt's evidence claim the records name is in the namespace or has no published deletion among the `recall-dispose` operator directories given.
 
 ## Prepared recall binding and retained claims
 
@@ -205,6 +246,8 @@ loadgen recall-dispose \
   -operator-state /absolute/persistent-worker/disposition-original-uid
 ```
 
+Where the campaign's `-state` is gone, restore it at its own path with `loadgen campaign-records -out` first.
+The attempt's private files are in no record, so the command then collects them again from the attempt's own claim through the read-only collector, once Dispatch names the root and the claim holds the attested UID and resourceVersion, and refuses unless each file has the size and SHA-256 of the collection receipt.
 Use one persistent operator directory per original claim UID and keep it through receipt publication.
 It must be on the existing worker's persistent storage, not disposable issue-pod staging.
 The strict attestation object has these fields:

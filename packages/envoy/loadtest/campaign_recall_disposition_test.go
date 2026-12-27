@@ -54,6 +54,7 @@ type dispositionFixture struct {
 	events          []string
 	dispatch        map[string]any
 	dispatchFails   map[string]bool
+	collector       *dispositionCollector
 }
 
 func dispositionHash(data []byte) string {
@@ -459,6 +460,9 @@ func (f *dispositionFixture) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	args = args[2:]
+	if f.collector != nil && f.collector.serve(w, args) {
+		return
+	}
 	switch {
 	case len(args) == 6 && args[0] == "get" && args[1] == "pvc" && reflect.DeepEqual(args[3:], []string{"--ignore-not-found", "-o", "json"}):
 		f.events = append(f.events, "read-claim:"+args[2])
@@ -475,7 +479,7 @@ func (f *dispositionFixture) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		items := []any{}
-		if args[1] == "pods" && f.livePod {
+		if args[1] == "pods" && (f.livePod || (f.collector != nil && f.collector.running)) {
 			items = append(items, map[string]any{"metadata": map[string]string{"name": "collector"}, "spec": map[string]any{"volumes": []any{map[string]any{"persistentVolumeClaim": map[string]string{"claimName": dispositionTarget}}}}, "status": map[string]string{"phase": "Running"}})
 		}
 		if args[1] == "jobs" && f.liveJob {
@@ -1333,4 +1337,135 @@ func TestPreparedRecallRequiresItsOwnAndRootIssues(t *testing.T) {
 	if err := checkPreparedRecallConfig(campaignConfig{RecallLauncher: true, RecallRootIssue: "EXAMPLE-1", Issue: "EXAMPLE-3"}, dir); err == nil || strings.Contains(err.Error(), "requires -issue") {
 		t.Fatalf("a valid own issue did not pass its rule: %v", err)
 	}
+}
+
+type dispositionCollector struct {
+	files   map[string][]byte
+	running bool
+	made    int
+}
+
+func (d *dispositionCollector) serve(w http.ResponseWriter, args []string) bool {
+	pod := dispositionTarget + "-collector"
+	switch {
+	case len(args) == 3 && args[0] == "create" && args[1] == "-f":
+		d.running = true
+		d.made++
+	case len(args) > 3 && args[0] == "delete" && args[1] == "pod" && args[2] == pod:
+		if slices.Contains(args, "--wait=true") {
+			d.running = false
+		}
+	case len(args) > 2 && args[0] == "wait" && args[2] == "pod/"+pod:
+	case len(args) == 9 && args[0] == "exec" && args[1] == pod && args[7] == recallSourceStat:
+		_, _ = io.WriteString(w, "space 1000\n")
+		for _, name := range slices.Sorted(maps.Keys(d.files)) {
+			fmt.Fprintf(w, "file %s %d %s\n", name, len(d.files[name]), dispositionHash(d.files[name]))
+		}
+	case len(args) == 7 && args[0] == "exec" && args[1] == pod && args[5] == "cat":
+		_, _ = w.Write(d.files[strings.TrimPrefix(args[6], "/work/recall-private/")])
+	default:
+		return false
+	}
+	return true
+}
+
+func restoredDispositionFixture(t *testing.T) *dispositionFixture {
+	t.Helper()
+	f := newDispositionFixture(t)
+	i := &f.att.Identity
+	dir := filepath.Join(f.state, "runs", i.Attempt)
+	collection := dispositionRead[campaignRecallReceipt](t, filepath.Join(dir, "recall-evidence.json"))
+	artifacts, err := os.ReadFile(filepath.Join(f.state, "recall-private", i.Attempt, "outcome", "artifacts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.collector = &dispositionCollector{files: map[string][]byte{}}
+	for n, file := range collection.Files {
+		data := []byte("synthetic " + file.Name + "\n")
+		switch {
+		case strings.HasPrefix(file.Name, "source/"):
+			data = []byte("public source " + strings.TrimPrefix(file.Name, "source/"))
+		case file.Name == "outcome/artifacts":
+			data = artifacts
+		}
+		f.collector.files[file.Name] = data
+		collection.Files[n] = recallCollectedFile{Name: file.Name, Bytes: int64(len(data)), SHA256: dispositionHash(data)}
+	}
+	evidence := f.collector.files["output/evidence.jsonl"]
+	collection.Bytes, collection.SHA256 = int64(len(evidence)), dispositionHash(evidence)
+	binary := dispositionHash(f.collector.files["executable/meaning-recall.test"])
+	collection.BinarySHA256, i.BinarySHA256 = binary, binary
+	st := dispositionRead[campaignState](t, filepath.Join(f.state, "state.json"))
+	st.Config.Image, st.Config.Repo = "example.invalid/loadtest@sha256:"+strings.Repeat("0", 64), filepath.Join(f.root, "repository")
+	args := st.Jobs[0].Args
+	args[slices.Index(args, "--check-binary-sha")+1] = binary
+	dispositionWrite(t, filepath.Join(f.state, "state.json"), st)
+	f.claims[dispositionTarget]["metadata"].(map[string]any)["annotations"].(map[string]string)["dispatch-loadtest/binary-sha256"] = binary
+	dispositionWrite(t, filepath.Join(dir, "recall-evidence.json"), collection)
+	f.writeOutcome("pass")
+	identity, err := json.Marshal(*i)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for n := range f.att.PublicRecords {
+		if r := &f.att.PublicRecords[n]; r.Kind == "identities" {
+			r.SHA256, r.Bytes = dispositionHash(identity), int64(len(identity))
+		}
+	}
+	f.refreshRecords()
+	store := &fakeCampaignRecords{}
+	if err := store.Make(context.Background(), campaignRecordsOwner{Campaign: i.Campaign, StateDir: f.state}); err != nil {
+		t.Fatal(err)
+	}
+	if err := newCampaignRecords(context.Background(), store, f.state, i.Campaign).save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(f.state); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreCampaignRecords(context.Background(), store, i.Campaign, f.state, func(string, campaignRecordsMarker) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(f.state, "recall-private")); !os.IsNotExist(err) {
+		t.Fatalf("the restore gave the private files back (%v), which are never stored", err)
+	}
+	return f
+}
+
+func TestRecallDispositionAfterARestoreCollectsAgainFromTheAttemptsOwnClaim(t *testing.T) {
+	t.Run("the retained files are the collected ones", func(t *testing.T) {
+		f := restoredDispositionFixture(t)
+		if code, text := f.run(); code != 5 || !strings.Contains(text, "publication") || f.claims[dispositionTarget] != nil || f.deletes != 1 {
+			t.Fatalf("the disposition after a restore ended %d with %d deletes: %s", code, f.deletes, text)
+		}
+		got, err := os.ReadFile(filepath.Join(f.state, "recall-private", f.att.Identity.Attempt, "output", "evidence.jsonl"))
+		if err != nil || !bytes.Equal(got, f.collector.files["output/evidence.jsonl"]) || f.collector.made != 1 || f.collector.running {
+			t.Errorf("the private evidence is %q (%v), collected %d times, its collector left %t", got, err, f.collector.made, f.collector.running)
+		}
+	})
+	for name, change := range map[string]func(*dispositionFixture){
+		"another retained byte": func(f *dispositionFixture) { f.collector.files["outcome/stdout"] = []byte("changed\n") },
+		"a retained file less":  func(f *dispositionFixture) { delete(f.collector.files, "outcome/stderr") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := restoredDispositionFixture(t)
+			change(f)
+			code, text := f.run()
+			if code == 0 || code == 5 || !strings.Contains(text, "differ") {
+				t.Fatalf("the disposition of a claim that no longer holds its receipt's files ended %d: %s", code, text)
+			}
+			f.assertPreserved(t)
+			if _, err := os.Stat(filepath.Join(f.state, "recall-private", f.att.Identity.Attempt)); !os.IsNotExist(err) {
+				t.Errorf("the refused collection was kept (%v)", err)
+			}
+		})
+	}
+	t.Run("another claim of the same name", func(t *testing.T) {
+		f := restoredDispositionFixture(t)
+		f.claims[dispositionTarget]["metadata"].(map[string]any)["uid"] = "replacement-uid"
+		if code, text := f.run(); code == 0 || code == 5 || f.collector.made != 0 {
+			t.Fatalf("a claim of another UID was collected %d times and ended %d: %s", f.collector.made, code, text)
+		}
+		f.assertPreserved(t)
+	})
 }

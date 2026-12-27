@@ -53,7 +53,6 @@ func newRecallRetentionFixture(t *testing.T) *recallRetentionFixture {
 	t.Helper()
 	root := t.TempDir()
 	c := testStoreCampaign(t, testShapeTable())
-	c.prepareRecall = c.preparedRecallStage
 	c.dir = filepath.Join(root, "state")
 	if err := os.MkdirAll(c.dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -62,6 +61,7 @@ func newRecallRetentionFixture(t *testing.T) *recallRetentionFixture {
 	log := &bytes.Buffer{}
 	c.now, c.sleep, c.poll, c.out = clock.now, clock.sleep, time.Second, log
 	c.st.Schema, c.st.ID, c.st.StartedAt = campaignSchema, "c-retain", clock.now()
+	c.records = testRecordsOf(t, c.dir, c.st.ID)
 	c.st.Estimate, c.st.Checks = &campaignEstimate{}, &campaignChecks{}
 	at := clock.now()
 	c.st.InstanceLoad = &campaignInstanceLoad{ReadAt: &at}
@@ -85,6 +85,9 @@ func newRecallRetentionFixture(t *testing.T) *recallRetentionFixture {
 	c.st.RecallVersions = []*campaignRecallVersion{version}
 	executable, identity := testPreparedRecallExecutable(version, testFullServerCommit, testBaseCommit, "/synthetic/stage")
 	f.identity = identity
+	c.prepareRecall = func(context.Context, string, *campaignRecallVersion) (string, string, error) {
+		return "/synthetic/stage", identity.BinarySHA256, nil
+	}
 	maps.Copy(f.files, executable)
 	for name, data := range map[string]string{
 		"outcome/stdout":       recallRetentionStdout + "\nV|pass\nE|wall_seconds|1|exit|0|version|" + version.ContentVersion + "\n",
@@ -445,7 +448,7 @@ func TestCampaignRecallCollectionResumesWithoutAnotherExecution(t *testing.T) {
 			}
 			writeRecallRetention(t, filepath.Join(f.root, "scenario"), []byte("success"), 0o600)
 			replacementLog := &bytes.Buffer{}
-			replacement := &campaign{dir: f.campaign.dir, st: st, table: f.campaign.table, now: f.clock.now, sleep: f.clock.sleep,
+			replacement := &campaign{dir: f.campaign.dir, records: testRecordsOf(t, f.campaign.dir, st.ID), st: st, table: f.campaign.table, now: f.clock.now, sleep: f.clock.sleep,
 				poll: time.Second, out: replacementLog}
 			replacement.kube = &recallRetentionCluster{hookedCampaignCluster: f.cluster.hookedCampaignCluster,
 				collector: kubeCampaignCluster{cfg: st.Config, dir: replacement.dir}}
