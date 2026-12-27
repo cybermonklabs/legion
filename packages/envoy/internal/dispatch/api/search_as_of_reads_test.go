@@ -11,6 +11,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -329,17 +330,15 @@ func cutReadsMeaningStatement(t *testing.T, statements *statementCounter, handle
 }
 
 type cutReadsArm struct {
-	blocks, rows              float64
-	walk, checked             float64
-	windowsFound              bool
-	issueReads, versionReads  float64
-	filtered, exactTested     float64
-	filterFound, versionFound bool
-	reads                     string
-	catalogReads              []int64
+	blocks, rows                float64
+	walk, checked, versionReads float64
+	reads                       string
+	catalogReads                []int64
 }
 
 var cutReadsVersionTables = map[string]string{"issue": "search_text_versions"}
+
+var cutReadsWalkLevel = regexp.MustCompile(`^e(_[0-9]+)?$`)
 
 func explainSearch(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, runs int) json.RawMessage {
 	t.Helper()
@@ -597,11 +596,6 @@ func planWorkDifferences(first, second []explaintest.Node) string {
 	return b.String()
 }
 
-func cutReadsArmBlocks(t *testing.T, database *store.Store, statement explaintest.Statement) map[string]cutReadsArm {
-	t.Helper()
-	return (cutReadsSampler{database: database}).armBlocks(t, statement)
-}
-
 type cutReadsSampler struct {
 	database   *store.Store
 	inputsHeld bool
@@ -618,179 +612,31 @@ func (sampler cutReadsSampler) armBlocks(t *testing.T, statement explaintest.Sta
 	if !found {
 		t.Fatalf("the meaning statement's plan holds no kinds union:\n%s", explaintest.Outline(t, plan))
 	}
+	walkLevel := func(at int) bool {
+		node := tree.nodes[at]
+		return node.Type == "Subquery Scan" && cutReadsWalkLevel.MatchString(node.Alias)
+	}
 	read := make(map[string]cutReadsArm, len(arms))
 	for kind, nodes := range arms {
-		read[kind] = cutReadsArmFigures(t, tree, catalog, kind, nodes, catalogReads)
+		root := tree.nodes[nodes[0]]
+		arm := cutReadsArm{blocks: root.SharedHitBlocks + root.SharedReadBlocks, reads: cutReadsByScan(tree, nodes), catalogReads: catalogReads}
+		versions, counted := cutReadsVersionTables[kind]
+		for _, at := range nodes {
+			node := tree.nodes[at]
+			relation := tree.relationOf(t, at, catalog)
+			if relation == "embeddings" && !tree.underRelation(t, at, "embeddings", catalog) {
+				arm.walk += node.SharedHitBlocks + node.SharedReadBlocks
+			}
+			if walkLevel(at) && !tree.above(at, walkLevel) {
+				arm.checked += node.Rows * node.Loops
+			}
+			if counted && relation == versions && tree.physicalScanOf(t, at, relation, catalog) {
+				arm.versionReads += node.Loops
+			}
+		}
+		read[kind] = arm
 	}
 	return read
-}
-
-func cutReadsArmFigures(t *testing.T, tree searchPlanTree, catalog *planIndexCatalog, kind string, nodes []int, catalogReads []int64) cutReadsArm {
-	t.Helper()
-	none := func(at int) bool {
-		return strings.HasSuffix(tree.nodes[at].SubplanName, "_none") || tree.above(at, func(above int) bool {
-			return strings.HasSuffix(tree.nodes[above].SubplanName, "_none")
-		})
-	}
-	root := tree.nodes[nodes[0]]
-	arm := cutReadsArm{blocks: root.SharedHitBlocks + root.SharedReadBlocks, rows: root.Rows * root.Loops,
-		reads: cutReadsByScan(tree, nodes), catalogReads: catalogReads}
-	versions, counted := cutReadsVersionTables[kind]
-	partition := func(at int) bool { return meaningVectorCopies(tree.relationOf(t, at, catalog)) }
-	exactScans, exactTests := cutReadsExactTests(t, tree, catalog, nodes, none)
-	for _, test := range exactTests {
-		arm.checked += tree.nodes[test].Loops
-		arm.exactTested += tree.nodes[test].Loops
-		arm.windowsFound = true
-	}
-	for _, inner := range cutReadsRowFilterSteps(t, tree, catalog, nodes) {
-		arm.filtered += tree.nodes[inner].Loops
-		arm.filterFound = true
-	}
-	for _, at := range nodes {
-		node := tree.nodes[at]
-		relation := tree.relationOf(t, at, catalog)
-		switch {
-		case partition(at) && !tree.above(at, partition):
-			arm.walk += node.SharedHitBlocks + node.SharedReadBlocks
-		case relation != "embeddings" || !tree.physicalScanOf(t, at, "embeddings", catalog):
-		case none(at):
-			arm.walk += node.SharedHitBlocks + node.SharedReadBlocks
-			arm.checked += node.Rows * node.Loops
-		case exactScans[at]:
-			arm.walk += node.SharedHitBlocks + node.SharedReadBlocks
-		case cutReadsSourceProbe(node):
-			arm.checked += node.Loops
-			arm.windowsFound = true
-		}
-	}
-	for _, at := range nodes {
-		node := tree.nodes[at]
-		relation := tree.relationOf(t, at, catalog)
-		if relation == "issues" && !strings.HasPrefix(node.Alias, "present_issue") {
-			arm.issueReads += node.Loops
-		}
-		if counted && relation == versions && tree.physicalScanOf(t, at, relation, catalog) {
-			arm.versionReads += node.Loops
-			arm.versionFound = true
-		}
-	}
-	return arm
-}
-
-func cutReadsSourceProbe(node explaintest.Node) bool {
-	return node.Type == "Index Scan" && strings.Contains(node.IndexCond, "kind =") && strings.Contains(node.IndexCond, "id =")
-}
-
-func cutReadsExactTests(t *testing.T, tree searchPlanTree, catalog *planIndexCatalog, nodes []int, none func(int) bool) (map[int]bool, []int) {
-	t.Helper()
-	scans := map[int]bool{}
-	var tests []int
-	for _, at := range nodes {
-		if tree.nodes[at].Type != "Nested Loop" || none(at) {
-			continue
-		}
-		var sides []int
-		for _, child := range tree.children[at] {
-			if tree.nodes[child].SubplanName == "" {
-				sides = append(sides, child)
-			}
-		}
-		if len(sides) != 2 || tree.nodes[sides[1]].Type != "Subquery Scan" {
-			continue
-		}
-		outer := tree.nodes[sides[0]]
-		var read []int
-		copies := false
-		for _, under := range explaintest.Subtree(tree.nodes, sides[0]) {
-			node := tree.nodes[under]
-			if node.Subplan != outer.Subplan {
-				continue
-			}
-			relation := tree.relationOf(t, under, catalog)
-			copies = copies || meaningVectorCopies(relation)
-			if relation == "embeddings" && tree.physicalScanOf(t, under, "embeddings", catalog) && !cutReadsSourceProbe(node) {
-				read = append(read, under)
-			}
-		}
-		if len(read) == 0 || copies {
-			continue
-		}
-		tests = append(tests, sides[1])
-		for _, scan := range read {
-			scans[scan] = true
-		}
-	}
-	return scans, tests
-}
-
-func cutReadsRowFilterSteps(t *testing.T, tree searchPlanTree, catalog *planIndexCatalog, nodes []int) []int {
-	t.Helper()
-	issueRows := map[string]bool{}
-	for _, at := range nodes {
-		name, isCTE := strings.CutPrefix(tree.nodes[at].SubplanName, "CTE ")
-		if !isCTE {
-			continue
-		}
-		own := func(under int) bool {
-			for ; under != at; under = tree.nodes[under].Parent {
-				if tree.nodes[under].SubplanName != "" {
-					return false
-				}
-			}
-			return true
-		}
-		for _, under := range explaintest.Subtree(tree.nodes, at) {
-			if own(under) && tree.relationOf(t, under, catalog) == "issues" && strings.HasPrefix(tree.nodes[under].Alias, "present_issue") {
-				issueRows[name] = true
-				break
-			}
-		}
-	}
-	scansIssueRow := func(at int) bool {
-		node := tree.nodes[at]
-		if node.Type == "Subquery Scan" {
-			var under []int
-			for _, child := range tree.children[at] {
-				if tree.nodes[child].SubplanName == "" {
-					under = append(under, child)
-				}
-			}
-			if len(under) != 1 {
-				return false
-			}
-			node = tree.nodes[under[0]]
-		}
-		return node.Type == "CTE Scan" && issueRows[node.CTE]
-	}
-	var inners []int
-	for _, at := range nodes {
-		if tree.nodes[at].Type != "Nested Loop" {
-			continue
-		}
-		var sides []int
-		for _, child := range tree.children[at] {
-			if tree.nodes[child].SubplanName == "" {
-				sides = append(sides, child)
-			}
-		}
-		if len(sides) == 2 && scansIssueRow(sides[0]) {
-			inners = append(inners, sides[1])
-		}
-	}
-	return inners
-}
-
-func cutReadsArmOf(t *testing.T, arms map[string]cutReadsArm, kind string) cutReadsArm {
-	t.Helper()
-	arm := arms[searchMeaningArmKinds[kind]]
-	if !arm.windowsFound {
-		t.Fatalf("the %s arm holds neither a probe of a copy's source row nor an exact read's test of a window, so the windows it checked cannot be counted:\n%s", kind, arm.reads)
-	}
-	if arm.blocks == 0 || arm.walk == 0 || arm.checked == 0 {
-		t.Fatalf("at the cut the %s arm reads %.0f blocks, its walk reads %.0f blocks and its test checks %.0f windows: an arm the plan lacks says nothing of its reads", kind, arm.blocks, arm.walk, arm.checked)
-	}
-	return arm
 }
 
 func cutReadsByScan(tree searchPlanTree, nodes []int) string {

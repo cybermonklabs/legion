@@ -14,10 +14,79 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
+
+// A meaning transaction must override an inherited generic-plan policy even after a
+// statement is cached, and release the connection with its original policy intact.
+// If this test fails because it is brittle, delete it.
+func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
+	t.Parallel()
+	_, database, deps := newTestServer(t, testServerOptions{})
+	database = storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		config.ConnConfig.RuntimeParams["plan_cache_mode"] = "force_generic_plan"
+	})
+	deps.Store = database
+	ctx := context.Background()
+	parameters := searchParameters{text: "cached meaning", project: "CACHE", limit: 5, viewer: everyProjectViewer}
+	arguments := presentMeaningArguments(t, ctx, database, parameters, queryVector(), (&fakeEmbedder{}).Identity())
+	tx, err := directServer(deps).beginMeaningScan(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	const prepared = "meaning_value_aware_cache"
+	if _, err := tx.Conn().Prepare(ctx, prepared, searchKinds(0).statements().meaningScoped); err != nil {
+		t.Fatal(err)
+	}
+	vector := embed.Literal(queryVector())
+	literals := make([]string, len(arguments))
+	for index, argument := range arguments {
+		literals[index] = searchSplitLiteral(t, argument, vector)
+	}
+	explain := "explain (analyze, format json) execute " + prepared + "(" +
+		strings.Join(searchSplitValues(literals, vector), ", ") + ")"
+	for execution := 1; execution <= 6; execution++ {
+		var raw []byte
+		if err := tx.QueryRow(ctx, explain).Scan(&raw); err != nil {
+			t.Fatalf("execution %d: %v", execution, err)
+		}
+		explaintest.OnePlan(t, raw)
+	}
+	var generic, custom int64
+	if err := tx.QueryRow(ctx,
+		"select generic_plans, custom_plans from pg_prepared_statements where name = $1", prepared).Scan(&generic, &custom); err != nil {
+		t.Fatal(err)
+	}
+	if generic != 0 || custom != 6 {
+		t.Errorf("after execution 6: generic=%d custom=%d, want 0 generic and 6 value-aware plans", generic, custom)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var restored string
+	if err := database.Pool.QueryRow(ctx, "select current_setting('plan_cache_mode')").Scan(&restored); err != nil {
+		t.Fatal(err)
+	}
+	if restored != "force_generic_plan" {
+		t.Fatalf("pooled plan policy = %q, want its original force_generic_plan", restored)
+	}
+	keyword, err := directServer(deps).beginKeywordRead(ctx, searchParameters{limit: searchDefaultLimit, viewer: everyProjectViewer}, 15*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = keyword.Rollback(ctx) }()
+	if err := keyword.QueryRow(ctx, "select current_setting('plan_cache_mode')").Scan(&restored); err != nil {
+		t.Fatal(err)
+	}
+	if restored != "force_generic_plan" {
+		t.Fatalf("keyword plan policy = %q, want its unchanged force_generic_plan", restored)
+	}
+}
 
 // The same prepared origin read takes its tree policy and cut from its arguments, with no
 // transaction setup. Both search argument builders bind them after the credential and the
@@ -140,10 +209,6 @@ func fillMeaningVectors(t testing.TB, ctx context.Context, database *store.Store
 			return
 		}
 	}
-}
-
-func meaningVectorCopies(relation string) bool {
-	return walkTwinPartition.MatchString(relation) || relation == "meaning_vectors_default" || relation == "meaning_vectors"
 }
 
 type planNode struct {

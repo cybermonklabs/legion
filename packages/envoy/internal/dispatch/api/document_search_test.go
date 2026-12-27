@@ -164,8 +164,6 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 	meaningArguments := searchMeaningQueryArguments(ctx, subject, queryVector(), f.embedder.Identity())
 	relatedKeyword, relatedMeaning := f.relatedArguments(t)
 	mainRelatedKeyword, mainRelatedMeaning := f.relatedLexemeArgumentsFor(f.project)
-	checkScope := searchParameters{project: f.project, viewer: everyProjectViewer}
-	relatedMeaningBound := withMeaningVectorChoice(t, ctx, f.database, checkScope, slices.Concat(relatedMeaning, documentSearchSeen()))
 	documents := []string{f.notes, f.atlas}
 	return []documentSearchStatement{
 		{
@@ -181,7 +179,7 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 			name:            "search, meaning and keywords",
 			statement:       present.meaningScoped,
 			oracle:          mainAt4975SearchQueryMeaningScoped,
-			arguments:       withMeaningVectorChoice(t, ctx, f.database, subject, presentSearchArguments(t, ctx, f.database, subject, meaningArguments)),
+			arguments:       presentSearchArguments(t, ctx, f.database, subject, meaningArguments),
 			oracleArguments: mainAt4975Arguments(meaningArguments, true),
 			present:         &subject,
 			holds:           documents,
@@ -198,7 +196,7 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 			name:            "the related-item check's meaning stage",
 			statement:       relatedMeaningScopedBeforeFillStatement.plain,
 			oracle:          mainAt4975RelatedMeaningScopedQuery,
-			arguments:       relatedMeaningBound,
+			arguments:       slices.Concat(relatedMeaning, documentSearchSeen()),
 			oracleArguments: withoutViewer(searchArgumentsWithoutOrigins(slices.Concat(mainRelatedMeaning, documentSearchSeen()))),
 			holds:           documents,
 		},

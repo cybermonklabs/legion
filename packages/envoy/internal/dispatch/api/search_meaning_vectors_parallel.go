@@ -274,14 +274,13 @@ type meaningQueue struct {
 	filteredPlace           bool
 }
 
-func meaningQueueArms(parameters searchParameters, armsOn, filled bool) []*meaningVectorArmKind {
-	if !armsOn {
+func meaningQueueArms(parameters searchParameters, armsRun bool) []*meaningVectorArmKind {
+	if !armsRun {
 		return nil
 	}
 	var arms []*meaningVectorArmKind
 	for _, arm := range meaningVectorArmKinds {
-		form := slices.Contains(meaningVectorFormArms, arm)
-		if arm.rankedIn(parameters.kinds) && (form && parameters.versions == nil || !form && filled) {
+		if arm.rankedIn(parameters.kinds) && (parameters.versions == nil || !slices.Contains(meaningVectorFormArms, arm)) {
 			arms = append(arms, arm)
 		}
 	}

@@ -1,7 +1,7 @@
 package api
 
 import (
-	"maps"
+	"context"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -113,26 +113,8 @@ select (select count(*) from v), (select max(v.id) from v), (select ` + arm.rows
          where ` + arm.live("$2") + `)`
 }
 
-func (r meaningVectorReach) with(forms meaningVectorReach) meaningVectorReach {
-	union := func(own, theirs map[int][]string) map[int][]string {
-		if len(theirs) == 0 {
-			return own
-		}
-		joined := maps.Clone(own)
-		if joined == nil {
-			joined = map[int][]string{}
-		}
-		maps.Copy(joined, theirs)
-		return joined
-	}
-	return meaningVectorReach{
-		walked: union(r.walked, forms.walked), exact: union(r.exact, forms.exact), skipped: union(r.skipped, forms.skipped),
-		failed: r.failed || forms.failed,
-	}
-}
-
-func (s *server) meaningVectorsMayRun(parameters searchParameters) bool {
-	return s.deps.MeaningVectors != nil && parameters.versions == nil && parameters.kinds.hasVectorFormArm()
+func (s *server) meaningVectorFormArmsRun(ctx context.Context, q store.Queryer, parameters searchParameters) bool {
+	return parameters.versions == nil && parameters.kinds.hasVectorFormArm() && s.meaningVectorArmsRunOn(ctx, q)
 }
 
 func meaningVectorReachColumns(p meaningVectorParams) []string {

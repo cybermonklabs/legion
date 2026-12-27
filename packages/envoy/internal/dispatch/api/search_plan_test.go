@@ -68,11 +68,7 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 			}
 			answer := plan.Arguments
 			if strings.Contains(plan.Statement, "meaning_vector_graphs as") {
-				bound := len(meaningVectorFormArms)
-				if strings.Contains(plan.Statement, meaningVectorIssueArm.name+" as (\n  select * from jsonb_to_recordset(") {
-					bound = len(meaningVectorArmKinds)
-				}
-				reached := 2*len(meaningVectorArmKinds) + 1
+				bound, reached := len(meaningVectorArmKinds), 2*len(meaningVectorArmKinds)
 				if len(answer) < reached+1+bound {
 					t.Fatalf("ExplainSearch binds %d arguments, fewer than what the arms reach and their rows", len(answer))
 				}

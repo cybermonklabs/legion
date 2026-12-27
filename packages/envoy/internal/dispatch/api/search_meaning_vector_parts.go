@@ -8,32 +8,18 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type meaningVectorParams struct {
-	first    int
-	arms     []*meaningVectorArmKind
-	cut      string
-	labelled bool
-}
-
-func (p meaningVectorParams) bound() []*meaningVectorArmKind {
-	if p.arms != nil {
-		return p.arms
-	}
-	return meaningVectorArmKinds
-}
+type meaningVectorParams struct{ first int }
 
 func (p meaningVectorParams) walked(arm *meaningVectorArmKind) int {
-	return p.first + 2*slices.Index(p.bound(), arm)
+	return p.first + 2*slices.Index(meaningVectorArmKinds, arm)
 }
 func (p meaningVectorParams) exact(arm *meaningVectorArmKind) int { return p.walked(arm) + 1 }
-func (p meaningVectorParams) next() int                           { return p.first + 2*len(p.bound()) }
+func (p meaningVectorParams) next() int                           { return p.first + 2*len(meaningVectorArmKinds) }
 
 type meaningVectorArmKind struct {
 	name, kind             string
@@ -109,76 +95,8 @@ func meaningWalkVector(graph store.MeaningGraphKind, vector []float32) string {
 
 var meaningVectorArmKinds = slices.Concat(searchMeaningVectorArms, meaningVectorFormArms)
 
-func (k searchKinds) hasVectorArm() bool {
-	return slices.ContainsFunc(meaningVectorArmKinds, func(arm *meaningVectorArmKind) bool { return arm.rankedIn(k) })
-}
-
 func (arm *meaningVectorArmKind) rankedIn(kinds searchKinds) bool {
 	return kinds&(1<<arm.search) == 0
-}
-
-func searchMeaningVectorArm(k *meaningVectorArmKind, window searchWindow, seen int, p meaningVectorParams) string {
-	return searchMeaningVectorArmAt(k, window, seen, p.exact(k), p)
-}
-
-func searchMeaningVectorArmAt(k *meaningVectorArmKind, window searchWindow, seen, exact int, p meaningVectorParams) string {
-	credential := searchParam(seen)
-	tests := `
-     and ` + k.live(credential) + `
-     and ` + k.readable + k.filters(window)
-	exactSource := meaningVectorSourceRead(k.kind, "$11", p.cut)
-	if p.cut != "" {
-		tests += `
-     and ` + k.atCut(p.cut, credential)
-		exactSource = `
-    cross join lateral (select v.id, v.covers) e`
-	}
-	exactProjects := searchParam(exact) + "::text[]"
-	copiesOf := func(projects string) string {
-		return `select v.project_key, v.kind, v.id, v.model, v.covers, (v.embedding <=> $9::vector) + 0 as distance
-            from embeddings v
-           where ` + projects + ` and v.kind = '` + k.kind + `' and v.model = $11 and v.embedding is not null
-             and v.embedded_at <= ` + p.cut + ` and ` + meaningVectorTestNeutral("v.embedded_hash = v.content_hash")
-	}
-	present := func(labels string) string {
-		return `select o.project_key, w.kind, w.id, o.owner_id, w.model, w.embedding
-            from embeddings w cross join lateral public.meaning_vectors_owner(w.kind, w.id) o
-           where ` + labels + ` and w.kind = '` + k.kind + `' and w.model = $11
-             and w.embedding is not null`
-	}
-	copies := present("w.project_key = any(" + exactProjects + ")")
-	if p.cut != "" {
-		copies = copiesOf("v.project_key = any(" + exactProjects + ")")
-	}
-	exactWhere := "true"
-	switch {
-	case p.cut == "":
-		copies += "\n           union all\n" + present("w.project_key is null and o.project_key = any("+exactProjects+")")
-		copies = `select w.project_key, w.kind, w.id, w.owner_id, w.model, (w.embedding <=> $9::vector) + 0 as distance
-            from (` + copies + `
-                  offset 0) w`
-	case !p.labelled:
-		copies += "\n           union all\n" + copiesOf("v.project_key is null")
-		if k.projectAtCut != "" {
-			exactWhere = "(v.project_key is not null or " + k.projectAtCut + " = any(" + exactProjects + "))"
-		}
-	}
-	reads := k.name + `_exact as materialized (
-  select ` + k.selection + `,
-         v.distance
-    from (` + copies + `
-           order by distance) v` + k.reads + exactSource + `, q` + k.cutReads + `
-   where ` + exactWhere + tests + `
-   order by v.distance
-   ` + searchWindowLimit + `
-),
-`
-	return reads + k.name + `_candidates as (
-  select * from ` + k.name + `_exact
-   order by distance
-   ` + searchWindowLimit + `
-),
-` + k.projection
 }
 
 func meaningVectorTestNeutral(test string) string {
@@ -199,23 +117,10 @@ func meaningVectorSourceRead(kind, model, cut string) string {
 
 const meaningVectorLocksSQL = `select 1 from public.meaning_vectors where $1::text[] is null or project_key = any($1::text[]) limit 0`
 
-func meaningVectorGraphs(p meaningVectorParams) string {
-	columns := []string{"false as current"}
-	for _, arm := range p.bound() {
-		columns = append(columns, searchParam(p.walked(arm))+"::text[] as "+arm.name+"_walked",
-			searchParam(p.exact(arm))+"::text[] as "+arm.name+"_exact")
-	}
-	return `meaning_vector_graphs as materialized (
-  select ` + strings.Join(columns, ", ") + `
-),
-`
-}
-
 const meaningVectorGraphsGate = `(select current from meaning_vector_graphs)`
 
 type meaningVectorReach struct {
-	walked, exact, skipped map[int][]string
-	failed                 bool
+	walked, exact map[int][]string
 }
 
 func (r meaningVectorReach) argumentsOf(arms []*meaningVectorArmKind) []any {
@@ -264,36 +169,15 @@ func (s *server) meaningVectorsFilledOn(ctx context.Context, q store.Queryer) bo
 	}, meaningVectorsFillReadFailedLine)
 }
 
-const meaningVectorsFillReadFailedLine = "dispatch search: read whether the meaning vector fill is finished; the vector arms read embeddings exactly until a read answers"
-
-func meaningVectorReachBeforeFill(ctx context.Context, q store.Queryer, parameters searchParameters) (meaningVectorReach, error) {
-	var reach meaningVectorReach
-	if !parameters.kinds.hasVectorArm() {
-		return reach, nil
-	}
-	projects := meaningVectorReadProjects(parameters)
-	if projects == nil {
-		rows, err := q.Query(ctx, `select key from public.projects order by key`)
-		if err != nil {
-			return meaningVectorReach{}, fmt.Errorf("read the projects the meaning arms read exactly: %w", err)
-		}
-		if projects, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
-			return meaningVectorReach{}, fmt.Errorf("read the projects the meaning arms read exactly: %w", err)
-		}
-	}
-	if len(projects) == 0 {
-		return reach, nil
-	}
-	for _, arm := range meaningVectorArmKinds {
-		if arm.rankedIn(parameters.kinds) {
-			if reach.exact == nil {
-				reach.exact = map[int][]string{}
-			}
-			reach.exact[arm.search] = slices.Clone(projects)
-		}
-	}
-	return reach, nil
+func (s *server) meaningVectorArmsRun(ctx context.Context) bool {
+	return s.deps.MeaningVectors != nil && s.meaningVectorsFilled(ctx)
 }
+
+func (s *server) meaningVectorArmsRunOn(ctx context.Context, q store.Queryer) bool {
+	return s.deps.MeaningVectors != nil && s.meaningVectorsFilledOn(ctx, q)
+}
+
+const meaningVectorsFillReadFailedLine = "dispatch search: read whether the meaning vector fill is finished; the vector arms read embeddings until a read answers"
 
 func meaningVectorReached(arm *meaningVectorArmKind, project string, p meaningVectorParams) string {
 	return "((coalesce(" + project + " = any(" + searchParam(p.walked(arm)) + "::text[]), false) and " + meaningVectorGraphsGate + ")" +

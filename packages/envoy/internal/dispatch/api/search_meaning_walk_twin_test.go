@@ -87,7 +87,7 @@ func appendWalkTwinSharedHidden(t testing.TB, database *store.Store) {
 
 func walkTwinSharedSource(t testing.TB) func(string) string {
 	t.Helper()
-	if walkTwinSharedGraph == "" || walkTwinInlineArm != "" {
+	if walkTwinSharedGraph == "" {
 		return nil
 	}
 	kind := meaningGraphKind(walkTwinSharedGraph)
@@ -101,98 +101,6 @@ func walkTwinSharedSource(t testing.TB) func(string) string {
 		}
 		return strings.Replace(statement, source, "from public.walk_twin_shared_vectors v", 1)
 	}
-}
-
-const walkTwinInlineArm = ""
-
-var walkTwinInlineMu sync.Mutex
-
-func installWalkTwinInlineControl(t testing.TB) func() {
-	t.Helper()
-	if walkTwinInlineArm == "" {
-		return func() {}
-	}
-	walkTwinInlineMu.Lock()
-	scoped, joined, other := relatedMeaningScopedBeforeFillStatement, relatedMeaningJoinedBeforeFillStatement, relatedOtherProjectsBeforeFillSQL
-	settings := searchMeaningScan
-	var restored sync.Once
-	restore := func() {
-		restored.Do(func() {
-			relatedMeaningScopedBeforeFillStatement, relatedMeaningJoinedBeforeFillStatement, relatedOtherProjectsBeforeFillSQL = scoped, joined, other
-			searchMeaningScan = settings
-			walkTwinInlineMu.Unlock()
-		})
-	}
-	t.Cleanup(restore)
-	arm := relatedOtherProjectsArm
-	switch walkTwinInlineArm {
-	case "issue":
-		arm = meaningVectorIssueArm
-	case "ask":
-		arm = meaningVectorAskArm
-	case "message":
-		arm = meaningVectorMessageArm
-	case "other_project":
-	default:
-		t.Fatalf("unknown inline graph control %q", walkTwinInlineArm)
-	}
-	if walkTwinSharedGraph != arm.graph.Key {
-		t.Fatal("the inline graph control and shared graph target differ")
-	}
-	searchMeaningScan = append(slices.Clone(settings),
-		`set local hnsw.ef_search = 1`,
-		`set local hnsw.iterative_scan = off`)
-	rewrite := func(statement string, seen int, parameters meaningVectorParams) string {
-		start := strings.Index(statement, arm.name+"_exact as materialized (")
-		if start < 0 {
-			t.Fatal("the inline graph control found no exact arm")
-		}
-		copiesStart := strings.Index(statement[start:], "\n    from (")
-		if copiesStart < 0 {
-			t.Fatal("the inline graph control found no exact source")
-		}
-		copiesStart += start + len("\n    from (")
-		copiesEnd := strings.Index(statement[copiesStart:], "\n           order by distance) v")
-		if copiesEnd < 0 {
-			t.Fatal("the inline graph control found no exact source end")
-		}
-		copiesEnd += copiesStart
-		exact := parameters.exact(meaningVectorAskArm)
-		if walkTwinInlineArm != "other_project" {
-			exact = parameters.exact(arm)
-		}
-		projects := searchParam(exact) + "::text[]"
-		walk := arm.name + `_inline_walk as materialized (
-  select v.project_key, v.kind, v.id, v.owner_id, v.model
-    from public.walk_twin_shared_vectors v` + arm.reads + meaningVectorSourceRead(arm.kind, "$11", "") + `
-    cross join lateral public.meaning_vectors_owner('` + arm.kind + `', v.id) o
-    join lateral (select s.project_key from embeddings s where s.kind = v.kind and s.id = v.id limit 1) labels on true, q
-   where v.project_key = any(` + projects + `) and v.kind = '` + arm.kind + `' and v.model = $11
-     and (labels.project_key = any(` + projects + `) or labels.project_key is null)
-     and o.project_key = v.project_key and o.owner_id = v.owner_id
-     and ` + arm.live(searchParam(seen)) + `
-     and ` + arm.readable + arm.filters(searchSince) + `
-   order by ` + arm.walkOrder("subvector($9::vector, 1, 1024)::halfvec(1024)") + `
-   ` + searchWindowLimit + `
-),
-`
-		copies := `select w.project_key, w.kind, w.id, w.owner_id, w.model, (s.embedding <=> $9::vector) + 0 as distance
-            from ` + arm.name + `_inline_walk w
-            join lateral (select s.embedding from embeddings s
-                           where s.kind = w.kind and s.id = w.id and s.model = $11 and s.embedding is not null
-                             and ` + meaningVectorTestNeutral("s.embedded_hash = s.content_hash") + `
-                           limit 1) s on true`
-		return statement[:start] + walk + statement[start:copiesStart] + copies + statement[copiesEnd:]
-	}
-	if walkTwinInlineArm == "other_project" {
-		relatedOtherProjectsBeforeFillSQL = rewrite(other, 12, meaningVectorParams{first: 1, arms: searchMeaningVectorArms})
-		return restore
-	}
-	for _, statement := range []*relatedStatement{&relatedMeaningScopedBeforeFillStatement, &relatedMeaningJoinedBeforeFillStatement} {
-		statement.plain = rewrite(statement.plain, relatedMeaningSeen, relatedMeaningVectors(relatedMeaningSeen))
-		statement.excluding = rewrite(statement.excluding, relatedMeaningExcludingSeen, relatedMeaningVectors(relatedMeaningExcludingSeen))
-	}
-	return restore
 }
 
 func walkTwinVector(text string) []float32 {
@@ -590,11 +498,6 @@ func (w *walkTwinWorld) related(t *testing.T, lowered bool) walkTwinAnswer {
 
 func (w *walkTwinWorld) relatedWith(t *testing.T, handler http.Handler) walkTwinAnswer {
 	t.Helper()
-	return w.relatedRead(t, handler, false)
-}
-
-func (w *walkTwinWorld) relatedRead(t *testing.T, handler http.Handler, inline bool) walkTwinAnswer {
-	t.Helper()
 	w.served.detached.Wait()
 	what := fmt.Sprintf("%s: the related-item check of HOME as %s", w.side, walkTwinReader)
 	response := wantStatus(t, what, dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/HOME/related",
@@ -604,17 +507,6 @@ func (w *walkTwinWorld) relatedRead(t *testing.T, handler http.Handler, inline b
 	var related, others []string
 	for _, item := range offered.Related {
 		related = append(related, item.Kind+" "+item.ID)
-	}
-	if inline {
-		var relatedKinds []string
-		for _, item := range offered.Related {
-			relatedKinds = append(relatedKinds, item.Kind)
-		}
-		for _, kind := range []string{"issue", "ask", "message"} {
-			if !slices.Contains(relatedKinds, kind) {
-				t.Errorf("%s offers %v without a readable %s witness", what, related, kind)
-			}
-		}
 	}
 	for _, item := range offered.OtherProjects {
 		others = append(others, item.Kind+" "+item.ID)
@@ -652,140 +544,6 @@ var walkTwinSettings = []struct {
 	name    string
 	lowered bool
 }{{"production's settings", false}, {"lowered settings", true}}
-
-const walkTwinInlineHidden = 25
-
-func walkTwinRelatedFilled(t testing.TB, labelled, hidden bool) storetest.Filled {
-	t.Helper()
-	requireEagerUser(t, walkTwinRelatedUsers)
-	readable := walkTwinBaseFilled(t)
-	base := storetest.Filled{
-		Key:  fmt.Sprintf("exact related arms with three readable kinds, embeddings labelled %t", labelled),
-		From: &readable,
-		Fill: func(_ context.Context, database *store.Store) error {
-			options := walkTwinServerOptions(t, database, nil)
-			options.meaningVectors = nil
-			handler, deps, served, stop := newStoppableTestServer(t, options)
-			defer func() {
-				stop()
-				served.readWorkers.Wait()
-			}()
-			issue := createSearchIssue(t, handler, "HOME", "Meridian inline issue witness", "")
-			askHost := createSearchIssue(t, handler, "HOME", "Meridian inline question owner", "")
-			ask := createSearchAsk(t, handler, askHost, "Is the meridian inline gauge steady?", "Yes", "No")
-			messageHost := createSearchIssue(t, handler, "HOME", "Meridian inline message owner", "")
-			message := createIssueMessage(t, handler, messageHost, map[string]any{"body": "Meridian inline log entry."}, "alice")
-			settleWalkTwin(t, served, deps, database)
-			seedExec(t, database, "a readable witness of each inline arm before the twin copy", `
-				update embeddings e set embedding = $1::vector
-				where (e.kind = 'issue' and e.id = $2)
-					or (e.kind = 'ask_part' and split_part(e.id, '#', 1) = 'ask/' || $3)
-					or (e.kind = 'message_block' and split_part(e.id, '#', 1) = 'message/' || $4)`,
-				embed.Literal(angledVector(0.98, 7)), issue, ask, message.ID)
-			seedExec(t, database, "a readable answered ask in the separate cross-project leg", `
-				update embeddings e set embedding = $1::vector
-				where (e.kind, e.id) in (
-					select w.kind, w.id from embeddings w
-					where w.project_key = 'SIDE' and w.kind = 'ask_part' order by w.id limit 1)`,
-				embed.Literal(angledVector(0.98, 8)))
-			requireWalkTwinSourceCopies(t, database, false)
-			if walkTwinSharedGraph != "" {
-				kind := meaningGraphKind(walkTwinSharedGraph)
-				seedExec(t, database, "reset the inline fixture's readable graph before the twin copy", `truncate public.walk_twin_shared_vectors`)
-				seedExec(t, database, "the inline fixture's readable vectors before the twin copy", `
-					insert into public.walk_twin_shared_vectors
-						(project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat)
-					select project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat
-					from public.meaning_vectors where kind = $1 and project_key <> 'PRIV'`, kind.VectorKind)
-				seedExec(t, database, "build the inline fixture's readable graph before either clone",
-					`reindex index public.`+pgx.Identifier{"walk_twin_shared_" + kind.Key + "_hnsw"}.Sanitize())
-				seedExec(t, database, "the inline template's readable graph identity", `
-					update public.walk_twin_shared_origin set template_database = current_database(),
-						table_file = pg_relation_filenode('public.walk_twin_shared_vectors'::regclass),
-						index_file = pg_relation_filenode($1::regclass),
-						readable_digest = (select md5(coalesce(string_agg(row(v.*)::text, E'\n' order by project_key, kind, id), ''))
-							from public.walk_twin_shared_vectors v)`, "public.walk_twin_shared_"+kind.Key+"_hnsw")
-			}
-			if !labelled {
-				seedExec(t, database, "project-owned inline-arm embeddings not yet reached by the label fill", `
-					update embeddings set project_key = null where kind in ('issue', 'ask_part', 'message_block')`)
-			}
-			recordEmbeddingProjectKeyFill(t, database, labelled)
-			return nil
-		},
-	}
-	if !hidden {
-		return base
-	}
-	return storetest.Filled{
-		Key:  fmt.Sprintf("exact related arms beside hidden rows, embeddings labelled %t", labelled),
-		From: &base,
-		Fill: func(_ context.Context, database *store.Store) error {
-			options := walkTwinServerOptions(t, database, nil)
-			options.meaningVectors = nil
-			handler, deps, served, stop := newStoppableTestServer(t, options)
-			defer func() {
-				stop()
-				served.readWorkers.Wait()
-			}()
-			host := createSearchIssue(t, handler, "PRIV", "Concealed inline ledger", "")
-			for n := range walkTwinInlineHidden {
-				createSearchIssue(t, handler, "PRIV", fmt.Sprintf("Concealed inline ledger %d", n+1), "")
-				ask := createSearchAsk(t, handler, host, fmt.Sprintf("Concealed inline valve %d?", n+1), "Yes", "No")
-				answerSearchAsk(t, handler, ask, map[string]any{"text": fmt.Sprintf("Concealed inline answer %d.", n+1)})
-				createIssueMessage(t, handler, host, map[string]any{"body": fmt.Sprintf("Concealed inline log %d.", n+1)}, "alice")
-			}
-			settleWalkTwin(t, served, deps, database)
-			seedExec(t, database, "hidden inline windows nearer than every readable witness", `
-				update embeddings set embedding = $1::vector where project_key = 'PRIV'`, embed.Literal(angledVector(0.999, 9)))
-			requireWalkTwinSourceCopies(t, database, true)
-			appendWalkTwinSharedHidden(t, database)
-			if !labelled {
-				seedExec(t, database, "the hidden project's inline-arm embeddings not yet labelled", `
-					update embeddings set project_key = null where project_key = 'PRIV' and kind in ('issue', 'ask_part', 'message_block')`)
-			}
-			return nil
-		},
-	}
-}
-
-func requireWalkTwinSourceCopies(t testing.TB, database *store.Store, hidden bool) {
-	t.Helper()
-	if walkTwinSharedGraph == "" {
-		return
-	}
-	kind := meaningGraphKind(walkTwinSharedGraph)
-	var equal bool
-	if err := database.Pool.QueryRow(t.Context(), `with sources as (
-		select o.project_key, e.kind, e.id, o.owner_id, e.model,
-			e.embedding::halfvec(1536)::text as embedding,
-			case when e.kind in ('issue', 'ask_part', 'message_block')
-				then subvector(e.embedding::halfvec(1536), 1, 1024)::halfvec(1024)::text end as prefix
-		from public.embeddings e cross join lateral public.meaning_vectors_owner(e.kind, e.id) o
-		where e.kind = $1 and e.embedding is not null and e.model is not null
-			and o.project_key is not null and (o.project_key = 'PRIV') = $2
-	), copies as (
-		select project_key, kind, id, owner_id, model, embedding::text as embedding, embedding_prefix::text as prefix
-		from public.meaning_vectors where kind = $1 and (project_key = 'PRIV') = $2
-	)
-	select not exists((select * from sources except all select * from copies)
-		union all (select * from copies except all select * from sources))`, kind.VectorKind, hidden).Scan(&equal); err != nil || !equal {
-		t.Fatalf("the inline %s source embeddings equal their owner-resolved halfvec copies and prefixes (hidden=%t): %t, %v", kind.Key, hidden, equal, err)
-	}
-}
-
-func walkTwinRelatedWorldOn(t *testing.T, side string, database *store.Store, tracer pgx.QueryTracer, armsOff bool) (*walkTwinWorld, func()) {
-	t.Helper()
-	options := walkTwinServerOptions(t, database, tracer)
-	if armsOff {
-		options.meaningVectors = nil
-	}
-	handler, deps, served, stop := newStoppableTestServer(t, options)
-	return &walkTwinWorld{side: side, database: database, deps: deps, served: served, production: handler, lowered: handler}, func() {
-		defer served.readWorkers.Wait()
-		stop()
-	}
-}
 
 type walkTwinFilteredForm struct {
 	name, target string
@@ -929,6 +687,12 @@ func (f *walkTwinFiltered) listAs(t *testing.T, target, graph string, rows int64
 	return answer, started
 }
 
+// TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk holds a server whose vector arms are on
+// over a finished meaning_vectors fill, as every server here is, to the answers it would give were
+// the hidden project's rows never written. Before that a search walks the graphs of embeddings,
+// which hold every project's windows, so a hidden row can change which readable items it finds, and
+// TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow holds what it still owes the reader.
+//
 // Each subtest, and each kind's present search, runs beside the others. All but the control, which
 // makes PRIV public on a fixture of its own, read one fixture and its twin, each through servers of
 // its own (walkTwinWorld.beside); the search at a past time reads through those the cut was taken
@@ -1105,62 +869,16 @@ func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
 	})
 }
 
-//nolint:paralleltest // isolated inline controls write package-wide statements and searchMeaningScan.
-func TestHiddenVectorsChangeNoInlineRelatedMeaningResult(t *testing.T) {
-	type inlineCase struct {
-		labelled, armsOff bool
-		fixture, twin     *walkTwinWorld
-	}
-	var cases []inlineCase
-	var stops []func()
-	var restore func()
-	defer func() {
-		for _, stop := range slices.Backward(stops) {
-			stop()
-		}
-		if restore != nil {
-			restore()
-		}
-	}()
-	bound := sharedWaitBound(t)
-	for _, labelled := range []bool{true, false} {
-		for _, armsOff := range []bool{true, false} {
-			fixtureDB := storetest.OpenFilled(t, walkTwinRelatedFilled(t, labelled, true))
-			twinDB := storetest.OpenFilled(t, walkTwinRelatedFilled(t, labelled, false))
-			if !armsOff {
-				seedExec(t, fixtureDB, "the fixture's meaning vector fill not yet complete", `update public.meaning_vectors_fill set done = false`)
-				seedExec(t, twinDB, "the twin's meaning vector fill not yet complete", `update public.meaning_vectors_fill set done = false`)
-			}
-			fixture, stopFixture := walkTwinRelatedWorldOn(t, "fixture", fixtureDB, nil, armsOff)
-			stops = append(stops, stopFixture)
-			twin, stopTwin := walkTwinRelatedWorldOn(t, "twin", twinDB, nil, armsOff)
-			stops = append(stops, stopTwin)
-			fixture.served.withRelatedBound(bound)
-			twin.served.withRelatedBound(bound)
-			cases = append(cases, inlineCase{labelled, armsOff, fixture, twin})
-		}
-	}
-	restore = installWalkTwinInlineControl(t)
-	for _, c := range cases {
-		t.Run(fmt.Sprintf("labels filled %t, arms off %t", c.labelled, c.armsOff), func(t *testing.T) {
-			got := c.fixture.relatedRead(t, c.fixture.production, true)
-			want := c.twin.relatedRead(t, c.twin.production, true)
-			what := fmt.Sprintf("the inline related arms, labels filled %t, arms off %t", c.labelled, c.armsOff)
-			if got.exact != want.exact {
-				t.Errorf("%s answered\n  %s\nwhere the twin answered\n  %s", what, got.exact, want.exact)
-			}
-			if !slices.Equal(got.others, want.others) {
-				t.Errorf("%s: the exact cross-project ask arm answered\n  %v\nwhere the twin answered\n  %v", what, got.others, want.others)
-			}
-		})
-	}
-}
-
+// TestHiddenVectorsChangeNoFilteredDocumentMeaningResult holds a filtered search of documents by
+// meaning, on servers whose vector arms are on over a finished meaning_vectors fill, to the answers
+// it would give were the hidden project's rows never written.
 func TestHiddenVectorsChangeNoFilteredDocumentMeaningResult(t *testing.T) {
 	t.Parallel()
 	testHiddenVectorsChangeNoFilteredMeaningResult(t, "document")
 }
 
+// TestHiddenVectorsChangeNoFilteredCommentMeaningResult holds what
+// TestHiddenVectorsChangeNoFilteredDocumentMeaningResult does, for comments.
 func TestHiddenVectorsChangeNoFilteredCommentMeaningResult(t *testing.T) {
 	t.Parallel()
 	testHiddenVectorsChangeNoFilteredMeaningResult(t, "comment")

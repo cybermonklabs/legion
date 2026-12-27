@@ -356,37 +356,7 @@ func searchAsOfKeywordQuery(versions store.TextVersions, ranksFirst bool, kinds 
 		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)
 }
 
-func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds, labelled bool) string {
-	return searchAsOfMeaningQueryWalking(versions, ranksFirst, meaningEveryProject, kinds, labelled)
-}
-
-func searchAsOfMeaningScopedQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
-	return searchAsOfMeaningQueryWalking(versions, ranksFirst, meaningOneProject, kinds, true)
-}
-
-func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, kinds searchKinds, labelled bool) string {
-	return searchQOpener(12, true) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) +
-		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds(), labelled)
-}
-
 const searchAsOfVectorsFirst = searchMeaningSeenParam + 4
-
-func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, exclude string, seen int, kinds searchKinds, labelled bool) string {
-	vectors := meaningVectorParams{first: searchAsOfVectorsFirst, cut: cut, labelled: labelled}
-	var written [len(searchIndexedKinds)]string
-	for _, cutArm := range searchAsOfCutArms(cut, scope, seen) {
-		present := cutArm.present
-		written[present.search] = cutArm.prelude + searchMeaningVectorArmAt(cutArm.arm, searchSince, searchMeaningSeenParam,
-			vectors.exact(present), vectors)
-	}
-	arms := kinds | searchMeaningUnindexedKinds
-	graphs := ""
-	if arms.hasVectorArm() {
-		graphs = meaningVectorGraphs(vectors)
-	}
-	return graphs + joinMeaningSearchArms(arms, written) +
-		searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, arms)
-}
 
 func searchAsOfMeaningBoundQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) (statement string, unread []int) {
 	cut := searchAsOfLiteral(versions)
