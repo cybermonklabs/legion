@@ -8,8 +8,7 @@ Docker tries the next port when its bind fails, ten times in all, and then fails
 the test fails for a cause outside the code under test.
 A fixed host port (`-p 127.0.0.1:55432:5432`, a workflow's `services:` ports) is not Docker's choice, and this rule does not reach it.
 
-Outside Bazel, a PostgreSQL container still gets such a port where a variable names no server.
-`internal/testpg.URL` of `packages/envoy` starts one while `DISPATCH_TEST_DATABASE_URL` is unset, and the daemon's skip message (`testdb.SkipMessage`) gives commands that start one.
+One text still names such a port: outside Bazel, the daemon's skip message (`testdb.SkipMessage`) gives a person the commands that start a PostgreSQL container on one.
 Run those tests with `bazel test`, or set the variable.
 
 testcontainers-go v0.41.0 publishes more than a request names.
@@ -23,7 +22,7 @@ A server gets its address in one of three ways, by what it is:
 
 - A server the test does not test as an image is the Bazel-fetched build, which the target starts as one of its services ([Optional servers for a target](running-tests-with-bazel.md#optional-servers-for-a-target)).
   On Linux, a bound, non-listening socket holds each kernel-chosen port across local addresses while a server that sets `SO_REUSEADDR` binds beside it.
-  Where a target gives no such server, a test that needs it fails, as `tests3.Start` does, and its message names the route: `bazel test <the test's target>`.
+  Where a target gives no such server, a test that needs it fails, as `tests3.Start`, `testpg.URL` and `telemetrytest.Start` do, and its message names the route: `bazel test <the test's target>`.
 
 - A server that binds port 0 and logs its port runs on the host's network, where Docker publishes nothing and the kernel chooses the port at the server's own bind.
   The start tells the server to bind port 0 on a loopback address (nats-server's `-a <loopback> -p -1`) and reads the address from the line the server logs once it listens (`Listening for client connections on <addr>:<port>`).
@@ -40,7 +39,5 @@ A server gets its address in one of three ways, by what it is:
   A wait that reads a published port (`wait.ForListeningPort`, `wait.ForHTTP(…).WithPort`) becomes a log wait or the test's own dial of that address.
   The host reaches a Docker network only where the Docker daemon shares the host's network:
   CI's test Docker, the job's own Docker, or a rootful Docker on the same Linux machine.
-
-No target starts the event store's container helper (`internal/eventstoreimage`): that store's tests run its servers from the binaries Bazel declares.
 
 `//packages/envoy/internal/dockercanary:dockercanary_test` holds a test Docker to the bridge form: its declared image's container shows no published host port and answers at its address on the default bridge ([Tests that start containers](running-tests-with-bazel.md#tests-that-start-containers)).
