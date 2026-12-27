@@ -24,10 +24,7 @@ type rereadEntry struct {
 	text            string
 	offsets         []pmdoc.BlockOffset
 	layout          *pmdoc.Layout
-	schema          *pmdoc.SchemaRendering
-	source          string
-	sourceContext   pmdoc.SchemaContext
-	sourceIDs       []pmdoc.RereadBlockID
+	schema          pmdoc.SchemaContext
 	rendersAsStored bool
 	storedSum       [sha256.Size]byte
 	checkMarks      map[string]pmdoc.CheckMarks
@@ -35,17 +32,17 @@ type rereadEntry struct {
 	closing         map[string]bool
 }
 
-func rereadFactsOfProduction(ctx context.Context, number int, stored, cause string, production *pmdoc.SchemaProduction) (*rereadEntry, error) {
-	tree, ids, err := production.Context().ParseRenderingForReread(stored)
+func rereadFactsOf(number int, stored, cause string, schema pmdoc.SchemaContext) (*rereadEntry, error) {
+	tree, err := schema.ParseRendering(stored)
 	if err != nil {
 		return nil, err
 	}
-	return rereadFactsOfTree(ctx, number, stored, tree, ids, cause, production)
+	return rereadFactsOfTree(number, stored, tree, cause, schema)
 }
 
-func rereadFactsOfTree(ctx context.Context, number int, stored string, tree *pmdoc.Node, ids []pmdoc.RereadBlockID, cause string, production *pmdoc.SchemaProduction) (*rereadEntry, error) {
+func rereadFactsOfTree(number int, stored string, tree *pmdoc.Node, cause string, schema pmdoc.SchemaContext) (*rereadEntry, error) {
 	defer wholeRenderAt("", cause)()
-	rendering, offsets, layout, err := production.Context().RenderWithLayout(tree)
+	rendering, offsets, layout, err := schema.RenderWithLayout(tree)
 	countDocumentRender(rendering)
 	if err != nil {
 		return nil, err
@@ -56,68 +53,25 @@ func rereadFactsOfTree(ctx context.Context, number int, stored string, tree *pmd
 		text:            rendering,
 		offsets:         offsets,
 		layout:          layout,
-		schema:          pmdoc.NewSchemaRendering(rendering, layout, pmdoc.StoredTaskIDs{}),
-		source:          stored,
-		sourceContext:   production.Context(),
-		sourceIDs:       ids,
+		schema:          schema,
 		rendersAsStored: rendering == stored,
 		storedSum:       sha256.Sum256(unsafe.Slice(unsafe.StringData(stored), len(stored))),
 		checkMarks:      approvedCheckMarks(tree),
-		typed:           production.Context().CarryTypedIDs(offsets),
+		typed:           schema.CarryTypedIDs(offsets),
 	}
 	if entry.rendersAsStored {
 		entry.text = stored
 	}
 	nodes, _ := layout.CarryAskNodes()
 	for id, node := range nodes {
-		if closesWithReadingsForSchema(production.Context(), node) {
+		if closesWithReadingsForSchema(schema, node) {
 			if entry.closing == nil {
 				entry.closing = make(map[string]bool)
 			}
 			entry.closing[id] = true
 		}
 	}
-	if err := production.PrepareRendering(ctx, entry.schema, schemaTreeReader(tree)); err != nil {
-		entry.schema.Discard()
-		return nil, err
-	}
 	return entry, nil
-}
-
-func (entry *rereadEntry) currentLayout() *pmdoc.Layout {
-	if entry.schema != nil {
-		return entry.schema.Facts().Layout
-	}
-	return entry.layout
-}
-
-func (entry *rereadEntry) originalTree() (*pmdoc.Node, error) {
-	return entry.sourceContext.ReplayRendering(entry.source, entry.sourceIDs)
-}
-
-func (entry *rereadEntry) originalReader() func(int) (*pmdoc.Node, error) {
-	var tree *pmdoc.Node
-	return func(index int) (*pmdoc.Node, error) {
-		if tree == nil {
-			var err error
-			tree, err = entry.originalTree()
-			if err != nil {
-				return nil, err
-			}
-		}
-		return schemaTreeReader(tree)(index)
-	}
-}
-
-func (entry *rereadEntry) prepareSchema(ctx context.Context, transition *pmdoc.SchemaTransition) error {
-	return transition.PrepareRendering(ctx, entry.schema, entry.originalReader())
-}
-
-func (entry *rereadEntry) prepareUse(ctx context.Context, production *pmdoc.SchemaProduction) error {
-	if !production.NeedsPreparation(entry.schema) {
-		return nil
-	}
-	return production.PrepareRendering(ctx, entry.schema, entry.originalReader())
 }
 
 type rereadCache struct {
@@ -211,23 +165,19 @@ func rereadKeep(ctx context.Context, tx pgx.Tx, version rereadVersion, entry *re
 	}
 }
 
-func rereadFacts(ctx context.Context, tx pgx.Tx, version rereadVersion) (*rereadEntry, error) {
-	production := pmdoc.BeginSchemaProduction()
-	defer production.Close()
-	ledgerFrom(ctx).holdSchemaUse()
+func rereadFacts(ctx context.Context, tx pgx.Tx, version rereadVersion, schema pmdoc.SchemaContext) (*rereadEntry, error) {
 	if entry := rereadEntryOf(ctx, tx, version); entry != nil {
-		if err := entry.prepareUse(ctx, production); err != nil {
-			return nil, err
+		if entry.schema.EqualEffective(schema) {
+			rereadKeep(ctx, tx, version, entry)
+			return entry, nil
 		}
-		rereadKeep(ctx, tx, version, entry)
-		return entry, nil
+		version.cause = wholeCauseSchemaInstall
 	}
-	return rereadFactsFromProduction(ctx, tx, version, production)
+	return rereadFactsFrom(ctx, tx, version, schema)
 }
 
-func rereadFactsFromProduction(ctx context.Context, tx pgx.Tx, version rereadVersion, production *pmdoc.SchemaProduction) (*rereadEntry, error) {
-	ledgerFrom(ctx).holdSchemaUse()
-	entry, err := rereadFactsOfProduction(ctx, version.number, version.stored, version.cause, production)
+func rereadFactsFrom(ctx context.Context, tx pgx.Tx, version rereadVersion, schema pmdoc.SchemaContext) (*rereadEntry, error) {
+	entry, err := rereadFactsOf(version.number, version.stored, version.cause, schema)
 	if err != nil {
 		return nil, err
 	}

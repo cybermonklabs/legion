@@ -17,6 +17,10 @@ type residentRendering struct {
 	flight     *residentReadFlight
 }
 
+func (c *residentRendering) servesSchema(schema pmdoc.SchemaContext) bool {
+	return c.rendering == nil || c.rendering.madeUnder(schema)
+}
+
 type residentReadFlight struct {
 	done       chan struct{}
 	read       *documentRead
@@ -26,12 +30,13 @@ type residentReadFlight struct {
 }
 
 func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAskTree bool) (read *documentRead, tree *pmdoc.Node, err error) {
-	production := pmdoc.BeginSchemaProduction()
-	defer production.Close()
-	schema := production.Context()
+	schema := pmdoc.CurrentSchemaContext()
 	cache := &r.resident
 	cache.mu.Lock()
 	read = cache.entry
+	if read != nil && !cache.servesSchema(schema) {
+		read = nil
+	}
 	cache.mu.Unlock()
 	if read != nil && (!wantAskTree || !read.holdsAsk) {
 		return read, nil, nil
@@ -59,9 +64,14 @@ func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAs
 
 	var snapshot *pmdoc.Node
 	var rendered *layoutRendering
+	var refused []int
+	var failures []error
 	live.View(func(view *crdt.ApplyView) {
 		cache.mu.Lock()
 		read, flight = cache.entry, cache.flight
+		if read != nil && !cache.servesSchema(schema) {
+			read = nil
+		}
 		if read != nil {
 			cache.mu.Unlock()
 			if wantAskTree && read.holdsAsk {
@@ -76,12 +86,12 @@ func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAs
 		flight = &residentReadFlight{done: make(chan struct{})}
 		cache.flight, lead = flight, true
 		rendered = cache.rendering
-		if rendered != nil {
-			schema = rendered.schema.SourceContext()
-		}
 		cache.mu.Unlock()
 		r.paths.residentReadBuilds.Add(1)
 		snapshot, err = schema.ReadOwnedInView(view, r.fragment)
+		if rendered != nil && !rendered.madeUnder(schema) {
+			refused, failures = readerRefusals(r.blocks)
+		}
 	})
 	if read != nil {
 		if !wantAskTree || !read.holdsAsk {
@@ -116,6 +126,18 @@ func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAs
 	valid, validErr := validOwnedTreeForSchema(schema, snapshot, err)
 	if validErr != nil {
 		return nil, nil, validErr
+	}
+	if rendered != nil && !rendered.madeUnder(schema) {
+		if rendered, err = rebuildRendering(schema, valid.Node()); err != nil {
+			flightTree = valid.Node()
+			return nil, flightTree, nil
+		}
+		rendered.layout = rendered.layout.WithTransactionReaderRefusals(refused, failures)
+		cache.mu.Lock()
+		if cache.flight == flight {
+			cache.rendering = rendered
+		}
+		cache.mu.Unlock()
 	}
 	read, err = assembleDocumentRead(valid, rendered)
 	if err != nil {

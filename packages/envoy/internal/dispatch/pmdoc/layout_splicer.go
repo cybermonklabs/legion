@@ -34,14 +34,12 @@ type splicer struct {
 	// (sharedBlockRecords), where the old layout's records are not measured and it holds one
 	// (renderer.blocks): a kept block keeps its unit (carry), and each rendered block takes the
 	// one read off the writing the splice makes (measure). censused says the splice keeps one.
-	census        sharedBlockRecords[blockCarryUnit]
-	taskIDs       sharedBlockRecords[blockTaskIDs]
-	taskContext   SchemaContext
-	changedBytes  bool
-	schemaChanged map[int]*Node
-	schemaWitness *layoutSchemaWitness
-	censused      bool
-	markers       listMarkers
+	census       sharedBlockRecords[blockCarryUnit]
+	taskIDs      sharedBlockRecords[blockTaskIDs]
+	taskContext  SchemaContext
+	changedBytes bool
+	censused     bool
+	markers      listMarkers
 	// touched is the blocks the change changed or inserted, in document order, and at is how
 	// many of them the splice has taken.
 	touched []touchedBlock
@@ -483,12 +481,6 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 func (s *splicer) measure(written, source *Node, start int) string {
 	own := string(s.r.b.Bytes()[start:])
 	index := len(s.next.ends) - 1
-	if s.schemaWitness != nil {
-		if s.schemaChanged == nil {
-			s.schemaChanged = make(map[int]*Node)
-		}
-		s.schemaChanged[index] = source
-	}
 	if s.records == nil {
 		if s.partial != nil {
 			block := s.r.manifest.measureOneBlock(index, written, own, s.footnotes.keys)

@@ -156,7 +156,7 @@ func (s *Service) versionLayout(artifactID, markdown string, rendered *pmdoc.Lay
 	var layout *pmdoc.Layout
 	live.View(func(*crdt.ApplyView) {
 		if held := state.rendering; held != nil && held.markdown == markdown {
-			layout = held.currentLayout()
+			layout = held.layout
 		}
 	})
 	return layout

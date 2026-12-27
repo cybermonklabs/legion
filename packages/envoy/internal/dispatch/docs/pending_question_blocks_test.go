@@ -40,8 +40,8 @@ func TestAWarmLiveWriteKeepsItsRendersLayout(t *testing.T) {
 	if write == nil || len(write.renderings) != 1 || !write.renderings[0].warm() {
 		t.Fatal("the edit's fork was not read warm, so nothing here is tested")
 	}
-	if write.layout == nil || write.layout != write.renderings[0].rendered.currentLayout() {
-		t.Fatalf("the warm edit kept layout %p on its live write, want its render's %p", write.layout, write.renderings[0].rendered.currentLayout())
+	if write.layout == nil || write.layout != write.renderings[0].rendered.layout {
+		t.Fatalf("the warm edit kept layout %p on its live write, want its render's %p", write.layout, write.renderings[0].rendered.layout)
 	}
 	write.releaseFork()
 	if write.layout != nil {

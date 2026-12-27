@@ -23,7 +23,7 @@ func (s *Service) LayoutFlagsForTest(artifactID string) []byte {
 	if live != nil && room != nil {
 		live.View(func(*crdt.ApplyView) {
 			if room.rendering != nil {
-				for _, index := range room.rendering.currentLayout().TransactionReaderFlagsForTest() {
+				for _, index := range room.rendering.layout.TransactionReaderFlagsForTest() {
 					flags[room.blocks[index].id] = true
 				}
 				return
@@ -49,8 +49,7 @@ func (s *Service) LayoutAddedBytesForTest(artifactID string) []byte {
 	if live != nil && room != nil {
 		live.View(func(*crdt.ApplyView) {
 			if room.rendering != nil {
-				blocks, parts = room.rendering.currentLayout().AddedBytesForTest()
-				parts["schema rendering owners"] = room.rendering.schema.AddedBytesForTest()
+				blocks, parts = room.rendering.layout.AddedBytesForTest()
 			}
 		})
 		parts["re-read cache"] = room.reread.addedBytesForTest()
@@ -70,13 +69,32 @@ func (c *rereadCache) addedBytesForTest() int {
 	c.mu.Lock()
 	latest, approved := c.latest, c.approved
 	c.mu.Unlock()
-	var cells []*pmdoc.SchemaRendering
+	bytes := int(unsafe.Sizeof(*c))
 	for index, entry := range []*rereadEntry{latest, approved} {
-		if entry != nil && (index == 0 || entry != latest) {
-			cells = append(cells, entry.schema)
+		if entry == nil || index == 1 && entry == latest {
+			continue
+		}
+		bytes += int(unsafe.Sizeof(*entry)) + len(entry.text) + cap(entry.offsets)*int(unsafe.Sizeof(pmdoc.BlockOffset{}))
+		_, parts := entry.layout.AddedBytesForTest()
+		for _, size := range parts {
+			bytes += size
+		}
+		typedData := make(map[*byte]struct{}, len(entry.typed))
+		for key := range entry.typed {
+			bytes += int(unsafe.Sizeof(key)) + len(key)
+			typedData[unsafe.StringData(key)] = struct{}{}
+		}
+		for key, marks := range entry.checkMarks {
+			bytes += int(unsafe.Sizeof(key)) + int(unsafe.Sizeof(marks))
+			if _, shared := typedData[unsafe.StringData(key)]; !shared {
+				bytes += len(key)
+			}
+		}
+		for key := range entry.closing {
+			bytes += int(unsafe.Sizeof(key)) + len(key) + 1
 		}
 	}
-	return int(unsafe.Sizeof(*c)) + pmdoc.SchemaRetentionBytesForTest(cells, latest, approved)
+	return bytes
 }
 
 func encodeLayoutForTest(value any) []byte {

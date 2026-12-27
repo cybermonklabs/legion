@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
@@ -73,7 +72,7 @@ func TestPersistedTotalsTighteningUsesMeasuredContext(t *testing.T) {
 			}
 			service, artifactID, tree := totalsContextSeed(t, text)
 			old := pmdoc.CurrentSchemaContext()
-			if err := pmdoc.InstallContext(t.Context(), totalsTaskSchema(t, true)); err != nil {
+			if err := pmdoc.Install(totalsTaskSchema(t, true)); err != nil {
 				t.Fatal(err)
 			}
 			current := pmdoc.CurrentSchemaContext()
@@ -100,7 +99,7 @@ func TestPersistedTotalsTighteningUsesMeasuredContext(t *testing.T) {
 				outcome, err := service.ApplyOps(ctx, artifactID, ops, editCostActor, nil)
 				if write := joinedLiveWrite(ctx, artifactID); write != nil && write.pointRendering != nil {
 					cold = write.cold
-					loaded, held = write.pointRendering.currentLayout().DocumentTotals()
+					loaded, held = write.pointRendering.layout.DocumentTotals()
 				}
 				if err != nil {
 					return err
@@ -152,7 +151,7 @@ func TestPersistedTotalsTighteningUsesMeasuredContext(t *testing.T) {
 func TestPersistedTotalsLooseningAndEqualReinstall(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, totalsTaskSchema(t, false))
 	service, artifactID, tree := totalsContextSeed(t, "Target paragraph.\n\n:::plan_task{#held}\nAlready here with <!-- parser probe -->.\n:::\n")
-	if err := pmdoc.InstallContext(t.Context(), totalsTaskSchema(t, true)); err != nil {
+	if err := pmdoc.Install(totalsTaskSchema(t, true)); err != nil {
 		t.Fatal(err)
 	}
 	if err := deleteTreeTotals(t, service.store.Pool, artifactID); err != nil {
@@ -164,13 +163,13 @@ func TestPersistedTotalsLooseningAndEqualReinstall(t *testing.T) {
 	}
 	defer tx.Rollback(t.Context())
 	markdown, _ := totalsContextReference(t, pmdoc.CurrentSchemaContext(), tree)
-	if _, err := recordVersionTotals(t.Context(), tx, artifactID, latestVersionNumber(t, service, artifactID), markdown, tree, nil); err != nil {
+	if _, err := recordVersionTotals(withSchemaContext(t.Context(), pmdoc.CurrentSchemaContext()), tx, artifactID, latestVersionNumber(t, service, artifactID), markdown, tree, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := pmdoc.InstallContext(t.Context(), totalsTaskSchema(t, false)); err != nil {
+	if err := pmdoc.Install(totalsTaskSchema(t, false)); err != nil {
 		t.Fatal(err)
 	}
 	current := pmdoc.CurrentSchemaContext()
@@ -186,7 +185,7 @@ func TestPersistedTotalsLooseningAndEqualReinstall(t *testing.T) {
 		if write == nil || write.pointRendering == nil {
 			t.Fatal("the cold write retained no load rendering")
 		}
-		if got, held := write.pointRendering.currentLayout().DocumentTotals(); !held || !reflect.DeepEqual(got, want) {
+		if got, held := write.pointRendering.layout.DocumentTotals(); !held || !reflect.DeepEqual(got, want) {
 			t.Fatalf("loosened load=%+v (%t), want %+v", got, held, want)
 		}
 		if err != nil {
@@ -217,13 +216,13 @@ func TestPersistedTotalsLooseningAndEqualReinstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := pmdoc.ParseWork()
-	if err := pmdoc.InstallContext(t.Context(), totalsTaskSchema(t, false)); err != nil {
+	if err := pmdoc.Install(totalsTaskSchema(t, false)); err != nil {
 		t.Fatal(err)
 	}
 	_, _, parses := pmdoc.RenderActivityForTest(func() {
 		rendering, err = service.roomTotalsOf(t.Context(), service.store.Pool, artifactID, loaded.Doc, currentTree, rendering)
 	})
-	if err != nil || parses != 0 || pmdoc.ParseWork() != before || !rendering.currentLayout().HoldsDocumentTotals() || rendering.markdown != markdown {
+	if err != nil || parses != 0 || pmdoc.ParseWork() != before || !rendering.layout.HoldsDocumentTotals() || rendering.markdown != markdown {
 		t.Fatalf("matched/equal load reparsed or lost totals: %v", err)
 	}
 }
@@ -240,7 +239,7 @@ func TestPersistedTotalsLatestDeltaMismatch(t *testing.T) {
 	rewrite(t, loaded.Doc, func(tree *pmdoc.Node) {
 		tree.Children[1].Children[0].Text = "Changed browser paragraph."
 	})
-	if err := pmdoc.InstallContext(t.Context(), totalsTaskSchema(t, true)); err != nil {
+	if err := pmdoc.Install(totalsTaskSchema(t, true)); err != nil {
 		t.Fatal(err)
 	}
 	current := pmdoc.CurrentSchemaContext()
@@ -258,7 +257,7 @@ func TestPersistedTotalsLatestDeltaMismatch(t *testing.T) {
 		t.Fatalf("latest-version delta selected old-context totals: %+v, %v", read, err)
 	}
 	err = joinedWrite(service, func(ctx context.Context) error {
-		rendering = service.loadRendering(ctx, &liveWrite{artifactID: artifactID, private: loaded.Doc, cold: true})
+		rendering = service.loadRendering(ctx, &liveWrite{artifactID: artifactID, private: loaded.Doc, cold: true, schema: pmdoc.CurrentSchemaContext()})
 		if rendering == nil {
 			t.Fatal("the owned cold-load boundary returned no rendering")
 		}
@@ -267,7 +266,7 @@ func TestPersistedTotalsLatestDeltaMismatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, held := rendering.currentLayout().DocumentTotals()
+	got, held := rendering.layout.DocumentTotals()
 	if !held || !reflect.DeepEqual(got, want) || got.Uncreatable != 1 {
 		t.Fatalf("mismatched latest delta=%+v (%t), want exact whole-current-context %+v", got, held, want)
 	}
@@ -306,7 +305,7 @@ func TestPersistedTotalsQueuedWriteKeepsMeasuredProvenance(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := pmdoc.InstallContext(t.Context(), totalsTaskSchema(t, true)); err != nil {
+	if err := pmdoc.Install(totalsTaskSchema(t, true)); err != nil {
 		t.Fatal(err)
 	}
 	if err := ledger.Commit(joined); err != nil {
@@ -322,68 +321,6 @@ func TestPersistedTotalsQueuedWriteKeepsMeasuredProvenance(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // It loads indexed and genuinely unindexed sources during a pending install.
-func TestPersistedTotalsTransitionOverlapAndUnindexedPreservation(t *testing.T) {
-	pmdoctest.UseBlockSchema(t, totalsTaskSchema(t, false))
-	service, artifactID, tree := totalsContextSeed(t, "Target paragraph.\n\n:::plan_task{#held}\nAlready here.\n:::\n")
-	blocker := pmdoc.BeginSchemaUse()
-	defer blocker.Close()
-	installed := make(chan error, 1)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	changed := totalsTaskSchema(t, true)
-	go func() { installed <- pmdoc.InstallContext(ctx, changed) }()
-	testwait.UntilBeforeAnswer(t, "announced totals context", "schema publication", installed, func() (pmdoc.SchemaTransitionState, bool) {
-		state, _ := pmdoc.SchemaTransitionStateForTest()
-		return state, state.Announced
-	})
-	production := pmdoc.BeginSchemaProduction()
-	defer production.Close()
-	rendering, err := layoutRenderingForSchema(production.Context(), tree)
-	if err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := service.loadStoredDocument(t.Context(), artifactID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := production.PrepareRendering(t.Context(), rendering.schema, schemaTreeReader(tree)); err != nil {
-		t.Fatal(err)
-	}
-	rendering, err = service.roomTotalsOf(t.Context(), service.store.Pool, artifactID, loaded.Doc, tree, rendering)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := production.PrepareRendering(t.Context(), rendering.schema, schemaTreeReader(tree)); err != nil {
-		t.Fatal(err)
-	}
-	blocker.Close()
-	if err := testwait.Receive(t, "publication beside the later totals producer", installed); err != nil {
-		t.Fatal(err)
-	}
-	_, want := totalsContextReference(t, pmdoc.CurrentSchemaContext(), tree)
-	if got, held := rendering.currentLayout().DocumentTotals(); !held || !reflect.DeepEqual(got, want) {
-		t.Fatalf("pending candidate inherited old totals: %+v (%t), want %+v", got, held, want)
-	}
-	if _, err := service.store.Pool.Exec(t.Context(), `delete from document_version_totals where artifact_id = $1`, artifactID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.store.Pool.Exec(t.Context(), `update document_block_versions set version = null where artifact_id = $1`, artifactID); err != nil {
-		t.Fatal(err)
-	}
-	unindexed, err := layoutRenderingForSchema(pmdoc.CurrentSchemaContext(), tree)
-	if err != nil {
-		t.Fatal(err)
-	}
-	unindexed, err = service.roomTotalsOf(t.Context(), service.store.Pool, artifactID, loaded.Doc, tree, unindexed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, held := unindexed.currentLayout().DocumentTotals(); held || unindexed.totalsCause != "" {
-		t.Fatal("genuinely unindexed source no longer preserves its owed-index path")
-	}
-}
-
 //nolint:paralleltest // It runs one backfill service across two effective schema contexts.
 func TestPersistedTotalsBackfillCompletionIsPerContext(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, totalsTaskSchema(t, false))
@@ -391,7 +328,7 @@ func TestPersistedTotalsBackfillCompletionIsPerContext(t *testing.T) {
 	if tick := reconcileBlockIndex(t, service, ""); tick.Totals != 0 {
 		t.Fatalf("matched context unexpectedly backfilled %d documents", tick.Totals)
 	}
-	if err := pmdoc.InstallContext(t.Context(), totalsTaskSchema(t, true)); err != nil {
+	if err := pmdoc.Install(totalsTaskSchema(t, true)); err != nil {
 		t.Fatal(err)
 	}
 	if tick := reconcileBlockIndex(t, service, ""); tick.Totals != 1 {
@@ -403,35 +340,6 @@ func TestPersistedTotalsBackfillCompletionIsPerContext(t *testing.T) {
 	}
 	if tick := reconcileBlockIndex(t, service, ""); tick.Totals != 0 {
 		t.Fatalf("completed context repeated %d measurements", tick.Totals)
-	}
-}
-
-//nolint:paralleltest // It changes a resident holder's content rule after its stored totals load.
-func TestPersistedTotalsResidentRefreshRecomputesNonStagedFields(t *testing.T) {
-	pmdoctest.UseBlockSchema(t, lifecycleCalloutSchema(t, false))
-	tree, err := pmdoc.Parse(":::callout{#box}\n| A | B |\n| --- | --- |\n| One | Two |\n:::\n\nUnrelated.\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	table := tree.Children[0].Children[0]
-	table.Children[1].Children = table.Children[1].Children[:1]
-	service, artifactID := editCostTreeRoom(t, tree)
-	indexSeededVersion(t, service, artifactID)
-	closeDocumentRoom(t, service, artifactID)
-	if err := service.warmLiveDocument(t.Context(), artifactID); err != nil {
-		t.Fatal(err)
-	}
-	room := service.renderingOf(service.srv.GetDoc(artifactID))
-	before, held := room.rendering.currentLayout().DocumentTotals()
-	if !held || before.Unrenderable != 0 {
-		t.Fatalf("the resident source retained no renderable totals: %+v (%t)", before, held)
-	}
-	if err := pmdoc.InstallContext(t.Context(), lifecycleCalloutSchema(t, true)); err != nil {
-		t.Fatal(err)
-	}
-	after, held := room.rendering.currentLayout().DocumentTotals()
-	if !held || after.Unrenderable != 1 || after.NotReadingBack != 1 || after.Uncreatable != before.Uncreatable {
-		t.Fatalf("candidate retained stale non-staged parser fields: before=%+v after=%+v held=%t", before, after, held)
 	}
 }
 
@@ -450,7 +358,7 @@ func TestPersistedTotalsOwnedLoadStoresContextOnce(t *testing.T) {
 	tree = persistedProofTree(t, service.store, artifactID)
 	closeDocumentRoom(t, service, artifactID)
 	old := pmdoc.CurrentSchemaContext()
-	if err := pmdoc.InstallContext(t.Context(), totalsTaskSchema(t, true)); err != nil {
+	if err := pmdoc.Install(totalsTaskSchema(t, true)); err != nil {
 		t.Fatal(err)
 	}
 	current := pmdoc.CurrentSchemaContext()
@@ -479,7 +387,7 @@ func TestPersistedTotalsOwnedLoadStoresContextOnce(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if got, held := first.currentLayout().DocumentTotals(); !held || !reflect.DeepEqual(got, want) {
+	if got, held := first.layout.DocumentTotals(); !held || !reflect.DeepEqual(got, want) {
 		t.Fatalf("owned-load totals=%+v (%t), want exact current totals %+v", got, held, want)
 	}
 	got, held, err := readStoredTotals(t.Context(), service.store.Pool, artifactID, markdown, current)
@@ -515,206 +423,11 @@ func TestPersistedTotalsOwnedLoadStoresContextOnce(t *testing.T) {
 	if err != nil || whole != 0 || blocks != 0 || parses != 0 || pmdoc.ParseWork() != before {
 		t.Fatalf("matched context repeated measurement: whole=%d blocks=%d parses=%d; error=%v", whole, blocks, parses, err)
 	}
-	if got, held := second.currentLayout().DocumentTotals(); !held || !reflect.DeepEqual(got, want) {
+	if got, held := second.layout.DocumentTotals(); !held || !reflect.DeepEqual(got, want) {
 		t.Fatalf("second-load totals=%+v (%t), want %+v", got, held, want)
 	}
 	if work, _ := readBlockWork(t, service); !reflect.DeepEqual(work, blockWork{}) {
 		t.Fatalf("matched context recorded block work: %+v", work)
-	}
-}
-
-type totalsContextQueryer struct {
-	totalsQueryer
-	afterScan func()
-	cutReads  int
-}
-
-func (q *totalsContextQueryer) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	q.cutReads++
-	return q.totalsQueryer.Query(ctx, sql, args...)
-}
-
-func (q *totalsContextQueryer) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	hook := q.afterScan
-	q.afterScan = nil
-	return totalsContextScanRow{Row: q.totalsQueryer.QueryRow(ctx, sql, args...), afterScan: hook}
-}
-
-type totalsContextScanRow struct {
-	pgx.Row
-	afterScan func()
-}
-
-func (row totalsContextScanRow) Scan(dest ...any) error {
-	if err := row.Row.Scan(dest...); err != nil {
-		return err
-	}
-	if row.afterScan != nil {
-		row.afterScan()
-	}
-	return nil
-}
-
-//nolint:paralleltest // It publishes the process-wide context inside a real totals-row scan.
-func TestPersistedTotalsLatestDeltaPublicationDuringScan(t *testing.T) {
-	pmdoctest.UseBlockSchema(t, totalsTaskSchema(t, false))
-	service, artifactID := editCostCreatedRoom(t, ":::plan_task{#held}\nAlready here.\n:::\n\nTarget paragraph.\n")
-	closeDocumentRoom(t, service, artifactID)
-	loaded, err := service.loadStoredDocument(t.Context(), artifactID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rewrite(t, loaded.Doc, func(tree *pmdoc.Node) {
-		tree.Children[1].Children[0].Text = "Changed browser paragraph."
-	})
-	old := pmdoc.CurrentSchemaContext()
-	tree, err := treeOfSchema(loaded.Doc, old)
-	if err != nil {
-		t.Fatal(err)
-	}
-	control, err := layoutRenderingForSchema(old, tree)
-	if err != nil {
-		t.Fatal(err)
-	}
-	read, err := readLoadTotals(t.Context(), service.store.Pool, artifactID, control.markdown, old)
-	if err != nil || !read.held || read.own != nil || read.latest.totals == nil || read.latest.state == nil {
-		t.Fatalf("the overlap fixture has no stored latest-state delta: %+v; error=%v", read, err)
-	}
-	if read.latest.state.rendererVersion != pmdoc.RendererVersion || !read.latest.schema.EqualEffective(old) {
-		t.Fatal("the overlap fixture has another renderer or totals context")
-	}
-	change, ok := changeSinceVersion(loaded.Doc, read.latest.state)
-	if !ok || change.versionBlocks != change.blocks.Blocks() || change.loadBlocks != len(tree.Children) || len(change.removed) == 0 {
-		t.Fatalf("the overlap fixture has no usable version cuts: ok=%t change=%+v", ok, change)
-	}
-	_, wantOld := totalsContextReference(t, old, tree)
-	controlQueryer := &totalsContextQueryer{totalsQueryer: service.store.Pool}
-	control, err = service.roomTotalsOf(t.Context(), controlQueryer, artifactID, loaded.Doc, tree, control)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, held := control.currentLayout().DocumentTotals(); !held || !reflect.DeepEqual(got, wantOld) || control.totalsCause != "" || controlQueryer.cutReads != 1 {
-		t.Fatalf("the matching-context delta was not usable: totals=%+v (%t), want %+v; cause=%q cuts=%d",
-			got, held, wantOld, control.totalsCause, controlQueryer.cutReads)
-	}
-
-	blocker := pmdoc.BeginSchemaUse()
-	defer blocker.Close()
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	installed := make(chan error, 1)
-	changed := totalsTaskSchema(t, true)
-	go func() { installed <- pmdoc.InstallContext(ctx, changed) }()
-	testwait.UntilBeforeAnswer(t, "announced SQL-overlap context", "schema publication", installed, func() (pmdoc.SchemaTransitionState, bool) {
-		state, _ := pmdoc.SchemaTransitionStateForTest()
-		return state, state.Announced
-	})
-	production := pmdoc.BeginSchemaProduction()
-	defer production.Close()
-	rendering, err := layoutRenderingForSchema(production.Context(), tree)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := production.PrepareRendering(t.Context(), rendering.schema, schemaTreeReader(tree)); err != nil {
-		t.Fatal(err)
-	}
-	cell := rendering.schema
-	published := false
-	queryer := &totalsContextQueryer{totalsQueryer: service.store.Pool}
-	queryer.afterScan = func() {
-		if !cell.Facts().Context.EqualEffective(old) {
-			t.Fatal("the SQL scan did not begin under the old context")
-		}
-		blocker.Close()
-		if err := testwait.Receive(t, "publication before the totals-row scan returns", installed); err != nil {
-			t.Fatal(err)
-		}
-		if cell.Facts().Context.EqualEffective(old) || !cell.Facts().Context.EqualEffective(pmdoc.CurrentSchemaContext()) {
-			t.Fatal("publication did not replace the exact prepared rendering cell")
-		}
-		published = true
-	}
-	service.startBlockWork()
-	whole, blocks, parses := pmdoc.RenderActivityForTest(func() {
-		rendering, err = service.roomTotalsOf(t.Context(), queryer, artifactID, loaded.Doc, tree, rendering)
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !published || queryer.afterScan != nil {
-		t.Fatal("the one-shot SQL scan/publication hook was not consumed")
-	}
-	current := pmdoc.CurrentSchemaContext()
-	_, want := totalsContextReference(t, current, tree)
-	if old.Version() != current.Version() || old.EqualEffective(current) || wantOld.Uncreatable != 0 || want.Uncreatable != 1 {
-		t.Fatal("the overlap fixture did not change its totals at the same schema version")
-	}
-	facts := rendering.schema.Facts()
-	got, held := rendering.currentLayout().DocumentTotals()
-	if facts.Layout == nil || !facts.Context.EqualEffective(current) || !facts.Layout.SchemaContext().EqualEffective(facts.Context) || held && !reflect.DeepEqual(got, want) {
-		t.Errorf("mismatched totals delta attached foreign-context layout: totals=%+v (%t), want %+v; facts=%x layout=%x current=%x",
-			got, held, want, facts.Context.Identity(), facts.Layout.SchemaContext().Identity(), current.Identity())
-	}
-	if queryer.cutReads != 0 {
-		t.Errorf("mismatched totals delta read version cuts: got %d queries, want none", queryer.cutReads)
-	}
-	if whole != 0 || blocks != 0 || parses != 0 {
-		t.Errorf("mismatched totals delta measured blocks: whole=%d blocks=%d parses=%d, want no render or whole parse", whole, blocks, parses)
-	}
-	if rendering.totalsCause != "" {
-		t.Fatalf("the context mismatch introduced a whole fallback: %q", rendering.totalsCause)
-	}
-	if work, _ := readBlockWork(t, service); len(work.Whole) > 1 || len(work.Whole) == 1 && (work.Whole[0].Site != indexWholeSite || work.Whole[0].Cause != wholeCauseOwedIndex) {
-		t.Fatalf("the context mismatch recorded a whole fallback instead of optional current-context initialization: %+v", work.Whole)
-	}
-}
-
-//nolint:paralleltest // It changes the effective context while retaining an old-context consumer.
-func TestPersistedTotalsContextSpecificLayoutRefusesForeignConsumer(t *testing.T) {
-	pmdoctest.UseBlockSchema(t, totalsTaskSchema(t, false))
-	tree, err := pmdoc.Parse("Target paragraph.\n\n:::plan_task{#held}\nAlready here.\n:::\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	old := pmdoc.CurrentSchemaContext()
-	_, foreign := totalsContextReference(t, old, tree)
-	if err := pmdoc.InstallContext(t.Context(), totalsTaskSchema(t, true)); err != nil {
-		t.Fatal(err)
-	}
-	current := pmdoc.CurrentSchemaContext()
-	rendering, err := layoutRenderingForSchema(current, tree)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, want := totalsContextReference(t, current, tree)
-	if old.Version() != current.Version() || old.EqualEffective(current) || foreign.Uncreatable != 0 || want.Uncreatable != 1 {
-		t.Fatal("the consumer fixture lacks distinct same-version totals")
-	}
-	before := rendering.schema.Facts()
-	if _, held := before.Layout.DocumentTotals(); held {
-		t.Fatal("the consumer fixture already holds totals")
-	}
-	calls := 0
-	rejected := rendering.schema.WithLayoutForContext(old, func(layout *pmdoc.Layout) *pmdoc.Layout {
-		calls++
-		return layout.WithDocumentTotals(foreign)
-	})
-	if calls != 0 {
-		t.Fatalf("context-specific layout change invoked for another context: got %d calls, want none", calls)
-	}
-	after := rejected.Facts()
-	if _, held := after.Layout.DocumentTotals(); held || after.Layout != before.Layout || !after.Context.EqualEffective(current) || !after.Layout.SchemaContext().EqualEffective(after.Context) {
-		t.Fatal("a foreign-context consumer changed the layout, context or totals")
-	}
-	accepted := rejected.WithLayoutForContext(current, func(layout *pmdoc.Layout) *pmdoc.Layout {
-		calls++
-		return layout.WithDocumentTotals(want)
-	})
-	if got, held := accepted.Facts().Layout.DocumentTotals(); calls != 1 || !held || !reflect.DeepEqual(got, want) || !accepted.Facts().Context.EqualEffective(current) {
-		t.Fatalf("matching-context layout change did not attach exact totals: calls=%d totals=%+v (%t), want %+v", calls, got, held, want)
-	}
-	if _, held := rendering.currentLayout().DocumentTotals(); held {
-		t.Fatal("the matching consumer changed the source cell's totals")
 	}
 }
 
@@ -727,7 +440,7 @@ func TestPersistedTotalsRoomLoadStoresContextOnce(t *testing.T) {
 	if got, held, err := readStoredTotals(t.Context(), service.store.Pool, artifactID, oldMarkdown, old); err != nil || !held || !reflect.DeepEqual(got, wantOld) {
 		t.Fatalf("the room fixture has no exact stored old-context totals: %+v (%t); error=%v", got, held, err)
 	}
-	if err := pmdoc.InstallContext(t.Context(), totalsTaskSchema(t, true)); err != nil {
+	if err := pmdoc.Install(totalsTaskSchema(t, true)); err != nil {
 		t.Fatal(err)
 	}
 	current := pmdoc.CurrentSchemaContext()
@@ -743,8 +456,9 @@ func TestPersistedTotalsRoomLoadStoresContextOnce(t *testing.T) {
 		t.Fatal("the first socket would reuse an already-loaded room")
 	}
 	type preloadObservation struct {
-		doc   *crdt.Doc
-		facts pmdoc.SchemaRenderingFacts
+		doc    *crdt.Doc
+		layout *pmdoc.Layout
+		schema pmdoc.SchemaContext
 	}
 	preloads := make(chan preloadObservation, 2)
 	service.afterSocketPreload = func(room string, _ *persistence.LoadResult) {
@@ -756,12 +470,10 @@ func TestPersistedTotalsRoomLoadStoresContextOnce(t *testing.T) {
 			return
 		}
 		preload := value.(*preloadedDocument)
-		preload.mu.Lock()
 		observation := preloadObservation{doc: preload.doc}
 		if preload.rendered.rendering != nil {
-			observation.facts = preload.rendered.rendering.schema.Facts()
+			observation.layout, observation.schema = preload.rendered.rendering.layout, preload.rendered.rendering.schema
 		}
-		preload.mu.Unlock()
 		preloads <- observation
 	}
 	type roomLoadObservation struct {
@@ -792,23 +504,24 @@ func TestPersistedTotalsRoomLoadStoresContextOnce(t *testing.T) {
 		if observed.err != nil || service.srv.GetDoc(artifactID) != observed.doc || preloaded.doc != observed.doc {
 			t.Fatalf("socket load %d did not publish the observed resident document: %v", attempt+1, observed.err)
 		}
-		if preloaded.facts.Layout == nil || !preloaded.facts.Context.EqualEffective(current) {
+		if preloaded.layout == nil || !preloaded.schema.EqualEffective(current) {
 			t.Fatal("the room did not receive a current-context preload rendering")
 		}
-		if _, held := preloaded.facts.Layout.DocumentTotals(); held {
+		if _, held := preloaded.layout.DocumentTotals(); held {
 			t.Fatal("socket admission initialized totals before the room-queryer boundary")
 		}
-		var facts pmdoc.SchemaRenderingFacts
+		var layout *pmdoc.Layout
+		var schema pmdoc.SchemaContext
 		observed.doc.View(func(*crdt.ApplyView) {
 			room := service.renderingOf(observed.doc)
 			if room != nil && room.rendering != nil {
-				facts = room.rendering.schema.Facts()
+				layout, schema = room.rendering.layout, room.rendering.schema
 			}
 		})
-		if facts.Layout == nil {
+		if layout == nil {
 			t.Fatal("the socket's resident room retained no rendering")
 		}
-		if got, held := facts.Layout.DocumentTotals(); !held || !reflect.DeepEqual(got, want) || !facts.Context.EqualEffective(current) || !facts.Layout.SchemaContext().EqualEffective(current) {
+		if got, held := layout.DocumentTotals(); !held || !reflect.DeepEqual(got, want) || !schema.EqualEffective(current) || !layout.SchemaContext().EqualEffective(current) {
 			t.Fatalf("room-load totals=%+v (%t), want exact current-context %+v", got, held, want)
 		}
 		if _, kept := service.preloads.Load(artifactID); kept {

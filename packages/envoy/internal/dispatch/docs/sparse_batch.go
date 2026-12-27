@@ -68,11 +68,10 @@ type sparseBatch struct {
 //
 // The read of the batch's blocks is counted once on the write's fork reads, whatever it fills
 // afterwards (countSparseBatchRead): one agent edit reads its state once.
-func (s *Service) newSparseBatch(txn *crdt.Transaction, fragment *crdt.YXmlFragment, layout *pmdoc.Layout, markdown string, strictRepair bool) (*sparseBatch, error) {
+func (s *Service) newSparseBatch(txn *crdt.Transaction, fragment *crdt.YXmlFragment, schema pmdoc.SchemaContext, layout *pmdoc.Layout, markdown string, strictRepair bool) (*sparseBatch, error) {
 	if fragment == nil {
 		return nil, errDocUnloaded
 	}
-	schema := layout.SchemaContext()
 	finder := schema.NewSubstitutedFinder(txn, fragment, nil, nil)
 	census, err := finder.BlockIDCensus()
 	if err != nil {
@@ -496,7 +495,7 @@ func (s *Service) streamWriteToken(ctx context.Context, write *liveWrite) (strin
 	if _, _, _, err := s.speculateWrite(ctx, write, doc, func(txn *crdt.Transaction) error {
 		currentBlockWork().streamedPass("token")
 		var streamErr error
-		token, streamErr = write.production.Context().StreamDocumentToken(txn, txn.GetXmlFragment(fragmentName), nil, nil)
+		token, streamErr = write.schema.StreamDocumentToken(txn, txn.GetXmlFragment(fragmentName), nil, nil)
 		return streamErr
 	}); err != nil {
 		return "", err

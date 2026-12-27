@@ -71,11 +71,11 @@ The three share one module, which pins their dependency versions, and one image;
   A successful server-attribute strip updates only changed holders and resolves refusal-walk, conversion and validation precedence without reparsing kept Markdown or retaining another tree.
 
 - Stored-rendering admission facts belong to immutable effective parser content, not a schema version integer.
-  Schema installation prepares current facts for live renderings from their exact source before publishing the parser context.
-  A finite cohort of earlier producers must finish its reusable handoffs; later requests prepare the announced candidate without waiting for installation or extending that cohort.
-  Original-written comparisons remain distinct from candidate parser defaults.
-  Already-derived task-start maps are SQL data, not reusable parser facts, so installation does not extend the caller's transaction lifetime.
-  Equal-effective reinstalls preserve the current facts and cause no socket switch.
+  Each kept rendering, layout and set of measured facts carries the identity of the schema it was made under, and each read, operation and background pass takes the served schema once at its start and uses only that.
+  An install prepares nothing: a writer that meets a rendering of another identity treats it as dropped and renders the document whole once, recorded with the cause `schema install`; a read may still answer from the old rendering.
+  Correctness therefore does not depend on when an install's switch hook runs, and a rendering a load or build finishes after an install keeps the identity it started under.
+  Stored totals are keyed by the identity of the rendering that measured them, never by the schema installed when they are stored.
+  An install of the schema already served drops nothing and costs no render.
 
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.

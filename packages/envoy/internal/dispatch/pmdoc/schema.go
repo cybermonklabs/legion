@@ -556,7 +556,7 @@ func (m *compiledManifest) typedAttributeValues(n *Node, typ BlockTypeSchema) ([
 		if !present || m.nullReadsAbsent(typ, attribute, value) {
 			continue
 		}
-		encoded, err := encodeTypedAttribute(n.Type, name, definition, value)
+		encoded, err := m.encodeTypedAttribute(n.Type, name, definition, value)
 		if err != nil {
 			return nil, err
 		}
@@ -631,7 +631,7 @@ func formatDirectiveAttribute(name, value string) string {
 	return name + `="` + escapeDirectiveAttribute(value) + `"`
 }
 
-func encodeTypedAttribute(blockType, name string, definition BlockAttributeSchema, value any) (string, error) {
+func (m *compiledManifest) encodeTypedAttribute(blockType, name string, definition BlockAttributeSchema, value any) (string, error) {
 	switch definition.Kind {
 	case BlockAttributeString, BlockAttributeEnum, BlockAttributeActor, BlockAttributeTimestamp, BlockAttributeAsk, BlockAttributeIssue:
 		text, ok := value.(string)
@@ -652,7 +652,7 @@ func encodeTypedAttribute(blockType, name string, definition BlockAttributeSchem
 		}
 		var buffer [17]byte
 		encoded := strconv.AppendUint(buffer[:0], uint64(minutes), 10)
-		if bridgesMinutes(Element{Kind: AttributeElement, Block: blockType, Name: name}) {
+		if m.bridgesMinutes(Element{Kind: AttributeElement, Block: blockType, Name: name}) {
 			encoded = append(encoded, 'm')
 		}
 		return string(encoded), nil

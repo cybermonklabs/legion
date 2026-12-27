@@ -309,7 +309,7 @@ func totalsAheadOf(ctx context.Context, q store.Queryer, artifactID string, doc 
 		return &out, nil
 	}
 	switch {
-	case latest.totals == nil || !latest.schema.EqualEffective(rendering.schema.Facts().Context):
+	case latest.totals == nil || !latest.schema.EqualEffective(rendering.schema):
 		return rendering, nil
 	case latest.state == nil:
 		return declined(wholeCauseNoVersionState)
@@ -336,7 +336,7 @@ func totalsAheadOf(ctx context.Context, q store.Queryer, artifactID string, doc 
 	for at, ordinal := range change.removed {
 		old[ordinal] = string(read[at])
 	}
-	layout, cause := rendering.currentLayout().WithTotalsSince(rendering.markdown, func(index int) (*pmdoc.Node, error) {
+	layout, cause := rendering.layout.WithTotalsSince(rendering.markdown, func(index int) (*pmdoc.Node, error) {
 		if index < 0 || index >= len(tree.Children) {
 			return nil, pmdoc.ErrSchema
 		}
@@ -349,7 +349,7 @@ func totalsAheadOf(ctx context.Context, q store.Queryer, artifactID string, doc 
 		return declined(cause)
 	}
 	next := *rendering
-	next.schema = rendering.schema.WithLayoutForContext(latest.schema, func(*pmdoc.Layout) *pmdoc.Layout { return layout })
+	next.layout = layout
 	return &next, nil
 }
 

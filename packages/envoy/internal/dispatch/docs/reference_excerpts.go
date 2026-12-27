@@ -61,6 +61,7 @@ func documentIndexOwed(ctx context.Context, tx pgx.Tx, artifactID string, rule i
 }
 
 func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string, version int, markdown string) (model.ReferenceChanges, graphstore.Uncaused, error) {
+	ctx = withSchemaContext(ctx, readerSchema(ctx))
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, errUnjoined

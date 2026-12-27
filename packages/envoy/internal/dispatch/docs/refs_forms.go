@@ -206,6 +206,7 @@ func (s *Service) ReconcileRefsForms(ctx context.Context, queue refs.OwedQueue, 
 // row is never cut.
 // kept for one release: one-source-ref-repair
 func (s *Service) reconcileRefsForms(ctx context.Context, queue refs.OwedQueue, after refs.Owed, liveAhead formsLiveAhead, budget time.Duration, clk clock.Clock) (RefsFormsTick, time.Duration, error) {
+	ctx = withSchemaContext(ctx, readerSchema(ctx))
 	if liveAhead.documents == nil {
 		liveAhead = newFormsLiveAhead()
 	}

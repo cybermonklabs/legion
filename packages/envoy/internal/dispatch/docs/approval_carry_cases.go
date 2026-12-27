@@ -111,7 +111,6 @@ type decisionStepCases struct {
 
 type carryInput struct {
 	context               pmdoc.SchemaContext
-	approvedFacts         *pmdoc.SchemaRenderingFacts
 	approved              *pmdoc.Node
 	approvedText          string
 	approvedOtherRenderer bool
@@ -200,10 +199,6 @@ func holdsCheckMark(tree *pmdoc.Node) bool {
 		return !held
 	})
 	return held
-}
-
-func withoutReadings(tree *pmdoc.Node, answered map[string]bool) (*pmdoc.Node, bool) {
-	return pmdoc.WithoutCarryReadings(tree, answered)
 }
 
 func withoutBlocks(tree *pmdoc.Node, drop func(*pmdoc.Node) bool) (*pmdoc.Node, bool) {
@@ -299,30 +294,18 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string
 	if err != nil || !agrees || len(shown.nodes) == 0 {
 		return false, err
 	}
-	input, readable, err := approvedCarryVersion(ctx, logger, tx, artifactID, earlier)
+	input, readable, err := approvedCarryVersion(ctx, logger, tx, artifactID, earlier, schema)
 	if err != nil || !readable {
 		return false, err
 	}
-	rendered, input, err = captureCarryPair(ctx, rendered, input)
-	if err != nil {
-		return false, err
-	}
-	if !schema.EqualEffective(input.context) {
-		if agrees, err := carryAsksStillAgree(shown, rendered, read, input.context); err != nil || !agrees {
-			return false, err
-		}
-	}
+	input.context = schema
 	input.version, input.read = rendered.tree, read
 	input.markdown, input.offsets, input.layout = rendered.markdown, rendered.offsets, rendered.layout
 	var alone bool
 	if input.layout != nil {
 		_, alone, err = carryVerdictFromBlocks(input, turnCases)
 	} else {
-		approved, readErr := input.approvedSide()
-		if readErr != nil {
-			return false, readErr
-		}
-		input.approved, err = approved.originalTree()
+		input.approved, err = schema.ParseRendering(input.approvedText)
 		if err == nil {
 			_, alone, err = carryVerdictOver(input, turnCases)
 		}

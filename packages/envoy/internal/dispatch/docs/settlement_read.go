@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -25,8 +23,7 @@ func (st *settlement) documentRemoved(ctx context.Context) bool {
 }
 
 func (st *settlement) readLocked(ctx context.Context, parent context.Context) (settleStep, settleOutcome) {
-	production := pmdoc.BeginSchemaProduction()
-	defer production.Close()
+	ctx = withSchemaContext(ctx, st.schema)
 	s, room, state, tx := st.service, st.room, st.state, st.tx
 	latest, err := latestVersion(ctx, tx, room)
 	if err != nil {
@@ -76,7 +73,7 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 				ErrRoomBehindHead, room, through, head))
 		}
 	}
-	first, err := s.readSettlementTreeSchema(state, st.doc, room, s.afterSettleAuthorsTake, false, production.Context())
+	first, err := s.readSettlementTreeSchema(state, st.doc, room, s.afterSettleAuthorsTake, false, st.schema)
 	if err != nil {
 		if skipUnreadableSettlement(s.logger, room, err) {
 			return settleDone, settleOutcome{}
@@ -93,11 +90,9 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	}
 	st.credit = credit
 
-	st.markdown, st.offsets, st.renderErr = renderTreeForSchema(production.Context(), st.read)
+	st.markdown, st.offsets, st.renderErr = renderTreeForSchema(st.schema, st.read)
 	if st.renderErr == nil {
-		st.tasks = production.Context().StoredTaskIDsFromText(st.markdown)
-		st.schema = pmdoc.NewSchemaRendering(st.markdown, nil, st.tasks)
-		st.renderErr = production.PrepareRendering(ctx, st.schema, nil)
+		st.tasks = st.schema.StoredTaskIDsFromText(st.markdown)
 	}
 	if s.afterSettleRead != nil {
 		s.afterSettleRead(room)

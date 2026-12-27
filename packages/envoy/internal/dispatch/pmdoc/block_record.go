@@ -69,7 +69,6 @@ type blockRecords struct {
 type layoutRecords struct {
 	mu       sync.Mutex
 	measured atomic.Pointer[blockRecords]
-	witness  atomic.Pointer[layoutSchemaWitness]
 }
 
 // noBlockRecords is what a read of a layout whose records are not measured takes them as: no
@@ -171,11 +170,7 @@ func (l *Layout) MeasureBlocks(markdown string, read func(index int) (*Node, err
 	}
 	records := l.measureRecords(written, markdown)
 	records.carryUnits = units
-	if witness := l.records.witness.Load(); witness != nil {
-		records = witness.apply(records)
-	}
 	l.records.measured.Store(records)
-	l.records.witness.Store(nil)
 	return nil
 }
 

@@ -122,7 +122,7 @@ func loadAhead(t *testing.T, doc *crdt.Doc, version aheadVersion) (pmdoc.Documen
 		t.Fatalf("render the load: %v", err)
 	}
 	read := func(index int) (*pmdoc.Node, error) { return tree.Children[index], nil }
-	measured, err := rendering.currentLayout().WithMeasuredTotals(rendering.markdown, read)
+	measured, err := rendering.layout.WithMeasuredTotals(rendering.markdown, read)
 	if err != nil {
 		t.Fatalf("measure the load's totals: %v", err)
 	}
@@ -136,7 +136,7 @@ func loadAhead(t *testing.T, doc *crdt.Doc, version aheadVersion) (pmdoc.Documen
 		from, length := change.blocks.Cut(ordinal)
 		return version.markdown[from : from+length], true
 	}
-	layout, cause := rendering.currentLayout().WithTotalsSince(rendering.markdown, read, change.blocks, version.totals, change.runs, old)
+	layout, cause := rendering.layout.WithTotalsSince(rendering.markdown, read, change.blocks, version.totals, change.runs, old)
 	if cause != "" {
 		return pmdoc.DocumentTotals{}, cause, fresh
 	}
@@ -607,7 +607,7 @@ func assertVersionRecordsItsState(t *testing.T, service *Service, artifactID str
 		t.Fatalf("decode the row's transformed blocks: %v", err)
 	}
 	stored := versionMarkdown(t, service.store, artifactID, number)
-	now, rendered := rendering.currentLayout().VersionBlocks(rendering.markdown)
+	now, rendered := rendering.layout.VersionBlocks(rendering.markdown)
 	if !rendered || now.Blocks() != blocks.Blocks() {
 		t.Fatalf("the state renders %d blocks, the version's row records %d", now.Blocks(), blocks.Blocks())
 	}

@@ -243,7 +243,7 @@ func (s *Service) retakeReadPoint(write *liveWrite, room *roomRendering) {
 	write.point.seq = room.seq
 	write.forkSeq = write.state.creditSeq.Load()
 	write.forkRead = forkReadMark{roomPoint: write.point}
-	write.pointRendering = room.rendering
+	write.pointRendering = room.heldRendering()
 	write.parked, write.pointInside = nil, false
 	room.registerLiveWrite(write.registration, write.point.seq)
 	s.liveWrites.readPointsRetaken.Add(1)
@@ -735,9 +735,9 @@ func (s *Service) readWriteState(ctx context.Context, write *liveWrite) (pmdoc.V
 		return pmdoc.ValidDocument{}, err
 	}
 	var valid pmdoc.ValidDocument
-	schema := schemaContextOf(ctx)
-	if write.production != nil {
-		schema = write.production.Context()
+	schema := write.schema
+	if pinned, err := schemaContextOf(ctx); err == nil {
+		schema = pinned
 	}
 	if _, _, _, err := s.speculateWrite(ctx, write, doc, func(txn *crdt.Transaction) error {
 		var readErr error

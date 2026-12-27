@@ -193,6 +193,8 @@ const clearSeededTaskProgress = `
 // (lockDocumentRoom), which the room's append takes too, comes once the room has stored the tree,
 // and the head is read under it.
 func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, markdown string, tree []byte, progress SeedTaskProgress) (model.Version, error) {
+	schema := readerSchema(ctx)
+	ctx = withStoredTaskSchema(withSchemaContext(ctx, schema), schema)
 	if progress != SeedCounted && progress != SeedUncounted {
 		return model.Version{}, fmt.Errorf("%w: %q", ErrSeedTaskProgress, progress)
 	}

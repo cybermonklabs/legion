@@ -1,8 +1,6 @@
 package docs
 
 import (
-	"context"
-
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -47,30 +45,25 @@ const wholeCauseAbandonReplay = "abandon replay"
 // The blocks the splice rendered are recorded by id (the recorder's `rendered`), the change's
 // changed and inserted ones and the later lists AgentSplice rendered again beside them, so a path
 // that renders a block it did not touch shows.
-func spliceWrittenSchema(ctx context.Context, held *layoutRendering, missing string, sparse *sparseBatch, after *pmdoc.Node, production *pmdoc.SchemaProduction) (*renderedTree, string, error) {
-	if held == nil || held.currentLayout() == nil {
-		return nil, missing, nil
+func spliceWritten(held *layoutRendering, missing string, sparse *sparseBatch, after *pmdoc.Node) (*renderedTree, string) {
+	if held == nil || held.layout == nil {
+		return nil, missing
 	}
 	runs, _ := sparse.runs(after)
 	read := sparse.spliceRead(after)
 	// The batch's own copy of held's layout, where it holds the totals and the blocks the batch
 	// measured (heldBatchLayout), is the one spliced, so the new rendering's layout carries the
 	// new document's totals for the version this write stores (storeVersionTotals).
-	layout := held.currentLayout()
+	layout := held.layout
 	if sparse.layout.SameRendering(layout) {
 		layout = sparse.layout
 	}
 	markdown, offsets, layout, ok, cause, again := layout.AgentSplice(held.markdown, held.offsets, runs, read)
 	if !ok {
-		return nil, cause, nil
+		return nil, cause
 	}
 	recordSplicedBlocks(after, runs, again)
-	cell := pmdoc.NewSchemaRendering(markdown, layout, pmdoc.StoredTaskIDs{})
-	if err := production.PrepareSplicedRendering(ctx, cell, held.schema, runs, read, again); err != nil {
-		cell.Discard()
-		return nil, "", err
-	}
-	return &renderedTree{tree: after, markdown: markdown, offsets: offsets, layout: layout, schema: cell}, "", nil
+	return &renderedTree{tree: after, markdown: markdown, offsets: offsets, layout: layout, schema: held.schema}, ""
 }
 
 // recordSplicedBlocks records one render for each block the splice rendered: the changed and

@@ -242,6 +242,7 @@ type liveAheadDocuments map[string]owedDocument
 // documents the calling loop's earlier ticks found live ahead, which this tick counts again
 // without reading and keeps up to date.
 func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCursors, liveAhead liveAheadDocuments) (BlockIndexTick, error) {
+	ctx = withSchemaContext(ctx, readerSchema(ctx))
 	if liveAhead == nil {
 		liveAhead = liveAheadDocuments{}
 	}
@@ -967,6 +968,7 @@ func (s *Service) indexedRead(ctx context.Context, artifactID string) (markdown 
 // it. The pass measures its version's totals over it (recordVersionTotals), which a rendering's
 // text alone cannot give: a list whose spread the tree does not hold reads back holding one.
 func (s *Service) indexedTree(ctx context.Context, artifactID string) (*pmdoc.Node, error) {
+	ctx = withSchemaContext(ctx, readerSchema(ctx))
 	tree, held, err := s.heldTree(ctx, artifactID)
 	if err != nil || held {
 		return tree, err

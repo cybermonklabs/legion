@@ -23,9 +23,8 @@ type RebuildReport struct {
 }
 
 func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdown *string, actor model.Actor, precondition *model.EditPrecondition) (RebuildReport, VersionResult, error) {
-	production := pmdoc.BeginSchemaProduction()
-	defer production.Close()
-	ctx = context.WithValue(ctx, schemaContextKey{}, production.Context())
+	schema := pmdoc.CurrentSchemaContext()
+	ctx = withSchemaContext(ctx, schema)
 	if markdown != nil {
 		ctx = withCallerContent(ctx, s.safeDeleteHooks, precondition)
 	}
@@ -81,7 +80,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	}
 	var tree, stored *pmdoc.Node
 	if markdown == nil {
-		parsed, parseErr := storedTreeForSchema(production.Context(), latest.stored())
+		parsed, parseErr := storedTreeForSchema(schema, latest.stored())
 		if newer := documentSchemaError(parseErr); errors.Is(newer, ErrDocNewerContent) {
 			return RebuildReport{}, VersionResult{}, newer
 		}
@@ -89,14 +88,14 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			tree, err = uploadedInput(nil, parseErr)
 		} else {
 			tree = pmdoc.StripAnchorMarks(parsed)
-			production.Context().StripServerOwnedAttrs(tree)
+			schema.StripServerOwnedAttrs(tree)
 		}
 		stored = parsed
 	} else {
 		if !open {
 			return RebuildReport{}, VersionResult{}, ErrIssueClosed
 		}
-		tree, _, err = parseWrittenReplacingSchema(production.Context(), nil, *markdown)
+		tree, _, err = parseWrittenReplacingSchema(schema, nil, *markdown)
 	}
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
@@ -127,21 +126,16 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			closedStates = nil
 		}
 	}
-	canonical, offsets, err := renderTreeForSchema(production.Context(), tree)
+	canonical, offsets, err := renderTreeForSchema(schema, tree)
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
-	tasks := production.Context().StoredTaskIDsFromText(canonical)
-	schema := pmdoc.NewSchemaRendering(canonical, nil, tasks)
-	defer schema.Discard()
-	if err := production.PrepareRendering(ctx, schema, nil); err != nil {
-		return RebuildReport{}, VersionResult{}, err
-	}
+	tasks := schema.StoredTaskIDsFromText(canonical)
 	if markdown != nil {
 		if err := weighRendering("", canonical); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
-		latestTree, err := storedTreeForSchema(production.Context(), latest.stored())
+		latestTree, err := storedTreeForSchema(schema, latest.stored())
 		if newer := documentSchemaError(err); errors.Is(newer, ErrDocNewerContent) {
 			return RebuildReport{}, VersionResult{}, newer
 		}

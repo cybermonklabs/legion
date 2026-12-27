@@ -214,26 +214,3 @@ func compactHeaderRange(text string, at int, typ string) (int, int, bool) {
 	}
 	return start, start + end - 1, true
 }
-
-func (c SchemaContext) refreshCompactCarry(unit *carryUnit, written, original *Node, own string) *carryUnit {
-	next := *unit
-	next.nodes = c.manifest.carryNodes(written, original, -1, nil)
-	if len(next.nodes) == 0 {
-		return &next
-	}
-	var readings []uint32
-	var withoutReadings carryWriting
-	if unit.vary != nil && unit.vary.whole != nil && len(unit.vary.whole.readings) > 0 {
-		readings = unit.vary.whole.readings
-		cut, writing := unit.variant(1)
-		if template := unit.vary.whole.template; template != nil {
-			cut, writing = template.cut, template.writing
-		}
-		if cut.how == carryKept {
-			writing.text = own[:cut.prefix] + writing.text + own[len(own)-int(cut.suffix):]
-		}
-		withoutReadings = writing
-	}
-	next.vary = c.manifest.compactVariants(written, carryWriting{text: own, escapes: unit.extra().escapes}, withoutReadings, readings)
-	return &next
-}

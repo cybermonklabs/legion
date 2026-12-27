@@ -422,18 +422,8 @@ func documentMarkdownWithOffsets(tree *pmdoc.Node) (string, []pmdoc.BlockOffset,
 	return markdown, offsets, documentSchemaError(err)
 }
 
-func documentRenderingWithLayout(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
-	markdown, offsets, layout, err := pmdoc.RenderWithLayout(tree)
-	countDocumentRender(markdown)
-	return markdown, offsets, layout, documentSchemaError(err)
-}
-
 func layoutRenderingOf(tree *pmdoc.Node) (*layoutRendering, error) {
-	markdown, offsets, layout, err := documentRenderingWithLayout(tree)
-	if err != nil {
-		return nil, err
-	}
-	return layoutRenderingWith(markdown, offsets, layout), nil
+	return layoutRenderingForSchema(pmdoc.CurrentSchemaContext(), tree)
 }
 
 func documentRenderingValidWithLayout(tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {

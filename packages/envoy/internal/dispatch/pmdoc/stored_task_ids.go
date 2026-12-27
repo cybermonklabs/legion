@@ -70,7 +70,7 @@ func (s StoredTaskIDs) IDsForContext(context SchemaContext) (iter.Seq[string], e
 	}
 	if r.spelling {
 		if r.schema != context.Identity() {
-			return nil, fmt.Errorf("%w: stored task inventory requires its schema-install refresh", ErrSchema)
+			return nil, fmt.Errorf("%w: stored task inventory was built under another schema", ErrSchema)
 		}
 		if !r.exact {
 			return nil, fmt.Errorf("%w: stored task inventory has no document admission", ErrSchema)
@@ -219,40 +219,6 @@ func (l *Layout) WithWholeStoredTaskIDs(markdown string) *Layout {
 	}
 	context.recordTaskIDs(&next, markdown)
 	return &next
-}
-
-// RefreshStoredTaskIDs returns a new layout with facts re-established from its
-// exact rendering at a schema-install lifecycle boundary, never on an edit.
-func (l *Layout) RefreshStoredTaskIDs(markdown string) (*Layout, error) {
-	return CurrentSchemaContext().RefreshStoredTaskIDs(l, markdown)
-}
-
-// RefreshStoredTaskIDs prepares task identities and byte-parse acceptance only.
-// It preserves original-written comparisons and element provenance; owners that
-// use sparse stored verdicts must use RefreshLayoutForSchema with their written
-// block reader. The owner fences the result by exact rendering identity.
-func (c SchemaContext) RefreshStoredTaskIDs(l *Layout, markdown string) (*Layout, error) {
-	if c.manifest == nil {
-		return nil, fmt.Errorf("%w: schema context is missing", ErrSchema)
-	}
-	if l == nil {
-		return nil, nil
-	}
-	next := *l
-	if len(l.ends) == 1 && l.ends[0] == 0 && markdown == "" {
-		next.tasks = &storedTaskInventory{exact: true, schema: c.Identity(), manifest: c.manifest}
-		return &next, nil
-	}
-	if len(l.ends) == 0 || len(markdown) != int(l.ends[len(l.ends)-1])+len("\n") {
-		return nil, fmt.Errorf("%w: stored task refresh length does not match layout", ErrSchema)
-	}
-	c.recordTaskIDs(&next, markdown)
-	c.refreshStoredAdmission(&next, markdown)
-	return &next, nil
-}
-
-func (l *Layout) recordTaskIDs(markdown string) {
-	CurrentSchemaContext().recordTaskIDs(l, markdown)
 }
 
 func (c SchemaContext) recordTaskIDs(l *Layout, markdown string) {

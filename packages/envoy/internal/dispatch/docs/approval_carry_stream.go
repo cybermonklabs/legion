@@ -16,38 +16,10 @@ import (
 )
 
 func captureCarryRendering(ctx context.Context, rendered renderedTree) (renderedTree, pmdoc.SchemaContext) {
-	schema := schemaContextOf(ctx)
-	if rendered.schema != nil {
-		facts := rendered.schema.Facts()
-		rendered.layout, rendered.tasks = facts.Layout, facts.Tasks
-		schema = facts.Context
-	} else if rendered.layout != nil {
-		schema = rendered.layout.SchemaContext()
+	if rendered.schema.Identity() != (pmdoc.StoredTaskContext{}) {
+		return rendered, rendered.schema
 	}
-	rendered.schema = nil
-	return rendered, schema
-}
-
-func captureCarryPair(ctx context.Context, rendered renderedTree, input carryInput) (renderedTree, carryInput, error) {
-	approved, err := input.approvedSide()
-	if err != nil {
-		return renderedTree{}, carryInput{}, err
-	}
-	versionFacts, approvedFacts := pmdoc.CaptureSchemaRenderingPair(rendered.schema, approved.schema)
-	if rendered.schema != nil {
-		rendered.layout, rendered.tasks = versionFacts.Layout, versionFacts.Tasks
-		input.context = versionFacts.Context
-	} else if rendered.layout != nil {
-		input.context = rendered.layout.SchemaContext()
-	} else {
-		input.context = schemaContextOf(ctx)
-	}
-	if !input.context.EqualEffective(approvedFacts.Context) {
-		return renderedTree{}, carryInput{}, fmt.Errorf("carry renderings have different captured schema contexts")
-	}
-	input.approvedFacts = &approvedFacts
-	rendered.schema = nil
-	return rendered, input, nil
+	return rendered, readerSchema(ctx)
 }
 
 func storedTreeForSchema(schema pmdoc.SchemaContext, stored versions.Stored) (*pmdoc.Node, error) {
@@ -76,11 +48,7 @@ func holdsRenderedDecision(rendered renderedTree) bool {
 	return holdsDecision(rendered.tree)
 }
 
-func approvedCarryVersion(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID string, number int) (carryInput, bool, error) {
-	production := pmdoc.BeginSchemaProduction()
-	defer production.Close()
-	ledgerFrom(ctx).holdSchemaUse()
-	schema := production.Context()
+func approvedCarryVersion(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID string, number int, schema pmdoc.SchemaContext) (carryInput, bool, error) {
 	if number < 1 {
 		return carryInput{}, false, nil
 	}
@@ -105,10 +73,8 @@ func approvedCarryVersion(ctx context.Context, logger *slog.Logger, tx pgx.Tx, a
 	if entry != nil && !bytes.Equal(sum, entry.storedSum[:]) {
 		entry = nil
 	}
-	if entry != nil {
-		if err := entry.prepareUse(ctx, production); err != nil {
-			return carryInput{}, false, err
-		}
+	if entry != nil && !entry.schema.EqualEffective(schema) {
+		entry, version.cause = nil, wholeCauseSchemaInstall
 	}
 	if entry != nil && entry.rendersAsStored {
 		rereadKeep(ctx, tx, version, entry)
@@ -122,7 +88,7 @@ func approvedCarryVersion(ctx context.Context, logger *slog.Logger, tx pgx.Tx, a
 	if entry != nil {
 		rereadKeep(ctx, tx, version, entry)
 	} else {
-		entry, err = rereadFactsFromProduction(ctx, tx, version, production)
+		entry, err = rereadFactsFrom(ctx, tx, version, schema)
 		if err != nil {
 			return carryInput{}, false, skipUnreadableVersion(logger, artifactID, number, err)
 		}
@@ -165,21 +131,11 @@ func carryVerdictFromBlocks(input carryInput, cases []carryCase) (string, bool, 
 	if err != nil || !input.approvedOtherRenderer && !approved.rendersAsStored {
 		return "", false, err
 	}
-	if input.approvedFacts == nil {
-		facts := approved.schema.Facts()
-		input.approvedFacts = &facts
-	}
-	approvedLayout := input.approvedFacts.Layout
-	if input.context.Identity() == (pmdoc.StoredTaskContext{}) {
-		input.context = approvedLayout.SchemaContext()
-	}
-	if !input.context.EqualEffective(approvedLayout.SchemaContext()) || !input.context.EqualEffective(input.layout.SchemaContext()) {
+	approvedLayout := approved.layout
+	if !input.context.EqualEffective(approved.schema) || !input.context.EqualEffective(input.layout.SchemaContext()) {
 		return "", false, fmt.Errorf("%w: carry renderings have different captured contexts", pmdoc.ErrSchema)
 	}
 	typed := approved.typed
-	if !input.context.EqualEffective(approved.sourceContext) {
-		typed = nil
-	}
 	compare := func(mask pmdoc.CarryMask) (pmdoc.CarryStream, pmdoc.CarryStream, error) {
 		opts := pmdoc.CarryOptions{Mask: mask, ApproverAnswered: input.approverAnswered, Answered: input.answered, ApprovedMarks: approved.checkMarks, Typed: typed}
 		a, err := approvedLayout.CarryStream(approved.text, approved.offsets, opts)
@@ -242,11 +198,7 @@ func wholeCarryForGuard(input carryInput, cases []carryCase, err error) (string,
 		}
 	}
 	if input.approved == nil {
-		approved, readErr := input.approvedSide()
-		if readErr != nil {
-			return "", false, readErr
-		}
-		if input.approved, err = approved.originalTree(); err != nil {
+		if input.approved, err = input.context.ParseRendering(input.approvedText); err != nil {
 			return "", false, err
 		}
 	}

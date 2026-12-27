@@ -165,6 +165,7 @@ func TestAgentEditsStoreTheBasesVersions(t *testing.T) {
 		// shape's own name.
 		t.Run(strings.ReplaceAll(shape.name, "/", "-"), func(t *testing.T) { run.shape(t, shape) })
 	}
+	t.Run("schema-install", func(t *testing.T) { runSchemaInstallReplay(t, run) })
 	if run.rows == 0 {
 		t.Fatal("the replay wrote no row: an empty run is no evidence")
 	}

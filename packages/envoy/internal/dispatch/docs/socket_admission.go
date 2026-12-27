@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"path"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -31,15 +30,12 @@ type admissionRendering struct {
 }
 
 type preloadedDocument struct {
-	mu       sync.Mutex
 	loaded   guardedLoadResult
 	rendered admissionRendering
 	doc      *crdt.Doc
 }
 
 func (p *preloadedDocument) release() (guardedLoadResult, admissionRendering, *crdt.Doc) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	loaded, rendered, doc := p.loaded, p.rendered, p.doc
 	p.loaded, p.rendered, p.doc = guardedLoadResult{}, admissionRendering{}, nil
 	return loaded, rendered, doc
@@ -53,9 +49,6 @@ func (s *Service) takePreload(room string) (guardedLoadResult, admissionRenderin
 	loaded, rendered, doc := value.(*preloadedDocument).release()
 	head, err := s.persistence.Head(context.Background(), room)
 	if err != nil || head != loaded.Version {
-		if rendered.rendering != nil {
-			rendered.rendering.schema.Discard()
-		}
 		return guardedLoadResult{}, admissionRendering{}, nil, false
 	}
 	return loaded, rendered, doc, true
@@ -364,9 +357,8 @@ func (c *upgradeHeaderConn) Write(p []byte) (int, error) {
 }
 
 func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func(), documentSince int, err error) {
-	production := pmdoc.BeginSchemaProduction()
-	defer production.Close()
-	ctx = context.WithValue(ctx, schemaContextKey{}, production.Context())
+	schema := pmdoc.CurrentSchemaContext()
+	ctx = withSchemaContext(ctx, schema)
 	verdict, err := s.residentVerdict(ctx, room)
 	if err != nil {
 		return nil, 0, err
@@ -374,14 +366,14 @@ func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func
 	if verdict == verdictOutsideSchema {
 		return nil, 0, ErrDocOutsideSchema
 	}
-	tree, loaded, doc, err := s.loadDecodedTree(ctx, room)
+	tree, loaded, doc, err := s.loadDecodedTree(ctx, room, schema)
 	rendered := admissionRendering{tree: tree}
 	if err == nil && tree != nil && verdict != verdictInsideSchema {
 		if s.admissionRendered != nil {
 			s.admissionRendered(room)
 		}
 		var renderErr error
-		rendered.rendering, renderErr = layoutRenderingForSchema(production.Context(), tree)
+		rendered.rendering, renderErr = layoutRenderingForSchema(schema, tree)
 		if errors.Is(renderErr, ErrDocOutsideSchema) || errors.Is(renderErr, ErrDocNewerContent) {
 			err = renderErr
 		}
@@ -389,13 +381,7 @@ func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func
 	if err != nil {
 		return nil, 0, err
 	}
-	if rendered.rendering != nil {
-		if err := production.PrepareRendering(ctx, rendered.rendering.schema, schemaTreeReader(tree)); err != nil {
-			rendered.rendering.schema.Discard()
-			return nil, 0, err
-		}
-	}
-	documentSince = production.Context().DocumentSince(tree)
+	documentSince = schema.DocumentSince(tree)
 	if loaded == nil {
 		return func() {}, documentSince, nil
 	}
@@ -418,17 +404,11 @@ func (s *Service) offerPreload(room string, loaded *guardedLoadResult, rendered 
 		s.afterSocketPreload(room, &loaded.LoadResult)
 	}
 	if resident || lost {
-		if rendered.rendering != nil {
-			rendered.rendering.schema.Discard()
-		}
 		return func() {}
 	}
 	return func() {
 		if s.preloads.CompareAndDelete(room, preload) {
-			_, released, _ := preload.release()
-			if released.rendering != nil {
-				released.rendering.schema.Discard()
-			}
+			preload.release()
 		}
 	}
 }

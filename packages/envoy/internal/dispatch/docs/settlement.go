@@ -45,7 +45,7 @@ type settlement struct {
 	offsets        []pmdoc.BlockOffset
 	renderErr      error
 	tasks          pmdoc.StoredTaskIDs
-	schema         *pmdoc.SchemaRendering
+	schema         pmdoc.SchemaContext
 	credit         settlementVersionCredit
 	slots          []*suppressSlot
 	updates        [][]byte
@@ -90,8 +90,7 @@ func skipUnreadableSettlement(logger *slog.Logger, room string, err error) bool 
 
 func (s *Service) settleRoomWithin(parent context.Context, room string, generation uint64, mayLoad bool) settleOutcome {
 	parent = store.WithRun(parent, "")
-	settle := &settlement{service: s, room: room, generation: generation}
-	defer func() { settle.schema.Discard() }()
+	settle := &settlement{service: s, room: room, generation: generation, schema: pmdoc.CurrentSchemaContext()}
 	settle.stoppedShort = func(err error) settleOutcome {
 		if endsOnRefusal(err) {
 			return settle.endOnRefusedUpdate()
@@ -136,7 +135,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	ledger := &Ledger{service: s, ownTx: true}
 	defer ledger.Discard()
 	settle.cursor = s.cursorOf(settle.doc)
-	ctx := withWholeVersionBound(withRoomCursor(poolguard.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor))
+	ctx := withSchemaContext(withWholeVersionBound(withRoomCursor(poolguard.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor)), settle.schema)
 	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: wholeVersionBeginQuery})
 	if err != nil {
 		return settle.stoppedShort(fmt.Errorf("begin document transaction: %w", err))

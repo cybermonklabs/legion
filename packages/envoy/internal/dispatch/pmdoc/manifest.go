@@ -1,7 +1,6 @@
 package pmdoc
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -144,7 +143,12 @@ func (m *compiledManifest) install() {
 // write never adds an element it may not create. A value compileManifest refuses installs
 // nothing, and the process keeps the manifest it has.
 func Install(value BlockSchema) error {
-	return InstallContext(context.Background(), value)
+	compiled, err := CompileSchemaContext(value)
+	if err != nil {
+		return err
+	}
+	compiled.publish()
+	return nil
 }
 
 // asOfVersion is value as a build of version reads it: at that version, holding each typed

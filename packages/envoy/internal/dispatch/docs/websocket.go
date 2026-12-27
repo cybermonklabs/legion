@@ -150,8 +150,6 @@ func (a *servicePersistenceAdapter) LoadDoc(room string) ([]byte, error) {
 }
 
 func (a *servicePersistenceAdapter) readRoom(room string, handover bool) (_ *crdt.Doc, load *roomLoad, err error) {
-	production := pmdoc.BeginSchemaProduction()
-	defer production.Close()
 	defer a.service.logLoadFailure(room, "load_doc", &err)
 	load = a.service.beginRoomLoad(room)
 	defer func() {
@@ -163,12 +161,6 @@ func (a *servicePersistenceAdapter) readRoom(room string, handover bool) (_ *crd
 		}
 	}()
 	if loaded, rendered, doc, ok := a.service.takePreload(room); ok {
-		if rendered.rendering != nil {
-			if err := production.PrepareRendering(context.Background(), rendered.rendering.schema, schemaTreeReader(rendered.tree)); err != nil {
-				rendered.rendering.schema.Discard()
-				return nil, load, err
-			}
-		}
 		load.read(loaded, rendered)
 		if !handover || doc == nil {
 			return nil, load, nil
@@ -319,14 +311,6 @@ func (a *servicePersistenceAdapter) Compact(ctx context.Context, room string) er
 
 func (s *Service) failRoomLoad(room string, load *roomLoad, cause error) {
 	s.roomLoads.CompareAndDelete(room, load)
-	load.mu.Lock()
-	rendered := load.rendered
-	load.rendered = admissionRendering{}
-	load.state, load.guarded, load.appended = nil, nil, nil
-	load.mu.Unlock()
-	if rendered.rendering != nil {
-		rendered.rendering.schema.Discard()
-	}
 	s.failRoom(room, cause)
 }
 
@@ -418,8 +402,7 @@ func (s *Service) allowInjectOf(ctx context.Context, info websocket.InjectInfo, 
 }
 
 func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc) (err error) {
-	production := pmdoc.BeginSchemaProduction()
-	defer production.Close()
+	schema := pmdoc.CurrentSchemaContext()
 	defer s.logLoadFailure(room, "on_load_document", &err)
 	load, held := s.roomLoads.Load(room)
 	defer func() {
@@ -482,22 +465,17 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	}
 	var size int
 	var rendered admissionRendering
-	defer func() {
-		if err != nil && rendered.rendering != nil {
-			rendered.rendering.schema.Discard()
-		}
-	}()
 	if value, ok := s.roomLoads.Load(room); ok {
 		size, rendered = value.(*roomLoad).takeLoaded()
 	}
 	var renderErr error
 	if rendered.tree == nil || rendered.rendering == nil {
-		rendered.tree, renderErr = treeOfSchema(doc, production.Context())
+		rendered.tree, renderErr = treeOfSchema(doc, schema)
 		if renderErr == nil {
 			if s.admissionRendered != nil {
 				s.admissionRendered(room)
 			}
-			rendered.rendering, renderErr = layoutRenderingForSchema(production.Context(), rendered.tree)
+			rendered.rendering, renderErr = layoutRenderingForSchema(schema, rendered.tree)
 		}
 	}
 	var askBlocks map[string]struct{}
@@ -518,12 +496,6 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		}
 		rendered.rendering = withTotals
 	}
-	if rendered.rendering != nil && rendered.tree != nil {
-		if err := production.PrepareRendering(ctx, rendered.rendering.schema, schemaTreeReader(rendered.tree)); err != nil {
-			rendered.rendering.schema.Discard()
-			return err
-		}
-	}
 	s.countResidentBytes(counted, int64(size))
 	if current, err := readLiveDeletes(ctx, rooms, room); err != nil {
 		return err
@@ -541,10 +513,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		state.warmed = &warmedRoom{doc: doc, load: counted}
 	}
 	if value, ok := s.preloads.LoadAndDelete(room); ok {
-		_, released, _ := value.(*preloadedDocument).release()
-		if released.rendering != nil {
-			released.rendering.schema.Discard()
-		}
+		value.(*preloadedDocument).release()
 	}
 	if askBlocks == nil {
 		state.askBlocks = nil

@@ -2376,7 +2376,7 @@ func tableAnchorCheck(tree *batchTree, op model.EditOp) (tableAnchorSnapshot, []
 }
 
 func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, tree *pmdoc.Node, ops []model.EditOp) ([]tableAnchorSnapshot, error) {
-	return s.prevalidateTableOperations(ctx, artifactID, batchTreeForSchema(schemaContextOf(ctx), tree), ops, "")
+	return s.prevalidateTableOperations(ctx, artifactID, batchTreeForSchema(readerSchema(ctx), tree), ops, "")
 }
 
 // prevalidateTableOperations runs ops in order over start, refusing each table deletion whose

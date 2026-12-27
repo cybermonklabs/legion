@@ -78,10 +78,10 @@ func loadHeldTotals(ctx context.Context, artifactID string, write *liveWrite) er
 		return nil
 	}
 	held, _ := write.spliceInto()
-	if held == nil || held.currentLayout() == nil || held.currentLayout().BlocksMeasured() || held.currentLayout().HoldsDocumentTotals() {
+	if held == nil || held.layout == nil || held.layout.BlocksMeasured() || held.layout.HoldsDocumentTotals() {
 		return nil
 	}
-	schema := held.currentLayout().SchemaContext()
+	schema := held.schema
 	if write.totals != nil && write.totals.markdown == held.markdown && write.totals.context.EqualEffective(schema) {
 		return nil
 	}
@@ -126,60 +126,45 @@ type totalsQueryer interface {
 }
 
 func (s *Service) roomTotalsOf(ctx context.Context, q totalsQueryer, artifactID string, doc *crdt.Doc, tree *pmdoc.Node, rendering *layoutRendering) (*layoutRendering, error) {
-	for {
-		if rendering == nil {
-			return nil, nil
+	if rendering == nil || rendering.layout == nil || rendering.layout.BlocksMeasured() || rendering.layout.HoldsDocumentTotals() {
+		return rendering, nil
+	}
+	read, err := readLoadTotals(ctx, q, artifactID, rendering.markdown, rendering.schema)
+	if err != nil {
+		return rendering, err
+	}
+	next := *rendering
+	switch {
+	case read.own != nil:
+		next.layout = rendering.layout.WithDocumentTotals(*read.own)
+	case !read.held || doc == nil || tree == nil:
+		return rendering, nil
+	case read.indexed && read.latest.totals == nil && read.mismatched && !read.ownMismatch && read.latest.state == nil:
+		next.totalsCause = wholeCauseNoVersionState
+	case read.indexed && read.latest.totals == nil && read.mismatched && !read.ownMismatch && read.latest.state.rendererVersion != pmdoc.RendererVersion:
+		next.totalsCause = wholeCauseOtherRenderer
+	case read.indexed && read.latest.totals == nil && (read.ownMismatch || read.mismatched):
+		if scope := currentBlockWorkScope(); scope != nil {
+			scope.countWhole(indexWholeSite, wholeCauseOwedIndex)
+		} else {
+			s.blockWork().wholeDocument(indexWholeSite, wholeCauseOwedIndex)
 		}
-		facts := rendering.schema.Facts()
-		if facts.Layout == nil || facts.Layout.BlocksMeasured() || facts.Layout.HoldsDocumentTotals() {
-			return rendering, nil
-		}
-		read, err := readLoadTotals(ctx, q, artifactID, rendering.markdown, facts.Context)
+		measured, err := rendering.schema.MeasureOwnedTotals(rendering.layout, rendering.markdown, schemaTreeReader(tree))
 		if err != nil {
 			return rendering, err
 		}
-		next := *rendering
-		switch {
-		case read.own != nil:
-			next.schema = rendering.schema.WithLayoutForContext(facts.Context, func(layout *pmdoc.Layout) *pmdoc.Layout {
-				return layout.WithDocumentTotals(*read.own)
-			})
-		case !read.held || doc == nil || tree == nil:
-			return rendering, nil
-		case read.indexed && read.latest.totals == nil && read.mismatched && !read.ownMismatch && read.latest.state == nil:
-			next.totalsCause = wholeCauseNoVersionState
-		case read.indexed && read.latest.totals == nil && read.mismatched && !read.ownMismatch && read.latest.state.rendererVersion != pmdoc.RendererVersion:
-			next.totalsCause = wholeCauseOtherRenderer
-		case read.indexed && read.latest.totals == nil && (read.ownMismatch || read.mismatched):
-			if scope := currentBlockWorkScope(); scope != nil {
-				scope.countWhole(indexWholeSite, wholeCauseOwedIndex)
-			} else {
-				s.blockWork().wholeDocument(indexWholeSite, wholeCauseOwedIndex)
-			}
-			measured, err := facts.Context.MeasureOwnedTotals(facts.Layout, rendering.markdown, schemaTreeReader(tree))
-			if err != nil {
-				return rendering, err
-			}
-			row, err := versionTotalsRowOf(artifactID, read.latest.number, rendering.markdown, measured)
-			if err != nil {
-				return rendering, err
-			}
-			if _, err := q.Exec(ctx, versionTotalsInsert, row.appendArgs(make([]any, 0, 7), artifactID, read.latest.number)...); err != nil {
-				return rendering, fmt.Errorf("store document %s's initialized context totals: %w", artifactID, err)
-			}
-			next.schema = rendering.schema.WithLayoutForContext(facts.Context, func(*pmdoc.Layout) *pmdoc.Layout { return measured })
-		default:
-			ahead, err := totalsAheadOf(ctx, q, artifactID, doc, tree, rendering, read.latest)
-			if err != nil {
-				return rendering, err
-			}
-			next = *ahead
+		row, err := versionTotalsRowOf(artifactID, read.latest.number, rendering.markdown, measured)
+		if err != nil {
+			return rendering, err
 		}
-		if next.schema.Facts().Context.EqualEffective(facts.Context) {
-			return &next, nil
+		if _, err := q.Exec(ctx, versionTotalsInsert, row.appendArgs(make([]any, 0, 7), artifactID, read.latest.number)...); err != nil {
+			return rendering, fmt.Errorf("store document %s's initialized context totals: %w", artifactID, err)
 		}
-		rendering = &next
+		next.layout = measured
+	default:
+		return totalsAheadOf(ctx, q, artifactID, doc, tree, rendering, read.latest)
 	}
+	return &next, nil
 }
 
 // heldBatchLayout is the layout write's next batch reads its verdicts from, with the markdown of
@@ -196,7 +181,7 @@ func heldBatchLayout(write *liveWrite) (*pmdoc.Layout, string) {
 	if held == nil {
 		return nil, ""
 	}
-	layout := held.currentLayout().ForEdit()
+	layout := held.layout.ForEdit()
 	if !layout.BlocksMeasured() && !layout.HoldsDocumentTotals() && write.totals != nil && write.totals.markdown == held.markdown && write.totals.context.EqualEffective(layout.SchemaContext()) {
 		layout = layout.WithDocumentTotals(write.totals.totals)
 	}
@@ -319,7 +304,11 @@ func storeVersionTotals(ctx context.Context, tx pgx.Tx, artifactID string, numbe
 // totals of a stored version; a version's own write stores them beside its state
 // (recordVersionRows).
 func recordVersionTotals(ctx context.Context, tx pgx.Tx, artifactID string, number int, markdown string, tree *pmdoc.Node, layout *pmdoc.Layout) (*pmdoc.Layout, error) {
-	stored, totalsMarkdown, totalsLayout := versionTotalsForSchema(schemaContextOf(ctx), markdown, tree, layout)
+	schema, err := schemaContextOf(ctx)
+	if err != nil {
+		return nil, err
+	}
+	stored, totalsMarkdown, totalsLayout := versionTotalsForSchema(schema, markdown, tree, layout)
 	return stored, storeVersionTotals(ctx, tx, artifactID, number, totalsMarkdown, totalsLayout)
 }
 
@@ -328,7 +317,11 @@ func recordVersionTotals(ctx context.Context, tx pgx.Tx, artifactID string, numb
 // rendered from, with what the render recorded of its blocks (versionStateRowOf), in one statement
 // (storeVersionRows).
 func recordVersionRows(ctx context.Context, tx pgx.Tx, artifactID string, number int, markdown string, tree *pmdoc.Node, layout *pmdoc.Layout, state *versionState) error {
-	stored, totalsMarkdown, totalsLayout := versionTotalsForSchema(schemaContextOf(ctx), markdown, tree, layout)
+	schema, err := schemaContextOf(ctx)
+	if err != nil {
+		return err
+	}
+	stored, totalsMarkdown, totalsLayout := versionTotalsForSchema(schema, markdown, tree, layout)
 	totals, err := versionTotalsRowOf(artifactID, number, totalsMarkdown, totalsLayout)
 	if err != nil {
 		return err

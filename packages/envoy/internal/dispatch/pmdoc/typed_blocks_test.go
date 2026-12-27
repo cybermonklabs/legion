@@ -109,7 +109,7 @@ func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 				if err := validateAttributeValue("timed", "duration", attr, value); err != nil {
 					t.Fatalf("validate %v (%T): %v", value, value, err)
 				}
-				text, err := encodeTypedAttribute("timed", "duration", attr, value)
+				text, err := active.Load().encodeTypedAttribute("timed", "duration", attr, value)
 				if err != nil {
 					t.Fatalf("encode %v (%T): %v", value, value, err)
 				}
@@ -291,7 +291,7 @@ func TestMinutesAttributeRefusesInvalidForms(t *testing.T) {
 		if err := validateAttributeValue("timed", "duration", attr, value); err == nil || !strings.Contains(err.Error(), "duration") {
 			t.Errorf("validate %v (%T) = %v; want a refusal naming duration", value, value, err)
 		}
-		if _, err := encodeTypedAttribute("timed", "duration", attr, value); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "duration") {
+		if _, err := active.Load().encodeTypedAttribute("timed", "duration", attr, value); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "duration") {
 			t.Errorf("encode %v (%T) = %v; want ErrSchema naming duration", value, value, err)
 		}
 		if value != nil {
@@ -316,7 +316,7 @@ func TestMinutesAttributeRefusesInvalidForms(t *testing.T) {
 		if err := validateAttributeValue("timed", "duration", attr, value); err != nil {
 			t.Errorf("validate the held count %v (%T): %v", value, value, err)
 		}
-		if text, err := encodeTypedAttribute("timed", "duration", attr, value); err != nil || text != fmt.Sprintf("%.0f", math.Abs(count)) {
+		if text, err := active.Load().encodeTypedAttribute("timed", "duration", attr, value); err != nil || text != fmt.Sprintf("%.0f", math.Abs(count)) {
 			t.Errorf("encode the held count %v (%T) = %q, %v; want the plain count", value, value, text, err)
 		}
 		if err := validateBlockSchema(minutesTestSchema(value)); err == nil || !strings.Contains(err.Error(), minutesAttributeRule) {

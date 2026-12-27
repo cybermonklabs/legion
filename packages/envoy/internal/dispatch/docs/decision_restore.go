@@ -233,7 +233,7 @@ var errBlockIndexOwed = errors.New("docs: a document of the issue owes its block
 // kept for one release: decisions-step
 func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue string, work []graphcensus.RestoreWork, convert bool) (DecisionIssue, error) {
 	result := DecisionIssue{Issue: issue}
-	ctx = withOwnerVerified(ctx)
+	ctx = withSchemaContext(withOwnerVerified(ctx), readerSchema(ctx))
 	r := &issueRestore{
 		service: s, tx: tx, issue: issue, convert: convert, result: &result, present: map[string]*presentEdits{},
 		shapedAdded: map[string]map[string][]string{}, readingsWritten: map[string]map[string]bool{},

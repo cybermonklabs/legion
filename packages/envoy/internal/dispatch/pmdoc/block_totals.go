@@ -261,7 +261,7 @@ func (l *Layout) withMeasuredTotals(markdown string, read func(index int) (*Node
 				return nil, fmt.Errorf("%w: the reader's block %d writes other bytes than the layout's rendering holds for it", ErrSchema, index)
 			}
 		}
-		measured := l.schemaMeasuredBlock(index, written, own, keys)
+		measured := l.schemaContext().manifest.measureOneBlock(index, written, own, keys)
 		partial.totals.add(measured, l.writtenAt(index), 1)
 		if keepBlocks {
 			partial.blocks[index] = measured
@@ -339,7 +339,7 @@ func (l *Layout) MeasureBlock(markdown string, index int, block *Node) (err erro
 	if _, ok := l.writesItsBytes(index, written, block, own, charge, false); !ok {
 		return fmt.Errorf("%w: block %d writes other bytes than the layout's rendering holds for it", ErrSchema, index)
 	}
-	l.partial.blocks[index] = l.schemaMeasuredBlock(index, written, own, l.footnoteKeys())
+	l.partial.blocks[index] = l.schemaContext().manifest.measureOneBlock(index, written, own, l.footnoteKeys())
 	return nil
 }
 

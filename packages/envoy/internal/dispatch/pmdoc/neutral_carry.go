@@ -133,11 +133,6 @@ func WithoutCarryCheckMarks(tree *Node, approved map[string]CheckMarks) (*Node, 
 	})
 }
 
-// WithoutCarryReadings strips trailing admitted readings of decisions and answered asks.
-func WithoutCarryReadings(tree *Node, answered map[string]bool) (*Node, bool) {
-	return active.Load().withoutCarryReadings(tree, answered)
-}
-
 func (m *compiledManifest) withoutCarryReadings(tree *Node, answered map[string]bool) (*Node, bool) {
 	return changeCarryBlocks(tree, func(node *Node) (*Node, bool) {
 		if node.Type != "decision" && (!m.waitingTypes[node.Type] || !answered[node.ID()]) {

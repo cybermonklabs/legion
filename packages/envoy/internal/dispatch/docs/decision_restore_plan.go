@@ -205,8 +205,9 @@ func readSpecRemoval(ctx context.Context, q store.Queryer, issue, specID string,
 	}
 	removing, holder := 0, 0
 	var held *pmdoc.Node
+	schema := readerSchema(ctx)
 	for _, number := range numbers {
-		tree, _, _, readable, err := approvedVersion(ctx, ledgerFrom(ctx).logger(), q, specID, number)
+		tree, _, _, readable, err := approvedVersion(ctx, ledgerFrom(ctx).logger(), q, specID, number, schema)
 		if err != nil {
 			return specRemoval{}, err
 		}

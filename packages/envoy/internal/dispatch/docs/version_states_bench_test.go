@@ -37,7 +37,7 @@ func BenchmarkVersionStateWrite(b *testing.B) {
 				}); err != nil {
 					b.Fatalf("speculate: %v", err)
 				}
-				blocks, held := rendering.currentLayout().VersionBlocks(rendering.markdown)
+				blocks, held := rendering.layout.VersionBlocks(rendering.markdown)
 				if !held {
 					b.Fatal("the fixture's layout records no blocks")
 				}

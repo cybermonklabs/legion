@@ -244,7 +244,7 @@ func TestStoredTaskIDsDocsPayloadAndSharing(t *testing.T) {
 		var tasks pmdoc.StoredTaskIDs
 		live.View(func(*crdt.ApplyView) {
 			if room.rendering != nil {
-				tasks = room.rendering.currentLayout().StoredTaskIDs()
+				tasks = room.rendering.layout.StoredTaskIDs()
 			}
 		})
 		return tasks

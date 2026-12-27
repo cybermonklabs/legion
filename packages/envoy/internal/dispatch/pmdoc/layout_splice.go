@@ -411,14 +411,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	// measures the blocks it renders; a splice of one whose records are not reads none of them and
 	// answers a layout whose records are not measured either (MeasureBlocks), so a room's
 	// keystrokes pay nothing for them.
-	var schemaWitness *layoutSchemaWitness
-	if l.records != nil {
-		schemaWitness = l.records.witness.Load()
-	}
 	oldRecords := l.measuredRecords()
-	if oldRecords != nil {
-		schemaWitness = nil
-	}
 	var records *blockRecords
 	if oldRecords != nil {
 		records = &blockRecords{blocks: make([]blockRecord, 0, blocks)}
@@ -439,23 +432,22 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	}
 	captured := l.schemaContext()
 	s := &splicer{
-		l:             l,
-		markdown:      markdown,
-		offsets:       offsets,
-		read:          read,
-		r:             &renderer{manifest: captured.manifest, footnoteLabels: footnotes.set, spanBudget: maxSpanCells - l.spanCells},
-		next:          next,
-		old:           oldRecords,
-		records:       records,
-		touched:       change.touched,
-		moved:         change.moved,
-		agent:         agent,
-		footnotes:     footnotes,
-		keptLabels:    keptLabels,
-		keptSources:   keepIndexes,
-		pending:       -1,
-		partial:       partial,
-		schemaWitness: schemaWitness,
+		l:           l,
+		markdown:    markdown,
+		offsets:     offsets,
+		read:        read,
+		r:           &renderer{manifest: captured.manifest, footnoteLabels: footnotes.set, spanBudget: maxSpanCells - l.spanCells},
+		next:        next,
+		old:         oldRecords,
+		records:     records,
+		touched:     change.touched,
+		moved:       change.moved,
+		agent:       agent,
+		footnotes:   footnotes,
+		keptLabels:  keptLabels,
+		keptSources: keepIndexes,
+		pending:     -1,
+		partial:     partial,
 	}
 	if l.tasks != nil {
 		manifest := l.tasks.manifest
@@ -579,20 +571,6 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 			}
 			next.census = census
 		}
-	}
-	if witness := s.schemaWitness; witness != nil {
-		for _, moved := range s.moved {
-			if s.schemaChanged == nil {
-				s.schemaChanged = make(map[int]*Node)
-			}
-			s.schemaChanged[moved.index] = moved.written
-		}
-		written := s.r.b.Bytes()
-		refreshed, err := witness.context.refreshWitnessForSplice(next, unsafe.String(unsafe.SliceData(written), len(written)), runs, s.schemaChanged, witness.records)
-		if err != nil {
-			return nil, err
-		}
-		next.records.witness.Store(refreshed)
 	}
 	if summed {
 		// The sum reads the buffer the splice wrote, so the new document is never copied into
