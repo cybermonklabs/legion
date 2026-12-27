@@ -68,14 +68,16 @@ type coverageCounts struct {
 	orphans                             []string
 }
 
+const coverageSnapshotSQL = `pg_postmaster_start_time()::text || '/' || pg_current_snapshot()::text`
+
 // Reuse only a complete, committed read. A transaction may see its own
 // uncommitted changes without any change to its PostgreSQL snapshot.
 func (s *server) servingCounts(ctx context.Context, q queryer, who model.Actor, targets, issues []string, hasPlan bool) (map[string]servingCounts, []string, error) {
 	if q != s.deps.Store.Pool || who.Viewer == nil {
-		counts, orphans, _, err := conversationServingCounts(ctx, q, who, targets, issues, hasPlan, nil)
+		counts, orphans, _, err := conversationServingCounts(ctx, q, who, targets, issues, hasPlan)
 		return counts, orphans, err
 	}
-	const cut = `select pg_postmaster_start_time()::text || '/' || pg_current_snapshot()::text`
+	const cut = `select ` + coverageSnapshotSQL
 	var snapshot string
 	if err := q.QueryRow(ctx, cut).Scan(&snapshot); err != nil {
 		return nil, nil, err
@@ -86,7 +88,6 @@ func (s *server) servingCounts(ctx context.Context, q queryer, who model.Actor, 
 	c.mu.Lock()
 	prior := c.last
 	c.mu.Unlock()
-	var comparable *coverageCounts
 	if prior != nil && prior.hasPlan == hasPlan &&
 		prior.viewer == viewer && prior.credential == string(credential) &&
 		slices.Equal(prior.issues, issues) && slices.Equal(prior.targets, targets) {
@@ -95,9 +96,28 @@ func (s *server) servingCounts(ctx context.Context, q queryer, who model.Actor, 
 		}
 		// A commit on another issue changes the database snapshot too. Check
 		// only this audience's actual sources, not a database-wide generation.
-		comparable = prior
+		if prior.stamp != "" {
+			var unchanged bool
+			err := q.QueryRow(ctx, coverageUnchangedSQL, targets, issues, refs.VisibilityArg(who),
+				hasPlan, issues[0], prior.stamp).Scan(&unchanged, &snapshot)
+			if err != nil {
+				return nil, nil, err
+			}
+			if unchanged {
+				// Bind to the snapshot that proved equality, not the earlier
+				// one we checked. Readers already holding prior keep their cut.
+				revalidated := *prior
+				revalidated.snapshot = snapshot
+				c.mu.Lock()
+				if c.last == prior {
+					c.last = &revalidated
+				}
+				c.mu.Unlock()
+				return prior.counts, prior.orphans, nil
+			}
+		}
 	}
-	counts, orphans, stamp, err := conversationServingCounts(ctx, q, who, targets, issues, hasPlan, comparable)
+	counts, orphans, stamp, err := conversationServingCounts(ctx, q, who, targets, issues, hasPlan)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -120,11 +140,7 @@ func (s *server) servingCounts(ctx context.Context, q queryer, who model.Actor, 
 }
 
 // Both the read and its revalidation consume the same set of current facts.
-// The sequence identifies an immutable edge, not the time of a snapshot.
 var coverageInputsSQL = `
-		with serving as materialized (` + graphstore.CurrentTupleRead(
-	`t.to_id,t.from_id`, `t.from_id,t.to_id,t.asserted,t.seq`,
-	`t.kind='serves' and t.to_kind='requirement' and t.to_id = any($1) and t.from_kind='check'`) + `),
 		owned as (` + graphstore.CurrentTupleRead(
 	`t.to_id,t.from_id`, `t.from_id,t.asserted`,
 	`t.kind='of_issue' and t.to_kind='issue' and t.to_id = any($2) and t.from_kind='check'`) + `),
@@ -134,7 +150,6 @@ var coverageInputsSQL = `
 			left join graph_node_heads h on h.kind=n.kind and h.id=n.id
 			where n.kind='check' and n.state='settled'
 			  and n.id=any(array(select from_id from owned where asserted))
-			  and n.id=any(array(select from_id from serving where asserted))
 		),
 		plan_tasks as materialized (
 			select p.artifact_id,p.block_id,p.position,($4 and a.issue_key=$5 and ` + aliasedPlanRole + `) as own_plan
@@ -159,16 +174,24 @@ const coverageStampSQL = `
 		not exists(select from settled where last_transaction_id is null)
 		and not exists(select from plan_links where to_kind<>'requirement' or not(to_id=any($1)))
 	then row(
-		(select string_agg(row(s.seq,c.written,c.last_transaction_id)::text,'' order by s.seq)
-		 from serving s join settled c on c.id=s.from_id where s.asserted),
-		(select string_agg(row(p.artifact_id,p.block_id,p.position,p.own_plan,r.to_id)::text,''
-		 order by p.artifact_id,p.block_id collate "C",r.to_id collate "C")
-		 from plan_tasks p left join plan_links r using(artifact_id,block_id))
+		(select string_agg(row(id,written,last_transaction_id)::text,'' order by id collate "C")
+		 from settled),
+		(select string_agg(row(artifact_id,block_id,position,own_plan)::text,''
+		 order by artifact_id,block_id collate "C") from plan_tasks),
+		(select string_agg(row(artifact_id,block_id,to_id)::text,''
+		 order by artifact_id,block_id collate "C",to_id collate "C") from plan_links)
 	)::text else '' end`
 
-var coverageCountsSQL = coverageInputsSQL + `,
-		fingerprint(stamp) as materialized (` + coverageStampSQL + `),
-		reuse as materialized (select $6::text<>'' and stamp=$6 as ok from fingerprint),
+// Every change to a check's outgoing edges, including serves and part_of,
+// advances its head. Recheck all settled checks in scope, even ones that
+// did not serve a displayed requirement before. Do not plan the parent
+// walks and orphan counts until one of the inputs actually differs.
+var coverageUnchangedSQL = `with ` + coverageInputsSQL + ` select (` + coverageStampSQL + `)=$6, ` + coverageSnapshotSQL
+
+var coverageCountsSQL = `
+		with serving as materialized (` + graphstore.CurrentTupleRead(
+	`t.to_id,t.from_id`, `t.from_id,t.to_id,t.asserted`,
+	`t.kind='serves' and t.to_kind='requirement' and t.to_id = any($1) and t.from_kind='check'`) + `),` + coverageInputsSQL + `,
 		check_parents as materialized (` + refs.CurrentConversationParentsSQL("settled") + `),
 		visible_checks as (
 			select ck.id from settled ck
@@ -200,31 +223,27 @@ var coverageCountsSQL = coverageInputsSQL + `,
 			  or r.to_kind='block' and r.to_id=any(array(select id from visible_targets where kind='block')))
 		)
 		select id,kind,total from (
-			select case when (select ok from reuse) then $6 when not exists (
+			select case when not exists (
 				select from settled ck left join check_parents source on source.id=ck.id
 				where source.to_kind is null or source.to_kind not in ('ask','comment','message')
-			) then (select stamp from fingerprint) else '' end as id,
-			       case when (select ok from reuse) then 'reuse' else 'stamp' end as kind, 0 as total,null::integer as position
+			) then (` + coverageStampSQL + `) else '' end as id,
+			       'stamp' as kind, 0 as total,null::integer as position
 			union all
 			select serving.to_id as id,'check' as kind,count(*) as total,null::integer as position
 			from serving
-			where not (select ok from reuse) and serving.asserted and serving.from_id=any(array(select id from visible_checks))
+			where serving.asserted and serving.from_id=any(array(select id from visible_checks))
 			group by serving.to_id
 			union all
 			select to_id,'plan_task',count(*),null::integer from plan_links
-			where not (select ok from reuse) and to_kind='requirement' and to_id=any($1) group by to_id
+			where to_kind='requirement' and to_id=any($1) group by to_id
 			union all
 			select p.block_id,'orphan',0,p.position
 			from plan_tasks p
-			where not (select ok from reuse) and p.own_plan and (p.artifact_id,p.block_id) not in (select artifact_id,block_id from served_plans)
+			where p.own_plan and (p.artifact_id,p.block_id) not in (select artifact_id,block_id from served_plans)
 		) result order by position nulls last,id`
 
-func conversationServingCounts(ctx context.Context, q queryer, who model.Actor, targets, issues []string, hasPlan bool, prior *coverageCounts) (map[string]servingCounts, []string, string, error) {
-	var expected string
-	if prior != nil {
-		expected = prior.stamp
-	}
-	rows, err := q.Query(ctx, coverageCountsSQL, targets, issues, refs.VisibilityArg(who), hasPlan, issues[0], expected)
+func conversationServingCounts(ctx context.Context, q queryer, who model.Actor, targets, issues []string, hasPlan bool) (map[string]servingCounts, []string, string, error) {
+	rows, err := q.Query(ctx, coverageCountsSQL, targets, issues, refs.VisibilityArg(who), hasPlan, issues[0])
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("read what serves the requirement nodes: %w", err)
 	}
@@ -237,10 +256,6 @@ func conversationServingCounts(ctx context.Context, q queryer, who model.Actor, 
 		var count int
 		if err := rows.Scan(&id, &kind, &count); err != nil {
 			return nil, nil, "", err
-		}
-		if kind == "reuse" {
-			counts, orphans, stamp = prior.counts, prior.orphans, prior.stamp
-			continue
 		}
 		if kind == "stamp" {
 			stamp = id
