@@ -1,5 +1,8 @@
 {
   "properties": {
+    "control_note": {
+      "type": "string"
+    },
     "actor": {
       "anyOf": [
         {
