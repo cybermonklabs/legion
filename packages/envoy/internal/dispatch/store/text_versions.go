@@ -224,8 +224,6 @@ func (s *Store) TextVersionsReach(ctx context.Context) (reach time.Time, reached
 	return s.textVersionsReach(ctx)
 }
 
-// textVersionsReach is TextVersionsReach with each of settings run in its transaction before its
-// reads.
 func (s *Store) textVersionsReach(ctx context.Context, settings ...string) (reach time.Time, reached bool, err error) {
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadOnly})
 	if err != nil {

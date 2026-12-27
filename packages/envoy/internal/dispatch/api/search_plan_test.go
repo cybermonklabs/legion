@@ -26,28 +26,19 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 	residency := NewMeaningVectorResidency()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, meaningVectors: residency})
 	served.meaningArmsInline = true
-	// The server reads the fill's record once and keeps a done answer; read here, before the issue's
-	// create, whose related-item check would read it under the check's own deadline, and a read that
-	// deadline cut off answers not done for a second, in which a search would take the statements of
-	// before the fill while ExplainSearch, reading the record itself, takes the filled ones.
 	if !served.meaningVectorsFilled(t.Context()) {
 		t.Fatal("the server reads the meaning vector fill not done on a database whose fill is done")
 	}
 	createInteractionIssue(t, handler, "PLAN", title, spec)
 	processAllPending(t, database, embedder)
-	// Settled first, so nothing writes the issue or its spec between a search and its explain, and
-	// the BM25 read the explain makes answers what the search's read answered.
 	awaitSettledDocuments(t, database)
 
 	for _, row := range []struct {
 		name    string
 		query   url.Values
 		request SearchPlanRequest
-		// arm is the arm whose exact projects must hold PLAN, nil for a search by keywords alone; warm
-		// is whether a pass has read PLAN's graphs before the search. PLAN holds fewer copies of a
-		// kind than its kind's bound, so its arms read it exactly, warm or not.
-		arm  *meaningVectorArmKind
-		warm bool
+		arm     *meaningVectorArmKind
+		warm    bool
 	}{
 		{"issues by meaning", url.Values{"q": {words}, "kind": {"issue"}},
 			SearchPlanRequest{Words: words, Kind: "issue", Vector: queryVector(), Embedder: embedder.Identity(), MeaningVectorArms: true}, meaningVectorIssueArm, false},
@@ -134,10 +125,6 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 			}
 		})
 	}
-	// A server with the arms off (DISPATCH_MEANING_VECTOR_ARMS off) sends the set's own forms for a
-	// search of documents, and runs no queue, so ExplainSearch asked for such a server explains them,
-	// on the same database where the rows above explained the queue's forms: the same request with
-	// MeaningVectorArms set is the control.
 	t.Run("documents by meaning, the arms off", func(t *testing.T) {
 		request := SearchPlanRequest{Words: words, Kind: "document", Vector: queryVector(), Embedder: embedder.Identity()}
 		off, err := ExplainSearch(t.Context(), database.Pool, request)
@@ -225,11 +212,8 @@ func TestExplainSearchRefusesWordsThatGivePostgresNoLexeme(t *testing.T) {
 	}
 }
 
-// errSearchPlanNoDatabase is what countedBegins refuses each BeginTx with.
 var errSearchPlanNoDatabase = errors.New("this stand-in opens no transaction")
 
-// countedBegins is a SearchPlanBeginner that counts each BeginTx and refuses it, so a test reads
-// whether ExplainSearch went as far as the database.
 type countedBegins struct{ begins int }
 
 func (c *countedBegins) BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error) {
@@ -237,7 +221,6 @@ func (c *countedBegins) BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error) 
 	return nil, errSearchPlanNoDatabase
 }
 
-// searchPlanValue is value as a failure prints it, a byte string as its text, cut to 200 bytes.
 func searchPlanValue(value any) string {
 	text := fmt.Sprintf("%#v", value)
 	if encoded, ok := value.([]byte); ok {

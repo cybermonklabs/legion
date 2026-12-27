@@ -164,8 +164,6 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 	meaningArguments := searchMeaningQueryArguments(ctx, subject, queryVector(), f.embedder.Identity())
 	relatedKeyword, relatedMeaning := f.relatedArguments(t)
 	mainRelatedKeyword, mainRelatedMeaning := f.relatedLexemeArgumentsFor(f.project)
-	// The check's meaning statement binds the meaning vector choice of a check of the fixture's
-	// project after every other argument (relatedMeaningSearch).
 	checkScope := searchParameters{project: f.project, viewer: everyProjectViewer}
 	relatedMeaningBound := withMeaningVectorChoice(t, ctx, f.database, checkScope, slices.Concat(relatedMeaning, documentSearchSeen()))
 	documents := []string{f.notes, f.atlas}
@@ -189,8 +187,6 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 			holds:           documents,
 		},
 		{
-			// Main's text matches the lexemes itself, where this build's statement reads the rows
-			// its match answered (relatedOpener), so main's binds the lexemes and their idf.
 			name:            "the related-item check's keyword stage",
 			statement:       relatedKeywordQuery,
 			oracle:          mainRelatedKeywordQuery,

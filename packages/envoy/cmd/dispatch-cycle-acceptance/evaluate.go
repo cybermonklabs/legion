@@ -17,26 +17,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 )
 
-// writeClasses are embeddings_write_counts' classes, each judged on its own.
 var writeClasses = []string{"insert", "delete", "update_embed", "update_vector", "update_keep"}
 
-// baselineDays is how many days before the cycle the write rate and the search share are read.
 const baselineDays = 7
 
-// readingSlack is how far from the window's start or end a reading of idx_scan may be and still
-// stand for it, and hourGap the longest gap between two readings of the window: collect reads each
-// hour from a loop that sleeps between reads, so a reading is late by that loop's step.
 const (
 	readingSlack = 15 * time.Minute
 	hourGap      = 75 * time.Minute
 )
 
-// trafficTail is how long after the cycle's end the traffic window runs: cf-production reads the
-// API's traffic from the cycle's start to one hour after its end.
 const trafficTail = time.Hour
 
-// rules is every rule a verdict can name, in the order the evaluation applies them. testdata's
-// README describes each.
 var rules = []string{
 	"missing:record", "missing:server-lines", "missing:cycle", "missing:ages", "missing:activity", "missing:shared-ages",
 	"missing:transaction-ids", "missing:wraparound-vacuums", "missing:write-counts", "missing:search-records",
@@ -108,15 +99,11 @@ type ReportedFactor struct {
 	Note                   string   `json:"note"`
 }
 
-// cycle is a cycle as the server's lines give it: the start of its first rebuild at or after the
-// time it became due, and the end of the first cycle cleanup that completed after that.
 type cycle struct {
 	Start time.Time
 	End   *time.Time
 }
 
-// windowEnd is the end of the traffic window: one hour after the cycle's end, or the record's end
-// for a cycle that has not ended.
 func (c cycle) windowEnd(collected time.Time) time.Time {
 	if c.End != nil {
 		return c.End.Add(trafficTail)
@@ -124,7 +111,6 @@ func (c cycle) windowEnd(collected time.Time) time.Time {
 	return collected
 }
 
-// last is the cycle's end, or the record's end for a cycle that has not ended.
 func (c cycle) last(collected time.Time) time.Time {
 	if c.End != nil {
 		return *c.End
@@ -132,8 +118,6 @@ func (c cycle) last(collected time.Time) time.Time {
 	return collected
 }
 
-// evaluation is one evaluate's state: the record, its deadline, the failures so far and what it
-// reports.
 type evaluation struct {
 	record   *Record
 	deadline time.Duration
@@ -145,10 +129,6 @@ func (e *evaluation) fail(rule, format string, args ...any) {
 	e.failures = append(e.failures, Failure{Rule: rule, Detail: fmt.Sprintf(format, args...)})
 }
 
-// evaluate applies every failing rule of cf-production's negative control to record, with deadline
-// R4's time from the cycle's due time to its end. A reading the record lacks fails on that
-// reading's missing rule; a rule that needs a missing reading is not applied, so one absence fails
-// once.
 func evaluate(record *Record, deadline time.Duration) Verdict {
 	e := &evaluation{record: record, deadline: deadline}
 	e.run()
@@ -209,8 +189,6 @@ func (e *evaluation) run() {
 	e.platform(c, rebuilt)
 }
 
-// otherReadingsPresent fails each reading's missing rule for a record whose cycle could not be
-// read, so a record without its server lines still names every other reading it lacks.
 func (e *evaluation) otherReadingsPresent() {
 	r := e.record
 	for _, member := range []struct {
@@ -229,9 +207,6 @@ func (e *evaluation) otherReadingsPresent() {
 	}
 }
 
-// deriveCycle reads the cycle of the record's table from the server's lines: the first rebuild
-// started at or after the cycle's due time, and the first cleanup of the table that completed after
-// that start.
 func deriveCycle(record *Record) (cycle, bool) {
 	if record.Meta == nil || record.ServerLines == nil {
 		return cycle{}, false
@@ -277,7 +252,6 @@ func (e *evaluation) cycleDeadline(c cycle) {
 	}
 }
 
-// cycleHours is each UTC hour the cycle runs in, from its start's hour to the hour of its end.
 func cycleHours(c cycle, collected time.Time) []time.Time {
 	var hours []time.Time
 	for hour := c.Start.UTC().Truncate(time.Hour); hour.Before(c.last(collected)); hour = hour.Add(time.Hour) {
@@ -286,8 +260,6 @@ func cycleHours(c cycle, collected time.Time) []time.Time {
 	return hours
 }
 
-// baselineRead reports, as a failure detail, why a read of the seven days before the cycle and of
-// the cycle's own hours does not cover what the rules compare; "" where it does.
 func baselineRead(from, to *time.Time, cycleFrom, cycleTo time.Time, hours []time.Time) string {
 	if from == nil || to == nil {
 		return "no read of the seven days before the cycle"
@@ -302,9 +274,6 @@ func baselineRead(from, to *time.Time, cycleFrom, cycleTo time.Time, hours []tim
 	return ""
 }
 
-// countOf is the committed writes of class in hour: the sum of its rows, none being zero. writeRate
-// reads it only once each day of the seven and each hour of the cycle holds a row of some class
-// (rowsRead), so a read that returned no rows is a missing reading, never an hour of no writes.
 func countOf(hours []ClassHour, class string, hour time.Time) int64 {
 	var n int64
 	for _, row := range hours {
@@ -315,8 +284,6 @@ func countOf(hours []ClassHour, class string, hour time.Time) int64 {
 	return n
 }
 
-// rowsRead fails missing:write-counts for each day of the seven before the cycle's first hour, and
-// each hour of the cycle, that holds no row of any class, and reports whether every one holds one.
 func (e *evaluation) rowsRead(counts *WriteCounts, hours []time.Time) bool {
 	held := func(from, to time.Time) bool {
 		return slices.ContainsFunc(counts.Hours, func(row ClassHour) bool { return !row.Hour.Before(from) && row.Hour.Before(to) })
@@ -338,8 +305,6 @@ func (e *evaluation) rowsRead(counts *WriteCounts, hours []time.Time) bool {
 	return read
 }
 
-// writeRate fails an hour of the cycle that holds fewer committed writes of a class than the same
-// UTC hour of the quietest of the seven days before it, for that class.
 func (e *evaluation) writeRate(c cycle) {
 	counts := e.record.WriteCounts
 	if counts == nil {
@@ -376,10 +341,6 @@ func (e *evaluation) writeRate(c cycle) {
 	}
 }
 
-// searchShare fails an hour of the cycle whose share of failed, timed-out or meaning-timeout
-// searches is higher than the same UTC hour's of the worst of the seven days before it. An hour of
-// the cycle with no entry is a missing reading, never an hour with no bad search; an hour of the
-// seven days with none held no search.
 func (e *evaluation) searchShare(c cycle) {
 	searches := e.record.Searches
 	if searches == nil {
@@ -430,8 +391,6 @@ func (e *evaluation) searchShare(c cycle) {
 	}
 }
 
-// higherShare reports whether a's share of bad searches is higher than b's, an hour with no
-// search holding a share of none; it compares by cross-multiplying, so no share is rounded.
 func higherShare(a, b SearchHour) bool {
 	if a.Total == 0 {
 		return false
@@ -442,8 +401,6 @@ func higherShare(a, b SearchHour) bool {
 	return a.Bad*b.Total > b.Bad*a.Total
 }
 
-// releases fails a release applied during the cycle whose apply failed, or whose migration waited
-// on a maintenance backend past one watch interval.
 func (e *evaluation) releases(c cycle) {
 	r := e.record
 	if r.Releases == nil {
@@ -467,8 +424,6 @@ func (e *evaluation) releases(c cycle) {
 	}
 }
 
-// rebuild is one completed rebuild of the cycle: its line, the logical index it rebuilt and the OID
-// of its replacement.
 type rebuild struct {
 	line      ServerLine
 	index     string
@@ -476,9 +431,6 @@ type rebuild struct {
 	oidAfter  uint32
 }
 
-// rebuildsOf is each completed rebuild of table between from and to, from the server's rebuild
-// lines, in their order; a rebuild line of another table, outside the span or not completed is
-// none. table "" takes every table's.
 func rebuildsOf(record *Record, table string, from, to time.Time) []rebuild {
 	if record.ServerLines == nil {
 		return nil
@@ -496,8 +448,6 @@ func rebuildsOf(record *Record, table string, from, to time.Time) []rebuild {
 	return rebuilt
 }
 
-// indexScanCoverage fails a rebuilt index whose idx_scan was not read at the window's start, each
-// hour, and its end.
 func (e *evaluation) indexScanCoverage(c cycle, rebuilt []rebuild) {
 	r := e.record
 	if r.IndexScans == nil {
@@ -538,11 +488,6 @@ func uniqueIndexes(rebuilt []rebuild) []string {
 	return indexes
 }
 
-// windowFailures applies the rules of the traffic window from start to end: each rebuilt index's
-// replacement shows a rise of idx_scan between two readings after its swap, no statement that can
-// scan a measured index ran inside the window, and an identified search's executed plan, read
-// after the window, scans each rebuilt index. inside counts the statements inside the window. The
-// probe applies the same rules to the windows it makes.
 func windowFailures(record *Record, rebuilt []rebuild, start, end time.Time, inside *int) []Failure {
 	var failures []Failure
 	fail := func(rule, format string, args ...any) {
@@ -607,7 +552,6 @@ func windowFailures(record *Record, rebuilt []rebuild, start, end time.Time, ins
 	return failures
 }
 
-// rises reports whether some reading is above an earlier one.
 func rises(readings []IndexScan) bool {
 	sorted := slices.Clone(readings)
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].ReadAt.Before(sorted[j].ReadAt) })
@@ -632,19 +576,12 @@ func scanSeries(readings []IndexScan) string {
 	return strings.Join(parts, ", ")
 }
 
-// stringLiteral is one SQL string literal, its doubled quotes included.
 var stringLiteral = regexp.MustCompile(`'(?:[^']|'')*'`)
 
-// explainAnalyze is an EXPLAIN that executes its statement.
 var explainAnalyze = regexp.MustCompile(`\bexplain\s*(\([^)]*\banalyze\b|analy[sz]e\b)`)
 
-// identifier is a bare or quoted identifier's characters.
 var identifier = regexp.MustCompile(`[a-z_][a-z0-9_$]*`)
 
-// canScanMeasuredIndex reports whether sql can scan a measured index: an EXPLAIN that executes its
-// statement, or a statement that names embeddings or a meaning_vectors table, whose rows only the
-// indexes measured serve. A name inside a string literal is no read, so a catalog read that names
-// the table as a value is not one; the check's own reads name it as a parameter.
 func canScanMeasuredIndex(sql string) bool {
 	text := strings.ToLower(stringLiteral.ReplaceAllString(sql, "''"))
 	if explainAnalyze.MatchString(text) {
@@ -658,14 +595,11 @@ func canScanMeasuredIndex(sql string) bool {
 	return false
 }
 
-// planNode is the part of an EXPLAIN (FORMAT JSON) node the evaluation reads.
 type planNode struct {
 	IndexName string     `json:"Index Name"`
 	Plans     []planNode `json:"Plans"`
 }
 
-// planScans is every index plan's nodes scan, nested plans, init plans and subplans included,
-// read from EXPLAIN (FORMAT JSON)'s output: a list of one object with a Plan.
 func planScans(plan json.RawMessage) ([]string, error) {
 	var explained []struct {
 		Plan *planNode `json:"Plan"`
@@ -694,8 +628,6 @@ func planScans(plan json.RawMessage) ([]string, error) {
 	return scans, nil
 }
 
-// growth reports the disk and write-ahead-log growth over the cycle, and fails a record whose
-// series do not span it.
 func (e *evaluation) growth(c cycle) {
 	growth := e.record.Growth
 	if growth == nil {
@@ -727,10 +659,6 @@ func (e *evaluation) growth(c cycle) {
 	e.reported.WALWrittenBytes = &written
 }
 
-// platform checks the measured platform factor against the server's lines and the copy's run:
-// production's rebuild window over the copy's, under one build setting, and the spec Design's
-// estimate at that factor, f × the copy's rebuild window + f^1.8 × its graph repair + f × the rest
-// of its cleanup, against the deadline.
 func (e *evaluation) platform(c cycle, rebuilt []rebuild) {
 	p := e.record.Platform
 	if p == nil {
@@ -769,8 +697,6 @@ func (e *evaluation) platform(c cycle, rebuilt []rebuild) {
 		e.fail("platform-factor", "the record's platform factor is %g; production's rebuild window over the copy's is %s / %s = %g",
 			p.Factor, time.Duration(p.RebuildWindow), time.Duration(p.Copy.RebuildWindow), factor)
 	}
-	// The estimate is held to the record's own factor, so a wrong factor fails on the check above
-	// and a wrong sum on its own; the report gives the estimate at the measured factor.
 	recorded := cycleEstimate(p.Factor, p.Copy)
 	if !within(recorded, time.Duration(p.Estimate), time.Second) {
 		e.fail("platform-factor", "the record's estimate at its factor is %s; %g × %s + %g^1.8 × %s + %g × %s is %s",
@@ -786,13 +712,10 @@ func (e *evaluation) platform(c cycle, rebuilt []rebuild) {
 
 func within(a, b, slack time.Duration) bool { return (a - b).Abs() <= slack }
 
-// cycleEstimate is the spec Design's estimate of production's cycle at platform factor f, from the
-// copy's run: f × its rebuild window + f^1.8 × its graph repair + f × the rest of its cleanup.
 func cycleEstimate(f float64, copy CopyRun) time.Duration {
 	return time.Duration(f*float64(copy.RebuildWindow) + math.Pow(f, 1.8)*float64(copy.GraphRepair) + f*float64(copy.CleanupRest))
 }
 
-// reportLines reports the cycle's statements and the freeze's progress from the server's lines.
 func (e *evaluation) reportLines() {
 	for _, line := range sortedLines(e.record.ServerLines.Lines) {
 		switch line.Message {
@@ -816,7 +739,6 @@ func (e *evaluation) reportLines() {
 	}
 }
 
-// clearMember sets the record member that value points at to nil, as if its file were absent.
 func clearMember(value any) {
 	member := reflect.ValueOf(value).Elem()
 	member.Set(reflect.Zero(member.Type()))

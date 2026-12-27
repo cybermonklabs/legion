@@ -8,11 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// meaningVectorWriteTriggers is each trigger that writes meaning_vectors or queues an owner repair
-// from a write to embeddings or an owner table (migrations 20261212052520, 20261212052521,
-// 20261215213326): the sync of a vector written, cleared, relabelled or deleted, and the repair
-// queue's owner triggers. The hiding triggers (20261222230002 to 20261222230007) are not among
-// them: a test that stops the sync keeps a hide's delete of its owner's copies.
 var meaningVectorWriteTriggers = []struct{ table, trigger string }{
 	{"embeddings", "meaning_vectors_insert"},
 	{"embeddings", "meaning_vectors_update"},

@@ -258,8 +258,6 @@ func newMeaningDocumentDateFixture(t *testing.T) meaningDocumentDateFixture {
 			t.Fatalf("write %s: %v", step.what, err)
 		}
 	}
-	// The related-item check's keyword legs read search_items, which a server whose process runs
-	// no search items worker fills only when something drains its queue.
 	drainThenAnalyze(t, ctx, database, "analyze")
 	rows, err := database.Pool.Query(ctx, `
 		select a.id::text, a.project_key, i.updated_at, array_agg(v.created_at order by v.number)
@@ -324,9 +322,6 @@ type meaningDocumentArmStatement struct {
 func (f meaningDocumentDateFixture) statements(t *testing.T) []meaningDocumentArmStatement {
 	t.Helper()
 	word := meaningDocumentDateWord
-	// related is a related-item meaning statement's arguments over this fixture: this build's,
-	// bound with the rows the check's match answers for its one term (relatedMatchesOver), and
-	// main's, bound with the lexeme and its idf, which main's text matches itself.
 	related := func(project string, excluding bool) (live, main []any) {
 		terms := relatedTerms{Terms: []relatedTerm{{Lexeme: word, IDF: 2.5}}, TSQuery: "'" + word + "'"}
 		search := slices.Concat(

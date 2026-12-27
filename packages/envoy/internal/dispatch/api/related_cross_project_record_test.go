@@ -18,17 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// legStart is how far past the check's start its clock stands when the embedding answers and the
-// cross-project leg starts, so a leg's time read from the check's start reads apart from one read
-// from the leg's own start.
 const legStart = 50 * time.Millisecond
 
-// crossProjectLegCase is one case's corpus and the server its check runs on: the asking project as
-// crossProjectAsker seeds it, another project whose one answered question the leg finds (offered),
-// and an issue of the asking project, inserted with no write and so with no check of its own, that
-// the check is recorded for (source). The seed writes run their checks on the handler's server and
-// the wall clock. The case's check runs on srv, a direct server on the same database whose clock
-// stands at checkStart until the case moves it, so no grace or deadline of the check ends on its own.
 type crossProjectLegCase struct {
 	database *store.Store
 	embedder *crossProjectEmbedder
@@ -62,10 +53,6 @@ func newCrossProjectLegCase(t *testing.T, project, other string) *crossProjectLe
 	}
 }
 
-// check runs the case's check on a goroutine of its own, as a question's when question is set,
-// recorded for the case's source issue, and answers the channel its answer comes on. The check runs
-// past every route, so its context is given the viewer each of its transactions reads
-// (snapshotViewerOf), held for no credential.
 func (c *crossProjectLegCase) check(question bool) <-chan *displaymodel.Suggestions {
 	input := crossProjectInput(c.project)
 	input.question, input.record = question, true
@@ -77,8 +64,6 @@ func (c *crossProjectLegCase) check(question bool) <-chan *displaymodel.Suggesti
 	return answered
 }
 
-// startLeg runs the case's check as a question's and lets its embedding answer, and so its leg
-// start, only once the check's clock stands legStart past the check's start.
 func (c *crossProjectLegCase) startLeg(t *testing.T) <-chan *displaymodel.Suggestions {
 	t.Helper()
 	called, release := c.embedder.hold()
@@ -90,11 +75,6 @@ func (c *crossProjectLegCase) startLeg(t *testing.T) <-chan *displaymodel.Sugges
 	return answered
 }
 
-// crossProjectLegGate stands in for the read of the case's cross-project leg
-// (server.beforeCrossProjectRead), which the leg comes to once it holds its meaning-search slot:
-// it tells the case the leg is there (reached), then holds the leg, whatever its context does,
-// until the case answers it on answer: nil lets the read run on, an error is the read failing.
-// The case's cleanup answers a leg the case left held.
 type crossProjectLegGate struct {
 	reached chan struct{}
 	answer  chan error
@@ -115,7 +95,6 @@ func (c *crossProjectLegCase) gate(t *testing.T) *crossProjectLegGate {
 	return gate
 }
 
-// crossProjectLegRecord is what a related_checks row holds of its check's cross-project leg.
 type crossProjectLegRecord struct {
 	ms      *int
 	dropped *bool
@@ -138,7 +117,6 @@ func samePointee[T comparable](a, b *T) bool {
 	return (a == nil) == (b == nil) && (a == nil || *a == *b)
 }
 
-// requireLeg fails the case unless the one related_checks row of its source records want.
 func (c *crossProjectLegCase) requireLeg(t *testing.T, want crossProjectLegRecord) {
 	t.Helper()
 	rows, err := c.database.Pool.Query(context.Background(), `
@@ -241,18 +219,12 @@ func TestADroppedCrossProjectLegIsRecordedWithItsReasonAndTime(t *testing.T) {
 	t.Run("a leg its grace ends while it waits for a slot", func(t *testing.T) {
 		t.Parallel()
 		c := newCrossProjectLegCase(t, "LEGSLOT", "LEGSLOTO")
-		// reads counts the check's reads of its clock: the third, after the check's start and its
-		// stages' start, is its keyword stage's answer, by which the stage's match is in hand.
 		var reads atomic.Int64
 		c.srv.deps.Clock = clocktest.WithNow(c.clock, func() time.Time {
-			// Capture the time before the counter lets the case go on.
 			at := c.clock.Now()
 			reads.Add(1)
 			return at
 		})
-		// Two places stand for two earlier questions' stages, and the check's stage takes the third
-		// for its embedding. With its match in hand by the time the embedding answers, the stage
-		// keeps that place through its meaning statement and gives it back as it answers.
 		places := c.srv.meaningSearchSlots().relatedWork
 		if err := places.Acquire(t.Context(), 2); err != nil {
 			t.Fatalf("hold two internal places for the earlier questions: %v", err)
@@ -272,7 +244,6 @@ func TestADroppedCrossProjectLegIsRecordedWithItsReasonAndTime(t *testing.T) {
 		if err := testwait.Receive(t, "the later question's place, once the stage gave its own back", later); err != nil {
 			t.Fatalf("the later question took no place once the stage answered: %v", err)
 		}
-		// Every place is held now, by the case's three, so only the leg can be waiting.
 		waitUntil(t, "the leg to wait for a place", func() bool { return placeIsQueued(places) })
 		slotGrace := checkStart.Add(crossProjectGrace)
 		c.clock.AwaitArmedAt(t, "the check's grace for its leg", slotGrace)
@@ -288,10 +259,6 @@ func TestADroppedCrossProjectLegIsRecordedWithItsReasonAndTime(t *testing.T) {
 	t.Run("a question's check whose meaning stage falls back to keywords", func(t *testing.T) {
 		t.Parallel()
 		c := newCrossProjectLegCase(t, "LEGBACK", "LEGBACKO")
-		// The check's embedder answers its question with a vector of three values, against which no
-		// stored vector of 1,536 can be measured, so the stage's meaning statement fails once its
-		// embedding has answered and its leg has started, and the stage gives way to the keyword
-		// search, saying its meaning search failed.
 		c.srv.deps.Embedder = shortQueryEmbedder{Embedder: c.srv.deps.Embedder}
 		suggestions := testwait.Receive(t, "the check's answer", c.check(true))
 		if suggestions.Search != relatedKeywordsOnly || len(suggestions.OtherProjects) != 0 {
@@ -315,8 +282,6 @@ func TestADroppedCrossProjectLegIsRecordedWithItsReasonAndTime(t *testing.T) {
 	})
 }
 
-// shortQueryEmbedder answers every query with a vector of three values, and every other text as
-// the embedder it holds does.
 type shortQueryEmbedder struct{ embed.Embedder }
 
 func (e shortQueryEmbedder) Embed(ctx context.Context, texts []string, inputType embed.InputType) ([][]float32, error) {

@@ -25,18 +25,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// armsWorld keeps the undecorated answer so it can compare searches before route display work.
 type armsWorld struct {
 	*vectorArmWorld
 	mu   sync.Mutex
 	last string
 }
 
-// armsAcquireForTest is how long an arms world's server's helpers wait for their connections
-// (server.meaningArmsAcquire): on a loaded machine the deployment's 5 ms can keep a helper off its
-// connection, and a test that reads the helpers serving must not depend on the machine.
-// TestASearchWithNoHelperConnectionServesItsQueueAlone keeps the deployment's wait for its held
-// pool.
 const armsAcquireForTest = 10 * time.Second
 
 func newArmsWorld(t *testing.T, project string, options testServerOptions, residency *MeaningVectorResidency) *armsWorld {
@@ -74,8 +68,6 @@ func (w *armsWorld) search(t *testing.T, target string) string {
 	return w.last
 }
 
-// inline is target's answer with conn 0 serving the queue alone (server.meaningArmsInline), as a
-// search whose helpers have no connection serves it: the reference.
 func (w *armsWorld) inline(t *testing.T, target string) string {
 	t.Helper()
 	w.served.meaningArmsInline = true
@@ -83,10 +75,6 @@ func (w *armsWorld) inline(t *testing.T, target string) string {
 	return w.search(t, target)
 }
 
-// warmPool leaves two of the server's connections idle, so the next search's helper finds its
-// connection without opening one: opening one can take longer than meaningArmsAcquireWait on a
-// loaded machine, and a search whose helpers find none serves its queue on conn 0 alone, as
-// TestASearchWithNoHelperConnectionServesItsQueueAlone holds.
 func (w *armsWorld) warmPool(t *testing.T) {
 	t.Helper()
 	pool := w.served.deps.Store.Pool
@@ -102,8 +90,6 @@ func (w *armsWorld) warmPool(t *testing.T) {
 	second.Release()
 }
 
-// beside is target's answer with conn 0 held off the shared queue while a helper holds a
-// connection (server.meaningConn0OffShared), so the helpers serve every item they can.
 func (w *armsWorld) beside(t *testing.T, target string) string {
 	t.Helper()
 	w.warmPool(t)
@@ -112,8 +98,6 @@ func (w *armsWorld) beside(t *testing.T, target string) string {
 	return w.search(t, target)
 }
 
-// growProject writes, in project, an issue and comments of it, each embedded near the query at an
-// angle of its own, so the project's partition holds comments copies of the comment kind.
 func (w *armsWorld) growProject(t *testing.T, project string, comments int) {
 	t.Helper()
 	issue := createInteractionIssue(t, w.handler, project, "Chart the reef", "The reef survey.")
@@ -125,7 +109,6 @@ func (w *armsWorld) growProject(t *testing.T, project string, comments int) {
 	processAllPending(t, w.database, w.embedder)
 }
 
-// armsTarget is target with query's words and values.
 func armsTarget(route string, query url.Values) string {
 	return route + "?" + query.Encode()
 }
@@ -161,9 +144,7 @@ func TestAQueueOnItsHelpersAnswersConn0sRows(t *testing.T) {
 	for _, words := range []string{searchAtCutQuery, "reef sounding"} {
 		for _, row := range []struct {
 			name, target string
-			// finds is the item only the arms find that the search with the first words must
-			// answer, or "" for a search that does not read the small project.
-			finds string
+			finds        string
 		}{
 			{"a small project, read exactly", v1(url.Values{"q": {words}, "project": {small}}), w.comment},
 			{"a large project, walked", v1(url.Values{"q": {words}, "project": {large}}), ""},
@@ -196,8 +177,6 @@ func TestAQueueOnItsHelpersAnswersConn0sRows(t *testing.T) {
 	})
 }
 
-// armsSnapshotClause is the clause of a helper's opening statement that imports the meaning
-// transaction's snapshot (meaningQueue.openHelper).
 var armsSnapshotClause = regexp.MustCompile(`set transaction snapshot '[^']*'; `)
 
 // A hide committed after the search exported its snapshot and before a helper's transaction began
@@ -258,8 +237,6 @@ func TestAHideBetweenTheExportAndAHelperChangesNoItem(t *testing.T) {
 	}
 }
 
-// holdPool takes every connection of w's server's pool but one, held until t ends: a search that
-// takes the last one for its meaning transaction finds no connection for a helper.
 func (w *armsWorld) holdPool(t *testing.T) func() {
 	t.Helper()
 	pool := w.served.deps.Store.Pool
@@ -333,7 +310,6 @@ func TestASearchWhoseExportFailsServesItsQueueAlone(t *testing.T) {
 	})
 }
 
-// A missing cancellation or join must fail before the binary's deadline.
 const armsStopWithin = 5 * searchClientConnectionCheckInterval
 
 // stop cancels each helper still running and returns only once each has ended: no item of a
@@ -440,18 +416,12 @@ func testColdBudgetDropRecordsTheFullCountAndABoundedSample(t *testing.T) {
 	}
 }
 
-// armsFailOnOpen is an addition to a helper's opening statement (beforeMeaningArmsOpen) that makes
-// every item it runs fail, and a pause that holds it in its opening: a search_path of pg_catalog
-// alone, in which an item's unqualified meaning_vectors and embeddings name no relation; and a
-// pg_sleep past any bound.
 const (
 	armsFailOnOpen   = "; set local search_path = pg_catalog"
 	armsSleepOnOpen  = "; select pg_sleep(60)"
 	armsBoundForTest = 2 * time.Second
 )
 
-// armsDegraded is the degraded mark of a search's answer, or "" for an answer that carries none or
-// is no answer.
 func armsDegraded(t *testing.T, response *httptest.ResponseRecorder) string {
 	t.Helper()
 	var answer struct {
@@ -531,7 +501,6 @@ func TestAnItemEndsAtTheSearchsBoundAfterAPause(t *testing.T) {
 	}
 	release := holdMeaningStatements(t, w.database)
 	defer release()
-	// The hold takes a connection of the server's pool, so the pool is warmed after it.
 	w.warmPool(t)
 	started := time.Now()
 	response := serveSearch(w.handler, searchAs(target, "alice", ""))
@@ -566,8 +535,6 @@ func TestASearchWhoseEmbeddingsAreLockedAnswersWithinItsBound(t *testing.T) {
 			w.served.meaningArmsInline = row.inline
 			release := holdMeaningStatements(t, w.database)
 			defer release()
-			// The hold takes a connection of the server's pool, so the pool is warmed after it: a
-			// search whose helper found no idle connection would serve its queue on conn 0 alone.
 			w.warmPool(t)
 			started := time.Now()
 			response := serveSearch(w.handler, searchAs(target, "alice", ""))

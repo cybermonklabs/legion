@@ -71,6 +71,4 @@ type serverSearchState struct {
 	embeddingProjectKeysFill    fillRecordRead
 }
 
-// meaningSetting is one setting a test lowers in every walk's batch (meaningWalkSettings): its
-// name, the value it takes for the walk, and the value it is set back to after it.
 type meaningSetting struct{ name, value, restore string }

@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// Every graph of meaning_vectors builds at m 16 and ef_construction 64: at m 48 and
-// ef_construction 400 a build took about ten times as long and its walks were 1.6 to 2.3 times
-// slower, at the same recall.
 const (
 	meaningGraphM              = 16
 	meaningGraphEFConstruction = 64
@@ -27,8 +24,6 @@ const (
 // release builds any longer and RetireIndexes drops.
 const MeaningVectorGraphSuffix = "_hnsw"
 
-// meaningGraphSuffixesSQL is the end of each graph's name after its partition's (MeaningGraphName),
-// as an SQL array.
 var meaningGraphSuffixesSQL = func() string {
 	quoted := make([]string, len(MeaningGraphKinds))
 	for i, kind := range MeaningGraphKinds {
@@ -118,9 +113,6 @@ func (s *Store) BuildMeaningVectorIndexes(ctx context.Context, budget GraphBuild
 	return s.runMeaningGraphBuilds(ctx, budget, builds)
 }
 
-// awaitedMeaningGraphs lists each graph of a project's partition that is not valid, ready and live,
-// with its partition's rows of its kind, and each partition of them that holds none of its graphs
-// yet, whose first build it is.
 func (s *Store) awaitedMeaningGraphs(ctx context.Context) (builds []MeaningGraphBuild, first []string, err error) {
 	rows, err := s.Pool.Query(ctx, meaningVectorGraphsSQL)
 	if err != nil {
@@ -172,7 +164,6 @@ func (s *Store) awaitedMeaningGraphs(ctx context.Context) (builds []MeaningGraph
 	return builds, first, nil
 }
 
-// meaningGraphKindOfSuffix is the graph kind whose graphs' names end suffix.
 func meaningGraphKindOfSuffix(suffix string) (MeaningGraphKind, bool) {
 	for _, kind := range MeaningGraphKinds {
 		if MeaningGraphName("", kind.Key) == suffix {
@@ -220,7 +211,6 @@ func (s *Store) markPartitionRepeats(ctx context.Context, partition string) erro
 	return nil
 }
 
-// markRepeatRange is one range of markPartitionRepeats.
 func markRepeatRange(ctx context.Context, pool *Pool, project, lo string, hi *string) error {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {

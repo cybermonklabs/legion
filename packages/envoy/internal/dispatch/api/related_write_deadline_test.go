@@ -37,7 +37,6 @@ func (e *lateEmbedder) Embed(ctx context.Context, texts []string, kind embed.Inp
 	call := &lateEmbedCall{ctx: ctx, ended: make(chan struct{})}
 	e.called <- call
 	defer close(call.ended)
-	// Cancellation must not supply the answer whose absence the handler has to tolerate.
 	<-e.release
 	return nil, context.Canceled
 }

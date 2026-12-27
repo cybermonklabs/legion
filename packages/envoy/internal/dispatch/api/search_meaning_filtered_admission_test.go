@@ -14,21 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// filteredSmall is a project whose document and comment slices hold one passing row each, at the
-// exact-read bound the fixture's server reads every slice of more than one copy above, so a
-// filtered search of it has no dependent slice and asks for no place.
 const filteredSmall = "FSMALL"
 
-// filteredAdmissionKey carries, on a search's context, the hook its meaning items run
-// (filteredAdmissionHook): the admission test's server runs every search's items through the one
-// hook of the server, which holds only the items of a search whose context carries one.
 type filteredAdmissionKey struct{}
 
 type filteredAdmissionHook func(ctx context.Context, seen meaningItemSeen) []string
 
-// filteredGate holds the first item it is given until it is opened, whatever the item's context
-// does meanwhile: arrived answers the item once it is held, holding closes then, and ended closes
-// once the held item's context ends.
 type filteredGate struct {
 	arrived chan meaningItemSeen
 	holding chan struct{}
@@ -66,7 +57,6 @@ func (g *filteredGate) hold(ctx context.Context, seen meaningItemSeen) {
 	<-g.proceed
 }
 
-// awaitHolding waits until the gate holds an item, or is opened.
 func (g *filteredGate) awaitHolding() {
 	select {
 	case <-g.holding:
@@ -74,10 +64,6 @@ func (g *filteredGate) awaitHolding() {
 	}
 }
 
-// filteredCleanupHook holds the first code read a helper of its search takes at gate, and holds
-// each code read its own connection takes until then, so the held item is a helper's and the search
-// itself ends on its own connection: with injected, where not "", that statement queued in the
-// batch of each code read the search's own connection runs.
 func filteredCleanupHook(gate *filteredGate, injected string) filteredAdmissionHook {
 	return func(ctx context.Context, seen meaningItemSeen) []string {
 		if seen.filtered != meaningFilteredCode {
@@ -142,8 +128,6 @@ func TestFilteredSearchAdmissionCoversBothKindsAndReleases(t *testing.T) {
 		t.Helper()
 		return testwait.Receive(t, "the search that held the place to return", running.answered)
 	}
-	// A phase runs only where the one before it passed: after a failed one the place may still be
-	// held, and the next phase's search, refused it, would wait for a code read it never takes.
 	if !t.Run("held across document and comment slices until it completes", func(t *testing.T) {
 		documents, comments := newFilteredGate(t), newFilteredGate(t)
 		first := w.prepare(t, every("document+comment"))
@@ -220,8 +204,6 @@ func TestFilteredSearchAdmissionCoversBothKindsAndReleases(t *testing.T) {
 		running := w.prepare(t, every("document+comment"))
 		w.launch(context.WithValue(t.Context(), filteredAdmissionKey{}, filteredCleanupHook(gate, "select 1/0")), running)
 		testwait.Receive(t, "a code read of the search at its cleanup barrier", gate.arrived)
-		// The helper's context ends once the search's failed connection has stopped its queue,
-		// which then waits for the held code read alone.
 		testwait.Receive(t, "the held code read's context to end", gate.ended)
 		requireFilteredRefused(t, w, &passEnds, every("document"), every("comment"))
 		gate.open()
@@ -233,10 +215,6 @@ func TestFilteredSearchAdmissionCoversBothKindsAndReleases(t *testing.T) {
 	})
 }
 
-// requireFilteredRefused runs ofs at once beside a search that holds the place and fails t unless
-// each answers, without waiting for the holder, its first-search walk's rows marked meaning_partial
-// with cause filter_budget in its answer and its record, with no filtered_pass step, while no count
-// pass ends, and unless the degraded counter rises once for each.
 func requireFilteredRefused(t *testing.T, w *filteredWorld, passEnds *atomic.Int64, ofs ...filteredSearchOf) {
 	t.Helper()
 	before, passes := searchDegradedCounts(t, w.registry), passEnds.Load()
@@ -271,8 +249,6 @@ func requireFilteredRefused(t *testing.T, w *filteredWorld, passEnds *atomic.Int
 	requireSearchDegradedCountChange(t, w.registry, before, contracts.SearchDegradedMeaningPartial, searchCauseFilterBudget, int64(len(ofs)))
 }
 
-// writeFilteredSmall writes FSMALL's passing comment and document, on its backlog issue, and answers
-// a reader of FSMALL alone. search_items takes them as the worker would.
 func writeFilteredSmall(t *testing.T, w *filteredWorld) model.Viewer {
 	t.Helper()
 	createInteractionIssue(t, w.handler, filteredSmall, "Filtered triage thread of "+filteredSmall, "")

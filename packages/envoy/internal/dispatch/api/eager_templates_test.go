@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The top-level tests that open each template eagerTemplates makes. A test that opens one names
-// itself in its list (requireEagerUser), so a run that selects it has TestMain make the template.
 var (
 	walkTwinBaseUsers = []string{
 		"TestAColdGraphsWalkEndsAtItsShare",
@@ -51,11 +49,6 @@ var (
 	}
 )
 
-// eagerTemplates are the templates TestMain makes before the tests (storetest.RunEager): each one
-// whose users this run selects. Each takes from seconds to more than a minute to fill, which the
-// first test to open it would otherwise spend inside its own case, past the case's time cap
-// (bazel/test-case-exceptions.tsv). A run that selects none of a template's users, as most of
-// api_test's shards do, does not make it.
 func eagerTemplates() []storetest.Filled {
 	if !flag.Parsed() {
 		flag.Parse()
@@ -84,9 +77,6 @@ func eagerTemplates() []storetest.Filled {
 	return made
 }
 
-// requireEagerUser fails t unless its top-level test is among users, the tests whose selection has
-// TestMain make the template t opens (eagerTemplates): a test left out would pay for the
-// template inside its own case whenever the run selects none of them.
 func requireEagerUser(t testing.TB, users []string) {
 	t.Helper()
 	if _, filling := t.(*fillTB); filling {
@@ -97,11 +87,6 @@ func requireEagerUser(t testing.TB, users []string) {
 	}
 }
 
-// selectedTopLevel reports whether this run of the test binary runs the top-level test name. A
-// Bazel shard runs only the tests bazel/go/wrapper.sh lists in GO_TEST_SHARD_TESTS: rules_go's test
-// main gives m only those, and m does not tell TestMain which. -test.run and -test.skip select as
-// go test does (testing's matcher): a top-level name meets the first element of each of their
-// alternatives, and a skip only of one element skips it.
 func selectedTopLevel(name string) bool {
 	if flag.Lookup("test.list").Value.String() != "" || flag.Lookup("test.count").Value.String() == "0" {
 		return false
@@ -137,9 +122,6 @@ var shardTests = sync.OnceValues(func() (map[string]bool, bool) {
 	return names, true
 })
 
-// testNamePatterns splits a -test.run or -test.skip value as testing's splitRegexp does: into
-// alternatives at each '|', and each alternative into the elements of a test's name at each '/',
-// neither inside brackets or parentheses.
 func testNamePatterns(pattern string) [][]string {
 	var alternatives [][]string
 	var elements []string
@@ -180,8 +162,6 @@ func nameMatches(pattern, name string) bool {
 	return err == nil && matched
 }
 
-// filledInMain is the template filled makes, its Fill run under a fillTB of its own, for TestMain
-// to make before any test exists.
 func filledInMain(filled func(testing.TB) storetest.Filled) storetest.Filled {
 	tb := new(fillTB)
 	made := filled(tb)
@@ -193,13 +173,9 @@ func filledInMain(filled func(testing.TB) storetest.Filled) storetest.Filled {
 	return made
 }
 
-// fillTB is the testing.TB of a template's Fill that TestMain runs, so a Fill can call the helpers
-// a test calls. Like testing, it runs the Fill on a goroutine of its own, which FailNow ends, then
-// cancels its Context and runs its cleanups, last first. It keeps what the Fill logs and writes it
-// to stderr only where the Fill failed.
 type fillTB struct {
-	testing.TB // nil: fillTB defines each of its methods
-	name       string
+	testing.TB
+	name string
 
 	mu       sync.Mutex
 	ctx      context.Context
@@ -209,8 +185,6 @@ type fillTB struct {
 	log      bytes.Buffer
 }
 
-// run answers fill's error, or the failures fill and its cleanups reported. Each cleanup runs on a
-// goroutine of its own too, so one that calls FailNow ends only itself.
 func (f *fillTB) run(fill func() error) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	f.mu.Lock()

@@ -14,24 +14,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// deadlockRig is the cycle a statement under the 5-minute bound meets with a REINDEX CONCURRENTLY
-// of t's index t_v: a writer's open transaction holds the REINDEX at its wait for the table's
-// writers, the statement starts and waits for the REINDEX's table lock, and the writer then commits,
-// so the REINDEX builds the small index and, at its wait for older snapshots, waits for the
-// statement's transaction. The statement's deadlock check, one deadlock_timeout (1 s) after it began
-// to wait, finds the cycle before its lock watch's first reading (a 25th of IndexBuildTimeout, 2.4 s
-// here), and Postgres ends the statement with SQLSTATE 40P01.
 type deadlockRig struct {
-	observer *pgx.Conn
-	writer   pgx.Tx
-	// reindex is the REINDEX's backend, and reindexEnded answers its error once it has ended.
+	observer     *pgx.Conn
+	writer       pgx.Tx
 	reindex      uint32
 	reindexEnded <-chan error
 }
 
-// startDeadlockRig makes t with t_v and t_drop on a database of url's, opens the writer's
-// transaction and starts the REINDEX on a session named application, which takes the maintenance
-// key where key is true, and returns once the REINDEX waits for the writer.
 func startDeadlockRig(t *testing.T, ctx context.Context, url, application string, key bool) deadlockRig {
 	t.Helper()
 	observer := connect(t, ctx, url)
@@ -73,8 +62,6 @@ func startDeadlockRig(t *testing.T, ctx context.Context, url, application string
 		_, err := maintenance.Exec(ctx, `reindex index concurrently t_v`)
 		ended <- err
 	}()
-	// The session stays open after the REINDEX, with its key and name, as a maintenance backend's does
-	// until its server hangs up; a pgx.Conn serves one goroutine, so the close waits for the REINDEX.
 	t.Cleanup(func() {
 		_, _ = observer.Exec(context.Background(), `select pg_cancel_backend($1)`, rig.reindex)
 		testwait.Receive(t, "the REINDEX to end, before its session closes", done)
@@ -85,7 +72,6 @@ func startDeadlockRig(t *testing.T, ctx context.Context, url, application string
 	return rig
 }
 
-// atPhase waits for the REINDEX to report phase in pg_stat_progress_create_index.
 func (r deadlockRig) atPhase(t *testing.T, ctx context.Context, phase string) {
 	t.Helper()
 	testwait.Until(t, "the REINDEX "+phase, func() (bool, bool) {
@@ -98,8 +84,6 @@ func (r deadlockRig) atPhase(t *testing.T, ctx context.Context, phase string) {
 	})
 }
 
-// release waits for a backend other than the REINDEX's to wait for a lock on t, the statement, and
-// commits the writer.
 func (r deadlockRig) release(t *testing.T, ctx context.Context) {
 	t.Helper()
 	testwait.Until(t, "the statement to wait for t's lock", func() (bool, bool) {
@@ -115,8 +99,6 @@ func (r deadlockRig) release(t *testing.T, ctx context.Context) {
 	}
 }
 
-// runAttempts runs retry over attempt on a goroutine of its own, releases the rig, and answers each
-// attempt's error in order with retry's error.
 func runAttempts(t *testing.T, ctx context.Context, rig deadlockRig, retry func(func(context.Context) error) error, attempt func(context.Context) error) ([]error, error) {
 	t.Helper()
 	attempts := make(chan error, 64)
@@ -138,9 +120,6 @@ func runAttempts(t *testing.T, ctx context.Context, rig deadlockRig, retry func(
 	return each, err
 }
 
-// requireRetriedAfterMaintenanceDeadlock requires the first attempt to have ended in a deadlock
-// with the REINDEX's backend, named testMaintenanceApplication, Postgres's 40P01 inside, and the
-// statement to have finished on a later attempt.
 func requireRetriedAfterMaintenanceDeadlock(t *testing.T, rig deadlockRig, err error, each []error) {
 	t.Helper()
 	if len(each) == 0 {
@@ -159,8 +138,6 @@ func requireRetriedAfterMaintenanceDeadlock(t *testing.T, rig deadlockRig, err e
 	}
 }
 
-// buildLocking is the Locking of a statement under the 5-minute bound's watch, here a 60 s bound
-// whose watch reads every 2.4 s, still well past deadlock_timeout, with the GiveWay a server gives.
 func buildLocking(gave *gaveWays) Locking {
 	return Locking{IndexBuildTimeout: 60 * time.Second, GiveWay: gave.giveWay()}
 }

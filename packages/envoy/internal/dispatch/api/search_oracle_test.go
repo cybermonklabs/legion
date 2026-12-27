@@ -3006,7 +3006,6 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 					arguments = searchMeaningQueryArguments(ctx, parameters, vectors[0], w.embedder.Identity())
 					settings = searchScanSettings(searchMeaningScan, searchStatementBound)
 					live = searchAsOfMeaningQuery(versions, statement.ranksFirst, parameters.kinds, true)
-					// This build's statement binds its vector arms' reach after main's arguments.
 					liveArguments = withMeaningVectorChoice(t, ctx, w.database, parameters, slices.Clip(arguments))
 				}
 				if statement.scoped {

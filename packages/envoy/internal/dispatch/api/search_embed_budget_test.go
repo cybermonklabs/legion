@@ -25,9 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// twoCallQueryEmbedMS are 100 midpoint quantiles of the minima of 1,167 pairs of distinct
-// successful searches begun within 200 ms of each other: inputs to the server path, not measured
-// latencies of two calls for the same query.
 var twoCallQueryEmbedMS = []int{
 	201, 205, 215, 215, 218, 219, 221, 223, 226, 227,
 	229, 230, 232, 235, 239, 245, 270, 303, 320, 335,
@@ -47,8 +44,6 @@ const (
 	queryEmbeddingCalls   = 2
 )
 
-// clockedQueryEmbedder delays both calls of a query embedding by the same time on the server's
-// fake clock, so a test of the budget rests on the budget alone.
 type clockedQueryEmbedder struct {
 	fakeEmbedder
 	clock     *clocktest.Fake
@@ -81,9 +76,6 @@ func (e *clockedQueryEmbedder) Embed(ctx context.Context, texts []string, kind e
 	return e.fakeEmbedder.Embed(ctx, texts, kind)
 }
 
-// budgetFixture's clock is a fake only the test moves, not a held fake that follows the wall
-// clock: there a read slow in real time moved the clock past the budget before the search armed
-// it, and the search answered by keywords although its embedding had answered before its read.
 type budgetFixture struct {
 	clock    *clocktest.Fake
 	embedder *clockedQueryEmbedder
@@ -130,8 +122,6 @@ func (f budgetFixture) start(t *testing.T, delay time.Duration, search func()) t
 	return began
 }
 
-// awaitBudget counts the calls that answer at the budget's own moment, since each arms a timer
-// there beside the budget's.
 func (f budgetFixture) awaitBudget(t *testing.T, began time.Time) time.Time {
 	t.Helper()
 	budget := began.Add(searchEmbedBudget)
@@ -263,8 +253,6 @@ func TestASearchWhoseEmbeddingOutlastsItsBudgetAnswersByKeywordsMarked(t *testin
 	requireStepsWithinTotal(t, "a search whose embedding outlasted its budget", record)
 }
 
-// heldReadBudgetSearch drains search_items_queue itself and marks the server as one whose worker
-// drains it, so the search's own drain does not wait on the held lock before its read.
 func heldReadBudgetSearch(t *testing.T, f budgetFixture, trace *statementTrace, delay time.Duration) (time.Time, <-chan *httptest.ResponseRecorder, func()) {
 	t.Helper()
 	drainSearchItems(t, t.Context(), f.database)

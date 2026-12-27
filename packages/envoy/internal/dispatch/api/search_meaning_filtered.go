@@ -11,32 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A search filtered by status, author or written time reads each document or comment slice above
-// its kind's exact-read bound through one count pass per kind, shared by every such slice of the
-// search (its dependent slices): a walk with the filter inside it can end long before its limit
-// where few windows pass, and no copy of a filter field sits on meaning_vectors for a graph to
-// serve. The pass reads search_items, as present keyword search does, through an index led by the
-// project for the one filter it leads with, and counts the windows of the passing items that pass
-// every test of the walk. A complete count of at most T windows for a slice chooses an exact read
-// of those windows' codes, whatever the state of the slice's graph; a larger count, a pass stopped
-// at R live rows, or a pass index not ready chooses a walk with the filter before its limit at
-// hnsw.max_scan_tuples 1, whose short answer is marked filter_budget unless the complete count
-// proves it holds every passing window (meaningQueue.markFiltered). The pass and each dependent
-// slice run within the kind's allowance A_f and the search's share of its time left: the pass
-// within f of it, each slice within what the pass left of A_f, one deadline each that only
-// tightens (filteredTimeout). A pass that times out leaves each slice a fallback walk, marked
-// whatever it finds; a slice whose own deadline ends is left out, marked (filteredTimedOut). The
-// passes run only in the search that holds the process's one extended-budget place (meaningSlots);
-// a search refused it gives each such slice a first-search walk within its share of the time left,
-// marked whatever it finds, or leaves it out marked (queueFirstSearches).
-
-// Each kind's filtered allowance A_f, the fraction f of it the shared pass takes, and the largest
-// warm measured costs, rounded up, of a live row the pass reads (c_pass) and of a window the code
-// read ranks (c_code), for searches of one project and of every project alike. R and T are declared
-// on the graph kind (store.MeaningGraphKind's FilteredPassRows and FilteredExactWindows):
-// R = ⌊f·A_f/c_pass⌋ and T = ⌊(1−f)·A_f/c_code⌋, so a pass of R rows and a code read of T windows
-// each fit their part of the allowance at those costs, which
-// TestTheFilteredKindsDeclareTheBoundsTheirAllowancesAndCostsGive holds.
 const (
 	meaningFilteredDocumentAllowance    = time.Second
 	meaningFilteredDocumentPassFraction = 3.0 / 4
@@ -48,31 +22,24 @@ const (
 	meaningFilteredCommentWindowCost    = 7 * time.Microsecond
 )
 
-// meaningFilteredBudget is one kind's limits on its filtered slices.
 type meaningFilteredBudget struct {
-	allowance    time.Duration // A_f
-	passFraction float64       // f
-	passRows     int64         // R: live rows the pass may read
-	exactWindows int64         // T: windows a code read may rank
+	allowance    time.Duration
+	passFraction float64
+	passRows     int64
+	exactWindows int64
 }
 
-// meaningFilteredBudgetFor is the budget of the graph kind key: its allowance and its pass's
-// fraction of it, with the R and T the kind declares.
 func meaningFilteredBudgetFor(key string, allowance time.Duration, passFraction float64) meaningFilteredBudget {
 	kind, _ := store.MeaningGraphKindOf(key)
 	return meaningFilteredBudget{allowance: allowance, passFraction: passFraction,
 		passRows: kind.FilteredPassRows, exactWindows: kind.FilteredExactWindows}
 }
 
-// meaningFilteredBudgets is each filtered kind's budget by its graph kind's key
-// (store.MeaningGraphKind.Key).
 var meaningFilteredBudgets = map[string]meaningFilteredBudget{
 	"document": meaningFilteredBudgetFor("document", meaningFilteredDocumentAllowance, meaningFilteredDocumentPassFraction),
 	"comment":  meaningFilteredBudgetFor("comment", meaningFilteredCommentAllowance, meaningFilteredCommentPassFraction),
 }
 
-// meaningFilteredBudgetOf is arm's budget as this server runs it: a test's tuning
-// (meaningFilteredTuning) applied to the kind's.
 func (s *server) meaningFilteredBudgetOf(arm *meaningVectorArmKind) meaningFilteredBudget {
 	budget := meaningFilteredBudgets[arm.graph.Key]
 	if s.meaningFilteredTuning != nil {
@@ -81,18 +48,16 @@ func (s *server) meaningFilteredBudgetOf(arm *meaningVectorArmKind) meaningFilte
 	return budget
 }
 
-// meaningFilteredPath is the work a filtered statement does: the pass, or a dependent slice's read.
 type meaningFilteredPath int
 
 const (
-	meaningFilteredPass        meaningFilteredPath = iota + 1
-	meaningFilteredCode                            // complete count at or below T
-	meaningFilteredWalk                            // count above T, or the pass stopped at R, or a pass index missing
-	meaningFilteredFallback                        // the pass timed out
-	meaningFilteredFirstSearch                     // the search was refused the place
+	meaningFilteredPass meaningFilteredPath = iota + 1
+	meaningFilteredCode
+	meaningFilteredWalk
+	meaningFilteredFallback
+	meaningFilteredFirstSearch
 )
 
-// meaningFilteredOutcome is how a kind's pass ended.
 type meaningFilteredOutcome int
 
 const (
@@ -102,7 +67,6 @@ const (
 	meaningFilteredIndexesMissing
 )
 
-// String is the outcome as the search record's filtered_pass step names it.
 func (outcome meaningFilteredOutcome) String() string {
 	switch outcome {
 	case meaningFilteredComplete:
@@ -117,66 +81,47 @@ func (outcome meaningFilteredOutcome) String() string {
 	return ""
 }
 
-// meaningFilteredEvent is what a test's hook reads of filtered work (server.meaningFilteredSeen):
-// a statement that starts under its allowance, seen with no lock held just before its batch is
-// sent, or the end of a kind's pass, seen under its queue's lock before any dependent slice's item
-// is queued, so a hook must not wait there.
 type meaningFilteredEvent struct {
 	graph       string
-	project     string // empty for the pass
+	project     string
 	path        meaningFilteredPath
-	started     bool          // a statement starts under allowance; false: the pass ended
-	allowance   time.Duration // started: the bound the statement runs under
-	preparation time.Duration // pass ended: P
+	started     bool
+	allowance   time.Duration
+	preparation time.Duration
 	outcome     meaningFilteredOutcome
 }
 
-// meaningFilteredPassState is one kind's pass in a search's queue and what it found: its dependent
-// slices by project, when its first statement started (zero where none started), the one deadline
-// every statement of it runs to, its time P and its outcome, each recorded once.
 type meaningFilteredPassState struct {
 	graph       string
 	budget      meaningFilteredBudget
-	slices      map[string]*meaningFilteredSlice // by project
+	slices      map[string]*meaningFilteredSlice
 	started     time.Time
 	deadline    time.Time
 	preparation time.Duration
 	outcome     meaningFilteredOutcome
 }
 
-// projects is the pass's dependent slices' projects, sorted: the projects it counts.
 func (pass *meaningFilteredPassState) projects() []string {
 	return slices.Sorted(maps.Keys(pass.slices))
 }
 
-// meaningFilteredSlice is one dependent slice: the reach of its graph, the path its pass chose, the
-// one deadline every statement of its work runs to, and what the complete pass counted of it.
 type meaningFilteredSlice struct {
-	pass     *meaningFilteredPassState // nil when the search was refused the place
+	pass     *meaningFilteredPassState
 	reach    store.MeaningReach
 	path     meaningFilteredPath
-	deadline time.Time // zero until its first statement starts
+	deadline time.Time
 	count    int64
-	counted  map[string]bool // window ids the complete pass counted, kept where count <= max(T, walk depth)
+	counted  map[string]bool
 }
 
-// filteredSearch reports whether the queue's document and comment slices above their bound take the
-// count pass: a search of the present that sets status, author or a written time and ranks one of
-// those kinds.
 func (q *meaningQueue) filteredSearch() bool {
 	return q.cutItems == nil && q.parameters.filtered() && slices.ContainsFunc(q.arms, meaningFilteredArm)
 }
 
-// meaningFilteredArm reports whether arm's slices above its bound take the count pass in a filtered
-// search: the document and comment arms.
 func meaningFilteredArm(arm *meaningVectorArmKind) bool {
 	return slices.Contains(meaningVectorFormArms, arm)
 }
 
-// markFiltered reports whether a filtered walk that completed with rows read leaves its slice
-// marked filter_budget: a fallback or a first-search walk always does; a walk the pass chose does
-// where it came back short and the pass proved no complete count, or the count it proved holds a
-// window the walk did not hand up. Equal counts prove no equal rows, so it compares ids.
 func (q *meaningQueue) markFiltered(item *meaningItem, read []meaningRow) bool {
 	slice := item.filtered
 	if slice.path != meaningFilteredWalk {
@@ -200,7 +145,6 @@ func (q *meaningQueue) markFiltered(item *meaningItem, read []meaningRow) bool {
 	return false
 }
 
-// filteredPath is the filtered work item does, 0 for none.
 func (item *meaningItem) filteredPath() meaningFilteredPath {
 	switch {
 	case item.kind == meaningPassItem:
@@ -211,9 +155,6 @@ func (item *meaningItem) filteredPath() meaningFilteredPath {
 	return 0
 }
 
-// meaningPassAnswer is a pass's answer past its gate (meaningItemArm.passStatement): whether its
-// read of the passing items passed R, and each project's window count, with the counted ids where
-// the count is at most the bound the pass was given.
 type meaningPassAnswer struct {
 	Bounded  bool `json:"bounded"`
 	Projects []struct {
@@ -223,9 +164,6 @@ type meaningPassAnswer struct {
 	} `json:"projects"`
 }
 
-// recordPass keeps a pass's answer under q's lock: its outcome, and each dependent slice's count
-// and counted ids where the count was complete; then the pass ends (endPass). A project the
-// complete pass found no window of counts none.
 func (q *meaningQueue) recordPass(item *meaningItem, answer meaningItemAnswer) error {
 	var read meaningPassAnswer
 	if err := json.Unmarshal([]byte(answer.rows), &read); err != nil {
@@ -260,16 +198,6 @@ func (q *meaningQueue) recordPass(item *meaningItem, answer meaningItemAnswer) e
 	return nil
 }
 
-// filteredTimeout is the bound of filtered work starting now, and false where none is left, so it
-// starts nothing. It reads the share of the time left (shareLocked) at every start:
-//   - a pass's statements all run to one deadline, fixed at its first start at f × min(A_f, share)
-//     from then and tightened, never moved later, by the share at each retry; its time P counts
-//     from the first statement it starts;
-//   - a dependent slice's statements, a retry, a hand-off to another connection and a fallback
-//     among them, all run to the slice's one deadline, fixed at its first start at
-//     max(0, min(A_f − P, share)) from then, so the pass's time counts once against it, or at
-//     max(0, share) for a first-search walk, which no pass precedes, and tightened, never
-//     refreshed, by the share at each later start.
 func (q *meaningQueue) filteredTimeout(item *meaningItem) (time.Duration, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -302,11 +230,6 @@ func (q *meaningQueue) filteredTimeout(item *meaningItem) (time.Duration, bool) 
 	return timeout, timeout > 0
 }
 
-// filteredTimedOut is item's filtered work run out of its time, under q's lock: a statement its
-// deadline ended, or a start that found no allowance left. A pass's partial count is discarded:
-// it ends timed out (endPass), and each dependent slice takes a fallback, which starts only where
-// the slice finds allowance left. A dependent slice's partial rows are discarded and the slice is
-// left out, marked filter_budget, and starts no fallback.
 func (q *meaningQueue) filteredTimedOut(item *meaningItem) {
 	if item.pass == nil {
 		q.causes = append(q.causes, searchCauseFilterBudget)
@@ -316,9 +239,6 @@ func (q *meaningQueue) filteredTimedOut(item *meaningItem) {
 	q.endPass(item.arm, item.pass)
 }
 
-// endPass ends pass, under q's lock, once its outcome is kept: it records its time P once, none
-// where no statement of it started, lets a test see its end, and queues each dependent slice's item
-// (queueDependents).
 func (q *meaningQueue) endPass(arm *meaningVectorArmKind, pass *meaningFilteredPassState) {
 	if !pass.started.IsZero() {
 		pass.preparation = q.clock.Now().Sub(pass.started)
@@ -329,9 +249,6 @@ func (q *meaningQueue) endPass(arm *meaningVectorArmKind, pass *meaningFilteredP
 	q.queueDependents(arm, pass)
 }
 
-// queueDependents queues, once pass has ended, each of its dependent slices' items: an exact read
-// of the counted codes where the complete count is at most T, whatever the graph's state;
-// otherwise a filtered walk, a fallback after a pass that timed out (queueFilteredWalk).
 func (q *meaningQueue) queueDependents(arm *meaningVectorArmKind, pass *meaningFilteredPassState) {
 	for _, project := range pass.projects() {
 		slice := pass.slices[project]
@@ -348,10 +265,6 @@ func (q *meaningQueue) queueDependents(arm *meaningVectorArmKind, pass *meaningF
 	}
 }
 
-// queueFirstSearches queues, in a search refused the extended-budget place, each of pass's
-// dependent slices' first-search walk (queueFilteredWalk), within the slice's share of the time
-// left alone (filteredTimeout). The pass never runs: it answers nothing a test sees and the record
-// holds no step of it.
 func (q *meaningQueue) queueFirstSearches(arm *meaningVectorArmKind, pass *meaningFilteredPassState) {
 	for _, project := range pass.projects() {
 		slice := pass.slices[project]
@@ -360,8 +273,6 @@ func (q *meaningQueue) queueFirstSearches(arm *meaningVectorArmKind, pass *meani
 	}
 }
 
-// queueFilteredWalk queues slice's walk on its path where its graph is recorded warm, and marks the
-// graph's own cause, graph_cold or graph_missing, where it cannot be walked.
 func (q *meaningQueue) queueFilteredWalk(arm *meaningVectorArmKind, project string, slice *meaningFilteredSlice) {
 	switch slice.reach.State {
 	case store.MeaningReachWalked:
@@ -373,14 +284,8 @@ func (q *meaningQueue) queueFilteredWalk(arm *meaningVectorArmKind, project stri
 	}
 }
 
-// meaningScanTuplesRestored is pgvector's hnsw.max_scan_tuples default, which no production setting
-// changes (searchMeaningScan), set back after a filtered walk, which runs at its graph kind's
-// FilteredScanTuples: the walk keeps what its first graph search finds that passes the filter and
-// scans no further, so its time bound, not a visit cap, limits it.
 const meaningScanTuplesRestored = "20000"
 
-// meaningFilters is the set of q's filters a search sets, for which alone the pass writes its read
-// of the passing items.
 type meaningFilters uint8
 
 const (
@@ -407,7 +312,6 @@ func meaningFiltersOf(parameters searchParameters) meaningFilters {
 	return filters
 }
 
-// meaningFilteredFormKey is what a pass or code statement of the present is written over.
 type meaningFilteredFormKey struct {
 	arm      *meaningVectorArmKind
 	kind     meaningItemKind
@@ -416,13 +320,8 @@ type meaningFilteredFormKey struct {
 	filters  meaningFilters
 }
 
-// meaningFilteredForms keeps each pass and code statement for the process, written on its first
-// use, as meaningItemForms keeps the other items'.
 var meaningFilteredForms sync.Map
 
-// meaningFilteredSQL is the pass (meaningPassItem) or code read (meaningCodeItem) of arm in a search
-// of the present over window, projects and filters, kept in meaningFilteredForms. A code read
-// reads no filter, so its form is one for every filter set.
 func meaningFilteredSQL(arm *meaningVectorArmKind, kind meaningItemKind, window searchWindow, projects searchProjectScope, filters meaningFilters) meaningItemStatement {
 	if kind == meaningCodeItem {
 		filters = 0
@@ -440,9 +339,6 @@ func meaningFilteredSQL(arm *meaningVectorArmKind, kind meaningItemKind, window 
 	return built.(meaningItemStatement)
 }
 
-// passStatement counts each dependent project's passing windows for a's kind (own: projects, R,
-// bound). The lateral probes keep OFFSET 0 so PostgreSQL cannot flatten project, issue or owner
-// lookups into scans joined afterward.
 func (a meaningItemArm) passStatement(filters meaningFilters) meaningItemStatement {
 	k := a.arm
 	first := a.seen + 4
@@ -560,8 +456,6 @@ func (a meaningItemArm) passStatement(filters meaningFilters) meaningItemStateme
 	return meaningItemStatement{sql: text + meaningArmsUnreadSQL(unread) + answer, first: first, unread: unread}
 }
 
-// codeStatement reads a slice's counted windows by their ids (own: project, query bits, ids,
-// depth). It orders by distance plus 0, which no graph index serves, so the read stays exact.
 func (a meaningItemArm) codeStatement() meaningItemStatement {
 	k := a.arm
 	first := a.seen + 4

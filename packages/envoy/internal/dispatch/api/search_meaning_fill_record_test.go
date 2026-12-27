@@ -22,9 +22,6 @@ func TestAMeaningArmFindsAnIssueWhoseVectorIsOnlyInEmbeddingsUntilTheFillIsDone(
 		issueEmbeddingText(title, spec): angledVector(0.9, 2),
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
-	// A server keeps a done read of the record for its life, as nothing sets a finished fill back,
-	// and the issue's create runs the related-item check, which reads it; so the record reads not
-	// done before that create, as a deployment's whose fill has not finished does.
 	seedExec(t, database, "the meaning vector fill's record not done",
 		`update meaning_vectors_fill set done = false, paused = false, backup_ref = 'test'`)
 	issue := createInteractionIssue(t, handler, "FILL", title, spec)

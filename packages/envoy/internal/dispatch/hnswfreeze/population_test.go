@@ -158,9 +158,6 @@ func TestOldestReadsTheOlderOfATableAndItsToast(t *testing.T) {
 	}
 }
 
-// makeToasted creates public.<name>, one row whose 12,800-character body PostgreSQL keeps out of
-// line in the table's TOAST table, with autovacuum off on both, and fails the test unless that
-// TOAST table holds data.
 func makeToasted(t *testing.T, ctx context.Context, db *store.Store, name string) {
 	t.Helper()
 	ident := pgx.Identifier{name}.Sanitize()

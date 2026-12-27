@@ -169,7 +169,6 @@ func TestACutShortFirstPassStillLogsEveryRunLineAndItsInventory(t *testing.T) {
 	}
 }
 
-// firstDifference is the first index at which a and b differ, or the shorter one's length.
 func firstDifference(a, b []string) int {
 	for i := range min(len(a), len(b)) {
 		if a[i] != b[i] {
@@ -179,12 +178,8 @@ func firstDifference(a, b []string) int {
 	return min(len(a), len(b))
 }
 
-// oldestMessage is the freeze's oldest-relation line as a reader of the log matches it.
 const oldestMessage = "dispatch: freeze oldest relation"
 
-// vacuumable is every relation the freeze may vacuum, as a login that owns its database sees it,
-// with its age, the older of its own and its TOAST table's. It is written out here rather than
-// read from FreezePopulation and Age, so a wrong population is not its own oracle.
 const vacuumable = `select pg_catalog.format('%I.%I', n.nspname, c.relname) as name,
 	greatest(age(c.relfrozenxid), coalesce(age(t.relfrozenxid), 0))::bigint as age,
 	c.oid, n.nspname, c.relname
@@ -192,7 +187,6 @@ const vacuumable = `select pg_catalog.format('%I.%I', n.nspname, c.relname) as n
 	left join pg_class t on t.oid = c.reltoastrelid
 	where c.relkind in ('r', 'm') and c.relpersistence <> 't' and not c.relisshared`
 
-// logField reads one field of a text-handler line, or "" when it has none.
 func logField(line, key string) string {
 	value, _ := horizontest.Field(line, key)
 	return value
@@ -556,11 +550,6 @@ func TestAnEmptyCatalogLogsAnEmptyInventoryOnlyOnce(t *testing.T) {
 		}
 	}
 	var output logtest.Buffer
-	// No relation qualifies at a threshold no age reaches. Since R5 the freeze judges every table,
-	// the database's own catalogs among them, so the server's threshold (autovacuum_freeze_max_age
-	// less Margin) would let a cluster old enough pass it: at 50,010,000 the threshold is 10,000, and
-	// a cloned template's information_schema tables read 74,999 (builds run
-	// 20261219T091723Z-353f8f57e3b0-f0b0).
 	w := Worker{Pool: db.Pool, Threshold: math.MaxInt32, Logger: slog.New(slog.NewTextHandler(&output, nil))}
 	w.Pass(ctx)
 	w.Pass(ctx)

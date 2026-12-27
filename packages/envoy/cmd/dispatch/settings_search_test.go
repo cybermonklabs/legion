@@ -35,10 +35,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_MEANING_VECTOR_ARMS": func(t *testing.T) {
-		// on hands the router the meaning vector residency it was handed, the one configureRuntime
-		// made, so the prewarm and the search share it; unset or off hands it none, whatever it was
-		// handed (a server with no arm, api.Deps.MeaningVectors). appContextOptions makes none of its
-		// own. Any other value refuses the boot, naming the variable and the value.
 		for value, on := range map[string]bool{"": false, "off": false, "on": true} {
 			boot := resolveWith(t, map[string]string{"DISPATCH_MEANING_VECTOR_ARMS": value})
 			if boot.MeaningVectorArms != on {

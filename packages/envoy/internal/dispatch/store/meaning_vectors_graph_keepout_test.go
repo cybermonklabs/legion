@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// graphTestBuild makes table, rows rows of three-dimension vectors whose kind k is 'a' and 'b' in
-// turn, and answers the build of a graph named <table>_graph on it, as a pass lists one: sized to
-// need needMB (testGraphKind), at m 16 and ef_construction 64, partial on predicate where it is not
-// empty.
 func graphTestBuild(t *testing.T, ctx context.Context, s *Store, table string, rows int, needMB int64, predicate string) MeaningGraphBuild {
 	t.Helper()
 	if _, err := s.Pool.Exec(ctx, fmt.Sprintf(`create table %s (v vector(3), k text);
@@ -34,8 +30,6 @@ func graphTestBuild(t *testing.T, ctx context.Context, s *Store, table string, r
 		Name: "meaning graph " + table + "_graph", Schema: "public", Table: table, Index: table + "_graph", Definition: definition}}
 }
 
-// readyMeaningFill marks the meaning vector fill done and unpaused, the state in which a pass
-// builds.
 func readyMeaningFill(t *testing.T, ctx context.Context, s *Store) {
 	t.Helper()
 	if _, err := s.Pool.Exec(ctx, `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`); err != nil {
@@ -43,8 +37,6 @@ func readyMeaningFill(t *testing.T, ctx context.Context, s *Store) {
 	}
 }
 
-// graphIndex reads the OID of b's index and whether it is valid, ready and live; OID 0 where there
-// is none.
 func graphIndex(t *testing.T, ctx context.Context, s *Store, b MeaningGraphBuild) (oid uint32, valid bool) {
 	t.Helper()
 	err := s.Pool.QueryRow(ctx, `select i.indexrelid, `+searchIndexReadable+` from pg_index i where i.indexrelid = to_regclass($1)`,
@@ -58,9 +50,6 @@ func graphIndex(t *testing.T, ctx context.Context, s *Store, b MeaningGraphBuild
 	return oid, valid
 }
 
-// holdKey takes key on a connection of the test's own, session-level, in shared mode where shared,
-// with an open snapshot where snapshot, as a partial graph build in its build phase holds one, and
-// answers the function that gives both back.
 func holdKey(t *testing.T, ctx context.Context, s *Store, lock string, snapshot bool) func() {
 	t.Helper()
 	conn, err := pgx.ConnectConfig(ctx, s.Pool.Config().ConnConfig.Copy())

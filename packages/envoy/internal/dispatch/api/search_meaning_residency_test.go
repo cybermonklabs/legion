@@ -6,9 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 )
 
-// meaningResidencyCopies is one more than the copies of a kind a project's partition holds before
-// the residency rule leaves a project with no walkable graph out of a document or comment arm
-// (store/meaning_vectors_residency.go).
 const meaningResidencyCopies = 10001
 
 // TestAnArmReadsAProjectOfManyCopiesWithNoWalkableGraphExactly holds the issue, ask and message

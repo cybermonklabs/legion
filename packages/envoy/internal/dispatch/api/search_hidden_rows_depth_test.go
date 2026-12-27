@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The depth fixtures' words. Each readable comment holds "sextant" once in a long body, and each
-// hidden comment holds it five times in a short one, so every hidden row matches the query more
-// strongly than every readable row: a kind's keyword scan that applied the reader's access after
-// its depth of 100 would fill that depth with hidden rows and drop the readable ones.
 const (
 	depthQuery    = "sextant"
 	depthReadable = "A sextant reading noted in the long harbour log among many other plain words of the watch, entry %d."
@@ -31,9 +27,6 @@ const (
 	depthCrowd    = contracts.SearchKindDepth + 1
 )
 
-// depthWorld is one database of a depth fixture with its server: the readable comments its reader
-// reads, each comment that reader may not read on it now, and its searches counted by the path
-// each read its keywords on.
 type depthWorld struct {
 	side     string
 	handler  http.Handler
@@ -42,14 +35,10 @@ type depthWorld struct {
 	deps     Deps
 	readable []string
 	hidden   map[string]bool
-	// crowd is the comments of each crowd the fixture holds, by name.
-	crowd map[string][]string
-	paths map[string]int
+	crowd    map[string][]string
+	paths    map[string]int
 }
 
-// depthFilled is a depth fixture's base: HOME with its host issue and the readable comments, PRIV
-// private to alice with its host issue, bob a full member, and what extra writes, all taken by the
-// search items worker.
 func depthFilled(t *testing.T, key string, extra func(t *testing.T, handler http.Handler, database *store.Store, deps Deps)) storetest.Filled {
 	t.Helper()
 	return storetest.Filled{Key: key, Fill: func(_ context.Context, database *store.Store) error {
@@ -106,8 +95,6 @@ func (w *depthWorld) host(t *testing.T, project string) string {
 	return key
 }
 
-// postCrowd writes depthCrowd comments of alice's named name on project's host issue, through the
-// route, each matching the query more strongly than any readable comment, and answers them.
 func (w *depthWorld) postCrowd(t *testing.T, project, name string) []string {
 	t.Helper()
 	host := w.host(t, project)
@@ -143,7 +130,6 @@ func (w *depthWorld) hide(items []string) {
 	}
 }
 
-// depthAnswer is a search's answer: its hits and its counts.
 type depthAnswer struct {
 	hits                []string
 	total, reachable    int
@@ -151,8 +137,6 @@ type depthAnswer struct {
 	degraded, rendering string
 }
 
-// search is bob's answer to target on w, whose record must name target's path for its keywords'
-// read.
 func (w *depthWorld) search(t *testing.T, target depthTarget) depthAnswer {
 	t.Helper()
 	what := w.side + ": GET " + target.target
@@ -178,13 +162,8 @@ func (w *depthWorld) search(t *testing.T, target depthTarget) depthAnswer {
 	return answer
 }
 
-// depthTarget is a search of a depth fixture and the path its keywords must be read on.
 type depthTarget struct{ target, path string }
 
-// depthTargets are bob's searches of query on each route, each page as long as a page may be,
-// with suffix after the query (keywords_only=true, or nothing for a full search): of every
-// project, which an open reader's search reads on the wide path, and of the items updated since
-// 2000, every item of the fixtures, which a date filter takes to the narrow path.
 func depthTargets(query, suffix string) []depthTarget {
 	var targets []depthTarget
 	for _, route := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
@@ -194,18 +173,12 @@ func depthTargets(query, suffix string) []depthTarget {
 	return targets
 }
 
-// depthStep is one step of a depth walk. below says that from this step on the comment kind
-// holds fewer readable matches than its depth, so the readable hits and reachable must be the
-// twin's and the readable comments themselves; before it, word statistics may pick which
-// readable hits fall within the depth, and only the counts are held.
 type depthStep struct {
 	name          string
 	fixture, twin func(w *depthWorld, t *testing.T)
 	below         bool
 }
 
-// runDepthWalk walks steps on a fixture and its twin, both copies of filled, reading every
-// search, on each path, before the search items worker takes each step and after.
 func runDepthWalk(t *testing.T, filled storetest.Filled, steps []depthStep) {
 	fixture, twin := newDepthWorld(t, "fixture", filled), newDepthWorld(t, "twin", filled)
 	read := func(phase string, below bool) {
@@ -367,15 +340,8 @@ func TestHiddenRowsTakeNoPlaceInAKindsKeywordDepth(t *testing.T) {
 	})
 }
 
-// pastDepthReadable is how many readable issues of HOME hold the past-depth fixture's word in
-// their titles, and as many others in their specs alone.
 const pastDepthReadable = contracts.SearchKindDepth + 10
 
-// pastDepthFilled is the base of the fixture whose issue kind holds more readable matches than
-// its depth, the title matches and the body matches different issues: pastDepthReadable issues
-// whose title holds "lighthouse" and as many whose spec alone holds it, written straight into the
-// tables, since what the fixture tests is the keyword read over them and the routes would run a
-// gate and a check for each.
 func pastDepthFilled(t *testing.T) storetest.Filled {
 	t.Helper()
 	return depthFilled(t, "the past-depth fixture (TestHiddenRowsChangeNoCountPastAKindsKeywordDepth)",
@@ -457,8 +423,6 @@ func TestHiddenRowsChangeNoCountPastAKindsKeywordDepth(t *testing.T) {
 	requireBothPaths(t, "the fixture's searches", fixture.paths)
 }
 
-// capReadable is the decided count cap, as a number here so that a change of the constant fails
-// the test that holds the choice.
 const capReadable = decidedSearchCountCap
 
 // TestTheCountCapCountsOnlyRowsItsReaderMayRead holds the capped count to the rows its reader may

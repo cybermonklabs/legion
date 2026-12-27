@@ -60,36 +60,21 @@ type MeaningReach struct {
 	Copies int64
 }
 
-// meaningVectorResidentSQL is true of the partition c and its graph x where a prewarm pass recorded
-// the graph, by its and the partition's current files, in the epoch of the server's current start
-// (RecordMeaningVectorResidency). Crash recovery truncates both unlogged tables, and a clean
-// restart leaves an epoch whose start no longer matches, so after either no graph is resident.
 const meaningVectorResidentSQL = `exists (select from public.meaning_vectors_residency r
          join public.meaning_vectors_residency_epochs e on e.epoch = r.epoch and e.server_started = pg_postmaster_start_time()
         where r.partition_oid = c.oid and r.partition_filenode = pg_relation_filenode(c.oid)
           and r.graph_oid = x.oid and r.graph_filenode = pg_relation_filenode(x.oid))`
 
-// meaningGraphNameSQL is MeaningGraphName in SQL: the text expression naming the graph of the kind
-// whose key the text expression key gives on the partition whose name partition gives, built from
-// MeaningGraphName itself so the two cannot name different graphs.
 func meaningGraphNameSQL(partition, key string) string {
 	return "'" + MeaningGraphName("' || "+partition+" || '", "' || "+key+" || '") + "'"
 }
 
-// meaningGraphOf is true of graph, a pg_class row, where it is the graph of the kind whose key the
-// text expression key gives on partition, the pg_class row of a meaning_vectors partition.
 func meaningGraphOf(partition, graph, key string) string {
 	return graph + ".relnamespace = " + partition + ".relnamespace and " + graph + ".relname = " + meaningGraphNameSQL(partition+".relname", key)
 }
 
-// meaningVectorGraphIndexSQL joins the pg_index row i of the graph x of the partition c, which
-// searchIndexReadable reads; the pass's read and the search's reach read join it.
 const meaningVectorGraphIndexSQL = `join pg_index i on i.indexrelid = x.oid and i.indrelid = c.oid`
 
-// meaningVectorIndexesSQL lists each graph of the kinds at $2, in their order, of each named
-// partition of a project that exists, that is valid, ready and live, with its files, its size in
-// blocks and whether a pass recorded it, smallest first. $1 null lists every project; a list names
-// the projects to read.
 var meaningVectorIndexesSQL = `select p.key, k.key, c.relname::text, x.relname::text,
        c.oid::bigint, pg_relation_filenode(c.oid)::bigint, x.oid::bigint, pg_relation_filenode(x.oid)::bigint,
        pg_relation_size(x.oid) / 8192, ` + meaningVectorResidentSQL + `
@@ -174,21 +159,6 @@ const MeaningVectorShrinkObservedCopies = 10
 // maintenance pass deletes rows older than this (SweepMeaningVectorShrinkSeen).
 const MeaningVectorShrinkRetentionDays = 30
 
-// meaningReachSQL answers, for each project at $1 (every project where $1 is null) and each graph
-// kind of the keys at $2, the meaning_vectors kinds at $3 and the bounds at $4, how many copies of
-// the kind the project's partition holds, whether the kind's graph of the partition is valid, ready
-// and live, and whether a pass recorded it (meaningVectorResidentSQL). The count is the partition's
-// statistics where it has them (pg_class.reltuples times the kind's share in pg_stats), which reads
-// no row and is not capped, so a caller can cost an exact read of a large slice; for a partition
-// never analyzed, and for a project whose copies sit in the default partition, it counts the copies
-// through the primary key's (project_key, kind) prefix, at most the bound and one more, which is
-// enough to tell an exact slice from one past it. Hidden rows are in no partition, so neither count
-// holds one.
-//
-// The count names the projects at $1 as constants (project_key = any($1)), so a search's custom
-// plan prunes meaning_vectors to their partitions as it plans and locks no other: a lock on another
-// project's partition, or on the default one, would make a rebuild of a graph the search does not
-// walk wait for it.
 var meaningReachSQL = `select p.key, k.key,
        coalesce(
          (select round(c.reltuples * f.frequency)::bigint
@@ -257,9 +227,6 @@ func ReadMeaningReach(ctx context.Context, q Queryer, projects []string, kinds [
 	return reach, nil
 }
 
-// meaningSliceExact is whether a slice of copies of kind is read exactly. A prefix kind's bound is
-// its crossover, below which an exact read is the faster; a bit kind's is the most copies an exact
-// read stays within its budget at.
 func meaningSliceExact(kind MeaningGraphKind, copies int64) bool {
 	if kind.Predicate != "" {
 		return copies < int64(kind.ExactBound)
@@ -370,10 +337,6 @@ type MeaningVectorPrewarmSet struct {
 	Partitions []MeaningPrewarmPartition
 }
 
-// meaningPrewarmOwnerTables are the tables whose primary key a walk probes for each row it visits:
-// the window's source row, its owner and the owner's issue, project and document, the document's
-// deletion mark, the owner's node and each covered block's, and the owner item's search row. The
-// artifacts' text key, which the page's reads probe, is read beside them.
 var meaningPrewarmOwnerTables = []string{
 	"public.embeddings", "public.artifacts", "public.issues", "public.projects", "public.document_search",
 	"public.artifact_deletions", "public.comments", "public.messages", "public.asks", "public.graph_nodes", "public.search_items",

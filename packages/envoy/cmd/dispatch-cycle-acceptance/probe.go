@@ -25,25 +25,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// probeCount is how many probes cf-production's negative control names.
 const probeCount = 6
 
-// The probe's table and the graph it swaps and drops: the issue kind's own graph, which the
-// present's meaning statement of an issue search walks (its meaning_issue_walk) and no other
-// statement of a quiet server reads.
 const (
 	probeTable = "public.embeddings"
 	probeGraph = "public.embeddings_cosine_issue"
 )
 
-// The words of the probe's two searches: the meaning search's, whose vector the embedder file
-// names, and the keyword-only search's, which the seeded issue's title holds.
 const (
 	meaningWords = "cycle acceptance probe beacon"
 	keywordWords = "lighthouse keeper ledger"
 )
 
-// probeOptions are probe's flags.
 type probeOptions struct {
 	binary, root, output, recordPass string
 	timeout, settle                  time.Duration
@@ -72,8 +65,6 @@ func (o probeOptions) validate() error {
 	return nil
 }
 
-// swap is a REINDEX INDEX CONCURRENTLY the probe ran in a window, the stand-in for the server's
-// rebuild: the graph, when its replacement was swapped in, and the two OIDs.
 type swap struct {
 	Index     string    `json:"index"`
 	At        time.Time `json:"at"`
@@ -81,8 +72,6 @@ type swap struct {
 	OIDAfter  uint32    `json:"oid_after"`
 }
 
-// window is a traffic window the probe made: its span, its swaps, the idx_scan readings inside it,
-// the check's statements inside it, and the plans read after it.
 type window struct {
 	Name       string      `json:"name"`
 	Start      time.Time   `json:"start"`
@@ -93,8 +82,6 @@ type window struct {
 	Plans      []Plan      `json:"plans"`
 }
 
-// record is the window as a record: its swaps as the server's rebuild lines, and its readings,
-// statements and plans.
 func (w window) record() *Record {
 	lines := make([]ServerLine, 0, len(w.Swaps))
 	for _, s := range w.Swaps {
@@ -106,14 +93,12 @@ func (w window) record() *Record {
 		Statements: &Statements{Statements: w.Statements}, Plans: &Plans{Plans: w.Plans}}
 }
 
-// judge applies the evaluation's window rules to the window.
 func (w window) judge() []Failure {
 	record := w.record()
 	inside := 0
 	return windowFailures(record, rebuildsOf(record, "", w.Start, w.End), w.Start, w.End, &inside)
 }
 
-// probeResult is one probe's outcome and what it read.
 type probeResult struct {
 	Name     string         `json:"name"`
 	Pass     bool           `json:"pass"`
@@ -121,7 +106,6 @@ type probeResult struct {
 	Evidence map[string]any `json:"evidence"`
 }
 
-// probeSummary is the probe's six results and the evaluation of the passing record and its copies.
 type probeSummary struct {
 	Probes          []probeResult `json:"probes"`
 	UnalteredPassed bool          `json:"unaltered_passed"`
@@ -131,14 +115,12 @@ type probeSummary struct {
 	Copies          []copyVerdict `json:"copies"`
 }
 
-// copyVerdict is one copy's evaluation against what alter says it must answer.
 type copyVerdict struct {
 	Copy
 	Rules    []string `json:"failed_rules"`
 	AsWanted bool     `json:"as_wanted"`
 }
 
-// probeVerdict is verdict.json.
 type probeVerdict struct {
 	Check         string `json:"check"`
 	Pass          bool   `json:"pass"`
@@ -147,9 +129,6 @@ type probeVerdict struct {
 	BenignPassed  int    `json:"benign_copies_passed"`
 }
 
-// verdict passes only when every probe passed, the unaltered record passed, and every copy alter
-// made answered as it must: each altered copy failing on its own rule alone, each benign copy
-// passing.
 func (s probeSummary) verdict() probeVerdict {
 	wantFail, wantPass := 0, 0
 	for _, alteration := range alterations {
@@ -170,7 +149,6 @@ func (s probeSummary) verdict() probeVerdict {
 			s.BenignPassed == wantPass && s.CopiesMade == wantFail+wantPass}
 }
 
-// probe is one run's state.
 type probe struct {
 	o        probeOptions
 	out      io.Writer
@@ -182,7 +160,6 @@ type probe struct {
 	graphs   []string
 }
 
-// runProbe runs the probe and writes probes.json and verdict.json under the output directory.
 func runProbe(ctx context.Context, o probeOptions, stdout, stderr io.Writer) int {
 	ctx, cancel := context.WithTimeout(ctx, o.timeout)
 	defer cancel()
@@ -269,8 +246,6 @@ func (p *probe) run(ctx context.Context) (summary probeSummary, err error) {
 	return summary, errors.Join(err, writeErr)
 }
 
-// database makes the probe's own database on DATABASE_URL's loopback server, migrated by the head's
-// store with its search indexes built, and answers its URL.
 func (p *probe) database(ctx context.Context) (string, func(), error) {
 	raw := os.Getenv("DATABASE_URL")
 	config, err := store.ConnConfig(raw)
@@ -327,14 +302,11 @@ func (p *probe) database(ctx context.Context) (string, func(), error) {
 		return "", nil, err
 	}
 	p.db = db
-	// The head's server signs in as DATABASE_URL's login, so its freeze's relations are that login's.
 	p.read = reader{q: db.Pool, log: &statementLog{}, login: config.User}
 	p.say("stage=database name=%s version=%d", name, version)
 	return dsn, db.Pool.Close, nil
 }
 
-// serve writes the embedder file, whose one listed text is the meaning search's words, and starts
-// the head's server with it.
 func (p *probe) serve(ctx context.Context, dsn string) (*serverProcess, error) {
 	p.vector = make([]float32, embed.Dimension)
 	for at := range p.vector {
@@ -357,10 +329,6 @@ func (p *probe) serve(ctx context.Context, dsn string) (*serverProcess, error) {
 	return server, nil
 }
 
-// seed writes an issue, a message and an ask through the API, waits for the embedding queue to
-// embed each kind and for the keyword search to find the issue, then adds the synthetic issue
-// vectors the planner needs to walk the issue graph, and waits out one settle so every backend's
-// statistics are written.
 func (p *probe) seed(ctx context.Context) error {
 	if err := p.api.call(ctx, "POST", "/api/v1/projects", nil, map[string]string{"key": "PROBE", "name": "Probe"}, nil); err != nil {
 		return err
@@ -398,7 +366,6 @@ func (p *probe) seed(ctx context.Context) error {
 		return err
 	}
 	if err := await(ctx, 5*time.Minute, "the keyword search to find the seeded issue", func() (bool, error) {
-		// A search refused while the server still builds or fills is read again.
 		answer, _, err := p.api.search(ctx, keywordWords, "issue", true)
 		return err == nil && answer.Total != nil && *answer.Total > 0, nil
 	}); err != nil {
@@ -428,7 +395,6 @@ func (p *probe) settle(ctx context.Context) {
 	}
 }
 
-// scanOf is idx_scan of index among readings, and -1 where none names it.
 func scanOf(readings []IndexScan, index string) int64 {
 	for _, reading := range readings {
 		if reading.Index == index {
@@ -438,7 +404,6 @@ func scanOf(readings []IndexScan, index string) int64 {
 	return -1
 }
 
-// graphScans is idx_scan of each HNSW index of the table among readings.
 func (p *probe) graphScans(readings []IndexScan) map[string]int64 {
 	scans := map[string]int64{}
 	for _, graph := range p.graphs {
@@ -447,8 +412,6 @@ func (p *probe) graphScans(readings []IndexScan) map[string]int64 {
 	return scans
 }
 
-// explain reads the executed plan of the statement the search of words and kind sends, through the
-// read login, recording it as a statement that can scan a measured index.
 func (p *probe) explain(ctx context.Context, purpose, words, kind string, keywordsOnly bool) (Plan, api.SearchPlan, error) {
 	request := api.SearchPlanRequest{Words: words, Kind: kind, KeywordsOnly: keywordsOnly}
 	if !keywordsOnly {
@@ -463,8 +426,6 @@ func (p *probe) explain(ctx context.Context, purpose, words, kind string, keywor
 	return Plan{Kind: kind, Words: words, Shape: plan.Shape, ExplainedAt: at, Plan: plan.Plan}, plan, nil
 }
 
-// reindex swaps the graph for a rebuilt one with REINDEX INDEX CONCURRENTLY, the stand-in for the
-// server's rebuild. It is no statement of the check's, so the check's log does not hold it.
 func (p *probe) reindex(ctx context.Context, index string) (swap, error) {
 	oidOf := func() (uint32, error) {
 		var oid int64
@@ -497,7 +458,6 @@ func (p *probe) reindex(ctx context.Context, index string) (swap, error) {
 	return swap{Index: index, At: time.Now().UTC(), OIDBefore: before, OIDAfter: after}, nil
 }
 
-// meaningSearches runs n meaning searches of the issue kind through the API.
 func (p *probe) meaningSearches(ctx context.Context, n int) ([]string, error) {
 	var ids []string
 	for range n {
@@ -510,13 +470,10 @@ func (p *probe) meaningSearches(ctx context.Context, n int) ([]string, error) {
 	return ids, nil
 }
 
-// failed is a probe that could not take its readings.
 func failed(err error, evidence map[string]any) probeResult {
 	return probeResult{Detail: "could not take the readings: " + err.Error(), Evidence: evidence}
 }
 
-// keywordOnly: a keyword-only search with the graph present leaves its idx_scan flat, and its
-// plan shows no scan of it.
 func (p *probe) keywordOnly(ctx context.Context) probeResult {
 	evidence := map[string]any{}
 	before, err := p.read.indexScans(ctx, "idx_scan before the keyword-only search", probeTable)
@@ -562,10 +519,6 @@ func (p *probe) keywordOnly(ctx context.Context) probeResult {
 	return verdictOf(problems, fmt.Sprintf("every graph's idx_scan stayed flat over %s, and the plan scans %v", p.o.settle, scans), evidence)
 }
 
-// meaningScans: a meaning search of the issue kind with the graph present raises its idx_scan, and
-// its plan shows the scan; and in a window with a swap and meaning searches after it, the
-// replacement's idx_scan rises and the window passes the evaluation's rules, the control that a
-// window can pass at all.
 func (p *probe) meaningScans(ctx context.Context) probeResult {
 	evidence := map[string]any{}
 	before, err := p.read.indexScans(ctx, "idx_scan before the meaning search", probeTable)
@@ -639,8 +592,6 @@ func (p *probe) meaningScans(ctx context.Context) probeResult {
 	return verdictOf(problems, fmt.Sprintf("%s's idx_scan rose %s after the search, the plan scans it, and the window with traffic after its swap passed", probeGraph, rise.Round(time.Millisecond)), evidence)
 }
 
-// catalogReads: the check's own catalog and statistics reads, run inside a window with no API
-// traffic, leave each graph's idx_scan flat, and the window's statements pass the timing rule.
 func (p *probe) catalogReads(ctx context.Context) probeResult {
 	evidence := map[string]any{}
 	w, err := p.window(ctx, "the check's catalog and statistics reads", func(w *window) error {
@@ -708,9 +659,6 @@ func (p *probe) catalogReads(ctx context.Context) probeResult {
 	return verdictOf(problems, fmt.Sprintf("%d catalog and statistics reads inside the window left every graph's idx_scan flat and passed the timing rule", reads), evidence)
 }
 
-// diagnosticExplain: an EXPLAIN (ANALYZE) inside a window, with no API traffic, fails the
-// evaluation on the timing rule though its scan raises the counter; and with the EXPLAIN after the
-// window and no API traffic inside it, the window fails on the replacement's flat counter.
 func (p *probe) diagnosticExplain(ctx context.Context) probeResult {
 	evidence := map[string]any{}
 	var problems []string
@@ -765,8 +713,6 @@ func (p *probe) diagnosticExplain(ctx context.Context) probeResult {
 	return verdictOf(problems, "an EXPLAIN inside the window failed on the timing rule, and one after a window with no traffic failed on the replacement's flat counter", evidence)
 }
 
-// trafficBeforeSwap: API traffic before a swap, with none after it, fails the evaluation on the
-// replacement, though the old index's counter rose.
 func (p *probe) trafficBeforeSwap(ctx context.Context) probeResult {
 	evidence := map[string]any{}
 	w, err := p.window(ctx, "meaning traffic before a swap and none after it", func(w *window) error {
@@ -813,8 +759,6 @@ func (p *probe) trafficBeforeSwap(ctx context.Context) probeResult {
 	return verdictOf(problems, "the old graph's idx_scan rose before the swap, and the window failed on the replacement's flat counter", evidence)
 }
 
-// droppedGraph: with the issue graph dropped, the catalog names it neither in pg_class nor in
-// pg_index, a meaning search of the issue kind still answers, and its plan shows no scan of it.
 func (p *probe) droppedGraph(ctx context.Context) probeResult {
 	evidence := map[string]any{}
 	if _, err := p.db.Pool.Exec(ctx, `drop index concurrently `+probeGraph); err != nil {
@@ -854,10 +798,6 @@ func (p *probe) droppedGraph(ctx context.Context) probeResult {
 	return verdictOf(problems, fmt.Sprintf("the dropped graph is in neither pg_class nor pg_index, the search answered, and its plan scans %v", scans), evidence)
 }
 
-// window runs body inside a traffic window: a reading of idx_scan at its start, the body, a reading
-// at its end, and the check's statements from start to end. It first waits out one settle, so the
-// statistics of what ran before it, an EXPLAIN that closed the last window among them, are written
-// before its first reading and do not show inside it.
 func (p *probe) window(ctx context.Context, name string, body func(*window) error) (window, error) {
 	p.settle(ctx)
 	w := window{Name: name, Start: time.Now().UTC()}
@@ -875,7 +815,6 @@ func (p *probe) window(ctx context.Context, name string, body func(*window) erro
 	return w, nil
 }
 
-// windowReading reads idx_scan of the table's graphs into the window.
 func (p *probe) windowReading(ctx context.Context, w *window, purpose string) error {
 	readings, err := p.read.indexScans(ctx, purpose, probeTable)
 	if err != nil {
@@ -889,7 +828,6 @@ func (p *probe) windowReading(ctx context.Context, w *window, purpose string) er
 	return nil
 }
 
-// readingsAt is the readings of one read, taken at at.
 func readingsAt(readings []IndexScan, at time.Time) []IndexScan {
 	var taken []IndexScan
 	for _, reading := range readings {
@@ -909,8 +847,6 @@ func verdictOf(problems []string, passing string, evidence map[string]any) probe
 	return probeResult{Pass: true, Detail: passing, Evidence: evidence}
 }
 
-// copies evaluates the passing record and every copy alter makes of it, each against what alter
-// says it must answer.
 func (p *probe) copies() (unaltered bool, alteredFailed, benignPassed, made int, verdicts []copyVerdict, err error) {
 	record, err := readRecord(p.o.recordPass)
 	if err != nil {
@@ -950,7 +886,6 @@ func (p *probe) copies() (unaltered bool, alteredFailed, benignPassed, made int,
 	return unaltered, alteredFailed, benignPassed, made, verdicts, nil
 }
 
-// failedRules is each rule a verdict failed on, once each, in order.
 func failedRules(verdict Verdict) []string {
 	rules := make([]string, 0, len(verdict.Failures))
 	for _, failure := range verdict.Failures {

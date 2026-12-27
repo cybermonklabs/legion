@@ -712,8 +712,6 @@ func TestASeededCrossProjectAskAtACutIsFoundBySearchesOfEveryProjectAlone(t *tes
 	recordEmbeddingProjectKeyFill(t, w.database, true)
 	cut := w.cut(t)
 	w.fill(t, cut)
-	// The issue did not exist at the cut: each of its state events, and its present row's last
-	// change, after it.
 	after := cut.Time().Add(time.Minute)
 	seedExec(t, w.database, "the issue's state events after the cut",
 		`update public.events set created_at = $1 where issue_key = $2 and type like 'issue.%'`, after, w.issue)

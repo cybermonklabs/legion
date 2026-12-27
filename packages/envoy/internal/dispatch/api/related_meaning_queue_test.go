@@ -25,7 +25,6 @@ func TestTheRelatedCheckReachesItsNearestIssueAtItsOneProjectDepth(t *testing.T)
 		}
 		return kind
 	}
-	// Ten prefix-near decoys put the full-vector winner beyond five rows but within fifteen.
 	for n := range 10 {
 		title := fmt.Sprintf("Meridian gauge %d", n+1)
 		embedder.vectors[issueEmbeddingText(title, "")] = walkTwinDecoy(0.6+float64(n)/1000, 2+n, 1500+n)

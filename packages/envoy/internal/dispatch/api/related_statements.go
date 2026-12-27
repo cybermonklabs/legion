@@ -97,9 +97,6 @@ func relatedKeywordCoordination() string {
     offset 0`
 }
 
-// relatedRawStatusCommentExclusion keeps a status comment's stored words from matching for a
-// reader whose access hides issues the comment may name: relatedKeywordCoordination matches that
-// reader's projection of the comment instead, as search does (searchBM25ReadSQL).
 var relatedRawStatusCommentExclusion = `
        and not (s.kind = 'comment' and ` + searchBM25StatusComment(searchViewer) + `)`
 

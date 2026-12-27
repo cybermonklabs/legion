@@ -48,8 +48,6 @@ const (
 	searchOutcomeCanceled = "canceled"
 )
 
-// A filtered_pass step's outcome beside ok and timed_out: the pass stopped at its row bound R, or
-// found a pass index not ready.
 const (
 	searchOutcomeRowBound       = "row_bound"
 	searchOutcomeIndexesMissing = "indexes_missing"
@@ -169,7 +167,6 @@ func searchEmbedCallsOf(calls []embed.Call) []searchEmbedCall {
 	return listed
 }
 
-// Pairs avoid repeating object keys in the record's bounded 9,000-byte row.
 type searchColdDrops struct {
 	Count  int         `json:"count"`
 	Sample [][2]string `json:"sample"`

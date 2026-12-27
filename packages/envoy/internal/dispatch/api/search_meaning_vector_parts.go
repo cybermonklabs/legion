@@ -15,21 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// meaningVectorParams locates each arm's walked and exact project arrays and the shared no-project
-// flag in a statement. meaningVectorArmKinds holds the arms in their binding order, and a
-// statement binds every arm's arrays unless arms names the ones it binds, in their order: a
-// statement whose own parameters follow the reach at fixed places names them, so an arm added to
-// meaningVectorArmKinds moves none of those places. An arm a statement holds inline reads its
-// exact projects alone, from embeddings: a walk is an item of a meaning queue
-// (meaningItemArm.statement), and the walked arrays are what a page that binds the queue's rows
-// reads (meaningVectorReached). A statement holds an arm inline only where no queue reads its
-// kind: with DISPATCH_MEANING_VECTOR_ARMS off, or before meaning_vectors_fill has recorded itself
-// done, when meaning_vectors lacks every vector written before its migration (20261212052520), or
-// at a cut. cut, a timestamptz literal, writes each arm as a search at that past time reads it; a
-// statement of the present leaves it empty. labelled records that the embeddings project_key fill
-// has recorded itself done (embeddingProjectKeysFilledAtACut), so that an exact read at a cut takes
-// only the rows labelled with a project it reads; until then it also takes the rows labelled with
-// none, as a row stored before migration 20261109120000 may still be (searchMeaningVectorArmAt).
 type meaningVectorParams struct {
 	first    int
 	arms     []*meaningVectorArmKind
@@ -37,7 +22,6 @@ type meaningVectorParams struct {
 	labelled bool
 }
 
-// bound is the arms whose arrays p places: arms, or every registered arm.
 func (p meaningVectorParams) bound() []*meaningVectorArmKind {
 	if p.arms != nil {
 		return p.arms
@@ -51,74 +35,28 @@ func (p meaningVectorParams) walked(arm *meaningVectorArmKind) int {
 func (p meaningVectorParams) exact(arm *meaningVectorArmKind) int { return p.walked(arm) + 1 }
 func (p meaningVectorParams) next() int                           { return p.first + 2*len(p.bound()) }
 
-// meaningVectorArmKind supplies one kind's owner joins, visibility and filters to the items of a
-// meaning queue (meaningItemArm.statement) and to the exact read a statement holds inline
-// (searchMeaningVectorArmAt), which binds the project arrays of the arms meaningVectorParams
-// places.
 type meaningVectorArmKind struct {
-	name, kind string
-	// search is the kind's place in searchIndexedKinds; a statement binds what the arm reaches at
-	// its own place among the arms meaningVectorParams places.
-	search     int
-	selection  string
-	reads      string
-	live       func(credential string) string
-	readable   string
-	filters    func(window searchWindow) string
-	projection string
-	// exactWhenUnwalkable makes a meaning queue read a slice exactly where the arm would otherwise
-	// leave it out: with no graph a search may walk, or one held or moved since the reach read it
-	// (meaningQueue.build, meaningQueue.record). The arm then never leaves a project out, at the
-	// cost of an exact read of every copy of the kind there. The document and comment arms leave it
-	// false and leave such a slice out, marked degraded.
-	exactWhenUnwalkable bool
-	// exactWhenShort makes a walk that comes back short give way to an exact read: near-duplicate
-	// vectors can end a graph's walk before its limit whatever its settings (the note beside
-	// beginMeaningScan), so where the walk hands up fewer windows than its limit, the queue sends a
-	// short item (meaningShortItem), whose count of the rows that qualify, at most one more than the
-	// walk handed up, decides whether the walk holds every one of them, and where it does not, the
-	// item reads the slice exactly in its place. The document and comment arms leave it false and
-	// keep the walk's approximate reach.
-	exactWhenShort bool
-	// atCut is the kind's tests of a window at a cut, a timestamptz literal, with the acting
-	// credential at credential: its item's text at the cut its present text, and its visibility and
-	// project at the cut. Only an arm written at a cut (meaningVectorParams.cut, meaningItemArm.cut)
-	// reads it, inside each read before its limit.
-	atCut func(cut, credential string) string
-	// cutReads is joined after q in each read of an arm written at a cut, the walk, the count and
-	// the exact read, where the window's source row is e: the laterals that
-	// test the window's item at the cut once for each window, which atCut and selection read.
-	cutReads string
-	// projectAtCut is the project of a window's item at a cut, an expression over the window's
-	// source row e and its test (cutReads), which an exact read at a cut takes before the project_key
-	// fill is done (meaningVectorParams.labelled): a row labelled with no project is kept only where
-	// its item is of a project the read reads exactly. An arm that tests no item at a cut, as the
-	// parts' tests' arms do, leaves it empty and keeps each such row.
-	projectAtCut string
-	// rowsJoins and rowsCounted are the prewarm's own reads of each window's rows beside the arm's
-	// (meaningVectorRowsSQL): its joins after the owner's reads and the source's, and the count of
-	// a column of every row they and the arm's reads join, so the planner removes no join as unused.
-	// Only the document and comment arms, whose rows the prewarm reads (prewarmMeaningVectorRows), set them.
+	name, kind             string
+	search                 int
+	selection              string
+	reads                  string
+	live                   func(credential string) string
+	readable               string
+	filters                func(window searchWindow) string
+	projection             string
+	exactWhenUnwalkable    bool
+	exactWhenShort         bool
+	atCut                  func(cut, credential string) string
+	cutReads               string
+	projectAtCut           string
 	rowsJoins, rowsCounted string
-	// graph is the graph kind each project's partition holds for the arm (store.MeaningGraphKinds):
-	// its column and operator class order the arm's walk item, and its bounds and depths, as the
-	// server tunes them (server.meaningGraphKinds), size its items in the meaning queue.
-	graph store.MeaningGraphKind
-	// relations are the tables the arm's reads name beside meaning_vectors, embeddings and
-	// graph_nodes, which the first helper of a meaning queue locks before any item
-	// (meaningQueueLocks), so an item a lock wait ends on another connection runs there.
-	relations []string
-	// itemLive is the count pass's join of a search_items row s to its owner where the owner is
-	// live as live tests it (meaningItemArm.passStatement), so a deleted item is read and not
-	// counted. Only the document and comment arms, whose filtered slices take the pass, set it.
-	itemLive string
+	graph                  store.MeaningGraphKind
+	relations              []string
+	itemLive               string
 }
 
-// meaningColumn is one typed column of a selection read back from jsonb (jsonb_to_recordset).
 type meaningColumn struct{ name, typeName string }
 
-// meaningColumnsSQL is columns as a column definition list, and meaningColumnNames their names
-// alone, each qualified by alias.
 func meaningColumnsSQL(columns []meaningColumn) string {
 	typed := make([]string, len(columns))
 	for index, column := range columns {
@@ -135,8 +73,6 @@ func meaningColumnNames(columns []meaningColumn, alias string) string {
 	return strings.Join(names, ", ")
 }
 
-// meaningGraphKind is the graph kind of key in store.MeaningGraphKinds, which every arm names at
-// package initialization: a key the store does not list stops the process there.
 func meaningGraphKind(key string) store.MeaningGraphKind {
 	kind, ok := store.MeaningGraphKindOf(key)
 	if !ok {
@@ -145,15 +81,10 @@ func meaningGraphKind(key string) store.MeaningGraphKind {
 	return kind
 }
 
-// meaningGraphBits reports whether the graph kind indexes a bits column under Hamming distance,
-// as the document and comment graphs do, rather than the prefix under cosine distance.
 func meaningGraphBits(kind store.MeaningGraphKind) bool {
 	return kind.OpClass == "bit_hamming_ops"
 }
 
-// walkOrder is the walk item's order over the copy v and the walk's query vector at the parameter
-// query (meaningWalkVector): the prefix's cosine distance from the query's prefix, or the bits'
-// Hamming distance from the query's bits, the expression the arm's graph serves.
 func (arm *meaningVectorArmKind) walkOrder(query string) string {
 	if meaningGraphBits(arm.graph) {
 		return "v." + arm.graph.Column + " <~> " + query + "::bit(1024)"
@@ -161,9 +92,6 @@ func (arm *meaningVectorArmKind) walkOrder(query string) string {
 	return "v." + arm.graph.Column + " <=> " + query + "::halfvec(1024)"
 }
 
-// meaningWalkVector is what a walk item of graph binds as its query (walkOrder): the text of the
-// query's first 1,024 values as a halfvec, or their binary quantization as a bit string, one where
-// a value is above zero as pgvector's binary_quantize writes it.
 func meaningWalkVector(graph store.MeaningGraphKind, vector []float32) string {
 	prefix := vector[:min(len(vector), 1024)]
 	if !meaningGraphBits(graph) {
@@ -179,49 +107,20 @@ func meaningWalkVector(graph store.MeaningGraphKind, vector []float32) string {
 	return string(bits)
 }
 
-// meaningVectorArmKinds is every vector arm in its binding order: the issue, ask and message arms
-// (searchMeaningVectorArms), then the document and comment arms (meaningVectorFormArms). It is one
-// variable built from both lists: Go initializes a package
-// variable only after every variable its initializer refers to, through the functions it calls as
-// well, so a statement written at package initialization from this list holds every arm. A list
-// that other initializers appended to as a side effect would give no such order.
 var meaningVectorArmKinds = slices.Concat(searchMeaningVectorArms, meaningVectorFormArms)
 
-// hasVectorArm reports whether this set ranks a kind whose meaning arm reads meaning_vectors: the
-// kind of an arm of meaningVectorArmKinds.
 func (k searchKinds) hasVectorArm() bool {
 	return slices.ContainsFunc(meaningVectorArmKinds, func(arm *meaningVectorArmKind) bool { return arm.rankedIn(k) })
 }
 
-// rankedIn reports whether a set of kinds, kinds, ranks arm's kind: searchKinds marks the kinds a
-// set leaves out.
 func (arm *meaningVectorArmKind) rankedIn(kinds searchKinds) bool {
 	return kinds&(1<<arm.search) == 0
 }
 
-// searchMeaningVectorArm builds a registered kind's arm at its own place in the statement
-// (meaningVectorParams), as searchMeaningVectorArmAt writes it.
 func searchMeaningVectorArm(k *meaningVectorArmKind, window searchWindow, seen int, p meaningVectorParams) string {
 	return searchMeaningVectorArmAt(k, window, seen, p.exact(k), p)
 }
 
-// searchMeaningVectorArmAt builds the arm a statement holds inline, which reads exactly every
-// project it reads, with those projects at parameter exact: a registered arm's place
-// (searchMeaningVectorArm), or a statement's own for an arm outside meaningVectorArmKinds, such as the related-item check's cross-project leg. It walks no graph: a
-// walk is an item of a meaning queue (meaningItemArm.statement). At the present it reads its
-// projects' rows of embeddings, each with the owner and project meaning_vectors_sync would copy it
-// under (meaning_vectors_owner), since no queue reads the kind and meaning_vectors may not hold
-// every vector yet. It reads them in two scans: its projects' rows by their label, and the rows
-// labelled with no project, keeping each whose owner is of one of its projects. Every owner,
-// visibility and query filter applies before the candidate limit.
-//
-// At a cut (meaningVectorParams.cut) every copy's source row must have been embedded at or before
-// the cut, and the kind's tests at the cut (meaningVectorArmKind.atCut) join its other tests, all
-// before the read's limit. A search at a cut answers what it answered then, so every distance an
-// arm at a cut keeps is its window's full vector's, as main measures it. It reads its projects from
-// embeddings, each row its own source row, so no copy is scanned and no row probed again; until the
-// project_key fill is done it also reads the rows labelled with no project whose item at the cut is
-// of one of those projects.
 func searchMeaningVectorArmAt(k *meaningVectorArmKind, window searchWindow, seen, exact int, p meaningVectorParams) string {
 	credential := searchParam(seen)
 	tests := `
@@ -241,12 +140,6 @@ func searchMeaningVectorArmAt(k *meaningVectorArmKind, window searchWindow, seen
            where ` + projects + ` and v.kind = '` + k.kind + `' and v.model = $11 and v.embedding is not null
              and v.embedded_at <= ` + p.cut + ` and ` + meaningVectorTestNeutral("v.embedded_hash = v.content_hash")
 	}
-	// The exact read orders the copies of the kind in the projects it reads by their full vector's
-	// distance: at the present the embeddings rows meaning_vectors copies, each with the owner and
-	// project meaning_vectors_sync would copy it under, and at a cut the embeddings rows themselves
-	// (copiesOf). The distance is written with + 0, an expression no index serves, as the
-	// no-project read writes it: ordered by the bare distance, the planner may serve it with the
-	// kind's HNSW graph of embeddings, an approximate walk.
 	present := func(labels string) string {
 		return `select o.project_key, w.kind, w.id, o.owner_id, w.model, w.embedding
             from embeddings w cross join lateral public.meaning_vectors_owner(w.kind, w.id) o
@@ -260,24 +153,11 @@ func searchMeaningVectorArmAt(k *meaningVectorArmKind, window searchWindow, seen
 	exactWhere := "true"
 	switch {
 	case p.cut == "":
-		// A row stored before migration 20261109120000 may be labelled with no project until the
-		// project_key fill labels it, and only its owner says which project it is of. A set's
-		// statements of the present hold one form of the arm whatever the fill's progress, so the
-		// read always takes the rows labelled with none too, in a scan of their own beside the scan
-		// of its projects' rows, and keeps each whose owner is of a project it reads, so once the
-		// fill is done that scan keeps no row.
 		copies += "\n           union all\n" + present("w.project_key is null and o.project_key = any("+exactProjects+")")
-		// Keep scoring above the disjoint scans so both feed one distance projection.
 		copies = `select w.project_key, w.kind, w.id, w.owner_id, w.model, (w.embedding <=> $9::vector) + 0 as distance
             from (` + copies + `
                   offset 0) w`
 	case !p.labelled:
-		// Until the project_key fill records itself done, a row stored before migration
-		// 20261109120000 may be labelled with no project, and only its item says which project it
-		// is of. The exact read takes those rows too, in a scan of their own beside the scan of its
-		// projects' rows, so each scan's index condition binds the kind and its labels, and the two
-		// read no row twice. It keeps a row labelled with none only where its item is of a project
-		// the read reads.
 		copies += "\n           union all\n" + copiesOf("v.project_key is null")
 		if k.projectAtCut != "" {
 			exactWhere = "(v.project_key is not null or " + k.projectAtCut + " = any(" + exactProjects + "))"
@@ -301,14 +181,10 @@ func searchMeaningVectorArmAt(k *meaningVectorArmKind, window searchWindow, seen
 ` + k.projection
 }
 
-// meaningVectorTestNeutral keeps a true/false/null test equivalent while avoiding the planner's
-// default equality selectivity for comparisons between columns.
 func meaningVectorTestNeutral(test string) string {
 	return `(nullif(` + test + `, false) is not null)`
 }
 
-// meaningVectorSourceRead joins the current source row for the copy's kind, id and model, and at a
-// cut, a timestamptz literal, only a row embedded at or before it.
 func meaningVectorSourceRead(kind, model, cut string) string {
 	atCut := ""
 	if cut != "" {
@@ -321,15 +197,8 @@ func meaningVectorSourceRead(kind, model, cut string) string {
                    limit 1) e on true`
 }
 
-// meaningVectorLocksSQL takes ACCESS SHARE on the selected partitions and their indexes until the
-// transaction ends. With force_custom_plan, it does not lock unselected partitions.
 const meaningVectorLocksSQL = `select 1 from public.meaning_vectors where $1::text[] is null or project_key = any($1::text[]) limit 0`
 
-// meaningVectorGraphs is the CTE meaningVectorGraphsGate reads in a statement that holds its arms
-// inline, which walks none: its gate is false, so the own-window legs leave no candidate to a walk
-// (meaningVectorReached). It also names every arm's walked and exact projects p places and the
-// no-project flag, so a parameter that an arm the statement does not rank leaves unread still has a
-// type, as PostgreSQL requires of every bound parameter.
 func meaningVectorGraphs(p meaningVectorParams) string {
 	columns := []string{"false as current"}
 	for _, arm := range p.bound() {
@@ -342,22 +211,13 @@ func meaningVectorGraphs(p meaningVectorParams) string {
 `
 }
 
-// meaningVectorGraphsGate is whether the walks a page's own-window legs leave candidates to started
-// on graphs the transaction's snapshot names (meaningVectorGraphs, meaningArmsBoundSQL).
 const meaningVectorGraphsGate = `(select current from meaning_vector_graphs)`
 
-// meaningVectorReach is how a statement's arms reach the projects it reads: for each kind they
-// rank, by its place in searchIndexedKinds, the projects walked and the projects read exactly, the
-// projects skipped, and whether reading it failed. A page binds it for its own-window legs (meaningVectorReached), from
-// the arms it holds inline, which read every project exactly (meaningVectorReachBeforeFill), and its
-// meaning queue's (meaningQueue.reach).
 type meaningVectorReach struct {
 	walked, exact, skipped map[int][]string
 	failed                 bool
 }
 
-// argumentsOf is what a statement binds where meaningVectorParams places the arrays of arms: each
-// arm's walked and exact projects, an empty list where it reaches none.
 func (r meaningVectorReach) argumentsOf(arms []*meaningVectorArmKind) []any {
 	list := func(projects []string) []string {
 		if projects == nil {
@@ -372,10 +232,6 @@ func (r meaningVectorReach) argumentsOf(arms []*meaningVectorArmKind) []any {
 	return arguments
 }
 
-// meaningVectorReadProjects is the projects a search reads, of the present or at a cut: its one
-// project, the projects it names, each kept where the caller may read it, or nil for a search of
-// every project, which reads each project the caller may read (viewer.All) or the ones it names
-// (viewer.Sees).
 func meaningVectorReadProjects(parameters searchParameters) []string {
 	readable := func(projects []string) []string {
 		out := []string{}
@@ -398,21 +254,10 @@ func meaningVectorReadProjects(parameters searchParameters) []string {
 	return readable(parameters.viewer.Sees)
 }
 
-// meaningVectorsFilled answers whether a search reads its vector arms' copies from meaning_vectors:
-// whether meaning_vectors_fill has recorded itself done (store.MeaningVectorsFillDone). Until it
-// has, meaning_vectors lacks every vector written before its migration and no partition has a graph,
-// so the arms read exactly from embeddings (meaningVectorReachBeforeFill,
-// searchMeaningVectorArmAt). A search at a cut reads the record as one of the present does, past
-// fillRecordRead.done's answer of not done at a cut: its queue's items read the present copies,
-// which hold every vector a window at the cut may keep (searchAsOfMeaningItems). It reads the record as
-// the server reads its other fills' records: a true answer is kept for the life of the process, and
-// a false one is read again at most once a fillRecordReread.
 func (s *server) meaningVectorsFilled(ctx context.Context) bool {
 	return s.meaningVectorsFill.done(asof.WithoutCut(ctx), s.clock(), s.deps.Store.MeaningVectorsFillDone, meaningVectorsFillReadFailedLine)
 }
 
-// meaningVectorsFilledOn is meaningVectorsFilled reading the record on q, such as a search's reads
-// under its deadline.
 func (s *server) meaningVectorsFilledOn(ctx context.Context, q store.Queryer) bool {
 	return s.meaningVectorsFill.done(asof.WithoutCut(ctx), s.clock(), func(ctx context.Context) (bool, error) {
 		return store.ReadMeaningVectorsFillDone(ctx, q)
@@ -421,11 +266,6 @@ func (s *server) meaningVectorsFilledOn(ctx context.Context, q store.Queryer) bo
 
 const meaningVectorsFillReadFailedLine = "dispatch search: read whether the meaning vector fill is finished; the vector arms read embeddings exactly until a read answers"
 
-// meaningVectorReachBeforeFill is how a search's vector arms reach its projects while
-// meaning_vectors_fill has not recorded itself done (meaningVectorsFilled): each arm of a kind the
-// set ranks reads every project the search reads exactly, from embeddings
-// (searchMeaningVectorArmAt), and walks none, since no partition has a graph yet. A search of
-// every project reads each project q holds.
 func meaningVectorReachBeforeFill(ctx context.Context, q store.Queryer, parameters searchParameters) (meaningVectorReach, error) {
 	var reach meaningVectorReach
 	if !parameters.kinds.hasVectorArm() {
@@ -455,11 +295,6 @@ func meaningVectorReachBeforeFill(ctx context.Context, q store.Queryer, paramete
 	return reach, nil
 }
 
-// meaningVectorReached is true of a candidate whose project, as the expression project writes it
-// from the candidate's row l, is one arm reaches: one it walks, while those walks start
-// (meaningVectorGraphsGate), or one it reads exactly. It is the own-window legs' test of a
-// candidate whose windows they may leave to an arm (searchOwnWindowLegs). It reads
-// the gate's CTE (meaningVectorGraphs), which the statement writes before its arms.
 func meaningVectorReached(arm *meaningVectorArmKind, project string, p meaningVectorParams) string {
 	return "((coalesce(" + project + " = any(" + searchParam(p.walked(arm)) + "::text[]), false) and " + meaningVectorGraphsGate + ")" +
 		" or coalesce(" + project + " = any(" + searchParam(p.exact(arm)) + "::text[]), false))"
@@ -467,11 +302,6 @@ func meaningVectorReached(arm *meaningVectorArmKind, project string, p meaningVe
 
 const meaningVectorReadFailedLine = "dispatch search: reading how the meaning arms reach their projects failed, so the search ranks without them, marked degraded"
 
-// meaningItemKind is what one item of a search's meaning queue reads (meaningQueue): the walk of
-// one slice's graph, the exact read of one slice, the short read after a walk that handed up fewer
-// rows than its limit, one arm's candidate statement after the merge, and in a filtered search a kind's count pass and the exact read of a dependent
-// slice's counted codes (meaningFilteredSQL). No item at a cut is a pass or a code read, so a
-// cut's items stop at the candidate statement.
 type meaningItemKind int
 
 const (
@@ -483,25 +313,14 @@ const (
 	meaningCodeItem
 )
 
-// meaningItemMarker names each item kind in the comment that opens its statement, which a test's
-// tracer and pg_stat_activity read: /* meaning walk issue */ and so on.
 var meaningItemMarker = [...]string{"walk", "exact", "short", "candidates", "pass", "code"}
 
-// meaningItemStatement is one item kind's statement for one arm: its text, the first parameter it
-// binds after searchMeaningQueryArguments' own, and each parameter its text reads nowhere, which
-// the item binds null and its last CTE types (meaningArmsUnreadSQL).
 type meaningItemStatement struct {
 	sql    string
 	first  int
 	unread []int
 }
 
-// meaningItemArm is an arm as its items read it: arm, whose reads and tests every item applies
-// inside its read and before its limit; the q the statement opens with; at a cut, the CTEs its
-// tests read (the hidden items and the item map), the cut and whether the project_key fill is done;
-// the parameter of the acting credential; the name of the arm's projection, which the candidate
-// statement answers; and at a cut the typed columns of the arm's selection, which every item there
-// hands up as jsonb, the window test being run by the items alone.
 type meaningItemArm struct {
 	arm       *meaningVectorArmKind
 	opener    string
@@ -514,8 +333,6 @@ type meaningItemArm struct {
 	columns   []meaningColumn
 }
 
-// meaningItemArmOf is arm's items in a search of the present, whose window and project scope choose
-// their q.
 func meaningItemArmOf(arm *meaningVectorArmKind, window searchWindow, projects searchProjectScope) meaningItemArm {
 	seen := searchMeaningSeenParam
 	if window == searchUntil {
@@ -524,7 +341,6 @@ func meaningItemArmOf(arm *meaningVectorArmKind, window searchWindow, projects s
 	return meaningItemArm{arm: arm, opener: searchQOpenerIn(12, window, true, projects), window: window, seen: seen, projected: arm.name}
 }
 
-// meaningItemFormKey is what a statement of the present's meaning queue is written over.
 type meaningItemFormKey struct {
 	arm      *meaningVectorArmKind
 	kind     meaningItemKind
@@ -532,12 +348,8 @@ type meaningItemFormKey struct {
 	projects searchProjectScope
 }
 
-// meaningItemForms keeps each statement of the present's meaning queue for the process, written
-// on its first use: every value the statement reads is bound, so each is one text.
 var meaningItemForms sync.Map
 
-// meaningItemSQL is the statement of kind for arm in a search of the present over window and
-// projects (meaningItemArm.statement), kept in meaningItemForms.
 func meaningItemSQL(arm *meaningVectorArmKind, kind meaningItemKind, window searchWindow, projects searchProjectScope) meaningItemStatement {
 	key := meaningItemFormKey{arm: arm, kind: kind, window: window, projects: projects}
 	if built, ok := meaningItemForms.Load(key); ok {
@@ -547,39 +359,10 @@ func meaningItemSQL(arm *meaningVectorArmKind, kind meaningItemKind, window sear
 	return built.(meaningItemStatement)
 }
 
-// meaningItemRows is every row of the CTE cte as one jsonb array, '[]' where it holds none.
 func meaningItemRows(cte string) string {
 	return "coalesce((select jsonb_agg(to_jsonb(x)) from " + cte + " x), '[]')::text"
 }
 
-// statement is the item of kind's statement for a: it opens with a's q, binds
-// searchMeaningQueryArguments' values, then its own from the parameter after them, so a search with
-// an end date shifts none of its own; and it answers one row of a flag and its rows as one jsonb
-// array of objects (meaningRow), each holding the window's copy id (meaning_id), at the present its
-// owner (meaning_owner) and at a cut its project (meaning_project) and the arm's selection, and the
-// distance the item ranks it by (meaning_distance).
-//
-//   - The walk (own: the project, the query's prefix or bits, the limit) reads the one graph of the
-//     project's partition of the arm's kind, its every test inside the walk before the limit, the
-//     project a scalar, so its plan reads and locks one partition, and the kind a literal, so the
-//     planner proves the graph's predicate. It answers its graph's gate (meaningGraphCurrentSQL).
-//     The answer is unordered: Go orders it. At a cut it computes the arm's selection before its
-//     limit and reads no source vector.
-//   - The exact read (own: the project) orders every copy of the kind in the partition by its full
-//     vector's distance and keeps the arm's candidates of those that pass its tests; at a cut it
-//     reads embeddings by kind and label as the arm at a cut does, and until the project_key fill
-//     is done also the rows labelled with no project whose item is of the project.
-//   - The short read (own: the project, the rows the walk handed up) counts the copies that pass
-//     the walk's tests, at most one more than the walk handed up, and reads the slice exactly where
-//     it found more; its flag is that choice.
-//   - The candidate statement (own at the present: the kept walk rows' projects, ids and owners,
-//     the projects they come from, and the kept exact rows' projects, ids, owners and distances; at
-//     a cut the kept walk rows' objects and every other kept row's) reads each kept walk row's full vector by its partition's
-//     primary key, the partitions pruned to the walk rows' projects, keeps the arm's candidates of
-//     those and the other kept rows by distance, and answers the arm's projection as jsonb in the
-//     page's column shape (meaningArmRow). It applies no test again: each item applied every test
-//     on the same snapshot. At a cut it reads each kept walk row's source vector by embeddings'
-//     primary key and builds no item map.
 func (a meaningItemArm) statement(kind meaningItemKind) meaningItemStatement {
 	k := a.arm
 	first := a.seen + 4
@@ -719,12 +502,6 @@ func (a meaningItemArm) statement(kind meaningItemKind) meaningItemStatement {
 	return meaningItemStatement{sql: text + meaningArmsUnreadSQL(unread) + answer, first: first, unread: unread}
 }
 
-// meaningGraphCurrentSQL is true where the graph of kind key of every project of projects, an
-// expression of a text array, is the graph the transaction's snapshot names, by its OID and its
-// file, and its partition's file is too, and false where any project has no such graph: the gate
-// each walk reads in its own statement, since a gate read before the walk, prepared earlier, can
-// still see an old graph once after a swap, and the check its batch makes after it, which sees a
-// swap that landed after the walk planned. The graph's name is store.MeaningGraphName's.
 func meaningGraphCurrentSQL(projects, key string) string {
 	return `select coalesce(bool_and(case when x.oid is null then false
                                     else x.oid = to_regclass(format('public.%I', x.relname))::oid
@@ -735,18 +512,12 @@ func meaningGraphCurrentSQL(projects, key string) string {
     left join pg_class x on x.relnamespace = c.relnamespace and x.relname = c.relname || '` + store.MeaningGraphName("", key) + `'`
 }
 
-// meaningSlice is one arm's slice of one project, as the reach read it: whether it is read
-// exactly, walked, or its graph is cold or missing, and its copies, the statistics' estimate
-// uncapped (store.ReadMeaningReach).
 type meaningSlice struct {
 	arm     *meaningVectorArmKind
 	project string
 	reach   store.MeaningReach
 }
 
-// meaningGraphKindOf is arm's graph kind as this server runs it: a test's bound of exact reads
-// (meaningVectorExactWindows, a negative one or forceMeaningVectorWalk reading no slice exactly) and
-// its tuning (meaningGraphTuning) applied to the store's.
 func (s *server) meaningGraphKindOf(arm *meaningVectorArmKind) store.MeaningGraphKind {
 	kind := arm.graph
 	switch {
@@ -761,10 +532,6 @@ func (s *server) meaningGraphKindOf(arm *meaningVectorArmKind) store.MeaningGrap
 	return kind
 }
 
-// readMeaningSlices reads, on q, each slice of arms in projects (nil for every project) by its
-// kind's bound as this server runs it (store.ReadMeaningReach, meaningGraphKindOf), in arms' order,
-// each arm's projects sorted: q's catalog names the graphs its walks walk, and q's snapshot is
-// theirs.
 func (s *server) readMeaningSlices(ctx context.Context, q store.Queryer, arms []*meaningVectorArmKind, projects []string) ([]meaningSlice, error) {
 	if len(arms) == 0 || (projects != nil && len(projects) == 0) {
 		return nil, nil

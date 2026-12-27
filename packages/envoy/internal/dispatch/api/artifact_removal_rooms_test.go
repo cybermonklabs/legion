@@ -212,8 +212,6 @@ func TestARemovalLeavesNoMeaningVectorCopyOfTheDocumentsWindows(t *testing.T) {
 				t.Fatalf("before the removal %s holds %d windows and %d meaning_vectors copies, want 2 and 2", document.ID, windows, copies)
 			}
 			if row.disable {
-				// Either path removes the copies: the windows' delete (meaning_vectors_delete) and the
-				// artifact's own hiding trigger at the commit (meaning_vectors_artifact_hidden_delete).
 				seedExec(t, database, "meaning_vectors_delete disabled", `alter table embeddings disable trigger meaning_vectors_delete`)
 				seedExec(t, database, "the artifact's hiding trigger disabled", `alter table artifacts disable trigger meaning_vectors_artifact_hidden_delete`)
 			}

@@ -18,58 +18,27 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A keyed write's kept answer can name items its caller could read when the write was answered
-// and may not read when it repeats the write: the offers of a related-item check
-// (model.Suggestions' related and other_projects), wherever a check's result rides in the answer
-// - a create's advice, a document edit's decision-block checks, the whole answer of the related
-// routes - and the near copies the near-copy gate named, in a create's title_matches and
-// likely_duplicate, in the near_copy_check note of a create it let in unchecked
-// (nearCopyCheckUnrecorded) and in a 409 POSSIBLE_DUPLICATE's candidates. A replay answers its
-// caller as a read does now, so it leaves out each such item the caller may not read now
-// (heldLessUnreadableNames), and answers every other byte as the key kept it.
-
-// keptReader is whose reading of an item a kept answer's name of it is held to: the reading of the
-// step that named it.
 type keptReader int
 
 const (
-	// offerReader reads an item as the related-item check reads it: as a reader who proves no
-	// author (relatedSearch), in the projects the caller may read now (relatedInput.viewer).
 	offerReader keptReader = iota
-	// nearCopyReader reads an issue as the near-copy gate reads it: as the caller, in the projects
-	// it may read now.
 	nearCopyReader
 )
 
-// keptName is one item a kept answer names: its kind and its id as the answer names them, the
-// reading it is held to, and the bytes of the answer that name it, stored[start:end].
 type keptName struct {
 	kind, id   string
 	reader     keptReader
 	start, end int
 }
 
-// keptSpan is the bytes stored[start:end] of a kept answer.
 type keptSpan struct{ start, end int }
 
-// keptPlace is one place of a kept answer that names items: a list, each element of which names one
-// and is that name's bytes, or an object member whose value names one, whose name's bytes are the
-// whole member with the comma that parts it from a neighbour, so that cutting out a name of either
-// leaves the answer whole. text, set on a refusal's candidates alone, is the bytes of the
-// refusal's error text, which names its first candidate (possibleDuplicateText). unreadable, set
-// on a note that names its one near copy in its text alone, is the bytes that stand in for the
-// note's own where its caller may not read that near copy, since the note says more than the name.
 type keptPlace struct {
 	names      []keptName
 	text       keptSpan
 	unreadable []byte
 }
 
-// keptPlacesOf is every place of stored, a kept answer's bytes, that names items. A check's result
-// is an object that carries an outcome text beside its lists, as every model.Suggestions does; a
-// near copies' refusal is an object whose code is POSSIBLE_DUPLICATE (issueDuplicateError). The
-// lists of an object that is neither are no names of these, and are left as they are. An answer
-// that is no JSON, none kept included, names nothing.
 func keptPlacesOf(stored []byte) []keptPlace {
 	var places []keptPlace
 	if holdKeptPlaces(json.NewDecoder(bytes.NewReader(stored)), stored, &places) != nil {
@@ -78,16 +47,12 @@ func keptPlacesOf(stored []byte) []keptPlace {
 	return places
 }
 
-// keptMembers is each member holdKeptPlaces reads whole rather than walks: those that say what an
-// object is, and those that name items.
 var keptMembers = map[string]bool{
 	"outcome": true, "code": true, "error": true,
 	"related": true, "other_projects": true, "title_matches": true, "likely_duplicate": true, "candidates": true,
 	"near_copy_check": true,
 }
 
-// holdKeptPlaces reads the next value of decoder, a part of stored, and adds to places each place
-// of it that names items.
 func holdKeptPlaces(decoder *json.Decoder, stored []byte, places *[]keptPlace) error {
 	opened, err := decoder.Token()
 	if err != nil {
@@ -106,8 +71,6 @@ func holdKeptPlaces(decoder *json.Decoder, stored []byte, places *[]keptPlace) e
 		var candidates *keptPlace
 		var text keptSpan
 		for first := true; decoder.More(); first = false {
-			// The end of the token before the member's name: the object's opening brace, or the
-			// value before it, which the comma that parts the two follows.
 			before := int(decoder.InputOffset())
 			token, err := decoder.Token()
 			if err != nil {
@@ -124,7 +87,6 @@ func holdKeptPlaces(decoder *json.Decoder, stored []byte, places *[]keptPlace) e
 			if err := decoder.Decode(&member); err != nil {
 				return err
 			}
-			// The decoder stands at the member's last byte, and member is its bytes exactly.
 			end := int(decoder.InputOffset())
 			start := end - len(member)
 			switch name {
@@ -161,7 +123,6 @@ func holdKeptPlaces(decoder *json.Decoder, stored []byte, places *[]keptPlace) e
 					break
 				}
 				if key, ok := nearCopyCheckUnrecordedKey(note); ok {
-					// A string marshals with no error.
 					stand, _ := json.Marshal(nearCopyCheckUnrecordedUnreadable)
 					nearCopies = append(nearCopies, keptPlace{
 						names:      []keptName{{kind: "issue", id: key, reader: nearCopyReader, start: start, end: end}},
@@ -178,16 +139,12 @@ func holdKeptPlaces(decoder *json.Decoder, stored []byte, places *[]keptPlace) e
 			*places = append(*places, *candidates)
 		}
 	default:
-		// A text, a number, a boolean or null: it names nothing, and has no end to read.
 		return nil
 	}
 	_, err = decoder.Token()
 	return err
 }
 
-// afterComma is the place past the comma that follows stored[at:], and any space before it, or at
-// itself where no comma follows: the end of a first member that leaves its object whole once it is
-// cut out.
 func afterComma(stored []byte, at int) int {
 	next := at
 	for next < len(stored) && (stored[next] == ' ' || stored[next] == '\t' || stored[next] == '\r' || stored[next] == '\n') {
@@ -199,10 +156,6 @@ func afterComma(stored []byte, at int) int {
 	return at
 }
 
-// keptNameList is the names of list, one member of a kept answer that stands at byte at of it,
-// each element held to reader: each with its kind, its id and the bytes it takes there. A member
-// that is no list, or whose elements do not each name an item, names nothing, so nothing of it is
-// ever left out.
 func keptNameList(list []byte, at int, reader keptReader) []keptName {
 	decoder := json.NewDecoder(bytes.NewReader(list))
 	if opened, err := decoder.Token(); err != nil || opened != json.Delim('[') {
@@ -225,9 +178,6 @@ func keptNameList(list []byte, at int, reader keptReader) []keptName {
 	return names
 }
 
-// keptNameOf is the item value names, held to reader: an offer names its kind and its id
-// (model.WriteSuggestion), and a near copy is an issue it names by its key
-// (model.DuplicateCandidate). ok is false for a value that names no item so.
 func keptNameOf(value []byte, reader keptReader) (keptName, bool) {
 	var item struct {
 		Kind string `json:"kind"`
@@ -243,28 +193,14 @@ func keptNameOf(value []byte, reader keptReader) (keptName, bool) {
 	return keptName{kind: item.Kind, id: item.ID, reader: reader}, item.Kind != "" && item.ID != ""
 }
 
-// possibleDuplicateText is the error text of a 409 POSSIBLE_DUPLICATE, which names the first issue
-// its candidates hold.
 func possibleDuplicateText(candidate model.DuplicateCandidate) string {
 	return fmt.Sprintf("possible duplicate of %s: %s", candidate.Key, candidate.Title)
 }
 
-// possibleDuplicateUnreadableText is the error text of a replayed 409 POSSIBLE_DUPLICATE whose
-// candidates its caller may read none of now: the refusal stands, as the key kept it, and names no
-// issue.
 var possibleDuplicateUnreadableText = fmt.Sprintf(
 	"possible duplicate of an issue the caller may no longer read: this request wrote nothing, so it may be sent again under a new %s",
 	contracts.IdempotencyKeyHeader)
 
-// answerLessNames is stored, a kept answer's bytes, with each name of places that readable marks
-// false left out; readable holds one mark a name, in the places' order. A place whose every name is
-// readable keeps its bytes. A list that loses any is written again from its first name to its last
-// as the names it keeps, each its own kept bytes, with a comma between two, so a list that keeps
-// none is the empty list; a member that loses its one name is cut out whole; a note that names its
-// near copy in its text alone is answered as its stand-in (keptPlace.unreadable); and a refusal
-// that loses its first candidate names its first kept one in its error text instead
-// (possibleDuplicateText), or none (possibleDuplicateUnreadableText). Everything else is copied as
-// it stands.
 func answerLessNames(stored []byte, places []keptPlace, readable []bool) []byte {
 	type edit struct {
 		span keptSpan
@@ -299,7 +235,6 @@ func answerLessNames(stored []byte, places []keptPlace, readable []bool) []byte 
 			if first >= 0 && json.Unmarshal(stored[place.names[first].start:place.names[first].end], &candidate) == nil {
 				text = possibleDuplicateText(candidate)
 			}
-			// A string marshals with no error.
 			encoded, _ := json.Marshal(text)
 			edits = append(edits, edit{place.text, encoded})
 		}
@@ -314,17 +249,6 @@ func answerLessNames(stored []byte, places []keptPlace, readable []bool) []byte 
 	return append(answer, stored[copied:]...)
 }
 
-// keptNamesReadableQuery answers which items a kept answer names (keptPlacesOf) its caller may read
-// now: $1, $2 and $3 are each name's kind, id and whether it is a near copy, pairwise, $4 the
-// credential of a reader who proves no author and $5 the caller's (refs.VisibilityArg), and $6 the
-// caller's viewer (access.VisibilityArgument). It answers the place in those lists, from 1, of each
-// item that passes the tests of the step that named it. An offer passes the two the related-item
-// check makes of every row it ranks: the registry's predicate over the item's node for a reader
-// who proves no author (refs.VisibleEnd, as searchKindsCTE binds it), and the rule of project
-// access over the item's own row, by its primary key (access's IssueProjectClause,
-// DocumentClause, ItemOwnerClause and MessageClause). A near copy, which the gate names by its key,
-// passes the issue's predicate for the caller (refs.VisibleKind) and the rule over the issue's
-// project.
 var keptNamesReadableQuery = `
 select named.place
   from unnest($1::text[], $2::text[], $3::boolean[]) with ordinality as named (kind, id, near, place)
@@ -347,9 +271,6 @@ select named.place
               else false end
        end`
 
-// heldLessUnreadableNames is held with its kept answer less each item it names that r's caller
-// may not read now (keptPlacesOf, answerLessNames), and held as it is where its caller may read
-// every one, or it names none, so such a replay is its first answer byte for byte.
 func (s *server) heldLessUnreadableNames(r *http.Request, held heldRequestKey) (heldRequestKey, error) {
 	if !held.kept {
 		return held, nil
@@ -369,9 +290,6 @@ func (s *server) heldLessUnreadableNames(r *http.Request, held heldRequestKey) (
 	return held, nil
 }
 
-// readableKeptNames marks each name of places, in their order, that r's caller may read now
-// (keptNamesReadableQuery). The caller is resolved as callerViewer resolves it, on a context its
-// access-log line is masked from.
 func (s *server) readableKeptNames(r *http.Request, places []keptPlace) ([]bool, error) {
 	var kinds, ids []string
 	var near []bool

@@ -160,8 +160,6 @@ func keepWarmInterval(raw string) (time.Duration, error) {
 	return value, nil
 }
 
-// keepWarmDeployment checks a value set while the interval is 0 and keeps it unused, so a
-// deployment turns the keep-warm off and on by the interval alone.
 func keepWarmDeployment(env settingValues, cfg embedderConfig) (string, error) {
 	named := strings.TrimSpace(env.get(keepWarmDeploymentSetting))
 	switch named {

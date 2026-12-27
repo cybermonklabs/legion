@@ -24,8 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// vectorPartsDatabase gives each test two named project partitions with their real graphs, one of
-// each graph kind.
 func vectorPartsDatabase(t *testing.T) *store.Store {
 	t.Helper()
 	db := storetest.Open(t)
@@ -51,12 +49,8 @@ func vectorPartsDatabase(t *testing.T) *store.Store {
 	return db
 }
 
-// vectorPartsIssueGraph is VLKA's issue graph, the graph the gate tests rebuild.
 const vectorPartsIssueGraph = "public.meaning_vectors_p_vlka_issue_hnsw"
 
-// issueGraphsCurrent is whether the issue graph of every project of projects is the one tx's
-// snapshot names, read as a walk's graph check reads it (meaningGraphCurrentSQL), in a statement of
-// its own whose comment is note.
 func issueGraphsCurrent(t *testing.T, tx pgx.Tx, projects []string, note string) bool {
 	t.Helper()
 	var current bool
@@ -66,8 +60,6 @@ func issueGraphsCurrent(t *testing.T, tx pgx.Tx, projects []string, note string)
 	return current
 }
 
-// vectorPartsTx is a read-only REPEATABLE READ transaction under a custom plan, as a search's, and
-// settings after that.
 func vectorPartsTx(t *testing.T, db *store.Store, settings ...string) pgx.Tx {
 	t.Helper()
 	tx, err := db.Pool.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -83,10 +75,6 @@ func vectorPartsTx(t *testing.T, db *store.Store, settings ...string) pgx.Tx {
 	return tx
 }
 
-// vectorPartsProbeArm is a test-only arm of the issue kind named name, outside meaningVectorArmKinds,
-// whose items read the issue graph of a partition (store.MeaningGraphKinds) and apply no test of
-// their own, so what a test holds is the items' own reads. Its rows are the windows' source rows'
-// ids, in the meaning arms' row shape (meaningArmRow) where its candidate statement answers them.
 func vectorPartsProbeArm(name string) *meaningVectorArmKind {
 	return &meaningVectorArmKind{
 		name: name, kind: "issue", graph: meaningGraphKind("issue"), exactWhenUnwalkable: true, exactWhenShort: true,
@@ -103,18 +91,11 @@ func vectorPartsProbeArm(name string) *meaningVectorArmKind {
 	}
 }
 
-// vectorPartsCut is the cut the items at a cut read, and vectorPartsModel the model whose copies the
-// fixtures write.
 const (
 	vectorPartsCut   = `'2026-01-01T00:00:00Z'::timestamptz`
 	vectorPartsModel = "test"
 )
 
-// vectorPartsItem is the statement of the item of kind a meaning queue sends for arm
-// (meaningItemArm.statement), at the present, or at the cut where cut is set, which reads the rows
-// labelled with no project until the project_key fill is done (labelled), with its arguments: what
-// a meaning statement binds before its own (searchMeaningQueryArguments), the query at
-// queryVector and the copies of model, then own, each the statement reads nowhere bound null.
 func vectorPartsItem(t *testing.T, arm *meaningVectorArmKind, kind meaningItemKind, cut string, labelled bool, model string, own ...any) explaintest.Statement {
 	t.Helper()
 	statement := meaningItemArm{arm: arm, opener: searchQOpener(12, true), window: searchSince, seen: searchMeaningSeenParam,
@@ -128,15 +109,10 @@ func vectorPartsItem(t *testing.T, arm *meaningVectorArmKind, kind meaningItemKi
 	return explaintest.Statement{SQL: statement.sql, Args: arguments}
 }
 
-// vectorPartsWalk is a walk item's own arguments for project: the project, the query's prefix
-// (meaningWalkVector) and the walk's limit.
 func vectorPartsWalk(project string, limit int) []any {
 	return []any{project, meaningWalkVector(meaningGraphKind("issue"), queryVector()), limit}
 }
 
-// vectorPartsRun runs item in tx and answers its flag and the ids of the rows it handed up, in order
-// of their distance, or for a candidate statement the ids of the rows it answered, in order of
-// their similarity.
 func vectorPartsRun(t *testing.T, tx pgx.Tx, item explaintest.Statement) (bool, []string) {
 	t.Helper()
 	var flag bool
@@ -409,16 +385,11 @@ select ` + meaningVectorGraphsGate + `, array(select id from probe_walk)`
 // vector by key, keeps the window nearer by the full vector over the one nearer by the prefix the
 // walk ordered by.
 func TestVectorArmCandidatesRunsItsGeneratedWalk(t *testing.T) {
-	// Not parallel: it replaces the package variable searchWindowLimit, which every item statement
-	// reads.
 	db := vectorPartsDatabase(t)
 	ctx := t.Context()
 	near := embed.Literal(angledVector(0.99, 2))
 	far := embed.Literal(angledVector(0.8, 3))
 	stale := embed.Literal(angledVector(1, 4))
-	// wide's first 1,024 dimensions point where the query does, and the rest of it does not, so it
-	// is the nearest window by the prefix the walk orders by and the farther by the full vector the
-	// candidates keep: cosine 1 and 0.6 against narrow's 0.9 and 0.9.
 	wideVector := make([]float32, embed.Dimension)
 	wideVector[0], wideVector[1500] = 0.6, 0.8
 	wide := embed.Literal(wideVector)
@@ -454,9 +425,6 @@ func TestVectorArmCandidatesRunsItsGeneratedWalk(t *testing.T) {
 		t.Errorf("the exact read returned %v, want near then far and no stale source", got)
 	}
 
-	// The rerank: with one candidate kept, the candidate statement over VLKB's walk rows, wide
-	// first as the walk handed them up, must keep narrow, the nearer by the full vector, and not
-	// wide, the nearer by the prefix the walk orders by.
 	limit := searchWindowLimit
 	searchWindowLimit = "limit 1"
 	testcleanup.Add(t, func() { searchWindowLimit = limit })
@@ -473,8 +441,6 @@ func TestVectorArmCandidatesRunsItsGeneratedWalk(t *testing.T) {
 // page that binds its arms' rows binds in their place (meaningArmsBoundSQL): a candidate of a walked
 // project while the page's gate is open, or of a project read exactly. A walked project's candidate keeps its own windows where the gate is closed.
 func TestAKeywordCandidatesOwnWindowsGiveWayOnlyToAnArmThatReachesIt(t *testing.T) {
-	// Not parallel: it replaces the package variable meaningVectorArmKinds, which every search
-	// statement of the package reads.
 	db := vectorPartsDatabase(t)
 	ctx := t.Context()
 	arm := &meaningVectorArmKind{name: "probe", kind: "issue"}
@@ -602,7 +568,6 @@ func TestTheReachReadsTheProjectsItsSearchReads(t *testing.T) {
 // before migration 20261212052520 is lacking until the fill copies it; once the record reads done,
 // the arm's exact item (meaningItemArm.statement) reads meaning_vectors.
 func TestVectorArmsReadEmbeddingsExactlyUntilTheFillRecordsDone(t *testing.T) {
-	// Not parallel: it replaces the package variable meaningVectorArmKinds, which the arms read.
 	const earlierTitle, laterTitle = "Sextant calibration log", "Chronometer winding log"
 	embedder := &fakeEmbedder{vectors: map[string][]float32{
 		issueEmbeddingText(earlierTitle, ""): angledVector(0.95, 2),
@@ -615,17 +580,12 @@ func TestVectorArmsReadEmbeddingsExactlyUntilTheFillRecordsDone(t *testing.T) {
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project VLKA: status=%d body=%s", response.Code, response.Body.String())
 	}
-	// The fill's record is set not done before the issues are created: each create's related-item
-	// check reads the record (meaningVectorsFilled), and a done answer, once read, is kept for the
-	// server's life (fillRecordRead.done).
 	if _, err := database.Pool.Exec(ctx, `update public.meaning_vectors_fill set done = false`); err != nil {
 		t.Fatal(err)
 	}
 	earlier := createSearchIssue(t, handler, "VLKA", earlierTitle, "")
 	later := createSearchIssue(t, handler, "VLKA", laterTitle, "")
 	processAllPending(t, database, embedder)
-	// earlier's copy is taken out of meaning_vectors, as a vector written before the migration has
-	// none until the fill copies it.
 	if _, err := database.Pool.Exec(ctx, `delete from public.meaning_vectors where kind = 'issue' and id = $1`, earlier); err != nil {
 		t.Fatal(err)
 	}
@@ -693,9 +653,6 @@ func TestVectorArmsReadEmbeddingsExactlyUntilTheFillRecordsDone(t *testing.T) {
 	}
 }
 
-// vectorPartsTimedWindows writes issue windows of VLKA with the times they were embedded, and
-// their copies, for the tests of an arm at a cut: each name embedded at its time, at its cosine to
-// the query on an axis of its own.
 func vectorPartsTimedWindows(t *testing.T, db *store.Store, windows []struct {
 	id       string
 	cosine   float64
@@ -737,12 +694,6 @@ func TestAWalkAtACutTestsTheCutInsideItsWalk(t *testing.T) {
 	}
 }
 
-// vectorPartsShortWalk runs, in one transaction whose walks keep one candidate of the graph and
-// scan no further, the walk item of VLKA's issue graph at the cut to a limit of 2, then the short
-// item a queue sends after a walk that handed up fewer rows than its limit (meaningQueue.record),
-// which reads the rows labelled with no project until the project_key fill is done (labelled). It
-// answers what the walk handed up and the rows the queue keeps for the slice: the short item's
-// where its count found more rows than the walk handed up, the walk's where it did not.
 func vectorPartsShortWalk(t *testing.T, db *store.Store, labelled bool) (walked, kept []string) {
 	t.Helper()
 	arm := vectorPartsProbeArm("probe")

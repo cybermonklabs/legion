@@ -22,30 +22,14 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// nearCopyPlanProject is the project of the plan corpus (seedNearCopyPlanCorpus) the gate scores a
-// create of.
 const nearCopyPlanProject = "GATE"
 
-// nearCopyPlanWord is word k, 0 to 59, of the plan corpus's vocabulary: a word of letters that the
-// english configuration keeps as it is written, so each is a lexeme of its own.
 func nearCopyPlanWord(k int) string { return fmt.Sprintf("wq%c%cx", 'a'+k%26, 'a'+k/26) }
 
-// nearCopyPlanWordSQL is nearCopyPlanWord in SQL, of the integer expression k.
 func nearCopyPlanWordSQL(k string) string {
 	return "('wq' || chr(97 + (" + k + ") % 26) || chr(97 + (" + k + ") / 26) || 'x')"
 }
 
-// seedNearCopyPlanCorpus writes the corpus whose plans the gate's test reads, shaped as the seed
-// whose generic plan read all of search_items (duplicateScorePlanSetting): one project, GATE, holds
-// most of the open issues, 3,000 of the 3,600, and 60 more projects hold 10 each, so Postgres
-// prices a project it is not told of at a sixty-first of the issues, about 59, where GATE holds
-// 3,000. Each issue has a spec, and each of its title and spec holds two words of a vocabulary of
-// 60, so each word is in about 300 of GATE's 6,000 rows of search_items, a share the picker keeps.
-// Each spec carries filler words of its own besides, which set how wide a row of search_items is
-// and so how many rows a page holds: the gate's 40 keep a row about a kilobyte and a half wide and
-// inline, so a read of the whole table costs its pages, as on the seed. The statistics are read
-// once the corpus is in search_items, with autovacuum off on its tables, so every plan the test
-// reads is priced on the same ones.
 func seedNearCopyPlanCorpus(t *testing.T, database *store.Store, filler int) {
 	t.Helper()
 	for _, table := range []string{"projects", "issues", "artifacts", "artifact_versions", "search_items"} {
@@ -75,9 +59,6 @@ func seedNearCopyPlanCorpus(t *testing.T, database *store.Store, filler int) {
 	drainThenAnalyze(t, context.Background(), database, "analyze")
 }
 
-// reportedPlans keeps the plans auto_explain reports of statement as notices on the connections
-// it is the notice handler of. A plan it cannot read is kept as a fault, which take fails the test
-// on, since a notice handler runs inside pgx's read of the connection.
 type reportedPlans struct {
 	statement string
 	mu        sync.Mutex
@@ -85,8 +66,6 @@ type reportedPlans struct {
 	faults    []string
 }
 
-// notice keeps the plan of a notice that reports p's statement: `duration: <ms> ms  plan:` and,
-// under auto_explain.log_format = json, one object holding the statement's text and its plan.
 func (p *reportedPlans) notice(_ *pgconn.PgConn, notice *pgconn.Notice) {
 	_, plan, found := strings.Cut(notice.Message, " plan:\n")
 	if !strings.HasPrefix(notice.Message, "duration: ") || !found {
@@ -107,7 +86,6 @@ func (p *reportedPlans) notice(_ *pgconn.PgConn, notice *pgconn.Notice) {
 	}
 }
 
-// take answers the plans reported since the last take.
 func (p *reportedPlans) take(t *testing.T) []json.RawMessage {
 	t.Helper()
 	p.mu.Lock()
@@ -120,9 +98,6 @@ func (p *reportedPlans) take(t *testing.T) []json.RawMessage {
 	return plans
 }
 
-// explainedStore is database reopened on one connection that reports the plan of each statement it
-// runs to plans (reportedPlans), as Postgres ran it, with settings set on it after auto_explain's
-// own, so reading a plan adds no run and changes no plan choice.
 func explainedStore(t *testing.T, ctx context.Context, database *store.Store, plans *reportedPlans, settings ...string) *store.Store {
 	t.Helper()
 	explaining := storetest.Reopened(t, database, func(config *pgxpool.Config) {
@@ -149,14 +124,6 @@ func explainedStore(t *testing.T, ctx context.Context, database *store.Store, pl
 	return explaining
 }
 
-// requireSearchItemsReadByWordProbes holds plan, a plan of a statement that reads search_items for
-// a set of terms, to what the plan for the statement's values does on a project of many rows: it
-// reads search_items only by probes of search_items_search, and reads none of its rows any other
-// way. The one other read it allows is the lookup of a status comment's row by its key
-// (relatedKeywordCoordination), which is the same under both plans. The generic plan, which knows
-// neither how many terms there are nor the project, reads the rows another way: it drives from the
-// project's rows, or the project's issues, and tests `@@` on each as a join filter, or reads the
-// table whole.
 func requireSearchItemsReadByWordProbes(t testing.TB, what string, plan json.RawMessage) {
 	t.Helper()
 	probes := 0
@@ -204,7 +171,6 @@ func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 	title := nearCopyPlanWord(0) + " " + nearCopyPlanWord(1)
 	spec := nearCopyPlanWord(2) + " " + nearCopyPlanWord(3) + "."
 
-	// The scoring statement's arguments, as the gate builds them for this create.
 	tx, err := database.Pool.BeginTx(ctx, relatedTermReadOptions)
 	if err != nil {
 		t.Fatalf("begin the read of the terms: %v", err)
@@ -282,16 +248,8 @@ func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 	}
 }
 
-// lexemeCutPattern matches a plan's cut of a row's lexemes to the pick's (relatedTermPickedOf) and
-// the vector of the pick's lexemes it cuts them by: the values written into the plan, a constant
-// vector, or one made from a parameter.
 var lexemeCutPattern = regexp.MustCompile(`ts_delete\(([^,]*),`)
 
-// requireLexemeCutsReadTheirValues holds plan, a VERBOSE plan of relatedTermSetSQL, to what the
-// plan for its values does: each cut of a row's lexemes to the pick's (relatedTermPickedOf), in
-// the expressions its nodes compute and test, cuts them by the pick's lexemes written into the
-// plan, a vector Postgres made once as it planned. The generic plan reads them as the parameter
-// $1 and makes that vector again for each cut of each row.
 func requireLexemeCutsReadTheirValues(t testing.TB, what string, plan json.RawMessage) {
 	t.Helper()
 	var cuts, parameters []string
@@ -331,8 +289,6 @@ func TestThePicksSetStatementRunsThePlanForItsValuesOnEveryRun(t *testing.T) {
 	}
 	title, text := strings.Join(words[:2], " "), strings.Join(words, " ")
 
-	// picks runs the pick runs times on a connection that holds settings, and answers the VERBOSE
-	// plan of the set statement each run reported.
 	picks := func(t *testing.T, runs int, settings ...string) []json.RawMessage {
 		t.Helper()
 		plans := &reportedPlans{statement: relatedTermSetSQL}

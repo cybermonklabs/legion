@@ -17,12 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// giveWayKey is UPKP, the maintenance key indexupkeep.KeyNamespace names, which this package's
-// tests cannot import: indexupkeep imports store.
 const giveWayKey int32 = 0x55504B50
 
-// gaveWays records each backend a lock watch of a store opened with WithGiveWay told Gave of. Gave
-// runs on the watch's goroutine, so the record takes a lock.
 type gaveWays struct {
 	mu   sync.Mutex
 	gave []pgmigrate.GaveWay
@@ -40,8 +36,6 @@ func (g *gaveWays) all() []pgmigrate.GaveWay {
 	return slices.Clone(g.gave)
 }
 
-// giveWayRow is one row of a give-way test: a store opened with WithGiveWay, which gives way, or
-// one opened without it, the control, which waits.
 type giveWayRow struct {
 	name   string
 	giving bool
@@ -49,10 +43,6 @@ type giveWayRow struct {
 
 var giveWayRows = []giveWayRow{{"opened with WithGiveWay", true}, {"opened without it", false}}
 
-// openGiveWayStore opens a second store on base's database, as a server opens its own: with
-// WithGiveWay, telling gave, where gave is not nil. Both rows of a test wait under the same short
-// bounds, so the give-way alone tells them apart: each lock wait 1 s, a migration run's retry
-// budget 2 s, so one timed-out attempt spends it.
 func openGiveWayStore(t *testing.T, base *Store, gave *gaveWays) *Store {
 	t.Helper()
 	var options []OpenOption
@@ -70,19 +60,12 @@ func openGiveWayStore(t *testing.T, base *Store, gave *gaveWays) *Store {
 	return withTestDeadline(t, s)
 }
 
-// maintenanceHolder is a session of the test's own that holds a statement up as a rebuild does.
 type maintenanceHolder struct {
 	pid          uint32
 	backendStart time.Time
-	// ended answers the error the holder's sleep ended with, once its transaction has rolled back.
-	ended <-chan error
+	ended        <-chan error
 }
 
-// holdUpAsMaintenance opens a session of the test's own on s's database named
-// MaintenanceReindexApplication, which takes the maintenance key, opens a transaction, runs lock in
-// it where lock is not empty, and runs pg_sleep(60), so it holds those locks and an open snapshot
-// while a statement runs, as a rebuild does. It returns once that statement runs, which ends when
-// the test does.
 func holdUpAsMaintenance(t *testing.T, ctx context.Context, s *Store, lock string) maintenanceHolder {
 	t.Helper()
 	config := s.Pool.Config().ConnConfig.Copy()
@@ -117,8 +100,6 @@ func holdUpAsMaintenance(t *testing.T, ctx context.Context, s *Store, lock strin
 		_ = tx.Rollback(context.Background())
 		ended <- err
 	}()
-	// A pgx.Conn serves one goroutine at a time, so the sleep's goroutine is done with conn before
-	// conn's Close, the cleanup registered above, which runs after this one.
 	t.Cleanup(func() {
 		stop()
 		testwait.Receive(t, "the maintenance holder's sleep to end, before its connection closes", done)
@@ -138,7 +119,6 @@ func holdUpAsMaintenance(t *testing.T, ctx context.Context, s *Store, lock strin
 	return h
 }
 
-// holderSleeps reads whether backend pid runs the maintenance holder's sleep.
 func holderSleeps(t *testing.T, ctx context.Context, s *Store, pid uint32) bool {
 	t.Helper()
 	var running bool
@@ -149,10 +129,6 @@ func holderSleeps(t *testing.T, ctx context.Context, s *Store, pid uint32) bool 
 	return running
 }
 
-// requireGaveWay holds the row's end to its kind. A store with the give-way answered err nil, and
-// its watch cancelled the holder, whose sleep ended with SQLSTATE 57014, and told Gave of it once,
-// as held up waiter's wait for lock. A store without it answered a *pgmigrate.LockTimeoutError
-// whose wait the holder held up, and the holder sleeps on.
 func requireGaveWay(t *testing.T, ctx context.Context, s *Store, row giveWayRow, err error, gave *gaveWays, h maintenanceHolder, waiter, lock string) {
 	t.Helper()
 	if !row.giving {
@@ -187,7 +163,6 @@ func requireGaveWay(t *testing.T, ctx context.Context, s *Store, row giveWayRow,
 	}
 }
 
-// gaveWaysOf answers a record for a row with the give-way, nil for the control.
 func gaveWaysOf(row giveWayRow) *gaveWays {
 	if row.giving {
 		return &gaveWays{}
@@ -296,11 +271,6 @@ func TestAMeaningVectorGraphBuildGivesWay(t *testing.T) {
 	}
 }
 
-// holdSnapshotAsMaintenance opens a session of the test's own on s's database named
-// MaintenanceReindexApplication, which opens a REPEATABLE READ transaction and reads in it, so it
-// holds a snapshot and no key. It answers the session, as holdUpAsMaintenance does, and the
-// function that has it take the maintenance key and run pg_sleep(60) in the same transaction, and
-// returns once that runs, which ends when the test does.
 func holdSnapshotAsMaintenance(t *testing.T, ctx context.Context, s *Store) (maintenanceHolder, func()) {
 	t.Helper()
 	config := s.Pool.Config().ConnConfig.Copy()

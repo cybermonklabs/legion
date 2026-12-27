@@ -645,10 +645,6 @@ func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet,
 	writeSearchMeaningForms(pair.bound, k, exclude, missing, searchMeaningBindsEvery)
 }
 
-// searchMeaningBinding is which arms a meaning statement of the present binds as their candidate
-// statements' rows, read back from jsonb (meaningArmsBoundSQL), rather than holds inline: none, the
-// document and comment arms left out (searchMeaningUnindexedKinds); the document and comment arms
-// beside the issue, ask and message arms held inline; or every arm.
 type searchMeaningBinding int
 
 const (
@@ -657,15 +653,6 @@ const (
 	searchMeaningBindsEvery
 )
 
-// writeSearchMeaningForms writes each of texts' statements for the candidate kinds k, the exclusion
-// exclude and the search indexes missing, with the arms held inline reading embeddings exactly
-// (searchMeaningVectorArmAt), binding binds' arms after the bm25 read's four arrays, the capped
-// count's answer and what every arm reaches (searchBM25Params.withVectors, meaningVectorParams,
-// meaningArmsBoundSQL). Inline, the statements hold the issue, ask and message arms
-// (searchMeaningArms) and leave the document and comment arms out: each keyword candidate takes the
-// meaning of its own windows (searchOwnWindowLegs). A statement that binds the document and comment
-// arms ranks the set's own kinds in its meaning lists, and its own-window legs leave to those arms
-// each candidate they reach and can find.
 func writeSearchMeaningForms(texts *searchMeaningForms, k searchKinds, exclude string, missing store.SearchIndexSet, binds searchMeaningBinding) {
 	for _, form := range texts.forms() {
 		seen := searchMeaningSeenParam
@@ -674,8 +661,6 @@ func writeSearchMeaningForms(texts *searchMeaningForms, k searchKinds, exclude s
 		}
 		meaningKinds := k | searchMeaningUnindexedKinds
 		p := searchBM25ParamsFor(12, seen, form.window)
-		// The arms' reach follows the capped count's answer, or the read's arrays where the
-		// statement counts inside itself and binds no count (searchBM25Totals).
 		vectors := meaningVectorParams{first: p.withVectors(missing).vectors}
 		opener := searchQOpenerIn(12, form.window, true, form.projects)
 		if binds == searchMeaningInline {
@@ -690,8 +675,6 @@ func writeSearchMeaningForms(texts *searchMeaningForms, k searchKinds, exclude s
 		bound := meaningArmsBoundSQL(vectors, vectors.next(), armsBound)
 		page := searchBM25MeaningPage(form.projects, form.window, k, k, exclude, p.withVectors(missing), missing)
 		*form.text = opener + bound + inline + page
-		// A page that holds no arm and no own-window leg reads none of the meaning leg's three ($9 to
-		// $11), which PostgreSQL then cannot type; the page binds those null (searchMeaningPageUnread).
 		if unread := searchParamsUnread(*form.text, vectors.next()+len(armsBound)); len(unread) > 0 {
 			*form.text = opener + bound + strings.TrimSuffix(meaningArmsUnreadSQL(unread), "\n") + ",\n" + inline + page
 			searchMeaningPageUnread.Store(*form.text, unread)
@@ -699,12 +682,8 @@ func writeSearchMeaningForms(texts *searchMeaningForms, k searchKinds, exclude s
 	}
 }
 
-// searchMeaningPageUnread holds, under each bound meaning statement that names one parameter or
-// more nowhere else, those parameters (writeSearchMeaningForms), which the search binds null.
 var searchMeaningPageUnread sync.Map
 
-// searchMeaningUnreadBound is bindings with each parameter statement names nowhere else bound null
-// (searchMeaningPageUnread).
 func searchMeaningUnreadBound(statement string, bindings []any) []any {
 	unread, ok := searchMeaningPageUnread.Load(statement)
 	if !ok {
@@ -832,19 +811,11 @@ func searchFailed(ctx context.Context, err error) error {
 	}
 }
 
-// searchSpan is the most a search's stages take by their bounds: the meaning stage's and its
-// fallback's (searchBounds), which at a cut are the cut's bound together.
 func (s *server) searchSpan(ctx context.Context) time.Duration {
 	meaning, fallback := s.searchBounds(ctx)
 	return meaning + fallback
 }
 
-// startSearch fixes, once, the clock a search's bounds are measured on and its deadline: ctx's own
-// deadline where its caller set one, and searchSpan from now where none did. Every statement the
-// search sends outside its stages' transactions runs under what is left of that deadline
-// (searchReads), and each stage keeps its own deadline within it. A search of the present first
-// drains search_items_queue where no worker runs (drainSearchItemsBeforeSearch): the drain stands
-// in for that worker, which runs outside every request, so it spends none of the deadline.
 func (s *server) startSearch(ctx context.Context, parameters searchParameters) (searchParameters, error) {
 	if parameters.clock == nil {
 		parameters.clock = s.clock()
@@ -866,15 +837,8 @@ func (s *server) startSearch(ctx context.Context, parameters searchParameters) (
 	return parameters, nil
 }
 
-// errSearchDeadlinePassed is a read searchReads did not send, since less than a millisecond was
-// left of the search's deadline: a statement_timeout would end it at once.
 var errSearchDeadlinePassed = errors.New("the search's deadline passed before the read was sent")
 
-// searchReads sends each read a search makes outside its stages' transactions on the server's
-// pool, as a pipeline of its own behind store.QueueBoundedRead: read-only, under a
-// statement_timeout of what is left of deadline, on clock, as the read is sent. PostgreSQL ends a
-// read the deadline leaves no time for, so no read of a search outlives it waiting on a client's
-// cancel.
 type searchReads struct {
 	pool     *store.Pool
 	deadline time.Time
@@ -936,7 +900,6 @@ func (r searchReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.
 	return searchReadRow{row: results.QueryRow(), results: results}
 }
 
-// searchReadRows hands the read's connection back to the pool as its rows close.
 type searchReadRows struct {
 	pgx.Rows
 	results pgx.BatchResults
@@ -964,10 +927,6 @@ func (r searchReadRow) Scan(dest ...any) error {
 	return err
 }
 
-// searchRefusal is err as a search route answers it: a statement a bound ended while its caller
-// still waited, or a read the search's deadline left no time to send, is 503 SEARCH_TIMEOUT. A
-// stage's statement names its stage's bound (endedSearchStatement), and any other names span, the
-// search's own.
 func (s *server) searchRefusal(ctx context.Context, span time.Duration, err error) error {
 	if errors.Is(err, errSearchDeadlinePassed) {
 		return errorf(apicode.SearchTimeout, searchTimeoutMessage, store.StatementTimeout(span))
@@ -1032,8 +991,6 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 	return s.beginSearchScanAt(ctx, scan, bound, "")
 }
 
-// beginSearchScanAt is beginSearchScan whose transaction at a cut takes isolation, the default where
-// it is empty.
 func (s *server) beginSearchScanAt(ctx context.Context, scan []string, bound time.Duration, isolation pgx.TxIsoLevel) (pgx.Tx, error) {
 	settings := searchScanSettings(scan, bound)
 	if _, atCut := asof.CutFrom(ctx); atCut {
@@ -2071,11 +2028,6 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	bound, _ := s.searchBounds(ctx)
 	boundClock := parameters.boundClock()
 	deadline := boundClock.Now().Add(bound)
-	// The fills' records are read on pooled connections of their own (meaningVectorsFilled,
-	// embeddingProjectKeysFilledAtACut), which a caller already holding the search's would be
-	// refused (poolguard), so they are read first, as are the marks its helpers take their own
-	// connections on (meaningHelperMarks). A read the search started ends by the stage's deadline,
-	// and by fillRecordRead's own bound, which the searches it answers share.
 	fills := searchReads{pool: s.deps.Store.Pool, deadline: deadline, clock: boundClock}.within(fillRecordReadBound)
 	vectorsFilled := s.meaningVectorsFilledOn(ctx, fills)
 	labelsFilled := parameters.versions != nil && s.embeddingProjectKeysFilledAtACut(ctx, fills)
@@ -2097,11 +2049,8 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	identity := s.deps.Embedder.Identity()
 	var statement, shape string
-	// reached is the search whose projects the arms read inline bind (meaningVectorReachBeforeFill).
 	reached := parameters
 	var queue *meaningQueue
-	// cutUnread is the parameters a search at a cut whose queue ran binds null
-	// (searchAsOfMeaningBoundQuery).
 	var cutUnread []int
 	if parameters.versions != nil {
 		reached = parameters.meaningVectorReachAtACut(labelsFilled)
@@ -2150,8 +2099,6 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	parameters.noteShape(ctx, shape)
 	if queue != nil && snapshot != "" {
-		// Each helper takes its connection once the embedding has answered the vector, beside the
-		// keyword read (meaningQueue.helper).
 		queue.startHelpers(marks, snapshot, embedding)
 	}
 	var read searchBM25Read
@@ -2189,8 +2136,6 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	if meaning {
 		if meaningReadsInline(reached, queue, vectorsFilled) {
-			// The inline reach comes after the wait for the embedding and the queue, which the bound
-			// the count left does not account for.
 			if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(boundClock.Now()))); err != nil {
 				return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 			}
@@ -2205,8 +2150,6 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		}
 	}
 	if parameters.versions == nil || queue != nil {
-		// The page takes what the bound leaves of the search's one deadline after the reads, the
-		// count, the wait for the embedding and the queue before it.
 		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(boundClock.Now()))); err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
@@ -2251,7 +2194,6 @@ func meaningInlineReach(ctx context.Context, q store.Queryer, reached searchPara
 	return &reach, nil
 }
 
-// meaningReadsInline is whether meaningInlineReach reads the reach of a search like reached.
 func meaningReadsInline(reached searchParameters, queue *meaningQueue, vectorsFilled bool) bool {
 	return !(queue != nil && (vectorsFilled || reached.versions != nil)) && (reached.kinds.candidateKinds() | searchMeaningUnindexedKinds).hasVectorArm()
 }
@@ -2304,16 +2246,6 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 	return searchAsOfMeaningQuery(versions, ranksFirst, parameters.kinds, filled), searchShapeMeaningAsOf
 }
 
-// meaningVectorReachAtACut is the search whose reach (readMeaningSlices,
-// meaningVectorReachBeforeFill) the vector arms of meaningStatementAtACut's statement read, filled
-// being what that choice read of the embeddings project_key fill: p for
-// searchAsOfMeaningScopedQuery, and p with no project for searchAsOfMeaningQuery, so its arms read
-// every project its caller may read, as that statement's scope does. Its ask map keeps an ask with
-// an issue whose block is in a document of $2 (searchAsOfAsksOfEveryProject), and the copy of such
-// an ask, where its issue does not exist at the cut, lies in its issue's project's partition
-// though the ask is of $2 then (searchAsOfAskWindowProject). Each arm of the statement still tests
-// $2 inside each read, before its limit, so the wider reach changes which partitions it reads, not
-// which windows of $2 it keeps.
 func (p searchParameters) meaningVectorReachAtACut(filled bool) searchParameters {
 	if !filled {
 		p.project = ""
@@ -2321,30 +2253,12 @@ func (p searchParameters) meaningVectorReachAtACut(filled bool) searchParameters
 	return p
 }
 
-// embeddingProjectKeysFilledAtACut is embeddingProjectKeysFilled for a search at a cut, read as the
-// server reads its other fills' records (fillRecordRead): before the search's transaction opens,
-// a true answer kept for the life of the process and a false one read again at most once a
-// fillRecordReread, so a deployment whose fill is done pays no read of the record for a search at
-// a cut, and a process that skipped the pass learns within a second that another finished it. It
-// reads the record past fillRecordRead.done's answer of not done at a cut, since the record holds
-// no history, and under the present's lock bound (readEmbeddingProjectKeysFilled). A read that
-// fails answers false: the statement of every project, whose exact reads also take the rows
-// labelled with no project, which of the two drops no row.
 func (s *server) embeddingProjectKeysFilledAtACut(ctx context.Context, reads searchReads) bool {
 	return s.embeddingProjectKeysFill.done(asof.WithoutCut(ctx), s.clock(), func(ctx context.Context) (bool, error) {
 		return s.readEmbeddingProjectKeysFilled(ctx, embeddingProjectKeysFilledLockWait+"; "+store.StatementTimeoutSetting(reads.left()))
 	}, "dispatch search: read whether the embeddings project_key fill is finished; a search at a cut reads every project and the rows labelled with no project until a read answers")
 }
 
-// readEmbeddingProjectKeysFilled is embeddingProjectKeysFilledAtACut's read of the fill's record:
-// embeddingProjectKeysFilledQuery in a read-only transaction of its own on the server's pool, after
-// settings, `set local` statements that end with that transaction. The server passes
-// embeddingProjectKeysFilledLockWait, the bound the present's read takes inside its savepoint
-// (embeddingProjectKeysFilled), so behind a lock somebody holds on embeddings_project_key_backfill
-// the read fails at 200 ms with lock_not_available (SQLSTATE 55P03) rather than waiting out the
-// search's own bound, and fillRecordRead.done answers not done for it, with a statement_timeout of
-// what is left of the search's stage. That costs the search only speed: the statement it then runs
-// is the one written for before the fill, which drops no row whatever the fill has reached.
 func (s *server) readEmbeddingProjectKeysFilled(ctx context.Context, settings string) (bool, error) {
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -2543,8 +2457,6 @@ func (h queryHedge) Embed(ctx context.Context, texts []string, inputType embed.I
 	switch {
 	case err == nil:
 		h.s.hedgeFailing.Store(false)
-	// The primary's call answers such a query alone, so one WARN until the hedge answers again
-	// stands for every query embedding while its deployment is down.
 	case ctx.Err() == nil && h.s.hedgeFailing.CompareAndSwap(false, true):
 		h.s.log().Warn(hedgeCallFailedLine, "identity", hedge.Identity(), "error", err)
 	}
@@ -2578,8 +2490,6 @@ func (s *server) startQueryEmbedding(ctx context.Context, parameters searchParam
 		trace: trace, step: trace.reserveEmbedding(), calls: trace.embedCalls(), done: make(chan struct{}), search: ctx,
 		clock: s.clock(), started: s.clock().Now(),
 	}
-	// An answer run waits within its own deadline: an embedding cut at the budget would give its
-	// model keyword hits in place of meaning hits.
 	if !parameters.waitForMeaning {
 		embedding.budget = s.queryEmbedBudget()
 	}

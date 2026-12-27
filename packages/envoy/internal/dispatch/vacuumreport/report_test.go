@@ -5,10 +5,6 @@ import (
 	"testing"
 )
 
-// The heap and TOAST summaries of one VACUUM (VERBOSE, INDEX_CLEANUP ON, PARALLEL 0), each the
-// message of one NoticeResponse, as PostgreSQL 18.6 sent them while another session's transaction
-// held the cutoff back, but for the TOAST summary's cutoff line, written as 769 and 5 so that the
-// two summaries' cutoffs differ.
 const (
 	heapSummary = `finished vacuuming "postgres.public.vr": index scans: 0
 pages: 0 removed, 6 remain, 6 scanned (100.00% of total), 0 eagerly scanned

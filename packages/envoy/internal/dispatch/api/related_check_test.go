@@ -701,9 +701,6 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 	artifact := model.Artifact{ID: issue.PrimaryArtifactID, IssueKey: &issue.Key, Project: "DBTO"}
 	answered := make(chan []decisionBlockCheck, 1)
 	go func() {
-		// The checks run past every route, so their context carries alice as the request's caller
-		// would (withRequestViewer), whose grants each check's keyword stage reads before its pick
-		// (snapshotViewerOf).
 		answered <- srv.decisionBlockChecks(withRequestViewer(t.Context(), model.BrowserActor("alice")), artifact, blocks,
 			model.Actor{Kind: "user", ID: "alice"}, clk.Now(), func(ctx context.Context) (model.Viewer, error) {
 				return srv.viewerOf(ctx, model.BrowserActor("alice"))

@@ -10,65 +10,34 @@ import (
 	"time"
 )
 
-// recordPass is the hand-built record that passes every rule (testdata/README.md says how each of
-// its readings was built).
 const recordPass = "testdata/record-pass"
 
-// deadline is R4's: 20 h from the time the cycle became due.
 const deadline = 20 * time.Hour
 
-// alteredCopies is each altered copy alter writes, by the name it writes it under, with the one rule
-// it must fail on: each copy cf-production's negative control lists, and the copies that keep a
-// reading's claimed spans and empty its rows. A copy that fails another rule beside its own is a
-// copy whose alteration broke more than the fault it stands for, and fails the test.
 var alteredCopies = map[string]string{
-	// a daily age of 200,000,000 for pg_type
-	"pg-type-age-at-limit": "age-reading",
-	// readings below 150,000,000 whose interval bound crosses 200,000,000
-	"bound-crosses-limit": "age-bound",
-	// an embeddings wraparound vacuum that started after the deploy
+	"pg-type-age-at-limit":               "age-reading",
+	"bound-crosses-limit":                "age-bound",
 	"embeddings-wraparound-after-deploy": "wraparound",
-	// a cycle unfinished at the deadline
-	"cycle-unfinished-at-deadline": "cycle-deadline",
-	// a cycle hour with a tenth of the baseline's vector changes
-	"vector-changes-a-tenth": "write-rate",
-	// a cycle hour whose meaning-timeout share is twice the worst baseline hour's
-	"meaning-timeout-share-doubled": "search-share",
-	// a release whose apply failed while its migration's wait named a maintenance backend
-	"release-failed-behind-maintenance": "release",
-	// an old index with scans whose replacement has none
-	"replacement-without-scans": "replacement-scans",
-	// an EXPLAIN (ANALYZE) timed inside the traffic window
-	"explain-inside-window": "statement-in-window",
-	// a record missing its seven days of write counts
-	"write-counts-without-baseline": "missing:write-counts",
-	// write counts that claim the seven days and the cycle's hours and hold no row
-	"write-counts-rows-empty": "missing:write-counts",
-	// write counts with no row of any class on one day of the seven
-	"write-counts-baseline-day-empty": "missing:write-counts",
-	// write counts with no row of any class in one hour of the cycle
-	"write-counts-cycle-hour-empty": "missing:write-counts",
-	// search records that claim their spans and hold no hour
-	"search-records-rows-empty": "missing:search-records",
-	// search records with no entry for one hour of the cycle
-	"search-records-cycle-hour-empty": "missing:search-records",
-	// a record missing the measured platform factor
-	"platform-factor-missing": "missing:platform-factor",
-	// a record whose platform factor divides the two cycles' durations instead of their rebuild windows
-	"platform-factor-from-cycles": "platform-factor",
-	// a table whose daily age passed R1's threshold, with no done freeze line before its next reading,
-	// which is still past it
+	"cycle-unfinished-at-deadline":       "cycle-deadline",
+	"vector-changes-a-tenth":             "write-rate",
+	"meaning-timeout-share-doubled":      "search-share",
+	"release-failed-behind-maintenance":  "release",
+	"replacement-without-scans":          "replacement-scans",
+	"explain-inside-window":              "statement-in-window",
+	"write-counts-without-baseline":      "missing:write-counts",
+	"write-counts-rows-empty":            "missing:write-counts",
+	"write-counts-baseline-day-empty":    "missing:write-counts",
+	"write-counts-cycle-hour-empty":      "missing:write-counts",
+	"search-records-rows-empty":          "missing:search-records",
+	"search-records-cycle-hour-empty":    "missing:search-records",
+	"platform-factor-missing":            "missing:platform-factor",
+	"platform-factor-from-cycles":        "platform-factor",
 	"relation-past-threshold-not-frozen": "freeze-each-past-threshold",
 }
 
-// benignCopies is each copy cf-production's negative control says passes, and the copy whose
-// relation past R1's threshold the freeze froze.
 var benignCopies = []string{
-	// an 11-minute wraparound vacuum of pg_authid, a shared catalog, reported
 	"pg-authid-wraparound-reported",
-	// statements inside the window that are only the catalog and statistics reads
 	"catalog-reads-inside-window",
-	// a table whose daily age passed R1's threshold, with a done freeze line before its next reading
 	"relation-past-threshold-frozen",
 }
 
@@ -81,8 +50,6 @@ func evaluateDir(t *testing.T, dir string) Verdict {
 	return evaluate(record, deadline)
 }
 
-// copies runs alter over the passing record into a new directory and answers that directory and
-// the list alter wrote of what it made.
 func copies(t *testing.T) (string, []Copy) {
 	t.Helper()
 	into := filepath.Join(t.TempDir(), "copies")

@@ -17,33 +17,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The fake clock separates queue waiting from real PostgreSQL statement timeouts. A release
-// past a slice's share must still precede the whole-search bound, so the final answer distinguishes
-// a missing slice limit from a search timeout.
-
-// filteredBudgetLockKey is the advisory lock a test holds so that an item whose batch first waits
-// for it ends in SQLSTATE 55P03 at the queue's lock bound (meaningArmsLockWait) and is handed to the
-// first helper. Each test's database is its own, and so are its advisory locks.
 const filteredBudgetLockKey = 7302001
 
-// filteredBudgetStep is what a test does to one item of a filtered search: the attempt-th item of
-// path in project ("" for the pass) that the queue takes, or the attempt-th of its statements that
-// starts (0 for each), on a connection of roles (any where none is named).
 type filteredBudgetStep struct {
-	path    meaningFilteredPath
-	project string
-	attempt int
-	roles   []meaningRole
-	// left sets the fake clock so that much of the search's bound is left; advance moves it on.
+	path          meaningFilteredPath
+	project       string
+	attempt       int
+	roles         []meaningRole
 	left, advance time.Duration
-	// sleep and lock each put a statement first in the item's batch, under its allowance: select
-	// pg_sleep(sleep), or a wait for filteredBudgetLockKey, which the test holds.
-	sleep time.Duration
-	lock  bool
-	// hold keeps the item at a Go barrier, before its allowance is fixed, until the test lets it go.
-	hold bool
-	// opens and awaits name a gate of the search: the item that opens one lets go each item that
-	// awaits it, which waits for it at a Go barrier before its allowance is fixed.
+	sleep         time.Duration
+	lock          bool
+	hold          bool
 	opens, awaits string
 }
 
@@ -64,9 +48,6 @@ func (step filteredBudgetStep) matches(key filteredBudgetKey, attempt int, role 
 		(anyRole || len(step.roles) == 0 || slices.Contains(step.roles, role))
 }
 
-// filteredBudgetPlan is one search's steps: before each item's allowance is fixed
-// (server.beforeMeaningItem), and once a statement of it starts under its allowance
-// (server.meaningFilteredSeen).
 type filteredBudgetPlan struct {
 	before, started []filteredBudgetStep
 }
@@ -76,10 +57,6 @@ type filteredBudgetKey struct {
 	project string
 }
 
-// filteredBudgetRun is a plan installed on a world's server for its next search, with what its
-// hooks saw: how many items and statement starts of each path and project, which steps fired, and
-// for each fallback start the count of its slice's fallback starts up to it, read before its batch
-// is sent and so before its slice's deadline.
 type filteredBudgetRun struct {
 	w        *filteredWorld
 	plan     filteredBudgetPlan
@@ -99,8 +76,6 @@ type filteredBudgetRun struct {
 	openGate     map[string]func()
 }
 
-// budgetRun installs plan for w's next search. The fake clock stands where that search starts, so
-// a step's left counts from its deadline.
 func (w *filteredWorld) budgetRun(t *testing.T, plan filteredBudgetPlan) *filteredBudgetRun {
 	t.Helper()
 	run := &filteredBudgetRun{
@@ -174,8 +149,6 @@ func (r *filteredBudgetRun) beforeItem(_ context.Context, seen meaningItemSeen) 
 	return extra
 }
 
-// seen records event as the fixture's hook does. A pass's end arrives under its queue's lock, so
-// nothing here waits.
 func (r *filteredBudgetRun) seen(event meaningFilteredEvent) {
 	r.w.mu.Lock()
 	r.w.events = append(r.w.events, event)
@@ -199,7 +172,6 @@ func (r *filteredBudgetRun) seen(event meaningFilteredEvent) {
 	}
 }
 
-// requireFired fails t for each step of the plan its search never reached.
 func (r *filteredBudgetRun) requireFired(t *testing.T) {
 	t.Helper()
 	r.mu.Lock()
@@ -216,14 +188,12 @@ func (r *filteredBudgetRun) requireFired(t *testing.T) {
 	}
 }
 
-// fallbackStarts is each start of project's fallback, as the count of its fallback starts so far.
 func (r *filteredBudgetRun) fallbackStarts(project string) []int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.fallbacks[project])
 }
 
-// budgetStarted is the projects of the last search's statement starts on path, in order.
 func (w *filteredWorld) budgetStarted(path meaningFilteredPath) []string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -236,8 +206,6 @@ func (w *filteredWorld) budgetStarted(path meaningFilteredPath) []string {
 	return projects
 }
 
-// filteredDependents is the dependent slices of a search of project, in the order the queue takes
-// them: for every project, each project the reader reads.
 func filteredDependents(project string) []string {
 	if project == "" {
 		return []string{filteredFar, filteredNear}
@@ -245,28 +213,20 @@ func filteredDependents(project string) []string {
 	return []string{project}
 }
 
-// filteredLast is the dependent slice of a search of project that the queue takes last.
 func filteredLast(project string) string {
 	dependents := filteredDependents(project)
 	return dependents[len(dependents)-1]
 }
 
-// filteredWaiting is how many dependent slices of a search of project wait when the queue takes
-// target's, target's own among them.
 func filteredWaiting(project, target string) int {
 	dependents := filteredDependents(project)
 	return len(dependents) - slices.Index(dependents, target)
 }
 
-// filteredLeft is the time a search must have left for an item that starts with waiting items
-// waiting, its own among them, among takers connections taking items, to have share as its share
-// of it (meaningShareReserve kept for the search's final work).
 func filteredLeft(share time.Duration, waiting, takers int) time.Duration {
 	return meaningShareReserve + time.Duration((waiting+takers-1)/takers)*share
 }
 
-// requireFilteredDependents fails t unless the last search's code reads started on the dependent
-// slices in the order filteredDependents gives, which the expected shares count on.
 func (w *filteredWorld) requireFilteredDependents(t *testing.T, project string) {
 	t.Helper()
 	if got, want := slices.Compact(w.budgetStarted(meaningFilteredCode)), filteredDependents(project); !slices.Equal(got, want) {
@@ -274,8 +234,6 @@ func (w *filteredWorld) requireFilteredDependents(t *testing.T, project string) 
 	}
 }
 
-// budgetAnswer is the answer of a search of project whose slices of kind each hand up what read
-// hands up of them, but omitted's, which are left out.
 func (w *filteredWorld) budgetAnswer(kind, project string, filter filteredFilter, read func(kind, project string, filter filteredFilter) []filteredRow, omitted ...string) []string {
 	var handed [][]filteredRow
 	for _, from := range filteredProjects(project) {
@@ -286,7 +244,6 @@ func (w *filteredWorld) budgetAnswer(kind, project string, filter filteredFilter
 	return w.answer(project, handed...)
 }
 
-// filteredBudgetFilter is the filter every budget search sets: author, which reads its own index.
 func filteredBudgetFilter(t *testing.T) filteredFilter {
 	t.Helper()
 	at := slices.IndexFunc(filteredFilters, func(filter filteredFilter) bool { return filter.name == "author" })
@@ -296,16 +253,12 @@ func filteredBudgetFilter(t *testing.T) filteredFilter {
 	return filteredFilters[at]
 }
 
-// budgetSearch is the budget tests' search of kind in project: every dependent slice at or below T,
-// with R ample, so no row bound moves a path.
 func (w *filteredWorld) budgetSearch(t *testing.T, kind, project string) filteredSearchOf {
 	t.Helper()
 	filter := filteredBudgetFilter(t)
 	return filteredSearchOf{kind: kind, filter: filter, project: project, exact: w.count(kind, filteredFar, filter)}
 }
 
-// tuneFilteredBudget gives each kind's filtered work the allowance A_f, and where fraction is not
-// 0 its pass that fraction f of it, beside the R and T each of the fixture's searches sets.
 func tuneFilteredBudget(w *filteredWorld, allowance time.Duration, fraction float64) {
 	w.served.meaningFilteredTuning = func(_ string, budget meaningFilteredBudget) meaningFilteredBudget {
 		w.mu.Lock()
@@ -318,28 +271,19 @@ func tuneFilteredBudget(w *filteredWorld, allowance time.Duration, fraction floa
 	}
 }
 
-// filteredOnConn0 has conn 0 take every item alone, so the share divides by one connection.
 func filteredOnConn0(w *filteredWorld) {
 	w.served.meaningArmsInline = true
 }
 
-// filteredBesideFirstHelper has conn 0 take every item of the shared queue beside a first helper
-// that takes only the items handed to it, and so takes each item a lock wait ends on conn 0 again;
-// both count among the connections taking items. The helper waits for its connection as long as
-// the machine's load needs.
 func filteredBesideFirstHelper(w *filteredWorld) {
 	w.served.meaningQueueHelpers, w.served.meaningFirstHelperOffShared, w.served.meaningArmsAcquire = 1, true, time.Minute
 }
 
-// filteredOnOtherHelper has another helper, neither conn 0 nor the first helper, take every item of
-// the shared queue.
 func filteredOnOtherHelper(w *filteredWorld) {
 	w.served.meaningQueueHelpers, w.served.meaningArmsAcquire = 2, time.Minute
 	w.served.meaningFirstHelperOffShared, w.served.meaningConn0OffShared = true, true
 }
 
-// holdFilteredBudgetLock holds filteredBudgetLockKey on a connection of the test's own, until the
-// test ends.
 func holdFilteredBudgetLock(t *testing.T, w *filteredWorld) {
 	t.Helper()
 	conn, err := pgx.ConnectConfig(t.Context(), w.database.Pool.Config().ConnConfig)
@@ -352,8 +296,6 @@ func holdFilteredBudgetLock(t *testing.T, w *filteredWorld) {
 	}
 }
 
-// eachFilteredBudget runs check for each kind, on a search of FFAR and on one of every project the
-// reader reads, one after the other on one world.
 func eachFilteredBudget(t *testing.T, check func(t *testing.T, kind, project string)) {
 	t.Helper()
 	for _, kind := range filteredKinds {
@@ -365,8 +307,6 @@ func eachFilteredBudget(t *testing.T, check func(t *testing.T, kind, project str
 	}
 }
 
-// A one-item share leaves only meaningShareReserve before the whole-search bound. Releasing
-// halfway through that gap keeps both the slice timeout and final-answer work separate.
 func (w *filteredWorld) requireFilteredBoundary(t *testing.T, of filteredSearchOf, target string, share time.Duration, plan func(sleep time.Duration) filteredBudgetPlan) {
 	t.Helper()
 	t.Run("released before the boundary", func(t *testing.T) {
@@ -418,17 +358,11 @@ func TestFilteredSliceUsesRemainingDeadlineShare(t *testing.T) {
 		tuneFilteredBudget(w, allowance, 0)
 		holdFilteredBudgetLock(t, w)
 		eachFilteredBudget(t, func(t *testing.T, kind, project string) {
-			// With two slices waiting, the share one connection would leave at this time left is
-			// 2 s, a second below the barrier released before the boundary.
 			share := 4 * time.Second
 			if project != "" {
 				share = 2 * time.Second
 			}
 			left := filteredLeft(share, filteredWaiting(project, filteredFar), 2)
-			// The pass's first statement waits for the lock on conn 0 and goes to the first helper,
-			// which so takes an item from inside its loop of taking items, where it stays while any
-			// item waits; conn 0 then waits at a gate that only the helper's retry of the pass opens
-			// before it reads FFAR's share, so the helper counts among the connections taking items.
 			w.requireFilteredBoundary(t, w.budgetSearch(t, kind, project), filteredFar, share, func(sleep time.Duration) filteredBudgetPlan {
 				return filteredBudgetPlan{before: []filteredBudgetStep{
 					{path: meaningFilteredPass, attempt: 1, roles: []meaningRole{meaningConn0}, left: left, lock: true},
@@ -463,8 +397,6 @@ func TestFilteredSliceUsesRemainingDeadlineShare(t *testing.T) {
 		tuneFilteredBudget(w, allowance, 0)
 		holdFilteredBudgetLock(t, w)
 		eachFilteredBudget(t, func(t *testing.T, kind, project string) {
-			// The slice's first statement starts with 6 s of share, waits for the lock and goes to
-			// the first helper; its second starts 3 s later with 3 s of share.
 			const first, moved = 7 * time.Second, 3 * time.Second
 			target := filteredLast(project)
 			w.requireFilteredBoundary(t, w.budgetSearch(t, kind, project), target, first-moved-meaningShareReserve, func(sleep time.Duration) filteredBudgetPlan {
@@ -516,7 +448,6 @@ func TestFilteredPassAndExactReadTimeoutsRecover(t *testing.T) {
 			t.Parallel()
 			w := newFilteredWorld(t)
 			on.serve(w)
-			// The pass's box is half the allowance, 2 s, and its barrier a second longer.
 			tuneFilteredBudget(w, allowance, 0.5)
 			eachFilteredBudget(t, func(t *testing.T, kind, project string) {
 				of := w.budgetSearch(t, kind, project)
@@ -561,7 +492,6 @@ func TestFilteredPassAndExactReadTimeoutsRecover(t *testing.T) {
 		t.Parallel()
 		w := newFilteredWorld(t)
 		filteredOnConn0(w)
-		// The pass's box, 30 s, outlasts its barrier, so the caller's end is what ends it.
 		tuneFilteredBudget(w, time.Minute, 0.5)
 		eachFilteredBudget(t, func(t *testing.T, kind, project string) {
 			w.budgetRun(t, filteredBudgetPlan{before: []filteredBudgetStep{
@@ -580,8 +510,6 @@ func TestFilteredPassAndExactReadTimeoutsRecover(t *testing.T) {
 	})
 }
 
-// requireLaterFilteredSearch fails t unless of, run again with no barrier, answers every slice's
-// code read, unmarked, from a complete pass.
 func (w *filteredWorld) requireLaterFilteredSearch(t *testing.T, of filteredSearchOf) {
 	t.Helper()
 	w.budgetRun(t, filteredBudgetPlan{})
@@ -590,9 +518,6 @@ func (w *filteredWorld) requireLaterFilteredSearch(t *testing.T, of filteredSear
 	requireFilteredPass(t, got, of.kind, meaningFilteredComplete)
 }
 
-// cancelledSearch runs of through runSearch as filteredReader, as search does, and ends the
-// search's context once a barrier's pg_sleep runs: what it returned, its record through
-// /api/v2/search-records and the degraded counter before it.
 func (w *filteredWorld) cancelledSearch(t *testing.T, of filteredSearchOf) (filteredRan, searchRecordRead, map[string]int64) {
 	t.Helper()
 	w.mu.Lock()
@@ -663,8 +588,6 @@ func TestFilteredSlicesShareOnePreparationPass(t *testing.T) {
 					t.Run(kind+", "+side.name, func(t *testing.T) {
 						plan := filteredBudgetPlan{
 							before: []filteredBudgetStep{
-								// FFAR, the first of two slices on one connection, then has a share of
-								// (19 s − P − 1 s) ÷ 2 = 8 s.
 								{path: meaningFilteredPass, attempt: 1, left: 19 * time.Second, hold: true},
 								{path: meaningFilteredCode, project: filteredFar, attempt: 1, sleep: side.far},
 							},
@@ -783,9 +706,6 @@ func TestFilteredFallbackCannotRefreshItsAllowance(t *testing.T) {
 	t.Run("no share left when the fallback would start", func(t *testing.T) {
 		t.Parallel()
 		w := world(t, 8*time.Second, 0.5)
-		// The fallback finds no share once only the reserve is left, and the search's final work,
-		// the page among it, then runs within the reserve, so half the bound keeps a loaded
-		// machine's page from ending the search.
 		reserve := w.served.searchBound / 2
 		w.served.meaningShareReserve = reserve
 		eachFilteredBudget(t, func(t *testing.T, kind, project string) {

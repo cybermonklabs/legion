@@ -13,13 +13,8 @@ import (
 
 const MeaningVectorOwnerRepairBatch = 100
 
-// meaningVectorOwnerRepairWindows is how many of an owner's windows one repair call copies at most
-// (meaning_vectors_repair_owner_batch): 100 inserts into INFRA's graph took 1.75 to 1.82 s on a
-// dedicated bed, under meaningVectorOwnerRepairStatementBound.
 const meaningVectorOwnerRepairWindows = 100
 
-// meaningVectorOwnerRepairStatementBound is the statement bound of each repair step
-// (meaningVectorOwnerRepairBounds).
 const meaningVectorOwnerRepairStatementBound = 5 * time.Second
 
 var meaningVectorOwnerRepairBounds = fmt.Sprintf(`set local lock_timeout = '100ms'; set local statement_timeout = '%dms'`,
@@ -41,8 +36,6 @@ func RepairMeaningVectorOwners(ctx context.Context, pool *Pool, limit int) (int,
 	var skipped []int64
 	repaired := 0
 	for repaired+len(skipped) < limit {
-		// A step runs one statement of up to meaningVectorOwnerRepairStatementBound, so none starts
-		// that the pass's own deadline would cut off; the queue keeps what is left for the next pass.
 		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < meaningVectorOwnerRepairStatementBound {
 			break
 		}
@@ -98,8 +91,6 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 	var id int64
 	var kind, owner string
 	var overdue bool
-	// The gate reads seen_at, the repair's first observation; the queue's order is order_at, which a
-	// batch that leaves windows to copy moves forward, else seen_at.
 	err = tx.QueryRow(ctx, `select id, kind, owner_id, queued_at < clock_timestamp() - $3::double precision * interval '1 second'
 		from public.meaning_vectors_owner_repairs
 		where seen_at is not null and ($1::timestamptz is null or seen_at < $1::timestamptz)
@@ -116,16 +107,6 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 	if err != nil {
 		return false, 0, fmt.Errorf("claim meaning vector owner repair: %w", err)
 	}
-	// A call copies at most meaningVectorOwnerRepairWindows of the owner's windows
-	// (meaning_vectors_repair_owner_batch, migration 20261222230001); the row stays queued until the
-	// owner's partition holds them all (meaning_vectors_owner_copied), so a large owner's repair goes
-	// on in later transactions, each within the statement bound. The call also deletes every copy of
-	// the owner that no longer belongs where it stands. A call that leaves windows to copy moves the
-	// row behind the queue (order_at), so the next claim takes the repairs queued after it before its
-	// next batch: one large owner does not take every pass's budget until it is done. seen_at keeps
-	// the first observation, so the gate and the stall warning still date the repair from then. A
-	// repair hides no owner: a hiding write deletes the owner's copies in its own transaction
-	// (meaning_vectors_owner_hidden).
 	if _, err := tx.Exec(ctx, `select public.meaning_vectors_repair_owner_batch($1, $2, $3)`, kind, owner, meaningVectorOwnerRepairWindows); err != nil {
 		if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			return false, id, nil
@@ -149,30 +130,6 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 	return true, 0, nil
 }
 
-// meaningVectorRepairWaitsFor answers the oldest transaction start of another backend of this
-// login in this database that a repair must wait for, and that backend's pid, both nil where none
-// is open, read on tx after its statistics snapshot is cleared.
-//
-// A same-login backend normally exposes xact_start. If it instead has no readable start but holds a
-// virtual transaction lock, and was not observed idle, its age is unknown, and the answer is
-// ErrMeaningVectorOwnerRepairStatisticsUnavailable rather than a drained horizon.
-//
-// Two kinds of backend are left out, since neither writes an embeddings row or a copy, so no copy a
-// repair makes can race one of theirs, and each can run for minutes to hours, which would hold
-// every repair observed after it began for as long; the stall warning names none of them either:
-//   - a maintenance backend, whose application_name begins with MaintenanceApplicationPrefix: the
-//     freeze's VACUUM, the index upkeep's rebuilds and cleanups, a server-side index build, a
-//     leftover's drop, and the prewarm pass's own transactions (MeaningVectorPassApplicationName);
-//   - a backend running a command PostgreSQL refuses inside a transaction block, found by what it
-//     runs, with its parallel workers (leader_pid): a VACUUM (pg_stat_progress_vacuum), and a
-//     CREATE INDEX CONCURRENTLY or REINDEX CONCURRENTLY (pg_stat_progress_create_index), whoever
-//     runs it. A plain CREATE INDEX or REINDEX is counted: it can run in a transaction that wrote
-//     rows. A command still waiting for its table's lock has not begun its progress report, so it
-//     is counted while it waits.
-//
-// A login reads the command of its own backends in these views as it reads their xact_start, and
-// one statistics snapshot gives pg_stat_activity and the progress views the same copy of each
-// backend.
 func meaningVectorRepairWaitsFor(ctx context.Context, tx pgx.Tx) (*time.Time, *int32, error) {
 	var oldest *time.Time
 	var oldestPID *int32
@@ -210,12 +167,6 @@ const meaningVectorRepairFailedLine = "dispatch: a meaning vector owner repair f
 var meaningVectorRepairFailingLine = fmt.Sprintf("dispatch: a meaning vector owner repair queued over %d minutes ago still fails; its owner's windows stay uncopied, and its project's meaning arms do not find them, until it succeeds",
 	int(MeaningVectorRepairStallBound/time.Minute))
 
-// skipFailedMeaningVectorRepair is repairOneMeaningVectorOwner's answer for a repair whose own work
-// failed with an error other than 55P03, such as 57014 from its statement bound: the repair stays
-// queued and is skipped for the rest of the pass, as a busy one is, so it does not hold the repairs
-// behind it, and the failure is logged, as a warning once the repair was queued longer than
-// MeaningVectorRepairStallBound ago. A failure the pass's own deadline or cancellation caused
-// ends the pass instead.
 func skipFailedMeaningVectorRepair(ctx context.Context, id int64, kind, owner string, overdue bool, err error) (bool, int64, error) {
 	if ctx.Err() != nil {
 		return false, 0, fmt.Errorf("repair meaning vector owner %s/%s: %w", kind, owner, err)

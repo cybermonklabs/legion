@@ -9,8 +9,6 @@ import (
 	"testing"
 )
 
-// canonical is a JSON file decoded and encoded again, so two files compare by their values and not
-// by how they were indented.
 func canonical(t *testing.T, path string) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(path)
@@ -53,7 +51,7 @@ func TestAlterChangesOnlyTheFilesEachCopyNames(t *testing.T) {
 			path := filepath.Join(into, copy.Name, name)
 			if _, err := os.Stat(path); err != nil {
 				if slices.Contains(copy.Files, name) {
-					continue // the alteration removes the file
+					continue
 				}
 				t.Errorf("%s lacks %s, which it does not name: %v", copy.Name, name, err)
 				continue

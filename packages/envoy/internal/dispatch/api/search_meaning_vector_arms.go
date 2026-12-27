@@ -4,12 +4,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// The issue, ask and message meaning arms over meaning_vectors (meaningItemArm.statement,
-// searchMeaningVectorArm): each kind's owner table, read by the copy's owner_id, its visibility
-// test, its project rule and q's three filters, all applied inside each walk and exact read, before
-// their limits. A copy passes only while its owner's project is the partition's (live), so a stale
-// copy of an owner that left the project answers nothing, though it can still take a place in the
-// graph's walk.
 var (
 	meaningVectorIssueArm = &meaningVectorArmKind{
 		name: "meaning_issue", kind: "issue", search: searchIssueKind, exactWhenUnwalkable: true, exactWhenShort: true,
@@ -60,12 +54,6 @@ var (
 	}
 )
 
-// meaningVectorAskOwners is the ask arm's owners of the ask whose id the expression id gives: the
-// ask, its issue, the document it or its block stands on, and that document's project. Each is a
-// lateral probe of its key, as every arm's owner read is, so a walk reads each
-// owner the same way whether its sorts are off or on: a plain join lets the planner hash a whole
-// table under a read sorted after the fact and probe it under the walk, and the forced walk must
-// change nothing but the walk's order.
 func meaningVectorAskOwners(id string) string {
 	return `
     join lateral (select * from asks k where k.id = ` + id + ` limit 1) k on true
@@ -74,14 +62,8 @@ func meaningVectorAskOwners(id string) string {
     left join lateral (select * from projects p where p.key = a.project_key limit 1) p on true`
 }
 
-// searchMeaningVectorArms is the three arms every meaning statement of the present holds, in their
-// binding order (meaningVectorParams), the first of meaningVectorArmKinds.
 var searchMeaningVectorArms = []*meaningVectorArmKind{meaningVectorIssueArm, meaningVectorAskArm, meaningVectorMessageArm}
 
-// meaningVectorBindings is what a statement that ranks a vector arm binds where
-// meaningVectorParams places every registered arm's arrays: the reach's arguments, which, where the
-// reach reaches nothing (a search of no project its caller may read), are every arm's empty project
-// lists, so its arms read nothing.
 func meaningVectorBindings(reach meaningVectorReach) []any {
 	return reach.argumentsOf(meaningVectorArmKinds)
 }

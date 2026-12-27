@@ -16,11 +16,6 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 	db := openLabelTestStore(t)
 	ctx := context.Background()
 	comment, _ := commentWithAWindow(t, db, "1")
-	// repair_gate_wait reads repair_gate_lock, so an index build that evaluates it waits while
-	// another login holds that table. Each row of repair_gate_parallel fills a page of its own, so
-	// a parallel worker of a build of it scans pages the leader has not taken. Autovacuum is off on
-	// the two tables the fixture fills, so no ANALYZE of them holds a snapshot in this database that
-	// would keep the VACUUM case's horizon before its rows (that case's settled).
 	execFixture(t, ctx, db, "make the commands' tables", `
 		create table public.repair_gate_lock (id integer);
 		create function public.repair_gate_wait(id integer) returns integer
@@ -76,8 +71,6 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 			run:  `vacuum (freeze, index_cleanup off) public.repair_gate_vacuum`,
 			waits: `exists (select from pg_stat_progress_vacuum where pid = $1)
 				and exists (select from pg_stat_activity where pid = $1 and wait_event_type = 'BufferPin')`,
-			// The cursor's horizon must pass the rows' xmin or VACUUM has nothing to freeze and
-			// never reaches the buffer-pin wait. Transactions in other databases count too.
 			settled: `pg_snapshot_xmin(pg_current_snapshot()) > (select xid from public.repair_gate_vacuum_xid)`,
 		},
 		{
@@ -138,8 +131,6 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 			}
 			var ran error
 			finished := make(chan struct{})
-			// The other login lets go first, so the command ends, before the dispatch login's
-			// connection is used again; rollback ends the plain commands' transactions.
 			defer func() {
 				_ = hold.Rollback(ctx)
 				<-finished
@@ -161,8 +152,6 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 				}
 				return w
 			}
-			// A parallel build that found no free worker slot runs in its leader alone, which is
-			// why waits names the leader and its workers.
 			testwait.Until(t, "the command to wait on the other login", func() (string, bool) {
 				select {
 				case <-finished:

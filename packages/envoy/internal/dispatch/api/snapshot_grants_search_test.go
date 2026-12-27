@@ -166,14 +166,6 @@ func TestARelatedCheckHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 	}
 }
 
-// betweenTheStagesReads is a tracer that runs act once, once armed, between the two reads of what
-// its caller sees that a related check holds its offers to: its keyword stage's
-// (relatedKeywordSearch) and its meaning stage's (relatedMeaningSearch), which waits for the
-// keyword stage's match (relatedKeywordMatchesQuery). With leg unset, act runs as that match
-// answers. With leg set, act runs as the cross-project leg (relatedOtherProjects) starts its
-// statement, its own read of the caller's grants done, and the match waits for act. act runs on
-// the goroutine of the statement it rides, so it may write through the server but not end the
-// test; acted closes once it has run.
 type betweenTheStagesReads struct {
 	leg   bool
 	act   func()
@@ -181,7 +173,6 @@ type betweenTheStagesReads struct {
 	acted chan struct{}
 }
 
-// relatedMatchKey marks, on a statement's context, the related check's match, whose end act rides.
 type relatedMatchKey struct{}
 
 func (h *betweenTheStagesReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -193,7 +184,6 @@ func (h *betweenTheStagesReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn
 		if !h.leg {
 			return context.WithValue(ctx, relatedMatchKey{}, true)
 		}
-		// A leg that never reads leaves act unrun, which the test reads from acted.
 		_, _ = testwait.ReceiveInHelper("betweenTheStagesReads", "the cross-project leg to read its grants", h.acted)
 	case relatedOtherProjectsBeforeFillSQL:
 		if h.leg {
@@ -216,7 +206,6 @@ func (h *betweenTheStagesReads) run() {
 	}
 }
 
-// requireActed fails t unless hook ran act and act took PRIV from the snapshot reader.
 func (h *betweenTheStagesReads) requireActed(t *testing.T, what string, taken *error) {
 	t.Helper()
 	select {
@@ -290,8 +279,6 @@ func TestARelatedChecksMeaningStageHoldsWhatItOffersToItsOwnGrants(t *testing.T)
 		hook := &betweenTheStagesReads{leg: true, acted: make(chan struct{})}
 		rig := newPrivateProjectRig(t, testServerOptions{tracer: hook, embedder: embedder, clock: clocktest.Held()})
 		seedSnapshotReader(t, rig.database)
-		// BRK's issue holds a word of the question, so the keyword stage matches it, and the
-		// meaning stage waits for that match.
 		rig.issue(t, brokerTestProject, "Backlog shedding drill", nil)
 		owner := createSearchIssue(t, rig.handler, privateTestProject, "Backlog runbook", "What to do when the backlog grows.")
 		offered := seedAnsweredQuestion(t, rig.handler, rig.database, embedder, owner,

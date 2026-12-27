@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// runLines is each relation's run lines in a freeze log, by its table field, in the log's order.
 func runLines(raw string) map[string][]string {
 	runs := map[string][]string{}
 	for line := range strings.Lines(raw) {
@@ -32,8 +31,6 @@ func runLines(raw string) map[string][]string {
 	return runs
 }
 
-// ageXIDs assigns count transaction IDs in one round trip, each to a subtransaction whose insert is
-// rolled back, changing no server setting and no catalog.
 func ageXIDs(t *testing.T, ctx context.Context, db *store.Store, count int) {
 	t.Helper()
 	for _, sql := range []string{
@@ -66,11 +63,6 @@ func TestAPassFreezesATableWithNoHNSWIndexAMaterializedViewAndPgType(t *testing.
 			t.Fatalf("%s: %v", sql, err)
 		}
 	}
-	// A relation's age counts the transaction IDs assigned since its relfrozenxid, which its
-	// creation set from the transactions running then. The materialized view is made last, so where
-	// no other session of the server takes an ID before the pass, its age is at most 1, the
-	// threshold, and the pass rightly skips it. Two more IDs put each fixture past the threshold,
-	// whatever the server's other sessions do.
 	ageXIDs(t, ctx, db, 2)
 	for _, name := range []string{"public.every_plain", "public.every_view", "pg_catalog.pg_type"} {
 		var age int64
@@ -241,7 +233,6 @@ func TestTheOldestRelationLineIsReadAfterThePassesLastVacuum(t *testing.T) {
 	if relation == "" || ageErr != nil || readErr != nil || ranErr != nil {
 		t.Fatalf("read the oldest-relation line (%v, %v) and the last run line's time (%v): %s", ageErr, readErr, ranErr, oldest)
 	}
-	// The text handler floors both times to the millisecond, so a later read can print the same one.
 	if readAt.Before(ranAt) {
 		t.Errorf("the oldest relation was read at %s, before the pass's last run line at %s: %s", readAt, ranAt, oldest)
 	}
@@ -321,8 +312,6 @@ func TestTheInventoryStillNamesOnlyHNSWTables(t *testing.T) {
 	}
 }
 
-// oldestLinePattern is the oldest-relation line as the server's text handler writes it, with its
-// level, its message and its three fields in order; a reader that matches it finds the line.
 var oldestLinePattern = regexp.MustCompile(`^time=\S+ level=INFO msg="dispatch: freeze oldest relation" relation=(?:"[^"]*"|\S+) age=[0-9]+ read_at=\S+$`)
 
 // TestTheOldestRelationLineKeepsItsMessage: the production acceptance and an operator read the

@@ -154,8 +154,6 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 		{"unmarked", "", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			// The walk-twin seed holds no comment an author filter passes beside nearer ones it
-			// refuses, so the filter-budget row runs on the filtered fixture.
 			filled := walkTwinBaseFilled(t)
 			if row.cause == searchCauseFilterBudget {
 				filled = filteredBaseFilled(t)
@@ -211,8 +209,6 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 				}
 			case "meaning timeout":
 				served.searchBound = armsBoundForTest
-				// The keyword fallback answers this case, and a loaded machine's keyword read can
-				// outlast the server's default fallback budget; the case proves the answer's mark.
 				served.searchFallbackBudget = pastTheRun
 				served.beforeMeaningItem = func(context.Context, meaningItemSeen) []string {
 					return []string{`select pg_sleep(60)`}
@@ -236,9 +232,6 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 			case "reach fails":
 				seedExec(t, database, "make the reach unavailable", `alter table public.meaning_vectors_residency rename to unavailable_residency`)
 			case "filter budget":
-				// An author search whose every slice is a dependent one: T below each comment slice's
-				// count walks it at the filtered fixture's depth, and FFAR's walk comes back short of
-				// its passing rows; every document slice is read by its codes, so the answer holds rows.
 				parameters.text, parameters.author = filteredQuery, filteredAuthor
 				served.meaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
 					kind.L, kind.OneProjectDepth, kind.D = filteredDepth, filteredDepth, filteredMergeDepth
@@ -304,9 +297,6 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 	}
 }
 
-// holdDegradedGraphSwap holds a search's first item until a REINDEX CONCURRENTLY of graph, begun
-// before the search, has swapped a new graph in, so the search's reach read the graph its walk then
-// finds moved: drive runs beside the search, and finish waits for the rebuild to end.
 func holdDegradedGraphSwap[A any](t *testing.T, served *server, database *store.Store, graph string, answered <-chan A) (drive, finish func()) {
 	t.Helper()
 	ctx := t.Context()

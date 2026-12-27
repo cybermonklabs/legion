@@ -197,8 +197,6 @@ type heapSize struct {
 	Rows       int64  `json:"estimated_rows"`
 }
 
-// sizes is each HNSW heap the freeze may vacuum (hnswfreeze.FreezePopulation and HNSWIndexed), the
-// heaps the seeded measurement reports, with its size and relfrozenxid.
 func (h Harness) sizes(ctx context.Context) ([]heapSize, error) {
 	rows, err := h.DB.Pool.Query(ctx, `select format('%I.%I',n.nspname,c.relname), c.relfrozenxid::text, age(c.relfrozenxid)::bigint,
 		pg_relation_size(c.oid)/current_setting('block_size')::int,

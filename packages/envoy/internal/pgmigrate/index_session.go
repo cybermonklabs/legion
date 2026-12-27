@@ -18,16 +18,8 @@ type BuildSettings struct {
 	ParallelWorkers    int    // max_parallel_maintenance_workers, 0 to 8
 }
 
-// maxBuildWorkers is the most parallel maintenance workers a BuildSettings takes.
 const maxBuildWorkers = 8
 
-// rebuildSessionSettings sets a pinned rebuild's session: maintenance_work_mem to $1 where it is not
-// empty, else indexBuildSettings' rule, IndexBuildMaintenanceWorkMem ($2) or the session's own,
-// whichever is larger; max_parallel_maintenance_workers to $3; statement_timeout and, where it
-// exists, transaction_timeout to 0; client_min_messages to error; and
-// client_connection_check_interval to 0. indexBuildSettings states why each of the middle three
-// holds for a build that outlives its client; with a check of its client, Postgres would end such a
-// build once the client has gone (store's acquireIndexBuildSession sets it for the same reason).
 const rebuildSessionSettings = `select set_config('maintenance_work_mem',
          case when $1::text <> '' then $1::text
               when pg_size_bytes(current_setting('maintenance_work_mem')) >= pg_size_bytes($2) then current_setting('maintenance_work_mem')

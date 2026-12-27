@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep/namedtables"
 )
 
-// ownConnectionName is the connection name the test mocks give the component's own Cloud SQL
-// instance (newMocks).
 const ownConnectionName = "example-project:us-central1:example-dispatch"
 
 // databaseGauge true renders DISPATCH_DATABASE_GAUGE on the app's container, in every mode that

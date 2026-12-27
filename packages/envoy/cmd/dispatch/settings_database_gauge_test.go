@@ -8,10 +8,6 @@ import (
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
-	// DISPATCH_DATABASE_GAUGE reaches its reader, databaseGaugeSetting, through the table: a
-	// connection name gives the Cloud SQL gauge of that project, region and instance; unset or
-	// blank, no gauge; and a value that is no connection name is refused naming the setting, by the
-	// reader and by `envoy-dispatch database-gauge`, which reads nothing then.
 	"DISPATCH_DATABASE_GAUGE": func(t *testing.T) {
 		gauge, ok, err := databaseGaugeSetting(envGetter(map[string]string{"DISPATCH_DATABASE_GAUGE": " example-project:us-central1:example-instance "}))
 		if err != nil || !ok || gauge.Project != "example-project" || gauge.Region != "us-central1" || gauge.Instance != "example-instance" {

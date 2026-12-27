@@ -812,10 +812,6 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 	}
 }
 
-// searchColumnTriggers are the triggers that keep issues.search, comments.search, asks.search and
-// messages.search. artifact_versions_search and artifact_versions_document_search are not among
-// them: search at a past time reads what they keep, and with the first off document_search's
-// not-null vector refuses every version.
 var searchColumnTriggers = []struct{ table, name string }{
 	{"issues", "issues_search"},
 	{"artifact_versions", "artifact_versions_issues_search"},

@@ -13,21 +13,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// decidedSearchCountCap is the most matches a search of the present counts, as the owner chose
-// it. It is a number here rather than contracts.SearchTotalCap, so that a change of that constant
-// fails the test that holds the choice.
 const decidedSearchCountCap = 1000
 
-// searchTotalsReading is what one answer of a search route counts: its total, its reachable and
-// its total_capped.
 type searchTotalsReading struct {
 	total, reachable int
 	capped           bool
 }
 
-// readSearchTotals reads target as alice, from GET /api/v1/search, GET /api/v1/search/results or
-// GET /api/v2/search-results by its path, and answers what it counts, how many hits its page holds
-// and its degraded mark.
 func readSearchTotals(t *testing.T, handler http.Handler, target string) (searchTotalsReading, int, string) {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
@@ -42,10 +34,6 @@ func readSearchTotals(t *testing.T, handler http.Handler, target string) (search
 	return searchTotalsReading{answer.Total, answer.Reachable, answer.TotalCapped}, len(answer.Results), answer.Degraded
 }
 
-// seedSextantMessagesBySQL writes count messages by alice on issueKey in one statement, the nth
-// saying "Sextant reading n.", as seedSearchMessages words them. It writes no graph node, since an
-// item that no node names is visible to every reader (refs.VisibleNode): each message is a match
-// that alice may read, and a thousand of them cost one statement rather than a node write each.
 func seedSextantMessagesBySQL(t *testing.T, database *store.Store, issueKey string, count int) {
 	t.Helper()
 	written, err := database.Pool.Exec(context.Background(), `

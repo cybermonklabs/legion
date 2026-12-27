@@ -42,7 +42,6 @@ func (s *server) idsReadAtTheCut(ctx context.Context, statement string, ids []st
 	return idsReadAtTheCutOn(ctx, s.deps.Store.Pool, statement, ids, cut)
 }
 
-// idsReadAtTheCutOn is idsReadAtTheCut read on q, such as a search's reads under its deadline.
 func idsReadAtTheCutOn(ctx context.Context, q store.Queryer, statement string, ids []string, cut asof.Cut) (map[string]bool, error) {
 	rows, err := q.Query(ctx, statement, ids, cut.Time())
 	if err != nil {

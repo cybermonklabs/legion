@@ -111,10 +111,8 @@ type Pool struct {
 	// closed refuses every separate pool but the health probe's from the moment Close begins
 	// (separate); healthClosed refuses that one too, once Close has closed every other pool
 	// (healthPool).
-	closed       bool
-	healthClosed bool
-	// repeatBacklog is the queue rows the last pass of MarkMeaningVectorRepeats on this pool left
-	// owed, once repeatBacklogRead says a pass ran (RegisterMeaningVectorRepeatMetrics).
+	closed            bool
+	healthClosed      bool
 	repeatBacklog     atomic.Int64
 	repeatBacklogRead atomic.Bool
 }
@@ -1521,9 +1519,6 @@ func (p *Pool) Close() {
 	p.healthRetirementsDone.Wait()
 }
 
-// separatePoolsLocked is each separate pool Pool may have opened, nil where it has not, beside the
-// shared pool and the health probe's: Close closes them before those two, and Reset resets them
-// with those two. The caller holds p.mu.
 func (p *Pool) separatePoolsLocked() []*pgxpool.Pool {
 	return []*pgxpool.Pool{p.rooms, p.roomAppends, p.listen, p.leases, p.outbox, p.relay.Load(), p.compaction, p.textTrees, p.horizon, p.githubGraphQLBulk, p.githubGraphQLTargeted}
 }
@@ -1837,8 +1832,6 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 	return handOn(ctx, tx, cut, atCut), nil
 }
 
-// handOn is tx, which the pool opened under ctx, as begin hands it on: in a trackedTx where ctx
-// holds a mark or a BeforeCommit step, and in a cutTx where it was opened at cut.
 func handOn(ctx context.Context, tx pgx.Tx, cut asof.Cut, atCut bool) pgx.Tx {
 	beforeCommit := beforeCommitOf(ctx)
 	if poolguard.Tracked(ctx) || beforeCommit != nil {
@@ -1850,8 +1843,6 @@ func handOn(ctx context.Context, tx pgx.Tx, cut asof.Cut, atCut bool) pgx.Tx {
 	return tx
 }
 
-// snapshotID is the form of what pg_export_snapshot answers. SET TRANSACTION SNAPSHOT takes no
-// parameter, so BeginImportAtCut writes the id into the statement and refuses any other text.
 var snapshotID = regexp.MustCompile(`^[0-9A-F]+-[0-9A-F]+-[0-9]+$`)
 
 // ErrImportNeedsACut is what BeginImportAtCut answers, having sent nothing, under a context that

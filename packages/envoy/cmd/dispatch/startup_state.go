@@ -80,10 +80,7 @@ type startupState struct {
 	releaseEnv                releasePassEnv
 	fileStore                 files.Store
 	searchIndexesInBackground bool
-	// giveWays hears each maintenance backend the store's lock watch cancels so a migration or one
-	// of the server's own index builds or drops goes first (indexupkeep.GiveWays): openStore opens
-	// the store with its Gave, and openDatabase binds it to that store once the migrations have run.
-	giveWays indexupkeep.GiveWays
+	giveWays                  indexupkeep.GiveWays
 
 	signIn                 *oidc.CodeFlow
 	people                 *peoplestore.PgPeopleStore

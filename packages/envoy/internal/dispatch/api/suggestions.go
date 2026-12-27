@@ -272,53 +272,37 @@ func (s *server) relatedCheckOf(r *http.Request, input relatedInput) (*displaymo
 }
 
 type relatedRecord struct {
-	project   string
-	reason    string
-	terms     []string
-	keywordMS *int
-	meaningMS *int
-	totalMS   int
-	// answerMS is how long the check took from its choice of answer to its answer, nil where it
-	// chose none. An issue create's access-log line carries it (related_answer_ms); no
-	// related_checks column does.
-	answerMS *int
-	// crossProject is what the check's answer took of its cross-project leg; zero where that
-	// answer is no meaning stage's answer to a question, the one answer that can carry the leg's.
+	project      string
+	reason       string
+	terms        []string
+	keywordMS    *int
+	meaningMS    *int
+	totalMS      int
+	answerMS     *int
 	crossProject crossProjectOutcome
 }
 
 type relatedStage struct {
-	response      displaymodel.SearchResponse
-	err           error
-	reason        string
-	cross         <-chan []displaymodel.SearchResult
-	leg           *crossProjectLeg
-	otherProjects []displaymodel.SearchResult
-	took          time.Duration
-	// keywordsFailed says stage 2 answered with no keyword rows because stage 1's match failed
-	// (relatedPick.matchErr), so its answer ranks by meaning alone.
+	response       displaymodel.SearchResponse
+	err            error
+	reason         string
+	cross          <-chan []displaymodel.SearchResult
+	leg            *crossProjectLeg
+	otherProjects  []displaymodel.SearchResult
+	took           time.Duration
 	keywordsFailed bool
-	// viewer is what stage 2's own transaction read of what the caller sees (relatedMeaningSearch),
-	// which the check holds the cross-project leg's answer to (otherProjects): the leg read the
-	// caller's grants in a transaction of its own, which may have read them before the caller lost
-	// a project.
-	viewer model.Viewer
+	viewer         model.Viewer
 }
 
 type relatedPick struct {
-	ready chan struct{}
-	terms relatedTerms
-	err   error
-	// matched closes on the rows relatedKeywordMatchesQuery answered for terms, which stage 1 reads
-	// before its keyword statement and stage 2 binds into its meaning statement, or on the error
-	// that read ended with. A pick that failed, found no lexeme or chose no term has neither.
+	ready    chan struct{}
+	terms    relatedTerms
+	err      error
 	matched  chan struct{}
 	matches  relatedMatches
 	matchErr error
 }
 
-// chose sets the terms and closes ready. A pick that failed, found no lexeme or chose no term has
-// no match to read, so it closes matched as well.
 func (pick *relatedPick) chose(terms relatedTerms, err error) {
 	pick.terms, pick.err = terms, err
 	close(pick.ready)
@@ -327,7 +311,6 @@ func (pick *relatedPick) chose(terms relatedTerms, err error) {
 	}
 }
 
-// found sets the match and closes matched.
 func (pick *relatedPick) found(matches relatedMatches, err error) {
 	pick.matches, pick.matchErr = matches, err
 	close(pick.matched)
@@ -338,7 +321,6 @@ func (s *server) relatedCheck(ctx context.Context, input relatedInput) *displaym
 	return suggestions
 }
 
-// relatedCheckTimed is relatedCheck that also answers relatedRecord.answerMS.
 func (s *server) relatedCheckTimed(ctx context.Context, input relatedInput) (*displaymodel.Suggestions, *int) {
 	started := s.clock().Now()
 	suggestions, record := s.runRelatedCheck(ctx, input, started)
@@ -446,7 +428,6 @@ func (s *server) runRelatedCheck(
 	var meaningCtx, meaningWait context.Context
 	endMeaning := context.CancelFunc(func() {})
 	reason := ""
-	// crossRefused says the store refused the cross-project leg's connection, so the leg never ran.
 	var crossRefused bool
 	switch {
 	case input.keywordsOnly:
@@ -503,7 +484,6 @@ func (s *server) runRelatedCheck(
 
 	var answer relatedStage
 	answered := false
-	// early is stage 1's answer where the wait on stage 2 took it.
 	var early *relatedStage
 	if meaning != nil {
 		var stage relatedStage
@@ -687,19 +667,12 @@ func crossProjectDropReason(ctx context.Context, err error) string {
 	}
 }
 
-// crossProjectDropWords is how the warning of a leg that ended with an error says each reason
-// crossProjectDropReason gives.
 var crossProjectDropWords = map[string]string{
 	crossProjectSlotWait:   "waited for a meaning-search slot",
 	crossProjectGraceEnded: "the check stopped waiting before the read answered",
 	crossProjectReadFailed: "the read failed",
 }
 
-// crossProjectLeg is a cross-project leg a question's meaning stage started, as the check's wait
-// for it reads it (awaitCrossProject). started is when it started, on the server's clock. The leg
-// sets reading once it holds its meaning-search slot (relatedOtherProjects), so a leg the check
-// stops waiting for before then is told from one cut in its read. It sets took and reason before it
-// hands its results over, and the check reads them only once it has those results.
 type crossProjectLeg struct {
 	started time.Time
 	reading atomic.Bool
@@ -707,18 +680,11 @@ type crossProjectLeg struct {
 	reason  string
 }
 
-// crossProjectOutcome is what related_checks records of a check's cross-project leg: took, the
-// leg's time from its start to its answer or to the end of the check's wait for it, nil for a leg
-// that never started; and reason, empty where the check's answer carries the leg's answer, and why
-// it carries nothing of the leg otherwise. The zero outcome is that of a check that waited for no
-// leg.
 type crossProjectOutcome struct {
 	took   *int
 	reason string
 }
 
-// columns is o as cross_project_ms, cross_project_dropped and cross_project_drop_reason, all three
-// null for the zero outcome.
 func (o crossProjectOutcome) columns() (took *int, dropped, reason any) {
 	if o == (crossProjectOutcome{}) {
 		return nil, nil, nil
@@ -753,12 +719,6 @@ func (leg *crossProjectLeg) answered() crossProjectOutcome {
 	return crossProjectOutcome{took: milliseconds(leg.took), reason: leg.reason}
 }
 
-// The stage's answer and the end of a wait can be ready together, and Go then picks between them
-// at random, which would have one check answer meaning_and_keywords and the next fall back to
-// keywords. So once a wait ends, the stage's channel is read once without blocking and an answer
-// already there is used. The stage answers as soon as its own query has, and the wait for the
-// cross-project leg is the check's own (awaitCrossProject), so the leg never holds the stage's
-// answer back from this wait.
 func awaitRelatedMeaning(
 	meaningCtx, wait context.Context, untilKeyword bool, meaning, keyword <-chan relatedStage,
 ) (stage relatedStage, got bool, early *relatedStage) {
@@ -811,8 +771,6 @@ func (s *server) relatedKeywordSearch(
 	case err != nil:
 		return displaymodel.SearchResponse{}, err
 	case len(picked.Terms) == 0:
-		// The text holds no lexeme, or every one was dropped (too common, noise, or held by the
-		// source alone): no keyword matches anything, so there is no query to run.
 		return displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: suggestionSearchDepth}, nil
 	}
 	matches, err := relatedMatchKeywords(ctx, tx, project, viewer, picked)
@@ -823,9 +781,6 @@ func (s *server) relatedKeywordSearch(
 	return s.relatedSearch(ctx, tx, relatedKeywordStatement, project, viewer, picked, matches, excluded, trees, nil)
 }
 
-// relatedMatches is what relatedKeywordMatchesQuery answered for a check, one element of each
-// slice for each matched row: its kind, its id, its written time and its rank. Both stages bind
-// it as it was read (relatedOpener), so the two read the same rows ranked the same way.
 type relatedMatches struct {
 	kinds     []string
 	ids       []string
@@ -833,26 +788,16 @@ type relatedMatches struct {
 	ranks     []float64
 }
 
-// arguments is m as the check's statements bind it, in relatedOpener's order.
 func (m relatedMatches) arguments() []any {
 	return []any{m.kinds, m.ids, m.writtenAt, m.ranks}
 }
 
-// relatedMatchKeywords runs relatedKeywordMatchesQuery for picked on q: the rows of project the
-// chosen lexemes match that viewer may be given, read as one who proves no author (relatedSearch
-// says why), each with the check's rank of it.
 func relatedMatchKeywords(
 	ctx context.Context, q queryer, project string, viewer model.Viewer, picked relatedTerms,
 ) (relatedMatches, error) {
 	if err := requireSearchViewer(viewer); err != nil {
 		return relatedMatches{}, err
 	}
-	// The match goes unnamed (pgx.QueryExecModeCacheDescribe), so Postgres plans it for its values
-	// on every run. A connection's prepared statement may run a generic plan from its sixth run,
-	// and that plan does not know the project: it reads the whole of search_items and tests each of
-	// the project's rows against each lexeme's tsquery, where the plan for the values probes the GIN
-	// index once for each lexeme. On the production-sized seed the median create's match took
-	// 3,288.4 ms under the generic plan against 68.7 ms for its values.
 	rows, err := q.Query(ctx, relatedKeywordMatchesQuery,
 		append([]any{pgx.QueryExecModeCacheDescribe}, relatedMatchArguments(project, viewer, picked)...)...)
 	if err != nil {
@@ -878,9 +823,6 @@ func relatedMatchKeywords(
 	return matches, nil
 }
 
-// relatedMatchArguments is relatedKeywordMatchesQuery's parameters for a check of project, read
-// for viewer, that chose picked: the chosen lexemes as a tsquery, the project, the lexemes and
-// their idf in one order, and the acting credential, as relatedSearch binds it, and the viewer.
 func relatedMatchArguments(project string, viewer model.Viewer, picked relatedTerms) []any {
 	lexemes := make([]string, len(picked.Terms))
 	weights := make([]float64, len(picked.Terms))
@@ -894,8 +836,6 @@ func (s *server) relatedMeaningSearch(
 	ctx context.Context, project string, picked relatedTerms, matches relatedMatches,
 	vector []float32, excluded []string, trees bool,
 ) (displaymodel.SearchResponse, model.Viewer, error) {
-	// The fill's record is read before the check's transaction takes its connection, as search
-	// reads it (runMeaningSearch).
 	vectorsFilled := s.meaningVectorsFilled(ctx)
 	tx, err := s.beginMeaningScan(ctx)
 	if err != nil {

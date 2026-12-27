@@ -62,9 +62,6 @@ func IndexUpkeepCleanHorizon(ctx context.Context, q Queryer, table string) (hori
 	return indexUpkeepCleanHorizon(ctx, q, table, IndexRetired)
 }
 
-// indexUpkeepGraphHorizons reads each valid HNSW index of the table $1.$2 by its schema-qualified
-// name, with the horizon the record keeps for it at its present OID and file node, null where it
-// keeps none.
 const indexUpkeepGraphHorizons = `select n.nspname || '.' || ic.relname, u.rebuild_horizon::text
 	from pg_catalog.pg_class c
 	join pg_catalog.pg_namespace cn on cn.oid = c.relnamespace
@@ -76,15 +73,11 @@ const indexUpkeepGraphHorizons = `select n.nspname || '.' || ic.relname, u.rebui
 		and u.rebuild_filenode = ic.relfilenode
 	where cn.nspname = $1 and c.relname = $2 and am.amname = 'hnsw' and i.indisvalid`
 
-// graphHorizon is one valid HNSW index of a table and the horizon the record keeps for it, nil
-// where it keeps none.
 type graphHorizon struct {
 	name    string
 	horizon *uint64
 }
 
-// graphHorizons reads the valid HNSW indexes of schema.name that retired does not name, each with
-// the horizon the record keeps for it.
 func graphHorizons(ctx context.Context, q Queryer, schema, name string, retired func(qualifiedName string) bool) ([]graphHorizon, error) {
 	rows, err := q.Query(ctx, indexUpkeepGraphHorizons, schema, name)
 	if err != nil {
@@ -120,7 +113,6 @@ func graphHorizons(ctx context.Context, q Queryer, schema, name string, retired 
 	return graphs, nil
 }
 
-// indexUpkeepCleanHorizon is IndexUpkeepCleanHorizon with the retired test given.
 func indexUpkeepCleanHorizon(ctx context.Context, q Queryer, table string, retired func(qualifiedName string) bool) (uint64, bool, error) {
 	schema, name, err := splitIndexUpkeepTable(table)
 	if err != nil {
@@ -142,7 +134,6 @@ func indexUpkeepCleanHorizon(ctx context.Context, q Queryer, table string, retir
 	return least, len(graphs) > 0, nil
 }
 
-// splitIndexUpkeepTable splits a <schema>.<table> name at its first dot.
 func splitIndexUpkeepTable(table string) (schema, name string, err error) {
 	schema, name, found := strings.Cut(table, ".")
 	if !found || schema == "" || name == "" {

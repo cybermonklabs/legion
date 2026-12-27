@@ -383,7 +383,6 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 		}
 	}
 	if which == "a" {
-		// Every relation the server may vacuum is frozen, the heap without an HNSW index too.
 		runs := lines(p.Logs(), runMessage, "freeze_proof.plain")
 		if len(runs) == 0 {
 			return failed("non_hnsw", "no run for the qualifying heap without an HNSW index: %s", p.Logs())

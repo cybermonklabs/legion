@@ -7,17 +7,12 @@ import (
 	"time"
 )
 
-// probeIndex is the graph the probe's windows swap, as the probe names it.
 const probeIndex = "public.embeddings_cosine_issue"
 
-// scansOf is a plan that scans index, as EXPLAIN (FORMAT JSON) writes one.
 func scansOf(index string) json.RawMessage {
 	return json.RawMessage(`[{"Plan":{"Node Type":"Limit","Plans":[{"Node Type":"Index Scan","Index Name":"` + index + `"}]}}]`)
 }
 
-// probeWindowAt is a window the probe made, from start, with a swap of probeIndex at swapAt from
-// OID 100 to OID 200, idx_scan readings at the given minutes with the given counts, one catalog
-// read inside the window, and a plan read after its end that scans the index.
 func probeWindowAt(start time.Time, readings map[int]int64, explainInside bool) window {
 	minute := func(m int) time.Time { return start.Add(time.Duration(m) * time.Minute) }
 	w := window{Name: "test", Start: start, End: minute(10), Swaps: []swap{{Index: probeIndex, At: minute(3), OIDBefore: 100, OIDAfter: 200}}}

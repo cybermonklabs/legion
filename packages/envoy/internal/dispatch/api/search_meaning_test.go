@@ -106,8 +106,6 @@ func queryVector() []float32 { return angledVector(1, 1) }
 
 func defaultVector() []float32 { return angledVector(0, 1) }
 
-// issueEmbeddingText is the text the store embeds for an issue (issue_embedding_text), which is the
-// title alone where the spec holds only white space.
 func issueEmbeddingText(title, spec string) string {
 	if strings.TrimSpace(spec) == "" {
 		return title
@@ -433,7 +431,7 @@ func searchWhileEmbedqueueIsThrottled(t *testing.T, lane benchtime.Lane) {
 func TestSearchMeaningFloorExcludesWeakMatches(t *testing.T) {
 	t.Parallel()
 	const belowFloor = 0.1
-	const aboveFloor = 0.3 // > searchMeaningFloor, by far more than halfvec's rounding
+	const aboveFloor = 0.3
 	const weakTitle, lineTitle, spec = "Unrelated quarterly budget notes", "Just above the line", "Body text."
 	embedder := &fakeEmbedder{vectors: map[string][]float32{
 		issueEmbeddingText(weakTitle, spec): angledVector(belowFloor, 2),
@@ -1542,8 +1540,6 @@ func TestASearchAtACutDoesNotWaitOutItsBoundForALockedProgressRow(t *testing.T) 
 }
 
 func TestASearchAtACutBehindALockedProgressRowAnswersInsideItsLockBound(t *testing.T) {
-	// Not parallel: it holds the search's time on the machine's clock to 5 s, which the load of the
-	// package's parallel tests could push past.
 	benchtime.TimedRow(t, os.Getenv(benchtime.TimingEnv), cutSearchBehindALockedProgressRow)
 }
 

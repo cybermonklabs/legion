@@ -659,8 +659,6 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 		t.Fatalf("bind main's statement of %s to the cut: %v", query.Encode(), err)
 	}
 	args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), parameters, queryVector(), identity)
-	// The head's statement binds its inline vector arms' reach after main's arguments, read as a
-	// server reads it, for the projects the statement's scope reads (meaningVectorReachAtACut).
 	liveArgs := append(slices.Clip(args), meaningVectorBindings(testMeaningVectorReach(t, t.Context(), database,
 		parameters.meaningVectorReachAtACut(filled)))...)
 	search := cutSearch{name: name, query: query,
@@ -1937,8 +1935,6 @@ func cutControlReadsVersion(t *testing.T, sampler cutReadsSampler, head explaint
 	}
 }
 
-// Restricting a mutation to the active exact read avoids changing the unused walk and count copies
-// of the same window test.
 func cutReadsExactRead(t *testing.T, sql, kind, label string) (before, read, after string) {
 	t.Helper()
 	opener := "meaning_" + kind + "_cut_exact as materialized ("

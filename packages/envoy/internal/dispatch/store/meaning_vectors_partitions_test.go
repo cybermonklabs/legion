@@ -91,7 +91,6 @@ func TestMeaningVectorPartitionMovesDefaultRowsAndIsIdempotent(t *testing.T) {
 	if after != "meaning_vectors_p_mvmove" || count != 2 {
 		t.Fatalf("after maintenance partition=%s rows=%d", after, count)
 	}
-	// The move keeps a window's repeat mark, so its bits stay null and its graph leaves it out.
 	var repeat, bits bool
 	if err := db.Pool.QueryRow(ctx, `select text_repeat, document_bits is not null from meaning_vectors_p_mvmove where kind = 'document_block'`).Scan(&repeat, &bits); err != nil || !repeat || bits {
 		t.Fatalf("the moved repeat holds text_repeat %t and bits %t (%v), want the mark and no bits", repeat, bits, err)

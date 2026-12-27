@@ -38,8 +38,6 @@ type Relation struct {
 	ReadAt time.Time
 }
 
-// oldest reads the relation of FreezePopulation whose Age is the greatest, the first by name among
-// equals.
 const oldest = `select pg_catalog.format('%I.%I', n.nspname, c.relname), ` + Age + `, pg_catalog.clock_timestamp()
 	from pg_catalog.pg_class c
 	join pg_catalog.pg_namespace n on n.oid = c.relnamespace

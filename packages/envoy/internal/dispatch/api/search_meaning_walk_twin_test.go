@@ -28,23 +28,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The words of the walk-twin fixtures. walkTwinQuery is no word of any row, so a full search of
-// it answers the meaning list alone and the related-item check picks no term; walkTwinMarker is
-// in the text of every row the reader may not read.
 const (
-	walkTwinQuery      = "zenithprobe"
-	walkTwinMarker     = "concealed"
-	walkTwinReader     = "bob"
-	walkTwinCheckTitle = "Zenithprobe quillon"
-	walkTwinCheckText  = "Zenithprobe quillon."
-	// walkTwinItems is how many readable items of each kind HOME holds, and how many hidden
-	// answered questions and messages the fixture adds to PRIV: several times the tuples a lowered
-	// walk reads (walkTwinLowered), so a walk at those settings reads part of a partition.
-	walkTwinItems = 120
-	// walkTwinHiddenPassing is how many hidden issues, documents and comments the fixture adds to
-	// PRIV: two more than the documents or comments HOME and SIDE hold together, so PRIV alone holds
-	// more rows that pass each filter of a count pass, its issues among them for status, than every
-	// project of the twin.
+	walkTwinQuery         = "zenithprobe"
+	walkTwinMarker        = "concealed"
+	walkTwinReader        = "bob"
+	walkTwinCheckTitle    = "Zenithprobe quillon"
+	walkTwinCheckText     = "Zenithprobe quillon."
+	walkTwinItems         = 120
 	walkTwinHiddenPassing = 2*walkTwinItems + 2
 )
 
@@ -215,7 +205,6 @@ func walkTwinVector(text string) []float32 {
 	if number := walkTwinNumber.FindString(text); number != "" {
 		n, _ := strconv.Atoi(number)
 		if n > 0 && n <= 20 && !strings.Contains(lower, walkTwinMarker) {
-			// Decoys lead by prefix but lose by full vector; hidden rows still lead both.
 			similarity = 0.60 + float64(n)/1000
 			return walkTwinDecoy(similarity, axis, 1500+int(sum%30))
 		}
@@ -234,11 +223,8 @@ func walkTwinDecoy(similarity float64, prefixAxis, tailAxis int) []float32 {
 	return vector
 }
 
-// walkTwinNumber matches the number of a numbered walk-twin text.
 var walkTwinNumber = regexp.MustCompile(`\d+`)
 
-// walkTwinEmbedder embeds every query as queryVector and every document text by walkTwinVector. It
-// holds no state, so the servers of a fixture, of its twin and of the base they copy embed alike.
 type walkTwinEmbedder struct{}
 
 func (walkTwinEmbedder) Embed(_ context.Context, texts []string, inputType embed.InputType) ([][]float32, error) {
@@ -256,29 +242,15 @@ func (walkTwinEmbedder) Embed(_ context.Context, texts []string, inputType embed
 func (walkTwinEmbedder) Identity() string     { return embed.BedrockModel }
 func (walkTwinEmbedder) Limits() embed.Limits { return new(embed.BedrockClient).Limits() }
 
-// walkTwinServerOptions is a server of a walk-twin database: hiddenRowsServerOptions with
-// walkTwinEmbedder, the tracer that records its statements, and the arms on
-// (DISPATCH_MEANING_VECTOR_ARMS: a residency), so its searches and its related-item checks run
-// their meaning queues.
 func walkTwinServerOptions(t testing.TB, database *store.Store, tracer pgx.QueryTracer) testServerOptions {
 	t.Helper()
 	options := hiddenRowsServerOptions(t, database)
 	options.embedder, options.tracer = walkTwinEmbedder{}, tracer
 	options.meaningVectors = NewMeaningVectorResidency()
-	// The fixture's partitions hold tens of copies of a kind, so every slice of more than one copy
-	// walks its graph, whatever its kind's crossover.
 	options.meaningVectorExactWindows = 1
 	return options
 }
 
-// walkTwinBaseFilled is the template every walk-twin fixture and its twin copy, so the two start
-// from one database file with the same HNSW graphs: HOME, which the reader reads, holds
-// walkTwinItems issues, asks, messages, documents and comments; SIDE, which the reader reads,
-// walkTwinItems answered questions, the cross-project leg's offers to a check of HOME, and as many
-// issues, messages, documents and comments, so a search of HOME and SIDE walks two slices of each
-// kind; PRIV, private to alice, its host issue alone. Every window is embedded, every project has
-// its partition of meaning_vectors with its graphs built, and the embeddings project_key fill reads
-// done.
 func walkTwinBaseFilled(t testing.TB) storetest.Filled {
 	t.Helper()
 	requireEagerUser(t, walkTwinBaseUsers)
@@ -334,10 +306,6 @@ func writeWalkTwinBase(t testing.TB, handler http.Handler, database *store.Store
 	buildWalkTwinSharedGraph(t, database)
 }
 
-// buildWalkTwinGraphs gives each project its partition of meaning_vectors, builds the partitions'
-// graphs, as the boot's passes do once the vector fill is done, and records each graph read into
-// shared buffers (markMeaningVectorGraphsResident), and fails t unless each of projects has a
-// valid graph of every kind.
 func buildWalkTwinGraphs(t testing.TB, database *store.Store, projects ...string) {
 	t.Helper()
 	ctx := context.Background()
@@ -362,18 +330,12 @@ func buildWalkTwinGraphs(t testing.TB, database *store.Store, projects ...string
 	markMeaningVectorGraphsResident(t, database)
 }
 
-// markMeaningVectorGraphsResident records every graph of every partition of database as a prewarm
-// pass records the graphs it read into shared buffers, in an epoch of the server's current start,
-// so a search's reach may walk them (store.ReadMeaningReach). It runs after the graphs are built: a
-// rebuild or REINDEX after it gives a graph files the record does not name, and the reach then
-// reads that graph cold.
 func markMeaningVectorGraphsResident(t testing.TB, database *store.Store) {
 	t.Helper()
 	suffixes := make([]string, len(store.MeaningGraphKinds))
 	for index, kind := range store.MeaningGraphKinds {
 		suffixes[index] = store.MeaningGraphName("", kind.Key)
 	}
-	// One record of the current files: a call after an earlier one replaces its record.
 	seedExec(t, database, "no earlier residency record", `delete from public.meaning_vectors_residency`)
 	seedExec(t, database, "no earlier residency epoch", `delete from public.meaning_vectors_residency_epochs`)
 	seedExec(t, database, "a residency epoch of the server's start", `insert into public.meaning_vectors_residency_epochs (singleton, epoch, server_started)
@@ -399,27 +361,18 @@ type walkTwinWorld struct {
 	exact      http.Handler
 	unmerged   http.Handler
 	cut        asof.Cut
-	// hidden is each item the fixture wrote that its readers may not read, as "<kind> <id>".
-	hidden []string
+	hidden     []string
 }
 
-// walkTwinCarol is a restricted member named on HOME's access list alone, by the email a person is
-// named by there, the reader of one project the walk-twin checks compare beside bob.
 const walkTwinCarol = "carol@example.com"
 
-// walkTwinWalkDepth and walkTwinMergeDepth are each kind's L and D in the walk-twin checks: a walk
-// hands up 15 rows, and a search of HOME and SIDE keeps 20 of their 30, so the merge cuts.
 const (
 	walkTwinWalkDepth  = 15
 	walkTwinMergeDepth = 20
 )
 
-// walkTwinWalkLowered are the settings queued in each walk's batch on the lowered server: a graph
-// search that keeps one candidate and reads up to 20 tuples of a partition, set back after the walk
-// to production's (searchMeaningScan's hnsw.ef_search, and pgvector's default hnsw.max_scan_tuples).
 var walkTwinWalkLowered = []meaningSetting{{"hnsw.ef_search", "1", "400"}, {"hnsw.max_scan_tuples", "20", "20000"}}
 
-// walkTwinTuning is each kind's L and D on a walk-twin world's production and lowered servers.
 func walkTwinTuning(kind store.MeaningGraphKind) store.MeaningGraphKind {
 	kind.L, kind.D, kind.OneProjectDepth = walkTwinWalkDepth, walkTwinMergeDepth, walkTwinWalkDepth
 	return kind
@@ -432,13 +385,9 @@ func newWalkTwinWorld(t *testing.T, side string, filled storetest.Filled) *walkT
 	return w
 }
 
-// walkTwinWorldOn is a walk-twin world of database, a clone of a walk-twin template, with its four
-// servers.
 func walkTwinWorldOn(t *testing.T, side string, database *store.Store) *walkTwinWorld {
 	t.Helper()
 	database.TextVersionsReachMargin = asOfReachMargin
-	// The residency record is in unlogged tables, which a copy of the template starts empty, so each
-	// copy records its own graphs, which the copy keeps under the template's files.
 	markMeaningVectorGraphsResident(t, database)
 	return walkTwinServersOn(t, side, database)
 }
@@ -464,9 +413,6 @@ func walkTwinServersOn(t *testing.T, side string, database *store.Store) *walkTw
 	return &walkTwinWorld{side: side, database: database, deps: deps, served: served, production: production, lowered: lowered, exact: exact, unmerged: unmerged}
 }
 
-// beside is w's database, cut and hidden items behind four servers of its own, for a subtest that
-// reads them beside others: a search beside another on one server could find that server's one
-// extended-budget place or its meaning slots held (meaningSlots) and answer marked degraded.
 func (w *walkTwinWorld) beside(t *testing.T) *walkTwinWorld {
 	t.Helper()
 	own := walkTwinServersOn(t, w.side, w.database)
@@ -474,8 +420,6 @@ func (w *walkTwinWorld) beside(t *testing.T) *walkTwinWorld {
 	return own
 }
 
-// newWalkTwinFixture is a walk-twin world of a clone of the hidden-rows template, whose hidden are
-// the items that template's Fill wrote.
 func newWalkTwinFixture(t *testing.T) *walkTwinWorld {
 	t.Helper()
 	w := walkTwinWorldOn(t, "fixture", storetest.OpenFilled(t, walkTwinHiddenFilled(t, walkTwinBaseFilled(t))))
@@ -489,8 +433,6 @@ func newWalkTwinFixture(t *testing.T) *walkTwinWorld {
 	return w
 }
 
-// newWalkTwinPair is a fixture and its twin, the twin settled after carol's listing as the
-// fixture's template was after hers.
 func newWalkTwinPair(t *testing.T) (fixture, twin *walkTwinWorld) {
 	t.Helper()
 	fixture, twin = newWalkTwinFixture(t), newWalkTwinWorld(t, "twin", walkTwinBaseFilled(t))
@@ -510,8 +452,6 @@ func (w *walkTwinWorld) settle(t *testing.T) {
 	settleWalkTwin(t, w.served, w.deps, w.database)
 }
 
-// settleWalkTwin brings the windows and the embeddings up to date with every write so far, and the
-// search items worker with them.
 func settleWalkTwin(t testing.TB, served *server, deps Deps, database *store.Store) {
 	t.Helper()
 	awaitBackgroundWrites(t, served)
@@ -520,8 +460,6 @@ func settleWalkTwin(t testing.TB, served *server, deps Deps, database *store.Sto
 	drainSearchItems(t, t.Context(), database)
 }
 
-// takeCut takes the cut the searches at a past time read, once every write so far is in the keyword
-// table of past text.
 func (w *walkTwinWorld) takeCut(t *testing.T) {
 	t.Helper()
 	awaitBackgroundWrites(t, w.served)
@@ -530,13 +468,8 @@ func (w *walkTwinWorld) takeCut(t *testing.T) {
 	fillTextVersionsPast(t, w.database, w.cut)
 }
 
-// walkTwinHiddenItems is each item the hidden-rows template's Fill wrote, as "<kind> <id>": the
-// test binary makes that template once, and each clone of it holds those ids.
 var walkTwinHiddenItems atomic.Pointer[[]string]
 
-// walkTwinHiddenFilled is the walk-twin fixture's template: base's rows, carol on HOME's access list
-// as newWalkTwinWorld lists her, then the hidden rows writeWalkTwinHiddenRows writes through a
-// server of a walk-twin world's production settings.
 func walkTwinHiddenFilled(t testing.TB, base storetest.Filled) storetest.Filled {
 	t.Helper()
 	requireEagerUser(t, walkTwinHiddenUsers)
@@ -560,9 +493,6 @@ func walkTwinHiddenFilled(t testing.TB, base storetest.Filled) storetest.Filled 
 	}
 }
 
-// writeWalkTwinHiddenRows writes, as alice, walkTwinHiddenPassing issues, documents and comments
-// and walkTwinItems answered questions and messages in PRIV, which the readers may not read, each
-// nearer the query than any readable row. It answers each as "<kind> <id>".
 func writeWalkTwinHiddenRows(t testing.TB, handler http.Handler, database *store.Store, deps Deps, served *server) []string {
 	t.Helper()
 	var host string
@@ -590,8 +520,6 @@ func writeWalkTwinHiddenRows(t testing.TB, handler http.Handler, database *store
 	return hidden
 }
 
-// walkTwinAnswer is one meaning answer as the walk-twin checks compare it: exact must equal the
-// twin's, and named is each item it names, as "<kind> <id>".
 type walkTwinAnswer struct {
 	exact   string
 	named   []string
@@ -703,10 +631,6 @@ func (w *walkTwinWorld) relatedRead(t *testing.T, handler http.Handler, inline b
 
 var walkTwinPartition = regexp.MustCompile(`^meaning_vectors_p_([a-z0-9_]+)$`)
 
-// walkTwinPresentForms are the searches of the present of the arm of kind, one for each meaning
-// statement meaningStatementFor and meaningStatementForSeveral choose: no project, one project once
-// the fill has labelled every window, each of q's three filters, two projects, two projects with a
-// filter, and each with the end of a date window.
 func walkTwinPresentForms(kind string) []struct{ name, target string } {
 	query := "q=" + url.QueryEscape(walkTwinQuery) + "&kind=" + kind + fmt.Sprintf("&limit=%d", searchMaxLimit)
 	v1, v2 := "/api/v1/search/results?"+query, "/api/v2/search-results?"+query
@@ -724,7 +648,6 @@ func walkTwinPresentForms(kind string) []struct{ name, target string } {
 	}
 }
 
-// walkTwinSettings are the two settings every meaning read of the walk-twin checks runs under.
 var walkTwinSettings = []struct {
 	name    string
 	lowered bool
@@ -753,7 +676,6 @@ func walkTwinRelatedFilled(t testing.TB, labelled, hidden bool) storetest.Filled
 			messageHost := createSearchIssue(t, handler, "HOME", "Meridian inline message owner", "")
 			message := createIssueMessage(t, handler, messageHost, map[string]any{"body": "Meridian inline log entry."}, "alice")
 			settleWalkTwin(t, served, deps, database)
-			// Related offers keep one item per owner, so the three kind witnesses need different owners.
 			seedExec(t, database, "a readable witness of each inline arm before the twin copy", `
 				update embeddings e set embedding = $1::vector
 				where (e.kind = 'issue' and e.id = $2)
@@ -892,9 +814,6 @@ func walkTwinFilteredForms(kind, reader string) []walkTwinFilteredForm {
 	return out
 }
 
-// walkTwinPassFilter is a form of walkTwinPresentForms that sets one filter a count pass reads by,
-// with the statement that counts the rows it passes of kind $2 in project $1, or in every project
-// where $1 is empty: the kind's search_items rows, and for status its issues too, as R counts them.
 type walkTwinPassFilter struct{ form, passing string }
 
 var walkTwinPassFilters = []walkTwinPassFilter{
@@ -905,8 +824,6 @@ var walkTwinPassFilters = []walkTwinPassFilter{
 	{"updated_since set", `select count(*) from search_items where ($1 = '' or project_key = $1) and kind = $2 and written_at >= '2000-01-01T00:00:00Z'`},
 }
 
-// passing is how many rows of kind filter passes in project of w's database, or in every project
-// of it where project is empty.
 func (w *walkTwinWorld) passing(t *testing.T, filter walkTwinPassFilter, kind, project string) int64 {
 	t.Helper()
 	var n int64
@@ -916,10 +833,6 @@ func (w *walkTwinWorld) passing(t *testing.T, filter walkTwinPassFilter, kind, p
 	return n
 }
 
-// walkTwinFiltered is a server of a walk-twin world for its filtered searches, on a clock only a
-// test moves, with the test binary's time left as the search's bound and each kind's allowance, R
-// as the check sets it and its filtered work's events recorded: no timing difference then moves a
-// path or a mark, and no other search competes for its extended-budget place.
 type walkTwinFiltered struct {
 	world   *walkTwinWorld
 	handler http.Handler
@@ -983,8 +896,6 @@ var walkTwinPathNames = [...]string{
 	meaningFilteredFallback: "fallback", meaningFilteredFirstSearch: "first-search walk",
 }
 
-// list is the world's meaning list of target as walkTwinReader at R rows, and the paths of the
-// statements its slices of graph started, by project.
 func (f *walkTwinFiltered) list(t *testing.T, target, graph string, rows int64) (walkTwinAnswer, map[string][]string) {
 	t.Helper()
 	return f.listAs(t, target, graph, rows, false, walkTwinReader)
@@ -1141,8 +1052,6 @@ func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
 			forms := walkTwinPresentForms(kind)
 			for _, filter := range walkTwinPassFilters {
 				at := slices.IndexFunc(forms, func(form struct{ name, target string }) bool { return form.name == filter.form })
-				// R fits every row the filter passes on the twin, in any project, so only the hidden
-				// rows can take a pass that reads past its projects over R.
 				rows := twin.passing(t, filter, kind, "")
 				if hidden := fixture.passing(t, filter, kind, "PRIV"); hidden <= rows {
 					t.Fatalf("PRIV holds %d %s rows %s passes, want more than R %d", hidden, kind, filter.form, rows)
@@ -1231,7 +1140,6 @@ func TestHiddenVectorsChangeNoInlineRelatedMeaningResult(t *testing.T) {
 			cases = append(cases, inlineCase{labelled, armsOff, fixture, twin})
 		}
 	}
-	// Inline read workers can outlive their request, so globals must outlive server shutdown and worker drains.
 	restore = installWalkTwinInlineControl(t)
 	for _, c := range cases {
 		t.Run(fmt.Sprintf("labels filled %t, arms off %t", c.labelled, c.armsOff), func(t *testing.T) {

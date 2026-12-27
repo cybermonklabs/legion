@@ -17,14 +17,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// search_items (migration 20261201082431) holds one row for every item the five keyword arms
-// search (api's test oracle searchColumnKeywordLegs), and a search of the present reads it through its
-// bm25 and GIN indexes (api/search_bm25.go) once the fill has finished. Two writers keep it, and
-// only these two: the worker, which takes the queue 20261201082432's triggers fill inside each
-// person's write (DrainSearchItemsQueue), and the fill, which walks every item once
-// (FillSearchItems). Both write from the same per-kind read (searchItemSources), compute the
-// name in Go (SearchNameOfIssue, SearchNameOfDocument), and write through the same upsert.
-
 // SearchNameWords is the one normalization of the name field: the words of text in lower case,
 // with each `-`, `_` and `.` read as a space, each run of white space read as one space, and no
 // space at either end. Every stored name goes through it (SearchNameOfIssue,
@@ -103,20 +95,6 @@ type searchItemSource struct {
 	byIDsQuery, firstQuery, afterQuery string
 }
 
-// newSearchItemSources are the five kinds over a database of form, in the order the fill walks
-// them. Each one's from and where are its arm's (api's test oracle searchColumnKeywordLegs,
-// searchColumnDocumentKeywordLeg), and each text and each vector are made of the item's own
-// columns by the functions its kind's search trigger uses, so a row holds the vector today's arm of
-// the kind matches and none reads a vector a trigger keeps: the triggers that keep the per-table
-// search columns are no input of the table. An issue's vector is issue_search_vector of its key,
-// its title and the newest version of its primary document, a document's is search_vector of the
-// text of the version its document_search row names (Form.TextOf), as artifact_versions_search
-// makes it, and a comment's, an ask's and a message's is search_vector of its text. A document's
-// name and slug are in its text and its name, and not in its vector, as they are not in the vector
-// today's arm matches: a vector of the two beside the markdown would pass Postgres's 1 MB limit
-// where the markdown's alone does not, and search_vector would then keep only the markdown's first
-// half. A strict function is never handed a null: a null spec is the empty spec, and a null
-// markdown the empty markdown.
 func newSearchItemSources(form versions.Form) []searchItemSource {
 	return withSearchItemStatements([]searchItemSource{
 		{

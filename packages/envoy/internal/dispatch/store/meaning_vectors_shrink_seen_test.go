@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// shrinkSeen is the meaning_vectors_shrink_seen rows of f's database, each as
-// "<partition> <kind> <owner_id> <removed>", in order.
 func (f rebuildWantFixture) shrinkSeen(t *testing.T) []string {
 	t.Helper()
 	rows, err := f.db.Pool.Query(context.Background(), `select partition || ' ' || kind || ' ' || owner_id || ' ' || removed
@@ -31,7 +29,6 @@ func (f rebuildWantFixture) shrinkSeen(t *testing.T) []string {
 	return seen
 }
 
-// copiesOf is the copies of the document owner in LABL's partition.
 func (f rebuildWantFixture) copiesOf(t *testing.T, owner string) int {
 	t.Helper()
 	var n int

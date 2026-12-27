@@ -20,8 +20,6 @@ const textTreeFillStartLine = "dispatch: starting the display tree fill"
 
 const meaningVectorIndexBuildStartLine = "dispatch: starting the meaning vector index build"
 
-// indexUpkeepStartLine is the line a process logs as it starts the index upkeep's loop
-// (startIndexUpkeep).
 const indexUpkeepStartLine = "dispatch: starting the index upkeep"
 
 func (startup *startupState) startStoreLoops() {

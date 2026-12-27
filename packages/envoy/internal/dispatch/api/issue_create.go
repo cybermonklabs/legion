@@ -317,11 +317,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if input.Spec != nil {
 		spec = *input.Spec
 	}
-	// The related-item check's embedding of the request's own title and spec starts here, once the
-	// request is read and before the near-copy gate, so the call to the model provider overlaps
-	// the gate and the write: the spec as the create renders it (SeedText) exists only inside the
-	// transaction. A create refused from here on still costs the call, which ends as the create
-	// answers.
 	embedding := s.startRelatedEmbedding(r.Context(), input.Title+"\n"+spec)
 	defer embedding.end()
 	// The near-copy gate, run once for every create it covers whatever `force` says: a forced
@@ -352,9 +347,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// row could not be confirmed (nearCopyOutcome.unrecorded): its row is written in the create's
 	// transaction, under the id the refusal used, rather than after the commit.
 	recordInTx := false
-	// nearCopyStep is the gate's step as the create's access-log line names it, an import's until
-	// the gate answers; relatedRefused is the related-item check's on every answer before the
-	// commit, which no check follows (accesslog.NoteCreateSteps).
 	nearCopyStep := accesslog.CreateStep{Step: accesslog.CreateStepExternal}
 	relatedRefused := accesslog.CreateStep{Step: accesslog.CreateStepRefused}
 	if outage == nil && input.External == "" {
@@ -367,7 +359,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			}
 			ancestors = append([]string{parentKey}, chain...)
 		}
-		// The projects the creator may read, which the gate scores its candidates in.
 		viewer, err := s.callerViewer(r)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -396,7 +387,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			recordInTx = true
 		}
 	}
-	// The outage route's line is no issue create's: its create runs neither the gate nor the check.
 	if outage == nil {
 		accesslog.NoteCreateSteps(r.Context(), nearCopyStep, relatedRefused)
 	}
@@ -902,9 +892,7 @@ type nearCopyOutcome struct {
 	// Check is the gate's answer as its near_copy_checks row records it (recordNearCopyCheck),
 	// nil for a create the gate never ran for.
 	Check *nearCopyCheck
-	// Step is the gate's step as the create's access-log line names it (duplicateGateResult.step),
-	// the zero value for a create the gate never ran for.
-	Step accesslog.CreateStep
+	Step  accesslog.CreateStep
 }
 
 // runNearCopyGate runs the gate for a create by who, the creator, from the projects viewer, the

@@ -180,7 +180,6 @@ func requireEmbedCalls(t *testing.T, what string, calls []searchEmbedCall, deplo
 	if taken.Outcome != searchOutcomeOK || taken.Headers["apim-request-id"] != "00000000-0000-0000-0000-000000000000" || taken.Headers["x-ms-region"] != "East US 2" {
 		t.Errorf("%s lists the taken call %+v, want it ok with the stand-in's headers", what, taken)
 	}
-	// net/http sets content-type and date on the stand-in's answer; their names alone are listed.
 	if !slices.Contains(taken.OtherHeaders, "content-type") || !slices.Contains(taken.OtherHeaders, "date") || !slices.IsSorted(taken.OtherHeaders) ||
 		slices.Contains(taken.OtherHeaders, "apim-request-id") {
 		t.Errorf("%s lists the taken call's other headers %v, want the sorted names of content-type, date and the rest, and no kept header", what, taken.OtherHeaders)

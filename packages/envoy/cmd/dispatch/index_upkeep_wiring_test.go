@@ -23,14 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// upkeepGauge is a fixed gauge's file every guard of a rebuild admits at the default settings: 90
-// GiB free of 100, and 1.6 of 16 cores busy a minute ago, beside a 4-worker build's 5.
 const upkeepGauge = `{"quota_bytes":107374182400,"used_bytes":10737418240,"current_cores":16,
 	"samples":[{"age":"1m","utilization":0.1,"reserved_cores":16}]}`
 
-// upkeepTable creates public.<name>: 300 rows of three-dimension vectors with autovacuum off and
-// vacuum_index_cleanup already off, so the index upkeep's first sight of its HNSW index,
-// <name>_all, makes it due at once (R6), and that index.
 func upkeepTable(t *testing.T, database *store.Store, name string) {
 	t.Helper()
 	ident := pgx.Identifier{name}.Sanitize()
@@ -47,8 +42,6 @@ func upkeepTable(t *testing.T, database *store.Store, name string) {
 	}
 }
 
-// upkeepPasses is how many rows duty_passes holds for the index upkeep's lease, its name's and
-// its period's, and the latest boundary they record.
 func upkeepPasses(t *testing.T, database *store.Store) (rows int, latest time.Time) {
 	t.Helper()
 	var boundary *time.Time
@@ -142,7 +135,6 @@ func TestAServerWithNoGaugeSaysSoOnceAndStartsNoRebuild(t *testing.T) {
 // the waiting migration, and the record is not written; once bound, it is recorded as what held the
 // rebuild's cycle, and logged no second time.
 func TestAGiveWayBeforeBindIsLoggedThenRecordedAtBind(t *testing.T) {
-	// Not parallel: a GiveWays logs to the process's default logger, which this test replaces.
 	logs := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	ctx := testwait.Context(t)
@@ -194,11 +186,6 @@ func TestAGiveWayBeforeBindIsLoggedThenRecordedAtBind(t *testing.T) {
 	}
 }
 
-// heldByARebuild creates public.<table>, records it in the index upkeep's record with a rebuild
-// of public.<table>_all started on a session that holds UPKP and names itself
-// dispatch-maintenance:reindex, as a rebuild's backend does, and has that session run a 60-second
-// statement on the table, which a migration that alters it waits behind. It returns the session's
-// pid and the channel its statement's end is sent on.
 func heldByARebuild(t *testing.T, ctx context.Context, database *store.Store, table string) (uint32, <-chan error) {
 	t.Helper()
 	name := "public." + table
@@ -241,7 +228,6 @@ func heldByARebuild(t *testing.T, ctx context.Context, database *store.Store, ta
 	return pid, held
 }
 
-// migrationsWith is the store's migrations and one more, named name, that runs sql.
 func migrationsWith(t *testing.T, name, sql string) fstest.MapFS {
 	t.Helper()
 	set := fstest.MapFS{"migrations/" + name: &fstest.MapFile{Data: []byte(sql)}}
@@ -359,7 +345,6 @@ func TestTheMigrateStepAndAStepOnBootGiveWayAsTheBootDoes(t *testing.T) {
 	}
 }
 
-// heldOf is table's held in the index upkeep's record, nil where it holds none.
 func heldOf(t *testing.T, database *store.Store, table string) map[string]any {
 	t.Helper()
 	var raw []byte

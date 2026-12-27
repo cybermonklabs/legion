@@ -5,9 +5,6 @@ import (
 	"fmt"
 )
 
-// meaningVectorShrinkSweepRows bounds one pass of SweepMeaningVectorShrinkSeen: at most this many
-// rows a pass, oldest first, through the index on seen_at, so a backlog never takes the maintenance
-// slot from the passes after it.
 const meaningVectorShrinkSweepRows = 10000
 
 // SweepMeaningVectorShrinkSeen deletes, in one statement, at most meaningVectorShrinkSweepRows of

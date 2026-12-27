@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// deadlockDetected is the SQLSTATE Postgres's deadlock check ends a statement with.
 const deadlockDetected = "40P01"
 
 // DeadlockWithMaintenanceError is a watched statement that Postgres's deadlock check ended in a
@@ -40,15 +39,11 @@ func (e *DeadlockWithMaintenanceError) Error() string {
 
 func (e *DeadlockWithMaintenanceError) Unwrap() error { return e.Err }
 
-// isMaintenanceDeadlock reports whether err is a watched statement's deadlock with a maintenance
-// backend, the one deadlock the retries try again after (retriable, RetryMaintenanceDeadlocks).
 func isMaintenanceDeadlock(err error) bool {
 	var deadlock *DeadlockWithMaintenanceError
 	return errors.As(err, &deadlock)
 }
 
-// retriable is what RetryLockTimeouts tries a step again after: a lock wait that timed out, or a
-// deadlock with a maintenance backend.
 func retriable(err error) bool {
 	var lockTimeout *LockTimeoutError
 	return errors.As(err, &lockTimeout) || isMaintenanceDeadlock(err)
@@ -63,11 +58,8 @@ func (l Locking) RetryMaintenanceDeadlocks(ctx context.Context, name string, att
 	return l.retryLockTimeouts(ctx, "an index build or drop", "build", name, isMaintenanceDeadlock, attempt)
 }
 
-// deadlockProcess matches each process a deadlock's DETAIL names: "Process 755 waits for ...;
-// blocked by process 800."
 var deadlockProcess = regexp.MustCompile(`(?i)\bprocess (\d+)`)
 
-// deadlockPIDs is every process a 40P01's DETAIL names, once each, in order.
 func deadlockPIDs(detail string) []uint32 {
 	var pids []uint32
 	for _, m := range deadlockProcess.FindAllStringSubmatch(detail, -1) {
@@ -82,9 +74,6 @@ func deadlockPIDs(detail string) []uint32 {
 	return pids
 }
 
-// maintenanceQuery reads, of the backends $1, the first that is a maintenance backend by
-// giveWayQuery's test: of this login in this database, its application_name beginning with $4,
-// holding the granted session advisory lock ($2, $3) of the two-int form.
 const maintenanceQuery = `
 	select a.pid, a.application_name
 	from pg_stat_activity a
@@ -97,9 +86,6 @@ const maintenanceQuery = `
 	order by a.pid
 	limit 1`
 
-// maintenanceParty reads, on a connection from dial, whether a backend of pids other than own is a
-// maintenance backend of g's, and which. The backend is read after the deadlock, so one that has
-// ended since is no party: that deadlock is answered as any other is.
 func maintenanceParty(ctx context.Context, dial func(context.Context) (*pgx.Conn, func(), error), g *GiveWay, own uint32, pids []uint32) (pid uint32, application string, found bool) {
 	others := make([]int32, 0, len(pids))
 	for _, p := range pids {

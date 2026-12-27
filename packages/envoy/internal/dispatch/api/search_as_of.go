@@ -453,9 +453,6 @@ func searchAsOfCutArms(cut string, scope meaningProjectScope, seen int) [3]searc
                 left join public.artifacts present_spec on present_spec.issue_key = i.key and present_spec.is_primary
                where v.spec_artifact_id is not distinct from present_spec.id
                  and v.spec_version is not distinct from (select max(n.number) from public.artifact_versions n where n.artifact_id = present_spec.id)`),
-		// The arm keeps the depth ($7) of its nearest issues: each issue has one window, so the page
-		// ranks the issues the walk's whole limit would rank, and total and reachable count no issue
-		// past the depth.
 		`meaning_issue_candidates as (
   select * from meaning_issue_cut_candidates order by distance limit $7
 ),

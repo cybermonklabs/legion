@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// keptMember is the bytes of the member at path of body, a kept answer: each step names a member
-// of an object, or, as a number, the place of an element of a list. An empty path is body itself.
 func keptMember(t *testing.T, body []byte, path ...string) json.RawMessage {
 	t.Helper()
 	value := json.RawMessage(bytes.TrimSpace(body))
@@ -42,8 +40,6 @@ func keptMember(t *testing.T, body []byte, path ...string) json.RawMessage {
 	return value
 }
 
-// keptElements is the elements of the list member name of object, each its own bytes, and nil
-// where object holds no such member.
 func keptElements(t *testing.T, object json.RawMessage, name string) []json.RawMessage {
 	t.Helper()
 	var members map[string]json.RawMessage
@@ -60,7 +56,6 @@ func keptElements(t *testing.T, object json.RawMessage, name string) []json.RawM
 	return elements
 }
 
-// elementField is the text member field of element, "" where it holds none.
 func elementField(t *testing.T, element json.RawMessage, field string) string {
 	t.Helper()
 	var members map[string]json.RawMessage
@@ -72,7 +67,6 @@ func elementField(t *testing.T, element json.RawMessage, field string) string {
 	return value
 }
 
-// namedIn is the field of each element of the list member name of object.
 func namedIn(t *testing.T, object json.RawMessage, name, field string) []string {
 	t.Helper()
 	var named []string
@@ -82,11 +76,6 @@ func namedIn(t *testing.T, object json.RawMessage, name, field string) []string 
 	return named
 }
 
-// withoutElementsNaming is body with each element that names value cut out of the lists of the
-// object at path, each element with the comma that parts it from its neighbour: an offer of a
-// related-item check's result names its item by id, in related and other_projects, and a near
-// copy its issue by key, in a result's title_matches and a refusal's candidates. It fails unless
-// each cut is in body once.
 func withoutElementsNaming(t *testing.T, body []byte, path []string, value string) []byte {
 	t.Helper()
 	for _, list := range []struct{ name, field string }{
@@ -113,8 +102,6 @@ func withoutElementsNaming(t *testing.T, body []byte, path []string, value strin
 	return body
 }
 
-// makeProjectPrivate gives project to alice and makes it private, so a full member its list does
-// not name, bob, may read nothing of it.
 func makeProjectPrivate(t testing.TB, database *store.Store, deps Deps, project string) {
 	t.Helper()
 	by := model.Actor{Kind: "user", ID: "alice"}
@@ -163,9 +150,7 @@ func TestAKeyedRepeatLeavesOutEachOfferItsCallerMayNoLongerRead(t *testing.T) {
 		result         []string
 	}
 	for _, row := range []struct {
-		name string
-		// write is the keyed write, given the issue an ask may be opened on and that issue's
-		// primary document.
+		name  string
 		write func(host, document string) write
 	}{
 		{"an issue create on /api/v1", func(string, string) write {
@@ -324,8 +309,6 @@ func TestAKeyedRepeatLeavesOutEachOfferItsCallerMayNoLongerRead(t *testing.T) {
 func TestAKeyedRepeatOfARefusalLeavesOutEachNearCopyItsCallerMayNoLongerRead(t *testing.T) {
 	t.Parallel()
 	const title = "Astrolabe calibration drifts after a reseat"
-	// refused builds the project with alice's two near copies and answers bob's refusal under a key,
-	// the repeat of that create, and the server's database and dependencies.
 	refused := func(t *testing.T, project string) (*store.Store, Deps, func(what string) *httptest.ResponseRecorder, duplicateRefusal, []byte) {
 		t.Helper()
 		handler, database, deps := newTestServer(t, nearCopyVerdictOptions(t))
@@ -355,8 +338,6 @@ func TestAKeyedRepeatOfARefusalLeavesOutEachNearCopyItsCallerMayNoLongerRead(t *
 		}
 		return database, deps, send, refusal, kept
 	}
-	// requireNamesNeither fails unless answer, a replayed refusal, still refuses and names none of
-	// candidates, by key or by title.
 	requireNamesNeither := func(t *testing.T, answer *httptest.ResponseRecorder, candidates []model.DuplicateCandidate) {
 		t.Helper()
 		if !replayed(answer) {

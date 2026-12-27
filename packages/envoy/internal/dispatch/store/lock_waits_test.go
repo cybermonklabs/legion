@@ -91,8 +91,6 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 		_, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, MeaningGraphBuildsKey)
 		return err
 	}
-	// The build's lock is session-level, so the row gives it back: the warm-up's take would
-	// otherwise still hold it when the counted wait runs, and that wait would not queue.
 	graphBuildSession := func(ctx context.Context, tx pgx.Tx) error {
 		if err := readyMeaningGraphBuildSession(ctx, tx); err != nil {
 			return err

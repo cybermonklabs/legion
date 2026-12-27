@@ -14,12 +14,7 @@ import (
 )
 
 const (
-	// fileIdentityPrefix begins every FileClient identity, "dev:file-<digest>": the dev place, so
-	// IdentityPlace reads it as the dev place, under a model of its own, so a file's vectors are
-	// never ranked against DevClient's queries either.
-	fileIdentityPrefix = devIdentityPrefix + "file-"
-	// fileComponentsPerBlock is how many components of an unlisted text's vector one SHA-256 block
-	// gives, four bytes each.
+	fileIdentityPrefix     = devIdentityPrefix + "file-"
 	fileComponentsPerBlock = sha256.Size / 4
 )
 
@@ -49,7 +44,6 @@ func NewFile(path string) (*FileClient, error) {
 		return nil, fmt.Errorf("embed: read the embedder file: %w", err)
 	}
 	var listed map[string][]float64
-	// json's own error is not wrapped, since it quotes the text or the number it stopped at.
 	if err := json.Unmarshal(contents, &listed); err != nil || listed == nil {
 		return nil, fmt.Errorf("embed: the embedder file %s is not a JSON object of texts and their vectors of numbers", path)
 	}
@@ -65,8 +59,6 @@ func NewFile(path string) (*FileClient, error) {
 	return &FileClient{vectors: vectors, identity: fileIdentityPrefix + hex.EncodeToString(digest[:8])}, nil
 }
 
-// fileVector is numbers as a vector, or what keeps them from being one. A number JSON holds is
-// finite, but one past float32's range is an infinite component.
 func fileVector(numbers []float64) ([]float32, error) {
 	if len(numbers) != Dimension {
 		return nil, fmt.Errorf("a vector of %d numbers, want %d", len(numbers), Dimension)
@@ -115,12 +107,6 @@ func (c *FileClient) Embed(_ context.Context, texts []string, _ InputType) ([][]
 	return vectors, nil
 }
 
-// fileUnlistedVector is the vector of a text the file does not list. Its components come from the
-// SHA-256 of the text's own SHA-256 followed by a 4-byte big-endian counter, eight to a block, each
-// block's big-endian uint32 words mapped to [-1, 1), and the vector is then scaled to length 1. So
-// one text has one vector in every process, and two texts' vectors are as unrelated as two random
-// directions, near orthogonal at this width: an unlisted text ranks near no other text by chance.
-// The length is zero only where every word is 2^31, one chance in 2^(32·Dimension).
 func fileUnlistedVector(t string) []float32 {
 	var seed [sha256.Size + 4]byte
 	digest := sha256.Sum256([]byte(t))

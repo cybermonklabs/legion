@@ -13,15 +13,12 @@ import (
 	"testing"
 )
 
-// listedVector is a vector of Dimension holding components first and zeros after them.
 func listedVector(components ...float32) []float32 {
 	vector := make([]float32, Dimension)
 	copy(vector, components)
 	return vector
 }
 
-// cosine is the dot product of a and b: for vectors of length 1, the similarity pgvector's cosine
-// distance ranks by, 1 less the distance.
 func cosine(a, b []float32) float64 {
 	dot := 0.0
 	for i := range a {
@@ -30,7 +27,6 @@ func cosine(a, b []float32) float64 {
 	return dot
 }
 
-// vectorFile is an embedder file listing vectors, as JSON.
 func vectorFile(t *testing.T, vectors map[string][]float32) string {
 	t.Helper()
 	contents, err := json.Marshal(vectors)
@@ -40,7 +36,6 @@ func vectorFile(t *testing.T, vectors map[string][]float32) string {
 	return string(contents)
 }
 
-// writeVectorFile writes contents to a file in a directory of its own and returns its path.
 func writeVectorFile(t *testing.T, contents string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "vectors.json")
@@ -50,7 +45,6 @@ func writeVectorFile(t *testing.T, contents string) string {
 	return path
 }
 
-// newFileClient is NewFile(path), failing t where it refuses.
 func newFileClient(t *testing.T, path string) *FileClient {
 	t.Helper()
 	file, err := NewFile(path)

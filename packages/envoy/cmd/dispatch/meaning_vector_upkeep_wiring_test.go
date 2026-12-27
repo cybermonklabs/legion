@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The kept windows leave the hide below the upkeep's 10% churn threshold, so only its want can
-// start a rebuild.
 const meaningVectorKeptWindows = 2000
 
 func meaningVectorHideFixture(t *testing.T, database *store.Store, project string) (partition, document string) {
@@ -81,7 +79,6 @@ func TestTheIndexUpkeepServesAHidesRebuildWantAndTheCountClears(t *testing.T) {
 		}
 		return n
 	}
-	// The upkeep records the table it holds on its first pass; until then a hide counts nothing.
 	testwait.Until(t, "the index upkeep to hold "+partition, func() (withOutput[int], bool) {
 		held := count(`select count(*) from index_upkeep_tables where table_name = $1`, partition)
 		return readWith(held, process.Output), held == 1

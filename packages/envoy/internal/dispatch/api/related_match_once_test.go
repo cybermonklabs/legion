@@ -9,10 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// relatedMatchSends counts the statements of the server's pool that are the related-item check's
-// match (relatedKeywordMatchesQuery), on every connection the pool holds, and while failing is set
-// it runs each of them on a context already cancelled, so the match fails before it reaches
-// Postgres, as a match the database refuses fails.
 type relatedMatchSends struct {
 	sent    atomic.Int64
 	failing atomic.Bool
@@ -55,8 +51,6 @@ func TestARelatedCheckWhoseKeywordMatchFailsAnswersByMeaningAlone(t *testing.T) 
 	processAllPending(t, database, embedder)
 	srv := onHeldClock(directServer(deps))
 	input := relatedInput{project: "MALONE", text: text, viewer: fixedRelatedViewer(everyProjectViewer)}
-	// The check runs past every route, so its context is given the viewer each of its transactions
-	// reads (snapshotViewerOf), held for no credential: everyProjectViewer, the viewer input names.
 	checked := withHeldViewer(t.Context(), everyProjectViewer)
 
 	working, _ := srv.runRelatedCheck(checked, input, srv.clock().Now())

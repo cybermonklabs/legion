@@ -12,9 +12,6 @@ import (
 	"time"
 )
 
-// A record is one directory of JSON files, one reading each, as collect writes it and evaluate
-// judges it. A file that is absent is a reading the record lacks, which fails the evaluation; an
-// empty list inside a present file is a reading that found nothing.
 const (
 	fileMeta        = "record.json"
 	fileAges        = "ages.json"
@@ -330,14 +327,11 @@ type Record struct {
 	Platform    *Platform
 }
 
-// recordFile is one member of a Record and the file it is read from and written to.
 type recordFile struct {
 	name  string
 	value any
 }
 
-// files is each member of a Record with its file name, in the order the files are written; each
-// value points at the member.
 func (r *Record) files() []recordFile {
 	return []recordFile{
 		{fileMeta, &r.Meta}, {fileAges, &r.Ages}, {fileSharedAges, &r.SharedAges}, {fileXIDs, &r.XIDs},
@@ -347,9 +341,6 @@ func (r *Record) files() []recordFile {
 	}
 }
 
-// readRecord reads every file of dir that is there. A file that is not JSON of its shape, or that
-// holds a member the shape does not name, is an error: a record a reader cannot read whole is no
-// record.
 func readRecord(dir string) (*Record, error) {
 	record := &Record{}
 	for _, file := range record.files() {
@@ -369,8 +360,6 @@ func readRecord(dir string) (*Record, error) {
 	return record, nil
 }
 
-// writeRecord writes each member of record that is set to dir, which it makes, one indented file
-// each, mode 0600, and writes no file for a nil member.
 func writeRecord(dir string, record *Record) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -386,7 +375,6 @@ func writeRecord(dir string, record *Record) error {
 	return nil
 }
 
-// writeJSON writes value as indented JSON with a final newline to path, mode 0600.
 func writeJSON(path string, value any) error {
 	encoded, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {

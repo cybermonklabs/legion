@@ -70,8 +70,6 @@ type SearchPlanBeginner interface {
 	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 }
 
-// errSearchPlanNoStatement is ExplainSearch's refusal of words the search answers with no
-// statement (runSearch).
 var errSearchPlanNoStatement = errors.New("explain a search: its words give Postgres no lexeme and name no issue, so the search sends no statement")
 
 // ExplainSearch answers the statement the search request names sends, the arguments it binds, the
@@ -119,7 +117,6 @@ func ExplainSearch(ctx context.Context, db SearchPlanBeginner, request SearchPla
 	if keys, _ := searchKeyForms(parameters.text); len(keys) == 0 && engine.nodes == 0 {
 		return SearchPlan{}, errSearchPlanNoStatement
 	}
-	// A server with no test's seams runs the queue, on this transaction alone.
 	explaining := &server{}
 	filled := false
 	var arms []*meaningVectorArmKind
@@ -136,7 +133,6 @@ func ExplainSearch(ctx context.Context, db SearchPlanBeginner, request SearchPla
 		scan, plan.Statement, plan.Shape = searchKeywordScan, statements.keyword, searchShapeKeyword
 		plan.Arguments = searchQueryArguments(ctx, parameters)
 	} else {
-		// A search of every project, narrowed by no filter, reads no fill progress (runMeaningSearch).
 		scan = searchMeaningScan
 		forms := &statements.searchMeaningForms
 		if len(arms) > 0 {
@@ -151,9 +147,6 @@ func ExplainSearch(ctx context.Context, db SearchPlanBeginner, request SearchPla
 		}
 		plan.Arguments = searchMeaningQueryArguments(ctx, parameters, request.Vector, request.Embedder)
 	}
-	// A search of the present's settings: its scan's, then what the search adds to it, after its
-	// bound (searchParameters.readScan, searchScanSettings), sent in one statement as
-	// beginSearchScan sends them.
 	plan.Settings = searchScanSettings(parameters.readScan(scan), SearchStatementBound)
 	if _, err := tx.Exec(ctx, strings.Join(plan.Settings, "; ")); err != nil {
 		return SearchPlan{}, fmt.Errorf("explain a search: set its transaction's settings: %w", err)
@@ -191,9 +184,6 @@ func ExplainSearch(ctx context.Context, db SearchPlanBeginner, request SearchPla
 	return plan, nil
 }
 
-// searchPlanParameters is the search request names, as searchParametersV2 reads one, by the
-// server's own reader, which sees every project (model.ServerReader); or the refusal of a request
-// whose search the route would not take, or whose statement binds no such value.
 func searchPlanParameters(request SearchPlanRequest) (searchParameters, error) {
 	text := strings.TrimSpace(request.Words)
 	if problem := searchTextProblem(text); problem != nil {

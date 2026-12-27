@@ -467,8 +467,6 @@ func followVisibilityOffTheTable(t *testing.T, database *store.Store, key search
 	}
 }
 
-// loggedSearchWrites reads from logged the committed_at of each line whose message is message, by
-// the item the line names, and fails t on one whose committed_at is no RFC 3339 time in UTC.
 func loggedSearchWrites(t *testing.T, logged *logtest.Buffer, message string) map[searchItemKey][]time.Time {
 	t.Helper()
 	stamps := map[searchItemKey][]time.Time{}

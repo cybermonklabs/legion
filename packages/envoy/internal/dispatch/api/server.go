@@ -1365,12 +1365,10 @@ func (s *server) meaningSearchSlots() meaningSlots {
 	return s.meaningSlots
 }
 
-// tryFilteredPlace takes the extended-budget place if it is free now, and never waits for it.
 func (s meaningSlots) tryFilteredPlace() bool {
 	return s.filtered.TryAcquire(1)
 }
 
-// releaseFilteredPlace gives back the extended-budget place its holder took (tryFilteredPlace).
 func (s meaningSlots) releaseFilteredPlace() {
 	s.filtered.Release(1)
 }

@@ -227,9 +227,6 @@ func (s *server) openAsk(
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
-	// The related-item check's embedding of the question starts once the request is read, so the
-	// call to the model provider overlaps the write; an ask refused from here on still costs it,
-	// and it ends as the ask answers.
 	embedding := s.startRelatedEmbedding(r.Context(), input.Question)
 	defer embedding.end()
 	multiple := false

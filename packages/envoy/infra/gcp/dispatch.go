@@ -897,13 +897,8 @@ func newDispatchEndpointAnswerer(args *DispatchArgs) (dispatchAnswerer, error) {
 	return answerer, nil
 }
 
-// dispatchKeepWarmIntervalMin is Dispatch's own boot floor for DISPATCH_EMBED_KEEP_WARM_INTERVAL
-// (keepWarmIntervalMin in packages/envoy/cmd/dispatch/embedder.go); the two must agree.
 const dispatchKeepWarmIntervalMin = time.Second
 
-// newDispatchKeepWarmInterval refuses the values Dispatch would refuse at boot, before the app's
-// pods roll onto one. It parses the value as written, so whitespace Dispatch would trim is refused
-// too, and returns it as written, the text Dispatch reads.
 func newDispatchKeepWarmInterval(raw string) (string, error) {
 	if raw == "" {
 		return "", core.InputErrorf("azureEmbedKeepWarmInterval", "azureEmbedKeepWarmInterval is empty; leave it unset, or set it to 0, for no keep-warm")

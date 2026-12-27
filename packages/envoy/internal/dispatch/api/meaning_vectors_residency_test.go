@@ -132,7 +132,6 @@ func TestTheMissCheckCountsARecordedGraphsMissesAndReadsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	// Flush at commit so the following pass sees this walk's misses without a timed wait.
 	for _, statement := range []string{`set local enable_seqscan = off`, `set local enable_bitmapscan = off`, `set local enable_sort = off`,
 		`select pg_stat_force_next_flush()`} {
 		if _, err := tx.Exec(ctx, statement); err != nil {

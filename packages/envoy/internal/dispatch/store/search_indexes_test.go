@@ -230,7 +230,6 @@ func TestFilteredPassIndexesCurrentSQLHoldsOnlyWhileEachPassIndexIsBuilt(t *test
 	if _, err := builder.Exec(ctx, "set statement_timeout = '200ms'"); err != nil {
 		t.Fatal(err)
 	}
-	// The build waits for the writer's transaction, so the timeout ends it with its index INVALID.
 	_, err = builder.Exec(ctx, "create index concurrently "+invalid+" on search_items (project_key, kind, written_at)")
 	if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "57014" {
 		t.Fatalf("the build while a writer holds search_items answered %v; want a statement timeout (57014)", err)

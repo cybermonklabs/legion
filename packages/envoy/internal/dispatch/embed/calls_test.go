@@ -282,8 +282,6 @@ func TestAzureListsEachCallWithItsDeploymentTimeOutcomeHeadersAndIdleTime(t *tes
 		t.Errorf("the primary's call, which had no answer, keeps the other headers %v, want none", ended.OtherHeaders)
 	}
 
-	// A call that carries no log, as the embedding queue's do, still moves the host's idle clock:
-	// the hedge client's next call, 3 s after it, had the host idle for 3 s, not 5.
 	hold.Store(false)
 	fake.Advance(2 * time.Second)
 	if _, err := primary.Embed(ctx, []string{"a background batch"}, InputDocument); err != nil {

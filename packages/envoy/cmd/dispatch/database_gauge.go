@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/dbgauge"
 )
 
-// databaseGaugeSetting is the Cloud SQL gauge DISPATCH_DATABASE_GAUGE names: ok is false when the
-// setting is unset or blank, and a value that is no connection name is an error naming the setting.
 func databaseGaugeSetting(env settingValues) (gauge dbgauge.CloudSQL, ok bool, err error) {
 	name := strings.TrimSpace(env.get("DISPATCH_DATABASE_GAUGE"))
 	if name == "" {
@@ -27,8 +25,6 @@ func databaseGaugeSetting(env settingValues) (gauge dbgauge.CloudSQL, ok bool, e
 	return gauge, true, nil
 }
 
-// databaseGauge runs `envoy-dispatch database-gauge [--capture <dir>]` on the instance
-// DISPATCH_DATABASE_GAUGE names (runDatabaseGauge).
 func databaseGauge(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 	gauge, ok, err := databaseGaugeSetting(env)
 	if err != nil {
@@ -42,7 +38,6 @@ func databaseGauge(ctx context.Context, args []string, env settingValues, stdout
 	return runDatabaseGauge(ctx, args, gauge, stdout, stderr)
 }
 
-// printedReading is a reading as database-gauge prints it.
 type printedReading struct {
 	ProvisionedBytes int64     `json:"provisioned_bytes"`
 	FreeBytes        int64     `json:"free_bytes"`
@@ -54,11 +49,6 @@ type printedReading struct {
 	ReadAt           time.Time `json:"read_at"`
 }
 
-// runDatabaseGauge reads gauge once and prints the reading the index upkeep's guards would judge,
-// as one JSON object. With --capture <dir> it reads with timeSeries.list's pageSize 10, so a
-// 15-point CPU series comes back in two pages, writes every answer it got and capture.json into
-// dir (dbgauge.CloudSQL.Capture), and prints the reading those same answers give. It exits 1
-// naming the read that failed, and 2 on a usage error.
 func runDatabaseGauge(ctx context.Context, args []string, gauge dbgauge.CloudSQL, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("database-gauge", flag.ContinueOnError)
 	flags.SetOutput(stderr)

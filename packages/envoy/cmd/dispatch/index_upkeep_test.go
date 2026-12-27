@@ -26,13 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// upkeepSigningKey is DISPATCH_SIGNING_KEY for every server an upkeep case starts, as a deployment
-// gives every process one key: a server refuses to join a live peer whose key set it does not share,
-// and a killed server's registry row stays live past its successor's start (processes.Register).
 const upkeepSigningKey = "index-upkeep-signing-key"
 
-// upkeepGiveWays is every give-way the lock watch of an upkeep harness's own store made, in order.
-// The watch tells it on its own goroutine while the case reads it.
 type upkeepGiveWays struct {
 	mu   sync.Mutex
 	gave []pgmigrate.GaveWay
@@ -50,23 +45,12 @@ func (g *upkeepGiveWays) all() []pgmigrate.GaveWay {
 	return append([]pgmigrate.GaveWay(nil), g.gave...)
 }
 
-// upkeepHarness is an upkeeptest.Harness over a fresh storetest database and actual envoy-dispatch
-// processes of this tree; processes is how many of them the case runs at once. Its store is a
-// second one on that database, opened with the give-way as a server opens its own
-// (startupState.openStore), since storetest.Open takes no store option: a migration or a retired
-// index's drop the case runs through it then cancels a maintenance backend as a release does, and
-// GaveWays reads what that watch cancelled. RestartPostgres stays nil: a test shares its server.
-// The store's sessions start with max_parallel_maintenance_workers 0, so a case's own index builds
-// take no shared-memory segment: a parallel HNSW build takes one of nearly its maintenance_work_mem,
-// 64 MB by default, which a 64 MB /dev/shm that other processes also use refuses, and on
-// dispatch_posix_dsm_test's server only the rebuild case o provokes may meet that refusal.
 func upkeepHarness(t *testing.T, processes int) upkeeptest.Harness {
 	t.Helper()
 	database := storetest.Open(t)
 	dsn := database.Pool.Config().ConnString()
 	fixtures, err := url.Parse(dsn)
 	if err != nil {
-		// url.Parse's error can quote the URL's password.
 		t.Fatal("the test database's URL does not parse")
 	}
 	settings := fixtures.Query()
@@ -78,7 +62,6 @@ func upkeepHarness(t *testing.T, processes int) upkeeptest.Harness {
 	if err != nil {
 		t.Fatalf("open the upkeep harness's store with the give-way: %v", err)
 	}
-	// Registered after storetest.Open's drop, so it runs before it.
 	t.Cleanup(db.Pool.Close)
 	db.SetLockingDeadlineForTest(clock.DeadlineAt(testwait.GiveUpAt(t)))
 	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
@@ -88,7 +71,6 @@ func upkeepHarness(t *testing.T, processes int) upkeeptest.Harness {
 	return upkeeptest.Harness{DB: db, GaveWays: gave.all, GaugeFile: filepath.Join(t.TempDir(), "gauge.json"),
 		Start: func(label string, env map[string]string) (upkeeptest.Process, error) {
 			process := startDispatchProcessWith(t, dsn, dispatchOptions{Binary: binary, SigningKey: upkeepSigningKey, Env: env})
-			// The case's verdict names a predicate; the server's own lines say why it held.
 			t.Cleanup(func() {
 				if t.Failed() {
 					t.Logf("server %s's output:\n%s", label, process.Output.String())
@@ -97,7 +79,6 @@ func upkeepHarness(t *testing.T, processes int) upkeeptest.Harness {
 			process.waitHealthy(t)
 			var once sync.Once
 			var stopped error
-			// One end for Stop and Kill alike, so a case's deferred Stop after its Kill is a no-op.
 			end := func(signal syscall.Signal) error {
 				once.Do(func() {
 					select {
@@ -145,10 +126,6 @@ func upkeepHarness(t *testing.T, processes int) upkeeptest.Harness {
 	}
 }
 
-// upkeepProcesses is how many servers case which runs at once (upkeeptest's cases*.go): case g's
-// search-index arm boots a second server beside the one that rebuilds, case k runs two servers
-// with due cycles and a third that freezes, and case q runs a server of a roll's new setting beside
-// one of its old. Every other case stops or kills each server before it starts the next.
 func upkeepProcesses(which string) int {
 	switch which {
 	case "g", "q":
@@ -159,8 +136,6 @@ func upkeepProcesses(which string) int {
 	return 1
 }
 
-// upkeepScenario drives case which of cf-rebuild (upkeeptest.Harness.Rebuild) and fails the test on
-// its error, which names the predicate that failed.
 func upkeepScenario(t *testing.T, which string) {
 	t.Helper()
 	h := upkeepHarness(t, upkeepProcesses(which))
@@ -172,9 +147,6 @@ func upkeepScenario(t *testing.T, which string) {
 	}
 }
 
-// requirePosixSharedMemory skips t, and fails it on GitHub Actions (testdb.SkipOutsideCI), where
-// the server keeps its dynamic shared memory anywhere but /dev/shm: a parallel build's segment is
-// refused only by the size of a /dev/shm, and dispatch_posix_dsm_test's server keeps it there.
 func requirePosixSharedMemory(t *testing.T, database *store.Store) {
 	t.Helper()
 	var kind string
@@ -185,11 +157,6 @@ func requirePosixSharedMemory(t *testing.T, database *store.Store) {
 		testdb.SkipOutsideCI(t, "dynamic_shared_memory_type is %q, not posix: a build's segment goes where no size of /dev/shm refuses it", kind)
 	}
 }
-
-// One test for each case of cf-rebuild but (i), which restarts PostgreSQL and so runs only in the
-// builds Job (scripts/e2e/index-upkeep-rebuild.sh), never on a server tests share. (h) runs in
-// dispatch_alone_test and (o) in dispatch_posix_dsm_test (BUILD.bazel); every other case makes its
-// tables in a database of its own and runs beside the other tests.
 
 func TestIndexUpkeepCutsOverEachNamedTableAndLeavesAnUnnamedOneAlone(t *testing.T) {
 	t.Parallel()
@@ -227,7 +194,6 @@ func TestIndexUpkeepGivesWayToAReleaseAndTheServersOwnIndexBuilds(t *testing.T) 
 }
 
 func TestIndexUpkeepCancelsARebuildNearTheFreezeLimit(t *testing.T) {
-	// Not parallel: the fixture advances the server-wide transaction-ID counter.
 	upkeepScenario(t, "h")
 }
 
@@ -238,7 +204,6 @@ func TestIndexUpkeepCancelsARebuildNearTheFreezeLimit(t *testing.T) {
 // held snapshot; the freeze's vacuum under that snapshot leaves each relation about 30000 old, so
 // after the release a starting age above 10000 leaves nothing past the threshold to freeze again.
 func TestIndexUpkeepCancelsARebuildNearTheFreezeLimitWhateverTheDatabasesStartingAge(t *testing.T) {
-	// Not parallel: the fixture advances the server-wide transaction-ID counter.
 	h := upkeepHarness(t, 1)
 	ctx := testwait.Context(t)
 	const startingAge = 12000

@@ -10,21 +10,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 )
 
-// ageLimit is the age at which autovacuum starts a wraparound vacuum on production
-// (autovacuum_freeze_max_age): a reading or an interval's bound that reaches it fails.
 const ageLimit = 200_000_000
 
-// freezeThreshold is R1's threshold on production: autovacuum_freeze_max_age (ageLimit) less
-// hnswfreeze.Margin, 150,000,000. The freeze vacuums a relation whose age passes it.
 const freezeThreshold = ageLimit - hnswfreeze.Margin
 
-// freezeLine is the message of the freeze's line for each relation past the threshold
-// (hnswfreeze's Pass), whose outcome is done for a completed run.
 const freezeLine = "dispatch: HNSW freeze"
 
-// ages applies the age rules: each daily read and each oldest-relation line is a reading, and
-// between two readings of one relation its age is at most the earlier reading plus the
-// transaction IDs the instance assigned between them.
 func (e *evaluation) ages() {
 	r := e.record
 	meta := r.Meta
@@ -96,8 +87,6 @@ func (e *evaluation) ages() {
 	}
 }
 
-// activity fails a record without a read of legion_read.activity() on each UTC day of the
-// acceptance, and reports the session whose snapshot held the removable cutoff furthest back.
 func (e *evaluation) activity() {
 	r := e.record
 	if r.Activity == nil {
@@ -121,9 +110,6 @@ func (e *evaluation) activity() {
 	}
 }
 
-// assignedBetween is the transaction IDs the instance assigned between from and to: every point
-// that overlaps the span, counted whole, so the sum bounds the span's own from above. covered is
-// false where the points leave part of the span unread.
 func assignedBetween(points []XIDPoint, from, to time.Time) (int64, bool) {
 	var overlapping []XIDPoint
 	for _, point := range points {
@@ -146,12 +132,6 @@ func assignedBetween(points []XIDPoint, from, to time.Time) (int64, bool) {
 	return sum, !reach.Before(to)
 }
 
-// wraparounds fails a wraparound vacuum, started after the deploy, of any relation of Dispatch's
-// database but a shared catalog (collect keeps only that database's, parseWraparound), and reports
-// those of the shared catalogs, which the check does not judge. These are the relations the freeze
-// may vacuum as production runs: autovacuum never vacuums a temporary table, and Dispatch's login,
-// through cloudsqlsuperuser, may vacuum every other relation of its database. Where that would not
-// hold, the rule can only fail more, never pass a wraparound the freeze should have prevented.
 func (e *evaluation) wraparounds() {
 	r := e.record
 	meta := r.Meta
@@ -164,7 +144,7 @@ func (e *evaluation) wraparounds() {
 			stamp(r.Wraparounds.ReadFrom), stamp(r.Wraparounds.ReadTo), stamp(meta.From), stamp(meta.CollectedAt))
 	}
 	if r.SharedAges == nil {
-		return // which relations are shared is the catalog's own list, which the record lacks
+		return
 	}
 	shared := map[string]bool{}
 	for _, reading := range r.SharedAges.Readings {
@@ -180,18 +160,10 @@ func (e *evaluation) wraparounds() {
 	}
 }
 
-// freezes applies freeze-each-past-threshold, R4's "the job freezes each such relation that
-// passes R1's threshold": each relation the freeze may vacuum (a table or materialized view of the
-// daily ages) whose daily age reading passes R1's threshold, autovacuum_freeze_max_age less
-// 50,000,000 (150,000,000 on production), has a `dispatch: HNSW freeze` line naming it with
-// outcome=done after that reading and before its next daily reading, or its next daily reading no
-// longer passes the threshold. A TOAST table is judged through its table, whose reading is the
-// older of the two. A relation's last daily reading, which no reading follows, is left to the age
-// rules.
 func (e *evaluation) freezes() {
 	r := e.record
 	if r.Ages == nil {
-		return // missing:ages names the absence
+		return
 	}
 	done := map[string][]time.Time{}
 	for _, line := range r.ServerLines.Lines {

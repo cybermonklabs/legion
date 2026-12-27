@@ -32,8 +32,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				`DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND="`+value+`" (expected a positive whole number of bytes`)
 		}
 	},
-	// The budget's memory is a PostgreSQL size of at least 64MB, 1GB unset; above 44 GiB it is
-	// refused only beside workers, whose parallel build asks for a shared-memory segment of it.
 	"DISPATCH_MEANING_GRAPH_BUILD_MEMORY": func(t *testing.T) {
 		for value, want := range map[string]int64{"": 1 << 30, " ": 1 << 30, "64MB": 64 << 20, " 52GB ": 52 << 30, "65536kB": 64 << 20, "1TB": 1 << 40} {
 			if got := resolveWith(t, map[string]string{"DISPATCH_MEANING_GRAPH_BUILD_MEMORY": value}).MeaningGraphBuild.MemoryBytes; got != want {
@@ -49,7 +47,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_MEANING_GRAPH_BUILD_MEMORY": value}, "DISPATCH_MEANING_GRAPH_BUILD_MEMORY")
 		}
 	},
-	// The budget's CPUs are a whole number of at least 1 and of 1 + the workers, 1 unset.
 	"DISPATCH_MEANING_GRAPH_BUILD_CPUS": func(t *testing.T) {
 		for value, want := range map[string]int{"": 1, " ": 1, "1": 1, " 4 ": 4, "32": 32} {
 			if got := resolveWith(t, map[string]string{"DISPATCH_MEANING_GRAPH_BUILD_CPUS": value}).MeaningGraphBuild.CPUs; got != want {
@@ -64,7 +61,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{"DISPATCH_MEANING_GRAPH_BUILD_WORKERS": "1"},
 			"DISPATCH_MEANING_GRAPH_BUILD_CPUS=1 is under 1 + DISPATCH_MEANING_GRAPH_BUILD_WORKERS=1")
 	},
-	// Each build's workers are a whole number from 0 to 8, 0 unset.
 	"DISPATCH_MEANING_GRAPH_BUILD_WORKERS": func(t *testing.T) {
 		for value, want := range map[string]int{"": 0, " ": 0, "0": 0, " 3 ": 3, "8": 8} {
 			if got := resolveWith(t, map[string]string{"DISPATCH_MEANING_GRAPH_BUILD_WORKERS": value, "DISPATCH_MEANING_GRAPH_BUILD_CPUS": "9"}).MeaningGraphBuild.Workers; got != want {

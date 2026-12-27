@@ -29,8 +29,6 @@ func main() {
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// run answers the process's exit: 0 for a passing evaluation or probe and a finished collect or
-// alter, 1 for a failing one or an error, 2 for a usage error.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("dispatch-cycle-acceptance", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -94,7 +92,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 }
 
-// runEvaluate evaluates the record in dir and writes its verdict.
 func runEvaluate(dir string, deadline time.Duration, verdictPath string, stdout, stderr io.Writer) int {
 	record, err := readRecord(dir)
 	if err != nil {

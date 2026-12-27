@@ -114,8 +114,6 @@ func seedCrossProjectOffers(t *testing.T, asking, other string, count int) offer
 		embedder.vectors[text] = queryVector()
 	}
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, relatedBound: meaningVerdictBound(t), clock: clocktest.Held()})
-	// The offers come from the check's meaning half, and on the held clock a write's search budget
-	// runs from its commit, so a busy machine would answer the writes by keywords alone.
 	served.writeSearchBudget = meaningVerdictBound(t)
 	_, _, host, hostArtifact := crossProjectAsker(t, handler, database, embedder, asking)
 	createSuggestionProject(t, handler, other)

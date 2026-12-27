@@ -27,30 +27,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The words of the hidden-rows fixture. hiddenRowsQuery is what every keyword reader searches;
-// hiddenRowsMeaningQuery matches no word of any row, so a full search of it answers the meaning
-// list alone; hiddenRowsMarker is in the text of every row the fixture's reader may not read.
 const (
-	hiddenRowsQuery        = "aurora tidewater"
+	hiddenTwinQuery        = "aurora tidewater"
 	hiddenRowsMeaningQuery = "nebulaprobe"
 	hiddenRowsMarker       = "concealed"
 
-	hiddenRowsReader = "bob"
-	// hiddenRowsScopedReader may read HOME and PRIV, and is the reader who searches HOME alone while
-	// PRIV's rows change.
-	hiddenRowsScopedReader = "carol@example.com"
-	// hiddenRowsRestrictedReader is a restricted member on the lists of HOME and SIDE alone, whose
-	// search of every project reads its keywords on the narrow path (searchBM25PathFor).
+	hiddenRowsReader           = "bob"
+	hiddenRowsScopedReader     = "carol@example.com"
 	hiddenRowsRestrictedReader = "rita@example.com"
 
-	hiddenRowsHostTitle  = "Neutral thread"
-	hiddenRowsIssueTitle = "Aurora survey ledger"
-	// The reversal pair, comments of one length: the comment kind's word statistics order them, b
-	// first while "tidewater" is the rarer word and A first once it is the commoner.
-	hiddenRowsCommentA = "Aurora aurora aurora tidewater almanac."
-	hiddenRowsCommentB = "Tidewater tidewater tidewater aurora compass."
-	// hiddenRowsCommentC holds "aurora" alone, so that among the readable rows "tidewater" is the
-	// rarer word and the twin orders b before A.
+	hiddenRowsHostTitle       = "Neutral thread"
+	hiddenRowsIssueTitle      = "Aurora survey ledger"
+	hiddenRowsCommentA        = "Aurora aurora aurora tidewater almanac."
+	hiddenRowsCommentB        = "Tidewater tidewater tidewater aurora compass."
 	hiddenRowsCommentC        = "Aurora note quadrant."
 	hiddenRowsAsk             = "Is the aurora lantern lit?"
 	hiddenRowsMessage         = "The tidewater gauge reads high."
@@ -66,29 +55,21 @@ const (
 	hiddenRowsRelayMessage    = "Tidewater aurora relay puffin."
 	hiddenRowsPrivateTitle    = "Private host"
 
-	// The related-item check's text: its words are the reversal pair's and the readable issue's.
 	hiddenRowsCheckTitle = "Aurora tidewater survey"
 	hiddenRowsCheckText  = "Notes on the aurora over the tidewater for the survey."
 
-	// The near-copy gate's two creates. No readable row copies the first, so it is let in naming
-	// nothing; a readable issue copies the second, so it is refused naming that issue.
 	hiddenRowsLetInTitle   = "Kestrel winch cable frays at the drum"
 	hiddenRowsLetInSpec    = "The kestrel winch's cable frays where it wraps the drum, so every haul past the third layer snags the fairlead. Rewind the cable under tension and replace the worn drum liner."
 	hiddenRowsRefusedTitle = "Zephyr turbine bearing seizes after a cold start"
 	hiddenRowsRefusedSpec  = "The zephyr turbine's main bearing seizes whenever the nacelle cools below freezing, so every restart after a cold night trips the vibration alarm. Preheat the bearing housing before the first spin of the rotor."
 )
 
-// The path a compared search's record names for its bm25 read (searchStep.Path), written in each
-// request's row: wide or narrow, and none for a search at a cut, which runs no bm25 read.
 const (
 	hiddenRowsWide   = "wide"
 	hiddenRowsNarrow = "narrow"
 	hiddenRowsNoRead = ""
 )
 
-// hiddenRowsSince is a date filter every item of the hidden-rows fixtures is newer than, on each
-// search route: it narrows a search by more than its projects, which reads the narrow path, and
-// leaves out no row.
 func hiddenRowsSince(route string) string {
 	if strings.HasPrefix(route, "/api/v2/") {
 		return "&from=2000-01-01T00:00:00Z"
@@ -96,11 +77,6 @@ func hiddenRowsSince(route string) string {
 	return "&updated_since=2000-01-01T00:00:00Z"
 }
 
-// hiddenRowsVectors is what hiddenRowsEmbedder answers for a document text: the vector of the
-// first marker the text holds, in this order, or defaultVector, cosine 0 with every query and so
-// below searchMeaningFloor. Every query sits nearer a hidden row than any readable row, so a hidden
-// row a meaning arm let through would lead its list. Each readable row holds a marker of its own,
-// at a cosine and an axis of its own, so the readable meaning order holds no tie.
 var hiddenRowsVectors = []struct {
 	marker string
 	vector []float32
@@ -123,9 +99,6 @@ var hiddenRowsVectors = []struct {
 	{"puffin", angledVector(0.52, 17)},
 }
 
-// hiddenRowsEmbedder embeds every query as queryVector and every document text by
-// hiddenRowsVectors. It holds no state, so the servers of a fixture, of its twin and of the base
-// they copy embed alike, and a write a server makes beside a read races nothing.
 type hiddenRowsEmbedder struct{}
 
 func (hiddenRowsEmbedder) Embed(_ context.Context, texts []string, inputType embed.InputType) ([][]float32, error) {
@@ -150,10 +123,6 @@ func (hiddenRowsEmbedder) Embed(_ context.Context, texts []string, inputType emb
 func (hiddenRowsEmbedder) Identity() string     { return embed.BedrockModel }
 func (hiddenRowsEmbedder) Limits() embed.Limits { return new(embed.BedrockClient).Limits() }
 
-// hiddenRowsServerOptions is the server of every database of the hidden-rows checks: searches
-// that drain no queue (searchItemsWorkerRuns), so a read before the worker takes a write sees the
-// index as the write left it; a held clock and the gate's and the check's bounds at the shared
-// wait, so a verdict is the read's and not the machine's speed.
 func hiddenRowsServerOptions(t testing.TB, database *store.Store) testServerOptions {
 	t.Helper()
 	return testServerOptions{
@@ -162,8 +131,6 @@ func hiddenRowsServerOptions(t testing.TB, database *store.Store) testServerOpti
 	}
 }
 
-// hiddenRowsKeyedWrite is one write the base makes under an Idempotency-Key, which every step
-// repeats on the fixture and on its twin.
 type hiddenRowsKeyedWrite struct {
 	name, method, key string
 	target            func(base hiddenRowsBase) string
@@ -171,8 +138,6 @@ type hiddenRowsKeyedWrite struct {
 	status            int
 }
 
-// hiddenRowsLikelyTitle and hiddenRowsLikelySpec are the create newDuplicateVocabulary answers for
-// project LIKE: the whole vocabulary, which its candidate shares at a nudge's score.
 func hiddenRowsLikelyTitle() string { return "New " + duplicateWords[0] }
 func hiddenRowsLikelySpec() string  { return strings.Join(duplicateWords, " ") + "." }
 
@@ -206,11 +171,6 @@ func hiddenRowsKeyedWrites() []hiddenRowsKeyedWrite {
 	}
 }
 
-// hiddenRowsBaseFilled is the template every fixture of the step walk and its twin copy, so the
-// two start from one database file: the same ids, the same index pages and the same HNSW graphs,
-// whose levels pgvector draws at random per element and which two databases written apart would
-// not share. Its rows are all readable to the fixture's reader but PRIV's host issue, and no
-// hidden row is ever written into it.
 func hiddenRowsBaseFilled(t *testing.T) storetest.Filled {
 	t.Helper()
 	return storetest.Filled{
@@ -226,20 +186,6 @@ func hiddenRowsBaseFilled(t *testing.T) storetest.Filled {
 	}
 }
 
-// writeHiddenRowsBase writes the readable rows through the routes, in this order, as alice:
-//
-//   - HOME, the reader's project: its host issue, the issue I1, the reversal pair A and b with C,
-//     an answered ask and a message on the host, a project document, the comment and message the
-//     delete step deletes on both sides, and the near copy of the refused create;
-//   - SIDE, read by the reader: two answered questions, the related-item check's cross-project
-//     offers;
-//   - REVK, read by the reader until the step that takes access away: a comment and a message;
-//   - PRIV, private to alice with carol on its list: its host issue alone;
-//   - LIKE, newDuplicateVocabulary's project, whose candidate the likely create is nudged at.
-//
-// Then bob and carol are full members, rita a restricted member on the lists of HOME and SIDE,
-// every window is embedded, and bob makes each keyed write of hiddenRowsKeyedWrites, whose kept
-// answers name readable items alone.
 func writeHiddenRowsBase(t *testing.T, handler http.Handler, database *store.Store, deps Deps, served *server) {
 	t.Helper()
 	host := createInteractionIssue(t, handler, "HOME", hiddenRowsHostTitle, "").Key
@@ -289,8 +235,6 @@ func writeHiddenRowsBase(t *testing.T, handler http.Handler, database *store.Sto
 	drainSearchItems(t, context.Background(), database)
 }
 
-// hiddenRowsBase is the id of each readable row of the base, read again from a copy by the words
-// only that row holds.
 type hiddenRowsBase struct {
 	host, issue, nearCopy, forcedCopy                                   string
 	commentA, commentB, commentC, ask, message, document                string
@@ -341,15 +285,12 @@ func readHiddenRowsBase(t *testing.T, database *store.Store) hiddenRowsBase {
 	}
 }
 
-// hiddenRowsAdded is each hidden row a fixture wrote, as "<kind> <id>", by its role in the steps.
 type hiddenRowsAdded struct {
 	issue, issueSpec, document, comment, ask, openAsk, message string
 	tidewaterOnly                                              []string
 }
 
-// hiddenRowsWorld is one database of a step walk, the fixture or its twin or a control copy, with
-// the server that reads it and what its reader may not read on it now.
-type hiddenRowsWorld struct {
+type hiddenTwinWorld struct {
 	side     string
 	handler  http.Handler
 	database *store.Store
@@ -357,19 +298,17 @@ type hiddenRowsWorld struct {
 	served   *server
 	base     hiddenRowsBase
 	added    hiddenRowsAdded
-	// hidden is, by reader, each item that reader may not read on this database now, as "<kind>
-	// <id>", an issue's spec as "document <id>" beside it.
-	hidden map[string]map[string]bool
-	labels map[string]string
-	cut    asof.Cut
+	hidden   map[string]map[string]bool
+	labels   map[string]string
+	cut      asof.Cut
 }
 
-func newHiddenRowsWorld(t *testing.T, side string) *hiddenRowsWorld {
+func newHiddenTwinWorld(t *testing.T, side string) *hiddenTwinWorld {
 	t.Helper()
 	database := storetest.OpenFilled(t, hiddenRowsBaseFilled(t))
 	database.TextVersionsReachMargin = asOfReachMargin
 	handler, _, deps, served := newRegisteredTestServer(t, hiddenRowsServerOptions(t, database))
-	w := &hiddenRowsWorld{
+	w := &hiddenTwinWorld{
 		side: side, handler: handler, database: database, deps: deps, served: served, base: readHiddenRowsBase(t, database),
 		hidden: map[string]map[string]bool{hiddenRowsReader: {}, hiddenRowsScopedReader: {}, hiddenRowsRestrictedReader: {}},
 		labels: map[string]string{},
@@ -390,18 +329,13 @@ func newHiddenRowsWorld(t *testing.T, side string) *hiddenRowsWorld {
 		w.labels[item] = label
 	}
 	w.hide(hiddenRowsReader, "hidden: PRIV's host issue", "issue "+b.privateHost)
-	// REVK's list never names rita, so she may read none of its rows from the start; bob reads them,
-	// under the labels above, until a step takes REVK away.
 	for _, item := range []string{"issue " + b.relayHost, "comment " + b.relayComment, "message " + b.relayMessage} {
 		w.hidden[hiddenRowsRestrictedReader][item] = true
 	}
 	return w
 }
 
-// hide records items as rows reader may not read on this database from now on, under label. A row
-// bob may not read rita may not read either: her projects are some of his, and the reservations
-// and deletes hold for her alike.
-func (w *hiddenRowsWorld) hide(reader, label string, items ...string) {
+func (w *hiddenTwinWorld) hide(reader, label string, items ...string) {
 	for _, item := range items {
 		w.hidden[reader][item] = true
 		if reader == hiddenRowsReader {
@@ -413,20 +347,19 @@ func (w *hiddenRowsWorld) hide(reader, label string, items ...string) {
 	}
 }
 
-// hideFromBoth records items as rows neither bob nor carol may read.
-func (w *hiddenRowsWorld) hideFromBoth(label string, items ...string) {
+func (w *hiddenTwinWorld) hideFromBoth(label string, items ...string) {
 	w.hide(hiddenRowsReader, label, items...)
 	w.hide(hiddenRowsScopedReader, label, items...)
 }
 
-func (w *hiddenRowsWorld) label(item string) string {
+func (w *hiddenTwinWorld) label(item string) string {
 	if label, named := w.labels[item]; named {
 		return label + " (" + item + ")"
 	}
 	return item
 }
 
-func (w *hiddenRowsWorld) labelled(items []string) string {
+func (w *hiddenTwinWorld) labelled(items []string) string {
 	labels := make([]string, len(items))
 	for index, item := range items {
 		labels[index] = w.label(item)
@@ -434,30 +367,27 @@ func (w *hiddenRowsWorld) labelled(items []string) string {
 	return "[" + strings.Join(labels, ", ") + "]"
 }
 
-// settle brings the windows and the embeddings up to date with every write so far, and runs no
-// batch of the search items worker.
-func (w *hiddenRowsWorld) settle(t *testing.T) {
+func (w *hiddenTwinWorld) settle(t *testing.T) {
 	t.Helper()
 	awaitBackgroundWrites(t, w.served)
 	windowOwedOwners(t, w.deps)
 	processAllPending(t, w.database, hiddenRowsEmbedder{})
 }
 
-func (w *hiddenRowsWorld) documents() *docs.Service { return w.deps.Docs.(*docs.Service) }
+func (w *hiddenTwinWorld) documents() *docs.Service { return w.deps.Docs.(*docs.Service) }
 
-// write sends a write as login and fails the test on any answer but status.
-func (w *hiddenRowsWorld) write(t *testing.T, method, target string, body any, login string, status int) *httptest.ResponseRecorder {
+func (w *hiddenTwinWorld) write(t *testing.T, method, target string, body any, login string, status int) *httptest.ResponseRecorder {
 	t.Helper()
 	return wantStatus(t, w.side+": "+method+" "+target+" as "+login, dispatchRequest(t, w.handler, method, target, body, login), status)
 }
 
-func (w *hiddenRowsWorld) createIssue(t *testing.T, project, title, spec string) model.Issue {
+func (w *hiddenTwinWorld) createIssue(t *testing.T, project, title, spec string) model.Issue {
 	t.Helper()
 	return requireCreatedIssue(t, dispatchRequest(t, w.handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": project, "title": title, "spec": spec, "force": true}, "alice"))
 }
 
-func (w *hiddenRowsWorld) refKey(t *testing.T, artifactID string) string {
+func (w *hiddenTwinWorld) refKey(t *testing.T, artifactID string) string {
 	t.Helper()
 	var refKey string
 	if err := w.database.Pool.QueryRow(t.Context(), `select ref_key from artifacts where id = $1`, artifactID).Scan(&refKey); err != nil {
@@ -466,9 +396,7 @@ func (w *hiddenRowsWorld) refKey(t *testing.T, artifactID string) string {
 	return refKey
 }
 
-// meaningCopies counts the live meaning_vectors rows of the item owner of kind, a window kind, in
-// every partition, in a snapshot of its own.
-func (w *hiddenRowsWorld) meaningCopies(t *testing.T, kind, owner string) int {
+func (w *hiddenTwinWorld) meaningCopies(t *testing.T, kind, owner string) int {
 	t.Helper()
 	var copies int
 	if err := w.database.Pool.QueryRow(t.Context(),
@@ -478,10 +406,7 @@ func (w *hiddenRowsWorld) meaningCopies(t *testing.T, kind, owner string) int {
 	return copies
 }
 
-// deletePosts deletes each comment and message through its route as alice, holding that none has
-// a live copy in any partition of meaning_vectors once its delete commits. copied says the posts
-// are of a project and windowed, so each had a copy before its delete, or the check proves nothing.
-func (w *hiddenRowsWorld) deletePosts(t *testing.T, comments, messages []string, copied bool) {
+func (w *hiddenTwinWorld) deletePosts(t *testing.T, comments, messages []string, copied bool) {
 	t.Helper()
 	posts := []struct {
 		kind, window, route string
@@ -503,11 +428,7 @@ func (w *hiddenRowsWorld) deletePosts(t *testing.T, comments, messages []string,
 	}
 }
 
-// addRowsOfAnotherProject writes, as alice, a row of each searchable kind in PRIV, which the reader
-// may not read and carol may: an issue with its spec, a project document, a comment, an answered
-// question and an open one, a message, and ten comments that hold "tidewater" alone of the query's
-// words, which make it the commoner word in the comment kind's statistics.
-func (w *hiddenRowsWorld) addRowsOfAnotherProject(t *testing.T) {
+func (w *hiddenTwinWorld) addRowsOfAnotherProject(t *testing.T) {
 	t.Helper()
 	issue := w.createIssue(t, "PRIV", "Concealed aurora tidewater private issue", "Concealed aurora tidewater private spec.")
 	w.added.issue, w.added.issueSpec = "issue "+issue.Key, "document "+issue.PrimaryArtifactID
@@ -529,9 +450,7 @@ func (w *hiddenRowsWorld) addRowsOfAnotherProject(t *testing.T) {
 	w.hide(hiddenRowsReader, "hidden: a comment of PRIV holding tidewater alone", w.added.tidewaterOnly...)
 }
 
-// changeRowsOfAnotherProject gives each row addRowsOfAnotherProject wrote other text, each still
-// holding the query's words or "tidewater" alone as it did.
-func (w *hiddenRowsWorld) changeRowsOfAnotherProject(t *testing.T) {
+func (w *hiddenTwinWorld) changeRowsOfAnotherProject(t *testing.T) {
 	t.Helper()
 	id := func(item string) string { return strings.SplitN(item, " ", 2)[1] }
 	w.write(t, http.MethodPatch, "/api/v1/issues/"+id(w.added.issue), map[string]any{"title": "Concealed aurora tidewater private issue revised"}, "alice", http.StatusOK)
@@ -545,46 +464,27 @@ func (w *hiddenRowsWorld) changeRowsOfAnotherProject(t *testing.T) {
 	}
 }
 
-// hiddenRowsAnswer is one reader's answer as the hidden-rows checks hold it.
-type hiddenRowsAnswer struct {
-	// named is each item the answer names, as "<kind> <id>".
+type hiddenTwinAnswer struct {
 	named []string
-	// body is the answer's bytes where it names items in its text as well (a replay, a refusal):
-	// no id of an item its reader may not read may stand in it.
-	body string
-	// exact must equal the twin's.
+	body  string
 	exact string
-	// set must equal the twin's as a set: the hits of a page that holds every hit, which word
-	// statistics may order otherwise.
-	set []string
-	// pair is the order of the reversal pair in a keyword list, which must equal the twin's once a
-	// rewrite of search_items leaves the statistics counting live rows alone.
-	pair string
-	// path is the path a search's record names for its bm25 read, hiddenRowsNoRead for a search
-	// that ran none and for every read that is no search.
-	path string
+	set   []string
+	pair  string
+	path  string
 }
 
-// hiddenRowsRead is one read the walk holds: its answer is compared with the twin's, and names no
-// row its reader may not read.
 type hiddenRowsRead struct {
 	name, reader string
 	family       hiddenRowsReaderFamily
-	read         func(t *testing.T, w *hiddenRowsWorld) hiddenRowsAnswer
-	beforeSteps  func(t *testing.T, w *hiddenRowsWorld, answer hiddenRowsAnswer)
+	read         func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer
+	beforeSteps  func(t *testing.T, w *hiddenTwinWorld, answer hiddenTwinAnswer)
 }
 
-// hiddenRowsSearchShape is how a search's answer is compared with the twin's.
 type hiddenRowsSearchShape int
 
 const (
-	// hiddenRowsKeywords is a keywords_only search of words rows hold: its counts, and its hits as
-	// a set, since word statistics that count rows the reader may not read may order them.
 	hiddenRowsKeywords hiddenRowsSearchShape = iota
-	// hiddenRowsFused is a full search of the same words, compared as hiddenRowsKeywords is.
 	hiddenRowsFused
-	// hiddenRowsMeaningList is a full search of words no row holds, which answers the meaning list
-	// alone: its items, their order and their ranks.
 	hiddenRowsMeaningList
 )
 
@@ -609,9 +509,7 @@ func hiddenRowsSearchFamily(shape hiddenRowsSearchShape) hiddenRowsReaderFamily 
 	panic("unknown hidden-rows search shape")
 }
 
-// searchAnswer is login's answer to the search target, which must have read its keywords on path
-// as its record names it.
-func (w *hiddenRowsWorld) searchAnswer(t *testing.T, target, login string, shape hiddenRowsSearchShape, path string) hiddenRowsAnswer {
+func (w *hiddenTwinWorld) searchAnswer(t *testing.T, target, login string, shape hiddenRowsSearchShape, path string) hiddenTwinAnswer {
 	t.Helper()
 	what := w.side + ": GET " + target + " as " + login
 	response := wantStatus(t, what, dispatchRequest(t, w.handler, http.MethodGet, target, nil, login), http.StatusOK)
@@ -626,7 +524,7 @@ func (w *hiddenRowsWorld) searchAnswer(t *testing.T, target, login string, shape
 		found := decodeBody[displaymodel.SearchResponse](t, response)
 		results, total, reachable, capped, degraded = found.Results, found.Total, found.Reachable, found.TotalCapped, found.Degraded
 	}
-	answer := hiddenRowsAnswer{path: searchReadPath(t, w.database, w.served, what, response)}
+	answer := hiddenTwinAnswer{path: searchReadPath(t, w.database, w.served, what, response)}
 	if answer.path != path {
 		t.Errorf("%s read its keywords on the path %q, want %q", what, answer.path, path)
 	}
@@ -658,8 +556,7 @@ func (w *hiddenRowsWorld) searchAnswer(t *testing.T, target, login string, shape
 	return answer
 }
 
-// pairOrder is the order of the reversal pair among named.
-func (w *hiddenRowsWorld) pairOrder(named []string) string {
+func (w *hiddenTwinWorld) pairOrder(named []string) string {
 	a, b := slices.Index(named, "comment "+w.base.commentA), slices.Index(named, "comment "+w.base.commentB)
 	switch {
 	case a < 0 || b < 0:
@@ -670,11 +567,11 @@ func (w *hiddenRowsWorld) pairOrder(named []string) string {
 	return "b before A"
 }
 
-func (w *hiddenRowsWorld) relatedAnswer(t *testing.T, method, target string, body any, login string) hiddenRowsAnswer {
+func (w *hiddenTwinWorld) relatedAnswer(t *testing.T, method, target string, body any, login string) hiddenTwinAnswer {
 	t.Helper()
 	response := wantStatus(t, w.side+": "+method+" "+target+" as "+login, dispatchRequest(t, w.handler, method, target, body, login), http.StatusOK)
 	offered := decodeBody[displaymodel.Suggestions](t, response)
-	var answer hiddenRowsAnswer
+	var answer hiddenTwinAnswer
 	var related, others []string
 	for _, item := range offered.Related {
 		related = append(related, item.Kind+" "+item.ID)
@@ -689,7 +586,7 @@ func (w *hiddenRowsWorld) relatedAnswer(t *testing.T, method, target string, bod
 	return answer
 }
 
-func (w *hiddenRowsWorld) viewer(t *testing.T, login string) model.Viewer {
+func (w *hiddenTwinWorld) viewer(t *testing.T, login string) model.Viewer {
 	t.Helper()
 	viewer, err := access.Resolve(t.Context(), w.database.Pool, model.BrowserActor(login))
 	if err != nil {
@@ -698,10 +595,7 @@ func (w *hiddenRowsWorld) viewer(t *testing.T, login string) model.Viewer {
 	return viewer
 }
 
-// termsAnswer is the terms pickRelatedTerms chooses in HOME for text, with the df, idf and score it
-// gives each and the count of rows it read them over: as the related-item check picks them, read
-// as nobody (who empty, drop), or as the near-copy gate picks them, read as its creator.
-func (w *hiddenRowsWorld) termsAnswer(t *testing.T, login, title, text string, who model.Actor, drop bool) hiddenRowsAnswer {
+func (w *hiddenTwinWorld) termsAnswer(t *testing.T, login, title, text string, who model.Actor, drop bool) hiddenTwinAnswer {
 	t.Helper()
 	picked, err := w.served.pickRelatedTerms(t.Context(), w.database.Pool, "HOME", text, title, relatedExclusion{}, who, w.viewer(t, login), drop)
 	if err != nil {
@@ -711,19 +605,14 @@ func (w *hiddenRowsWorld) termsAnswer(t *testing.T, login, title, text string, w
 	for index, term := range picked.Terms {
 		terms[index] = fmt.Sprintf("%s/%s df=%d idf=%.12f score=%.12f", term.Lexeme, term.Surface, term.DF, term.IDF, term.Score)
 	}
-	return hiddenRowsAnswer{exact: fmt.Sprintf("items=%d text_lexemes=%d no_lexemes=%t terms=%v",
+	return hiddenTwinAnswer{exact: fmt.Sprintf("items=%d text_lexemes=%d no_lexemes=%t terms=%v",
 		picked.Items, picked.TextLexemes, picked.NoLexemes, terms)}
 }
 
-// gateAnswer is the near-copy gate's answer to login's create of title and spec in HOME, as both
-// create routes run it (duplicateGate): whether it answered, the candidates it scored with their
-// scores, which of them a 409 names and the one it nudges at. It is read from the gate itself,
-// not through a create, because a create the gate lets in writes a readable issue, which would
-// write a vector into one side's HNSW graph and not the other's.
-func (w *hiddenRowsWorld) gateAnswer(t *testing.T, login, title, spec string) hiddenRowsAnswer {
+func (w *hiddenTwinWorld) gateAnswer(t *testing.T, login, title, spec string) hiddenTwinAnswer {
 	t.Helper()
 	gate := w.served.duplicateGate(t.Context(), model.Actor{Kind: "user", ID: login}, w.viewer(t, login), "HOME", title, spec, nil)
-	var answer hiddenRowsAnswer
+	var answer hiddenTwinAnswer
 	candidates := make([]string, len(gate.Candidates))
 	for index, candidate := range gate.Candidates {
 		answer.named = append(answer.named, "issue "+candidate.Key)
@@ -741,9 +630,7 @@ func (w *hiddenRowsWorld) gateAnswer(t *testing.T, login, title, spec string) hi
 	return answer
 }
 
-// refusedCreateAnswer sends the reader's create the gate refuses through POST /api/v1/issues and
-// answers the refusal. A refusal writes no issue, so the create stays a read of both sides.
-func (w *hiddenRowsWorld) refusedCreateAnswer(t *testing.T) hiddenRowsAnswer {
+func (w *hiddenTwinWorld) refusedCreateAnswer(t *testing.T) hiddenTwinAnswer {
 	t.Helper()
 	response := dispatchRequest(t, w.handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "HOME", "title": hiddenRowsRefusedTitle, "spec": hiddenRowsRefusedSpec}, hiddenRowsReader)
@@ -751,7 +638,7 @@ func (w *hiddenRowsWorld) refusedCreateAnswer(t *testing.T) hiddenRowsAnswer {
 		t.Fatalf("%s: the reader's create of a readable near copy answered status=%d body=%s, want 409; a create let in writes an issue on one side", w.side, response.Code, response.Body.String())
 	}
 	refusal := requireDuplicateRefusal(t, response)
-	answer := hiddenRowsAnswer{body: response.Body.String()}
+	answer := hiddenTwinAnswer{body: response.Body.String()}
 	var named []string
 	for _, candidate := range refusal.Candidates {
 		answer.named = append(answer.named, "issue "+candidate.Key)
@@ -761,27 +648,24 @@ func (w *hiddenRowsWorld) refusedCreateAnswer(t *testing.T) hiddenRowsAnswer {
 	return answer
 }
 
-// replayAnswer repeats a keyed write of the base under its key. A repeat that is no replay ran the
-// write again, a readable write on one side, so it ends the test.
-func (w *hiddenRowsWorld) replayAnswer(t *testing.T, write hiddenRowsKeyedWrite) hiddenRowsAnswer {
+func (w *hiddenTwinWorld) replayAnswer(t *testing.T, write hiddenRowsKeyedWrite) hiddenTwinAnswer {
 	t.Helper()
 	response := keyedRequest(t, w.handler, write.method, write.target(w.base), write.body(w.base), hiddenRowsReader, write.key)
 	if !replayed(response) || response.Code != write.status {
 		t.Fatalf("%s: the repeat of %s answered status=%d replayed=%t body=%s, want its kept %d replayed",
 			w.side, write.name, response.Code, replayed(response), response.Body.String(), write.status)
 	}
-	return hiddenRowsAnswer{body: response.Body.String(), exact: fmt.Sprintf("status=%d body=%s", response.Code, response.Body.String())}
+	return hiddenTwinAnswer{body: response.Body.String(), exact: fmt.Sprintf("status=%d body=%s", response.Code, response.Body.String())}
 }
 
-// answererAnswer is what the answerer's one search (goingSearch) finds in HOME for login.
-func (w *hiddenRowsWorld) answererAnswer(t *testing.T, login, project string) hiddenRowsAnswer {
+func (w *hiddenTwinWorld) answererAnswer(t *testing.T, login, project string) hiddenTwinAnswer {
 	t.Helper()
 	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
-	hits, err := w.served.goingSearch(searchorigin.ForAnswerRun(asking), project, model.Actor{Kind: "user", ID: login}, model.BrowserActor(login))(t.Context(), hiddenRowsQuery)
+	hits, err := w.served.goingSearch(searchorigin.ForAnswerRun(asking), project, model.Actor{Kind: "user", ID: login}, model.BrowserActor(login))(t.Context(), hiddenTwinQuery)
 	if err != nil {
 		t.Fatalf("%s: the answerer's search as %s: %v", w.side, login, err)
 	}
-	var answer hiddenRowsAnswer
+	var answer hiddenTwinAnswer
 	for _, hit := range hits {
 		answer.named = append(answer.named, hit.Kind+" "+hit.ID)
 	}
@@ -791,26 +675,19 @@ func (w *hiddenRowsWorld) answererAnswer(t *testing.T, login, project string) hi
 	return answer
 }
 
-// hiddenRowsReads holds one family's reads of a side. Each search names the
-// path its keywords must be read on: bob's searches of every project read wide, an open reader's
-// search narrowed by its projects alone; a search with a status, author or date filter, rita's
-// searches of every project, a restricted member's, and a search naming projects read narrow. A
-// named project reads narrow here because search_items holds no statistics in these databases
-// (every storetest template turns its autovacuum off, and nothing analyzes it), so the project's
-// share of the items reads as none.
 func hiddenRowsReads(family hiddenRowsReaderFamily) []hiddenRowsRead {
-	query := url.QueryEscape(hiddenRowsQuery)
+	query := url.QueryEscape(hiddenTwinQuery)
 	meaning := url.QueryEscape(hiddenRowsMeaningQuery)
 	limit := fmt.Sprintf("&limit=%d", searchMaxLimit)
 	search := func(name, target string, shape hiddenRowsSearchShape, login, path string) hiddenRowsRead {
 		return hiddenRowsRead{name: name, reader: login, family: hiddenRowsSearchFamily(shape),
-			read: func(t *testing.T, w *hiddenRowsWorld) hiddenRowsAnswer {
+			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
 				return w.searchAnswer(t, target, login, shape, path)
 			}}
 	}
 	baseSearch := func(name, target string, shape hiddenRowsSearchShape, path string) hiddenRowsRead {
 		read := search(name, target, shape, hiddenRowsReader, path)
-		read.beforeSteps = func(t *testing.T, w *hiddenRowsWorld, answer hiddenRowsAnswer) {
+		read.beforeSteps = func(t *testing.T, w *hiddenTwinWorld, answer hiddenTwinAnswer) {
 			t.Helper()
 			b := w.base
 			want := []string{"issue " + b.issue, "document " + b.document, "comment " + b.commentA, "ask " + b.ask, "message " + b.message}
@@ -853,7 +730,7 @@ func hiddenRowsReads(family hiddenRowsReaderFamily) []hiddenRowsRead {
 	checkQuery := url.Values{"title": {hiddenRowsCheckTitle}, "text": {hiddenRowsCheckText}}.Encode()
 	related := func(name, method, target string, body any) hiddenRowsRead {
 		return hiddenRowsRead{name: name, reader: hiddenRowsReader,
-			read: func(t *testing.T, w *hiddenRowsWorld) hiddenRowsAnswer {
+			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
 				return w.relatedAnswer(t, method, target, body, hiddenRowsReader)
 			}}
 	}
@@ -862,11 +739,11 @@ func hiddenRowsReads(family hiddenRowsReaderFamily) []hiddenRowsRead {
 		related("the related-item check, GET /api/v1/projects/{key}/related", http.MethodGet, "/api/v1/projects/HOME/related?"+checkQuery, nil),
 		related("the related-item check, POST /api/v2/projects/{key}/related-searches", http.MethodPost, "/api/v2/projects/HOME/related-searches?include=other_projects", check),
 		hiddenRowsRead{name: "the answerer's search of HOME", reader: hiddenRowsReader,
-			read: func(t *testing.T, w *hiddenRowsWorld) hiddenRowsAnswer {
+			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
 				return w.answererAnswer(t, hiddenRowsReader, "HOME")
 			}},
 		hiddenRowsRead{name: "the refused create through POST /api/v1/issues", reader: hiddenRowsReader,
-			read: func(t *testing.T, w *hiddenRowsWorld) hiddenRowsAnswer { return w.refusedCreateAnswer(t) }},
+			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer { return w.refusedCreateAnswer(t) }},
 	)
 	for _, login := range []string{hiddenRowsReader, hiddenRowsScopedReader} {
 		reads = append(reads, hiddenRowsTermsAndGateReads(login)...)
@@ -879,44 +756,39 @@ func hiddenRowsReads(family hiddenRowsReaderFamily) []hiddenRowsRead {
 	)
 	for _, write := range hiddenRowsKeyedWrites() {
 		reads = append(reads, hiddenRowsRead{name: "the replay of " + write.name, reader: hiddenRowsReader,
-			read: func(t *testing.T, w *hiddenRowsWorld) hiddenRowsAnswer { return w.replayAnswer(t, write) }})
+			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer { return w.replayAnswer(t, write) }})
 	}
 	return slices.DeleteFunc(reads, func(read hiddenRowsRead) bool { return read.family != family })
 }
 
-// hiddenRowsTermsAndGateReads are the terms both pickers choose in HOME and the gate's answer to
-// both creates, for login.
 func hiddenRowsTermsAndGateReads(login string) []hiddenRowsRead {
 	creator := model.Actor{Kind: "user", ID: login}
 	return []hiddenRowsRead{
 		{name: login + "'s related-item check's terms", reader: login,
-			read: func(t *testing.T, w *hiddenRowsWorld) hiddenRowsAnswer {
+			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
 				return w.termsAnswer(t, login, hiddenRowsCheckTitle, hiddenRowsCheckTitle+"\n"+hiddenRowsCheckText, model.Actor{}, dropUnheldTerms)
 			}},
 		{name: login + "'s near-copy gate's terms", reader: login,
-			read: func(t *testing.T, w *hiddenRowsWorld) hiddenRowsAnswer {
+			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
 				return w.termsAnswer(t, login, hiddenRowsLetInTitle, duplicateGateText(hiddenRowsLetInTitle, hiddenRowsLetInSpec), creator, priceUnheldTerms)
 			}},
 		{name: login + "'s near-copy gate, the create no readable row copies", reader: login,
-			read: func(t *testing.T, w *hiddenRowsWorld) hiddenRowsAnswer {
+			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
 				return w.gateAnswer(t, login, hiddenRowsLetInTitle, hiddenRowsLetInSpec)
 			}},
 		{name: login + "'s near-copy gate, the create a readable issue copies", reader: login,
-			read: func(t *testing.T, w *hiddenRowsWorld) hiddenRowsAnswer {
+			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
 				return w.gateAnswer(t, login, hiddenRowsRefusedTitle, hiddenRowsRefusedSpec)
 			}},
 	}
 }
 
-// hiddenRowsPastReads are the searches at the cut a walk takes after its first step: the
-// fixture's and the twin's differ only in the hidden rows written before the cut. A search at a
-// cut reads its keywords from the past's own statements, so its record names no bm25 read.
-func hiddenRowsPastReads(cut func(w *hiddenRowsWorld) asof.Cut, family hiddenRowsReaderFamily) []hiddenRowsRead {
-	query := url.QueryEscape(hiddenRowsQuery)
+func hiddenRowsPastReads(cut func(w *hiddenTwinWorld) asof.Cut, family hiddenRowsReaderFamily) []hiddenRowsRead {
+	query := url.QueryEscape(hiddenTwinQuery)
 	meaning := url.QueryEscape(hiddenRowsMeaningQuery)
 	past := func(name, target string, shape hiddenRowsSearchShape) hiddenRowsRead {
 		return hiddenRowsRead{name: "at the cut, " + name, reader: hiddenRowsReader, family: hiddenRowsSearchFamily(shape),
-			read: func(t *testing.T, w *hiddenRowsWorld) hiddenRowsAnswer {
+			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
 				return w.searchAnswer(t, withAsOf(t, target, cut(w)), hiddenRowsReader, shape, hiddenRowsNoRead)
 			}}
 	}
@@ -930,8 +802,7 @@ func hiddenRowsPastReads(cut func(w *hiddenRowsWorld) asof.Cut, family hiddenRow
 	return slices.DeleteFunc(reads, func(read hiddenRowsRead) bool { return read.family != family })
 }
 
-// requireNoHiddenItem fails t where answer names an item its reader may not read on w.
-func (w *hiddenRowsWorld) requireNoHiddenItem(t *testing.T, read hiddenRowsRead, answer hiddenRowsAnswer) {
+func (w *hiddenTwinWorld) requireNoHiddenItem(t *testing.T, read hiddenRowsRead, answer hiddenTwinAnswer) {
 	t.Helper()
 	hidden := w.hidden[read.reader]
 	for _, item := range answer.named {
@@ -950,7 +821,6 @@ func (w *hiddenRowsWorld) requireNoHiddenItem(t *testing.T, read hiddenRowsRead,
 	}
 }
 
-// namesID reports whether text holds id as a word of its own: not inside a longer key or id.
 func namesID(text, id string) bool {
 	word := func(r byte) bool {
 		return r == '-' || r == '_' || ('0' <= r && r <= '9') || ('a' <= r && r <= 'z') || ('A' <= r && r <= 'Z')
@@ -968,11 +838,9 @@ func namesID(text, id string) bool {
 	}
 }
 
-// hiddenRowsWalk is one fixture and its twin, and the reads it compares at each step. paths counts
-// the compared searches of the fixture by the path each read its keywords on.
 type hiddenRowsWalk struct {
 	beforeSteps   bool
-	fixture, twin *hiddenRowsWorld
+	fixture, twin *hiddenTwinWorld
 	reads         []hiddenRowsRead
 	pastReads     []hiddenRowsRead
 	paths         map[string]int
@@ -1014,43 +882,34 @@ func (walk *hiddenRowsWalk) read(t *testing.T, phase string, reads []hiddenRowsR
 	})
 }
 
-// hiddenRowsStep is one step of the walk: what it writes on the fixture and on the twin.
 type hiddenRowsStep struct {
 	name          string
-	fixture, twin func(w *hiddenRowsWorld, t *testing.T)
+	fixture, twin func(w *hiddenTwinWorld, t *testing.T)
 }
 
-// hiddenRowsSteps are the steps of a state: add the hidden rows, change their text, take access
-// away, delete them. A row whose access is taken is taken on the fixture and deleted on the twin
-// by its route, so both sides carry the same dead entries; a row deleted while readable is
-// deleted on both. No route deletes an issue, a document that holds text or an ask, so the rows
-// that leave a reader's access and those deleted while readable are comments and messages, and the
-// delete step deletes the hidden comments and messages and leaves the hidden rows of the other
-// kinds standing, hidden.
 func hiddenRowsSteps() []hiddenRowsStep {
 	return []hiddenRowsStep{
-		{name: "add rows of another project", fixture: (*hiddenRowsWorld).addRowsOfAnotherProject},
-		{name: "change their text", fixture: (*hiddenRowsWorld).changeRowsOfAnotherProject},
+		{name: "add rows of another project", fixture: (*hiddenTwinWorld).addRowsOfAnotherProject},
+		{name: "change their text", fixture: (*hiddenTwinWorld).changeRowsOfAnotherProject},
 		{name: "take REVK away from the reader",
-			fixture: func(w *hiddenRowsWorld, t *testing.T) {
+			fixture: func(w *hiddenTwinWorld, t *testing.T) {
 				makeProjectPrivate(t, w.database, w.deps, "REVK")
 				w.hideFromBoth("hidden: a row of REVK, taken away", "issue "+w.base.relayHost, "comment "+w.base.relayComment, "message "+w.base.relayMessage)
 			},
-			twin: func(w *hiddenRowsWorld, t *testing.T) {
+			twin: func(w *hiddenTwinWorld, t *testing.T) {
 				w.deletePosts(t, []string{w.base.relayComment}, []string{w.base.relayMessage}, true)
 				w.hideFromBoth("hidden: a row of REVK, deleted", "comment "+w.base.relayComment, "message "+w.base.relayMessage)
 			}},
 		{name: "delete them, and a readable comment and message",
-			fixture: func(w *hiddenRowsWorld, t *testing.T) {
+			fixture: func(w *hiddenTwinWorld, t *testing.T) {
 				w.deleteHiddenPosts(t)
 				w.deleteReadablePosts(t)
 			},
-			twin: (*hiddenRowsWorld).deleteReadablePosts},
+			twin: (*hiddenTwinWorld).deleteReadablePosts},
 	}
 }
 
-// deleteHiddenPosts deletes the hidden comments and message the fixture wrote.
-func (w *hiddenRowsWorld) deleteHiddenPosts(t *testing.T) {
+func (w *hiddenTwinWorld) deleteHiddenPosts(t *testing.T) {
 	t.Helper()
 	id := func(item string) string { return strings.SplitN(item, " ", 2)[1] }
 	comments := []string{id(w.added.comment)}
@@ -1060,16 +919,12 @@ func (w *hiddenRowsWorld) deleteHiddenPosts(t *testing.T) {
 	w.deletePosts(t, comments, []string{id(w.added.message)}, true)
 }
 
-// deleteReadablePosts deletes the readable comment and message the delete step deletes on both
-// sides.
-func (w *hiddenRowsWorld) deleteReadablePosts(t *testing.T) {
+func (w *hiddenTwinWorld) deleteReadablePosts(t *testing.T) {
 	t.Helper()
 	w.deletePosts(t, []string{w.base.deletedComment}, []string{w.base.deletedMessage}, true)
 	w.hideFromBoth("hidden: deleted", "comment "+w.base.deletedComment, "message "+w.base.deletedMessage)
 }
 
-// currentXid assigns database a transaction id and answers it, as text: a transaction that wrote
-// before the call holds an older id, and a snapshot taken before it an xmin no newer.
 func currentXid(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var xid string
@@ -1079,14 +934,7 @@ func currentXid(t *testing.T, database *store.Store) string {
 	return xid
 }
 
-// awaitRewriteDropsDeletes waits until a VACUUM FULL of search_items on w's database drops every
-// row deleted before the transaction id drained (currentXid), and logs what it waited for. The
-// rewrite keeps a deleted row that some transaction may still see, and the bm25 indexes it
-// rebuilds count that row. Its own snapshot's xmin is the oldest id still running in any database
-// of the server, so a write another test began on a shared server before the deletes keeps them,
-// as does a snapshot a backend of this database took before them; either can outlast the reads
-// between the deletes and the rewrite.
-func (w *hiddenRowsWorld) awaitRewriteDropsDeletes(t *testing.T, drained string) {
+func (w *hiddenTwinWorld) awaitRewriteDropsDeletes(t *testing.T, drained string) {
 	t.Helper()
 	began, first := time.Now(), ""
 	testwait.Until(t, w.side+": no transaction older than id "+drained+" running on the server, and no older snapshot in its database",
@@ -1115,17 +963,13 @@ func (w *hiddenRowsWorld) awaitRewriteDropsDeletes(t *testing.T, drained string)
 	}
 }
 
-// A fixture and its twin copy one base because independently built HNSW graphs can differ.
-// The worker-stopped walk must never drain search_items_queue; the other walk compares answers
-// both before and after each drain. VACUUM FULL can drop the deleted rows from bm25 statistics
-// only once awaitRewriteDropsDeletes observes no older transaction or snapshot.
 func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, stopped bool) {
-	walk := &hiddenRowsWalk{beforeSteps: true, fixture: newHiddenRowsWorld(t, "fixture"), twin: newHiddenRowsWorld(t, "twin"), reads: hiddenRowsReads(family),
+	walk := &hiddenRowsWalk{beforeSteps: true, fixture: newHiddenTwinWorld(t, "fixture"), twin: newHiddenTwinWorld(t, "twin"), reads: hiddenRowsReads(family),
 		paths: map[string]int{}}
 	walk.read(t, "before the steps", walk.reads, true)
 	walk.beforeSteps = false
 	if !stopped {
-		walk.pastReads = hiddenRowsPastReads(func(w *hiddenRowsWorld) asof.Cut { return w.cut }, family)
+		walk.pastReads = hiddenRowsPastReads(func(w *hiddenTwinWorld) asof.Cut { return w.cut }, family)
 	}
 	var drained string
 	for index, step := range hiddenRowsSteps() {
@@ -1140,13 +984,13 @@ func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, stopped bool
 			continue
 		}
 		walk.read(t, step.name+", before the search items worker takes it", walk.reads, false)
-		for _, w := range []*hiddenRowsWorld{walk.fixture, walk.twin} {
+		for _, w := range []*hiddenTwinWorld{walk.fixture, walk.twin} {
 			drainSearchItems(t, t.Context(), w.database)
 		}
 		drained = currentXid(t, walk.fixture.database)
 		walk.read(t, step.name+", after the search items worker takes it", walk.reads, false)
 		if index == 0 {
-			for _, w := range []*hiddenRowsWorld{walk.fixture, walk.twin} {
+			for _, w := range []*hiddenTwinWorld{walk.fixture, walk.twin} {
 				awaitBackgroundWrites(t, w.served)
 				safeHorizon(t, w.served)
 				w.cut = databaseCut(t, w.database)
@@ -1163,7 +1007,7 @@ func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, stopped bool
 	if stopped {
 		return
 	}
-	for _, w := range []*hiddenRowsWorld{walk.fixture, walk.twin} {
+	for _, w := range []*hiddenTwinWorld{walk.fixture, walk.twin} {
 		w.awaitRewriteDropsDeletes(t, drained)
 		if _, err := w.database.Pool.Exec(t.Context(), `vacuum full search_items`); err != nil {
 			t.Fatalf("%s: rewrite search_items: %v", w.side, err)
@@ -1189,7 +1033,7 @@ func TestRowsAReaderMayNotReadChangeNoneOfItsAnswers(t *testing.T) {
 	t.Parallel()
 	runHiddenRowsFamily(t, hiddenRowsKeywordReaders)
 	t.Run("control: the hidden rows made readable on a copy appear in each reader's answer", func(t *testing.T) {
-		w := newHiddenRowsWorld(t, "control")
+		w := newHiddenTwinWorld(t, "control")
 		w.addRowsOfAnotherProject(t)
 		w.settle(t)
 		drainSearchItems(t, t.Context(), w.database)
@@ -1233,12 +1077,9 @@ func TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswers(t *testing.T) {
 	runHiddenRowsFamily(t, hiddenRowsOtherReaders)
 }
 
-// The present reads document and comment windows only for keyword candidates, so a meaning-only
-// query cannot prove those kinds' visibility. The readable controls need both keyword and full
-// answers to contain them, on each route and keyword path.
-func requireSearchesHold(t *testing.T, w *hiddenRowsWorld, state string, matched, near []string) {
+func requireSearchesHold(t *testing.T, w *hiddenTwinWorld, state string, matched, near []string) {
 	t.Helper()
-	query := url.QueryEscape(hiddenRowsQuery)
+	query := url.QueryEscape(hiddenTwinQuery)
 	meaning := url.QueryEscape(hiddenRowsMeaningQuery)
 	limit := fmt.Sprintf("&limit=%d", searchMaxLimit)
 	for _, route := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
@@ -1261,7 +1102,7 @@ func requireSearchesHold(t *testing.T, w *hiddenRowsWorld, state string, matched
 	}
 }
 
-func requireHiddenRowsSearchHolds(t *testing.T, w *hiddenRowsWorld, target, state string, answer hiddenRowsAnswer, want []string) {
+func requireHiddenRowsSearchHolds(t *testing.T, w *hiddenTwinWorld, target, state string, answer hiddenTwinAnswer, want []string) {
 	t.Helper()
 	for _, item := range want {
 		if !slices.Contains(answer.named, item) {
@@ -1270,9 +1111,6 @@ func requireHiddenRowsSearchHolds(t *testing.T, w *hiddenRowsWorld, target, stat
 	}
 }
 
-// searchReadPath is the path the bm25 read of the search that answered response took, as the
-// search's record names it (searchStep.Path), or hiddenRowsNoRead where the record holds no
-// bm25_read step. It waits for the server's detached work, which stores the record.
 func searchReadPath(t *testing.T, database *store.Store, served *server, what string, response *httptest.ResponseRecorder) string {
 	t.Helper()
 	id := searchIDOf(t, what, response)
@@ -1297,9 +1135,6 @@ func searchReadPath(t *testing.T, database *store.Store, served *server, what st
 	return path
 }
 
-// requireBothPaths fails t unless paths, the compared searches counted by the path each read its
-// keywords on, holds the wide path and the narrow path at least once each, so no change to either
-// path's scans can pass on the other path's coverage.
 func requireBothPaths(t *testing.T, searches string, paths map[string]int) {
 	t.Helper()
 	if paths[hiddenRowsWide] == 0 || paths[hiddenRowsNarrow] == 0 {

@@ -170,8 +170,6 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		switch {
 		case !boot.TestHooksEnabled:
 			problems.invalid("DISPATCH_TEST_EMBEDDER_FILE", errors.New("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_EMBEDDER_FILE"))
-		// Each of the two decides the server's embedder, so a test that set both would get one it
-		// did not ask for.
 		case boot.EmbedderOff:
 			problems.group("conflict", errors.New("DISPATCH_TEST_EMBEDDER_FILE set beside DISPATCH_TEST_EMBEDDER_OFF=1: the file answers meaning search and the switch turns it off; unset one"),
 				"DISPATCH_TEST_EMBEDDER_FILE", "DISPATCH_TEST_EMBEDDER_OFF")
@@ -334,7 +332,6 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		problems.add("DISPATCH_TEST_RUM_INTAKE_ORIGIN", class, err)
 	}
 	boot.IndexUpkeep = indexUpkeepSettings(env, boot.IndexUpkeep, problems)
-	// The freezing guard judges by the freeze's own threshold, its test override included.
 	boot.IndexUpkeep.FreezeThreshold = boot.HNSWFreezeThreshold
 	boot.DatabaseGauge, boot.DatabaseGaugeConfig = databaseGaugeChoice(env, boot.DatabaseGaugeFile, problems)
 	boot.ClickHouse = clickHouseConfig(env, problems)
@@ -444,13 +441,6 @@ func strictOnOffSetting(env settingValues, name string) (bool, error) {
 	}
 }
 
-// indexUpkeepSettings is config, which holds the test hooks collectBootTestSettings read, with the
-// index upkeep's production settings: the named tables (namedtables.Parse), the load guard's bar,
-// the build's workers and memory (indexupkeep.ParseMemory, held under the shared-memory ceiling by
-// indexupkeep.ValidateBuildMemory at those workers), the disk factor, the restart window, the cycle
-// deadline and the gauge's failing age, each its default where unset. A value any of them refuses
-// is a problem of its setting. Beside refused workers the memory is held to what no worker count
-// refuses, since a fix of the workers can be none.
 func indexUpkeepSettings(env settingValues, config indexupkeep.Config, problems *settingProblems) indexupkeep.Config {
 	var err error
 	if config.Tables, err = namedtables.Parse(strings.TrimSpace(env.get("DISPATCH_INDEX_UPKEEP_TABLES"))); err != nil {
@@ -514,11 +504,6 @@ func indexUpkeepSettings(env settingValues, config indexupkeep.Config, problems 
 	return config
 }
 
-// databaseGaugeChoice is the gauge the index upkeep's rebuild guards read and its name as the
-// upkeep's record keeps it: the Cloud SQL gauge DISPATCH_DATABASE_GAUGE names
-// (databaseGaugeSetting), or the fixed gauge of file, DISPATCH_TEST_DATABASE_GAUGE_FILE under the
-// test hooks, or none. A fixed gauge stands in for Cloud SQL's, so both at once are a conflict of
-// both settings rather than one silently winning.
 func databaseGaugeChoice(env settingValues, file string, problems *settingProblems) (dbgauge.Gauge, string) {
 	cloud, ok, err := databaseGaugeSetting(env)
 	switch {

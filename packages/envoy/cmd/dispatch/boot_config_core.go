@@ -432,13 +432,6 @@ func meaningVectorsFillPacing(env settingValues, problems *settingProblems) api.
 	return pacing
 }
 
-// meaningGraphBuildBudget reads the meaning graph builds' budget: DISPATCH_MEANING_GRAPH_BUILD_MEMORY
-// (indexupkeep.ParseMemory, at least store.MinGraphBuildMemory, and held to what
-// indexupkeep.ValidateBuildMemory takes at the workers), DISPATCH_MEANING_GRAPH_BUILD_CPUS (at least
-// 1 + the workers) and DISPATCH_MEANING_GRAPH_BUILD_WORKERS (0 to 8), each its default where unset
-// or blank: 1GB, 1 and 0, one serial build at a time. A value any of them refuses is a problem of its
-// setting. Beside refused workers the others are held to what no worker count refuses, since a fix
-// of the workers can be none.
 func meaningGraphBuildBudget(env settingValues, problems *settingProblems) store.GraphBuildBudget {
 	budget := store.GraphBuildBudget{MemoryBytes: store.DefaultGraphBuildMemory, CPUs: 1}
 	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_GRAPH_BUILD_WORKERS")); raw != "" {
@@ -477,6 +470,4 @@ func meaningGraphBuildBudget(env settingValues, problems *settingProblems) store
 	return budget
 }
 
-// maxGraphBuildWorkers is the most parallel workers a graph build takes, as pgmigrate.BuildSettings
-// takes them.
 const maxGraphBuildWorkers = 8

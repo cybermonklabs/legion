@@ -8,13 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// meaningVectorCopiedNodes is, for each window kind meaning_vectors copies (migration
-// 20261212052520's sync, fill and repair: issue, document_block, comment_block, message_block and
-// ask_part), the store kind and an example id of each node a reader's sight of one of its copies
-// turns on: the owner's own node, which the arm's visibility test reads (refs.VisibleKind), and the
-// node of a block the window covers, which the arm's block test reads (searchOwnWindowKind.blocksSeen).
-// A document's block is keyed by its artifact's ref_key, an item's block by the item's window
-// owner key, as the store keys them.
 var meaningVectorCopiedNodes = map[string][][2]string{
 	"issue":                       {{"issue", "OPEN-1"}},
 	refs.DocumentWindowKind:       {{"artifact", "OPEN-1/artifact/notes"}, {refs.BlockNodeKind, "OPEN-1/artifact/notes#b1"}},
@@ -23,10 +16,6 @@ var meaningVectorCopiedNodes = map[string][][2]string{
 	refs.ItemAsk.WindowKind():     {{string(refs.ItemAsk), "k"}, {refs.ItemAsk.BlockKind(), refs.ItemAsk.WindowOwnerKey("k") + "#q"}},
 }
 
-// meaningVectorReservableNodes answers each node kind of meaningVectorCopiedNodes that admitted,
-// the kinds the store takes a node reserved for its author of (graphstore.AuthorOnlyKinds), holds,
-// as the graph addresses it (graphstore.AddressKind): a window over such a node could be one only
-// some readers of its partition may see, which no partition's graph may hold.
 func meaningVectorReservableNodes(admitted []string) []string {
 	var reservable []string
 	for window, nodes := range meaningVectorCopiedNodes {

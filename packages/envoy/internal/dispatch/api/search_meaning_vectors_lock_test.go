@@ -48,16 +48,12 @@ func holdSearchBeforeItsWalk(t *testing.T, w *vectorArmWorld, target string) hel
 	return heldSearch{release: release, answer: answer}
 }
 
-// rebuild is a rebuild statement running on a connection of the test's own: its backend, a
-// channel closed once it has ended, and its error, which is set before that close.
 type rebuild struct {
 	pid   uint32
 	ended <-chan struct{}
 	err   *error
 }
 
-// startRebuild runs statement on a connection of its own and answers at once. The test's end
-// cancels it where it is still running, and waits for it.
 func startRebuild(t *testing.T, database *store.Store, statement string) rebuild {
 	t.Helper()
 	conn := ownConnection(t, database)
@@ -78,7 +74,6 @@ func startRebuild(t *testing.T, database *store.Store, statement string) rebuild
 	return rebuild{pid: pid, ended: ended, err: failed}
 }
 
-// finished reports whether r has ended, and its error where it has.
 func (r rebuild) finished() (bool, error) {
 	select {
 	case <-r.ended:
@@ -88,14 +83,12 @@ func (r rebuild) finished() (bool, error) {
 	}
 }
 
-// wait waits for r to end and answers its error.
 func (r rebuild) wait(t *testing.T, what string) error {
 	t.Helper()
 	testwait.Receive(t, what, r.ended)
 	return *r.err
 }
 
-// searchAnswerOf reads the held search's answer once it is let go, as markedAnswer reads one.
 func (w *vectorArmWorld) searchAnswerOf(t *testing.T, target string, held heldSearch) (comments, documents []string, shape, degraded string) {
 	t.Helper()
 	held.release()

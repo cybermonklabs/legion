@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// freezeHarness is a freezetest.Harness over a fresh storetest database and actual envoy-dispatch
-// processes of this tree, with an absolute age threshold of 10000; processes is how many of them
-// the case runs at once.
 func freezeHarness(t *testing.T, processes int) freezetest.Harness {
 	t.Helper()
 	database := storetest.Open(t)
@@ -60,8 +57,6 @@ func freezeScenario(t *testing.T, which string) {
 	freezeScenarioWith(t, which, false)
 }
 
-// freezeScenarioWith runs one case; checkpointBeforePass forces a CHECKPOINT into case a's window
-// between its tables and its pass (freezetest.Harness.CheckpointBeforePass).
 func freezeScenarioWith(t *testing.T, which string, checkpointBeforePass bool) {
 	t.Helper()
 	processes := 1

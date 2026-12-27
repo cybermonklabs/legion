@@ -152,8 +152,6 @@ func searchFound(response displaymodel.SearchResponse, kind, id string) bool {
 	return slices.ContainsFunc(response.Results, func(hit displaymodel.SearchResult) bool { return hit.Kind == kind && hit.ID == id })
 }
 
-// tableHold is an access exclusive lock on one table, held on a connection outside the server's
-// pool, so the pool's counts leave it out.
 type tableHold struct {
 	conn *pgx.Conn
 	tx   pgx.Tx

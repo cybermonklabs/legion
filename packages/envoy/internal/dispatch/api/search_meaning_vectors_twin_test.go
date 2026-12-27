@@ -13,28 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The twin of R5 ("a hidden row changes no count and no rank a reader sees"; the owner's answer,
-// "Hidden rows change nothing", dispatch://INFRA-6722/ask/49857515-4783-4c73-a179-9b1019ba3ad6):
-// one definition for every kind's meaning arm.
-//   - The twin is a file copy of the fixture database taken before the hidden rows' write
-//     (storetest.Twin): pgvector draws each HNSW element's level at random, so only a copy of the
-//     graph's files holds the same graph.
-//   - For a row that leaves the reader's access, the twin removes it by an ordinary delete at the
-//     same step, so both carry the same dead graph entries, and the reader's results must be equal
-//     in items and order.
-//   - For a row added while the reader may not read it, the twin never holds it; the reader's
-//     results must be equal, since the row is in no graph the reader walks and in no read before
-//     its owner rule.
-//   - The partitions the reader walks must hold the same live copies on both sides.
-//   - The control leaves one hidden copy in the subject's graph, and the comparison must name it.
-
-// twinRead answers what reader reads from the meaning statement that binds every arm's rows, of a
-// search of project ("" for every project) on database:
-// the queue runs as runMeaningSearch runs it, on the world's server, which walks every graph
-// recorded resident (forceMeaningVectorWalk), and database's every graph is recorded resident
-// first (markMeaningVectorGraphsResident), so the subject and its twin walk the same graphs. rewrite,
-// where not nil, rewrites each item's statement first (a control's planted fault,
-// server.meaningItemRewrite).
 func twinRead(t *testing.T, database *store.Store, w *vectorArmWorld, reader model.Viewer, project string, rewrite func(string) string) statementAnswer {
 	t.Helper()
 	ctx := context.Background()
@@ -50,7 +28,6 @@ func twinRead(t *testing.T, database *store.Store, w *vectorArmWorld, reader mod
 	return readStatementAnswer(t, ctx, database, statement, arguments, searchScanSettings(searchMeaningScan, searchStatementBound))
 }
 
-// twinCopies is every live copy of the partitions of projects, by kind, id and vector, in order.
 func twinCopies(t *testing.T, database *store.Store, projects []string) string {
 	t.Helper()
 	var copies string
@@ -61,9 +38,6 @@ func twinCopies(t *testing.T, database *store.Store, projects []string) string {
 	return copies
 }
 
-// twinDifference names how the subject's and the twin's readings differ for the reader: the items,
-// their order and the total of the answer, and the live copies of the walked partitions; "" where
-// they are equal.
 func twinDifference(subject, twin statementAnswer, subjectCopies, twinCopies string) string {
 	var differences []string
 	if !slices.Equal(subject.items, twin.items) {
@@ -78,10 +52,6 @@ func twinDifference(subject, twin statementAnswer, subjectCopies, twinCopies str
 	return strings.Join(differences, "; ")
 }
 
-// hiddenComment writes a comment on the world's issue whose windows, windows of them, are each
-// nearer the query than every readable window (cosine 0.99), embedded and copied into the
-// project's partition through its graph, and answers its id. The first window is the one the
-// embed queue writes; the rest are copies of it under their own ids, as a long comment's are.
 func (w *vectorArmWorld) hiddenComment(t *testing.T, windows int) string {
 	t.Helper()
 	id := w.searchAtCutWorld.comment(t, "A remark about the halyards.")
@@ -179,8 +149,6 @@ func TestAHiddenRowChangesNoReadersMeaningResults(t *testing.T) {
 		if difference := twinDifference(subjectAnswer, twinAnswer, twinCopies(t, w.database, walked), twinCopies(t, twin, walked)); difference != "" {
 			t.Errorf("with the comment added in VTWD the reader's reading differs from the twin's: %s", difference)
 		}
-		// Control: the same reading as a reader of both projects, with both walked, reads the added
-		// comment, which the twin does not hold.
 		both := model.Viewer{Sees: []string{"VTWC", "VTWD"}}
 		if difference := twinDifference(twinRead(t, w.database, w, both, "", nil),
 			twinRead(t, twin, w, both, "", nil), "", ""); !strings.Contains(difference, "comment/"+added) {

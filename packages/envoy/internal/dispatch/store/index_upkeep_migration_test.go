@@ -9,13 +9,10 @@ import (
 	"github.com/jackc/pgerrcode"
 )
 
-// indexUpkeepVersion is the migration that creates the index upkeep's record.
 const indexUpkeepVersion = 20261222230000
 
-// indexUpkeepTables are the tables indexUpkeepVersion creates.
 var indexUpkeepTables = []string{"index_upkeep", "index_upkeep_tables", "index_upkeep_wants", "index_upkeep_state"}
 
-// indexUpkeepColumns are the columns of each table indexUpkeepVersion creates, in order.
 var indexUpkeepColumns = map[string][]string{
 	"index_upkeep": {"index_name", "table_name", "index_oid", "size_bytes", "population", "tup_upd", "tup_del", "due_now",
 		"baseline_at", "rebuild_started_at", "rebuild_instance_start", "rebuild_backend", "rebuild_backend_start",
@@ -28,9 +25,6 @@ var indexUpkeepColumns = map[string][]string{
 	"index_upkeep_state": {"singleton", "gauge", "gauge_first_pass_at", "gauge_good_at", "gauge_error", "paused", "cycle_turn"},
 }
 
-// indexUpkeepColumnTypes are the columns of indexUpkeepVersion that hold a full transaction ID or a
-// relation's file node, by their type: an index's rebuild horizon and the file node that rebuild
-// produced, and a want's transaction.
 var indexUpkeepColumnTypes = map[string]string{"index_upkeep.rebuild_horizon": "xid8", "index_upkeep.rebuild_filenode": "oid",
 	"index_upkeep_wants.wanted_xid": "xid8"}
 

@@ -72,13 +72,12 @@ func TestAHideOfTCopiesAsksTheUpkeepForARebuild(t *testing.T) {
 			if row.held {
 				exec("hold the partition in the index upkeep", `insert into index_upkeep_tables (table_name, first_seen_option_off) values ($1, false)`, table)
 			}
-			// store.WantIndexUpkeep answers for the partition as the hide's want does.
 			if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
 				wanted, err := WantIndexUpkeep(ctx, tx, table)
 				if err == nil && wanted != row.held {
 					t.Errorf("WantIndexUpkeep(%s) = %t with the partition held %t", table, wanted, row.held)
 				}
-				return pgx.ErrTxClosed // roll back: this want is the comparison's, not the case's
+				return pgx.ErrTxClosed
 			}); err != nil && err != pgx.ErrTxClosed {
 				t.Fatal(err)
 			}
@@ -303,15 +302,11 @@ func TestTheNetShrinkOfAnOwnersWindows(t *testing.T) {
 	}
 }
 
-// rebuildWantFixture is LABL's partition with a graph, held by the index upkeep, and documents of
-// windows copies each, not yet hidden.
 type rebuildWantFixture struct {
 	db        *Store
 	documents []string
 }
 
-// newRebuildWantFixture seeds len(windows) documents in LABL, the i-th of windows[i] windows, builds
-// the partition's graph and holds the partition in the index upkeep.
 func newRebuildWantFixture(t *testing.T, windows ...int) rebuildWantFixture {
 	t.Helper()
 	db := openLabelTestStore(t)
@@ -335,7 +330,6 @@ func newRebuildWantFixture(t *testing.T, windows ...int) rebuildWantFixture {
 	return f
 }
 
-// wants is the partition's want rows.
 func (f rebuildWantFixture) wants(t *testing.T) int {
 	t.Helper()
 	var n int
@@ -345,7 +339,6 @@ func (f rebuildWantFixture) wants(t *testing.T) int {
 	return n
 }
 
-// hidden is the partition's copies hidden since a finished rebuild covered them.
 func (f rebuildWantFixture) hidden(t *testing.T) int64 {
 	t.Helper()
 	var n int64
@@ -355,9 +348,6 @@ func (f rebuildWantFixture) hidden(t *testing.T) int64 {
 	return n
 }
 
-// rebuilt records a rebuild of each of the partition's graphs whose snapshot xmin was horizon, as
-// the index upkeep records one it finished (index_upkeep.rebuild_horizon, at the graph's OID and
-// file node).
 func (f rebuildWantFixture) rebuilt(t *testing.T, horizon string) {
 	t.Helper()
 	execFixture(t, context.Background(), f.db, "record a rebuild of the graphs", `insert into index_upkeep

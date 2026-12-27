@@ -16,7 +16,6 @@ import (
 // DISPATCH_EMBEDDER names, beside which it is set here: a listed text is answered with the file's
 // vector, the identity is the file's, and the server logs one line naming it.
 func TestTheEmbedderFileIsTheServersEmbedder(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	listed := make([]float32, embed.Dimension)
 	listed[0], listed[1] = 0.6, 0.8
 	contents, err := json.Marshal(map[string][]float32{"a window of neighbouring blocks": listed})
@@ -68,7 +67,6 @@ func TestAnEmbedderFileOfTheWrongWidthFailsTheSelection(t *testing.T) {
 // Azure's here, since it calls nothing to be built, and none at all under
 // DISPATCH_TEST_EMBEDDER_OFF=1.
 func TestWithNoEmbedderFileTheServerBuildsTheEmbedderItAlwaysDid(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	capturedLog(t)
 	embedder, err := selectEmbedder(context.Background(), resolveWith(t, azureEmbedEnvironment(nil)))
 	if err != nil {

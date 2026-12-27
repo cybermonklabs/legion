@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// vectorArmWorld is a searchAtCutWorld whose server walks the meaning vector graphs residency
-// holds warm, over a corpus whose comment and document windows are the nearest to the query of any
-// and share no word with it (searchAtCutQuery), so a search finds them by meaning or not at all.
 type vectorArmWorld struct {
 	*searchAtCutWorld
 	residency *MeaningVectorResidency
@@ -31,24 +28,16 @@ type vectorArmWorld struct {
 	document  string
 }
 
-// newVectorArmWorld writes project's issue, a comment and an issue document on it, each embedded
-// near the query (angledVector), and a message, and labels the embeddings' projects. No graph is
-// built or prewarmed: warm does that. Its server walks every graph the database records as read,
-// whatever its size (forceMeaningVectorWalk), so the arms' walk runs on the world's small
-// partitions as it runs on production's; newVectorArmWorldWith takes the server's options.
 func newVectorArmWorld(t *testing.T, project string) *vectorArmWorld {
 	t.Helper()
 	return newVectorArmWorldWith(t, project, testServerOptions{forceMeaningVectorWalk: true})
 }
 
-// newVectorArmWorldWith is newVectorArmWorld on a server of options, its residency set.
 func newVectorArmWorldWith(t *testing.T, project string, options testServerOptions) *vectorArmWorld {
 	t.Helper()
 	return buildVectorArmWorld(t, project, options, NewMeaningVectorResidency())
 }
 
-// buildVectorArmWorld is newVectorArmWorld on a server of options with residency, nil for a server
-// the deployment builds with DISPATCH_MEANING_VECTOR_ARMS off (cmd/dispatch's appContextOptions).
 func buildVectorArmWorld(t *testing.T, project string, options testServerOptions, residency *MeaningVectorResidency) *vectorArmWorld {
 	t.Helper()
 	options.meaningVectors = residency
@@ -66,8 +55,6 @@ func buildVectorArmWorld(t *testing.T, project string, options testServerOptions
 	return w
 }
 
-// graphs makes every project's partition and builds each partition's graph, as the boot's index
-// pass does (runMeaningVectorIndexPass).
 func graphs(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -79,11 +66,6 @@ func graphs(t *testing.T, database *store.Store) {
 	}
 }
 
-// meaningItemOf is the statement of the item of kind that the world's server's meaning queue runs
-// for arm's slice of project in a search like parameters of the present, with the arguments it
-// binds, the query embedded to queryVector by the world's embedder (meaningQueue.statement,
-// itemArguments), and the settings its batch runs it under: the meaning scan's and, for a walk, its
-// graph's hnsw.ef_search and sorts off (meaningQueue.runItem).
 func (w *vectorArmWorld) meaningItemOf(t *testing.T, parameters searchParameters, arm *meaningVectorArmKind, kind meaningItemKind, project string) (explaintest.Statement, []string) {
 	t.Helper()
 	q := w.served.newMeaningQueue(parameters, []*meaningVectorArmKind{arm}, nil,
@@ -98,8 +80,6 @@ func (w *vectorArmWorld) meaningItemOf(t *testing.T, parameters searchParameters
 	return explaintest.Statement{SQL: statement.sql, Args: q.itemArguments(statement, item)}, settings
 }
 
-// runMeaningItem runs item under settings in a REPEATABLE READ transaction of its own, and answers
-// its flag and the rows it handed up.
 func runMeaningItem(t *testing.T, database *store.Store, item explaintest.Statement, settings []string) (bool, []meaningRow) {
 	t.Helper()
 	ctx := t.Context()
@@ -123,8 +103,6 @@ func runMeaningItem(t *testing.T, database *store.Store, item explaintest.Statem
 	return flag, rows
 }
 
-// residentProjects is the projects of which the database records a graph resident
-// (store.ReadMeaningVectorIndexes), sorted: the record a search reads its slices' states from.
 func residentProjects(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	indexes, err := store.ReadMeaningVectorIndexes(context.Background(), database.Pool, nil)
@@ -141,8 +119,6 @@ func residentProjects(t *testing.T, database *store.Store) []string {
 	return slices.Compact(projects)
 }
 
-// prewarm runs one prewarm pass of the world's residency and fails t unless want is the projects
-// the database then records a graph of resident.
 func (w *vectorArmWorld) prewarm(t *testing.T, want ...string) {
 	t.Helper()
 	w.residency.Prewarm(context.Background(), w.database, time.Minute)
@@ -151,24 +127,17 @@ func (w *vectorArmWorld) prewarm(t *testing.T, want ...string) {
 	}
 }
 
-// meaningHits is the comments and documents a search of the present of target answers, and the
-// shape its record names. An answer marked meaning_partial, an arm that skipped the project, is
-// still its meaning statement's answer; any other mark fails t.
 func (w *vectorArmWorld) meaningHits(t *testing.T, target string) (comments, documents []string, shape string) {
 	t.Helper()
 	comments, documents, shape, _ = w.meaningMarked(t, target)
 	return comments, documents, shape
 }
 
-// meaningMarked is meaningHits with the answer's degraded mark, "" or meaning_partial.
 func (w *vectorArmWorld) meaningMarked(t *testing.T, target string) (comments, documents []string, shape, degraded string) {
 	t.Helper()
 	return w.markedAnswer(t, target, searchUnindexedKinds(t, w.handler, target))
 }
 
-// markedAnswer is target's answer as meaningMarked reads it: its comments and documents, the
-// shape its record names and its degraded mark, "" or meaning_partial; any other mark fails t. It
-// waits for the search's detached work first, so the record is written.
 func (w *vectorArmWorld) markedAnswer(t *testing.T, target string, answer unindexedKindsAnswer) (comments, documents []string, shape, degraded string) {
 	t.Helper()
 	if answer.degraded != "" && answer.degraded != contracts.SearchDegradedMeaningPartial {
@@ -438,10 +407,6 @@ func TestAWalkedCandidateTheVectorArmCannotFindKeepsItsOwnWindowsMeaning(t *test
 	}
 }
 
-// ownWindowMeaningRows reads the scoped meaning statement that binds every arm's rows for query in
-// project, its meaning queue run as runMeaningSearch runs it (presentQueueArguments), and answers
-// each of its meaning rows of items ("kind/id") that legs holds (meaning) and each that the
-// own-window legs gave (own), sorted.
 func (w *vectorArmWorld) ownWindowMeaningRows(t *testing.T, query, project string, items []string) (meaning, own []string) {
 	t.Helper()
 	parameters := searchParameters{text: query, project: project, limit: searchDefaultLimit, viewer: everyProjectViewer}
@@ -516,10 +481,6 @@ func TestAMeaningSearchOfEveryProjectFindsNoDirectPost(t *testing.T) {
 	w := newVectorArmWorld(t, project)
 	graphs(t, w.database)
 	w.prewarm(t, project)
-	// comments_one_owner, check ((issue_key is null) <> (artifact_id is null))
-	// (store/migrations/0009_project_artifacts.up.sql:45), refuses a comment with neither owner, with
-	// 23514. The release that writes direct posts drops it; this database drops it the same way, so
-	// that it can hold one.
 	seedExec(t, w.database, "drop comments_one_owner, as the release that writes direct posts does",
 		`alter table comments drop constraint comments_one_owner`)
 	const post = "00000000-0000-4000-8000-000000000931"

@@ -50,7 +50,6 @@ func TestTheArmsSettingOffDarkensTheReadSideAlone(t *testing.T) {
 			graphs(t, w.database)
 			ctx := context.Background()
 			if row.bound < 0 {
-				// The database records the large project's graphs as read, by another process's pass.
 				NewMeaningVectorResidency().Prewarm(ctx, w.database, time.Minute)
 				if resident := residentProjects(t, w.database); !slices.Contains(resident, row.project) {
 					t.Fatalf("the other process's pass records %v resident, without %s", resident, row.project)
@@ -78,9 +77,6 @@ func TestTheArmsSettingOffDarkensTheReadSideAlone(t *testing.T) {
 	}
 }
 
-// armsOffWritesCarryOn holds, on w's server with the arms off, the three writes that keep a partition
-// current: a hiding write's delete of its owner's copies, a hide of 100 copies' rebuild want, and
-// the maintenance pass's stale-copy sweep.
 func armsOffWritesCarryOn(t *testing.T, w *vectorArmWorld) {
 	t.Helper()
 	ctx := context.Background()
@@ -96,7 +92,6 @@ func armsOffWritesCarryOn(t *testing.T, w *vectorArmWorld) {
 		t.Helper()
 		return count(`select count(*) from meaning_vectors where project_key = $1 and owner_id = $2`, w.project, owner)
 	}
-	// A hiding write: the comment soft-deleted through its route.
 	if n := copiesOf(w.comment); n == 0 {
 		t.Fatal("the comment has no copy before its delete, so the hide reads nothing")
 	}
@@ -104,7 +99,6 @@ func armsOffWritesCarryOn(t *testing.T, w *vectorArmWorld) {
 	if n := copiesOf(w.comment); n != 0 {
 		t.Errorf("with the arms off the comment's delete left %d copies in %s, want none", n, w.project)
 	}
-	// A hide of 100 copies from a partition the index upkeep holds.
 	var table string
 	if err := w.database.Pool.QueryRow(ctx, `select 'public.' || meaning_vectors_partition_name($1)`, w.project).Scan(&table); err != nil {
 		t.Fatal(err)
@@ -119,7 +113,6 @@ func armsOffWritesCarryOn(t *testing.T, w *vectorArmWorld) {
 	if wants := count(`select count(*) from index_upkeep_wants where table_name = $1`, table); wants != wantsBefore+1 {
 		t.Errorf("with the arms off the hide of 100 copies left %d want rows of %s, want %d", wants, table, wantsBefore+1)
 	}
-	// A stale copy: a copy whose source window no longer exists, as an earlier release left one.
 	const stale = "5c5c5c5c-5c5c-45c5-85c5-5c5c5c5c5c5c"
 	seedExec(t, w.database, "plant a stale copy", `insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
 		select project_key, kind, $2 || '#b1', $2, author_kind, model, embedding from meaning_vectors
@@ -127,7 +120,6 @@ func armsOffWritesCarryOn(t *testing.T, w *vectorArmWorld) {
 	if n := copiesOf(stale); n != 1 {
 		t.Fatalf("the planted stale copy stands %d times, want once", n)
 	}
-	// An observation past its 30 days, which the same pass deletes, and one within them, which stays.
 	seedExec(t, w.database, "seed two shrink observations", `insert into meaning_vectors_shrink_seen (partition, kind, owner_id, removed, xid, seen_at)
 		values ($1, 'document_block', 'old', 12, pg_current_xact_id(), now() - interval '31 days'),
 		       ($1, 'document_block', 'recent', 12, pg_current_xact_id(), now() - interval '29 days')`, w.project)

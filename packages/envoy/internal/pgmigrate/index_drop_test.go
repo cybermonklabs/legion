@@ -54,8 +54,6 @@ func TestExecIndexDropDropsOneIndexConcurrently(t *testing.T) {
 		}
 		holds := waits == "virtualxid ShareLock" && tableLock == "ShareUpdateExclusiveLock"
 		if !holds {
-			// The writer's open transaction keeps a concurrent drop waiting, so a drop that has
-			// returned before it was seen waiting never waited behind the writer.
 			select {
 			case err := <-done:
 				t.Fatalf("ExecIndexDrop returned %v before it was seen waiting behind the writer's transaction", err)

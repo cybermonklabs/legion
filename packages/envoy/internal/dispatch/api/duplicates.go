@@ -367,8 +367,6 @@ func (s *server) readDuplicateCandidates(
 			return nil, err
 		}
 	}
-	// The drain writes, so it runs before the read's transaction holds the request's connection;
-	// it runs as the worker it stands in for, so no part of the create is written by it.
 	if err := s.drainSearchItemsBeforeSearch(ctx); err != nil {
 		return nil, err
 	}
@@ -555,13 +553,9 @@ func nearCopyCheckUnrecorded(candidate model.DuplicateCandidate) string {
 		"the same work, fold this issue into it", candidate.Key, candidate.Title, candidate.Key)
 }
 
-// nearCopyCheckUnrecordedLead is the words of nearCopyCheckUnrecorded before the key it names,
-// which a keyed replay reads the key after (nearCopyCheckUnrecordedKey).
 const nearCopyCheckUnrecordedLead = "this create's refusal could not be recorded, so it went in " +
 	"unchecked; the refusal named "
 
-// nearCopyCheckUnrecordedKey is the key of the near copy note names, where note is a
-// nearCopyCheckUnrecorded note; ok is false for any other note. A key holds no space.
 func nearCopyCheckUnrecordedKey(note string) (key string, ok bool) {
 	rest, ok := strings.CutPrefix(note, nearCopyCheckUnrecordedLead)
 	if !ok {
@@ -571,7 +565,4 @@ func nearCopyCheckUnrecordedKey(note string) (key string, ok bool) {
 	return key, ok && key != "" && !strings.ContainsAny(key, " \t\n")
 }
 
-// nearCopyCheckUnrecordedUnreadable is a nearCopyCheckUnrecorded note as a keyed replay answers it
-// to a caller who may no longer read the near copy it named: the create still went in unchecked,
-// and the note names no issue.
 const nearCopyCheckUnrecordedUnreadable = nearCopyCheckUnrecordedLead + "an issue the caller may no longer read"

@@ -55,8 +55,6 @@ func TestTheDailyAgesNameARelationAsTheFreezeDoes(t *testing.T) {
 	}
 }
 
-// dailyAges reads the daily ages on q as collect reads them, for the login q signs in as, which is
-// the login of the tests' server.
 func dailyAges(ctx context.Context, t *testing.T, q querier) []AgeReading {
 	t.Helper()
 	var login string
@@ -66,7 +64,6 @@ func dailyAges(ctx context.Context, t *testing.T, q querier) []AgeReading {
 	return dailyAgesOf(ctx, t, q, login)
 }
 
-// dailyAgesOf reads the daily ages on q as collect reads them, for Dispatch's login login.
 func dailyAgesOf(ctx context.Context, t *testing.T, q querier, login string) []AgeReading {
 	t.Helper()
 	ages, _, err := reader{q: q, log: &statementLog{}, login: login}.ages(ctx)
@@ -168,7 +165,6 @@ func TestTheDailyAgesAskDispatchsLoginWhatItMayVacuum(t *testing.T) {
 		t.Fatalf("create the login the read names: %v", err)
 	}
 	t.Cleanup(func() {
-		// A role spans the server: its grant goes first, while the test's database is there.
 		for _, sql := range []string{`revoke maintain on ` + granted + ` from ` + role, `drop role ` + role} {
 			if _, err := db.Pool.Exec(context.Background(), sql); err != nil {
 				t.Errorf("%s: %v", sql, err)
@@ -209,14 +205,8 @@ func TestTheDailyAgesAskDispatchsLoginWhatItMayVacuum(t *testing.T) {
 	}
 }
 
-// sessionDependent is a call or a name in SQL whose answer depends on the session's login: a
-// privilege check, a role membership test, or the login itself.
 var sessionDependent = regexp.MustCompile(`(?i)\b(has_\w+_privilege|pg_has_role|current_user|current_role|session_user|user)\b`)
 
-// askedOfDispatch reports why the daily ages would ask part of population, a FreezePopulation, of
-// the read login: a session-dependent call or name that populationOf does not ask of $1, a count of
-// $1::name that differs from the count of such calls, or no such call at all, which leaves this
-// check with nothing to read.
 func askedOfDispatch(population string) error {
 	rewritten := populationOf(population)
 	found := sessionDependent.FindAllStringIndex(rewritten, -1)

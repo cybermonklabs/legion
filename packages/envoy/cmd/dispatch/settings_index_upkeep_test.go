@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// hooks is overrides with DISPATCH_TEST_HOOKS=1 beside them.
 func hooks(overrides map[string]string) map[string]string {
 	with := map[string]string{"DISPATCH_TEST_HOOKS": "1"}
 	for name, value := range overrides {
@@ -21,9 +20,6 @@ func hooks(overrides map[string]string) map[string]string {
 	return with
 }
 
-// durationCases holds a duration setting of the index upkeep to its reader: unset is want, each
-// of taken is read into the field read answers, and each of refused refuses the boot naming the
-// setting. needsHooks is a test hook's, refused without DISPATCH_TEST_HOOKS=1.
 func durationCases(t *testing.T, name string, needsHooks bool, unset time.Duration, read func(bootConfig) time.Duration, taken []string, refused []string) {
 	t.Helper()
 	with := func(value string) map[string]string {
@@ -54,8 +50,6 @@ func durationCases(t *testing.T, name string, needsHooks bool, unset time.Durati
 }
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
-	// The tables reach indexupkeep.Config.Tables as namedtables.Parse reads them; unset names none,
-	// and an entry Parse refuses refuses the boot naming the setting.
 	"DISPATCH_INDEX_UPKEEP_TABLES": func(t *testing.T) {
 		want, err := namedtables.Parse("public.meaning_vectors_p_*,public.embeddings")
 		if err != nil {
@@ -72,8 +66,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_INDEX_UPKEEP_TABLES": value}, "DISPATCH_INDEX_UPKEEP_TABLES")
 		}
 	},
-	// Each unset default below is written out as a literal, not read from its indexupkeep constant,
-	// so a change to a constant fails here.
 	"DISPATCH_INDEX_UPKEEP_CPU_BAR": func(t *testing.T) {
 		if got := resolveWith(t, nil).IndexUpkeep.CPUBar; got != 0.6 {
 			t.Errorf("unset: bar = %v, want 0.6", got)
@@ -100,9 +92,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_INDEX_UPKEEP_BUILD_WORKERS": raw}, "DISPATCH_INDEX_UPKEEP_BUILD_WORKERS")
 		}
 	},
-	// 44 GiB, written 44GB or 46137344kB, is taken at the default 4 workers; 46137345kB, one kB,
-	// the setting's smallest step, past it, is refused naming the setting while builds have workers;
-	// with 0 workers 60GB is taken, since such a build takes no shared-memory segment.
 	"DISPATCH_INDEX_UPKEEP_BUILD_MEMORY": func(t *testing.T) {
 		unset := resolveWith(t, nil).IndexUpkeep
 		if unset.BuildMemory != "44GB" || unset.BuildMemoryBytes != 44<<30 {
@@ -152,9 +141,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			func(boot bootConfig) time.Duration { return boot.IndexUpkeep.FailingAge },
 			[]string{"1s", "30m", "6h"}, []string{"0s", "-1h", "60", "never"})
 	},
-	// The fixed gauge reads its file at each pass, under the test hooks alone; DatabaseGaugeConfig
-	// names it as the upkeep's record keeps it. A deployment's gauge beside it is
-	// TestADeploymentGaugeBesideTheFixedGaugeIsRefused's.
 	"DISPATCH_TEST_DATABASE_GAUGE_FILE": func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "gauge.json")
 		boot := resolveWith(t, hooks(map[string]string{"DISPATCH_TEST_DATABASE_GAUGE_FILE": " " + path + " "}))

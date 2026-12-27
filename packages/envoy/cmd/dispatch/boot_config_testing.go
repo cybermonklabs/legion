@@ -194,7 +194,6 @@ func indexUpkeepTestSettings(env settingValues, boot *bootConfig, problems *sett
 		postgresWaits bool
 	}{
 		{"DISPATCH_TEST_INDEX_UPKEEP_INTERVAL", &boot.IndexUpkeep.Interval, 0, indexupkeep.Interval, false},
-		// Both reach PostgreSQL as a lock_timeout in whole milliseconds, which reads 0ms as none.
 		{"DISPATCH_TEST_INDEX_UPKEEP_REBUILD_WAIT", &boot.IndexUpkeep.RebuildWait, time.Millisecond, indexupkeep.RebuildWait, true},
 		{"DISPATCH_TEST_INDEX_UPKEEP_OPTION_WAIT", &boot.IndexUpkeep.OptionWait, time.Millisecond, indexupkeep.OptionWait, true},
 	} {

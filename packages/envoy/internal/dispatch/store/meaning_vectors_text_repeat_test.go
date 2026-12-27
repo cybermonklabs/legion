@@ -12,21 +12,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// textRepeatDocument and textRepeatOtherDocument are documents of LABL, and textRepeatComment a
-// comment on LABL-1, whose ids sort apart, so an owner range takes one document and not the other.
 const (
 	textRepeatDocument      = "d0000000-0000-4000-8000-000000000001"
 	textRepeatOtherDocument = "e0000000-0000-4000-8000-000000000001"
 	textRepeatComment       = "c0000000-0000-4000-8000-000000000001"
 )
 
-// signedVector is a vector(1536) whose value i, counted from 1, is positive where i % 3 = 1 or
-// i > 1,024: its first 1,024 values quantize to signedVectorBits.
 const signedVector = `(select array_agg(case when g % 3 = 1 or g > 1024 then 0.5 else -0.25 end order by g)
 	from generate_series(1, 1536) g)::real[]`
 
-// signedVectorBits is binary_quantize of signedVector's first 1,024 values: a 1 where the value is
-// positive.
 var signedVectorBits = func() string {
 	var bits strings.Builder
 	for i := 1; i <= 1024; i++ {
@@ -115,7 +109,6 @@ func TestTheBitsColumnsHoldTheQuantizedPrefixOfTheirOwnKindAlone(t *testing.T) {
 	check("unmarked", false)
 }
 
-// repeatQueue is each (project, kind, owner) meaning_vectors_repeat_queue holds, in text order.
 func repeatQueue(t *testing.T, ctx context.Context, db *Store) []string {
 	t.Helper()
 	rows, err := db.Pool.Query(ctx, `select coalesce(project_key, '-') || ' ' || kind || ' ' || owner_id from meaning_vectors_repeat_queue order by 1`)
@@ -178,10 +171,6 @@ func TestEachWriteThatCanMakeAWindowARepeatQueuesItsOwner(t *testing.T) {
 	}
 }
 
-// textRepeatFixture seeds LABL with two documents and a comment whose windows the sync copies into
-// LABL's partition. Of textRepeatDocument's windows, b2 repeats b1's current text, b3 holds other
-// text, and b4 holds b1's text but its vector is of an older text, so it is not current;
-// textRepeatOtherDocument's b1 and b2 repeat each other, and so do the comment's b1 and b2.
 func textRepeatFixture(t *testing.T) *Store {
 	t.Helper()
 	db := openLabelTestStore(t)
@@ -210,7 +199,6 @@ func textRepeatFixture(t *testing.T) *Store {
 	return db
 }
 
-// repeats is each LABL copy marked text_repeat, by its id.
 func repeats(t *testing.T, ctx context.Context, db *Store) []string {
 	t.Helper()
 	rows, err := db.Pool.Query(ctx, `select id from meaning_vectors where project_key = 'LABL' and text_repeat order by id`)

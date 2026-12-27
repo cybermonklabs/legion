@@ -45,10 +45,6 @@ func pickTitledTerms(t *testing.T, srv *server, project, text, title string, exc
 	return picked
 }
 
-// chooseAmong chooses as the related-item check chooses among a text's lexemes once each is
-// counted: tf is each lexeme's frequency in the text, df how many of the project's items hold it,
-// and items how many items the project holds. It stands in for a project far larger than a test
-// seeds.
 func chooseAmong(items int, tf, df map[string]int) relatedTerms {
 	candidates := make([]relatedCandidate, 0, len(tf))
 	for lexeme, frequency := range tf {
@@ -437,9 +433,6 @@ func TestRelatedTermsTokenizeATextAsADocumentVersionsVectorIsBuilt(t *testing.T)
 	}
 }
 
-// pickIn picks text in project, the whole text its title, as who under every project with drop,
-// on the pool as the related-item check picks, with no drain before it: a write the worker has not
-// taken stays queued.
 func pickIn(t *testing.T, srv *server, project, text string, exclude relatedExclusion, who model.Actor, drop bool) relatedTerms {
 	t.Helper()
 	picked, err := srv.pickRelatedTerms(context.Background(), srv.deps.Store.Pool, project, text, text, exclude, who, everyProjectViewer, drop)
@@ -449,8 +442,6 @@ func pickIn(t *testing.T, srv *server, project, text string, exclude relatedExcl
 	return picked
 }
 
-// retitleIssue sets key's title as alice, which queues the issue for the search items worker and
-// runs no drain of the queue.
 func retitleIssue(t *testing.T, handler http.Handler, key, title string) {
 	t.Helper()
 	if retitled := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"title": title}, "alice"); retitled.Code != http.StatusOK {
@@ -458,8 +449,6 @@ func retitleIssue(t *testing.T, handler http.Handler, key, title string) {
 	}
 }
 
-// requireQueuedIssue fails t unless a row of search_items_queue names the issue key and its row of
-// search_items does not hold lexeme yet.
 func requireQueuedIssue(t *testing.T, database *store.Store, key, lexeme string) {
 	t.Helper()
 	var queued, held bool
@@ -599,18 +588,10 @@ func TestRelatedTermsCountAListedProjectLiveAndTheSameOnceTheWalkFillsIt(t *test
 	createSearchIssue(t, handler, "WALKED", "Beacon keeper rota", "The beacon keeper logs each lamp.")
 	createSearchIssue(t, handler, "WALKED", "Foghorn drill", "")
 	drainSearchItems(t, ctx, database)
-	listed := func() bool {
-		t.Helper()
-		var listed bool
-		if err := database.Pool.QueryRow(ctx, `select `+store.SearchWordCountsListedSQL, "WALKED").Scan(&listed); err != nil {
-			t.Fatalf("read whether WALKED is on the not-filled list: %v", err)
-		}
-		return listed
-	}
 	if err := database.RecountSearchWordCounts(ctx, "WALKED"); err != nil {
 		t.Fatalf("list WALKED for a recount: %v", err)
 	}
-	if !listed() {
+	if !searchWordsListed(t, database, "WALKED") {
 		t.Fatal("WALKED is off the not-filled list after its recount listed it")
 	}
 	const text = "lighthouse beacon keeper foghorn lamp"
@@ -623,10 +604,10 @@ func TestRelatedTermsCountAListedProjectLiveAndTheSameOnceTheWalkFillsIt(t *test
 		t.Fatalf("the listed project's check pick = %+v over %d items, want terms over its rows that hold a word, counted live: its kept counts hold none",
 			before[0].Terms, before[0].Items)
 	}
-	if _, err := database.FillSearchWordCounts(ctx); err != nil {
+	if _, err := database.FillSearchWordCounts(ctx, map[string]int{}); err != nil {
 		t.Fatalf("walk search_items for the listed project: %v", err)
 	}
-	if listed() {
+	if searchWordsListed(t, database, "WALKED") {
 		t.Fatal("WALKED is still on the not-filled list after the walk")
 	}
 	after := [2]relatedTerms{
@@ -639,4 +620,13 @@ func TestRelatedTermsCountAListedProjectLiveAndTheSameOnceTheWalkFillsIt(t *test
 				name, after[index].Terms, after[index].Items, before[index].Terms, before[index].Items)
 		}
 	}
+}
+
+func searchWordsListed(t *testing.T, database *store.Store, project string) bool {
+	t.Helper()
+	var listed bool
+	if err := database.Pool.QueryRow(t.Context(), `select exists (select from search_word_projects where project_key = $1 and listed)`, project).Scan(&listed); err != nil {
+		t.Fatalf("read whether %s is on the word counts' list: %v", project, err)
+	}
+	return listed
 }

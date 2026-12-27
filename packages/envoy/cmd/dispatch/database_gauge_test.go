@@ -45,8 +45,6 @@ func TestTheDatabaseGaugeCommandPrintsTheReading(t *testing.T) {
 
 	stdout.Reset()
 	dir := filepath.Join(t.TempDir(), "capture")
-	// The service's pageSize: --capture itself must ask for pages of 10, or the replay, which
-	// recorded pageSize=10, answers nothing.
 	capturing := dbgaugetest.Serve(t, dbgaugetest.Admit)
 	capturing.PageSize = 0
 	if code := runDatabaseGauge(context.Background(), []string{"--capture", dir}, capturing, &stdout, &stderr); code != 0 {

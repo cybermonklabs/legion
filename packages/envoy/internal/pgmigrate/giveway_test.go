@@ -18,17 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The maintenance key and name Dispatch's server gives each maintenance backend: UPKP, its key 0
-// (indexupkeep.KeyNamespace), and store.MaintenanceApplicationPrefix. This package imports
-// neither, since a GiveWay takes both as data; the tests write the server's values.
 const (
 	testMaintenanceKey         int32 = 0x55504B50
 	testMaintenancePrefix            = "dispatch-maintenance:"
 	testMaintenanceApplication       = testMaintenancePrefix + "reindex"
 )
 
-// gaveWays records each backend a lock watch told its GiveWay's Gave of. Gave runs on the watch's
-// goroutine, so the record takes a lock.
 type gaveWays struct {
 	mu   sync.Mutex
 	gave []GaveWay
@@ -46,27 +41,18 @@ func (g *gaveWays) all() []GaveWay {
 	return slices.Clone(g.gave)
 }
 
-// giveWay is the GiveWay Dispatch's server gives its runner, telling g of each backend it signals.
 func (g *gaveWays) giveWay() *GiveWay {
 	return &GiveWay{Namespace: testMaintenanceKey, Key: 0, ApplicationPrefix: testMaintenancePrefix, Gave: g.record}
 }
 
-// holder is a session of a test's own that holds a statement up.
 type holder struct {
 	conn         *pgx.Conn
 	tx           pgx.Tx
 	pid          uint32
 	backendStart time.Time
-	// ended answers the error the holder's sleep ended with, once its transaction has rolled back;
-	// nil where the holder runs no sleep.
-	ended <-chan error
+	ended        <-chan error
 }
 
-// holdUp opens a session on url named application which takes the maintenance key where key is
-// true, opens a transaction and runs lock in it where lock is not empty. Where sleep is true it
-// then runs pg_sleep(60) in that transaction, so it holds its locks and an open snapshot while a
-// statement runs, as a rebuild or a cleanup vacuum does, and holdUp returns once that statement
-// runs; otherwise it leaves the session idle in its transaction. The sleep ends when the test does.
 func holdUp(t *testing.T, ctx context.Context, url, application string, key bool, lock string, sleep bool) holder {
 	t.Helper()
 	config, err := pgx.ParseConfig(url)
@@ -108,8 +94,6 @@ func holdUp(t *testing.T, ctx context.Context, url, application string, key bool
 		_ = h.tx.Rollback(context.Background())
 		ended <- err
 	}()
-	// A pgx.Conn serves one goroutine at a time, so the sleep's goroutine is done with conn before
-	// conn's Close, the cleanup registered above, which runs after this one.
 	t.Cleanup(func() {
 		stop()
 		testwait.Receive(t, "the holder's sleep to end, before its connection closes", done)
@@ -130,12 +114,6 @@ func holdUp(t *testing.T, ctx context.Context, url, application string, key bool
 	return h
 }
 
-// orphan leaves h's backend as a server process that stopped in mid-statement leaves its own: it
-// sends pg_sleep(60) as one simple Query message on h's socket itself and closes the socket, so the
-// backend runs on, with its key, its transaction and its locks, and has no client. pgx sends
-// nothing here: a read of its that the close broke would send the backend a CancelRequest
-// (pgconn's asyncClose), which is the end this case must not get from anywhere but the give-way.
-// Once the test ends, a backend still running is terminated.
 func orphan(t *testing.T, ctx context.Context, url string, h holder) {
 	t.Helper()
 	hijacked, err := h.conn.PgConn().Hijack()
@@ -160,7 +138,6 @@ func orphan(t *testing.T, ctx context.Context, url string, h holder) {
 	})
 }
 
-// holderRuns reads whether backend pid runs the holder's sleep.
 func holderRuns(t *testing.T, ctx context.Context, observer *pgx.Conn, pid uint32) bool {
 	t.Helper()
 	var running bool
@@ -171,7 +148,6 @@ func holderRuns(t *testing.T, ctx context.Context, observer *pgx.Conn, pid uint3
 	return running
 }
 
-// backendGone reads whether no backend has pid.
 func backendGone(t *testing.T, ctx context.Context, observer *pgx.Conn, pid uint32) bool {
 	t.Helper()
 	var gone bool
@@ -181,8 +157,6 @@ func backendGone(t *testing.T, ctx context.Context, observer *pgx.Conn, pid uint
 	return gone
 }
 
-// execIn applies migration as a runner does: Exec in a transaction of its own on runner, committed
-// where Exec succeeds.
 func execIn(ctx context.Context, locking Locking, runner *pgx.Conn, migration Migration) error {
 	tx, err := runner.Begin(ctx)
 	if err != nil {
@@ -195,7 +169,6 @@ func execIn(ctx context.Context, locking Locking, runner *pgx.Conn, migration Mi
 	return tx.Commit(ctx)
 }
 
-// requireCancelled requires the holder's sleep to have ended with SQLSTATE 57014, a cancel.
 func requireCancelled(t *testing.T, h holder) {
 	t.Helper()
 	err := testwait.Receive(t, "the holder's sleep to end", h.ended)
@@ -205,8 +178,6 @@ func requireCancelled(t *testing.T, h holder) {
 	}
 }
 
-// requireGaveOnce requires gave to name one backend, h's, which carries application and held up
-// waiter's wait for lock.
 func requireGaveOnce(t *testing.T, gave []GaveWay, h holder, application, waiter, lock string) {
 	t.Helper()
 	if len(gave) != 1 {
@@ -219,8 +190,6 @@ func requireGaveOnce(t *testing.T, gave []GaveWay, h holder, application, waiter
 	}
 }
 
-// requireLeftAlone requires err to be the *LockTimeoutError of a wait behind h, gave to name no
-// backend, and h's sleep to run on.
 func requireLeftAlone(t *testing.T, ctx context.Context, url string, err error, gave []GaveWay, h holder) {
 	t.Helper()
 	var timedOut *LockTimeoutError
@@ -299,17 +268,11 @@ func TestAMigrationCancelsTheMaintenanceBackendThatHoldsItUp(t *testing.T) {
 	}
 }
 
-// heldUpMigration runs the migration of TestAMigrationCancelsTheMaintenanceBackendThatHoldsItUp
-// under locking, behind a holder named application that takes the maintenance key where key is
-// true, and answers the holder and the migration's answer. The lock_timeout is 1 s, so a migration
-// left waiting times out at once.
 func heldUpMigration(t *testing.T, ctx context.Context, url string, locking Locking, application string, key bool) (holder, error) {
 	t.Helper()
 	return heldUpMigrationAs(t, ctx, url, url, locking, application, key)
 }
 
-// heldUpMigrationAs is heldUpMigration with the holder signed in through holderURL, which names
-// url's database: every login may take the lock on t.
 func heldUpMigrationAs(t *testing.T, ctx context.Context, url, holderURL string, locking Locking, application string, key bool) (holder, error) {
 	t.Helper()
 	runner := connect(t, ctx, url)
@@ -358,13 +321,11 @@ func TestAMigrationLeavesAMaintenanceBackendOfAnotherLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal("the test database's URL does not parse")
 	}
-	// A role is the whole server's, so its name carries the test's own database's.
 	other := strings.TrimPrefix(parsed.Path, "/") + "_other"
 	admin := connect(t, ctx, url)
 	if _, err := admin.Exec(ctx, "create role "+other+" login password 'other'"); err != nil {
 		t.Fatal(err)
 	}
-	// Registered before the holder connects, so the holder closes first.
 	t.Cleanup(func() {
 		if _, err := admin.Exec(context.Background(), "drop owned by "+other+"; drop role "+other); err != nil {
 			t.Errorf("drop the test's role: %v", err)

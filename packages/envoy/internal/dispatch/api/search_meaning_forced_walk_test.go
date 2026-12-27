@@ -26,17 +26,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// forcedWalkTracer records every statement a server's pool sends, each statement of a batch
-// among them, with its backend, its arguments, the SQLSTATE it ended with ("" for none) and when
-// it ended. taken counts the statements take has handed out, so a statement that ends after the
-// take that handed it out leaves the statements recorded since alone.
 type forcedWalkTracer struct {
 	mu    sync.Mutex
 	sent  []forcedWalkSent
 	taken int
 }
 
-// forcedWalkSent is one statement forcedWalkTracer recorded.
 type forcedWalkSent struct {
 	pid   uint32
 	sql   string
@@ -91,7 +86,6 @@ func (r *forcedWalkTracer) TraceBatchQuery(_ context.Context, conn *pgx.Conn, da
 
 func (r *forcedWalkTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// take answers the statements recorded since the last take, and forgets them.
 func (r *forcedWalkTracer) take() []forcedWalkSent {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -100,9 +94,6 @@ func (r *forcedWalkTracer) take() []forcedWalkSent {
 	return sent
 }
 
-// forcedWalkItem is one item statement a search sent, read from its marker comment
-// (/* meaning walk issue */ and so on): its kind, graph kind and project, at index at of the
-// statements recorded, with the setting statements its backend sent before it in its transaction.
 type forcedWalkItem struct {
 	at       int
 	kind     string
@@ -112,10 +103,6 @@ type forcedWalkItem struct {
 	settings []explaintest.Statement
 }
 
-// forcedWalkItems is every item statement of sent, each with its project, which a walk, an exact
-// and a short item bind third from last (meaningQueue.itemArguments), and the settings its backend
-// sent before it since its transaction began: every set local of a statement it sent alone, and
-// every set_config of a batch (localSettingSQL).
 func forcedWalkItems(sent []forcedWalkSent) []forcedWalkItem {
 	var items []forcedWalkItem
 	for at, statement := range sent {
@@ -164,8 +151,6 @@ func forcedWalkItems(sent []forcedWalkSent) []forcedWalkItem {
 	return items
 }
 
-// forcedWalkArgs is arguments without the query mode the store puts in front of a statement it
-// binds to a cut, which is no argument of the statement.
 func forcedWalkArgs(arguments []any) []any {
 	return slices.DeleteFunc(slices.Clone(arguments), func(argument any) bool {
 		_, mode := argument.(pgx.QueryExecMode)
@@ -173,8 +158,6 @@ func forcedWalkArgs(arguments []any) []any {
 	})
 }
 
-// forcedWalkPlan is EXPLAIN (FORMAT JSON) of sql with arguments under settings, replayed in order
-// in a read-only REPEATABLE READ transaction of its own that is rolled back.
 func forcedWalkPlan(t testing.TB, database *store.Store, sql string, arguments []any, settings []explaintest.Statement) []explaintest.Node {
 	t.Helper()
 	return forcedWalkExplain(t, database, "explain (format json) ", sql, arguments, settings)
@@ -200,8 +183,6 @@ func forcedWalkExplain(t testing.TB, database *store.Store, explain, sql string,
 	return explaintest.Nodes(t, explaintest.OnePlan(t, raw))
 }
 
-// walkSubtree is the nodes under an item's walk CTE, <arm>_walk, of which an item statement writes
-// one at most, or nil where nodes holds none.
 func walkSubtree(nodes []explaintest.Node) []int {
 	at := slices.IndexFunc(nodes, func(node explaintest.Node) bool {
 		return strings.HasPrefix(node.SubplanName, "CTE ") && strings.HasSuffix(node.SubplanName, "_walk")
@@ -212,11 +193,6 @@ func walkSubtree(nodes []explaintest.Node) []int {
 	return explaintest.Subtree(nodes, at)
 }
 
-// requireGraphWalk fails t unless the walk CTE in nodes, a walk of a slice of graph kind key,
-// scans project's graph of that kind by its exact name, with no Sort or Incremental Sort between a
-// scan of the walked partition and the CTE, and no scan of the partition's retired graph over every
-// kind anywhere in the walk's subtree. A Sort under a window test's subplan, such as the read of an
-// ask's state at a cut from its events, orders that read's own few rows and not the walk's.
 func requireGraphWalk(t testing.TB, what string, nodes []explaintest.Node, project, key string) {
 	t.Helper()
 	subtree := walkSubtree(nodes)
@@ -253,9 +229,6 @@ func requireGraphWalk(t testing.TB, what string, nodes []explaintest.Node, proje
 	}
 }
 
-// forcedWalkWorld is a walk-twin template's database with a server whose every arm walks each
-// slice of more than one copy (walkTwinServerOptions) through its graph, every graph recorded
-// resident, its pool traced.
 type forcedWalkWorld struct {
 	database *store.Store
 	handler  http.Handler
@@ -273,8 +246,6 @@ func newForcedWalkWorld(t *testing.T) *forcedWalkWorld {
 	return &forcedWalkWorld{database: database, handler: handler, served: served, tracer: tracer}
 }
 
-// forcedWalkTarget is a search of every kind of walkTwinQuery, which no row holds, so it answers
-// the meaning lists alone; project narrows it where not "".
 func forcedWalkTarget(project string) string {
 	query := url.Values{"q": {walkTwinQuery}, "limit": {fmt.Sprint(searchMaxLimit)}}
 	if project != "" {
@@ -283,7 +254,6 @@ func forcedWalkTarget(project string) string {
 	return "/api/v1/search/results?" + query.Encode()
 }
 
-// search answers target's response to the reader and the statements its server sent.
 func (w *forcedWalkWorld) search(t *testing.T, target string) (string, []forcedWalkSent) {
 	t.Helper()
 	w.served.detached.Wait()
@@ -293,8 +263,6 @@ func (w *forcedWalkWorld) search(t *testing.T, target string) (string, []forcedW
 	return response.Body.String(), w.tracer.take()
 }
 
-// forcedWalkResults is body's results as the queue tests compare them: each one's kind, id and
-// rank, in order, and its total; nothing of how long it took.
 func forcedWalkResults(t *testing.T, body string) string {
 	t.Helper()
 	var response struct {
@@ -315,7 +283,6 @@ func forcedWalkResults(t *testing.T, body string) string {
 	return strings.Join(ranked, ", ")
 }
 
-// cause is the degraded cause the record of body's search names, "" for none.
 func (w *forcedWalkWorld) cause(t *testing.T, body string) string {
 	t.Helper()
 	var response struct {
@@ -331,7 +298,6 @@ func (w *forcedWalkWorld) cause(t *testing.T, body string) string {
 	return deref(cause)
 }
 
-// cut takes a cut once every write so far is in the keyword table of past text.
 func (w *forcedWalkWorld) cut(t *testing.T) asof.Cut {
 	t.Helper()
 	awaitBackgroundWrites(t, w.served)
@@ -341,9 +307,6 @@ func (w *forcedWalkWorld) cut(t *testing.T) asof.Cut {
 	return cut
 }
 
-// related answers bob's related-item check of HOME of walkTwinCheckTitle as a question's
-// (POST /api/v1/projects/{key}/related), which runs the check's cross-project leg, and the
-// statements the server sent.
 func (w *forcedWalkWorld) related(t *testing.T) (*displaymodel.Suggestions, []forcedWalkSent) {
 	t.Helper()
 	w.served.detached.Wait()
@@ -354,8 +317,6 @@ func (w *forcedWalkWorld) related(t *testing.T) (*displaymodel.Suggestions, []fo
 	return decodeBody[*displaymodel.Suggestions](t, response), w.tracer.take()
 }
 
-// forcedWalkLeg reports whether statement is an item of the related-item check's cross-project leg,
-// whose CTEs its arm names (relatedOtherProjectsArm).
 func forcedWalkLeg(statement forcedWalkSent) bool {
 	return strings.Contains(statement.sql, relatedOtherProjectsArm.name+"_")
 }
@@ -439,8 +400,6 @@ func TestAColdGraphsWalkEndsAtItsShare(t *testing.T) {
 			w := newForcedWalkWorld(t)
 			forget(t, w, "HOME")
 			w.served.meaningQueueHelpers = 1
-			// The helper waits for its connection as long as the machine's load needs, so the cold
-			// item's connection has one beside it to hold.
 			w.served.meaningArmsAcquire = time.Minute
 			w.served.meaningColdBudget = -1
 			w.served.meaningColdUnderTimeLeft = row.control
@@ -460,8 +419,6 @@ func TestAColdGraphsWalkEndsAtItsShare(t *testing.T) {
 					return nil
 				}
 				if coldConn >= 0 && !coldTaken {
-					// Held at most until the cold item's sleep is past, so a connection whose
-					// item the cold connection waits on is let go.
 					wait := coldShare + 2*time.Second
 					mu.Unlock()
 					select {

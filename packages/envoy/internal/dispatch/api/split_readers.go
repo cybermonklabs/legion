@@ -5,9 +5,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A graph holds every copy of its kind in a project, and the word counts count every item of it, so
-// a row only some readers may read could change the other readers' results even when a read filters
-// that row out.
 func indexesSplittingReaders(graphs []store.MeaningGraphKind, counted, visibilities []string, admitted func(nodeKind, visibility string) bool) []string {
 	var splitting []string
 	name := func(index string, nodeKinds []string) {

@@ -53,8 +53,6 @@ func writeMutants(root, output string) error {
 		{"no-lock-timeout", "freeze.go", "set_config('lock_timeout', '30s', false)", "set_config('lock_timeout', '0', false)"},
 		{"server-limit", "freeze.go", "current_setting('autovacuum_freeze_max_age')::bigint - $1", "current_setting('autovacuum_freeze_max_age')::bigint - ($1 * 0)"},
 		{"omitted-cutoff", "freeze.go", `"cutoff", heap.cutoff, "cutoff_age", heap.cutoffAge,`, ""},
-		// cf-freeze-all's: the catalog over the HNSW tables alone, each relation judged by its own
-		// age alone, and the population with the catalogs every database shares.
 		{"hnsw-only", "freeze.go", "\twhere ` + FreezePopulation + ` order by n.nspname, c.relname`", "\twhere ` + FreezePopulation + ` and ` + HNSWIndexed + ` order by n.nspname, c.relname`"},
 		{"main-age-only", "freeze.go", "c.relname), ` + Age + `, ` + HNSWIndexed + `", "c.relname), pg_catalog.age(c.relfrozenxid)::bigint, ` + HNSWIndexed + `"},
 		{"shared-catalogs", "population.go", " and not c.relisshared", ""},

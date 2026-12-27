@@ -11,16 +11,13 @@ import (
 	"time"
 )
 
-// fileCopies is the list alter writes beside the copies it makes.
 const fileCopies = "copies.json"
 
-// What the evaluation of a copy must answer.
 const (
 	expectFail = "fail"
 	expectPass = "pass"
 )
 
-// r4Deadline is R4's deadline, which an altered copy's cycle overruns.
 const r4Deadline = 20 * time.Hour
 
 // Copy is one copy alter made: its directory's name, what its evaluation must answer, for an
@@ -38,19 +35,11 @@ type Copies struct {
 	Copies []Copy `json:"copies"`
 }
 
-// alteration is one copy cf-production's negative control lists, and the change that makes it from
-// a passing record. Each change reads what it changes from the record, so it stays one fault on any
-// record whose cycle, rebuilds and readings have the passing record's shape.
 type alteration struct {
 	Copy
 	change func(r *Record) error
 }
 
-// alterations is every copy the negative control lists, twelve that fail, each on its own rule, and
-// two that pass; five more that fail on a missing rule: copies that keep the spans a reading
-// claims and empty its rows, which an hour that holds no row would otherwise read as a zero; and a
-// relation past R1's threshold that the freeze did not freeze, which fails, and one it froze,
-// which passes.
 var alterations = []alteration{
 	{Copy{Name: "pg-type-age-at-limit", Expect: expectFail, Rule: "age-reading", Files: []string{fileAges},
 		What: "pg_type's last daily age is 200,000,000"}, alterPgTypeAge},
@@ -96,8 +85,6 @@ var alterations = []alteration{
 		What: "public.schema_migrations' first daily age is 152,000,000, past R1's threshold, the freeze's line with outcome=done names it an hour later, and its next daily age is the transaction IDs assigned since that line"}, alterPastThresholdFrozen},
 }
 
-// alter writes each copy of alterations, made from the record in from, under into, which must be
-// empty or absent, and the list of them in into/copies.json.
 func alter(from, into string) error {
 	if entries, err := os.ReadDir(into); err == nil && len(entries) > 0 {
 		return fmt.Errorf("%s holds files; alter writes into an empty directory, so no earlier copy is taken for one of these", into)
@@ -124,7 +111,6 @@ func alter(from, into string) error {
 	return writeJSON(filepath.Join(into, fileCopies), made)
 }
 
-// recordCycle is the cycle of a record an alteration changes.
 func recordCycle(r *Record) (cycle, error) {
 	c, ok := deriveCycle(r)
 	if !ok || c.End == nil {
@@ -333,7 +319,6 @@ func alterWriteCountsHourEmpty(r *Record) error {
 	return dropWriteCounts(r, last, last.Add(time.Hour))
 }
 
-// dropWriteCounts takes out every row of the write counts from from to to.
 func dropWriteCounts(r *Record, from, to time.Time) error {
 	held := len(r.WriteCounts.Hours)
 	r.WriteCounts.Hours = slices.DeleteFunc(r.WriteCounts.Hours, func(row ClassHour) bool { return !row.Hour.Before(from) && row.Hour.Before(to) })
@@ -387,8 +372,6 @@ func alterAuthidWraparound(r *Record) error {
 	return nil
 }
 
-// catalogReads are the catalog and statistics reads the check runs inside the traffic window, each
-// naming the table it reads as a parameter.
 var catalogReads = []Statement{
 	{Purpose: "the table's indexes in pg_class", SQL: "select c.oid, c.relname from pg_class c where c.oid in (select indexrelid from pg_index where indrelid = $1::regclass)"},
 	{Purpose: "the table's indexes in pg_index", SQL: "select i.indexrelid, i.indisvalid from pg_index i where i.indrelid = $1::regclass"},
@@ -410,19 +393,12 @@ func alterCatalogReadsInside(r *Record) error {
 	return nil
 }
 
-// pastThresholdRelation is the table the past-threshold copies move past R1's threshold: an
-// application table with a daily reading on each day of the record.
 const pastThresholdRelation = "public.schema_migrations"
 
 func alterPastThresholdNotFrozen(r *Record) error { return pastThreshold(r, false) }
 
 func alterPastThresholdFrozen(r *Record) error { return pastThreshold(r, true) }
 
-// pastThreshold sets pastThresholdRelation's first daily age 2,000,000 past R1's threshold. Where
-// frozen, the freeze's line with outcome=done names it an hour after that reading, and its next
-// daily age is the transaction IDs the instance assigned from that line to the reading; otherwise
-// no line names it, and its next daily age is the first plus those assigned between the two
-// readings. Either way no age rule fails beside the rule the copy is for.
 func pastThreshold(r *Record, frozen bool) error {
 	var series []int
 	for at, reading := range r.Ages.Readings {

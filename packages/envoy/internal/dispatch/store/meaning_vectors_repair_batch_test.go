@@ -34,7 +34,6 @@ func TestALargeOwnersRepairFinishesInBatches(t *testing.T) {
 			exec := func(what, sql string, arguments ...any) { t.Helper(); execFixture(t, ctx, db, what, sql, arguments...) }
 			exec("seed the destination", `insert into projects (key, name, default_assignee) values ('MVTO', 'Destination', 'alice@d.example')`)
 			exec("seed the comment", `insert into comments (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Comment')`, comment)
-			// No two windows are equal: each leans on a pair of axes of its own.
 			exec("embed the comment's windows", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 				select 'comment_block', 'comment/' || $1 || '#b' || g, 'text', 'h' || g, 'h' || g,
 				       (select array_agg(case when d = 1 + g % 1000 then 0.8 when d = 1001 + g / 1000 then 0.6 else 0 end order by d)
@@ -96,9 +95,6 @@ func TestALargeOwnersRepairFinishesInBatches(t *testing.T) {
 				if added := copies("MVTO") - before; added > 100 {
 					t.Errorf("repair step %d copied %d windows, want at most 100", steps, added)
 				}
-				// The first call that copies also deletes LABL's copies (the first step may only
-				// observe the queued repair, which waits for older transactions), and the repair stays
-				// queued for the batches that copy the rest into MVTO.
 				if left, copied := copies("LABL"), copies("MVTO"); copied > 0 && left > 0 {
 					t.Errorf("after repair step %d MVTO holds %d copies and LABL still %d of the comment's copies, want none in LABL once copying began", steps, copied, left)
 				} else if left == 0 && queued() > 0 {
@@ -129,8 +125,6 @@ func TestALargeOwnersRepairFinishesInBatches(t *testing.T) {
 // 10 minutes ago, its failure is logged as a warning. The control drops the trigger: the next pass
 // repairs A too.
 func TestARepairThatKeepsFailingHoldsNoRepairBehindIt(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read the lines
-	// the worker logs for A.
 	db := openLabelTestStore(t)
 	ctx := context.Background()
 	exec := func(what, sql string, arguments ...any) { t.Helper(); execFixture(t, ctx, db, what, sql, arguments...) }
@@ -194,9 +188,6 @@ func TestARepairThatKeepsFailingHoldsNoRepairBehindIt(t *testing.T) {
 	}
 }
 
-// commentsOwedToMVTO seeds MVTO and, on LABL-1, each comment with its count of windows, makes the
-// partitions, moves LABL-1 to MVTO and forgets the repairs the move queued, so each comment's copies
-// are owed to MVTO and no repair is queued. copies counts a comment's copies in a project.
 func commentsOwedToMVTO(t *testing.T, db *Store, comments []string, windows []int) (copies func(project, comment string) int) {
 	t.Helper()
 	ctx := context.Background()
@@ -291,8 +282,6 @@ func TestALargeRepairGoesBehindTheRepairsQueuedAfterIt(t *testing.T) {
 	copies := commentsOwedToMVTO(t, db, []string{large, small}, []int{250, 1})
 	execFixture(t, ctx, db, "queue A's repair", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ('comment_block', 'comment/' || $1)`, large)
 	execFixture(t, ctx, db, "queue B's repair", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ('comment_block', 'comment/' || $1)`, small)
-	// A pass of one owner observes one repair (observeMeaningVectorOwnerRepairs), so both are
-	// observed here, A first, as a pass of the full batch observes them.
 	execFixture(t, ctx, db, "observe A's repair, then B's", `update meaning_vectors_owner_repairs
 		set seen_at = clock_timestamp() - case when owner_id = 'comment/' || $1 then interval '2 seconds' else interval '1 second' end`, large)
 	queued := func(comment string) bool { return commentRepairQueued(t, db, comment) }
@@ -334,8 +323,6 @@ func TestALargeRepairGoesBehindTheRepairsQueuedAfterIt(t *testing.T) {
 // it; the third copies A's next 100, so the open transaction did not make A unclaimable, and no pass
 // logged the repair as stalled.
 func TestALargeRepairKeepsItsFirstObservation(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read whether a
-	// pass warned of a stalled repair.
 	const (
 		large = "6a6a6a6a-6a6a-46a6-86a6-6a6a6a6a6a6a"
 		small = "6b6b6b6b-6b6b-46b6-86b6-6b6b6b6b6b6b"

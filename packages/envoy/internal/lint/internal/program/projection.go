@@ -137,8 +137,6 @@ func (b *builder) formattedTableWrites(call *ast.CallExpr) []RuntimeWrite {
 	if !call.Ellipsis.IsValid() {
 		reading = sqltext.NewPrintf(len(call.Args) - 1)
 	}
-	// previous is the last %s or %v verb read: where it starts and ends, and the name its argument
-	// gives, the schema of a table whose verb follows it after a dot.
 	var previous struct {
 		start, end int
 		name       string

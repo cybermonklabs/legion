@@ -48,12 +48,6 @@ func openServerStore(ctx context.Context, boot bootConfig, extra ...store.OpenOp
 	return database, nil
 }
 
-// giveWayOption is the give-way every lock watch runs on a store this binary opens to migrate or to
-// serve: a migration and the server's own index builds and drops each cancel a blocker that holds
-// the index upkeep's key (indexupkeep.KeyNamespace, key 0) and names itself a maintenance backend
-// (store.MaintenanceApplicationPrefix), and tell gave. The step-off boot's store (openStore), the
-// step-on boot's (openStepStore), envoy-dispatch migrate's (openReleaseStore) and a DB
-// subcommand's (openMigratedWithoutBlockSchema) all take it.
 func giveWayOption(gave *indexupkeep.GiveWays) store.OpenOption {
 	return store.WithGiveWay(pgmigrate.GiveWay{
 		Namespace: indexupkeep.KeyNamespace, Key: 0,
@@ -62,15 +56,10 @@ func giveWayOption(gave *indexupkeep.GiveWays) store.OpenOption {
 	})
 }
 
-// openStore opens a step-off boot's store (openServerStore) with the give-way (giveWayOption), which
-// tells startup.giveWays.
 func (startup *startupState) openStore() (*store.Store, error) {
 	return openServerStore(startup.ctx, startup.boot, giveWayOption(&startup.giveWays))
 }
 
-// openStepStore opens a step-on boot's store (openStepDatabase) with the same give-way, so the
-// server's own index builds and drops cancel a maintenance statement as a step-off boot's do. It
-// answers nil where the boot's context ended first.
 func (startup *startupState) openStepStore() *store.Store {
 	return openStepDatabase(startup.ctx, startup.boot, giveWayOption(&startup.giveWays))
 }
@@ -115,9 +104,6 @@ func (startup *startupState) openDatabase() {
 			os.Exit(1)
 		}
 	}
-	// A give-way the migrations' lock watch heard was logged at once; it is recorded now, against
-	// the record the migrations have made sure of, and every later one as it is heard. A step-on
-	// process binds once its gate has read this release's migrations applied.
 	startup.giveWays.Bind(database)
 	if err := settleSearchRanking(ctx, database); err != nil {
 		slog.Error("dispatch: settle how keyword search ranks", "error", err)

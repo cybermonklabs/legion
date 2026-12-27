@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// residencyPartition makes project's partition of meaning_vectors on db and fills it with copies
-// of each vector kind, copies[kind] of each, and answers the partition's name.
 func residencyPartition(t *testing.T, db *Store, project string, copies map[string]int) string {
 	t.Helper()
 	ctx := context.Background()
@@ -29,8 +27,6 @@ func residencyPartition(t *testing.T, db *Store, project string, copies map[stri
 	return partition
 }
 
-// residencyCopies writes n copies of kind into project's partition (or the default one where
-// project has none), each with a vector of its own.
 func residencyCopies(t *testing.T, db *Store, project, kind string, n int) {
 	t.Helper()
 	if _, err := db.Pool.Exec(context.Background(), `insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
@@ -41,8 +37,6 @@ func residencyCopies(t *testing.T, db *Store, project, kind string, n int) {
 	}
 }
 
-// buildResidencyGraph builds kind's graph of partition as the graph build defines it
-// (MeaningGraphKinds), named by MeaningGraphName.
 func buildResidencyGraph(t *testing.T, db *Store, partition string, kind MeaningGraphKind) {
 	t.Helper()
 	statement := `create index ` + MeaningGraphName(partition, kind.Key) + ` on ` + partition +
@@ -55,8 +49,6 @@ func buildResidencyGraph(t *testing.T, db *Store, partition string, kind Meaning
 	}
 }
 
-// residencyRows is every row of meaning_vectors_residency of partition: its graph's OID by the
-// graph kind its name gives.
 func residencyRows(t *testing.T, db *Store, partition string) map[string][]uint32 {
 	t.Helper()
 	rows, err := db.Pool.Query(context.Background(), `select coalesce(x.relname::text, '(gone)'), r.graph_oid::bigint
@@ -83,8 +75,6 @@ func residencyRows(t *testing.T, db *Store, partition string) map[string][]uint3
 	return byKind
 }
 
-// residencyGraphs is each graph of project the prewarm reads (ReadMeaningVectorIndexes), by its
-// graph kind.
 func residencyGraphs(t *testing.T, db *Store, project string) map[string]MeaningVectorIndex {
 	t.Helper()
 	indexes, err := ReadMeaningVectorIndexes(context.Background(), db.Pool, []string{project})
@@ -157,7 +147,6 @@ func TestARebuiltGraphsResidencyRowReplacesItsOldOne(t *testing.T) {
 	}
 }
 
-// reachKinds is MeaningGraphKinds with each kind's exact-read bound set to bound[kind.Key].
 func reachKinds(bound map[string]int) []MeaningGraphKind {
 	kinds := slices.Clone(MeaningGraphKinds)
 	for i := range kinds {

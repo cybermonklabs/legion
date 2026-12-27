@@ -732,12 +732,6 @@ func presentMeaningArguments(t testing.TB, ctx context.Context, database *store.
 		searchMeaningQueryArguments(ctx, parameters, vector, identity)))
 }
 
-// presentQueueArguments is presentSearchArguments for statement, a meaning statement of the present
-// whose arms served runs as its meaning queue (meaningQueueArms), the query embedded to vector by
-// identity. The queue runs on database, which may be another than served's (a twin), on a
-// REPEATABLE READ transaction of its own here, under the meaning scan's settings, as conn 0 serves
-// it where no helper opens, with served's seams, and the statement binds its answers as
-// runMeaningSearch binds them (meaningPageBindings), each parameter it reads nowhere bound null.
 func presentQueueArguments(t testing.TB, ctx context.Context, served *server, database *store.Store, parameters searchParameters, statement string, vector []float32, identity string) []any {
 	t.Helper()
 	arguments := presentSearchArguments(t, ctx, database, parameters, searchMeaningQueryArguments(ctx, parameters, vector, identity))
@@ -768,9 +762,6 @@ func presentQueueArguments(t testing.TB, ctx context.Context, served *server, da
 	return searchMeaningUnreadBound(statement, meaningPageBindings(arguments, queue, false, filled, inline))
 }
 
-// withMeaningVectorChoice is arguments with what a search of parameters binds after them for its
-// vector arms' choice of projects (testMeaningVectorReach, meaningVectorBindings), and arguments
-// alone where the set ranks no vector arm, whose statement binds none.
 func withMeaningVectorChoice(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, arguments []any) []any {
 	t.Helper()
 	if !(parameters.kinds.candidateKinds() | searchMeaningUnindexedKinds).hasVectorArm() {
@@ -779,8 +770,6 @@ func withMeaningVectorChoice(t testing.TB, ctx context.Context, database *store.
 	return append(arguments, meaningVectorBindings(testMeaningVectorReach(t, ctx, database, parameters))...)
 }
 
-// withMeaningVectorChoiceWhere is withMeaningVectorChoice where meaning, the arguments of a meaning
-// statement, and arguments alone for a keyword statement, which binds no choice.
 func withMeaningVectorChoiceWhere(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, meaning bool, arguments []any) []any {
 	t.Helper()
 	if !meaning {
@@ -789,12 +778,6 @@ func withMeaningVectorChoiceWhere(t testing.TB, ctx context.Context, database *s
 	return withMeaningVectorChoice(t, ctx, database, parameters, arguments)
 }
 
-// testMeaningVectorReach is how the vector arms a search of parameters holds inline reach its
-// projects, read on database in a transaction of its own as runMeaningSearch reads it for its inline
-// arms (meaningInlineReach): every project the search reads, read exactly
-// (meaningVectorReachBeforeFill). It is the reach of the arms every statement holds, as
-// runMeaningSearch reads it for a server without the vector forms' arms
-// (searchParameters.withStatementArms).
 func testMeaningVectorReach(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters) meaningVectorReach {
 	t.Helper()
 	tx, err := database.Pool.BeginTx(ctx, presentSearchTx)

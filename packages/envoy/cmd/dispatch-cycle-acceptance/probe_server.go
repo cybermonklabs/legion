@@ -19,20 +19,14 @@ import (
 	"time"
 )
 
-// probeUser is the person the probe acts as, through the server's test header identity.
 const probeUser = "probe@example.test"
 
-// serverProcess is one envoy-dispatch the probe started: its address, its log, and its stop.
 type serverProcess struct {
 	url     string
 	logPath string
 	stop    func() error
 }
 
-// startServer starts binary as a scratch Dispatch server on dsn with the test hooks and env, on a
-// port the kernel chose and held until the server serves on it (scripts/e2e/lib/held-port.py), and
-// waits for its /healthz. Its environment is only what it names: no production Dispatch, NATS or
-// cloud identity reaches it.
 func startServer(ctx context.Context, binary, root, dir, dsn string, env map[string]string) (*serverProcess, error) {
 	home := filepath.Join(dir, "server-home")
 	if err := os.MkdirAll(home, 0o700); err != nil {
@@ -126,7 +120,6 @@ func startServer(ctx context.Context, binary, root, dir, dsn string, env map[str
 	return server, nil
 }
 
-// await calls ready every half second until it answers true, answers an error, or within passes.
 func await(ctx context.Context, within time.Duration, what string, ready func() (bool, error)) error {
 	ctx, cancel := context.WithTimeout(ctx, within)
 	defer cancel()
@@ -146,8 +139,6 @@ func await(ctx context.Context, within time.Duration, what string, ready func() 
 	}
 }
 
-// apiClient calls a Dispatch server's API as one person, through the header identity of a test
-// server, or with a bearer token.
 type apiClient struct {
 	base   string
 	user   string
@@ -155,8 +146,6 @@ type apiClient struct {
 	client *http.Client
 }
 
-// call sends method path with query and body, JSON, and decodes a 2xx answer into out. Any other
-// status is an error that names the call, its status and the answer's first bytes.
 func (a apiClient) call(ctx context.Context, method, path string, query url.Values, body, out any) error {
 	target := a.base + path
 	if len(query) > 0 {
@@ -208,13 +197,11 @@ func (a apiClient) call(ctx context.Context, method, path string, query url.Valu
 	return nil
 }
 
-// searchAnswer is what the check reads of a search's answer: the id of its record.
 type searchAnswer struct {
 	SearchID string `json:"search_id"`
 	Total    *int   `json:"total"`
 }
 
-// search runs one search of the present through GET /api/v2/search-results.
 func (a apiClient) search(ctx context.Context, words, kind string, keywordsOnly bool) (searchAnswer, time.Time, error) {
 	query := url.Values{"q": {words}}
 	if kind != "" {
@@ -232,7 +219,6 @@ func (a apiClient) search(ctx context.Context, words, kind string, keywordsOnly 
 	return answer, at, err
 }
 
-// searchRecord is the part of a search record (GET /api/v1/search-records) the check reads.
 type searchRecord struct {
 	ID             string    `json:"id"`
 	SearchedAt     time.Time `json:"searched_at"`
@@ -249,13 +235,11 @@ type searchRecord struct {
 	} `json:"steps"`
 }
 
-// searchRecordsPage is one page of GET /api/v1/search-records.
 type searchRecordsPage struct {
 	Items []searchRecord `json:"items"`
 	Total int            `json:"total"`
 }
 
-// searchRecords reads every search record from from to to, at most 24 hours apart, page by page.
 func (a apiClient) searchRecords(ctx context.Context, from, to time.Time) ([]searchRecord, error) {
 	var records []searchRecord
 	for offset := 0; ; {
@@ -273,8 +257,6 @@ func (a apiClient) searchRecords(ctx context.Context, from, to time.Time) ([]sea
 	}
 }
 
-// recordOf waits for the record of the search id, searched at at, which the server stores once it
-// has answered.
 func (a apiClient) recordOf(ctx context.Context, id string, at time.Time) (searchRecord, error) {
 	var found searchRecord
 	err := await(ctx, 30*time.Second, "the record of search "+id, func() (bool, error) {

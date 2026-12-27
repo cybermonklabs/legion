@@ -687,9 +687,6 @@ func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM
 	}
 	must := searchParam(p.must)
 	meets := searchBM25Matches(p) + ` and (` + must + ` = '' or s.search @@ ` + must + `::tsquery)`
-	// offset 0 keeps the probe a correlated subplan, one probe of search_items for each fused hit:
-	// without it the planner may pull the test up into an anti join and, once the meaning arms'
-	// candidates make the fused hits look many, serve it by reading search_items whole.
 	unmatched := `(select count(*) from fused_lists f
     where f.kind <> 'comment'
       and not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + meets + ` offset 0))`
@@ -923,9 +920,6 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 	return readBM25By(ctx, tx, parameters, parameters.boundClock().Now().Add(bound))
 }
 
-// readBM25By is readBM25 under the search's deadline, a moment of parameters.boundClock(), fixed
-// before the search's transaction began, so every connection of a search's meaning queue and its
-// page end by one deadline (runMeaningSearch).
 func readBM25By(ctx context.Context, tx pgx.Tx, parameters searchParameters, deadline time.Time) (searchBM25Read, error) {
 	boundClock := parameters.boundClock()
 	var engine searchEngine
@@ -1173,10 +1167,6 @@ func (s *server) searchItemsReady(ctx context.Context, reads store.Queryer) erro
 
 const searchItemsFillGoneLine = "dispatch: search refused: the search items fill has no record, so search cannot tell whether search_items holds every item"
 
-// It stands in for the worker, which runs outside every request, so its batches run on a context
-// that ends with ctx and carries none of ctx's values (searchItemsWorkerContext): they are the
-// worker's transactions, not the request's, and take none of the request's steps or marks, such
-// as the step that marks its key committed.
 func (s *server) drainSearchItemsBeforeSearch(ctx context.Context) error {
 	if s.deps.SearchItemsWorkerRuns {
 		return nil
@@ -1187,8 +1177,6 @@ func (s *server) drainSearchItemsBeforeSearch(ctx context.Context) error {
 		taken, err := s.deps.Store.DrainSearchItemsQueue(worker, versions.HeadForm)
 		if err != nil {
 			if ended := ctx.Err(); ended != nil {
-				// The batch was cut off because ctx ended: answer ctx's own error, as a batch run on
-				// ctx would, so a caller can tell a deadline from a cancellation.
 				return fmt.Errorf("%w: %v", ended, err)
 			}
 			return err
@@ -1199,9 +1187,6 @@ func (s *server) drainSearchItemsBeforeSearch(ctx context.Context) error {
 	}
 }
 
-// searchItemsWorkerContext is a context that ends when ctx does and holds none of its values,
-// tracked by the pool as a background entry point's is (poolguard.WithTransactionTracking). It
-// takes ctx's end, not its deadline: a test's deadline can be a fake clock's. stop releases it.
 func searchItemsWorkerContext(ctx context.Context) (worker context.Context, stop context.CancelFunc) {
 	worker, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
 	unlink := context.AfterFunc(ctx, cancel)

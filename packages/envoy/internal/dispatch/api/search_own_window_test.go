@@ -405,8 +405,6 @@ func TestAKeywordDocumentHitNamesItsNearestWindowsBlock(t *testing.T) {
 	}
 }
 
-// ownWindowPages records each statement a search sends that holds an own-window leg, with its
-// arguments.
 type ownWindowPages struct {
 	mu   sync.Mutex
 	sent []explaintest.Statement

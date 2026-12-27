@@ -70,14 +70,8 @@ func TestMeaningGraphNeedIsCountTimesBytesWithMargin(t *testing.T) {
 	}
 }
 
-// testGraphKind is a graph kind whose rows take 1 MiB each, so a graph of 4·M/5 rows needs M MB
-// exactly where M is a multiple of 5.
 var testGraphKind = MeaningGraphKind{Key: "test", BytesPerRow: 1 << 20}
 
-// fakeGraph is one graph of a scheduler case: its partition and name, its need in MB (a multiple
-// of 5), how long its build phase lasts, and how long it then waits before it returns. Where it is
-// behind a graph that still runs when its build phase ends, it waits for that one's return too, as
-// a build waits for an older partial build's snapshot.
 type fakeGraph struct {
 	partition, name string
 	needMB          int64
@@ -90,11 +84,6 @@ func (g fakeGraph) asBuild() MeaningGraphBuild {
 		Index: pgmigrate.IndexBuild{Name: "test graph " + g.name, Table: g.partition, Index: g.name}}
 }
 
-// fakeLauncher plays each build the scheduler launches on the bubble's clock. At every launch it
-// holds what really runs, which the scheduler learns of only later, to check's budget: the memory
-// of every build that has not returned, the CPUs (1 + workers) of every build still in its build
-// phase, fewer than twice the CPUs in flight, a free partition, and a graph over the memory budget
-// alone. It records the launches in order and the most builds in flight at once.
 type fakeLauncher struct {
 	t      *testing.T
 	check  GraphBuildBudget
@@ -169,7 +158,6 @@ func (f *fakeLauncher) launch(_ context.Context, graph plannedGraph, done chan<-
 	return graphLaunch{started: true, backend: backend}, nil
 }
 
-// runningNames is the names of the builds that have not returned; the caller holds mu.
 func (f *fakeLauncher) runningNames() []string {
 	names := make([]string, 0, len(f.running))
 	for _, g := range f.running {
@@ -190,8 +178,6 @@ func (f *fakeLauncher) pastBuild(_ context.Context, backends []uint32) ([]uint32
 	return past, nil
 }
 
-// runScheduler runs the scheduler at budget over graphs in a bubble, the launcher holding it to
-// check, and answers the launcher once the scheduler has returned, having built every graph.
 func runScheduler(t *testing.T, budget, check GraphBuildBudget, graphs []fakeGraph) *fakeLauncher {
 	t.Helper()
 	f := &fakeLauncher{t: t, check: check.resolved(), graphs: map[string]fakeGraph{}, running: map[uint32]plannedGraph{},
@@ -202,12 +188,9 @@ func runScheduler(t *testing.T, budget, check GraphBuildBudget, graphs []fakeGra
 		builds = append(builds, g.asBuild())
 	}
 	synctest.Test(t, func(t *testing.T) {
-		// A goroutine of the bubble that waits on a channel made outside it is not durably
-		// blocked, so the bubble's clock would never move past it.
 		for _, g := range graphs {
 			f.returned[g.name] = make(chan struct{})
 		}
-		// The builds' phases pass on the bubble's clock, so their sleeps are made here.
 		f.sleep = time.Sleep
 		built, err := graphScheduler{budget: budget.resolved(), launcher: f, clock: clock.Real()}.run(context.Background(), planMeaningGraphs(builds, budget))
 		if err != nil || len(built) != len(graphs) {

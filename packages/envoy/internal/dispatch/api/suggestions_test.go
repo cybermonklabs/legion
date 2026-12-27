@@ -273,8 +273,6 @@ func suggestionsBehindLock(
 
 	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {
-		// The check runs past every route, so its context is given the viewer its keyword stage
-		// reads before its pick (snapshotViewerOf), held for no credential.
 		answered <- srv.relatedCheck(withHeldViewer(context.Background(), everyProjectViewer),
 			relatedInput{project: project, text: text, source: source, viewer: fixedRelatedViewer(everyProjectViewer)})
 	}()

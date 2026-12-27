@@ -23,13 +23,8 @@ const (
 	SearchWriteTakenLine     = "dispatch: the keyword index took a write"
 )
 
-// searchWriteStampsSetting is the setting on which search_items_queue_stamp (migration
-// 20261224201702) sends a session, at the commit of a transaction that queued rows of
-// search_items_queue, one notice for each such row it still holds (queuedSearchItemNotice).
 const searchWriteStampsSetting = "dispatch.search_write_stamps"
 
-// queuedSearchItemNotice is that notice's message; its detail is the row's kind and item id,
-// separated by a space.
 const queuedSearchItemNotice = "dispatch: queued a searchable item"
 
 const (
@@ -37,11 +32,6 @@ const (
 	takenSearchItemsKey  = "dispatch.store.takenSearchItems"
 )
 
-// stampSearchWrites has each connection that config opens set searchWriteStampsSetting in its
-// startup message, keep the items its notices name (noteQueuedSearchItem), and write
-// SearchWriteCommittedLine for them once the statement they came with has committed
-// (settleQueuedSearchItems). The notices come with the commit's own statement, so a write sends no
-// statement more. Every pool of the store copies the shared pool's config (openPoolLocked).
 func stampSearchWrites(config *pgx.ConnConfig) {
 	config.RuntimeParams[searchWriteStampsSetting] = "on"
 	config.OnNotice = noteQueuedSearchItem
@@ -86,9 +76,6 @@ func (searchWriteStamps) TraceCopyFromEnd(_ context.Context, conn *pgx.Conn, dat
 	settleQueuedSearchItems(conn.PgConn(), data.CommandTag, data.Err)
 }
 
-// settleQueuedSearchItems runs as each statement, batch or copy of conn ends. Where it left no
-// transaction open it ended one: queued and applied items are logged only where it succeeded and
-// was no commit that rolled back (whose tag is ROLLBACK), and are forgotten otherwise.
 func settleQueuedSearchItems(conn *pgconn.PgConn, tag pgconn.CommandTag, err error) {
 	custom := conn.CustomData()
 	queued, _ := custom[queuedSearchItemsKey].([]SearchItemKey)
@@ -106,7 +93,6 @@ func settleQueuedSearchItems(conn *pgconn.PgConn, tag pgconn.CommandTag, err err
 	logSearchItems(SearchWriteTakenLine, taken, at)
 }
 
-// logSearchItems writes line once for each distinct item of items, with at as its committed_at.
 func logSearchItems(line string, items []SearchItemKey, at time.Time) {
 	committedAt := at.UTC().Format(time.RFC3339Nano)
 	logged := make(map[SearchItemKey]bool, len(items))

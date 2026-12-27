@@ -62,8 +62,6 @@ func takeProjectFromTheReader(t *testing.T, database *store.Store, broker *event
 	}
 }
 
-// takeProject is takeProjectFromTheReader for a caller off the test's goroutine, which may not end
-// the test: it answers what failed.
 func takeProject(database *store.Store, broker *events.Broker, project string) error {
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)

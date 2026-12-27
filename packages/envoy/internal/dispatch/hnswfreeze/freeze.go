@@ -195,9 +195,6 @@ func (w *Worker) Pass(ctx context.Context) {
 	}
 }
 
-// readOldest reads Oldest through the shared pool, after the pass's last VACUUM has returned, on
-// every path after the catalog read: also when the server's shutdown cut the pass short, which
-// ends ctx and closes the pass's own connection, so the read keeps only ctx's values.
 func (w *Worker) readOldest(ctx context.Context) (Relation, error) {
 	read, cancel := context.WithTimeout(context.WithoutCancel(ctx), connectionTimeout)
 	defer cancel()
@@ -250,15 +247,11 @@ func vacuum(ctx context.Context, conn *pgx.Conn, t table) (result frozen, err er
 	return readFrozen(ctx, conn, t.OID)
 }
 
-// frozenRead reads a relation after its VACUUM: its own relfrozenxid, which R3's line names beside
-// the report's removable cutoff, and its Age, the measure the pass selected it by and logged as
-// age_before, so the line's two ages compare like with like.
 const frozenRead = `select c.relfrozenxid::text, ` + Age + `
 	from pg_catalog.pg_class c
 	left join pg_catalog.pg_class t on t.oid = c.reltoastrelid
 	where c.oid = $1`
 
-// readFrozen reads frozenRead of the relation oid.
 func readFrozen(ctx context.Context, q Querier, oid uint32) (result frozen, err error) {
 	err = q.QueryRow(ctx, frozenRead, oid).Scan(&result.xid, &result.age)
 	return result, err

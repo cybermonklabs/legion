@@ -46,10 +46,6 @@ var relatedOtherProjectsArm = &meaningVectorArmKind{
 	projection: relatedOtherProjectsProjection,
 }
 
-// relatedOtherProjectsProjection is the leg's arm's rows in the meaning arms' row shape
-// (meaningArmRow), which its candidate statement answers and its bound read reads back: each
-// candidate at or above the floor ($10) at its ask's nearest window, scored as every meaning arm
-// scores (searchMeaningSimilarity), its project the owner's.
 const relatedOtherProjectsProjection = `other_project as (
   select distinct on (other_project_candidates.id) 'ask' as kind, 'meaning' as list, issue_key, owner_artifact_id, artifact_id,
          id::text, block_id, window_id, null::text[] as covers,
@@ -60,9 +56,6 @@ const relatedOtherProjectsProjection = `other_project as (
 ),
 `
 
-// relatedOtherProjectsAnswer is what each of the leg's reads answers of its arm's rows
-// (relatedOtherProjectsProjection): the asks by their score, cut to the depth at the parameter
-// depth.
 func relatedOtherProjectsAnswer(depth string) string {
 	return `select b.issue_key, b.issue_title, b.issue_status, b.owner_artifact_id::text, b.owner_slug, b.owner_name,
        b.owner_project, ar.slug, ar.name, coalesce(ar.is_primary, false), b.id, b.block_id,
@@ -149,8 +142,6 @@ func (s *server) relatedOtherProjects(
 			return nil, err
 		}
 	}
-	// The fill's record is read on a pooled connection of its own, before the leg's transaction
-	// takes its connection, as search reads it (runMeaningSearch).
 	vectorsFilled := s.meaningVectorsFilled(ctx)
 	tx, err := s.beginMeaningScan(ctx)
 	if err != nil {
@@ -170,10 +161,6 @@ func (s *server) relatedOtherProjects(
 	return relatedOtherProjectsRead(ctx, tx, relatedOtherProjectsBeforeFillSQL, relatedOtherProjectsArguments(reach, vector, project, identity, viewer))
 }
 
-// relatedOtherProjectsQueued is the leg's read on tx once the fill is done with
-// DISPATCH_MEANING_VECTOR_ARMS on: its arm's items for the asks of each project viewer may read but
-// project, as a search of those projects queues them, run on tx alone (runRelatedMeaningQueue), then
-// the read of what its candidate statement answered (relatedOtherProjectsBoundSQL).
 func (s *server) relatedOtherProjectsQueued(
 	ctx context.Context, tx pgx.Tx, vector []float32, project, identity string, viewer model.Viewer,
 ) ([]displaymodel.SearchResult, error) {
@@ -194,11 +181,6 @@ func (s *server) relatedOtherProjectsQueued(
 	return relatedOtherProjectsRead(ctx, tx, relatedOtherProjectsBoundSQL, append(queue.answers(arms), contracts.SearchKindDepth))
 }
 
-// relatedOtherProjectsRead runs statement, one of the leg's reads, on tx with arguments. Each row
-// becomes one displaymodel.SearchResult of kind "ask". Owner.Project carries the project of the
-// row for every row, an issue's as well as a project document's, so that a reader of the item
-// knows which project answered the question; the shared scan (scanSearchRows) fills it for a
-// document owner alone, and the items of the asking project keep that shape.
 func relatedOtherProjectsRead(ctx context.Context, tx pgx.Tx, statement string, arguments []any) ([]displaymodel.SearchResult, error) {
 	rows, err := tx.Query(ctx, statement, arguments...)
 	if err != nil {

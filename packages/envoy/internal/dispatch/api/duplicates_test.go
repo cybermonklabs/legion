@@ -726,8 +726,6 @@ func TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound(t *testing.T) {
 	}
 }
 
-// searchItemsWorkerState is whether a row of search_items_queue names the issue key or one of its
-// documents, and whether search_items holds a row of either.
 func searchItemsWorkerState(t *testing.T, database *store.Store, key string) (queued, indexed bool) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -743,9 +741,6 @@ func searchItemsWorkerState(t *testing.T, database *store.Store, key string) (qu
 	return queued, indexed
 }
 
-// workStoppedOptions is the server of a case whose search items worker is stopped: it runs as a
-// server whose process runs that worker (searchItemsWorkerRuns), so nothing drains
-// search_items_queue before a read, and nothing in the case runs the worker between its steps.
 func workStoppedOptions(t *testing.T) testServerOptions {
 	t.Helper()
 	options := nearCopyVerdictOptions(t)
@@ -870,23 +865,17 @@ func TestANearCopyInAListedProjectWithinTheBoundIsRefused(t *testing.T) {
 	if len(refusal.Candidates) != 1 || refusal.Candidates[0].Key != original.Key {
 		t.Fatalf("candidates = %#v, want %s alone", refusal.Candidates, original.Key)
 	}
-	var listed bool
-	if err := database.Pool.QueryRow(ctx, `select `+store.SearchWordCountsListedSQL, "LISTED").Scan(&listed); err != nil {
-		t.Fatalf("read whether LISTED is on the counts' list: %v", err)
-	}
-	if !listed {
+	if !searchWordsListed(t, database, "LISTED") {
 		t.Fatal("LISTED is off the counts' list after the create, so the gate may have read its kept counts rather than count it live")
 	}
 }
 
-// duplicateCopyBody is an exact copy of the astrolabe issue in project.
 func duplicateCopyBody(project string) map[string]any {
 	return map[string]any{
 		"project": project, "title": "Astrolabe calibration drifts after a reseat", "spec": duplicateSpecAstrolabe,
 	}
 }
 
-// requireNamesCandidate fails unless the refusal names key among its candidates.
 func requireNamesCandidate(t *testing.T, what string, refusal duplicateRefusal, key string) {
 	t.Helper()
 	if !slices.ContainsFunc(refusal.Candidates, func(candidate model.DuplicateCandidate) bool { return candidate.Key == key }) {
@@ -894,8 +883,6 @@ func requireNamesCandidate(t *testing.T, what string, refusal duplicateRefusal, 
 	}
 }
 
-// requireNoNearCopyNamed fails unless a create the gate answered names no near copy: no candidate it
-// forced past and no likely duplicate, and no related item that is hidden.
 func requireNoNearCopyNamed(t *testing.T, what string, response *httptest.ResponseRecorder, hidden string) {
 	t.Helper()
 	requireAnsweredCreate(t, response)
@@ -963,7 +950,6 @@ func TestAScopedTokenWhosePersonCannotReadAProjectReachesNoNearCopyGateThere(t *
 		gateReads.Add(1)
 		return nil
 	}
-	// readsOf is send's answer and how many near-copy reads it began.
 	readsOf := func(send func() *httptest.ResponseRecorder) (*httptest.ResponseRecorder, int64) {
 		before := gateReads.Load()
 		response := send()
@@ -1033,14 +1019,10 @@ func TestTheNearCopyGateLeavesOutANearCopyInAProjectItsCreatorMayNotRead(t *test
 		dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", duplicateCopyBody("OPEN"), "bob"), original.Key)
 }
 
-// primaryDocumentProject is a primary document as the near-copy gate's document lookup reads it:
-// its issue and that issue's project, its artifact's project, and the project its row of
-// search_items carries, "" where search_items holds no row of it.
 type primaryDocumentProject struct {
 	issue, issueProject, artifactProject, rowProject string
 }
 
-// primaryDocumentProjects reads every primary document of database, in the order of its issue's key.
 func primaryDocumentProjects(t *testing.T, database *store.Store) []primaryDocumentProject {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -1063,8 +1045,6 @@ func primaryDocumentProjects(t *testing.T, database *store.Store) []primaryDocum
 	return documents
 }
 
-// outsideTheirIssuesProject answers each of documents whose artifact, or whose row of
-// search_items, is in a project other than its issue's.
 func outsideTheirIssuesProject(documents []primaryDocumentProject) []primaryDocumentProject {
 	var outside []primaryDocumentProject
 	for _, document := range documents {

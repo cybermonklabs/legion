@@ -8,18 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// meaningVectorStaleSweepCopies bounds one batch of the stale-copy sweep: the owners it reads, in
-// (kind, owner_id) order through meaning_vectors_owner_idx, stop once their copies pass this many
-// (one owner larger than it is a batch of its own). The scan cost 43.6 µs a copy on the corpus
-// clone at a load average of about 1,400 (2026-12-19), so a batch of 2,000 copies is about 90 ms
-// there: well inside the maintenance pass's statement bound, and short enough that its row locks
-// hold no write for long.
 const meaningVectorStaleSweepCopies = 2000
 
-// meaningVectorStaleSweepBatches bounds one pass: at most this many batches, each a transaction of
-// its own, about 20,000 copies and 2 s on the corpus clone, so the sweep never takes the maintenance
-// slot from the owner repair that runs before it or the search record sweep after it. At that pace
-// production's 6.6M copies take about 330 passes, five and a half hours at a pass a minute, once.
 const meaningVectorStaleSweepBatches = 10
 
 // SweepStaleMeaningVectorCopies runs one bounded pass of the sweep that deletes the copies an
@@ -55,24 +45,17 @@ func SweepStaleMeaningVectorCopies(ctx context.Context, pool *Pool) (deleted int
 	return deleted, done, nil
 }
 
-// errStaleSweepMoved is a progress row another process advanced since this batch read it.
 var errStaleSweepMoved = errors.New("the stale meaning vector sweep's progress moved under this batch")
 
-// lockStaleSweepProgress takes the sweep's progress row for update, with the session's default
-// statement_timeout lifted for its wait (ExecLockWait): another process's batch holds it through
-// that batch's whole transaction.
 func lockStaleSweepProgress(ctx context.Context, tx pgx.Tx) error {
 	return ExecLockWait(ctx, tx, `select 1 from public.meaning_vectors_stale_sweep for update`)
 }
 
-// lockStaleSweepOwners takes, in key order, the meaning_vectors lock of each owner whose copies a
-// batch deletes, with the session's default statement_timeout lifted for its wait (ExecLockWait).
 func lockStaleSweepOwners(ctx context.Context, tx pgx.Tx, kinds, keys []string) error {
 	return ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('meaning_vectors:' || k.kind || '/' || k.key, 0))
 		  from unnest($1::text[], $2::text[]) as k(kind, key) order by k.kind, k.key`, kinds, keys)
 }
 
-// sweepStaleMeaningVectorBatch is one batch of SweepStaleMeaningVectorCopies, inside tx.
 func sweepStaleMeaningVectorBatch(ctx context.Context, tx pgx.Tx) (int64, bool, error) {
 	var afterKind, afterOwner *string
 	var done bool

@@ -40,8 +40,6 @@ func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t 
 		eachFiltered(t, filteredFilters, every, func(t *testing.T, kind string, filter filteredFilter, project string) {
 			walked := w.search(t, filteredSearchOf{kind: kind, filter: filter, project: project, exact: 1})
 			w.requireAnswer(t, walked, w.walkAnswer(kind, project, filter), searchCauseFilterBudget)
-			// FFAR's h07 passes past the walk's depth nearest rows, h01 to h04: a filter applied after
-			// the walk's limit leaves it out.
 			if beyond := w.row(t, kind, filteredFar, 7).label(); !slices.Contains(walked.named, beyond) {
 				t.Errorf("%s answered %v, without %s, which passes past the walk's depth nearest rows", walked.what, walked.named, beyond)
 			}
@@ -80,21 +78,15 @@ func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t 
 	t.Run("a short walk that misses a counted row and finds an uncounted one is marked", func(t *testing.T) {
 		t.Parallel()
 		w := newFilteredWorld(t)
-		// A depth one past FNEAR's failing h04, so the walk of FNEAR reaches it and still comes back
-		// short.
 		w.mu.Lock()
 		w.depth = filteredDepth + 1
 		w.mu.Unlock()
-		// A passing row of each kind past every first graph search, which the worker takes, so the
-		// pass counts it and no walk hands it up.
 		const far, similarity = filteredFarFrom, 880
 		backlog, triage := w.issue(t, filteredNear, filteredStatus), w.issue(t, filteredNear, model.IssueStatusTriage)
 		searchComment(t, w.handler, backlog, filteredAuthor, filteredCommentText(far, similarity))
 		filteredUpload(t, w.handler, backlog, filteredAuthor, filteredDocumentName(filteredNear, far, similarity), filteredDocumentText(far, similarity))
 		w.settle(t)
 		drainSearchItems(t, t.Context(), w.database)
-		// The one change the search_items worker does not take: alice's old h04 of each kind
-		// written again now, which the walk reads live and the pass reads as the worker left it.
 		comment, document := w.row(t, "comment", filteredNear, 4), w.row(t, "document", filteredNear, 4)
 		asOfWrite(t, w.handler, http.MethodPatch, "/api/v1/comments/"+comment.id,
 			map[string]any{"body": "Filtered remark " + comment.marker + ". Revised."}, "alice")
@@ -104,8 +96,6 @@ func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t 
 		}
 		w.settle(t)
 		w.readRows(t)
-		// The far row and h04's new window went into FNEAR's graphs by insert: rebuild a graph whose
-		// first search reaches the far row or misses h04, as the template's build does.
 		if err := checkFilteredFirstSearch(t.Context(), w.database, w.distances(), []string{filteredNear}, []int{filteredDepth + 1}); err != nil {
 			t.Fatal(err)
 		}
@@ -166,7 +156,6 @@ func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t 
 			t.Fatalf("find the fixture's pass index: %v", err)
 		}
 		if !hasIndex {
-			// The template uses the builder under test; provisioning must not depend on its list.
 			seedExec(t, w.database, "provision the fixture's pass index",
 				`create index search_items_project_kind_author on public.search_items using btree (project_key, kind, ((author ->> 'id'::text)))`)
 		}
@@ -247,7 +236,6 @@ func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t 
 						got := w.searchHeld(t, of, func(answered <-chan filteredRan) (drive, finish func()) {
 							return holdDegradedGraphSwap(t, w.served, w.database, graph(kind), answered)
 						})
-						// The rebuilt graph's files are not the recorded ones until the next record.
 						markMeaningVectorGraphsResident(t, w.database)
 						return got
 					}
@@ -267,8 +255,6 @@ func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t 
 	})
 }
 
-// requireFilteredIndexesReady fails t unless database's search indexes, the pass's among them,
-// stand as ready says (store.SearchIndexesReady).
 func requireFilteredIndexesReady(t *testing.T, database *store.Store, ready bool) {
 	t.Helper()
 	got, err := database.SearchIndexesReady(t.Context())

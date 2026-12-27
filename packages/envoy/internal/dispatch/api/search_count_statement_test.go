@@ -52,8 +52,6 @@ func presentPageStatement(parameters searchParameters, meaning bool) string {
 	case until:
 		return statements.meaningJoinedUntil
 	case several:
-		// No graph is read into shared buffers here, so runMeaningSearch takes the set's forms
-		// without the vector arms (searchStatements.vectors is for a search that walks one).
 		statement, _ := meaningStatementForSeveral(&statements.searchMeaningForms, true, parameters.filtered())
 		return statement
 	}
@@ -81,7 +79,6 @@ func inStatementCount(t testing.TB, page string, parameters searchParameters, me
 	if strings.Count(page, bound) != 1 {
 		t.Fatalf("the page statement binds no one count (%s):\n%s", bound, page)
 	}
-	// The count's answer stays bound and typed, unread, so every parameter after it keeps its number.
 	counted := "counted as (select (" + searchBM25CountSQL(parameters.projectScope(), parameters.kinds.candidateKinds(), p) + ") as matched, " +
 		searchParam(p.count) + "::bigint as bound)"
 	return strings.Replace(page, bound, counted, 1)

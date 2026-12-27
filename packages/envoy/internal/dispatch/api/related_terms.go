@@ -553,10 +553,6 @@ func readRelatedTermCounts(
 		return 0, nil, nil
 	}
 	arguments := []any{lexemes, project, exclude.issueKey, exclude.artifact()}
-	// The set statement goes unnamed (pgx.QueryExecModeCacheDescribe), so Postgres plans it for its
-	// values on every run and makes the vector of the pick's lexemes that each stored row is cut to
-	// (relatedTermPickedOf) once. A generic plan reads $1 as a parameter and makes that vector again,
-	// twice, for each row it cuts.
 	items, df, err := queryRelatedTermCounts(ctx, q, relatedTermSetSQL, append([]any{pgx.QueryExecModeCacheDescribe}, arguments...)...)
 	if err != nil {
 		return 0, nil, err

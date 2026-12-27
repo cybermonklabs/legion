@@ -28,10 +28,6 @@ func heldEmbeddingSearch(t *testing.T, held, bound time.Duration) heldEmbeddingA
 	statements := &backendStatements{}
 	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, tracer: statements, clock: clocktest.Held(), embedBudget: pastTheRun})
 	endSearchStatementsAt(t, srv, bound)
-	// The server reads the meaning vector fill's record once and keeps a done answer. Read here,
-	// before the create, whose related-item check reads it under the check's own deadline and keeps
-	// a read that deadline cut off as not done for a second: the search then reads its vector arms'
-	// reach, inside the bound this test holds, rather than every project exactly before the fill.
 	if !srv.meaningVectorsFilled(t.Context()) {
 		t.Fatal("the server reads the meaning vector fill not done on a database whose fill is done")
 	}

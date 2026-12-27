@@ -51,8 +51,6 @@ func TestMeaningVectorRepairDoesNotOverwriteNewWindow(t *testing.T) {
           or e.kind in ('document_block', 'comment_block', 'message_block', 'ask_part') and split_part(e.id, '#', 1) = p_owner)
      and e.embedding is not null and e.model is not null`
 			if control {
-				// The repair's skip of a window already copied with its vector
-				// (meaning_vectors_window_copied, migration 20261222230001).
 				const copiedFilter = `
      and not public.meaning_vectors_window_copied(v_metadata.project_key, e.kind, e.id, e.model, e.embedding)`
 				if strings.Count(definition, lockedFrom+copiedFilter) != 1 {

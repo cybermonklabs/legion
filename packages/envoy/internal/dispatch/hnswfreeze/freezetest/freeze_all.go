@@ -40,8 +40,6 @@ func (h Harness) FreezeAll(ctx context.Context, which string) error {
 	return fmt.Errorf("unknown freeze-all case %q", which)
 }
 
-// firstPass is the process's log up to its first pass's inventory line, the last line that pass
-// logs, which inventory has already waited for.
 func firstPass(raw string) string {
 	at := strings.Index(raw, `msg="`+inventoryMessage+`"`)
 	if at < 0 {
@@ -53,8 +51,6 @@ func firstPass(raw string) string {
 	return raw
 }
 
-// sharedCatalogs is every catalog the server's databases share, by its schema-qualified name, with
-// its relfrozenxid.
 func (h Harness) sharedCatalogs(ctx context.Context) (map[string]string, error) {
 	rows, err := h.DB.Pool.Query(ctx, `select format('%I.%I', n.nspname, c.relname), c.relfrozenxid::text from pg_class c
 		join pg_namespace n on n.oid = c.relnamespace where c.relisshared and c.relkind in ('r', 'm')`)
@@ -73,9 +69,6 @@ func (h Harness) sharedCatalogs(ctx context.Context) (map[string]string, error) 
 	return shared, rows.Err()
 }
 
-// everyRelation is case a. Every relation is aged past the threshold, pg_database included, so only
-// its being shared keeps that catalog out; the first pass freezes pg_type, the plain table and the
-// materialized view, each to the cutoff its line names, and no shared catalog gets a line or moves.
 func (h Harness) everyRelation(ctx context.Context, threshold int64) (err error) {
 	if err = h.makeTable(ctx, "plain", false, 100); err != nil {
 		return err
@@ -97,7 +90,6 @@ func (h Harness) everyRelation(ctx context.Context, threshold int64) (err error)
 	if _, ok := shared["pg_catalog.pg_database"]; !ok || sharedAge <= threshold {
 		return fmt.Errorf("case a needs pg_database shared and past the threshold %d: age %d, shared catalogs %v", threshold, sharedAge, shared)
 	}
-	// One pass: the hourly interval's first tick is at startup.
 	p, err := h.start(ctx, "a", h.Threshold, time.Hour)
 	if err != nil {
 		return err
@@ -137,8 +129,6 @@ func (h Harness) everyRelation(ctx context.Context, threshold int64) (err error)
 	return h.record("a", map[string]any{"runs": runs, "pg_database_age": sharedAge, "shared_before": shared, "shared_after": after})
 }
 
-// toastState is freeze_proof.toasted's TOAST relfrozenxid and the ages of its heap and its TOAST
-// table.
 type toastState struct {
 	ToastFrozen string `json:"toast_relfrozenxid"`
 	HeapAge     int64  `json:"heap_age"`
@@ -152,12 +142,6 @@ func (h Harness) toast(ctx context.Context) (toastState, error) {
 	return s, err
 }
 
-// toastAge is case b. After the database is aged, the fixture freezes freeze_proof.toasted's heap
-// alone, so its own age falls below the threshold and its TOAST table's stays past it. A session
-// that began before the aging (an analyze of the tables the case's database was just given) can
-// hold the removable cutoff back, leaving the heap's age where it was, so the fixture freezes the
-// heap again until its age is below the threshold. The first pass freezes the table, judged at its
-// TOAST table's age, and the TOAST table's relfrozenxid moves below the threshold.
 func (h Harness) toastAge(ctx context.Context, threshold int64) (err error) {
 	if err = h.exec(ctx,
 		`create table freeze_proof.toasted (id integer primary key, body text) with (autovacuum_enabled=false, toast.autovacuum_enabled=false)`,
@@ -199,8 +183,6 @@ func (h Harness) toastAge(ctx context.Context, threshold int64) (err error) {
 		return failed("toast_age", "the first pass logged %v for freeze_proof.toasted, whose TOAST table's age %d is past the threshold %d and whose own age %d is not; want one completed run",
 			found, before.ToastAge, threshold, before.HeapAge)
 	}
-	// The fixture froze the heap just before; whether this pass moves its relfrozenxid again depends
-	// on the transaction IDs the server took meanwhile.
 	if err = h.completed(ctx, found[0], "freeze_proof.toasted", false); err != nil {
 		return err
 	}
@@ -217,16 +199,9 @@ func (h Harness) toastAge(ctx context.Context, threshold int64) (err error) {
 	return h.record("b", map[string]any{"before": before, "after": after, "run": found[0]})
 }
 
-// oldestPasses is how many passes case c reads.
 const oldestPasses = 3
 
-// oldestAfterEachPass is case c. Every relation is aged past the threshold before each pass, so each
-// pass vacuums them all. After each pass ends, the harness takes the work lock, so no later pass
-// vacuums while it reads pg_class, then confirms that pass's oldest-relation line; it ages the
-// database again before it gives the lock back.
 func (h Harness) oldestAfterEachPass(ctx context.Context, threshold int64) (err error) {
-	// confirmOldest writes the population out without its privilege test, which every relation
-	// passes for a login that owns its database or is a superuser.
 	var owner bool
 	if err = h.DB.Pool.QueryRow(ctx, `select pg_has_role(d.datdba, 'USAGE') from pg_database d where d.datname = current_database()`).Scan(&owner); err != nil {
 		return err
@@ -242,8 +217,6 @@ func (h Harness) oldestAfterEachPass(ctx context.Context, threshold int64) (err 
 		return err
 	}
 	defer lock.Close(context.WithoutCancel(ctx))
-	// A pass every ten seconds leaves the harness far more than it needs to take the work lock after
-	// each pass; a pass that came first is refused by confirmOldest rather than read.
 	p, err := h.start(ctx, "c", h.Threshold, 10*time.Second)
 	if err != nil {
 		return err
@@ -257,7 +230,6 @@ func (h Harness) oldestAfterEachPass(ctx context.Context, threshold int64) (err 
 		}); err != nil {
 			return err
 		}
-		// Waits for the pass's session to give the work lock back.
 		if _, err = lock.Exec(ctx, `select pg_advisory_lock($1, 0)`, hnswfreeze.WorkNamespace); err != nil {
 			return err
 		}
@@ -280,10 +252,6 @@ func (h Harness) oldestAfterEachPass(ctx context.Context, threshold int64) (err 
 	return h.record("c", map[string]any{"passes": readings})
 }
 
-// passEnded reads the log after a mark: true once a pass has logged its oldest-relation line. A pass
-// that logged run lines and ended with none fails at once, so a build that never logs the line is
-// refused at its first pass rather than at the deadline; one that ended with no run line found the
-// work lock held and read no catalog.
 func passEnded(raw string) (bool, error) {
 	runs := 0
 	for line := range strings.Lines(raw) {
@@ -305,11 +273,6 @@ func passEnded(raw string) (bool, error) {
 	return false, nil
 }
 
-// confirmOldest reads the last oldest-relation line after a mark, with the work lock held, so no
-// VACUUM has run since that line's pass ended. That pass must have vacuumed, or its line has no
-// vacuum to be read after. pg_class, read now, must hold the relation the line names as the oldest,
-// at no less than its logged age, and the line's reading time must be no earlier than the pass's
-// last run line; the text handler floors both times to the millisecond.
 func (h Harness) confirmOldest(ctx context.Context, raw string) (map[string]any, error) {
 	var oldest, lastRun, currentLast string
 	runs, current := 0, 0

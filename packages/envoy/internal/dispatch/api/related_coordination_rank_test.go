@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// relatedRankOracleQuery is the check's keyword match with its rank read from each kept row's
-// stored vector: the coordination, the sum in term_weights' order of the idf of each chosen
-// lexeme the row's own vector holds, each tested with @@ against that vector. It keeps the rows
-// by the same tests as relatedKeywordMatches, whose fragments it takes from the package, so the
-// two differ in how the rank is read alone. Its parameters are relatedKeywordMatchesQuery's
-// (relatedMatchArguments).
 var relatedRankOracleQuery = `
 with q as (select $1::tsquery as tsq, $6::jsonb as viewer),
 term_weights as (
@@ -31,14 +25,8 @@ select s.kind, s.id, (select sum(w.idf order by w.at) from term_weights w where 
    and ` + searchBM25OwnerFilter(searchOneProject, searchViewer) + `
    and ` + refs.VisibleEnd(searchRowKinds, "s.node_kind", "s.node_id", true, "$5")
 
-// relatedRankTerm is the k-th of the oracle test's 25 chosen words, a word the english
-// configuration keeps as it is written.
 func relatedRankTerm(k int) string { return fmt.Sprintf("rq%c%cz", 'a'+k%26, 'a'+k/26) }
 
-// relatedRankSpec is a spec of filler words of its own, as many as filler, with the chosen words
-// of terms written into it, each at the place its index in terms gives and repeated times times,
-// so the items differ in which words they hold, how often and where, of which the coordination
-// counts only which.
 func relatedRankSpec(item, filler int, terms []int, times int) string {
 	words := make([]string, 0, filler+len(terms)*times)
 	for index := range filler {
@@ -92,7 +80,6 @@ func TestTheKeywordMatchRanksAsTheRankThatReadEachVectorOncePerLexeme(t *testing
 		titles[index] = item.title + " " + relatedRankTerm(item.terms[0])
 		specs[index] = relatedRankSpec(index, 3000, item.terms, item.times)
 	}
-	// The twins hold the same spec, written by the same item.
 	specs[3] = specs[2]
 	seedRelatedRankItems(t, database, project, titles, specs)
 	drainThenAnalyze(t, ctx, database, "analyze")
@@ -164,9 +151,6 @@ func TestTheKeywordMatchRanksAsTheRankThatReadEachVectorOncePerLexeme(t *testing
 	}
 }
 
-// seedRelatedRankItems writes one issue of project for each title, with the spec of the same
-// index as its primary document, without running a write or its check, and answers nothing: the
-// test reads the rows search_items makes of them.
 func seedRelatedRankItems(t *testing.T, database *store.Store, project string, titles, specs []string) {
 	t.Helper()
 	seedExec(t, database, "the ranked issues", `
@@ -212,8 +196,6 @@ func TestTheKeywordMatchRunsThePlanForItsValuesOnEveryRun(t *testing.T) {
 	}
 	picked.TSQuery = strings.Join(quoted, " | ")
 
-	// matches runs the match runs times on a connection that holds settings, and answers the plan
-	// each run reported.
 	matches := func(t *testing.T, runs int, settings ...string) []json.RawMessage {
 		t.Helper()
 		plans := &reportedPlans{statement: relatedKeywordMatchesQuery}

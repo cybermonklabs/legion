@@ -10,8 +10,6 @@ func openLabelTestStore(t *testing.T) *Store {
 	return seedLabelProject(t, openMigratedTestStore(t, latestVersion))
 }
 
-// seedLabelProject gives database, a migrated one, openLabelTestStore's project and issue, with the
-// fill recorded finished, and answers it.
 func seedLabelProject(t *testing.T, database *Store) *Store {
 	t.Helper()
 	ctx := context.Background()

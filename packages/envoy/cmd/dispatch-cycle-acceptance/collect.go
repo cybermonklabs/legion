@@ -26,24 +26,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 )
 
-// readDSNVariable names the environment variable that holds the read login's database URL, so the
-// URL, which can hold a password, is in no process's arguments.
 const readDSNVariable = "CYCLE_ACCEPTANCE_READ_DATABASE_URL"
 
-// The Cloud Monitoring series collect reads.
 const (
 	xidMetric  = "cloudsql.googleapis.com/database/postgresql/transaction_id_count"
 	diskMetric = "cloudsql.googleapis.com/database/disk/bytes_used"
 	walMetric  = "cloudsql.googleapis.com/database/postgresql/write_ahead_log/written_bytes_count"
 )
 
-// identifiedKinds are the search kinds whose meaning statement of the present walks a graph of
-// embeddings, each with the embeddings kind of that graph's predicate.
 var identifiedKinds = []struct{ kind, embeddingsKind string }{
 	{"issue", "issue"}, {"ask", "ask_part"}, {"message", "message_block"},
 }
 
-// collectOptions are collect's flags. Every private name is one of them, with no default.
 type collectOptions struct {
 	output, project, instance, database, table, logFilter, instanceLogFilter string
 	apiURL, apiTokenFile, copyRun, release, deployAt, accessTokenFile        string
@@ -99,22 +93,18 @@ func (o collectOptions) validate() error {
 	return nil
 }
 
-// logEntry is one Cloud Logging entry: its time, the pod that wrote it where a pod did, and its
-// text, the textPayload or the jsonPayload as JSON.
 type logEntry struct {
 	Timestamp time.Time `json:"timestamp"`
 	Pod       string    `json:"pod"`
 	Text      string    `json:"text"`
 }
 
-// google reads Cloud Logging and Cloud Monitoring as the process's Google identity.
 type google struct {
 	client                      *http.Client
 	monitoringBase, loggingBase string
 	token                       func() (string, error)
 }
 
-// newGoogle reads Google's APIs with the token of tokenFile, or of the metadata server's identity.
 func newGoogle(tokenFile string) google {
 	client := &http.Client{Timeout: time.Minute}
 	g := google{client: client, monitoringBase: "https://monitoring.googleapis.com", loggingBase: "https://logging.googleapis.com"}
@@ -144,7 +134,6 @@ func newGoogle(tokenFile string) google {
 	return g
 }
 
-// do sends one request with the identity's token and decodes a 200 answer into out.
 func (g google) do(ctx context.Context, method, endpoint string, body, out any) error {
 	token, err := g.token()
 	if err != nil {
@@ -181,8 +170,6 @@ func (g google) do(ctx context.Context, method, endpoint string, body, out any) 
 	return json.Unmarshal(raw, out)
 }
 
-// deltaSeries reads the delta points of the series filter names from from to to, each an hour's
-// sum, oldest first.
 func (g google) deltaSeries(ctx context.Context, project, filter string, from, to time.Time) ([]XIDPoint, error) {
 	var points []XIDPoint
 	for token := ""; ; {
@@ -235,7 +222,6 @@ func (g google) deltaSeries(ctx context.Context, project, filter string, from, t
 	return points, nil
 }
 
-// gaugeSeries reads the hourly mean of the gauge series filter names, oldest first.
 func (g google) gaugeSeries(ctx context.Context, project, filter string, from, to time.Time) ([]SeriesPoint, error) {
 	var points []SeriesPoint
 	for token := ""; ; {
@@ -280,7 +266,6 @@ func (g google) gaugeSeries(ctx context.Context, project, filter string, from, t
 	return points, nil
 }
 
-// entries reads every Cloud Logging entry filter names from from to to, oldest first.
 func (g google) entries(ctx context.Context, project, filter string, from, to time.Time) ([]logEntry, error) {
 	full := fmt.Sprintf("(%s) AND timestamp >= %q AND timestamp < %q", filter, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
 	var entries []logEntry
@@ -316,11 +301,8 @@ func (g google) entries(ctx context.Context, project, filter string, from, to ti
 	}
 }
 
-// logfmtField is one key=value of a slog text line, its value bare or quoted with Go's escapes.
 var logfmtField = regexp.MustCompile(`([A-Za-z0-9_.]+)=("(?:[^"\\]|\\.)*"|\S*)`)
 
-// parseServerLine reads one line of the server's slog text handler: its time, level and message,
-// and each other field. A line without a time, a level and a message is none.
 func parseServerLine(text string) (ServerLine, bool) {
 	line := ServerLine{Fields: map[string]string{}}
 	for _, match := range logfmtField.FindAllStringSubmatch(strings.TrimSpace(text), -1) {
@@ -353,15 +335,11 @@ func parseServerLine(text string) (ServerLine, bool) {
 	return line, true
 }
 
-// wraparoundLine is PostgreSQL's log of an automatic vacuum to prevent wraparound: the relation it
-// names, <database>.<schema>.<table>, and the elapsed seconds of its system usage.
 var (
 	wraparoundLine = regexp.MustCompile(`automatic aggressive vacuum to prevent wraparound of table "([^".]+)\.([^"]+)"`)
 	elapsedSeconds = regexp.MustCompile(`elapsed: ([0-9.]+) s`)
 )
 
-// parseWraparound reads a wraparound vacuum of database from one entry of the instance log, written
-// at at, its end; its start is at less its elapsed time.
 func parseWraparound(at time.Time, text, database string) (Wraparound, bool) {
 	match := wraparoundLine.FindStringSubmatch(text)
 	if match == nil || match[1] != database {
@@ -379,7 +357,6 @@ func parseWraparound(at time.Time, text, database string) (Wraparound, bool) {
 		Line: strings.SplitN(text, "\n", 2)[0]}, true
 }
 
-// searchHours counts search records by the UTC hour each began in, oldest hour first.
 func searchHours(records []searchRecord) []SearchHour {
 	byHour := map[time.Time]*SearchHour{}
 	steps := map[time.Time]map[string][]int64{}
@@ -421,16 +398,11 @@ func searchHours(records []searchRecord) []SearchHour {
 	return hours
 }
 
-// percentile is the nearest-rank percentile q of sorted.
 func percentile(sorted []int64, q float64) int64 {
 	rank := int(float64(len(sorted))*q+0.999999) - 1
 	return sorted[min(max(rank, 0), len(sorted)-1)]
 }
 
-// releasesOf finds each release in the server's log: each revision the server's receipt lines name,
-// applied at its first line, each failed migration of a pod that names no revision, and each wait
-// of a migration on a maintenance backend, the canceller's give-way line or the migration's own
-// spent wait.
 func releasesOf(entries []logEntry) []Release {
 	sorted := slices.Clone(entries)
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Timestamp.Before(sorted[j].Timestamp) })
@@ -486,9 +458,6 @@ func releasesOf(entries []logEntry) []Release {
 	return releases
 }
 
-// measurePlatform measures the platform factor from the cycle's rebuilds: production's rebuild
-// window, from the cycle's start to the last rebuild's end, over the copy's, and the spec Design's
-// estimate at that factor against deadline.
 func measurePlatform(c cycle, rebuilt []rebuild, copy CopyRun, deadline time.Duration) (Platform, error) {
 	if len(rebuilt) == 0 {
 		return Platform{}, errors.New("the cycle holds no completed rebuild")
@@ -514,8 +483,6 @@ func measurePlatform(c cycle, rebuilt []rebuild, copy CopyRun, deadline time.Dur
 	return p, nil
 }
 
-// collectState is what collect has read so far, kept beside the record so a collect that stopped
-// goes on from it.
 type collectState struct {
 	DueAt      *time.Time   `json:"due_at"`
 	CycleStart *time.Time   `json:"cycle_start"`
@@ -531,7 +498,6 @@ type collectState struct {
 
 const fileState = "collect-state.json"
 
-// collector is one collect's state.
 type collector struct {
 	o        collectOptions
 	out      io.Writer
@@ -543,10 +509,6 @@ type collector struct {
 	deployAt time.Time
 }
 
-// runCollect follows the cycle from the deploy until one hour after its end, or until its deadline,
-// taking the readings cf-production names when it names them, then reads everything a reading
-// after the window may take, and writes the record. A collect that stops goes on from its state
-// file when started again on the same --output.
 func runCollect(ctx context.Context, o collectOptions, stdout io.Writer) error {
 	dsn := os.Getenv(readDSNVariable)
 	if dsn == "" {
@@ -586,16 +548,11 @@ func (c *collector) say(format string, args ...any) {
 	fmt.Fprintf(c.out, "%s "+format+"\n", append([]any{time.Now().UTC().Format(time.RFC3339)}, args...)...)
 }
 
-// save writes the state file.
 func (c *collector) save() error {
 	c.state.Statements = c.read.log.all()
 	return writeJSON(filepath.Join(c.o.output, fileState), c.state)
 }
 
-// follow takes the readings of the acceptance as it runs: each UTC day's ages and activity, the
-// cycle's due time until its first rebuild, and idx_scan of the table's indexes at the window's
-// start, each hour and its end. It returns at the window's end, or at the deadline of a cycle that
-// has not ended.
 func (c *collector) follow(ctx context.Context) error {
 	lastScan := time.Time{}
 	if n := len(c.state.IndexScans.Readings); n > 0 {
@@ -659,8 +616,6 @@ func (c *collector) follow(ctx context.Context) error {
 	}
 }
 
-// daily takes the day's catalog read of ages and its read of legion_read.activity(), once each UTC
-// day.
 func (c *collector) daily(ctx context.Context, now time.Time) error {
 	day := now.Truncate(24 * time.Hour)
 	if slices.ContainsFunc(c.state.Ages.Readings, func(r AgeReading) bool { return !r.ReadAt.Before(day) }) {
@@ -684,9 +639,7 @@ func (c *collector) daily(ctx context.Context, now time.Time) error {
 	return nil
 }
 
-// readLines reads the server's lines from where the last read ended to now.
 func (c *collector) readLines(ctx context.Context, now time.Time) error {
-	// The read takes the lines of the kept messages alone; kept decides each exactly.
 	filter := "(" + c.o.logFilter + `) AND (textPayload:"index upkeep" OR textPayload:"HNSW freeze" OR textPayload:"freeze oldest relation" OR textPayload:"database gauge failing")`
 	entries, err := c.google.entries(ctx, c.o.project, filter, c.state.LinesTo, now)
 	if err != nil {
@@ -701,14 +654,11 @@ func (c *collector) readLines(ctx context.Context, now time.Time) error {
 	return nil
 }
 
-// kept reports whether a line of message is one the record keeps: the index upkeep's and the
-// freeze's.
 func kept(message string) bool {
 	return strings.HasPrefix(message, "dispatch: index upkeep") || message == indexupkeep.LineGaugeFailing ||
 		strings.HasPrefix(message, "dispatch: HNSW freeze") || message == hnswfreeze.OldestRelationMessage
 }
 
-// markCycle reads the cycle's start and end from the lines read so far.
 func (c *collector) markCycle() {
 	if c.state.DueAt == nil {
 		return
@@ -730,8 +680,6 @@ func (c *collector) markCycle() {
 	}
 }
 
-// finish takes what a reading after the window may take, the identified searches and their plans
-// among them, and writes the record.
 func (c *collector) finish(ctx context.Context) error {
 	if c.state.DueAt == nil {
 		return errors.New("the record holds no due time of the cycle")
@@ -780,8 +728,6 @@ func (c *collector) finish(ctx context.Context) error {
 	return c.save()
 }
 
-// wraparounds reads the instance log's wraparound vacuums from a day before the deploy, so one that
-// began before it and ran on past it moves the acceptance's start to its end.
 func (c *collector) wraparounds(ctx context.Context, to time.Time) (Wraparounds, error) {
 	from := c.deployAt.Add(-24 * time.Hour)
 	entries, err := c.google.entries(ctx, c.o.project, "("+c.o.instanceLogFilter+`) AND textPayload:"to prevent wraparound"`, from, to)
@@ -797,8 +743,6 @@ func (c *collector) wraparounds(ctx context.Context, to time.Time) (Wraparounds,
 	return read, nil
 }
 
-// afterWindow reads the write counts, the search records and the copy's run, and runs and explains
-// the identified searches.
 func (c *collector) afterWindow(ctx context.Context, record *Record, cy cycle, collected time.Time) error {
 	first := cy.Start.UTC().Truncate(time.Hour)
 	last := cy.last(collected).UTC().Truncate(time.Hour).Add(time.Hour)
@@ -853,11 +797,6 @@ func (c *collector) afterWindow(ctx context.Context, record *Record, cy cycle, c
 	return nil
 }
 
-// identifiedSearches runs one search of each kind whose meaning statement walks a graph through the
-// API, then reads the executed plan of that statement through the read login. The plan binds as
-// its query vector a vector the kind's graph holds, since the API's query vector is the embedder's
-// and leaves no copy: the statement, its other arguments and its settings are the search's own, and
-// a graph's plan does not depend on the vector's value.
 func (c *collector) identifiedSearches(ctx context.Context) ([]Plan, error) {
 	var plans []Plan
 	for _, kind := range identifiedKinds {
@@ -894,7 +833,6 @@ func (c *collector) identifiedSearches(ctx context.Context) ([]Plan, error) {
 	return plans, nil
 }
 
-// parseVector reads pgvector's text form, [1,2,3].
 func parseVector(text string) ([]float32, error) {
 	fields := strings.Split(strings.Trim(strings.TrimSpace(text), "[]"), ",")
 	vector := make([]float32, 0, len(fields))
@@ -908,9 +846,6 @@ func parseVector(text string) ([]float32, error) {
 	return vector, nil
 }
 
-// series reads the transaction IDs assigned, the disk in use and the write-ahead log written, from
-// a day before the acceptance's start to its end, so every interval between two readings is
-// covered.
 func (c *collector) series(ctx context.Context, record *Record, from, to time.Time) error {
 	databaseID := fmt.Sprintf(`resource.labels.database_id=%q`, c.o.project+":"+c.o.instance)
 	start := from.Add(-24 * time.Hour)

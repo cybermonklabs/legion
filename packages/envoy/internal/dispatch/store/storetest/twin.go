@@ -73,8 +73,6 @@ func Twin(t testing.TB, database *store.Store, pools ...*store.Pool) *store.Stor
 	return withTestDeadline(t, copied)
 }
 
-// sessionsOn names each session connected to the database name, by its pid, application name,
-// state and query, one a line, or answers "" where none is.
 func sessionsOn(ctx context.Context, name string) (string, error) {
 	rows, err := shared.admin.Query(ctx, `select format('pid %s (%s) %s: %s', pid, application_name, coalesce(state, ''), left(query, 200))
 		from pg_stat_activity where datname = $1 and pid <> pg_backend_pid()`, name)

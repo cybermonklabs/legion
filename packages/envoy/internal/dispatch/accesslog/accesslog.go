@@ -925,7 +925,6 @@ type CreateStep struct {
 	EmbedMS  *int
 }
 
-// notedStep is a CreateStep as the recorder keeps it, copied so the line reads no caller's memory.
 type notedStep struct {
 	step     string
 	ms       int
@@ -950,9 +949,6 @@ func noted(step CreateStep) notedStep {
 	return kept
 }
 
-// attrs appends the step to a line's attributes under name: name_step, name_ms where the step
-// ran, answerName where it chose an answer, and embedName where an embedding call ran. A step
-// nothing noted appends nothing.
 func (s notedStep) attrs(attrs []any, name, answerName, embedName string) []any {
 	if s.step == "" {
 		return attrs

@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// projectRowAuthors names, for each project of the seed, the person who writes its rows: one who
-// does not see that project (seededCallers), so a clause that let a row's author or a party of its
-// node read the row passes a viewer the project rule refuses.
 var projectRowAuthors = map[string]string{"PUB": bob, "PRIV": alice, "OTHER": carol}
 
 // TestEachItemClausePassesAProjectRowByItsProjectAlone holds IssueProjectClause, ItemOwnerClause,
@@ -53,8 +50,6 @@ func TestEachItemClausePassesAProjectRowByItsProjectAlone(t *testing.T) {
 	}
 	reserveProjectRowNodes(ctx, t, database)
 
-	// Each read answers, for every row a clause is bound over, a label, the clause, and the project
-	// the row is in.
 	reads := []struct {
 		clause, sql string
 		rows        int
@@ -83,8 +78,6 @@ func TestEachItemClausePassesAProjectRowByItsProjectAlone(t *testing.T) {
 	for _, caller := range seededCallers() {
 		viewers[caller.name] = caller.want
 	}
-	// ruled records, for each row a clause is read over, which answers the project rule gave across
-	// the viewers: a row every viewer reads, or none does, cannot tell the project rule from another.
 	ruled := map[string]map[bool]bool{}
 	for viewerName, viewer := range viewers {
 		for _, read := range reads {
@@ -130,10 +123,6 @@ func TestEachItemClausePassesAProjectRowByItsProjectAlone(t *testing.T) {
 	}
 }
 
-// reserveProjectRowNodes writes the node of each seeded issue, document and message reserved for
-// the row's author, with that author as its one party, straight into the store
-// (graphseedtest.SeedAuthorOnly): no writer of the store takes a node of these kinds reserved for
-// its author, and the test means to see whether a clause reads the node at all.
 func reserveProjectRowNodes(ctx context.Context, t *testing.T, database *store.Store) {
 	t.Helper()
 	rows, err := database.Pool.Query(ctx, `
