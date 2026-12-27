@@ -149,6 +149,7 @@ type knownSessionsOpts struct {
 	serveWait  time.Duration
 	watch      []kvwatch.Option
 	touches    KnownSessionTouches
+	openings   func(nats.JetStreamContext) nats.JetStreamContext
 	counters   KnownSessionCounters
 	bucketWrap func(bus.KeyValue) bus.KeyValue
 	censusView bool
@@ -234,6 +235,7 @@ type KnownSessions struct {
 	chunkBarrierWait time.Duration
 	bucketMissing    atomic.Bool
 	touches          KnownSessionTouches
+	openings         func(nats.JetStreamContext) nats.JetStreamContext
 	counters         KnownSessionCounters
 	bucketWrap       func(bus.KeyValue) bus.KeyValue
 	repairs          func(error)
@@ -285,6 +287,7 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		retryMax:     opts.retryMax,
 		watchOptions: opts.watch,
 		touches:      opts.touches,
+		openings:     opts.openings,
 		counters:     opts.counters,
 		bucketWrap:   opts.bucketWrap,
 		censusView:   opts.censusView,
@@ -517,6 +520,15 @@ func (s *KnownSessions) watch() *kvwatch.Watcher {
 func (s *KnownSessions) Opened() bool {
 	watcher := s.watch()
 	return watcher != nil && watcher.Servable() == nil
+}
+
+// ReadErr is the store's watcher's report of its reads that have not completed, as
+// kvwatch.Watcher.ReadErr counts them, or nil before the store opens its bucket.
+func (s *KnownSessions) ReadErr() error {
+	if watcher := s.watch(); watcher != nil {
+		return watcher.ReadErr()
+	}
+	return nil
 }
 
 func (s *KnownSessions) Unreadable() bool {

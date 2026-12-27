@@ -13,7 +13,7 @@ func (s *Service) sendStoredPage(ctx context.Context, req *bus.ServiceRequest, r
 	if _, err := s.copyView(ctx, s.store); err != nil {
 		return err
 	}
-	_, err := s.sendCopy(ctx, bus.SubjectWrite{Subject: req.Reply()}, func(view passView) (bus.SubjectWrite, copyVerdict, error) {
+	_, err := s.sendAnswerCopy(ctx, bus.SubjectWrite{Subject: req.Reply()}, func(view passView) (bus.SubjectWrite, copyVerdict, error) {
 		visible, keep, err := s.subjectVisible(ctx, s.store, scope, &visibilities{view: &view}, sid, request.Subject)
 		answer := listenerwire.CatchupStoredReadAnswer{RequestID: request.RequestID}
 		if err != nil {
@@ -42,7 +42,7 @@ func (s *Service) sendStoredPage(ctx context.Context, req *bus.ServiceRequest, r
 }
 
 func (s *Service) sendDaemonPage(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupDaemonReadRequest, read pageRead, page native.StoredReadPage, heldBack uint64) error {
-	_, err := s.sendCopy(ctx, bus.SubjectWrite{Subject: req.Reply()}, func(view passView) (bus.SubjectWrite, copyVerdict, error) {
+	_, err := s.sendAnswerCopy(ctx, bus.SubjectWrite{Subject: req.Reply()}, func(view passView) (bus.SubjectWrite, copyVerdict, error) {
 		current := page
 		current.Messages = make([]native.StoredReadItem, 0, len(page.Messages))
 		keptBack := heldBack

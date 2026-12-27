@@ -34,8 +34,21 @@ Its key holds the two sets of migrations and no commit, so a new base with the s
 CI never sets them, and the Bazel target inherits neither.
 Where a pair exists, it seeds every table of a database migrated through the migrations both orders share (`seedEveryTable`), applies the base's set and then the tree's to two clones of it, the order of a deployed database, and the tree's set in version order to a third, the order of a fresh one, and compares the schemas (`pg_dump --schema-only`) and the rows of every table.
 A column whose values differ between the two clones of the deployed order, as one a migration fills with `now()` does, is compared only on whether each value is null, and the test logs it.
+For a graph predicate whose history contains only schema attribute values with no source event, the comparison uses each value's position in that history in place of its global `seq`.
+It preserves the sequence numbers on other graph facts, including findings that use the sequence to order their presentation within a lens.
 `schema_migrations` is compared on each version, name and checksum; in each clone, each `applied_checksum` must be the checksum of the file that clone applied, or, for a file that a baseline among the migrations both orders share covers, the applied text that baseline pins, since the seeded database started from that baseline.
-A difference fails the test and names the pair and its two files, with the schemas' diff or the first table and row that differ; where no pair alone differs, it names every pair, with the difference of the whole orders.
+A failure reports the whole migration set's schema difference or the first differing row of each differing table.
+For a schema comparison, a replay whose prefixes leave different schemas applies the remaining migrations in the same order to both databases.
+The test names the pair if the resulting schema dumps match the corresponding whole-set dumps.
+This attributes the schema difference alone. When the schemas differ, the test does not compare row contents.
+A difference that depends on a third migration can remain unattributed.
+For example, a later `CREATE TABLE u (LIKE t)` can copy a different column type if the added migration changes `t` before the copy.
+For a row comparison, the shorter replay must match both digests of every differing table.
+Later changes to the contents of a differing table in both orders can leave a row difference unattributed.
+The replay tries pairs with newer merged versions first, logs each result, and stops starting new pairs after two minutes or when the test must give up to leave time for cleanup.
+Cleanup failures are reported separately from replay results.
+The replay uses the run-varying columns learned from the whole set, so a table dropped by a later migration can still show a clock difference during a replay.
+For example, `20261217064910_drop_search_items_bm25_counts.up.sql` drops `search_items_bm25_fill` before `runVaryingOf` can classify its `completed_at` column.
 The seed writes each table after every table its foreign keys take a parent row from, but a key whose columns the table's entry gives in every row orders nothing (`seedWritesKey`).
 Among the tables whose parents are written, it takes first tier 0, a table with a non-internal INSERT trigger, then tier 1, a table that a tier-0 table needs through those keys at any depth, then tier 2, the rest, and within a tier the first by name (`seedOrder`).
 Every table that a table of tier 0 or 1 needs is in tier 0 or 1 too, so every table of those tiers comes before every table of tier 2.
@@ -106,7 +119,11 @@ Correcting the connection does not move or remove objects left by an earlier par
 It refuses a null `current_schema()` but can pass on an existing non-public schema, so check the effective schema separately.
 
 After migrations succeed, `cmd/dispatch/extension_log.go`'s `logExtensionVersions` logs `dispatch: pg_textsearch` with the default version (`offered`) and the installed version (`installed`), or `none` for an absent version.
-Migration `20261208053027_pg_textsearch` creates the extension if absent and leaves an existing installation at its current version.
+The store creates the extension `pg_textsearch`, not a migration: each boot creates it where the server loads the library, and leaves an existing installation at its current version (`decideSearchRanking` in `search_ranking.go`).
+The runner leaves the statement `create extension if not exists pg_textsearch` out of the files that hold it (`20261208053027_pg_textsearch` and the baseline) and records each file at its own checksum, so a run succeeds on a server that does not offer the extension.
+It also runs `20261220063613_vector_0_8_7` so that a login that may not update the extension `vector` leaves it at the version the database holds (`withVectorUpdateWhereAllowed`).
+A database that holds the extension on a server that does not load the library is refused before any migration (`TextsearchNotLoadedError`).
+The table `search_builtin_ranking` holds a row once a boot has ranked with PostgreSQL's built-in text search, and only that row makes a later boot with BM25 answer from the built-in read until every search index is built ([Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md#moving-a-database-to-bm25)).
 A failed catalog read logs a warning and does not stop startup.
 
 ## Migration guardrails
@@ -505,6 +522,7 @@ Rolled back past the release that added them, the triggers stay and write marks 
 
 **The search indexes are built after the migrations, not by one.**
 The indexes a search of the present reads on `search_items` are a list in Go (`search_indexes.go`, `searchIndexes`), each with its `create index concurrently if not exists` statement, and `store.BuildSearchIndexes` builds them.
+A database that ranks with PostgreSQL's built-in text search needs the GIN and btree indexes alone, and builds only those.
 Built by the migration runner they held the boot:
 at production's volume, 3.84 GB of text in 696,000 rows, through `store.Migrate` with its 1 GB `maintenance_work_mem` and no parallel maintenance worker, the ten builds of the `bm25` and GIN indexes took 18 min 22 s on a fast host (the `bm25` index over every kind 498.6 s, the documents' 350.0 s, the comments' 105.6 s, the GIN index 98.6 s, the issues' 36.5 s, the rest seconds), past the 10 minutes pulumi-kubernetes waits for the app Deployment's rollout.
 And pg_textsearch 1.5.1 builds a `bm25` index serially under one LWLock it holds for the whole scan of the table (`src/access/build.c`), so Postgres holds every interrupt until the scan ends:
@@ -665,8 +683,10 @@ Single-word scores stay right, and so do the scores a search computes from text.
 An update that changes only columns no index holds (`project_key`, `issue_key`, `author`, `node_kind`, `node_id`) makes such a chain: harmless to an index that exists, it harms only the next build.
 A spill or a merge on its own never brings the defect back, and a `REINDEX` reads the same heap and does.
 
-So after `store.BuildSearchIndexes` builds a bm25 index over a `search_items` that held a row when its first bm25 build of the call began, it logs `dispatch: built a bm25 index over rows of search_items; until search_items is repacked, a segment merge can leave a query word out of some rows' multi-word scores` at ERROR, with the index, the defect's title and this section; a build that runs on past the process's stop logs it as the process leaves the build to its backend.
+Version 1.7.0 fixes the defect.
+So after `store.BuildSearchIndexes`, with a pg_textsearch below 1.7.0, builds a bm25 index over a `search_items` that held a row when its first bm25 build of the call began, it logs `dispatch: built a bm25 index over rows of search_items; until search_items is repacked, a segment merge can leave a query word out of some rows' multi-word scores` at ERROR, with the index, the defect's title and this section; a build that runs on past the process's stop logs it as the process leaves the build to its backend.
 The repair is a repack: `pg_repack` (version 1.5.2 on Cloud SQL) copies the rows to a new heap, which has no HOT chains, builds every index there, and swaps the tables.
+On a server that offers no `pg_repack`, rewrite the table with `VACUUM FULL` ([below](#a-server-without-pg_repack)).
 
 Before it:
 
@@ -696,6 +716,19 @@ It takes about as long as building every search index (above) plus the copy.
 Stopped mid-way, it leaves the table's rows and indexes as they were, but its trigger stays on `search_items` and copies every write into its log table until it is cleared; a later run that finds it says so (`the table "search_items" already has a trigger called repack_trigger`).
 `drop extension pg_repack cascade` then `create extension pg_repack` clears it; dropping the trigger takes `ACCESS EXCLUSIVE` on `search_items`, so run it under `set lock_timeout = '1s'` and try again until it goes through, rather than queue every search behind it.
 After it, the scores of multi-word queries on the bm25 indexes equal the scores from text, and the indexes stay so until the next build over a heap with such chains.
+
+### A server without pg_repack
+
+`VACUUM FULL` writes the live rows to a new heap, which has no HOT chains, and builds every index of the table on it.
+It holds `ACCESS EXCLUSIVE` on `search_items` from its start to its end, so every search and every write of an item waits: run it in a maintenance window, with Dispatch stopped.
+It needs free disk for a second copy of the table and its indexes, and no index on `search_items` may be `INVALID`.
+
+```
+PGOPTIONS='-c max_parallel_maintenance_workers=0 -c maintenance_work_mem=1GB -c statement_timeout=0' \
+psql "$DATABASE_URL" -c 'vacuum full public.search_items'
+```
+
+Dispatch's own login may run it, since it owns the table.
 
 ## Meaning vectors
 
@@ -779,6 +812,8 @@ The sync and the statement-level triggers plan their statements with their value
 Vector synchronization and the fill require PostgreSQL `READ COMMITTED` isolation.
 At `REPEATABLE READ` or `SERIALIZABLE` the sync refuses every write that runs it, and the statement-level triggers refuse every statement that deletes or clears an embedded row of the five kinds, with 25001: a fixed snapshot could miss a copy committed by the fill while the writer waited for its owner key.
 A statement that removes no vector, such as a delete of rows without one or a text edit, passes at any isolation level.
+Every connection Dispatch opens sends `default_transaction_isolation = 'read committed'` in its startup message (`sessionSettings` in `store.go`), so a transaction that names no level runs at `READ COMMITTED` even on a database whose default is `REPEATABLE READ`.
+Only a transaction that asks for another level meets these refusals.
 
 To run the first fill:
 

@@ -3,6 +3,7 @@
 package catchup_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -327,6 +328,10 @@ func progressRow() refusalRow {
 		a := start()
 		p := newProgressCase(t, r)
 		own, another := p.ownProgress(t, r), anotherProgress(t)
+		wantOwn := listenerwire.CatchupPredecessorProgress{MailboxStreamID: r.writer.MailboxIdentity()}
+		if value := must(listenerwire.DecodeCatchup[listenerwire.CatchupPredecessorProgress](own)); !sameProgress(value, wantOwn) || p.report[0].LastSeq <= value.SentThrough {
+			t.Fatalf("the sibling's progress is %+v for report %+v, want zero progress and sent-through under %s below the report", value, p.report, wantOwn.MailboxStreamID)
+		}
 		var answer listenerwire.CatchupTailAnswer
 		return refusalCase{
 			change: func(ctx context.Context, subject string, expected uint64) (uint64, error) {
@@ -354,9 +359,18 @@ func progressRow() refusalRow {
 				}
 				switch {
 				case run.own:
-					requireNothingSentAfter(t, seam, refused, "progress", "progress-write")
-					if !held || msg.Sequence != againAt(seam, refused) {
-						t.Fatalf("the progress key holds %+v (%v), want its own earlier value at %d standing", msg, held, againAt(seam, refused))
+					at := againAt(seam, refused)
+					if again := sentAfter(seam, refused, "progress", "progress-write"); len(again) != 1 || again[0].kind != "progress-write" || again[0].expected != at {
+						t.Fatalf("after the refused first progress the replica sent %+v, want one progress-write validation at %d", again, at)
+					}
+					if !held || msg.Sequence <= at {
+						t.Fatalf("the progress key holds %+v (%v), want its own capped value validated over revision %d", msg, held, at)
+					}
+					if value := must(listenerwire.DecodeCatchup[listenerwire.CatchupPredecessorProgress](msg.Data)); !sameProgress(value, wantOwn) {
+						t.Fatalf("the validated progress is %+v, want its own capped value %+v unchanged", value, wantOwn)
+					}
+					if !bytes.Equal(msg.Data, own) {
+						t.Fatalf("the validated progress holds %s, want its own bytes %s unchanged", msg.Data, own)
 					}
 				case run.changed:
 					requireSentAgain(t, seam, refused, "progress-write", againAt(seam, refused))
@@ -1020,11 +1034,6 @@ func TestEveryConditionalWriteTakesEachRefusalShapeOnASendersBudgetWrite(t *test
 	runRefusalRows(t, "budget-write")
 }
 
-// A predecessor's first progress, written through the guard, takes a refusal, 10164 or 10071 above
-// 0, as unknown: it reads the key again and stores again only over a value not its own, so its own
-// earlier value stands, another writer's is written over at its revision, and a key still empty is
-// written at 0 again; a record the leader cannot read, and a refusal 10071 at 0, answer the tail
-// check unavailable with nothing stored.
 func TestEveryConditionalWriteTakesEachRefusalShapeOnAPredecessorsFirstProgress(t *testing.T) {
 	runRefusalRows(t, "progress")
 }

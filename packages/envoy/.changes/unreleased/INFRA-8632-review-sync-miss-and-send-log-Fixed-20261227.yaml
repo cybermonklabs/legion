@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Runs catch-up's shared tail-check sync under the service stop context so a
+  cancelled followers read cannot abort it, counts a healed mailboxEnd retry
+  at or below tail as ReadMissMailbox/ReadMissHealed, and logs the close reason
+  and last connection error whenever a sending connection in use ends.
+time: 2026-12-27T13:15:00Z
+custom:
+  Issue: INFRA-8632

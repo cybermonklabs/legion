@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/githubevent"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -119,7 +120,7 @@ func edgeSubjectVerdict(repositories *edgeRepositories, sessionID string, projec
 		if _, _, err := githubevent.ExactField(data, "role"); err != nil {
 			return frameKeyWithheld(err)
 		}
-		if frame, err := readRoleFrame(data); err == nil && frame.role != "" {
+		if frame, err := roleframe.Read(data); err == nil && frame.Role != "" {
 			if verdict, judged := roleFrameVerdict(frame, projects); judged {
 				return verdict
 			}
@@ -151,17 +152,17 @@ func exactFrameTopic(data []byte) (string, bool, error) {
 	return githubevent.ExactField(data, "topic")
 }
 
-func roleFrameVerdict(frame roleFrame, projects []string) (frameVerdict, bool) {
-	topic, _ := fieldText("topic", frame.topic)
-	if mark, _ := fieldText("role", frame.mark); mark != "" {
+func roleFrameVerdict(frame roleframe.Frame, projects []string) (frameVerdict, bool) {
+	topic, _ := roleframe.FieldText("topic", frame.Topic)
+	if mark, _ := roleframe.FieldText("role", frame.Mark); mark != "" {
 		if markRole := store.RoleClaimKeyOf(mark); markRole != "" && !roleOfProjects(markRole, projects) {
 			return frameDrops(withheldProjectNotHeld), true
 		}
 	}
-	if _, lane := roleOfLaneTopic(topic); !lane && !roleMarkOnAgentSubject(projects, topic) {
+	if _, lane := roleframe.RoleOfTopic(topic); !lane && !roleMarkOnAgentSubject(projects, topic) {
 		return frameDrops(withheldProjectNotHeld), false
 	}
-	if roleOfProjects(frame.role, projects) {
+	if roleOfProjects(frame.Role, projects) {
 		return framePasses(), true
 	}
 	return frameDrops(withheldProjectNotHeld), true
@@ -254,7 +255,7 @@ func (frame dispatchProjectableFrame) project(data []byte, sees func(string) boo
 	if err != nil {
 		return frameDrops(withheldDispatchProjectUnread)
 	}
-	envelope, err := exactJSONObject(bytes.TrimPrefix(data, githubevent.BOM))
+	envelope, err := exactJSONObject(roleframe.TrimBOM(data))
 	if err != nil {
 		return frameKeyWithheld(err)
 	}
@@ -357,8 +358,8 @@ func exactJSONObject(doc []byte) (map[string]json.RawMessage, error) {
 	fields := map[string]json.RawMessage{}
 	folded := map[string]bool{}
 	ambiguous, prototype := false, false
-	_, err := githubevent.TopLevelFields(doc, func(token, raw []byte) {
-		name := githubevent.Key(token)
+	_, err := roleframe.TopLevelJSONFields(doc, func(token, raw []byte) {
+		name := roleframe.JSONKey(token)
 		if name == "__proto__" {
 			prototype = true
 			return

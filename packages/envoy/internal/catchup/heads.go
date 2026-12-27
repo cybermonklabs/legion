@@ -1,6 +1,7 @@
 package catchup
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -43,7 +44,8 @@ type head struct {
 	creation *listenerwire.CatchupContextCreation
 	value    *listenerwire.CatchupContextHead
 	// body is the value's bytes as read, which a challenge's binding hashes.
-	body []byte
+	body         []byte
+	decodedValue *listenerwire.CatchupContextHead
 	// anchor is positive source progress read under this head revision and recovery epoch.
 	anchor             landingAnchor
 	minNotificationSeq uint64
@@ -108,19 +110,23 @@ func headSubjects(sid, cid string) (key, subject string, err error) {
 // readHead reads context cid of session sid's head key at the leader of the bucket's stream
 // (readHeadKey), a miss counted for reader key.
 func (s *Service) readHead(ctx context.Context, conn *bus.Client, sid, cid string) (head, error) {
-	key, err := native.ContextHeadKeySubject(sid, cid)
+	return s.readHeadAgain(ctx, conn, head{sid: sid, cid: cid})
+}
+
+func (s *Service) readHeadAgain(ctx context.Context, conn *bus.Client, known head) (head, error) {
+	key, err := native.ContextHeadKeySubject(known.sid, known.cid)
 	if err != nil {
 		return head{}, err
 	}
-	return s.readHeadKey(ctx, conn, sid, cid, key, ReadMissKey, false)
+	return s.readHeadKey(ctx, conn, known, key, ReadMissKey, false)
 }
 
-// readHeadKey reads key, the subject of context cid of session sid's head key, at the leader of the
-// bucket's stream (readKeyListed), a miss counted for reader: a key the leader's index does not
+// readHeadKey reads key, the subject of known's head key, at the leader of the bucket's stream
+// (readKeyListed), a miss counted for reader: a key the leader's index does not
 // list holds no head, unless listed, where the caller's own listing named it and a second miss is
 // errReadMissPersisting.
-func (s *Service) readHeadKey(ctx context.Context, conn *bus.Client, sid, cid, key string, reader ReadMissReader, listed bool) (head, error) {
-	h := head{sid: sid, cid: cid}
+func (s *Service) readHeadKey(ctx context.Context, conn *bus.Client, known head, key string, reader ReadMissReader, listed bool) (head, error) {
+	h := head{sid: known.sid, cid: known.cid}
 	msg, read, err := s.readKeyListed(ctx, conn, contextRecordsStream, key, reader, listed)
 	if err != nil {
 		return head{}, fmt.Errorf("read the head key %s: %w", key, err)
@@ -133,7 +139,7 @@ func (s *Service) readHeadKey(ctx context.Context, conn *bus.Client, sid, cid, k
 		h.marker = true
 		return h, nil
 	}
-	if h.value, h.creation, err = decodeHeadValue(msg.Data); err != nil {
+	if h.value, h.creation, err = decodeHeadValueAgain(msg.Data, known); err != nil {
 		return head{}, fmt.Errorf("the head key %s at %d: %w", key, msg.Sequence, err)
 	}
 	h.body = msg.Data
@@ -151,6 +157,13 @@ func decodeHeadValue(data []byte) (*listenerwire.CatchupContextHead, *listenerwi
 		return nil, nil, fmt.Errorf("neither a head (%v) nor a creation record (%w)", headErr, err)
 	}
 	return nil, &creation, nil
+}
+
+func decodeHeadValueAgain(data []byte, known head) (*listenerwire.CatchupContextHead, *listenerwire.CatchupContextCreation, error) {
+	if known.decodedValue != nil && known.value == known.decodedValue && bytes.Equal(data, known.body) {
+		return known.value, nil, nil
+	}
+	return decodeHeadValue(data)
 }
 
 // headRecord is one message of a head subject or of the sync subject that the bucket's source
@@ -213,6 +226,10 @@ func (e corruptHeadRecord) Unwrap() error { return e.cause }
 // headRecordOf reads msg, a message of a head subject, as a head record; ok is false for a message
 // no source of the bucket stored, which is no record and is passed over.
 func headRecordOf(msg bus.SubjectMessage, apiPrefix string) (headRecord, bool, error) {
+	return headRecordOfAgain(msg, apiPrefix, head{})
+}
+
+func headRecordOfAgain(msg bus.SubjectMessage, apiPrefix string, known head) (headRecord, bool, error) {
 	revision, epoch, ok := sourceOrigin(msg.Header, apiPrefix)
 	if !ok {
 		return headRecord{}, false, nil
@@ -223,7 +240,7 @@ func headRecordOf(msg bus.SubjectMessage, apiPrefix string) (headRecord, bool, e
 		return r, true, nil
 	}
 	var err error
-	if r.value, r.creation, err = decodeHeadValue(msg.Data); err != nil {
+	if r.value, r.creation, err = decodeHeadValueAgain(msg.Data, known); err != nil {
 		return headRecord{}, false, corruptHeadRecord{seq: msg.Sequence, revision: revision, epoch: epoch, cause: fmt.Errorf("the record %d of %s: %w", msg.Sequence, msg.Subject, err)}
 	}
 	return r, true, nil
@@ -233,6 +250,10 @@ func headRecordOf(msg bus.SubjectMessage, apiPrefix string) (headRecord, bool, e
 // record; held is false when the subject holds none, or when its newest message is none the source
 // stored, which shows nothing about the key.
 func (s *Service) lastRecord(ctx context.Context, conn *bus.Client, subject, apiPrefix string) (headRecord, bool, error) {
+	return s.lastRecordAgain(ctx, conn, subject, apiPrefix, head{})
+}
+
+func (s *Service) lastRecordAgain(ctx context.Context, conn *bus.Client, subject, apiPrefix string, known head) (headRecord, bool, error) {
 	msg, err := conn.LastBySubject(ctx, bus.Stream, subject)
 	if errors.Is(err, bus.ErrNoMessage) {
 		return headRecord{}, false, nil
@@ -240,7 +261,7 @@ func (s *Service) lastRecord(ctx context.Context, conn *bus.Client, subject, api
 	if err != nil {
 		return headRecord{}, false, fmt.Errorf("read the newest record of %s: %w", subject, err)
 	}
-	return headRecordOf(msg, apiPrefix)
+	return headRecordOfAgain(msg, apiPrefix, known)
 }
 
 // nextRecord is the first head record of subject at or after from, read forward at the leader of
@@ -484,7 +505,7 @@ func (s *Service) sessionContexts(ctx context.Context, conn *bus.Client, sid str
 	s.hooks.headsListTaken(ctx, sid)
 	heads := make([]head, 0, len(listing.Subjects))
 	for key := range listing.Subjects {
-		h, err := s.readHeadKey(ctx, conn, sid, key[strings.LastIndexByte(key, '.')+1:], key, ReadMissEnumeration, true)
+		h, err := s.readHeadKey(ctx, conn, head{sid: sid, cid: key[strings.LastIndexByte(key, '.')+1:]}, key, ReadMissEnumeration, true)
 		if err != nil {
 			return nil, fmt.Errorf("read the heads of session %s: %w", sid, err)
 		}

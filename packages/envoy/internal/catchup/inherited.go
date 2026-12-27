@@ -15,7 +15,6 @@ import (
 )
 
 func (s *Service) serveInherited(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupInheritedRequest) (listenerwire.CatchupInheritedAnswer, bool) {
-	receivedAt := s.now()
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupInheritedAnswer, bool) {
 		return listenerwire.CatchupInheritedAnswer{RequestID: request.Request, Refusal: refusal}, true
 	}
@@ -34,7 +33,7 @@ func (s *Service) serveInherited(ctx context.Context, req *bus.ServiceRequest, r
 		ContextID:    cid,
 		Inherited:    &listenerwire.CatchupInheritedRequest{Request: request.Request, Progress: native.ProgressReport{}, From: request.From},
 		ReplySubject: req.Reply(),
-		ReceivedAt:   receivedAt,
+		ReceivedAt:   ctx.Value(requestReceivedAtContext{}).(time.Time),
 	})
 	if err != nil {
 		s.logger.Warn("catch-up refused a request whose reply subject a queued request cannot hold", "subject", req.Subject(), "request_id", request.Request, "error", err)
@@ -46,14 +45,9 @@ func (s *Service) serveInherited(ctx context.Context, req *bus.ServiceRequest, r
 	return refuse(unavailableRefusal())
 }
 
-// inheritedEntry is what an inherited read selected of one predecessor's mailboxes: the copies it
-// sends, the last of them, the copies whose frames carry a retention gap that the predecessor
-// check told before them, the copies not for the successor in whose place a retention gap item
-// goes, which tells such a gap, the missing sequence of the gap each of those tells, the gaps the
-// page passes untold (telling), and what the read sends of these mailboxes, which holds each copy
-// the selection passed over that the successor could still inherit. walk is progress, the
-// successor's stored progress through the predecessor as last read, after the first walked copies
-// at selection (fitting), and after the frames sent so far at the sends (place).
+// inheritedEntry is what an inherited read selected of one predecessor's mailboxes. walk is
+// progress, the successor's stored progress through the predecessor as last read, after the first
+// walked frames at selection (fitting), and after the frames sent so far at the sends (place).
 type inheritedEntry struct {
 	session  string
 	last     uint64
@@ -61,6 +55,7 @@ type inheritedEntry struct {
 	sizes    []int64
 	gaps     map[uint64]bool
 	items    map[uint64]bool
+	markers  map[uint64]bool
 	missing  map[uint64]uint64
 	untold   []untoldGap
 	progress listenerwire.CatchupPredecessorProgress
@@ -102,6 +97,14 @@ func (e *inheritedEntry) add(msg bus.SubjectMessage, size int64, item, gap bool,
 	e.last = e.copies[len(e.copies)-1].Sequence
 }
 
+func (e *inheritedEntry) addMarker(msg bus.SubjectMessage, size int64) {
+	e.add(msg, size, false, false, 0)
+	if e.markers == nil {
+		e.markers = map[uint64]bool{}
+	}
+	e.markers[msg.Sequence] = true
+}
+
 // passOver records the selection's record at seq, a copy the successor could still inherit, as one
 // the read does not send.
 func (e *inheritedEntry) passOver(seq uint64) {
@@ -116,6 +119,7 @@ func (e *inheritedEntry) drop() int64 {
 	seq, size := e.copies[n].Sequence, e.sizes[n]
 	delete(e.gaps, seq)
 	delete(e.items, seq)
+	delete(e.markers, seq)
 	delete(e.missing, seq)
 	e.copies, e.sizes = e.copies[:n], e.sizes[:n]
 	e.last = 0
@@ -134,7 +138,7 @@ func (e *inheritedEntry) fitting(n int) int {
 	}
 	for ; e.walked < n; e.walked++ {
 		seq := e.copies[e.walked].Sequence
-		e.walk.follow(seq, e.items[seq], e.sends.unsent)
+		e.walk.follow(seq, e.items[seq] || e.markers[seq], e.sends.unsent)
 		if e.walked > 0 && len(e.walk.value.Unsent) > listenerwire.CatchupPredecessorProgressUnsentMax {
 			fits := e.walked
 			e.walked = 0
@@ -149,7 +153,7 @@ func (e *inheritedEntry) fitting(n int) int {
 func (e *inheritedEntry) fits(n int) bool {
 	sends := predecessorSends{through: e.copies[n-1].Sequence, unsent: e.sends.unsent, merges: true}
 	for _, msg := range e.copies[:n] {
-		if !e.items[msg.Sequence] {
+		if !e.items[msg.Sequence] && !e.markers[msg.Sequence] {
 			sends.sent = append(sends.sent, msg.Sequence)
 		}
 	}
@@ -242,15 +246,10 @@ func (e *inheritedEntry) owes(seq uint64) bool {
 	return false
 }
 
-// place is the walk after the entry's next frame, of seq, a gap item where item holds, whether the
-// raise merges stored ranges for the read's frames once it goes out, and whether it goes out: the
-// page ends before a frame that the progress has no room for, but for the predecessor's first frame
-// and for one before which the page cannot end (owes) it merges ranges, and those go out where
-// merges make room.
-func (e *inheritedEntry) place(seq uint64, item bool) (walk unsentWalk, merges, ok bool) {
+func (e *inheritedEntry) place(seq uint64, bare bool) (walk unsentWalk, merges, ok bool) {
 	walk = newUnsentWalk(e.walk.value)
 	walk.open = e.walk.open
-	walk.follow(seq, item, e.sends.unsent)
+	walk.follow(seq, bare, e.sends.unsent)
 	if len(walk.value.Unsent) <= listenerwire.CatchupPredecessorProgressUnsentMax {
 		return walk, e.sends.merges, true
 	}
@@ -258,7 +257,7 @@ func (e *inheritedEntry) place(seq uint64, item bool) (walk unsentWalk, merges, 
 		return walk, e.sends.merges, false
 	}
 	sends := predecessorSends{through: seq, sent: e.sends.sent, unsent: e.sends.unsent, merges: true}
-	if !item {
+	if !bare {
 		sends.sent = append(slices.Clip(e.sends.sent), seq)
 	}
 	return walk, true, sends.fit(e.progress)
@@ -400,7 +399,7 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 				break
 			}
 			entry := selected[p.row.Predecessor]
-			var item, merges, full bool
+			var item, marker, merges, full bool
 			var walk unsentWalk
 			verdict, err := s.sendCopy(ctx, bus.SubjectWrite{Subject: live, Data: msg.Data}, func(view passView) (bus.SubjectWrite, copyVerdict, error) {
 				full = false
@@ -409,12 +408,13 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 					return bus.SubjectWrite{}, copyWait, err
 				}
 				entry.sends.decided(msg.Sequence, inherit == inheritLater)
+				marker = inherit == inheritGap
 				item = (items[msg.Sequence] || gaps[msg.Sequence]) && inherit != inheritNow
-				if inherit != inheritNow && !item {
+				if inherit != inheritNow && !marker && !item {
 					return bus.SubjectWrite{}, copyWithhold, nil
 				}
 				var fits bool
-				if walk, merges, fits = entry.place(msg.Sequence, item); !fits {
+				if walk, merges, fits = entry.place(msg.Sequence, item || marker); !fits {
 					full = true
 					return bus.SubjectWrite{}, copyWithhold, nil
 				}
@@ -427,7 +427,7 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 					return bus.SubjectWrite{}, copyWait, err
 				}
 				write := bus.SubjectWrite{Subject: live, Header: headers.Map(), Data: msg.Data}
-				if item {
+				if item || marker {
 					write.Data = nil
 				}
 				return write, copySend, nil
@@ -453,7 +453,7 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 				continue
 			}
 			entry.walk, entry.sends.merges = walk, merges
-			entry.sends.framed(msg.Sequence, item)
+			entry.sends.framed(msg.Sequence, item || marker)
 			for i := range listed[:covered] {
 				if listed[i].Session == p.row.Predecessor {
 					listed[i].LastSeq = msg.Sequence
@@ -491,17 +491,17 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 	}
 }
 
-// selectInherited selects the copies of rows' predecessors an inherited read sends, within the
-// page's byte budget, the room of each predecessor's progress for unsent ranges and the read's bound.
-// It takes each batch of records a read of a predecessor's mailboxes delivers whole, the records a
-// re-read recovered among them, before it drops the highest copies the page cannot hold (trim), so
-// the page stops at the first copy in stream order that does not fit and passes over no copy below
-// it, and it reads no further once the page's bytes are past its budget. A retention gap the
-// predecessor check tells goes on the frame of the copy it comes before where that copy is for the
-// successor, and as a retention gap item with no body in the place of a copy that is not, which the
-// read's answer passes; before a marker it waits for the next copy of the marker's mailbox, which a
-// term marker's term writes next. An item the frame builder refuses, or a copy whose decision waits,
-// ends the selection before it, and stop names it.
+// selectInherited selects the records of rows' predecessors an inherited read sends, within the
+// page's byte budget, the room of each predecessor's progress for unsent ranges and the read's
+// bound. It takes each batch of records a read of a predecessor's mailboxes delivers whole, the
+// records a re-read recovered among them, before it drops the highest records the page cannot hold
+// (trim), so the page stops at the first record in stream order that does not fit and passes over
+// no record below it, and it reads no further once the page's bytes are past its budget. A retention
+// gap the predecessor check tells goes on the frame of the copy it comes before where that copy is
+// for the successor, and as a retention gap item with no body in the place of a copy that is not,
+// which the read's answer passes; before a marker it waits for the next copy of the marker's
+// mailbox, which a term marker's term writes next. An item the frame builder refuses, or a copy
+// whose decision waits, ends the selection before it, and stop names it.
 func (s *Service) selectInherited(ctx context.Context, in *inheritance, rows []ChainRow) (entries []inheritedEntry, stop *inheritedStop, err error) {
 	s.mu.Lock()
 	pageBytes := s.pageBytes
@@ -549,10 +549,11 @@ func (s *Service) selectInherited(ctx context.Context, in *inheritance, rows []C
 					if record.inherit == inheritLater {
 						entry.passOver(record.msg.Sequence)
 					}
-					if record.inherit != inheritNow && !item {
+					if record.inherit != inheritNow && record.inherit != inheritGap && !item {
 						continue
 					}
 					msg := record.msg
+					marker := record.inherit == inheritGap
 					headers, err := native.BuildServiceFrame(native.ServiceFrame{
 						Kind:         native.FrameKindCatchup,
 						Stored:       native.StoredCopy{Subject: msg.Subject, Sequence: msg.Sequence, StoredAt: msg.Time, Headers: msg.Header},
@@ -564,8 +565,16 @@ func (s *Service) selectInherited(ctx context.Context, in *inheritance, rows []C
 					if err != nil {
 						return nil, nil, fmt.Errorf("build the frame of %d: %w", msg.Sequence, err)
 					}
-					size := frameBytes(headers, msg.Data)
-					entry.add(msg, size, item, due && !item, missing)
+					data := msg.Data
+					if marker {
+						data = nil
+					}
+					size := frameBytes(headers, data)
+					if marker {
+						entry.addMarker(msg, size)
+					} else {
+						entry.add(msg, size, item, due && !item, missing)
+					}
 					bytes += size
 					taken++
 				}

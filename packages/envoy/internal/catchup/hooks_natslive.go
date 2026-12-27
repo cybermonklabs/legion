@@ -159,3 +159,21 @@ func SetConfirmReadSlack(cfg *Config, readEvery, retry time.Duration) {
 func SetPeerSampleEvery(cfg *Config, every time.Duration) {
 	cfg.hooks.peerSampleEvery = every
 }
+
+// SetServedRefusal has cfg's stores of the served marker fail with the error f returns, nil for
+// none, and leaves every other write alone, so a replica that may not yet serve could still commit
+// a context. SetHooks sets every point anew, so call it after SetHooks.
+func SetServedRefusal(cfg *Config, f func() error) {
+	held := cfg.hooks.conditionalWrite
+	cfg.hooks.conditionalWrite = func(ctx context.Context, kind writeKind, subject string, expected uint64) error {
+		if held != nil {
+			if err := held(ctx, kind, subject, expected); err != nil {
+				return err
+			}
+		}
+		if kind == kindServed {
+			return f()
+		}
+		return nil
+	}
+}

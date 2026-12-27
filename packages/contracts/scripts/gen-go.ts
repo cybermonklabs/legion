@@ -143,6 +143,7 @@ import {
   STORE_UNCONFIRMED_CAUSE,
   TEXT_REFUSAL_HEADER,
 } from "../src/dispatch-api";
+import { EVENT_TYPE_MEMBERS } from "../src/dispatch-api-event-members";
 import {
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
   DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
@@ -158,6 +159,7 @@ import {
   PUSH_DEVICE_LABEL_MAX_RUNES,
   WEB_CAPABILITIES_PARAM,
   WEB_CAPABILITY_DOCUMENT_DELETE,
+  WEB_CAPABILITY_SEND_AT_COMMIT,
 } from "../src/dispatch-api-limits";
 import {
   COMMIT_ID_PATTERN,
@@ -209,6 +211,7 @@ import {
   GOING_ERROR_ANSWER_WITHDRAWN,
   GOING_ERROR_NO_MODEL_CONFIGURED,
   GOING_ERROR_SERVER_BUSY,
+  GOING_ERROR_SERVER_RESTARTED,
   GOING_EVENT_CHANGED,
   GOING_EVENT_CUT,
   GOING_EVENT_END,
@@ -235,6 +238,7 @@ import {
   LEGION_PLAN_REASON_MAX,
 } from "../src/legion-roles";
 import {
+  AGENT_TOPIC_PREFIX,
   agentSubject,
   DISPATCH_ISSUE_TOPIC_PREFIX,
   dispatchIssueSubject,
@@ -267,10 +271,12 @@ import {
 } from "./gen-go-dispatch-frame";
 import { renderCatchupResolutionVectors, renderEnvoyCatchupGo } from "./gen-go-envoy-catchup";
 import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
+import { renderEnvoyNativeMarksGo } from "./gen-go-envoy-native-marks";
 import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
 import { renderEnvoyNativeRoleChainGo } from "./gen-go-envoy-native-role-chain";
 import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
 import { renderEnvoyNativeTokenGo } from "./gen-go-envoy-native-token";
+import { renderEnvoyRetirementsGo } from "./gen-go-envoy-retirements";
 import { renderLegionProjectTokenGo } from "./gen-go-legion-project-token";
 import { renderDispatchTools } from "./gen-go-tools";
 import { goConcat, goNamedValues, splitAtSentinels } from "./gen-go-words";
@@ -435,7 +441,7 @@ func validateWireNonEmpty(fields map[string]json.RawMessage, field, path string)
 	return nil
 }
 
-const AgentTopicPrefix = "notifications.agent."
+const AgentTopicPrefix = ${JSON.stringify(AGENT_TOPIC_PREFIX)}
 const RoleTopicPrefix = "notifications.role."
 
 // DispatchIssueTopicPrefix begins every issue's event, in either form. Generated from
@@ -645,8 +651,9 @@ const SearchDegradedMeaningTimeout = ${JSON.stringify(SEARCH_DEGRADED_MEANING_TI
 
 // SearchDegradedIndexesBuilding marks the answer of a search of the present that ran while a
 // search index it reads was missing or still being built: it answered from the indexes that were
-// built (the api package's searchIndexesMissing); runSearch marks the answer. An answer already
-// marked for its meaning half keeps that mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING.
+// built, or, in a process that moves its database to BM25, from the built-in read (the api package's
+// searchRead); runSearch marks the answer. An answer already marked for its meaning half keeps
+// that mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING.
 const SearchDegradedIndexesBuilding = ${JSON.stringify(SEARCH_DEGRADED_INDEXES_BUILDING)}
 
 // SearchOperatorPhrase, SearchOperatorOr and SearchOperatorExclude are the operator forms
@@ -692,7 +699,7 @@ const GoingEventError = ${JSON.stringify(GOING_EVENT_ERROR)}
 // Dispatch too busy to finish its answer: its window ended so, or the quota's pacer, or a 429 the
 // model service answered that agentloop did not or could not wait out, left the call no time.
 // Generated from GOING_ERROR_ANSWER_DID_NOT_ARRIVE, GOING_ERROR_NO_MODEL_CONFIGURED,
-// GOING_ERROR_ANSWER_FAILED, GOING_ERROR_ANSWER_WITHDRAWN and GOING_ERROR_SERVER_BUSY in
+// GOING_ERROR_ANSWER_FAILED, GOING_ERROR_ANSWER_WITHDRAWN, GOING_ERROR_SERVER_BUSY and GOING_ERROR_SERVER_RESTARTED in
 // packages/contracts so the code the server writes and the wording the page keys on it cannot
 // drift apart.
 const GoingErrorAnswerDidNotArrive = ${JSON.stringify(GOING_ERROR_ANSWER_DID_NOT_ARRIVE)}
@@ -700,6 +707,7 @@ const GoingErrorNoModelConfigured = ${JSON.stringify(GOING_ERROR_NO_MODEL_CONFIG
 const GoingErrorAnswerFailed = ${JSON.stringify(GOING_ERROR_ANSWER_FAILED)}
 const GoingErrorAnswerWithdrawn = ${JSON.stringify(GOING_ERROR_ANSWER_WITHDRAWN)}
 const GoingErrorServerBusy = ${JSON.stringify(GOING_ERROR_SERVER_BUSY)}
+const GoingErrorServerRestarted = ${JSON.stringify(GOING_ERROR_SERVER_RESTARTED)}
 
 // GoingAnswerWordMax is the most words an answer carries, past which the stream cuts it and says
 // so. Generated from GOING_ANSWER_WORD_MAX in packages/contracts so the server's cut and the
@@ -856,6 +864,17 @@ const DispatchEventBodyMax = ${DISPATCH_EVENT_BODY_MAX}
 // fill's inventory test (internal/dispatch/textversions) does, learns of a new type from it.
 var DispatchEventTypes = []string{
 ${DISPATCH_EVENT_TYPES.map((type) => `\t${JSON.stringify(type)},`).join("\n")}
+}
+
+// DispatchTextEventTypes is each event type, sorted, that can change the text Dispatch's keyword
+// search keeps versions of: an issue's title or primary document, or the body of a comment, a
+// message or an ask. Generated from the text effect each type declares in EVENT_TYPE_MEMBERS in
+// packages/contracts. The keyword fill (internal/dispatch/textversions) has a rule for each of these
+// types and for no other.
+var DispatchTextEventTypes = []string{
+${DISPATCH_EVENT_TYPES.filter((type) => EVENT_TYPE_MEMBERS[type] === "changes_text")
+  .map((type) => `\t${JSON.stringify(type)},`)
+  .join("\n")}
 }
 
 // CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
@@ -1149,6 +1168,9 @@ const LiveSocketWebBuildParam = ${JSON.stringify(LIVE_SOCKET_WEB_BUILD_PARAM)}
 const DispatchWebCapabilitiesHeader = ${JSON.stringify(DISPATCH_WEB_CAPABILITIES_HEADER)}
 const WebCapabilitiesParam = ${JSON.stringify(WEB_CAPABILITIES_PARAM)}
 const WebCapabilityDocumentDelete = ${JSON.stringify(WEB_CAPABILITY_DOCUMENT_DELETE)}
+
+// WebCapabilitySendAtCommit opts a direct browser Send in to the pending attempt at commit.
+const WebCapabilitySendAtCommit = ${JSON.stringify(WEB_CAPABILITY_SEND_AT_COMMIT)}
 
 // DispatchTimingHeader opts a dashboard request in to browser timing. DispatchTimingIDHeader
 // returns the fresh ID the request's access-log line names as request_id.
@@ -2151,6 +2173,16 @@ const outputs = [
     language: "go",
   },
   {
+    path: resolve(import.meta.dir, "../../envoy/internal/contracts/topicprefix/agent_generated.go"),
+    rendered: `// Code generated by packages/contracts/scripts/gen-go.ts from src/subject.ts. DO NOT EDIT.
+
+package topicprefix
+
+const Agent = ${JSON.stringify(AGENT_TOPIC_PREFIX)}
+`,
+    language: "go",
+  },
+  {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/envelope_generated.go"),
     rendered: renderListenerwireEnvelope(envelope),
     language: "go",
@@ -2239,6 +2271,11 @@ const outputs = [
     language: "go",
   },
   {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/retirements_generated.go"),
+    rendered: renderEnvoyRetirementsGo(),
+    language: "go",
+  },
+  {
     path: resolve(
       import.meta.dir,
       "../../envoy/listenerwire/testdata/catchup/CatchupResolutionVector.json"
@@ -2254,6 +2291,11 @@ const outputs = [
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/native/role_chain_generated.go"),
     rendered: renderEnvoyNativeRoleChainGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/marks_generated.go"),
+    rendered: renderEnvoyNativeMarksGo(),
     language: "go",
   },
 ] satisfies { path: string; rendered: string; language: "go" | "ts" | "json" }[];

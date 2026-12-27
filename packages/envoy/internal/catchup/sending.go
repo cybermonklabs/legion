@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,6 +19,8 @@ import (
 )
 
 const LeaseEventsSeries = "envoy_catchup_lease_events_total"
+
+const sendingNeverUsed = "it was not taken into use"
 
 type sendingLease struct {
 	mu          sync.Mutex
@@ -94,7 +97,7 @@ func (s *Service) startSending(ctx context.Context) {
 				continue
 			}
 			if ctx.Err() != nil || !s.recordFormHolds() || !s.causeHolds(servingHubCheck) {
-				next.close()
+				next.close(sendingNeverUsed)
 				continue
 			}
 			s.senders.mu.Lock()
@@ -113,13 +116,19 @@ func (s *Service) startSending(ctx context.Context) {
 			if old != nil {
 				s.leaseEvent("renewal", next, nil)
 				s.goTracked(func() {
-					defer old.close()
+					defer old.close("a renewed connection took its place")
 					flushCtx, cancel := flushContext(ctx, time.Now().Add(requestWait))
 					defer cancel()
 					_ = old.flush(flushCtx)
 				})
 			}
+			if hook := s.hooks.sendingInstalled; hook != nil {
+				hook(ctx, next.connection)
+			}
 			next.readClockOffset(ctx)
+			if s.hooks.serverExpiryOnly {
+				return
+			}
 		}
 	})
 }
@@ -148,7 +157,7 @@ func (s *Service) dialSending(ctx context.Context) (*sendingConn, error) {
 		urls = s.hooks.sendingURLs
 	}
 	client, err := s.connect(urls, ServiceName+"-send-"+connection, IdentityAnswer,
-		bus.WithoutReconnect(), bus.WithOneConnectTry(), bus.WithoutStreamSubjects(), bus.WithInboxPrefix(s.replyPrefix), bus.WithDialGate(s.replyPermission))
+		bus.WithoutReconnect(), bus.WithOneConnectTry(), bus.WithoutStreamSubjects(), bus.WithInboxPrefix(s.replyPrefix), bus.WithDialGate(s.storePermission))
 	if err != nil {
 		return nil, err
 	}
@@ -160,33 +169,40 @@ func (s *Service) dialSending(ctx context.Context) (*sendingConn, error) {
 	s.senders.mu.Lock()
 	s.senders.connections[c] = struct{}{}
 	s.senders.mu.Unlock()
-	// The callout's whole-second iat can precede the dial by almost a second.
-	c.endMu.Lock()
-	c.end = time.AfterFunc(max(0, time.Until(dialed.Add(life-time.Second-sendingLead(life)))), c.close)
-	c.endMu.Unlock()
+	if !s.hooks.serverExpiryOnly {
+		// The callout's whole-second iat can precede the dial by almost a second.
+		c.endMu.Lock()
+		c.end = time.AfterFunc(max(0, time.Until(dialed.Add(life-time.Second-sendingLead(life)))), func() { c.close("its planned end came") })
+		c.endMu.Unlock()
+	}
 	if ctx.Err() != nil || s.stopped() {
-		c.close()
+		c.close(sendingNeverUsed)
 		return nil, context.Canceled
 	}
 	gate := s.hubGate(natsversion.ServiceCatchUp, client)
-	err = gate.Serving(ctx)
+	read := hubConnection{kind: "sending"}
+	err = gate.ServingWithBuilds(ctx, func(_ int, build natsversion.HubBuild, err error) {
+		read.build, read.err = build, err
+	})
 	if ctx.Err() == nil {
-		s.logHubCheck(ctx, []hubConnection{{"sending", client}}, err)
+		s.logHubCheck([]hubConnection{read}, err)
 	}
 	if err != nil {
-		c.close()
+		c.close(sendingNeverUsed)
 		return nil, err
 	}
-	if err := c.readExpiry(ctx, life); err != nil {
-		s.leaseEvent("expiry_refused", c, err)
-		c.close()
-		return nil, err
+	if !s.hooks.serverExpiryOnly {
+		if err := c.readExpiry(ctx, life); err != nil {
+			s.leaseEvent("expiry_refused", c, err)
+			c.close(sendingNeverUsed)
+			return nil, err
+		}
 	}
 	if hook := s.hooks.socketDialed; hook != nil {
 		hook(connection, time.Now())
 	}
 	if err := c.witnessed(ctx); err != nil {
-		c.close()
+		c.close(sendingNeverUsed)
 		return nil, err
 	}
 	c.usable.Store(true)
@@ -194,11 +210,11 @@ func (s *Service) dialSending(ctx context.Context) (*sendingConn, error) {
 		for !c.closed.Load() {
 			changed := client.ConnectionChanged()
 			if !client.Connected() {
-				c.close()
+				c.close("it was disconnected")
 				return
 			}
 			select {
-			case <-ctx.Done():
+			case <-s.stop:
 				return
 			case <-c.done:
 				return
@@ -242,24 +258,34 @@ func (s *Service) sendingChangedLocked() {
 	s.senders.changed = make(chan struct{})
 }
 
-func (c *sendingConn) close() {
+func (c *sendingConn) close(reason string) {
 	if !c.closed.CompareAndSwap(false, true) {
 		return
 	}
 	close(c.done)
 	c.retired.Store(true)
 	c.client.Sever()
+	var lastErr error
+	if conn := c.client.Connection(); conn != nil {
+		lastErr = conn.LastError()
+		if errors.Is(lastErr, net.ErrClosed) {
+			lastErr = nil
+		}
+	}
 	if hook := c.s.hooks.socketClosed; hook != nil {
 		hook(c.connection, time.Now())
 	}
 	c.endMu.Lock()
-	c.end.Stop()
+	if c.end != nil {
+		c.end.Stop()
+	}
 	c.endMu.Unlock()
 	c.client.Close()
 	s := c.s
 	s.senders.mu.Lock()
 	delete(s.senders.connections, c)
-	if s.senders.current == c {
+	inUse := s.senders.current == c
+	if inUse {
 		s.senders.current = nil
 		if !s.stopped() {
 			s.setServing(servingSendConn, false, "the last usable sending connection ended")
@@ -267,11 +293,14 @@ func (c *sendingConn) close() {
 	}
 	s.sendingChangedLocked()
 	s.senders.mu.Unlock()
+	if inUse {
+		s.logger.Info("catch-up's sending connection in use ended", "connection", c.connection, "reason", reason, "last_error", lastErr)
+	}
 }
 
 func (s *Service) closeSending() {
 	for _, c := range s.sendingConnections() {
-		c.close()
+		c.close("the replica closed every sending connection")
 	}
 }
 
@@ -281,7 +310,7 @@ func (s *Service) closeSending() {
 func (s *Service) drainSending(ctx context.Context) {
 	for _, c := range s.sendingConnections() {
 		_ = c.flush(ctx)
-		c.close()
+		c.close("the replica drained its sending connections")
 	}
 }
 
@@ -301,24 +330,14 @@ func (s *Service) sending() *sendingConn {
 	return s.senders.current
 }
 
-func (s *Service) sendMessage(ctx context.Context, msg bus.SubjectWrite) error {
-	_, err := s.sendDecided(ctx, msg, nil)
-	return err
-}
-
-// sendDecided sends msg, or what decide makes of it, on the current sending connection
-// (sendingConn.sendDecided). A send whose connection a renewal retired, or that ended, before the
-// send was handed to it goes to the connection current then and is decided there again, since a
-// send that waits for a connection holds no decision; with no other connection current it is
-// bus.ErrConnectionEnded.
-func (s *Service) sendDecided(ctx context.Context, msg bus.SubjectWrite, decide func() (bus.SubjectWrite, bool, error)) (bool, error) {
+func (s *Service) sendSelected(ctx context.Context, msg bus.SubjectWrite, decide func() (bus.SubjectWrite, bool, error), unchanged func() bool) (bool, error) {
 	var ended *sendingConn
 	for {
 		c := s.sending()
 		if c == nil || c == ended {
 			return false, bus.ErrConnectionEnded
 		}
-		sent, err := c.sendDecided(ctx, msg, decide)
+		sent, err := c.sendSelected(ctx, msg, decide, unchanged)
 		if !errors.Is(err, bus.ErrConnectionEnded) || !c.retired.Load() {
 			return sent, err
 		}
@@ -327,18 +346,13 @@ func (s *Service) sendDecided(ctx context.Context, msg bus.SubjectWrite, decide 
 }
 
 func (s *Service) sendReadAnswer(ctx context.Context, msg bus.SubjectWrite) error {
-	// A stop ends a read's wait, but its admitted answer still belongs to the drain.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestWait)
 	defer cancel()
-	return s.sendMessage(ctx, msg)
-}
-
-func (c *sendingConn) send(ctx context.Context, msg bus.SubjectWrite) error {
-	_, err := c.sendDecided(ctx, msg, nil)
+	_, err := s.sendSelected(ctx, msg, nil, func() bool { return true })
 	return err
 }
 
-func (c *sendingConn) sendDecided(ctx context.Context, msg bus.SubjectWrite, decide func() (bus.SubjectWrite, bool, error)) (bool, error) {
+func (c *sendingConn) sendSelected(ctx context.Context, msg bus.SubjectWrite, decide func() (bus.SubjectWrite, bool, error), unchanged func() bool) (bool, error) {
 	if c.closed.Load() || c.retired.Load() {
 		return false, bus.ErrConnectionEnded
 	}
@@ -350,38 +364,71 @@ func (c *sendingConn) sendDecided(ctx context.Context, msg bus.SubjectWrite, dec
 	case <-ctx.Done():
 		return false, ctx.Err()
 	}
-	defer func() { <-c.serial }()
-	if c.closed.Load() || c.retired.Load() {
-		return false, bus.ErrConnectionEnded
-	}
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	if !c.s.recordFormHolds() {
-		return false, bus.ErrConnectionEnded
-	}
-	if decide != nil {
-		write, send, err := decide()
-		if err != nil || !send {
+	locked := true
+	defer func() {
+		if locked {
+			<-c.serial
+		}
+	}()
+	for {
+		if c.closed.Load() || c.retired.Load() {
+			return false, bus.ErrConnectionEnded
+		}
+		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		msg = write
+		if !c.s.recordFormHolds() {
+			return false, bus.ErrConnectionEnded
+		}
+		write := msg
+		if decide != nil {
+			var send bool
+			var err error
+			write, send, err = decide()
+			if err != nil || !send {
+				return false, err
+			}
+		}
+		if hook := c.s.hooks.handoverHeld; hook != nil {
+			hook(ctx, write)
+		}
+		if unchanged != nil {
+			<-c.serial
+			locked = false
+			if err := c.s.holdAnswer(ctx); err != nil {
+				return false, err
+			}
+			select {
+			case c.serial <- struct{}{}:
+				locked = true
+			case <-ctx.Done():
+				return false, ctx.Err()
+			}
+			if !unchanged() {
+				continue
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if c.closed.Load() || c.retired.Load() || !c.s.recordFormHolds() {
+			return false, bus.ErrConnectionEnded
+		}
+		if unchanged != nil {
+			if err := c.s.storePermission(); err != nil {
+				return false, err
+			}
+		}
+		err := c.client.Send(write)
+		return err == nil, err
 	}
-	if hook := c.s.hooks.handoverHeld; hook != nil {
-		hook(ctx, msg)
-	}
-	if c.closed.Load() || c.retired.Load() || !c.s.recordFormHolds() {
-		return false, bus.ErrConnectionEnded
-	}
-	err := c.client.Send(msg)
-	return err == nil, err
 }
 
 func (c *sendingConn) flush(ctx context.Context) error {
 	select {
 	case c.serial <- struct{}{}:
 	case <-ctx.Done():
-		c.close()
+		c.close("a flush could not start: " + ctx.Err().Error())
 		return ctx.Err()
 	}
 	defer func() { <-c.serial }()
@@ -394,11 +441,11 @@ func (c *sendingConn) flush(ctx context.Context) error {
 		hook(ctx, c.connection)
 	}
 	if err := ctx.Err(); err != nil {
-		c.close()
+		c.close("a flush could not start: " + err.Error())
 		return err
 	}
 	if err := c.client.Flush(ctx); err != nil {
-		c.close()
+		c.close("a flush failed: " + err.Error())
 		return err
 	}
 	return nil

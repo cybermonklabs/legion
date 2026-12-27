@@ -35,11 +35,7 @@ type mergedView struct {
 	cutChain     listenerwire.RecoveryChain
 	cutChainRead bool
 	cutKnown     bool
-	// floors is the floor of each other context that a copy needed, read once for the read.
-	floors map[string]uint64
-	// visibilities is what the read reads of its copies' origin projects' visibility, each project
-	// once for the read.
-	visibilities visibilities
+	floors       map[string]uint64
 }
 
 // mergedView reads the view of context cid of session sid under the captured identity: its
@@ -83,50 +79,65 @@ func viewOf(sid, cid, identity string, reg registration, conn *bus.Client) (*mer
 }
 
 func (s *Service) admits(ctx context.Context, v *mergedView, frame native.Frame, data []byte) (bool, error) {
-	return s.admitsAt(ctx, v, frame, data, nil)
+	admitted, _, err := s.judgeMergedCopy(ctx, v, frame, data, nil)
+	return admitted, err
 }
 
 func (s *Service) admitsAt(ctx context.Context, v *mergedView, frame native.Frame, data []byte, applied *passView) (bool, error) {
+	admitted, reason, err := s.judgeMergedCopy(ctx, v, frame, data, applied)
+	s.countGitHubWithhold(reason)
+	return admitted, err
+}
+
+func (s *Service) judgeMergedCopy(ctx context.Context, v *mergedView, frame native.Frame, data []byte, applied *passView) (bool, string, error) {
 	owner, ok := strings.CutPrefix(frame.Subject, native.SessionMailboxPrefix+v.sid+".")
 	if !ok {
-		return false, fmt.Errorf("a merged read of session %s read %s, which is no mailbox of the session", v.sid, frame.Subject)
+		return false, "", fmt.Errorf("a merged read of session %s read %s, which is no mailbox of the session", v.sid, frame.Subject)
 	}
 	if owner == v.ctx {
 		if frame.Item.Type != native.ItemTypeCopy {
-			return true, nil
+			return true, "", nil
 		}
 		view, err := s.decisionView(ctx, v.conn, applied)
 		if err != nil {
-			return false, err
+			return false, "", err
 		}
-		verdict, err := s.ownCopyVerdict(ctx, v.conn, view, v.scope, frame, data)
-		return verdict == copySend, err
+		verdict, reason, err := s.judgeOwnCopy(ctx, v.conn, view, v.scope, frame, data)
+		return verdict == copySend, reason, err
 	}
-	item := frame.Item.Copy
-	if frame.Item.Type != native.ItemTypeCopy || item == nil {
-		return false, nil
+	item, gap := frame.Item.Copy, frame.Item.Gap
+	if item == nil && gap == nil {
+		return false, "", nil
 	}
 	floor, err := s.floor(ctx, v, owner)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	if frame.Sequence <= floor {
-		return false, nil
+		return false, "", nil
 	}
-	if session, lane := laneSession(item.OriginSubject); lane && session != v.sid {
-		return false, nil
+	if gap != nil {
+		return true, "", nil
 	}
-	if _, _, _, _, mergeState := native.ParseMergeStateSubject(item.OriginSubject); mergeState {
+	eligible, err := s.eligible(ctx, v, item)
+	if err != nil || !eligible {
+		return false, "", err
+	}
+	if strings.HasPrefix(item.OriginSubject, contracts.GithubTopicPrefix) {
 		view, err := s.decisionView(ctx, v.conn, applied)
 		if err != nil {
-			return false, err
+			return false, "", err
 		}
-		verdict, err := s.githubCopyVerdict(ctx, v.conn, view, v.scope, frame, data)
-		return verdict == copySend, err
+		verdict, reason, err := s.judgeGitHubCopy(ctx, v.conn, view, v.scope, frame, data)
+		return verdict == copySend, reason, err
 	}
-	permitted, err := s.permitted(ctx, v.conn, &visibilities{view: applied}, v.scope, item.OriginProject, item.OriginSubject)
-	if err != nil || !permitted {
-		return false, err
+	admitted, err := s.permitted(ctx, v.conn, &visibilities{view: applied}, v.scope, item.OriginProject, item.OriginSubject)
+	return admitted, "", err
+}
+
+func (s *Service) eligible(ctx context.Context, v *mergedView, item *native.FrameCopy) (bool, error) {
+	if session, lane := laneSession(item.OriginSubject); lane && session != v.sid {
+		return false, nil
 	}
 	switch input := native.ParseAgentInputSubject(item.OriginSubject); input.Class {
 	case native.AgentInputInFamily:
@@ -209,12 +220,9 @@ func (s *Service) readCutChain(ctx context.Context, v *mergedView) error {
 	return nil
 }
 
-// floor is the floor of the mailbox of context owner of v's session, the context the copy's mailbox
-// subject names: the owner's mailbox_seq when its position names v's identity, and 0 when its
-// position names another identity or the read finds none, since a sequence under another identity
-// says nothing of this stream, and a floor of 0 costs only duplicates, which the handling record
-// answers already-applied. It is read from the owner's position key once for the read, whether or
-// not the session holds a head key of owner.
+// floor is 0 when the owner's position names another identity than v's or the read finds none, since
+// a sequence under another identity says nothing of this stream, and a floor of 0 costs only
+// duplicates.
 func (s *Service) floor(ctx context.Context, v *mergedView, owner string) (uint64, error) {
 	if floor, ok := v.floors[owner]; ok {
 		return floor, nil

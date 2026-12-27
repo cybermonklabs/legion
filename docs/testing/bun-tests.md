@@ -3,6 +3,12 @@
 `bun test` runs every file of a package in one process, so what one file leaves behind is what the next file reads:
 a directory, an environment variable, a port, a container, a cache.
 These rules are how a file leaves nothing behind.
+
+A controller-p0 process case declares its read files in `packages/pi-legion/BUILD.bazel`.
+The scored and capture input targets run one shared guard, `controller-p0-inputs.test.ts`, against their respective data sets.
+It follows imports and literal paths, includes each explicitly declared computed read, and names missing paths as failed tests.
+Its planted-removal rows keep the import, shell-path and computed-read checks from passing when a path is absent.
+
 `@legion/test-fixtures` holds the shared pieces, and nine packages depend on it:
 cipher-client, claude-envoy, contracts, dispatch, envoy-client, pi-envoy, pi-legion, pi-shared and proof-editor.
 The one Bun package that does not is the fixture package itself, whose tests import its sources by relative path.
@@ -177,6 +183,16 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   So under an earlier release the permission holds only while `XDG_CACHE_HOME` is honoured and the pod points it at its own volume.
   Legion's runtime does that for every role (`/legion/scratch/cache`).
   With `XDG_CACHE_HOME` unset in a pod of such a release, that cache is no longer a tool's cache but the pod's death.
+
+- `//packages/pi-legion:bun_test_plugin` prepares Oh My Pi's natives and both real plugins' parse cache in its existing before hook, using the same ordinary cache root as its workers.
+  Service startup, cold preparation, each isolated module's native-cache acquisition, unchanged test rows and normal cleanup share the existing 300-second wrapper and its effective deadline, `floor(start epoch) + 295 seconds`.
+  Preparation converts the inherited `LEGION_DEADLINE_END` seconds to `LEGION_PROOF_DEADLINE_MS` and refuses an absent or noninteger value instead of starting a new budget.
+  Ordinary extraction and models commands use watched groups and finite append-mode file capture; direct-child completion and the named group-absence wait precede validation, parse-database access and success.
+  Escaped descendants, early watcher loss, adopting-reaper delay and a blocked or dead preparer remain outside those source guarantees; combined cold fit requires measurement.
+  Each isolated module's first ordinary acquisition reads, scans and hashes the binary and takes its existing native-cache lock even on a warm hit; four-way parallelism does not establish the number or cost of those acquisitions.
+  The retained private-build and built-cache APIs have test-only callers, and their private population, snapshot and metadata helpers require neither a deadline nor `flock`.
+  `seedParseCache` in `packages/pi-shared/test/omp-parse-cache.ts` makes every HOME's parse-cache copy writable, including a copy from read-only built-cache input:
+  Oh My Pi turns its parse cache off for the whole process when it cannot write that file, so every start would parse both plugins again.
 
 - The real-binary harness's stand-in server (`serveStandin` in `packages/pi-shared/test/omp-harness.ts`, and claude-envoy's copy of it) takes two pieces of `@legion/test-fixtures`.
   It listens at `loopbackHost()` (`loopback-host`):

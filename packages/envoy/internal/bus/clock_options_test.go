@@ -300,7 +300,7 @@ func TestAPublishsBoundRunsOnItsClientsClock(t *testing.T) {
 			}
 			cutUntilDisconnected(t, client, server)
 			ended := runCall(func() (struct{}, error) { return struct{}{}, row.publish(client) })
-			end := start.Add(publishBound)
+			end := start.Add(PublishBound)
 			fake.AwaitAskedAt(t, "the publish's bounds", end, row.bounds)
 			endsOnlyAt(t, fake.Fake, end, "the publish's bound", ended.done)
 			_, err := ended.await(t, "the publish that its bound ended")

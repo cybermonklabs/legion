@@ -4,10 +4,16 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"math"
+	"net"
+	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/catchup"
@@ -49,6 +55,15 @@ const TestHistoryEnv = "ENVOY_CATCHUP_TEST_HISTORY"
 
 // historyNative is the one value of TestHistoryEnv.
 const historyNative = "native"
+
+// TestServedRefusalFileEnv names a file that must exist when a build with the tag natslive starts.
+// While the file exists, the build refuses its stores of the served marker and no other write
+// (catchup.SetServedRefusal). A test removes the file once it has read what the program stored,
+// where a set number of refusals could end before that read. A build without the tag has no such
+// variable.
+const TestServedRefusalFileEnv = "ENVOY_CATCHUP_TEST_SERVED_REFUSAL_FILE"
+
+const testRefundLogHoldEnv = "ENVOY_CATCHUP_TEST_REFUND_LOG_HOLD"
 
 func init() { testSettings = readTestSettings }
 
@@ -109,6 +124,34 @@ func readTestSettings(environ []string, config *catchup.Config) error {
 		config.ProfileHistory = nativeHistory{}
 		applied = append(applied, TestHistoryEnv, raw)
 	}
+	if raw, ok := lastSetting(environ, TestServedRefusalFileEnv); ok {
+		if _, err := os.Stat(raw); err != nil {
+			return fmt.Errorf("invalid %s %q: file must exist at startup: %w", TestServedRefusalFileEnv, raw, err)
+		}
+		refused := fmt.Errorf("served marker write refused while %s exists", raw)
+		catchup.SetServedRefusal(config, func() error {
+			_, err := os.Stat(raw)
+			if err == nil {
+				return refused
+			}
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return fmt.Errorf("check %s %q: %w", TestServedRefusalFileEnv, raw, err)
+		})
+		applied = append(applied, TestServedRefusalFileEnv, raw)
+	}
+	if raw, ok := lastSetting(environ, testRefundLogHoldEnv); ok {
+		cid, address, found := strings.Cut(raw, "@")
+		host, port, err := net.SplitHostPort(address)
+		number, portErr := strconv.ParseUint(port, 10, 16)
+		if !found || !native.ValidContextID(cid) || err != nil || host != "127.0.0.1" || portErr != nil || number == 0 {
+			return fmt.Errorf("invalid %s %q: want <context id>@127.0.0.1:<port> with a port from 1 to 65535", testRefundLogHoldEnv, raw)
+		}
+		address = net.JoinHostPort(host, strconv.FormatUint(number, 10))
+		config.Logger = slog.New(refundLogHoldHandler{next: config.Logger.Handler(), hold: &refundLogHold{context: cid, address: address}})
+		applied = append(applied, testRefundLogHoldEnv, raw)
+	}
 	if applied != nil {
 		config.Logger.Warn("catch-up test build: settings from its environment", applied...)
 	}
@@ -158,4 +201,130 @@ func (c slotClock) After(d time.Duration) <-chan struct{} {
 	ch := make(chan struct{})
 	time.AfterFunc(time.Duration(float64(d)/c.rate), func() { close(ch) })
 	return ch
+}
+
+type refundLogHold struct {
+	context string
+	address string
+	once    sync.Once
+	err     error
+}
+
+func (hold *refundLogHold) wait() error {
+	hold.once.Do(func() {
+		conn, err := net.DialTimeout("tcp4", hold.address, 2*time.Second)
+		if err != nil {
+			hold.err = err
+			return
+		}
+		defer conn.Close()
+		var reply [1]byte
+		if _, err := conn.Read(reply[:]); !errors.Is(err, io.EOF) {
+			hold.err = fmt.Errorf("refund log hold release: %v", err)
+		}
+	})
+	return hold.err
+}
+
+type refundLogHoldHandler struct {
+	next    slog.Handler
+	hold    *refundLogHold
+	context string
+	kind    string
+	grouped bool
+}
+
+func (h refundLogHoldHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	return h.next.Enabled(ctx, level)
+}
+
+func (h refundLogHoldHandler) Handle(ctx context.Context, record slog.Record) error {
+	if record.Message == "budget refund lost" && !h.grouped {
+		forwarded := slog.NewRecord(record.Time, record.Level, record.Message, record.PC)
+		record.Attrs(func(attr slog.Attr) bool {
+			attr = resolvedRefundLogAttr(attr)
+			h.match(attr)
+			forwarded.AddAttrs(attr)
+			return true
+		})
+		record = forwarded
+	}
+	if err := h.next.Handle(ctx, record); err != nil {
+		return err
+	}
+	if record.Message == "budget refund lost" && h.context == h.hold.context && h.kind == "refund_dropped" {
+		return h.hold.wait()
+	}
+	return nil
+}
+
+func (h refundLogHoldHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	if !h.grouped {
+		resolved := make([]slog.Attr, len(attrs))
+		for i, attr := range attrs {
+			resolved[i] = resolvedRefundLogAttr(attr)
+			h.match(resolved[i])
+		}
+		attrs = resolved
+	}
+	h.next = h.next.WithAttrs(attrs)
+	return h
+}
+
+func (h refundLogHoldHandler) WithGroup(name string) slog.Handler {
+	h.next = h.next.WithGroup(name)
+	h.grouped = h.grouped || name != ""
+	return h
+}
+
+func resolvedRefundLogAttr(attr slog.Attr) slog.Attr {
+	attr.Value = attr.Value.Resolve()
+	if attr.Value.Kind() == slog.KindGroup {
+		group := attr.Value.Group()
+		resolved := make([]slog.Attr, len(group))
+		for i, child := range group {
+			resolved[i] = resolvedRefundLogAttr(child)
+		}
+		attr.Value = slog.GroupValue(resolved...)
+	}
+	return attr
+}
+
+func (h *refundLogHoldHandler) match(attr slog.Attr) {
+	if attr.Equal(slog.Attr{}) {
+		return
+	}
+	if attr.Value.Kind() == slog.KindGroup {
+		if attr.Key == "" {
+			for _, child := range attr.Value.Group() {
+				h.match(child)
+			}
+			return
+		}
+		if emptyRefundLogGroup(attr.Value.Group()) {
+			return
+		}
+	}
+	var value string
+	if attr.Value.Kind() == slog.KindString {
+		value = attr.Value.String()
+	}
+	switch attr.Key {
+	case "ctx":
+		h.context = value
+	case "kind":
+		h.kind = value
+	}
+}
+
+func emptyRefundLogGroup(attrs []slog.Attr) bool {
+	for _, attr := range attrs {
+		if attr.Equal(slog.Attr{}) {
+			continue
+		}
+		if attr.Value.Kind() != slog.KindGroup || !emptyRefundLogGroup(attr.Value.Group()) {
+			return false
+		}
+	}
+	return true
 }

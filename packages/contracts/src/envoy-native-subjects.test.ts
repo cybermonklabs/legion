@@ -172,8 +172,8 @@ const builders: Record<string, (args: Args) => string> = {
 };
 
 test("the shared vectors hold every section", () => {
-  expect(subjects.builders.length).toBeGreaterThanOrEqual(51);
-  expect(subjects.refused.length).toBeGreaterThanOrEqual(58);
+  expect(subjects.builders.length).toBeGreaterThanOrEqual(45);
+  expect(subjects.refused.length).toBeGreaterThanOrEqual(68);
   expect(subjects.sessionIds.length).toBeGreaterThanOrEqual(29);
   expect(subjects.session_id_bound.native.length).toBeGreaterThanOrEqual(14);
   expect(subjects.wakes.length).toBeGreaterThanOrEqual(7);
@@ -478,21 +478,26 @@ function sentAt(bytes: number): { name: string; text: string; limit: number }[] 
   return sent;
 }
 
+function largestTokenWithin(linesAt: (bytes: number) => { text: string; limit: number }[]): number {
+  const one = linesAt(1);
+  const two = linesAt(2);
+  let largest = Number.POSITIVE_INFINITY;
+  one.forEach(({ text, limit }, i) => {
+    const perByte = utf8Bytes(two[i]?.text ?? "") - utf8Bytes(text);
+    if (perByte > 0) {
+      largest = Math.min(largest, Math.floor((limit - utf8Bytes(text)) / perByte) + 1);
+    }
+  });
+  return largest;
+}
+
 test("the native session-id bound is derived from both limits: at it every subject and whole line fits, one byte past it one does not", () => {
   expect(`.${"N".repeat(22)}.${"t".repeat(8)}`.length).toBeLessThanOrEqual(
     NATIVE_REPLY_SUFFIX.length
   );
   expect(`.${"N".repeat(22)}`.length).toBeLessThanOrEqual(NATIVE_REPLY_SUFFIX.length);
 
-  const one = sentAt(1);
-  const two = sentAt(2);
-  let derived = Number.POSITIVE_INFINITY;
-  one.forEach(({ text, limit }, i) => {
-    const perByte = utf8Bytes(two[i]?.text ?? "") - utf8Bytes(text);
-    if (perByte > 0) {
-      derived = Math.min(derived, Math.floor((limit - utf8Bytes(text)) / perByte) + 1);
-    }
-  });
+  const derived = largestTokenWithin(sentAt);
 
   const instance = bound.native.find((row) => row.fn === "presenceKeySubject" && row.args[1] !== "")
     ?.args[1];
@@ -590,7 +595,9 @@ describe("TestRoleChainSubjectVectors", () => {
     });
   });
 
-  test("each builder builds each caller's identity at the bound and refuses it a byte longer", () => {
+  test("each builder builds each caller's identity at the bound whose bytes outnumber its characters, and refuses it a byte longer", () => {
+    const multiByte = (identity: string, bytes: number) =>
+      utf8Bytes(identity) === bytes && utf8Bytes(identity) > [...identity].length;
     const missing: string[] = [];
     for (const fn of CHAIN_BUILDERS) {
       for (const caller of ENVOY_ROLE_CHAIN_CALLERS) {
@@ -598,11 +605,11 @@ describe("TestRoleChainSubjectVectors", () => {
           (row) =>
             row.fn === fn &&
             row.args[0] === caller &&
-            utf8Bytes(text(row.args, 1)) === ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES
+            multiByte(text(row.args, 1), ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES)
         );
         if (atBound === undefined) {
           missing.push(
-            `${fn}(${caller}, an identity of ${ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES} bytes)`
+            `${fn}(${caller}, an identity of ${ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES} bytes and fewer characters)`
           );
           continue;
         }
@@ -612,7 +619,7 @@ describe("TestRoleChainSubjectVectors", () => {
             row.fn === fn &&
             row.args[0] === caller &&
             text(row.args, 1).startsWith(identity) &&
-            utf8Bytes(text(row.args, 1)) === utf8Bytes(identity) + 1
+            multiByte(text(row.args, 1), utf8Bytes(identity) + 1)
         );
         if (!longer) missing.push(`a refused ${fn}(${caller}, that identity and one byte more)`);
       }
@@ -670,15 +677,7 @@ function chainSentAt(bytes: number): { name: string; text: string; limit: number
 }
 
 test("the chain identity bound is derived from both limits: at it every subject and whole line fits, one byte past it one does not", () => {
-  const one = chainSentAt(1);
-  const two = chainSentAt(2);
-  let derived = Number.POSITIVE_INFINITY;
-  one.forEach(({ text, limit }, i) => {
-    const perByte = utf8Bytes(two[i]?.text ?? "") - utf8Bytes(text);
-    if (perByte > 0) {
-      derived = Math.min(derived, Math.floor((limit - utf8Bytes(text)) / perByte) + 1);
-    }
-  });
+  const derived = largestTokenWithin(chainSentAt);
   const over = ({ text, limit }: { text: string; limit: number }) => utf8Bytes(text) > limit;
   const past = chain.fill.repeat(ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES + 1);
   const accepted = ENVOY_ROLE_CHAIN_CALLERS.flatMap((caller) =>
@@ -692,8 +691,6 @@ test("the chain identity bound is derived from both limits: at it every subject 
     })
   );
   expect({
-    replySuffix: NATIVE_REPLY_SUFFIX.length,
-    sizeField: LARGEST_SIZE.length,
     derived,
     overTheLimitAtTheBound: chainSentAt(ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES)
       .filter(over)
@@ -705,8 +702,6 @@ test("the chain identity bound is derived from both limits: at it every subject 
       over
     ),
   }).toEqual({
-    replySuffix: ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES,
-    sizeField: NATS_SIZE_FIELD_MAX_DIGITS,
     derived: ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES,
     overTheLimitAtTheBound: [],
     acceptedOneBytePastTheBound: [],

@@ -356,6 +356,13 @@ func TestACatchupSettingOutsideItsRuleIsRefusedByName(t *testing.T) {
 		{"a queue age below a second", func(a *A) { withCatchup(a).MaxQueueAge = str("0s") }, "catchup.maxQueueAge", []string{`catchup.maxQueueAge "0s"`}},
 		{"an empty response threshold", func(a *A) { withCatchup(a).ResponseThreshold = str("") }, "catchup.responseThreshold",
 			[]string{`catchup.responseThreshold ""`}},
+		{"a response threshold one second above the queue age", func(a *A) { withCatchup(a).ResponseThreshold = str("1h1s") }, "catchup.responseThreshold",
+			[]string{`catchup.responseThreshold "1h1s"`, "ENVOY_CATCHUP_RESPONSE_THRESHOLD", "ENVOY_CATCHUP_REQUESTS"}},
+		{"a sum below R but above the queue age", func(a *A) {
+			c := withCatchup(a)
+			c.MaxQueueAge, c.ReadBound, c.ResponseThreshold = str("50m"), str("20m"), str("90m")
+		}, "catchup.responseThreshold",
+			[]string{`catchup.responseThreshold "90m"`, "ENVOY_CATCHUP_RESPONSE_THRESHOLD", "ENVOY_CATCHUP_REQUESTS"}},
 		{"a page bound of no byte", func(a *A) { withCatchup(a).PageBytes = pulumi.IntRef(0) }, "catchup.pageBytes", []string{"catchup.pageBytes 0 must be at least 1"}},
 		{"a sender rate of none", func(a *A) { withCatchup(a).SenderMessagesPerMinute = pulumi.IntRef(0) }, "catchup.senderMessagesPerMinute",
 			[]string{"catchup.senderMessagesPerMinute 0 is outside 1-60000"}},
@@ -518,6 +525,8 @@ func TestTheCatchupRendersEachOptionalSettingOnlyWhenGiven(t *testing.T) {
 	} {
 		require.Equal(t, want, env[name], name)
 	}
+	_, env = names(func(c *gcp.ClusteredHubCatchupArgs) { c.ResponseThreshold = pulumi.StringRef("1h") })
+	require.Equal(t, "1h", env["ENVOY_CATCHUP_RESPONSE_THRESHOLD"])
 }
 
 // Google Managed Prometheus scrapes each catch-up pod's metrics port every 30 s; the budget lets

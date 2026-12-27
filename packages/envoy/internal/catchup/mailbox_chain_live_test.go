@@ -686,6 +686,199 @@ func TestAMalformedPredecessorAnswersUnavailable(t *testing.T) {
 	})
 }
 
+func (lr *linkRig) copyNamingTwice(sid, ctx string, predecessor uint64) (uint64, []string) {
+	lr.t.Helper()
+	named := lr.r.named(predecessor)
+	values := []string{
+		must(native.FormatMailboxPredecessor(*named)),
+		must(native.FormatMailboxPredecessor(native.MailboxPredecessor{Seq: named.Seq, UnixMs: named.UnixMs + 1})),
+	}
+	mailbox := must(native.SessionMailboxSubject(sid, ctx))
+	header := natsgo.Header(must(native.BuildFanoutCopyHeader(native.FanoutCopy{
+		SourceSubject: contracts.AgentSubject(catchuptest.CopyProject, sid), SourceStreamID: lr.r.writer.NotificationsIdentity(), SourceSeq: 1,
+		Sender: "ses_catchup_sender", PublicationID: native.MsgIDPublicationID(id.New()),
+		OriginProject: catchuptest.CopyProject, MailboxSubject: mailbox, MailboxStreamID: lr.r.writer.MailboxIdentity(),
+		SessionContexts: []string{ctx}, ContextCap: catchuptest.ContextCap,
+	})).Map())
+	header.Del(native.HeaderNatsExpectedLastSubjectSequence)
+	header.Del(native.HeaderNatsExpectedLastSubjectSequenceSubject)
+	header[native.HeaderMailboxPredecessor] = values
+	ack, err := lr.r.js.PublishMsg(testnats.Context(lr.t), &natsgo.Msg{Subject: mailbox, Header: header})
+	if err != nil {
+		lr.t.Fatalf("store a copy naming the predecessors %q on %s: %v", values, mailbox, err)
+	}
+	return ack.Sequence, values
+}
+
+func TestACopyNamingTwoMailboxPredecessorsIsRefusedAndCounted(t *testing.T) {
+	const (
+		mergedSession    = "ses_link_twice_named_merged"
+		recoveredSession = "ses_link_twice_recovered_merged"
+		successor        = "ses_link_twice_named_successor"
+		predecessor      = "ses_link_twice_named_predecessor"
+		series           = "envoy_catchup_copies_refused_total"
+	)
+	chains := catchuptest.NewChains()
+	log := &refusalLog{}
+	base := newLinkRig(t, replicaConfig{chain: chains, logger: slog.New(log)}, mergedSession, recoveredSession, successor)
+	refusals := func(t *testing.T, lr *linkRig) func(what string, refused uint64, values []string, want linkMisses) {
+		t.Helper()
+		misses, copies := mailboxMisses(t, lr.a.service), counter(t, lr.a.service, series)
+		return func(what string, refused uint64, values []string, want linkMisses) {
+			t.Helper()
+			requireMisses(t, what, lr.a.service, misses, want)
+			if got := counter(t, lr.a.service, series) - copies; got != want.persisting {
+				t.Errorf("%s counted %s %d times, want %d", what, series, got, want.persisting)
+			}
+			if !log.names(refused, native.HeaderMailboxPredecessor, native.RefusalDuplicateHeader) {
+				t.Errorf("%s logged no line naming %s, the sequence %d and the %s refusal for %s", what, native.MailboxStream, refused, native.RefusalDuplicateHeader, native.HeaderMailboxPredecessor)
+			}
+			if got := log.headerValues(refused, native.HeaderMailboxPredecessor); !slices.Equal(got, values) {
+				t.Errorf("%s logged %s as %q, want both its values, %q", what, native.HeaderMailboxPredecessor, got, values)
+			}
+		}
+	}
+	t.Run("own_mailbox_delivered", func(t *testing.T) {
+		lr := base.on(t)
+		lc := lr.context(rigSession)
+		first := lc.copy(nil)
+		refused, values := lr.copyNamingTwice(lc.sid, lc.n, first)
+		lc.copy(lr.r.named(refused))
+		counted := refusals(t, lr)
+		what := fmt.Sprintf("the own-mailbox read of the copy %d, the copy %d naming it twice and a copy after it", first, refused)
+		lc.own(0).refused(t, what, []uint64{first})
+		counted(what, refused, values, linkMisses{persisting: 1})
+		next := "the read from the last frame of " + what
+		lc.own(first).refused(t, next, nil)
+		counted(next, refused, values, linkMisses{persisting: 2})
+	})
+	t.Run("own_mailbox_recovered_by_a_re-read", func(t *testing.T) {
+		lr := base.on(t)
+		lc := lr.context(rigSession)
+		first := lc.copy(nil)
+		refused, values := lr.copyNamingTwice(lc.sid, lc.n, first)
+		naming := lc.copy(lr.r.named(refused))
+		passed := skipMailboxRecord(t, lr.r, lr.a, refused, passedOnce)
+		counted := refusals(t, lr)
+		what := fmt.Sprintf("the own-mailbox read that passed over the copy %d naming %d twice, which the re-read of %d recovers", refused, first, naming)
+		lc.own(0).refused(t, what, []uint64{first})
+		requirePassed(t, passed, false)
+		counted(what, refused, values, linkMisses{healed: 1, persisting: 1})
+	})
+	t.Run("merged_view", func(t *testing.T) {
+		lr := base.on(t)
+		lc := lr.scopedContext(mergedSession)
+		sibling := newContext()
+		before := []uint64{lc.copy(nil), lr.linkCopy(lc.sid, sibling, nil)}
+		between := lc.copy(nil)
+		refused, values := lr.copyNamingTwice(lc.sid, sibling, before[1])
+		lc.copy(nil)
+		counted := refusals(t, lr)
+		what := fmt.Sprintf("the merged read of %v, the own copy %d and the sibling's copy %d naming %d twice", before, between, refused, before[1])
+		lc.merged(0).refused(t, what, append(before, between))
+		counted(what, refused, values, linkMisses{persisting: 1})
+	})
+	t.Run("a_merged_read_recovers_a_copy_before_the_refused_record", func(t *testing.T) {
+		lr := base.on(t)
+		lc := lr.scopedContext(recoveredSession)
+		sibling := newContext()
+		first := lr.linkCopy(lc.sid, sibling, nil)
+		hidden := lr.linkCopy(lc.sid, sibling, lr.r.named(first))
+		own := lc.copy(nil)
+		refused, values := lr.copyNamingTwice(lc.sid, sibling, hidden)
+		passed := skipMailboxRecord(t, lr.r, lr.a, hidden, passedOnce)
+		counted := refusals(t, lr)
+		what := "the merged read whose first pass misses a live copy before a record with two predecessor values"
+		lc.merged(0).refused(t, what, []uint64{first, hidden, own})
+		requirePassed(t, passed, false)
+		counted(what, refused, values, linkMisses{healed: 1, persisting: 1})
+	})
+	t.Run("inherited_read", func(t *testing.T) {
+		lr := base.on(t)
+		chains.Set(successor, chainRows(successor, catchup.PredecessorGone, time.Now().Add(time.Hour), predecessor)...)
+		lc := lr.scopedContext(successor)
+		mailbox := newContext()
+		first := lr.linkCopy(predecessor, mailbox, nil)
+		refused, values := lr.copyNamingTwice(predecessor, mailbox, first)
+		lr.linkCopy(predecessor, mailbox, lr.r.named(refused))
+		counted := refusals(t, lr)
+		what := fmt.Sprintf("the inherited read of %s's copy %d and its copy %d naming that one twice", predecessor, first, refused)
+		answer, frames := lc.c.inherit("", nil)
+		if refusal := answer.Refusal; refusal == nil || refusal.Code != listenerwire.CatchupRefusalUnavailable || refusal.RetryAfterMs == nil || *refusal.RetryAfterMs != listenerwire.CatchupUnavailableRetryAfterMs {
+			t.Errorf("%s was answered %s, want unavailable with retry_after_ms %d", what, encoded(answer), listenerwire.CatchupUnavailableRetryAfterMs)
+		}
+		if sent := sequences(framesOfDeliveries(frames)); !slices.Equal(sent, []uint64{first}) {
+			t.Errorf("%s sent the frames %v, want only the copy %d before the refused record", what, sent, first)
+		}
+		counted(what, refused, values, linkMisses{persisting: 1})
+	})
+	t.Run("a_tail_check_at_the_first_predecessor_record", func(t *testing.T) {
+		const tailPredecessor = "ses_link_twice_tail_predecessor"
+		lr := base.on(t)
+		chains.Set(successor, chainRows(successor, catchup.PredecessorGone, time.Now().Add(time.Hour), tailPredecessor)...)
+		lc := lr.scopedContext(successor)
+		mailbox := newContext()
+		below := lr.linkCopy(tailPredecessor, mailbox, nil)
+		lr.r.writer.Position(tailPredecessor, mailbox, native.NativePosition{MailboxStreamID: lr.r.writer.MailboxIdentity(), MailboxSeq: below})
+		refused, values := lr.copyNamingTwice(tailPredecessor, mailbox, below)
+		lr.r.putPredecessorProgress(successor, lc.n, tailPredecessor, listenerwire.CatchupPredecessorProgress{MailboxStreamID: lr.r.writer.MailboxIdentity(), Progress: below, SentThrough: below})
+		counted := refusals(t, lr)
+		beforeTail, beforeCopies := mailboxMisses(t, lr.a.service), counter(t, lr.a.service, series)
+		what := "the tail check at a predecessor's first unread record with two predecessor headers"
+		requirePredecessorMail(t, lc.c.tailProgress(nil), true)
+		requireMisses(t, what, lr.a.service, beforeTail, linkMisses{})
+		if got := counter(t, lr.a.service, series) - beforeCopies; got != 0 {
+			t.Errorf("%s counted %s %d times, want none before a content read", what, series, got)
+		}
+		answer, frames := lc.c.inherit("", nil)
+		if answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalUnavailable || len(frames) != 0 {
+			t.Errorf("the inherited read after the tail check sent %v and answered %+v, want unavailable before the first record", sequences(framesOfDeliveries(frames)), answer)
+		}
+		counted("the inherited read after the tail check", refused, values, linkMisses{persisting: 1})
+	})
+	t.Run("a_daemon_page_refuses_the_record", func(t *testing.T) {
+		lr := base.on(t)
+		ctx := newContext()
+		first := lr.linkCopy(rigSession, ctx, nil)
+		refused, values := lr.copyNamingTwice(rigSession, ctx, first)
+		counted := refusals(t, lr)
+		daemonRefused(t, "the daemon page of a record naming two predecessors", lr.daemon.read(infraToken, listenerwire.CatchupDaemonReadRequest{
+			RequestID: newRequestID(), SessionID: rigSession, ContextID: ctx,
+			StreamID: lr.r.writer.MailboxIdentity(), AfterSeq: &first, Max: 100,
+		}))
+		counted("the daemon page", refused, values, linkMisses{persisting: 1})
+	})
+	t.Run("a_daemon_page_ignores_a_refused_record_above_its_capture", func(t *testing.T) {
+		var lr *linkRig
+		var armed atomic.Bool
+		var inserted atomic.Uint64
+		ctx := newContext()
+		var first uint64
+		lr = newLinkRig(t, replicaConfig{hooks: catchup.Hooks{StreamStatus: func(_ context.Context, stream string, status bus.StreamStatus) (bus.StreamStatus, error) {
+			if stream == native.MailboxStream && armed.CompareAndSwap(true, false) {
+				refused, _ := lr.copyNamingTwice(rigSession, ctx, first)
+				inserted.Store(refused)
+			}
+			return status, nil
+		}}})
+		first = lr.linkCopy(rigSession, ctx, nil)
+		captured := lr.linkCopy(rigSession, newContext(), nil)
+		before := mailboxMisses(t, lr.a.service)
+		armed.Store(true)
+		page := daemonPage(t, "the daemon page captured before the refused record was stored", lr.daemon.read(infraToken, listenerwire.CatchupDaemonReadRequest{
+			RequestID: newRequestID(), SessionID: rigSession, ContextID: ctx,
+			StreamID: lr.r.writer.MailboxIdentity(), AfterSeq: &first, Max: 100,
+		}), nil)
+		if refused := inserted.Load(); refused <= captured {
+			t.Fatalf("the concurrent record was %d, want above captured tail %d", refused, captured)
+		}
+		if page.NextSeq != first {
+			t.Errorf("the daemon page cursor is %d, want %d before the concurrent refused record", page.NextSeq, first)
+		}
+		requireMisses(t, "the daemon page before the concurrent refused record", lr.a.service, before, linkMisses{})
+	})
+}
+
 // A session record with no Envoy-Mailbox-Predecessor and a role record whose
 // Envoy-Role-Predecessor is 0 each start their chain: a read whose cursor lies below a removed
 // record delivers each, with no second read, no count and no refusal.

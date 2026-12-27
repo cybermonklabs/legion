@@ -125,7 +125,10 @@ func TestThirtyThousandEmptyPartsStoreWhatTheBalanceAdmits(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &testClock{}
 	clock.set(time.Now())
-	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BudgetClock: clock.now}})
+	a := r.start("a", 0, replicaConfig{
+		env:   []string{catchup.RequestTimeSetting + "=55s", catchup.DrainLimitSetting + "=60s"},
+		hooks: catchup.Hooks{BudgetClock: clock.now},
+	})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered()
 	setBudget(t, r, c, 20157440, clock.now())

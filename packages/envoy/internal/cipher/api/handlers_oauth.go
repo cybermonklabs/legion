@@ -93,7 +93,7 @@ func (s *server) spendDeviceLoginBucket(r *http.Request, form url.Values) error 
 	if err != nil {
 		return err
 	}
-	if !s.launcherLimiter.perLogin.AllowAt(s.deviceLoginKey(obj, r), time.Now()) {
+	if !s.launcherLimiter.perLogin.AllowAt(s.deviceLoginKey(obj, r), s.launcherLimiter.now()) {
 		return rateLimitedRefusal(s.launcherLimiter.perLogin.Every())
 	}
 	return nil

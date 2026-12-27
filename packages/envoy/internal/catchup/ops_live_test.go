@@ -325,36 +325,81 @@ func TestTheRefusedAndDeadLetteredSeriesMatchTheScriptedEvents(t *testing.T) {
 	expect("after a refusal whose record's acknowledgement was dropped", 4, 3)
 }
 
-// Before activation, the oldest-owed age of a context N follows its merged view after read_seq: an
-// older eligible data copy in an earlier context's mailbox counts, not N's own newer copy, and not
-// the older items the view passes over (a copy at that mailbox's floor, a topic copy after N's cut
-// stamped for its own context alone, a direct copy of a project N's scope does not see, and the
-// gap, registration and rebuild markers of either mailbox). The age is the check's time less the
-// eligible copy's stored time. Once N's read_seq passes that copy, the next check takes N's own
-// copy, the view's next eligible data item.
 func TestOldestOwedBeforeActivationUsesTheEligibleMergedItem(t *testing.T) {
+	for _, name := range []string{"direct", "undecided_github"} {
+		t.Run(name, func(t *testing.T) {
+			clock := &fixedClock{}
+			v := newSiblingCase(t, replicaConfig{now: clock.now})
+			r := v.r
+			storeOlder := func() uint64 { return v.direct(v.x) }
+			if name == "undecided_github" {
+				subject := contracts.GithubSubject("acme", "waiting", "push.branch.main")
+				data := repositoryEvent(t, subject, "acme/waiting")
+				source := r.writer.Notification(subject, data)
+				v.n = must(native.ContextID(rigSession, native.ProjectScopePublic, false, []string{catchuptest.CopyProject}))
+				record := v.registration(v.n, subject)
+				record.Scope = native.ProjectScopePublic
+				v.cut = r.writer.ContextRecord(record)
+				v.c = r.client(1, v.n)
+				r.writer.AuthorityRecord("acme", "waiting", listenerwire.CatchupRepositoryAuthorityRecord{Repositories: []listenerwire.CatchupAuthorityRepository{{Owner: "acme", Repo: "waiting", Projects: []string{waitW}}}})
+				r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{{Project: waitW, Outcome: listenerwire.CatchupPassFailed}}})
+				requireApplied(t, v.a, r.writer.ControlIdentity(), r.writer.LastCopy())
+				storeOlder = func() uint64 {
+					return v.copyIn(v.x, catchuptest.SessionCopy{OriginSubject: subject, SourceSeq: source, Data: data})
+				}
+			} else {
+				v.registerN()
+			}
+			excluded := v.excludedSet()
+			r.apart(excluded[len(excluded)-1])
+			older := storeOlder()
+			r.apart(older)
+			newer := v.own()
+			activation := r.writer.RegistrationMarker(rigSession, v.n, v.cut)
+			r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, RegistrationSeq: v.cut, RegistrationStream: r.writer.RegistrationStream()})
+			at := r.storedAt(activation).Add(time.Hour)
+			clock.set(at)
+			v.c.tail()
+			if got, want := owedAge(t, v.a.service), ageAt(at, r.storedAt(older)); got != want {
+				t.Errorf("before activation the oldest-owed age is %d s, want %d s, that of the eligible copy %d of the earlier context's mailbox; N's own newer copy %d is %d s old, the oldest excluded item %d s",
+					got, want, older, newer, ageAt(at, r.storedAt(newer)), ageAt(at, r.storedAt(excluded[0])))
+			}
+			r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, RegistrationSeq: v.cut, RegistrationStream: r.writer.RegistrationStream(), ReadSeq: older})
+			v.c.tail()
+			if got, want := owedAge(t, v.a.service), ageAt(at, r.storedAt(newer)); got != want {
+				t.Errorf("with read_seq at the earlier copy %d the oldest-owed age is %d s, want %d s, that of N's own copy %d", older, got, want, newer)
+			}
+		})
+	}
+}
+
+func TestAFailedOldestOwedReadLeavesTheAgeItHad(t *testing.T) {
+	t.Parallel()
 	clock := &fixedClock{}
 	v := newViewCase(t, replicaConfig{now: clock.now})
-	r := v.r
-	excluded := v.excludedSet()
-	r.apart(excluded[len(excluded)-1])
-	older := v.direct(v.x)
-	r.apart(older)
-	newer := v.own()
-	activation := r.writer.RegistrationMarker(rigSession, v.n, v.cut)
-	r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, RegistrationSeq: v.cut, RegistrationStream: r.writer.RegistrationStream()})
-	at := r.storedAt(activation).Add(time.Hour)
+	first := v.own()
+	v.r.apart(first)
+	v.own()
+	at := v.r.storedAt(first).Add(time.Hour)
 	clock.set(at)
 	v.c.tail()
-	if got, want := owedAge(t, v.a.service), ageAt(at, r.storedAt(older)); got != want {
-		t.Errorf("before activation the oldest-owed age is %d s, want %d s, that of the eligible copy %d of the earlier context's mailbox; N's own newer copy %d is %d s old, the oldest excluded item %d s",
-			got, want, older, newer, ageAt(at, r.storedAt(newer)), ageAt(at, r.storedAt(excluded[0])))
+	want := ageAt(at, v.r.storedAt(first))
+	if got := owedAge(t, v.a.service); got != want || want == 0 {
+		t.Fatalf("before the fault the oldest-owed age is %d s, want %d s", got, want)
 	}
-	r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, RegistrationSeq: v.cut, RegistrationStream: r.writer.RegistrationStream(), ReadSeq: older})
+	clock.set(at.Add(time.Second))
+	open := blockUnreadable(t, v.a, native.MailboxStream, first, false, passedEvery)
+	before := mailboxMisses(t, v.a.service)
 	v.c.tail()
-	if got, want := owedAge(t, v.a.service), ageAt(at, r.storedAt(newer)); got != want {
-		t.Errorf("with read_seq at the earlier copy %d the oldest-owed age is %d s, want %d s, that of N's own copy %d", older, got, want, newer)
+	testwait.Until(t, "the failed observation to end", func() (int64, bool) {
+		n, _ := catchup.OwedObservationsRunning(v.a.service)
+		return n, n == 0
+	})
+	requireMisses(t, "the failed oldest-owed read", v.a.service, before, linkMisses{persisting: 1})
+	if got := owedAge(t, v.a.service); got != want {
+		t.Errorf("after a read that failed the oldest-owed age is %d s, want the %d s it had: a failed read records no age", got, want)
 	}
+	open()
 }
 
 // After activation, once N's position says activated under its registration in force, the oldest-owed
@@ -508,10 +553,6 @@ func (r *rig) apart(seq uint64) {
 	})
 }
 
-// excludedSet stores, in this order, what N's merged view passes over: a direct copy of X at X's
-// floor, which X's position names under the current identity; a copy of a topic after N's cut
-// stamped for X alone; a direct copy of the session under a project N's scope does not see; a gap
-// and a registration marker of X's; and a rebuild marker of N's own. It returns their sequences.
 func (v *viewCase) excludedSet() []uint64 {
 	v.t.Helper()
 	floor := v.direct(v.x)
@@ -835,5 +876,120 @@ func TestOldestOwedSkipsAnOwnMailboxCopyThatR9Withholds(t *testing.T) {
 				t.Fatalf("oldest owed age %d, want %d for sequence %d", got, want, wantSeq)
 			}
 		})
+	}
+}
+
+func newWithholdingCase(t *testing.T, config replicaConfig) *viewCase {
+	t.Helper()
+	v := newViewCase(t, config)
+	v.r.writer.AuthorityRecord("acme", "site", listenerwire.CatchupRepositoryAuthorityRecord{Repositories: []listenerwire.CatchupAuthorityRepository{{Owner: "acme", Repo: "site", Projects: []string{unseenProject}}}})
+	v.r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line(unseenProject, native.ProjectVisibilityPrivate, 1)}})
+	requireApplied(t, v.a, v.r.writer.ControlIdentity(), v.r.writer.LastCopy())
+	return v
+}
+
+func (v *viewCase) withhold(copied catchuptest.SessionCopy) uint64 {
+	v.t.Helper()
+	var last uint64
+	for _, payload := range []string{`{"repo":"acme/site"}`, `{"repo":"acme/site","Repo":"acme/other"}`, `{"repo":"acme/site","__proto__":{}}`} {
+		copied.Data = githubEvent(v.t, copied.OriginSubject, payload)
+		last = v.r.writer.SessionCopy(copied)
+	}
+	return last
+}
+
+func (v *viewCase) withheldCounts() [3]int64 {
+	v.t.Helper()
+	return [3]int64{
+		githubWithheld(v.t, v.a.service, "not_in_project"),
+		githubWithheld(v.t, v.a.service, "ambiguous_key"),
+		githubWithheld(v.t, v.a.service, "prototype_key"),
+	}
+}
+
+func (v *viewCase) requireWithholdsCounted(read string, before [3]int64) {
+	v.t.Helper()
+	after := v.withheldCounts()
+	for i := range after {
+		if after[i] <= before[i] {
+			v.t.Fatalf("%s moved the withheld counts [not_in_project ambiguous_key prototype_key] from %v to %v, want each reason counted", read, before, after)
+		}
+	}
+}
+
+func TestATailCheckCountsNoWithheldGitHubCopy(t *testing.T) {
+	clock := &fixedClock{}
+	v := newWithholdingCase(t, replicaConfig{now: clock.now})
+	r := v.r
+	withhold := func(ctx string, contexts ...string) {
+		t.Helper()
+		var last uint64
+		for _, subject := range []string{contracts.GithubSubject("acme", "site", "push.branch.main"), must(native.MergeStateSubject("acme", "site", "7", rigSession))} {
+			last = v.withhold(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx, OriginSubject: subject, SessionContexts: contexts})
+		}
+		r.apart(last)
+	}
+
+	before := v.withheldCounts()
+	withhold(v.x, v.x, v.n)
+	afterSibling := v.own()
+	v.read(0)
+	v.requireWithholdsCounted("the merged read of the sibling's copies", before)
+
+	before = v.withheldCounts()
+	withhold(v.n, v.n)
+	afterOwn := v.own()
+	r.idle(v.n)
+	id := newRequestID()
+	v.c.send(own(id, afterSibling))
+	answer, _ := v.c.answerOf(id)
+	resultOf(t, "the own-mailbox read", id, answer)
+	v.requireWithholdsCounted("the own-mailbox read", before)
+	r.idle(v.n)
+
+	for i, check := range []struct {
+		name     string
+		position native.NativePosition
+		owed     uint64
+	}{
+		{"sibling mailbox before activation", native.NativePosition{}, afterSibling},
+		{"own mailbox before activation", native.NativePosition{ReadSeq: afterSibling}, afterOwn},
+		{"own mailbox after activation", native.NativePosition{MailboxSeq: afterSibling, ReadSeq: afterSibling, Activated: true}, afterOwn},
+	} {
+		check.position.MailboxStreamID, check.position.RegistrationSeq, check.position.RegistrationStream = v.identity, v.cut, r.writer.RegistrationStream()
+		r.writer.Position(rigSession, v.n, check.position)
+		held := v.withheldCounts()
+		at := r.storedAt(check.owed).Add(time.Hour + time.Duration(i)*time.Minute)
+		clock.set(at)
+		v.c.tail()
+		if got, want := owedAge(t, v.a.service), ageAt(at, r.storedAt(check.owed)); got != want {
+			t.Errorf("%s: the oldest-owed age is %d s, want %d s, that of the first copy N may read, %d", check.name, got, want, check.owed)
+		}
+		if got := v.withheldCounts(); got != held {
+			t.Errorf("%s: the tail check moved the withheld counts [not_in_project ambiguous_key prototype_key] from %v to %v, want no change", check.name, held, got)
+		}
+	}
+}
+
+func TestATailCheckCountsNoWithheldPredecessorCopy(t *testing.T) {
+	const pred = "ses_catchup_withheld_pred"
+	chains := catchuptest.NewChains()
+	chains.Set(rigSession, chainRows(rigSession, catchup.PredecessorGone, time.Now().Add(time.Hour), pred)...)
+	v := newWithholdingCase(t, replicaConfig{chain: chains})
+	mailbox := newContext()
+	v.withhold(catchuptest.SessionCopy{SessionID: pred, ContextID: mailbox, OriginSubject: must(native.MergeStateSubject("acme", "site", "7", pred))})
+	inherited := v.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: pred, ContextID: mailbox})
+
+	before := v.withheldCounts()
+	answer, frames := v.c.inherit("", nil)
+	requireInherited(t, answer, frames, inherited)
+	v.requireWithholdsCounted("the inherited read", before)
+
+	held := v.withheldCounts()
+	if result := v.c.tail(); !bool(result.PredecessorMail) {
+		t.Errorf("the tail check answered %+v, want predecessor_mail true for the copy %d after the withheld ones", result, inherited)
+	}
+	if got := v.withheldCounts(); got != held {
+		t.Errorf("the tail check moved the withheld counts [not_in_project ambiguous_key prototype_key] from %v to %v, want no change", held, got)
 	}
 }

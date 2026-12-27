@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `@legion/contracts/envoy-retirements` defines the legacy-relay retirement record,
+  its compact versioned JSON codec, its exact-key direct-get subject and its 256-byte
+  encoded limit. The Go declarations, constants and typed field tables are generated
+  from the same TypeScript source. Shared vectors cover complete values, UTF-8 and JSON
+  escaping, time order, strict fields and the 256/257-byte boundary.
+time: 2026-12-26T00:00:00Z
+custom:
+    Issue: INFRA-8632

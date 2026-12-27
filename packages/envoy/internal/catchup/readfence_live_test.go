@@ -100,8 +100,14 @@ func requireFenceOver(t *testing.T, r *rig, c *contextClient, revision uint64) b
 	if len(fence.Data) != 0 {
 		t.Errorf("the read fence holds %q, want an empty value", fence.Data)
 	}
-	if at := requireFencedOn(t, "the read fence", fence, catchuptest.HeadKey(t, c.sid, c.ctx), revision); at != revision {
-		t.Errorf("the read fence expected the head at %d, want %d", at, revision)
+	if expected := headerValueOf(fence.Header, jetstream.ExpectedLastSubjSeqHeader); expected != strconv.FormatUint(revision, 10) {
+		t.Errorf("the read fence expected the head at %q, want %d", expected, revision)
+	}
+	if subject := headerValueOf(fence.Header, jetstream.ExpectedLastSubjSeqSubjHeader); subject != catchuptest.HeadKey(t, c.sid, c.ctx) {
+		t.Errorf("the read fence expected subject %q, want the context's head", subject)
+	}
+	if expected := headerValueOf(fence.Header, jetstream.ExpectedLastSeqHeader); expected != "" {
+		t.Errorf("the read fence expected the bucket's last sequence %q, want no whole-bucket expectation", expected)
 	}
 	if ids := fence.Header[jetstream.MsgIDHeader]; len(ids) != 0 {
 		t.Errorf("the read fence carries the Nats-Msg-Id %v, want none", ids)

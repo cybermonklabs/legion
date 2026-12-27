@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -514,6 +516,72 @@ func TestAnUnreadServerOnAnyConnectionStopsServing(t *testing.T) {
 			}
 			h.requireServes(t, r)
 		})
+	}
+}
+
+func TestTheHubCheckLogsTheSocketItJudgedBeforeEndpointRegistration(t *testing.T) {
+	r := newRig(t, startCallers)
+	entered, release := make(chan struct{}), make(chan struct{})
+	free := sync.OnceFunc(func() { close(release) })
+	defer free()
+	var armed atomic.Bool
+	reads := all(announced(listedBuild))
+	reads.sending = announced(listedBuild)
+	h := r.launchHub(t, heldRule(), reads, replicaConfig{
+		hooks: catchup.Hooks{
+			EndpointsFlush: func(ctx context.Context, flush func(context.Context) error) error {
+				if armed.CompareAndSwap(true, false) {
+					close(entered)
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+				return flush(ctx)
+			},
+		},
+	})
+	h.requireServes(t, r)
+	after := len(h.hubChecks(t))
+	replaced(h.answer, announced(unlistedBuild))
+	refused := h.afterEvent(t, r, after, "answering", readOn("answering", unlistedBuild), nil)
+	if verdict(refused) == catchup.HubCheckPasses {
+		t.Fatalf("the unlisted answering socket passed: %v", refused)
+	}
+	h.since(t)
+	h.requireRefuses(t, r)
+
+	armed.Store(true)
+	after = len(h.hubChecks(t))
+	replaced(h.answer, announced(listedBuild))
+	testwait.Receive(t, "endpoint registration after the passing hub judgment", entered)
+	seen := h.replacedSeen(t, "answering")
+	replaced(h.answer, announced(unlistedBuild))
+	now, cancel := context.WithCancel(testwait.Context(t))
+	cancel()
+	client := catchup.AnswerClientForTest(h.service)
+	testwait.Until(t, "the unlisted answering socket to replace the judged socket", func() (natsversion.HubBuild, bool) {
+		build, err := client.HubBuild(now)
+		return build, seen() && err == nil && build == unlistedBuild
+	})
+	free()
+	refused = h.afterEvent(t, r, after, "answering", readOn("answering", unlistedBuild), nil)
+	if verdict(refused) == catchup.HubCheckPasses {
+		t.Errorf("the new socket was logged beside the previous socket's passing verdict: %v", refused)
+	}
+	passed := false
+	for _, check := range h.hubChecks(t)[after:] {
+		build, unreadable, logged := read(check, "answering")
+		if verdict(check) == catchup.HubCheckPasses {
+			if !logged || unreadable || build != listedBuild {
+				t.Errorf("the passing judgment logged %+v (unreadable %t, logged %t), want its listed socket: %v", build, unreadable, logged, check)
+			}
+			passed = true
+		}
+	}
+	if !passed {
+		t.Error("the passing judgment before endpoint registration was not logged")
 	}
 }
 

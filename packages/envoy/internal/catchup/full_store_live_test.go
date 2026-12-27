@@ -76,26 +76,35 @@ func TestACommittedRegistrationIsConfirmedOnceRoomFrees(t *testing.T) {
 	testwait.Receive(t, "the committed registration before its confirmation", confirming)
 	free := fillContextRecords(t, r)
 	close(release)
-	testwait.Until(t, "the refused confirmation to be sent again with no retry of the client's", func() (int64, bool) {
+	attempts := testwait.Until(t, "the confirmation to be sent again or the committing request to answer", func() (int64, bool) {
 		n := sends.Load()
-		return n, n >= 2
+		return n, n >= 2 || len(done) > 0
 	})
+	var answer collectionResponse
+	answeredWhileFull := false
 	select {
-	case answer := <-done:
-		t.Fatalf("the registration answered %s (%v) before its confirmation had room", answer.body, answer.err)
+	case answer = <-done:
+		answeredWhileFull = true
 	default:
 	}
 	free()
-	answer := testwait.Receive(t, "the committing request's answer", done)
-	if answer.err != nil {
-		t.Fatal(answer.err)
-	}
-	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterResult](answer.body); err != nil {
-		t.Fatalf("the registration answered %s: %v", answer.body, err)
+	if !answeredWhileFull {
+		answer = testwait.Receive(t, "the committing request's answer", done)
 	}
 	h := r.writer.Head(c.sid, c.ctx)
 	if h.Value == nil || h.Value.Registration.ContextRetirementPair == nil || h.Value.Registration.Witness == nil {
-		t.Fatalf("the registration answered over an unconfirmed head %+v", h)
+		t.Errorf("the registration left an unconfirmed head after room freed: %+v; answer %s (%v)", h, answer.body, answer.err)
+	}
+	if attempts < 2 {
+		t.Errorf("the confirmation was sent %d times before room freed, want at least two without a client retry", attempts)
+	}
+	if answeredWhileFull {
+		t.Errorf("the registration answered %s (%v) before its confirmation had room", answer.body, answer.err)
+	}
+	if answer.err != nil {
+		t.Error(answer.err)
+	} else if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterResult](answer.body); err != nil {
+		t.Errorf("the registration answered %s: %v", answer.body, err)
 	}
 	if n := commitsOf(r, c, request.Change); n != 1 {
 		t.Errorf("the registration left %d commits, want one", n)
@@ -104,27 +113,84 @@ func TestACommittedRegistrationIsConfirmedOnceRoomFrees(t *testing.T) {
 
 func TestASettlingWriteAtAFullStoreIsStoredOnce(t *testing.T) {
 	r := newRig(t, rigConfig{store: limitedContextRecords})
-	sent := &tries{}
-	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BucketWriting: sent.writing}})
+	a := r.start("a", 0, replicaConfig{})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered()
-	sent.watch(catchuptest.HeadKey(t, c.sid, c.ctx))
+	subject := catchuptest.HeadKey(t, c.sid, c.ctx)
 	before := r.writer.Head(c.sid, c.ctx)
+	var attempts, refusals, stores atomic.Int64
+	t.Cleanup(catchup.PinnedClientForTest(a.service).AnswerStoresForTest(func(write bus.StoredWrite, stream func() (bus.StoredAck, error)) (bus.StoredAck, error) {
+		ack, err := stream()
+		if write.Stream == catchuptest.ContextRecordsStream && write.Subject == subject {
+			n := attempts.Add(1)
+			if errors.Is(err, bus.ErrBucketFull) {
+				refusals.Add(1)
+			}
+			if err == nil {
+				stores.Add(1)
+			}
+			t.Logf("owner retirement head-write attempt=%d stream=%s subject=%s headers=%v acknowledgement=%+v error=%v", n, write.Stream, write.Subject, write.Header, ack, err)
+			var refusal *jetstream.APIError
+			if errors.As(err, &refusal) {
+				t.Logf("owner retirement server refusal: api_code=%d description=%q", refusal.ErrorCode, refusal.Description)
+			}
+		}
+		return ack, err
+	}))
 	free := fillContextRecords(t, r)
-	sent.armed.Store(true)
+	acks := recordOwnerAcks(t, r)
 	request := listenerwire.CatchupOwnerRetirementRequest{SessionID: c.sid, ContextID: c.ctx, Term: 7, Revision: before.Revision}
-	r.writer.OwnerRetirementRequest(0, encode(t, request))
-	sent.atLeast(t, "the retirement's commit to be sent again at the full bucket", 2)
+	change := catchup.OwnerRetirementChange(request)
+	seq := r.writer.OwnerRetirementRequest(0, encode(t, request))
+	sent := testwait.Until(t, "the retirement's second head-write attempt or its request's terminal acknowledgement", func() (int64, bool) {
+		acked := len(acks.of(seq, "+ACK")) > 0
+		n := attempts.Load()
+		return n, n >= 2 || acked
+	})
+	terminal := acks.of(seq, "+ACK")
+	earlyTerminal := len(terminal) > 0
+	t.Logf("owner retirement before freeing room: request_sequence=%d request_revision=%d change=%s attempts=%d full_refusals=%d terminal_acks=%+v", seq, request.Revision, change, sent, refusals.Load(), terminal)
+	if sent < 2 {
+		t.Errorf("the retirement's commit was sent %d times before room freed, want at least two without a client retry", sent)
+	}
+	if refusals.Load() == 0 {
+		t.Error("the owner retirement's head write received no actual full-bucket refusal")
+	}
+	if len(terminal) > 0 {
+		t.Errorf("the owner retirement request at %d was terminally acknowledged while the bucket was full: %+v", seq, terminal)
+	}
 	if got := r.writer.Head(c.sid, c.ctx); got.Revision != before.Revision {
 		t.Fatalf("the refused retirement moved the head to %+v", got)
 	}
 	free()
-	h := testwait.Until(t, "the retirement to be stored once room frees", func() (catchuptest.StoredHead, bool) {
-		h := r.writer.Head(c.sid, c.ctx)
-		return h, h.Value != nil && h.Value.Retirement != nil
-	})
-	r.writer.Landed(c.sid, c.ctx, h.Revision)
-	if n := commitsOf(r, c, catchup.OwnerRetirementChange(request)); n != 1 {
+	h := r.writer.Head(c.sid, c.ctx)
+	if len(terminal) == 0 {
+		h = testwait.Until(t, "the retirement to be stored once room frees", func() (catchuptest.StoredHead, bool) {
+			h := r.writer.Head(c.sid, c.ctx)
+			return h, h.Value != nil && h.Value.Retirement != nil && h.Value.Change.ID == change
+		})
+		r.writer.Landed(c.sid, c.ctx, h.Revision)
+		terminal = []ownerAck{acks.acknowledged(t, "the stored retirement request to be acknowledged", seq)}
+	}
+	if h.Value == nil || h.Value.Change.ID != change || h.Value.Retirement == nil ||
+		h.Value.Retirement.Term != request.Term || h.Value.Retirement.Revision != request.Revision {
+		t.Errorf("the owner retirement request at %d left no matching retirement commit for change %s: head revision=%d value=%+v", seq, change, h.Revision, h.Value)
+	}
+	if n := stores.Load(); n != 1 {
+		t.Errorf("the owner retirement stored %d head commits, want one", n)
+	}
+	for _, record := range r.writer.Records(c.sid, c.ctx) {
+		t.Logf("owner retirement sourced record: sequence=%d revision=%d value=%+v", record.Seq, record.Revision, record.Value)
+		if record.Value != nil {
+			t.Logf("owner retirement sourced value: %s", encode(t, *record.Value))
+		}
+	}
+	n := commitsOf(r, c, change)
+	t.Logf("owner retirement final state: request_sequence=%d request_revision=%d change=%s attempts=%d full_refusals=%d early_terminal_ack=%t terminal_acks=%+v head_revision=%d head=%+v stored_commits=%d sourced_commits=%d", seq, request.Revision, change, attempts.Load(), refusals.Load(), earlyTerminal, terminal, h.Revision, h.Value, stores.Load(), n)
+	if h.Value != nil {
+		t.Logf("owner retirement final head: %s", encode(t, *h.Value))
+	}
+	if n != 1 {
 		t.Errorf("the retirement left %d commits, want one", n)
 	}
 }
@@ -302,18 +368,28 @@ func TestAFullStoreSettlingRetryReadsAndResolvesAgain(t *testing.T) {
 				_, err := catchup.SettleHeadAtForTest(testnats.Context(t), a.service, c.sid, c.ctx, native.ContextRetirementPair{Seq: 35, Stream: resolutionStream(t, "archive")}, confirm)
 				done <- err
 			}()
-			sent.atLeast(t, "the settling write to be sent again at the full bucket", 2)
+			attempts := testwait.Until(t, "the settling write to be sent again or to finish at the full bucket", func() (int64, bool) {
+				n := sent.n.Load()
+				return n, n >= 2 || len(done) > 0
+			})
 			free()
-			if err := testwait.Receive(t, "the settling write's end", done); err != nil {
-				t.Fatal(err)
-			}
+			err := testwait.Receive(t, "the settling write's end", done)
 			h := r.writer.Head(c.sid, c.ctx)
+			if h.Value == nil {
+				t.Fatalf("the settling write left no head value: %+v; result %v", h, err)
+			}
 			witness := h.Value.Registration.Witness
 			if witness == nil || witness.Seq != 40 || witness.Stream != r.writer.RegistrationStream() {
-				t.Fatalf("the settling write stored the witness %+v, want the pair it resolved again, 40", witness)
+				t.Errorf("the settling write stored the witness %+v, want the pair it resolved again, 40", witness)
 			}
 			if pair := h.Value.Registration.ContextRetirementPair; confirm && (pair == nil || pair.Seq != 40) {
-				t.Fatalf("the confirmation stored the pair %+v, want the pair it resolved again, 40", pair)
+				t.Errorf("the confirmation stored the pair %+v, want the pair it resolved again, 40", pair)
+			}
+			if attempts < 2 {
+				t.Errorf("the settling write was sent %d times before room freed, want at least two", attempts)
+			}
+			if err != nil {
+				t.Error(err)
 			}
 		})
 	}

@@ -129,20 +129,24 @@ func creationRecordCase(t *testing.T) lastseqfault.Case {
 			reader = a
 			change := id.New()
 			first := &lastseqfault.Contender{
-				Name:  faultFirst,
-				Write: func(ctx context.Context) error { return a.register(ctx, faultSession, faultContextA, change) },
+				Name: faultFirst,
+				Write: func(ctx context.Context, answered func()) error {
+					return a.register(ctx, faultSession, faultContextA, change, answered)
+				},
 				Owns: func(data []byte) bool {
 					value, _, err := decodeHeadValue(data)
 					return err == nil && value != nil && value.Registration.ID == change
 				},
 			}
 			second := &lastseqfault.Contender{
-				Name: faultSecond,
-				Write: func(ctx context.Context) error {
+				Name:       faultSecond,
+				MayDecline: true,
+				Write: func(ctx context.Context, answered func()) error {
 					if err := b.serving(ctx); err != nil {
 						return err
 					}
 					_, err := b.s.createHead(ctx, b.conn, head{sid: faultSession, cid: faultContextA})
+					answered()
 					return err
 				},
 				Owns: func(data []byte) bool {
@@ -151,8 +155,9 @@ func creationRecordCase(t *testing.T) lastseqfault.Case {
 				},
 			}
 			if trial.Variant == lastseqfault.PlantedNoGate {
-				second.Write = func(ctx context.Context) error {
-					return createWithoutGuard(ctx, b, native.ContextRecordsBucket, key, listenerwire.CatchupContextCreation{Create: true})
+				second.MayDecline = false
+				second.Write = func(ctx context.Context, answered func()) error {
+					return createWithoutGuard(ctx, b, native.ContextRecordsBucket, key, listenerwire.CatchupContextCreation{Create: true}, answered)
 				}
 			}
 			return first, second
@@ -203,19 +208,25 @@ func firstSlotRecordCase(t *testing.T) lastseqfault.Case {
 			reader = a
 			changeA, changeB := id.New(), id.New()
 			first := &lastseqfault.Contender{
-				Name:  faultFirst,
-				Write: func(ctx context.Context) error { return a.register(ctx, faultSession, faultContextA, changeA) },
-				Owns:  listed(faultContextA),
+				Name: faultFirst,
+				Write: func(ctx context.Context, answered func()) error {
+					return a.register(ctx, faultSession, faultContextA, changeA, answered)
+				},
+				Owns: listed(faultContextA),
 			}
 			second := &lastseqfault.Contender{
-				Name:  faultSecond,
-				Write: func(ctx context.Context) error { return b.register(ctx, faultSession, faultContextB, changeB) },
-				Owns:  listed(faultContextB),
+				Name:       faultSecond,
+				MayDecline: true,
+				Write: func(ctx context.Context, answered func()) error {
+					return b.register(ctx, faultSession, faultContextB, changeB, answered)
+				},
+				Owns: listed(faultContextB),
 			}
 			if trial.Variant == lastseqfault.PlantedNoGate {
-				second.Write = func(ctx context.Context) error {
+				second.MayDecline = false
+				second.Write = func(ctx context.Context, answered func()) error {
 					record := listenerwire.CatchupSlotRecord{Slots: []listenerwire.CatchupSlot{{Context: faultContextB, Change: changeB}}}
-					return createWithoutGuard(ctx, b, native.ContextRecordsBucket, key, record)
+					return createWithoutGuard(ctx, b, native.ContextRecordsBucket, key, record, answered)
 				}
 			}
 			return first, second
@@ -271,11 +282,12 @@ func budgetRecordCase(t *testing.T) lastseqfault.Case {
 			a, b := newFaultReplica(t, rig, 1, faultFirst), newFaultReplica(t, rig, 2, faultSecond)
 			replicas = map[string]*faultReplica{faultFirst: a, faultSecond: b}
 			first := &lastseqfault.Contender{Name: faultFirst, Write: a.charge(t, firstAt), Owns: ownsFirst}
-			second := &lastseqfault.Contender{Name: faultSecond, Write: b.charge(t, secondAt), Owns: ownsSecond}
+			second := &lastseqfault.Contender{Name: faultSecond, MayDecline: true, Write: b.charge(t, secondAt), Owns: ownsSecond}
 			if trial.Variant == lastseqfault.PlantedNoGate {
-				second.Write = func(ctx context.Context) error {
+				second.MayDecline = false
+				second.Write = func(ctx context.Context, answered func()) error {
 					record := listenerwire.CatchupBudgetRecord{Balance: faultBurst - 1, RefilledMicros: uint64(secondAt.UnixMicro())}
-					return createWithoutGuard(ctx, b, topology.SenderBudgetBucket, faultSender, record)
+					return createWithoutGuard(ctx, b, topology.SenderBudgetBucket, faultSender, record, answered)
 				}
 			}
 			return first, second
@@ -340,7 +352,7 @@ func predecessorProgressCase(t *testing.T) lastseqfault.Case {
 			reader = a
 			first := &lastseqfault.Contender{
 				Name: faultFirst,
-				Write: func(ctx context.Context) error {
+				Write: func(ctx context.Context, answered func()) error {
 					if err := a.serving(ctx); err != nil {
 						return err
 					}
@@ -356,25 +368,30 @@ func predecessorProgressCase(t *testing.T) lastseqfault.Case {
 						value.Progress = target
 						return value, true
 					})
+					answered()
 					return err
 				},
 				Owns: holds(3, 4),
 			}
 			second := &lastseqfault.Contender{
-				Name: faultSecond,
-				Write: func(ctx context.Context) error {
+				Name:       faultSecond,
+				MayDecline: true,
+				Write: func(ctx context.Context, answered func()) error {
 					if err := b.serving(ctx); err != nil {
 						return err
 					}
 					sends := &predecessorSends{through: 10, sent: []uint64{5, 6, 7, 8, 9, 10}}
-					return b.s.raiseSentThrough(ctx, b.conn, faultSession, faultContextA, faultPredecessor, faultMailboxes, sends)
+					err := b.s.raiseSentThrough(ctx, b.conn, faultSession, faultContextA, faultPredecessor, faultMailboxes, sends)
+					answered()
+					return err
 				},
 				Owns: holds(0, 10),
 			}
 			if trial.Variant == lastseqfault.PlantedNoGate {
-				second.Write = func(ctx context.Context) error {
+				second.MayDecline = false
+				second.Write = func(ctx context.Context, answered func()) error {
 					return createWithoutGuard(ctx, b, native.PositionsBucket, key,
-						listenerwire.CatchupPredecessorProgress{MailboxStreamID: faultMailboxes, SentThrough: 10})
+						listenerwire.CatchupPredecessorProgress{MailboxStreamID: faultMailboxes, SentThrough: 10}, answered)
 				}
 			}
 			return first, second
@@ -425,7 +442,7 @@ func (r *faultReplica) serving(ctx context.Context) error {
 	return nil
 }
 
-func (r *faultReplica) register(ctx context.Context, sid, cid, change string) error {
+func (r *faultReplica) register(ctx context.Context, sid, cid, change string, answered func()) error {
 	if err := r.serving(ctx); err != nil {
 		return err
 	}
@@ -438,24 +455,23 @@ func (r *faultReplica) register(ctx context.Context, sid, cid, change string) er
 		return err
 	}
 	value := registrationHead(h, change, faultMailboxes, []string{}, 1, capture{identity: faultMailboxes, at: r.s.now()}, nil)
-	_, err = r.s.commitWithSlot(ctx, r.conn, h, value, withSlot(slots, cid, change), slotRevision, nil)
+	_, err = r.s.commitWithSlot(ctx, r.conn, h, value, withSlot(slots, cid, change), slotRevision, func(error) { answered() })
 	return err
 }
 
-// charge is the replica's charge of faultSender, on a budget of its settings, as Start makes it, on
-// a clock that stands at at.
-func (r *faultReplica) charge(t *testing.T, at time.Time) func(context.Context) error {
+func (r *faultReplica) charge(t *testing.T, at time.Time) func(context.Context, func()) error {
 	t.Helper()
 	limit := senderbudget.Limit{PerMinute: r.s.settings.SenderMessagesPerMinute, Burst: r.s.settings.SenderMessageBurst}
 	budget, err := senderbudget.New(r.conn, r.s.guardAPI(r.conn), limit, func() time.Time { return at })
 	if err != nil {
 		t.Fatalf("make a replica's sender budget: %v", err)
 	}
-	return func(ctx context.Context) error {
+	return func(ctx context.Context, answered func()) error {
 		if err := r.serving(ctx); err != nil {
 			return err
 		}
 		charge, err := budget.Charge(ctx, faultSender, senderbudget.AgentSource)
+		answered()
 		if err == nil && !charge.Counted {
 			return fmt.Errorf("the charge counted nothing: %+v", charge)
 		}
@@ -464,12 +480,13 @@ func (r *faultReplica) charge(t *testing.T, at time.Time) func(context.Context) 
 	}
 }
 
-func createWithoutGuard[T listenerwire.CatchupWireType](ctx context.Context, r *faultReplica, bucket, key string, value T) error {
+func createWithoutGuard[T listenerwire.CatchupWireType](ctx context.Context, r *faultReplica, bucket, key string, value T, answered func()) error {
 	body, err := listenerwire.EncodeCatchup(value)
 	if err != nil {
 		return err
 	}
 	_, err = r.conn.UpdateKey(ctx, bucket, key, body, 0)
+	answered()
 	return err
 }
 

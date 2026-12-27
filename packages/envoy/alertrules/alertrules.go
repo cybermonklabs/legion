@@ -74,8 +74,8 @@ type Group struct {
 }
 
 // AlertingRule is one rule of a Group as Prometheus reads it: the rule's name as `alert`, its
-// expression with each placeholder replaced by a value, its `for`, and its summary as the
-// `summary` annotation and its owner, where it names one, as the `owner` annotation.
+// expression with each placeholder replaced by a value, its `for`, its summary as the `summary`
+// annotation, and its owner, where it has one, as the `owner` annotation.
 type AlertingRule struct {
 	Alert       string            `yaml:"alert"`
 	Expr        string            `yaml:"expr"`
@@ -95,7 +95,7 @@ type (
 	}
 	ruleYAML struct {
 		Name    string               `yaml:"name"`
-		Owner   string               `yaml:"owner"`
+		Owner   *string              `yaml:"owner"`
 		Summary string               `yaml:"summary"`
 		Expr    string               `yaml:"expr"`
 		For     string               `yaml:"for"`
@@ -122,10 +122,11 @@ func Load(path string) (File, error) {
 
 // Parse reads a rules file, one YAML document, and refuses it, naming each problem, where it holds
 // a key the schema does not have, no rule, a rule with a field missing or a name another rule has,
-// a placeholder that names no parameter of its rule or stack, a parameter no placeholder of its
-// rule uses or that takes a stack placeholder's name, a parameter with no value or with an empty
-// reason, a catch-up rule whose `for` is no whole number of minutes, or anything after its one
-// document.
+// an explicitly empty or whitespace-only owner string, a placeholder that names no parameter of its
+// rule or stack, a parameter no placeholder of its rule uses or that takes a stack placeholder's
+// name, a parameter with no value or with an empty reason, a catch-up rule whose `for` is no whole
+// number of minutes, or anything after its one document. An omitted or YAML-null owner names no
+// annotation.
 func Parse(data []byte) (File, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
@@ -160,7 +161,7 @@ func Parse(data []byte) (File, error) {
 				problems = append(problems, fmt.Errorf("rule %q has no %s", name, field.key))
 			}
 		}
-		if r.Owner == catchupOwner && strings.TrimSpace(r.For) != "" {
+		if r.Owner != nil && *r.Owner == catchupOwner && strings.TrimSpace(r.For) != "" {
 			if d, err := time.ParseDuration(r.For); err != nil || d < 0 || d%time.Minute != 0 {
 				problems = append(problems, fmt.Errorf("rule %q has the for %q, and a catch-up rule's for is a whole number of minutes, such as 0s, 1m or 10m", name, r.For))
 			}
@@ -168,7 +169,13 @@ func Parse(data []byte) (File, error) {
 		if len(r.Params) == 0 {
 			problems = append(problems, fmt.Errorf("rule %q has no params: each threshold of its expression is a parameter", name))
 		}
-		rule := Rule{Name: r.Name, Owner: r.Owner, Summary: r.Summary, Expr: r.Expr, For: r.For, Params: make(map[string]Param, len(r.Params))}
+		rule := Rule{Name: r.Name, Summary: r.Summary, Expr: r.Expr, For: r.For, Params: make(map[string]Param, len(r.Params))}
+		if r.Owner != nil {
+			if strings.TrimSpace(*r.Owner) == "" {
+				problems = append(problems, fmt.Errorf("rule %q has an empty owner: name the owner or leave the field out", name))
+			}
+			rule.Owner = *r.Owner
+		}
 		for _, param := range slices.Sorted(maps.Keys(r.Params)) {
 			p := r.Params[param]
 			if !parameterName.MatchString(param) {

@@ -1,7 +1,7 @@
 // Command catchup is envoy-catchup, Envoy's catch-up service (internal/catchup): one replica of
 // the NATS Services service that answers a session context's catch-up verbs, a Legion daemon's
-// trusted read and the operator's replay, on two connections under two identities of the store
-// account, with /healthz, /readyz and /metrics on its health port.
+// trusted read and the operator's replay, on the store account's connections under its storage and
+// answering identities, with /healthz, /readyz and /metrics on its health port.
 package main
 
 import (

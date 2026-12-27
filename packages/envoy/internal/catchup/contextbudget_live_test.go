@@ -295,6 +295,7 @@ func TestTheAnswerDoesNotWaitForTheRefund(t *testing.T) {
 					return
 				}
 				hold = a.pinned.Withhold("$JS.API.STREAM.INFO."+catchuptest.ContextRecordsStream, "$KV."+native.ContextRecordsBucket+"."+budgetKey(t, c))
+				t.Cleanup(hold.Release)
 				h := r.writer.Head(c.sid, c.ctx)
 				r.writer.Landed(c.sid, c.ctx, r.writer.WriteHead(c.sid, c.ctx, *h.Value, h.Revision))
 				reached <- time.Now()
@@ -312,7 +313,18 @@ func TestTheAnswerDoesNotWaitForTheRefund(t *testing.T) {
 			}
 			done := collectionAsync(c, listenerwire.CatchupVerbFollow, body)
 			at := testwait.Receive(t, "the refused store's send", reached)
-			answer := testwait.Receive(t, "the answer while the refund's read is held", done)
+			timer := time.NewTimer(time.Until(at.Add(time.Second)))
+			defer timer.Stop()
+			var answer collectionResponse
+			select {
+			case answer = <-done:
+			case <-timer.C:
+				select {
+				case answer = <-done:
+				default:
+					t.Fatal("no answer within 1s of the refused store's send while the refund's read is held")
+				}
+			}
 			if answer.err != nil || time.Since(at) >= time.Second {
 				t.Fatalf("answer after %s = %s, %v", time.Since(at), answer.body, answer.err)
 			}

@@ -131,7 +131,7 @@ func TestClusteredNatsHubListenerEnvironment(t *testing.T) {
 		"ENVOY_MACHINE_ID":                "envoy-hub",
 		"ENVOY_LISTEN_HOST":               "0.0.0.0",
 		"ENVOY_ALLOWED_HOSTS":             "envoy-hub.example-tailnet.ts.net,envoy.example.com",
-		"NATS_URLS":                       "nats://envoy-nats.envoy.svc.cluster.local:4222",
+		"NATS_URLS":                       "nats://example-nats.envoy.svc.cluster.local:4222",
 		"ENVOY_ALLOW_REMOTE_NATS":         "1",
 		"NATS_NKEY_SEED_FILE":             "/var/run/secrets/envoy/nats-seed",
 		"ENVOY_API_ALLOW_UNAUTHENTICATED": "1",

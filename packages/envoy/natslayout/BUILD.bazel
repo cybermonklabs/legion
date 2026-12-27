@@ -29,6 +29,7 @@ go_test(
     size = "small",
     srcs = [
         "layout_test.go",
+        "legacy_retirement_test.go",
         "step_test.go",
     ],
     data = glob(["testdata/**"]),

@@ -108,6 +108,13 @@ type sharedTB struct {
 
 func (s *sharedTB) Cleanup(clean func()) { s.cleanups = append(s.cleanups, clean) }
 
+func (s *sharedTB) Output() io.Writer {
+	if s.report != nil {
+		return s.report
+	}
+	return os.Stderr
+}
+
 func (s *sharedTB) Errorf(format string, args ...any) {
 	s.failed = true
 	report := s.report
@@ -342,10 +349,7 @@ func (s *Server) cleanup(t testing.TB) {
 	}
 	end := time.Now().Add(testwait.CleanupShare())
 	if giveUp, bounded := testwait.GiveUpAt(t); bounded {
-		latest := testwait.DeadlineGivingUpAt(giveUp).Add(-testwait.CleanupShare())
-		if latest.Before(end) {
-			end = latest
-		}
+		end = testwait.DeadlineGivingUpAt(giveUp).Add(-testwait.CleanupShare())
 	}
 	s.stopBy(t, end, true, "when its cleanup allowance ended")
 }
@@ -385,6 +389,8 @@ func (s *Server) stopBy(t testing.TB, end time.Time, bounded bool, cutoff string
 	}
 	t.Errorf("the NATS server %s (store %s) had not shut down %s after its stop began, %s",
 		name, s.store, time.Since(began).Round(time.Millisecond), cutoff)
+	fmt.Fprintf(t.Output(), "the NATS server %s shutdown diagnostics (nats-server %p)\n", name, srv)
+	testwait.Diagnose(t, "the NATS server "+name+" to shut down", began, end, "the end of the stop's allowance")
 }
 
 func (s *Server) detach() *natsserver.Server {
@@ -702,8 +708,6 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, authentic
 
 const unbounded = time.Duration(math.MaxInt64)
 
-const startMargin = 30 * time.Second
-
 func testDeadline(t testing.TB) (deadline time.Time, bounded bool) {
 	timed, ok := t.(interface{ Deadline() (time.Time, bool) })
 	if !ok {
@@ -713,7 +717,7 @@ func testDeadline(t testing.TB) (deadline time.Time, bounded bool) {
 		return time.Time{}, false
 	}
 	remaining := max(time.Until(deadline), 0)
-	return deadline.Add(-min(startMargin, remaining/2)), true
+	return deadline.Add(-min(testwait.Margin(), remaining/2)), true
 }
 
 type waitEnd struct {
@@ -731,6 +735,14 @@ func (b waitEnd) left() time.Duration {
 		return unbounded
 	}
 	return max(time.Until(b.end), time.Millisecond)
+}
+
+func (b waitEnd) requestWait(most time.Duration) (time.Duration, bool) {
+	if !b.bounded {
+		return most, true
+	}
+	left := time.Until(b.end)
+	return min(most, left), left > 0
 }
 
 func (b waitEnd) String() string { return b.end.Format(time.RFC3339Nano) }

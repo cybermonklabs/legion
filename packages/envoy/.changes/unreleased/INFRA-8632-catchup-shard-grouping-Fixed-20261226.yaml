@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Runs the catch-up natslive suite in separate targets for 102 long cases and
+  shards for the others. The thousand-cycle head case books 2 CPUs, and the
+  thousand-cycle collection case books 4 CPUs and dials the servers directly.
+  Eight other heavy cases book their measured use rounded up to whole CPUs.
+  The remaining targets book 0.34 CPU; every target keeps its 60-second deadline.
+time: 2026-12-26T04:16:00Z
+custom:
+    Issue: INFRA-8632

@@ -10,6 +10,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	natsserver "github.com/nats-io/nats-server/v2/server"
+	natsgo "github.com/nats-io/nats.go"
 )
 
 // catchupImage is one member of an image catch-up cluster: its client URL and its monitoring URL,
@@ -274,6 +277,92 @@ func (c *CatchupCluster) AwaitStreamApplied(t testing.TB, account, stream string
 		}
 		return "no member lists the stream with a leader", false
 	})
+}
+
+// AwaitStreamRestored waits for every expected live copy of stream in account to finish restoring.
+// Remote members must apply the stream's greatest commit without paused applies or snapshot catch-up.
+func (c *CatchupCluster) AwaitStreamRestored(t testing.TB, js natsgo.JetStreamContext, account, stream string) {
+	t.Helper()
+	if c.images == nil && !c.config.MemberProcesses {
+		c.Cluster.AwaitStreamRestored(t, js, account, stream)
+		return
+	}
+	if !c.config.MemberProcesses || len(c.processMembers) == len(c.images) {
+		AwaitSettledStream(t, js, stream)
+	}
+	untilErr(t, boundOf(t), fmt.Sprintf("every live copy of stream %s to finish restoring", stream), func() (error, bool) {
+		err := c.imageStreamRestored(t, account, stream)
+		return err, err == nil
+	})
+}
+
+func (c *CatchupCluster) imageStreamRestored(t testing.TB, account, stream string) error {
+	running, hosts, copies := 0, 0, 0
+	var committed, applied uint64
+	for i, member := range c.images {
+		if c.config.MemberProcesses && !slices.ContainsFunc(c.processMembers, func(process CatchupMemberProcess) bool {
+			return process.Name == memberName(i)
+		}) {
+			continue
+		}
+		running++
+		var jsz natsserver.JSInfo
+		query := url.Values{"acc": {account}, "accounts": {"true"}, "streams": {"true"}, "config": {"true"}, "raft": {"true"}}
+		if err := monitorRead(t, member.monitor, "/jsz", query, &jsz); err != nil {
+			return err
+		}
+		var detail *natsserver.StreamDetail
+		for _, held := range jsz.AccountDetails {
+			if held.Name != account {
+				continue
+			}
+			for j := range held.Streams {
+				if held.Streams[j].Name == stream {
+					detail = &held.Streams[j]
+					break
+				}
+			}
+		}
+		if detail == nil {
+			continue
+		}
+		hosts++
+		if detail.Config == nil {
+			return fmt.Errorf("member %s reports no configuration for stream %s", c.Name(i), stream)
+		}
+		copies = max(copies, max(1, detail.Config.Replicas))
+		if detail.Config.Replicas <= 1 {
+			continue
+		}
+		if detail.RaftGroup == "" {
+			return fmt.Errorf("member %s reports no Raft group for stream %s", c.Name(i), stream)
+		}
+		var raftz natsserver.RaftzStatus
+		if err := monitorRead(t, member.monitor, "/raftz", url.Values{"acc": {account}, "group": {detail.RaftGroup}}, &raftz); err != nil {
+			return err
+		}
+		group, found := raftz[account][detail.RaftGroup]
+		if !found {
+			return fmt.Errorf("member %s reports no Raft state for stream %s", c.Name(i), stream)
+		}
+		if group.Paused || group.CatchingUp {
+			return fmt.Errorf("member %s is restoring stream %s: paused=%t catching_up=%t", c.Name(i), stream, group.Paused, group.CatchingUp)
+		}
+		committed = max(committed, group.Committed)
+		if hosts == 1 || group.Applied < applied {
+			applied = group.Applied
+		}
+	}
+	if hosts == 0 {
+		return fmt.Errorf("no running member hosts stream %s", stream)
+	}
+	if expected := min(copies, running); hosts != expected {
+		return fmt.Errorf("%d running members host stream %s, want %d live copies of %d configured", hosts, stream, expected, copies)
+	}
+	if copies > 1 && (committed == 0 || applied < committed) {
+		return fmt.Errorf("stream %s has applied through %d, want every live copy at commit %d", stream, applied, committed)
+	}
+	return nil
 }
 
 // monitorRead decodes into what the JSON a member's monitoring endpoint at monitor answers on path

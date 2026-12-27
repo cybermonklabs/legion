@@ -7,12 +7,42 @@ load(":test_groups.bzl", "GROUPS", "listener_test_parts")  # keep
 # gazelle:build_tags serverchange
 
 # keep
-EVENT_STORE = [
-    "TestOneRecordThroughTheListener",
-]
+_EVENT_STORE_PARTS = 8
+
+# keep
+EVENT_STORE = ["TestOneRecordThroughTheListenerPart%d" % (part + 1) for part in range(_EVENT_STORE_PARTS)]
 
 # keep
 _GROUP4_RECONNECT = ["TestFirstRegistrationsAfterAHeldHubReconnectAnswer200"]
+
+# keep
+_NATSLIVE_PROJECT_LOSS = ["TestAnOpenSocketClosesWhenItsPersonLosesTheProject"]
+
+# keep
+_DISPATCH_STORE = [
+    "TestAControllerRoleClaimWakesItsPendingFeedBeforeRetry",
+    "TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey",
+    "TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey",
+    "TestAParentSubscriptionRespectsTheChildsProject",
+    "TestARegistrationProofReservesAMoveAcrossHeartbeatsAndKeyChange",
+    "TestAReplacementControllerClaimWakesAFeedWaitingOnAnUnresponsiveHolder",
+    "TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder",
+    "TestAnIssueSubscriptionConcealsPrivateRelationships",
+    "TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled",
+    "TestDispatchMentionResolvesASessionTheCacheHasNotRefilled",
+    "TestDispatchQueuesATargetedMessageForASessionNoStoreHolds",
+    "TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer",
+    "TestDispatchRefusesAClaimTakeoverWhileTheCacheRefills",
+    "TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff",
+    "TestTheControllerWhoClaimsAVacantRoleReceivesItsPendingFeed",
+    "TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote",
+]
+
+# keep
+_DISPATCH_ROLE_ROUTE = [
+    "TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole",
+    "TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataServerAnswers",
+]
 
 go_library(
     name = "listener_lib",
@@ -47,6 +77,7 @@ go_library(
         "legacy_subjects_log.go",
         "legion_agents.go",
         "legion_handoff.go",
+        "legion_key_policy.go",
         "listener_durable_names.go",
         "main.go",
         "merge_state.go",
@@ -80,7 +111,6 @@ go_library(
         "repository_warning_cache.go",
         "request_record.go",
         "role_forward_retry.go",
-        "role_frame.go",
         "role_handover.go",
         "role_holder.go",
         "role_keep.go",
@@ -136,6 +166,7 @@ go_library(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/roleframe",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/serverwait",
@@ -197,6 +228,8 @@ go_binary(
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/daemon/internal/testbuild:__pkg__",
         "//packages/daemon/internal/testenvoy:__pkg__",
+        "//packages/envoy/cmd/envoy-probe:__pkg__",
+        "//packages/envoy/internal/listenertest:__pkg__",
         "//scripts:__pkg__",
     ],
 )
@@ -209,10 +242,13 @@ _PROMPT_DEFS = [
     ("main.ciSummaryTickBuild", "10ms"),
 ]
 
+_IDENTITY_ARMED_DEFS = [("main.identityGiveUpBuild", "none")]
+
 _LISTENER_DEFS = {
-    "default": [],
+    "plain": [],
     "prompt": _PROMPT_DEFS,
     "silent_cut": _PROMPT_DEFS + [("main.silentCutPingIntervalBuild", "250ms")],
+    "held_interest_scan": _PROMPT_DEFS + [("main.interestScanIdleBuild", "1000h")],
     "short_grant": _PROMPT_DEFS + [("main.copiedBucketNoGrantBackoffBuild", "100ms")],
     "short_budget": _PROMPT_DEFS + [("main.sendRequestBudgetBuild", "350ms")],
     "held_windows": _PROMPT_DEFS + [
@@ -238,10 +274,11 @@ _LISTENER_DEFS = {
         ("main.sendRequestBudgetBuild", "2h0m0s"),
     ],
     "held_request_wait": _PROMPT_DEFS + [("main.sendRequestBudgetBuild", "2h0m0s")],
+    "armed": _PROMPT_DEFS + _IDENTITY_ARMED_DEFS,
 }
 
 _NATSLIVE_DEFS = {
-    "default": [],
+    "plain": [],
     "absence_census": [("main.absenceCensusTickBuild", "500ms")],
     "relay_check": [("main.relaySocketCheckBuild", "1s")],
 }
@@ -264,10 +301,14 @@ go_binary(
 
 # keep
 go_binary(
-    name = "listener_test_default",
+    name = "listener_test_identity_armed",
     embed = [":listener_lib"],
     race = "off",
-    visibility = ["//packages/envoy/cmd/envoy-probe:__pkg__"],
+    visibility = [
+        "//packages/envoy/infra/gcp:__pkg__",
+        "//packages/envoy/loadtest:__pkg__",
+    ],
+    x_defs = {key: value for key, value in _IDENTITY_ARMED_DEFS},
 )
 
 # keep
@@ -318,6 +359,14 @@ go_binary(
     embed = [":listener_lib"],
     race = "off",
     x_defs = {key: value for key, value in _LISTENER_DEFS["silent_cut"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_held_interest_scan",
+    embed = [":listener_lib"],
+    race = "off",
+    x_defs = {key: value for key, value in _LISTENER_DEFS["held_interest_scan"]},
 )
 
 # keep
@@ -384,6 +433,14 @@ go_binary(
     x_defs = {key: value for key, value in _LISTENER_DEFS["held_request_wait"]},
 )
 
+# keep
+go_binary(
+    name = "listener_test_armed",
+    embed = [":listener_lib"],
+    race = "off",
+    x_defs = {key: value for key, value in _LISTENER_DEFS["armed"]},
+)
+
 _OBSERVATION_DEFS = {
     "observation": [("main.storeRequestWaitBuild", "150s")],
     "observation_fast_health": [
@@ -400,7 +457,22 @@ _OBSERVATION_DEFS = {
         ("main.sessionAckWaitBuild", "12s"),
         ("main.sessionPullExpiresBuild", "6s"),
     ],
+    "observation_paced_pulls": [
+        ("main.storeRequestWaitBuild", "150s"),
+        ("main.sessionAckWaitBuild", "1h"),
+        ("main.sessionPullExpiresBuild", "6s"),
+    ],
 }
+
+# keep
+go_binary(
+    name = "listener_test_observation_plain",
+    basename = "listener",
+    embed = [":listener_lib"],
+    gotags = ["envoy_observation_test"],
+    race = "off",
+    visibility = ["//packages/envoy/internal/listenertest:__pkg__"],
+)
 
 # keep
 go_binary(
@@ -428,6 +500,15 @@ go_binary(
     gotags = ["envoy_observation_test"],
     race = "off",
     x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_paced_moves"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_observation_paced_pulls",
+    embed = [":listener_lib"],
+    gotags = ["envoy_observation_test"],
+    race = "off",
+    x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_paced_pulls"]},
 )
 
 # keep
@@ -471,16 +552,19 @@ _LISTENER_TEST_DATA = glob(
     ["testdata/**"],
     exclude = ["testdata/README.md"],
 ) + [
-    ":listener_test_default",
     ":listener_test_alone",
+    ":listener_test_armed",
     ":listener_test_fast_health_held_windows",
     ":listener_test_held_bounds",
+    ":listener_test_held_interest_scan",
     ":listener_test_held_request_wait",
     ":listener_test_held_windows",
     ":listener_test_observation",
     ":listener_test_observation_fast_health",
     ":listener_test_observation_paced_moves",
+    ":listener_test_observation_paced_pulls",
     ":listener_test_observation_role_keep",
+    ":listener_test_plain",
     ":listener_test_prompt",
     ":listener_test_short_budget",
     ":listener_test_short_grant",
@@ -490,6 +574,9 @@ _LISTENER_TEST_DATA = glob(
     "//packages/contracts:fixtures/dispatch-targeted-delivery.json",
     "//packages/contracts:fixtures/envoy-session-no-interests.json",
     "//packages/contracts:fixtures/relay-too-large-notice.json",
+    "//packages/contracts:fixtures/takeover-host-frames.json",
+    "//packages/daemon/internal/intake:testdata/dispatch/server-started.json",
+    "//packages/daemon/internal/notify:testdata/publish/403-reserved-key.json",
     "//packages/envoy/internal/dispatch/telemetry:testdata",
     "//packages/envoy/scripts:files_fixtures_github_recorded_any",
     "//packages/envoy:docs/architecture.md",
@@ -519,6 +606,10 @@ go_test(
         "brokerauth_rig_test.go",
         "brokerauth_test.go",
         "bucket_age_warn_test.go",
+        "caller_key_family_test.go",
+        "caller_key_policy_test.go",
+        "caller_key_takeover_test.go",
+        "caller_key_test.go",
         "caller_loss_test.go",
         "caller_record_test.go",
         "callers_loss_recovery_test.go",
@@ -619,8 +710,11 @@ go_test(
         "gap_notice_test.go",
         "github_body_test.go",
         "github_status_route_test.go",
+        "health_monitor_relay_recovery_test.go",
+        "health_monitor_terminal_recovery_test.go",
         "healthz_close_ping_test.go",
         "healthz_hook_stall_test.go",
+        "healthz_incomplete_read_test.go",
         "healthz_jetstream_stall_test.go",
         "healthz_readyz_gate_test.go",
         "healthz_readyz_test.go",
@@ -696,6 +790,7 @@ go_test(
         "missing_buckets_process_test.go",
         "missing_buckets_reads_test.go",
         "missing_buckets_split_test.go",
+        "missing_buckets_tick_order_test.go",
         "missing_ci_state_test.go",
         "missing_known_lost_test.go",
         "missing_known_sessions_test.go",
@@ -981,6 +1076,7 @@ go_test(
         "stream_replicas_test.go",
         "subject_not_deployed_routes_test.go",
         "sweep_phase_test.go",
+        "takeover_host_fixture_test.go",
         "task_subagent_send_test.go",
         "test_build_test.go",
         "testmain_test.go",
@@ -1003,7 +1099,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + EVENT_STORE),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -1012,7 +1108,7 @@ go_test(
     env = {"ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES},  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
-    shards = 24,  # keep
+    shards = 22,  # keep
     tags = ["resources:memory:5000"],  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
@@ -1080,6 +1176,7 @@ go_test(
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/roleframe",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/session",
@@ -1127,6 +1224,10 @@ _NATSLIVE_BINARIES = json.encode({
 go_tagged_test(
     name = "listener_natslive_test",
     of = "listener_test",
+    args = [
+        "-test.skip",
+        anchored(_NATSLIVE_PROJECT_LOSS),
+    ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_natslive_test.tsv",
     data = [":listener_test_" + name for name in _NATSLIVE_DEFS],
     deadline = 120,
@@ -1134,6 +1235,20 @@ go_tagged_test(
     services = ["postgres"],
     tag = "natslive",
     tags = [],
+    tools = ["nats_servers"],
+)
+
+# keep
+go_test_part(
+    name = "listener_natslive_project_loss_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_natslive_test",
+    args = [
+        "-test.run",
+        anchored(_NATSLIVE_PROJECT_LOSS),
+    ],
+    deadline = 60,
     tools = ["nats_servers"],
 )
 
@@ -1199,25 +1314,61 @@ go_test_part(
 
 # keep
 go_test_part(
-    name = "event_store_containers_test",
-    size = "medium",
-    timeout = "moderate",
+    name = "listener_dispatch_store_test",
     of = "listener_test",
     args = [
         "-test.run",
-        anchored(EVENT_STORE),
+        anchored(_DISPATCH_STORE),
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/event_store_containers_test.tsv",
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "listener_dispatch_role_route_test",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_DISPATCH_ROLE_ROUTE),
+    ],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "event_store_containers_test_part_1",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(EVENT_STORE[:1]),
+    ],
     data = _LISTENER_TEST_DATA,
-    deadline = 180,
+    deadline = 60,
     env = {
         "ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES,
     },
     services = [
-        "clickhouse",
+        "clickhouse_migrated",
         "nats_event_store",
     ],
+    shared_inner = True,
 )
+
+# keep
+[
+    go_test_part(
+        name = "event_store_containers_test_part_%d" % (part + 1),
+        of = "event_store_containers_test_part_1",
+        args = [
+            "-test.run",
+            anchored([EVENT_STORE[part]]),
+        ],
+        shared = True,
+    )
+    for part in range(1, _EVENT_STORE_PARTS)
+]
 
 # keep
 exports_files(

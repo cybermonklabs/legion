@@ -27,11 +27,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// The service creates no store. Started on a cluster that holds none, it stays starting and names
-// a store that does not exist, the queue's durable and catchup-retirements among them, until each
-// of them does; meanwhile /healthz answers 200 and /readyz 503, each with the one health body. Once
-// the last store exists it serves its endpoints, and both answer 200. A service that reports
-// healthy while a store does not exist yet fails the test, naming the stores it did not wait for.
 func TestTheServiceStaysStartingUntilEachStoreExists(t *testing.T) {
 	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	service := catchuptest.New(t, cluster)
@@ -85,6 +80,12 @@ func TestTheServiceStaysStartingUntilEachStoreExists(t *testing.T) {
 	if health.Status != listenerwire.HealthHealthy {
 		t.Fatalf("the started service reports %+v, want healthy", health)
 	}
+	handler := service.Handler()
+	testwait.Until(t, "the started service's readiness check to pass", func() (int, bool) {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		return recorder.Code, recorder.Code == http.StatusOK
+	})
 	requireHealthAnswers(t, service, health, http.StatusOK, http.StatusOK)
 }
 
