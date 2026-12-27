@@ -501,8 +501,8 @@ container. The Bazel target `//packages/dispatch:e2e_visual` keeps failed
 comparisons and any newly captured baselines under its test outputs.
 
 `bun run e2e:layout` checks that issue tabs remain reachable and open their panels at narrow and
-wide widths, and that resizing an open Inbox approval raises no browser error. The Delivery and
-machine sign-in specs check their real pages for columns that exceed the available room.
+wide widths, and that resizing an open Inbox approval raises no browser error. The machine
+sign-in spec checks its real page for columns that exceed the available room.
 
 Point 5 of the layout rule in `web/src/AGENTS.md` sends a header's other properties into Details,
 removes one the page already shows at every width outside a closed disclosure, and leaves a
