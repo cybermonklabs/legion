@@ -108,7 +108,7 @@ func run() error {
 		return err
 	}
 	defer os.RemoveAll(p.work)
-	if err := p.say.tell("plugin", map[string]any{"speaks": 2, "name": "gotests", "version": version(), "takes": takes}); err != nil {
+	if err := p.say.tell("plugin", map[string]any{"speaks": 3, "name": "gotests", "version": version(), "takes": takes}); err != nil {
 		return err
 	}
 	var running sync.WaitGroup

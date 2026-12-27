@@ -123,9 +123,6 @@ func (p *process) read(raw, main string) string {
 				one.SharedSeen = append(one.SharedSeen, t.Seen...)
 			}
 		}
-		if p.marks.Starts == nil {
-			p.marks.Starts = one.Starts
-		}
 		p.marks.Shared = append(p.marks.Shared, one.Shared...)
 		p.marks.SharedSeen = append(p.marks.SharedSeen, one.SharedSeen...)
 		p.marks.Why = cmp.Or(p.marks.Why, one.Why)
@@ -208,7 +205,8 @@ func (f *facts) add(key fact, line any) any {
 //
 // isolated: no test changes the result of another one. watched: in a traced run of all of them, no process
 // looked at a file, reached a server or started a program that the records do not name. Go's test logger
-// reports what the os package does; a raw system call, a connection and a started program are not in it.
+// reports what the os package does; a raw system call, a connection and what a started program does are not
+// in it. So without this word the plug-in vouches for no process, and the engine has to watch it.
 type word struct{ isolated, watched bool }
 
 // say reports one process: its shared questions, and each of its tests.
@@ -249,12 +247,11 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, root, name stri
 			r.Complete = "the analysis does not hold " + t.Unknown + ", which it ran"
 		case t.Shares != "" && !w.isolated:
 			r.Complete = "another test can have changed " + t.Shares
-		case !w.watched && started(p, b, run.Shared, t) != "":
-			r.Complete = started(p, b, run.Shared, t) + " starts a program, and nobody watched what that one looked at"
-		case !w.watched:
-			r.Complete = "nobody watched the process, and Go's test logger does not see each thing that one can look at"
 		default:
 			r.Complete = true
+		}
+		if w.watched {
+			r.ObservedBy = "plug-in"
 		}
 		for _, i := range slices.Concat(t.Own, t.Left) {
 			r.Asked = append(r.Asked, decl(i))
@@ -290,16 +287,6 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, root, name stri
 var runtimeReads = []question{
 	{kind: "variable", of: "GODEBUG"}, {kind: "variable", of: "GOGC"}, {kind: "variable", of: "GOMEMLIMIT"}, {kind: "variable", of: "GOMAXPROCS"},
 	{kind: "variable", of: "TZ"}, {kind: "variable", of: "ZONEINFO"}, {kind: "file", of: "/etc/localtime"},
-}
-
-// started names a declaration of the test, or of what its process shares, that starts a program.
-func started(p *process, b *analysis.Binary, shared []int32, t uses.Test) string {
-	for _, i := range slices.Concat(t.Own, t.Left, shared) {
-		if p.marks.Starts[b.Uses[i].ID] {
-			return b.Uses[i].ID
-		}
-	}
-	return ""
 }
 
 // outside turns something that the process looked at into the engine's question about it. What stands in

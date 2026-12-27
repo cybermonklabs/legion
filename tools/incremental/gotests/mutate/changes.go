@@ -41,7 +41,9 @@ func (c change) apply(src []byte) ([]byte, bool) {
 const (
 	panics    = "a function that panics"
 	value     = "a constant with another value"
+	noValue   = "a constant that is zero or empty"
 	initial   = "a variable with another first value"
+	noInitial = "a variable with a zero or an empty first value"
 	prints    = "a type with a new String method"
 	encodes   = "a type with a new MarshalJSON method"
 	decodes   = "a type with a new UnmarshalJSON method that panics"
@@ -211,16 +213,15 @@ func (f finder) typ(s *ast.TypeSpec) []change {
 		if one.Tag != nil && strings.Contains(one.Tag.Value, `json:"`) {
 			from := f.offset(one.Tag.Pos()) + strings.Index(one.Tag.Value, `json:"`) + len(`json:"`)
 			out = append(out, change{kind: tag, decl: id, file: f.file, at: from, until: from, text: "planted_"})
-			break
 		}
 	}
 	return out
 }
 
 func (f finder) values(tok token.Token, s *ast.ValueSpec) []change {
-	kind := initial
+	kind, none := initial, noInitial
 	if tok == token.CONST {
-		kind = value
+		kind, none = value, noValue
 	}
 	var out []change
 	for i, v := range s.Values {
@@ -238,19 +239,21 @@ func (f finder) values(tok token.Token, s *ast.ValueSpec) []change {
 			continue
 		}
 		c := change{kind: kind, decl: f.path + "." + s.Names[i].Name, file: f.file, at: f.offset(lit.Pos()), until: f.offset(lit.End())}
+		empty := c
+		empty.kind = none
 		switch lit.Kind {
 		case token.INT, token.FLOAT:
-			c.text = "(" + lit.Value + "+1)"
+			c.text, empty.text = "("+lit.Value+"+1)", "0"
 		case token.STRING:
 			text, err := strconv.Unquote(lit.Value)
 			if err != nil {
 				continue
 			}
-			c.text = strconv.Quote(text + "planted")
+			c.text, empty.text = strconv.Quote(text+"planted"), `""`
 		default:
 			continue
 		}
-		out = append(out, c)
+		out = append(out, c, empty)
 	}
 	return out
 }

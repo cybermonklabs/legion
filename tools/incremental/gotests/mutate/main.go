@@ -7,7 +7,9 @@
 // The seed alone chooses the changes. A change counts only where the engine keeps a test that testkeys
 // would run, because the engine's finer answers show nowhere else. The tests that the engine would run are
 // run as well, apart from the others, so that the count of changes that broke one of them says whether the
-// changes bite. With -alone each test has a process of its own, as in the marks.
+// changes bite. With -bites only a change that breaks one of those counts, and no function that panics is
+// among them: such a function shows that the marks are right, and the other kinds show that the answers
+// about types, constants and variables are. With -alone each test has a process of its own, as in the marks.
 package main
 
 import (
@@ -54,7 +56,7 @@ type bench struct {
 	tree, pkg, dir, work string
 	was                  *analysis.Binary
 	processes            []marks.Process
-	alone                bool
+	alone, bites         bool
 	base                 string
 	options              analysis.Options
 }
@@ -79,6 +81,7 @@ func run() error {
 	flag.IntVar(&n, "n", 100, "how many changes to make")
 	flag.StringVar(&part, "part", "0/1", "which of the changes this program makes, as <i>/<k>")
 	flag.BoolVar(&b.alone, "alone", false, "the marks are of a run with one process for each test")
+	flag.BoolVar(&b.bites, "bites", false, "count only changes that break a test, and none that makes a function panic")
 	flag.StringVar(&out, "out", "", "the file that gets one line of JSON for each change")
 	flag.Parse()
 	var mine, parts int
@@ -128,6 +131,9 @@ func run() error {
 	all, err := changes(b.was, b.processes)
 	if err != nil {
 		return err
+	}
+	if b.bites {
+		delete(all, panics)
 	}
 	for kind, list := range all {
 		fmt.Printf("%d places for %s\n", len(list), kind)
@@ -244,6 +250,16 @@ func (b *bench) try(ctx context.Context, c change) (r report, err error) {
 		r.Skipped = "it does not compile: " + strings.TrimSpace(text)[:min(160, len(strings.TrimSpace(text)))]
 		return r, nil
 	}
+	if len(stale) > 0 {
+		passed, last := b.tests(ctx, binary, stale)
+		if r.Bites = len(passed) < len(stale); r.Bites {
+			r.Broke = fmt.Sprintf("%d of %d do not pass; %s", len(stale)-len(passed), len(stale), last)
+		}
+	}
+	if b.bites && !r.Bites {
+		r.Skipped = "it breaks no test"
+		return r, nil
+	}
 	passed, _ := b.tests(ctx, binary, kept)
 	r.KeptRan = len(passed)
 	for _, name := range kept {
@@ -266,13 +282,6 @@ func (b *bench) try(ctx context.Context, c change) (r report, err error) {
 		} else {
 			r.Flaky = append(r.Flaky, fmt.Sprintf("%s: alone it fails %d of 3 with the change and passes %d of 3 without", name, failures, passes))
 		}
-	}
-	if len(stale) == 0 {
-		return r, nil
-	}
-	passed, last := b.tests(ctx, binary, stale)
-	if r.Bites = len(passed) < len(stale); r.Bites {
-		r.Broke = fmt.Sprintf("%d of %d do not pass; %s", len(stale)-len(passed), len(stale), last)
 	}
 	return r, nil
 }

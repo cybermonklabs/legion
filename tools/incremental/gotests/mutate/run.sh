@@ -1,10 +1,19 @@
 #!/usr/bin/env bash
-# run.sh <package> <changes> <seed> <parts> [-alone]: records the tests of a package of this checkout once, then
+# run.sh <package> <changes> <seed> <parts> [-alone] [-bites]: records the tests of a package of this checkout once, then
 # lets <parts> copies of mutate look for a wrong keep, each in a worktree of its own, and sums up.
 # The package is a directory from the repository's root, such as ./packages/envoy/internal/cistore. TOOLS
 # names the directory of this program's module, where the checkout is of another project.
 set -euo pipefail
-package=$1 changes=$2 seed=$3 parts=$4 alone=${5:-}
+package=$1 changes=$2 seed=$3 parts=$4
+shift 4
+alone='' bites=''
+for flag; do
+  case $flag in
+    -alone) alone=$flag ;;
+    -bites) bites=$flag ;;
+    *) echo "run.sh: $flag is no flag" >&2; exit 2 ;;
+  esac
+done
 root=$(git rev-parse --show-toplevel)
 work=$(mktemp -d)
 mkdir -p "$work/bin" "$work/out"
@@ -51,7 +60,7 @@ for file in "$work"/kept/1/marks-*/*.jsonl; do
 done
 pids=()
 for i in $(seq 0 $((parts - 1))); do
-  "$work/bin/mutate" -tree "$work/tree$i" -package "$package" -marks "$marks" ${alone:+"$alone"} -store "$work/keep" \
+  "$work/bin/mutate" -tree "$work/tree$i" -package "$package" -marks "$marks" ${alone:+"$alone"} ${bites:+"$bites"} -store "$work/keep" \
     -seed "$seed" -n "$changes" -part "$i/$parts" -out "$work/out/$i.jsonl" >"$work/out/$i.log" 2>&1 &
   pids+=($!)
 done

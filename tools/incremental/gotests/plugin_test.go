@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testwait"
 )
 
 // TestMain runs the plug-in itself where the test below starts this binary as one.
@@ -25,7 +27,7 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // host stands in for the engine: it holds one record for each unit and compares answers, as the
@@ -304,6 +306,8 @@ func (h *host) record(c *talk, out map[string]string) {
 		k := kept{ended: r.Ended, facts: map[question]string{}}
 		if r.Complete != true {
 			k.why = fmt.Sprint(r.Complete)
+		} else if r.ObservedBy == "" {
+			k.why = "nobody watched this process"
 		}
 		var numbers []int
 		for _, a := range r.Asked {

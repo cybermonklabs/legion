@@ -39,4 +39,5 @@ go_test(
     embed = [":gotests_lib"],
     env = {"GOTESTS_REWRITE": "$(rootpath //tools/reusego/rewrite)"},  # keep
     tools = ["go_sdk"],  # keep
+    deps = ["//packages/envoy/testwait"],
 )
