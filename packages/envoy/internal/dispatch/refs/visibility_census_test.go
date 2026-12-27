@@ -108,8 +108,8 @@ var readsWithoutAViewer = map[string]string{
 	"BlockTextAt": nodeDetail,
 	"CommentsNamingNoNode": serverWork + " - the block-index tick's write of the comments the events after its cursor name " +
 		"reads, under those comments' owner locks, which of their rows name no node",
-	"ConstraintAppliesTo": serverWork + " - a write that names a constraint from an issue reads whether the constraint stands on that issue or on none, " +
-		"after it read the constraint itself as its reader, and answers a constraint of another issue as one that does not exist",
+	"ConstraintAppliesTo": noNode + " - pointer admission checks the canonical placement of a constraint its caller already read, " +
+		"under OwnerChecksConstraintPlacement, and returns only whether it applies to the named issue",
 	"CountedChanges":       serverWork + " - a write records what its own text cites, as the addresses that text already spells",
 	"CurrentBlockText":     nodeDetail,
 	"CurrentItemBlockText": nodeDetail,
@@ -185,6 +185,8 @@ var readsWithoutAViewer = map[string]string{
 	"ReadItemIndex":             serverWork + " - a write's read phase reads the item's block index it plans against",
 	"ReadQuestionMapRevisions": noNode + " - the kept revision of each question-map key a sealed validator holds, which a read " +
 		"of the map for its reader put there",
+	"ReadRepositoryUse": noNode + " - whether any project names a repository its caller already spelled, and whether one the caller's " +
+		"reader sees does; the GitHub proxy and the forward-merge read ask it under OwnerReadsRepositoryReferences and answer neither fact",
 	"RecordExcerpts": serverWork,
 	"RecordedBlockTextAt": nodeDetail + " - the results read and the check-states settler read the texts of one check block " +
 		"recorded at exactly its version and at a result's, to answer only whether its words moved (CheckWordsMoved)",

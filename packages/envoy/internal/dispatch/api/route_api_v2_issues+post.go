@@ -66,9 +66,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"a null under either name is taken as absent. A non-null needs takes precedence unless both names "+
 			"carry identical JSON bytes, which are read and refused as blocked_by. Equal decoded lists with "+
 			"different whitespace or escape bytes select needs. Invalid selected needs is 400 NEEDS_INPUT.", contracts.IssueTitleMax),
-		Handler:               s.createIssueV2,
-		AuthorizeStoredAnswer: s.authorizeStoredIssueCreate,
-		Resource:              "issues", Kind: kindCollection, Key: "{key}",
+		Handler:  s.createIssueV2,
+		Resource: "issues", Kind: kindCollection, Key: "{key}",
 		Body: requestBody{Kind: bodyJSON, Type: createIssueInput{}},
 		Shape: routeShape{
 			Status: http.StatusCreated, Response: model.Issue{}, Advice: writeAdvice{},
@@ -82,7 +81,8 @@ var _ = declareRow(func(s *server) routeRow {
 				{Status: http.StatusConflict, Body: parentStatusConflictBody{}},
 			},
 		},
-		Scope: scopeProjectInBody,
+		Scope:                 scopeProjectInBody,
+		AuthorizeStoredAnswer: s.authorizeStoredIssueCreate,
 		Refusals: issueFieldRefusals(markdownWriteRefusals(
 			dependencyLoopRefusal, issueRefInvalidRefusal,
 			parentStatusConflictRefusal,

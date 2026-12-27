@@ -391,7 +391,7 @@ var storeWriters = []struct {
 		return tx.Commit(ctx)
 	}},
 	{name: "WriteArms", write: func(ctx context.Context, conn *pgxpool.Conn, nodes []Node, tuples []Tuple) error {
-		arms, params, err := WriteArms(1, nodes, tuples, nil)
+		arms, params, err := WriteArms(ctx, 1, nodes, tuples, nil)
 		if err != nil {
 			return err
 		}

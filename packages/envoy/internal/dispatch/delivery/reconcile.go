@@ -174,9 +174,10 @@ const deliveryReconcileLease = "delivery-reconcile"
 // one `dispatch delivery: parent pull requests pass` line where it moved or read anything.
 // DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY replaces the hour for an end-to-end test, and a
 // deployment never sets it (ReadParentPullRequestsEvery). Then it calls the optional stale-PR
-// closer (PullRequestCloses.ClosePass) under the same lease. None of the three steps needs
-// delivery settings or the deploy repository permission check. The remaining deployment-timeline
-// work needs both (runOnce).
+// closer (PullRequestCloses.ClosePass) under the same lease. It also resolves at most 25 stored
+// repository names, within 100 REST transport attempts, retaining identity evidence without granting
+// access or selecting a current name. These steps need no delivery settings or deploy repository
+// permission check. The remaining deployment-timeline work needs both (runOnce).
 func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
 	if r.atStart && r.HasApp() {
 		r.leasedPass(ctx, leases, r.clock.Now())
@@ -213,6 +214,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	}
 	r.repairCIResults(ctx, now)
 	r.runCIRepair(caller)
+	identityErr := r.reconcileRepositoryIdentities(ctx)
 	var replayErr error
 	logEarlyFailures := func() {
 		for _, step := range [...]struct {
@@ -223,6 +225,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 			{"reconcile parent pull requests", parentErr},
 			{"close pull requests", closeErr},
 			{"replay owed deliveries", replayErr},
+			{"resolve stored repository identities", identityErr},
 		} {
 			if step.err != nil {
 				slog.Error("dispatch delivery: "+step.name, "error", step.err)
@@ -281,6 +284,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	recordRead("reconcile pull request heads", headErr)
 	recordRead("reconcile parent pull requests", parentErr)
 	recordRead("close pull requests", closeErr)
+	recordRead("resolve stored repository identities", identityErr)
 	recordRead("reconcile PR-checks workflow runs", r.reconcileChecksWorkflow(ctx, owner, repo, settings, now))
 	r.backfillChecksRuns(ctx, owner, repo, settings, now)
 	recordRead("read attribution inputs of stored pull requests", r.reconcileAttributionInputs(ctx))
@@ -391,6 +395,9 @@ func (r *Reconcile) reconcilePartialPullRequests(ctx context.Context) error {
 }
 
 func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time) error {
+	if err := r.reconcileObservedItemClaims(ctx, now); err != nil {
+		return fmt.Errorf("read observed pull request words: %w", err)
+	}
 	stale, err := ListStalePullRequestHeads(ctx, r.pool, PullRequestHeadBatch)
 	if err != nil {
 		return err

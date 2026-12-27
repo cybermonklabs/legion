@@ -316,7 +316,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			t.Fatalf("held relation %s does not exist before this change's migrations", rel)
 		}
 	}
-
 	control, err := db.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

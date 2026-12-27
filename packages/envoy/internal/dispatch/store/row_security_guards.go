@@ -32,6 +32,17 @@ func (l RowSecurityList) ownerGuardRowsFrom(name string, copied bool, read *stam
 			rows = append(rows, row)
 			continue
 		}
+		if !table.sessionTuplesBefore && parent.Table == "agent_sessions" && !parent.Second && !parent.Copy {
+			named, _, err := namedSession(parent)
+			if err != nil {
+				return "", err
+			}
+			present := "exists (select from public.agent_sessions p where " + parent.On + ")"
+			if read != nil {
+				present = read.exists(parent, "")
+			}
+			rows = append(rows, "select '{}'::text[] as parties where ("+named+") and not "+present)
+		}
 		if parent.Second {
 			if above.HasTargets() {
 				row := "select p.target_parties as parties from public." + parent.Table + " p where " + parent.On + " and p.target_owner_required"

@@ -170,7 +170,7 @@ func (startup *startupState) configureRuntime() {
 		RewriteDefine:  rewriteDefine,
 		TestModels:     testModels,
 		AnswersLatency: answersLatency,
-		GitHubFacts:    githubfacts.Store{DB: database.Pool},
+		GitHubFacts:    githubfacts.Store{DB: startup.requests.Pool},
 	}
 	if err := requireRequestStore(built.Store); err != nil {
 		slog.Error("dispatch: check the store the API serves requests on; refusing to start", "error", err)
@@ -195,7 +195,7 @@ func (startup *startupState) configureRuntime() {
 			os.Exit(1)
 		}
 		boot.PodView.PersonDomain = boot.SignInDomain
-		built.PodView = podview.New(ctx, boot.PodView, client, time.Now, database.Pool)
+		built.PodView = podview.New(ctx, boot.PodView, client, time.Now, startup.requests.Pool)
 	}
 	brokerTokens, err := brokerTokenVerifier(boot, database, serverURL)
 	if err != nil {

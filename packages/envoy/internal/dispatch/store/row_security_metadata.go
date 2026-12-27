@@ -37,6 +37,19 @@ type RowSecurityMetadata struct {
 	CopyColumns  []string
 }
 
+// Withholding a person's own mark event only for a hidden session would disclose that the
+// session exists. Its payload holds only their login and the session id they supplied. A policy
+// knows no scopes: each reader of the event log withholds these marks from a credential without
+// the person scope (api: ownMarksInSight).
+func ownAgentMarkReadPolicy(name string) (RowSecurityPolicy, bool) {
+	if name != "events" {
+		return RowSecurityPolicy{}, false
+	}
+	return RowSecurityPolicy{Name: "dispatch_own_agent_mark_read", Command: "SELECT", Permissive: true,
+		Roles: []string{RequestRole}, Using: `"type" = 'user_agent_state.updated'
+		and ("payload" ->> 'login') = (select public.dispatch_viewer_person())`}, true
+}
+
 // RowSecurityMetadataFor returns the canonical stored-key, completeness, expected-key, provenance
 // and policy-source metadata for table, covering generic, Source and specialized search relations.
 func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityMetadata, error) {
@@ -75,6 +88,14 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 	if policy, evidence := goingEvidenceReadPolicy(table); evidence {
 		metadata.Policies = append(metadata.Policies, policy, goingEvidenceReaderPolicy(table))
 	}
+	if policy, marks := ownAgentMarkReadPolicy(table); marks {
+		metadata.Policies = append(metadata.Policies, policy)
+	}
+	catalogue, err := sharedCataloguePolicies(classes, table)
+	if err != nil {
+		return RowSecurityMetadata{}, err
+	}
+	metadata.Policies = append(metadata.Policies, catalogue...)
 	if entry.HasTargets() {
 		metadata.CopyColumns = []string{"copied_project_keys", "copied_owner_required", "copied_parties"}
 	}

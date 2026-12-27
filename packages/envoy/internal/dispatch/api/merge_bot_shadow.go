@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -132,17 +133,28 @@ func (s *server) getMergeBotShadow(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	viewer, err := s.viewerAt(r.Context(), caller)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	now := s.clock().Now()
+	groupRuns, workflowRuns, through, err := readMergeBotShadowRuns(r.Context(), s.deps.GitHub, repo, day, now)
+	var report mergeBotShadowV2
+	if err == nil {
+		err = func() error {
+			ctx, tx, viewer, err := s.beginItemRead(withRequestViewer(r.Context(), caller))
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback(ctx)
+			report, err = mergeBotShadowFromRuns(ctx, mergebotstore.NewReader(tx), viewer, repo, day, now, groupRuns, workflowRuns, through)
+			if err != nil {
+				return err
+			}
+			visible, err := s.readMergeBotVisibility(ctx, tx, viewer, repo, mergeBotShadowNumbers(report))
+			if err != nil {
+				return err
+			}
+			visible.shadow(&report)
+			return s.projectRelationshipText(ctx, tx, mergeBotShadowText(&report)...)
+		}()
 	}
-	visible, err := readMergeBotVisibility(r.Context(), s.deps.Store.Pool, viewer, repo)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	report, err := mergeBotShadow(r.Context(), s.deps.MergeBot, s.deps.GitHub, viewer, repo, day, s.clock().Now())
 	var unread *mergeBotGitHubUnread
 	switch {
 	case errors.Is(err, githubapp.ErrNoAppKey):
@@ -152,11 +164,6 @@ func (s *server) getMergeBotShadow(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.writeHandlerError(w, r, err)
 	default:
-		visible.shadow(&report)
-		if err := projectRelationshipText(r.Context(), s.deps.Store.Pool, mergeBotShadowText(&report)...); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
 		WriteJSON(w, http.StatusOK, report)
 	}
 }
@@ -169,7 +176,31 @@ type mergeBotGitHubUnread struct {
 func (e *mergeBotGitHubUnread) Error() string { return "read " + e.what + ": " + e.err.Error() }
 func (e *mergeBotGitHubUnread) Unwrap() error { return e.err }
 
-func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *githubapp.Client, viewer model.Viewer, repo string, day, now time.Time) (mergeBotShadowV2, error) {
+func readMergeBotShadowRuns(ctx context.Context, github *githubapp.Client, repo string, day, now time.Time) ([]delivery.FetchedRun, []delivery.FetchedRun, time.Time, error) {
+	through := day.Add(24 * time.Hour).Add(-time.Second)
+	if read := now.UTC().Truncate(time.Second); read.Before(through) {
+		through = read
+	}
+	var groupRuns, workflowRuns []delivery.FetchedRun
+	if !through.Before(day) {
+		owner, name, _ := strings.Cut(repo, "/")
+		var err error
+		groupRuns, err = delivery.ListWorkflowEventRuns(ctx, github, owner, name, mergeBotShadowWorkflow, "merge_group", day, through)
+		if err != nil {
+			return nil, nil, through, gitHubRunsUnread("merge_group", repo, err)
+		}
+		for _, event := range []string{"push", "workflow_dispatch"} {
+			runs, err := delivery.ListWorkflowEventRuns(ctx, github, owner, name, mergeBotShadowWorkflow, event, day, through)
+			if err != nil {
+				return nil, nil, through, gitHubRunsUnread(event, repo, err)
+			}
+			workflowRuns = append(workflowRuns, runs...)
+		}
+	}
+	return groupRuns, workflowRuns, through, nil
+}
+
+func mergeBotShadowFromRuns(ctx context.Context, reads mergeBotShadowReads, viewer model.Viewer, repo string, day, now time.Time, groupRuns, workflowRuns []delivery.FetchedRun, through time.Time) (mergeBotShadowV2, error) {
 	end := day.Add(24 * time.Hour)
 	groups, err := reads.DayGroups(ctx, repo, day)
 	if err != nil {
@@ -192,24 +223,6 @@ func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *gith
 		causesByAttempt[mergeBotAttempt{cause.Run, cause.Attempt}] = cause
 	}
 
-	through := end.Add(-time.Second)
-	if read := now.UTC().Truncate(time.Second); read.Before(through) {
-		through = read
-	}
-	var groupRuns, workflowRuns []delivery.FetchedRun
-	if !through.Before(day) {
-		owner, name, _ := strings.Cut(repo, "/")
-		if groupRuns, err = delivery.ListWorkflowEventRuns(ctx, github, owner, name, mergeBotShadowWorkflow, "merge_group", day, through); err != nil {
-			return mergeBotShadowV2{}, gitHubRunsUnread("merge_group", repo, err)
-		}
-		for _, event := range []string{"push", "workflow_dispatch"} {
-			runs, err := delivery.ListWorkflowEventRuns(ctx, github, owner, name, mergeBotShadowWorkflow, event, day, through)
-			if err != nil {
-				return mergeBotShadowV2{}, gitHubRunsUnread(event, repo, err)
-			}
-			workflowRuns = append(workflowRuns, runs...)
-		}
-	}
 	heads := make([]string, len(groupRuns))
 	for i, run := range groupRuns {
 		heads[i] = run.HeadSHA

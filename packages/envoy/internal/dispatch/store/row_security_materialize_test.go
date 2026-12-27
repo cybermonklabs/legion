@@ -80,6 +80,15 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	}{
 		{"20261226000502_retained_document_revisions", RowSecurityDocumentRevisionsSQL, RowSecurityDocumentRevisionsDownSQL},
 		{"20261226000504_issue_sessions_parent", func() (string, error) { return RowSecurityIssueSessionsSQL(RowSecurityClasses) }, RowSecurityIssueSessionsDownSQL},
+		{"20261227043000_session_tuple_marks", func() (string, error) { return RowSecuritySessionTuplesSQL(RowSecurityClasses) }, func() (string, error) {
+			if *updateContentRowSecurity {
+				return rowSecuritySessionTuplesDownSQL(os.DirFS("."))
+			}
+			return RowSecuritySessionTuplesDownSQL()
+		}},
+		{"20261227064932_graph_source_locks", func() (string, error) { return RowSecurityGraphLocksSQL(RowSecurityClasses) }, func() (string, error) {
+			return "drop function " + graphSourceLockIdentity + ";\n", nil
+		}},
 	} {
 		for _, direction := range []string{"up", "down"} {
 			render := stage.up

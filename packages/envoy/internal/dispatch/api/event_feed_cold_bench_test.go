@@ -170,11 +170,11 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 	shaping := builtDisplayTrees(true)
 	attachEventTrees(withTrees, shaping)
 	shaping.resolve()
-	plain, err := encodeListAnswer(events)
+	plain, err := encodeListAnswer(b.Context(), events)
 	if err != nil {
 		b.Fatalf("encode the feed without trees: %v", err)
 	}
-	treed, err := encodeListAnswer(withTrees)
+	treed, err := encodeListAnswer(b.Context(), withTrees)
 	if err != nil {
 		b.Fatalf("encode the feed with trees: %v", err)
 	}
@@ -190,7 +190,7 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 		b.Run("the JSON encode/"+answer.name, func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				if _, err := encodeListAnswer(answer.events); err != nil {
+				if _, err := encodeListAnswer(b.Context(), answer.events); err != nil {
 					b.Fatalf("encode the feed: %v", err)
 				}
 			}

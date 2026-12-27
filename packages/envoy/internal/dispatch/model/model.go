@@ -272,7 +272,9 @@ type Member struct {
 }
 
 // Viewer is what one caller may see, resolved once a request (access.Resolve). Sees is every
-// project it sees, sorted. Open is a viewer that is not a restricted member: it reads every row
+// project it sees, sorted. EveryProject is whether those were every project when they were read. Only
+// the read that answers Sees sets it: nothing that builds a viewer or adds a project to one does, and
+// false grants nothing. Open is a viewer that is not a restricted member: it reads every row
 // that belongs to no project, as every caller did before projects could be private, whatever its
 // credential lists, since a list decides only which private projects a full member's credential
 // sees. All is ServerViewer alone. AnyPrivate is whether the deployment holds a private project,
@@ -289,10 +291,13 @@ type Viewer struct {
 	Open            bool
 	All             bool
 	Sees            []string
+	EveryProject    bool
 	AnyPrivate      bool
 	Lists           []string
 	// HeldTo is the credential's single project scope, empty when it has none.
 	HeldTo string
+	// SessionTuplesMarked is a snapshot-local maintenance fact excluded from reader identity.
+	SessionTuplesMarked bool `json:"-"`
 }
 
 // ServerViewer is the server's own read of content that belongs to one owner, which each of its
@@ -2405,8 +2410,9 @@ type AskEdit struct {
 // replies on its own topic: the asker, every session that replied, and any session
 // a human added. A session may leave; a human may add or remove any session.
 type AskFollower struct {
-	SessionID string    `json:"session_id"`
-	Since     time.Time `json:"since"`
+	SessionID  string    `json:"session_id"`
+	Since      time.Time `json:"since"`
+	FollowedBy Actor     `json:"-"`
 }
 
 // AskFollowerEventPayload is the payload of ask.follower_added and
@@ -3716,13 +3722,8 @@ func NameReferenceChanges(payload map[string]any, changes ReferenceChanges) {
 // is named by its node id (`<document ref_key>#<block id>`, the id its graph read reports), by Ref,
 // its reference as refs.BlockRef spells it, and by ArtifactID, its document's uuid, whose panel
 // lists the edges at its blocks; a write names one whose inbound edges, or whose text, it moved.
-type ChangedReference struct {
-	Kind       string  `json:"kind"`
-	ID         string  `json:"id"`
-	IssueKey   *string `json:"issue_key,omitempty"`
-	ArtifactID *string `json:"artifact_id,omitempty"`
-	Ref        string  `json:"ref,omitempty"`
-}
+// Project nil permits historical address inference; "" requires current item authorization.
+type ChangedReference = contracts.DispatchReference
 
 // EventBody is the body an event carries and whether that is only its first part. A body is
 // bounded block by block now (itemblocks.Check, contracts.DispatchBlockUnits on each block and
@@ -4623,20 +4624,21 @@ type DocumentRead struct {
 
 // Event is the immutable event-log record for a Dispatch mutation.
 type Event struct {
-	ID             int64                      `json:"id"`
-	IssueKey       *string                    `json:"issue_key"`
-	ArtifactID     *string                    `json:"artifact_id"`
-	ProjectKey     *string                    `json:"-"`
-	Project        string                     `json:"project"`
-	Seq            int                        `json:"seq"`
-	Type           string                     `json:"type"`
-	Actor          Actor                      `json:"actor"`
-	Notify         bool                       `json:"notify"`
-	CreatedAt      time.Time                  `json:"created_at"`
-	Payload        any                        `json:"payload"`
-	Trees          map[string]json.RawMessage `json:"trees,omitempty"`
-	Scope          TextScope                  `json:"-"`
-	QuotedAskScope TextScope                  `json:"-"`
+	ID                int64                      `json:"id"`
+	IssueKey          *string                    `json:"issue_key"`
+	ArtifactID        *string                    `json:"artifact_id"`
+	ProjectKey        *string                    `json:"-"`
+	Project           string                     `json:"project"`
+	Seq               int                        `json:"seq"`
+	Type              string                     `json:"type"`
+	Actor             Actor                      `json:"actor"`
+	Notify            bool                       `json:"notify"`
+	CreatedAt         time.Time                  `json:"created_at"`
+	Payload           any                        `json:"payload"`
+	Trees             map[string]json.RawMessage `json:"trees,omitempty"`
+	Scope             TextScope                  `json:"-"`
+	QuotedAskScope    TextScope                  `json:"-"`
+	ApprovalFollowers map[string]Actor           `json:"-"`
 }
 
 // EditPrecondition asks Dispatch to apply document operations only against the

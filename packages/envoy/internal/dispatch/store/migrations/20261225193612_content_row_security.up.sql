@@ -330,7 +330,7 @@ source_fact_0_present boolean := false; source_fact_0_project text; source_fact_
 source_scalar_0 text := null;
 
 begin
-if tg_op = 'UPDATE' then replacing := (new.authors is distinct from old.authors or new.markdown is distinct from old.markdown or new.content is distinct from old.content or new.artifact_id is distinct from old.artifact_id or new.number is distinct from old.number or new.writer_person is distinct from old.writer_person or new.writer_project is distinct from old.writer_project or new.writer_recorded is distinct from old.writer_recorded); copy_replacing := false; was_unfilled := old.project_key is null and old.owner is null; end if;
+if tg_op = 'UPDATE' then replacing := (new.authors is distinct from old.authors or new.markdown is distinct from old.markdown or new.sha256 is distinct from old.sha256 or new.artifact_id is distinct from old.artifact_id or new.number is distinct from old.number or new.writer_person is distinct from old.writer_person or new.writer_project is distinct from old.writer_project or new.writer_recorded is distinct from old.writer_recorded); copy_replacing := false; was_unfilled := old.project_key is null and old.owner is null; end if;
 t := new;
 source_scalar_0 := ((select 'session:' || file.session_id from public.artifacts file where file.id = t.artifact_id))::text;
 t := new;
@@ -430,9 +430,9 @@ if true then
   with source_rows as materialized (select p.key from public.projects p where (p.key = t.project_key) order by p.key) select (select count(*) <> 0 from source_rows), coalesce(source_home_0.present, false), source_home_0.project, source_home_0.owner, source_home_0.parties into source_0_present, source_fact_0_present, source_fact_0_project, source_fact_0_owner, source_fact_0_parties from (values (0)) one left join lateral (select true as present, (p.key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_0 on true;
 end if;
 end if;
-if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.id is distinct from old.id)) then
-if true then
-  if tg_op = 'INSERT' or replacing or copy_replacing or (new.id is distinct from old.id) then
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.id is distinct from old.id or new.project_key is distinct from old.project_key)) then
+if (t.project_key is null) then
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.id is distinct from old.id or new.project_key is distinct from old.project_key) then
     perform 1 from public.artifact_versions p where (p.artifact_id = t.id) and (p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id)) order by p.id for key share;
   end if;
   with source_rows as materialized (select p.owner, p.parties, p.project_key from public.artifact_versions p where (p.artifact_id = t.id) and (p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id)) order by p.id) select (select count(*) <> 0 from source_rows), coalesce(source_home_1.present, false), source_home_1.project, source_home_1.owner, source_home_1.parties into source_1_present, source_fact_1_present, source_fact_1_project, source_fact_1_owner, source_fact_1_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_1 on true;
@@ -850,11 +850,25 @@ if tg_op = 'INSERT' or replacing or new.writer_project_known is null then
   new.recipient_project := recorded_writer.recipient_project;
 end if;
 t := new;
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.id is distinct from old.id)) then
 if true then
-if true then
-  with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.broadcast_id = t.id) order by p.id) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), array(select (p.project_key)::text from source_rows p), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required), array(select person from (select distinct unnest(parties) as person from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) source) candidates
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.id is distinct from old.id) then
+    with source_rows as materialized (
+      select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys
+      from public.messages p
+      where (p.broadcast_id = t.id)
+      order by p.created_at, p.id
+      for key share
+    )
+    select (select count(*) <> 0 from source_rows), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), array(select (p.project_key)::text from source_rows p), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required), array(select person from (select distinct unnest(parties) as person from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) source) candidates
+		where not exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person)
+      into source_0_present, source_fact_0_exists, source_fact_1_values, source_fact_2_values, source_fact_3_required, source_fact_3_parties, source_fact_4_required, source_fact_4_parties;
+  else
+    with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.broadcast_id = t.id) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), array(select (p.project_key)::text from source_rows p), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required), array(select person from (select distinct unnest(parties) as person from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) source) candidates
 		where not exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) into source_0_present, source_fact_0_exists, source_fact_1_values, source_fact_2_values, source_fact_3_required, source_fact_3_parties, source_fact_4_required, source_fact_4_parties;
+  end if;
 end if;
 end if;
 if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (true) then
@@ -2343,10 +2357,23 @@ if (t.post_kind = 'comment') then
   end if;
 end if;
 end if;
-if tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null or new.copied_reader_people is null then
+if (tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null or new.copied_reader_people is null) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.post_id is distinct from old.post_id or new.post_kind is distinct from old.post_kind) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or new.copied_reader_people is null) then
 if (t.post_kind in ('message', 'broadcast')) then
-  with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id = t.post_id) order by p.id) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.post_id is distinct from old.post_id or new.post_kind is distinct from old.post_kind) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or new.copied_reader_people is null then
+    with source_rows as materialized (
+      select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys
+      from public.messages p
+      where (p.id = t.post_id)
+      order by p.created_at, p.id
+      for key share
+    )
+    select (select count(*) <> 0 from source_rows), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_9.present, false), source_home_9.project, source_home_9.owner, source_home_9.parties
+      into source_1_present, source_fact_1_exists, source_fact_3_values, source_fact_6_required, source_fact_6_parties, source_fact_9_present, source_fact_9_project, source_fact_9_owner, source_fact_9_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_9 on true;
+  else
+    with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id = t.post_id) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_9.present, false), source_home_9.project, source_home_9.owner, source_home_9.parties into source_1_present, source_fact_1_exists, source_fact_3_values, source_fact_6_required, source_fact_6_parties, source_fact_9_present, source_fact_9_project, source_fact_9_owner, source_fact_9_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_9 on true;
+  end if;
 end if;
 end if;
 if tg_op = 'INSERT' or new.copied_reader_people is null or was_unfilled or copy_replacing then
@@ -3339,10 +3366,23 @@ if (t.kind = 'comment_block') then
   end if;
 end if;
 end if;
-if true then
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.kind is distinct from old.kind or new.owner_key is distinct from old.owner_key)) then
 if (t.kind = 'message_block') then
-  with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id::text = split_part(split_part(t.owner_key, '#', 1), '/', 2)) order by p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.kind is distinct from old.kind or new.owner_key is distinct from old.owner_key) then
+    with source_rows as materialized (
+      select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys
+      from public.messages p
+      where (p.id::text = split_part(split_part(t.owner_key, '#', 1), '/', 2))
+      order by p.created_at, p.id
+      for key share
+    )
+    select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_16.present, false), source_home_16.project, source_home_16.owner, source_home_16.parties
+      into source_4_present, source_fact_1_values, source_fact_5_exists, source_fact_9_required, source_fact_9_parties, source_fact_16_present, source_fact_16_project, source_fact_16_owner, source_fact_16_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_16 on true;
+  else
+    with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id::text = split_part(split_part(t.owner_key, '#', 1), '/', 2)) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_16.present, false), source_home_16.project, source_home_16.owner, source_home_16.parties into source_4_present, source_fact_1_values, source_fact_5_exists, source_fact_9_required, source_fact_9_parties, source_fact_16_present, source_fact_16_project, source_fact_16_owner, source_fact_16_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_16 on true;
+  end if;
 end if;
 end if;
 if tg_op = 'INSERT' or new.copied_reader_people is null or was_unfilled or copy_replacing then
@@ -3475,10 +3515,23 @@ if (t.kind = 'comment_block') then
   end if;
 end if;
 end if;
-if true then
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.id is distinct from old.id or new.kind is distinct from old.kind)) then
 if (t.kind = 'message_block') then
-  with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id::text = split_part(split_part(t.id, '#', 1), '/', 2)) order by p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.id is distinct from old.id or new.kind is distinct from old.kind) then
+    with source_rows as materialized (
+      select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys
+      from public.messages p
+      where (p.id::text = split_part(split_part(t.id, '#', 1), '/', 2))
+      order by p.created_at, p.id
+      for key share
+    )
+    select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_16.present, false), source_home_16.project, source_home_16.owner, source_home_16.parties
+      into source_4_present, source_fact_1_values, source_fact_5_exists, source_fact_9_required, source_fact_9_parties, source_fact_16_present, source_fact_16_project, source_fact_16_owner, source_fact_16_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_16 on true;
+  else
+    with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id::text = split_part(split_part(t.id, '#', 1), '/', 2)) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_16.present, false), source_home_16.project, source_home_16.owner, source_home_16.parties into source_4_present, source_fact_1_values, source_fact_5_exists, source_fact_9_required, source_fact_9_parties, source_fact_16_present, source_fact_16_project, source_fact_16_owner, source_fact_16_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_16 on true;
+  end if;
 end if;
 end if;
 if tg_op = 'INSERT' or new.copied_reader_people is null or was_unfilled or copy_replacing then
@@ -3797,10 +3850,23 @@ if (t.type like 'comment.%') then
   end if;
 end if;
 end if;
-if tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null or new.copied_reader_people is null then
+if (tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null or new.copied_reader_people is null) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.payload is distinct from old.payload or new.type is distinct from old.type) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or new.copied_reader_people is null) then
 if (t.type like 'message.%') then
-  with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id::text = coalesce(t.payload ->> 'message_id', t.payload ->> 'id')) order by p.id) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.payload is distinct from old.payload or new.type is distinct from old.type) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or new.copied_reader_people is null then
+    with source_rows as materialized (
+      select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys
+      from public.messages p
+      where (p.id::text = coalesce(t.payload ->> 'message_id', t.payload ->> 'id'))
+      order by p.created_at, p.id
+      for key share
+    )
+    select (select count(*) <> 0 from source_rows), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_35.present, false), source_home_35.project, source_home_35.owner, source_home_35.parties
+      into source_10_present, source_fact_4_exists, source_fact_15_values, source_fact_22_required, source_fact_22_parties, source_fact_35_present, source_fact_35_project, source_fact_35_owner, source_fact_35_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_35 on true;
+  else
+    with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id::text = coalesce(t.payload ->> 'message_id', t.payload ->> 'id')) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_35.present, false), source_home_35.project, source_home_35.owner, source_home_35.parties into source_10_present, source_fact_4_exists, source_fact_15_values, source_fact_22_required, source_fact_22_parties, source_fact_35_present, source_fact_35_project, source_fact_35_owner, source_fact_35_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_35 on true;
+  end if;
 end if;
 end if;
 if (tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null or new.copied_reader_people is null) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.payload is distinct from old.payload or new.type is distinct from old.type) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or new.copied_reader_people is null) then
@@ -4052,11 +4118,25 @@ if (t.name = 'item') and ((t.data ->> 'kind') = 'comment') then
   end if;
 end if;
 end if;
-if true then
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.data is distinct from old.data or new.name is distinct from old.name)) then
 if (t.name = 'item') and ((t.data ->> 'kind') = 'message') then
-  with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id::text = (t.data ->> 'id')) order by p.id) select (select count(*) <> 0 from source_rows), array(select (p.project_key)::text from source_rows p), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from source_rows p), exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required), array(select person from (select distinct unnest(parties) as person from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) source) candidates
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.data is distinct from old.data or new.name is distinct from old.name) then
+    with source_rows as materialized (
+      select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys
+      from public.messages p
+      where (p.id::text = (t.data ->> 'id'))
+      order by p.created_at, p.id
+      for key share
+    )
+    select (select count(*) <> 0 from source_rows), array(select (p.project_key)::text from source_rows p), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from source_rows p), exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required), array(select person from (select distinct unnest(parties) as person from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) source) candidates
+		where not exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person)
+      into source_4_present, source_fact_6_values, source_fact_7_values, source_fact_13_exists, source_fact_18_exists, source_fact_27_required, source_fact_27_parties, source_fact_28_required, source_fact_28_parties;
+  else
+    with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id::text = (t.data ->> 'id')) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), array(select (p.project_key)::text from source_rows p), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from source_rows p), exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required), array(select person from (select distinct unnest(parties) as person from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) source) candidates
 		where not exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) into source_4_present, source_fact_6_values, source_fact_7_values, source_fact_13_exists, source_fact_18_exists, source_fact_27_required, source_fact_27_parties, source_fact_28_required, source_fact_28_parties;
+  end if;
 end if;
 end if;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.request_id is distinct from old.request_id)) then
@@ -4384,14 +4464,14 @@ end if;
 if (tg_op = 'INSERT' or replacing) and (t.comment_id is not null) and not source_0_present then
   raise exception 'the named parent of going_request_posts is missing' using errcode = 'foreign_key_violation';
 end if;
-if (true) or (tg_op = 'INSERT' or replacing) then
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.message_id is distinct from old.message_id)) then
 if true then
-  if tg_op = 'INSERT' or replacing then
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.message_id is distinct from old.message_id) then
     with source_rows as materialized (
       select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys
       from public.messages p
       where (p.id = t.message_id)
-      order by p.id
+      order by p.created_at, p.id
       for key share
     )
     select (select count(*) <> 0 from source_rows), array(select (p.project_key)::text from source_rows p), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from source_rows p), exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required), array(select person from (select distinct unnest(parties) as person from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) source) candidates
@@ -4399,7 +4479,7 @@ if true then
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person)
       into source_1_present, source_fact_1_values, source_fact_3_values, source_fact_5_exists, source_fact_7_exists, source_fact_10_required, source_fact_10_parties, source_fact_12_required, source_fact_12_parties;
   else
-    with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id = t.message_id) order by p.id) select (select count(*) <> 0 from source_rows), array(select (p.project_key)::text from source_rows p), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from source_rows p), exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required), array(select person from (select distinct unnest(parties) as person from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) source) candidates
+    with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id = t.message_id) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), array(select (p.project_key)::text from source_rows p), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from source_rows p), exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required), array(select person from (select distinct unnest(parties) as person from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) source) candidates
 		where not exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) into source_1_present, source_fact_1_values, source_fact_3_values, source_fact_5_exists, source_fact_7_exists, source_fact_10_required, source_fact_10_parties, source_fact_12_required, source_fact_12_parties;
   end if;
@@ -4586,11 +4666,25 @@ if (t.kind = 'comment') then
   end if;
 end if;
 end if;
-if true then
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.item_id is distinct from old.item_id or new.kind is distinct from old.kind)) then
 if (t.kind = 'message') then
-  with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id::text = t.item_id) order by p.id) select (select count(*) <> 0 from source_rows), array(select (p.project_key)::text from source_rows p), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from source_rows p), exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required), array(select person from (select distinct unnest(parties) as person from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) source) candidates
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.item_id is distinct from old.item_id or new.kind is distinct from old.kind) then
+    with source_rows as materialized (
+      select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys
+      from public.messages p
+      where (p.id::text = t.item_id)
+      order by p.created_at, p.id
+      for key share
+    )
+    select (select count(*) <> 0 from source_rows), array(select (p.project_key)::text from source_rows p), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from source_rows p), exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required), array(select person from (select distinct unnest(parties) as person from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) source) candidates
+		where not exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person)
+      into source_4_present, source_fact_6_values, source_fact_7_values, source_fact_13_exists, source_fact_18_exists, source_fact_27_required, source_fact_27_parties, source_fact_28_required, source_fact_28_parties;
+  else
+    with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id::text = t.item_id) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), array(select (p.project_key)::text from source_rows p), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from source_rows p), exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required), array(select person from (select distinct unnest(parties) as person from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) source) candidates
 		where not exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) into source_4_present, source_fact_6_values, source_fact_7_values, source_fact_13_exists, source_fact_18_exists, source_fact_27_required, source_fact_27_parties, source_fact_28_required, source_fact_28_parties;
+  end if;
 end if;
 end if;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.request_id is distinct from old.request_id)) then
@@ -5555,10 +5649,23 @@ if true then
   end if;
 end if;
 end if;
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.message_id is distinct from old.message_id)) then
 if true then
-if true then
-  with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id = t.message_id) order by p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.message_id is distinct from old.message_id) then
+    with source_rows as materialized (
+      select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys
+      from public.messages p
+      where (p.id = t.message_id)
+      order by p.created_at, p.id
+      for key share
+    )
+    select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_13.present, false), source_home_13.project, source_home_13.owner, source_home_13.parties
+      into source_2_present, source_fact_1_values, source_fact_4_exists, source_fact_8_required, source_fact_8_parties, source_fact_13_present, source_fact_13_project, source_fact_13_owner, source_fact_13_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_13 on true;
+  else
+    with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id = t.message_id) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_13.present, false), source_home_13.project, source_home_13.owner, source_home_13.parties into source_2_present, source_fact_1_values, source_fact_4_exists, source_fact_8_required, source_fact_8_parties, source_fact_13_present, source_fact_13_project, source_fact_13_owner, source_fact_13_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_13 on true;
+  end if;
 end if;
 end if;
 if tg_op = 'INSERT' or new.copied_reader_people is null or was_unfilled or copy_replacing then
@@ -5639,10 +5746,23 @@ if (t.post_kind = 'comment') then
   end if;
 end if;
 end if;
-if true then
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.post_id is distinct from old.post_id or new.post_kind is distinct from old.post_kind)) then
 if (t.post_kind in ('message', 'broadcast')) then
-  with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id = t.post_id) order by p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.post_id is distinct from old.post_id or new.post_kind is distinct from old.post_kind) then
+    with source_rows as materialized (
+      select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys
+      from public.messages p
+      where (p.id = t.post_id)
+      order by p.created_at, p.id
+      for key share
+    )
+    select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_9.present, false), source_home_9.project, source_home_9.owner, source_home_9.parties
+      into source_1_present, source_fact_1_values, source_fact_3_exists, source_fact_6_required, source_fact_6_parties, source_fact_9_present, source_fact_9_project, source_fact_9_owner, source_fact_9_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_9 on true;
+  else
+    with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id = t.post_id) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_9.present, false), source_home_9.project, source_home_9.owner, source_home_9.parties into source_1_present, source_fact_1_values, source_fact_3_exists, source_fact_6_required, source_fact_6_parties, source_fact_9_present, source_fact_9_project, source_fact_9_owner, source_fact_9_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_9 on true;
+  end if;
 end if;
 end if;
 if tg_op = 'INSERT' or new.copied_reader_people is null or was_unfilled or copy_replacing then
@@ -5695,10 +5815,23 @@ begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.project_key is null and old.owner is null) or old.target_project_keys is null; end if;
 t := new;
 t := new;
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.message_id is distinct from old.message_id)) then
 if true then
-if true then
-  with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id = t.message_id) order by p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.message_id is distinct from old.message_id) then
+    with source_rows as materialized (
+      select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys
+      from public.messages p
+      where (p.id = t.message_id)
+      order by p.created_at, p.id
+      for key share
+    )
+    select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_3.present, false), source_home_3.project, source_home_3.owner, source_home_3.parties
+      into source_0_present, source_fact_0_values, source_fact_1_exists, source_fact_2_required, source_fact_2_parties, source_fact_3_present, source_fact_3_project, source_fact_3_owner, source_fact_3_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_3 on true;
+  else
+    with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id = t.message_id) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_3.present, false), source_home_3.project, source_home_3.owner, source_home_3.parties into source_0_present, source_fact_0_values, source_fact_1_exists, source_fact_2_required, source_fact_2_parties, source_fact_3_present, source_fact_3_project, source_fact_3_owner, source_fact_3_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_3 on true;
+  end if;
 end if;
 end if;
 if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
@@ -5746,10 +5879,23 @@ begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.project_key is null and old.owner is null) or old.target_project_keys is null; end if;
 t := new;
 t := new;
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.message_id is distinct from old.message_id)) then
 if true then
-if true then
-  with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id = t.message_id) order by p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.message_id is distinct from old.message_id) then
+    with source_rows as materialized (
+      select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys
+      from public.messages p
+      where (p.id = t.message_id)
+      order by p.created_at, p.id
+      for key share
+    )
+    select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_3.present, false), source_home_3.project, source_home_3.owner, source_home_3.parties
+      into source_0_present, source_fact_0_values, source_fact_1_exists, source_fact_2_required, source_fact_2_parties, source_fact_3_present, source_fact_3_project, source_fact_3_owner, source_fact_3_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_3 on true;
+  else
+    with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id = t.message_id) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_3.present, false), source_home_3.project, source_home_3.owner, source_home_3.parties into source_0_present, source_fact_0_values, source_fact_1_exists, source_fact_2_required, source_fact_2_parties, source_fact_3_present, source_fact_3_project, source_fact_3_owner, source_fact_3_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_3 on true;
+  end if;
 end if;
 end if;
 if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
@@ -5797,10 +5943,23 @@ begin
 if tg_op = 'UPDATE' then replacing := (new.message_id is distinct from old.message_id); copy_replacing := (new.message_id is distinct from old.message_id); was_unfilled := (old.project_key is null and old.owner is null) or old.target_project_keys is null; end if;
 t := new;
 t := new;
-if tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null then
+if (tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.message_id is distinct from old.message_id) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null) then
 if true then
-  with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id = t.message_id) order by p.id) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.message_id is distinct from old.message_id) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null then
+    with source_rows as materialized (
+      select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys
+      from public.messages p
+      where (p.id = t.message_id)
+      order by p.created_at, p.id
+      for key share
+    )
+    select (select count(*) <> 0 from source_rows), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_3.present, false), source_home_3.project, source_home_3.owner, source_home_3.parties
+      into source_0_present, source_fact_0_exists, source_fact_1_values, source_fact_2_required, source_fact_2_parties, source_fact_3_present, source_fact_3_project, source_fact_3_owner, source_fact_3_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_3 on true;
+  else
+    with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id = t.message_id) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_3.present, false), source_home_3.project, source_home_3.owner, source_home_3.parties into source_0_present, source_fact_0_exists, source_fact_1_values, source_fact_2_required, source_fact_2_parties, source_fact_3_present, source_fact_3_project, source_fact_3_owner, source_fact_3_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_3 on true;
+  end if;
 end if;
 end if;
 if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
@@ -5857,21 +6016,21 @@ begin
 if tg_op = 'UPDATE' then replacing := (new.message_id is distinct from old.message_id); copy_replacing := false; was_unfilled := (old.project_key is null and old.owner is null) or old.target_project_keys is null; end if;
 t := new;
 t := new;
-if (true) or (tg_op = 'INSERT' or replacing) then
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.message_id is distinct from old.message_id)) then
 if true then
-  if tg_op = 'INSERT' or replacing then
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.message_id is distinct from old.message_id) then
     with source_rows as materialized (
       select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys
       from public.messages p
       where (p.id = t.message_id)
-      order by p.id
+      order by p.created_at, p.id
       for key share
     )
     select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_3.present, false), source_home_3.project, source_home_3.owner, source_home_3.parties
       into source_0_present, source_fact_0_values, source_fact_1_exists, source_fact_2_required, source_fact_2_parties, source_fact_3_present, source_fact_3_project, source_fact_3_owner, source_fact_3_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_3 on true;
   else
-    with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id = t.message_id) order by p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+    with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id = t.message_id) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_3.present, false), source_home_3.project, source_home_3.owner, source_home_3.parties into source_0_present, source_fact_0_values, source_fact_1_exists, source_fact_2_required, source_fact_2_parties, source_fact_3_present, source_fact_3_project, source_fact_3_owner, source_fact_3_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_3 on true;
   end if;
 end if;
@@ -5969,16 +6128,42 @@ end if;
 if (tg_op = 'INSERT' or replacing) and (t.issue_key is not null) and not source_0_present then
   raise exception 'the named parent of messages is missing' using errcode = 'foreign_key_violation';
 end if;
-if tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null then
+if (tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.in_reply_to is distinct from old.in_reply_to or new.replies_to_block is distinct from old.replies_to_block or new.replies_to_quote is distinct from old.replies_to_quote) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null) then
 if ((t.replies_to_quote is not null or t.replies_to_block is not null)) then
-  with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id = t.in_reply_to) order by p.id) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), array(select (p.project_key)::text from source_rows p), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required), array(select person from (select distinct unnest(parties) as person from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) source) candidates
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.in_reply_to is distinct from old.in_reply_to or new.replies_to_block is distinct from old.replies_to_block or new.replies_to_quote is distinct from old.replies_to_quote) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null then
+    with source_rows as materialized (
+      select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys
+      from public.messages p
+      where (p.id = t.in_reply_to)
+      order by p.created_at, p.id
+      for key share
+    )
+    select (select count(*) <> 0 from source_rows), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), array(select (p.project_key)::text from source_rows p), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required), array(select person from (select distinct unnest(parties) as person from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) source) candidates
+		where not exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person)
+      into source_1_present, source_fact_0_exists, source_fact_3_values, source_fact_4_values, source_fact_5_required, source_fact_5_parties, source_fact_6_required, source_fact_6_parties;
+  else
+    with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id = t.in_reply_to) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), array(select (p.project_key)::text from source_rows p), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required), array(select person from (select distinct unnest(parties) as person from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) source) candidates
 		where not exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) into source_1_present, source_fact_0_exists, source_fact_3_values, source_fact_4_values, source_fact_5_required, source_fact_5_parties, source_fact_6_required, source_fact_6_parties;
+  end if;
 end if;
 end if;
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.in_reply_to is distinct from old.in_reply_to)) then
 if true then
-if true then
-  with source_rows as materialized (select p.parties, p.project_key from public.messages p where (p.id = t.in_reply_to) order by p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.parties))::text from source_rows p where p.project_key is null) into source_2_present, source_fact_2_values;
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.in_reply_to is distinct from old.in_reply_to) then
+    with source_rows as materialized (
+      select p.parties, p.project_key
+      from public.messages p
+      where (p.id = t.in_reply_to)
+      order by p.created_at, p.id
+      for key share
+    )
+    select (select count(*) <> 0 from source_rows), array(select (unnest(p.parties))::text from source_rows p where p.project_key is null)
+      into source_2_present, source_fact_2_values;
+  else
+    with source_rows as materialized (select p.parties, p.project_key from public.messages p where (p.id = t.in_reply_to) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.parties))::text from source_rows p where p.project_key is null) into source_2_present, source_fact_2_values;
+  end if;
 end if;
 end if;
 if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
@@ -6134,10 +6319,23 @@ if true then
   end if;
 end if;
 end if;
-if tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null or new.copied_reader_people is null then
+if (tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null or new.copied_reader_people is null) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.message_id is distinct from old.message_id) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or new.copied_reader_people is null) then
 if true then
-  with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id = t.message_id) order by p.id) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.message_id is distinct from old.message_id) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or new.copied_reader_people is null then
+    with source_rows as materialized (
+      select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys
+      from public.messages p
+      where (p.id = t.message_id)
+      order by p.created_at, p.id
+      for key share
+    )
+    select (select count(*) <> 0 from source_rows), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_9.present, false), source_home_9.project, source_home_9.owner, source_home_9.parties
+      into source_1_present, source_fact_1_exists, source_fact_3_values, source_fact_6_required, source_fact_6_parties, source_fact_9_present, source_fact_9_project, source_fact_9_owner, source_fact_9_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_9 on true;
+  else
+    with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id = t.message_id) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_9.present, false), source_home_9.project, source_home_9.owner, source_home_9.parties into source_1_present, source_fact_1_exists, source_fact_3_values, source_fact_6_required, source_fact_6_parties, source_fact_9_present, source_fact_9_project, source_fact_9_owner, source_fact_9_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_9 on true;
+  end if;
 end if;
 end if;
 if tg_op = 'INSERT' or new.copied_reader_people is null or was_unfilled or copy_replacing then
@@ -6833,16 +7031,42 @@ if (t.source_relation = 'handoffs') then
   end if;
 end if;
 end if;
-if tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null or new.copied_reader_people is null then
+if (tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null or new.copied_reader_people is null) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.recovery is distinct from old.recovery) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or new.copied_reader_people is null) then
 if true then
-  with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id::text = t.recovery ->> 'message_id') order by p.id) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.recovery is distinct from old.recovery) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or new.copied_reader_people is null then
+    with source_rows as materialized (
+      select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys
+      from public.messages p
+      where (p.id::text = t.recovery ->> 'message_id')
+      order by p.created_at, p.id
+      for key share
+    )
+    select (select count(*) <> 0 from source_rows), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_53.present, false), source_home_53.project, source_home_53.owner, source_home_53.parties
+      into source_12_present, source_fact_2_exists, source_fact_23_values, source_fact_32_required, source_fact_32_parties, source_fact_53_present, source_fact_53_project, source_fact_53_owner, source_fact_53_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_53 on true;
+  else
+    with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id::text = t.recovery ->> 'message_id') order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_53.present, false), source_home_53.project, source_home_53.owner, source_home_53.parties into source_12_present, source_fact_2_exists, source_fact_23_values, source_fact_32_required, source_fact_32_parties, source_fact_53_present, source_fact_53_project, source_fact_53_owner, source_fact_53_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_53 on true;
+  end if;
 end if;
 end if;
-if tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null or new.copied_reader_people is null then
+if (tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null or new.copied_reader_people is null) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.source_id is distinct from old.source_id or new.source_relation is distinct from old.source_relation) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or new.copied_reader_people is null) then
 if (t.source_relation = 'messages') then
-  with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id::text = t.source_id) order by p.id) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.source_id is distinct from old.source_id or new.source_relation is distinct from old.source_relation) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or new.copied_reader_people is null then
+    with source_rows as materialized (
+      select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys
+      from public.messages p
+      where (p.id::text = t.source_id)
+      order by p.created_at, p.id
+      for key share
+    )
+    select (select count(*) <> 0 from source_rows), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_71.present, false), source_home_71.project, source_home_71.owner, source_home_71.parties
+      into source_13_present, source_fact_20_exists, source_fact_31_values, source_fact_46_required, source_fact_46_parties, source_fact_71_present, source_fact_71_project, source_fact_71_owner, source_fact_71_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_71 on true;
+  else
+    with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id::text = t.source_id) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_71.present, false), source_home_71.project, source_home_71.owner, source_home_71.parties into source_13_present, source_fact_20_exists, source_fact_31_values, source_fact_46_required, source_fact_46_parties, source_fact_71_present, source_fact_71_project, source_fact_71_owner, source_fact_71_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_71 on true;
+  end if;
 end if;
 end if;
 if (tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null or new.copied_reader_people is null) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.recovery is distinct from old.recovery) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or new.copied_reader_people is null) then
@@ -7170,10 +7394,23 @@ if (t.kind = 'comment') then
   end if;
 end if;
 end if;
-if true then
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.id is distinct from old.id or new.kind is distinct from old.kind)) then
 if (t.kind = 'message') then
-  with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id::text = t.id) order by p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.id is distinct from old.id or new.kind is distinct from old.kind) then
+    with source_rows as materialized (
+      select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys
+      from public.messages p
+      where (p.id::text = t.id)
+      order by p.created_at, p.id
+      for key share
+    )
+    select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_17.present, false), source_home_17.project, source_home_17.owner, source_home_17.parties
+      into source_4_present, source_fact_1_values, source_fact_6_exists, source_fact_10_required, source_fact_10_parties, source_fact_17_present, source_fact_17_project, source_fact_17_owner, source_fact_17_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_17 on true;
+  else
+    with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id::text = t.id) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_17.present, false), source_home_17.project, source_home_17.owner, source_home_17.parties into source_4_present, source_fact_1_values, source_fact_6_exists, source_fact_10_required, source_fact_10_parties, source_fact_17_present, source_fact_17_project, source_fact_17_owner, source_fact_17_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_17 on true;
+  end if;
 end if;
 end if;
 if tg_op = 'INSERT' or new.copied_reader_people is null or was_unfilled or copy_replacing then
@@ -7289,9 +7526,21 @@ if (t.kind = 'comment') then
   end if;
 end if;
 end if;
-if true then
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.item_id is distinct from old.item_id or new.kind is distinct from old.kind)) then
 if (t.kind = 'message') then
-  with source_rows as materialized (select p.owner, p.parties, p.project_key from public.messages p where (p.id = t.item_id) order by p.id) select (select count(*) <> 0 from source_rows), coalesce(source_home_4.present, false), source_home_4.project, source_home_4.owner, source_home_4.parties into source_4_present, source_fact_4_present, source_fact_4_project, source_fact_4_owner, source_fact_4_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_4 on true;
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.item_id is distinct from old.item_id or new.kind is distinct from old.kind) then
+    with source_rows as materialized (
+      select p.owner, p.parties, p.project_key
+      from public.messages p
+      where (p.id = t.item_id)
+      order by p.created_at, p.id
+      for key share
+    )
+    select (select count(*) <> 0 from source_rows), coalesce(source_home_4.present, false), source_home_4.project, source_home_4.owner, source_home_4.parties
+      into source_4_present, source_fact_4_present, source_fact_4_project, source_fact_4_owner, source_fact_4_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_4 on true;
+  else
+    with source_rows as materialized (select p.owner, p.parties, p.project_key from public.messages p where (p.id = t.item_id) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), coalesce(source_home_4.present, false), source_home_4.project, source_home_4.owner, source_home_4.parties into source_4_present, source_fact_4_present, source_fact_4_project, source_fact_4_owner, source_fact_4_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_4 on true;
+  end if;
 end if;
 end if;
 if tg_op = 'INSERT' or new.copied_reader_people is null or was_unfilled or copy_replacing then
@@ -7576,21 +7825,21 @@ begin
 if tg_op = 'UPDATE' then replacing := (new.message_id is distinct from old.message_id); copy_replacing := false; was_unfilled := (old.project_key is null and old.owner is null) or old.target_project_keys is null; end if;
 t := new;
 t := new;
-if (true) or (tg_op = 'INSERT' or replacing) then
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.message_id is distinct from old.message_id)) then
 if true then
-  if tg_op = 'INSERT' or replacing then
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.message_id is distinct from old.message_id) then
     with source_rows as materialized (
       select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys
       from public.messages p
       where (p.id = t.message_id)
-      order by p.id
+      order by p.created_at, p.id
       for key share
     )
     select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_3.present, false), source_home_3.project, source_home_3.owner, source_home_3.parties
       into source_0_present, source_fact_0_values, source_fact_1_exists, source_fact_2_required, source_fact_2_parties, source_fact_3_present, source_fact_3_project, source_fact_3_owner, source_fact_3_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_3 on true;
   else
-    with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id = t.message_id) order by p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+    with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id = t.message_id) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_3.present, false), source_home_3.project, source_home_3.owner, source_home_3.parties into source_0_present, source_fact_0_values, source_fact_1_exists, source_fact_2_required, source_fact_2_parties, source_fact_3_present, source_fact_3_project, source_fact_3_owner, source_fact_3_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_3 on true;
   end if;
 end if;
@@ -7856,9 +8105,21 @@ if (t.kind = 'comment') then
   end if;
 end if;
 end if;
-if true then
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.kind is distinct from old.kind or new.thread_id is distinct from old.thread_id)) then
 if (t.kind = 'message') then
-  with source_rows as materialized (select p.owner, p.parties, p.project_key from public.messages p where (p.id = t.thread_id) order by p.id) select (select count(*) <> 0 from source_rows), coalesce(source_home_4.present, false), source_home_4.project, source_home_4.owner, source_home_4.parties into source_3_present, source_fact_4_present, source_fact_4_project, source_fact_4_owner, source_fact_4_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_4 on true;
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.kind is distinct from old.kind or new.thread_id is distinct from old.thread_id) then
+    with source_rows as materialized (
+      select p.owner, p.parties, p.project_key
+      from public.messages p
+      where (p.id = t.thread_id)
+      order by p.created_at, p.id
+      for key share
+    )
+    select (select count(*) <> 0 from source_rows), coalesce(source_home_4.present, false), source_home_4.project, source_home_4.owner, source_home_4.parties
+      into source_3_present, source_fact_4_present, source_fact_4_project, source_fact_4_owner, source_fact_4_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_4 on true;
+  else
+    with source_rows as materialized (select p.owner, p.parties, p.project_key from public.messages p where (p.id = t.thread_id) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), coalesce(source_home_4.present, false), source_home_4.project, source_home_4.owner, source_home_4.parties into source_3_present, source_fact_4_present, source_fact_4_project, source_fact_4_owner, source_fact_4_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_4 on true;
+  end if;
 end if;
 end if;
 if tg_op = 'INSERT' or new.copied_reader_people is null or was_unfilled or copy_replacing then
@@ -8335,16 +8596,42 @@ if (t.suggested_kind = 'handoff') then
   end if;
 end if;
 end if;
-if true then
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.suggested_id is distinct from old.suggested_id or new.suggested_kind is distinct from old.suggested_kind)) then
 if (t.suggested_kind = 'message') then
-  with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_project_keys from public.messages p where (p.id::text = t.suggested_id) order by p.id) select (select count(*) <> 0 from source_rows), array(select (p.project_key)::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required), array(select person from (select distinct unnest(parties) as person from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) source) candidates
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.suggested_id is distinct from old.suggested_id or new.suggested_kind is distinct from old.suggested_kind) then
+    with source_rows as materialized (
+      select p.owner, p.parties, p.project_key, p.target_project_keys
+      from public.messages p
+      where (p.id::text = t.suggested_id)
+      order by p.created_at, p.id
+      for key share
+    )
+    select (select count(*) <> 0 from source_rows), array(select (p.project_key)::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required), array(select person from (select distinct unnest(parties) as person from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) source) candidates
+		where not exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person)
+      into source_17_present, source_fact_9_values, source_fact_25_exists, source_fact_43_required, source_fact_43_parties;
+  else
+    with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_project_keys from public.messages p where (p.id::text = t.suggested_id) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), array(select (p.project_key)::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required), array(select person from (select distinct unnest(parties) as person from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) source) candidates
 		where not exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) into source_17_present, source_fact_9_values, source_fact_25_exists, source_fact_43_required, source_fact_43_parties;
+  end if;
 end if;
 end if;
-if true then
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.suggested_id is distinct from old.suggested_id or new.suggested_kind is distinct from old.suggested_kind)) then
 if (t.suggested_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.suggested_id like 'message/%') then
-  with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_project_keys from public.messages p where (p.id::text = split_part(split_part(t.suggested_id, '#', 1), '/', 2)) order by p.id) select (select count(*) <> 0 from source_rows), array(select (p.project_key)::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required), array(select person from (select distinct unnest(parties) as person from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) source) candidates
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.suggested_id is distinct from old.suggested_id or new.suggested_kind is distinct from old.suggested_kind) then
+    with source_rows as materialized (
+      select p.owner, p.parties, p.project_key, p.target_project_keys
+      from public.messages p
+      where (p.id::text = split_part(split_part(t.suggested_id, '#', 1), '/', 2))
+      order by p.created_at, p.id
+      for key share
+    )
+    select (select count(*) <> 0 from source_rows), array(select (p.project_key)::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required), array(select person from (select distinct unnest(parties) as person from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) source) candidates
+		where not exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person)
+      into source_18_present, source_fact_10_values, source_fact_26_exists, source_fact_44_required, source_fact_44_parties;
+  else
+    with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_project_keys from public.messages p where (p.id::text = split_part(split_part(t.suggested_id, '#', 1), '/', 2)) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), array(select (p.project_key)::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required), array(select person from (select distinct unnest(parties) as person from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) source) candidates
 		where not exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) into source_18_present, source_fact_10_values, source_fact_26_exists, source_fact_44_required, source_fact_44_parties;
+  end if;
 end if;
 end if;
 if tg_op = 'INSERT' or new.copied_reader_people is null or was_unfilled or copy_replacing then
@@ -8532,9 +8819,9 @@ declare started text[];
 begin
 if tg_op = 'INSERT' then
 if tg_op = 'INSERT' then
-  perform 1 from public.artifacts t, (select (new).*) p where p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id) order by t.id for update of t;
+  perform 1 from public.artifacts t, (select (new).*) p where t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id) order by t.id for update of t;
 end if;
-update public.artifacts t set "subject_project" = t."subject_project" from (select (new).*) p where p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id);
+update public.artifacts t set "subject_project" = t."subject_project" from (select (new).*) p where t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id);
 else
   if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.artifact_id is distinct from old.artifact_id or new.number is distinct from old.number or new.id is distinct from old.id) then return null; end if;
   perform 1 from public.artifact_versions held where held.ctid = new.ctid for update;
@@ -8543,15 +8830,15 @@ else
   end if;
 if (started is null or 'artifacts' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.artifact_id is distinct from old.artifact_id or new.number is distinct from old.number or new.id is distinct from old.id) then
-  perform 1 from public.artifacts t, (select (new).*) p where p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id) order by t.id for update of t;
+  perform 1 from public.artifacts t, (select (new).*) p where t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id) order by t.id for update of t;
 end if;
-update public.artifacts t set "subject_project" = t."subject_project" from (select (new).*) p where p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id);
+update public.artifacts t set "subject_project" = t."subject_project" from (select (new).*) p where t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id);
 end if;
 if (new.artifact_id is distinct from old.artifact_id or new.number is distinct from old.number) and (started is null or 'artifacts' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.artifact_id is distinct from old.artifact_id or new.number is distinct from old.number or new.id is distinct from old.id) then
-  perform 1 from public.artifacts t, (select (old).*) p where p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id) order by t.id for update of t;
+  perform 1 from public.artifacts t, (select (old).*) p where t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id) order by t.id for update of t;
 end if;
-update public.artifacts t set "subject_project" = t."subject_project" from (select (old).*) p where p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id);
+update public.artifacts t set "subject_project" = t."subject_project" from (select (old).*) p where t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id);
 end if;
 if (started is null or 'artifact_version_forms' = any(started)) then
 update public.artifact_version_forms t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.version_id;
@@ -9390,18 +9677,124 @@ language plpgsql volatile security definer set search_path = pg_catalog, public,
 declare started text[];
 begin
 if tg_op = 'INSERT' then
+if tg_op = 'INSERT' then
+  perform 1 from public.messages p, (select (new).*) t where p.in_reply_to = t.id order by p.created_at, p.id for update of p;
+end if;
 update public.messages p set "project_key" = p."project_key" from (select (new).*) t where p.in_reply_to = t.id;
 update public.broadcasts p set "project_key" = p."project_key" from (select (new).*) t where p.id = t.broadcast_id;
 else
   if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id or new.broadcast_id is distinct from old.broadcast_id) then return null; end if;
   perform 1 from public.messages held where held.ctid = new.ctid for update;
+  if old.project_key is null and old.owner is null and (new.project_key is not null or new.owner is not null) then
+    started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
+  end if;
+if (started is null or 'going_request_posts' = any(started)) then
+if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id or new.broadcast_id is distinct from old.broadcast_id) then
+  perform 1 from (select t.* from public.going_request_posts t, (select (new).*) p where p.id = t.message_id) t, public.going_requests p where p.id = t.request_id order by p.id for no key update of p;
+end if;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'going_request_posts' = any(started)) then
+if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id or new.broadcast_id is distinct from old.broadcast_id) then
+  perform 1 from (select t.* from public.going_request_posts t, (select (old).*) p where p.id = t.message_id) t, public.going_requests p where p.id = t.request_id order by p.id for no key update of p;
+end if;
+end if;
+if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id or new.broadcast_id is distinct from old.broadcast_id) then
+  perform 1 from public.messages p, (select (new).*) t where p.in_reply_to = t.id order by p.created_at, p.id for update of p;
+end if;
 update public.messages p set "project_key" = p."project_key" from (select (new).*) t where p.in_reply_to = t.id;
 if (new.id is distinct from old.id) then
+if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id or new.broadcast_id is distinct from old.broadcast_id) then
+  perform 1 from public.messages p, (select (old).*) t where p.in_reply_to = t.id order by p.created_at, p.id for update of p;
+end if;
 update public.messages p set "project_key" = p."project_key" from (select (old).*) t where p.in_reply_to = t.id;
+end if;
+if (started is null or 'going_request_posts' = any(started)) then
+update public.going_request_posts t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'going_request_posts' = any(started)) then
+update public.going_request_posts t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.message_id;
 end if;
 update public.broadcasts p set "project_key" = p."project_key" from (select (new).*) t where p.id = t.broadcast_id;
 if (new.broadcast_id is distinct from old.broadcast_id) then
 update public.broadcasts p set "project_key" = p."project_key" from (select (old).*) t where p.id = t.broadcast_id;
+end if;
+if (started is null or 'embedding_window_states' = any(started)) then
+update public.embedding_window_states t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'message_block' and p.id::text = split_part(split_part(t.owner_key, '#', 1), '/', 2) and t.owner_key = 'message/' || p.id::text;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'embedding_window_states' = any(started)) then
+update public.embedding_window_states t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'message_block' and p.id::text = split_part(split_part(t.owner_key, '#', 1), '/', 2) and t.owner_key = 'message/' || p.id::text;
+end if;
+if (started is null or 'embeddings' = any(started)) then
+update public.embeddings t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'message_block' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2) and split_part(t.id, '#', 1) = 'message/' || p.id::text;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'embeddings' = any(started)) then
+update public.embeddings t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'message_block' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2) and split_part(t.id, '#', 1) = 'message/' || p.id::text;
+end if;
+if (started is null or 'going_events' = any(started)) then
+update public.going_events t set "project_key" = t."project_key" from (select (new).*) p where t.name = 'item' and (t.data ->> 'kind') = 'message' and p.id::text = (t.data ->> 'id');
+end if;
+if (new.id is distinct from old.id) and (started is null or 'going_events' = any(started)) then
+update public.going_events t set "project_key" = t."project_key" from (select (old).*) p where t.name = 'item' and (t.data ->> 'kind') = 'message' and p.id::text = (t.data ->> 'id');
+end if;
+if (started is null or 'going_request_sources' = any(started)) then
+update public.going_request_sources t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'message' and p.id::text = t.item_id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'going_request_sources' = any(started)) then
+update public.going_request_sources t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'message' and p.id::text = t.item_id;
+end if;
+if (started is null or 'item_person_mentions' = any(started)) then
+update public.item_person_mentions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'item_person_mentions' = any(started)) then
+update public.item_person_mentions t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.message_id;
+end if;
+if (started is null or 'kept_delivery_expiries' = any(started)) then
+update public.kept_delivery_expiries t set "project_key" = t."project_key" from (select (new).*) p where t.post_kind in ('message', 'broadcast') and p.id = t.post_id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'kept_delivery_expiries' = any(started)) then
+update public.kept_delivery_expiries t set "project_key" = t."project_key" from (select (old).*) p where t.post_kind in ('message', 'broadcast') and p.id = t.post_id;
+end if;
+if (started is null or 'message_block_state' = any(started)) then
+update public.message_block_state t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'message_block_state' = any(started)) then
+update public.message_block_state t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.message_id;
+end if;
+if (started is null or 'message_blocks' = any(started)) then
+update public.message_blocks t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'message_blocks' = any(started)) then
+update public.message_blocks t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.message_id;
+end if;
+if (started is null or 'message_send_request_keys' = any(started)) then
+update public.message_send_request_keys t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'message_send_request_keys' = any(started)) then
+update public.message_send_request_keys t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.message_id;
+end if;
+if (started is null or 'search_items' = any(started)) then
+update public.search_items t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'message' and p.id::text = t.id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'search_items' = any(started)) then
+update public.search_items t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'message' and p.id::text = t.id;
+end if;
+if (started is null or 'user_agent_thread_dismissed' = any(started)) then
+update public.user_agent_thread_dismissed t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'user_agent_thread_dismissed' = any(started)) then
+update public.user_agent_thread_dismissed t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.message_id;
+end if;
+if (started is null or 'user_threads' = any(started)) then
+update public.user_threads t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'message' and p.id = t.thread_id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'user_threads' = any(started)) then
+update public.user_threads t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'message' and p.id = t.thread_id;
+end if;
+if (started is null or 'write_suggestions' = any(started)) then
+update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where (t.suggested_kind = 'message' and p.id::text = t.suggested_id) or (t.suggested_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.suggested_id like 'message/%' and p.id::text = split_part(split_part(t.suggested_id, '#', 1), '/', 2) and split_part(t.suggested_id, '#', 1) collate "C" >= 'message/' || p.id::text and split_part(t.suggested_id, '#', 1) collate "C" < 'message/' || p.id::text || '0' and t.suggested_id collate "C" >= 'message/' || p.id::text and t.suggested_id collate "C" < 'message/' || p.id::text || '0');
+end if;
+if (new.id is distinct from old.id) and (started is null or 'write_suggestions' = any(started)) then
+update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where (t.suggested_kind = 'message' and p.id::text = t.suggested_id) or (t.suggested_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.suggested_id like 'message/%' and p.id::text = split_part(split_part(t.suggested_id, '#', 1), '/', 2) and split_part(t.suggested_id, '#', 1) collate "C" >= 'message/' || p.id::text and split_part(t.suggested_id, '#', 1) collate "C" < 'message/' || p.id::text || '0' and t.suggested_id collate "C" >= 'message/' || p.id::text and t.suggested_id collate "C" < 'message/' || p.id::text || '0');
 end if;
 end if;
 return null;
@@ -9417,15 +9810,6 @@ update public.request_keys p set "subject_project" = p."subject_project" from (s
 else
   if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.idempotency_key is distinct from old.idempotency_key or new.login is distinct from old.login) then return null; end if;
   perform 1 from public.request_key_steps held where held.ctid = new.ctid for update;
-  if old.project_key is null and old.owner is null and (new.project_key is not null or new.owner is not null) then
-    started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
-  end if;
-if (started is null or 'request_keys' = any(started)) then
-update public.request_keys t set "subject_project" = t."subject_project" from (select (new).*) p where p.login = t.login and p.idempotency_key = t.idempotency_key;
-end if;
-if (new.idempotency_key is distinct from old.idempotency_key or new.login is distinct from old.login) and (started is null or 'request_keys' = any(started)) then
-update public.request_keys t set "subject_project" = t."subject_project" from (select (old).*) p where p.login = t.login and p.idempotency_key = t.idempotency_key;
-end if;
 update public.request_keys p set "subject_project" = p."subject_project" from (select (new).*) t where p.login = t.login and p.idempotency_key = t.idempotency_key;
 if (new.idempotency_key is distinct from old.idempotency_key or new.login is distinct from old.login) then
 update public.request_keys p set "subject_project" = p."subject_project" from (select (old).*) t where p.login = t.login and p.idempotency_key = t.idempotency_key;
@@ -9482,7 +9866,7 @@ create or replace trigger zz_row_security_stamp before insert or update of "arti
 create or replace trigger zz_row_security_stamp_unfilled before update on public.artifact_version_counts for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.artifact_version_counts_row_security_stamp();
 create or replace trigger zz_row_security_stamp before insert or update of "owner", "parties", "project_key", "version_id" on public.artifact_version_forms for each row execute function public.artifact_version_forms_row_security_stamp();
 create or replace trigger zz_row_security_stamp_unfilled before update on public.artifact_version_forms for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.artifact_version_forms_row_security_stamp();
-create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "authors", "content", "markdown", "number", "owner", "parties", "project_key", "recipient_project", "writer_decides", "writer_origin", "writer_person", "writer_project", "writer_project_known", "writer_recorded" on public.artifact_versions for each row execute function public.artifact_versions_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "authors", "markdown", "number", "owner", "parties", "project_key", "recipient_project", "sha256", "writer_decides", "writer_origin", "writer_person", "writer_project", "writer_project_known", "writer_recorded" on public.artifact_versions for each row execute function public.artifact_versions_row_security_stamp();
 create or replace trigger zz_row_security_stamp_unfilled before update on public.artifact_versions for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.artifact_versions_row_security_stamp();
 create or replace trigger zz_row_security_stamp before insert or update of "created_by", "id", "issue_key", "name", "owner", "parties", "project_key", "recipient_project", "session_id", "subject_project", "writer_decides", "writer_origin", "writer_person", "writer_project", "writer_project_known", "writer_recorded" on public.artifacts for each row execute function public.artifacts_row_security_stamp();
 create or replace trigger zz_row_security_stamp_unfilled before update on public.artifacts for each row when ((old.subject_project is null and old.owner is null) and (new.subject_project is null and new.owner is null)) execute function public.artifacts_row_security_stamp();
@@ -9759,6 +10143,24 @@ from unnest(comment_ids) as post(id)
 union all
 select input_request_id, null::uuid, post.id from unnest(message_ids) as post(id)
 ) t join "public"."comments" p on ((p.id = t.comment_id)) where (true)
+    ) candidates
+  ) lock_input_keys using ("created_at", "id")
+  order by p."created_at", p."id"
+  for key share of p;
+  perform 1 from "public"."messages" p
+  join (
+    select distinct "created_at", "id" from (
+select p."created_at", p."id" from (
+select input_request_id as request_id, source.kind, source.item_id
+from unnest(source_kinds, source_ids) as source(kind, item_id)
+) t join "public"."messages" p on ((p.id::text = t.item_id)) where ((t.kind = 'message'))
+union all
+select p."created_at", p."id" from (
+select input_request_id as request_id, post.id as comment_id, null::uuid as message_id
+from unnest(comment_ids) as post(id)
+union all
+select input_request_id, null::uuid, post.id from unnest(message_ids) as post(id)
+) t join "public"."messages" p on ((p.id = t.message_id)) where (true)
     ) candidates
   ) lock_input_keys using ("created_at", "id")
   order by p."created_at", p."id"

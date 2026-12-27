@@ -242,6 +242,11 @@ func (p *privateProjects) placed() ([]string, bool) {
 	return p.current()
 }
 
+func (p *privateProjects) public() bool {
+	projects, readable := p.current()
+	return readable && len(projects) == 0
+}
+
 func (p *privateProjects) unknown() int64 {
 	if _, ok := p.current(); ok {
 		return 0

@@ -19,12 +19,20 @@ import (
 // tuple arm's class `store` and the arm answering a finding's relations as `lens_block`, the one
 // that restates the view with every change of the restatements before it, the one that restates
 // that view with its tuple arm's block_ref probe read by the tuple's source alone, and the one
-// that restates that definition with dependency_kind as an eighth column, last of all.
+// that restates that definition with dependency_kind as an eighth column.
 const (
 	storeClassRestatement     = "20261126050002_graph_edges_asks_and_store_class"
 	storeClassLastRestatement = "20261126050007_graph_edges_store_class_last"
 	probeRestatement          = "20261218043224_graph_edges_block_ref_probe_by_source"
 	kindsRestatement          = "20261222162113_component_depends_kind"
+)
+
+const (
+	readerColumnGrants = "20261224052013_dispatch_reader_columns"
+	viewRowSecurity    = "20261225204501_graph_view_row_security"
+	viewLoginAccess    = "20261226131600_graph_view_login_access"
+	viewCatalogue      = "20261227055638_shared_catalogue_graph_edges"
+	viewParallelSafety = "20261227094718_graph_read_parallel_safety"
 )
 
 // The ids of the rows writeEveryGraphEdgesArm writes that the tests read back.
@@ -126,6 +134,52 @@ func TestTheKindsRestatementAnswersWhatTheProbeRestatementAnswered(t *testing.T)
 			kindsRestatement, len(withKinds), probeRestatement, len(probe),
 			rowsMissingFrom(withKinds, probe), rowsMissingFrom(probe, withKinds))
 	}
+}
+
+func TestGraphViewRepairPreservesRawArtifactAddresses(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	writeEveryGraphEdgesArm(t, tx)
+	graphRelationshipExec(t, tx, `
+		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		values ('artifact', 'CORE-1/spec', 'artifact', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)
+		on conflict (kind, id) do nothing;
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		values ('artifact', 'CORE-1/spec', 'changed_by_run', 'interaction',
+			'`+restatedRun+`', now(), '{"kind":"user","id":"alice"}', 0, true);
+	`)
+	requireRawIDs := func() {
+		t.Helper()
+		for _, edge := range [][5]string{
+			{"artifact", restatedSpec, "attached_to", "issue", "CORE-1"},
+			{"artifact", "CORE-1/spec", "changed_by_run", "interaction", restatedRun},
+		} {
+			var present bool
+			if err := tx.QueryRow(t.Context(), `select exists (select from graph_edges
+				where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = $4 and to_id = $5)`,
+				edge[0], edge[1], edge[2], edge[3], edge[4]).Scan(&present); err != nil || !present {
+				t.Fatalf("raw artifact edge %v present=%t: %v", edge, present, err)
+			}
+		}
+		var rewritten bool
+		if err := tx.QueryRow(t.Context(), `select exists (select from graph_edges
+			where from_kind = 'artifact' and
+				(kind = 'attached_to' and from_id = 'CORE-1/spec' or
+				 kind = 'changed_by_run' and from_id = $1))`, restatedSpec).Scan(&rewritten); err != nil || rewritten {
+			t.Fatalf("view rewrote an artifact edge's raw id=%t: %v", rewritten, err)
+		}
+	}
+	requireRawIDs()
+	graphRelationshipExec(t, tx, `set local role dispatch_app;
+		select set_config('dispatch.viewer_sees', 'CORE', true), set_config('dispatch.viewer_open', 'true', true),
+			set_config('dispatch.viewer_person', 'alice', true), set_config('dispatch.viewer_session', '', true),
+			set_config('dispatch.viewer_project', '', true)`)
+	requireRawIDs()
 }
 
 func requireGraphEdgeRelationships(t *testing.T, edges []graphEdgeAnswer) {
@@ -462,8 +516,11 @@ func requireEveryGraphEdgesArmAnswers(t *testing.T, tx pgx.Tx) {
 	if err := tx.QueryRow(ctx, `select pg_get_viewdef('graph_edges', true)`).Scan(&definition); err != nil {
 		t.Fatalf("read graph_edges' definition: %v", err)
 	}
-	for index, arm := range strings.Split(definition, "UNION ALL") {
-		arm = strings.TrimSuffix(strings.TrimSpace(arm), ";")
+	arms, _, guarded := strings.Cut(strings.TrimSuffix(definition, ";"), ") g\n")
+	if guarded {
+		_, arms, _ = strings.Cut(arms, "FROM (")
+	}
+	for index, arm := range strings.Split(arms, "UNION ALL") {
 		var rows int
 		if err := tx.QueryRow(ctx, `select count(*) from (`+arm+`) arm`).Scan(&rows); err != nil {
 			t.Fatalf("count arm %d of graph_edges: %v\n%s", index+1, err, arm)

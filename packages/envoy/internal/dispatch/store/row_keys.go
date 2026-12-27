@@ -64,13 +64,23 @@ func (l RowSecurityList) copyKeysInTx(ctx context.Context, tx pgx.Tx, parent str
 
 func (l RowSecurityList) validateCopyKeys(parent string, row map[string]any) error {
 	table, found := l[parent]
-	if !found || !table.Keyed() || table.View || table.PartitionOf != "" {
+	if !found || !table.Keyed() || table.View || table.PartitionOf != "" || len(table.CustomKeyColumns) != 0 || !l.givesKeys(parent) {
 		return fmt.Errorf("copy keys: %q is not a keyed parent table", parent)
 	}
 	if len(row) == 0 {
 		return fmt.Errorf("copy keys: name the row of %s whose key moved", parent)
 	}
 	return nil
+}
+
+func (l RowSecurityList) givesKeys(parent string) bool {
+	live := func(from RowSecurityParent) bool { return from.Table == parent && !from.Copy }
+	for _, table := range l {
+		if slices.ContainsFunc(table.Parents, live) || slices.ContainsFunc(table.Targets, live) {
+			return true
+		}
+	}
+	return false
 }
 
 // CopyKeysInBatches is CopyKeys in small committed batches, for a parent with more rows below it than
@@ -167,7 +177,7 @@ func (l RowSecurityList) keyStatement(name, rows string, copying bool) (string, 
 	if err != nil {
 		return "", err
 	}
-	columns := l.KeyColumns(name)
+	columns := l.storedKeyColumns(name)
 	assignments := make([]string, len(columns))
 	for index, column := range columns {
 		assignments[index] = column + ` = stale.key_` + column
@@ -191,6 +201,16 @@ func (l RowSecurityList) keyStatement(name, rows string, copying bool) (string, 
 			where held.ctid = stale.row_place
 		)
 		select count(*) from stale`, nil
+}
+
+func (l RowSecurityList) storedKeyColumns(name string) []string {
+	columns := l.KeyColumns(name)
+	if !l[name].Unkeyed || l[name].TargetOnly {
+		return columns
+	}
+	return slices.DeleteFunc(columns, func(column string) bool {
+		return column == "target_owner_required" || column == "target_parties"
+	})
 }
 
 func everyProjectRow(table RowSecurityTable, row string) string {

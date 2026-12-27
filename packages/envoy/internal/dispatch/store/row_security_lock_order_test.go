@@ -14,40 +14,74 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestIssuesAndProjectsPassNoKeysOn(t *testing.T) {
+func TestEveryFixedKeyTableHasNoMutableProtectionSource(t *testing.T) {
 	t.Parallel()
 	classes := graphPropagationClasses()
 	active := slices.DeleteFunc(slices.Sorted(maps.Keys(classes)), func(name string) bool { return !classes[name].installed() })
 	for _, name := range []string{"issues", "projects"} {
-		if classes[name].FixedKeys == "" {
+		if RowSecurityClasses[name].FixedKeys == "" {
 			t.Errorf("%s states no reason why its keys are fixed", name)
 		}
-		propagation, err := classes.propagateSQL(name, active)
-		if err != nil {
-			t.Fatal(err)
+	}
+	for _, name := range slices.Sorted(maps.Keys(RowSecurityClasses)) {
+		table := RowSecurityClasses[name]
+		if table.FixedKeys == "" {
+			continue
 		}
-		if propagation != "" {
-			t.Errorf("%s still passes its keys on", name)
-		}
+		t.Run(name, func(t *testing.T) {
+			var mutable []string
+			if len(table.Parents) != 0 {
+				mutable = append(mutable, "Parents")
+			}
+			if len(table.Targets) != 0 {
+				mutable = append(mutable, "Targets")
+			}
+			if len(table.Changes) != 0 {
+				mutable = append(mutable, "Changes")
+			}
+			if table.Recipient != "" {
+				mutable = append(mutable, "Recipient")
+			}
+			if table.Writer {
+				mutable = append(mutable, "Writer")
+			}
+			if len(table.CopyChanges) != 0 {
+				mutable = append(mutable, "CopyChanges")
+			}
+			if len(mutable) != 0 {
+				t.Errorf("%s declares FixedKeys (%q) alongside mutable sources %v", name, table.FixedKeys, mutable)
+			}
+			propagation, err := classes.propagateSQL(name, active)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if propagation != "" {
+				t.Errorf("%s still passes its keys on", name)
+			}
+		})
 	}
 }
 
-func TestAMessagesFixedKeysEndItsPropagationAndTheLockThatOrdersIt(t *testing.T) {
+func TestFixedKeysEndsPropagationAndTheStampLockThatOrdersIt(t *testing.T) {
 	t.Parallel()
 	const (
 		message   = "96000000-0000-4000-8000-000000000001"
 		broadcast = "96000000-0000-4000-8000-000000000002"
 	)
-	for _, lifted := range []bool{false, true} {
-		t.Run(map[bool]string{false: "with its reason", true: "without its reason"}[lifted], func(t *testing.T) {
+	for _, fixed := range []struct {
+		name   string
+		reason string
+	}{
+		{"with synthetic fixed reason", "synthetic fixture keys do not change"},
+		{"without fixed reason", ""},
+	} {
+		t.Run(fixed.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
 			database, classes := openTestStore(t), contentSQLRegistry()
-			if lifted {
-				messages := classes["messages"]
-				messages.FixedKeys = ""
-				classes["messages"] = messages
-			}
+			messages := classes["messages"]
+			messages.FixedKeys = fixed.reason
+			classes["messages"] = messages
 			installPropagation(t, database, classes, "broadcasts", "embedding_window_states")
 			for _, project := range []string{"ALPHA", "BETA"} {
 				plant(t, database, "projects", map[string]any{"key": project})
@@ -64,8 +98,9 @@ func TestAMessagesFixedKeysEndItsPropagationAndTheLockThatOrdersIt(t *testing.T)
 			written := startRowSecurityStatement(t, ctx, writer, `insert into embedding_window_states (kind, owner_key, block_state)
 				values ('message_block', 'message/' || $1::text, 'state')`, message)
 			err, early := awaitBlockedBy(t, database, holderPID, writerPID, written)
-			if early == lifted {
-				t.Errorf("a row below the message is written beside a holder of the message: %t (%v), want %t", early, err, !lifted)
+			wantEarly := fixed.reason != ""
+			if early != wantEarly {
+				t.Errorf("a row below the message is written beside a holder of the message: %t (%v), want %t", early, err, wantEarly)
 			}
 			if err := holder.Rollback(ctx); err != nil {
 				t.Fatal(err)
@@ -82,9 +117,9 @@ func TestAMessagesFixedKeysEndItsPropagationAndTheLockThatOrdersIt(t *testing.T)
 
 			changeRow(t, database, `update messages set author = '{"kind":"session","id":"writer","project":"BETA"}', body = 'second' where id = $1`, message)
 			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from messages t where id = $1`, message), `{"project_key":"BETA"}`)
-			want := `{"project_key":"ALPHA"}`
-			if lifted {
-				want = `{"project_key":"BETA"}`
+			want := `{"project_key":"BETA"}`
+			if fixed.reason != "" {
+				want = `{"project_key":"ALPHA"}`
 			}
 			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from embedding_window_states t`), want)
 			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from broadcasts t where id = $1`, broadcast),
@@ -261,6 +296,14 @@ func TestEveryPropagationTakesTablesInTheLockOrder(t *testing.T) {
 		source, row string
 		insert      bool
 	}
+	planner := newPropagationPlanner(t, database)
+	reaches := func(lookup propagationLookup, upper string) bool {
+		return slices.ContainsFunc(classes[lookup.child].Changes, func(change RowSecurityParent) bool {
+			return change.Table == upper && !planner.passesNothing(t, lookup, change)
+		})
+	}
+	literalRestriction := regexp.MustCompile(`\bt\.\w+ (?:= '[^']*'|in \([^)]*\)) and `)
+	unreachable := 0
 	last, taken := map[branch]string{}, map[branch][][2]string{}
 	for _, lookup := range lookups {
 		if classes[lookup.source].LockOrder == 0 {
@@ -285,10 +328,23 @@ func TestEveryPropagationTakesTablesInTheLockOrder(t *testing.T) {
 		}
 		last[at] = lookup.child
 		for _, upper := range uppers[lookup.child] {
-			if lookup.update && upper != lookup.source && !slices.Contains(taken[at], [2]string{lookup.child, upper}) {
+			if !lookup.update || upper == lookup.source || slices.Contains(taken[at], [2]string{lookup.child, upper}) {
+				continue
+			}
+			if reaches(lookup, upper) {
 				t.Errorf("the propagation of %s writes %s and does not take the rows of %s first, which that changes", lookup.source, lookup.child, upper)
+				continue
+			}
+			unreachable++
+			widened := lookup
+			widened.sql = literalRestriction.ReplaceAllString(lookup.sql, "")
+			if !reaches(widened, upper) {
+				t.Errorf("the check demands no lock on %s even of an update of %s whose rows can reach it: %s", upper, lookup.child, widened.sql)
 			}
 		}
+	}
+	if unreachable == 0 {
+		t.Error("every update takes its upper rows, so nothing shows that the check still demands the lock of a reachable one")
 	}
 	for edge, reason := range laterRankExceptions {
 		if !installed[edge] {

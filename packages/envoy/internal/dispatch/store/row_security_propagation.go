@@ -90,11 +90,77 @@ func (l RowSecurityList) lockUpper(changed, child, row, on, upper, changesOn str
 	return fmt.Sprintf("if %s then\n  perform 1 from (select t.* from public.%s t, (select (%s).*) p where %s) t, public.%s p where %s order by %s for no key update of p;\nend if;\n", changed, child, row, on, upper, changesOn, order), err
 }
 
+var (
+	conditionWord = regexp.MustCompile(`[()]|\b(?:case|end|and|or|between)\b`)
+	columnsEqual  = regexp.MustCompile(`^([pt])\.(\w+) = ([pt])\.(\w+)$`)
+	columnIsOneOf = regexp.MustCompile(`^t\.(\w+) (?:=|in) \(?('[^']*'(?:, '[^']*')*)\)?$`)
+)
+
+func conjuncts(on string) []string {
+	unquoted := sqlString.ReplaceAllStringFunc(on, func(literal string) string { return strings.Repeat("_", len(literal)) })
+	var terms []string
+	start, depth := 0, 0
+	for _, at := range conditionWord.FindAllStringIndex(unquoted, -1) {
+		switch unquoted[at[0]:at[1]] {
+		case "(", "case":
+			depth++
+		case ")", "end":
+			depth--
+		case "and":
+			if depth == 0 {
+				terms = append(terms, strings.TrimSpace(on[start:at[0]]))
+				start = at[1]
+			}
+		default:
+			if depth == 0 {
+				return []string{on}
+			}
+		}
+	}
+	return append(terms, strings.TrimSpace(on[start:]))
+}
+
+func joinedColumns(on, row string) []string {
+	var pairs []string
+	for _, term := range conjuncts(on) {
+		sides := columnsEqual.FindStringSubmatch(term)
+		switch {
+		case sides == nil || sides[1] == sides[3]:
+			return nil
+		case sides[1] == row:
+			pairs = append(pairs, sides[2]+" "+sides[4])
+		default:
+			pairs = append(pairs, sides[4]+" "+sides[2])
+		}
+	}
+	slices.Sort(pairs)
+	return slices.Compact(pairs)
+}
+
+func contradicts(one, other string) bool {
+	allowed := func(on string) map[string][]string {
+		values := map[string][]string{}
+		for _, term := range conjuncts(on) {
+			if found := columnIsOneOf.FindStringSubmatch(term); found != nil {
+				values[found[1]] = sqlString.FindAllString(found[2], -1)
+			}
+		}
+		return values
+	}
+	held := allowed(one)
+	for column, values := range allowed(other) {
+		if among, found := held[column]; found && !slices.ContainsFunc(values, func(value string) bool { return slices.Contains(among, value) }) {
+			return true
+		}
+	}
+	return false
+}
+
 // propagationStep is one table whose rows a change of another row's keys stamps again.
 type propagationStep struct {
 	table, on string
-	// edges is on without its lookup hints, whose text the column reader refuses.
-	edges string
+	// edges are on without its lookup hints, whose text the column reader refuses.
+	edges []RowSecurityParent
 	// above says that the changed row's Changes name the rows, so they are p in on, and the changed row is t.
 	above bool
 	// inserted says that the changed row's insert stamps them too.
@@ -113,30 +179,32 @@ func (l RowSecurityList) passesTo(parent, child string) []RowSecurityParent {
 	return l.liveEdges(parent, child)
 }
 
-// propagationSteps are in the order in which a propagation takes the tables: by LockOrder, then the rest by name.
+// propagationSteps are in the order in which a propagation takes the tables: by LockOrder, then the rest by name. An edge
+// that names the same rows as the parent's Changes is left to those, which reach the rows on an insert and before a fill too.
 func (l RowSecurityList) propagationSteps(parent string, installed []string) []propagationStep {
+	var changes []RowSecurityParent
+	if slices.Contains(installed, parent) {
+		changes = slices.DeleteFunc(slices.Clone(l[parent].Changes), func(changed RowSecurityParent) bool { return !l[changed.Table].installed() })
+	}
 	var steps []propagationStep
 	for _, child := range slices.Sorted(maps.Keys(l)) {
 		if !slices.Contains(installed, child) {
 			continue
 		}
-		edges := l.passesTo(parent, child)
+		edges := slices.DeleteFunc(l.passesTo(parent, child), func(edge RowSecurityParent) bool {
+			joined := joinedColumns(edge.On, "t")
+			return len(joined) != 0 && slices.ContainsFunc(changes, func(changed RowSecurityParent) bool {
+				return changed.Table == child && slices.Equal(joined, joinedColumns(changed.On, "p"))
+			})
+		})
 		if len(edges) == 0 {
 			continue
 		}
-		step := propagationStep{table: child, on: lookupCondition(edges),
-			inserted: parent == "agent_sessions" || parent == "artifact_versions" && child == "artifacts"}
-		for _, edge := range edges {
-			step.edges += " " + edge.On
-		}
-		steps = append(steps, step)
+		steps = append(steps, propagationStep{table: child, on: lookupCondition(edges), edges: edges,
+			inserted: parent == "agent_sessions" || parent == "artifact_versions" && child == "artifacts"})
 	}
-	if slices.Contains(installed, parent) {
-		for _, changed := range l[parent].Changes {
-			if target, found := l[changed.Table]; found && target.installed() {
-				steps = append(steps, propagationStep{table: changed.Table, on: changed.On, edges: changed.On, above: true, inserted: true})
-			}
-		}
+	for _, changed := range changes {
+		steps = append(steps, propagationStep{table: changed.Table, on: changed.On, edges: from{changed}, above: true, inserted: true})
 	}
 	slices.SortStableFunc(steps, func(a, b propagationStep) int { return cmp.Compare(l[a.table].place(), l[b.table].place()) })
 	return steps
@@ -150,12 +218,15 @@ type propagationUpperStep struct {
 	table, on string
 }
 
-// propagationUppers leaves out the changed row's own table, because the change holds that row already.
+// propagationUppers leaves out the changed row's own table, because the change holds that row already, and a table that
+// none of the rows of step can pass a change to.
 func (l RowSecurityList) propagationUppers(parent string, steps []propagationStep) []propagationUpperStep {
 	var uppers []propagationUpperStep
 	for _, step := range steps {
 		for _, change := range l[step.table].Changes {
-			if upper := l[change.Table]; change.Table != parent && upper.installed() && upper.place() < l[step.table].place() {
+			upper := l[change.Table]
+			if change.Table != parent && upper.installed() && upper.place() < l[step.table].place() &&
+				slices.ContainsFunc(step.edges, func(edge RowSecurityParent) bool { return !contradicts(edge.On, change.On) }) {
 				uppers = append(uppers, propagationUpperStep{step: step, table: change.Table, on: change.On})
 			}
 		}
@@ -221,7 +292,11 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 		if step.above {
 			alias = "t"
 		}
-		joins, err := columnsRead(step.edges, alias)
+		edges := make([]string, len(step.edges))
+		for at, edge := range step.edges {
+			edges[at] = edge.On
+		}
+		joins, err := columnsRead(strings.Join(edges, " "), alias)
 		if err != nil {
 			return "", err
 		}
@@ -231,6 +306,17 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 			}
 		}
 		steps[index].joins = joins
+	}
+	sessionTuples := !l[parent].sessionTuplesBefore && parent == "agent_sessions" && slices.Contains(installed, "graph_tuples")
+	if sessionTuples {
+		steps = slices.DeleteFunc(steps, func(step propagationStep) bool { return step.table == "graph_tuples" })
+	}
+	if !l[parent].sessionTuplesBefore && parent == "graph_nodes" {
+		for index := range steps {
+			if steps[index].table == "graph_tuples" {
+				steps[index].on = "(" + steps[index].on + ") and not (p.kind = 'session' and exists (select from public.agent_sessions session_row where session_row.id = p.id))"
+			}
+		}
 	}
 	changed := changedColumns(passed)
 	var inserted, updated strings.Builder
@@ -267,18 +353,30 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 		}
 	}
 	marks := ""
-	if slices.ContainsFunc(steps, func(step propagationStep) bool { return !step.above }) {
+	if sessionTuples || slices.ContainsFunc(steps, func(step propagationStep) bool { return !step.above }) {
 		marks = "  if " + l.firstKeys(parent) + " then\n    started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);\n  end if;\n"
 	}
+	declarations := ""
+	if sessionTuples {
+		insertedText, updatedText := inserted.String(), updated.String()
+		inserted.Reset()
+		updated.Reset()
+		inserted.WriteString(sessionTuplesPrepareSQL())
+		inserted.WriteString(insertedText)
+		inserted.WriteString(sessionTuplesFinishSQL())
+		eligible := "(started is null or 'graph_tuples' = any(started))"
+		updated.WriteString("if " + eligible + " then\n" + sessionTuplesPrepareSQL() + "end if;\n")
+		updated.WriteString(updatedText)
+		updated.WriteString("if " + eligible + " then\n" + sessionTuplesFinishSQL() + "end if;\n")
+		declarations = " tuple_count bigint;"
+	}
 	planCache := ""
-	if parent == "comments" || slices.Contains(graphRowSecurityRelations, parent) {
+	if l[parent].GenericPlanPropagation {
 		planCache = " set plan_cache_mode = force_generic_plan"
 	}
-	// The fill of a table that has not started gives its rows their keys, so a row's first keys pass that table over. The
-	// marks are read after the row's own lock, which waits for each open insert that read the row without keys.
 	return fmt.Sprintf(`create or replace function public.%s_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$
-declare started text[];
+declare started text[];%s
 begin
 if tg_op = 'INSERT' then
 %selse
@@ -290,5 +388,29 @@ end
 $$;
 revoke all on function public.%s_row_security_propagate() from public;
 create or replace trigger zz_row_security_propagate after insert or update on public.%s for each row execute function public.%s_row_security_propagate();
-`, parent, planCache, inserted.String(), changedColumns(passed), parent, marks, updated.String(), parent, parent, parent), nil
+`, parent, planCache, declarations, inserted.String(), changedColumns(passed), parent, marks, updated.String(), parent, parent, parent), nil
+}
+
+func sessionTuplesPrepareSQL() string {
+	return `select count(*) into tuple_count from (
+  select seq from public.graph_tuples where to_kind = 'session' and to_id = new.id
+  union all
+  select seq from public.graph_tuples where from_kind = 'session' and from_id = new.id and to_kind <> 'value'
+    and not (to_kind = 'session' and to_id = new.id)
+  limit 201
+) named_tuples;
+if tuple_count > 200 or exists (select from public.session_tuple_marks where session_id = new.id) then
+  insert into public.session_tuple_marks (session_id) values (new.id)
+  on conflict (session_id) do update set place = 'to', after_kind = null, after_at = null, after_seq = null, done = 0, changed_at = now();
+end if;
+`
+}
+
+func sessionTuplesFinishSQL() string {
+	return `if not exists (select from public.session_tuple_marks where session_id = new.id) then
+  update public.graph_tuples set project_key = project_key
+  where (to_kind = 'session' and to_id = new.id)
+     or (from_kind = 'session' and from_id = new.id and to_kind <> 'value');
+end if;
+`
 }

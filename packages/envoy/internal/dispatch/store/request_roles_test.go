@@ -211,6 +211,7 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 							when 'question_document_removals' then p.privilege = 'SELECT'
 							when 'search_term_queue_sources' then false
 							when 'session_history_complete' then false
+							when 'session_tuple_marks' then false
 							else true
 						end
 				union all
@@ -232,10 +233,11 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 		grant select on key_fill_control to dispatch_app;
 		grant insert on question_document_removals to dispatch_app;
 		grant select on search_term_queue_sources to dispatch_app;
-		grant select on session_history_complete to dispatch_app`); err != nil {
+		grant select on session_history_complete to dispatch_app;
+		grant select on session_tuple_marks to dispatch_app`); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := mismatches(), []string{"key_fill_control/SELECT", "later_probe/INSERT", "question_document_removals/INSERT", "search_term_queue_sources/SELECT", "session_history_complete/SELECT"}; !slices.Equal(got, want) {
+	if got, want := mismatches(), []string{"key_fill_control/SELECT", "later_probe/INSERT", "question_document_removals/INSERT", "search_term_queue_sources/SELECT", "session_history_complete/SELECT", "session_tuple_marks/SELECT"}; !slices.Equal(got, want) {
 		t.Errorf("missing and excessive privilege controls = %q, want %q", got, want)
 	}
 	var creates bool

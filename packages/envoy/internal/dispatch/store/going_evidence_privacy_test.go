@@ -14,16 +14,19 @@ func TestGoingEvidenceStampsLiveAndHistoricalSourceProtection(t *testing.T) {
 	for _, project := range []string{"HOME", "SOURCE", "MOVED", "OTHER"} {
 		plant(t, database, "projects", map[string]any{"key": project})
 	}
-	plant(t, database, "issues", map[string]any{"key": "SOURCE-1", "project_key": "SOURCE"})
 	plant(t, database, "issues", map[string]any{"key": "OTHER-1", "project_key": "OTHER"})
+	changeRow(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by)
+		values ($1, 'writer', 'file', 'File', 'file', '{"kind":"user","id":"carol","project":"SOURCE"}')`, rowSecurityFile)
+	changeRow(t, database, `insert into comments (id, artifact_id, author, body)
+		values ($1, $2, '{"kind":"user","id":"carol","project":"SOURCE"}', 'old source words')`, rowSecurityCommentSource, rowSecurityFile)
 	var run string
 	if err := database.Pool.QueryRow(ctx, `insert into going_requests (author, project, words, ends_at)
 		values ('{"kind":"user","id":"carol"}', 'HOME', 'source protection', now()+interval '1 hour') returning id::text`).Scan(&run); err != nil {
 		t.Fatal(err)
 	}
-	changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'issue', 'SOURCE-1')`, run)
+	changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'comment', $2)`, run, rowSecurityCommentSource)
 	changeRow(t, database, `insert into going_events (request_id, sequence, name, data)
-		values ($1, 1, 'item', '{"kind":"issue","id":"SOURCE-1","title":"old source words"}')`, run)
+		values ($1, 1, 'item', jsonb_build_object('kind', 'comment', 'id', $2::text, 'title', 'old source words'))`, run, rowSecurityCommentSource)
 	assert := func(want []string) {
 		t.Helper()
 		for _, table := range []string{"going_request_sources", "going_events"} {
@@ -37,11 +40,11 @@ func TestGoingEvidenceStampsLiveAndHistoricalSourceProtection(t *testing.T) {
 		}
 	}
 	assert([]string{"SOURCE"})
-	changeRow(t, database, `update issues set project_key='MOVED' where key='SOURCE-1'`)
+	contentCredentialWrite(t, database, "carol", "MOVED", rowSecurityEditSource, rowSecurityCommentSource)
 	assert([]string{"MOVED", "SOURCE"})
 	changeRow(t, database, `update going_events set data = data || '{"writer_update":true}' where request_id=$1`, run)
 	assert([]string{"MOVED", "SOURCE"})
-	changeRow(t, database, `update going_request_sources set item_id='OTHER-1' where request_id=$1`, run)
+	changeRow(t, database, `update going_request_sources set kind='issue', item_id='OTHER-1' where request_id=$1`, run)
 	changeRow(t, database, `update going_events set data='{"kind":"issue","id":"OTHER-1","title":"replacement words"}' where request_id=$1`, run)
 	for _, table := range []string{"going_request_sources", "going_events"} {
 		var targets []string

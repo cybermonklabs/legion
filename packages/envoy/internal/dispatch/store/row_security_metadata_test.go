@@ -176,7 +176,7 @@ func TestLaterSurfaceActivationDoesNotRewriteTheContentMigration(t *testing.T) {
 	}
 }
 
-func TestInactiveBaselineParentPropagatesOnlyToInstalledChildren(t *testing.T) {
+func TestInactiveBaselineCommentPropagationStillCoversInstalledChildren(t *testing.T) {
 	t.Parallel()
 	classes := contentSQLRegistry()
 	database := openTestStore(t)
@@ -194,11 +194,11 @@ func TestInactiveBaselineParentPropagatesOnlyToInstalledChildren(t *testing.T) {
 	}
 	seedRowSecurityFile(t, database)
 	changeRow(t, database, `insert into comments (id, artifact_id, author, body)
-		values ($1, $2, '{"kind":"user","id":"carol","project":"ALPHA"}', 'names a session')`, rowSecuritySource, rowSecurityFile)
+		values ($1, $2, '{"kind":"user","id":"carol","project":"ALPHA"}', 'names a session')`, rowSecurityCommentSource, rowSecurityFile)
 	changeRow(t, database, `insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
-		values ($1, 'session:recipient', 'btw', 'recipient')`, rowSecuritySource)
+		values ($1, 'session:recipient', 'btw', 'recipient')`, rowSecurityCommentSource)
 	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from comment_mentions t`), `{"project_key":"ALPHA"}`)
-	contentCredentialWrite(t, database, "carol", "BETA", rowSecurityEditSource, rowSecuritySource)
+	contentCredentialWrite(t, database, "carol", "BETA", rowSecurityEditSource, rowSecurityCommentSource)
 	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from comments t`), `{"project_key":"BETA"}`)
 	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from comment_mentions t`), `{"project_key":"BETA"}`)
 }

@@ -2,7 +2,9 @@ package delivery
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -187,6 +189,44 @@ func TestRecordDeployAnswersARepeatWithTheStoredRow(t *testing.T) {
 	var rows int
 	if err := pool.QueryRow(ctx, `select count(*) from deploys where program = 'renderer'`).Scan(&rows); err != nil || rows != 2 {
 		t.Fatalf("the renderer's deploys = %d, %v; want 2", rows, err)
+	}
+}
+
+func TestADeployNotNewestRefusalNamesTheDeployThatBlocksIt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	record := func(commit int, generation *int64) (displaymodel.Deploy, error) {
+		deploy := routeDeploy("renderer", commit)
+		deploy.Generation = generation
+		stored, _, err := RecordDeploy(ctx, pool, events.NewBroker(), deploy)
+		return stored, err
+	}
+	generated, err := record(1, new(int64(3)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := record(5, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name       string
+		commit     int
+		generation int64
+		blocking   int64
+		says       string
+	}{
+		{"below the newest generation", 9, 2, generated.ID, "the newest generation of the program is 3"},
+		{"before the current deploy", 4, 4, current.ID, "the current deploy is " + current.Commit},
+	} {
+		_, err := record(test.commit, new(test.generation))
+		var late *DeployNotNewest
+		if !errors.As(err, &late) {
+			t.Fatalf("a deploy %s = %v, want DeployNotNewest", test.name, err)
+		}
+		if late.BlockingDeployID() != test.blocking || !strings.Contains(late.Error(), test.says) {
+			t.Errorf("a deploy %s is blocked by deploy %d saying %q, want deploy %d saying %q", test.name, late.BlockingDeployID(), late, test.blocking, test.says)
+		}
 	}
 }
 

@@ -115,13 +115,24 @@ func forEachRowSecurityKeyCase(t *testing.T, prove func(*testing.T, *Store, rowS
 	t.Helper()
 	allocated := map[string][]string{}
 	for name, entry := range RowSecurityClasses {
-		if entry.View || !entry.Keyed() || entry.Surface != "" && !entry.Activated {
+		if entry.View || !entry.Keyed() || entry.TargetOnly || entry.Surface != "" && !entry.Activated {
 			continue
 		}
 		if entry.Unkeyed {
 			t.Errorf("%s of the surface %s holds no key columns yet", name, entry.Surface)
 		}
 		allocated[entry.Surface] = append(allocated[entry.Surface], name)
+	}
+	targets := targetOnlyRelations(RowSecurityClasses)
+	for name, entry := range RowSecurityClasses {
+		if entry.View || !entry.Keyed() || !entry.TargetOnly && entry.Surface != "" && !entry.Activated {
+			continue
+		}
+		home := slices.Contains(allocated[entry.Surface], name)
+		target := slices.Contains(targets, name)
+		if home == target || target != entry.TargetOnly {
+			t.Errorf("%s has home-key coverage=%t and target-only coverage=%t, want exactly its canonical proof population", name, home, target)
+		}
 	}
 	if len(allocated) == 0 {
 		t.Fatal("no surface owns a keyed relation")

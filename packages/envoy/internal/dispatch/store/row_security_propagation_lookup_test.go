@@ -64,6 +64,20 @@ end $$`)
 	changeRow(t, database, statements.Stamps)
 }
 
+func plantTuples(t *testing.T, database *Store) {
+	t.Helper()
+	for _, table := range []string{"graph_tuples", "priority_tuples", "workflow_tuples"} {
+		changeRow(t, database, fmt.Sprintf(`alter table %[1]s disable trigger user;
+			insert into %[1]s (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+				select 'comment', gen_random_uuid()::text, 'mentions', kind, prefix || gen_random_uuid() || suffix, now(), '{"kind":"user","id":"carol"}', 0
+				from generate_series(1, 500), (values ('issue', 'ACME-', ''), ('artifact', 'ACME-1/', ''), ('ask', '', ''), ('comment', '', ''),
+					('message', '', ''), ('value', '', ''), ('block', 'ACME-1/', '#b'), ('ask_block', 'ask/', '#b'),
+					('comment_block', 'comment/', '#b'), ('message_block', 'message/', '#b')) targets(kind, prefix, suffix);
+			alter table %[1]s enable trigger user;
+			analyze %[1]s`, table))
+	}
+}
+
 type propagationLookup struct {
 	source, child, alias, row, sql string
 	// upper is the table whose rows the statement takes before any update, through the rows of child that name them.
@@ -183,6 +197,18 @@ func (p propagationPlanner) problems(t *testing.T, lookup propagationLookup) []s
 	return problems
 }
 
+func (p propagationPlanner) passesNothing(t *testing.T, lookup propagationLookup, change RowSecurityParent) bool {
+	t.Helper()
+	_, named, found := strings.Cut(propagationRow.ReplaceAllString(lookup.sql, "($$1).*"), " from ")
+	if !found || lookup.alias != "t" {
+		return false
+	}
+	plan := explaintest.GenericPlan(t, t.Context(), p.session, "propagation_upper",
+		"select from (select t.* from public."+lookup.child+" t, "+named+") t, public."+change.Table+" p where "+change.On,
+		[]string{"public." + lookup.source}, []string{"null"}, "set local constraint_exclusion = on")
+	return !slices.ContainsFunc(explaintest.Nodes(t, plan), func(node explaintest.Node) bool { return node.Relation != "" })
+}
+
 func (p propagationPlanner) unsearched(t *testing.T, plan json.RawMessage, alias string, by *regexp.Regexp) []string {
 	t.Helper()
 	nodes := explaintest.Nodes(t, plan)
@@ -219,7 +245,11 @@ func (p propagationPlanner) unsearched(t *testing.T, plan json.RawMessage, alias
 			found = below >= 0 && bitmap(children[at][below])
 		}
 		if !found {
-			problems = append(problems, node.String()+"\n"+explaintest.Outline(t, plan)+"\nindex condition: "+node.IndexCond+"\nfilter: "+node.Filter)
+			var conditions []string
+			for _, scan := range explaintest.IndexScans(t, plan) {
+				conditions = append(conditions, scan.String()+": "+scan.Cond)
+			}
+			problems = append(problems, node.String()+"\n"+explaintest.Outline(t, plan)+"\nindex conditions:\n"+strings.Join(conditions, "\n")+"\nfilter: "+node.Filter)
 		}
 	}
 	if !read {
@@ -244,11 +274,12 @@ func TestEveryPropagationLookupSearchesAnIndexWithTheChangedRow(t *testing.T) {
 			installPropagation(t, database, registry.classes, registry.tables...)
 			if registry.name == "graph" {
 				changeRow(t, database, graphBlockOwnerIndexes)
+				plantTuples(t, database)
 			}
 			// On a table with few rows, an index on the kind alone costs the planner no more than the index on the owner.
 			changeRow(t, database, `insert into embeddings (kind, id, text_snapshot, content_hash)
 				select kind, prefix || gen_random_uuid() || '#b', 'x', 'x' from generate_series(1, 500),
-					(values ('document_block', ''), ('comment_block', 'comment/'), ('ask_part', 'ask/')) windows(kind, prefix);
+					(values ('document_block', ''), ('comment_block', 'comment/'), ('ask_part', 'ask/'), ('message_block', 'message/')) windows(kind, prefix);
 				analyze embeddings`)
 			planner := newPropagationPlanner(t, database)
 			lookups := installedPropagationLookups(t, database)
@@ -311,6 +342,145 @@ func TestARepeatedPropagationUpdateIsFound(t *testing.T) {
 		if repeated := repeatedPropagationUpdates(lookups); len(repeated) != row.repeated {
 			t.Errorf("%s: %v, want %d repeats", row.name, repeated, row.repeated)
 		}
+	}
+}
+
+func TestAPropagationMergesOnlyTheUpdatesThatNameTheSameRows(t *testing.T) {
+	t.Parallel()
+	merged := []string{"insert new p", "update new p", "update old p"}
+	apart := []string{"insert new p", "update new t", "update old t", "update new p", "update old p"}
+	for _, row := range []struct {
+		name, changes string
+		updates       []string
+		repeated      int
+	}{
+		{"the same columns", "p.step_id = t.id and p.step_login = t.login", merged, 0},
+		{"the same columns in another order", "t.login = p.step_login and p.step_id = t.id", merged, 0},
+		{"the same text about the other rows", "p.id = t.step_id and p.login = t.step_login", apart, 2},
+		{"one of the columns", "p.step_id = t.id", apart, 2},
+		{"a further condition", "p.step_id = t.id and p.step_login = t.login and p.sent is not null", apart, 2},
+		{"either column", "p.step_id = t.id or p.step_login = t.login", apart, 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			body, err := RowSecurityList{
+				"steps":   {Class: RowSecurityOwned, Owner: deploymentOwned, LockOrder: 100, Changes: from{rowOf("answers", row.changes)}},
+				"answers": {Class: RowSecurityLink, EachTarget: true, Targets: from{rowOf("steps", "p.id = t.step_id and p.login = t.step_login")}},
+			}.propagateSQL("steps", []string{"answers", "steps"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			lookups, err := propagationLookupsIn("steps", body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var updates []string
+			for _, lookup := range lookups {
+				updates = append(updates, map[bool]string{true: "insert ", false: "update "}[lookup.insert]+lookup.row+" "+lookup.alias)
+			}
+			if !slices.Equal(updates, row.updates) {
+				t.Errorf("the propagation updates the answers in %q, want %q", updates, row.updates)
+			}
+			if repeated := repeatedPropagationUpdates(lookups); len(repeated) != row.repeated {
+				t.Errorf("the check finds %q, want %d repeats", repeated, row.repeated)
+			}
+			if waits := strings.Contains(body, "'answers' = any(started)"); waits != (row.repeated != 0) {
+				t.Errorf("an update waits for the fill of the answers: %t, want %t", waits, row.repeated != 0)
+			}
+		})
+	}
+}
+
+func TestAPropagationTakesAnUpperRowOnlyWhereOneOfItsEdgesCanReachIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		edges []string
+		taken bool
+	}{
+		{"no kind", []string{"p.id = t.to_id"}, true},
+		{"the kind that passes a change on", []string{"t.to_kind = 'issue' and p.id = t.to_id"}, true},
+		{"another kind", []string{"t.to_kind = 'session' and p.id = t.to_id"}, false},
+		{"kinds with that one", []string{"t.to_kind in ('ask', 'issue') and p.id = t.to_id"}, true},
+		{"kinds without that one", []string{"t.to_kind in ('ask', 'comment') and p.id = t.to_id"}, false},
+		{"two edges of other kinds", []string{"t.to_kind = 'ask' and p.id = t.to_id", "t.to_kind in ('block', 'ask_block') and p.name = t.to_id"}, false},
+		{"two edges, one of any kind", []string{"t.to_kind = 'ask' and p.id = t.to_id", "p.name = t.to_id"}, true},
+		{"another kind of the changed row", []string{"p.to_kind = 'session' and p.id = t.to_id"}, true},
+		{"another kind on one side of an or", []string{"t.to_kind = 'session' and p.id = t.to_id or p.name = t.to_id"}, true},
+		{"another kind in brackets with an or", []string{"(t.to_kind = 'session' or p.open) and p.id = t.to_id"}, true},
+		{"another kind in a case", []string{"p.id = case when p.open and t.to_kind = 'session' and p.live then t.to_id else t.from_id end"}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var targets from
+			for _, edge := range row.edges {
+				targets = append(targets, rowOf("roots", edge))
+			}
+			body, err := RowSecurityList{
+				"roots": {Class: RowSecurityOwned, Owner: deploymentOwned, KeyOrder: []string{"id"}, LockOrder: 100},
+				"nodes": {Class: RowSecurityOwned, Owner: deploymentOwned, KeyOrder: []string{"id"}, LockOrder: 200},
+				"links": {Class: RowSecurityLink, EachTarget: true, KeyOrder: []string{"id"}, LockOrder: 300, Targets: targets,
+					Changes: from{rowOf("nodes", "p.id = t.from_id and t.kind = 'part_of' and t.to_kind = 'issue'")}},
+			}.propagateSQL("roots", []string{"links", "nodes", "roots"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			lookups, err := propagationLookupsIn("roots", body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if taken := slices.ContainsFunc(lookups, func(lookup propagationLookup) bool { return lookup.upper == "nodes" }); taken != row.taken {
+				t.Errorf("the propagation takes the nodes before the links: %t, want %t", taken, row.taken)
+			}
+			if !slices.ContainsFunc(lookups, func(lookup propagationLookup) bool { return lookup.update && lookup.child == "links" }) {
+				t.Error("the propagation does not update the links")
+			}
+		})
+	}
+}
+
+func TestTheLookupCheckRefusesAnUpdateThatLosesTheHintOfOneEdge(t *testing.T) {
+	t.Parallel()
+	database, classes := openTestStore(t), graphPropagationClasses()
+	changeRow(t, database, graphBlockOwnerIndexes)
+	plantTuples(t, database)
+	planner := newPropagationPlanner(t, database)
+	for _, update := range []struct {
+		source, child string
+		hinted        int
+	}{
+		{"asks", "graph_tuples", 1},
+		{"comments", "graph_tuples", 1},
+		{"messages", "graph_tuples", 1},
+		{"priority_nodes", "priority_tuples", 2},
+		{"workflow_nodes", "workflow_tuples", 2},
+	} {
+		t.Run(update.source, func(t *testing.T) {
+			problems := func(on string) []string {
+				return planner.problems(t, propagationLookup{source: update.source, child: update.child, alias: "t", update: true,
+					sql: "update public." + update.child + " t set to_id = t.to_id from (select (new).*) p where " + on})
+			}
+			edges := classes.passesTo(update.source, update.child)
+			if found := problems(lookupCondition(edges)); len(found) != 0 {
+				t.Errorf("the check refuses the update with every hint:\n%s", strings.Join(found, "\n"))
+			}
+			hinted := 0
+			for lost, edge := range edges {
+				conditions := make([]string, len(edges))
+				for index, held := range edges {
+					conditions[index] = lookupCondition(from{held})
+				}
+				if conditions[lost] == edge.On {
+					continue
+				}
+				hinted++
+				conditions[lost] = edge.On
+				if on := "(" + strings.Join(conditions, ") or (") + ")"; len(problems(on)) == 0 {
+					t.Errorf("the check accepts the update without the hint of one edge: %s", on)
+				}
+			}
+			if hinted != update.hinted {
+				t.Errorf("%d edges have a hint to lose, want %d", hinted, update.hinted)
+			}
+		})
 	}
 }
 

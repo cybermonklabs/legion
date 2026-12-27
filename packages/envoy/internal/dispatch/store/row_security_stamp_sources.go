@@ -445,7 +445,7 @@ func (l RowSecurityList) stampSourceFreshRead(name string, source stampSource) b
 	case source.Table == treeCheckMembersOf.Table && source.On == treeCheckMembersOf.On:
 		return true
 	case name == "artifacts" && source.Table == "artifact_versions":
-		return source.On == "p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id)"
+		return source.On == "t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id)"
 	case name == "workflow_nodes" && source.Table == "issues":
 		return source.On == "p.key = (select newest.to_id from public.workflow_tuples newest where newest.from_kind = t.kind and newest.from_id = t.id and newest.kind = 'part_of' and newest.to_kind = 'issue' order by newest.seq desc limit 1)"
 	case name == "graph_tuples" && source.Table == "agent_sessions":
@@ -480,9 +480,7 @@ func (c *stampSourceCache) readSQL(guardParent bool) (string, error) {
 	var sql strings.Builder
 	for _, source := range c.sources {
 		order := c.classes[source.Table].KeyOrder
-		live := c.classes[c.name].Surface == "live" || c.name == "events" && source.Table == "events"
-		requires := guardParent || live
-		lock := c.classes.sourceLock(source.stampSource, requires)
+		lock := c.classes.sourceLock(source.stampSource, guardParent)
 		when := ""
 		var err error
 		if source.auxiliary {
@@ -519,7 +517,8 @@ func (c *stampSourceCache) readSQL(guardParent bool) (string, error) {
 			sql.WriteString(read)
 		}
 		sql.WriteString("end if;\n")
-		if source.Required != "" && requires && !source.auxiliary {
+		live := c.classes[c.name].Surface == "live" || c.name == "events" && source.Table == "events"
+		if source.Required != "" && (guardParent || live) && !source.auxiliary {
 			written := "tg_op = 'INSERT' or replacing"
 			if live {
 				written += " or copy_replacing"

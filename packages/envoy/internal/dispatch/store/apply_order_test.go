@@ -612,6 +612,19 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"read": "'ci_reconcile'", "cause": "'seed cause'"},
 		},
 	},
+	"github_repository_observations": {
+		meets: "github_repository_observations_source_check and observation_shape keep delivery pairs separate from REST query evidence; observation_times orders each fact's first and last reads",
+		rows: []map[string]string{
+			{"source": "'github_delivery'", "source_key": "'seed-delivery'", "repository_id": "3130",
+				"repository": "'example/new'", "previous_repository": "'example/old'", "queried_repository": "''",
+				"action": "'renamed'", "visibility": "''",
+				"observed_at": "'2026-01-01 00:00:00+00'", "last_observed_at": "'2026-01-01 00:00:00+00'"},
+			{"source": "'repository_authority_rest'", "source_key": "'seed-rest'", "repository_id": "3131",
+				"repository": "''", "previous_repository": "''", "queried_repository": "'example/query'",
+				"action": "''", "visibility": "'PUBLIC'",
+				"observed_at": "'2026-01-02 00:00:00+00'", "last_observed_at": "'2026-01-03 00:00:00+00'"},
+		},
+	},
 	"github_repository_visibility.visibility": {meets: "github_repository_visibility_visibility_check", literal: "'PUBLIC'"},
 	"going_plan_rows.state":                   {meets: "going_plan_rows_state_check", literal: "'waiting'"},
 	"going_plans": {
@@ -977,7 +990,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"priority_nodes.state":          {meets: "priority node state", literal: "'live'"},
 	"priority_nodes.made_by":        {meets: "a recorded writer", literal: `'{"kind":"user","id":"alice"}'`},
 	"priority_tuples.from_kind":     {meets: "an existing priority", literal: "'priority'"},
-	"priority_tuples.from_id":       {meets: "an existing priority where the stamp requires one; an earlier schema orders this table first", literal: "coalesce((select id from priority_nodes order by id limit 1), 'seed-priority')"},
+	"priority_tuples.from_id":       {meets: "a priority before or after the node stamp is installed", literal: "coalesce((select id from priority_nodes order by id limit 1), 'seed-priority')"},
 	"priority_tuples.to_kind":       {meets: "a priority attribute", literal: "'value'"},
 	"priority_tuples.to_id":         {meets: "a priority title", literal: "'Seed priority title'"},
 	"priority_tuples.kind":          {meets: "a priority title attribute", literal: "'title'"},

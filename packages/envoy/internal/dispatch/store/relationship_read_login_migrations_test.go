@@ -74,6 +74,50 @@ func TestRelationshipAdditiveMigrationsPreserveReadLoginColumns(t *testing.T) {
 	testRelationshipReadMigrations(t, 20261225190404, relationshipReadMigrations[:4])
 }
 
+func TestRepositoryTargetArrayMigrationPreservesReadLoginColumns(t *testing.T) {
+	t.Parallel()
+	const (
+		guards           = "target_owner_required, target_parties, copied_project_keys, copied_owner_required, copied_parties"
+		targetsAndGuards = "target_project_keys, " + guards
+	)
+	testRelationshipReadMigrations(t, 20261225191958, []relationshipReadMigration{{
+		name: "20261225191959_repository_target_arrays.up.sql",
+		grants: []relationshipReadColumns{
+			{"ci_check_runs", guards},
+			{"ci_check_suites", guards},
+			{"ci_commit_statuses", guards},
+			{"ci_merged_head_runs", targetsAndGuards},
+			{"ci_workflow_jobs", guards},
+			{"ci_workflow_runs", guards},
+			{"delivery_changes", targetsAndGuards},
+			{"delivery_pull_requests", targetsAndGuards},
+			{"delivery_run_jobs", targetsAndGuards},
+			{"delivery_run_warnings", targetsAndGuards},
+			{"delivery_runs", targetsAndGuards},
+			{"deploys", targetsAndGuards},
+			{"merge_bot_outcomes", targetsAndGuards},
+			{"merge_bot_pull_request_claims", targetsAndGuards},
+			{"merge_bot_staging_left", targetsAndGuards},
+			{"merge_bot_tells", targetsAndGuards},
+			{"merge_bot_tree_checks", guards},
+			{"merge_window_events", targetsAndGuards},
+			{"merge_window_label_writes", targetsAndGuards},
+			{"merge_window_stack_lending", guards},
+			{"pull_request_attribution_moves", guards},
+			{"pull_request_event_window_checks", targetsAndGuards},
+			{"pull_request_former_heads", targetsAndGuards},
+			{"pull_request_heads", targetsAndGuards},
+			{"pull_request_link_reads", targetsAndGuards},
+			{"pull_request_reads_owed", targetsAndGuards},
+			{"pull_request_reviews", targetsAndGuards},
+			{"pull_request_window_checks", targetsAndGuards},
+			{"pull_request_window_facts", targetsAndGuards},
+			{"pull_request_window_files", targetsAndGuards},
+		},
+		control: relationshipReadColumns{"pull_request_heads", "target_project_keys"},
+	}})
+}
+
 func TestBacklinkSourceReaderMigrationPreservesReadLoginColumn(t *testing.T) {
 	t.Parallel()
 	testRelationshipReadMigrations(t, 20261225195418, relationshipReadMigrations[4:])

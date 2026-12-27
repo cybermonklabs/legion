@@ -1,3 +1,4 @@
+-- Delivery and CI records retain nullable pull-request target keys during expansion.
 alter table public.ci_check_runs add column target_project_keys text[];
 alter table public.ci_check_suites add column target_project_keys text[];
 alter table public.ci_commit_statuses add column target_project_keys text[];

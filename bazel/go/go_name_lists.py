@@ -963,9 +963,10 @@ def go_tests(saved=None, *, graph=None) -> dict:
 
     A go_test not tagged ci-inner is itself. An sh_test holds its inner in data and names it in
     its args or LEGION_WRAPPED_TEST. A service_test or timed_service_test holds the inner in data;
-    its args are the Go arguments, or the tagged/checked wrapper's arguments. A timed service
-    has the deadline and service executable before those arguments. Internal service and runner
-    tests are not independent targets.
+    its args are the Go arguments, or the tagged/checked wrapper's arguments. One that holds several
+    inners names the one those arguments go to once in its args. A timed service has the deadline and
+    service executable before those arguments. Internal service and runner tests are not independent
+    targets.
     """
     tests, inners, wrappers, services = {}, {}, [], []
     internal, rules = set(), go_test_rules(saved, graph=graph)
@@ -1043,8 +1044,13 @@ def go_tests(saved=None, *, graph=None) -> dict:
         if not held:
             continue
         if len(held) != 1:
-            problems.append(f"{label}: its data holds {len(held)} inner Go tests, expected one")
-            continue
+            chosen = [item for word in args if (variable := LABEL_VARIABLE.fullmatch(word))
+                      and (item := absolute(variable.group(1), package)) in held]
+            if len(chosen) != 1:
+                problems.append(f"{label}: its data holds {len(held)} inner Go tests, expected one, or args that "
+                                "name the one they go to once")
+                continue
+            held = chosen
         service = rules.get(label, {})
         if kind == "timed_service_test":
             service_label = attributes_of(service).get("service", {}).get("stringValue", "")

@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -115,6 +117,7 @@ func TestAPoisonMessageInABatchIsParkedAndTheOther99Apply(t *testing.T) {
 		name       string
 		answer     func(context.Context, pgx.Tx, cievents.Message) error
 		keys       bool
+		deadlock   bool
 		wantParked bool
 		wantError  string
 	}{
@@ -144,18 +147,74 @@ func TestAPoisonMessageInABatchIsParkedAndTheOther99Apply(t *testing.T) {
 					return nil
 				}
 			}()},
+		{name: "a real PostgreSQL deadlock once", deadlock: true, wantParked: false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			calls := &recordingCI{}
-			r := newCIRig(t, writingRegistry(calls, row.answer), ciRigOptions{})
+			answer := row.answer
+			finishCh := make(chan func(), 1)
+			var shared *store.Pool
+			if row.deadlock {
+				var failed atomic.Bool
+				answer = func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
+					if msg.ID != "delivery-50" || !failed.CompareAndSwap(false, true) {
+						return nil
+					}
+					var txPID uint32
+					if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&txPID); err != nil {
+						return err
+					}
+					if _, err := tx.Exec(ctx, `select 1 from ci_rig_deadlock_rows where id = 'a' for update`); err != nil {
+						return err
+					}
+					contender, otherPID := crossingPool(t, shared, nil, leavesTheCycle)
+					otherTx, err := contender.Begin(testwait.Context(t))
+					if err != nil {
+						t.Fatalf("begin contending transaction: %v", err)
+					}
+					if _, err := otherTx.Exec(testwait.Context(t), `select 1 from ci_rig_deadlock_rows where id = 'b' for update`); err != nil {
+						_ = otherTx.Rollback(context.Background())
+						t.Fatalf("contender lock row b: %v", err)
+					}
+					waited := make(chan error, 1)
+					go func() {
+						_, err := otherTx.Exec(testwait.Context(t), `select 1 from ci_rig_deadlock_rows where id = 'a' for update`)
+						waited <- err
+					}()
+					if err, ended := storetest.WaitForQueuedBehindBackend(t, &store.Store{Pool: shared}, txPID, otherPID, waited); ended {
+						_ = otherTx.Rollback(context.Background())
+						t.Fatalf("contender did not queue behind batch on row a (%v)", err)
+					}
+					finishCh <- func() {
+						defer func() { _ = otherTx.Rollback(context.Background()) }()
+						if err := testwait.Receive(t, "contender to unblock after batch deadlocked", waited); err != nil {
+							t.Fatalf("contender was ended in batch's place: %v", err)
+						}
+					}
+					_, err = tx.Exec(ctx, `select 1 from ci_rig_deadlock_rows where id = 'b' for update`)
+					return err
+				}
+			}
+			r := newCIRig(t, writingRegistry(calls, answer), ciRigOptions{})
+			shared = r.pool
 			r.rowsTable()
 			if row.keys {
 				poisonKeysTable(t, r, "delivery-50")
 			}
+			if row.deadlock {
+				if _, err := shared.Exec(context.Background(), `create table ci_rig_deadlock_rows (id text primary key);
+					insert into ci_rig_deadlock_rows (id) values ('a'), ('b')`); err != nil {
+					t.Fatalf("create deadlock rows table: %v", err)
+				}
+				r.pool = storetest.Traced(t, shared, nil, map[string]string{"deadlock_timeout": endsTheCycle})
+			}
 			last := r.publishDeliveries(ciTestKind, 100)
 			r.start()
 			r.awaitAckFloor(last)
+			if row.deadlock {
+				testwait.Receive(t, "deadlock contender cleanup", finishCh)()
+			}
 			rows := r.rows()
 			parked, ok := r.parked(r.streamEpoch(), 50)
 			switch {

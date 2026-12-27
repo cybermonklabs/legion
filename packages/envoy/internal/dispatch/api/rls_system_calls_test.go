@@ -39,13 +39,17 @@ var systemUses = map[string]systemUse{
 	"server.eventLogUnbrokenThrough":      {1, "a position in the whole event log: an id that the caller does not see is no gap in it"},
 	"systemLogRead":                       {1, "reads the whole log's identity, positions and replay bounds; emitted scoped rows are read again under the receiving request viewer"},
 	"server.feedEvents":                   {1, "reads positions of the whole event log, and events that it shows the socket only after its viewer is asked for each"},
-	"server.eventSeesUnknownReplySource":  {1, "asks whether the caller sees every project, which a caller that a policy hides a project from could not tell"},
+	"systemLogRead":                       {1, "reads the whole log's identity, positions and replay bounds; emitted scoped rows are read again under the receiving request viewer"},
 	"server.viewerOf":                     {1, "resolves the caller's viewer, under which its statements then run"},
 	"server.requestViewerOf":              {2, "whether there is a database to resolve the caller's viewer on"},
+	"actorAnswer.finish":                  {1, "whether there is a database to resolve the caller's viewer before projecting session actors"},
 	"server.documentSocketViewer":         {1, "whether there is a database to resolve the caller's viewer on"},
 	"server.brokerTokenActor":             {2, "reads a person pod's Sandbox assignment during broker authentication, before any viewer exists"},
 	"server.recordSessionToken":           {2, "records the session-person tie proved by a broker token during authentication, before any viewer exists"},
 	"server.recordSessionUse":             {1, "records verified or writer-named session use apart from the request's transaction, without resolving or changing its content viewer"},
+	"server.followSessionTuples":          {1, "asks privacy only for an open session mark, after the independent use commits"},
+	"server.drainSessionTuples":           {1, "repairs a marked session's tuple keys in independent canonical step transactions before protected content"},
+	"settleSessionTuples":                 {1, "removes request-write commit hooks and marks canonical session-tuple repair as system work"},
 	"server.resolvePersonalToken":         {1, "whether there is a database to read the caller's token on"},
 	"server.personalTokenActor":           {1, "whether there is a database to read the caller's token on"},
 	"server.lookUpPersonalToken":          {2, "reads the caller's token and records its use, before any viewer exists"},
@@ -69,6 +73,7 @@ var systemUses = map[string]systemUse{
 	"server.drainSearchItemsBeforeSearch": {1, "applies the queue of the search table, for every project, where no worker of the process does"},
 	"server.storeTreesDetached":           {2, "stores display trees after requests finish; partition creation and cache writes are server work, while request reads keep their viewer"},
 	"server.writeRecipients":              {1, "names everyone a write reached as the outbox recorded it, which a limited member's answer then narrows"},
+	"server.eventSeesUnknownReplySource":  {1, "authoritatively checks whether an open viewer sees every project before exposing an unplaced reply quote"},
 }
 
 func TestTheAPIsSystemCallsAreTheListedOnes(t *testing.T) {

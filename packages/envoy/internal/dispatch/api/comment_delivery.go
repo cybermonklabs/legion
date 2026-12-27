@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -508,13 +509,13 @@ func (s *server) loadCommentCreatedEvent(ctx context.Context, q queryer, comment
 	ownerColumn, ownerID := commentEventOwner(comment)
 	var event model.Event
 	var actor, payload []byte
-	if err := q.QueryRow(ctx, eventSelect+`
+	if err := q.QueryRow(ctx, eventColumns+`, `+asof.ApprovalFollowerActorsSQL("e")+eventFrom+`
 		where e.`+ownerColumn+` = $1 and e.type = 'comment.created' and e.payload ->> 'id' = $2
 		order by e.seq desc
 		limit 1
 	`, ownerID, comment.ID).Scan(
 		&event.ID, &event.IssueKey, &event.ArtifactID, &event.Project, &event.Seq, &event.Type,
-		&actor, &event.Notify, &event.CreatedAt, &payload,
+		&actor, &event.Notify, &event.CreatedAt, &payload, &event.ApprovalFollowers,
 	); err != nil {
 		return model.Event{}, err
 	}
@@ -523,6 +524,11 @@ func (s *server) loadCommentCreatedEvent(ctx context.Context, q queryer, comment
 	}
 	if err := json.Unmarshal(payload, &event.Payload); err != nil {
 		return model.Event{}, fmt.Errorf("decode comment-created event payload: %w", err)
+	}
+	if len(event.ApprovalFollowers) != 0 {
+		if fields, ok := event.Payload.(map[string]any); ok {
+			fields["approval_followers"] = event.ApprovalFollowers
+		}
 	}
 	return event, nil
 }
@@ -1136,7 +1142,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			}
 		}
 		if plan.thread.AskID != nil {
-			if _, err := follow.Queue(b, event.ID); err != nil {
+			if _, err := follow.Queue(r.Context(), b, event.ID); err != nil {
 				return err
 			}
 		}
@@ -1174,12 +1180,5 @@ func queueAnsweredDelivery(
 	if answered.itemID == "" || model.DeliveryTaken(answered.was) || !graphstore.AddressFits(session) {
 		return nil
 	}
-	store.QueueAsOwner(b, store.OwnerRecordsReachedSession, func(b *store.WriteBatch) {
-		graphstore.QueueWrite(b, nil, []graphstore.Tuple{{
-			FromKind: answered.itemKind, FromID: answered.itemID, Kind: graphstore.TupleDeliveredTo,
-			ToKind: graphstore.KindSession, ToID: session,
-			At: at, Who: actor, SourceEvent: event, Asserted: true,
-		}})
-	})
-	return nil
+	return graphstore.QueueDeliveredTo(b, answered.itemKind, answered.itemID, session, actor, at, event)
 }

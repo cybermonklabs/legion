@@ -2,13 +2,16 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRoute(routeDecl{
-	Method:  http.MethodGet,
-	Pattern: "/api/v1/deploys",
-	Auth:    authAny,
-	Sight:   sightFiltered,
+	Method:     http.MethodGet,
+	Pattern:    "/api/v1/deploys",
+	Auth:       authAny,
+	Sight:      sightOpenOnly,
+	OwnerRules: []store.OwnerRule{store.OwnerReadsRepositoryReferences},
 	Description: "Read each program's current deploy in ?repo=owner/repo, ordered by program, with its source, writer and known or unknown workflow run attempt, and the generation, image_digest and config_fingerprint its sender gave, each absent where it gave none." +
 		"\n\n" +
 		"dispatch deploys reads {repo, deploys}, with one current row per program in program order. Each row " +

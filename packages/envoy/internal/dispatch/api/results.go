@@ -582,7 +582,7 @@ func (s *server) recordResultUnderOwnerLocks(
 		return recordedCheckResult{}, err
 	}
 	if input.CarriedFrom != nil {
-		if err := keepGoingCopyProtection(ctx, tx, "check_results", result.ID, input.carryProtection); err != nil {
+		if err := keepGoingCopyProtection(ctx, tx, keepCheckResultProtection, result.ID, input.carryProtection); err != nil {
 			return recordedCheckResult{}, err
 		}
 	}
@@ -625,9 +625,10 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view := resultsView{
-		standing:      len(standing) == 1,
-		noComparisons: len(comparisons) == 1,
-		check:         query.Get("check"),
+		standing:              len(standing) == 1,
+		noComparisons:         len(comparisons) == 1,
+		check:                 query.Get("check"),
+		captureItemIdentities: true,
 	}
 	if at != noCommitNamed && !commitid.Valid(at) {
 		writeError(w, r, apicode.InvalidQuery,
@@ -640,10 +641,16 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	body, _, err := s.readIssueChecksView(r.Context(), issueKey, at, nil, trees, nil, view)
+	body, reader, err := s.readIssueChecksView(r.Context(), issueKey, at, nil, trees, nil, view)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if reader != nil {
+		if err := reader.projectItemIdentities(r.Context(), body.Checks); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if _, atCut := asof.CutFrom(r.Context()); !atCut {
 		answerCompatibilityCurrency(body.Checks, at)
@@ -657,9 +664,10 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate 
 }
 
 type resultsView struct {
-	standing      bool
-	check         string
-	noComparisons bool
+	standing              bool
+	noComparisons         bool
+	check                 string
+	captureItemIdentities bool
 }
 
 func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader, claims *gateOpenHeads, view resultsView) (issueCheckResults, *comparisonReader, error) {
@@ -721,6 +729,7 @@ func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, g
 			defer func() { <-s.resultsReads }()
 		}
 		reader = newComparisonReader(ctx, s, at, map[string]repositoryAnswer{issueKey: repo})
+		reader.captureItemIdentities = view.captureItemIdentities
 		reader.gateHeads = claims
 		reader.learn(ctx, checks)
 		headCI, err := s.deriveCIResults(ctx, reader, issueKey, checks, gate)

@@ -2,7 +2,7 @@ package store
 
 import "fmt"
 
-// RowSecuritySettledDeliverySQL installs the request policies of the settled delivery relations.
+// RowSecuritySettledDeliverySQL installs every settled delivery policy, including both server-only session-group tables.
 func RowSecuritySettledDeliverySQL(installed RowSecurityList) (string, error) {
 	classes := cloneRowSecurityClasses(installed)
 	names := make([]string, 0, len(deliveryRowSecurityRelations))

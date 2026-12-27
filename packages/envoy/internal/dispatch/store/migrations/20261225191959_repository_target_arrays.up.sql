@@ -124,3 +124,9 @@ begin
     perform delivery_change_log('run_job', v_kind, r.repo, r.run_id::text, v_t, v_t);
     return null;
 end $$;
+
+revoke all on function public.delivery_pull_requests_changed(),
+    public.delivery_runs_changed(),
+    public.delivery_run_jobs_changed()
+from public, dispatch_app, dispatch_row_limited;
+

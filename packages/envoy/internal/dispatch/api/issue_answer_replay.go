@@ -72,18 +72,9 @@ func (s *server) authorizeStoredIssueCreate(w http.ResponseWriter, r *http.Reque
 const (
 	hiddenIssueHolder = "an issue of another project"
 	hiddenAncestor    = "an ancestor"
-
-	keptRefusalWithheld = "this saved refusal cannot be shown because an issue key in it is not readable now; " +
-		"send the request under a new Idempotency-Key"
 )
 
 var issueKeyShaped = regexp.MustCompile(text.IssueKeyShape)
-
-type withheldRefusal struct {
-	Code    string          `json:"code"`
-	Error   string          `json:"error"`
-	Changed json.RawMessage `json:"changed,omitempty"`
-}
 
 func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body []byte) ([]byte, bool, error) {
 	route, mounted := mountedRoute(ctx)
@@ -94,12 +85,10 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 	if err != nil || status < http.StatusBadRequest {
 		return projected, changed, err
 	}
-	withheld := withheldRefusal{Code: keptRefusalCode(body), Error: keptRefusalWithheld}
 	judged := projected
 	if _, statusChange, _ := keptIssueAnswerShapes(route.Shape, status); statusChange {
 		if start, end, found := topLevelMember(projected, "changed"); found {
 			judged = slices.Concat(projected[:start], projected[end:])
-			withheld.Changed = projected[start:end]
 		}
 	}
 	viewer, _ := viewerFrom(ctx)
@@ -109,12 +98,10 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 	} else if readable {
 		return projected, changed, nil
 	}
-	answer, err := json.Marshal(withheld)
+	answer, err := withholdRefusal(ctx, status, projected)
 	return answer, true, err
 }
 
-// readsEveryIssue reports whether each key is an issue that viewer can read, so a key that no issue
-// holds answers as a hidden one does.
 func readsEveryIssue(ctx context.Context, q store.Queryer, viewer model.Viewer, keys []string) (bool, error) {
 	if len(keys) == 0 {
 		return true, nil

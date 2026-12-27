@@ -48,7 +48,7 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 		}
 	}
 	named, unread, issue := privateFrameProjects(sessionID, msg)
-	if len(named) == 0 && unread == "" {
+	if len(named) == 0 && unread == "" && issue.event == nil {
 		return framePasses()
 	}
 	private, readable := m.private.placed()
@@ -76,11 +76,14 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 			return frameDrops(withheldPrivateProject)
 		}
 	}
-	if issue.event == nil || (readable && len(private) == 0) {
+	if issue.event == nil || m.private.public() {
 		return framePasses()
 	}
 	pending := false
 	verdict := issue.project(msg.Data, func(project string) bool {
+		if project == "" {
+			return false
+		}
 		if slices.Contains(scope.projects, project) {
 			return true
 		}
@@ -92,9 +95,10 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 		}
 		return false
 	}, func() bool {
-		return readable && scope.known && !slices.ContainsFunc(private, func(project string) bool {
-			return !slices.Contains(scope.projects, project)
-		})
+		if !readable {
+			pending = true
+		}
+		return false
 	})
 	if pending && verdict.action == framePass {
 		return frameGivesBack()
@@ -156,6 +160,7 @@ func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []str
 	if err != nil {
 		return nil, frameKeyWithheld(err).reason, issue
 	}
+	projectable := dispatchProjectableFrame{event: event, delivery: delivery, session: sessionID}
 	switch {
 	case project != "":
 		if project != contracts.NoProject {
@@ -164,7 +169,7 @@ func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []str
 		if child != "" {
 			named = append(named, child)
 		}
-		return named, "", dispatchProjectableFrame{event: event, delivery: delivery}
+		return named, "", projectable
 	case placed || delivery == nil:
 		return nil, withheldDispatchProjectUnread, issue
 	}
@@ -175,7 +180,7 @@ func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []str
 	case !direct || !sessionsOwnAgentSubject(sessionID, msg.Subject):
 		return nil, withheldDispatchProjectUnread, issue
 	}
-	return named, "", issue
+	return named, "", projectable
 }
 
 func dispatchAnnouncement(subject, topic string, data []byte) bool {

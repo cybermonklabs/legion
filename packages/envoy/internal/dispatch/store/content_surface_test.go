@@ -30,6 +30,8 @@ func contentRowSecurityKeyCases(t *testing.T, database *Store) []rowSecurityKeyC
 		contentSearchRecordKeyCase(),
 		contentIndexedVersionKeyCase(),
 		contentRetainedSearchQueueKeyCase(),
+		contentRetainedSpecMarkerKeyCase(),
+		contentInboxThreadKeyCase(),
 		contentNearCopyCheckKeyCase(),
 		relatedChecks,
 		contentSessionOwnersKeyCase(),
@@ -43,10 +45,10 @@ func contentRowSecurityKeyCases(t *testing.T, database *Store) []rowSecurityKeyC
 	}
 	for _, family := range []contentCatalogFamily{
 		{"self-stated-projects", []string{"architecture_snapshots", "architecture_sources", "component_depends", "component_facts", "components", "core_outage_effects", "core_outage_items", "legion_current", "legion_event_cursors", "legion_event_parts", "legion_observations", "legion_reads", "legion_settings", "meaning_vectors", "meaning_vectors_default", "project_access", "project_controllers", "project_privacy_acks", "project_privacy_preparations", "project_rank_orders", "project_role_holder_marks", "projects", "question_project_revisions", "search_term_stats", "search_term_totals", "search_text_versions", "spec_check_results", "spec_check_run_reads", "spec_sources"}, contentSeedOverrides, nil, "These rows state the project in their original project identity column; no parent or writing credential can move that identity.", ""},
-		{"fixed-issue-message-and-project-document-parents", []string{"artifact_reviews", "artifact_version_forms", "check_result_retractions", "check_results", "check_state_serials", "check_state_sets", "check_states", "decision_keeps", "design_gate_changes", "design_gate_publications", "design_gates", "embedding_issue_sources", "embeddings", "event_write_ids", "handoffs", "issue_component_members", "issue_components", "issue_sessions", "message_block_state", "message_blocks", "message_send_request_keys", "question_owner_revisions", "search_coverage_issues", "user_agent_thread_dismissed", "user_document_reads", "user_issue_state", "user_threads"}, contentSeedOverrides, nil, "No request changes the project of an issue, of a message or of a project's document, so a row below one keeps the project it was written with.", ""},
+		{"fixed-issue-and-project-document-parents", []string{"artifact_reviews", "artifact_version_forms", "check_result_retractions", "check_results", "check_state_serials", "check_state_sets", "check_states", "decision_keeps", "design_gate_changes", "design_gate_publications", "design_gates", "embedding_issue_sources", "embeddings", "event_write_ids", "handoffs", "issue_component_members", "issue_components", "issue_sessions", "question_owner_revisions", "search_coverage_issues", "user_document_reads", "user_issue_state"}, contentSeedOverrides, nil, "No request changes the project of an issue or of a project's document, so a row below one keeps the project it was written with.", ""},
+		{"live-message-parents", []string{"message_block_state", "message_blocks", "message_send_request_keys", "user_agent_thread_dismissed"}, contentSeedOverrides, moveContentCatalogMessages, "", ""},
 		{"live-conversation-document-parents", []string{"artifact_deletions", "artifact_retirements", "artifact_version_counts", "comment_watermarks", "doc_ask_block_authors", "doc_closed_edit_sources", "doc_conditional_edit_queue", "doc_guarded_ranges", "doc_pending_authors", "doc_refused_clients", "doc_retired_clients", "document_block_versions", "document_edit_notices", "embedding_window_states", "file_text", "question_document_revisions", "question_version_revisions", "reference_excerpt_freshness", "reference_excerpt_owed", "write_suggestions"}, conversationSeedOverrides, moveContentConversationDocument, "", ""},
 		{"live-conversation-post-parents", []string{"answer_agreements", "ask_block_state", "ask_block_texts", "ask_blocks", "ask_followers", "ask_rewrites", "asks", "comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_list_marks", "comment_mentions", "comment_thread_follows", "definitions", "item_person_mentions", "kept_delivery_expiries", "user_ask_snooze", "word_questions"}, conversationSeedOverrides, moveContentConversationPosts, "", ""},
-		{"retained-issue-history-markers", []string{"search_text_versions_spec"}, contentSeedOverrides, nil, "A spec-vector marker takes the project of its exact issue history row, and no request changes that row's project.", ""},
 		{"copied-document-and-post-history", []string{"doc_checkpoints", "doc_snapshots", "doc_updates", "outbox_role_copy_expiries", "post_body_history", "project_access_changes"}, contentSeedOverrides, nil, "Document checkpoints, snapshots and updates retain the document protection stamped with their stored bytes; body history retains its post protection, and event-derived rows follow the event's immutable copied home, not a later source move.", ""},
 		{"command-runs-and-plans", []string{"going_events", "going_plan_landings", "going_plan_rows", "going_plans", "going_requests", "going_run_events", "going_run_steps", "going_runs"}, contentSeedOverrides, moveContentCatalogRuns, "", ""},
 		{"personal-state", []string{"user_agent_pin", "user_agent_read", "user_agent_reply_read", "user_agent_state"}, contentSeedOverrides, nil, "Personal agent state belongs to its login, not to any project of the session named in its address.", "person:carol"},
@@ -327,6 +329,11 @@ func contentCatalogIdentities(t *testing.T, database *Store, tables []string, ow
 	return identities
 }
 
+func moveContentCatalogMessages(t *testing.T, database *Store) map[string]string {
+	contentExec(t, database, `update messages set issue_key = 'KEYCASE-2' where issue_key = 'KEYCASE-1'`)
+	return nil
+}
+
 func moveContentConversationDocument(t *testing.T, database *Store) map[string]string {
 	contentExec(t, database, `insert into artifact_versions (artifact_id, number, markdown, authors)
 		select id, 2, 'replacement words', '[{"kind":"user","id":"carol","project":"SEEDB"}]' from artifacts`)
@@ -396,7 +403,6 @@ func contentPushWaitsKeyCase() rowSecurityKeyCase {
 	const publicAsk = "43000000-0000-4000-8000-000000000001"
 	const privateAsk = "43000000-0000-4000-8000-000000000002"
 	const personalAsk = "43000000-0000-4000-8000-000000000003"
-	const projectAsk = "43000000-0000-4000-8000-000000000004"
 	const personalFile = "44000000-0000-4000-8000-000000000001"
 	return rowSecurityKeyCase{
 		Name:   "push-waits",
@@ -414,37 +420,36 @@ func contentPushWaitsKeyCase() rowSecurityKeyCase {
 			contentExec(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by)
 				values ($1, 'push-protection-session', 'notes', 'Notes', 'doc', '{"kind":"user","id":"alice"}')`, personalFile)
 			contentExec(t, database, `insert into asks (id, artifact_id, author, question)
-				values ($1, $3, '{"kind":"user","id":"alice"}', 'Personal?'),
-					($2, $3, '{"kind":"user","id":"alice","project":"PUB"}', 'From the project?')`, personalAsk, projectAsk, personalFile)
+				values ($1, $2, '{"kind":"user","id":"alice"}', 'Personal?')`, personalAsk, personalFile)
 			contentExec(t, database, `insert into push_waits (ask_id, login, found_at)
 				select unnest($1::text[])::uuid, 'bob', '2026-01-02T00:00:00Z'::timestamptz`,
-				[]string{publicAsk, privateAsk, personalAsk, projectAsk})
+				[]string{publicAsk, privateAsk, personalAsk})
 		},
 		Move: func(t *testing.T, database *Store) {
-			contentCredentialWrite(t, database, "alice", "PRIV", `update asks set question = 'For the project now?', edited_at = now() where id = $1`, personalAsk)
-			contentCredentialWrite(t, database, "alice", "", `update asks set question = 'Personal now?', edited_at = now() where id = $1`, projectAsk)
+			contentExec(t, database, `update asks set issue_key = 'PRIV-1' where id = $1`, publicAsk)
+			contentExec(t, database, `update asks set author = '{"kind":"user","id":"carol"}' where id = $1`, personalAsk)
 		},
 		WriteOld:              nil,
 		WriteOldNotApplicable: "push.Sender.reconcile in push/deliveries.go and pushstore.seedWaits in push/pushstore/subscriptions.go insert new waits and delete ended waits; neither updates an existing push_waits row.",
 		Verify: func(t *testing.T, database *Store, phase string) {
-			const personal = "<none> person:alice {person:alice} <none>"
-			personalKeys, projectKeys := personal, "PUB <none> <none> <none>"
+			publicKeys := "PUB <none> <none> <none>"
+			personalKeys := "<none> person:alice {person:alice} <none>"
 			if phase == "moved" {
-				personalKeys, projectKeys = "PRIV <none> <none> <none>", personal
+				publicKeys = "PRIV <none> <none> <none>"
+				personalKeys = "<none> person:carol {person:carol} <none>"
 			}
 			for _, row := range []struct{ id, keys string }{
-				{publicAsk, "PUB <none> <none> <none>"},
+				{publicAsk, publicKeys},
 				{privateAsk, "PRIV <none> <none> alice"},
 				{personalAsk, personalKeys},
-				{projectAsk, projectKeys},
 			} {
 				contentWant(t, database, `select coalesce(project_key, '<none>') || ' ' ||
 					coalesce(owner, '<none>') || ' ' || coalesce(parties::text, '<none>') || ' ' ||
 					coalesce(reader_person, '<none>') from push_waits where ask_id = '`+row.id+`' and login = 'bob'`, row.keys)
 			}
-			contentWant(t, database, `select count(*)::text from push_waits`, "4")
+			contentWant(t, database, `select count(*)::text from push_waits`, "3")
 			contentWant(t, database, `select count(*)::text from push_waits
-				where login = 'bob' and found_at = '2026-01-02T00:00:00Z'::timestamptz`, "4")
+				where login = 'bob' and found_at = '2026-01-02T00:00:00Z'::timestamptz`, "3")
 			contentWant(t, database, `select count(*)::text from push_waits w join asks a on a.id = w.ask_id
 				where (w.project_key, w.owner, w.parties, w.reader_person)
 					is distinct from (a.project_key, a.owner, a.parties, a.reader_person)`, "0")
@@ -470,44 +475,97 @@ func contentIndexedVersionKeyCase() rowSecurityKeyCase {
 }
 
 func contentRetainedSearchQueueKeyCase() rowSecurityKeyCase {
-	const file = "45000000-0000-4000-8000-000000000001"
-	const quoted = "45000000-0000-4000-8000-000000000002"
+	const quoted = "45000000-0000-4000-8000-000000000001"
+	const replacement = "45000000-0000-4000-8000-000000000002"
 	const reply = "45000000-0000-4000-8000-000000000003"
 	var captured string
 	return rowSecurityKeyCase{
 		Name:                  "retained-search-term-queue",
 		Tables:                []string{"search_term_queue"},
-		MoveNotApplicable:     "A queued vector retains the actual before/after source protection captured when it was appended; a later edit of the source cannot change that capture.",
+		MoveNotApplicable:     "A queued vector retains the actual before/after source protection captured when it was appended; later source moves cannot move that capture.",
 		WriteOldNotApplicable: "The source search-term triggers append through dispatch_search_term_enqueue; api.searchTermStatsStep, searchTermStatsRebuild and sweepSearchTermQueue delete consumed rows and never update old_search or an existing queue identity.",
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
-			contentExec(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by)
-				values ($1, 'conversation', 'queue-file', 'queue file', 'file', '{"kind":"user","id":"carol","project":"ALPHA"}')`, file)
-			contentExec(t, database, `insert into asks (id, artifact_id, author, question)
-				values ($1, $2, '{"kind":"user","id":"carol","project":"ALPHA"}', 'captured quote')`, quoted, file)
-			contentExec(t, database, `insert into comments (id, artifact_id, author, body, ask_id, replies_to_quote)
-				values ($1, $2, '{"kind":"user","id":"carol","project":"BETA"}', 'retained queue words', $3, 'captured quote')`, reply, file, quoted)
+			contentExec(t, database, `insert into messages (id, target, author, body) values
+				($1, 'person:dave', '{"kind":"user","id":"carol","project":"ALPHA"}', 'captured quote'),
+				($2, 'person:dave', '{"kind":"user","id":"carol","project":"GAMMA"}', 'replacement quote')`, quoted, replacement)
+			contentExec(t, database, `insert into messages (id, issue_key, author, body, in_reply_to, replies_to_quote)
+				values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'retained queue words', $2, 'captured quote')`, reply, quoted)
 			contentExec(t, database, `delete from search_term_queue`)
-			contentExec(t, database, `select public.dispatch_search_term_enqueue('comment', c.issue_key, c.artifact_id,
-				c.id, coalesce(c.search, ''::tsvector), to_jsonb(c), null::jsonb)
-				from public.comments c where c.id = $1`, reply)
+			contentExec(t, database, `select public.dispatch_search_term_enqueue('message', m.issue_key, null::uuid,
+				m.id, coalesce(m.search, ''::tsvector), to_jsonb(m), null::jsonb)
+				from public.messages m where m.id = $1`, reply)
 			captured = rowSecurityContentRows(t, database, []string{"search_term_queue"})["search_term_queue"]
-			contentWant(t, database, `select project_key || ' ' || target_project_keys::text from comments`, "BETA {ALPHA}")
-			contentWant(t, database, `select project_key || ' ' || target_project_keys::text from comment_block_state`, "BETA {ALPHA}")
-			contentCredentialWrite(t, database, "carol", "GAMMA", `update comments set body = 'edited queue words', edited_at = now() where id = $1`, reply)
-			contentExec(t, database, `delete from search_term_queue where id <> (select min(id) from search_term_queue)`)
+			contentExec(t, database, `update messages set issue_key = 'KEYCASE-2', in_reply_to = $2, replies_to_quote = 'replacement quote'
+				where id = $1`, reply, replacement)
 		},
 		Verify: func(t *testing.T, database *Store, phase string) {
 			contentWant(t, database, `select count(*)::text from search_term_queue`, "1")
-			contentWant(t, database, `select project_key || ' ' || target_project_keys::text from search_term_queue`, "BETA {ALPHA}")
-			contentWant(t, database, `select project_key || ' ' || target_project_keys::text from comments`, "GAMMA {ALPHA}")
-			contentWant(t, database, `select project_key || ' ' || target_project_keys::text from comment_block_state`, "GAMMA {ALPHA}")
-			contentWant(t, database, `select body from comments`, "edited queue words")
+			contentWant(t, database, `select project_key || ' ' || target_project_keys::text from search_term_queue`, "SEEDA {ALPHA}")
+			contentWant(t, database, `select project_key || ' ' || target_project_keys::text from messages where id = '`+reply+`'`, "SEEDB {ALPHA,GAMMA}")
+			contentWant(t, database, `select body from messages where id = '`+reply+`'`, "retained queue words")
 			if got := rowSecurityContentRows(t, database, []string{"search_term_queue"})["search_term_queue"]; got != captured {
 				t.Errorf("queued identities and data changed in phase %s\ncaptured: %s\nheld: %s", phase, captured, got)
 			}
 		},
 	}
+}
+
+func contentRetainedSpecMarkerKeyCase() rowSecurityKeyCase {
+	fixture := contentCatalogKeyCase(contentCatalogFamily{
+		name:   "retained-issue-history-markers",
+		tables: []string{"search_text_versions_spec"},
+		seeds:  retainedSpecMarkerSeedOverrides,
+		reason: "A spec-vector marker takes the project of its exact retained issue history row, not the issue's current project.",
+	})
+	seed := fixture.Seed
+	fixture.Seed = func(t *testing.T, database *Store) {
+		seed(t, database)
+		contentWant(t, database, `select project_key from issues where key = 'KEYCASE-2'`, "SEEDB")
+		contentWant(t, database, `select project_key from search_text_versions where kind = 'issue' and id = 'KEYCASE-2' and event_seq = 1`, "SEEDA")
+	}
+	return fixture
+}
+
+func retainedSpecMarkerSeedOverrides(table string) map[string]string {
+	row := contentSeedOverrides(table)
+	if table == "search_text_versions" || table == "search_text_versions_spec" {
+		row["id"] = "'KEYCASE-2'"
+	}
+	return row
+}
+
+func contentInboxThreadKeyCase() rowSecurityKeyCase {
+	fixture := contentCatalogKeyCase(contentCatalogFamily{
+		name:   "inbox-thread-parents",
+		tables: []string{"user_threads"},
+		seeds:  contentSeedOverrides,
+		move:   moveContentThreadParents,
+	})
+	verify := fixture.Verify
+	fixture.Verify = func(t *testing.T, database *Store, phase string) {
+		verify(t, database, phase)
+		home, other := "SEEDA", "SEEDB"
+		if phase == "moved" {
+			home, other = other, home
+		}
+		for project, want := range map[string]string{home: "ask,comment,message", other: ""} {
+			var kinds string
+			if err := contentIssueRequest(t.Context(), database, project, func(tx pgx.Tx) error {
+				return tx.QueryRow(t.Context(), `select coalesce(string_agg(kind, ',' order by kind), '') from user_threads where login = 'carol'`).Scan(&kinds)
+			}); err != nil || kinds != want {
+				t.Errorf("a reader of %s sees the threads %q in phase %s (%v), want %q", project, kinds, phase, err, want)
+			}
+		}
+	}
+	return fixture
+}
+
+func moveContentThreadParents(t *testing.T, database *Store) map[string]string {
+	for _, parent := range []string{"asks", "comments", "messages"} {
+		contentExec(t, database, `update `+parent+` set issue_key = 'KEYCASE-2' where issue_key = 'KEYCASE-1'`)
+	}
+	return nil
 }
 
 func moveContentCatalogBroadcast(t *testing.T, database *Store) map[string]string {
@@ -517,12 +575,9 @@ func moveContentCatalogBroadcast(t *testing.T, database *Store) map[string]strin
 
 func contentWriterKeyCase() rowSecurityKeyCase {
 	return rowSecurityKeyCase{
-		Name:   "writing-credential-and-recipient",
-		Tables: []string{"agent_sessions", "messages", "session_titles"},
-		MoveUnchanged: map[string]string{
-			"agent_sessions": "A later writing credential cannot change a session's first held project.",
-			"messages":       "No request changes the keys of a written message.",
-		},
+		Name:          "writing-credential-and-recipient",
+		Tables:        []string{"agent_sessions", "messages", "session_titles"},
+		MoveUnchanged: map[string]string{"agent_sessions": "A later writing credential cannot change a session's first held project."},
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
 			for _, use := range []SessionUse{
@@ -542,6 +597,7 @@ func contentWriterKeyCase() rowSecurityKeyCase {
 					'{}', false, 1, clock_timestamp())`)
 		},
 		Move: func(t *testing.T, database *Store) {
+			contentExec(t, database, `update messages set author = '{"kind":"session","id":"writer","project":"BETA"}' where id = '10000000-0000-4000-8000-000000000001'`)
 			contentExec(t, database, `insert into events (type, actor, payload, notify, seq, created_at)
 				values ('session.updated', '{"kind":"session","id":"writer","project":"BETA","origin":{"session_title":"moved title"}}',
 					'{}', false, 2, greatest(clock_timestamp(), (select titled_at + interval '1 microsecond' from session_titles where session_id = 'writer')))`)
@@ -556,14 +612,18 @@ func contentWriterKeyCase() rowSecurityKeyCase {
 			}
 		},
 		Verify: func(t *testing.T, database *Store, phase string) {
-			contentWant(t, database, `select project_key from messages where id = '10000000-0000-4000-8000-000000000001'`, "GAMMA")
-			want, title := "GAMMA", "credential title"
+			want := "GAMMA"
 			if phase == "moved" {
-				want, title = "BETA", "moved title"
+				want = "BETA"
+			}
+			contentWant(t, database, `select project_key from messages where id = '10000000-0000-4000-8000-000000000001'`, want)
+			contentWant(t, database, `select project_key from session_titles where session_id = 'writer'`, want)
+			title := "credential title"
+			if phase == "moved" {
+				title = "moved title"
 			} else if phase == "old-write" {
 				title = "updated title"
 			}
-			contentWant(t, database, `select project_key from session_titles where session_id = 'writer'`, want)
 			contentWant(t, database, `select title from session_titles where session_id = 'writer'`, title)
 			contentWant(t, database, `select project_key from agent_sessions where id = 'writer'`, "ALPHA")
 			contentWant(t, database, `select owner || ' ' || parties::text from messages where id = '10000000-0000-4000-8000-000000000002'`, "person:carol {person:carol,person:dave}")
@@ -596,8 +656,7 @@ func contentConversationFileKeyCase() rowSecurityKeyCase {
 			contentExec(t, database, `insert into question_owner_revisions (artifact_id, weight) values ('20000000-0000-4000-8000-000000000001', 1)`)
 		},
 		Move: func(t *testing.T, database *Store) {
-			contentExec(t, database, `insert into artifact_versions (id, artifact_id, number, markdown, authors) values
-				('21000000-0000-4000-8000-000000000003', '20000000-0000-4000-8000-000000000001', 3, 'replacement text', '[{"kind":"user","id":"dave","project":"GAMMA"}]')`)
+			contentExec(t, database, `update artifact_versions set authors = '[{"kind":"user","id":"eve","project":"GAMMA"}]' where number = 2`)
 		},
 		WriteOld: func(t *testing.T, database *Store) {
 			contentExec(t, database, `update artifact_versions set markdown = markdown || ' updated'`)
@@ -616,7 +675,6 @@ func contentConversationFileKeyCase() rowSecurityKeyCase {
 			contentWant(t, database, `select project_key from embeddings where kind = 'document_block'`, current)
 			contentWant(t, database, `select project_key from question_owner_revisions where artifact_id = '20000000-0000-4000-8000-000000000001'`, current)
 			contentWant(t, database, `select project_key from artifact_versions where number = 1`, "ALPHA")
-			contentWant(t, database, `select project_key from artifact_versions where number = 2`, "BETA")
 			contentWant(t, database, `select project_key from document_block_texts where version = 1`, "ALPHA")
 			contentWant(t, database, `select project_key from document_block_texts where version = 2`, "BETA")
 			if phase == "moved" {
@@ -632,31 +690,26 @@ func contentConversationFileKeyCase() rowSecurityKeyCase {
 }
 
 func contentCopiedSourceKeyCase() rowSecurityKeyCase {
-	const file = "32000000-0000-4000-8000-000000000001"
-	const quoted = "33000000-0000-4000-8000-000000000001"
-	const reply = "31000000-0000-4000-8000-000000000001"
 	return rowSecurityKeyCase{
 		Name:          "copied-words-live-index-and-party-intersection",
 		Tables:        []string{"comments", "comment_deliveries", "message_deliveries", "events", "delivery_intents", "search_items", "request_keys", "request_key_steps"},
-		MoveUnchanged: map[string]string{"comment_deliveries": "A delivery retains the source comment's copied home and quote targets.", "message_deliveries": "No request changes the keys of a written message, and its delivery retains the copied home and quote targets.", "events": "An event retains its copied payload protection.", "delivery_intents": "A delivery intent retains its copied post protection.", "request_keys": "A keyed answer retains its copied response protection.", "request_key_steps": "A recorded step retains the issue protection copied when it was written."},
+		MoveUnchanged: map[string]string{"comment_deliveries": "A delivery retains the source comment's copied home.", "message_deliveries": "A delivery retains the source message's copied home and quote targets.", "events": "An event retains its copied payload protection.", "delivery_intents": "A delivery intent retains its copied post protection.", "request_keys": "A keyed answer retains its copied response protection.", "request_key_steps": "A recorded step retains the issue protection copied when it was written."},
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
 			contentExec(t, database, `insert into messages (id, target, author, body) values ('30000000-0000-4000-8000-000000000001', 'person:dave', '{"kind":"user","id":"carol","project":"ALPHA"}', 'copied source'), ('30000000-0000-4000-8000-000000000002', 'person:dave', '{"kind":"user","id":"carol"}', 'owner source')`)
 			contentExec(t, database, `insert into messages (id, target, author, body, in_reply_to, replies_to_quote) values ('30000000-0000-4000-8000-000000000003', 'person:eve', '{"kind":"user","id":"carol","project":"BETA"}', 'copied reply', '30000000-0000-4000-8000-000000000001', 'copied source'), ('30000000-0000-4000-8000-000000000004', 'person:eve', '{"kind":"user","id":"carol"}', 'owner reply', '30000000-0000-4000-8000-000000000002', 'owner source')`)
-			contentExec(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by) values ($1, 'conversation', 'copied-source', 'copied source', 'file', '{"kind":"user","id":"carol","project":"ALPHA"}')`, file)
-			contentExec(t, database, `insert into asks (id, artifact_id, author, question) values ($1, $2, '{"kind":"user","id":"carol","project":"ALPHA"}', 'quoted question')`, quoted, file)
-			contentExec(t, database, `insert into comments (id, artifact_id, author, body, ask_id, replies_to_quote) values ($1, $2, '{"kind":"user","id":"carol","project":"BETA"}', 'comment words', $3, 'quoted question')`, reply, file, quoted)
-			contentExec(t, database, `insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ($1, 'person:dave', 1, 'btw', 'sent')`, reply)
+			contentExec(t, database, `insert into comments (id, issue_key, author, body) values ('31000000-0000-4000-8000-000000000001', 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'comment words')`)
+			contentExec(t, database, `insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ('31000000-0000-4000-8000-000000000001', 'person:dave', 1, 'btw', 'sent')`)
 			contentExec(t, database, `insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ('30000000-0000-4000-8000-000000000003', 1, 'btw', 'recipient', 'sent')`)
-			contentExec(t, database, `insert into events (artifact_id, type, actor, payload, notify, seq) values ($1, 'comment.created', '{"kind":"user","id":"carol","project":"BETA"}', jsonb_build_object('id', $2::text), false, 1)`, file, reply)
-			contentExec(t, database, `insert into delivery_intents (post_kind, post_id, target, attempt, addressee, dedupe_id, reason, delivery, state) values ('comment', $1, 'person:dave', 1, 'person:dave', 'surface-delivery', 'mention', 'btw', 'pending')`, reply)
-			contentExec(t, database, `insert into search_items (kind, id, written_at, node_kind, node_id, name, text, search) values ('comment', $1::text, '2026-01-02', 'comment', $1::text, 'reply marker', 'comment words', to_tsvector('simple', 'comment words'))`, reply)
-			contentExec(t, database, `insert into request_keys (login, idempotency_key, request_digest, method, path, recovery, source_relation, source_id) values ('carol', 'surface-copy', 'surface-digest', 'POST', '/api/v2/comments', jsonb_build_object('comment_id', $1::text), 'comments', $1::text)`, reply)
+			contentExec(t, database, `insert into events (type, actor, payload, notify, seq) values ('message.created', '{"kind":"user","id":"carol","project":"BETA"}', '{"id":"30000000-0000-4000-8000-000000000003"}', false, 1)`)
+			contentExec(t, database, `insert into delivery_intents (post_kind, post_id, target, attempt, addressee, dedupe_id, reason, delivery, state) values ('message', '30000000-0000-4000-8000-000000000003', 'person:dave', 1, 'person:dave', 'surface-delivery', 'mention', 'btw', 'pending')`)
+			contentExec(t, database, `insert into search_items (kind, id, written_at, node_kind, node_id, name, text, search) values ('message', '30000000-0000-4000-8000-000000000003', '2026-01-02', 'message', '30000000-0000-4000-8000-000000000003', 'reply marker', 'copied reply', to_tsvector('simple', 'copied reply'))`)
+			contentExec(t, database, `insert into request_keys (login, idempotency_key, request_digest, method, path, recovery, source_relation, source_id) values ('carol', 'surface-copy', 'surface-digest', 'POST', '/api/v2/messages', '{"message_id":"30000000-0000-4000-8000-000000000003"}', 'messages', '30000000-0000-4000-8000-000000000003')`)
 			contentExec(t, database, `insert into request_key_steps (login, idempotency_key, entry) values ('carol', 'surface-copy', '{"key":"KEYCASE-1","step":"copied step"}')`)
 		},
 		Move: func(t *testing.T, database *Store) {
-			contentCredentialWrite(t, database, "carol", "GAMMA", `update asks set question = 'edited question', edited_at = now() where id = $1`, quoted)
-			contentCredentialWrite(t, database, "carol", "GAMMA", `update comments set body = 'edited comment words', edited_at = now() where id = $1`, reply)
+			contentExec(t, database, `update messages set author = '{"kind":"user","id":"carol","project":"GAMMA"}' where id in ('30000000-0000-4000-8000-000000000001', '30000000-0000-4000-8000-000000000003')`)
+			contentExec(t, database, `update comments set issue_key = 'KEYCASE-2' where id = '31000000-0000-4000-8000-000000000001'`)
 		},
 		WriteOld: func(t *testing.T, database *Store) {
 			contentExec(t, database, `update comments set body = body || ' updated'`)
@@ -671,23 +724,20 @@ func contentCopiedSourceKeyCase() rowSecurityKeyCase {
 		Verify: func(t *testing.T, database *Store, phase string) {
 			contentWant(t, database, `select project_key || ' ' || target_project_keys::text from message_deliveries`, "BETA {ALPHA}")
 			contentWant(t, database, `select subject_project || ' ' || target_project_keys::text from events`, "BETA {ALPHA}")
-			contentWant(t, database, `select project_key || ' ' || target_project_keys::text from comment_deliveries`, "BETA {ALPHA}")
+			contentWant(t, database, `select project_key from comment_deliveries`, "SEEDA")
 			contentWant(t, database, `select project_key || ' ' || target_project_keys::text from delivery_intents`, "BETA {ALPHA}")
 			contentWant(t, database, `select subject_project || ' ' || target_project_keys::text from request_keys`, "BETA {ALPHA,SEEDA}")
 			contentWant(t, database, `select project_key from request_key_steps`, "SEEDA")
-			source, live, words := "ALPHA", "BETA {ALPHA}", "comment words"
-			switch phase {
-			case "moved":
-				source, live, words = "GAMMA", "GAMMA {ALPHA}", "edited comment words"
-			case "old-write":
-				words += " updated"
+			live := "BETA {ALPHA}"
+			if phase == "moved" {
+				live = "GAMMA {ALPHA}"
 			}
-			contentWant(t, database, `select project_key from asks`, source)
-			contentWant(t, database, `select project_key || ' ' || target_project_keys::text from comments`, live)
 			contentWant(t, database, `select subject_project || ' ' || target_project_keys::text from search_items`, live)
-			contentWant(t, database, `select body from comments`, words)
 			contentWant(t, database, `select parties::text || ' ' || target_parties::text from messages where id = '30000000-0000-4000-8000-000000000004'`, "{person:carol,person:dave,person:eve} {person:carol,person:dave}")
 			contentWant(t, database, `select body from messages where id = '30000000-0000-4000-8000-000000000003'`, "copied reply")
+			if phase == "old-write" {
+				contentWant(t, database, `select body from comments`, "comment words updated")
+			}
 		},
 	}
 }

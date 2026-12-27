@@ -78,7 +78,7 @@ func TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.
 			ctx := context.Background()
 			database := storetest.Open(t)
 			labels := make([]string, 0, 8)
-			for _, statement := range queuedBy(t, writer.write) {
+			for _, statement := range withoutSourceLockWaits(t, queuedBy(t, writer.write)) {
 				labels = append(labels, boundLabel(statement.SQL))
 			}
 			first := slices.Index(labels, "save")
@@ -118,4 +118,23 @@ func boundLabel(sql string) string {
 
 func boundsTheAppend(statement explaintest.Statement) bool {
 	return slices.Contains([]string{"save", "set", "restore"}, boundLabel(statement.SQL))
+}
+
+func withoutSourceLockWaits(t *testing.T, statements []explaintest.Statement) []explaintest.Statement {
+	t.Helper()
+	kept := statements[:0]
+	for index := 0; index < len(statements); index++ {
+		if statements[index].SQL == store.SaveStatementTimeout && index+1 < len(statements) &&
+			statements[index+1].SQL == store.LiftDefaultStatementTimeout {
+			if index+3 >= len(statements) ||
+				!strings.Contains(statements[index+2].SQL, "select public.dispatch_lock_graph_inputs(") ||
+				statements[index+3].SQL != store.RestoreStatementTimeout {
+				t.Fatalf("source-lock wait at statement %d did not preserve its complete timeout group", index)
+			}
+			index += 3
+			continue
+		}
+		kept = append(kept, statements[index])
+	}
+	return kept
 }

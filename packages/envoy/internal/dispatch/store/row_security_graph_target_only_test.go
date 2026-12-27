@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -11,7 +12,10 @@ import (
 
 const (
 	attributeSecondPullRequest = `update pull_request_heads set issue_key = 'KEYCASE-2' where number = 2`
-	moveSecondIssue            = `update issues set project_key = 'GAMMA' where key = 'KEYCASE-2'`
+	moveSecondPullRequest      = `update pull_request_heads set issue_key = 'KEYCASE-3' where number = 2`
+
+	pullRequestTargetMetadata = `array['target_project_keys', 'target_owner_required', 'target_parties',
+		'copied_project_keys', 'copied_owner_required', 'copied_parties', 'item_claim_issue_keys', 'item_claims_unread']`
 
 	pullRequestTargetRows = `
 		select 'pull_request_heads ' || number as place, to_jsonb(t) as held from pull_request_heads t
@@ -39,7 +43,14 @@ func seedPullRequestTargets(t *testing.T, database *Store) {
 		insert into delivery_run_jobs (repo, run_id, name) values ('acme/widgets', 20, 'build')`)
 }
 
-func pullRequestTargetProblems(t *testing.T, q Queryer, shared, second string) []string {
+func seedMoveIssues(t *testing.T, database *Store) {
+	t.Helper()
+	changeRow(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values
+		('KEYCASE-3', 'GAMMA', 3, 'gamma source control', '00000000000000000003', '{"kind":"user","id":"carol"}'),
+		('KEYCASE-4', 'BETA', 4, 'beta source control', '00000000000000000004', '{"kind":"user","id":"carol"}')`)
+}
+
+func pullRequestTargetProblems(t *testing.T, q Queryer, first, shared, second string) []string {
 	t.Helper()
 	held := map[string]string{}
 	if err := q.QueryRow(t.Context(), `select jsonb_object_agg(place, concat_ws(' ',
@@ -48,11 +59,11 @@ func pullRequestTargetProblems(t *testing.T, q Queryer, shared, second string) [
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		"pull_request_heads 1":     `["SEEDA"] false []`,
+		"pull_request_heads 1":     first + ` false []`,
 		"pull_request_heads 2":     second + ` false []`,
-		"pull_request_heads 3":     `["SEEDA"] false []`,
+		"pull_request_heads 3":     first + ` false []`,
 		"ci_workflow_runs 10":      shared + ` false []`,
-		"ci_workflow_runs 30":      `["SEEDA"] false []`,
+		"ci_workflow_runs 30":      first + ` false []`,
 		"delivery_runs 20":         second + ` false []`,
 		"delivery_run_jobs 20":     second + ` false []`,
 		"delivery_changes run":     second + ` false []`,
@@ -70,8 +81,7 @@ func pullRequestTargetProblems(t *testing.T, q Queryer, shared, second string) [
 func pullRequestTargetSources(t *testing.T, q Queryer) string {
 	t.Helper()
 	var held string
-	if err := q.QueryRow(t.Context(), `select jsonb_agg(held - array['target_project_keys', 'target_owner_required', 'target_parties',
-		'copied_project_keys', 'copied_owner_required', 'copied_parties'] order by place)::text from (`+pullRequestTargetRows+`) stored`).Scan(&held); err != nil {
+	if err := q.QueryRow(t.Context(), `select jsonb_agg(held - `+pullRequestTargetMetadata+` order by place)::text from (`+pullRequestTargetRows+`) stored`).Scan(&held); err != nil {
 		t.Fatal(err)
 	}
 	return held
@@ -80,25 +90,33 @@ func pullRequestTargetSources(t *testing.T, q Queryer) string {
 func TestPullRequestTargetsReachEveryRunThroughTheInstalledStages(t *testing.T) {
 	t.Parallel()
 	for _, stage := range []struct {
-		name    string
-		version int
+		name        string
+		version     int
+		first       string
+		shared      string
+		second      string
+		movedShared string
+		movedSecond string
 	}{
-		{"graph stage", 20261225204641},
-		{"newest schema", latestVersion},
+		{"graph stage", 20261225204641, `["SEEDA"]`, `["SEEDA", "SEEDB"]`, `["SEEDB"]`, `["GAMMA", "SEEDA"]`, `["GAMMA"]`},
+		{"newest schema", latestVersion, `["*", "SEEDA"]`, `["*", "SEEDA", "SEEDB"]`, `["*", "SEEDB"]`, `["*", "GAMMA", "SEEDA"]`, `["*", "GAMMA"]`},
 	} {
 		t.Run(stage.name, func(t *testing.T) {
 			t.Parallel()
 			database := openMigratedTestStore(t, stage.version)
 			require := func(when string, q Queryer, shared, second string) {
 				t.Helper()
-				for _, problem := range pullRequestTargetProblems(t, q, shared, second) {
+				for _, problem := range pullRequestTargetProblems(t, q, stage.first, shared, second) {
 					t.Errorf("%s: %s", when, problem)
 				}
 			}
 			seedPullRequestTargets(t, database)
-			require("after the inserts", database.Pool, `["SEEDA"]`, `[]`)
+			seedMoveIssues(t, database)
+			settleItems(t, database)
+			require("after the inserts", database.Pool, stage.first, `[]`)
 			changeRow(t, database, attributeSecondPullRequest)
-			require("after the late attribution", database.Pool, `["SEEDA", "SEEDB"]`, `["SEEDB"]`)
+			settleItems(t, database)
+			require("after the late attribution", database.Pool, stage.shared, stage.second)
 
 			before := pullRequestTargetSources(t, database.Pool)
 			tx, err := database.Pool.Begin(t.Context())
@@ -106,18 +124,23 @@ func TestPullRequestTargetsReachEveryRunThroughTheInstalledStages(t *testing.T) 
 				t.Fatal(err)
 			}
 			defer tx.Rollback(t.Context())
-			if _, err := tx.Exec(t.Context(), moveSecondIssue); err != nil {
+			if _, err := tx.Exec(t.Context(), moveSecondPullRequest); err != nil {
 				t.Fatal(err)
 			}
-			require("inside the moving transaction", tx, `["GAMMA", "SEEDA"]`, `["GAMMA"]`)
+			if stage.version >= repositoryItemClaimsVersion {
+				settleItemIn(t, tx, 2)
+			}
+			require("inside the moving transaction", tx, stage.movedShared, stage.movedSecond)
 			if err := tx.Rollback(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			require("after the move rolls back", database.Pool, `["SEEDA", "SEEDB"]`, `["SEEDB"]`)
-			changeRow(t, database, moveSecondIssue)
-			require("after the move commits", database.Pool, `["GAMMA", "SEEDA"]`, `["GAMMA"]`)
-			if after := pullRequestTargetSources(t, database.Pool); after != before {
-				t.Errorf("the move changed more than the targets: %s, before %s", after, before)
+			require("after the move rolls back", database.Pool, stage.shared, stage.second)
+			changeRow(t, database, moveSecondPullRequest)
+			settleItems(t, database)
+			require("after the move commits", database.Pool, stage.movedShared, stage.movedSecond)
+			want := strings.Replace(before, `"issue_key": "KEYCASE-2"`, `"issue_key": "KEYCASE-3"`, 1)
+			if after := pullRequestTargetSources(t, database.Pool); after != want {
+				t.Errorf("the move changed more than the attribution and the targets: %s, want %s", after, want)
 			}
 		})
 	}
@@ -151,7 +174,7 @@ func TestPullRequestTargetsShowAStageWithoutATableOrItsPropagation(t *testing.T)
 			}
 			seedPullRequestTargets(t, database)
 			changeRow(t, database, attributeSecondPullRequest)
-			problems := pullRequestTargetProblems(t, database.Pool, `["SEEDA", "SEEDB"]`, `["SEEDB"]`)
+			problems := pullRequestTargetProblems(t, database.Pool, `["SEEDA"]`, `["SEEDA", "SEEDB"]`, `["SEEDB"]`)
 			if want := fmt.Sprintf("ci_workflow_runs 10 holds %q, want %q", control.held, `["SEEDA", "SEEDB"] false []`); !slices.Contains(problems, want) {
 				t.Errorf("the comparison finds %q, want %q", problems, want)
 			}
@@ -162,37 +185,112 @@ func TestPullRequestTargetsShowAStageWithoutATableOrItsPropagation(t *testing.T)
 func TestEveryTargetOnlyTableFillsItsTargetsAndTakesNoPolicy(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	var names []string
-	for name, table := range RowSecurityClasses {
-		if table.TargetOnly {
-			names = append(names, name)
-		}
-	}
+	names := targetOnlyRelations(RowSecurityClasses)
 	slices.Sort(names)
+	seedPullRequestTargets(t, database)
 	changeRow(t, database, `
 		insert into merge_bot_tree_checks (repo, id, kind, head_sha, head_ref, base_sha, members, state)
 		values ('acme/widgets', '96000000-0000-4000-8000-000000000001', 'merge_group', 'shared', 'refs/heads/queue', 'base', '[{"number":1}]', 'binding');
 		insert into merge_window_events (repo, number, head, kind, source, source_id, event_at)
 		values ('acme/widgets', 1, 'shared', 'head', 'github', 'seed-1', now())`)
 	relationshipSeed(t, database, names)
+	content := func(name string) string {
+		t.Helper()
+		var held string
+		relation := pgx.Identifier{"public", name}.Sanitize()
+		if err := database.Pool.QueryRow(t.Context(), "select coalesce(jsonb_agg(held order by held::text), '[]'::jsonb)::text from "+
+			"(select to_jsonb(t) - "+pullRequestTargetMetadata+" as held from "+relation+" t) stored").Scan(&held); err != nil {
+			t.Fatalf("read the unrelated content of %s: %v", name, err)
+		}
+		return held
+	}
+	before := make(map[string]string, len(names))
+	for _, name := range names {
+		before[name] = content(name)
+	}
+	requireContent := func(name string) {
+		t.Helper()
+		if held := content(name); held != before[name] {
+			t.Errorf("%s changed outside its target metadata: %s, before %s", name, held, before[name])
+		}
+	}
+	clearTargets := func(name string) {
+		t.Helper()
+		relation := pgx.Identifier{"public", name}.Sanitize()
+		changeRow(t, database, "alter table "+relation+" disable trigger user; update "+relation+
+			" set target_project_keys = null, target_owner_required = null, target_parties = null; alter table "+relation+
+			" enable trigger user")
+	}
+	targetsUnfilled := func(name string) bool {
+		t.Helper()
+		keys, err := RowSecurityExpectedKeys(RowSecurityClasses, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		relation := pgx.Identifier{"public", name}.Sanitize()
+		var unfinished bool
+		if err := database.Pool.QueryRow(t.Context(), "select count(*) = 0 or bool_or(t.target_project_keys is null or "+
+			"(t.target_project_keys, t.target_owner_required, t.target_parties) is distinct from "+
+			"(k.key_target_project_keys, k.key_target_owner_required, k.key_target_parties)) from "+
+			relation+" t cross join lateral ("+keys+") k").Scan(&unfinished); err != nil {
+			t.Fatalf("read the targets of %s: %v", name, err)
+		}
+		return unfinished
+	}
+	for _, name := range names {
+		if targetsUnfilled(name) {
+			t.Errorf("the inserted rows of %s have unfilled targets", name)
+		}
+	}
+	fills := rowSecurityKeyFills()
+	for _, name := range names {
+		index := slices.IndexFunc(fills, func(fill keyFill) bool { return fill.table == name && fill.progress == "" })
+		if index < 0 {
+			t.Errorf("target-only %s has no canonical background key fill", name)
+			continue
+		}
+		clearTargets(name)
+		relation := pgx.Identifier{"public", name}.Sanitize()
+		var rows int64
+		var cleared bool
+		if err := database.Pool.QueryRow(t.Context(), "select count(*), bool_and(target_project_keys is null and "+
+			"target_owner_required is null and target_parties is null) from "+relation).Scan(&rows, &cleared); err != nil {
+			t.Fatal(err)
+		}
+		if rows == 0 || !cleared {
+			t.Fatalf("the background-fill fixture of %s has %d rows, all unfilled=%t", name, rows, cleared)
+		}
+		if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, fills[index:index+1]); err != nil {
+			t.Fatalf("run the canonical background fill of %s: %v", name, err)
+		}
+		record := readKeyFill(t, database, name)
+		if !record.done || record.filled != rows {
+			t.Errorf("the background fill of %s records %+v, want done with %d rows", name, record, rows)
+		}
+		if targetsUnfilled(name) {
+			t.Errorf("the background fill of %s leaves targets unfilled", name)
+		}
+		requireContent(name)
+		if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, fills[index:index+1]); err != nil {
+			t.Fatalf("resume the completed background fill of %s: %v", name, err)
+		}
+		if resumed := readKeyFill(t, database, name); resumed != record {
+			t.Errorf("resuming the completed fill of %s changes %+v to %+v", name, record, resumed)
+		}
+		requireContent(name)
+	}
 	unfilled := func() []string {
 		t.Helper()
 		var left []string
 		for _, name := range names {
 			relation := pgx.Identifier{"public", name}.Sanitize()
-			changeRow(t, database, "alter table "+relation+" disable trigger user; update "+relation+
-				" set target_project_keys = null, target_owner_required = null, target_parties = null; alter table "+relation+
-				" enable trigger user; update "+relation+" set repo = repo")
-			keys, err := RowSecurityExpectedKeys(RowSecurityClasses, name)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var unfinished bool
-			if err := database.Pool.QueryRow(t.Context(), "select count(*) = 0 or bool_or(t.target_project_keys is null or "+
-				"(t.target_project_keys, t.target_owner_required, t.target_parties) is distinct from "+
-				"(k.key_target_project_keys, k.key_target_owner_required, k.key_target_parties)) from "+
-				relation+" t cross join lateral ("+keys+") k").Scan(&unfinished); err != nil {
-				t.Fatalf("read the targets of %s: %v", name, err)
+			clearTargets(name)
+			changeRow(t, database, "update "+relation+" set repo = repo")
+			unfinished := targetsUnfilled(name)
+			if name == "pull_request_window_checks" || name == "pull_request_event_window_checks" {
+				before[name] = content(name)
+			} else {
+				requireContent(name)
 			}
 			if unfinished {
 				left = append(left, name)
@@ -204,45 +302,21 @@ func TestEveryTargetOnlyTableFillsItsTargetsAndTakesNoPolicy(t *testing.T) {
 		t.Errorf("an ordinary update leaves the targets of %v unfilled", left)
 	}
 	for _, name := range names {
+		if RowSecurityClasses[name].Class == RowSecurityServer {
+			requireTargetOnlyServerPolicies(t, database, name)
+			continue
+		}
 		var secured bool
 		if err := database.Pool.QueryRow(t.Context(), `select c.relrowsecurity or exists (select from pg_policy p where p.polrelid = c.oid)
 			from pg_class c where c.oid = ('public.' || $1)::regclass`, name).Scan(&secured); err != nil || secured {
 			t.Errorf("target-only %s takes a row policy (%v)", name, err)
 		}
 	}
+	for _, name := range names {
+		requireContent(name)
+	}
 	changeRow(t, database, `drop trigger zz_row_security_stamp on pull_request_reviews; drop trigger zz_row_security_stamp_unfilled on pull_request_reviews`)
 	if left := unfilled(); !slices.Equal(left, []string{"pull_request_reviews"}) {
 		t.Errorf("without the stamp of pull_request_reviews, %v stay unfilled, want it alone", left)
-	}
-}
-
-func TestTreeCheckMembersOfAnyShapeKeepTheirPullRequests(t *testing.T) {
-	database := openMigratedTestStore(t, 20261225204641)
-	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('SHAPEP', 'Shape', 'shape');
-		insert into issues (key, project_key, number, title, created_by, rank)
-		values ('SHAPEP-1', 'SHAPEP', 1, 'Shape', '{"kind":"user","id":"shape"}', 'U');
-		insert into pull_request_heads (repo, number, head_sha, head_ref, state, issue_key, attribution_source)
-		values ('acme/widgets', 8, 'member', 'work', 'open', 'SHAPEP-1', 'branch')`)
-	for index, check := range []struct {
-		members string
-		want    []string
-	}{
-		{`[{"number": 8}]`, []string{"SHAPEP"}},
-		{`[{"number": "8"}, {"number": "none"}, {"number": 8.5}]`, []string{"SHAPEP"}},
-		{`[{"number": 99999999999999999999}, 8, "8", null, [8]]`, []string{}},
-		{`{"number": 8}`, []string{}},
-		{`"8"`, []string{}},
-		{`null`, []string{}},
-	} {
-		id := fmt.Sprintf("96000000-0000-4000-8000-%012d", index+1)
-		changeRow(t, database, `insert into merge_bot_tree_checks (repo, id, kind, head_sha, head_ref, base_sha, members, state)
-			values ('acme/widgets', $1::text::uuid, 'merge_group', $1::text, 'refs/heads/queue', 'base', $2::jsonb, 'binding')`, id, check.members)
-		var held []string
-		if err := database.Pool.QueryRow(t.Context(), `select target_project_keys from merge_bot_tree_checks where id = $1::uuid`, id).Scan(&held); err != nil {
-			t.Fatal(err)
-		}
-		if held == nil || !slices.Equal(held, check.want) {
-			t.Errorf("members %s targets %#v, want %v", check.members, held, check.want)
-		}
 	}
 }

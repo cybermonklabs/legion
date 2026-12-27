@@ -180,6 +180,9 @@ func RowSecurityLiveMigrations() ([]RowSecurityMigration, error) {
 			fmt.Fprintf(&sql, "drop policy if exists %s on %s;\n", evidence.Name, relation)
 			fmt.Fprintf(&sql, "drop policy if exists %s on %s;\n", goingEvidenceReaderPolicy(name).Name, relation)
 		}
+		if marks, found := ownAgentMarkReadPolicy(name); found {
+			fmt.Fprintf(&sql, "drop policy if exists %s on %s;\n", marks.Name, relation)
+		}
 		sql.WriteString(policy)
 		statements.Policies[name] = sql.String()
 	}

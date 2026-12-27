@@ -247,7 +247,7 @@ func TestRetainedCommentMarksExpectedKeysIgnoreMutableOutput(t *testing.T) {
 	retainedMarkWant(t, database, comment, "ALPHA-1", "ALPHA", []string{}, "")
 }
 
-func TestRetainedCommentMarksFollowLiveProtectionWithoutSemanticRewind(t *testing.T) {
+func TestRetainedCommentMarksFollowCredentialAskEditWithoutSemanticRewind(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedRowSecurityFile(t, database)

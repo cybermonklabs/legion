@@ -436,6 +436,69 @@ func TestMigratedQuotesKeepSourceProtectionInEventsAndDeliveries(t *testing.T) {
 	want("BETA")
 }
 
+func TestMigratedCommentQuotesKeepSourceProtectionAfterCredentialEdit(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedRowSecurityFile(t, database)
+	const source = "11111111-1111-4111-8111-111111111111"
+	const reply = "22222222-2222-4222-8222-222222222222"
+	changeRow(t, database, `insert into comments (id, artifact_id, author, body)
+		values ($1, $2, '{"kind":"user","id":"carol","project":"ALPHA"}', 'source')`, source, rowSecurityFile)
+	changeRow(t, database, `insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+		values ($1, 'session:recipient', 'btw', 'recipient')`, source)
+	changeRow(t, database, `insert into comments (id, artifact_id, author, body, reply_to, replies_to_quote)
+		values ($1, $2, '{"kind":"user","id":"carol","project":"BETA"}', 'reply', $3, 'source')`, reply, rowSecurityFile, source)
+	changeRow(t, database, `insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ($1, 'person:dave', 1, 'btw', 'sent')`, reply)
+	changeRow(t, database, `insert into events (artifact_id, type, actor, payload, notify, seq)
+		values ($1, 'comment.created', '{"kind":"user","id":"carol","project":"BETA"}', jsonb_build_object('id', $2::text), false, 1)`, rowSecurityFile, reply)
+	want := func(live string) {
+		t.Helper()
+		contentWant(t, database, `select project_key from comment_mentions`, live)
+		contentWant(t, database, `select target_project_keys::text from comments where id = '`+reply+`'`, "{ALPHA}")
+		contentWant(t, database, `select target_project_keys::text from comment_deliveries`, "{ALPHA}")
+		contentWant(t, database, `select target_project_keys::text from events where type = 'comment.created'`, "{ALPHA}")
+	}
+	want("ALPHA")
+	contentCredentialWrite(t, database, "carol", "BETA", rowSecurityEditSource, source)
+	want("BETA")
+}
+
+func TestAnInboxThreadIsHiddenOnceTheDrainNamesItsSummarysReader(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ctx := t.Context()
+	event := seedLiveNote(t, database)
+	const summary = "63636363-6363-4363-8363-636363636363"
+	changeRow(t, database, `insert into messages (id, issue_key, author, body)
+		values ($1, 'HOME-1', '{"kind":"system","id":"dispatch-outbox"}', 'summary awaiting its mark')`, summary)
+	changeRow(t, database, `insert into messages (issue_key, author, body, in_reply_to) values
+		('HOME-1', '{"kind":"user","id":"carol"}', 'first reply', $1),
+		('HOME-1', '{"kind":"user","id":"dave"}', 'second reply', $1)`, summary)
+	want := func(when, person string, rows int) {
+		t.Helper()
+		var count int
+		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
+				return err
+			}
+			if err := SetViewer(ctx, tx, Viewer{Person: person, Sees: []string{"HOME"}, Open: true}); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, `select count(*) from user_threads where login = $1 and thread_id = $2`, person, summary).Scan(&count)
+		}); err != nil || count != rows {
+			t.Errorf("%s: %s reads %d rows of the summary's thread (%v), want %d", when, person, count, err, rows)
+		}
+	}
+	want("before the mark", "carol", 1)
+	want("before the mark", "dave", 1)
+	changeRow(t, database, `update outbox_role_undelivered_notes set message_id = $2, posted_at = now() where event_id = $1`, event, summary)
+	if taken, repaired, err := database.DrainUndeliveredMarks(ctx); err != nil || taken != 1 || repaired != 1 {
+		t.Fatalf("the drain took %d marks and repaired %d messages (%v), want one of each", taken, repaired, err)
+	}
+	want("after the drain", "carol", 1)
+	want("after the drain", "dave", 0)
+}
+
 func TestMigratedContentRawRequestRoleFailsClosedAndUsesPersonParties(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)

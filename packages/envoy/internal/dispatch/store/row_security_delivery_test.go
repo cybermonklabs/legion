@@ -135,9 +135,10 @@ func TestDeliveryRowSecurityServerTablesRefuseRequestReadsAndWrites(t *testing.T
 	t.Parallel()
 	database := openTestStore(t)
 	names := []string{
-		"delivery_changes_pending", "delivery_session_groups", "delivery_settings", "merge_bot_judgements",
-		"merge_bot_marks", "merge_bot_outcome_claims", "merge_bot_staging_claims", "merge_bot_staging_prefixes",
-		"merge_bot_tree_claims", "merge_window_passes", "merge_window_queues", "pull_request_deploys", "pull_request_texts",
+		"delivery_changes_pending", "delivery_session_group_members", "delivery_session_groups", "delivery_settings",
+		"merge_bot_judgements", "merge_bot_marks", "merge_bot_outcome_claims", "merge_bot_staging_claims",
+		"merge_bot_staging_prefixes", "merge_bot_tree_claims", "merge_window_passes", "merge_window_queues",
+		"pull_request_deploys", "pull_request_texts",
 	}
 	relationshipSeed(t, database, names)
 	for _, name := range names {

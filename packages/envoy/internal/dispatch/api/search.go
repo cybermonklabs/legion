@@ -515,7 +515,7 @@ const searchAccessTestMarker = "/* access test */ "
 
 func searchStoredReadable(table, alias string) string {
 	predicate, err := store.RowSecurityPredicate(store.RowSecurityClasses, table, alias, store.RowSecurityViewer{
-		Projects: `array(select jsonb_array_elements_text(` + searchViewer + `::jsonb->'sees'))`,
+		Projects: access.ViewerProjects(searchViewer),
 		Open:     access.ViewerFlag(searchViewer, "open"),
 		Parties:  `array_remove(array['person:' || (` + access.ViewerPerson(searchViewer) + `)], null)`,
 	})

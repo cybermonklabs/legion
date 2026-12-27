@@ -50,6 +50,18 @@ func RowSecurityColumns(classes RowSecurityList, name string) []RowSecurityColum
 	return result
 }
 
+// RowSecurityReadRestrictionChanged renders changes to stored reader and copied-owner restrictions.
+func RowSecurityReadRestrictionChanged(table RowSecurityTable) string {
+	var changes []string
+	if table.Reader {
+		changes = append(changes, "old.reader_person is distinct from new.reader_person")
+	}
+	if table.HasTargets() {
+		changes = append(changes, "old.copied_owner_required is distinct from new.copied_owner_required")
+	}
+	return strings.Join(changes, " or ")
+}
+
 // RowSecurityPredicate renders the stored-key rule without parent lookups or per-row functions.
 func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer RowSecurityViewer) (string, error) {
 	table, found := classes[name]
@@ -371,6 +383,9 @@ func rowSecurityPolicySQL(classes RowSecurityList, name string) (string, error) 
 		reader := goingEvidenceReaderPolicy(name)
 		fmt.Fprintf(&sql, "create policy %s on %s as restrictive for SELECT using (%s);\n", reader.Name, relation, reader.Using)
 	}
+	if policy, marks := ownAgentMarkReadPolicy(name); marks {
+		fmt.Fprintf(&sql, "create policy %s on %s for SELECT to dispatch_app using (%s);\n", policy.Name, relation, policy.Using)
+	}
 	if name == "search_items" {
 		source, err := RowSecuritySourcePredicate(classes, name, "s", RowSecurityViewer{
 			Projects: "(select public.dispatch_viewer_projects())",
@@ -440,6 +455,10 @@ func contentRowSecurityLockTable(name string) (string, bool) {
 // RowSecurityContentMigrations renders columns before stampers and isolates each busy table's policies.
 func RowSecurityContentMigrations() ([]RowSecurityMigration, error) {
 	classes := contentSQLRegistry()
+	for name, table := range classes {
+		table.sessionTuplesBefore = true
+		classes[name] = table
+	}
 	statements, err := rowSecuritySQL(classes, contentSQLTables())
 	if err != nil {
 		return nil, err
@@ -521,18 +540,6 @@ func RowSecuritySQL(classes RowSecurityList, tables []string) (string, error) {
 }
 
 const contentStampsHeader = "-- Stored content keys are stamped and propagated only after all protection columns exist.\nset local lock_timeout = '500ms';\n"
-
-// RowSecurityReadRestrictionChanged renders changes to stored reader and copied-owner restrictions.
-func RowSecurityReadRestrictionChanged(table RowSecurityTable) string {
-	var changes []string
-	if table.Reader {
-		changes = append(changes, "old.reader_person is distinct from new.reader_person")
-	}
-	if table.HasTargets() {
-		changes = append(changes, "old.copied_owner_required is distinct from new.copied_owner_required")
-	}
-	return strings.Join(changes, " or ")
-}
 
 // RowSecurityReaderGrantsSQL grants the stored protection columns to an existing read role without changing row policies.
 func RowSecurityReaderGrantsSQL(classes RowSecurityList, tables []string) (string, error) {

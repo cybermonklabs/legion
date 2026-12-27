@@ -33,7 +33,7 @@ func TestLiveRowSecurityMigrationRenders(t *testing.T) {
 	}
 	for _, migration := range migrations {
 		path := "migrations/" + migration.Name + ".up.sql"
-		held, err := os.ReadFile(path)
+		held, err := migrationFiles.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -144,7 +144,7 @@ func TestLiveRoleUndeliveredEventProtectsSourceBeforeNoteExists(t *testing.T) {
 	}
 }
 
-func TestLiveUndeliveredNoteKeepsDocumentAndSourceProtectionAcrossMoves(t *testing.T) {
+func TestLiveUndeliveredNoteKeepsDocumentAndSourceProtectionAfterDocumentMove(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	ctx := context.Background()
@@ -156,30 +156,29 @@ func TestLiveUndeliveredNoteKeepsDocumentAndSourceProtectionAcrossMoves(t *testi
 	changeRow(t, database, `insert into artifacts (id, project_key, slug, name, kind, created_by)
 		values ($1, 'DOC', 'doc', 'Doc', 'doc', '{"kind":"user","id":"carol"}')`, doc)
 	var event int64
-	if err := database.Pool.QueryRow(ctx, `insert into events (issue_key, type, actor, payload, notify, seq)
-		values ('HOME-1', 'artifact.created', '{"kind":"user","id":"carol"}', jsonb_build_object('id', $1::text), false, 1) returning id`, doc).Scan(&event); err != nil {
+	if err := database.Pool.QueryRow(ctx, `insert into events (issue_key, artifact_id, type, actor, payload, notify, seq)
+		values ('HOME-1', $1, 'artifact.created', '{"kind":"user","id":"carol"}', '{}', false, 1) returning id`, doc).Scan(&event); err != nil {
 		t.Fatal(err)
 	}
 	changeRow(t, database, `insert into outbox_role_undelivered_notes (event_id, role, issue_key, artifact_id, event_type, keeps, reason, window_opened_at)
 		values ($1, 'reviewer', 'HOME-1', $2, 'artifact.created', 1, 'expired', now())`, event, doc)
-	changeRow(t, database, `update issues set project_key = 'MOVED' where key = 'HOME-1'`)
 	changeRow(t, database, `update artifacts set project_key = 'MOVED' where id = $1`, doc)
 	var home string
 	var copied []string
-	if err := database.Pool.QueryRow(ctx, `select project_key, target_project_keys from outbox_role_undelivered_notes where event_id = $1`, event).Scan(&home, &copied); err != nil || home != "MOVED" || !slices.Equal(copied, []string{"DOC", "HOME"}) {
-		t.Fatalf("after move note home=%s targets=%v (%v), want MOVED [DOC HOME]", home, copied, err)
+	if err := database.Pool.QueryRow(ctx, `select project_key, target_project_keys from outbox_role_undelivered_notes where event_id = $1`, event).Scan(&home, &copied); err != nil || home != "HOME" || !slices.Equal(copied, []string{"DOC", "HOME"}) {
+		t.Fatalf("after document move note home=%s targets=%v (%v), want HOME [DOC HOME]", home, copied, err)
 	}
 }
 
-func TestLiveMigrationPreservesEarlierChildrenOnIssueMove(t *testing.T) {
+func TestLiveMigrationPreservesEarlierChildrenWithImmutableIssueProject(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	ctx := t.Context()
-	for _, project := range []string{"HOME", "MOVED", "OTHER", "ROOT"} {
+	for _, project := range []string{"HOME", "OTHER", "ROOT"} {
 		changeRow(t, database, `insert into projects (key, name, default_assignee) values ($1, $1, 'carol')`, project)
 	}
 	changeRow(t, database, `insert into issues (key, project_key, number, title, rank, created_by)
-		values ('HOME-1', 'HOME', 1, 'Move target', '00000000000000000001', '{"kind":"user","id":"carol"}'),
+		values ('HOME-1', 'HOME', 1, 'Fixed home', '00000000000000000001', '{"kind":"user","id":"carol"}'),
 		       ('OTHER-2', 'OTHER', 2, 'Link source and filer', '00000000000000000002', '{"kind":"user","id":"carol"}'),
 		       ('ROOT-3', 'ROOT', 3, 'Fact and filing root', '00000000000000000003', '{"kind":"user","id":"carol"}')`)
 	changeRow(t, database, `insert into messages (issue_key, author, body) values ('HOME-1', '{"kind":"user","id":"carol"}', 'content child')`)
@@ -214,37 +213,28 @@ func TestLiveMigrationPreservesEarlierChildrenOnIssueMove(t *testing.T) {
 	}
 	changeRow(t, database, `insert into outbox_role_undelivered_notes (event_id, role, issue_key, event_type, keeps, reason, window_opened_at)
 		values ($1, 'reviewer', 'HOME-1', 'comment.created', 1, 'expired', now())`, event)
-	for _, phase := range []string{"before", "after"} {
-		if phase == "after" {
-			changeRow(t, database, `update issues set project_key = 'MOVED' where key = 'HOME-1'`)
-		}
-		for _, check := range []struct {
-			name, query, before, after string
-		}{
-			{"messages", `select project_key from messages where body = 'content child'`, "HOME", "MOVED"},
-			{"issue_external_links", `select project_key from issue_external_links where issue_key = 'HOME-1'`, "HOME", "MOVED"},
-			{"issue_role_holders legacy", `select project_key || ':' || session from issue_role_holders where issue_key = 'HOME-1' and role = 'implementer'`, "HOME:legacy-worker", "MOVED:legacy-worker"},
-			{"issue_role_holders modern", `select project_key || ':' || session from issue_role_holders where issue_key = 'HOME-1' and role = 'reviewer'`, "HOME:modern-worker", "MOVED:modern-worker"},
-			{"issue_role_session_holders legacy", `select project_key || ':' || claim || ':' || works_step::text || ':' || daemon_proven::text from issue_role_session_holders where issue_key = 'HOME-1' and session = 'legacy-worker'`, "HOME::false:false", "MOVED::false:false"},
-			{"issue_role_session_holders modern", `select project_key || ':' || claim || ':' || works_step::text || ':' || daemon_proven::text from issue_role_session_holders where issue_key = 'HOME-1' and session = 'modern-worker'`, "HOME:modern-claim:true:true", "MOVED:modern-claim:true:true"},
-			{"issue_task_progress_rules", `select project_key || ':' || counted_version::text || ':' || rule from issue_task_progress_rules where issue_key = 'HOME-1'`, "HOME:1:paragraph-task-markers-v1", "MOVED:1:paragraph-task-markers-v1"},
-			{"issue_facts", `select project_key || ':' || target_project_keys::text from issue_facts where issue_key = 'HOME-1'`, "OTHER:{HOME,ROOT}", "OTHER:{MOVED,ROOT}"},
-			{"issue_filings", `select project_key || ':' || target_project_keys::text from issue_filings where issue_key = 'HOME-1'`, "OTHER:{HOME,OTHER,ROOT}", "OTHER:{MOVED,OTHER,ROOT}"},
-			{"issue_links target", `select project_key || ':' || target_project_key from issue_links where issue_key = 'OTHER-2' and target_key = 'HOME-1'`, "OTHER:HOME", "OTHER:MOVED"},
-			{"issue_links owner", `select project_key || ':' || target_project_key from issue_links where issue_key = 'HOME-1' and target_key = 'ROOT-3'`, "HOME:ROOT", "MOVED:ROOT"},
-			{"issue_resolved", `select project_key from issue_resolved where issue_key = 'HOME-1'`, "HOME", "MOVED"},
-			{"graph_nodes", `select subject_project from graph_nodes where kind = 'issue' and id = 'HOME-1'`, "HOME", "MOVED"},
-			{"outbox_role_undelivered_notes", `select project_key from outbox_role_undelivered_notes where event_id = ` + fmt.Sprint(event), "HOME", "MOVED"},
-			{"outbox_role_undelivered_notes copied source", `select target_project_keys::text || ':' || copied_project_keys::text from outbox_role_undelivered_notes where event_id = ` + fmt.Sprint(event), "{HOME}:{HOME}", "{HOME}:{HOME}"},
-		} {
-			want := check.before
-			if phase == "after" {
-				want = check.after
-			}
-			var got string
-			if err := database.Pool.QueryRow(ctx, check.query).Scan(&got); err != nil || got != want {
-				t.Errorf("%s %s issue move = %q (%v), want %q", check.name, phase, got, err, want)
-			}
+	for _, check := range []struct {
+		name, query, want string
+	}{
+		{"messages", `select project_key from messages where body = 'content child'`, "HOME"},
+		{"issue_external_links", `select project_key from issue_external_links where issue_key = 'HOME-1'`, "HOME"},
+		{"issue_role_holders legacy", `select project_key || ':' || session from issue_role_holders where issue_key = 'HOME-1' and role = 'implementer'`, "HOME:legacy-worker"},
+		{"issue_role_holders modern", `select project_key || ':' || session from issue_role_holders where issue_key = 'HOME-1' and role = 'reviewer'`, "HOME:modern-worker"},
+		{"issue_role_session_holders legacy", `select project_key || ':' || claim || ':' || works_step::text || ':' || daemon_proven::text from issue_role_session_holders where issue_key = 'HOME-1' and session = 'legacy-worker'`, "HOME::false:false"},
+		{"issue_role_session_holders modern", `select project_key || ':' || claim || ':' || works_step::text || ':' || daemon_proven::text from issue_role_session_holders where issue_key = 'HOME-1' and session = 'modern-worker'`, "HOME:modern-claim:true:true"},
+		{"issue_task_progress_rules", `select project_key || ':' || counted_version::text || ':' || rule from issue_task_progress_rules where issue_key = 'HOME-1'`, "HOME:1:paragraph-task-markers-v1"},
+		{"issue_facts", `select project_key || ':' || target_project_keys::text from issue_facts where issue_key = 'HOME-1'`, "OTHER:{HOME,ROOT}"},
+		{"issue_filings", `select project_key || ':' || target_project_keys::text from issue_filings where issue_key = 'HOME-1'`, "OTHER:{HOME,OTHER,ROOT}"},
+		{"issue_links target", `select project_key || ':' || target_project_key from issue_links where issue_key = 'OTHER-2' and target_key = 'HOME-1'`, "OTHER:HOME"},
+		{"issue_links owner", `select project_key || ':' || target_project_key from issue_links where issue_key = 'HOME-1' and target_key = 'ROOT-3'`, "HOME:ROOT"},
+		{"issue_resolved", `select project_key from issue_resolved where issue_key = 'HOME-1'`, "HOME"},
+		{"graph_nodes", `select subject_project from graph_nodes where kind = 'issue' and id = 'HOME-1'`, "HOME"},
+		{"outbox_role_undelivered_notes", `select project_key from outbox_role_undelivered_notes where event_id = ` + fmt.Sprint(event), "HOME"},
+		{"outbox_role_undelivered_notes copied source", `select target_project_keys::text || ':' || copied_project_keys::text from outbox_role_undelivered_notes where event_id = ` + fmt.Sprint(event), "{HOME}:{HOME}"},
+	} {
+		var got string
+		if err := database.Pool.QueryRow(ctx, check.query).Scan(&got); err != nil || got != check.want {
+			t.Errorf("%s = %q (%v), want %q", check.name, got, err, check.want)
 		}
 	}
 }
@@ -309,16 +299,17 @@ func TestLiveMigrationPrefixesPreserveQueuedProtectionAndMarks(t *testing.T) {
 		return sequence
 	}
 	sequence := markSequence(t)
-	checkQueue := func(t *testing.T, ids []int64, project, reader string, retained bool) {
+	checkQueue := func(t *testing.T, ids []int64, documentProject, reader string, retained bool) {
 		t.Helper()
 		var rows, placed int
 		var gotReader *string
-		if err := database.Pool.QueryRow(ctx, `select count(*), count(*) filter (where project_key = $2)
-			from search_term_queue where id = any($1::bigint[])`, ids, project).Scan(&rows, &placed); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select count(*), count(*) filter (
+			where project_key = case when kind = 'document' then $2 else 'PREFIXA' end)
+			from search_term_queue where id = any($1::bigint[])`, ids, documentProject).Scan(&rows, &placed); err != nil {
 			t.Fatal(err)
 		}
 		if rows != 5 || placed != 5 {
-			t.Errorf("queued rows=%d placed in %s=%d, want 5/5", rows, project, placed)
+			t.Errorf("queued rows=%d correctly placed=%d, want 5/5 with issue PREFIXA and document %s", rows, placed, documentProject)
 		}
 		if err := database.Pool.QueryRow(ctx, `select reader_person from search_term_queue
 			where id = any($1::bigint[]) and kind = 'comment'`, ids).Scan(&gotReader); err != nil {
@@ -339,9 +330,9 @@ func TestLiveMigrationPrefixesPreserveQueuedProtectionAndMarks(t *testing.T) {
 			open             bool
 			want             int
 		}{
-			{reader, project + ",COPY", false, 5},
+			{reader, "PREFIXA," + documentProject + ",COPY", false, 5},
 			{reader, "COPY", false, 0},
-			{"nobody", project + ",COPY", true, 4},
+			{"nobody", "PREFIXA," + documentProject + ",COPY", true, 4},
 			{"", "", false, 0},
 			{reader, "PREFIXA,PREFIXB,PREFIXC,COPY", true, 5},
 		} {
@@ -369,20 +360,19 @@ func TestLiveMigrationPrefixesPreserveQueuedProtectionAndMarks(t *testing.T) {
 			}
 		}
 	}
-	checkMark := func(t *testing.T, project, reader string) {
+	checkMark := func(t *testing.T, reader string) {
 		t.Helper()
-		retainedMarkWant(t, database, comment, "PREFIXA-1", project, []string{"COPY"}, reader)
-		retainedMarkRead(t, database, comment, project+",COPY", reader, false, 1)
-		retainedMarkRead(t, database, comment, project, reader, false, 0)
+		retainedMarkWant(t, database, comment, "PREFIXA-1", "PREFIXA", []string{"COPY"}, reader)
+		retainedMarkRead(t, database, comment, "PREFIXA,COPY", reader, false, 1)
+		retainedMarkRead(t, database, comment, "PREFIXA", reader, false, 0)
 		retainedMarkRead(t, database, comment, "COPY", reader, false, 0)
-		retainedMarkRead(t, database, comment, project+",COPY", "nobody", true, 0)
+		retainedMarkRead(t, database, comment, "PREFIXA,COPY", "nobody", true, 0)
 		if got := markSequence(t); got != sequence {
 			t.Errorf("protection-only maintenance changed mark sequence %d -> %d", sequence, got)
 		}
 	}
-	move := func(t *testing.T, project, reader string) {
+	changeSources := func(t *testing.T, project, reader string) {
 		t.Helper()
-		changeRow(t, database, `update issues set project_key = $1 where key = 'PREFIXA-1'`, project)
 		changeRow(t, database, `update artifacts set project_key = $1 where id = $2`, project, document)
 		changeRow(t, database, `update comments set reader_person = $1 where id = $2`, reader, comment)
 	}
@@ -412,9 +402,9 @@ func TestLiveMigrationPrefixesPreserveQueuedProtectionAndMarks(t *testing.T) {
 			if index%2 != 0 {
 				project, reader = "PREFIXA", "dave"
 			}
-			move(t, project, reader)
+			changeSources(t, project, reader)
 			checkQueue(t, legacy, project, reader, false)
-			checkMark(t, project, reader)
+			checkMark(t, reader)
 			if got := queueIdentity(t, legacy, false); got != legacyIdentity {
 				t.Errorf("protection-only maintenance changed queued identities or vectors\nbefore: %s\nafter: %s", legacyIdentity, got)
 			}
@@ -465,7 +455,7 @@ func TestLiveMigrationPrefixesPreserveQueuedProtectionAndMarks(t *testing.T) {
 		version         int
 		project, reader string
 	}{
-		{20261226000503, "PREFIXB", "carol"},
+		{20261226000503, "PREFIXB", "dave"},
 	} {
 		if !t.Run(fmt.Sprint(stage.version), func(t *testing.T) {
 			files, err := fs.Glob(migrationFiles, fmt.Sprintf("migrations/%d_*.up.sql", stage.version))
@@ -477,9 +467,9 @@ func TestLiveMigrationPrefixesPreserveQueuedProtectionAndMarks(t *testing.T) {
 					return candidate > 20261226000503 && candidate <= stage.version
 				})
 			}
-			move(t, stage.project, stage.reader)
+			changeSources(t, stage.project, stage.reader)
 			checkQueue(t, retained, "PREFIXA", "carol", true)
-			checkMark(t, stage.project, stage.reader)
+			checkMark(t, stage.reader)
 			checkLegacy(t)
 			if got := queueIdentity(t, retained, true); got != captured {
 				t.Errorf("later protection changes replaced a retained queue capture\nbefore: %s\nafter: %s", captured, got)

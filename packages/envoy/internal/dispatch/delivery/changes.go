@@ -40,12 +40,6 @@ const ChangeRetention = 24 * time.Hour
 
 const ChangesChannel = "delivery_changes"
 
-const lockChangesStatement = `select pg_advisory_xact_lock(6900, 0)`
-
-func queueLockChanges(batch *pgx.Batch) {
-	store.QueueLockWait(batch, "take the delivery change log's lock", lockChangesStatement)
-}
-
 const drainBatch = 250
 
 func DrainPending(ctx context.Context, pool *store.Pool) (int64, error) {
@@ -151,7 +145,9 @@ func ChangesHead(ctx context.Context, q store.Queryer) (ChangeCursor, error) {
 }
 
 func PruneChanges(ctx context.Context, pool *store.Pool) (int64, error) {
-	tag, err := pool.Exec(ctx, `delete from delivery_changes where at < now() - $1::interval`, ChangeRetention)
+	tag, err := pool.Exec(ctx, `delete from delivery_changes
+		where seq in (select seq from delivery_changes where at < now() - $1::interval order by seq for update skip locked)`,
+		ChangeRetention)
 	if err != nil {
 		return 0, err
 	}

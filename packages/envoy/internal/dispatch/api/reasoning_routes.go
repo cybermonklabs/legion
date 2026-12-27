@@ -144,6 +144,7 @@ func lensKindNamed(ctx context.Context, q store.Queryer, who model.Actor, id str
 		return model.GraphNode{}, errorf(apicode.InvalidPointer,
 			"no lens_kind node holds the id %q: a lens's kind is one of the catalogue's, and %s", id, lensCatalogueRead(contextAPIVersion(ctx)))
 	}
+	noteRefusalItem(ctx, refusalItem{Table: "graph_nodes", Kind: graphstore.KindLensKind, ID: node.ID})
 	return node, nil
 }
 

@@ -1949,7 +1949,7 @@ func recordFallbackCopies(ctx context.Context, deps Deps, instance uuid.UUID, re
 	// its own, and a pass that published no copy adds neither text nor parameter.
 	args := []any{commentIDs, destinations, claims, settled, published, retryAfter, counted, instance, publisherHold, invalidRows}
 	reached := fallbackDelivered(records, time.Now())
-	arms, stored, err := graphstore.WriteArms(len(args)+1, reached.nodes, reached.tuples, nil)
+	arms, stored, err := graphstore.WriteArms(ctx, len(args)+1, reached.nodes, reached.tuples, nil)
 	if err != nil {
 		return false, fmt.Errorf("record the fallback copies' deliveries: %w", err)
 	}

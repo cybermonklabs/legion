@@ -192,4 +192,5 @@ type startupWakes struct {
 	announcerMembership, announcerAnnounced           <-chan struct{}
 	privateProjects, eventStore                       <-chan struct{}
 	keptCounts                                        <-chan struct{}
+	itemClaimMarks                                    <-chan struct{}
 }

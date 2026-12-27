@@ -812,6 +812,21 @@ While the fill is paused, the job fills no row and reads the row again every fiv
 If the row is missing, the job logs an error and stops until the process restarts, and `store.KeyFillsDone` answers false.
 The pause and the pace belong to the job alone: a direct call of `Store.FillKeys` reads neither.
 
+Session tuple marks are separate from that pause.
+`api.RunSessionTuples` starts independently of the finite embedding and key fills, and checks `session_tuple_marks` every second for the process's lifetime.
+It drains marks while the key fill is paused and after all fills end.
+With no private project, no latest privacy preparation in `preparing` or `committed`, and no limited member, each step uses the key fill's duty and WAL pace.
+Otherwise it drains without the pace.
+`KeyFillsDone` also answers false while any mark exists.
+
+A session change counts up to 201 naming tuples under its row lock, then makes or resets its mark before it touches other tables, including its node.
+Up to 200 tuples are stamped in that commit when no mark exists; a session's node leaves those tuples to the session once the session has a row.
+Before the tuple fill starts, an existing unfilled session's first keys may pass over tuples, but a session-row insert never does.
+`StepSessionTuples` locks the mark and advances a committed cursor over `graph_tuples_as_of_in`, then `graph_tuples_as_of_out` excluding values.
+Both lists order by `kind, at desc, seq desc` after their fixed session address.
+The step updates by `seq`, waits for concurrent tuple versions, and sets the fill's lock and transaction timeouts so it gives way before a deadlock check.
+The request-side loop is owned by the session-use path; `SessionTuplesMarkedSQL` is an owner-only primary-key question and is never cached in process memory.
+
 After each batch, one that failed included, the job sleeps under `DISPATCH_KEY_FILL_DUTY` (default `0.25`) and `DISPATCH_KEY_FILL_WAL_BYTES_PER_SECOND` (default `2097152` bytes).
 WAL is measured for the whole cluster, including other writers.
 The [meaning vector fill](#meaning-vectors) has a duty and a rate of its own, and neither fill knows of the other.

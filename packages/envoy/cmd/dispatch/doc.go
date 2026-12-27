@@ -677,10 +677,12 @@
 //     textversions: the keyword restore's cursor row lock, under the restore transaction's own 10 s
 //     statement_timeout and 1 s lock_timeout (lockCursorRow). In cmd/dispatch-seed: the release
 //     before's term statistics row lock (lockSearchTermTotalsBeforeSnapshots).
-//   - In mergewindow: an installation's post budget (lockPostBudget). In goingrun: an instance's
-//     working runs and a person's runs, which claims, creates and renewals take
-//     (lockInstanceRuns, lockPersonRuns). In cievents: the rows of the check runs, check suites,
-//     workflow runs, workflow jobs and commit statuses a batch applies, each in key order
+//   - In mergewindow: an installation's post budget (lockPostBudget), and the heads and
+//     journal rows of a decision or unchanged-input fill (decide, fillDecided). In goingrun:
+//     an instance's working runs and a person's runs, which claims, creates and renewals take
+//     (lockInstanceRuns, lockPersonRuns). In cievents: the current and retained pull-request heads
+//     named by a batch, single application or replay (lockHeadRows), then the rows of the check runs,
+//     check suites, workflow runs, workflow jobs and commit statuses a batch applies, each in key order
 //     (lockCheckRunRows, lockCheckSuiteRows, lockWorkflowRunRows, lockWorkflowJobRows,
 //     lockStatusRows), the lane controls (lockLaneControls) and a repair receipt's object
 //     (lockReceiptObject).
@@ -699,6 +701,10 @@
 //
 // Generated parent-key-share probes in row stamping, retained document revisions and issue-session
 // maintenance keep the enclosing statement's bound, including the migration's bound when installed.
+// Generated source-lock functions return void and take only fixed typed endpoint data.
+// Their bodies reuse RowSecurityLockBodySQL's canonical source populations and ordering.
+// Requests call them through lock-wait helpers without changing the role or viewer of later content
+// statements; lockwaits.LockFunctions names each installed wrapper.
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
 // read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault and
@@ -750,8 +756,10 @@
 //   - A plpgsql or sql lock-only body with anything beside begin, end, table locks, and bare select
 //     or perform calls of waiting advisory locks or known lock functions (such as a declare
 //     section, a trailing return;, control flow, a row lock, or an advisory lock with a from
-//     clause): the body check admits only those statements and cannot prove that a declare or
-//     other statement does no work.
+//     clause): the body check cannot prove that any other statement does no work. A function that
+//     returns void may also hold the forms that RowSecurityLockBodySQL writes: a perform of 1 that
+//     takes the rows of one alias for key share, and the loop that locks the sessions of a list,
+//     with its one declared text variable. What they read may call only lockwaits' readFunctions.
 //   - A lock-only function whose name a later migration defines again with different argument
 //     types (such as lock-only f(int) followed by non-lock-only f(text)): the scan keys functions
 //     by name alone and deletes the name on the later definition.

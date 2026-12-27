@@ -68,6 +68,7 @@ func rowSecurityKeyFills() []keyFill {
 	for _, name := range []string{"artifact_versions", "artifacts", "asks", "comments", "messages", "broadcasts", "check_results", "check_result_retractions", "handoffs", "definitions", "going_requests", "going_runs", "going_plans", "going_plan_rows", "going_request_posts", "going_events", "going_run_steps", "going_run_events", "comment_deliveries", "message_deliveries", "events"} {
 		add(name)
 	}
+	fills = append(fills, repositoryItemKeyFills()...)
 	for _, name := range slices.Sorted(maps.Keys(RowSecurityClasses)) {
 		add(name)
 	}
@@ -91,7 +92,13 @@ const (
 // counts and completed blocks in key_fills. A later call repeats any partly filled block.
 // A table is done after a walk over all its blocks finds no row left to fill.
 func (s *Store) FillKeys(ctx context.Context, log *slog.Logger) error {
-	return s.fillKeys(ctx, log, RowSecurityClasses, rowSecurityKeyFills())
+	if err := s.SettleItemClaimMarks(ctx, ""); err != nil {
+		return err
+	}
+	if err := s.fillKeys(ctx, log, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
+		return err
+	}
+	return s.SettleItemClaimMarks(ctx, "")
 }
 
 // RowSecurityOwedTables returns the sorted canonical table names whose rows are unfinished repairs of stored keys.

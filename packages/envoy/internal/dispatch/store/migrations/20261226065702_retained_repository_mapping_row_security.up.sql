@@ -2,11 +2,19 @@
 alter table "public"."repo_projects" add column if not exists "project" text;
 create or replace function public.agent_sessions_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare started text[];
+declare started text[]; tuple_count bigint;
 begin
 if tg_op = 'INSERT' then
-if tg_op = 'INSERT' then
-  perform 1 from (select t.* from public.workflow_tuples t, (select (new).*) p where t.to_kind = 'session' and p.id = t.to_id) t, public.workflow_nodes p where p.kind = t.from_kind and p.id = t.from_id and t.kind = 'part_of' and t.to_kind = 'issue' order by p.kind, p.id for no key update of p;
+select count(*) into tuple_count from (
+  select seq from public.graph_tuples where to_kind = 'session' and to_id = new.id
+  union all
+  select seq from public.graph_tuples where from_kind = 'session' and from_id = new.id and to_kind <> 'value'
+    and not (to_kind = 'session' and to_id = new.id)
+  limit 201
+) named_tuples;
+if tuple_count > 200 or exists (select from public.session_tuple_marks where session_id = new.id) then
+  insert into public.session_tuple_marks (session_id) values (new.id)
+  on conflict (session_id) do update set place = 'to', after_kind = null, after_at = null, after_seq = null, done = 0, changed_at = now();
 end if;
 if tg_op = 'INSERT' then
   perform 1 from public.events t, (select (new).*) p where t.type = 'user_agent_state.updated' and p.id = (t.payload ->> 'session_id') order by t.id for update of t;
@@ -22,23 +30,30 @@ if tg_op = 'INSERT' then
 end if;
 update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'session' and p.id = t.id;
 update public.workflow_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'session' and p.id = t.to_id;
-update public.graph_tuples t set "project_key" = t."project_key" from (select (new).*) p where (t.to_kind <> 'value' and t.from_kind = 'session' and p.id = t.from_id and not exists (select from public.graph_nodes node where node.kind = 'session' and node.id = t.from_id)) or (t.to_kind = 'session' and p.id = t.to_id);
 update public.session_owners t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.session_id;
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where t.suggested_kind = 'session' and p.id = t.suggested_id;
+if not exists (select from public.session_tuple_marks where session_id = new.id) then
+  update public.graph_tuples set project_key = project_key
+  where (to_kind = 'session' and to_id = new.id)
+     or (from_kind = 'session' and from_id = new.id and to_kind <> 'value');
+end if;
 else
   if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) then return null; end if;
   perform 1 from public.agent_sessions held where held.ctid = new.ctid for update;
   if old.project_key is null and old.owner is null and (new.project_key is not null or new.owner is not null) then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
   end if;
-if (started is null or 'workflow_tuples' = any(started)) then
-if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) then
-  perform 1 from (select t.* from public.workflow_tuples t, (select (new).*) p where t.to_kind = 'session' and p.id = t.to_id) t, public.workflow_nodes p where p.kind = t.from_kind and p.id = t.from_id and t.kind = 'part_of' and t.to_kind = 'issue' order by p.kind, p.id for no key update of p;
-end if;
-end if;
-if (new.id is distinct from old.id) and (started is null or 'workflow_tuples' = any(started)) then
-if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) then
-  perform 1 from (select t.* from public.workflow_tuples t, (select (old).*) p where t.to_kind = 'session' and p.id = t.to_id) t, public.workflow_nodes p where p.kind = t.from_kind and p.id = t.from_id and t.kind = 'part_of' and t.to_kind = 'issue' order by p.kind, p.id for no key update of p;
+if (started is null or 'graph_tuples' = any(started)) then
+select count(*) into tuple_count from (
+  select seq from public.graph_tuples where to_kind = 'session' and to_id = new.id
+  union all
+  select seq from public.graph_tuples where from_kind = 'session' and from_id = new.id and to_kind <> 'value'
+    and not (to_kind = 'session' and to_id = new.id)
+  limit 201
+) named_tuples;
+if tuple_count > 200 or exists (select from public.session_tuple_marks where session_id = new.id) then
+  insert into public.session_tuple_marks (session_id) values (new.id)
+  on conflict (session_id) do update set place = 'to', after_kind = null, after_at = null, after_seq = null, done = 0, changed_at = now();
 end if;
 end if;
 if (started is null or 'events' = any(started)) then
@@ -101,12 +116,6 @@ end if;
 if (new.id is distinct from old.id) and (started is null or 'workflow_tuples' = any(started)) then
 update public.workflow_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'session' and p.id = t.to_id;
 end if;
-if (started is null or 'graph_tuples' = any(started)) then
-update public.graph_tuples t set "project_key" = t."project_key" from (select (new).*) p where (t.to_kind <> 'value' and t.from_kind = 'session' and p.id = t.from_id and not exists (select from public.graph_nodes node where node.kind = 'session' and node.id = t.from_id)) or (t.to_kind = 'session' and p.id = t.to_id);
-end if;
-if (new.id is distinct from old.id) and (started is null or 'graph_tuples' = any(started)) then
-update public.graph_tuples t set "project_key" = t."project_key" from (select (old).*) p where (t.to_kind <> 'value' and t.from_kind = 'session' and p.id = t.from_id and not exists (select from public.graph_nodes node where node.kind = 'session' and node.id = t.from_id)) or (t.to_kind = 'session' and p.id = t.to_id);
-end if;
 if (started is null or 'session_owners' = any(started)) then
 update public.session_owners t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.session_id;
 end if;
@@ -119,6 +128,13 @@ end if;
 if (new.id is distinct from old.id) and (started is null or 'write_suggestions' = any(started)) then
 update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where t.suggested_kind = 'session' and p.id = t.suggested_id;
 end if;
+if (started is null or 'graph_tuples' = any(started)) then
+if not exists (select from public.session_tuple_marks where session_id = new.id) then
+  update public.graph_tuples set project_key = project_key
+  where (to_kind = 'session' and to_id = new.id)
+     or (from_kind = 'session' and from_id = new.id and to_kind <> 'value');
+end if;
+end if;
 end if;
 return null;
 end
@@ -130,9 +146,9 @@ declare started text[];
 begin
 if tg_op = 'INSERT' then
 if tg_op = 'INSERT' then
-  perform 1 from public.artifacts t, (select (new).*) p where p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id) order by t.id for update of t;
+  perform 1 from public.artifacts t, (select (new).*) p where t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id) order by t.id for update of t;
 end if;
-update public.artifacts t set "subject_project" = t."subject_project" from (select (new).*) p where p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id);
+update public.artifacts t set "subject_project" = t."subject_project" from (select (new).*) p where t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id);
 else
   if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.artifact_id is distinct from old.artifact_id or new.number is distinct from old.number or new.id is distinct from old.id) then return null; end if;
   perform 1 from public.artifact_versions held where held.ctid = new.ctid for update;
@@ -141,15 +157,15 @@ else
   end if;
 if (started is null or 'artifacts' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.artifact_id is distinct from old.artifact_id or new.number is distinct from old.number or new.id is distinct from old.id) then
-  perform 1 from public.artifacts t, (select (new).*) p where p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id) order by t.id for update of t;
+  perform 1 from public.artifacts t, (select (new).*) p where t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id) order by t.id for update of t;
 end if;
-update public.artifacts t set "subject_project" = t."subject_project" from (select (new).*) p where p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id);
+update public.artifacts t set "subject_project" = t."subject_project" from (select (new).*) p where t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id);
 end if;
 if (new.artifact_id is distinct from old.artifact_id or new.number is distinct from old.number) and (started is null or 'artifacts' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.artifact_id is distinct from old.artifact_id or new.number is distinct from old.number or new.id is distinct from old.id) then
-  perform 1 from public.artifacts t, (select (old).*) p where p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id) order by t.id for update of t;
+  perform 1 from public.artifacts t, (select (old).*) p where t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id) order by t.id for update of t;
 end if;
-update public.artifacts t set "subject_project" = t."subject_project" from (select (old).*) p where p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id);
+update public.artifacts t set "subject_project" = t."subject_project" from (select (old).*) p where t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id);
 end if;
 if (started is null or 'artifact_version_forms' = any(started)) then
 update public.artifact_version_forms t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.version_id;
@@ -173,16 +189,6 @@ else
   if old.subject_project is null and old.owner is null and (new.subject_project is not null or new.owner is not null) then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
   end if;
-if (started is null or 'workflow_tuples' = any(started)) then
-if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id or new.ref_key is distinct from old.ref_key) then
-  perform 1 from (select t.* from public.workflow_tuples t, (select (new).*) p where (t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id) and t.to_id = any(array[p.ref_key, p.id::text])) or (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1) and split_part(t.to_id, '#', 1) collate "C" = p.ref_key and t.to_id collate "C" >= p.ref_key and t.to_id collate "C" < p.ref_key || '$')) t, public.workflow_nodes p where p.kind = t.from_kind and p.id = t.from_id and t.kind = 'part_of' and t.to_kind = 'issue' order by p.kind, p.id for no key update of p;
-end if;
-end if;
-if (new.id is distinct from old.id or new.ref_key is distinct from old.ref_key) and (started is null or 'workflow_tuples' = any(started)) then
-if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id or new.ref_key is distinct from old.ref_key) then
-  perform 1 from (select t.* from public.workflow_tuples t, (select (old).*) p where (t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id) and t.to_id = any(array[p.ref_key, p.id::text])) or (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1) and split_part(t.to_id, '#', 1) collate "C" = p.ref_key and t.to_id collate "C" >= p.ref_key and t.to_id collate "C" < p.ref_key || '$')) t, public.workflow_nodes p where p.kind = t.from_kind and p.id = t.from_id and t.kind = 'part_of' and t.to_kind = 'issue' order by p.kind, p.id for no key update of p;
-end if;
-end if;
 if (started is null or 'artifact_versions' = any(started)) then
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id or new.ref_key is distinct from old.ref_key) then
   perform 1 from public.artifact_versions t, (select (new).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null order by t.id for update of t;
@@ -509,16 +515,6 @@ else
   if old.project_key is null and old.owner is null and (new.project_key is not null or new.owner is not null) then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
   end if;
-if (started is null or 'workflow_tuples' = any(started)) then
-if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.reader_person is distinct from old.reader_person or new.id is distinct from old.id) then
-  perform 1 from (select t.* from public.workflow_tuples t, (select (new).*) p where (t.to_kind = 'ask' and p.id::text = t.to_id) or (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and split_part(t.to_id, '#', 1) collate "C" >= 'ask/' || p.id::text and split_part(t.to_id, '#', 1) collate "C" < 'ask/' || p.id::text || '0' and t.to_id collate "C" >= 'ask/' || p.id::text and t.to_id collate "C" < 'ask/' || p.id::text || '0')) t, public.workflow_nodes p where p.kind = t.from_kind and p.id = t.from_id and t.kind = 'part_of' and t.to_kind = 'issue' order by p.kind, p.id for no key update of p;
-end if;
-end if;
-if (new.id is distinct from old.id) and (started is null or 'workflow_tuples' = any(started)) then
-if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.reader_person is distinct from old.reader_person or new.id is distinct from old.id) then
-  perform 1 from (select t.* from public.workflow_tuples t, (select (old).*) p where (t.to_kind = 'ask' and p.id::text = t.to_id) or (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and split_part(t.to_id, '#', 1) collate "C" >= 'ask/' || p.id::text and split_part(t.to_id, '#', 1) collate "C" < 'ask/' || p.id::text || '0' and t.to_id collate "C" >= 'ask/' || p.id::text and t.to_id collate "C" < 'ask/' || p.id::text || '0')) t, public.workflow_nodes p where p.kind = t.from_kind and p.id = t.from_id and t.kind = 'part_of' and t.to_kind = 'issue' order by p.kind, p.id for no key update of p;
-end if;
-end if;
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.reader_person is distinct from old.reader_person or new.id is distinct from old.id) then
   perform 1 from public.comments p, (select (new).*) t where p.ask_id = t.id and exists (select from public.artifacts file where file.id = p.artifact_id and file.session_id is not null) order by p.created_at, p.id for update of p;
 end if;
@@ -707,16 +703,6 @@ else
   if old.project_key is null and new.project_key is not null then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
   end if;
-if (started is null or 'workflow_tuples' = any(started)) then
-if (new.project_key is distinct from old.project_key or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) then
-  perform 1 from (select t.* from public.workflow_tuples t, (select (new).*) p where t.to_kind = 'result' and p.id::text = t.to_id) t, public.workflow_nodes p where p.kind = t.from_kind and p.id = t.from_id and t.kind = 'part_of' and t.to_kind = 'issue' order by p.kind, p.id for no key update of p;
-end if;
-end if;
-if (new.id is distinct from old.id) and (started is null or 'workflow_tuples' = any(started)) then
-if (new.project_key is distinct from old.project_key or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) then
-  perform 1 from (select t.* from public.workflow_tuples t, (select (old).*) p where t.to_kind = 'result' and p.id::text = t.to_id) t, public.workflow_nodes p where p.kind = t.from_kind and p.id = t.from_id and t.kind = 'part_of' and t.to_kind = 'issue' order by p.kind, p.id for no key update of p;
-end if;
-end if;
 if (started is null or 'refs' = any(started)) then
 update public.refs t set "project_key" = t."project_key" from (select (new).*) p where (t.from_kind = 'result' and p.id::text = t.from_id) or (t.to_kind = 'result' and p.id::text = t.to_id);
 end if;
@@ -811,16 +797,6 @@ end if;
 if (new.id is distinct from old.id) and (started is null or 'going_request_posts' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.reader_person is distinct from old.reader_person or new.id is distinct from old.id) then
   perform 1 from (select t.* from public.going_request_posts t, (select (old).*) p where p.id = t.comment_id) t, public.going_requests p where p.id = t.request_id order by p.id for no key update of p;
-end if;
-end if;
-if (started is null or 'workflow_tuples' = any(started)) then
-if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.reader_person is distinct from old.reader_person or new.id is distinct from old.id) then
-  perform 1 from (select t.* from public.workflow_tuples t, (select (new).*) p where (t.to_kind = 'comment' and p.id::text = t.to_id) or (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and split_part(t.to_id, '#', 1) collate "C" >= 'comment/' || p.id::text and split_part(t.to_id, '#', 1) collate "C" < 'comment/' || p.id::text || '0' and t.to_id collate "C" >= 'comment/' || p.id::text and t.to_id collate "C" < 'comment/' || p.id::text || '0')) t, public.workflow_nodes p where p.kind = t.from_kind and p.id = t.from_id and t.kind = 'part_of' and t.to_kind = 'issue' order by p.kind, p.id for no key update of p;
-end if;
-end if;
-if (new.id is distinct from old.id) and (started is null or 'workflow_tuples' = any(started)) then
-if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.reader_person is distinct from old.reader_person or new.id is distinct from old.id) then
-  perform 1 from (select t.* from public.workflow_tuples t, (select (old).*) p where (t.to_kind = 'comment' and p.id::text = t.to_id) or (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and split_part(t.to_id, '#', 1) collate "C" >= 'comment/' || p.id::text and split_part(t.to_id, '#', 1) collate "C" < 'comment/' || p.id::text || '0' and t.to_id collate "C" >= 'comment/' || p.id::text and t.to_id collate "C" < 'comment/' || p.id::text || '0')) t, public.workflow_nodes p where p.kind = t.from_kind and p.id = t.from_id and t.kind = 'part_of' and t.to_kind = 'issue' order by p.kind, p.id for no key update of p;
 end if;
 end if;
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.reader_person is distinct from old.reader_person or new.id is distinct from old.id) then
@@ -999,16 +975,6 @@ else
   if old.project_key is null and new.project_key is not null then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
   end if;
-if (started is null or 'workflow_tuples' = any(started)) then
-if (new.project_key is distinct from old.project_key or new.id is distinct from old.id) then
-  perform 1 from (select t.* from public.workflow_tuples t, (select (new).*) p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id) t, public.workflow_nodes p where p.kind = t.from_kind and p.id = t.from_id and t.kind = 'part_of' and t.to_kind = 'issue' order by p.kind, p.id for no key update of p;
-end if;
-end if;
-if (new.id is distinct from old.id or new.project_key is distinct from old.project_key) and (started is null or 'workflow_tuples' = any(started)) then
-if (new.project_key is distinct from old.project_key or new.id is distinct from old.id) then
-  perform 1 from (select t.* from public.workflow_tuples t, (select (old).*) p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id) t, public.workflow_nodes p where p.kind = t.from_kind and p.id = t.from_id and t.kind = 'part_of' and t.to_kind = 'issue' order by p.kind, p.id for no key update of p;
-end if;
-end if;
 if (started is null or 'refs' = any(started)) then
 update public.refs t set "project_key" = t."project_key" from (select (new).*) p where (t.from_kind = 'component' and p.project_key || '/' || p.id = t.from_id) or (t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id);
 end if;
@@ -1401,10 +1367,10 @@ if (new.id is distinct from old.id or new.kind is distinct from old.kind) and (s
 update public.workflow_tuples t set "project_key" = t."project_key" from (select (old).*) p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id and t.to_kind <> 'value' and t.to_kind = any(case p.kind when 'block' then array['block', 'lens_block'] else array[p.kind] end);
 end if;
 if (started is null or 'graph_tuples' = any(started)) then
-update public.graph_tuples t set "project_key" = t."project_key" from (select (new).*) p where (t.to_kind <> 'value' and p.kind = t.from_kind and p.id = t.from_id) or (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id and t.to_kind <> 'value' and t.to_kind = any(case p.kind when 'block' then array['block', 'lens_block'] else array[p.kind] end));
+update public.graph_tuples t set "project_key" = t."project_key" from (select (new).*) p where ((t.to_kind <> 'value' and p.kind = t.from_kind and p.id = t.from_id) or (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id and t.to_kind <> 'value' and t.to_kind = any(case p.kind when 'block' then array['block', 'lens_block'] else array[p.kind] end))) and not (p.kind = 'session' and exists (select from public.agent_sessions session_row where session_row.id = p.id));
 end if;
 if (new.id is distinct from old.id or new.kind is distinct from old.kind) and (started is null or 'graph_tuples' = any(started)) then
-update public.graph_tuples t set "project_key" = t."project_key" from (select (old).*) p where (t.to_kind <> 'value' and p.kind = t.from_kind and p.id = t.from_id) or (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id and t.to_kind <> 'value' and t.to_kind = any(case p.kind when 'block' then array['block', 'lens_block'] else array[p.kind] end));
+update public.graph_tuples t set "project_key" = t."project_key" from (select (old).*) p where ((t.to_kind <> 'value' and p.kind = t.from_kind and p.id = t.from_id) or (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id and t.to_kind <> 'value' and t.to_kind = any(case p.kind when 'block' then array['block', 'lens_block'] else array[p.kind] end))) and not (p.kind = 'session' and exists (select from public.agent_sessions session_row where session_row.id = p.id));
 end if;
 if (started is null or 'write_suggestions' = any(started)) then
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where p.kind = case t.suggested_kind when 'lens_block' then 'block' else t.suggested_kind end and p.id = t.suggested_id and t.suggested_kind <> 'value' and t.suggested_kind = any(case p.kind when 'block' then array['block', 'lens_block'] else array[p.kind] end);
@@ -1428,16 +1394,6 @@ else
   if old.project_key is null and new.project_key is not null then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
   end if;
-if (started is null or 'workflow_tuples' = any(started)) then
-if (new.project_key is distinct from old.project_key or new.id is distinct from old.id) then
-  perform 1 from (select t.* from public.workflow_tuples t, (select (new).*) p where t.to_kind = 'handoff' and p.id::text = t.to_id) t, public.workflow_nodes p where p.kind = t.from_kind and p.id = t.from_id and t.kind = 'part_of' and t.to_kind = 'issue' order by p.kind, p.id for no key update of p;
-end if;
-end if;
-if (new.id is distinct from old.id) and (started is null or 'workflow_tuples' = any(started)) then
-if (new.project_key is distinct from old.project_key or new.id is distinct from old.id) then
-  perform 1 from (select t.* from public.workflow_tuples t, (select (old).*) p where t.to_kind = 'handoff' and p.id::text = t.to_id) t, public.workflow_nodes p where p.kind = t.from_kind and p.id = t.from_id and t.kind = 'part_of' and t.to_kind = 'issue' order by p.kind, p.id for no key update of p;
-end if;
-end if;
 if (started is null or 'refs' = any(started)) then
 update public.refs t set "project_key" = t."project_key" from (select (new).*) p where (t.from_kind = 'handoff' and p.id::text = t.from_id) or (t.to_kind = 'handoff' and p.id::text = t.to_id);
 end if;
@@ -1508,18 +1464,178 @@ language plpgsql volatile security definer set search_path = pg_catalog, public,
 declare started text[];
 begin
 if tg_op = 'INSERT' then
+if tg_op = 'INSERT' then
+  perform 1 from public.messages p, (select (new).*) t where p.in_reply_to = t.id order by p.created_at, p.id for update of p;
+end if;
 update public.messages p set "project_key" = p."project_key" from (select (new).*) t where p.in_reply_to = t.id;
 update public.broadcasts p set "project_key" = p."project_key" from (select (new).*) t where p.id = t.broadcast_id;
 else
   if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.reader_person is distinct from old.reader_person or new.id is distinct from old.id or new.broadcast_id is distinct from old.broadcast_id) then return null; end if;
   perform 1 from public.messages held where held.ctid = new.ctid for update;
+  if old.project_key is null and old.owner is null and (new.project_key is not null or new.owner is not null) then
+    started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
+  end if;
+if (started is null or 'going_request_posts' = any(started)) then
+if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.reader_person is distinct from old.reader_person or new.id is distinct from old.id or new.broadcast_id is distinct from old.broadcast_id) then
+  perform 1 from (select t.* from public.going_request_posts t, (select (new).*) p where p.id = t.message_id) t, public.going_requests p where p.id = t.request_id order by p.id for no key update of p;
+end if;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'going_request_posts' = any(started)) then
+if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.reader_person is distinct from old.reader_person or new.id is distinct from old.id or new.broadcast_id is distinct from old.broadcast_id) then
+  perform 1 from (select t.* from public.going_request_posts t, (select (old).*) p where p.id = t.message_id) t, public.going_requests p where p.id = t.request_id order by p.id for no key update of p;
+end if;
+end if;
+if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.reader_person is distinct from old.reader_person or new.id is distinct from old.id or new.broadcast_id is distinct from old.broadcast_id) then
+  perform 1 from public.messages p, (select (new).*) t where p.in_reply_to = t.id order by p.created_at, p.id for update of p;
+end if;
 update public.messages p set "project_key" = p."project_key" from (select (new).*) t where p.in_reply_to = t.id;
 if (new.id is distinct from old.id) then
+if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.reader_person is distinct from old.reader_person or new.id is distinct from old.id or new.broadcast_id is distinct from old.broadcast_id) then
+  perform 1 from public.messages p, (select (old).*) t where p.in_reply_to = t.id order by p.created_at, p.id for update of p;
+end if;
 update public.messages p set "project_key" = p."project_key" from (select (old).*) t where p.in_reply_to = t.id;
+end if;
+if (started is null or 'going_request_posts' = any(started)) then
+update public.going_request_posts t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'going_request_posts' = any(started)) then
+update public.going_request_posts t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.message_id;
 end if;
 update public.broadcasts p set "project_key" = p."project_key" from (select (new).*) t where p.id = t.broadcast_id;
 if (new.broadcast_id is distinct from old.broadcast_id) then
 update public.broadcasts p set "project_key" = p."project_key" from (select (old).*) t where p.id = t.broadcast_id;
+end if;
+if (started is null or 'refs' = any(started)) then
+update public.refs t set "project_key" = t."project_key" from (select (new).*) p where (t.from_kind = 'message' and p.id::text = t.from_id) or (t.from_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.from_id like 'message/%' and p.id::text = split_part(split_part(t.from_id, '#', 1), '/', 2) and split_part(t.from_id, '#', 1) collate "C" >= 'message/' || p.id::text and split_part(t.from_id, '#', 1) collate "C" < 'message/' || p.id::text || '0' and t.from_id collate "C" >= 'message/' || p.id::text and t.from_id collate "C" < 'message/' || p.id::text || '0') or (t.to_kind = 'message' and p.id::text = t.to_id) or (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and split_part(t.to_id, '#', 1) collate "C" >= 'message/' || p.id::text and split_part(t.to_id, '#', 1) collate "C" < 'message/' || p.id::text || '0' and t.to_id collate "C" >= 'message/' || p.id::text and t.to_id collate "C" < 'message/' || p.id::text || '0');
+end if;
+if (new.id is distinct from old.id) and (started is null or 'refs' = any(started)) then
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where (t.from_kind = 'message' and p.id::text = t.from_id) or (t.from_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.from_id like 'message/%' and p.id::text = split_part(split_part(t.from_id, '#', 1), '/', 2) and split_part(t.from_id, '#', 1) collate "C" >= 'message/' || p.id::text and split_part(t.from_id, '#', 1) collate "C" < 'message/' || p.id::text || '0' and t.from_id collate "C" >= 'message/' || p.id::text and t.from_id collate "C" < 'message/' || p.id::text || '0') or (t.to_kind = 'message' and p.id::text = t.to_id) or (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and split_part(t.to_id, '#', 1) collate "C" >= 'message/' || p.id::text and split_part(t.to_id, '#', 1) collate "C" < 'message/' || p.id::text || '0' and t.to_id collate "C" >= 'message/' || p.id::text and t.to_id collate "C" < 'message/' || p.id::text || '0');
+end if;
+if (started is null or 'ask_block_refs' = any(started)) then
+update public.ask_block_refs t set "project_key" = t."project_key" from (select (new).*) p where (t.to_kind = 'message' and p.id::text = t.to_id) or (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and split_part(t.to_id, '#', 1) collate "C" >= 'message/' || p.id::text and split_part(t.to_id, '#', 1) collate "C" < 'message/' || p.id::text || '0' and t.to_id collate "C" >= 'message/' || p.id::text and t.to_id collate "C" < 'message/' || p.id::text || '0');
+end if;
+if (new.id is distinct from old.id) and (started is null or 'ask_block_refs' = any(started)) then
+update public.ask_block_refs t set "project_key" = t."project_key" from (select (old).*) p where (t.to_kind = 'message' and p.id::text = t.to_id) or (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and split_part(t.to_id, '#', 1) collate "C" >= 'message/' || p.id::text and split_part(t.to_id, '#', 1) collate "C" < 'message/' || p.id::text || '0' and t.to_id collate "C" >= 'message/' || p.id::text and t.to_id collate "C" < 'message/' || p.id::text || '0');
+end if;
+if (started is null or 'block_refs' = any(started)) then
+update public.block_refs t set "project_key" = t."project_key" from (select (new).*) p where (t.to_kind = 'message' and p.id::text = t.to_id) or (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and split_part(t.to_id, '#', 1) collate "C" >= 'message/' || p.id::text and split_part(t.to_id, '#', 1) collate "C" < 'message/' || p.id::text || '0' and t.to_id collate "C" >= 'message/' || p.id::text and t.to_id collate "C" < 'message/' || p.id::text || '0');
+end if;
+if (new.id is distinct from old.id) and (started is null or 'block_refs' = any(started)) then
+update public.block_refs t set "project_key" = t."project_key" from (select (old).*) p where (t.to_kind = 'message' and p.id::text = t.to_id) or (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and split_part(t.to_id, '#', 1) collate "C" >= 'message/' || p.id::text and split_part(t.to_id, '#', 1) collate "C" < 'message/' || p.id::text || '0' and t.to_id collate "C" >= 'message/' || p.id::text and t.to_id collate "C" < 'message/' || p.id::text || '0');
+end if;
+if (started is null or 'comment_block_refs' = any(started)) then
+update public.comment_block_refs t set "project_key" = t."project_key" from (select (new).*) p where (t.to_kind = 'message' and p.id::text = t.to_id) or (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and split_part(t.to_id, '#', 1) collate "C" >= 'message/' || p.id::text and split_part(t.to_id, '#', 1) collate "C" < 'message/' || p.id::text || '0' and t.to_id collate "C" >= 'message/' || p.id::text and t.to_id collate "C" < 'message/' || p.id::text || '0');
+end if;
+if (new.id is distinct from old.id) and (started is null or 'comment_block_refs' = any(started)) then
+update public.comment_block_refs t set "project_key" = t."project_key" from (select (old).*) p where (t.to_kind = 'message' and p.id::text = t.to_id) or (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and split_part(t.to_id, '#', 1) collate "C" >= 'message/' || p.id::text and split_part(t.to_id, '#', 1) collate "C" < 'message/' || p.id::text || '0' and t.to_id collate "C" >= 'message/' || p.id::text and t.to_id collate "C" < 'message/' || p.id::text || '0');
+end if;
+if (started is null or 'message_block_refs' = any(started)) then
+update public.message_block_refs t set "project_key" = t."project_key" from (select (new).*) p where (p.id = t.message_id) or (t.to_kind = 'message' and p.id::text = t.to_id) or (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and split_part(t.to_id, '#', 1) collate "C" >= 'message/' || p.id::text and split_part(t.to_id, '#', 1) collate "C" < 'message/' || p.id::text || '0' and t.to_id collate "C" >= 'message/' || p.id::text and t.to_id collate "C" < 'message/' || p.id::text || '0');
+end if;
+if (new.id is distinct from old.id) and (started is null or 'message_block_refs' = any(started)) then
+update public.message_block_refs t set "project_key" = t."project_key" from (select (old).*) p where (p.id = t.message_id) or (t.to_kind = 'message' and p.id::text = t.to_id) or (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and split_part(t.to_id, '#', 1) collate "C" >= 'message/' || p.id::text and split_part(t.to_id, '#', 1) collate "C" < 'message/' || p.id::text || '0' and t.to_id collate "C" >= 'message/' || p.id::text and t.to_id collate "C" < 'message/' || p.id::text || '0');
+end if;
+if (started is null or 'graph_nodes' = any(started)) then
+if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.reader_person is distinct from old.reader_person or new.id is distinct from old.id or new.broadcast_id is distinct from old.broadcast_id) then
+  perform 1 from public.graph_nodes t, (select (new).*) p where (t.kind = 'message' and p.id::text = t.id) or (t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.id like 'message/%' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2) and split_part(t.id, '#', 1) collate "C" >= 'message/' || p.id::text and split_part(t.id, '#', 1) collate "C" < 'message/' || p.id::text || '0' and t.id collate "C" >= 'message/' || p.id::text and t.id collate "C" < 'message/' || p.id::text || '0') order by t.kind, t.id for update of t;
+end if;
+update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where (t.kind = 'message' and p.id::text = t.id) or (t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.id like 'message/%' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2) and split_part(t.id, '#', 1) collate "C" >= 'message/' || p.id::text and split_part(t.id, '#', 1) collate "C" < 'message/' || p.id::text || '0' and t.id collate "C" >= 'message/' || p.id::text and t.id collate "C" < 'message/' || p.id::text || '0');
+end if;
+if (new.id is distinct from old.id) and (started is null or 'graph_nodes' = any(started)) then
+if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.reader_person is distinct from old.reader_person or new.id is distinct from old.id or new.broadcast_id is distinct from old.broadcast_id) then
+  perform 1 from public.graph_nodes t, (select (old).*) p where (t.kind = 'message' and p.id::text = t.id) or (t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.id like 'message/%' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2) and split_part(t.id, '#', 1) collate "C" >= 'message/' || p.id::text and split_part(t.id, '#', 1) collate "C" < 'message/' || p.id::text || '0' and t.id collate "C" >= 'message/' || p.id::text and t.id collate "C" < 'message/' || p.id::text || '0') order by t.kind, t.id for update of t;
+end if;
+update public.graph_nodes t set "subject_project" = t."subject_project" from (select (old).*) p where (t.kind = 'message' and p.id::text = t.id) or (t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.id like 'message/%' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2) and split_part(t.id, '#', 1) collate "C" >= 'message/' || p.id::text and split_part(t.id, '#', 1) collate "C" < 'message/' || p.id::text || '0' and t.id collate "C" >= 'message/' || p.id::text and t.id collate "C" < 'message/' || p.id::text || '0');
+end if;
+if (started is null or 'workflow_tuples' = any(started)) then
+update public.workflow_tuples t set "project_key" = t."project_key" from (select (new).*) p where (t.to_kind = 'message' and p.id::text = t.to_id) or (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and split_part(t.to_id, '#', 1) collate "C" >= 'message/' || p.id::text and split_part(t.to_id, '#', 1) collate "C" < 'message/' || p.id::text || '0' and t.to_id collate "C" >= 'message/' || p.id::text and t.to_id collate "C" < 'message/' || p.id::text || '0');
+end if;
+if (new.id is distinct from old.id) and (started is null or 'workflow_tuples' = any(started)) then
+update public.workflow_tuples t set "project_key" = t."project_key" from (select (old).*) p where (t.to_kind = 'message' and p.id::text = t.to_id) or (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and split_part(t.to_id, '#', 1) collate "C" >= 'message/' || p.id::text and split_part(t.to_id, '#', 1) collate "C" < 'message/' || p.id::text || '0' and t.to_id collate "C" >= 'message/' || p.id::text and t.to_id collate "C" < 'message/' || p.id::text || '0');
+end if;
+if (started is null or 'graph_tuples' = any(started)) then
+update public.graph_tuples t set "project_key" = t."project_key" from (select (new).*) p where (t.to_kind = 'message' and p.id::text = t.to_id) or (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and split_part(t.to_id, '#', 1) collate "C" >= 'message/' || p.id::text and split_part(t.to_id, '#', 1) collate "C" < 'message/' || p.id::text || '0' and t.to_id collate "C" >= 'message/' || p.id::text and t.to_id collate "C" < 'message/' || p.id::text || '0');
+end if;
+if (new.id is distinct from old.id) and (started is null or 'graph_tuples' = any(started)) then
+update public.graph_tuples t set "project_key" = t."project_key" from (select (old).*) p where (t.to_kind = 'message' and p.id::text = t.to_id) or (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and split_part(t.to_id, '#', 1) collate "C" >= 'message/' || p.id::text and split_part(t.to_id, '#', 1) collate "C" < 'message/' || p.id::text || '0' and t.to_id collate "C" >= 'message/' || p.id::text and t.to_id collate "C" < 'message/' || p.id::text || '0');
+end if;
+if (started is null or 'embedding_window_states' = any(started)) then
+update public.embedding_window_states t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'message_block' and p.id::text = split_part(split_part(t.owner_key, '#', 1), '/', 2) and t.owner_key = 'message/' || p.id::text;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'embedding_window_states' = any(started)) then
+update public.embedding_window_states t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'message_block' and p.id::text = split_part(split_part(t.owner_key, '#', 1), '/', 2) and t.owner_key = 'message/' || p.id::text;
+end if;
+if (started is null or 'embeddings' = any(started)) then
+update public.embeddings t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'message_block' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2) and split_part(t.id, '#', 1) = 'message/' || p.id::text;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'embeddings' = any(started)) then
+update public.embeddings t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'message_block' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2) and split_part(t.id, '#', 1) = 'message/' || p.id::text;
+end if;
+if (started is null or 'going_events' = any(started)) then
+update public.going_events t set "project_key" = t."project_key" from (select (new).*) p where t.name = 'item' and (t.data ->> 'kind') = 'message' and p.id::text = (t.data ->> 'id');
+end if;
+if (new.id is distinct from old.id) and (started is null or 'going_events' = any(started)) then
+update public.going_events t set "project_key" = t."project_key" from (select (old).*) p where t.name = 'item' and (t.data ->> 'kind') = 'message' and p.id::text = (t.data ->> 'id');
+end if;
+if (started is null or 'going_request_sources' = any(started)) then
+update public.going_request_sources t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'message' and p.id::text = t.item_id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'going_request_sources' = any(started)) then
+update public.going_request_sources t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'message' and p.id::text = t.item_id;
+end if;
+if (started is null or 'item_person_mentions' = any(started)) then
+update public.item_person_mentions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'item_person_mentions' = any(started)) then
+update public.item_person_mentions t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.message_id;
+end if;
+if (started is null or 'kept_delivery_expiries' = any(started)) then
+update public.kept_delivery_expiries t set "project_key" = t."project_key" from (select (new).*) p where t.post_kind in ('message', 'broadcast') and p.id = t.post_id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'kept_delivery_expiries' = any(started)) then
+update public.kept_delivery_expiries t set "project_key" = t."project_key" from (select (old).*) p where t.post_kind in ('message', 'broadcast') and p.id = t.post_id;
+end if;
+if (started is null or 'message_block_state' = any(started)) then
+update public.message_block_state t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'message_block_state' = any(started)) then
+update public.message_block_state t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.message_id;
+end if;
+if (started is null or 'message_blocks' = any(started)) then
+update public.message_blocks t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'message_blocks' = any(started)) then
+update public.message_blocks t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.message_id;
+end if;
+if (started is null or 'message_send_request_keys' = any(started)) then
+update public.message_send_request_keys t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'message_send_request_keys' = any(started)) then
+update public.message_send_request_keys t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.message_id;
+end if;
+if (started is null or 'search_items' = any(started)) then
+update public.search_items t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'message' and p.id::text = t.id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'search_items' = any(started)) then
+update public.search_items t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'message' and p.id::text = t.id;
+end if;
+if (started is null or 'user_agent_thread_dismissed' = any(started)) then
+update public.user_agent_thread_dismissed t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'user_agent_thread_dismissed' = any(started)) then
+update public.user_agent_thread_dismissed t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.message_id;
+end if;
+if (started is null or 'user_threads' = any(started)) then
+update public.user_threads t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'message' and p.id = t.thread_id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'user_threads' = any(started)) then
+update public.user_threads t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'message' and p.id = t.thread_id;
+end if;
+if (started is null or 'write_suggestions' = any(started)) then
+update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where (t.suggested_kind = 'message' and p.id::text = t.suggested_id) or (t.suggested_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.suggested_id like 'message/%' and p.id::text = split_part(split_part(t.suggested_id, '#', 1), '/', 2) and split_part(t.suggested_id, '#', 1) collate "C" >= 'message/' || p.id::text and split_part(t.suggested_id, '#', 1) collate "C" < 'message/' || p.id::text || '0' and t.suggested_id collate "C" >= 'message/' || p.id::text and t.suggested_id collate "C" < 'message/' || p.id::text || '0');
+end if;
+if (new.id is distinct from old.id) and (started is null or 'write_suggestions' = any(started)) then
+update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where (t.suggested_kind = 'message' and p.id::text = t.suggested_id) or (t.suggested_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.suggested_id like 'message/%' and p.id::text = split_part(split_part(t.suggested_id, '#', 1), '/', 2) and split_part(t.suggested_id, '#', 1) collate "C" >= 'message/' || p.id::text and split_part(t.suggested_id, '#', 1) collate "C" < 'message/' || p.id::text || '0' and t.suggested_id collate "C" >= 'message/' || p.id::text and t.suggested_id collate "C" < 'message/' || p.id::text || '0');
 end if;
 end if;
 return null;
@@ -1727,15 +1843,6 @@ update public.request_keys p set "subject_project" = p."subject_project" from (s
 else
   if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.idempotency_key is distinct from old.idempotency_key or new.login is distinct from old.login) then return null; end if;
   perform 1 from public.request_key_steps held where held.ctid = new.ctid for update;
-  if old.project_key is null and old.owner is null and (new.project_key is not null or new.owner is not null) then
-    started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
-  end if;
-if (started is null or 'request_keys' = any(started)) then
-update public.request_keys t set "subject_project" = t."subject_project" from (select (new).*) p where p.login = t.login and p.idempotency_key = t.idempotency_key;
-end if;
-if (new.idempotency_key is distinct from old.idempotency_key or new.login is distinct from old.login) and (started is null or 'request_keys' = any(started)) then
-update public.request_keys t set "subject_project" = t."subject_project" from (select (old).*) p where p.login = t.login and p.idempotency_key = t.idempotency_key;
-end if;
 update public.request_keys p set "subject_project" = p."subject_project" from (select (new).*) t where p.login = t.login and p.idempotency_key = t.idempotency_key;
 if (new.idempotency_key is distinct from old.idempotency_key or new.login is distinct from old.login) then
 update public.request_keys p set "subject_project" = p."subject_project" from (select (old).*) t where p.login = t.login and p.idempotency_key = t.idempotency_key;

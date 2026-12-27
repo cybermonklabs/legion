@@ -333,24 +333,53 @@ func TestIndexedKeywordCandidatesKeepCanonicalPersonParties(t *testing.T) {
 	}
 }
 
+func createSearchCopiedTargetMessage(t *testing.T, f accessFixture, issue, sourceProject, body string) string {
+	t.Helper()
+	ctx := store.WithSystemWork(t.Context())
+	document, message := uuid.NewString(), uuid.NewString()
+	seedExec(t, f.database, "the undelivered event's source document", `insert into artifacts (id, project_key, slug, name, kind, created_by)
+		values ($1, $2, 'source', 'Source', 'doc', jsonb_build_object('kind', 'user', 'id', $3::text))`,
+		document, sourceProject, accessOwner)
+	tx, err := f.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	source := issueOwner(issue).event("artifact.created", model.BrowserActor(accessOwner), map[string]any{})
+	event, err := f.deps.Events.Append(ctx, tx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	served := directServer(f.deps)
+	_, err = served.postSystemMessage(ctx, model.Actor{Kind: "system", ID: "dispatch-outbox"},
+		model.SystemMessage{ID: message, IssueKey: issue, Body: body})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedExec(t, f.database, "the posted undelivered summary's source identity", `insert into outbox_role_undelivered_notes
+		(event_id, role, issue_key, artifact_id, event_type, keeps, reason, window_opened_at, message_id, posted_at)
+		values ($1, 'reviewer', $2, $3, 'artifact.created', 1, 'expired', now(), $4, now())`, event.ID, issue, document, message)
+	if taken, repaired, err := f.database.DrainUndeliveredMarks(ctx); err != nil || taken != 1 || repaired != 1 {
+		t.Fatalf("repair the copied search source took=%d repaired=%d error=%v, want one of each", taken, repaired, err)
+	}
+	return message
+}
+
 func TestIndexedKeywordCandidatesKeepCopiedTargetProjects(t *testing.T) {
 	t.Parallel()
 	f := newAccessFixture(t, testServerOptions{})
-	f.project(t, "KEYHOME")
+	homeIssue := f.project(t, "KEYHOME")
 	f.project(t, "KEYSOURCE")
-	moved := createdIssue(t, "the issue whose keyword quote is copied", f.send(t, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": "KEYSOURCE", "title": "A second survey", "spec": "Field notes.", "force": true,
-	}, accessOwner)).Key
-	source := createIssueMessage(t, f.handler, moved, map[string]any{"body": "The astrolabium survey instrument is ready."}, accessOwner)
-	reply := createIssueMessage(t, f.handler, moved, map[string]any{
-		"body": "The astrolabium survey passage is acknowledged.", "in_reply_to": source.ID, "in_reply_to_block": "b1", "quote": "astrolabium",
-	}, accessOwner)
-	seedExec(t, f.database, "move the issue without rewriting its copied quotation", `update issues set project_key = 'KEYHOME' where key = $1`, moved)
+	source := createIssueMessage(t, f.handler, homeIssue, map[string]any{"body": "The astrolabium survey instrument is ready."}, accessOwner)
+	reply := createSearchCopiedTargetMessage(t, f, homeIssue, "KEYSOURCE", "The astrolabium survey passage was not delivered.")
 	var home string
 	var targets []string
-	if err := f.database.Pool.QueryRow(t.Context(), `select project_key, target_project_keys from messages where id = $1::uuid`, reply.ID).Scan(&home, &targets); err != nil ||
-		home != "KEYHOME" || !slices.Equal(targets, []string{"KEYSOURCE"}) {
-		t.Fatalf("copied reply home %q, targets %v: %v; want KEYHOME and KEYSOURCE", home, targets, err)
+	if err := f.database.Pool.QueryRow(t.Context(), `select project_key, target_project_keys from messages where id = $1::uuid`, reply).Scan(&home, &targets); err != nil ||
+		home != "KEYHOME" || !slices.Equal(targets, []string{"KEYHOME", "KEYSOURCE"}) {
+		t.Fatalf("copied summary home %q, targets %v: %v; want KEYHOME and [KEYHOME KEYSOURCE]", home, targets, err)
 	}
 	f.makePrivate(t, "KEYHOME")
 	f.makePrivate(t, "KEYSOURCE")
@@ -368,7 +397,7 @@ func TestIndexedKeywordCandidatesKeepCopiedTargetProjects(t *testing.T) {
 	})
 	drainSearchItems(t, t.Context(), f.database)
 	requests := storetest.Request(t, f.database)
-	all := []string{source.ID, reply.ID}
+	all := []string{source.ID, reply}
 	slices.Sort(all)
 	for _, tc := range []struct {
 		name   string

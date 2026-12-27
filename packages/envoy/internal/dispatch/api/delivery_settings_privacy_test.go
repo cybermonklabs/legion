@@ -121,6 +121,16 @@ func TestDeliverySettingsAndFreshnessProjectReconcileErrorsForEveryHTTPReader(t 
 	}); err != nil {
 		t.Fatal(err)
 	}
+	var pr41Updated time.Time
+	if err := f.database.Pool.QueryRow(t.Context(), `select updated_at from delivery_pull_requests where repo = $1 and number = 41`, settings.DeployRepo).Scan(&pr41Updated); err != nil {
+		t.Fatal(err)
+	}
+	if err := delivery.StoreAttributionInputs(t.Context(), f.database.Pool, settings.DeployRepo, 41, pr41Updated, delivery.AttributionInputs{
+		TitleOnlyKeys: []string{}, TitleKeys: []string{}, CitedIssues: []string{}, BranchKeys: []string{},
+		CommitKeys: []string{}, BodyTrailerKeys: []string{}, CommitTrailerKeys: []string{}, HeadRepo: new(settings.DeployRepo),
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
 	started := merged.Add(time.Hour)
 	seedPipelineRun(t, f.database.Pool, delivery.DeliveryRun{
 		RunID: 941, Kind: delivery.DeliveryRunKindDeploy, StartedAt: started, CreatedAt: &started,
@@ -160,6 +170,12 @@ func TestDeliverySettingsAndFreshnessProjectReconcileErrorsForEveryHTTPReader(t 
 				var raw json.RawMessage
 				if p.kind == "settings" {
 					response := f.send(t, http.MethodGet, p.target, nil, login)
+					if login == accessRestricted {
+						if response.Code != http.StatusForbidden || gateRefusalOf(response).Code != "RESTRICTED_MEMBER" {
+							t.Fatalf("%s as limited member = %d %s, want 403 RESTRICTED_MEMBER", p.target, response.Code, response.Body.String())
+						}
+						continue
+					}
 					wantStatus(t, "mounted settings reader as "+login, response, http.StatusOK)
 					raw = response.Body.Bytes()
 				} else {
@@ -331,6 +347,12 @@ func TestDeliverySettingsProjectOnlyHiddenReferencesWithoutMutatingSharedValues(
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		for _, login := range []string{accessFull, accessOwner, accessFull, accessRestricted, accessOwner, accessRestricted} {
 			response := f.send(t, http.MethodGet, prefix+"/settings/delivery", nil, login)
+			if login == accessRestricted {
+				if response.Code != http.StatusForbidden || gateRefusalOf(response).Code != "RESTRICTED_MEMBER" {
+					t.Fatalf("%s/settings/delivery as limited member = %d %s, want 403 RESTRICTED_MEMBER", prefix, response.Code, response.Body.String())
+				}
+				continue
+			}
 			wantStatus(t, "settings with copied config and actor text", response, http.StatusOK)
 			expected := want
 			if login == accessOwner {
@@ -354,6 +376,47 @@ func TestDeliverySettingsProjectOnlyHiddenReferencesWithoutMutatingSharedValues(
 		assertDeliveryPrivacySettings(t, got, expected)
 		if after, err := json.Marshal(stored); err != nil || string(after) != string(encoded) {
 			t.Fatalf("projection mutated a shared pointer, slice or actor: %s (%v), want %s", after, err, encoded)
+		}
+	}
+}
+
+func TestPutDeliverySettingsProjectsHiddenReferencesOnFirstAnswer(t *testing.T) {
+	requireRelationshipSnapshotDatabase(t)
+	t.Parallel()
+	f := newAccessFixture(t, architectureAppOptions(t, deliverySettingsGitHub()))
+	visible, hidden := f.project(t, "PUTOPEN"), f.project(t, "PUTHIDE")
+	f.makePrivate(t, "PUTHIDE")
+	wantStatus(t, "list limited reader on visible project", f.send(t, http.MethodPut,
+		"/api/v2/projects/PUTOPEN/access/persons/"+accessRestricted, nil, accessOwner), http.StatusOK)
+	body := map[string]any{
+		"deploy_repo":             "acme/widgets",
+		"deploy_workflow_path":    ".github/workflows/deploy.yml",
+		"production_job_names":    []string{"release " + hidden + " " + visible + " gate"},
+		"pr_checks_workflow_path": ".github/workflows/pr-checks.yml",
+		"population_authors":      []string{"octocat"},
+		"excluded_repos":          []string{"acme/" + hidden, "acme/unrelated"},
+	}
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		limited := f.send(t, http.MethodPut, prefix+"/settings/delivery", body, accessRestricted)
+		if limited.Code != http.StatusForbidden || gateRefusalOf(limited).Code != "RESTRICTED_MEMBER" {
+			t.Fatalf("PUT %s/settings/delivery as limited member = %d %s, want 403 RESTRICTED_MEMBER", prefix, limited.Code, limited.Body.String())
+		}
+		outsider := f.send(t, http.MethodPut, prefix+"/settings/delivery", body, accessFull)
+		wantStatus(t, "PUT "+prefix+"/settings/delivery as full outsider", outsider, http.StatusOK)
+		if strings.Contains(outsider.Body.String(), hidden) {
+			t.Fatalf("PUT %s/settings/delivery leaked hidden issue %s in first answer: %s", prefix, hidden, outsider.Body.String())
+		}
+		gotOutsider := decodeBody[delivery.DeliverySettings](t, outsider)
+		if !reflect.DeepEqual(gotOutsider.ProductionJobNames, []string{"release " + visible + " gate"}) ||
+			!reflect.DeepEqual(gotOutsider.ExcludedRepos, []string{"acme/", "acme/unrelated"}) {
+			t.Fatalf("PUT %s/settings/delivery outsider = %+v, want hidden key blanked", prefix, gotOutsider)
+		}
+		owner := f.send(t, http.MethodPut, prefix+"/settings/delivery", body, accessOwner)
+		wantStatus(t, "PUT "+prefix+"/settings/delivery as authorized owner", owner, http.StatusOK)
+		gotOwner := decodeBody[delivery.DeliverySettings](t, owner)
+		if !reflect.DeepEqual(gotOwner.ProductionJobNames, []string{"release " + hidden + " " + visible + " gate"}) ||
+			!reflect.DeepEqual(gotOwner.ExcludedRepos, []string{"acme/" + hidden, "acme/unrelated"}) {
+			t.Fatalf("PUT %s/settings/delivery owner = %+v, want unredacted fields", prefix, gotOwner)
 		}
 	}
 }
@@ -610,8 +673,17 @@ func TestDeliveryPipelineProjectsConfiguredJobNamesAfterComputingTheirTimings(t 
 		after.StagingApplyJobName == nil || *after.StagingApplyJobName != *settings.StagingApplyJobName {
 		t.Fatalf("pipeline projection changed stored card configuration: %+v (%v)", after, err)
 	}
-	seedRelationshipHead(t, f.database, settings.DeployRepo, 45, "visible-check-head", visible)
-	seedRelationshipHead(t, f.database, settings.DeployRepo, 46, "hidden-check-head", hidden)
+	for _, pull := range []struct {
+		number      int
+		head, issue string
+	}{{45, "visible-check-head", visible}, {46, "hidden-check-head", hidden}} {
+		if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, nil, delivery.PullRequestHead{
+			Repo: settings.DeployRepo, Number: pull.number, HeadSHA: pull.head, HeadRef: "work", BaseRef: "main", State: "open",
+			IssueKey: &pull.issue, AttributionSource: "title_body", AttributionComplete: true, Title: pull.issue + ": check work",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	seedExec(t, f.database, "attribute the newest check runs", `
 		update delivery_runs set pr_number = case run_id when 1000 then 46 else 45 end
 		where repo = $1 and run_id in (1000, 1001)`, settings.DeployRepo)
@@ -664,8 +736,8 @@ func TestDeliveryPipelineProjectsConfiguredJobNamesAfterComputingTheirTimings(t 
 			t.Fatalf("attributed run filtering mutated shared rows: %s (%v), want %s", after, err, before)
 		}
 	}
-	seedExec(t, f.database, "retarget the newest check run's pull request", `
-		update pull_request_heads set issue_key = $3 where repo = $1 and number = $2`,
+	seedExec(t, f.database, "retarget the newest check run's pull request through its own title", `
+		update pull_request_heads set issue_key = $3, title = $3 || ': check work' where repo = $1 and number = $2`,
 		settings.DeployRepo, 46, visible)
 	retargetedAt := at.Add(2 * time.Second)
 	retargetedView := livePipelineView(&retargetedAt)
@@ -859,8 +931,8 @@ func TestDeliveryTitleSelectionProjectsOnlyCallerLocalDisplayFields(t *testing.T
 				if login == accessOwner {
 					want = title
 				}
-				if body.PRs[0].Title != want || body.PRs[0].IssueTitle == nil || *body.PRs[0].IssueTitle != want || body.IssueTitles[visible] != want {
-					t.Errorf("selected display title = %+v map=%v, want %q", body.PRs[0], body.IssueTitles, want)
+				if body.PRs[0].Title != want || body.PRs[0].IssueTitle == nil || *body.PRs[0].IssueTitle != title || body.IssueTitles[visible] != title {
+					t.Errorf("selected display title = %+v map=%v, want the pull request's %q and the issue's typed %q", body.PRs[0], body.IssueTitles, want, title)
 				}
 			}
 			measured := readRelationshipDeliveryView(t, f.handler, measures, login)
@@ -891,9 +963,9 @@ func TestDeliveryTitleSelectionProjectsOnlyCallerLocalDisplayFields(t *testing.T
 		}
 		issue := projected.issues[visible]
 		if projected.prs[0].Title != want || projected.waiting[0].Title != want || projected.groups[0].Name != want ||
-			projected.titles["session"] != want || issue.title != want || allowed && (issue.priorityFrom == nil || *issue.priorityFrom != hidden) ||
+			projected.titles["session"] != want || issue.title != title || allowed && (issue.priorityFrom == nil || *issue.priorityFrom != hidden) ||
 			!allowed && issue.priorityFrom != nil {
-			t.Errorf("selection display projection allowed=%t = %+v, want %q", allowed, projected, want)
+			t.Errorf("selection display projection allowed=%t = %+v, want %q beside the issue's typed %q", allowed, projected, want, title)
 		}
 		if raw.prs[0].Title != title || raw.waiting[0].Title != title || raw.groups[0].Name != title ||
 			raw.titles["session"] != title || raw.issues[visible].title != title || *raw.issues[visible].priorityFrom != hidden ||

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type agentResponse struct {
@@ -303,6 +304,10 @@ func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPo
 }
 
 func (s *server) projectVisibleSessions(ctx context.Context, ids []string, viewer model.Viewer) (map[string]bool, error) {
+	return projectVisibleSessionsOn(ctx, s.deps.Store.Pool, ids, viewer)
+}
+
+func projectVisibleSessionsOn(ctx context.Context, q store.Queryer, ids []string, viewer model.Viewer) (map[string]bool, error) {
 	seen := make(map[string]bool, len(ids))
 	if viewerSeesEveryRow(viewer) || len(ids) == 0 {
 		for _, id := range ids {
@@ -310,7 +315,7 @@ func (s *server) projectVisibleSessions(ctx context.Context, ids []string, viewe
 		}
 		return seen, nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, access.RosterSessionsSQL, ids, access.VisibilityArgument(viewer))
+	rows, err := q.Query(ctx, access.RosterSessionsSQL, ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("query the sessions the caller sees: %w", err)
 	}

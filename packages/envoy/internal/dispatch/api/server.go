@@ -1787,7 +1787,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// addresses its row by, one value for both (resolveIDPrefixes, project_scope.go).
 	handler = s.resolveIDPrefixes(route, handler)
 	if route.Auth != authPublic {
-		handler = s.viewRequest(handler)
+		handler = s.viewRequest(s.hideSessionActors(handler))
 	}
 	handler = s.refuseUnstorableParameters(route.Pattern, handler)
 	if decoder != nil {

@@ -81,6 +81,7 @@ session elsewhere SEEDA {BETA} false {} x100`)
 				}
 				exec(`set local plan_cache_mode = ` + mode)
 				if index.dropped {
+					exec(`drop index if exists write_suggestions_session`)
 					exec(`drop index write_suggestions_suggested`)
 				}
 

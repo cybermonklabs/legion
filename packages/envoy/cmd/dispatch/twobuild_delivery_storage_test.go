@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os/exec"
@@ -16,12 +17,11 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -382,19 +382,20 @@ func storageCutoverRequireSessionGroups(t *testing.T, builds *twoBuilds, previou
 		}
 	}
 	t.Logf("both exact executables refuse these owner and administrator private switches without changing project/access/events; this does not prove that a pre-existing hidden project, session or copied state is impossible")
-	actor := model.Actor{Kind: "user", ID: dispatchTestLogin}
-	newWrite := func(write func(pgx.Tx) (delivery.SessionGroup, error)) delivery.SessionGroup {
+	ownerWrite := func(statement string, args ...any) {
 		t.Helper()
-		tx, err := builds.database.Pool.Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
+		if _, err := builds.database.Pool.Exec(t.Context(), statement, args...); err != nil {
+			t.Fatalf("%s: %v", statement, err)
 		}
-		defer tx.Rollback(t.Context())
-		group, err := write(tx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := tx.Commit(t.Context()); err != nil {
+	}
+	stored := func(id string) delivery.SessionGroup {
+		t.Helper()
+		var group delivery.SessionGroup
+		if err := builds.database.Pool.QueryRow(t.Context(), `select g.id::text, g.name,
+			array(select m.session_id from delivery_session_group_members m where m.group_id = g.id order by m.session_id),
+			g.created_by, g.created_at, g.updated_by, g.updated_at
+			from delivery_session_groups g where g.id = $1::uuid`, id).
+			Scan(&group.ID, &group.Name, &group.Sessions, &group.CreatedBy, &group.CreatedAt, &group.UpdatedBy, &group.UpdatedAt); err != nil {
 			t.Fatal(err)
 		}
 		return group
@@ -437,11 +438,15 @@ func storageCutoverRequireSessionGroups(t *testing.T, builds *twoBuilds, previou
 			t.Fatalf("%s created group %+v: %v: %s", version, group, err, create)
 		}
 		read(current, group, true)
-		newName := "Newer rename " + version
-		group = newWrite(func(tx pgx.Tx) (delivery.SessionGroup, error) {
-			return delivery.UpdateSessionGroup(t.Context(), tx, group.ID,
-				delivery.SessionGroupUpdate{Name: &newName, Add: []string{"newer-member-" + version}, Remove: sessions[:1]}, actor)
-		})
+		ownerWrite(`with removed as (
+				delete from delivery_session_group_members where group_id = $1::uuid and session_id = $4
+			), added as (
+				insert into delivery_session_group_members (session_id, group_id) values ($5, $1::uuid)
+			)
+			update delivery_session_groups set name = $2, updated_by = jsonb_build_object('kind', 'user', 'id', $3::text),
+				updated_at = clock_timestamp() where id = $1::uuid`,
+			group.ID, "Newer rename "+version, dispatchTestLogin, sessions[0], "newer-member-"+version)
+		group = stored(group.ID)
 		read(previous, group, true)
 		oldName := "Earlier rename " + version
 		edit := previous.send(t, http.MethodPatch, version+"/"+group.ID,
@@ -459,16 +464,136 @@ func storageCutoverRequireSessionGroups(t *testing.T, builds *twoBuilds, previou
 			t.Fatalf("%s supported group delete on new storage: %s", version, gone)
 		}
 		read(current, group, false)
-		newer := newWrite(func(tx pgx.Tx) (delivery.SessionGroup, error) {
-			return delivery.CreateSessionGroup(t.Context(), tx, "Newer create "+version, sessions, actor)
-		})
+		var newerID string
+		if err := builds.database.Pool.QueryRow(t.Context(), `with created as (
+				insert into delivery_session_groups (name, created_by, updated_by)
+				values ($1, jsonb_build_object('kind', 'user', 'id', $2::text), jsonb_build_object('kind', 'user', 'id', $2::text)) returning id
+			), members as (
+				insert into delivery_session_group_members (session_id, group_id)
+				select named.session_id, created.id from created cross join unnest($3::text[]) named(session_id)
+			)
+			select id::text from created`, "Newer create "+version, dispatchTestLogin, sessions).Scan(&newerID); err != nil {
+			t.Fatal(err)
+		}
+		newer := stored(newerID)
 		read(previous, newer, true)
-		newWrite(func(tx pgx.Tx) (delivery.SessionGroup, error) {
-			return delivery.SessionGroup{}, delivery.DeleteSessionGroup(t.Context(), tx, newer.ID)
-		})
+		ownerWrite(`delete from delivery_session_groups where id = $1::uuid`, newer.ID)
 		read(previous, newer, false)
+		for _, placementFirst := range []bool{false, true} {
+			readded := storageCutoverReaddMemberBesidePlacement(t, builds, previous, version, project, placementFirst)
+			read(previous, readded, true)
+			read(current, readded, true)
+		}
 	}
 	storageCutoverRequirePreviousGroupPrivacy(t, builds, previous)
+}
+
+func storageCutoverReaddMemberBesidePlacement(t *testing.T, builds *twoBuilds, previous *dispatchProcess, version, project string, placementFirst bool) delivery.SessionGroup {
+	t.Helper()
+	ctx, pool := t.Context(), builds.database.Pool
+	order := "edit first"
+	if placementFirst {
+		order = "placement first"
+	}
+	suffix := " " + version + " " + order
+	paused, kept, moving := "a-paused"+suffix, "b-kept"+suffix, "c-moving"+suffix
+	if _, err := store.RecordSessionUse(ctx, pool, store.SessionUse{Session: moving, Person: dispatchTestLogin}); err != nil {
+		t.Fatal(err)
+	}
+	created := previous.send(t, http.MethodPost, version,
+		jsonBody(t, map[string]any{"name": "Racing crew" + suffix, "sessions": []string{kept, moving}}), asUser(dispatchTestLogin))
+	var group delivery.SessionGroup
+	if err := json.Unmarshal(created.body, &group); created.status != http.StatusCreated || err != nil || group.ID == "" {
+		t.Fatalf("%s create the racing group: %s: %v", version, created, err)
+	}
+
+	added, want := []string{moving}, []string{kept, moving}
+	if !placementFirst {
+		added, want = []string{paused, moving}, []string{paused, kept, moving}
+	}
+	body := jsonBody(t, map[string]any{"remove": []string{moving}, "add": added})
+	type result struct {
+		answer httpAnswer
+		err    error
+	}
+	edited := make(chan result, 1)
+	edit := func() {
+		go func() {
+			answer, err := previous.trySend(http.MethodPatch, version+"/"+group.ID, body, asUser(dispatchTestLogin))
+			edited <- result{answer, err}
+		}()
+	}
+	placement, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer placement.Rollback(context.Background())
+	place := func() error {
+		settled, err := store.RecordSessionUse(ctx, placement, store.SessionUse{Session: moving, Project: project, Broker: true})
+		if err != nil {
+			return err
+		}
+		if !settled {
+			return errors.New("the session's placement did not settle")
+		}
+		return placement.Commit(ctx)
+	}
+
+	var placed error
+	if placementFirst {
+		if _, err := placement.Exec(ctx, `select id from agent_sessions where id = $1 for update`, moving); err != nil {
+			t.Fatal(err)
+		}
+		edit()
+		testwait.Until(t, "the earlier build's edit to answer, or to queue behind the session's placement", func() (int, bool) {
+			waiting, err := storetest.LockWaiters(ctx, placement)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return waiting, waiting > 0 || len(edited) > 0
+		})
+		placed = place()
+	} else {
+		gate, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer gate.Rollback(context.Background())
+		if _, err := gate.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := gate.Exec(ctx, `insert into delivery_session_group_members (session_id, group_id) values ($1, $2::uuid)`, paused, group.ID); err != nil {
+			t.Fatal(err)
+		}
+		edit()
+		storetest.WaitForLockWaiters(t, gate, 1)
+		placementPID := placement.Conn().PgConn().PID()
+		placing := make(chan error, 1)
+		go func() { placing <- place() }()
+		var early bool
+		placed, early = storetest.WaitForQueuedBehind(t, gate, placementPID, placing)
+		if err := gate.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if !early {
+			placed = testwait.Receive(t, "the session's placement to finish", placing)
+		}
+	}
+	got := testwait.Receive(t, "the earlier build's edit to finish", edited)
+	if placed != nil {
+		t.Errorf("%s, %s: the session's placement was aborted: %v", version, order, placed)
+	}
+	if got.err != nil || got.answer.status != http.StatusOK {
+		t.Fatalf("%s, %s: the earlier build's remove-and-add edit was aborted: %s (%v)", version, order, got.answer, got.err)
+	}
+	if err := json.Unmarshal(got.answer.body, &group); err != nil || !slices.Equal(group.Sessions, want) {
+		t.Fatalf("%s, %s: the edited group is %+v, want the sessions %v: %v", version, order, group, want, err)
+	}
+	var placedProject string
+	if err := pool.QueryRow(ctx, `select coalesce(project_key, '') from agent_sessions where id = $1`, moving).Scan(&placedProject); err != nil || placedProject != project {
+		t.Fatalf("%s, %s: the session is placed in %q, want %s: %v", version, order, placedProject, project, err)
+	}
+	return group
 }
 
 func storageCutoverRequirePreviousGroupPrivacy(t *testing.T, builds *twoBuilds, previous *dispatchProcess) {

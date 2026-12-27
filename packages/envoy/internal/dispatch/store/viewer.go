@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -26,10 +28,14 @@ var ErrNoTransactionViewer = errors.New("store: a repeatable-read request transa
 // a statement sent on one would run outside its request's viewer.
 var ErrRequestPoolRefuses = errors.New("store: the request pool hands out no connection, copy or separate pool, since a statement on one would run outside its request's viewer: take it from the system pool")
 
-// Viewer is the transaction-local identity used by the database's viewer functions.
-// Sees contains every admitted project; Open admits unscoped rows; HeldTo is the credential's single-project scope.
+// Viewer is what one request's caller sees, as the viewer functions of the database read it
+// (dispatch_viewer_projects and the others). Sees is every project it sees. EveryProject is whether
+// those are every project, which its settings carry as EveryProjectTarget before them. Open is a full
+// member, who also reads each row that belongs to no project. HeldTo is the one project the caller's
+// credential is held to, and empty for a credential held to none.
 type Viewer struct {
 	Sees            []string
+	EveryProject    bool
 	Person, Session string
 	HeldTo          string
 	Open            bool
@@ -41,17 +47,29 @@ type PreparedViewer struct {
 	args     []any
 }
 
-// Prepare validates viewer and prepares its five settings for reuse.
+// Prepare makes viewer's settings once, for the statements of one request. It refuses a viewer that
+// a Postgres setting cannot carry, and one whose projects name EveryProjectTarget, which
+// Viewer.EveryProject alone gives.
 func Prepare(viewer Viewer) (*PreparedViewer, error) {
-	prepared := &PreparedViewer{settings: [settingCount]string{
-		settingSees: strings.Join(viewer.Sees, ","), settingPerson: viewer.Person,
-		settingSession: viewer.Session, settingHeldTo: viewer.HeldTo, settingOpen: strconv.FormatBool(viewer.Open),
-	}}
 	for _, key := range viewer.Sees {
+		if key == EveryProjectTarget {
+			return nil, fmt.Errorf("store: the viewer's projects name %q, the reserved key of a viewer that sees every project", key)
+		}
 		if strings.Contains(key, ",") {
 			return nil, fmt.Errorf("store: the viewer names the project key %q, and a setting that joins keys with commas cannot carry it", key)
 		}
 	}
+	sees := viewer.Sees
+	if viewer.EveryProject {
+		sees = slices.Concat([]string{EveryProjectTarget}, sees)
+	}
+	prepared := &PreparedViewer{settings: [settingCount]string{
+		settingSees:    strings.Join(sees, ","),
+		settingPerson:  viewer.Person,
+		settingSession: viewer.Session,
+		settingHeldTo:  viewer.HeldTo,
+		settingOpen:    strconv.FormatBool(viewer.Open),
+	}}
 	prepared.args = make([]any, settingCount)
 	for index, value := range prepared.settings {
 		if strings.IndexByte(value, 0) >= 0 {
@@ -68,6 +86,30 @@ type ViewerSource func(context.Context) (*PreparedViewer, error)
 // TransactionViewerSource resolves one explicit transaction's viewer in that transaction.
 // Its returned context carries transaction-local caller state; failure rolls back before BeginTx returns.
 type TransactionViewerSource func(context.Context, pgx.Tx, pgx.TxOptions) (context.Context, *PreparedViewer, error)
+
+// TransactionViewerRestartError requests a new snapshot after bounded work outside the transaction.
+// The first Deadline bounds every restart of one Begin call. Expired is its deadline's cause.
+// AfterRollback runs only after the failed attempt releases its connection.
+type TransactionViewerRestartError struct {
+	Deadline      time.Time
+	Expired       error
+	AfterRollback func(context.Context) error
+}
+
+func (*TransactionViewerRestartError) Error() string {
+	return "store: the transaction viewer requires a new snapshot"
+}
+
+type transactionViewerAttemptKey struct{}
+
+// TransactionViewerWorkContext is the current Begin call's bounded admission context.
+// The source must derive a returned transaction context from ctx, not from this temporary bound.
+func TransactionViewerWorkContext(ctx context.Context) context.Context {
+	if work, ok := ctx.Value(transactionViewerAttemptKey{}).(context.Context); ok {
+		return work
+	}
+	return ctx
+}
 
 type scopeKey struct{}
 type transactionViewerSourceKey struct{}

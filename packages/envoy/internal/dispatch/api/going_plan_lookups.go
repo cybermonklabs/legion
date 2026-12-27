@@ -272,6 +272,7 @@ func (b *planBackend) document(ctx context.Context, issueRef, artifactRef string
 	if artifact.Kind != "doc" || artifact.Retired {
 		return issue, artifact, planTargetRefusal()
 	}
+	noteRefusalItem(ctx, refusalItem{Table: "artifacts", ID: artifact.ID})
 	return issue, artifact, nil
 }
 
@@ -554,6 +555,7 @@ func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error
 	}
 	b.protection.projects = append(b.protection.projects, issue.Project)
 	b.issues[ref], b.issues[issue.Key] = issue, issue
+	noteRefusalItem(ctx, refusalItem{Table: "issues", ID: issue.Key})
 	return issue, nil
 }
 
@@ -579,7 +581,7 @@ func (b *planBackend) ask(ctx context.Context, ref string) (goingPlanAsk, error)
 	var ask goingPlanAsk
 	var source displaymodel.SearchProtection
 	err := b.q.QueryRow(ctx, `select a.id::text, a.issue_key, a.project_key, a.owner, a.parties from asks a where a.id = $1::uuid and `+
-		access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2"), id, b.visibility).Scan(&ask.ID, &ask.IssueKey, &source.Project, &source.Owner, &source.Parties)
+		access.OwnedRowClause("a.project_key", "a.parties", "$2"), id, b.visibility).Scan(&ask.ID, &ask.IssueKey, &source.Project, &source.Owner, &source.Parties)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return goingPlanAsk{}, planTargetRefusal()
 	}

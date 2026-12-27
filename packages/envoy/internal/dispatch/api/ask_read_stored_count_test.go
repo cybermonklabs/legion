@@ -68,6 +68,20 @@ func relationRows(node map[string]any, into map[string]float64) {
 	}
 }
 
+func functionScanRows(node map[string]any, name string) float64 {
+	var total float64
+	if got, _ := node["Function Name"].(string); got == name {
+		rows, _ := node["Actual Rows"].(float64)
+		loops, _ := node["Actual Loops"].(float64)
+		total += rows * loops
+	}
+	children, _ := node["Plans"].([]any)
+	for _, child := range children {
+		total += functionScanRows(child.(map[string]any), name)
+	}
+	return total
+}
+
 func TestTheAskReadAnswersAnExactStoredCountWithoutReadingTheCountedTables(t *testing.T) {
 	t.Parallel()
 	capture := &askCountCapture{}
@@ -135,11 +149,51 @@ func TestTheAskReadAnswersAnExactStoredCountWithoutReadingTheCountedTables(t *te
 		}
 	}
 	sort.Strings(counted)
-	if len(counted) > 0 {
-		t.Fatalf("the ask read's count statement reads %v: it computed the count instead of answering the exact stored row", counted)
+	if len(counted) != 1 || counted[0] != "public.graph_nodes 1" {
+		t.Fatalf("the ask read's count statement reads %v, want only [public.graph_nodes 1] for ask target visibility", counted)
 	}
-	if rows["public.backlink_counts"] < 1 {
-		t.Fatalf("the ask read's count statement read no stored count; the rows it read: %v", rows)
+	if hits := functionScanRows(plan[0].Plan, "dispatch_kept_ask_counts_v1"); hits < 1 {
+		t.Fatalf("the ask read's count statement got %.0f rows from dispatch_kept_ask_counts_v1; rows: %v", hits, rows)
 	}
-	t.Logf("the rows the count statement read: %v", rows)
+	const callPrefix = "public.dispatch_kept_ask_counts_v1(array[$1::text], '"
+	_, rest, ok := strings.Cut(sql, callPrefix)
+	if !ok {
+		t.Fatalf("the ask read's count statement did not call %s", callPrefix)
+	}
+	definition, _, ok := strings.Cut(rest, "', $3::jsonb)")
+	if !ok {
+		t.Fatalf("extracting kept count definition from %q failed", sql)
+	}
+	var prosrc string
+	if err := database.Pool.QueryRow(t.Context(),
+		`select prosrc from pg_proc where oid = 'public.dispatch_kept_ask_counts_v1(text[], text, jsonb)'::regprocedure`,
+	).Scan(&prosrc); err != nil {
+		t.Fatalf("read dispatch_kept_ask_counts_v1 body: %v", err)
+	}
+	var innerRaw []byte
+	if err := database.Pool.QueryRow(t.Context(), "explain (analyze, verbose, format json) "+prosrc, []string{ask}, definition, args[2]).Scan(&innerRaw); err != nil {
+		t.Fatalf("explain dispatch_kept_ask_counts_v1 body: %v", err)
+	}
+	var innerPlan []struct {
+		Plan map[string]any `json:"Plan"`
+	}
+	if err := json.Unmarshal(innerRaw, &innerPlan); err != nil {
+		t.Fatal(err)
+	}
+	innerRows := map[string]float64{}
+	relationRows(innerPlan[0].Plan, innerRows)
+	var innerCounted []string
+	for relation, read := range innerRows {
+		if read > 0 && !strings.HasPrefix(relation, "pg_catalog.") && !strings.HasPrefix(relation, "public.backlink_") {
+			innerCounted = append(innerCounted, fmt.Sprintf("%s %.0f", relation, read))
+		}
+	}
+	sort.Strings(innerCounted)
+	if len(innerCounted) > 0 {
+		t.Fatalf("dispatch_kept_ask_counts_v1 read counted tables %v", innerCounted)
+	}
+	if innerRows["public.backlink_counts"] < 1 {
+		t.Fatalf("dispatch_kept_ask_counts_v1 read no stored count; inner rows: %v", innerRows)
+	}
+	t.Logf("outer rows: %v; inner rows: %v", rows, innerRows)
 }

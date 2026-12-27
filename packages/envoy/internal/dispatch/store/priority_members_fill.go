@@ -36,7 +36,7 @@ const (
 var PriorityMembersFill = CursorFill{
 	name: "priority_members", table: "priority_members_fill", article: "a",
 	gone:          ErrPriorityMembersProgressGone,
-	doneQuery:     `select public.dispatch_priority_members_filled()`,
+	doneField:     func(state PriorityFillStates) *bool { return state.PriorityMembers },
 	recompute:     `select public.priority_members_recompute($1::text[], null, false)`,
 	beganLine:     priorityMembersFillBeganLine,
 	waitingLine:   priorityMembersFillWaitingLine,
@@ -50,7 +50,7 @@ var PriorityMembersFill = CursorFill{
 var PriorityMembersFieldsFill = CursorFill{
 	name: "priority_members fields", table: "priority_members_fields_fill", article: "a",
 	gone:      ErrPriorityMembersFieldsProgressGone,
-	doneQuery: `select public.dispatch_priority_members_fields_filled()`,
+	doneField: func(state PriorityFillStates) *bool { return state.PriorityMembersFields },
 	recompute: `
 		update priority_members m
 		set project_key = i.project_key, status = i.status, closed_at = i.closed_at, claimed = i.claimed_by is not null,
@@ -74,7 +74,7 @@ var PriorityMembersFieldsFill = CursorFill{
 var PriorityMembersOrderFill = CursorFill{
 	name: "priority_members order", table: "priority_members_order_fill", article: "a",
 	gone:      ErrPriorityMembersOrderProgressGone,
-	doneQuery: `select public.dispatch_priority_members_order_filled()`,
+	doneField: func(state PriorityFillStates) *bool { return state.PriorityMembersOrder },
 	recompute: `
 		update priority_members m
 		set rank = i.rank, created_at = i.created_at

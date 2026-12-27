@@ -1,3 +1,4 @@
+-- Pull-request records retain nullable target keys without assigning repository ownership.
 alter table public.pull_request_attribution_moves add column target_project_keys text[];
 alter table public.pull_request_event_window_checks add column target_project_key text;
 alter table public.pull_request_former_heads add column target_project_key text;

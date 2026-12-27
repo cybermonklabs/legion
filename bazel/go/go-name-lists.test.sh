@@ -1313,6 +1313,98 @@ check "exits 1" "$(is "$status" 1)"
 check "names the public target" \
   "$(contains "$out" "^$pkg:daemon_tagged_service_test: its service wrapper arguments do not name the inner Go test")"
 
+fixture_dir=packages/daemon/internal/fixture
+main_inner="$pkg:daemon_basebuild_inner"
+fixture_inner="//$fixture_dir:fixture_inner"
+main_word='$(rlocationpath :daemon_basebuild_inner)'
+fixture_word="\$(rlocationpath $fixture_inner)"
+mkdir -p "$root/$fixture_dir"
+printf '//go:build smoke\n\npackage fixture\n\nimport "testing"\n\nfunc TestFixture(t *testing.T) {}\n' \
+  > "$root/$fixture_dir/fixture_test.go"
+
+comparison() {
+  local held=$1 runner_held=$2 public="$pkg:daemon_comparison_test"
+  shift 2
+  RULE_GOTAGS=smoke rule "$main_inner" go_test_binary auto "ci-inner,manual" "$pkg:all_files"
+  RULE_GOTAGS=smoke rule "$fixture_inner" go_test_binary auto "ci-inner,manual" "//$fixture_dir:all_files"
+  RULE_SERVICE="${public}_service" rule "$public" timed_service_test - \
+    "manual,external,release-comparison,x86_64,go-case-cap,deadline:60" \
+    "${public}_service,$held,$pkg:comparison-run.sh,//bazel/go:wrapper.sh,//bazel/tools:with-tools.sh" \
+    60 "\$(rootpath ${public}_service)" "$@"
+  RULE_TEST="${public}_inner" RULE_ENV='LEGION_WRAPPED_TEST=$(rlocationpath :comparison-run.sh)' \
+    rule "${public}_service" service_test_binary - ci-service-inner \
+    "$held,$pkg:comparison-run.sh,//bazel/go:wrapper.sh,//bazel/tools:with-tools.sh" "$@"
+  RULE_SRCS=//bazel/tools:with-tools.sh rule "${public}_inner" sh_binary - ci-service-inner \
+    "$runner_held,$pkg:comparison-run.sh,//bazel/go:wrapper.sh,//bazel/tools:with-tools.sh"
+}
+
+echo "case: a service wrapper of two inners is read as the one its args name, whatever order its data lists them in"
+for held in "$main_inner,$fixture_inner" "$fixture_inner,$main_inner"; do
+  defaults
+  extra="$(comparison "$held" "$held" "$main_word" -test.run '^(TestSmoke)$$')"$'\n'
+  run_check comparison
+  check "exits 0 and says nothing with data $held" "$(is "$status:$out" '0:')"
+  status=0
+  out=$(cd "$root" && PYTHONPATH=bazel/go python3 - "$work/comparison.jsonl" "$pkg" <<'PY'
+import sys
+
+from go_name_lists import go_tests, problems
+
+graph, package = sys.argv[1:]
+targets = go_tests(graph)
+public = package + ":daemon_comparison_test"
+test = targets.get(public)
+print(test and (test.package, test.args, test.tag, test.build[0]))
+print([label in targets for label in (public + "_service", public + "_inner", package + ":daemon_service_test")])
+print(problems)
+PY
+  ) || status=$?
+  check "reads the named inner's package, build and arguments under the public label, beside the ordinary service test" \
+    "$(is "$status:$out" "0:('$dir', ['-test.run', '^(TestSmoke)\$\$'], None, ('smoke',))
+[False, False, True]
+[]")"
+done
+
+held="$fixture_inner,$main_inner"
+
+echo "case: a service wrapper of two inners has its list checked against the inner its args name"
+defaults
+extra="$(comparison "$held" "$held" "$main_word" -test.run '^(TestFixture)$$')"$'\n'
+run_check comparison_main
+check "exits 1" "$(is "$status" 1)"
+check "refuses the unnamed inner's test under the public label" \
+  "$(contains "$out" "^$pkg:daemon_comparison_test: its -test.run names TestFixture, which no _test.go file of $dir ")"
+extra="$(comparison "$held" "$held" "$fixture_word" -test.run '^(TestSmoke)$$')"$'\n'
+run_check comparison_fixture
+check "exits 1 with the other inner named" "$(is "$status" 1)"
+check "reads the named inner of another package" \
+  "$(contains "$out" "^$pkg:daemon_comparison_test: its -test.run names TestSmoke, which no _test.go file of $fixture_dir ")"
+
+echo "case: a service wrapper of two inners whose args name none, both or one twice fails by name"
+ambiguous() {
+  local name=$1
+  shift
+  defaults
+  extra="$(comparison "$held" "$held" "$@" -test.run '^(TestSmoke)$$')"$'\n'
+  run_check "comparison_$name"
+  check "$name: exits 1" "$(is "$status" 1)"
+  check "$name: names the public target and its two inners, and nothing else" \
+    "$(is "$(grep -c "^$pkg:daemon_comparison_test: its data holds 2 inner Go tests, expected one" <<<"$out"):$(wc -l <<<"$out")" 1:1)"
+}
+ambiguous none
+ambiguous both "$fixture_word" "$main_word"
+ambiguous twice "$main_word" "$main_word"
+
+echo "case: a service wrapper of two inners whose runner lacks the one its args name fails"
+defaults
+extra="$(comparison "$held" "$fixture_inner" "$main_word" -test.run '^(TestSmoke)$$')"$'\n'
+run_check comparison_runner
+check "exits 1" "$(is "$status" 1)"
+check "names the broken public chain" \
+  "$(contains "$out" "^$pkg:daemon_comparison_test:.*service.*runner")"
+extra=
+rm -rf "${root:?}/$fixture_dir"
+
 fi
 
 if [[ $group == all || $group == names ]]; then

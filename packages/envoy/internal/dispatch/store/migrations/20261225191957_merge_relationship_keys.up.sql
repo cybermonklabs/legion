@@ -1,3 +1,4 @@
+-- Merge records retain nullable issue and pull-request target keys during expansion.
 alter table public.merge_bot_outcomes add column target_project_key text;
 alter table public.merge_bot_pull_request_claims add column target_project_key text;
 alter table public.merge_bot_staging_left add column target_project_key text;

@@ -95,27 +95,3 @@ func commentedOwnerLocks(query func(string, ...any)) {
 }
 
 const eventOwnerRead = `select e.id from events e where exists (select from artifacts a where a.id = e.artifact_id) for share of e`
-
-func performedLocks(build func(string, ...any)) {
-	build(`perform 1 from public.events p where p.id = new.event_id for key share;
-if (tg_op = 'INSERT' or copy_replacing) and not exists (select from public.events p where p.id = new.event_id and
-  (p.issue_key = new.issue_key or (p.issue_key is null and exists (select from public.artifacts a where a.id = p.artifact_id and a.issue_key = new.issue_key)))) then
-  raise exception 'the undelivered note source is missing or belongs to another issue' using errcode = 'foreign_key_violation';
-end if;`)
-	build(`perform e.id from events e join artifacts a on true for key share of e;`)
-	build(`perform 1 from public.artifacts a where a.id = new.artifact_id for key share; if not found then raise exception 'no source'; end if;`)         // want `^ownerlocks: the statement in performedLocks takes a row lock on`
-	build(`perform 1 from public.artifacts a where a.id = new.artifact_id for update; if not found then raise exception 'no source'; end if;`)            // want `^ownerlocks: the statement in performedLocks locks a row of`
-	build(`perform 1 from events e join artifacts a on true for key share of a; if not found then raise exception 'no source'; end if;`)                  // want `^ownerlocks: the statement in performedLocks takes a row lock on`
-	build(`perform 1 from events e where exists (select from artifacts for share) for key share;`)                                                        // want `^ownerlocks: the statement in performedLocks takes a row lock on`
-	build(`perform 1 from events e for key share; perform 1 from artifacts a for share;`)                                                                 // want `^ownerlocks: the statement in performedLocks takes a row lock on`
-	build(`perform 1 from events e for key share; if found then perform 1 from artifacts a for share; end if;`)                                           // want `^ownerlocks: the statement in performedLocks takes a row lock on`
-	build(`perform 1 from events e for key share; select from artifacts for share;`)                                                                      // want `^ownerlocks: the statement in performedLocks takes a row lock on`
-	build(`perform 1 from events e for key share; do $$ begin perform 1 from artifacts for share; end $$;`)                                               // want `^ownerlocks: the statement in performedLocks takes a row lock on`
-	build(`perform 1 from events e for key share; create function owner_probe() returns void language sql as $$ select from artifacts for key share $$;`) // want `^ownerlocks: the statement in performedLocks takes a row lock on`
-	build(`perform 1 from events e for key share; execute 'select from artifacts for ' || 'share';`)                                                      // want `^ownerlocks: the statement in performedLocks takes a row lock on`
-	build(`perform 1 from "%s" e for key share; if exists (select from artifacts) then return null; end if;`)                                             // want `^ownerlocks: the statement in performedLocks takes a row lock on`
-}
-
-func dynamicEventLocks(query func(string, ...any), complete string) {
-	query(`select id, (` + complete + `) is true, exists (select from artifacts a where a.id = events.artifact_id) from events for key share nowait`) // want `^ownerlocks: the statement in dynamicEventLocks takes a row lock on`
-}

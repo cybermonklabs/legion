@@ -30,7 +30,7 @@ func newAnalyzer(triggerLocks map[string]map[string][]string) *analysis.Analyzer
 	return &analysis.Analyzer{
 		Name: "ownerlocks",
 		Doc: "reports a statement of a non-test file that locks a row of issues, artifacts, projects or asks at the update level, or takes any row lock on issues, artifacts or projects outside OwnerRowLockSites, " +
-			"but a lock of a trigger function that a migration installs that TriggerLocks names, and an entry of TriggerLocks that names no lock",
+			"but a lock of a trigger function that a migration installs that TriggerLocks names and a lock of a function that lockwaits.LockFunctions names, and an entry of TriggerLocks that names no lock",
 		Requires: []*analysis.Analyzer{sqltext.Analyzer, lockwaits.TriggerTexts},
 		Run:      func(pass *analysis.Pass) (any, error) { run(pass, triggerLocks); return nil, nil },
 	}
@@ -46,7 +46,16 @@ func newAnalyzer(triggerLocks map[string]map[string][]string) *analysis.Analyzer
 // check of the same parent takes too, and in a generated text only where the row is inserted, a
 // column that names its source changed, it is replaced or it holds no keys yet. It allows for update
 // only as the generated trigger's lock on the row that fired it (lockwaits.TriggerLock.UpgradeFault),
-// after a test that a column of KeyColumns, or one that a join reads, changed.
+// after a test that a column of KeyColumns, or one that a join reads, changed. It allows a
+// propagation's locks on the rows above and below that row (lockwaits.TriggerLock.PropagationFault)
+// for an insert or the same change, each in its table's KeyOrder. Those locks, and the one of a read
+// that locks its source rows, must be in the text of a trigger function and of no other function
+// (lockwaits.Triggers.AssemblyFault). The rule does not read the order of one statement's locks
+// against another's.
+//
+// A lock function that a migration installs needs no entry. The rule allows its key share forms
+// (lockwaits.TriggerLock.LockFunctionFault) where Go cannot send the text and every function that it
+// is in is one that lockwaits.LockFunctions names (lockwaits.Triggers.UnlistedFault).
 var TriggerLocks = map[string]map[string][]string{
 	"internal/dispatch/store/row_security_document_revisions.go": {
 		"RowSecurityDocumentRevisionsSQL": {"function public.artifacts_question_revisions("},
@@ -59,9 +68,15 @@ var TriggerLocks = map[string]map[string][]string{
 	"internal/dispatch/store/row_security_issue_sessions.go": {
 		"RowSecurityIssueSessionsSQL":     {"function public.recompute_issue_session(", "function public.events_issue_sessions_inserted("},
 		"issueSessionsParentFunctionsSQL": {"function public.recompute_issue_session(", "function public.events_issue_sessions_inserted("}},
-	"internal/dispatch/store/row_security_stamp.go": {
-		"RowSecurityList.propagateSQL": {"function public.%s_row_security_propagate("},
-		"RowSecurityList.stampLocks":   {"perform 1 from public.%s p where %s for key share"}},
+	"internal/dispatch/store/row_security_propagation.go": {
+		"RowSecurityList.lockAbove":    {"perform 1 from public.%s p, (select (%s).*) t"},
+		"RowSecurityList.lockBelow":    {"perform 1 from public.%s t, (select (%s).*) p"},
+		"RowSecurityList.lockUpper":    {"perform 1 from (select t.* from public.%s t, (select (%s).*) p"},
+		"RowSecurityList.propagateSQL": {"function public.%s_row_security_propagate("}},
+	"internal/dispatch/store/row_security_stamp_sources.go": {
+		"RowSecurityList.stampSourceReadSQL": {
+			"with source_rows as materialized (",
+			"perform 1 from public.%s p where %s order by %s for key share"}},
 }
 
 var OwnerRowLockSites = map[string][]string{
@@ -103,6 +118,7 @@ type rule struct {
 	files    map[string]*ast.File
 	named    map[entry]map[string]bool
 	assigned map[types.Object]values
+	passed   map[types.Object]values
 	declared map[*types.Func]*ast.FuncDecl
 }
 
@@ -140,7 +156,7 @@ func run(pass *analysis.Pass, listed map[string]map[string][]string) {
 				locks = []lockwaits.TriggerLock{{Statement: statement.Text}}
 			}
 			for _, lock := range locks {
-				offence := where(statement) + ": " + lock.Statement + "\n" + statement.Text
+				offence := where(statement) + ": " + lock.Statement
 				if refusal := r.refusal(file, statement, lock); refusal != "" && !seen[offence] {
 					seen[offence] = true
 					report.Reportf(pass, statement.Expr.Pos(), "%s", refusal)
@@ -191,6 +207,11 @@ func (r *rule) refusal(file string, statement sqltext.Statement, lock lockwaits.
 			return refused + ", and its entry of ownerlocks.TriggerLocks does not hold: " + fault
 		}
 		return ""
+	case lock.LockFunctionFault() == "":
+		if fault := r.unlistedFault(statement); fault != "" {
+			return refused + ", no entry of ownerlocks.TriggerLocks names it, and " + fault
+		}
+		return ""
 	case lock.InATriggerFunction():
 		return refused + ", and no entry of ownerlocks.TriggerLocks names it"
 	}
@@ -198,37 +219,34 @@ func (r *rule) refusal(file string, statement sqltext.Statement, lock lockwaits.
 }
 
 func (r *rule) locksAnOwnerRow(statement sqltext.Statement, lock lockwaits.TriggerLock) (update, row bool) {
-	if generated := generatedRowLock.FindStringSubmatch(lock.Statement); generated != nil && lock.InATriggerFunction() {
+	if generated := generatedRowLock.FindStringSubmatch(lock.Statement); generated != nil {
 		return generated[1] == "update", true
 	}
-	text := lock.Statement
-	if fragment := lock.InATriggerFunction() && !strings.HasPrefix(text, "create "); fragment {
-		if at := strings.Index(text, "perform "); at >= 0 && !strings.Contains(statement.Text, "execute ") {
-			if update, row, known := performOwnerLocks(text[at:] + ";"); known {
-				return update, row
-			}
-		}
-		// A fragment that the parser cannot read may lock a table that only another statement of it names.
-		text = statement.Text
-	}
-	update = updateClause.MatchString(text) && ownerLockTable.MatchString(text)
-	row = rowLockClause.MatchString(text) && ownerRowTable.MatchString(text)
+	update = updateClause.MatchString(lock.Statement) && ownerLockTable.MatchString(lock.Statement)
+	row = rowLockClause.MatchString(lock.Statement) && ownerRowTable.MatchString(lock.Statement)
 	if !update && !row {
 		return false, false
 	}
-	if parsedUpdate, parsedRow, known := statementOwnerLocks(r.pass, statement); known {
-		return parsedUpdate, parsedRow
+	if text, complete := constantStatement(r.pass, statement); complete {
+		if parsedUpdate, parsedRow, known := selectOwnerLocks(text); known {
+			return parsedUpdate, parsedRow
+		}
 	}
 	return update, row
 }
 
 func (r *rule) fault(statement sqltext.Statement, lock lockwaits.TriggerLock, update bool) string {
-	fault := lock.KeyShareFault()
-	if update {
+	propagation := lock.PropagationFault() == ""
+	var fault string
+	switch {
+	case propagation:
+	case update:
 		fault = lock.UpgradeFault()
+	default:
+		fault = lock.KeyShareFault()
 	}
 	if fault == "" && (update || generatedRowLock.MatchString(lock.Statement)) {
-		fault = r.guardFault(statement, update)
+		fault = r.guardFault(statement, update, propagation)
 	}
 	if fault != "" {
 		return fault
@@ -236,7 +254,17 @@ func (r *rule) fault(statement sqltext.Statement, lock lockwaits.TriggerLock, up
 	if use := r.triggers.SentBy(statement.Expr); use != "" {
 		return "Go can send it: " + use
 	}
+	if propagation || lock.ReadsItsSource() {
+		return r.triggers.AssemblyFault(statement.Expr)
+	}
 	return ""
+}
+
+func (r *rule) unlistedFault(statement sqltext.Statement) string {
+	if use := r.triggers.SentBy(statement.Expr); use != "" {
+		return "Go can send it: " + use
+	}
+	return r.triggers.UnlistedFault(statement.Expr)
 }
 
 func (r *rule) reportStale() {

@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -18,11 +19,14 @@ import (
 )
 
 const (
-	sessionUseTimeout = time.Second
-	sessionUseBegin   = `begin; set local lock_timeout = '200ms'`
-	sessionTieRetry   = `select set_config('lock_timeout', ceil(extract(epoch from current_setting('transaction_timeout')::interval) * 800)::text, true)
+	sessionUseTimeout  = time.Second
+	sessionTuplesRetry = time.Second
+	sessionUseBegin    = `begin; set local lock_timeout = '200ms'`
+	sessionTieRetry    = `select set_config('lock_timeout', ceil(extract(epoch from current_setting('transaction_timeout')::interval) * 800)::text, true)
 		where current_setting('lock_timeout')::interval not between interval '1 ms' and current_setting('transaction_timeout')::interval * 0.8`
 )
+
+var sessionTuplesMarkedQuery = `select ` + store.SessionTuplesMarkedSQL(`$1::text`)
 
 func heldToOneProject(caller ciphertoken.Caller) bool {
 	return (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
@@ -33,7 +37,7 @@ func (s *server) recordProvenSession(ctx context.Context, caller ciphertoken.Cal
 	if heldToOneProject(caller) {
 		use.Project = caller.Projects[0]
 	}
-	return s.recordSessionUse(asof.WithoutCut(ctx), use)
+	return s.recordSessionUse(asof.WithoutCut(ctx), use, false)
 }
 
 func (s *server) recordNamedSession(ctx context.Context, caller model.Actor, session string) error {
@@ -47,10 +51,10 @@ func (s *server) recordNamedSession(ctx context.Context, caller model.Actor, ses
 	if caller.Credential != nil {
 		use.Projects = caller.Credential.Projects
 	}
-	return s.recordSessionUse(ctx, use)
+	return s.recordSessionUse(ctx, use, true)
 }
 
-func (s *server) recordSessionUse(ctx context.Context, use store.SessionUse) error {
+func (s *server) recordSessionUse(ctx context.Context, use store.SessionUse, named bool) error {
 	if s.deps.Store == nil || use.Session == "" || s.sessionRecords.recorded(use) {
 		return nil
 	}
@@ -58,66 +62,79 @@ func (s *server) recordSessionUse(ctx context.Context, use store.SessionUse) err
 		return err
 	}
 	ctx = store.WithSystemWork(store.WithoutBeforeCommit(ctx))
-	unrecorded := s.writeSessionUseBriefly(ctx, use)
-	if unrecorded == nil {
+	marked, unrecorded := s.writeSessionUseBriefly(ctx, use, named)
+	if unrecorded != nil {
+		if s.knownPublic(ctx, s.deps.Store.Pool) {
+			s.log().Warn("dispatch: a session's use was not recorded, so the request goes on without the record",
+				"session", use.Session, "error", unrecorded)
+			return nil
+		}
+		var err error
+		if marked, err = s.writeSessionUseWithinBound(ctx, use, named); err != nil {
+			return err
+		}
+	}
+	if !marked {
 		return nil
 	}
-	if s.knownPublic(ctx, s.deps.Store.Pool) {
-		s.log().Warn("dispatch: a session's use was not recorded, so the request goes on without the record",
-			"session", use.Session, "error", unrecorded)
-		return nil
-	}
+	return s.followSessionTuples(ctx, use.Session)
+}
+
+func (s *server) writeSessionUseWithinBound(ctx context.Context, use store.SessionUse, named bool) (bool, error) {
 	ctx, cancel := boundedTransaction(ctx)
 	defer cancel()
+	marked := false
 	tx, err := s.begin(ctx)
 	if err == nil {
-		err = s.writeSessionUse(ctx, tx, use)
+		marked, err = s.writeSessionUse(ctx, tx, use, named)
 	}
 	if stoppedBeforeCommit(ctx, err) {
-		return errorf(apicode.TransactionTimeout,
+		return false, errorf(apicode.TransactionTimeout,
 			"the session's use could not be recorded within %s, so the request was not applied; retry the request",
 			serverTransactionBound)
 	}
-	return err
+	return marked, err
 }
 
-func (s *server) knownPublic(ctx context.Context, pool *store.Pool) bool {
+func (s *server) knownPublic(ctx context.Context, q store.Queryer) bool {
 	ctx, cancel := s.clock().WithTimeout(ctx, sessionUseTimeout)
 	defer cancel()
-	required, err := privacyanswer.Required(ctx, pool)
+	required, err := privacyanswer.Required(ctx, q)
 	return err == nil && !required
 }
 
-func (s *server) writeSessionUseBriefly(ctx context.Context, use store.SessionUse) error {
+func (s *server) writeSessionUseBriefly(ctx context.Context, use store.SessionUse, named bool) (bool, error) {
 	ctx, cancel := s.clock().WithTimeout(ctx, sessionUseTimeout)
 	defer cancel()
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: sessionUseBegin})
 	if err != nil {
-		return err
+		return false, err
 	}
-	return s.writeSessionUse(ctx, tx, use)
+	return s.writeSessionUse(ctx, tx, use, named)
 }
 
-func (s *server) writeSessionUse(ctx context.Context, tx pgx.Tx, use store.SessionUse) error {
+func (s *server) writeSessionUse(ctx context.Context, tx pgx.Tx, use store.SessionUse, named bool) (bool, error) {
 	defer tx.Rollback(ctx)
-	var settled bool
+	var settled, marked bool
 	if err := store.AsOwner(ctx, tx, store.OwnerRecordsSessionUse, func(tx pgx.Tx) error {
 		var err error
 		settled, err = store.RecordSessionUse(ctx, tx, use)
+		if err == nil && named {
+			marked, err = sessionTuplesMarked(ctx, tx, use.Session)
+		}
 		return err
 	}); err != nil {
-		return err
+		return false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return err
+		return false, err
 	}
-	if !settled {
-		return nil
+	if settled {
+		s.sessionRecords.mu.Lock()
+		defer s.sessionRecords.mu.Unlock()
+		s.sessionRecords.remember(use.Session).use = use
 	}
-	s.sessionRecords.mu.Lock()
-	defer s.sessionRecords.mu.Unlock()
-	s.sessionRecords.remember(use.Session).use = use
-	return nil
+	return marked, nil
 }
 
 func (s *server) tieSession(ctx context.Context, pool *store.Pool, session, person string) (bool, error) {
@@ -160,6 +177,59 @@ func writeSessionTie(ctx context.Context, pool *store.Pool, options pgx.TxOption
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func sessionTuplesMarked(ctx context.Context, q store.Queryer, session string) (bool, error) {
+	var marked bool
+	err := store.AsOwnerIn(ctx, q, store.OwnerRecordsSessionUse, func(q store.Queryer) error {
+		return q.QueryRow(ctx, sessionTuplesMarkedQuery, session).Scan(&marked)
+	})
+	return marked, err
+}
+
+func (s *server) followSessionTuples(ctx context.Context, session string) error {
+	ctx, cancel := boundedTransaction(ctx)
+	defer cancel()
+	if s.knownPublic(ctx, s.deps.System.Pool) {
+		return nil
+	}
+	return s.drainSessionTuples(ctx, session)
+}
+
+func (s *server) drainSessionTuples(ctx context.Context, session string) error {
+	err := settleSessionTuples(ctx, s.deps.System, s.clock(), session)
+	if stoppedBeforeCommit(ctx, err) {
+		return sessionTuplesTimeout()
+	}
+	return err
+}
+
+func sessionTuplesTimeout() error {
+	return errorf(apicode.TransactionTimeout,
+		"the session's tuple keys could not be prepared within %s, so the request was not applied; retry the request",
+		serverTransactionBound)
+}
+
+func settleSessionTuples(ctx context.Context, system *store.Store, c clock.Clock, session string) error {
+	ctx = store.WithSystemWork(store.WithoutBeforeCommit(asof.WithoutCut(ctx)))
+	for {
+		state, err := system.StepSessionTuples(ctx, session)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable, "25P04", pgerrcode.DeadlockDetected) {
+				return err
+			}
+			if err := c.Sleep(ctx, sessionTuplesRetry); err != nil {
+				return err
+			}
+			continue
+		}
+		if !state.Marked {
+			return nil
+		}
+	}
 }
 
 func (records *sessionRecords) recorded(use store.SessionUse) bool {

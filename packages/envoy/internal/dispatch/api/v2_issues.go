@@ -992,10 +992,16 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	read, reader, err := s.readIssueChecks(r.Context(), key, query.At, nil, trees, nil)
+	read, reader, err := s.readIssueChecksView(r.Context(), key, query.At, nil, trees, nil, resultsView{captureItemIdentities: true})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if reader != nil {
+		if err := reader.projectItemIdentities(r.Context(), read.Checks); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	trees.resolve()
 	checks := make([]checkV2, len(read.Checks))

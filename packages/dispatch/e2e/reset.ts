@@ -150,6 +150,7 @@ const tables = [
   "github_connections",
   "github_pending_links",
   "github_repository_generations",
+  "github_repository_observations",
   "github_repository_visibility",
   "github_reader_proofs",
   "github_snippet_files",
@@ -321,6 +322,8 @@ const kept: Readonly<Record<string, string>> = {
     "a live process's leases, keyed by no row a scenario writes: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go)",
   duty_passes:
     "the period each leased loop of a live process last served, keyed by no row a scenario writes",
+  github_repository_identity_cursor:
+    "the repository identity resolver's migration-seeded singleton: deleting it would stop every later leased name page",
   ci_reconcile_passes:
     "the deleted CI reconcile's past passes, which no process writes now and the ci-reconcile passes routes read, keyed by no row a scenario writes",
   ci_event_positions:

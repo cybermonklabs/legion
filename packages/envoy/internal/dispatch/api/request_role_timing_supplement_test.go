@@ -463,7 +463,8 @@ func requestRoleSearchPlans(t *testing.T, database *store.Store, cell string, ro
 		defer observedMu.Unlock()
 		observed = append(observed, map[string]any{"role": state.Role, "viewer": state.Viewer, "sql_sha256": requestRoleDigest([]byte(state.SQL))})
 		if state.Role == want && state.Viewer.Person == arm.viewer.Person && state.Viewer.Open == arm.viewer.Open &&
-			slices.Equal(state.Viewer.Sees, arm.viewer.Sees) && state.Viewer.Session == arm.viewer.Session && state.Viewer.HeldTo == arm.viewer.HeldTo {
+			slices.Equal(state.Viewer.Sees, arm.viewer.Sees) && state.Viewer.EveryProject == arm.viewer.EveryProject &&
+			state.Viewer.Session == arm.viewer.Session && state.Viewer.HeldTo == arm.viewer.HeldTo {
 			protectedReads++
 		}
 	})

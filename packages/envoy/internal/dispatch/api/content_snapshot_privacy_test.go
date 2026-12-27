@@ -301,9 +301,9 @@ func TestEveryContentSnapshotInstallsItsOwnViewer(t *testing.T) {
 					t.Error("mounted snapshot observer has no same-transaction Queryer")
 					return
 				}
-				want := []string{"SNAPA", "SNAPB"}
+				want, wantSees := []string{"SNAPA", "SNAPB"}, "*,SNAPA,SNAPB"
 				if afterRevoke.Load() {
-					want = []string{"SNAPA"}
+					want, wantSees = []string{"SNAPA"}, "SNAPA"
 				}
 				var role, sees, person, session, project, open string
 				err := state.Queryer.QueryRow(ctx, `select current_user::text, current_setting('dispatch.viewer_sees'), current_setting('dispatch.viewer_person'), current_setting('dispatch.viewer_session'), current_setting('dispatch.viewer_project'), current_setting('dispatch.viewer_open')`).Scan(&role, &sees, &person, &session, &project, &open)
@@ -311,8 +311,8 @@ func TestEveryContentSnapshotInstallsItsOwnViewer(t *testing.T) {
 				if call.agent {
 					wantPerson = ""
 				}
-				if err != nil || role != store.RequestRole || sees != strings.Join(want, ",") || person != wantPerson || session != "" || project != "" || open != "true" {
-					t.Errorf("same snapshot role/settings = %q %q %q %q %q %q (%v), want dispatch_app %v person=%q empty session/project true", role, sees, person, session, project, open, err, want, wantPerson)
+				if err != nil || role != store.RequestRole || sees != wantSees || person != wantPerson || session != "" || project != "" || open != "true" {
+					t.Errorf("same snapshot role/settings = %q %q %q %q %q %q (%v), want dispatch_app %q person=%q empty session/project true", role, sees, person, session, project, open, err, wantSees, wantPerson)
 				}
 				contentSnapshotMarkers(t, ctx, state.Queryer, want)
 			}

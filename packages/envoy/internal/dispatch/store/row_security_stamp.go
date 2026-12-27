@@ -31,7 +31,7 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	}
 	var body strings.Builder
 	planCache := ""
-	if name == "comments" || name == "events" || slices.Contains(graphRowSecurityRelations, name) {
+	if table.GenericPlanStamp {
 		planCache = " set plan_cache_mode = force_generic_plan"
 	}
 	unfilled := l.unfilledRow(name, "old")
@@ -327,7 +327,7 @@ var replacedContent = map[string][]string{
 	"comments":                    {"author", "body", "issue_key", "artifact_id", "answers", "reply_to", "ask_id", "replies_to_quote", "replies_to_block"},
 	"asks":                        {"author", "question", "options", "issue_key", "artifact_id"},
 	"events":                      {"actor", "payload", "type", "issue_key", "artifact_id", "project_key"},
-	"artifact_versions":           {"authors", "markdown", "content", "artifact_id", "number"},
+	"artifact_versions":           {"authors", "markdown", "sha256", "artifact_id", "number"},
 	"artifacts":                   {"created_by", "name", "session_id", "project_key", "issue_key"},
 	"session_titles":              {"title", "titled_at", "writer_actor"},
 	"broadcasts":                  {"author", "body"},

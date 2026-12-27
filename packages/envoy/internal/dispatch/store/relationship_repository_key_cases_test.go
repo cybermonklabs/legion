@@ -14,8 +14,9 @@ func relationshipRepositoryMappingKeyCase() rowSecurityKeyCase {
 		MoveNotApplicable: "repo_projects.project is the original NOT NULL project identity, not a project inherited from a repository owner or writing credential.",
 		Seed: func(t *testing.T, database *Store) {
 			graphRelationshipExec(t, database.Pool, `
-				insert into projects (key, name, default_assignee, visibility)
-				values ('MAPVISIBLE', 'Visible mapping', 'mapper', 'public'), ('MAPHIDDEN', 'Hidden mapping', 'mapper', 'private');
+				insert into projects (key, name, default_assignee, owner, visibility)
+				values ('MAPVISIBLE', 'Visible mapping', 'mapper', 'mapper', 'public'),
+				       ('MAPHIDDEN', 'Hidden mapping', 'mapper', 'mapper', 'private');
 				insert into repo_projects (repo, project, created_by) values
 					('example/visible', 'MAPVISIBLE', '{"kind":"user","id":"mapper"}'),
 					('example/hidden', 'MAPHIDDEN', '{"kind":"user","id":"mapper"}');

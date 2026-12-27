@@ -39,7 +39,15 @@ var keptCountFunctions = []string{
 	"backlink_ask_of_part(text)", "backlink_mark_links(text[], text[])", "backlink_mark_pending(text, text[])",
 }
 
-var keptCountCalled = []string{"block_pointer_targets(text, text)", "block_ref_listed(text[], text)", "user_threads_login(text)"}
+var keptCountCoreCalled = []string{"block_pointer_targets(text, text)", "block_ref_listed(text[], text)", "user_threads_login(text)"}
+
+var keptCountSchemaHelperCalled = []string{
+	"dispatch_block_type_pointer_targets(text, text)",
+	"dispatch_block_type_pointer_targets_direct(text, text)",
+	"dispatch_viewer_block_type_pointer_targets(text, text)",
+}
+
+var keptCountCalled = slices.Concat(keptCountCoreCalled, keptCountSchemaHelperCalled)
 
 var keptCountStorage = func() string {
 	relations := make([]string, len(keptCountedRelations))
@@ -53,9 +61,13 @@ var keptCountStorage = func() string {
 		Tables:      slices.Compact(tables),
 		Triggers:    keptStorageTriggers(),
 		Functions:   keptCountFunctions,
-		Definitions: append(slices.Clone(keptCountCalled), keptSourceCalled()...),
+		Definitions: append(slices.Clone(keptCountCoreCalled), keptSourceCalled()...),
 		Parts: []string{
-			`select concat_ws(' ', 'epoch', epochs.epoch) from backlink_count_epochs epochs`,
+			`select concat_ws(' ', 'epoch', epochs.epoch, (
+			select string_agg(concat_ws(' ', 'definition', p.proname, p.oid, p.xmin, md5(pg_get_functiondef(p.oid))), ',' order by p.proname, p.oid)
+			from unnest(array[` + store.QuoteLiterals(keptCountSchemaHelperCalled) + `]) as kept(signature)
+			join pg_proc p on p.oid = to_regprocedure(kept.signature)
+		)) from backlink_count_epochs epochs`,
 			`select concat_ws(' ', 'columns', string_agg(concat_ws(':', a.attrelid, a.attnum, a.attname, a.atttypid, a.xmin), ',' order by a.attrelid, a.attnum))
 			from pg_attribute a where a.attrelid = any(` + counted + `) and a.attnum > 0`,
 			`select 'no child tables' where not exists (select 1 from pg_inherits i where i.inhparent = any(` + counted + `))`,

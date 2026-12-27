@@ -16,8 +16,10 @@ import (
 )
 
 type requestPart struct {
-	system *Pool
-	form   settingsForm
+	system     *Pool
+	form       settingsForm
+	itemClaims bool
+	observe    func(ctx context.Context, sql string, args []any)
 }
 
 // OpenRequestPool opens a pool whose connections run as RequestRole and whose SQL requires a viewer.
@@ -82,7 +84,12 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 			return nil, err
 		}
 	}
-	request := &Pool{pool: opened, sizes: system.sizes, request: &requestPart{system: system, form: form}}
+	itemClaims, err := itemClaimMarksInstalled(ctx, system)
+	if err != nil {
+		opened.Close()
+		return nil, err
+	}
+	request := &Pool{pool: opened, sizes: system.sizes, request: &requestPart{system: system, form: form, itemClaims: itemClaims, observe: observeRequestStatement}}
 	if err := system.adopt(request); err != nil {
 		opened.Close()
 		return nil, err
@@ -214,7 +221,7 @@ func CallersStatements(batch *pgx.Batch) ([]*pgx.QueuedQuery, bool) {
 	return slices.DeleteFunc(slices.Clone(batch.QueuedQueries), added), true
 }
 
-var roleStatements = append(slices.Clone(settingsSQL[:]), switchToOwnerSQL, switchBackSQL, requestViewerStateSQL)
+var roleStatements = append(slices.Clone(settingsSQL[:]), switchToOwnerSQL, switchBackSQL, requestViewerStateSQL, requestItemClaimMarksSQL)
 
 func (p *Pool) sendViewed(ctx context.Context, settings *viewerSettings, queued []*pgx.QueuedQuery) (pgx.BatchResults, error) {
 	added := []*pgx.QueuedQuery{settings.statement()}
@@ -222,8 +229,22 @@ func (p *Pool) sendViewed(ctx context.Context, settings *viewerSettings, queued 
 	if observe != nil {
 		added = append(added, &pgx.QueuedQuery{SQL: requestViewerStateSQL})
 	}
+	if p.request.observe != nil && settings.form == asRequestRole {
+		for _, query := range queued {
+			p.request.observe(ctx, query.SQL, query.Arguments)
+		}
+	}
 	batch := &pgx.Batch{QueuedQueries: append(added, queued...)}
-	results := p.pool.SendBatch(ctx, batch)
+	commit := p.itemClaimCommit()
+	if commit != nil {
+		batch.Queue(requestItemClaimMarksSQL).QueryRow(func(row pgx.Row) error {
+			return row.Scan(&commit.writer)
+		})
+	}
+	var results pgx.BatchResults = p.pool.SendBatch(ctx, batch)
+	if commit != nil {
+		results = &itemClaimBatchResults{BatchResults: results, ctx: ctx, commit: commit}
+	}
 	if _, err := results.Exec(); err != nil {
 		_ = results.Close()
 		return nil, err
@@ -254,21 +275,41 @@ func (p *Pool) startViewed(ctx context.Context, settings *viewerSettings, sql st
 		}
 		return results, func(error) error { return results.Close() }, nil
 	}
-	tx, err := beginStatement(ctx, p.pool, pgx.TxOptions{}, settings, sql)
+	tx, err := p.beginStatement(ctx, pgx.TxOptions{}, settings, sql)
 	if err != nil {
 		return nil, nil, err
 	}
-	return txStatement{ctx: ctx, tx: tx, sql: sql, args: args}, func(failed error) error { return endStatement(ctx, tx, failed) }, nil
+	commit := p.itemClaimCommit()
+	return txStatement{ctx: ctx, tx: tx, sql: sql, args: args}, func(failed error) error {
+		if failed != nil {
+			return endStatement(ctx, tx, failed)
+		}
+		if commit != nil {
+			if err := commit.capture(ctx, tx); err != nil {
+				return endStatement(ctx, tx, err)
+			}
+		}
+		if err := endStatement(ctx, tx, nil); err != nil {
+			return err
+		}
+		if commit != nil {
+			commit.committed(ctx)
+		}
+		return nil
+	}, nil
 }
 
-func beginStatement(ctx context.Context, pool *pgxpool.Pool, options pgx.TxOptions, settings *viewerSettings, sql string) (pgx.Tx, error) {
-	tx, err := beginOn(ctx, pool, options, settings)
+func (p *Pool) beginStatement(ctx context.Context, options pgx.TxOptions, settings *viewerSettings, sql string) (pgx.Tx, error) {
+	tx, err := beginOn(ctx, p.pool, options, settings)
 	if err != nil || settings == nil {
 		return tx, err
 	}
 	if err := observeRequestViewer(ctx, tx, sql); err != nil {
 		rollbackBounded(ctx, tx)
 		return nil, err
+	}
+	if settings.form == asRequestRole {
+		return p.request.observed(tx, nil), nil
 	}
 	return tx, nil
 }
@@ -336,8 +377,8 @@ func (r *viewedRows) finish() {
 	}
 	r.ended = true
 	r.Rows.Close()
-	r.err = r.end(r.Rows.Err())
 	r.release()
+	r.err = r.end(r.Rows.Err())
 }
 
 func (r *viewedRows) Close() { r.finish() }

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
@@ -89,58 +90,70 @@ func TestDeliverySessionGroupTablesRefuseEveryRequestViewer(t *testing.T) {
 
 func TestDeliverySessionPlacementPreservesContentAndGraphPropagation(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
-	graphRelationshipExec(t, database.Pool, `
-		insert into people (email, member_kind) values ('delivery-party', 'full'), ('delivery-other', 'full');
-		insert into projects (key, name, default_assignee) values ('SURFACE', 'Visible', 'delivery-party');
-	`)
-	const session = "delivery-placement"
-	if _, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{Session: session, Person: "delivery-party"}); err != nil {
-		t.Fatal(err)
-	}
-	graphRelationshipExec(t, database.Pool, `
-		insert into session_owners (session_id, login) values ('delivery-placement', 'delivery-party');
-		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		values ('session', 'delivery-placement', 'session', 'project', 'live', now(), '{"kind":"user","id":"delivery-party"}', 0);
-	`)
-	check := func(project, owner string, parties []string) {
-		t.Helper()
-		for _, source := range []struct{ relation, key, where string }{
-			{"session_owners", "project_key", "session_id = 'delivery-placement'"},
-			{"graph_nodes", "subject_project", "kind = 'session' and id = 'delivery-placement'"},
-		} {
-			partyColumn := "parties"
-			if source.relation == "graph_nodes" {
-				partyColumn = "subject_parties"
+	for _, complete := range []bool{false, true} {
+		t.Run(fmt.Sprintf("history-complete=%t", complete), func(t *testing.T) {
+			database := openTestStore(t)
+			graphRelationshipExec(t, database.Pool, `
+				insert into people (email, member_kind) values ('delivery-party', 'full'), ('delivery-other', 'full');
+				insert into projects (key, name, default_assignee) values ('SURFACE', 'Visible', 'delivery-party');
+			`)
+			setSessionHistory(t, database, "")
+			if complete {
+				setSessionHistory(t, database, "-infinity")
 			}
-			var gotProject, gotOwner string
-			var gotParties []string
-			if err := database.Pool.QueryRow(t.Context(), `select coalesce(`+source.key+`, ''), coalesce(owner, ''), `+partyColumn+
-				` from `+source.relation+` where `+source.where).Scan(&gotProject, &gotOwner, &gotParties); err != nil {
+			const session = "delivery-placement"
+			if _, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{Session: session, Person: "delivery-party"}); err != nil {
 				t.Fatal(err)
 			}
-			if gotProject != project || gotOwner != owner || !slices.Equal(gotParties, parties) {
-				t.Errorf("%s protection = (%q, %q, %v), want (%q, %q, %v)", source.relation, gotProject, gotOwner, gotParties, project, owner, parties)
+			graphRelationshipExec(t, database.Pool, `
+				insert into session_owners (session_id, login) values ('delivery-placement', 'delivery-party');
+				insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+				values ('session', 'delivery-placement', 'session', 'project', 'live', now(), '{"kind":"user","id":"delivery-party"}', 0);
+			`)
+			check := func(project, owner string, parties []string) {
+				t.Helper()
+				for _, source := range []struct{ relation, key, where string }{
+					{"session_owners", "project_key", "session_id = 'delivery-placement'"},
+					{"graph_nodes", "subject_project", "kind = 'session' and id = 'delivery-placement'"},
+				} {
+					partyColumn := "parties"
+					if source.relation == "graph_nodes" {
+						partyColumn = "subject_parties"
+					}
+					var gotProject, gotOwner string
+					var gotParties []string
+					if err := database.Pool.QueryRow(t.Context(), `select coalesce(`+source.key+`, ''), coalesce(owner, ''), `+partyColumn+
+						` from `+source.relation+` where `+source.where).Scan(&gotProject, &gotOwner, &gotParties); err != nil {
+						t.Fatal(err)
+					}
+					if gotProject != project || gotOwner != owner || !slices.Equal(gotParties, parties) {
+						t.Errorf("%s protection = (%q, %q, %v), want (%q, %q, %v)", source.relation, gotProject, gotOwner, gotParties, project, owner, parties)
+					}
+				}
 			}
-		}
+			parties := []string{}
+			if complete {
+				parties = []string{"person:delivery-party"}
+			}
+			check("", "session:delivery-placement", parties)
+			if _, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{Session: session, Person: "delivery-other"}); err != nil {
+				t.Fatal(err)
+			}
+			check("", "session:delivery-placement", []string{})
+			if settled, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{Session: session, Project: "SURFACE", Broker: true}); err != nil || !settled {
+				t.Fatalf("session placement settled=%t: %v", settled, err)
+			}
+			check("SURFACE", "", nil)
+			tx := relationshipProbeTransaction(t, database)
+			if err := CopyKeys(t.Context(), tx, "agent_sessions", map[string]any{"id": session}); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			check("SURFACE", "", nil)
+		})
 	}
-	check("", "session:delivery-placement", []string{"person:delivery-party"})
-	if _, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{Session: session, Person: "delivery-other"}); err != nil {
-		t.Fatal(err)
-	}
-	check("", "session:delivery-placement", []string{})
-	if settled, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{Session: session, Project: "SURFACE", Broker: true}); err != nil || !settled {
-		t.Fatalf("session placement settled=%t: %v", settled, err)
-	}
-	check("SURFACE", "", nil)
-	tx := relationshipProbeTransaction(t, database)
-	if err := CopyKeys(t.Context(), tx, "agent_sessions", map[string]any{"id": session}); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	check("SURFACE", "", nil)
 }
 
 func TestSessionGroupEditsAndSessionPlacementsDoNotWaitForEachOther(t *testing.T) {

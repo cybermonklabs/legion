@@ -40,7 +40,7 @@ func requireInstalledRowSecurity(t *testing.T, database *Store) {
 		if entry.View || !entry.Keyed() || entry.Surface != "" && !entry.Activated {
 			continue
 		}
-		if entry.Unkeyed {
+		if entry.Unkeyed && !entry.TargetOnly {
 			t.Errorf("installed row-security relation %s remains Unkeyed", name)
 		}
 		relation, found := catalog[name]
@@ -51,6 +51,24 @@ func requireInstalledRowSecurity(t *testing.T, database *Store) {
 				}
 			}
 			t.Errorf("installed row-security relation %s is absent from the migrated catalog", name)
+			continue
+		}
+		if entry.TargetOnly {
+			for _, column := range RowSecurityClasses.KeyColumns(name) {
+				if !slices.Contains(relation.Columns, column) {
+					t.Errorf("target-only relation %s lacks target column %s", name, column)
+				}
+			}
+			for _, column := range []string{entry.KeyColumn(), "owner", entry.PartiesColumn()} {
+				if slices.Contains(relation.Columns, column) {
+					t.Errorf("target-only relation %s holds home column %s", name, column)
+				}
+			}
+			if entry.Class == RowSecurityServer {
+				requireTargetOnlyServerPolicies(t, database, name)
+			} else if slices.Contains(installed, name) {
+				t.Errorf("target-only relation %s has an installed request policy", name)
+			}
 			continue
 		}
 		if !slices.Contains(installed, name) {
@@ -75,6 +93,31 @@ func requireInstalledRowSecurity(t *testing.T, database *Store) {
 		}); err != nil {
 			t.Errorf("installed row-security policies for %s: %v", name, err)
 		}
+	}
+}
+
+func requireTargetOnlyServerPolicies(t *testing.T, database *Store, name string) {
+	t.Helper()
+	var enabled bool
+	if err := database.Pool.QueryRow(t.Context(), `select relrowsecurity from pg_class
+		where oid = ('public.' || $1)::regclass`, name).Scan(&enabled); err != nil {
+		t.Fatalf("read server target-only %s row security: %v", name, err)
+	}
+	if !enabled {
+		t.Errorf("server target-only %s has no enabled row security", name)
+	}
+	policies := []RowSecurityPolicy{
+		{Name: RowSecurityPolicyName, Command: "ALL", Permissive: true, Roles: []string{"dispatch_app"}, Using: "false", WithCheck: "false"},
+		{Name: "dispatch_other_roles", Command: "ALL", Permissive: true, Roles: []string{"public"}, Using: "not (select public.dispatch_request_role())"},
+	}
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		differences, err := contentPolicyDifferences(t.Context(), tx, name, policies)
+		for _, difference := range differences {
+			t.Error(difference)
+		}
+		return err
+	}); err != nil {
+		t.Errorf("server target-only %s policies: %v", name, err)
 	}
 }
 
@@ -150,8 +193,10 @@ func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 			if len(missing) != 0 {
 				t.Errorf("%s: RowSecurityClasses says TargetOnly=true, and the table lacks target columns %v", name, missing)
 			}
-			if slices.Contains(relation.Columns, table.KeyColumn()) {
-				t.Errorf("%s: RowSecurityClasses says TargetOnly=true, and the table already holds source column %s", name, table.KeyColumn())
+			for _, column := range []string{table.KeyColumn(), "owner", table.PartiesColumn()} {
+				if slices.Contains(relation.Columns, column) {
+					t.Errorf("%s: RowSecurityClasses says TargetOnly=true, and the table already holds source column %s", name, column)
+				}
 			}
 		} else if table.Unkeyed != (len(missing) > 0) {
 			t.Errorf("%s: RowSecurityClasses says unkeyed=%t, and the table lacks the columns %v", name, table.Unkeyed, missing)

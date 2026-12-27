@@ -298,7 +298,7 @@ func (a *AgentListener) serveRead(ctx context.Context, caller resolvedCaller, ru
 		}
 	}
 	if answer.Status == http.StatusOK {
-		if err := keepGoingCopyProtection(ctx, a.s.deps.Store.Pool, "going_runs", run, protection.take()); err != nil {
+		if err := keepGoingCopyProtection(ctx, a.s.deps.Store.Pool, keepGoingRunProtection, run, protection.take()); err != nil {
 			return agentwire.CallAnswer{}, err
 		}
 	}

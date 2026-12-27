@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (h *deliveryHub) work(g *hubGeneration) {
@@ -299,7 +300,15 @@ func (h *deliveryHub) readLegionIssueView(ctx context.Context, spec deliveryLive
 	return answer, nil
 }
 
+func deliveryViewContext(ctx context.Context) context.Context {
+	return store.WithOwnerRules(ctx, liveSocketRoute, []store.OwnerRule{
+		store.OwnerReadsAccess, store.OwnerFiltersIssueKeys, store.OwnerReadsRepositoryReferences,
+		delivery.OwnerReadsDeliverySettings, delivery.OwnerManagesSessionGroups,
+	})
+}
+
 func (h *deliveryHub) readPipelineView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
+	ctx = deliveryViewContext(ctx)
 	pool := h.server.deps.Store.Pool
 	var err error
 	if read.settings, err = delivery.GetSettings(ctx, pool); err != nil {
@@ -325,6 +334,7 @@ func (h *deliveryHub) readPipelineView(ctx context.Context, spec deliveryLiveSpe
 }
 
 func (h *deliveryHub) readDeliveryView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
+	ctx = deliveryViewContext(ctx)
 	pool := h.server.deps.Store.Pool
 	var err error
 	if read.settings, err = delivery.GetSettings(ctx, pool); err != nil {
@@ -388,6 +398,9 @@ func (h *deliveryHub) expire(g *hubGeneration, view *deliveryView) {
 	ctx := g.readContext()
 	if spec.reader != nil && spec.reader.Viewer != nil {
 		ctx = h.server.requestContext(socketReaderContext(ctx, *spec.reader))
+	}
+	if spec.classes().reads == viewReadsDelivery {
+		ctx = deliveryViewContext(ctx)
 	}
 	var times deliveryRecomputeTimes
 	computing := time.Now()

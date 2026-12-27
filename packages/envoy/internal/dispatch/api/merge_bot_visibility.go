@@ -6,8 +6,6 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -19,25 +17,26 @@ type mergeBotVisibility struct {
 	numbers map[int]bool
 }
 
-func readMergeBotVisibility(ctx context.Context, q store.Queryer, viewer model.Viewer, repo string) (mergeBotVisibility, error) {
-	visible := mergeBotVisibility{all: viewer.All || viewer.Open && !viewer.AnyPrivate}
+func (s *server) readMergeBotVisibility(ctx context.Context, q store.Queryer, viewer model.Viewer, repo string, numbers []int) (mergeBotVisibility, error) {
+	visible := mergeBotVisibility{all: viewer.All || viewer.EveryProject}
 	if visible.all {
 		return visible, nil
 	}
-	rows, err := q.Query(ctx, `select h.number from pull_request_heads h
-		left join issues i on i.key=h.issue_key
-		where lower(h.repo)=lower($1) and (i.project_key=any($2::text[])
-			or h.issue_key is null and h.attribution_complete)`, repo, viewer.Sees)
-	if err != nil {
-		return visible, err
-	}
-	numbers, err := pgx.CollectRows(rows, pgx.RowTo[int])
-	if err != nil {
-		return visible, err
-	}
-	visible.numbers = make(map[int]bool, len(numbers))
+	slices.Sort(numbers)
+	numbers = slices.Compact(numbers)
+	pulls := make([]delivery.PullRequestKey, 0, len(numbers))
 	for _, number := range numbers {
-		visible.numbers[number] = true
+		if number > 0 {
+			pulls = append(pulls, delivery.PullRequestKey{Repo: repo, Number: number})
+		}
+	}
+	uses, err := s.readPullRequestItemUses(ctx, q, viewer, pulls)
+	if err != nil {
+		return visible, err
+	}
+	visible.numbers = make(map[int]bool, len(pulls))
+	for i, pull := range pulls {
+		visible.numbers[pull.Number] = !uses[i].Hidden && !uses[i].UnobservedKind
 	}
 	return visible, nil
 }
@@ -61,18 +60,71 @@ func (v mergeBotVisibility) group(group mergebot.Group) mergebot.Group {
 	return group
 }
 
+func mergeBotGroupNumbers(groups []mergebot.Group) []int {
+	var numbers []int
+	for _, group := range groups {
+		for _, member := range group.Members {
+			numbers = append(numbers, member.Number)
+		}
+		for _, left := range group.LeftOut {
+			numbers = append(numbers, left.Number, left.Behind)
+		}
+	}
+	return numbers
+}
+
+func mergeBotShadowNumbers(report mergeBotShadowV2) []int {
+	var numbers []int
+	for _, group := range report.Groups {
+		for _, member := range group.Members {
+			numbers = append(numbers, member.Number)
+		}
+		for _, left := range group.LeftOut {
+			numbers = append(numbers, left.Number, left.Behind)
+		}
+	}
+	for _, read := range report.QueueReads {
+		for _, group := range read.Groups {
+			for _, entry := range group.Entries {
+				numbers = append(numbers, entry.Number)
+			}
+		}
+	}
+	for _, outcome := range report.Outcomes {
+		numbers = append(numbers, outcome.Number)
+	}
+	for _, run := range report.Runs {
+		numbers = append(numbers, mergeBotBranchNumber(run.HeadBranch))
+		for _, member := range run.Members {
+			numbers = append(numbers, member.Number)
+		}
+		numbers = append(numbers, run.BotMembers...)
+		if run.Cause != nil {
+			numbers = append(numbers, run.Cause.Named...)
+		}
+		for _, difference := range run.Differences {
+			numbers = append(numbers, difference.Number)
+		}
+	}
+	return numbers
+}
+
 var mergeBotQueueBranch = regexp.MustCompile(`^gh-readonly-queue/.*/pr-([1-9][0-9]*)-`)
+
+func mergeBotBranchNumber(branch string) int {
+	match := mergeBotQueueBranch.FindStringSubmatch(branch)
+	if len(match) == 0 {
+		return 0
+	}
+	number, _ := strconv.Atoi(match[1])
+	return number
+}
 
 func (v mergeBotVisibility) branch(branch string) string {
 	if v.all || branch == "" {
 		return branch
 	}
-	match := mergeBotQueueBranch.FindStringSubmatch(branch)
-	if len(match) == 0 {
-		return ""
-	}
-	number, err := strconv.Atoi(match[1])
-	if err != nil || !v.sees(number) {
+	if !v.sees(mergeBotBranchNumber(branch)) {
 		return ""
 	}
 	return branch
