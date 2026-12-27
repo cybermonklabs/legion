@@ -1,0 +1,17 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+# Scratch, never merged (INFRA-9656): hosted ci's hour, run again where it can be watched.
+sh_test(
+    name = "hour_test",
+    timeout = "eternal",
+    srcs = ["hour.sh"],
+    tags = [
+        "exclusive",
+        "external",
+        "local",
+        "manual",
+        "no-cache",
+        "no-sandbox",
+        "requires-network",
+    ],
+)

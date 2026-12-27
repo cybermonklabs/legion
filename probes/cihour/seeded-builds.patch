@@ -1,0 +1,2714 @@
+diff --git a/bazel/go/coverage_binary.bzl b/bazel/go/coverage_binary.bzl
+index 90a79c357e3..626a2dd7cad 100644
+--- a/bazel/go/coverage_binary.bzl
++++ b/bazel/go/coverage_binary.bzl
+@@ -13,8 +13,9 @@ its 480 s deadline beside go_vet_linux, which compiled the module from nothing a
+ Here one action builds the binary, and the test holds it in its runfiles and runs it. Bazel keeps
+ the binary in its action cache and the remote cache until an input changes, and reserves for the
+ action the CPUs and the memory its compiles take (memory). The srcs are the Go source files the
+-build reads, a go_srcs over the package's test (bazel/go/srcs.bzl), and //:go_work, so an edit to
+-a file no Go build reads builds no new binary. The action copies the srcs, links dereferenced (a
++build reads and //:go_work, so an edit to a file no Go build reads builds no new binary: a go_srcs
++(bazel/go/srcs.bzl) over the package's test, or over its library beside the test files to run, each
++of which then compiles without the package's others. The action copies the srcs, links dereferenced (a
+ go:embed refuses a link), to their workspace paths in a temporary tree, and runs the
+ SDK's go test -c in the package's directory there: that SDK as GOROOT, the declared module tree
+ (bazel/go/module_proxy.bzl) as its one module source, build and module caches of its own, no go env
+@@ -24,26 +25,43 @@ files and turns go list's output into the comma-separated -coverpkg argument wit
+ An explicit coverpkg selects packages such as the standard-library walks above. Alternatively,
+ modules emits the go list mapping of every non-standard dependency to its module. The same
+ list selects the instrumented packages, so counts grouped by module cannot drift from the build.
++
++seed names a go_module_seed (bazel/go/module_seed.bzl) of the same flags, so that the build compiles
++this repository's packages alone. A coverpkg that names slices, sort or maps changes the archive of
++nearly every package, since each imports them, so such a build needs a seed whose flags name them too.
+ """
+ 
+ def _memory_1500(_os, _inputs_size):
+     return {"cpu": 2, "memory": 1500}
+ 
+-def _memory_8500(_os, _inputs_size):
+-    return {"cpu": 4, "memory": 8500}
++def _memory_3000(_os, _inputs_size):
++    return {"cpu": 4, "memory": 3000}
+ 
+ _MEMORY = {
+     1500: _memory_1500,
+-    8500: _memory_8500,
++    3000: _memory_3000,
+ }
+ 
+ def _source_pair(src):
+     return "%s\t%s" % (src.path, src.short_path)
+ 
++_SEEDED_GO = """#!/bin/bash
++root=${0%%/bazel-out/*}
++exec "$root/%s" exec "$root/%s" "$root/%s" "$@"
++"""
++
++def _seeded_go(ctx, go):
++    """A go that runs the SDK's under seedcache, which the action runner starts by its absolute path."""
++    seeded = ctx.actions.declare_file(ctx.label.name + ".seeded-go")
++    ctx.actions.write(seeded, _SEEDED_GO % (ctx.executable._seedcache.path, ctx.file.seed.path, go.path), is_executable = True)
++    return seeded
++
+ def _go_coverage_test_binary_impl(ctx):
+     modules = ctx.outputs.modules
+     if bool(ctx.attr.coverpkg) == bool(modules):
+         fail("%s: supply either coverpkg or a modules output, not both" % ctx.label)
++    if modules and ctx.file.seed:
++        fail("%s: the go list that writes modules reads no build cache, so a seed serves only coverpkg" % ctx.label)
+     toolchain = ctx.toolchains["@rules_go//go:toolchain"]
+     sdk = toolchain.sdk
+     for src in ctx.files.srcs:
+@@ -52,7 +70,9 @@ def _go_coverage_test_binary_impl(ctx):
+     binary = ctx.actions.declare_file(ctx.label.name)
+     args = ctx.actions.args()
+     args.add("coverage")
+-    args.add(sdk.go)
++    seed = [ctx.file.seed] if ctx.file.seed else []
++    seeded_go = [_seeded_go(ctx, sdk.go)] if seed else []
++    args.add((seeded_go or [sdk.go])[0])
+     args.add(sdk.root_file.dirname)
+     args.add(binary)
+     args.add(ctx.label.package)
+@@ -68,8 +88,8 @@ def _go_coverage_test_binary_impl(ctx):
+     ctx.actions.run(
+         executable = ctx.executable._runner,
+         outputs = [binary, modules] if modules else [binary],
+-        inputs = depset(ctx.files.srcs + [ctx.file._proxy, sdk.root_file, sdk.package_list], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers]),
+-        tools = [sdk.go],
++        inputs = depset(ctx.files.srcs + seed + [ctx.file._proxy, sdk.root_file, sdk.package_list], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers]),
++        tools = [sdk.go] + (seeded_go + [ctx.executable._seedcache] if seed else []),
+         arguments = [args, sources],
+         env = {
+             "CGO_ENABLED": "0",
+@@ -93,8 +113,10 @@ go_coverage_test_binary = rule(
+             doc = "The MB of memory the build holds at its peak, reserved from Bazel's local resources. An action that reserves more than Bazel's whole budget runs only when no other does.",
+         ),
+         "modules": attr.output(doc = "Instead of coverpkg, count every non-standard dependency and write the package to module mapping to this file."),
+-        "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The source files the build reads, at their workspace paths: a go_srcs over the package's test (bazel/go/srcs.bzl) and //:go_work."),
++        "seed": attr.label(allow_single_file = True, doc = "The go_module_seed of this build's flags."),
++        "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The source files the build reads, at their workspace paths: //:go_work and a go_srcs (bazel/go/srcs.bzl) over the package's test, or over its library beside the test files to run."),
+         "_proxy": attr.label(default = Label("@go_module_proxy//:proxy"), allow_single_file = True, doc = "The declared module tree, go's one module source."),
++        "_seedcache": attr.label(default = Label("//bazel/go/internal/seedcache"), executable = True, cfg = "exec"),
+         "_runner": attr.label(default = Label("//bazel/go/internal/actionrunner"), executable = True, cfg = "exec"),
+     },
+     executable = True,
+diff --git a/bazel/go/internal/seedcache/BUILD.bazel b/bazel/go/internal/seedcache/BUILD.bazel
+index 17d30c921b6..364a183e6a5 100644
+--- a/bazel/go/internal/seedcache/BUILD.bazel
++++ b/bazel/go/internal/seedcache/BUILD.bazel
+@@ -13,6 +13,8 @@ go_binary(
+     name = "seedcache",
+     embed = [":seedcache_lib"],
+     visibility = [
++        "//bazel/go:__pkg__",
++        "//packages/envoy/scripts:__pkg__",
+         "//tools/models:__subpackages__",
+         "//tools/moves:__subpackages__",
+     ],
+diff --git a/bazel/go/internal/seedcache/main.go b/bazel/go/internal/seedcache/main.go
+index 393f1ca4414..c51a61c94a5 100644
+--- a/bazel/go/internal/seedcache/main.go
++++ b/bazel/go/internal/seedcache/main.go
+@@ -5,6 +5,19 @@
+ // go_stdlib_cgo tool, where <seed> is a GOCACHE that bazel/go/stdlib_cache.bzl built. The seed is
+ // an argument, not a variable, because some tests run go with the LEGION_ variables removed.
+ //
++// "seedcache exec <seed> <command> [argument]..." runs a build action's command with that
++// GOCACHEPROG set, says on standard error how many cache entries its go commands took from the seed
++// and how many the seed did not hold, and fails a command that took none: the seed was then built
++// with other flags, another toolchain or other module versions, and the action compiled everything.
++//
++// "seedcache keep <seed> <built in> <command> [argument]..." does the same for the action that makes a
++// seed, and then leaves in the seed only the entries the command took. go keys some entries by the
++// paths of the build that wrote them, so a second build at other paths takes just what a later action
++// can take. An entry whose content names <built in>, the directory the seed was built in, is left out
++// too: go writes that path into the source it generates for a package with cgo. So the seed's bytes do
++// not depend on where it was built. The index entries, a small file each in a GOCACHE, become the
++// lines of one file, index, without their times: a seed is fetched file by file.
++//
+ // The paths seedcache returns are joined, not cleaned, and the seed is reached through a symbolic
+ // link under GOCACHE: go copies, rather than renames after a chmod, a cached file it exports with
+ // go build -o only when the file's path starts with GOCACHE as written (moveOrCopyFile in
+@@ -21,8 +34,11 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"io"
++	"maps"
+ 	"os"
++	"os/exec"
+ 	"path/filepath"
++	"slices"
+ 	"strconv"
+ 	"strings"
+ 	"time"
+@@ -71,7 +87,11 @@ func (s store) get(action []byte) (e entry, ok bool) {
+ 	if err != nil {
+ 		return entry{}, false
+ 	}
+-	fields := strings.Fields(string(data))
++	return s.read(string(data), action)
++}
++
++func (s store) read(index string, action []byte) (e entry, ok bool) {
++	fields := strings.Fields(index)
+ 	if len(fields) != 5 || fields[0] != "v1" || fields[1] != hex.EncodeToString(action) {
+ 		return entry{}, false
+ 	}
+@@ -109,6 +129,40 @@ func (s store) get(action []byte) (e entry, ok bool) {
+ 	return entry{output: output, size: size, time: time.Unix(0, nanos), path: path}, true
+ }
+ 
++const indexFile = "index"
++
++type indexed struct {
++	store
++	lines map[string]string
++}
++
++func (s indexed) get(action []byte) (e entry, ok bool) {
++	line, ok := s.lines[hex.EncodeToString(action)]
++	if !ok {
++		return entry{}, false
++	}
++	return s.read(line, action)
++}
++
++func openSeed(dir string) (interface{ get([]byte) (entry, bool) }, error) {
++	data, err := os.ReadFile(filepath.Join(dir, indexFile))
++	if errors.Is(err, os.ErrNotExist) {
++		return store(dir), nil
++	}
++	if err != nil {
++		return nil, err
++	}
++	seed := indexed{store: store(dir), lines: map[string]string{}}
++	for line := range strings.Lines(string(data)) {
++		fields := strings.Fields(line)
++		if len(fields) != 5 {
++			return nil, fmt.Errorf("seedcache: %s of %s holds %q", indexFile, dir, line)
++		}
++		seed.lines[fields[1]] = line
++	}
++	return seed, nil
++}
++
+ type quoted struct {
+ 	r    *bufio.Reader
+ 	done bool
+@@ -269,17 +323,24 @@ func writeAtomic(path string, data []byte) error {
+ }
+ 
+ type server struct {
+-	own, seed store
+-	now       func() time.Time
++	own  store
++	seed interface{ get([]byte) (entry, bool) }
++	now  func() time.Time
++	uses *uses
+ }
+ 
++type uses struct{ seeded, missed [][]byte }
++
+ func (s server) get(req request) response {
+ 	res := response{ID: req.ID}
+ 	e, ok := s.own.get(req.ActionID)
+ 	if !ok {
+-		e, ok = s.seed.get(req.ActionID)
++		if e, ok = s.seed.get(req.ActionID); ok {
++			s.uses.seeded = append(s.uses.seeded, req.ActionID)
++		}
+ 	}
+ 	if !ok {
++		s.uses.missed = append(s.uses.missed, req.ActionID)
+ 		res.Miss = true
+ 		return res
+ 	}
+@@ -368,12 +429,151 @@ func run(args []string) error {
+ 	if err != nil {
+ 		return fmt.Errorf("seedcache: linking the seed into GOCACHE: %w", err)
+ 	}
+-	s := server{own: store(cache + string(filepath.Separator) + "seedcache"), seed: store(seed), now: time.Now}
+-	return s.serve(os.Stdin, os.Stdout)
++	held, err := openSeed(seed)
++	if err != nil {
++		return err
++	}
++	s := server{own: store(cache + string(filepath.Separator) + "seedcache"), seed: held, now: time.Now, uses: &uses{}}
++	if err := s.serve(os.Stdin, os.Stdout); err != nil {
++		return err
++	}
++	return s.uses.record(os.Getenv(usesEnv))
++}
++
++const usesEnv = "SEEDCACHE_USES"
++
++func (u uses) record(dir string) error {
++	if dir == "" {
++		return nil
++	}
++	var lines []byte
++	for _, action := range u.seeded {
++		lines = fmt.Appendf(lines, "seeded %x\n", action)
++	}
++	for _, action := range u.missed {
++		lines = fmt.Appendf(lines, "missed %x\n", action)
++	}
++	return writeAtomic(filepath.Join(dir, strconv.Itoa(os.Getpid())), lines)
++}
++
++func readUses(dir string) (seeded, missed map[string]bool, err error) {
++	files, err := os.ReadDir(dir)
++	if err != nil {
++		return nil, nil, err
++	}
++	actions := map[string]map[string]bool{"seeded": {}, "missed": {}}
++	for _, file := range files {
++		data, err := os.ReadFile(filepath.Join(dir, file.Name()))
++		if err != nil {
++			return nil, nil, err
++		}
++		for line := range strings.Lines(string(data)) {
++			use, action, ok := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
++			if !ok || actions[use] == nil {
++				return nil, nil, fmt.Errorf("%s holds %q", file.Name(), line)
++			}
++			actions[use][action] = true
++		}
++	}
++	return actions["seeded"], actions["missed"], nil
++}
++
++func execute(args []string) (seeded map[string]bool, err error) {
++	if len(args) < 2 {
++		return nil, errors.New("usage: seedcache exec <seed> <command> [argument]..., or seedcache keep <seed> <built in> <command> [argument]...")
++	}
++	self, err := os.Executable()
++	if err != nil {
++		return nil, err
++	}
++	seed, err := filepath.Abs(args[0])
++	if err != nil {
++		return nil, err
++	}
++	if strings.Contains(self+seed, "'") {
++		return nil, fmt.Errorf("seedcache: GOCACHEPROG cannot name %s and %s: a path holds a quote", self, seed)
++	}
++	dir, err := os.MkdirTemp("", "seedcache-uses-")
++	if err != nil {
++		return nil, err
++	}
++	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
++	cmd := exec.Command(args[1], args[2:]...)
++	cmd.Env = append(os.Environ(), fmt.Sprintf("GOCACHEPROG='%s' '%s'", self, seed), usesEnv+"="+dir)
++	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
++	if err := cmd.Run(); err != nil {
++		return nil, fmt.Errorf("seedcache: %s: %w", args[1], err)
++	}
++	seeded, missed, err := readUses(dir)
++	if err != nil {
++		return nil, fmt.Errorf("seedcache: reading how the seed was used: %w", err)
++	}
++	fmt.Fprintf(os.Stderr, "seedcache: %d cache entries came from the seed %s, and it did not hold %d\n", len(seeded), filepath.Base(seed), len(missed))
++	if len(seeded) == 0 {
++		return nil, fmt.Errorf("seedcache: the seed %s held no entry this build asked for: it was built with other flags, another toolchain or other modules", args[0])
++	}
++	return seeded, nil
++}
++
++func (s store) keep(actions map[string]bool, builtIn string) error {
++	kept := map[string]bool{}
++	var index []byte
++	for _, name := range slices.Sorted(maps.Keys(actions)) {
++		action, err := hex.DecodeString(name)
++		if err != nil {
++			return err
++		}
++		e, ok := s.get(action)
++		if !ok {
++			return fmt.Errorf("seedcache: the seed no longer holds %s", name)
++		}
++		content, err := os.ReadFile(e.path)
++		if err != nil {
++			return err
++		}
++		if bytes.Contains(content, []byte(builtIn)) {
++			continue
++		}
++		index = fmt.Appendf(index, "v1 %x %x %d 0\n", action, e.output, e.size)
++		kept[s.file(e.output, "-d")] = true
++	}
++	err := filepath.WalkDir(string(s), func(path string, d os.DirEntry, err error) error {
++		fanOut := d != nil && d.IsDir() && len(d.Name()) == 2
++		switch {
++		case err != nil || path == string(s) || fanOut:
++			return err
++		case !kept[path]:
++			err = os.RemoveAll(path)
++		}
++		if err == nil && d.IsDir() {
++			return filepath.SkipDir
++		}
++		return err
++	})
++	if err != nil {
++		return err
++	}
++	return os.WriteFile(filepath.Join(string(s), indexFile), index, 0o666)
++}
++
++func command(args []string) error {
++	switch {
++	case len(args) > 0 && args[0] == "exec":
++		_, err := execute(args[1:])
++		return err
++	case len(args) > 2 && args[0] == "keep":
++		seed, builtIn := args[1], args[2]
++		seeded, err := execute(append([]string{seed}, args[3:]...))
++		if err != nil {
++			return err
++		}
++		return store(seed).keep(seeded, builtIn)
++	}
++	return run(args)
+ }
+ 
+ func main() {
+-	if err := run(os.Args[1:]); err != nil {
++	if err := command(os.Args[1:]); err != nil {
+ 		fmt.Fprintln(os.Stderr, err)
+ 		os.Exit(1)
+ 	}
+diff --git a/bazel/go/internal/seedcache/main_test.go b/bazel/go/internal/seedcache/main_test.go
+index 34e41555ede..8264ca62b7d 100644
+--- a/bazel/go/internal/seedcache/main_test.go
++++ b/bazel/go/internal/seedcache/main_test.go
+@@ -6,11 +6,13 @@ import (
+ 	"crypto/sha256"
+ 	"encoding/base64"
+ 	"encoding/json"
++	"errors"
+ 	"fmt"
+ 	"io/fs"
+ 	"os"
+ 	"os/exec"
+ 	"path/filepath"
++	"regexp"
+ 	"runtime"
+ 	"strings"
+ 	"testing"
+@@ -20,7 +22,7 @@ import (
+ // TestMain runs this test binary as the GOCACHEPROG when a test's go command starts it.
+ func TestMain(m *testing.M) {
+ 	if os.Getenv("SEEDCACHE_TEST_AS_HELPER") == "1" {
+-		if err := run(os.Args[1:]); err != nil {
++		if err := command(os.Args[1:]); err != nil {
+ 			fmt.Fprintln(os.Stderr, err)
+ 			os.Exit(1)
+ 		}
+@@ -82,7 +84,7 @@ func TestGetPrefersOwnEntriesThenSeed(t *testing.T) {
+ 	seed, own := store(t.TempDir()), store(t.TempDir())
+ 	seedEntry(t, seed, id(1), id(2), []byte("seeded"), "")
+ 	seedEntry(t, seed, id(3), id(4), []byte("exe"), "split")
+-	s := server{own: own, seed: seed, now: time.Now}
++	s := server{own: own, seed: seed, now: time.Now, uses: &uses{}}
+ 
+ 	res := s.get(request{ID: 1, Command: "get", ActionID: id(1)})
+ 	if res.Miss || res.DiskPath != seed.file(id(2), "-d") || res.Size != 6 || !bytes.Equal(res.OutputID, id(2)) {
+@@ -122,7 +124,7 @@ func TestGetMissesAnIndexEntryForAnotherAction(t *testing.T) {
+ 	if err := os.WriteFile(seed.file(id(8), "-a"), data, 0o444); err != nil {
+ 		t.Fatal(err)
+ 	}
+-	s := server{own: store(t.TempDir()), seed: seed, now: time.Now}
++	s := server{own: store(t.TempDir()), seed: seed, now: time.Now, uses: &uses{}}
+ 	if res := s.get(request{ID: 1, Command: "get", ActionID: id(8)}); !res.Miss {
+ 		t.Fatalf("an index entry naming action %x, filed as action %x: got %+v, want a miss", id(1), id(8), res)
+ 	}
+@@ -138,7 +140,7 @@ func TestGetMissesAnExecutableThatIsADanglingLink(t *testing.T) {
+ 	if err := os.Symlink(filepath.Join(string(seed), "gone"), executable); err != nil {
+ 		t.Fatal(err)
+ 	}
+-	s := server{own: store(t.TempDir()), seed: seed, now: time.Now}
++	s := server{own: store(t.TempDir()), seed: seed, now: time.Now, uses: &uses{}}
+ 	if res := s.get(request{ID: 1, Command: "get", ActionID: id(1)}); !res.Miss {
+ 		t.Fatalf("an executable directory whose one entry is a dangling link: got %+v, want a miss", res)
+ 	}
+@@ -149,7 +151,7 @@ func TestGetMissesDamagedOrUnreadableEntries(t *testing.T) {
+ 	seedEntry(t, seed, id(1), id(2), []byte("seeded"), "")
+ 	seedEntry(t, seed, id(3), id(4), []byte("exe"), "split")
+ 	seedEntry(t, seed, id(5), id(6), []byte("locked"), "")
+-	s := server{own: store(t.TempDir()), seed: seed, now: time.Now}
++	s := server{own: store(t.TempDir()), seed: seed, now: time.Now, uses: &uses{}}
+ 	if err := os.Chmod(seed.file(id(2), "-d"), 0o644); err != nil {
+ 		t.Fatal(err)
+ 	}
+@@ -332,7 +334,7 @@ func TestServeSpeaksTheProtocolAndLeavesTheSeedAlone(t *testing.T) {
+ 		}
+ 	}
+ 	var out bytes.Buffer
+-	if err := (server{own: own, seed: seed, now: time.Now}).serve(&in, &out); err != nil {
++	if err := (server{own: own, seed: seed, now: time.Now, uses: &uses{}}).serve(&in, &out); err != nil {
+ 		t.Fatal(err)
+ 	}
+ 	var got []response
+@@ -507,3 +509,115 @@ func TestGoExportsASeededArchiveWithoutTouchingTheSeed(t *testing.T) {
+ 		})
+ 	}
+ }
++
++// TestExecCountsWhatTheSeedGaveAndRefusesASeedThatGaveNothing runs the declared go under "seedcache
++// exec", as a build action does: with the seed's own flags its package comes from the seed, and with
++// other compiler flags no entry matches, so the command fails though go itself passed.
++func TestExecCountsWhatTheSeedGaveAndRefusesASeedThatGaveNothing(t *testing.T) {
++	for _, tc := range []struct {
++		name    string
++		flags   []string
++		passes  bool
++		message *regexp.Regexp
++	}{
++		{"the seed's flags", nil, true, regexp.MustCompile(`seedcache: [1-9][0-9]* cache entries came from the seed `)},
++		{"other flags", []string{"-gcflags=all=-N"}, false, regexp.MustCompile(`seedcache: 0 cache entries came from the seed (?s:.*) held no entry this build asked for`)},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			dir, seed, outDir, _ := goFixture(t, func(dir string) string { return filepath.Join(dir, "cache") })
++			self, err := os.Executable()
++			if err != nil {
++				t.Fatal(err)
++			}
++			out := filepath.Join(outDir, "bits.a")
++			args := append([]string{"exec", seed, "go", "build", "-trimpath", "-o", out}, tc.flags...)
++			cmd := exec.Command(self, append(args, "math/bits")...)
++			cmd.Dir = dir
++			cmd.Env = append(os.Environ(), "SEEDCACHE_TEST_AS_HELPER=1", "GOCACHE="+filepath.Join(dir, "cache"), "GOCACHEPROG=", "GOENV=off",
++				"GOTOOLCHAIN=local", "GOWORK=off", "GOFLAGS=", "CGO_ENABLED=0", "GO111MODULE=off", "HOME="+dir)
++			log, err := cmd.CombinedOutput()
++			if (err == nil) != tc.passes || !tc.message.Match(log) {
++				t.Fatalf("seedcache exec ended with %v, want it to pass: %t, and to say %s\n%s", err, tc.passes, tc.message, log)
++			}
++			if _, err := os.Stat(out); err != nil {
++				t.Fatalf("the command under seedcache exec left no archive: %v\n%s", err, log)
++			}
++		})
++	}
++}
++
++// TestKeepLeavesWhatTheCommandTook makes a seed of six packages and keeps what a build of one of them
++// takes: the entries left are those alone, without their times, and still serve that build.
++func TestKeepLeavesWhatTheCommandTook(t *testing.T) {
++	dir, seed, _, _ := goFixture(t, func(dir string) string { return filepath.Join(dir, "cache") })
++	filepath.WalkDir(seed, func(path string, _ fs.DirEntry, _ error) error { return os.Chmod(path, 0o755) })
++	self, err := os.Executable()
++	if err != nil {
++		t.Fatal(err)
++	}
++	env := append(os.Environ(), "SEEDCACHE_TEST_AS_HELPER=1", "GOCACHEPROG=", "GOENV=off", "GOTOOLCHAIN=local", "GOWORK=off", "GOFLAGS=",
++		"CGO_ENABLED=0", "GO111MODULE=off", "HOME="+dir)
++	run := func(cache string, args ...string) string {
++		t.Helper()
++		cmd := exec.Command(args[0], args[1:]...)
++		cmd.Dir, cmd.Env = dir, append(env, "GOCACHE="+cache)
++		log, err := cmd.CombinedOutput()
++		if err != nil {
++			t.Fatalf("%q: %v\n%s", args, err, log)
++		}
++		return string(log)
++	}
++	run(seed, "go", "build", "-trimpath", "container/list", "container/ring", "unicode", "unicode/utf8", "unicode/utf16")
++	before := len(snapshot(t, seed))
++	kept := run(filepath.Join(dir, "kept"), self, "keep", seed, "a directory no entry names", "go", "build", "-trimpath", "math/bits")
++	after := snapshot(t, seed)
++	if len(after) == 0 || len(after) >= before/2 {
++		t.Fatalf("a seed of %d files holds %d once it keeps what math/bits takes\n%s", before, len(after), kept)
++	}
++	index, err := os.ReadFile(filepath.Join(seed, indexFile))
++	if err != nil {
++		t.Fatal(err)
++	}
++	for line := range strings.Lines(string(index)) {
++		if fields := strings.Fields(line); len(fields) != 5 || fields[4] != "0" {
++			t.Errorf("a line of the index keeps a time: %q", line)
++		}
++	}
++	for path := range after {
++		if strings.HasSuffix(path, "-a") {
++			t.Errorf("the kept seed still holds the index entry %s", path)
++		}
++	}
++	served := func(log string) string {
++		line, _, _ := strings.Cut(log, " cache entries")
++		return line
++	}
++	if again := run(filepath.Join(dir, "again"), self, "exec", seed, "go", "build", "-trimpath", "math/bits"); served(again) != served(kept) {
++		t.Fatalf("the kept seed serves another count:\n%s\nbefore it kept only that:\n%s", again, kept)
++	}
++}
++
++// TestKeepLeavesOutAnEntryThatNamesTheBuild keeps two taken entries, one of which holds a path of the
++// build that made it: that one would give each build of the seed other bytes.
++func TestKeepLeavesOutAnEntryThatNamesTheBuild(t *testing.T) {
++	seed := store(t.TempDir())
++	seedEntry(t, seed, id(1), id(2), []byte("an archive"), "")
++	seedEntry(t, seed, id(3), id(4), []byte("//line /sandbox/9/module-seed.kzCeBo/modcache/a.go:1:1"), "")
++	filepath.WalkDir(string(seed), func(path string, _ fs.DirEntry, _ error) error { return os.Chmod(path, 0o755) })
++	if err := seed.keep(map[string]bool{fmt.Sprintf("%x", id(1)): true, fmt.Sprintf("%x", id(3)): true}, "module-seed.kzCeBo"); err != nil {
++		t.Fatal(err)
++	}
++	held, err := openSeed(string(seed))
++	if err != nil {
++		t.Fatal(err)
++	}
++	if _, ok := held.get(id(1)); !ok {
++		t.Error("the seed lost the entry that names no path of its build")
++	}
++	if e, ok := held.get(id(3)); ok {
++		t.Errorf("the seed kept the entry that names its build's directory: %+v", e)
++	}
++	if _, err := os.Stat(seed.file(id(4), "-d")); !errors.Is(err, fs.ErrNotExist) {
++		t.Errorf("the file of the entry left out: %v, want none", err)
++	}
++}
+diff --git a/bazel/go/module_seed.bzl b/bazel/go/module_seed.bzl
+new file mode 100644
+index 00000000000..b4385392392
+--- /dev/null
++++ b/bazel/go/module_seed.bzl
+@@ -0,0 +1,156 @@
++"""go_module_seed: a Go build cache of the standard library and of the other modules' packages.
++
++A build action that runs go on this repository's sources (forced_order_binaries,
++hooked_test_binaries and go_coverage_test_binary) starts with an empty build cache, so it compiled
++the standard library and some 800 packages of other modules at each edit of a file of ours. A seed
++holds those compiled, for one set of build flags. The action reads it in place through seedcache
++(bazel/go/internal/seedcache, `seedcache exec`) and compiles this repository's packages alone.
++
++The seed's action reads the workspace's module files, the declared module tree, the Go SDK, with cgo
++also Zig, and the import paths of the packages its deps link, so an edit to a source file leaves it
++as it is and it comes from the remote cache. It imports every one of those packages, and every
++package of the standard library, in a test of its own and compiles that test with `go test -c` and
++the flags of the action it serves.
++
++go keys a compiled package by its flags, its files, the archives it imports and the version its
++tools and C compiler print. A seed of other flags or module versions therefore gives fewer entries,
++not wrong ones: each action's log says how many it took and how many it missed. The key does not
++hold those tools' content, zig-cc.sh or Zig's headers, so a seed and the actions it serves take them
++from the same labels. `seedcache exec` fails an action that took nothing.
++
++The action builds that test twice, the second time in another directory and from the seed, and keeps
++what the second build took and does not name the first one's directory (`seedcache keep`): go keys
++some of its entries by the paths of the build that wrote them, which no later action can take, and
++writes such a path into the source it generates for a package with cgo. So two builds of a seed give
++the same bytes.
++
++go does not check an entry's content when it reads it: whoever can write the remote cache can change
++what these actions build, as with every other action of Bazel.
++
++GO_ENVIRONMENT and ZIG_ENVIRONMENT are the shell lines a seed's action and the actions it serves
++share. They name an action's paths by its variables: work its directory, go the SDK's go, proxy the
++module tree, cc and zig the C compiler, and zig_cache the runtime libraries Zig's links need, built.
++The action's directory is new on each run, and the C compiler lies in it. So for the same bytes each
++time CC is a name, since go hashes it as given, and no C debug information, which holds the paths of
++Zig's headers and cache, is compiled (-g0).
++"""
++
++load("//bazel/go:inner_archive.bzl", "go_archive", "inner_archive")
++
++GO_ENVIRONMENT = """
++export HOME="$work/home" TMPDIR="$work/tmp" GOROOT="${go%/bin/go}"
++export GOMODCACHE="$work/modcache" GOCACHE="$work/cache" GOPATH="$work/path"
++export GOPROXY="file://$proxy" GOSUMDB=off GONOSUMDB= GONOPROXY= GOPRIVATE= GOINSECURE=
++export GOENV=off GOTOOLCHAIN=local GOFLAGS=-modcacherw CGO_ENABLED=0
++"""
++
++ZIG_ENVIRONMENT = """
++mkdir -p "$work/bin"
++ln -sf "$cc" "$work/bin/zig-cc.sh"
++if [ ! -d "$work/zig-cache" ]; then
++  mkdir "$work/zig-cache"
++  cp -RL -- "$zig_cache" "$work/zig-cache/global"
++  chmod -R u+w -- "$work/zig-cache/global"
++fi
++export PATH="$work/bin:$PATH" CC=zig-cc.sh CGO_CFLAGS="-O2 -g0" CGO_ENABLED=1 LEGION_ZIG="$zig" TEST_TMPDIR="$work"
++"""
++
++_BUILD = """
++set -euo pipefail
++go=$(readlink -f "$1")
++proxy=$PWD/$2
++module_files=$3
++packages=$PWD/$4
++module=$5
++out=$PWD/$6
++seedcache=$PWD/$7
++cc=${8:+$PWD/$8}
++zig=${9:+$PWD/$9}
++zig_cache=${10:+$PWD/${10}}
++shift 10
++first=$(mktemp -d "$PWD/module-seed.XXXXXX")
++trap 'chmod -R u+w -- "$first" "$first.moved" 2>/dev/null || :; rm -rf -- "$first" "$first.moved"' EXIT
++use() {
++  work=$1
++""" + GO_ENVIRONMENT + """
++  if [ -n "$cc" ]; then
++""" + ZIG_ENVIRONMENT + """
++  fi
++  cd "$work/ws/$module"
++}
++mkdir -p "$first/home" "$first/tmp" "$first/ws" "$out"
++tar -c -h -T "$module_files" -f - | tar -x -C "$first/ws" -f -
++use "$first"
++export GOCACHE=$out
++mkdir module_seed
++{
++  printf 'package seed\\n\\n'
++  { "$go" list std; cat -- "$packages"; } | { grep -vE '(^|/)(internal|vendor)(/|$)' || :; } |
++    xargs "$go" list -e -f '{{if .GoFiles}}{{if ne .Name "main"}}import _ "{{.ImportPath}}"{{end}}{{end}}' | LC_ALL=C sort -u
++} >module_seed/seed_test.go
++"$go" test "$@" -c -o /dev/null ./module_seed
++
++mv -- "$first" "$first.moved"
++ln -s "${go%/bin/go}" "$first.moved/sdk"
++go=$first.moved/sdk/bin/go
++use "$first.moved"
++"$seedcache" keep "$out" "${first##*/}" "$go" test "$@" -c -o /dev/null ./module_seed
++echo "go_module_seed: $(find "$out" -type f | wc -l) files, $(du -sm -- "$out" | cut -f1) MB, of $(($(wc -l <module_seed/seed_test.go) - 2)) packages and what they import" >&2
++"""
++
++def _resources(_os, _inputs_size):
++    return {"cpu": 4, "memory": 4000}
++
++def _go_module_seed_impl(ctx):
++    packages = {}
++    for dep in ctx.attr.deps:
++        for package in go_archive("go_module_seed", dep).transitive.to_list():
++            if package.label.workspace_name:
++                packages[package.importpath] = True
++    listing = ctx.actions.declare_file(ctx.label.name + ".packages")
++    ctx.actions.write(listing, "".join([path + "\n" for path in sorted(packages)]))
++    module_files = ctx.actions.declare_file(ctx.label.name + ".modules")
++    ctx.actions.write(module_files, "".join([file.path + "\n" for file in ctx.files._go_work]))
++    sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
++    out = ctx.actions.declare_directory(ctx.label.name)
++    zig = [ctx.file._cc, ctx.file._zig, ctx.file._zig_cache] if ctx.attr.cgo else []
++    ctx.actions.run_shell(
++        command = _BUILD,
++        arguments = [sdk.go.path, ctx.file._proxy.path, module_files.path, listing.path, ctx.attr.module, out.path, ctx.executable._seedcache.path] +
++                    ([file.path for file in zig] or ["", "", ""]) + ctx.attr.flags,
++        inputs = depset(
++            [listing, module_files, ctx.file._proxy, sdk.go, sdk.root_file, sdk.package_list] + ctx.files._go_work + zig + (ctx.files._zig_lib if ctx.attr.cgo else []),
++            transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
++        ),
++        tools = [ctx.executable._seedcache],
++        outputs = [out],
++        env = {"PATH": "/usr/bin:/bin"},
++        execution_requirements = {"block-network": "1"},
++        resource_set = _resources,
++        mnemonic = "GoModuleSeed",
++        progress_message = "Compiling the standard library and the other modules' packages for %{label}",
++    )
++    return [DefaultInfo(files = depset([out]))]
++
++go_module_seed = rule(
++    implementation = _go_module_seed_impl,
++    attrs = {
++        "cgo": attr.bool(doc = "Compile with cgo, through zig-cc.sh, in ZIG_ENVIRONMENT."),
++        "deps": attr.label_list(
++            aspects = [inner_archive],
++            mandatory = True,
++            doc = "The Go targets the served actions build: each package of another module they link is in the seed.",
++        ),
++        "flags": attr.string_list(mandatory = True, doc = "The flags the served actions give go test -c."),
++        "module": attr.string(mandatory = True, doc = "The directory of the Go module the seed is built from, from the root."),
++        "_cc": attr.label(default = "//bazel/tools:zig-cc.sh", allow_single_file = True, cfg = "exec"),
++        "_go_work": attr.label(default = "//:go_work", doc = "The workspace and module files, which name every module's version."),
++        "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
++        "_seedcache": attr.label(default = "//bazel/go/internal/seedcache", executable = True, cfg = "exec"),
++        "_zig": attr.label(default = "//bazel/tools:zig", allow_single_file = True, cfg = "exec"),
++        "_zig_cache": attr.label(default = "//bazel/tools:go_cgo_stdlib_zig_cache", allow_single_file = True),
++        "_zig_lib": attr.label(default = "//bazel/tools:zig_lib", cfg = "exec"),
++    },
++    toolchains = ["@rules_go//go:toolchain"],
++    doc = "A read-only GOCACHE of the standard library and of deps' packages of other modules, compiled with flags.",
++)
+diff --git a/bazel/go/variant.bzl b/bazel/go/variant.bzl
+new file mode 100644
+index 00000000000..1416e8ecb6b
+--- /dev/null
++++ b/bazel/go/variant.bzl
+@@ -0,0 +1,138 @@
++"""link_variant: a Go program linked again with one of its packages changed.
++
++A test that runs this repository's program with a file edited (a migration added, a schema raised)
++needs a second build of it. link_variant compiles the one package that holds the file and links the
++program from that package and from the archives Bazel already keeps of every other one, so a variant
++costs one compile and one link, and a change elsewhere in the program compiles only what it changes.
++
++The packages that import the changed one are not compiled again. So the change must leave the
++package's export data, what an importer's compile reads of it, as it was. Two kinds of change do:
++another content of a file the package embeds, and a statement added inside a function the compiler
++does not inline, on a line the file already has, so that no declaration moves. The linker holds
++every variant to that: an archive records the fingerprint of the export data of each package it was
++compiled against, and a link where the changed package's fingerprint is another one fails with
++`fingerprint mismatch`.
++
++Nothing imports the program's own package, so no fingerprint would show a change of it, and
++link_variant refuses one. A variant is linked without the go_binary's gc_linkopts and static, which
++its archive does not name.
++
++A rule that calls link_variant is made by go_variant_rule and builds in the configuration of its
++gotags and race, which must be those of the program's go_binary, so that both read the same archives.
++"""
++
++load("@rules_go//go:def.bzl", "GoArchive", "GoInfo", "go_context", "go_rule")
++load("@rules_go//go/private/rules:transition.bzl", "go_transition", "non_go_transition")
++
++# The cfg of an attribute of a go_variant_rule whose target the program's tags and race do not reach.
++WITHOUT_GO_SETTINGS = non_go_transition
++
++def go_variant_rule(implementation, attrs, **kwargs):
++    """A rule whose implementation may call link_variant.
++
++    Args:
++      implementation: the rule's implementation.
++      attrs: its attributes, beside gotags and race.
++      **kwargs: passed to rule.
++
++    Returns:
++      The rule.
++    """
++    return go_rule(
++        implementation,
++        attrs = attrs | {
++            "gotags": attr.string_list(doc = "The program's build tags, as its go_binary gives them."),
++            "race": attr.string(default = "off", values = ["auto", "off", "on"], doc = "The program's race, as its go_binary gives it."),
++            "_allowlist_function_transition": attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
++            "_go_context_data": attr.label(default = "@rules_go//:go_context_data"),
++        },
++        cfg = go_transition,
++        **kwargs
++    )
++
++def variant_path(ctx, name, path):
++    """The path at which a rule declares its content of a file or directory of the changed package.
++
++    Args:
++      ctx: the rule's context.
++      name: the variant's name, one of its own for each variant of the rule.
++      path: the file's or the directory's path from the changed package.
++
++    Returns:
++      The path to declare, from the rule's package.
++    """
++    return "%s.%s/%s" % (ctx.label.name, name, path)
++
++def link_variant(ctx, name, program, library, srcs = {}, embeds = {}):
++    """Link program with library's package changed.
++
++    Args:
++      ctx: the context of a rule go_variant_rule made.
++      name: the variant's name, as variant_path takes it.
++      program: the go_binary target to link again.
++      library: the go_library target of the package to change.
++      srcs: each Go source file to change, by its path from the package: the File to compile in
++        its place, declared at variant_path.
++      embeds: each embedded file or directory to change, by its path from the package: the File
++        or the directory artifact to embed in its place, declared at variant_path.
++
++    Returns:
++      The linked executable.
++    """
++    go = go_context(ctx, importpath = library[GoInfo].importpath, importmap = library[GoInfo].importmap)
++    main = program[GoArchive]
++    if main.source.mode != go.mode:
++        fail("%s: %s is built with the tags %s and race %s, and this rule with %s and %s: give the go_binary's gotags and race, and no other mode" % (ctx.label, program.label, main.source.mode.tags, main.source.mode.race, go.mode.tags, go.mode.race))
++    changed = go.archive(go, _changed_source(ctx, name, library[GoInfo], srcs, embeds)).data
++    if changed.importmap == main.data.importmap:
++        fail("%s: %s is the package %s is the program of, and link_variant changes only a package it imports" % (ctx.label, library.label, program.label))
++    packages = main.transitive.to_list()
++    linked = [changed if package.importmap == changed.importmap else package for package in packages]
++    if linked == packages:
++        fail("%s: %s links no package %s" % (ctx.label, program.label, changed.importpath))
++    executable = ctx.actions.declare_file(variant_path(ctx, name, "bin/" + program[DefaultInfo].files_to_run.executable.basename))
++    go.link(
++        go,
++        archive = struct(
++            data = main.data,
++            direct = [struct(transitive = depset([package for package in linked if package.file != main.data.file]))],
++            transitive = depset(linked),
++            libs = depset([package.file for package in linked]),
++            x_defs = main.x_defs,
++            cgo_deps = main.cgo_deps,
++            cgo_link_inputs = main.cgo_link_inputs,
++            _buildinfo_link_inputs = depset([package._imports for package in linked] + [package._package_metadata for package in linked if package._package_metadata]),
++        ),
++        executable = executable,
++        version_file = ctx.version_file,
++        info_file = ctx.info_file,
++    )
++    return executable
++
++def _changed_source(ctx, name, info, srcs, embeds):
++    package = info.label.package + "/"
++    own_srcs = [srcs.get(file.short_path.removeprefix(package), file) for file in info.srcs]
++    own_embeds = []
++    replaced = {}
++    for file in info.embedsrcs:
++        path = file.short_path.removeprefix(package)
++        by = [changed for changed in embeds if path == changed or path.startswith(changed + "/")]
++        replaced.update({changed: True for changed in by})
++        if not by:
++            own_embeds.append(file)
++    unknown = [path for path, file in srcs.items() if file not in own_srcs] + [path for path in embeds if path not in replaced]
++    if unknown:
++        fail("%s: %s holds no %s" % (ctx.label, info.label, ", ".join(unknown)))
++    fields = {field: getattr(info, field) for field in dir(info) if field not in ("to_json", "to_proto")}
++    gc_goopts = list(info.gc_goopts)
++    if srcs:
++        directory = srcs.values()[0].path.removesuffix("/" + srcs.keys()[0])
++        gc_goopts.append("-trimpath=%s=>%s" % (directory, info.label.package))
++    fields.update(
++        label = ctx.label,
++        name = variant_path(ctx, name, info.name),
++        srcs = own_srcs,
++        embedsrcs = own_embeds + embeds.values(),
++        gc_goopts = gc_goopts,
++    )
++    return GoInfo(**fields)
+diff --git a/bazel/tools/BUILD.bazel b/bazel/tools/BUILD.bazel
+index 94673179d79..8e43e8c3d7d 100644
+--- a/bazel/tools/BUILD.bazel
++++ b/bazel/tools/BUILD.bazel
+@@ -62,7 +62,11 @@ filegroup(
+     name = "go_cgo_stdlib_zig_cache",
+     srcs = [":go_cgo_stdlib_cache"],
+     output_group = "zig_cache",
+-    visibility = ["//tools/models:__subpackages__"],
++    visibility = [
++        "//bazel/go:__pkg__",
++        "//packages/envoy/scripts:__pkg__",
++        "//tools/models:__subpackages__",
++    ],
+ )
+ 
+ filegroup(
+diff --git a/docs/site/src/content/docs/dispatch/server/processes.md b/docs/site/src/content/docs/dispatch/server/processes.md
+index ebacdfad0c8..54c01d76376 100644
+--- a/docs/site/src/content/docs/dispatch/server/processes.md
++++ b/docs/site/src/content/docs/dispatch/server/processes.md
+@@ -867,9 +867,9 @@ The same-build target reads `dispatch_current_build` as its previous build, this
+ Only those targets write declared receipts.
+ `dispatch_twobuild_previous_test` uses a declared build of the checked-in previous release.
+ To compare against a different release, pass `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>` to Bazel.
+-Release N+1, which the two next-release rows boot (`nextRelease`), is declared there too: `DISPATCH_NEXT_RELEASE_BUILDS` names `dispatch_next_release_builds`, this tree's `envoy-dispatch` built offline with each set's migrations edited and each baseline that covers an edited file left out, beside the edited files and the list of those baselines, which the row compares with its own edit and its own list before it boots the binary.
++Release N+1, which the two next-release rows boot (`nextRelease`), is declared there too: `DISPATCH_NEXT_RELEASE_BUILDS` names `dispatch_next_release_builds`, this tree's `envoy-dispatch` linked again with each set's migrations edited and each baseline that covers an edited file left out, beside the edited files and the list of those baselines, which the row compares with its own edit and its own list before it boots the binary.
+ With no such variable, a native Go test run builds N+1 itself with `go build -overlay` in the checkout, leaving out the same baselines.
+-The two rows that plant a migration of their own (`candidateWithLaneMigration`) are declared the same way: `DISPATCH_PLANTED_MIGRATION_BUILDS` names `dispatch_planted_migration_builds`, this tree's `envoy-dispatch` built offline with each planted file added to the store's migrations, beside the file, which the row compares with its own SQL before it runs the binary, and with no such variable the row builds it with `go build -overlay` in the checkout.
++The two rows that plant a migration of their own (`candidateWithLaneMigration`) are declared the same way: `DISPATCH_PLANTED_MIGRATION_BUILDS` names `dispatch_planted_migration_builds`, this tree's `envoy-dispatch` linked again with each planted file added to the store's migrations, beside the file, which the row compares with its own SQL before it runs the binary, and with no such variable the row builds it with `go build -overlay` in the checkout.
+ 
+ The forward-repair row (`twobuild_forward_repair_test.go`) keeps served build R live while failed build F migrates and writes, kills F with SIGKILL, then starts repair build N on the surviving database.
+ Before the kill, R reads F's issue, comment, created document and edit of R's document.
+diff --git a/docs/testing/a-test-in-dispatchs-smaller-packages-runs-beside-the-others.md b/docs/testing/a-test-in-dispatchs-smaller-packages-runs-beside-the-others.md
+index 26af1f72573..203cdf01064 100644
+--- a/docs/testing/a-test-in-dispatchs-smaller-packages-runs-beside-the-others.md
++++ b/docs/testing/a-test-in-dispatchs-smaller-packages-runs-beside-the-others.md
+@@ -44,7 +44,7 @@ A test there that starts Dispatch processes holds one process slot for each (`di
+ `TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget` (`connection_budget_test.go`) stays serial and reserves all `testlimits.MaxProcessesAtOnce` slots before its shared `cmdtest.Build`, so no start sets `requireRunsAlone`'s environment marker and every start's memo lookup sees the environment of that build.
+ 
+ `TestAnOlderBuildServesOverANewerStoreSchema` builds an overlaid Dispatch binary under `go test`.
+-Under Bazel, `dispatch_checkout_builds_test` gives it the overlaid binary one cached action built (`packages/envoy/cmd/dispatch/checkout_builds.bzl`, named by `DISPATCH_CHECKOUT_BUILDS`), and gives `TestLegionObservationsProcess` the binary that action stamped and the commit it stamped it with, so neither test runs a go command there.
++Under Bazel, `dispatch_checkout_builds_test` gives it that binary from the build graph (`dispatch_checkout_builds`, `packages/envoy/cmd/dispatch/server_variants.bzl`, named by `DISPATCH_CHECKOUT_BUILDS`), and gives `TestLegionObservationsProcess` a stamped binary and the commit it is stamped with, so neither test runs a go command there.
+ `TestAProcessStartedWhileNATSIsDownServesAndConnectsLater` and `TestNativeReceiptServerEmissionAndReaderSmoke` share a linker-stamped Dispatch binary; the receipt smoke also builds the real `github-native-cost` reader.
+ `TestMergeGroupCancelInTwoDispatchProcesses` builds a linker-stamped Dispatch binary of its own.
+ `TestMain` decides which builds and fixtures to start early by matching the whole `-test.run` and `-test.skip` regexps against the top-level test names (`early_builds_test.go`).
+diff --git a/docs/testing/bazel-test-tools.md b/docs/testing/bazel-test-tools.md
+index 45f05844b9d..55997dd367f 100644
+--- a/docs/testing/bazel-test-tools.md
++++ b/docs/testing/bazel-test-tools.md
+@@ -89,6 +89,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
+   The wrapper sets `GOCACHEPROG` to `seedcache` (`bazel/go/internal/seedcache`) with the seed's path, so go reads the seed's entries where Bazel left them and writes its new ones under `$GOCACHE/seedcache`; `GOCACHEPROG` is split by go's `cmd/internal/quoted.Split` rules, so a path holding both quote characters is refused.
+   It returns the seed's files through a link under `GOCACHE`, as go moves a cached file outside `GOCACHE` that `go build -o` exports, and it keeps a new entry only when its body's SHA-256 is its output ID.
+   go never changes the modification time of a path a `GOCACHEPROG` returns, so Bazel's files keep their bytes and times.
++  A build action that runs go on this repository's sources reads a seed of the other modules' packages the same way, through `seedcache exec` (`go_module_seed`, `bazel/go/module_seed.bzl`).
+   The standard-library listing in `tools/moves/internal/transform` keeps this `GOCACHEPROG`, which the wrapper also names in `SEEDCACHE_GOCACHEPROG`, a name without the `LEGION_` prefix because legion-carry's tests remove those variables from go's environment; it strips any other, and runs `go list` again without it on a failure.
+   The seed saves only what matches its cache keys: a test still compiles `runtime/cgo`, because that package's key holds the C compiler's path, which is in the test's runfiles, and `CGO_CFLAGS`, to which the models runner adds a define per model build.
+ 
+diff --git a/docs/testing/gos-package-deadline.md b/docs/testing/gos-package-deadline.md
+index 7be3a71fb8b..27470cb052b 100644
+--- a/docs/testing/gos-package-deadline.md
++++ b/docs/testing/gos-package-deadline.md
+@@ -46,7 +46,7 @@ A test checks that something did not happen after a barrier on the project's run
+ The rig records the stream sequence of each publish's acknowledgement (`rig.publishEnvelope`), and quiet wants the durable's ack floor there, or, with a hand-back parked, its delivery there (`rigState.received`):
+ nats-server acknowledges a publish before it signals the stream's consumers of the message, and a consumer counts the message as pending only at that signal, so between the two the durable's counts say nothing is pending or waiting for an ack.
+ `rig.judgedOrWaiting` waits for the same thing, the durable's delivery there, before it counts each message the durable has not acknowledged on the project's runner or parked, and `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute` reads INFRA's share of the window only once the durable has delivered there (`rig.storedSeq`).
+-`TestForcedOrderQuietWaitsForAStoredMessageTheDurableHasNotCounted`, `TestForcedOrderJudgedOrWaitingWaitsForAStoredMessageTheDurableHasNotCounted` and `TestForcedOrderTheWindowOfAProjectPastTheCapWaitsForItsLastMessages` hold that signal (`stream.signal`) and check that quiet, judgedOrWaiting and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute` each answer false; `packages/envoy/scripts/forced-order.sh` runs them on the nats-server the module links, as the target `//packages/envoy/scripts:forced_order_linked_test`.
++`TestForcedOrderQuietWaitsForAStoredMessageTheDurableHasNotCounted`, `TestForcedOrderJudgedOrWaitingWaitsForAStoredMessageTheDurableHasNotCounted` and `TestForcedOrderTheWindowOfAProjectPastTheCapWaitsForItsLastMessages` hold that signal (`stream.signal`) and check that quiet, judgedOrWaiting and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute` each answer false; `packages/envoy/scripts/forced-order.sh` runs them on the nats-server the module links, as the target `//packages/envoy/scripts:forced_order_dispatch_test`.
+ `rig.runUntil` waits for a condition, and each time the rig is quiet and the condition does not hold, it moves the clock forward to the earliest deadline armed on it, within the budget of moves the test gives it.
+ The move only goes forward (`clocktest.Fake.Advance`):
+ the hand-back it fires is redelivered while the move still runs, and a reading the intake makes meanwhile moves the clock on by the test's jump, which a move that ends at its own target (`clocktest.Fake.SetWhen`, as `Set`) would take back.
+diff --git a/docs/testing/running-tests-with-bazel.md b/docs/testing/running-tests-with-bazel.md
+index 7d9fe20a091..293f8965391 100644
+--- a/docs/testing/running-tests-with-bazel.md
++++ b/docs/testing/running-tests-with-bazel.md
+@@ -89,7 +89,9 @@ For a Bun or shell test that invokes the host Go tool, use `go_srcs` (`bazel/go/
+ Include its overlay sources and `//:go_work` in the test's `data` too.
+ A test that reads the source files of a package of another module names its import path in `external_importpaths` of a `go_srcs` whose deps build with it, and finds the files through `$(rlocationpaths)` in its `env`, so it reads no module cache.
+ A test that invokes the host `go` and inherits CI's `GOCACHE` needs `no-sandbox` when that cache is outside the sandbox's writable directories.
+-A test that needs a build of this repository's Go code that no `go_binary` gives (one with files edited, say) takes it as data from a build action, not by running `go` itself: build it once in an action from a `go_source_tree` (`bazel/go/srcs.bzl`) with the declared SDK and `@go_module_proxy`, as `dispatch_next_release_build` (`packages/envoy/scripts/defs.bzl`) builds release N+1 for `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test`.
++A test that needs a build of this repository's Go code that no `go_binary` gives (one with files edited, say) takes it as data from the build graph, not by running `go` itself.
++Where the change leaves what importers of the package compile against as it was (another content of an embedded file, a statement added on an existing line of a function the compiler does not inline), link the program again with that one package changed: `link_variant` (`bazel/go/variant.bzl`), as `dispatch_next_release_build` (`packages/envoy/cmd/dispatch/server_variants.bzl`) makes release N+1 for `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test`.
++A `go build` in an action of its own compiles the whole module from nothing at each change of any of it, minutes of a 4-CPU runner.
+ `//packages/daemon/cmd/legion:legion_test` takes its standalone commands and compiled Git stand-ins as `go_binary` runfiles, so the test runs no `go build`.
+ For a direct `go test` of a case that starts one of these programs, set the matching `LEGION_TEST_FIXTURE_*` variable from the rule's `env` to the absolute path of the built executable.
+ The worker image carries Bazel:
+diff --git a/packages/envoy/cmd/dispatch/BUILD.bazel b/packages/envoy/cmd/dispatch/BUILD.bazel
+index 65a3124b869..78d058f99b0 100644
+--- a/packages/envoy/cmd/dispatch/BUILD.bazel
++++ b/packages/envoy/cmd/dispatch/BUILD.bazel
+@@ -1,13 +1,11 @@
+ load("//bazel:controls.bzl", "go_control_test")  # keep
+ load("//bazel/bun:defs.bzl", "bun_build")  # keep
+ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_case_cap", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
+-load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")  # keep
+ load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+ load("//bazel/sh:defs.bzl", "harness_test")  # keep
+ load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
+-load("//packages/envoy/scripts:defs.bzl", "dispatch_build_inner", "dispatch_build_test", "dispatch_next_release_build", "dispatch_tree_build")  # keep
+-load(":checkout_builds.bzl", "dispatch_checkout_builds")  # keep
+-load(":planted_migration_builds.bzl", "dispatch_planted_migration_builds")  # keep
++load("//packages/envoy/scripts:defs.bzl", "dispatch_build_inner", "dispatch_build_test", "dispatch_tree_build")  # keep
++load(":server_variants.bzl", "dispatch_checkout_builds", "dispatch_next_release_build", "dispatch_next_release_edits", "dispatch_planted_migration_builds")  # keep
+ load(":test_parts.bzl", "dispatch_test_parts")  # keep
+ load(":test_servers.bzl", "SERVER_TAG", "STAMPED", "dispatch_test_servers")  # keep
+ 
+@@ -206,21 +204,14 @@ go_binary(
+ # keep
+ dispatch_test_servers()
+ 
+-# keep
+-go_srcs(
+-    name = "dispatch_go_srcs",
+-    deps = [":dispatch_test_plain"],
+-)
+-
+ # keep
+ dispatch_checkout_builds(
+     name = "checkout_builds",
+     testonly = True,
+-    srcs = [
+-        ":dispatch_go_srcs",
+-        "//:go_work",
+-    ],
+-    schema = "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
++    gotags = [SERVER_TAG],
++    server = ":dispatch_test_plain",
++    stamp = STAMPED["dispatch_test_c1"][1],
++    stamped = ":dispatch_test_c1",
+ )
+ 
+ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
+@@ -1061,34 +1052,33 @@ _CURRENT_DECLARE = {
+     "DISPATCH_PLANTED_MIGRATION_BUILDS": ":dispatch_planted_migration_builds",
+ }
+ 
+-dispatch_next_release_build(
+-    name = "dispatch_next_release_builds",
++# keep
++dispatch_next_release_edits(
++    name = "dispatch_next_release_edits",
+     migrations = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
+     sets = [
+         "0001_init.up.sql",
+         "0001_init.up.sql,20261105070440_pull_request_heads_attribution_rule.up.sql,20261202072449_search_text_versions_spec.up.sql,20261203165018_question_map_revisions.up.sql,20261205112557_reference_excerpt_owed.up.sql",
+     ],
+-    sources = ":dispatch_go_sources",
+-    stamp = _CURRENT_COMMIT,
+ )
+ 
++# keep
++dispatch_next_release_build(
++    name = "dispatch_next_release_builds",
++    edits = ":dispatch_next_release_edits",
++    gotags = _TWOBUILD_GOTAGS,
++    server = ":dispatch_test_current",
++)
++
++# keep
+ dispatch_planted_migration_builds(
+     name = "dispatch_planted_migration_builds",
+-    migrations = "packages/envoy/internal/dispatch/store/migrations",
++    gotags = _TWOBUILD_GOTAGS,
+     plants = {
+         "20991231235959_twobuild_blocked.up.sql": "alter table projects add column twobuild_pending int;",
+         "20991231235959_twobuild_unreadable.up.sql": "alter table projects rename column name to lane_project_name;",
+     },
+-    sources = ":dispatch_go_sources",
+-)
+-
+-# keep
+-go_source_tree(
+-    name = "dispatch_go_sources",
+-    srcs = [
+-        ":dispatch_go_srcs",
+-        "//:go_work",
+-    ],
++    server = ":dispatch_twobuild_plain",
+ )
+ 
+ # keep
+diff --git a/packages/envoy/cmd/dispatch/checkout-builds.sh b/packages/envoy/cmd/dispatch/checkout-builds.sh
+deleted file mode 100755
+index 486be6e1abd..00000000000
+--- a/packages/envoy/cmd/dispatch/checkout-builds.sh
++++ /dev/null
+@@ -1,67 +0,0 @@
+-#!/usr/bin/env bash
+-set -euo pipefail
+-shopt -s inherit_errexit
+-
+-go=$(readlink -f "$1")
+-proxy=$(readlink -f "$2")
+-jq=$(readlink -f "$3")
+-files=$4
+-package=$5
+-schema=$6
+-output=$PWD/$7
+-
+-work=$(mktemp -d "$PWD/checkout-builds.XXXXXX")
+-trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
+-ws=$work/ws
+-mkdir -p "$ws" "$work/home" "$work/tmp" "$output"
+-tar -c -h -T "$files" -f - | tar -x -C "$ws" -f -
+-
+-commit=$(
+-  cd "$ws"
+-  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=source-tree \
+-    GIT_AUTHOR_EMAIL=source-tree@example.invalid GIT_COMMITTER_NAME=source-tree \
+-    GIT_COMMITTER_EMAIL=source-tree@example.invalid GIT_AUTHOR_DATE='2000-01-01T00:00:00Z' \
+-    GIT_COMMITTER_DATE='2000-01-01T00:00:00Z'
+-  git init -q -b main .
+-  git add -A
+-  git commit -q --no-verify -m 'the declared files'
+-  git rev-parse --verify HEAD
+-)
+-
+-export HOME=$work/home
+-export TMPDIR=$work/tmp
+-export GOROOT=${go%/bin/go}
+-export CGO_ENABLED=0
+-export GOCACHE=$work/go-build
+-export GOMODCACHE=$work/go-mod
+-export GOPATH=$work/go
+-export GOENV=off
+-export GOFLAGS=-modcacherw
+-export GOTOOLCHAIN=local
+-export GOPROXY=file://$proxy
+-export GOSUMDB=off
+-export GONOSUMDB='' GONOPROXY='' GOPRIVATE='' GOINSECURE=''
+-
+-build() {
+-  if ! "$go" -C "$ws/$package" build -tags testhooks -buildvcs=false -trimpath "$@" >"$work/build.log" 2>&1; then
+-    cat "$work/build.log" >&2
+-    return 1
+-  fi
+-}
+-
+-build -tags testhooks -ldflags "-X main.buildCommit=$commit" -o "$output/envoy-dispatch-observations" .
+-printf '%s\n' "$commit" >"$output/COMMIT"
+-
+-"$jq" -S -c -j '.version += 1 | .types += [{name: "newer", content: "paragraph+", render: "host",
+-  attributes: {}, since: .version, creatable_since: .version}]' "$ws/$schema" >"$output/newer-blocks.json"
+-printf '{"Replace":{"%s":"%s"}}\n' "$ws/$schema" "$output/newer-blocks.json" >"$work/overlay.json"
+-build -tags testhooks -overlay "$work/overlay.json" -o "$output/envoy-dispatch-newer" .
+-
+-bot=$ws/packages/envoy/internal/dispatch/mergebot/bot.go
+-"$jq" -R -s -j 'split("b.Step(ctx)") |
+-  if length != 2 then error("expected one merge bot step") else
+-    .[0] + "b.Step(ctx)\n\t\tslog.Info(\"runtime inactive bot step completed\")" + .[1]
+-  end' "$bot" >"$work/inactive-bot.go"
+-printf '{"Replace":{"%s":"%s"}}\n' "$bot" "$work/inactive-bot.go" >"$work/inactive.json"
+-build -tags testhooks -overlay "$work/inactive.json" -ldflags "-X main.buildCommit=$commit" \
+-  -o "$output/envoy-dispatch-runtime-inactive" .
+diff --git a/packages/envoy/cmd/dispatch/checkout_builds.bzl b/packages/envoy/cmd/dispatch/checkout_builds.bzl
+deleted file mode 100644
+index c7471d7e71a..00000000000
+--- a/packages/envoy/cmd/dispatch/checkout_builds.bzl
++++ /dev/null
+@@ -1,86 +0,0 @@
+-"""dispatch_checkout_builds: the three builds of this tree's envoy-dispatch that
+-dispatch_checkout_builds_test and dispatch_merge_bot_runtime_test run, made once by one action
+-Bazel caches rather than in the tests (checkout-builds.sh): one with a block schema manifest a
+-version ahead, swapped in by a Go overlay (older_build_test.go); one stamped with the commit of the
+-files it is built from (legion_observations_process_test.go, and the merge bot runtime proof's
+-server); and that stamped build with the merge bot's step-completion log, swapped in by a Go
+-overlay of its bot.go (the merge bot runtime proof's inactive cases). The three share the action's
+-Go build cache.
+-
+-None is a go_binary: an overlay replaces a file a package embeds or compiles, and that commit is
+-known only once the files are read, never at analysis. The action reaches no network: its modules
+-come from @go_module_proxy, the declared GOPROXY=file:// tree of every module go.work's modules
+-require. It runs the host's tar and git, which its key does not hold: the commit git writes for the
+-files, with a fixed author, committer, date and message, is fixed by git's object format, so the
+-declared files are a sound key for it."""
+-
+-def _checkout_builds_resources(_os, _inputs_size):
+-    return {"cpu": 2, "memory": 5800}
+-
+-def _dispatch_checkout_builds_impl(ctx):
+-    sources = {}
+-    for file in ctx.files.srcs:
+-        if not file.is_source:
+-            fail("%s: %s is built by another target, and the action copies source files by their paths from the root" % (ctx.label, file.short_path))
+-        sources[file.path] = file
+-    schema = ctx.file.schema
+-    if schema.path not in sources:
+-        fail("%s: the schema %s is not in srcs, the files the builds read" % (ctx.label, schema.short_path))
+-    listing = ctx.actions.declare_file(ctx.label.name + ".files")
+-    ctx.actions.write(listing, "".join([path + "\n" for path in sorted(sources.keys())]))
+-    toolchain = ctx.toolchains["@rules_go//go:toolchain"]
+-    sdk = toolchain.sdk
+-    output = ctx.actions.declare_directory(ctx.label.name)
+-    ctx.actions.run(
+-        executable = ctx.executable._build,
+-        arguments = [
+-            sdk.go.path,
+-            ctx.file._proxy.path,
+-            ctx.file._jq.path,
+-            listing.path,
+-            ctx.label.package,
+-            schema.path,
+-            output.path,
+-        ],
+-        inputs = depset(
+-            [listing, ctx.file._proxy, ctx.file._jq, sdk.go, sdk.root_file, sdk.package_list] + sources.values(),
+-            transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
+-        ),
+-        outputs = [output],
+-        env = {
+-            "GOARCH": toolchain.default_goarch,
+-            "GOOS": toolchain.default_goos,
+-            "PATH": "/usr/bin:/bin",
+-        },
+-        execution_requirements = {"block-network": "1"},
+-        mnemonic = "DispatchCheckoutBuilds",
+-        resource_set = _checkout_builds_resources,
+-        progress_message = "Building the stamped, the newer-schema and the merge bot step-logging envoy-dispatch of %{label}",
+-    )
+-    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
+-
+-dispatch_checkout_builds = rule(
+-    implementation = _dispatch_checkout_builds_impl,
+-    attrs = {
+-        "schema": attr.label(
+-            allow_single_file = True,
+-            mandatory = True,
+-            doc = "The block schema manifest the newer build's overlay raises: pmdoc's schema/blocks.json, also in srcs.",
+-        ),
+-        "srcs": attr.label_list(
+-            allow_files = True,
+-            mandatory = True,
+-            doc = "Every file the builds read, each a source file, copied under its path from the root.",
+-        ),
+-        "_build": attr.label(
+-            default = "//packages/envoy/cmd/dispatch:checkout-builds.sh",
+-            executable = True,
+-            cfg = "exec",
+-            allow_single_file = True,
+-        ),
+-        "_jq": attr.label(default = "//bazel/tools:jq", allow_single_file = True, cfg = "exec"),
+-        "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
+-    },
+-    toolchains = ["@rules_go//go:toolchain"],
+-    doc = "envoy-dispatch-observations, COMMIT, envoy-dispatch-newer with newer-blocks.json, and envoy-dispatch-runtime-inactive, built once from the package's main in this tree (checkout-builds.sh).",
+-)
+diff --git a/packages/envoy/cmd/dispatch/nextrelease/main.go b/packages/envoy/cmd/dispatch/nextrelease/main.go
+index c857a70bbeb..57d8dc14f8b 100644
+--- a/packages/envoy/cmd/dispatch/nextrelease/main.go
++++ b/packages/envoy/cmd/dispatch/nextrelease/main.go
+@@ -8,7 +8,7 @@
+ // <dir>/migrations holds this tree's migrations, which pgmigrate.Load reads. Each <names> is a set of
+ // migration file names joined with commas, the set one row edits; for each, nextrelease writes
+ // <out>/<names>/<name>, N+1's text of each, which dispatch_next_release_build
+-// (packages/envoy/scripts/defs.bzl) builds release N+1 from. The text is the row's: the file's text,
++// (packages/envoy/cmd/dispatch/server_variants.bzl) makes release N+1 with. The text is the row's: the file's text,
+ // then "-- an edit of release N+1" and "-- replaces: <the file's identity>" on lines of their own.
+ // Beside the directory it writes <out>/<names>.left-out, the name of each baseline that covers an
+ // edited file, one a line, which the build leaves out of release N+1: a database N+1 migrates from
+diff --git a/packages/envoy/cmd/dispatch/planted_migration_builds.bzl b/packages/envoy/cmd/dispatch/planted_migration_builds.bzl
+deleted file mode 100644
+index 28231e99ef1..00000000000
+--- a/packages/envoy/cmd/dispatch/planted_migration_builds.bzl
++++ /dev/null
+@@ -1,83 +0,0 @@
+-"""dispatch_planted_migration_builds: this tree's envoy-dispatch with one migration planted beside the
+-store's, for each migration a two-build lane row plants (candidateWithLaneMigration,
+-twobuild_step_test.go), made by an action Bazel caches rather than in the test.
+-
+-For each planted file the action copies this command's go_source_tree, adds the file to the store's
+-migrations and runs the declared go with the workspace's modules (@go_module_proxy), as
+-dispatch_next_release_build (packages/envoy/scripts/defs.bzl) builds release N+1, so the test gets
+-the binaries and compiles nothing. Each build is unstamped and built with testhooks, as the row's
+-go build -overlay of the same file is."""
+-
+-_COMMAND = """
+-set -euo pipefail
+-go=$(readlink -f "$1")
+-tree=$PWD/$2
+-proxy=$PWD/$3
+-out=$PWD/$4
+-migrations=$5
+-shift 5
+-work=$out.work
+-chmod -R u+w -- "$work" 2>/dev/null || true
+-rm -rf -- "$work"
+-mkdir -p "$work/home" "$out"
+-trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
+-export GOROOT="${go%/bin/go}" GOPROXY="file://$proxy" GOSUMDB=off GONOSUMDB= GONOPROXY= GOPRIVATE= \\
+-  GOINSECURE= GOENV=off GOWORK= GOTOOLCHAIN=local GOFLAGS=-modcacherw CGO_ENABLED=0 \\
+-  HOME="$work/home" GOPATH="$work/path" GOMODCACHE="$work/modcache" GOCACHE="$work/cache"
+-while [ "$#" -gt 0 ]; do
+-  name=$1 sql=$2
+-  shift 2
+-  # A copy in real files: the tree's files are links here, and go:embed refuses a link.
+-  rm -rf -- "$work/src"
+-  cp -RL -- "$tree" "$work/src"
+-  chmod -R u+w -- "$work/src"
+-  [ -d "$work/src/$migrations" ] || { echo "dispatch_planted_migration_builds: this tree has no directory $migrations" >&2; exit 1; }
+-  [ ! -e "$work/src/$migrations/$name" ] || { echo "dispatch_planted_migration_builds: this tree already has a migration $migrations/$name" >&2; exit 1; }
+-  mkdir -p "$out/$name"
+-  printf '%s\\n' "$sql" > "$out/$name/$name"
+-  cp -- "$out/$name/$name" "$work/src/$migrations/$name"
+-  (cd "$work/src/packages/envoy" &&
+-    "$go" build -tags testhooks -trimpath -buildvcs=false -o "$out/$name/envoy-dispatch" ./cmd/dispatch)
+-done
+-"""
+-
+-def _planted_migration_builds_resources(_os, _inputs_size):
+-    return {"cpu": 3, "memory": 3800}
+-
+-def _dispatch_planted_migration_builds_impl(ctx):
+-    if not ctx.attr.plants:
+-        fail("%s: name at least one migration to plant" % ctx.label)
+-    for name in ctx.attr.plants:
+-        if "/" in name or not name.endswith(".up.sql"):
+-            fail("%s: %r is no file name of an up migration" % (ctx.label, name))
+-    sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
+-    out = ctx.actions.declare_directory(ctx.label.name)
+-    arguments = [sdk.go.path, ctx.file.sources.path, ctx.file._proxy.path, out.path, ctx.attr.migrations]
+-    for name in sorted(ctx.attr.plants.keys()):
+-        arguments += [name, ctx.attr.plants[name]]
+-    ctx.actions.run_shell(
+-        command = _COMMAND,
+-        arguments = arguments,
+-        inputs = depset(
+-            [ctx.file.sources, ctx.file._proxy, sdk.go, sdk.root_file, sdk.package_list],
+-            transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
+-        ),
+-        outputs = [out],
+-        env = {"PATH": "/usr/bin:/bin"},
+-        mnemonic = "DispatchPlantedMigrationBuilds",
+-        resource_set = _planted_migration_builds_resources,
+-        progress_message = "Building this tree with each planted migration for %{label}",
+-    )
+-    return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [out]))]
+-
+-dispatch_planted_migration_builds = rule(
+-    implementation = _dispatch_planted_migration_builds_impl,
+-    attrs = {
+-        "migrations": attr.string(mandatory = True, doc = "The store's migrations directory, from the repository's root, as sources holds it."),
+-        "plants": attr.string_dict(mandatory = True, doc = "Each migration to plant, by its file name: its SQL, which the file holds with a final newline."),
+-        "sources": attr.label(mandatory = True, allow_single_file = True, doc = "This command's go_source_tree (bazel/go/srcs.bzl): its Go sources and the workspace's module files."),
+-        "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True, doc = "The workspace's Go modules (bazel/go/module_proxy.bzl)."),
+-    },
+-    toolchains = ["@rules_go//go:toolchain"],
+-    doc = "For each planted migration, this tree's envoy-dispatch built offline with the file added to the store's migrations, beside the file.",
+-)
+diff --git a/packages/envoy/cmd/dispatch/server_variants.bzl b/packages/envoy/cmd/dispatch/server_variants.bzl
+new file mode 100644
+index 00000000000..f95b588d348
+--- /dev/null
++++ b/packages/envoy/cmd/dispatch/server_variants.bzl
+@@ -0,0 +1,238 @@
++"""The builds of this tree's envoy-dispatch with something changed that its tests run beside the
++unchanged server, each made in the build graph, so a test compiles nothing.
++
++Each changed server is a go_binary of BUILD.bazel linked again with one package changed
++(link_variant, //bazel/go:variant.bzl), and each rule lays its builds out in one directory, beside
++the files that say what was changed.
++
++dispatch_next_release_build: release N+1, which the two-build tests' next-release rows boot
++(nextRelease, twobuild_migrations_test.go): for each set of migrations a row edits, the server with
++those files edited and each baseline that covers one of them left out. The directory holds, for
++each set, <set>/envoy-dispatch, each edited file as <set>/<file>, and <set>.left-out, the list of
++those baselines. dispatch_next_release_edits writes the edits and that list, with
++//packages/envoy/cmd/dispatch/nextrelease.
++
++dispatch_planted_migration_builds: the server with one migration planted beside the store's, for each
++migration a two-build lane row plants (candidateWithLaneMigration, twobuild_step_test.go), as
++<file>/envoy-dispatch beside the planted <file>/<file>.
++
++dispatch_checkout_builds: the servers dispatch_checkout_builds_test and dispatch_merge_bot_runtime_test
++run: envoy-dispatch-observations, a stamped server as it is, with COMMIT, the commit it is stamped with;
++envoy-dispatch-newer, with a block schema manifest a version ahead, newer-blocks.json
++(older_build_test.go); and envoy-dispatch-runtime-inactive, the stamped server with a log line after each
++step of the merge bot (the merge bot runtime proof's inactive cases)."""
++
++load("@rules_go//go:def.bzl", "GoArchive", "GoInfo")
++load("//bazel/go:variant.bzl", "WITHOUT_GO_SETTINGS", "go_variant_rule", "link_variant", "variant_path")
++
++_SERVER = "envoy-dispatch"
++
++_MIGRATIONS = """
++set -euo pipefail
++out=$1 edits=$2 left_out=$3 planted=$4 sql=$5
++shift 5
++mkdir -p "$out"
++cp --no-preserve=mode -- "$@" "$out/"
++if [ -n "$edits" ]; then
++  for edited in "$edits"/*; do
++    name=${edited##*/}
++    [ -f "$out/$name" ] || { echo "dispatch_next_release_build: this tree has no migration $name" >&2; exit 1; }
++    cp -- "$edited" "$out/$name"
++  done
++  while IFS= read -r name; do
++    [ -f "$out/$name" ] || { echo "dispatch_next_release_build: this tree has no baseline $name" >&2; exit 1; }
++    rm -- "$out/$name"
++  done <"$left_out"
++fi
++if [ -n "$planted" ]; then
++  [ ! -e "$out/$planted" ] || { echo "dispatch_planted_migration_builds: this tree already has a migration $planted" >&2; exit 1; }
++  printf '%s\\n' "$sql" >"$out/$planted"
++fi
++"""
++
++def _migrations(ctx, name, edits = None, set = "", planted = "", sql = ""):
++    """The store's migrations directory with a set's edits, or with a migration planted."""
++    files = [file for file in ctx.attr.store[GoInfo].embedsrcs if file.dirname.endswith("/migrations")]
++    out = ctx.actions.declare_directory(variant_path(ctx, name, "migrations"))
++    args = ctx.actions.args()
++    args.add_all([out], expand_directories = False)
++    args.add("%s/%s" % (edits.path, set) if edits else "")
++    args.add("%s/%s.left-out" % (edits.path, set) if edits else "")
++    args.add_all([planted, sql])
++    args.add_all(files)
++    ctx.actions.run_shell(
++        command = _MIGRATIONS,
++        arguments = [args],
++        inputs = files + ([edits] if edits else []),
++        outputs = [out],
++        env = {"PATH": "/usr/bin:/bin"},
++        mnemonic = "DispatchVariantMigrations",
++        progress_message = "Writing the migrations of a server variant of %{label}",
++    )
++    return out
++
++_LAY_OUT = """
++set -euo pipefail
++out=$1
++shift
++while [ "$#" -gt 0 ]; do
++  case $1 in */*) mkdir -p "$out/${1%/*}" ;; esac
++  cp -L -- "$2" "$out/$1"
++  shift 2
++done
++"""
++
++def _lay_out(ctx, files):
++    """The rule's directory: each file, or file of a directory, at the path files gives it."""
++    out = ctx.actions.declare_directory(ctx.label.name)
++    args = ctx.actions.args()
++    args.add_all([out], expand_directories = False)
++    inputs = {}
++    for path, source in files.items():
++        file, inner = source if type(source) == "tuple" else (source, "")
++        inputs[file] = True
++        args.add_all([path, file.path + inner])
++    ctx.actions.run_shell(
++        command = _LAY_OUT,
++        arguments = [args],
++        inputs = inputs.keys(),
++        outputs = [out],
++        env = {"PATH": "/usr/bin:/bin"},
++        mnemonic = "DispatchVariantBuilds",
++        progress_message = "Laying out the server variants of %{label}",
++    )
++    return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [out]))]
++
++_NextReleaseEditsInfo = provider(
++    doc = "The migration edits of releases N+1.",
++    fields = {"edits": "The directory of the edited files and lists.", "sets": "The sets of migrations, each a release N+1."},
++)
++
++def _dispatch_next_release_edits_impl(ctx):
++    if not ctx.attr.sets:
++        fail("%s: name at least one set of migrations to edit" % ctx.label)
++    stores = {file.dirname: True for file in ctx.files.migrations}
++    if len(stores) != 1 or not ctx.files.migrations[0].dirname.endswith("/migrations"):
++        fail("%s: migrations must be the files of one migrations directory, not of %s" % (ctx.label, sorted(stores.keys())))
++    edits = ctx.actions.declare_directory(ctx.label.name)
++    ctx.actions.run(
++        executable = ctx.executable._generator,
++        arguments = ["--store", ctx.files.migrations[0].dirname.removesuffix("/migrations"), "--out", edits.path] + ctx.attr.sets,
++        inputs = ctx.files.migrations,
++        outputs = [edits],
++        mnemonic = "DispatchNextReleaseEdits",
++        progress_message = "Writing release N+1's edited migrations for %{label}",
++    )
++    return [DefaultInfo(files = depset([edits])), _NextReleaseEditsInfo(edits = edits, sets = ctx.attr.sets)]
++
++dispatch_next_release_edits = rule(
++    _dispatch_next_release_edits_impl,
++    attrs = {
++        "migrations": attr.label_list(mandatory = True, allow_files = [".sql"], doc = "The store's migrations, which the edits are written from."),
++        "sets": attr.string_list(mandatory = True, doc = "Each set of migrations a release N+1 edits, file names joined with commas."),
++        "_generator": attr.label(default = "//packages/envoy/cmd/dispatch/nextrelease", executable = True, cfg = "exec"),
++    },
++    doc = "For each set, each edited file as <set>/<file>, and <set>.left-out, the baselines that cover one.",
++)
++
++def _dispatch_next_release_build_impl(ctx):
++    edits = ctx.attr.edits[0][_NextReleaseEditsInfo].edits
++    files = {}
++    for index, set in enumerate(ctx.attr.edits[0][_NextReleaseEditsInfo].sets):
++        name = str(index)
++        changed = _migrations(ctx, name, edits = edits, set = set)
++        files["%s/%s" % (set, _SERVER)] = link_variant(ctx, name, ctx.attr.server, ctx.attr.store, embeds = {"migrations": changed})
++        files[set + ".left-out"] = (edits, "/%s.left-out" % set)
++        for migration in set.split(","):
++            files["%s/%s" % (set, migration)] = (edits, "/%s/%s" % (set, migration))
++    return _lay_out(ctx, files)
++
++_SERVER_ATTR = attr.label(mandatory = True, providers = [GoArchive], doc = "The go_binary of the server each build changes.")
++
++_STORE_ATTR = attr.label(default = "//packages/envoy/internal/dispatch/store", providers = [GoInfo], doc = "The package that embeds the migrations.")
++
++dispatch_next_release_build = go_variant_rule(
++    _dispatch_next_release_build_impl,
++    attrs = {
++        "edits": attr.label(mandatory = True, cfg = WITHOUT_GO_SETTINGS, providers = [_NextReleaseEditsInfo], doc = "The dispatch_next_release_edits of the releases N+1, built without this rule's tags."),
++        "server": _SERVER_ATTR,
++        "store": _STORE_ATTR,
++    },
++    doc = "For each set, release N+1: the server with the set's migrations edited and each baseline that covers one left out, beside the edited files and the list of those baselines.",
++)
++
++def _dispatch_planted_migration_builds_impl(ctx):
++    if not ctx.attr.plants:
++        fail("%s: name at least one migration to plant" % ctx.label)
++    files = {}
++    for index, (planted, sql) in enumerate(ctx.attr.plants.items()):
++        if "/" in planted or not planted.endswith(".up.sql"):
++            fail("%s: %r is no file name of an up migration" % (ctx.label, planted))
++        name = str(index)
++        changed = _migrations(ctx, name, planted = planted, sql = sql)
++        files["%s/%s" % (planted, _SERVER)] = link_variant(ctx, name, ctx.attr.server, ctx.attr.store, embeds = {"migrations": changed})
++        files["%s/%s" % (planted, planted)] = (changed, "/" + planted)
++    return _lay_out(ctx, files)
++
++dispatch_planted_migration_builds = go_variant_rule(
++    _dispatch_planted_migration_builds_impl,
++    attrs = {
++        "plants": attr.string_dict(mandatory = True, doc = "Each migration to plant, by its file name: its SQL, which the file holds with a final newline."),
++        "server": _SERVER_ATTR,
++        "store": _STORE_ATTR,
++    },
++    doc = "For each planted migration, the server with the file added to the store's migrations, beside the file.",
++)
++
++_NEWER_SCHEMA = """.version += 1 | .types += [{name: "newer", content: "paragraph+", render: "host",
++  attributes: {}, since: .version, creatable_since: .version}]"""
++
++_STEP_LOG = """split("b.Step(ctx)") | if length != 2 then error("expected one merge bot step") else
++  .[0] + "b.Step(ctx); slog.Info(\\"runtime inactive bot step completed\\")" + .[1] end"""
++
++def _changed(ctx, flags, program, files, variant, path):
++    """One file of a package's files, at path in it, as the jq program changes it."""
++    sources = [file for file in files if file.short_path.endswith("/" + path)]
++    if len(sources) != 1:
++        fail("%s: %d files end in /%s, want one" % (ctx.label, len(sources), path))
++    source = sources[0]
++    out = ctx.actions.declare_file(variant_path(ctx, variant, path))
++    ctx.actions.run_shell(
++        command = '"$1" %s "$2" "$3" >"$4"' % flags,
++        arguments = [ctx.executable._jq.path, program, source.path, out.path],
++        inputs = [source],
++        tools = [ctx.executable._jq],
++        outputs = [out],
++        env = {"PATH": "/usr/bin:/bin"},
++        mnemonic = "DispatchVariantSource",
++        progress_message = "Changing %s for %%{label}" % source.short_path,
++    )
++    return out
++
++def _dispatch_checkout_builds_impl(ctx):
++    commit = ctx.actions.declare_file(ctx.label.name + ".COMMIT")
++    ctx.actions.write(commit, ctx.attr.stamp + "\n")
++    if ctx.attr.stamp not in ctx.attr.stamped[GoArchive].x_defs.values():
++        fail("%s: %s is not stamped with %s" % (ctx.label, ctx.attr.stamped.label, ctx.attr.stamp))
++    schema = _changed(ctx, "-S -c -j", _NEWER_SCHEMA, ctx.attr.pmdoc[GoInfo].embedsrcs, "newer", "schema/blocks.json")
++    bot = _changed(ctx, "-R -s -j", _STEP_LOG, ctx.attr.mergebot[GoInfo].srcs, "inactive", "bot.go")
++    return _lay_out(ctx, {
++        "COMMIT": commit,
++        "envoy-dispatch-newer": link_variant(ctx, "newer", ctx.attr.server, ctx.attr.pmdoc, embeds = {"schema/blocks.json": schema}),
++        "envoy-dispatch-observations": ctx.executable.stamped,
++        "envoy-dispatch-runtime-inactive": link_variant(ctx, "inactive", ctx.attr.stamped, ctx.attr.mergebot, srcs = {"bot.go": bot}),
++        "newer-blocks.json": schema,
++    })
++
++dispatch_checkout_builds = go_variant_rule(
++    _dispatch_checkout_builds_impl,
++    attrs = {
++        "mergebot": attr.label(default = "//packages/envoy/internal/dispatch/mergebot", providers = [GoInfo], doc = "The merge bot, whose bot.go holds its one b.Step(ctx)."),
++        "pmdoc": attr.label(default = "//packages/envoy/internal/dispatch/pmdoc", providers = [GoInfo], doc = "The package that embeds the block schema manifest."),
++        "server": _SERVER_ATTR,
++        "stamp": attr.string(mandatory = True, doc = "The commit stamped is stamped with."),
++        "stamped": attr.label(mandatory = True, executable = True, cfg = "target", providers = [GoArchive], doc = "The go_binary of the server stamped with stamp."),
++        "_jq": attr.label(default = "//bazel/tools:jq", executable = True, allow_single_file = True, cfg = "exec"),
++    },
++    doc = "envoy-dispatch-observations, COMMIT, envoy-dispatch-newer with newer-blocks.json, and envoy-dispatch-runtime-inactive.",
++)
+diff --git a/packages/envoy/cmd/dispatch/twobuild_migrations_test.go b/packages/envoy/cmd/dispatch/twobuild_migrations_test.go
+index 20392fec1c6..366cb384770 100644
+--- a/packages/envoy/cmd/dispatch/twobuild_migrations_test.go
++++ b/packages/envoy/cmd/dispatch/twobuild_migrations_test.go
+@@ -3,6 +3,7 @@
+ package main
+ 
+ import (
++	"bytes"
+ 	"context"
+ 	"encoding/json"
+ 	"maps"
+@@ -85,6 +86,20 @@ func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFil
+ 			t.Fatalf("the declared next release left out the baselines %v; this row leaves out %v", gotLeftOut, leftOut)
+ 		}
+ 		current.path = filepath.Join(variant, "envoy-dispatch")
++		binary, err := os.ReadFile(current.path)
++		if err != nil {
++			t.Fatal(err)
++		}
++		for _, file := range files {
++			if !bytes.Contains(binary, file.edited) {
++				t.Fatalf("the declared next release does not embed the text this row edits %s to", file.release.Name)
++			}
++		}
++		for _, migration := range set {
++			if slices.Contains(leftOut, migration.Name) && bytes.Contains(binary, []byte(migration.SQL)) {
++				t.Fatalf("the declared next release embeds the baseline %s, which this row leaves out", migration.Name)
++			}
++		}
+ 		return current, files
+ 	}
+ 	dir := t.TempDir()
+diff --git a/packages/envoy/internal/dispatch/api/BUILD.bazel b/packages/envoy/internal/dispatch/api/BUILD.bazel
+index f7f243383f0..e8c503d9050 100644
+--- a/packages/envoy/internal/dispatch/api/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/BUILD.bazel
+@@ -1,5 +1,6 @@
+ load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
+ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
++load("//bazel/go:module_seed.bzl", "go_module_seed")  # keep
+ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+ load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+ 
+@@ -696,18 +697,36 @@ go_test_part(
+ go_srcs(
+     name = "counted_go_srcs",
+     testonly = True,
+-    deps = [":api_norace_test"],
++    deps = [
++        ":api",
++        "//packages/envoy/internal/testcleanup",
++    ],
++)
++
++go_module_seed(
++    name = "counted_walk_seed",
++    testonly = True,
++    flags = [
++        "-trimpath",
++        "-vet=off",
++        "-covermode=atomic",
++        "-coverpkg=" + ",".join([package for package in COUNTED_WALK_PACKAGES if "." not in package]),
++    ],
++    module = "packages/envoy",
++    deps = [":api"],
+ )
+ 
+ go_coverage_test_binary(
+     name = "api_counted_walk_binary",
+     testonly = True,
+     srcs = [
++        "spec_form_counted_walk_test.go",
+         ":counted_go_srcs",
+         "//:go_work",
+     ],
+     coverpkg = COUNTED_WALK_PACKAGES,
+-    memory = 8500,
++    memory = 3000,
++    seed = ":counted_walk_seed",
+ )
+ 
+ # keep
+diff --git a/packages/envoy/internal/dispatch/api/spec_form_counted_walk_test.go b/packages/envoy/internal/dispatch/api/spec_form_counted_walk_test.go
+new file mode 100644
+index 00000000000..76566f9dc5a
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/api/spec_form_counted_walk_test.go
+@@ -0,0 +1,187 @@
++package api
++
++import (
++	"context"
++	"fmt"
++	"os"
++	"slices"
++	"strconv"
++	"strings"
++	"testing"
++
++	"github.com/jackc/pgx/v5"
++	"github.com/jackc/pgx/v5/pgconn"
++
++	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
++	"github.com/sjawhar/envoy/internal/dispatch/model"
++	"github.com/sjawhar/envoy/internal/dispatch/specform"
++	"github.com/sjawhar/envoy/internal/dispatch/store"
++	"github.com/sjawhar/envoy/internal/testcleanup"
++)
++
++const (
++	countedWalkEnv      = "DISPATCH_COUNTED_WALK"
++	countedWalkSizeEnv  = "DISPATCH_COUNTED_WALK_SIZE"
++	countedWalkJudgeEnv = "DISPATCH_COUNTED_WALK_JUDGE"
++	countedWalkDBEnv    = "DISPATCH_COUNTED_WALK_DB"
++	countedWalkRootsEnv = "DISPATCH_COUNTED_WALK_ROOTS"
++	countedWalkRootEnv  = "DISPATCH_COUNTED_WALK_ROOT"
++)
++
++const twoDocumentsWalk = "the read of the list of two documents that define the same terms"
++
++const countedWalkMark = "dispatch counted walk: "
++
++func countedWalkLine(walk string, n int, walking, answer string) string {
++	return fmt.Sprintf("%s|%d|%s: %s", walk, n, walking, answer)
++}
++
++type noRows struct{}
++
++func (noRows) QueryRow(context.Context, string, ...any) pgx.Row { return emptyRows{} }
++
++func (noRows) Query(context.Context, string, ...any) (pgx.Rows, error) { return emptyRows{}, nil }
++
++func (noRows) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults { return nil }
++
++type emptyRows struct{ pgx.Rows }
++
++func (emptyRows) Close()                        {}
++func (emptyRows) Err() error                    { return nil }
++func (emptyRows) CommandTag() pgconn.CommandTag { return pgconn.CommandTag{} }
++func (emptyRows) Next() bool                    { return false }
++func (emptyRows) Scan(...any) error             { return pgx.ErrNoRows }
++
++type termListWalk struct {
++	name string
++	n    int
++	walk func(t *testing.T, n int) func() int
++}
++
++func termListWalks() []termListWalk {
++	const root = "ACME-1"
++	roots := []string{root}
++	return []termListWalk{
++		{"the unread list of a judgment", 1_000, func(t *testing.T, n int) func() int {
++			issue, rooted := "ACME-2", root
++			document := specFormDocument{
++				artifact: model.Artifact{ID: "judged", Name: "spec.md", IssueKey: &issue}, version: 1,
++				specScope: specScope{scope: specScopeCovered, root: &rooted},
++				findings: []specFormFinding{{Document: "spec.md", ArtifactID: "judged", Version: 1,
++					Finding: specform.Finding{Node: "s", Kind: specform.KindStatement, Where: "spec.md version 1", Rule: "sentences"}}},
++			}
++			for index := range n {
++				unread := fmt.Sprintf("ACME-%d", index+3)
++				document.list.Unread = append(document.list.Unread, specFormUnread{
++					Document: "spec.md", ArtifactID: fmt.Sprintf("unread-%d", index), Issue: unread, Version: 1,
++					Line: specform.UnreadLine("spec.md", 1, unread),
++				})
++			}
++			result := specFormResult{documents: []specFormDocument{document}}
++			if body := result.refusal(specform.ActRequest).body(apicode.SpecForm.Name()); !strings.Contains(body.Error, document.list.Unread[n-1].Line) {
++				t.Fatalf("the refusal of %d unread versions does not name the last: %.300s", n, body.Error)
++			}
++			return func() int { return len(result.summary("judged").Unread) }
++		}},
++		{"the documents of many definitions of one term", 1_000, func(t *testing.T, n int) func() int {
++			documents := make([]approvedSpecDocument, n)
++			contested := map[int][]string{}
++			for index := range documents {
++				documents[index] = approvedSpecDocument{
++					id: fmt.Sprintf("document-%d", index), name: "spec.md", issue: fmt.Sprintf("ACME-%d", index+2),
++					version: 1, terms: []specform.Term{{Name: "lease", Definition: "The hold of one session on one work unit."}},
++				}
++				contested[index] = []string{"lease"}
++			}
++			return func() int {
++				joins, _, err := definitionJoins(context.Background(), noRows{}, root, roots, documents, contested)
++				if err != nil {
++					t.Fatal(err)
++				}
++				return len(joins)
++			}
++		}},
++		{"the parents of many issues", 1_000, func(_ *testing.T, n int) func() int {
++			history := parentHistory{}
++			keys := make([]string, n)
++			for index := range keys {
++				keys[index] = fmt.Sprintf("ACME-%d", index+2)
++				history[keys[index]] = []parentChange{{event: int64(index + 1), parent: fmt.Sprintf("ACME-%d", n+index+2)}}
++			}
++			return func() int { return len(history.above(keys)) }
++		}},
++		{"one issue that moved many times inside the root", 4_000, func(_ *testing.T, n int) func() int {
++			history := parentHistory{
++				"ACME-4": {{event: 1, parent: root}},
++				"ACME-5": {{event: 2, parent: root}},
++				"ACME-3": {{event: 10, parent: "ACME-2"}, {event: 11, parent: "ACME-4"}},
++			}
++			for index := range n {
++				parent := map[bool]string{true: "ACME-5", false: "ACME-4"}[index%2 == 0]
++				history["ACME-3"] = append(history["ACME-3"], parentChange{event: int64(index + 12), parent: parent})
++			}
++			return func() int {
++				if event, arrived := history.arrival("ACME-3", root, roots); arrived {
++					return int(event)
++				}
++				return 0
++			}
++		}},
++	}
++}
++
++func readTwoDocumentList(t *testing.T, db *store.Store, roots []string, root string) int {
++	t.Helper()
++	form := SpecForm{roots: roots}
++	approved, err := form.approvedSpecTexts(t.Context(), db.Pool, root)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return len(approved.definitions)
++}
++
++// TestCountedWorkOfOneWalkOfTheList is the run of the counted build that countedWalk counts: it
++// builds the input of the walk countedWalkEnv names at the n countedWalkSizeEnv names, walks it
++// when countedWalkJudgeEnv is "1", and writes countedWalkMark with what the walk found. With no walk
++// named it skips, as it does in every run of the package's tests but the counted build's
++// (database-skips.sh's EXPECTED_SKIPS names it). The counted build holds no other test file of the
++// package (api_counted_walk_binary), so this one uses no name that another declares.
++// If this test fails because it is brittle, delete it.
++func TestCountedWorkOfOneWalkOfTheList(t *testing.T) {
++	t.Parallel()
++	name := os.Getenv(countedWalkEnv)
++	if name == "" {
++		t.Skipf("%s is unset: the walks of the list of terms run this test in their counted test binary", countedWalkEnv)
++	}
++	n, err := strconv.Atoi(os.Getenv(countedWalkSizeEnv))
++	if err != nil || n < 1 {
++		t.Fatalf("%s = %q, want an n", countedWalkSizeEnv, os.Getenv(countedWalkSizeEnv))
++	}
++	var walk func() int
++	if name == twoDocumentsWalk {
++		db, err := store.Open(t.Context(), os.Getenv(countedWalkDBEnv))
++		if err != nil {
++			t.Fatalf("open the parent's test database: %v", err)
++		}
++		testcleanup.Add(t, db.Pool.Close)
++		roots := strings.Split(os.Getenv(countedWalkRootsEnv), ",")
++		root := os.Getenv(countedWalkRootEnv)
++		if root == "" || !slices.Contains(roots, root) {
++			t.Fatalf("counted root %q is missing from the test fixture", root)
++		}
++		walk = func() int { return readTwoDocumentList(t, db, roots, root) }
++	} else {
++		walks := termListWalks()
++		index := slices.IndexFunc(walks, func(row termListWalk) bool { return row.name == name })
++		if index < 0 {
++			t.Fatalf("%s = %q names no walk of termListWalks", countedWalkEnv, name)
++		}
++		walk = walks[index].walk(t, n)
++	}
++	judge := os.Getenv(countedWalkJudgeEnv)
++	answer := "built"
++	if judge == "1" {
++		answer = strconv.Itoa(walk())
++	}
++	fmt.Println(countedWalkMark + countedWalkLine(name, n, judge, answer))
++}
+diff --git a/packages/envoy/internal/dispatch/api/spec_form_terms_counted_test.go b/packages/envoy/internal/dispatch/api/spec_form_terms_counted_test.go
+index 5e69b42c863..773b355c114 100644
+--- a/packages/envoy/internal/dispatch/api/spec_form_terms_counted_test.go
++++ b/packages/envoy/internal/dispatch/api/spec_form_terms_counted_test.go
+@@ -14,29 +14,10 @@ import (
+ 	"sync"
+ 	"testing"
+ 
+-	"github.com/sjawhar/envoy/internal/dispatch/store"
+-	"github.com/sjawhar/envoy/internal/testcleanup"
+ 	"github.com/sjawhar/envoy/internal/testwait"
+ 	"github.com/sjawhar/envoy/testgo"
+ )
+ 
+-const (
+-	countedWalkEnv      = "DISPATCH_COUNTED_WALK"
+-	countedWalkSizeEnv  = "DISPATCH_COUNTED_WALK_SIZE"
+-	countedWalkJudgeEnv = "DISPATCH_COUNTED_WALK_JUDGE"
+-	countedWalkDBEnv    = "DISPATCH_COUNTED_WALK_DB"
+-	countedWalkRootsEnv = "DISPATCH_COUNTED_WALK_ROOTS"
+-	countedWalkRootEnv  = "DISPATCH_COUNTED_WALK_ROOT"
+-)
+-
+-const twoDocumentsWalk = "the read of the list of two documents that define the same terms"
+-
+-const countedWalkMark = "dispatch counted walk: "
+-
+-func countedWalkLine(walk string, n int, walking, answer string) string {
+-	return fmt.Sprintf("%s|%d|%s: %s", walk, n, walking, answer)
+-}
+-
+ var countedWalkPackages = []string{"github.com/sjawhar/envoy/internal/dispatch/api", "slices", "sort", "maps"}
+ 
+ const countedWalkBinaryEnv = "DISPATCH_COUNTED_WALK_BINARY"
+@@ -204,48 +185,3 @@ func profileStatements(path string) (uint64, []string, error) {
+ 	}
+ 	return total, slices.Sorted(maps.Keys(packages)), lines.Err()
+ }
+-
+-// TestCountedWorkOfOneWalkOfTheList is the run of the counted build that countedWalk counts: it
+-// builds the input of the walk countedWalkEnv names at the n countedWalkSizeEnv names, walks it
+-// when countedWalkJudgeEnv is "1", and writes countedWalkMark with what the walk found. With no walk
+-// named it skips, as it does in every run of the package's tests but the counted build's
+-// (database-skips.sh's EXPECTED_SKIPS names it).
+-// If this test fails because it is brittle, delete it.
+-func TestCountedWorkOfOneWalkOfTheList(t *testing.T) {
+-	t.Parallel()
+-	name := os.Getenv(countedWalkEnv)
+-	if name == "" {
+-		t.Skipf("%s is unset: the walks of the list of terms run this test in their counted test binary", countedWalkEnv)
+-	}
+-	n, err := strconv.Atoi(os.Getenv(countedWalkSizeEnv))
+-	if err != nil || n < 1 {
+-		t.Fatalf("%s = %q, want an n", countedWalkSizeEnv, os.Getenv(countedWalkSizeEnv))
+-	}
+-	var walk func() int
+-	if name == twoDocumentsWalk {
+-		db, err := store.Open(t.Context(), os.Getenv(countedWalkDBEnv))
+-		if err != nil {
+-			t.Fatalf("open the parent's test database: %v", err)
+-		}
+-		testcleanup.Add(t, db.Pool.Close)
+-		roots := strings.Split(os.Getenv(countedWalkRootsEnv), ",")
+-		root := os.Getenv(countedWalkRootEnv)
+-		if root == "" || !slices.Contains(roots, root) {
+-			t.Fatalf("counted root %q is missing from the test fixture", root)
+-		}
+-		walk = func() int { return readTwoDocumentList(t, db, roots, root) }
+-	} else {
+-		walks := termListWalks()
+-		index := slices.IndexFunc(walks, func(row termListWalk) bool { return row.name == name })
+-		if index < 0 {
+-			t.Fatalf("%s = %q names no walk of termListWalks", countedWalkEnv, name)
+-		}
+-		walk = walks[index].walk(t, n)
+-	}
+-	judge := os.Getenv(countedWalkJudgeEnv)
+-	answer := "built"
+-	if judge == "1" {
+-		answer = strconv.Itoa(walk())
+-	}
+-	fmt.Println(countedWalkMark + countedWalkLine(name, n, judge, answer))
+-}
+diff --git a/packages/envoy/internal/dispatch/api/spec_form_terms_work_test.go b/packages/envoy/internal/dispatch/api/spec_form_terms_work_test.go
+index 5fb7bc809f3..16492a14d11 100644
+--- a/packages/envoy/internal/dispatch/api/spec_form_terms_work_test.go
++++ b/packages/envoy/internal/dispatch/api/spec_form_terms_work_test.go
+@@ -1,17 +1,10 @@
+ package api
+ 
+ import (
+-	"context"
+ 	"fmt"
+ 	"strings"
+ 	"testing"
+ 
+-	"github.com/jackc/pgx/v5"
+-	"github.com/jackc/pgx/v5/pgconn"
+-
+-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+-	"github.com/sjawhar/envoy/internal/dispatch/model"
+-	"github.com/sjawhar/envoy/internal/dispatch/specform"
+ 	"github.com/sjawhar/envoy/internal/dispatch/store"
+ )
+ 
+@@ -29,100 +22,6 @@ func requireLinearCount(t *testing.T, sizes []int, counts []uint64) {
+ 	}
+ }
+ 
+-type noRows struct{}
+-
+-func (noRows) QueryRow(context.Context, string, ...any) pgx.Row { return emptyRows{} }
+-
+-func (noRows) Query(context.Context, string, ...any) (pgx.Rows, error) { return emptyRows{}, nil }
+-
+-func (noRows) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults { return nil }
+-
+-type emptyRows struct{ pgx.Rows }
+-
+-func (emptyRows) Close()                        {}
+-func (emptyRows) Err() error                    { return nil }
+-func (emptyRows) CommandTag() pgconn.CommandTag { return pgconn.CommandTag{} }
+-func (emptyRows) Next() bool                    { return false }
+-func (emptyRows) Scan(...any) error             { return pgx.ErrNoRows }
+-
+-type termListWalk struct {
+-	name string
+-	n    int
+-	walk func(t *testing.T, n int) func() int
+-}
+-
+-func termListWalks() []termListWalk {
+-	const root = "ACME-1"
+-	roots := []string{root}
+-	return []termListWalk{
+-		{"the unread list of a judgment", 1_000, func(t *testing.T, n int) func() int {
+-			issue, rooted := "ACME-2", root
+-			document := specFormDocument{
+-				artifact: model.Artifact{ID: "judged", Name: "spec.md", IssueKey: &issue}, version: 1,
+-				specScope: specScope{scope: specScopeCovered, root: &rooted},
+-				findings: []specFormFinding{{Document: "spec.md", ArtifactID: "judged", Version: 1,
+-					Finding: specform.Finding{Node: "s", Kind: specform.KindStatement, Where: "spec.md version 1", Rule: "sentences"}}},
+-			}
+-			for index := range n {
+-				unread := fmt.Sprintf("ACME-%d", index+3)
+-				document.list.Unread = append(document.list.Unread, specFormUnread{
+-					Document: "spec.md", ArtifactID: fmt.Sprintf("unread-%d", index), Issue: unread, Version: 1,
+-					Line: specform.UnreadLine("spec.md", 1, unread),
+-				})
+-			}
+-			result := specFormResult{documents: []specFormDocument{document}}
+-			if body := result.refusal(specform.ActRequest).body(apicode.SpecForm.Name()); !strings.Contains(body.Error, document.list.Unread[n-1].Line) {
+-				t.Fatalf("the refusal of %d unread versions does not name the last: %.300s", n, body.Error)
+-			}
+-			return func() int { return len(result.summary("judged").Unread) }
+-		}},
+-		{"the documents of many definitions of one term", 1_000, func(t *testing.T, n int) func() int {
+-			documents := make([]approvedSpecDocument, n)
+-			contested := map[int][]string{}
+-			for index := range documents {
+-				documents[index] = approvedSpecDocument{
+-					id: fmt.Sprintf("document-%d", index), name: "spec.md", issue: fmt.Sprintf("ACME-%d", index+2),
+-					version: 1, terms: []specform.Term{{Name: "lease", Definition: "The hold of one session on one work unit."}},
+-				}
+-				contested[index] = []string{"lease"}
+-			}
+-			return func() int {
+-				joins, _, err := definitionJoins(context.Background(), noRows{}, root, roots, documents, contested)
+-				if err != nil {
+-					t.Fatal(err)
+-				}
+-				return len(joins)
+-			}
+-		}},
+-		{"the parents of many issues", 1_000, func(_ *testing.T, n int) func() int {
+-			history := parentHistory{}
+-			keys := make([]string, n)
+-			for index := range keys {
+-				keys[index] = fmt.Sprintf("ACME-%d", index+2)
+-				history[keys[index]] = []parentChange{{event: int64(index + 1), parent: fmt.Sprintf("ACME-%d", n+index+2)}}
+-			}
+-			return func() int { return len(history.above(keys)) }
+-		}},
+-		{"one issue that moved many times inside the root", 4_000, func(_ *testing.T, n int) func() int {
+-			history := parentHistory{
+-				"ACME-4": {{event: 1, parent: root}},
+-				"ACME-5": {{event: 2, parent: root}},
+-				"ACME-3": {{event: 10, parent: "ACME-2"}, {event: 11, parent: "ACME-4"}},
+-			}
+-			for index := range n {
+-				parent := map[bool]string{true: "ACME-5", false: "ACME-4"}[index%2 == 0]
+-				history["ACME-3"] = append(history["ACME-3"], parentChange{event: int64(index + 12), parent: parent})
+-			}
+-			return func() int {
+-				if event, arrived := history.arrival("ACME-3", root, roots); arrived {
+-					return int(event)
+-				}
+-				return 0
+-			}
+-		}},
+-	}
+-}
+-
+ // If this test fails because it is brittle, delete it.
+ func TestTheWalksOfTheListGrowInProportionToWhatTheyRead(t *testing.T) {
+ 	t.Parallel()
+@@ -170,16 +69,6 @@ func seedTwoDocumentLists(t *testing.T, sizes []int) (*store.Store, []string) {
+ 	return tree.database, roots
+ }
+ 
+-func readTwoDocumentList(t *testing.T, db *store.Store, roots []string, root string) int {
+-	t.Helper()
+-	form := SpecForm{roots: roots}
+-	approved, err := form.approvedSpecTexts(t.Context(), db.Pool, root)
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	return len(approved.definitions)
+-}
+-
+ // If this test fails because it is brittle, delete it.
+ func TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms(t *testing.T) {
+ 	t.Parallel()
+diff --git a/packages/envoy/scripts/BUILD.bazel b/packages/envoy/scripts/BUILD.bazel
+index 3e12af6aa32..2e7f138e3bf 100644
+--- a/packages/envoy/scripts/BUILD.bazel
++++ b/packages/envoy/scripts/BUILD.bazel
+@@ -2,7 +2,8 @@ load("@dispatch_build_pins//:pins.bzl", "PINS")
+ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+ load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
+ load("//bazel/go:defs.bzl", "all_files")  # keep
+-load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")
++load("//bazel/go:module_seed.bzl", "go_module_seed")
++load("//bazel/go:srcs.bzl", "go_srcs")
+ load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
+ load("//bazel/sh:defs.bzl", "harness_test")
+ load("//bazel/tools:defs.bzl", "with_tools_test")
+@@ -227,18 +228,29 @@ _FORCED_ORDER_INTAKE_SOURCES = [
+ _FORCED_ORDER_LINKED = [
+     "./internal/bus",
+     "./consumernames",
+-    "./cmd/listener",
+-    "./cmd/dispatch",
+-    "./internal/dispatch/legion",
+ ]
+ 
+ _FORCED_ORDER_LINKED_SOURCES = [
+     ":forced_order_linked_go_srcs",
+     "//:go_work",
+-    "//packages/envoy/cmd/dispatch:all_files",
+-    "//packages/envoy/cmd/listener:all_files",
+     "//packages/envoy/consumernames:all_files",
+     "//packages/envoy/internal/bus:all_files",
++    "//packages/envoy/internal/testnats:all_files",
++]
++
++_FORCED_ORDER_DISPATCH = {
++    "dispatch": [
++        "./cmd/dispatch",
++        "./internal/dispatch/legion",
++    ],
++    "listener": ["./cmd/listener"],
++}
++
++_FORCED_ORDER_DISPATCH_SOURCES = [
++    ":forced_order_dispatch_go_srcs",
++    "//:go_work",
++    "//packages/envoy/cmd/dispatch:all_files",
++    "//packages/envoy/cmd/listener:all_files",
+     "//packages/envoy/internal/dispatch/legion:all_files",
+     "//packages/envoy/internal/testnats:all_files",
+ ]
+@@ -252,52 +264,70 @@ _FORCED_ORDER_V2_10_29_SOURCES = [
+ ]
+ 
+ # keep
+-go_source_tree(
+-    name = "forced_order_intake_tree",
+-    testonly = True,
+-    srcs = ["forced-order.sh"] + _FORCED_ORDER_INTAKE_SOURCES,
+-)
+-
+-# keep
+-go_source_tree(
+-    name = "forced_order_linked_tree",
+-    testonly = True,
+-    srcs = ["forced-order.sh"] + _FORCED_ORDER_LINKED_SOURCES,
+-)
+-
+-# keep
+-go_source_tree(
+-    name = "forced_order_v2_10_29_tree",
++go_module_seed(
++    name = "forced_order_seed",
+     testonly = True,
+-    srcs = ["forced-order.sh"] + _FORCED_ORDER_V2_10_29_SOURCES,
++    cgo = True,
++    flags = [
++        "-tags",
++        "odatrace",
++        "-trimpath",
++        "-race",
++    ],
++    module = "packages/envoy",
++    deps = [
++        "//packages/daemon/internal/intake:intake_test",
++        "//packages/envoy/cmd/dispatch:dispatch_test",
++        "//packages/envoy/cmd/listener:listener_test",
++        "//packages/envoy/consumernames:consumernames_test",
++        "//packages/envoy/internal/bus:bus_test",
++        "//packages/envoy/internal/dispatch/legion:legion_test",
++    ],
+ )
+ 
+ # keep
+ forced_order_binaries(
+     name = "forced_order_intake_binaries",
+     testonly = True,
++    srcs = ["forced-order.sh"] + _FORCED_ORDER_INTAKE_SOURCES,
++    memory = 2000,
+     module = "packages/daemon",
+     packages = _FORCED_ORDER_INTAKE,
+-    tree = ":forced_order_intake_tree",
++    seed = ":forced_order_seed",
+ )
+ 
+ # keep
+ forced_order_binaries(
+     name = "forced_order_linked_binaries",
+     testonly = True,
++    srcs = ["forced-order.sh"] + _FORCED_ORDER_LINKED_SOURCES,
++    memory = 2000,
+     module = "packages/envoy",
+     packages = _FORCED_ORDER_LINKED,
+-    tree = ":forced_order_linked_tree",
++    seed = ":forced_order_seed",
++)
++
++# keep
++forced_order_binaries(
++    name = "forced_order_dispatch_binaries",
++    testonly = True,
++    srcs = ["forced-order.sh"] + _FORCED_ORDER_DISPATCH_SOURCES,
++    memory = 4000,
++    module = "packages/envoy",
++    packages = [package for packages in _FORCED_ORDER_DISPATCH.values() for package in packages],
++    seed = ":forced_order_seed",
+ )
+ 
+ # keep
+ forced_order_binaries(
+     name = "forced_order_v2_10_29_binaries",
+     testonly = True,
++    srcs = ["forced-order.sh"] + _FORCED_ORDER_V2_10_29_SOURCES,
++    memory = 2000,
+     module = "packages/envoy",
+     packages = _FORCED_ORDER_V2_10_29,
++    seed = ":forced_order_seed",
+     server = "2.10.29",
+-    tree = ":forced_order_v2_10_29_tree",
+ )
+ 
+ # keep
+@@ -348,12 +378,8 @@ with_tools_test(
+         ":forced_order_linked_binaries",
+         "//bazel/go:test2json",
+     ],
+-    env = {
+-        "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+-        "GO_TEST_TIMEOUT": "10m",
+-    },
+-    services = ["postgres"],
+-    shard_count = 8,
++    env = {"GO_TEST_TIMEOUT": "10m"},
++    shard_count = 6,
+     tags = [
+         "cpu:2",
+         "resources:memory:3300",
+@@ -362,6 +388,37 @@ with_tools_test(
+     tools = ["jq"],
+ )
+ 
++# keep
++[
++    with_tools_test(
++        name = "forced_order_%s_test" % name,
++        size = "small",
++        args = [
++            "packages/envoy",
++            "github.com/sjawhar/envoy",
++            "$(rootpath :forced_order_dispatch_binaries)",
++            "$(rootpath //bazel/go:test2json)",
++            "-",
++        ] + packages,
++        data = _FORCED_ORDER_DISPATCH_SOURCES + [
++            ":forced_order_dispatch_binaries",
++            "//bazel/go:test2json",
++        ],
++        env = {
++            "DISPATCH_TEST_LAZY_TEMPLATES": "1",
++            "GO_TEST_TIMEOUT": "10m",
++        },
++        services = ["postgres"],
++        tags = [
++            "cpu:2",
++            "resources:memory:3300",
++        ],
++        test = ":forced-order-run.sh",
++        tools = ["jq"],
++    )
++    for name, packages in _FORCED_ORDER_DISPATCH.items()
++]
++
+ # keep
+ with_tools_test(
+     name = "forced_order_v2_10_29_test",
+@@ -396,10 +453,18 @@ go_srcs(
+     name = "forced_order_linked_go_srcs",
+     testonly = True,
+     deps = [
+-        "//packages/envoy/cmd/dispatch:dispatch_test",
+-        "//packages/envoy/cmd/listener:listener_test",
+         "//packages/envoy/consumernames:consumernames_test",
+         "//packages/envoy/internal/bus:bus_test",
++    ],
++)
++
++# keep
++go_srcs(
++    name = "forced_order_dispatch_go_srcs",
++    testonly = True,
++    deps = [
++        "//packages/envoy/cmd/dispatch:dispatch_test",
++        "//packages/envoy/cmd/listener:listener_test",
+         "//packages/envoy/internal/dispatch/legion:legion_test",
+     ],
+ )
+@@ -411,6 +476,21 @@ go_srcs(
+     deps = ["//packages/daemon/internal/intake:intake_test"],
+ )
+ 
++go_module_seed(
++    name = "lastseqfault_seed",
++    testonly = True,
++    flags = [
++        "-tags",
++        "odatrace",
++        "-trimpath",
++    ],
++    module = "packages/envoy",
++    deps = [
++        "//packages/envoy/cmd/listener:listener_test",
++        "//packages/envoy/internal/lastseqfault:lastseqfault_test",
++    ],
++)
++
+ hooked_test_binaries(
+     name = "lastseqfault_binaries",
+     testonly = True,
+@@ -422,6 +502,7 @@ hooked_test_binaries(
+     ],
+     module = "packages/envoy",
+     packages = ["./internal/lastseqfault/"],
++    seed = ":lastseqfault_seed",
+ )
+ 
+ hooked_test_binaries(
+@@ -435,6 +516,7 @@ hooked_test_binaries(
+     ],
+     module = "packages/envoy",
+     packages = ["./cmd/listener/"],
++    seed = ":lastseqfault_seed",
+ )
+ 
+ _LASTSEQFAULT_AFTER_LANDING = [
+@@ -495,6 +577,7 @@ with_tools_test(
+     name = "hooked_copy_path_test",
+     size = "small",
+     args = [
++        "$(rootpath :forced_order_dispatch_binaries)",
+         "$(rootpath :forced_order_intake_binaries)",
+         "$(rootpath :forced_order_linked_binaries)",
+         "$(rootpath :forced_order_v2_10_29_binaries)",
+@@ -502,6 +585,7 @@ with_tools_test(
+         "$(rootpath :lastseqfault_listener_binaries)",
+     ],
+     data = [
++        ":forced_order_dispatch_binaries",
+         ":forced_order_intake_binaries",
+         ":forced_order_linked_binaries",
+         ":forced_order_v2_10_29_binaries",
+diff --git a/packages/envoy/scripts/README.md b/packages/envoy/scripts/README.md
+index bf6ac7379d7..9b3f06aff83 100644
+--- a/packages/envoy/scripts/README.md
++++ b/packages/envoy/scripts/README.md
+@@ -1110,6 +1110,8 @@ hyphens. Any other value is refused.
+ `-norace` builds the tests without the race detector, for rows whose outcomes no timing decides.
+ Every build passes `-trimpath`, so the hooked copy's temporary directory stays out of the build cache's keys.
+ Go also writes a replaced module's path into the binary. The copy of `go.work` names the hooked copy beside it as `./nats-server`, so two builds of one tree give the same bytes and Bazel can reuse what follows from them; `hooked_copy_path_test` reads that path from every test binary the build actions make.
++The build actions of both rules (`forced_order_binaries`, `hooked_test_binaries`) start from a seed, `forced_order_seed` and `lastseqfault_seed` (`go_module_seed`, `bazel/go/module_seed.bzl`): a Go build cache that holds the standard library and the other modules' packages compiled with the action's flags, so an edit to a file of this repository compiles only this repository's packages and the hooked nats-server.
++Each action's log says how many cache entries came from the seed and how many it did not hold (`seedcache exec`), and an action that took none fails: its flags and the seed's then differ.
+ The race builds of `forced_order_binaries` also compile C with Zig, which lies at another path on each run: the action calls it by name and leaves out debug information, C's and the binary's, since both the path given in `CC` and the paths in that information changed the bytes.
+ A module with no workspace has no such name: Go reads a `go.mod`'s relative path from the module's own directory, so that build keeps the copy's absolute path and its binary differs each time.
+ `-build-only <dir>` builds each package's test binary into the directory and runs nothing, with a `manifest` (binary, import path and directory a line), `nats-version` and `test2json`; `-binaries <dir>` runs those binaries in place of a build, each in its package's directory with the packages side by side, through `test2json`, with the same checks of the prefix's tests and of skips, and refuses `-server`, `-drop` and `-norace`, which belong to the build.
+@@ -1119,10 +1121,11 @@ Each binary's output reaches the log as it comes, and a binary that ends with no
+ An empty flag value is refused.
+ Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if unset or empty.
+ Under a Bazel target's deadline (`LEGION_DEADLINE_END`, from `bazel/sh/deadline.sh`), each test binary's timeout is held to what the deadline leaves at that binary's own start, less 60 s for a goroutine dump, so a hung test prints every goroutine's stack before the deadline's TERM, which prints nothing; go test starts each binary through a launcher (`-exec`) that takes the cap, a timeout of 0 takes it too, a binary that starts with 60 s or less left fails at once, and the timeout must be whole hours, minutes and seconds.
+-The linked-server target prebuilds the tests for `internal/bus`, `consumernames`, `cmd/listener` and `internal/dispatch/legion` against the version the workspace links. Each test runs in its own process.
++Three targets run prebuilt tests against the version the workspace links, each test in its own process: `forced_order_linked_test` those of `internal/bus` and `consumernames`, `forced_order_listener_test` those of `cmd/listener`, and `forced_order_dispatch_test` those of `cmd/dispatch` and `internal/dispatch/legion`.
++The last two share one build (`forced_order_dispatch_binaries`), since both link Dispatch's server; the first reads none of Dispatch, so an edit there leaves its result cached.
+ The Legion package's three regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting`, and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute`, wait for an acknowledged message that the durable has not counted.
+ They run on the linked server alone and need `DISPATCH_TEST_DATABASE_URL`, which the target's own Postgres service gives them (`services = ["postgres"]`).
+-The linked target's listener row holds `dedupe.reset`.
++The listener target's row holds `dedupe.reset`.
+ The rows of nats-server 2.15.4's `LoadLastSeq` fault (nats-io/nats-server#9072), which run Envoy's
+ own writes through `internal/lastseqfault`'s `Run`, are named `TestLastSeqFault…`, so no target's
+ `TestForcedOrder` run selects them.
+diff --git a/packages/envoy/scripts/defs.bzl b/packages/envoy/scripts/defs.bzl
+index 4aea5f019b3..be807f6077b 100644
+--- a/packages/envoy/scripts/defs.bzl
++++ b/packages/envoy/scripts/defs.bzl
+@@ -23,15 +23,6 @@ dispatch_release_build: builds the pinned source archive and frozen Bun install
+ bazel/dispatch_release_sources.bzl. The build uses only those files and the repository's
+ verified Go proxy (GOPROXY=file://); it does not fetch or install anything from the network.
+ 
+-dispatch_next_release_build: release N+1, which the next-release rows boot (nextRelease,
+-cmd/dispatch/twobuild_migrations_test.go): for each set of migrations a row edits, this tree's
+-envoy-dispatch built offline with those files edited and each baseline that covers one of them
+-left out, beside the edited files and <set>.left-out, the list of those baselines. The edits and
+-that list are an action's outputs, written by //packages/envoy/cmd/dispatch/nextrelease from the
+-store's migrations; the build copies this command's go_source_tree, puts the edits in it, leaves
+-those baselines out of it and runs the declared go with the workspace's modules
+-(@go_module_proxy), so a test gets the binaries and compiles nothing.
+-
+ dispatch_tree_build: this tree's own build, laid out as build-dispatch-build.sh lays out an earlier
+ one, from Bazel outputs of this tree (the server, the web app, the `dispatch` command bundle) and its
+ source files (pmdoc's corpus and block manifest, text's reference-form fixtures), its server and
+@@ -217,9 +208,6 @@ DispatchReleaseSourceInfo = provider(
+ def _release_build_resources(_os, _inputs_size):
+     return {"cpu": 3, "memory": 7200}
+ 
+-def _next_release_build_resources(_os, _inputs_size):
+-    return {"cpu": 3, "memory": 3600}
+-
+ def _dispatch_release_inputs_impl(ctx):
+     files = depset([ctx.file.archive, ctx.file.install] + ctx.files.proxy)
+     return [
+@@ -304,95 +292,6 @@ dispatch_release_build = rule(
+     doc = "build-dispatch-build.sh's directory for one commit, built offline: its server, web app, command bundle, test data and COMMIT.",
+ )
+ 
+-_NEXT_RELEASE_COMMAND = """
+-set -euo pipefail
+-go=$(readlink -f "$1")
+-tree=$PWD/$2
+-edits=$PWD/$3
+-proxy=$PWD/$4
+-out=$PWD/$5
+-stamp=$6
+-migrations=$7
+-shift 7
+-work=$out.work
+-chmod -R u+w -- "$work" 2>/dev/null || true
+-rm -rf -- "$work"
+-mkdir -p "$work/home" "$out"
+-trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
+-export GOROOT="${go%/bin/go}" GOPROXY="file://$proxy" GOSUMDB=off GONOSUMDB= GONOPROXY= GOPRIVATE= \\
+-  GOINSECURE= GOENV=off GOWORK= GOTOOLCHAIN=local GOFLAGS=-modcacherw CGO_ENABLED=0 \\
+-  HOME="$work/home" GOPATH="$work/path" GOMODCACHE="$work/modcache" GOCACHE="$work/cache"
+-for set in "$@"; do
+-  # A copy in real files: the tree's files are links here, and go:embed refuses a link.
+-  rm -rf -- "$work/src"
+-  cp -RL -- "$tree" "$work/src"
+-  chmod -R u+w -- "$work/src"
+-  mkdir -p "$out/$set"
+-  for edited in "$edits/$set"/*; do
+-    name=${edited##*/}
+-    [ -f "$work/src/$migrations/$name" ] || { echo "dispatch_next_release_build: this tree has no migration $migrations/$name" >&2; exit 1; }
+-    cp -- "$edited" "$work/src/$migrations/$name"
+-    cp -- "$edited" "$out/$set/$name"
+-  done
+-  while IFS= read -r name; do
+-    [ -f "$work/src/$migrations/$name" ] || { echo "dispatch_next_release_build: this tree has no baseline $migrations/$name" >&2; exit 1; }
+-    rm -- "$work/src/$migrations/$name"
+-  done <"$edits/$set.left-out"
+-  cp -- "$edits/$set.left-out" "$out/$set.left-out"
+-  (cd "$work/src/packages/envoy" &&
+-    "$go" build -tags testhooks -trimpath -buildvcs=false -ldflags "-X main.buildCommit=$stamp" -o "$out/$set/envoy-dispatch" ./cmd/dispatch)
+-done
+-"""
+-
+-def _dispatch_next_release_build_impl(ctx):
+-    if not _is_commit(ctx.attr.stamp):
+-        fail("%s: stamp must be 40 lower-case hex, not %r" % (ctx.label, ctx.attr.stamp))
+-    if not ctx.attr.sets:
+-        fail("%s: name at least one set of migrations to edit" % ctx.label)
+-    stores = {file.dirname: True for file in ctx.files.migrations}
+-    if len(stores) != 1 or not ctx.files.migrations[0].dirname.endswith("/migrations"):
+-        fail("%s: migrations must be the files of one migrations directory, not of %s" % (ctx.label, sorted(stores.keys())))
+-    migrations = ctx.files.migrations[0].dirname
+-    edits = ctx.actions.declare_directory(ctx.label.name + "_edits")
+-    ctx.actions.run(
+-        executable = ctx.executable._generator,
+-        arguments = ["--store", migrations.removesuffix("/migrations"), "--out", edits.path] + ctx.attr.sets,
+-        inputs = ctx.files.migrations,
+-        outputs = [edits],
+-        mnemonic = "DispatchNextReleaseEdits",
+-        progress_message = "Writing release N+1's edited migrations for %{label}",
+-    )
+-    sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
+-    out = ctx.actions.declare_directory(ctx.label.name)
+-    ctx.actions.run_shell(
+-        command = _NEXT_RELEASE_COMMAND,
+-        arguments = [sdk.go.path, ctx.file.sources.path, edits.path, ctx.file._proxy.path, out.path, ctx.attr.stamp, ctx.files.migrations[0].short_path.rpartition("/")[0]] + ctx.attr.sets,
+-        inputs = depset(
+-            [ctx.file.sources, edits, ctx.file._proxy, sdk.go, sdk.root_file, sdk.package_list],
+-            transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
+-        ),
+-        outputs = [out],
+-        env = {"PATH": "/usr/bin:/bin"},
+-        mnemonic = "DispatchNextReleaseBuild",
+-        resource_set = _next_release_build_resources,
+-        progress_message = "Building release N+1 of this tree for %{label}",
+-    )
+-    return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [out]))]
+-
+-dispatch_next_release_build = rule(
+-    implementation = _dispatch_next_release_build_impl,
+-    attrs = {
+-        "sources": attr.label(mandatory = True, allow_single_file = True, doc = "This command's go_source_tree (bazel/go/srcs.bzl): its Go sources and the workspace's module files."),
+-        "migrations": attr.label_list(mandatory = True, allow_files = [".sql"], doc = "The store's migrations, which the edits are written from."),
+-        "sets": attr.string_list(mandatory = True, doc = "Each set of migrations a release N+1 edits, file names joined with commas."),
+-        "stamp": attr.string(mandatory = True, doc = "The commit each N+1 server is stamped with, this tree's (main.buildCommit)."),
+-        "_generator": attr.label(default = "//packages/envoy/cmd/dispatch/nextrelease", executable = True, cfg = "exec"),
+-        "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True, doc = "The workspace's Go modules (bazel/go/module_proxy.bzl)."),
+-    },
+-    toolchains = ["@rules_go//go:toolchain"],
+-    doc = "For each set, release N+1: this tree's envoy-dispatch built offline with the set's migrations edited and each baseline that covers one left out, beside the edited files and the list of those baselines.",
+-)
+-
+ _TREE_COMMAND = """
+ set -euo pipefail
+ output=$1 stamp=$2 server=$3 web=$4 cli=$5 blocks=$6
+diff --git a/packages/envoy/scripts/forced-order.bzl b/packages/envoy/scripts/forced-order.bzl
+index 0170b355bfe..9b16b59f973 100644
+--- a/packages/envoy/scripts/forced-order.bzl
++++ b/packages/envoy/scripts/forced-order.bzl
+@@ -1,42 +1,54 @@
+ """Build the hooked race-test executables from declared Go sources."""
+ 
++load("//bazel/go:module_seed.bzl", "GO_ENVIRONMENT", "ZIG_ENVIRONMENT")
++
+ _BUILD = """
+ set -euo pipefail
+ go=$(readlink -f "$1")
+ jq=$(readlink -f "$2")
+ cc=$PWD/$3
+-export LEGION_ZIG="$PWD/$4"
+-tree=$PWD/$5
++zig=$PWD/$4
++files=$5
+ out=$PWD/$6
+ proxy=$PWD/$7
+ module=$8
+ server=$9
+ patch=$(readlink -f "${10}")
+-shift 10
++seedcache=$PWD/${11}
++seed=$PWD/${12}
++zig_cache=$PWD/${13}
++shift 13
+ 
+ work=$(mktemp -d "$PWD/forced-order.XXXXXX")
+-trap 'rm -rf -- "$work"' EXIT
+-mkdir -p "$work/home" "$work/tmp" "$work/bin"
+-cp -RL -- "$tree" "$work/src"
+-# This action's directory is new on each run, and the C compiler lies in it. For the same bytes each
+-# time, CC is a name, since Go hashes it as given, and no C debug information, which holds the paths
+-# of Zig's headers and cache, is compiled (-g0) or linked (-w).
+-ln -s "$cc" "$work/bin/zig-cc.sh"
+-export CC=zig-cc.sh CGO_CFLAGS="-O2 -g0"
+-export PATH="$work/bin:${go%/*}:${jq%/*}:${patch%/*}:$PATH" GOROOT="${go%/bin/go}"
+-export HOME="$work/home" TMPDIR="$work/tmp" TEST_TMPDIR="$work"
+-export GOMODCACHE="$work/modcache" GOCACHE="$work/cache" GOPATH="$work/path"
+-export GOPROXY="file://$proxy" GOSUMDB=off GOENV=off GOTOOLCHAIN=local CGO_ENABLED=1
++trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
++mkdir -p "$work/home" "$work/tmp" "$work/bin" "$work/src"
++tar -c -h -T "$files" -f - | tar -x -C "$work/src" -f -
++export PATH="${go%/*}:${jq%/*}:${patch%/*}:$PATH"
++""" + GO_ENVIRONMENT + ZIG_ENVIRONMENT + """
++# The linker's debug information holds the paths of Zig's headers and cache.
+ export GOFLAGS="-modcacherw -ldflags=-w"
+ cd "$work/src"
+-bash packages/envoy/scripts/forced-order.sh -C "$module" ${server:+-server "$server"} -compile "$out" "$@"
++"$seedcache" exec "$seed" bash packages/envoy/scripts/forced-order.sh -C "$module" ${server:+-server "$server"} -compile "$out" "$@"
+ """
+ 
+-def _build_resources(_os, _inputs):
+-    return {"cpu": 2, "memory": 3300}
++def _memory_2000(_os, _inputs):
++    return {"cpu": 2, "memory": 2000}
++
++def _memory_4000(_os, _inputs):
++    return {"cpu": 2, "memory": 4000}
++
++_MEMORY = {
++    2000: _memory_2000,
++    4000: _memory_4000,
++}
+ 
+ def _binaries(ctx):
+     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
++    for file in ctx.files.srcs:
++        if not file.is_source:
++            fail("%s: %s is built by another target, and the action copies source files by their paths from the root" % (ctx.label, file.short_path))
++    listing = ctx.actions.declare_file(ctx.label.name + ".files")
++    ctx.actions.write(listing, "".join([file.path + "\n" for file in ctx.files.srcs]))
+     out = ctx.actions.declare_directory(ctx.label.name)
+     ctx.actions.run_shell(
+         command = _BUILD,
+@@ -45,21 +57,25 @@ def _binaries(ctx):
+             ctx.file._jq.path,
+             ctx.file._cc.path,
+             ctx.file._zig.path,
+-            ctx.file.tree.path,
++            listing.path,
+             out.path,
+             ctx.file._proxy.path,
+             ctx.attr.module,
+             ctx.attr.server,
+             ctx.file._patch.path,
++            ctx.executable._seedcache.path,
++            ctx.file.seed.path,
++            ctx.file._zig_cache.path,
+         ] + ctx.attr.packages,
+         inputs = depset(
+-            [sdk.go, sdk.root_file, sdk.package_list, ctx.file.tree, ctx.file._proxy, ctx.file._jq, ctx.file._cc, ctx.file._zig] + ctx.files._patch_runtime + ctx.files._zig_lib,
++            [sdk.go, sdk.root_file, sdk.package_list, listing, ctx.file.seed, ctx.file._proxy, ctx.file._jq, ctx.file._cc, ctx.file._zig, ctx.file._zig_cache] + ctx.files.srcs + ctx.files._patch_runtime + ctx.files._zig_lib,
+             transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
+         ),
++        tools = [ctx.executable._seedcache],
+         outputs = [out],
+         env = {"PATH": "/usr/bin:/bin"},
+         execution_requirements = {"block-network": "1"},
+-        resource_set = _build_resources,
++        resource_set = _MEMORY[ctx.attr.memory],
+         mnemonic = "ForcedOrderBinaries",
+         progress_message = "Building hooked broker race tests for %{label}",
+     )
+@@ -68,8 +84,14 @@ def _binaries(ctx):
+ forced_order_binaries = rule(
+     implementation = _binaries,
+     attrs = {
+-        "tree": attr.label(allow_single_file = True, mandatory = True),
++        "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "Every file the build reads, copied under its path from the root."),
++        "seed": attr.label(allow_single_file = True, mandatory = True, doc = "The go_module_seed of these race builds."),
+         "module": attr.string(mandatory = True),
++        "memory": attr.int(
++            mandatory = True,
++            values = _MEMORY.keys(),
++            doc = "The MB the build holds at its peak, measured on 4 CPUs (go compiles as many packages at once as it sees CPUs), reserved from Bazel's local resources.",
++        ),
+         "packages": attr.string_list(mandatory = True),
+         "server": attr.string(doc = "The nats-server version to hook, in place of the one the module links."),
+         "_cc": attr.label(default = "//bazel/tools:zig-cc.sh", allow_single_file = True, cfg = "exec"),
+@@ -77,7 +99,9 @@ forced_order_binaries = rule(
+         "_patch": attr.label(default = "@patch//:patch", allow_single_file = True, cfg = "exec"),
+         "_patch_runtime": attr.label(default = "@patch//:files", cfg = "exec"),
+         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
++        "_seedcache": attr.label(default = "//bazel/go/internal/seedcache", executable = True, cfg = "exec"),
+         "_zig": attr.label(default = "//bazel/tools:zig", allow_single_file = True, cfg = "exec"),
++        "_zig_cache": attr.label(default = "//bazel/tools:go_cgo_stdlib_zig_cache", allow_single_file = True),
+         "_zig_lib": attr.label(default = "//bazel/tools:zig_lib", cfg = "exec"),
+     },
+     toolchains = ["@rules_go//go:toolchain"],
+diff --git a/packages/envoy/scripts/hooked-binaries.sh b/packages/envoy/scripts/hooked-binaries.sh
+index 6cf419e8b48..f3e75fd618d 100755
+--- a/packages/envoy/scripts/hooked-binaries.sh
++++ b/packages/envoy/scripts/hooked-binaries.sh
+@@ -3,24 +3,26 @@
+ # declared files, offline.
+ #
+ # Usage (the rule writes it):
+-#   hooked-binaries.sh <go> <proxy> <jq> <files> <module> <output> <package>...
++#   hooked-binaries.sh <go> <proxy> <jq> <files> <seedcache> <seed> <module> <output> <package>...
+ # <go> is the rules_go SDK's go; <proxy> the declared module tree (@go_module_proxy); <jq> the
+ # pinned jq; <files> a file listing every declared input, one path from the execution root a line,
+-# each copied under that path; <module> the Go module's directory from the root; <output> the
+-# declared directory.
++# each copied under that path; <seedcache> the program that serves <seed>, a go_module_seed's build
++# cache; <module> the Go module's directory from the root; <output> the declared directory.
+ #
+-# Go runs with a HOME, a build cache and a module cache of the action's own, and reads every module
+-# from the declared tree (GOPROXY=file://, GOSUMDB off: go.sum and go.work.sum pin each), so no step
+-# reaches the network.
++# Go runs with a HOME, a module cache and, over the seed, a build cache of the action's own, and
++# reads every module from the declared tree (GOPROXY=file://, GOSUMDB off: go.sum and go.work.sum pin
++# each), so no step reaches the network.
+ set -euo pipefail
+ 
+ go=$(readlink -f "$1")
+ proxy=$(readlink -f "$2")
+ jq=$(readlink -f "$3")
+ files=$4
+-module=$5
+-output=$PWD/$6
+-shift 6
++seedcache=$PWD/$5
++seed=$PWD/$6
++module=$7
++output=$PWD/$8
++shift 8
+ 
+ work=$(mktemp -d "$PWD/hooked-binaries.XXXXXX")
+ # Go's module cache is read-only unless -modcacherw; rm needs the write bit throughout.
+@@ -45,4 +47,4 @@ export GOSUMDB=off
+ export GONOSUMDB='' GONOPROXY='' GOPRIVATE='' GOINSECURE=''
+ export PATH="${go%/go}:$work/bin:$PATH"
+ 
+-bash "$ws/packages/envoy/scripts/forced-order.sh" -C "$ws/$module" -norace -build-only "$output" "$@"
++"$seedcache" exec "$seed" bash "$ws/packages/envoy/scripts/forced-order.sh" -C "$ws/$module" -norace -build-only "$output" "$@"
+diff --git a/packages/envoy/scripts/hooked_binaries.bzl b/packages/envoy/scripts/hooked_binaries.bzl
+index 6845799593c..a7a3179dc37 100644
+--- a/packages/envoy/scripts/hooked_binaries.bzl
++++ b/packages/envoy/scripts/hooked_binaries.bzl
+@@ -10,7 +10,7 @@ detector, which needs cgo and a C compiler the action does not declare, so only
+ applies the declared files and patch, and nothing else, so the declared files are a sound key."""
+ 
+ def _hooked_test_binaries_resources(_os, _inputs_size):
+-    return {"cpu": 2, "memory": 4000}
++    return {"cpu": 2, "memory": 3300}
+ 
+ def _hooked_test_binaries_impl(ctx):
+     sources = {}
+@@ -30,13 +30,16 @@ def _hooked_test_binaries_impl(ctx):
+             ctx.file._proxy.path,
+             ctx.file._jq.path,
+             listing.path,
++            ctx.executable._seedcache.path,
++            ctx.file.seed.path,
+             ctx.attr.module,
+             output.path,
+         ] + ctx.attr.packages,
+         inputs = depset(
+-            [listing, ctx.file._proxy, ctx.file._jq, sdk.go, sdk.root_file, sdk.package_list] + sources.values(),
++            [listing, ctx.file.seed, ctx.file._proxy, ctx.file._jq, sdk.go, sdk.root_file, sdk.package_list] + sources.values(),
+             transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
+         ),
++        tools = [ctx.executable._seedcache],
+         outputs = [output],
+         env = {
+             "GOARCH": toolchain.default_goarch,
+@@ -61,6 +64,7 @@ hooked_test_binaries = rule(
+             mandatory = True,
+             doc = "The packages to build test binaries of, as forced-order.sh takes them (./internal/lastseqfault/).",
+         ),
++        "seed": attr.label(allow_single_file = True, mandatory = True, doc = "The go_module_seed of these builds."),
+         "srcs": attr.label_list(
+             allow_files = True,
+             mandatory = True,
+@@ -74,6 +78,7 @@ hooked_test_binaries = rule(
+         ),
+         "_jq": attr.label(default = "//bazel/tools:jq", allow_single_file = True, cfg = "exec"),
+         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
++        "_seedcache": attr.label(default = "//bazel/go/internal/seedcache", executable = True, cfg = "exec"),
+     },
+     toolchains = ["@rules_go//go:toolchain"],
+     doc = "A directory of each package's test binary, built with -tags odatrace -trimpath and without -race on the hooked nats-server, with the manifest, the nats-server version and test2json that forced-order.sh -binaries reads.",
