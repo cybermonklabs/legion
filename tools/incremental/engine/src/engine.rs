@@ -693,8 +693,9 @@ impl<'a> Engine<'a> {
         let made = today.made(&from);
         let mut is_same = |key| today.since(&from, key, at, made, &mut seen) == Since::Same;
         // The two answers to a question were found one after the other. They belong together only if nothing changed.
+        // Where the asker was spared, both are as the record has them already.
         let belong = |(question, is_spared): &(QuestionNo, bool)| {
-            is_same((None, *question)) && (*is_spared || is_same((candidate.asker, *question)))
+            *is_spared || is_same((None, *question)) && is_same((candidate.asker, *question))
         };
         if !depends.iter().all(belong) {
             return None;
