@@ -153,7 +153,7 @@ func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
 			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "a", Position: i + 1, Role: role,
 				AgentKey: agent, Type: roles[role].Type})
 		}
-		if err := r.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
+		if err := r.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps)); err != nil {
 			return err
 		}
 		return r.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key,
