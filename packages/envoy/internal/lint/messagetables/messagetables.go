@@ -160,7 +160,7 @@ func NamesMessage(statement string) (string, bool) {
 }
 
 // readComments is what a refused statement does instead.
-const readComments = "every stored message is a comment with the same id, which the migrations' triggers keep the message tables equal to: " +
+const readComments = "every stored message is a comment with the same id, and the bridge's triggers alone carry an act between the two: " +
 	"read and write the comment side, or, for a reader of the base release that its own change has not moved yet, name it in messagetables.Allowed"
 
 func run(pass *analysis.Pass, allowed []string) error {
