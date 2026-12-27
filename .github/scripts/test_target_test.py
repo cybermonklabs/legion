@@ -94,6 +94,21 @@ class TestTargetProof(TestTargetFixture):
             self.command_line("run", "--tested-checkout", self.tested, "--output", self.output)
         arguments = record.read_text().splitlines()
         self.assertIn("--nocache_test_results", arguments)
+        patterns = [argument.partition("=")[2] for argument in arguments if argument.startswith("--remote_download_regex=")]
+        self.assertEqual(len(patterns), 1, arguments)
+        for report in (
+            "test.log",
+            "test.xml",
+            "shard_1_of_2/test.log",
+            "shard_1_of_2/test.xml",
+            "test.outputs/dispatch-compose-credential-live/admitted.json",
+            "test.outputs/outputs.zip",
+            "test.outputs_manifest/MANIFEST",
+            "shard_1_of_2/test.outputs/result.json",
+            "shard_1_of_2/test.outputs_manifest/MANIFEST",
+        ):
+            with self.subTest(report=report):
+                self.assertRegex(f"bazel-out/k8-fastbuild/testlogs/example/proof_test/{report}", f"^{patterns[0]}")
         self.assertEqual(arguments[-1], LABEL)
 
     def test_evidence_mode_is_retained_and_invalid_mode_keeps_raw_inputs(self):
@@ -449,9 +464,18 @@ class TestTargetProof(TestTargetFixture):
         self.assertEqual(request["request_id"], "-raw-request")
 
     def test_patterns_suites_flags_and_queries_are_not_labels(self):
-        for labels in ("", "//...", "//example/...", "//example", "//example:all", "//example:*", "//example:all-targets", "--config=remote", "tests(//example:proof_test)", "//example:../test", LABEL + " " + LABEL):
+        duplicated = "labels must be a nonempty list without duplicates"
+        inexact = "not an exact main-repository Bazel label: "
+        pattern = "target patterns and noncanonical labels are not allowed: "
+        for labels, reason in (
+            ("", duplicated), ("//...", inexact), ("//example/...", inexact), ("//example", inexact),
+            ("//example:all", pattern), ("//example:*", inexact), ("//example:all-targets", pattern),
+            ("--config=remote", inexact), ("tests(//example:proof_test)", inexact),
+            ("//example:../test", pattern), (LABEL + " " + LABEL, duplicated),
+        ):
             with self.subTest(labels=labels):
-                self.prepare(labels=labels, succeeds=False)
+                result = self.prepare(labels=labels, succeeds=False)
+                self.assertIn(reason if reason == duplicated else reason + labels, result.stderr)
                 request = json.loads((self.output / "inputs.json").read_text())
                 self.assertEqual(request["labels"], labels)
 
