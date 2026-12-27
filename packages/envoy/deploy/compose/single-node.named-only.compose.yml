@@ -1,0 +1,4 @@
+services:
+  role-service:
+    environment:
+      ENVOY_ROLE_PROJECT_ACCESS_MODE: named-only

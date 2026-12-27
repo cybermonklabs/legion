@@ -69,7 +69,6 @@
 ["TestAKeptCopyThatEndsTellingNoOneIsLoggedAtError"]	270
 ["TestAKeptLaneGuardStopsWaitingWhenTheHandoversContextEnds"]	270
 ["TestAKeptRoleCopyIsForwardedOrReturned"]	270
-["TestAKeyWithEscapesNamesAFieldAsEncodingJSONReadsIt"]	270
 ["TestALaterConnectBegunNearTheCredentialBoundKeepsMainsTenTries"]	270
 ["TestALeftOutSetIsReducedOncePerSessionAndRow"]	270
 ["TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt"]	270
@@ -502,7 +501,6 @@
 ["TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt"]	270
 ["TestTheEdgeAndTheRelayReadAFramesFieldsAlike"]	270
 ["TestTheEdgeRefusesToStartWithoutTheStream"]	270
-["TestTheEnvelopeReadTakesAWholeNumberAndNoStringHoldingOne"]	270
 ["TestTheFanoutRecordsARecipientItCannotReachBeforeItsException"]	270
 ["TestTheFanoutSkipsAMessageOnAFollowedTopicAsAnEchoOfTheSessionThatPublishedIt"]	270
 ["TestTheGrantGuardRefusesARelaunchedProcessOnlyUntilItsPredecessorsLastFailureAges"]	270
@@ -540,7 +538,6 @@
 ["TestTheRoleLaneKeepsAMessageForAClaimTheRestartGraceRetained"]	270
 ["TestTheRoleLookupAnswersTheProcessTheHoldersClaimNames"]	270
 ["TestTheRoleLookupOfALapsedClaimThatNamesNoProcessLeavesTheFieldOut"]	270
-["TestTheRoleReadRefusesWhatJSONParseRefusesAtTheTopLevel"]	270
 ["TestTheRouteLabelIsAPatternNeverAPath"]	270
 ["TestTheRouteLabelStaysBoundedForUnusualRequests"]	270
 ["TestTheSelfHealthProbeReportsALostDurableBeforeARefusedRoleLaneAndStillSendsTheLane"]	270

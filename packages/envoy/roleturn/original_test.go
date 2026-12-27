@@ -471,3 +471,95 @@ func TestTakeoverFrameParsesOnlyTheNamedRolesFinalFrame(t *testing.T) {
 		})
 	}
 }
+
+func TestWithdrawnFrameReadsOnlyVerifiedWithdrawalMarks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		dedupeKey string
+		msgID     string
+		role      string
+		seq       uint64
+		ok        bool
+	}{
+		{
+			name:      "ordinary direct session takeover hash",
+			dedupeKey: "withdrawn.agent.takeover.d44d1d5bf7a70be7f37d090b73ad9055",
+			msgID:     "agent.ses_sender.retry-key:notifications.envoy.kept.role.INFRA.controller:frame:41",
+			role:      "INFRA.controller",
+			seq:       41,
+			ok:        true,
+		},
+		{
+			name:      "ordinary publish takeover hash",
+			dedupeKey: "withdrawn.publish.ee947d7b1257ca48884220c58c70975b",
+			msgID:     "publish.legion-outbox:17:notifications.envoy.kept.role.INFRA.controller:frame:41",
+			role:      "INFRA.controller",
+			seq:       41,
+			ok:        true,
+		},
+		{
+			name:      "dispatch publish takeover hash",
+			dedupeKey: "withdrawn.publish.takeover.ee947d7b1257ca48884220c58c70975b",
+			msgID:     "publish.legion-outbox:17:notifications.envoy.kept.role.INFRA.controller:frame:41",
+			role:      "INFRA.controller",
+			seq:       41,
+			ok:        true,
+		},
+		{
+			name:      "wrong hash",
+			dedupeKey: "withdrawn.publish.takeover.00000000000000000000000000000000",
+			msgID:     "publish.legion-outbox:17:notifications.envoy.kept.role.INFRA.controller:frame:41",
+			role:      "INFRA.controller",
+		},
+		{
+			name:      "wrong frame sequence",
+			dedupeKey: "withdrawn.publish.takeover.ee947d7b1257ca48884220c58c70975b",
+			msgID:     "publish.legion-outbox:17:notifications.envoy.kept.role.INFRA.controller:frame:42",
+			role:      "INFRA.controller",
+		},
+		{
+			name:      "wrong role",
+			dedupeKey: "withdrawn.publish.takeover.ee947d7b1257ca48884220c58c70975b",
+			msgID:     "publish.legion-outbox:17:notifications.envoy.kept.role.INFRA.controller:frame:41",
+			role:      "INFRA.reviewer",
+		},
+		{
+			name:      "bare prefix under an ordinary kept message id",
+			dedupeKey: "withdrawn.",
+			msgID:     "publish.legion-outbox:17:notifications.envoy.kept.role.INFRA.controller",
+			role:      "INFRA.controller",
+		},
+		{
+			name:      "bare prefix under a takeover message id",
+			dedupeKey: "withdrawn.",
+			msgID:     "publish.legion-outbox:17:notifications.envoy.kept.role.INFRA.controller:frame:41",
+			role:      "INFRA.controller",
+		},
+		{
+			name:      "verified hash without a message id",
+			dedupeKey: "withdrawn.publish.takeover.ee947d7b1257ca48884220c58c70975b",
+			role:      "INFRA.controller",
+		},
+		{
+			name:      "takeover copy without the withdrawal prefix",
+			dedupeKey: "publish.takeover.ee947d7b1257ca48884220c58c70975b",
+			msgID:     "publish.legion-outbox:17:notifications.envoy.kept.role.INFRA.controller:frame:41",
+			role:      "INFRA.controller",
+		},
+		{
+			name:      "repeated withdrawal prefix",
+			dedupeKey: "withdrawn.withdrawn.publish.takeover.ee947d7b1257ca48884220c58c70975b",
+			msgID:     "publish.legion-outbox:17:notifications.envoy.kept.role.INFRA.controller:frame:41",
+			role:      "INFRA.controller",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			seq, ok := WithdrawnFrame(tc.dedupeKey, tc.msgID, tc.role)
+			if seq != tc.seq || ok != tc.ok {
+				t.Fatalf("WithdrawnFrame(%q, %q, %q) = (%d, %t), want (%d, %t)", tc.dedupeKey, tc.msgID, tc.role, seq, ok, tc.seq, tc.ok)
+			}
+		})
+	}
+}

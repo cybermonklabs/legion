@@ -16,6 +16,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -159,11 +160,11 @@ func heldLateForwardAnswer(t *testing.T, rig *crashRig, a, b, role, message stri
 func withdrawalMarks(t *testing.T, rig *crashRig, role, eventID string) int {
 	t.Helper()
 	return countStoredMatching(t, rig, bus.KeptRoleSubject(role), func(stored bus.StoredMessage) bool {
-		frame, err := readRoleFrame(stored.Data)
+		frame, err := roleframe.Read(stored.Data)
 		if err != nil {
 			return false
 		}
-		item := frame.envelope()
+		item := frame.Envelope()
 		return (eventID == "" || item.EventID == eventID) && isWithdrawnFrame(item.DedupeKey, stored.MsgID, role)
 	})
 }

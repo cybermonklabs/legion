@@ -29,8 +29,6 @@ ROLE_READER = "system:serviceaccount:envoy:role-service=machine"
 ABSENT = "__single_node_absent__"
 QUICK = 120
 PULL = 1800
-# Provisioning holds up to 40 minutes, while grants that an older release admitted can still live; the
-# minute above that is for the containers' own start.
 BRING_UP = 2460
 VOLATILE = ("/run", "/dev/shm", "/tmp", "/var/tmp")
 
@@ -56,7 +54,7 @@ PIN_SETTINGS = ("ENVOY_IMAGE_TAG", "ENVOY_DISPATCH_IMAGE_TAG", "ENVOY_DISPATCH_I
 AUTHORITY_SETTINGS = (
     "ENVOY_DISPATCH_DATA_VOLUME", "ENVOY_DISPATCH_IMAGE_TAG", "ENVOY_ROLE_PROJECT_ACCESS_URL",
     "ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE", "ENVOY_ROLE_PROJECT_ACCESS_SOCKET",
-    "DISPATCH_PROJECT_VISIBILITY_SOCKET", "DISPATCH_OIDC_ISSUER_SOCKETS",
+    "ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL", "DISPATCH_PROJECT_VISIBILITY_SOCKET", "DISPATCH_OIDC_ISSUER_SOCKETS",
 )
 ADOPTION_SETTINGS = (
     "DISPATCH_OIDC_ISSUER", "DISPATCH_OIDC_AUDIENCE", "DISPATCH_PROJECT_VISIBILITY_READERS",
@@ -477,6 +475,8 @@ class Installation:
 
     def setup_config(self, topology, overrides, tags=None):
         files = [HERE / "single-node.compose.yml"]
+        if topology == "named-only":
+            files.append(HERE / "single-node.named-only.compose.yml")
         if topology == "integrated":
             files.append(HERE / "single-node.dispatch.compose.yml")
         if topology == "host":
@@ -484,9 +484,15 @@ class Installation:
         config = resolve([*files, *overrides], self.project, self.env_file, tags)
         services = config["services"]
         if topology == "named-only":
-            supplied = sorted(name for name in environment_of(services["role-service"]) if name.startswith("ENVOY_ROLE_PROJECT_ACCESS_"))
+            role_env = environment_of(services["role-service"])
+            supplied = sorted(
+                name for name in role_env
+                if name.startswith("ENVOY_ROLE_PROJECT_ACCESS_") and name != "ENVOY_ROLE_PROJECT_ACCESS_MODE"
+            )
             if "dispatch" in services or supplied:
                 raise Refusal(f"ENVOY_PROJECT_ACCESS_MODE=named-only takes no project authority, and the files given add {', '.join(supplied) or 'a Dispatch'}")
+            if role_env.get("ENVOY_ROLE_PROJECT_ACCESS_MODE") != "named-only":
+                raise Refusal("ENVOY_PROJECT_ACCESS_MODE=named-only requires role-service ENVOY_ROLE_PROJECT_ACCESS_MODE=named-only")
         if services["broker"]["image"] != services["provision"]["image"]:
             raise Refusal("broker and provisioning resolve to different release images")
         image_selector(selector_of(services["broker"]["image"]))
@@ -612,8 +618,6 @@ class Installation:
             held = json.loads(run("reading the generation authority", generation + ["show", "--object", GENERATION]))["generation"]
             if held < (retained or 0):
                 raise Refusal(f"the generation authority holds {held}, below the retained generation {retained}; raise it with `roles generation advance` before anything serves")
-        # Compose leaves a running hub alone when init renders it another configuration, and Compose 2.12.2
-        # refuses the depends_on `restart` that would tie the two.
         for name in ("rendered.conf", "nats.conf"):
             if execute(command + ["exec", "-T", "nats", "cmp", "-s", f"/etc/envoy-hub/{name}", f"/run/envoy-hub-applied/{name}"]).returncode:
                 run("restarting the hub on its new configuration", command + ["restart", "nats"], capture=False)
@@ -887,8 +891,6 @@ class Installation:
         listed = run("reading the project's containers", [
             "docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={self.project}",
             "--format", '{{.ID}} {{.Label "com.docker.compose.project.config_files"}}'])
-        # The journal says that this lifecycle made the volumes; an earlier setup's own compose file can
-        # have started containers on them since.
         containers = [line for line in listed.splitlines() if Path(line.partition(" ")[2]).parent != self.directory]
         existing = set(run("reading Docker's volumes", ["docker", "volume", "ls", "-q"]).split())
         held = [] if begun else [name for name in self.setup_identity(config)["volumes"] if name in existing]

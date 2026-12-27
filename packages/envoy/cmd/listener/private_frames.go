@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/store"
 )
 
@@ -111,19 +112,19 @@ func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []str
 		if _, _, err := exactFrameField(msg.Data, "role"); err != nil {
 			return nil, frameKeyWithheld(err).reason, issue
 		}
-		frame, err := readRoleFrame(msg.Data)
+		frame, err := roleframe.Read(msg.Data)
 		if err != nil {
 			return nil, withheldFrameUnread, issue
 		}
-		topic, topicErr := fieldText("topic", frame.topic)
-		mark, markErr := fieldText("role", frame.mark)
+		topic, topicErr := roleframe.FieldText("topic", frame.Topic)
+		mark, markErr := roleframe.FieldText("role", frame.Mark)
 		if topicErr != nil || markErr != nil {
 			return nil, withheldFrameUnread, issue
 		}
 		if !strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
 			named = topicNamedProjects(topic)
 		}
-		roles := []string{frame.role}
+		roles := []string{frame.Role}
 		if mark != "" {
 			roles = append(roles, store.RoleClaimKeyOf(mark))
 		}

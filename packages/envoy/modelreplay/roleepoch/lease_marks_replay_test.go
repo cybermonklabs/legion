@@ -1934,9 +1934,12 @@ func (r *markEngineReplay) compareMinute(call *markEngineInvocation) error {
 }
 
 func (r *markEngineReplay) compareMinuteOwner(snapshot markSnapshot, expected modelState) error {
-	view := r.snapshotWorld(snapshot, expected)
-	observer := *r
-	observer.w = view
+	observer := &markEngineReplay{
+		w:          r.snapshotWorld(snapshot, expected),
+		wakeKey:    r.wakeKey,
+		answerIDs:  r.answerIDs,
+		restoreIDs: r.restoreIDs,
+	}
 	return observer.compareMessagesThrough(false)
 }
 

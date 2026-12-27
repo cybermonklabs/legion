@@ -278,7 +278,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, around su
 		if err != nil {
 			return nil, podInput{}, nil, err
 		}
-		live, err := livePodInput(ctx, conn, pod, around.families, around.configMap, program, stdout)
+		live, err := livePodInput(conn, pod, around.families, program, stdout)
 		if err != nil {
 			conn.Close()
 			return nil, podInput{}, nil, err

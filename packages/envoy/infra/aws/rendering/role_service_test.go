@@ -38,6 +38,10 @@ func TestRoleServiceContainerDefinitionsRenderRuntimeAndWriter(t *testing.T) {
 	require.Equal(t, address, env["ENVOY_ROLE_GENERATION_OBJECT"])
 	require.Equal(t, ":9040", env["ENVOY_ROLE_LISTEN_ADDR"])
 	require.Equal(t, "false", env["ENVOY_ROLE_FIRST_USE_MOVES"])
+	require.Equal(t, "named-only", env["ENVOY_ROLE_PROJECT_ACCESS_MODE"])
+	for _, name := range []string{"URL", "TOKEN_FILE", "PROXY_URL", "SOCKET"} {
+		require.NotContains(t, env, "ENVOY_ROLE_PROJECT_ACCESS_"+name)
+	}
 	require.Equal(t, "us-west-2", env["AWS_REGION"])
 }
 

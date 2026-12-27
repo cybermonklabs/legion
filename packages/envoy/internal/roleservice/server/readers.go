@@ -174,7 +174,7 @@ func (r presenceReader) Read(ctx context.Context, sid, process string) (roleleas
 }
 
 func publicProjectsOn(attempt context.Context, values Values, timer clock.Clock) func(context.Context, string) (bool, error) {
-	if values.ProjectAccessURL == "" {
+	if values.ProjectAccessMode == projectAccessNamedOnly {
 		return nil
 	}
 	account := ciphertoken.NewAccountToken("ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE", values.ProjectAccessTokenFile)

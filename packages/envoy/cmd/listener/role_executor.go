@@ -18,6 +18,7 @@ import (
 	"github.com/nats-io/nuid"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -242,7 +243,7 @@ func executorEnvelope(a native.RoleExecuteRequest) (contracts.Envelope, error) {
 		}
 	case "keep":
 		lane, ok := keptLaneOf(a.Target)
-		topicRole, okTopic := roleOfLaneTopic(item.Topic)
+		topicRole, okTopic := roleframe.RoleOfTopic(item.Topic)
 		_, bareTopic := contracts.ParseRoleClaimKey(topicRole)
 		_, bareAction := contracts.ParseRoleClaimKey(a.Role)
 		if !ok || lane.role != a.Role || a.MsgID != bus.KeptMsgID(bus.MsgIDKey(item).String(), a.Role) || !okTopic || bareTopic != bareAction {

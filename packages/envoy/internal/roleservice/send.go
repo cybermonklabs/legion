@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roleservice/generation"
+	"github.com/sjawhar/envoy/internal/roleservice/jsstore"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -25,20 +26,65 @@ func (e *Engine) admissionHolder(ctx context.Context, caller Caller, active role
 		return err
 	}
 	in.Holder = rolelease.SnapshotHolder(active, state)
+	in.Mark = mark
 	in.ReadsMarked = e.cfg.Mark != nil && caller.Effective.Kind == native.RoleCallerDaemon
 	if !in.ReadsMarked || state == rolelease.HolderLive {
 		return nil
 	}
 	if mark.State == rolelease.MarkUnknown {
-		// A full marks bucket refuses only a new fence, and a send takes no role, so the standing
-		// fence is enough for it.
-		mark = e.markEvidence(ctx, active.Holder.Session, false)
+		in.Mark = e.markEvidence(ctx, active.Holder.Session, false)
 	}
-	in.Mark = mark
-	if mark.State == rolelease.MarkStanding {
+	if in.Mark.State == rolelease.MarkStanding {
 		in.MarkApplies = e.markApplicability(ctx, active.Holder.Session, in.Project)
 	}
 	return nil
+}
+
+func (e *Engine) decideAdmission(ctx context.Context, in *rolelease.SendAdmissionInput) (rolelease.SendAdmission, *publicAnswer, error) {
+	decision, err := rolelease.DecideSendAdmission(*in)
+	lapsed := decision.Answer != nil && decision.Answer.Reason == rolelease.ReasonHolderLapsed
+	if err != nil || !in.ReadsMarked || in.Mark.State != rolelease.MarkStanding || decision.Withheld != rolelease.WithheldApplicability && !lapsed {
+		return decision, nil, err
+	}
+	if e.cfg.IsPublicProject == nil || in.Project == contracts.NoProject {
+		return decision, nil, nil
+	}
+	public, err := e.cfg.IsPublicProject(ctx, in.Project)
+	if err != nil {
+		return rolelease.SendAdmission{}, nil, err
+	}
+	if public {
+		in.MarkApplies = rolelease.MarkApplicability{Session: in.Holder.Session, Project: in.Project, State: rolelease.ApplicabilityIncluded}
+		decision, err = rolelease.DecideSendAdmission(*in)
+	}
+	return decision, &publicAnswer{project: in.Project, public: public}, err
+}
+
+func (e *Engine) markStands(ctx context.Context, in rolelease.SendAdmissionInput) bool {
+	mark := in.Mark
+	if mark.State == rolelease.MarkUnknown {
+		mark = e.markEvidence(ctx, in.Holder.Session, false)
+	}
+	if mark.State != rolelease.MarkUnknown {
+		return mark.State == rolelease.MarkStanding && mark.Session == in.Holder.Session
+	}
+	if e.cfg.OwnerMarks == nil || e.cfg.OwnerMarks.ReadMark == nil {
+		return false
+	}
+	evidence, err := e.cfg.OwnerMarks.ReadMark(ctx, in.Holder.Session, jsstore.MarkReadOptions{Mode: jsstore.MarkReadWithhold})
+	return err == nil && evidence.Record != nil && evidence.Record.Ended == nil
+}
+
+func (e *Engine) publicForStore(ctx context.Context, in rolelease.SendAdmissionInput) (*publicAnswer, error) {
+	if e.cfg.IsPublicProject == nil || in.Holder == nil || in.Project == contracts.NoProject || !e.markStands(ctx, in) ||
+		e.recordedApplicability(ctx, in.Holder.Session, in.Project) == rolelease.ApplicabilityIncluded {
+		return nil, nil
+	}
+	public, err := e.cfg.IsPublicProject(ctx, in.Project)
+	if err != nil {
+		return nil, err
+	}
+	return &publicAnswer{project: in.Project, public: public}, nil
 }
 
 // copyTooLarge measures the copy with the longest predecessor, so no later tail of its subject
@@ -182,7 +228,7 @@ func (e *Engine) HandleSend(ctx context.Context, caller Caller, request native.R
 				return pending(), nil
 			}
 		}
-		decision, err := rolelease.DecideSendAdmission(in)
+		decision, asked, err := e.decideAdmission(ctx, &in)
 		if err != nil {
 			return pending(), nil
 		}
@@ -229,6 +275,10 @@ func (e *Engine) HandleSend(ctx context.Context, caller Caller, request native.R
 					return pending(), nil
 				}
 				_, batch, err = rolelease.AdmitRefusal(send, lookup, route, *decision.Answer)
+			} else if asked == nil {
+				if asked, err = e.publicForStore(ctx, in); err != nil {
+					return pending(), nil
+				}
 			}
 		case rolelease.ChooseAction:
 			admitted, batch, err = e.admitAction(ctx, started, lookup, *route, send, rolelease.SendMode(request.DeliveryMode), item)
@@ -252,6 +302,9 @@ func (e *Engine) HandleSend(ctx context.Context, caller Caller, request native.R
 			return pending(), nil
 		}
 		ctx = e.retryAdmission(ctx, started, lookup.Key, true)
+		if asked != nil {
+			ctx = context.WithValue(ctx, publicAnswerKey{}, *asked)
+		}
 		if openAction(admitted) {
 			_ = e.execute(ctx, started, lookup.Key, rolelease.CauseCreation)
 		}

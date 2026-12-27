@@ -21,6 +21,7 @@ go_binary(
 
 go_test(
     name = "role-service_test",
+    size = "small",
     srcs = ["main_test.go"],
     embed = [":role-service_lib"],
     deps = [

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -69,7 +70,7 @@ func (cfg listenerDeliveryHandlerConfig) forwardAndWait(ctx context.Context, sub
 		}
 		return wait()
 	}
-	role, _ := roleOfLaneTopic(item.Topic)
+	role, _ := roleframe.RoleOfTopic(item.Topic)
 	if item.Role != "" {
 		role = store.RoleClaimKeyOf(item.Role)
 	}

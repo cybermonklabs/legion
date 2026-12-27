@@ -1755,6 +1755,11 @@ Choose the installation that matches the machine:
 
 An empty `ENVOY_PROJECT_ACCESS_MODE`, or any other value, is refused.
 A public setup with a Dispatch setting missing is refused too, and never becomes `named-only` by itself.
+The lifecycle selects `single-node.named-only.compose.yml` for named-only installations and passes `ENVOY_ROLE_PROJECT_ACCESS_MODE=named-only` to the running role service.
+Public installations instead pass `ENVOY_ROLE_PROJECT_ACCESS_URL` and `ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE`, without `ENVOY_ROLE_PROJECT_ACCESS_MODE`.
+The base `single-node.compose.yml` alone selects neither runtime form, so the role service refuses to start from it alone.
+When resolving the release files directly, combine the base with exactly one of `single-node.named-only.compose.yml`, `single-node.dispatch.compose.yml` or `single-node.host-authority.compose.yml`.
+These forms do not replace the installed lifecycle.
 
 **A machine that runs the earlier one-machine setup,** whose NATS takes no credential, already has the Compose project `envoy-single-node` and the volume `envoy-single-node_nats-data`.
 `install` refuses, and changes nothing, while its project has a container or one of the setup's own volumes exists with no installation recorded; so does `adopt`.
@@ -2014,7 +2019,10 @@ An upgrade of the setup does not move an adopted Dispatch, even where both read 
 ### Install the setup without Dispatch
 
 Set `ENVOY_PROJECT_ACCESS_MODE=named-only` in `.env`.
-Leave out every setting that gives the setup a Dispatch to ask, which this mode refuses: `ENVOY_DISPATCH_DATA_VOLUME`, `ENVOY_DISPATCH_IMAGE_TAG`, `ENVOY_ROLE_PROJECT_ACCESS_*`, `DISPATCH_PROJECT_VISIBILITY_SOCKET` and `DISPATCH_OIDC_ISSUER_SOCKETS`.
+The lifecycle passes `ENVOY_ROLE_PROJECT_ACCESS_MODE=named-only` to the running role service through `single-node.named-only.compose.yml`; missing authority settings alone do not select that mode.
+Leave out every setting that gives the setup a Dispatch to ask, which this mode refuses: `ENVOY_DISPATCH_DATA_VOLUME`, `ENVOY_DISPATCH_IMAGE_TAG`, `ENVOY_ROLE_PROJECT_ACCESS_URL`, `ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE`, `ENVOY_ROLE_PROJECT_ACCESS_SOCKET`, `ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL`, `DISPATCH_PROJECT_VISIBILITY_SOCKET` and `DISPATCH_OIDC_ISSUER_SOCKETS`.
+An override must preserve the role service's explicit named-only mode and add no other `ENVOY_ROLE_PROJECT_ACCESS_*` setting, even with an empty value.
+The role service refuses to start with neither explicit named-only nor the URL and token-file pair, or with both selections.
 A `DATABASE_URL` in the same `.env` is for a standalone Dispatch alone; the setup does not read it in this mode.
 
 The mode grants no project.

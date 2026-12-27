@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roleservice/jsstore"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/presence"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -84,6 +85,8 @@ type ownerMarksRig struct {
 	recoveryCalls    int
 	lastReadOpts     jsstore.MarkReadOptions
 	recoverySessions []string
+	sessions         map[string][]presence.PresenceEntry
+	presenceErr      error
 	fenceCalls       int
 	fenceErr         error
 	leaseStreamID    string
@@ -107,6 +110,7 @@ func newOwnerMarksRig(t *testing.T) *ownerMarksRig {
 		listStore:       listStore,
 		notesGate:       notesGate,
 		marks:           map[string]jsstore.MarkEvidence{},
+		sessions:        map[string][]presence.PresenceEntry{},
 		leaseStreamID:   ownerMarkLeaseStream,
 		wakeKey:         bytes.Repeat([]byte{0x42}, native.WakeKeyBytes),
 		applies:         map[string]map[string]rolelease.ApplicabilityState{},
@@ -159,6 +163,15 @@ func newOwnerMarksRig(t *testing.T) *ownerMarksRig {
 			rig.mu.Lock()
 			defer rig.mu.Unlock()
 			return append([]string(nil), rig.recoverySessions...), nil
+		},
+		ReadPresence: func(_ context.Context, sid string) (presence.SessionPresence, error) {
+			rig.mu.Lock()
+			defer rig.mu.Unlock()
+			if rig.presenceErr != nil {
+				return presence.SessionPresence{}, rig.presenceErr
+			}
+			entries := append([]presence.PresenceEntry(nil), rig.sessions[sid]...)
+			return presence.SessionPresence{Present: len(entries) > 0, Entries: entries}, nil
 		},
 		PutRolesFence: func(_ context.Context) (uint64, error) {
 			rig.mu.Lock()

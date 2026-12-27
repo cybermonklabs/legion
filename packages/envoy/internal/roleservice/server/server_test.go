@@ -196,7 +196,7 @@ func newServerRigOn(t *testing.T, omit, url, adminURL string, rpcOption, storage
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	r := &serverRig{t: t, admin: admin, js: js, url: url, ctx: ctx, cancel: cancel, backend: &memoryAuthority{}, credentials: credentials}
-	r.s = New(Config{Values: Values{NATSURLs: []string{url}, environment: map[string]string{}}, Authority: rolegeneration.NewAuthority(r.backend), Credentials: credentials, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), RecheckPeriod: 20 * time.Millisecond})
+	r.s = New(Config{Values: Values{NATSURLs: []string{url}, ProjectAccessMode: projectAccessNamedOnly, environment: map[string]string{}}, Authority: rolegeneration.NewAuthority(r.backend), Credentials: credentials, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), RecheckPeriod: 20 * time.Millisecond})
 	r.done = make(chan error, 1)
 	t.Cleanup(func() {
 		cancel()
@@ -361,6 +361,7 @@ func (r *serverRig) projectAccess(server *projectaccesstest.Server, token string
 	if err != nil {
 		r.t.Fatal(err)
 	}
+	r.s.values.ProjectAccessMode = values.ProjectAccessMode
 	r.s.values.ProjectAccessURL = values.ProjectAccessURL
 	r.s.values.ProjectAccessTokenFile = values.ProjectAccessTokenFile
 }

@@ -39,6 +39,7 @@ func TestRoleServiceConstructPreservesExplicitModeAndUpstreamAuthorityInputs(t *
 			require.NoError(t, err)
 			runtime := renderedTaskOf(t, childrenOf(t, m), "example-roles-task")
 			require.NotContains(t, runtime.containers, "dispatch-token-writer")
+			require.Equal(t, map[string]string{"ENVOY_ROLE_PROJECT_ACCESS_MODE": "named-only"}, projectAccessEnvironment(runtime.env("role-service")))
 		})
 	}
 	t.Run("resolved public fields keep upstream dependency", func(t *testing.T) {
@@ -56,5 +57,10 @@ func TestRoleServiceConstructPreservesExplicitModeAndUpstreamAuthorityInputs(t *
 		require.Contains(t, children["example-roles-task"].RPC.GetPropertyDependencies()["containerDefinitions"].GetUrns(), string(upstream))
 		require.Contains(t, children["example-roles-project-access-ingress-task"].RPC.GetPropertyDependencies()["securityGroupId"].GetUrns(), string(upstream))
 		require.Contains(t, children["example-roles-provision"].RPC.GetPropertyDependencies()["triggers"].GetUrns(), string(upstream))
+		runtime := renderedTaskOf(t, children, "example-roles-task")
+		require.Equal(t, map[string]string{
+			"ENVOY_ROLE_PROJECT_ACCESS_URL":        "https://dispatch.internal.example",
+			"ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE": "/run/envoy-dispatch-token/token",
+		}, projectAccessEnvironment(runtime.env("role-service")))
 	})
 }

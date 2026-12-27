@@ -121,27 +121,27 @@ type scenario struct {
 	dispatchOld   string
 	dispatchIssue string
 
-	authorityFile    string
-	host             bool
-	named            bool
-	standalone       *scenario
-	scope            string
-	projects         []string
-	dispatchData     string
-	dispatchPass     string
-	firstDispatchEnd time.Time
-	externalNetwork  bool
-	fixtureNetwork   string
-	updaterUnit      string
-	updaterEnabled   bool
-	adoptArguments   []string
-	legacyFiles      []string
-	legacyEnv        string
-	concurrentProof  map[string]any
-	captureProof     map[string]any
-	resetProof       map[string]any
-	firstProvision   string
-	unrecordedProof  map[string]any
+	authorityFile       string
+	host                bool
+	named               bool
+	standalone          *scenario
+	scope               string
+	projects            []string
+	dispatchData        string
+	dispatchPass        string
+	firstDispatchEnd    time.Time
+	externalNetwork     bool
+	fixtureNetwork      string
+	updaterUnit         string
+	updaterEnabled      bool
+	adoptArguments      []string
+	legacyFiles         []string
+	legacyEnv           string
+	concurrentProof     map[string]any
+	captureProof        map[string]any
+	resetProof          map[string]any
+	firstProvision      string
+	unrecordedProof     map[string]any
 	seed                *seedManifest
 	seedInput           string
 	seedCaptures        map[string]seedCapture
@@ -208,6 +208,17 @@ type container struct {
 
 func (c container) longRunning() bool {
 	return c.HostConfig.RestartPolicy.Name == "always" || c.HostConfig.RestartPolicy.Name == "unless-stopped"
+}
+
+func (c container) projectAccess() map[string]string {
+	settings := map[string]string{}
+	for _, entry := range c.Config.Env {
+		key, value, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(key, "ENVOY_ROLE_PROJECT_ACCESS_") {
+			settings[key] = value
+		}
+	}
+	return settings
 }
 
 func command(stdin io.Reader, bound time.Duration, name string, args ...string) (string, string, error) {
@@ -320,6 +331,7 @@ func prepareScenario(t *testing.T) *scenario {
 	s.scope = "public"
 	if s.named {
 		s.scope, s.projects = "named", []string{proofProject}
+		s.authorityFile = s.composeDir + "/single-node.named-only.compose.yml"
 	}
 	s.envoyImage = envoyRepository + ":" + s.imageTag(t)
 
@@ -373,7 +385,7 @@ func prepareScenario(t *testing.T) *scenario {
 	must(t, "tar", "-C", s.checkout, "--null", "--verbatim-files-from", "-T", manifest, "-cf", archive)
 	mustSudo(t, "tar", "--no-same-owner", "-xf", archive, "-C", s.root)
 	must(t, "rm", archive)
-	for _, name := range []string{"single-node.compose.yml", "single-node.dispatch.compose.yml", "single-node.host-authority.compose.yml", "single-node.host-dispatch.compose.yml", "dispatch.compose.yml"} {
+	for _, name := range []string{"single-node.compose.yml", "single-node.named-only.compose.yml", "single-node.dispatch.compose.yml", "single-node.host-authority.compose.yml", "single-node.host-dispatch.compose.yml", "dispatch.compose.yml"} {
 		mustSudo(t, "install", "-o", "root", "-g", "root", "-m", "0644", filepath.Join(checkout, name), s.composeDir+"/"+name)
 	}
 	for _, name := range []string{"single-node-install.sh", "single-node.sh"} {

@@ -13,8 +13,9 @@ The command accepts no positional arguments.
 | --- | --- |
 | `ENVOY_ROLE_GENERATION_OBJECT` | A provisioned `gs://bucket/object` or password-free `postgres://` authority address. Missing configuration keeps health available and readiness at 503. A PostgreSQL password belongs in the URL's `passfile`, not in the URL. |
 | `ENVOY_ROLE_LISTEN_ADDR` | Health, readiness and metrics address; defaults to `:9040`. |
-| `ENVOY_ROLE_PROJECT_ACCESS_URL` | Optional Dispatch base HTTP(S) URL, paired with `ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE`. It must contain no credentials, query or fragment. |
-| `ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE` | The role service's own token for Dispatch's public-visibility route. Set both project-access inputs or neither. The shared account-token reader opens it on demand and refreshes its cached token after 30 seconds. |
+| `ENVOY_ROLE_PROJECT_ACCESS_MODE` | `named-only` only, for a setup that does not read project visibility from Dispatch. No other `ENVOY_ROLE_PROJECT_ACCESS_*` setting can be set with it. Leave it unset to use Dispatch; an empty value is refused. |
+| `ENVOY_ROLE_PROJECT_ACCESS_URL` | Dispatch's base HTTP(S) URL. Required together with `ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE`, unless the mode is `named-only`. It must contain no credentials, query or fragment. |
+| `ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE` | The role service's own token for Dispatch's public-visibility route. Required together with the URL, unless the mode is `named-only`. The shared account-token reader opens it on demand and refreshes its cached token after 30 seconds. |
 | `ENVOY_ROLE_PROJECT_ACCESS_SOCKET` | Optional absolute path of the Unix socket that carries every visibility request. The URL still supplies the HTTP origin. A stopped socket is an error: no TCP request replaces it. |
 | `ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL` | Optional `socks5://` or `socks5h://` `host:port` proxy that carries every visibility request and resolves the host. A stopped proxy is an error: no direct request replaces it. Set this or the socket, not both; each needs the URL and token file. |
 | `NATS_URLS` | Comma-separated hub URLs without user names or passwords. |
@@ -41,15 +42,20 @@ Duplicate identities, duplicate JSON fields, unknown fields and noncanonical sco
 A caller's authority must equal its configured scope; the request cannot grant itself projects.
 Session and listener rows are not accepted: those callers prove their scope through their canonical context hash and server-enforced request subject.
 
+The service starts with Dispatch's URL and token file, or with the mode `named-only`.
+It refuses to start with both, with neither, or with only one of the URL and the token file.
+
 Verified explicitly named projects remain usable without a local Dispatch, including private projects.
 Person and public scopes can reach an unlisted project only after Dispatch explicitly answers that it is public.
 Each such read asks `GET /api/v2/projects/{key}/public-visibility` with no query, using the shared `projectaccess.Client` and the role service's own account token.
 Dispatch answers `public` or `private`, and answers `private` for a missing, preparing or private project alike.
 The client neither reads nor writes the project answers that `projectaccess` caches or keeps, so an earlier public answer does not extend reach during an outage.
 It follows no redirect and takes no proxy from the environment.
-Missing configuration, an unreadable token, an unavailable Dispatch or any answer other than an exact classification of the asked project adds no reach.
+An unreadable token, an unavailable Dispatch or any answer other than an exact classification of the asked project adds no reach.
 The listener's `envoy_private_projects` bucket and `synced` marker supply no authority to the role service.
 Project-less operations retain their scope's existing rule.
+In the mode `named-only` the service never asks Dispatch.
+A person or public scope then reaches only the projects that it names: a read of another project answers 503, and a send to it answers `unavailable`.
 
 Dispatch must trust the token's issuer and the audience `envoy-dispatch`, and list the service's exact account in `DISPATCH_PROJECT_VISIBILITY_READERS`.
 That list opens this one route; the account needs no entry in `DISPATCH_ACCESS_ACCOUNTS`.
@@ -76,6 +82,9 @@ A disconnect, credential renewal, credential keeper exit, authority change or ca
 The next attempt reopens all adapters; old captured helpers never acquire a replacement connection.
 The authority and both hub connections are checked again each minute.
 The engine's initial pass runs with the completion endpoint already subscribed; later passes run sequentially each minute.
+Outside `named-only`, each of these passes also asks Dispatch to classify one fixed project, `ENVOY`, which need not exist.
+A minute pass repeats a read that gets no answer until 30 seconds after the pass began, and then logs the failure.
+The service keeps serving without an answer, and `/readyz` does not depend on it.
 
 The NATS micro service is `envoy-roles`.
 Only `read`, `send` and `complete.listener` are registered.
@@ -114,3 +123,8 @@ Converted actions require the same leader-copy identity check as canonical recor
 The delete-marker collectors are recreated for each attempt and generation.
 `envoy_role_marker_collection_passes_total{bucket}` counts only complete, acknowledged collection passes, not readiness or an attempted scan.
 `envoy_role_service_ready` and `envoy_role_service_generation` report the live serving state.
+`envoy_roles_marks_reader_ready` is 1 while two things hold: the serving attempt's fenced read of `envoy_session_marks` was accepted, and, outside `named-only`, Dispatch has classified the fixed project since the process started.
+A later failed read of Dispatch does not set the series back.
+A new process needs a new answer from Dispatch, and each new serving attempt needs a new fenced read.
+The fenced read writes the `roles-fence` key of that bucket, and a minute pass repeats it until it is accepted.
+An absent bucket or a refused write keeps the series at 0 and does not stop the service.

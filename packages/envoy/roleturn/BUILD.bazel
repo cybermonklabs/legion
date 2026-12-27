@@ -18,6 +18,7 @@ go_library(
 
 go_test(
     name = "roleturn_test",
+    size = "small",
     srcs = [
         "original_test.go",
         "turn_test.go",

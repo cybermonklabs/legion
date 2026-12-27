@@ -236,10 +236,11 @@ usage error:
 | `ENVOY_TOPOLOGY_AUTH_CONF_FILE` | the final resolved hub configuration, required with `own-release`; no ConfigMap fallback |
 | `ENVOY_TOPOLOGY_ACCOUNTS_BLOCK` | `none` where the render holds no accounts block, or the 64 lowercase hex digits of the applied block, which the key `layout` of `envoy-deny-proofs` must name; unset refuses every protected family outside `own-release`, which ignores it |
 
-With `own-release`, the command derives the denied families from the release's canonical builders.
-It reads the final resolved file once for both static users and account layout, refusing any include or variable reference before parsing further.
+With `own-release`, the command derives the denied families from the release's canonical builders and requires a live unclustered connection.
+Each admission pass that would add a protected capture reads the final resolved file once for both static users and account layout, refusing any include or variable reference before parsing further.
 It compares the parsed accounts, users, exports, imports and mappings against the release's declared layout for that setup (`StepNone` today) and refuses any difference by path, while still judging each builder and static user.
-It refuses an unreadable file, an empty static-user census or a live clustered connection.
+An unreadable file or an empty static-user census refuses the protected captures; `apply` leaves them off, applies the other stores and exits 1.
+A run that adds no protected capture does not read the file, so neither its absence nor its layout makes `deny-check` fail.
 Each redial checks the connected hub again.
 The clustered list and `wait` inputs keep their live ConfigMap evidence.
 

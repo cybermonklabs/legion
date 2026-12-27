@@ -114,7 +114,18 @@ func (r *scenarioRig) publicRoleTask(t *testing.T, lifetime string, tailnet bool
 		args = append(args, "--project-access-security-group-id", "sg-dispatch")
 	}
 	definitions := ecsContainers(t, rendered(t, args...))
+	wantAccess := map[string]string{
+		"ENVOY_ROLE_PROJECT_ACCESS_URL":        "https://" + publicDispatchHost,
+		"ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE": publicDispatchTokenFile,
+	}
+	if tailnet {
+		wantAccess["ENVOY_ROLE_PROJECT_ACCESS_URL"] = "https://" + publicTailnetHost
+		wantAccess["ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL"] = "socks5h://127.0.0.1:1055"
+	}
 	for i := range definitions {
+		if definitions[i].Name == roleServiceName {
+			require.Equal(t, wantAccess, projectAccessEnvironment(definitions[i].env()))
+		}
 		if definitions[i].Name == writerName || definitions[i].Name == publicDispatchWriter {
 			definitions[i] = withLifetime(definitions[i], lifetime)
 		}

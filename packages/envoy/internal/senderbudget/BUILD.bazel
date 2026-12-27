@@ -19,6 +19,7 @@ go_library(
 
 go_test(
     name = "senderbudget_test",
+    size = "small",
     srcs = ["budget_test.go"],
     embed = [":senderbudget"],
     deps = [

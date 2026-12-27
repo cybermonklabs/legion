@@ -173,9 +173,12 @@ Supply `--project-access-url https://<Dispatch host>`, `--project-access-audienc
 The HTTPS front-door form uses `--project-access-security-group-id`.
 The tailnet form uses all of `--project-access-tailnet-image`, `--project-access-tailnet-client-secret-arn`, `--project-access-tailnet-hostname` and one or more `--project-access-tailnet-tag` flags.
 Public mode renders separate essential NATS and Dispatch token writers, separate volumes, read-only runtime token mounts and both writer-health dependencies.
+The public role-service environment contains `ENVOY_ROLE_PROJECT_ACCESS_URL` and `ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE`, and omits `ENVOY_ROLE_PROJECT_ACCESS_MODE`.
 Only the tailnet form adds its client-only SOCKS transport; it publishes no application port.
-`--project-access-mode named-only` omits all Dispatch authority resources and rejects supplied authority flags.
-The runtime then retains its independent NATS writer, uses `--authority-address` with its own database user and adds no unlisted-public reach.
+`--project-access-mode named-only` explicitly renders `ENVOY_ROLE_PROJECT_ACCESS_MODE=named-only` in the role-service container, omits all Dispatch authority resources and rejects supplied authority flags.
+It emits none of `ENVOY_ROLE_PROJECT_ACCESS_URL`, `ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE`, `ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL` or `ENVOY_ROLE_PROJECT_ACCESS_SOCKET`.
+The runtime retains its independent NATS writer, uses `--authority-address` with its own database user and adds no unlisted-public reach.
+The role service refuses to start with neither explicit named-only nor the URL and token-file pair, or with both selections.
 It creates no authority tables or hub stores and enables no first-use lease moves.
 
 A program can run what these print under Docker: give each writer `AWS_ENDPOINT_URL_STS` naming a fake issuer that answers `GetWebIdentityToken`, credentials for it, and `AWS_REGION`, and give each container the secrets as plain variables.

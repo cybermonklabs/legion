@@ -445,11 +445,7 @@ func (s *scenario) namedPrivate(t *testing.T) {
 		}
 	}
 	require.NotContains(t, s.config.Services, "dispatch")
-	for _, name := range []string{"ENVOY_ROLE_PROJECT_ACCESS_URL", "ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE", "ENVOY_ROLE_PROJECT_ACCESS_SOCKET"} {
-		for _, setting := range s.containers(t)["role-service"].Config.Env {
-			require.False(t, strings.HasPrefix(setting, name+"=") && setting != name+"=", "named-only retained %s", name)
-		}
-	}
+	require.Equal(t, map[string]string{"ENVOY_ROLE_PROJECT_ACCESS_MODE": "named-only"}, s.containers(t)["role-service"].projectAccess())
 	client := s.startSession(t)
 	result := s.delivery(t, client, "named-"+word(t), proofProject, "private-"+word(t), "named-private")
 	s.evidence(t, "named-private.json", result)

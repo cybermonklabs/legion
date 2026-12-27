@@ -81,7 +81,9 @@ func RoleServiceContainerDefinitions(s RoleService) (string, error) {
 	dependencies := []core.Object{{{Key: "containerName", Value: NatsTokenWriterName}, {Key: "condition", Value: "HEALTHY"}}}
 	writer := TokenWriter{Image: s.Image, Audience: s.Audience, LogGroup: s.LogGroup, Region: s.Region, Essential: true}
 	containers := []core.Object{nil, writer.container()}
-	if p := s.ProjectAccess; p.URL != nil {
+	if p := s.ProjectAccess; p.Mode != nil && *p.Mode == "named-only" {
+		env = append(env, environment("ENVOY_ROLE_PROJECT_ACCESS_MODE", "named-only"))
+	} else {
 		env = append(env, environment("ENVOY_ROLE_PROJECT_ACCESS_URL", *p.URL),
 			environment("ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE", DispatchTokenFile))
 		mounts = append(mounts, mountAt(DispatchTokenVolume, dispatchTokenDir, true))

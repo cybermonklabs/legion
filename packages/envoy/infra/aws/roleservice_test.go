@@ -133,6 +133,7 @@ func TestRoleServiceRunsAfterProvisioningWithoutMakingProvisioningWait(t *testin
 	require.Equal(t, "postgres://role_generation_service@"+authorityEndpoint+":5432/role_generation?sslmode=verify-full&sslrootcert=/etc/ssl/rds/global-bundle.pem",
 		runtime.env("role-service")["ENVOY_ROLE_GENERATION_OBJECT"])
 	require.NotContains(t, runtime.containers["role-service"], "secrets")
+	require.Equal(t, map[string]string{"ENVOY_ROLE_PROJECT_ACCESS_MODE": "named-only"}, projectAccessEnvironment(runtime.env("role-service")))
 	require.Contains(t, runtime.volumes(), "nats-token")
 	require.Equal(t, true, runtime.containers["nats-token-writer"]["essential"])
 	service := inputsOf(t, children, "example-roles-service")

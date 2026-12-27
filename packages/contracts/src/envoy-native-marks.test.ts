@@ -70,6 +70,7 @@ import {
   RECONCILE_GEN_MAX_BYTES,
   roleNoneWaitsMsgId,
   roleRestoreWakeMsgId,
+  roleUnmatchedWakeMsgId,
   roleWakeMsgId,
   WAKE_KEY_VALUE_MAX_BYTES,
 } from "./envoy-native-marks";
@@ -92,7 +93,7 @@ interface Row {
 interface RoleLaneIdRow {
   readonly name: string;
   readonly key: string;
-  readonly operation: "nonewaits" | "wake" | "restore";
+  readonly operation: "nonewaits" | "wake" | "unmatched" | "restore";
   readonly session: string;
   readonly lane: string;
   readonly n: number;
@@ -550,6 +551,8 @@ function roleId(row: RoleLaneIdRow): string {
         row.n,
         row.oldest_publication_digest as string
       );
+    case "unmatched":
+      return roleUnmatchedWakeMsgId(key, row.session, row.lane, row.n);
     case "restore":
       return roleRestoreWakeMsgId(key, row.session, row.lane, row.n, row.interval_index as number);
   }

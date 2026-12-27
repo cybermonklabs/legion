@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2016 # each hook expands its variables when a stand-in runs it
+# shellcheck disable=SC2016
 set -euo pipefail
 umask 022
 
@@ -50,7 +50,6 @@ operator=$(id -u)
 bin=$root/bin
 mkdir -p "$bin"
 
-# The lifecycle passes on DOCKER_* alone, so the stand-ins find their world through DOCKER_FAKE.
 cat >"$bin/docker" <<'EOF'
 #!/usr/bin/env python3
 import json
@@ -260,7 +259,7 @@ new_world() {
   mkdir -p "$world/release/compose" "$world/release/scripts" "$world/host" "$world/approvals" "$world/fake/containers" "$world/fake/volumes" "$world/fake/base" \
     "$world/state/sessions" "$world/state/private/dispatch-nats" "$world/state/private/dispatch-account" \
     "$world/state/project-authority" "$world/state/issuer-public" "$world/state/installation/guard"
-  cp "$here/../compose/"* "$world/release/compose/"
+  cp "$here/../compose/"*.yml "$here/../compose/"*.example "$here/../compose/"*.sh "$here/../compose/"*.py "$world/release/compose/"
   cp "$here/autodeploy.sh" "$here/compose-refusal.sh" "$here/installed-dispatch.sh" "$world/release/scripts/"
   printf 'a.token\n' | tee "$world/state/private/dispatch-nats/token" >"$world/state/private/dispatch-account/token"
   chmod 0644 "$world/state/private"/*/token
@@ -346,11 +345,30 @@ unchanged_start_refused() {
   started_nothing || fail "$1: the refused start started or stopped a service"
 }
 
+role_project_access() {
+  python3 -c '
+import json, sys
+services = json.load(open(sys.argv[1]))["services"]
+want = json.loads(sys.argv[2])
+found_role = False
+for name, service in services.items():
+    found = {k: v for k, v in (service.get("environment") or {}).items() if k.startswith("ENVOY_ROLE_PROJECT_ACCESS_")}
+    if name == "role-service":
+        found_role = True
+        if found != want:
+            sys.exit(1)
+    elif found:
+        sys.exit(1)
+sys.exit(not found_role)
+' "$world/state/installation/base.compose.json" "$1"
+}
+
 fresh_installed() {
   [ "$(state_value topology)" = integrated ] && [ "$(state_value release)" = 1.2.3 ] && [ -z "$(state_value dispatch_pin)" ] &&
     [ "$(running envoy-single-node)" = 1.2.3 ] && [ -e "$world/fake/volumes/envoy-dispatch-data" ] &&
     [ "$(env_value "$setup_env" ENVOY_INSTALLATION_STATE)" = "$state" ] && [ -z "$(env_value "$setup_env" ENVOY_DISPATCH_IMAGE_TAG)" ] &&
-    [ "$(container_env envoy-single-node DISPATCH_PROJECT_VISIBILITY_READERS)" = system:serviceaccount:envoy:role-service=machine ]
+    [ "$(container_env envoy-single-node DISPATCH_PROJECT_VISIBILITY_READERS)" = system:serviceaccount:envoy:role-service=machine ] &&
+    role_project_access '{"ENVOY_ROLE_PROJECT_ACCESS_URL":"http://dispatch:8766","ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE":"/run/envoy/token/dispatch"}'
 }
 installed_world() {
   new_public_world "$1"
@@ -375,7 +393,8 @@ fresh_refused() {
 }
 named_only() {
   [ "$(state_value topology)" = named-only ] && [ -z "$(ls "$world/fake/containers")" ] &&
-    ! grep -qE 'cret-canary|"DATABASE_URL"|ENVOY_ROLE_PROJECT_ACCESS' "$world/state/installation/base.compose.json"
+    ! grep -qE 'cret-canary|"DATABASE_URL"' "$world/state/installation/base.compose.json" &&
+    role_project_access '{"ENVOY_ROLE_PROJECT_ACCESS_MODE":"named-only"}'
 }
 approve() {
   printf '{"installation":"envoy-dispatch","browser_host":"%s","browser_port":%s,"image":"%s"}\n' "$1" "$2" "$3" >"$world/approvals/approval.json"
@@ -415,7 +434,8 @@ adopt() {
 adopted() {
   [ "$(state_value topology)" = host ] && [ "$(running envoy-dispatch)" = 1.3.0 ] && [ "$(phase)" = resumed ] &&
     [ "$(env_value "$host_env" ENVOY_IMAGE_TAG)" = 1.2.3 ] && [ "$(env_value "$host_env" ENVOY_DISPATCH_IMAGE_TAG)" = 1.3.0 ] &&
-    [ "$(env_value "$host_env" ENVOY_INSTALLATION_STATE)" = "$state" ]
+    [ "$(env_value "$host_env" ENVOY_INSTALLATION_STATE)" = "$state" ] &&
+    role_project_access '{"ENVOY_ROLE_PROJECT_ACCESS_URL":"http://dispatch","ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE":"/run/envoy/token/dispatch","ENVOY_ROLE_PROJECT_ACCESS_SOCKET":"/run/envoy/project-authority/dispatch.sock"}'
 }
 kept_settings() {
   [ "$(container_env envoy-dispatch DISPATCH_TRUSTED_PROXY_RANGES)" = 100.64.7.0/24 ] &&
@@ -567,27 +587,40 @@ group_named_only() {
   set_line "$setup_env" DATABASE_URL "$database"
   single_node install
   succeeded "a named-only installation runs no Dispatch and gives a standalone one's DATABASE_URL to no service" named_only
+  single_node start
+  succeeded 'a named-only start preserves the explicit runtime mode' named_only
+  single_node upgrade --image-tag 1.3.0
+  succeeded 'a named-only upgrade preserves the explicit runtime mode' named_only
   for setting in ENVOY_DISPATCH_DATA_VOLUME=envoy-dispatch-data ENVOY_DISPATCH_IMAGE_TAG=1.2.3 ENVOY_ROLE_PROJECT_ACCESS_URL=http://dispatch:8766 \
-    ENVOY_ROLE_PROJECT_ACCESS_SOCKET=/run/dispatch.sock DISPATCH_PROJECT_VISIBILITY_SOCKET=/run/dispatch.sock; do
+    ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE=/run/envoy/token/dispatch ENVOY_ROLE_PROJECT_ACCESS_SOCKET=/run/dispatch.sock \
+    ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL=socks5h://127.0.0.1:1055 DISPATCH_PROJECT_VISIBILITY_SOCKET=/run/dispatch.sock; do
     new_world "named-only-${setting%%=*}"
     set_line "$setup_env" ENVOY_PROJECT_ACCESS_MODE named-only
     set_line "$setup_env" "${setting%%=*}" "${setting#*=}"
     fresh_refused "a named-only installation with ${setting%%=*}" "${setting%%=*}"
   done
-  new_world named-only-override
-  set_line "$setup_env" ENVOY_PROJECT_ACCESS_MODE named-only
-  cat >"$world/release/compose/authority.yml" <<'EOF'
+  for setting in ENVOY_ROLE_PROJECT_ACCESS_URL=http://dispatch:8766 ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE=/run/envoy/token/dispatch \
+    ENVOY_ROLE_PROJECT_ACCESS_SOCKET=/run/envoy/project-authority/dispatch.sock ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL=socks5h://127.0.0.1:1055 \
+    ENVOY_ROLE_PROJECT_ACCESS_OTHER=forbidden 'ENVOY_ROLE_PROJECT_ACCESS_URL=""' 'ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE=""' \
+    'ENVOY_ROLE_PROJECT_ACCESS_SOCKET=""' 'ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL=""' 'ENVOY_ROLE_PROJECT_ACCESS_OTHER=""' \
+    ENVOY_ROLE_PROJECT_ACCESS_MODE=public 'ENVOY_ROLE_PROJECT_ACCESS_MODE=""' ENVOY_ROLE_PROJECT_ACCESS_MODE=null; do
+    key=${setting%%=*}
+    value=${setting#*=}
+    new_world "named-only-override-$key-${value//[^[:alnum:]]/}"
+    set_line "$setup_env" ENVOY_PROJECT_ACCESS_MODE named-only
+    cat >"$world/release/compose/authority.yml" <<EOF
 services:
   role-service:
     environment:
-      ENVOY_ROLE_PROJECT_ACCESS_URL: http://dispatch:8766
+      $key: $value
 EOF
-  single_node install --override-file "$world/release/compose/authority.yml"
-  refused 'a named-only installation whose override adds an authority' ENVOY_ROLE_PROJECT_ACCESS_URL
+    single_node install --override-file "$world/release/compose/authority.yml"
+    refused "a named-only installation whose override changes $key to $value" "$key"
+    if started_nothing && [ ! -e "$state" ]; then :; else fail "the refused named-only override $key started a service or recorded an installation"; fi
+  done
 }
 
 group_earlier_setup() {
-  # The one-machine setup without authentication has the same project and the same hub volume.
   for mode in public named-only; do
     new_public_world "earlier-setup-$mode"
     if [ "$mode" = named-only ]; then
@@ -729,7 +762,6 @@ group_adoption_approval() {
 }
 
 group_adoption_refusals() {
-  # Each row serves a Dispatch that adoption must refuse: name|refusal|env setting|site setting|approved address.
   while IFS='|' read -r name want env_line site_line address <&7; do
     host_world "refused-${name// /-}"
     [ -z "$env_line" ] || set_line "$host_env" "${env_line%%=*}" "${env_line#*=}"

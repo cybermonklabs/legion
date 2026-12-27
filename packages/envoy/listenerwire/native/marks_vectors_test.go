@@ -568,6 +568,8 @@ func roleLaneID(row roleLaneIDRow) (string, error) {
 		return native.RoleNoneWaitsMsgID(key, row.Session, row.Lane, row.N, row.Order, row.LeaseStreamID)
 	case "wake":
 		return native.RoleWakeMsgID(key, row.Session, row.Lane, row.N, row.OldestPublicationDigest)
+	case "unmatched":
+		return native.RoleUnmatchedWakeMsgID(key, row.Session, row.Lane, row.N)
 	default:
 		return native.RoleRestoreWakeMsgID(key, row.Session, row.Lane, row.N, row.IntervalIndex)
 	}

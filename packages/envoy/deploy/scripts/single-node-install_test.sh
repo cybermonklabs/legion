@@ -196,7 +196,6 @@ if [ "$status" -eq 0 ] && [ "$(cat "$world/compose/.env")" = "$env_after" ] &&
   pass 'a second run changes no setting and makes no directory again'
 else fail "a second run: exit $status: $output"; fi
 
-# natscred.FromEnvironment refuses a seed beside a token, so each provisioning step must see only its own.
 one_credential_each() {
   local block step
   block=$(awk '/^  provision:$/ { on = 1; next } on && /^  [a-z]/ { exit } on' <<<"$1")
@@ -210,8 +209,6 @@ one_credential_each() {
   [ "$(grep -c NATS_NKEY_SEED_FILE <<<"$block")" = 1 ]
 }
 
-# The setup keeps its five audiences apart, and Dispatch's token for the listener is for the account
-# that its hub entry names, with the audience that the listener trusts from the setup's issuer.
 audiences_apart() {
   local name line audiences=() account
   for name in BROKER_NATS_K8S_AUDIENCE BROKER_K8S_OIDC_AUDIENCE BROKER_POD_REGISTRATION_AUDIENCE BROKER_EXCHANGE_K8S_AUDIENCE ENVOY_OIDC_AUDIENCE; do
@@ -243,12 +240,17 @@ setup = [("broker", "127.0.0.1", "930"), ("listener", "127.0.0.1", "920"), ("nat
 if form == "integrated":
     good = settings == {"ENVOY_ROLE_PROJECT_ACCESS_URL": "http://dispatch:8766", "ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE": "/run/envoy/token/dispatch"}
     good = good and published == sorted([*setup, ("dispatch", "127.0.0.1", "910")]) and "build" not in services["dispatch"]
-else:
+    good = good and token in issuer["command"]
+elif form == "host":
     good = settings == {"ENVOY_ROLE_PROJECT_ACCESS_URL": "http://dispatch", "ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE": "/run/envoy/token/dispatch", "ENVOY_ROLE_PROJECT_ACCESS_SOCKET": "/run/envoy/project-authority/dispatch.sock"}
     good = good and published == setup and "dispatch" not in services and role["group_add"] == ["2303"]
     good = good and mounts["/run/envoy/project-authority"] and not mounts["/run/envoy/issuer-public"]
     good = good and "--discovery-socket=/run/envoy/issuer-public/issuer.sock" in issuer["command"]
-sys.exit(not (good and token in issuer["command"]))
+    good = good and token in issuer["command"]
+else:
+    good = settings == {"ENVOY_ROLE_PROJECT_ACCESS_MODE": "named-only"}
+    good = good and published == setup and "dispatch" not in services and token not in issuer["command"]
+sys.exit(not good)
 ' "$1"
 }
 
@@ -260,8 +262,8 @@ for docker_flag in DOCKER_COMPOSE_2_40_3:2.40.3 DOCKER_COMPOSE_2_12_2:2.12.2; do
     continue
   fi
   if resolved=$("$wrapper" compose -f "$world/compose/single-node.compose.yml" --env-file "$world/compose/.env" config 2>&1) &&
-    [[ $resolved == *"source: $state/private/dispatch-nats"* && $resolved == *"source: $state/private/dispatch-account"* && $resolved == *"source: $state/sessions"* && $resolved == *'user: 2101:2101'* && $resolved == *'published: "422"'* && $resolved == *'published: "930"'* && $resolved == *'published: "920"'* ]]; then
-    pass "Compose $version resolves the setup with the installed settings"
+    [[ $resolved == *"source: $state/private/dispatch-nats"* && $resolved == *"source: $state/private/dispatch-account"* && $resolved == *"source: $state/sessions"* && $resolved == *'user: 2101:2101'* && $resolved == *'published: "422"'* && $resolved == *'published: "930"'* && $resolved == *'published: "920"'* && $resolved != *ENVOY_ROLE_PROJECT_ACCESS_* ]]; then
+    pass "Compose $version resolves the setup with the installed settings and no implicit project-access mode"
   else fail "Compose $version: $resolved"; fi
   if one_credential_each "$resolved"; then
     pass "Compose $version gives buckets create the buckets seed alone and topology apply the token alone"
@@ -271,12 +273,12 @@ $(awk '/^  provision:$/ { on = 1 } on && /^  [a-z]/ && !/^  provision:$/ { exit 
     pass "Compose $version keeps five audiences apart and gives Dispatch's listener token its hub account"
   else fail "Compose $version: the audiences, or Dispatch's account at the listener, do not hold:
 $(grep -E 'AUDIENCE|OIDC_|DISPATCH_PRINCIPAL|NATS_SERVICES|readable-token|--url=' <<<"$resolved")"; fi
-  for form in integrated:single-node.dispatch.compose.yml host:single-node.host-authority.compose.yml; do
+  for form in integrated:single-node.dispatch.compose.yml host:single-node.host-authority.compose.yml named-only:single-node.named-only.compose.yml; do
     if env DATABASE_URL=postgres://dispatch:password@db.example/dispatch ENVOY_DISPATCH_DATA_VOLUME=dispatch-data DISPATCH_AGENT_TOKEN=token \
       DISPATCH_SERVER_URL=http://127.0.0.1:910 "$wrapper" compose -f "$world/compose/single-node.compose.yml" -f "$world/compose/${form#*:}" \
       --env-file "$world/compose/.env" config --format json | authority_wired "${form%%:*}"; then
-      pass "Compose $version wires the role service to a Dispatch in the ${form%%:*} form"
-    else fail "Compose $version: ${form#*:} does not wire the role service to Dispatch"; fi
+      pass "Compose $version wires the role service in the ${form%%:*} form"
+    else fail "Compose $version: ${form#*:} does not wire the role service for ${form%%:*}"; fi
   done
   if unresolved=$(cd "$world/compose" && "$wrapper" compose -f single-node.compose.yml --env-file single-node.env.example config 2>&1); then
     fail "Compose $version resolved the setup with no installation"

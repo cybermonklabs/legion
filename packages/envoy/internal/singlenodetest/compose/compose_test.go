@@ -53,9 +53,13 @@ func (s service) mounts() []string {
 	return mounts
 }
 
-func readCompose(t *testing.T) composeFile {
+func readCompose(t *testing.T, names ...string) composeFile {
 	t.Helper()
-	raw, err := os.ReadFile(composePath)
+	path := composePath
+	if len(names) != 0 {
+		path = "../../../deploy/compose/single-node." + names[0] + ".compose.yml"
+	}
+	raw, err := os.ReadFile(path)
 	require.NoError(t, err)
 	var compose composeFile
 	require.NoError(t, yaml.Unmarshal(raw, &compose))
@@ -80,6 +84,10 @@ func TestRoleServiceComposeStartsProductionRuntimeWithOwnIdentity(t *testing.T) 
 	for name, value := range role.Environment {
 		environment = append(environment, name+"="+value)
 	}
+	selected := readCompose(t, "named-only")
+	for name, value := range selected.Services["role-service"].Environment {
+		environment = append(environment, name+"="+value)
+	}
 	values, err := server.ReadSettings(environment)
 	require.NoError(t, err, "production runtime refuses the rendered setup settings")
 	require.Equal(t, ":9040", values.Listen)
@@ -98,6 +106,48 @@ func TestRoleServiceComposeStartsProductionRuntimeWithOwnIdentity(t *testing.T) 
 		"role-service-token:/run/envoy/token:ro",
 		"role-service-database:/run/envoy/database:ro",
 	}, role.mounts())
+}
+
+func TestRoleServiceComposeProjectAccessSelections(t *testing.T) {
+	base := readCompose(t).Services["role-service"].Environment
+	var environment []string
+	for name, value := range base {
+		environment = append(environment, name+"="+value)
+	}
+	_, err := server.ReadSettings(environment)
+	require.ErrorContains(t, err, "ENVOY_ROLE_PROJECT_ACCESS")
+	for _, row := range []struct {
+		name string
+		want map[string]string
+	}{
+		{"named-only", map[string]string{"ENVOY_ROLE_PROJECT_ACCESS_MODE": "named-only"}},
+		{"dispatch", map[string]string{
+			"ENVOY_ROLE_PROJECT_ACCESS_URL":        "http://dispatch:8766",
+			"ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE": "/run/envoy/token/dispatch",
+		}},
+		{"host-authority", map[string]string{
+			"ENVOY_ROLE_PROJECT_ACCESS_URL":        "http://dispatch",
+			"ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE": "/run/envoy/token/dispatch",
+			"ENVOY_ROLE_PROJECT_ACCESS_SOCKET":     "/run/envoy/project-authority/dispatch.sock",
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			overlay := readCompose(t, row.name)
+			got := overlay.Services["role-service"].Environment
+			require.Equal(t, row.want, got)
+			combined := slices.Clone(environment)
+			for name, value := range got {
+				combined = append(combined, name+"="+value)
+			}
+			values, err := server.ReadSettings(combined)
+			require.NoError(t, err)
+			require.Equal(t, row.want["ENVOY_ROLE_PROJECT_ACCESS_MODE"], values.ProjectAccessMode)
+			require.Equal(t, row.want["ENVOY_ROLE_PROJECT_ACCESS_URL"], values.ProjectAccessURL)
+			require.Equal(t, row.want["ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE"], values.ProjectAccessTokenFile)
+			require.Equal(t, row.want["ENVOY_ROLE_PROJECT_ACCESS_SOCKET"], values.ProjectAccessSocket)
+			require.Empty(t, values.ProjectAccessProxyURL)
+		})
+	}
 }
 
 func TestRoleServiceComposeCredentialVolumeHasOnlyItsThreeOwners(t *testing.T) {

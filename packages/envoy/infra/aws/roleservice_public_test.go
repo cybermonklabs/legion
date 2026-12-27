@@ -19,6 +19,16 @@ func publicRoleServiceArgs() *envoyaws.RoleServiceArgs {
 	return args
 }
 
+func projectAccessEnvironment(env map[string]string) map[string]string {
+	settings := map[string]string{}
+	for name, value := range env {
+		if strings.HasPrefix(name, "ENVOY_ROLE_PROJECT_ACCESS_") {
+			settings[name] = value
+		}
+	}
+	return settings
+}
+
 func TestRoleServicePublicAuthorityUsesNarrowHTTPSAndSeparateCredentials(t *testing.T) {
 	children, err := runRoleService(t, publicRoleServiceArgs())
 	require.NoError(t, err)
@@ -27,9 +37,10 @@ func TestRoleServicePublicAuthorityUsesNarrowHTTPSAndSeparateCredentials(t *test
 	require.Len(t, runtime.containers, 3)
 	require.Equal(t, "512", runtime.inputs["cpu"])
 	require.Equal(t, "1024", runtime.inputs["memory"])
-	require.Equal(t, "https://dispatch.internal.example", runtime.env("role-service")["ENVOY_ROLE_PROJECT_ACCESS_URL"])
-	require.Equal(t, "/run/envoy-dispatch-token/token", runtime.env("role-service")["ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE"])
-	require.NotContains(t, runtime.env("role-service"), "ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL")
+	require.Equal(t, map[string]string{
+		"ENVOY_ROLE_PROJECT_ACCESS_URL":        "https://dispatch.internal.example",
+		"ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE": "/run/envoy-dispatch-token/token",
+	}, projectAccessEnvironment(runtime.env("role-service")))
 	require.NotContains(t, runtime.containers, "project-access-tailnet")
 	require.Equal(t, []any{"sts", "--audience", "envoy-dispatch", "--token-file", "/run/envoy-dispatch-token/token"}, runtime.containers["dispatch-token-writer"]["command"])
 	require.Equal(t, true, mountsOf(runtime.containers["role-service"])["dispatch-token"]["readOnly"])
@@ -73,9 +84,7 @@ func TestRoleServiceNamedOnlyHasNoDispatchResources(t *testing.T) {
 	require.Equal(t, []string{"nats-token"}, runtime.volumes())
 	require.Equal(t, "256", runtime.inputs["cpu"])
 	require.Equal(t, "512", runtime.inputs["memory"])
-	for name := range runtime.env("role-service") {
-		require.NotContains(t, name, "PROJECT_ACCESS")
-	}
+	require.Equal(t, map[string]string{"ENVOY_ROLE_PROJECT_ACCESS_MODE": "named-only"}, projectAccessEnvironment(runtime.env("role-service")))
 	for _, name := range []string{"example-roles-dispatch-sts-identity-token", "example-roles-execution-project-access-oauth-read", "example-roles-project-access-ingress-task", "example-roles-task-egress-project-access"} {
 		require.NotContains(t, children, name)
 	}
@@ -94,7 +103,11 @@ func TestRoleServiceTailnetClientReadsOnlyItsOwnSecret(t *testing.T) {
 	require.Len(t, runtime.containers, 4)
 	require.Equal(t, "1024", runtime.inputs["cpu"])
 	require.Equal(t, "2048", runtime.inputs["memory"])
-	require.Equal(t, "socks5h://127.0.0.1:1055", runtime.env("role-service")["ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL"])
+	require.Equal(t, map[string]string{
+		"ENVOY_ROLE_PROJECT_ACCESS_URL":        "https://dispatch.internal.example",
+		"ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE": "/run/envoy-dispatch-token/token",
+		"ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL":  "socks5h://127.0.0.1:1055",
+	}, projectAccessEnvironment(runtime.env("role-service")))
 	require.NotContains(t, runtime.env("role-service"), "HTTPS_PROXY")
 	sidecar := runtime.containers["project-access-tailnet"]
 	require.Equal(t, true, sidecar["essential"])

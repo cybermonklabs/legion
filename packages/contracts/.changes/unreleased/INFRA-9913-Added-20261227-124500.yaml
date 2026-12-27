@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Export `roleUnmatchedWakeMsgId` beside `roleWakeMsgId` in
+  `@legion/contracts/envoy-native` and add shared positive and refusal vectors
+  for unmatched suspended-session wakes in `fixtures/envoy-native/marks.json`.
+time: 2026-12-27T12:45:00Z
+custom:
+    Issue: INFRA-9913

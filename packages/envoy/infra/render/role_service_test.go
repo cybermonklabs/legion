@@ -28,11 +28,14 @@ func TestRoleServiceContainersRunProductionWithTheirOwnWriter(t *testing.T) {
 	require.Equal(t, []any{"/usr/local/bin/envoy-role-service"}, service["entryPoint"])
 	require.Equal(t, exampleImage, service["image"])
 	require.Equal(t, map[string]string{
-		"AWS_REGION": "us-west-2", "NATS_URLS": "nats://hub:4222",
-		"NATS_SERVICE_TOKEN_FILE":      "/run/envoy-nats-token/token",
-		"ENVOY_ALLOW_REMOTE_NATS":      "1",
-		"ENVOY_ROLE_GENERATION_OBJECT": "postgres://role_generation_service@authority:5432/role_generation?sslmode=verify-full",
-		"ENVOY_ROLE_LISTEN_ADDR":       ":9040", "ENVOY_ROLE_FIRST_USE_MOVES": "false",
+		"AWS_REGION":                     "us-west-2",
+		"NATS_URLS":                      "nats://hub:4222",
+		"NATS_SERVICE_TOKEN_FILE":        "/run/envoy-nats-token/token",
+		"ENVOY_ALLOW_REMOTE_NATS":        "1",
+		"ENVOY_ROLE_GENERATION_OBJECT":   "postgres://role_generation_service@authority:5432/role_generation?sslmode=verify-full",
+		"ENVOY_ROLE_LISTEN_ADDR":         ":9040",
+		"ENVOY_ROLE_FIRST_USE_MOVES":     "false",
+		"ENVOY_ROLE_PROJECT_ACCESS_MODE": "named-only",
 	}, envOf(service))
 	require.Equal(t, []any{map[string]any{"containerName": "nats-token-writer", "condition": "HEALTHY"}}, service["dependsOn"])
 	require.Equal(t, []any{map[string]any{"sourceVolume": "nats-token", "containerPath": "/run/envoy-nats-token", "readOnly": true}}, service["mountPoints"])

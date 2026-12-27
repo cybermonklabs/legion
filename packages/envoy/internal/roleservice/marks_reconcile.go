@@ -15,19 +15,27 @@ import (
 	"github.com/sjawhar/envoy/internal/roleservice/generation"
 	"github.com/sjawhar/envoy/internal/roleservice/jsstore"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/presence"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-const defaultOwnerWakeRestoreInterval = 12 * time.Hour
+const (
+	defaultOwnerWakeRestoreInterval = 12 * time.Hour
+	unmatchedWakeBound              = 20 * time.Second
+)
 
 // OwnerMarksConfig supplies attempt-bound, qualified mark reads and owner-lane prerequisites.
 // ReadMarkForRecovery reads the leader without a marks-fence put and must not serve a none-waits
-// answer. ListRecoverySessions, when supplied, lists every session whose missed wake needs recovery.
+// answer. ListRecoverySessions, when supplied, lists every marked session: the pass looks there for
+// each missed wake, and for each suspended session that it wakes where Dispatch gave no answer.
+// ReadPresence reads the presence of every process of a session at the leader, as
+// presence.ReadSession does: the pass wakes a suspended session only once all of it has expired.
 // A zero RestoreInterval selects 12 hours. Unavailable callbacks leave their decisions owed.
 type OwnerMarksConfig struct {
 	ReadMark             func(context.Context, string, jsstore.MarkReadOptions) (jsstore.MarkEvidence, error)
 	ReadMarkForRecovery  func(context.Context, string, native.MarkPosition) (jsstore.MarkEvidence, error)
 	ListRecoverySessions func(context.Context) ([]string, error)
+	ReadPresence         func(context.Context, string) (presence.SessionPresence, error)
 	PutRolesFence        func(context.Context) (uint64, error)
 	LeaseStreamID        func(context.Context) (string, error)
 	WakeKey              func(context.Context) ([]byte, error)
@@ -76,6 +84,7 @@ type ownerMarksState struct {
 	answers  map[string]ownerMarkWork
 	roles    map[string]uint64
 	woken    map[string]ownerWakeRecord
+	lost     map[string]bool
 }
 
 func newOwnerMarksState() *ownerMarksState {
@@ -84,6 +93,7 @@ func newOwnerMarksState() *ownerMarksState {
 		answers: make(map[string]ownerMarkWork),
 		roles:   make(map[string]uint64),
 		woken:   make(map[string]ownerWakeRecord),
+		lost:    make(map[string]bool),
 	}
 }
 
@@ -181,6 +191,20 @@ func (s *ownerMarksState) setWoken(work ownerMarkWork, wake ownerWakeRecord) {
 	}
 }
 
+func (s *ownerMarksState) loseWake(id string) {
+	s.mu.Lock()
+	s.lost[id] = true
+	s.mu.Unlock()
+}
+
+func (s *ownerMarksState) takeLostWake(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	lost := s.lost[id]
+	delete(s.lost, id)
+	return lost
+}
+
 func (s *ownerMarksState) oweRole(role string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -249,8 +273,9 @@ func (e *Engine) ReconcileMarkLearned(ctx context.Context, sid string, history M
 	return e.reconcileOwnerEntry(ctx, ownerMarkWork{session: sid, history: history, observed: observed})
 }
 
-// ReconcileNoneWaits answers only after a fresh lease-bucket fence and complete current mail reads.
-// It ignores observed where history is not the current one.
+// ReconcileNoneWaits answers only after a fresh lease-bucket fence, complete current mail reads and,
+// outside the named-only mode, a fresh answer of Dispatch for PublicProbeProject and for each project
+// of a waiting message that no record names. It ignores observed where history is not the current one.
 func (e *Engine) ReconcileNoneWaits(ctx context.Context, sid string, history MarksHistory, observed native.MarkPosition) error {
 	return e.reconcileOwnerEntry(ctx, ownerMarkWork{session: sid, history: history, observed: observed, answer: true})
 }
@@ -297,9 +322,14 @@ func (e *Engine) reconcileOwnerMarkOnStored(ctx context.Context, started generat
 	}
 }
 
-func (e *Engine) passOwnerMarks(ctx context.Context, started generation.Result) error {
+type publicReads struct {
+	open     map[string]error
+	sessions map[string]bool
+}
+
+func (e *Engine) passOwnerMarks(ctx context.Context, started generation.Result, reads *publicReads) (map[string]ownerMarkWork, error) {
 	if e.cfg.OwnerMarks == nil {
-		return nil
+		return nil, nil
 	}
 	targets, _, roles := e.ownerMarks.snapshot()
 	var failures []error
@@ -334,46 +364,55 @@ func (e *Engine) passOwnerMarks(ctx context.Context, started generation.Result) 
 			}
 		}
 	}
-	for _, sid := range slices.Sorted(maps.Keys(targets)) {
-		if err := e.reconcileOwnerMark(ctx, started, targets[sid]); err != nil {
+	failures = append(failures, e.decideOwners(ctx, started, targets, reads))
+	return targets, errors.Join(failures...)
+}
+
+func (e *Engine) owedOwners(sessions map[string]bool) map[string]ownerMarkWork {
+	targets, _, _ := e.ownerMarks.snapshot()
+	maps.DeleteFunc(targets, func(sid string, _ ownerMarkWork) bool { return !sessions[sid] })
+	for sid := range sessions {
+		if _, exists := targets[sid]; !exists {
+			targets[sid] = ownerMarkWork{session: sid, recovery: true}
+		}
+	}
+	return targets
+}
+
+func (e *Engine) decideOwners(ctx context.Context, started generation.Result, targets map[string]ownerMarkWork, reads *publicReads) error {
+	var failures []error
+	decide := func(work ownerMarkWork) {
+		unanswered, err := e.decideOwnerMark(ctx, started, work)
+		if len(unanswered) == 0 || !errors.Is(err, ErrUnavailable) {
 			failures = append(failures, err)
 		}
+		maps.Copy(reads.open, unanswered)
+		if len(unanswered) > 0 {
+			reads.sessions[work.session] = true
+		}
+	}
+	for _, sid := range slices.Sorted(maps.Keys(targets)) {
+		decide(targets[sid])
 	}
 	_, answers, _ := e.ownerMarks.snapshot()
 	for _, sid := range slices.Sorted(maps.Keys(answers)) {
 		work := answers[sid]
 		work.answer, work.recovery = true, false
-		if err := e.reconcileOwnerMark(ctx, started, work); err != nil {
-			failures = append(failures, err)
-		}
+		decide(work)
 	}
 	return errors.Join(failures...)
 }
 
-func (e *Engine) reconcileOwnerMark(ctx context.Context, started generation.Result, work ownerMarkWork) (err error) {
-	work = e.ownerMarks.begin(work)
-	defer func() {
-		if err != nil {
-			e.ownerMarks.owe(work)
-		}
-	}()
-	current, err := e.serving(ctx)
-	if err != nil {
-		return err
-	}
-	if current.Copy.Token != started.Copy.Token {
-		return ErrUnavailable
-	}
+func (e *Engine) readOwnerMark(ctx context.Context, work ownerMarkWork) (evidence jsstore.MarkEvidence, err error) {
 	om := e.cfg.OwnerMarks
-	var evidence jsstore.MarkEvidence
 	if work.recovery {
 		if om.ReadMarkForRecovery == nil {
-			return errors.New("roleservice: owner marks recovery reader is unavailable")
+			return jsstore.MarkEvidence{}, errors.New("roleservice: owner marks recovery reader is unavailable")
 		}
 		evidence, err = om.ReadMarkForRecovery(ctx, work.session, work.observed)
 	} else {
 		if om.ReadMark == nil {
-			return errors.New("roleservice: owner marks reader is unavailable")
+			return jsstore.MarkEvidence{}, errors.New("roleservice: owner marks reader is unavailable")
 		}
 		mode := jsstore.MarkReadWithhold
 		if work.answer {
@@ -382,28 +421,54 @@ func (e *Engine) reconcileOwnerMark(ctx context.Context, started generation.Resu
 		evidence, err = om.ReadMark(ctx, work.session, jsstore.MarkReadOptions{Mode: mode, Observed: work.observed})
 	}
 	if err != nil {
-		return err
+		return jsstore.MarkEvidence{}, err
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return jsstore.MarkEvidence{}, err
 	}
 	if err := e.cfg.Attempt.Err(); err != nil {
-		return err
+		return jsstore.MarkEvidence{}, err
 	}
 	if e.ownerMarks.stale(work) {
-		return ErrUnavailable
+		return jsstore.MarkEvidence{}, ErrUnavailable
+	}
+	return evidence, nil
+}
+
+func (e *Engine) reconcileOwnerMark(ctx context.Context, started generation.Result, work ownerMarkWork) error {
+	_, err := e.decideOwnerMark(ctx, started, work)
+	return err
+}
+
+func (e *Engine) decideOwnerMark(ctx context.Context, started generation.Result, work ownerMarkWork) (unanswered map[string]error, err error) {
+	work = e.ownerMarks.begin(work)
+	defer func() {
+		if err != nil {
+			e.ownerMarks.owe(work)
+		}
+	}()
+	current, err := e.serving(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if current.Copy.Token != started.Copy.Token {
+		return nil, ErrUnavailable
+	}
+	evidence, err := e.readOwnerMark(ctx, work)
+	if err != nil {
+		return nil, err
 	}
 	if evidence.Record == nil {
 		if !evidence.Absent || !work.recovery && evidence.Origin.Fence == 0 {
-			return ErrUnavailable
+			return nil, ErrUnavailable
 		}
 		e.ownerMarks.settle(work, true, !work.recovery, true)
-		return nil
+		return nil, nil
 	}
 	rec := *evidence.Record
 	if rec.Ended != nil {
 		e.ownerMarks.settle(work, true, true, true)
-		return nil
+		return nil, nil
 	}
 	binding := markBinding(rec)
 	if work.answer && work.binding != (ownerMarkBinding{}) && work.binding != binding {
@@ -414,30 +479,36 @@ func (e *Engine) reconcileOwnerMark(ctx context.Context, started generation.Resu
 		e.ownerMarks.settle(work, false, true, false)
 	}
 	work.binding = binding
+	om := e.cfg.OwnerMarks
 	var order uint64
 	var leaseStreamID string
 	if work.answer {
 		if om.PutRolesFence == nil || om.LeaseStreamID == nil {
-			return errors.New("roleservice: owner answer fence or lease identity is unavailable")
+			return nil, errors.New("roleservice: owner answer fence or lease identity is unavailable")
 		}
 		leaseStreamID, err = om.LeaseStreamID(ctx)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		order, err = om.PutRolesFence(ctx)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if order == 0 || order > native.JSONSequenceMax {
-			return ErrUnavailable
+			return nil, ErrUnavailable
 		}
 	}
 	summary, err := e.scanOwnerWaiting(ctx, started.Copy.Body.Generation, work.session, order)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	if work.answer && e.cfg.IsPublicProject != nil {
+		if _, err := e.cfg.IsPublicProject(ctx, PublicProbeProject); err != nil {
+			summary.unanswered[PublicProbeProject] = err
+		}
 	}
 	if work.answer && summary.unknownProject {
-		return ErrUnavailable
+		return summary.unanswered, ErrUnavailable
 	}
 	ctx = e.retrying(ctx, retryWork{id: "owner-mark:" + strconv.FormatBool(work.answer) + ":" + work.session, run: func(ctx context.Context) error {
 		retry := work
@@ -450,7 +521,7 @@ func (e *Engine) reconcileOwnerMark(ctx context.Context, started generation.Resu
 			wake := work
 			wake.answer = false
 			e.ownerMarks.owe(wake)
-			return err
+			return summary.unanswered, err
 		}
 		e.ownerMarks.settle(work, !summary.unknownWaiting, true, false)
 		if summary.unknownWaiting {
@@ -458,18 +529,147 @@ func (e *Engine) reconcileOwnerMark(ctx context.Context, started generation.Resu
 			wake.answer = false
 			e.ownerMarks.owe(wake)
 		}
-		return nil
+		return summary.unanswered, nil
 	}
-	if summary.unknownWaiting {
-		return ErrUnavailable
+	if summary.unknownWaiting || len(summary.unanswered) > 0 {
+		return summary.unanswered, ErrUnavailable
 	}
 	if work.answer {
 		if err := e.emitOwnerNoneWaits(ctx, started, work, rec, order, leaseStreamID); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	e.ownerMarks.settle(work, true, work.answer, true)
-	return nil
+	return nil, nil
+}
+
+func (e *Engine) wakeUnmatched(parent context.Context, started generation.Result, targets map[string]ownerMarkWork) error {
+	if len(targets) == 0 {
+		return nil
+	}
+	ctx, cancel := e.operation(parent, unmatchedWakeBound)
+	defer cancel()
+	current, err := e.serving(ctx)
+	if err != nil {
+		return err
+	}
+	if current.Copy.Token != started.Copy.Token {
+		return ErrUnavailable
+	}
+	leases, err := e.cfg.Store.List(ctx, fmt.Sprintf("lease.%d.>", started.Copy.Body.Generation))
+	if err != nil {
+		return err
+	}
+	var failures []error
+	held := make(map[string][]rolelease.Holder)
+	for _, entry := range leases.Entries {
+		if entry.Deleted {
+			continue
+		}
+		lease, err := rolelease.DecodeLease(entry.Key, entry.Value)
+		if err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		if lease.Active != nil && lease.Active.Holder != nil {
+			holder := *lease.Active.Holder
+			held[holder.Session] = append(held[holder.Session], holder)
+		}
+	}
+	for _, sid := range slices.Sorted(maps.Keys(targets)) {
+		failures = append(failures, e.wakeUnmatchedOwner(ctx, started, targets[sid], held[sid], leases.LastSequence))
+	}
+	return errors.Join(failures...)
+}
+
+func (e *Engine) presenceExpired(ctx context.Context, session string, held []rolelease.Holder, now time.Time) (bool, error) {
+	if e.cfg.OwnerMarks.ReadPresence == nil {
+		return false, errors.New("roleservice: session presence reader is unavailable")
+	}
+	records, err := e.cfg.OwnerMarks.ReadPresence(ctx, session)
+	if err != nil {
+		return false, err
+	}
+	emptyID := false
+	for _, entry := range records.Entries {
+		if entry.Age(now) < rolelease.PresenceExpiry {
+			return false, nil
+		}
+		emptyID = emptyID || entry.InstanceMissing
+	}
+	for _, holder := range held {
+		if !emptyID && holder.ClientInstanceID == "" && now.Sub(time.Time(holder.ClaimedAt)) < rolelease.PresenceExpiry {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func (e *Engine) wakeUnmatchedOwner(ctx context.Context, started generation.Result, work ownerMarkWork, held []rolelease.Holder, ackSequence uint64) error {
+	now := e.cfg.Clock.Now()
+	expired, err := e.presenceExpired(ctx, work.session, held, now)
+	if err != nil || !expired {
+		return err
+	}
+	work.answer, work.recovery = false, true
+	work = e.ownerMarks.begin(work)
+	evidence, err := e.readOwnerMark(ctx, work)
+	if err != nil {
+		return err
+	}
+	if evidence.Record == nil {
+		if !evidence.Absent {
+			return ErrUnavailable
+		}
+		return nil
+	}
+	rec := *evidence.Record
+	if rec.Ended != nil {
+		return nil
+	}
+	key, err := e.ownerWakeKey(ctx)
+	if err != nil {
+		return err
+	}
+	lane, interval := native.OwnerWakePrefix+rec.Owner, e.ownerRestoreIntervalIndex(now)
+	first, err := native.RoleUnmatchedWakeMsgID(key, work.session, lane, rec.N)
+	if err != nil {
+		return err
+	}
+	restore, err := native.RoleRestoreWakeMsgID(key, work.session, lane, rec.N, interval)
+	if err != nil {
+		return err
+	}
+	body, err := native.EncodeLaneMessage(native.LaneMessage{Wake: &native.RoleWake{Session: work.session, OldestWaitingAt: rec.MarkedAt}})
+	if err != nil {
+		return err
+	}
+	if err := e.right(ctx, started, ackSequence); err != nil {
+		return err
+	}
+	stored, err := e.publishOwnerLane(ctx, work, lane, first, body)
+	if errors.Is(err, rolelease.ErrAnswerLost) {
+		e.ownerMarks.loseWake(first)
+	}
+	if err != nil {
+		return err
+	}
+	if lost := e.ownerMarks.takeLostWake(first); lost || !stored.Duplicate {
+		e.cfg.Logger.InfoContext(ctx, "woke a suspended session without a matching suspend record",
+			"session", work.session, "owner", rec.Owner, "binding_generation", rec.BindingGeneration, "n", rec.N)
+	}
+	if e.ownerRestoreIntervalIndex(stored.StoredAt) >= interval {
+		return nil
+	}
+	_, err = e.publishOwnerLane(ctx, work, lane, restore, body)
+	return err
+}
+
+func (e *Engine) ownerWakeKey(ctx context.Context) ([]byte, error) {
+	if e.cfg.OwnerMarks.WakeKey == nil {
+		return nil, errors.New("roleservice: wake-key is unavailable")
+	}
+	return e.cfg.OwnerMarks.WakeKey(ctx)
 }
 
 type waitingRoleMail struct {
@@ -482,6 +682,7 @@ type ownerWaitingSummary struct {
 	oldest         *waitingRoleMail
 	unknownProject bool
 	unknownWaiting bool
+	unanswered     map[string]error
 	ackSequence    uint64
 }
 
@@ -525,33 +726,36 @@ func (e *Engine) scanOwnerWaiting(ctx context.Context, gen uint64, sid string, o
 			held[lease.Role] = lease.Active
 		}
 	}
-	summary := ownerWaitingSummary{ackSequence: max(order, leases.LastSequence, admissions.LastSequence)}
-	applies := make(map[string]rolelease.ApplicabilityState)
-	projectState := func(project string) rolelease.ApplicabilityState {
-		if state, found := applies[project]; found {
-			return state
+	summary := ownerWaitingSummary{unanswered: make(map[string]error), ackSequence: max(order, leases.LastSequence, admissions.LastSequence)}
+	recorded := make(map[string]rolelease.ApplicabilityState)
+	recordState := func(project string) rolelease.ApplicabilityState {
+		if _, found := recorded[project]; !found {
+			recorded[project] = e.recordedApplicability(ctx, sid, project)
 		}
-		state := rolelease.ApplicabilityUnknown
-		answer := e.markApplicability(ctx, sid, project)
-		if answer.Session == sid && answer.Project == project {
-			switch answer.State {
-			case rolelease.ApplicabilityIncluded, rolelease.ApplicabilityExcluded:
-				state = answer.State
-			}
-		}
-		applies[project] = state
-		return state
+		return recorded[project]
 	}
 	for role, active := range held {
 		project, _ := contracts.ParseRoleClaimKey(role)
-		if projectState(project) == rolelease.ApplicabilityUnknown {
+		if recordState(project) == rolelease.ApplicabilityUnknown {
 			summary.unknownProject = true
 		}
 		for project := range active.Projects {
-			if projectState(project) == rolelease.ApplicabilityUnknown {
+			if recordState(project) == rolelease.ApplicabilityUnknown {
 				summary.unknownProject = true
 			}
 		}
+	}
+	seen := make(map[string]rolelease.ApplicabilityState)
+	seenState := func(project string) rolelease.ApplicabilityState {
+		if state, found := seen[project]; found {
+			return state
+		}
+		state, err := e.seenByHolder(ctx, sid, project)
+		if err != nil {
+			summary.unanswered[project] = err
+		}
+		seen[project] = state
+		return state
 	}
 	for _, entry := range admissions.Entries {
 		if entry.Deleted {
@@ -569,11 +773,12 @@ func (e *Engine) scanOwnerWaiting(ctx context.Context, gen uint64, sid string, o
 		if active == nil || !sendWaitingForHolder(*active, send) {
 			continue
 		}
-		switch projectState(send.Project) {
+		switch seenState(send.Project) {
 		case rolelease.ApplicabilityExcluded:
 			continue
 		case rolelease.ApplicabilityUnknown:
-			summary.unknownProject, summary.unknownWaiting = true, true
+			summary.unknownWaiting = true
+			summary.unknownProject = summary.unknownProject || recordState(send.Project) == rolelease.ApplicabilityUnknown
 			continue
 		}
 		digest, err := rolelease.RecordDigest(send)
@@ -608,11 +813,7 @@ func (e *Engine) emitOwnerWake(ctx context.Context, started generation.Result, w
 	if same && prior.interval >= interval {
 		return nil
 	}
-	om := e.cfg.OwnerMarks
-	if om.WakeKey == nil {
-		return errors.New("roleservice: wake-key is unavailable")
-	}
-	key, err := om.WakeKey(ctx)
+	key, err := e.ownerWakeKey(ctx)
 	if err != nil {
 		return err
 	}
@@ -633,30 +834,26 @@ func (e *Engine) emitOwnerWake(ctx context.Context, started generation.Result, w
 	if err := e.right(ctx, started, ackSequence); err != nil {
 		return err
 	}
-	storedAt, err := e.publishOwnerLane(ctx, work, lane, id, body)
+	stored, err := e.publishOwnerLane(ctx, work, lane, id, body)
 	if err != nil {
 		return err
 	}
 	if !same {
-		interval = min(interval, e.ownerRestoreIntervalIndex(storedAt))
+		interval = min(interval, e.ownerRestoreIntervalIndex(stored.StoredAt))
 	}
 	e.ownerMarks.setWoken(work, ownerWakeRecord{binding: work.binding, digest: oldest.digest, interval: interval})
 	return nil
 }
 
 func (e *Engine) emitOwnerNoneWaits(ctx context.Context, started generation.Result, work ownerMarkWork, rec native.MarkRecord, order uint64, streamID string) error {
-	om := e.cfg.OwnerMarks
-	currentID, err := om.LeaseStreamID(ctx)
+	currentID, err := e.cfg.OwnerMarks.LeaseStreamID(ctx)
 	if err != nil {
 		return err
 	}
 	if currentID != streamID {
 		return ErrUnavailable
 	}
-	if om.WakeKey == nil {
-		return errors.New("roleservice: wake-key is unavailable")
-	}
-	key, err := om.WakeKey(ctx)
+	key, err := e.ownerWakeKey(ctx)
 	if err != nil {
 		return err
 	}
@@ -676,27 +873,29 @@ func (e *Engine) emitOwnerNoneWaits(ctx context.Context, started generation.Resu
 	return err
 }
 
-func (e *Engine) publishOwnerLane(ctx context.Context, work ownerMarkWork, lane, id string, body []byte) (time.Time, error) {
+func (e *Engine) publishOwnerLane(ctx context.Context, work ownerMarkWork, lane, id string, body []byte) (rolelease.Published, error) {
 	if e.ownerMarks.stale(work) {
-		return time.Time{}, ErrUnavailable
+		return rolelease.Published{}, ErrUnavailable
 	}
 	publication := rolelease.NewPublish(rolelease.WriteRoleWake, lane, id, nil, body)
 	ack, err := e.publish(ctx, e.cfg.Notifications, bus.Stream, publication)
 	if err != nil {
-		return time.Time{}, err
+		return rolelease.Published{}, err
 	}
 	if ack.Sequence == 0 {
-		return time.Time{}, rolelease.ErrCopyUnverified
+		return rolelease.Published{}, rolelease.ErrCopyUnverified
 	}
 	if ack.Duplicate {
 		stored, err := e.cfg.Notifications.Get(ctx, ack.Sequence)
 		if err != nil {
-			return time.Time{}, err
+			return rolelease.Published{}, err
 		}
 		if !rolelease.StoredAs(publication, stored, rolelease.NoticeStart{}) || stored.StreamID != ack.StreamID || stored.Sequence != ack.Sequence {
-			return time.Time{}, rolelease.ErrCopyUnverified
+			return rolelease.Published{}, rolelease.ErrCopyUnverified
 		}
-		return stored.StoredAt, nil
+		ack.StoredAt = stored.StoredAt
+		return ack, nil
 	}
-	return e.cfg.Clock.Now(), nil
+	ack.StoredAt = e.cfg.Clock.Now()
+	return ack, nil
 }

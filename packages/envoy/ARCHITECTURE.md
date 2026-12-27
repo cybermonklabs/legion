@@ -34,6 +34,7 @@ The three share one module, which pins their dependency versions, and one image;
   An unknown acknowledgement or changed stream history supplies no snapshot; the reset fences old conditional writes but does not stop an issuer from reading again.
   The shared legacy-source census certifies a fixed notification-stream interval and retains unknown agent candidates, because a released or reaped holder need leave no membership record.
   Candidate presence proves neither role ownership nor import eligibility; a failed required read returns no census.
+  An unreadable kept copy or an agent copy that names the role and cannot be read whole refuses only that role, while an unreadable agent copy naming no role is passed over, counted and logged by subject and sequence without altering the stream.
   Ordinary listener delivery keeps its own connection and recovery, so an unavailable or unauthorized executor does not disable legacy routes.
 
 - Accepted role-service settling work shares one attempt-owned full-store hold per physical stream, across request continuations and start/minute passes.

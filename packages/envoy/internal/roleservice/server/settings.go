@@ -22,15 +22,21 @@ import (
 	"github.com/sjawhar/envoy/rolegeneration"
 )
 
-const defaultListen = ":9040"
+const (
+	defaultListen = ":9040"
+
+	projectAccessModeSetting = "ENVOY_ROLE_PROJECT_ACCESS_MODE"
+	projectAccessNamedOnly   = "named-only"
+)
 
 // Settings lists the role service's runtime configuration.
 func Settings() []serviceboot.Setting {
 	return []serviceboot.Setting{
 		{Name: "ENVOY_ROLE_GENERATION_OBJECT", Type: "authority address", Default: "unset", Required: "before readiness", RuleText: "gs://bucket/object or password-free postgres:// database URL", Description: "the provisioned generation authority"},
 		{Name: "ENVOY_ROLE_LISTEN_ADDR", Type: "listen address", Default: defaultListen, RuleText: "host:port, port 1 to 65535", Description: "health, readiness and metrics HTTP address"},
-		{Name: "ENVOY_ROLE_PROJECT_ACCESS_URL", Type: "URL", Default: "unset", Required: "with project-access token file", RuleText: "absolute http(s) base URL without credentials, query or fragment", Description: "Dispatch authority for projects outside verified named scope"},
-		{Name: "ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE", Type: "file", Default: "unset", Required: "with project-access URL", RuleText: "read at request time through the shared account-token reader", Description: "the role service's own Dispatch access-account token file"},
+		{Name: projectAccessModeSetting, Type: "mode", Default: "unset", Required: "unless the project-access URL and token file are set", RuleText: projectAccessNamedOnly + " only; mutually exclusive with every other project-access setting", Description: "run without Dispatch: no public-project reads, and no reach beyond verified named scope"},
+		{Name: "ENVOY_ROLE_PROJECT_ACCESS_URL", Type: "URL", Default: "unset", Required: "with project-access token file, unless the mode is " + projectAccessNamedOnly, RuleText: "absolute http(s) base URL without credentials, query or fragment", Description: "Dispatch authority for projects outside verified named scope"},
+		{Name: "ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE", Type: "file", Default: "unset", Required: "with project-access URL, unless the mode is " + projectAccessNamedOnly, RuleText: "read at request time through the shared account-token reader", Description: "the role service's own Dispatch access-account token file"},
 		{Name: "ENVOY_ROLE_PROJECT_ACCESS_SOCKET", Type: "Unix socket path", Default: "unset", Required: "only with project-access URL and token file", RuleText: "absolute path; mutually exclusive with project-access proxy", Description: "socket-only Dispatch classification transport retaining the configured origin"},
 		{Name: "ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL", Type: "SOCKS proxy URL", Default: "unset", Required: "only with project-access URL and token file", RuleText: "socks5(h)://host:port without path, query or fragment; mutually exclusive with project-access socket", Description: "dedicated Dispatch classification proxy with remote DNS and no direct fallback"},
 		{Name: "NATS_URLS", Type: "URL list", Default: "unset", Required: "always", RuleText: "comma-separated NATS URLs without credentials", Description: "the provisioned hub"},
@@ -49,6 +55,7 @@ type serviceIdentity struct{ kind, identity string }
 // Values holds validated runtime settings; credentials remain in their source.
 type Values struct {
 	GenerationObject       string
+	ProjectAccessMode      string
 	ProjectAccessURL       string
 	ProjectAccessTokenFile string
 	ProjectAccessSocket    string
@@ -139,8 +146,18 @@ func ReadSettings(environ []string) (Values, error) {
 	}
 	values.ProjectAccessURL = strings.TrimRight(strings.TrimSpace(get("ENVOY_ROLE_PROJECT_ACCESS_URL")), "/")
 	values.ProjectAccessTokenFile = strings.TrimSpace(get("ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE"))
-	if (values.ProjectAccessURL == "") != (values.ProjectAccessTokenFile == "") {
-		return Values{}, errors.New("set both ENVOY_ROLE_PROJECT_ACCESS_URL and ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE, or neither")
+	if mode, set := values.environment[projectAccessModeSetting]; set {
+		if mode != projectAccessNamedOnly {
+			return Values{}, fmt.Errorf("%s takes only %s; leave it unset to use Dispatch", projectAccessModeSetting, projectAccessNamedOnly)
+		}
+		for _, name := range []string{"ENVOY_ROLE_PROJECT_ACCESS_URL", "ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE", "ENVOY_ROLE_PROJECT_ACCESS_SOCKET", "ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL"} {
+			if _, set := values.environment[name]; set {
+				return Values{}, fmt.Errorf("%s=%s and %s are mutually exclusive", projectAccessModeSetting, projectAccessNamedOnly, name)
+			}
+		}
+		values.ProjectAccessMode = mode
+	} else if values.ProjectAccessURL == "" || values.ProjectAccessTokenFile == "" {
+		return Values{}, fmt.Errorf("set both ENVOY_ROLE_PROJECT_ACCESS_URL and ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE, or %s=%s alone", projectAccessModeSetting, projectAccessNamedOnly)
 	}
 	if values.ProjectAccessURL != "" {
 		address, err := url.Parse(values.ProjectAccessURL)
@@ -162,9 +179,6 @@ func ReadSettings(environ []string) (Values, error) {
 	_, proxySet := values.environment["ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL"]
 	if socketSet && proxySet {
 		return Values{}, errors.New("ENVOY_ROLE_PROJECT_ACCESS_SOCKET and ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL are mutually exclusive")
-	}
-	if (socketSet || proxySet) && values.ProjectAccessURL == "" {
-		return Values{}, errors.New("ENVOY_ROLE_PROJECT_ACCESS_SOCKET and ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL require ENVOY_ROLE_PROJECT_ACCESS_URL and ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE")
 	}
 	if socketSet && (!filepath.IsAbs(values.ProjectAccessSocket) || strings.ContainsRune(values.ProjectAccessSocket, 0)) {
 		return Values{}, errors.New("ENVOY_ROLE_PROJECT_ACCESS_SOCKET must be an absolute Unix socket path")

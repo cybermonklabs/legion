@@ -2,11 +2,13 @@
 package roleservice
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -49,18 +51,28 @@ type Mailbox interface {
 	Last(context.Context, string) (rolelease.MailboxCopy, error)
 }
 
+// PublicProbeProject is the fixed project whose classification shows that Dispatch answers at all.
+// Dispatch answers for a project that it does not hold, so the project need not exist.
+const PublicProbeProject = "ENVOY"
+
 // Config binds existing stores and trusted execution to one serving attempt.
 // Legacy returns nil only for confirmed absence. Budget is the shared sender budget's debit;
 // a false answer carries its wait, and an error means that the debit is uncertain.
 // Execute waits for the listener acknowledgement, not an outcome supplied by that acknowledgement.
 // Wake builds the existing wake protocol for a canonical send's pending wake.
-// IsPublicProject adds unlisted reach only after an authoritative public answer; nil adds no reach.
+// IsPublicProject asks Dispatch on each call whether a project is public, and its error is no answer.
+// Nil is the named-only mode: nothing asks, and a project that no record names stays out of reach.
+// PublicAnswered reports whether Dispatch has classified PublicProbeProject since the process
+// started. It holds back only an operator's move, and is supplied together with IsPublicProject.
 // Mark reads a session's suspend mark behind a fence that the call itself takes, or behind a standing
 // one where its last argument is false. A daemon's send to a lapsed holder then waits on the mark, so
 // set it only once every daemon that sends takes a stored answer for a marked holder. MarkApplies
-// answers whether that mark covers a project, from the holder's projects and never from the caller's.
+// answers whether the holder's lease or that mark's visibility names a project, and never whether the
+// caller's scope does; Excluded means that both are known and neither names it.
 // KeptLane reads the cursor of the kept lane on a subject.
 // OwnerMarks enables R11 owner-lane mark reconciliation when non-nil.
+// Logger takes one line for each suspended session that a pass wakes without a matching suspend
+// record; nil selects slog.Default.
 // Without Mark, MarkApplies or KeptLane, what it would have shown stays unknown.
 type Config struct {
 	Attempt         context.Context
@@ -77,10 +89,12 @@ type Config struct {
 	Execute         func(context.Context, native.RoleExecuteRequest) error
 	Wake            func(context.Context, rolelease.SendRecord) (string, []byte, error)
 	IsPublicProject func(context.Context, string) (bool, error)
+	PublicAnswered  func() bool
 	Mark            func(context.Context, string, bool) (rolelease.MarkEvidence, error)
 	MarkApplies     func(context.Context, string, string) (rolelease.MarkApplicability, error)
 	KeptLane        func(context.Context, string, string) (*rolelease.LaneCursor, error)
 	OwnerMarks      *OwnerMarksConfig
+	Logger          *slog.Logger
 	ControlLimit    uint64
 	ControlEnded    func(context.Context, rolelease.Entry, rolelease.ControlOperation) (bool, error)
 	StoreTimeout    time.Duration
@@ -102,12 +116,16 @@ func New(cfg Config) (*Engine, error) {
 	if (cfg.RetryClock == nil) != (cfg.Capacity == nil) {
 		return nil, errors.New("roleservice: retry clock and capacity reader must be supplied together")
 	}
+	if (cfg.IsPublicProject == nil) != (cfg.PublicAnswered == nil) {
+		return nil, errors.New("roleservice: the public-project reader and its first-answer state must be supplied together")
+	}
 	if cfg.OwnerMarks != nil {
 		interval := cfg.OwnerMarks.RestoreInterval
 		if interval < 0 || interval >= rolelease.CopyWindow || interval != 0 && interval%time.Second != 0 {
 			return nil, errors.New("roleservice: owner wake restore interval must be whole seconds below 72 hours, or zero for the default")
 		}
 	}
+	cfg.Logger = cmp.Or(cfg.Logger, slog.Default())
 	e := &Engine{cfg: cfg}
 	if cfg.OwnerMarks != nil {
 		e.ownerMarks = newOwnerMarksState()
@@ -322,6 +340,116 @@ func (e *Engine) markApplicability(ctx context.Context, session, project string)
 		return rolelease.MarkApplicability{}
 	}
 	return applies
+}
+
+func (e *Engine) recordedApplicability(ctx context.Context, session, project string) rolelease.ApplicabilityState {
+	answer := e.markApplicability(ctx, session, project)
+	if answer.Session != session || answer.Project != project {
+		return rolelease.ApplicabilityUnknown
+	}
+	switch answer.State {
+	case rolelease.ApplicabilityIncluded, rolelease.ApplicabilityExcluded:
+		return answer.State
+	}
+	return rolelease.ApplicabilityUnknown
+}
+
+type publicAnswer struct {
+	project string
+	public  bool
+}
+
+type publicAnswerKey struct{}
+
+func (e *Engine) seenByHolder(ctx context.Context, session, project string) (rolelease.ApplicabilityState, error) {
+	state := e.recordedApplicability(ctx, session, project)
+	if state == rolelease.ApplicabilityIncluded || project == contracts.NoProject || e.cfg.IsPublicProject == nil {
+		return state, nil
+	}
+	answer, ok := ctx.Value(publicAnswerKey{}).(publicAnswer)
+	if !ok || answer.project != project {
+		public, err := e.cfg.IsPublicProject(ctx, project)
+		if err != nil {
+			return rolelease.ApplicabilityUnknown, err
+		}
+		answer.public = public
+	}
+	if answer.public {
+		return rolelease.ApplicabilityIncluded, nil
+	}
+	return state, nil
+}
+
+func (e *Engine) moveGate(ctx context.Context, key string) (rolelease.KeyRead, error) {
+	store, leader := e.cfg.Store.(interface {
+		GetFromLeader(context.Context, string) (rolelease.Entry, error)
+	})
+	if !leader {
+		entry, found, err := e.get(ctx, key)
+		return rolelease.KeyRead{Entry: entry, Found: found}, err
+	}
+	entry, err := store.GetFromLeader(ctx, key)
+	if errors.Is(err, rolelease.ErrNotFound) {
+		return rolelease.KeyRead{}, nil
+	}
+	return rolelease.KeyRead{Entry: entry, Found: err == nil}, err
+}
+
+// PrepareMove starts the move of a role with no lease. Behind both move gates, one batch closes the
+// role's CONTROL head and holds the role for activationID; a repeat under the same id answers the
+// value that the first stored. An operator's move answers ErrUnavailable until PublicAnswered, and a
+// first-use move does not wait for it. A refusal and a failed read write nothing.
+func (e *Engine) PrepareMove(ctx context.Context, role, activationID string, mover rolelease.Mover) (rolelease.Activating, error) {
+	if _, err := rolelease.LeaseKey(1, role); err != nil {
+		return rolelease.Activating{}, &RequestError{Status: 400, Message: err.Error()}
+	}
+	if mover == rolelease.MoverOperator && e.cfg.PublicAnswered != nil && !e.cfg.PublicAnswered() {
+		return rolelease.Activating{}, fmt.Errorf("%w: Dispatch has not classified a project since this process started", ErrUnavailable)
+	}
+	ctx, cancel := e.operation(ctx, time.Second)
+	defer cancel()
+	started, err := e.serving(ctx)
+	if err != nil {
+		return rolelease.Activating{}, unavailableError(err)
+	}
+	body := started.Copy.Body
+	rebuiltKey, err := rolelease.FormatKey(rolelease.KeyInfo{Kind: rolelease.KindRebuilt, Generation: body.Generation})
+	if err != nil {
+		return rolelease.Activating{}, err
+	}
+	for {
+		request := rolelease.PrepareRequest{Generation: body.Generation, RecoveryID: body.RecoveryID, Role: role, ActivationID: activationID, Mover: mover, At: e.cfg.Clock.Now()}
+		if request.AccountsMoved, err = e.moveGate(ctx, rolelease.AccountsMovedKey); err != nil {
+			return rolelease.Activating{}, unavailableError(err)
+		}
+		if request.Rebuilt, err = e.moveGate(ctx, rebuiltKey); err != nil {
+			return rolelease.Activating{}, unavailableError(err)
+		}
+		lease, err := e.leaseRead(ctx, body.Generation, role)
+		if err != nil {
+			return rolelease.Activating{}, unavailableError(err)
+		}
+		if request.Lease, err = lease.Record(); err != nil {
+			return rolelease.Activating{}, unavailableError(err)
+		}
+		route, err := e.legacyRoute(ctx, body.Generation, role, lease)
+		if err != nil {
+			return rolelease.Activating{}, unavailableError(err)
+		}
+		request.Head = route.Head
+		prepared, err := rolelease.DecidePrepare(request)
+		if err != nil {
+			return rolelease.Activating{}, err
+		}
+		err = e.mutationApply(ctx, started, lease, prepared.Batch)
+		if errors.Is(err, rolelease.ErrConditionFailed) && ctx.Err() == nil {
+			continue
+		}
+		if err != nil {
+			return rolelease.Activating{}, unavailableError(err)
+		}
+		return prepared.Activating, nil
+	}
 }
 
 func sender(c Caller, projects []string) rolelease.VerifiedSender {

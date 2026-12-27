@@ -1,6 +1,7 @@
 package render_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -12,18 +13,36 @@ func publicRuntimeFlags(rest ...string) []string {
 	return append(base, rest...)
 }
 
+func projectAccessEnvironment(env map[string]string) map[string]string {
+	settings := map[string]string{}
+	for name, value := range env {
+		if strings.HasPrefix(name, "ENVOY_ROLE_PROJECT_ACCESS_") {
+			settings[name] = value
+		}
+	}
+	return settings
+}
+
 func TestRoleServicePublicAuthorityRenderFlags(t *testing.T) {
 	base := publicRuntimeFlags("--project-access-url", "https://dispatch.example", "--project-access-audience", "envoy-dispatch")
 	https := renderedContainers(t, append(append([]string{}, base...), "--project-access-security-group-id", "sg-dispatch")...)
 	require.Len(t, https, 3)
-	require.Equal(t, "/run/envoy-dispatch-token/token", envOf(https["role-service"])["ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE"])
-	require.Equal(t, "https://dispatch.example", envOf(https["role-service"])["ENVOY_ROLE_PROJECT_ACCESS_URL"])
+	require.Equal(t, map[string]string{
+		"ENVOY_ROLE_PROJECT_ACCESS_URL":        "https://dispatch.example",
+		"ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE": "/run/envoy-dispatch-token/token",
+	}, projectAccessEnvironment(envOf(https["role-service"])))
+	explicit := renderedContainers(t, append(append([]string{}, base...), "--project-access-security-group-id", "sg-dispatch", "--project-access-mode", "public")...)
+	require.Equal(t, https, explicit)
 	require.Equal(t, []any{"sts", "--audience", "envoy-dispatch", "--token-file", "/run/envoy-dispatch-token/token"}, https["dispatch-token-writer"]["command"])
 	tailnet := renderedContainers(t, append(append([]string{}, base...),
 		"--project-access-tailnet-image", exampleImage, "--project-access-tailnet-client-secret-arn", placeholderArn+"role-client",
 		"--project-access-tailnet-hostname", "role-client", "--project-access-tailnet-tag", "tag:role-client")...)
 	require.Len(t, tailnet, 4)
-	require.Equal(t, "socks5h://127.0.0.1:1055", envOf(tailnet["role-service"])["ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL"])
+	require.Equal(t, map[string]string{
+		"ENVOY_ROLE_PROJECT_ACCESS_URL":        "https://dispatch.example",
+		"ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE": "/run/envoy-dispatch-token/token",
+		"ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL":  "socks5h://127.0.0.1:1055",
+	}, projectAccessEnvironment(envOf(tailnet["role-service"])))
 	require.NotContains(t, envOf(tailnet["role-service"]), "HTTPS_PROXY")
 	require.NotContains(t, envOf(tailnet["project-access-tailnet"]), "TS_SERVE_CONFIG")
 	require.NotContains(t, tailnet["project-access-tailnet"], "portMappings")

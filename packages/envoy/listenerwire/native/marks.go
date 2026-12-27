@@ -795,6 +795,15 @@ func RoleWakeMsgID(key []byte, session, lane string, n uint64, oldestPublication
 	return laneMsgID(key, RoleLaneMsgIDPrefix, LaneKindWake, LaneKindWake, session, lane, strconv.FormatUint(n, 10), oldestPublicationDigest), nil
 }
 
+// RoleUnmatchedWakeMsgID identifies the first wake of a suspended session whose mark and record do
+// not match.
+func RoleUnmatchedWakeMsgID(key []byte, session, lane string, n uint64) (string, error) {
+	if err := roleLaneInputs(key, session, lane, n); err != nil {
+		return "", err
+	}
+	return laneMsgID(key, RoleLaneMsgIDPrefix, LaneKindWake, "unmatched", session, lane, strconv.FormatUint(n, 10)), nil
+}
+
 // RoleRestoreWakeMsgID identifies a re-store at intervalIndex, floor(Unix seconds / interval).
 func RoleRestoreWakeMsgID(key []byte, session, lane string, n, intervalIndex uint64) (string, error) {
 	if err := roleLaneInputs(key, session, lane, n); err != nil {

@@ -1048,6 +1048,21 @@ export function roleWakeMsgId(
   ]);
 }
 
+/** The identity of the first wake of a suspended session whose mark and record do not match. */
+export function roleUnmatchedWakeMsgId(
+  key: Uint8Array,
+  session: string,
+  lane: string,
+  markN: number
+): string {
+  roleLaneInputs(key, session, lane, markN);
+  return ownerLaneMsgId(key, ROLE_LANE_MSG_ID_PREFIX, "wake", "unmatched", [
+    session,
+    lane,
+    String(markN),
+  ]);
+}
+
 /** The identity of a re-stored role wake, with floor(Unix seconds / interval) as intervalIndex. */
 export function roleRestoreWakeMsgId(
   key: Uint8Array,

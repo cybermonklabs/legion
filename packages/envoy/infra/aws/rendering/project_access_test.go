@@ -2,6 +2,7 @@ package rendering_test
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -41,14 +42,25 @@ func containerEnvironment(c map[string]any) map[string]string {
 	return out
 }
 
+func projectAccessEnvironment(env map[string]string) map[string]string {
+	settings := map[string]string{}
+	for name, value := range env {
+		if strings.HasPrefix(name, "ENVOY_ROLE_PROJECT_ACCESS_") {
+			settings[name] = value
+		}
+	}
+	return settings
+}
+
 func TestRoleServicePublicAuthorityUsesSeparateSingleAudienceWriters(t *testing.T) {
 	containers := roleContainers(t, projectAccessRuntime())
 	require.Len(t, containers, 3)
 	runtime := containers["role-service"]
 	env := containerEnvironment(runtime)
-	require.Equal(t, "https://dispatch.example", env["ENVOY_ROLE_PROJECT_ACCESS_URL"])
-	require.Equal(t, "/run/envoy-dispatch-token/token", env["ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE"])
-	require.NotContains(t, env, "ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL")
+	require.Equal(t, map[string]string{
+		"ENVOY_ROLE_PROJECT_ACCESS_URL":        "https://dispatch.example",
+		"ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE": "/run/envoy-dispatch-token/token",
+	}, projectAccessEnvironment(env))
 	require.NotContains(t, env, "HTTPS_PROXY")
 	require.Equal(t, []any{
 		map[string]any{"containerName": "nats-token-writer", "condition": "HEALTHY"},
@@ -67,6 +79,9 @@ func TestRoleServicePublicAuthorityUsesSeparateSingleAudienceWriters(t *testing.
 		require.Equal(t, "0", writer["user"])
 		require.Equal(t, []any{"sts", "--audience", row.audience, "--token-file", row.path}, writer["command"])
 	}
+	explicit := projectAccessRuntime()
+	explicit.ProjectAccess.Mode = new("public")
+	require.Equal(t, containers, roleContainers(t, explicit))
 }
 
 func TestRoleServiceNamedOnlyHasNoAuthorityDependency(t *testing.T) {
@@ -76,9 +91,7 @@ func TestRoleServiceNamedOnlyHasNoAuthorityDependency(t *testing.T) {
 	require.Len(t, containers, 2)
 	require.NotContains(t, containers, "dispatch-token-writer")
 	require.NotContains(t, containers, "project-access-tailnet")
-	for name := range containerEnvironment(containers["role-service"]) {
-		require.NotContains(t, name, "PROJECT_ACCESS")
-	}
+	require.Equal(t, map[string]string{"ENVOY_ROLE_PROJECT_ACCESS_MODE": "named-only"}, projectAccessEnvironment(containerEnvironment(containers["role-service"])))
 	require.Equal(t, []any{map[string]any{"containerName": "nats-token-writer", "condition": "HEALTHY"}}, containers["role-service"]["dependsOn"])
 }
 
@@ -100,7 +113,11 @@ func TestRoleServiceTailnetIsAnEssentialTaskLocalClient(t *testing.T) {
 	for _, field := range []string{"portMappings", "linuxParameters", "privileged"} {
 		require.NotContains(t, sidecar, field)
 	}
-	require.Equal(t, "socks5h://127.0.0.1:1055", containerEnvironment(containers["role-service"])["ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL"])
+	require.Equal(t, map[string]string{
+		"ENVOY_ROLE_PROJECT_ACCESS_URL":        "https://dispatch.example",
+		"ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE": "/run/envoy-dispatch-token/token",
+		"ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL":  "socks5h://127.0.0.1:1055",
+	}, projectAccessEnvironment(containerEnvironment(containers["role-service"])))
 	require.Equal(t, []any{
 		map[string]any{"containerName": "nats-token-writer", "condition": "HEALTHY"},
 		map[string]any{"containerName": "dispatch-token-writer", "condition": "HEALTHY"},

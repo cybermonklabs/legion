@@ -4,13 +4,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/roleservice/generation"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// Start verifies the generation's forward state and resumes its accepted SEND work.
+const (
+	passBound        = 30 * time.Second
+	publicRetryFirst = 500 * time.Millisecond
+	publicRetryMax   = 5 * time.Second
+)
+
+// Start verifies the generation's forward state and resumes its accepted SEND work. It asks Dispatch
+// for PublicProbeProject once, and leaves a missing answer to the next Pass.
 func (e *Engine) Start(ctx context.Context) error {
 	started, err := e.serving(ctx)
 	if err != nil {
@@ -19,24 +29,74 @@ func (e *Engine) Start(ctx context.Context) error {
 	if _, err := e.forward(ctx, started.Copy.Body.Generation); err != nil {
 		return err
 	}
-	return e.Pass(ctx)
+	return e.pass(ctx, false)
 }
 
 // Pass resumes accepted SEND work and conditionally deletes only retention-eligible SEND records.
-func (e *Engine) Pass(ctx context.Context) error {
-	ctx, cancel := e.operation(ctx, 30*time.Second)
+// Outside the named-only mode it asks Dispatch for PublicProbeProject, and for the project of each
+// message that waits for a marked holder and that no record names. It repeats a read with no answer
+// until the pass's 30 seconds end, and then wakes the owner of each suspended session whose presence
+// has expired, whether or not a message waits.
+func (e *Engine) Pass(ctx context.Context) error { return e.pass(ctx, true) }
+
+func (e *Engine) pass(parent context.Context, repeat bool) error {
+	ctx, cancel := e.operation(parent, passBound)
 	defer cancel()
 	started, err := e.serving(ctx)
 	if err != nil {
 		return err
 	}
-	var failures []error
-	if err := e.passOwnerMarks(ctx, started); err != nil {
-		failures = append(failures, err)
+	reads := &publicReads{open: make(map[string]error), sessions: make(map[string]bool)}
+	if e.cfg.IsPublicProject != nil {
+		if _, err := e.cfg.IsPublicProject(ctx, PublicProbeProject); err != nil {
+			reads.open[PublicProbeProject] = err
+		}
 	}
+	marked, marksErr := e.passOwnerMarks(ctx, started, reads)
+	failures := []error{marksErr, e.passSends(ctx, started)}
+	if repeat {
+		failures = append(failures, e.repeatPublicReads(ctx, started, reads))
+		if len(reads.open) > 0 {
+			failures = append(failures, e.wakeUnmatched(parent, started, marked))
+		}
+	}
+	for _, project := range slices.Sorted(maps.Keys(reads.open)) {
+		failures = append(failures, fmt.Errorf("%w: Dispatch did not classify project %s: %w", ErrUnavailable, project, reads.open[project]))
+	}
+	return errors.Join(failures...)
+}
+
+func (e *Engine) repeatPublicReads(ctx context.Context, started generation.Result, reads *publicReads) error {
+	timer := e.cfg.RetryClock
+	if timer == nil {
+		timer = clock.Real()
+	}
+	var failures []error
+	for delay := publicRetryFirst; len(reads.open) > 0; delay = min(2*delay, publicRetryMax) {
+		if timer.Sleep(ctx, delay) != nil {
+			break
+		}
+		for _, project := range slices.Sorted(maps.Keys(reads.open)) {
+			if _, err := e.cfg.IsPublicProject(ctx, project); err != nil {
+				reads.open[project] = err
+			} else {
+				delete(reads.open, project)
+			}
+		}
+		if len(reads.open) == 0 && len(reads.sessions) > 0 {
+			again := e.owedOwners(reads.sessions)
+			clear(reads.sessions)
+			failures = append(failures, e.decideOwners(ctx, started, again, reads))
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func (e *Engine) passSends(ctx context.Context, started generation.Result) error {
+	var failures []error
 	listing, err := e.cfg.Store.List(ctx, fmt.Sprintf("adm.%d.*", started.Copy.Body.Generation))
 	if err != nil {
-		return errors.Join(append(failures, err)...)
+		return err
 	}
 	starts := make(map[string]pendingAdmissionStart, len(listing.Entries))
 	for _, entry := range listing.Entries {

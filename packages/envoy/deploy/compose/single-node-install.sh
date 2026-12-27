@@ -14,6 +14,9 @@ machine's users or ports or copy another release. It needs the env file (.env be
 unless --env-file names another) to set ENVOY_IMAGE_TAG, the release the copy came from. It starts
 nothing: single-node.sh, run as the user who starts Dispatch, does. single-node.sh keeps the image
 pins in the env file, so in public mode the env file's directory must belong to that user.
+The ENVOY_PROJECT_ACCESS_MODE selector stays public by default; named-only makes single-node.sh select
+single-node.named-only.compose.yml, which passes ENVOY_ROLE_PROJECT_ACCESS_MODE=named-only to the
+role service without Dispatch authority settings.
 
 It reserves the setup's uid, the system user envoy-single-node with a group of its own, other than
 the uid of the image's user envoy, which Dispatch's container runs as. It makes the group
@@ -164,8 +167,6 @@ envoy_uid=$(docker run --rm --entrypoint id "ghcr.io/cybermonklabs/legion/envoy:
 envoy_gid=$(docker run --rm --entrypoint id "ghcr.io/cybermonklabs/legion/envoy:$image_tag" -g) ||
   fail "could not read the gid of the user envoy in ghcr.io/cybermonklabs/legion/envoy:$image_tag"
 
-# A container off the host's network reads its own namespace's value, which Docker sets to 0, so the
-# value is read where the published ports are bound: on the host's network.
 unprivileged=$(docker run --rm --network host --entrypoint cat "ghcr.io/cybermonklabs/legion/envoy:$image_tag" /proc/sys/net/ipv4/ip_unprivileged_port_start) ||
   fail "could not read the host's net.ipv4.ip_unprivileged_port_start, below which only root binds a port, through ghcr.io/cybermonklabs/legion/envoy:$image_tag on the host's network"
 [[ $unprivileged =~ ^[0-9]+$ ]] || fail "net.ipv4.ip_unprivileged_port_start is $unprivileged, which is no port"

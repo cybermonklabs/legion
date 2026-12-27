@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -39,6 +40,8 @@ const (
 	startBound    = 30 * time.Second
 	recheckBound  = 10 * time.Second
 	storeTimeout  = bus.RequestTimeout
+
+	marksProbeSession = "envoy-role-service"
 )
 
 // Credentials supplies the separate RPC and storage connection options and optional keepers for one attempt.
@@ -69,6 +72,9 @@ type Supervisor struct {
 	hubGate       func(rpc, storage *nats.Conn) *bus.HubGate
 
 	markerPasses *metrics.Counter
+
+	publicAnswered atomic.Bool
+	marksRead      atomic.Bool
 
 	mu         sync.RWMutex
 	ready      bool
@@ -110,6 +116,12 @@ func New(cfg Config) *Supervisor {
 		defer s.mu.RUnlock()
 		return int64(s.generation)
 	})
+	reg.NewGaugeFunc("envoy_roles_marks_reader_ready", "Whether the marks bucket accepted this replica's fenced read and, outside named-only, Dispatch has classified a project since the process started.", func() int64 {
+		if s.marksReaderReady() {
+			return 1
+		}
+		return 0
+	})
 	return s
 }
 
@@ -141,6 +153,39 @@ func (s *Supervisor) markNotReady(reason string) {
 	s.serving = nil
 	s.reason = reason
 	s.mu.Unlock()
+}
+
+func (s *Supervisor) marksReaderReady() bool {
+	return s.marksRead.Load() && (s.values.ProjectAccessMode == projectAccessNamedOnly || s.publicAnswered.Load())
+}
+
+func (s *Supervisor) publicReader(attempt context.Context) (func(context.Context, string) (bool, error), func() bool) {
+	read := publicProjectsOn(attempt, s.values, s.clock)
+	if read == nil {
+		return nil, nil
+	}
+	return func(ctx context.Context, project string) (bool, error) {
+		public, err := read(ctx, project)
+		if err == nil && project == roleservice.PublicProbeProject {
+			s.publicAnswered.Store(true)
+		}
+		return public, err
+	}, s.publicAnswered.Load
+}
+
+func (s *Supervisor) readMarks(attempt context.Context, marks *jsstore.MarksReader) {
+	if s.marksRead.Load() {
+		return
+	}
+	ctx, cancel := s.clock.WithTimeout(attempt, recheckBound)
+	defer cancel()
+	if _, err := marks.Read(ctx, marksProbeSession, jsstore.MarkReadOptions{Mode: jsstore.MarkReadFresh}); err != nil {
+		if attempt.Err() == nil {
+			s.logger.Info("the marks bucket has not accepted this replica's fenced read", "error", err)
+		}
+		return
+	}
+	s.marksRead.Store(true)
 }
 
 // Run supervises serving attempts until parent is cancelled.
@@ -223,6 +268,7 @@ func (s *Supervisor) attemptCredentials() (rpcOpt, storageOpt nats.Option, rpcKe
 }
 
 func (s *Supervisor) runAttempt(parent context.Context, object generation.Object) (bool, error) {
+	defer s.marksRead.Store(false)
 	attempt, cancelAttempt := context.WithCancel(parent)
 	endAttempt := sync.OnceFunc(func() {
 		cancelAttempt()
@@ -358,6 +404,11 @@ func (s *Supervisor) runAttempt(parent context.Context, object generation.Object
 	}
 	legacy := legacyOn(records, s.clock)
 	presence := presenceReader{records}
+	marks, err := jsstore.NewMarksReader(attempt, storageConn)
+	if err != nil {
+		return false, err
+	}
+	isPublicProject, publicAnswered := s.publicReader(attempt)
 	engine, err := roleservice.New(roleservice.Config{
 		Attempt:       attempt,
 		Generation:    driver,
@@ -378,7 +429,9 @@ func (s *Supervisor) runAttempt(parent context.Context, object generation.Object
 		Budget:          budgetAdapter(budget),
 		Execute:         executeOn(attempt, storageConn),
 		Wake:            roleWake,
-		IsPublicProject: publicProjectsOn(attempt, s.values, s.clock),
+		IsPublicProject: isPublicProject,
+		PublicAnswered:  publicAnswered,
+		Logger:          s.logger,
 		StoreTimeout:    storeTimeout,
 		LegacyRoleRoute: true,
 	})
@@ -450,7 +503,7 @@ func (s *Supervisor) runAttempt(parent context.Context, object generation.Object
 	}()
 	go func() {
 		defer loopsWG.Done()
-		s.passLoop(attempt, driver, engine, endAttempt)
+		s.passLoop(attempt, driver, engine, marks, endAttempt)
 	}()
 	go func() {
 		defer loopsWG.Done()
@@ -514,9 +567,10 @@ func (s *Supervisor) hubGateFor(rpcConn, storageConn *nats.Conn) *bus.HubGate {
 	return bus.NewHubGate(natsversion.ServiceRoleService, func() *nats.Conn { return rpcConn }, func() *nats.Conn { return storageConn })
 }
 
-func (s *Supervisor) passLoop(attempt context.Context, driver *generation.Driver, engine *roleservice.Engine, endAttempt func()) {
+func (s *Supervisor) passLoop(attempt context.Context, driver *generation.Driver, engine *roleservice.Engine, marks *jsstore.MarksReader, endAttempt func()) {
 	ticks := clock.NewTicker(s.clock, s.passPeriod, false)
 	defer ticks.Stop()
+	s.readMarks(attempt, marks)
 	for {
 		select {
 		case <-attempt.Done():
@@ -527,6 +581,7 @@ func (s *Supervisor) passLoop(attempt context.Context, driver *generation.Driver
 		if err := engine.Pass(attempt); err != nil && attempt.Err() == nil {
 			s.logger.Warn("role service pass reported errors", "error", err)
 		}
+		s.readMarks(attempt, marks)
 		if _, ok := driver.State(); !ok {
 			endAttempt()
 			return

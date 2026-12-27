@@ -294,6 +294,15 @@ func (s *scenario) finishPublicInstallation(t *testing.T) {
 	}
 	require.Equal(t, wanted, state["topology"])
 	require.Equal(t, "public", state["mode"])
+	wantedAccess := map[string]string{
+		"ENVOY_ROLE_PROJECT_ACCESS_URL":        "http://dispatch:8766",
+		"ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE": "/run/envoy/token/dispatch",
+	}
+	if s.host {
+		wantedAccess["ENVOY_ROLE_PROJECT_ACCESS_URL"] = "http://dispatch"
+		wantedAccess["ENVOY_ROLE_PROJECT_ACCESS_SOCKET"] = "/run/envoy/project-authority/dispatch.sock"
+	}
+	require.Equal(t, wantedAccess, s.containers(t)["role-service"].projectAccess())
 	s.dispatchOld = strings.TrimSpace(mustDocker(t, "exec", s.dispatchID, "cat", "/run/envoy-listener/token"))
 	s.dispatchEnd = tokenEnd(t, s.dispatchOld)
 	s.firstDispatchEnd = tokenEnd(t, s.roleDispatchToken(t))

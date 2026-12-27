@@ -18,6 +18,7 @@ go_library(
 
 go_test(
     name = "staticcensus_test",
+    size = "small",
     srcs = ["staticcensus_test.go"],
     deps = [":staticcensus"],
 )

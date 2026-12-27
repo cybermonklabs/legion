@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The role service refuses to start unless its settings say how it learns which
+  projects are public: `ENVOY_ROLE_PROJECT_ACCESS_URL` with
+  `ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE`, or
+  `ENVOY_ROLE_PROJECT_ACCESS_MODE=named-only`. It no longer takes missing settings
+  to mean `named-only`. The one-machine lifecycle, `aws:RoleService` and
+  `envoy-infra render role-service-containers` pass the mode for you; a direct
+  Compose start of a named-only setup adds `single-node.named-only.compose.yml`.
+time: 2026-12-27T12:10:00Z
+custom:
+    Issue: INFRA-9913

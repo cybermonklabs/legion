@@ -1958,6 +1958,65 @@
       "distinct_from": "a first role wake identity"
     },
     {
+      "name": "an unmatched role wake identity",
+      "key": "{{42*32}}",
+      "operation": "unmatched",
+      "session": "ses_holder",
+      "lane": "notifications.envoy.ownerwake.theorem-session",
+      "n": 7,
+      "id": "envoy-roles:wake:9b1b2e2c069cb9906d173546ca5e2aa883d4912cb1b9934a9cd8efd9bd3583a2"
+    },
+    {
+      "name": "a different key changes the unmatched wake identity",
+      "key": "05223f5c7996b3d0ed0a2744617e9bb8d5f20f2c496683a0bddaf714314e6b88",
+      "operation": "unmatched",
+      "session": "ses_holder",
+      "lane": "notifications.envoy.ownerwake.theorem-session",
+      "n": 7,
+      "id": "envoy-roles:wake:227fced5208c6a6c7f788527f9e9d8963d9e970b3bee5854ef9843801197cf92",
+      "distinct_from": "an unmatched role wake identity"
+    },
+    {
+      "name": "a different session changes the unmatched wake identity",
+      "key": "{{42*32}}",
+      "operation": "unmatched",
+      "session": "ses_mark_a",
+      "lane": "notifications.envoy.ownerwake.theorem-session",
+      "n": 7,
+      "id": "envoy-roles:wake:209606921df5e510f93c98ca15c0742e926b565a9563cdd6d95a00debc810509",
+      "distinct_from": "an unmatched role wake identity"
+    },
+    {
+      "name": "a different owner lane changes the unmatched wake identity",
+      "key": "{{42*32}}",
+      "operation": "unmatched",
+      "session": "ses_holder",
+      "lane": "notifications.envoy.ownerwake.legion",
+      "n": 7,
+      "id": "envoy-roles:wake:a3a2549d6ece0eb2310ba33b5190f2871d47a5bc698ff3c66f80dfffbea9026c",
+      "distinct_from": "an unmatched role wake identity"
+    },
+    {
+      "name": "a different mark changes the unmatched wake identity",
+      "key": "{{42*32}}",
+      "operation": "unmatched",
+      "session": "ses_holder",
+      "lane": "notifications.envoy.ownerwake.theorem-session",
+      "n": 8,
+      "id": "envoy-roles:wake:ada9a3bf46bda478fc2f2f0723102d6c04d2eea0e4d82be53ec57b374e122f3a",
+      "distinct_from": "an unmatched role wake identity"
+    },
+    {
+      "name": "an unmatched role wake uses the unmatched domain",
+      "key": "05223f5c7996b3d0ed0a2744617e9bb8d5f20f2c496683a0bddaf714314e6b88",
+      "operation": "unmatched",
+      "session": "ses_mark_a",
+      "lane": "notifications.envoy.ownerwake.legion",
+      "n": 3,
+      "id": "envoy-roles:wake:8941668bc8e78eede4f77c871e4b4386e47f7683cc3be388594ea5814fca6f39",
+      "distinct_from": "a first role wake identity"
+    },
+    {
       "name": "a restored role wake uses the restore domain",
       "key": "05223f5c7996b3d0ed0a2744617e9bb8d5f20f2c496683a0bddaf714314e6b88",
       "operation": "restore",
@@ -2030,6 +2089,31 @@
       "name": "an unsafe role restore interval",
       "from": "a restored role wake uses the restore domain",
       "change": { "interval_index": 9007199254740992 }
+    },
+    {
+      "name": "a short unmatched wake key",
+      "from": "an unmatched role wake identity",
+      "change": { "key": "{{42*31}}" }
+    },
+    {
+      "name": "an invalid unmatched wake session",
+      "from": "an unmatched role wake identity",
+      "change": { "session": "ses.invalid" }
+    },
+    {
+      "name": "an unmatched wake lane under another prefix",
+      "from": "an unmatched role wake identity",
+      "change": { "lane": "notifications.envoy.agentwake.theorem-session" }
+    },
+    {
+      "name": "an unmatched wake N of zero",
+      "from": "an unmatched role wake identity",
+      "change": { "n": 0 }
+    },
+    {
+      "name": "an unsafe unmatched wake N",
+      "from": "an unmatched role wake identity",
+      "change": { "n": 9007199254740992 }
     }
   ],
   "lane_msg_id_refused": [

@@ -166,7 +166,12 @@ In `public` mode give:
   `projectAccessTailnet` runs a Tailscale client beside the role service instead, with its own OAuth client secret, tags and hostname; your tailnet policy must let those tags reach Dispatch on port 443.
 
 The task then runs a second essential token writer, `dispatch-token-writer`, on a volume of its own, and its role may ask STS for the audience `envoy-dispatch` alone beside `natsAudience`.
+The role service's container receives `ENVOY_ROLE_PROJECT_ACCESS_URL` and `ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE`, without `ENVOY_ROLE_PROJECT_ACCESS_MODE`.
+The tailnet form also supplies `ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL`; neither public form supplies `ENVOY_ROLE_PROJECT_ACCESS_SOCKET`.
+
 In `named-only` mode the component makes none of these, refuses each `projectAccess…` input, and a public session's send to a project it does not name is answered `unavailable`.
+The role service's container explicitly receives `ENVOY_ROLE_PROJECT_ACCESS_MODE=named-only`, and no `ENVOY_ROLE_PROJECT_ACCESS_URL`, `ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE`, `ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL` or `ENVOY_ROLE_PROJECT_ACCESS_SOCKET`.
+Missing authority settings alone never select named-only at runtime: the role service refuses to start with neither the explicit mode nor the URL and token-file pair, or with both selections.
 
 Dispatch must take that token and let that role ask:
 

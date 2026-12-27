@@ -106,8 +106,15 @@ Add `DISPATCH_SERVED_ORIGINS`, `DISPATCH_FORMER_ORIGINS` and `DISPATCH_TRUSTED_P
   has separate RPC and storage callout connections.
   Sessions use the public job-account policy, which grants no private project.
   It publishes only the hub's, the auth service's and the listener's ports, on `127.0.0.1` and below 1024 (422, 930 and 920 by default).
+
+- `compose/single-node.named-only.compose.yml` — passes explicit `ENVOY_ROLE_PROJECT_ACCESS_MODE=named-only` to the role service without Dispatch authority.
+  The lifecycle selects it for `ENVOY_PROJECT_ACCESS_MODE=named-only`.
+  The base file alone selects neither runtime access form and cannot start the role service.
+
 - `compose/single-node.dispatch.compose.yml` — adds a new Dispatch on the setup's network, with an external database, an external data volume and its browser port on `127.0.0.1` (910 by default).
+
 - `compose/single-node.host-authority.compose.yml` and `compose/single-node.host-dispatch.compose.yml` — the setup's side and Dispatch's side of an adopted Dispatch, which stays on the host's network and meets the setup over two Unix sockets.
+
 - `compose/single-node-install.sh` — prepares the machine for the setup, as root.
 - `compose/single-node.sh` — installs, starts, stops, upgrades, updates, adopts and recovers the setup, as the user who starts Dispatch.
 - `compose/dispatch.compose.yml` — the production Dispatch server against an external database

@@ -143,6 +143,7 @@ func (r *scenarioRig) roleServiceDefinitions(t *testing.T, authorityAddress stri
 	require.Len(t, containers, 2, "the role service's task is the runtime and its token writer")
 	require.Equal(t, roleServiceName, containers[0].Name)
 	require.Equal(t, writerName, containers[1].Name)
+	require.Equal(t, map[string]string{"ENVOY_ROLE_PROJECT_ACCESS_MODE": "named-only"}, projectAccessEnvironment(containers[0].env()))
 	return containers
 }
 

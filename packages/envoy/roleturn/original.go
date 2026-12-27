@@ -10,7 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-const takeoverFrameMark = ":frame:"
+const (
+	takeoverFrameMark       = ":frame:"
+	withdrawnFrameKeyPrefix = "withdrawn."
+)
 
 // OriginalSenderKey recovers a verified takeover key, then removes one role-forward
 // prefix and one publish prefix, in that order. An empty key remains empty.
@@ -60,6 +63,20 @@ func TakeoverFrame(msgID, role string) (key string, seq uint64, ok bool) {
 		return "", 0, false
 	}
 	return msgID[:at], seq, true
+}
+
+// WithdrawnFrame reads the source frame sequence from a verified withdrawal mark's
+// dedupe key and takeover message ID for role.
+func WithdrawnFrame(dedupeKey, msgID, role string) (uint64, bool) {
+	candidate, withdrawn := strings.CutPrefix(dedupeKey, withdrawnFrameKeyPrefix)
+	if !withdrawn {
+		return 0, false
+	}
+	key, seq, ok := TakeoverFrame(msgID, role)
+	if !ok || !takeoverKeyIs(candidate, key, seq) {
+		return 0, false
+	}
+	return seq, true
 }
 
 func takeoverKeyIs(candidate, frameKey string, seq uint64) bool {
