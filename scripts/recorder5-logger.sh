@@ -8,6 +8,10 @@
 #                       the ids it ran. bazel/go/wrapper.sh writes them under the test's undeclared
 #                       outputs, which --nozip_undeclared_test_outputs leaves as a directory.
 #   test.xml            per test: its name and its seconds.
+#
+# The first attempt (run 20261227T011150Z-8b3aed1c858c-6ea9) kept nothing: it looked for the logs
+# under the workspace's bazel-testlogs symbolic link, which --config=ci does not make. The path
+# comes from bazel info now, and a run that keeps no file for a target that ran is a failure.
 set -uo pipefail
 source .github/scripts/ci-tools.sh
 ci_tools_fetch bazel "$RUNNER_TEMP/bazel"
@@ -15,29 +19,41 @@ chmod +x "$RUNNER_TEMP/bazel"
 bazel() { "$RUNNER_TEMP/bazel" "$@"; }
 out=/work/out/measure
 mkdir -p "$out" || exit 1
+testlogs=$(bazel info --config=ci bazel-testlogs 2>/dev/null)
+echo "PROBE bazel-testlogs: ${testlogs:-none}"
+[ -d "$testlogs" ] || { echo "PROBE UNKNOWN: bazel info names no test log directory"; exit 1; }
+status=0
 
 keep() { # <name> <testlogs directory>
-  local name=$1 dir=$2 n=0 raw=0
+  local name=$1 dir=$2 xml=0 raw=0 rel
   mkdir -p "$out/$name"
   while IFS= read -r -d '' file; do
-    local rel=${file#"$dir"/}
+    rel=${file#"$dir"/}
     mkdir -p "$out/$name/$(dirname "$rel")"
     cp "$file" "$out/$name/$rel"
-    case $rel in *.jsonl) raw=$((raw + 1)) ;; *) n=$((n + 1)) ;; esac
+    case $rel in *.jsonl) raw=$((raw + 1)) ;; *) xml=$((xml + 1)) ;; esac
   done < <(find "$dir" \( -name test.xml -o -path '*/test.outputs/reuse/*' \) -type f -print0)
-  echo "PROBE $name: kept $n result files and $raw raw files"
+  echo "PROBE $name: kept $xml result files and $raw raw files"
+  [ "$raw" -gt 0 ] || { echo "PROBE UNKNOWN: $name kept no raw file, so no test named what it ran"; status=1; }
 }
 
 for pair in "cistore //packages/envoy/internal/cistore:cistore_test packages/envoy/internal/cistore/cistore_test" \
   "api //packages/envoy/internal/dispatch/api:api_test packages/envoy/internal/dispatch/api/api_test"; do
   set -- $pair
-  name=$1 label=$2 logs=bazel-testlogs/$3
+  name=$1 label=$2 logs=$testlogs/$3
   start=$SECONDS
   bazel test --config=ci --nocache_test_results --nozip_undeclared_test_outputs \
     --//bazel/go:record=true --local_test_jobs=3 -k "$label" > "$out/$name.log" 2>&1
-  echo "PROBE $name: bazel test exit $? in $((SECONDS - start)) s"
-  grep -E '^(INFO: Build completed|ERROR|Executed|//.* (FAILED|TIMEOUT))' "$out/$name.log" | cut -c1-300 | head -20
-  if [ -d "$logs" ]; then keep "$name" "$logs"; else echo "PROBE UNKNOWN: no $logs, so $name kept nothing"; fi
+  code=$?
+  echo "PROBE $name: bazel test exit $code in $((SECONDS - start)) s"
+  grep -E '^(INFO: Build completed|ERROR|Executed|//.* (FAILED|TIMEOUT|PASSED))' "$out/$name.log" | cut -c1-300 | head -20
+  if [ "$code" -ne 0 ]; then
+    status=1
+    echo "PROBE $name: what the run says it ran into"
+    grep -E '^(FAIL|---|ok|panic|.*\.go:[0-9]+:|.*service.*)' "$out/$name.log" | cut -c1-300 | head -40
+  fi
+  if [ -d "$logs" ]; then keep "$name" "$logs"; else echo "PROBE UNKNOWN: no $logs, so $name kept nothing"; status=1; fi
 done
 find "$out" -name '*.jsonl' -exec gzip -9 {} +
-echo "PROBE kept $(du -sh "$out" | cut -f1) in $out"
+echo "PROBE kept $(du -sh "$out" | cut -f1) in $out, verdict $status"
+exit "$status"
