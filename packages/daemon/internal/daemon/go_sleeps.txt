@@ -10,7 +10,6 @@ busy_relaunch_live_test.go 4 pending
 check_states_live_ci_results_test.go 4 pending
 check_states_live_github_test.go 1 pending
 check_states_live_listener_test.go 1 pending
-child_adoption_live_test.go 4 pending
 claim_compaction_live_test.go 4 pending
 completion_rollback_live_test.go 3 pending
 controller_sandbox_test.go 1 pending
@@ -21,30 +20,24 @@ dispatch_broker_live_test.go 2 pending
 first_message_reviewer_wait_live_test.go 1 pending
 gateway_class_live_test.go 7 convertible INFRA-7828: 7 waits: caseOverlap waits liveSettle for a mark line after the launch's release, so wait for the held launch's end and then read the lines; caseSuspended waits liveSettle for a pod, so wait for the Agent Sandbox controller's condition whose observedGeneration is the generation the template write made; caseRefused's demotion waits liveSettle before counting lines, so wait for the row's outcome line; caseRefused waits three liveSettle periods for a refusal after the gone line, so wait for the deleted Sandbox's row to leave the outbox; caseRefused waits liveSettle after the label lands, so wait for the landed row to leave the outbox before counting written lines; until sleeps 500 ms between polls, so use testwait.Holds with the same bound; unlabelledFor holds the pod for liveSettle, so wait for the policy's next refusal lines of its Sandbox instead.
 handoff_records_live_test.go 1 pending
-held_merge_close_live_test.go 1 pending
 issue_branch_after_merge_live_test.go 1 pending
 issue_reads_test.go 1 timing-as-subject TestTheReadStampIsWhenGitHubAnsweredNotWhenTheHeadFollowEnded: The GitHub stand-in holds the activity read 300 ms so the head follow takes real time; readIssuePullRequest stamps answeredAt with time.Now (issue_reads.go, no clock.Clock) and the test compares that wall-clock stamp with the handler's time.Now, over Postgres and HTTP, so neither a fake clock nor synctest reaches it.
 issue_reconcile_test.go 1 pending
-left_issue_reads_live_test.go 7 convertible INFRA-7828: the front's reads and outbox rows: six sleeps of leftReadsPoll in hand loops poll the front's held reads, the daemon's leave lines, and the outbox's close_read rows and their attempts, and one sleeps until leftReadsQuietFor after the row is gone to see no read of the left issue's results; poll each read with testwait.Until within its bound, and check the quiet window with testwait.Holds.
 left_session_claims_live_test.go 1 pending
 listener_credential_test.go 1 pending
 live_agent_proof_test.go 1 pending
 merge_state_batches_test.go 2 timing-as-subject TestTheInstallationsQueriesArePaced: The handler's 40 ms is the GraphQL stand-in's own query time, which queryGate.settle paces by, and the test's subject is the real gap between real HTTP queries (start - previous end ≥ took); queryGate reads time.Now and time.Since itself with no clock.Clock, and the Postgres pool rules out synctest.; TestAFollowerIsReadNoSoonerThanItIsDue: TestAFollowerIsReadNoSoonerThanItIsDue spaces two real-clock handovers by unit while workflowRuntime stamps due times with time.Now() over real HTTP and Postgres (real time-span subject).
-merge_wait_readable_live_test.go 1 pending
 message_refused_live_test.go 1 pending
 omphome_linux_test.go 2 pending
 owner_steps_live_test.go 1 convertible INFRA-7828: unsettled CI decision pass: Signal the daemon decision pass before checking settlementTold, standingWait and holdsNoSlot instead of using liveSettle as the time for an incorrect wake to appear.
 owner_steps_live_test.go 1 pending
-parent_waits_live_test.go 2 pending
 plan_roles_live_test.go 1 pending
-production_check_look_id_live_test.go 6 pending
 reconnect_watchdog_test.go 2 convertible INFRA-7828: 4 waits: TestReconnectWatchdogWarnsWhileDisconnectedNotWhileConnected (synctest): reconnectWatchdogWith (workflow.go:3505) reads time.NewTicker, time.Now and time.Since itself and takes no clock.Clock, and the test drives only fakeConnStatus and a syncBuffer log, with no outside I/O.; TestReconnectWatchdogResetsAfterReconnecting (synctest): It is the same time-reading watchdog (no clock seam) over fakeConnStatus, and the connected span only has to outlast warnEvery on whatever clock the ticker uses.; TestReconnectWatchdogResetsAfterReconnecting (synctest): This negative window is decided by the watchdog's own time.Since(disconnectedSince) and ticker, both on the bubble's fake clock under synctest, with nothing outside the process.; TestReconnectWatchdogWarnsOnlyOnceDowntimeReachesWarnEvery (synctest): This negative window is decided by `downtime < warnEvery`, computed from time.Since in reconnectWatchdogWith, which has no clock.Clock, and the test has no I/O.
 rig_smoke_live_test.go 1 pending
 role_holders_real_sessions_live_test.go 15 pending
 role_profile_live_test.go 10 pending
 round_read_full_checkout_live_test.go 1 convertible INFRA-7828: two sweeps of the restarted daemon: the live test sleeps two fullCheckoutSweep periods to see no adoption, refused adoption or relaunch of the pod in the daemon's log; check that the log holds none of those lines over the same span with testwait.Holds.
 shared_review_live_test.go 1 pending
-sub_architect_live_test.go 1 pending
 tasks_joined_live_test.go 2 pending
 tasks_live_test.go 2 pending
 two_tree_live_test.go 1 pending
