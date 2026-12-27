@@ -400,6 +400,7 @@ go_tagged_test(
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/internal/natschart",
         "//packages/envoy/infra/nats",
+        "//packages/envoy/internal/testwait",
         "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes",
         "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/core/v1:core",
         "@com_github_pulumi_pulumi_sdk_v3//go/auto",
