@@ -94,7 +94,8 @@ each function, but its line and column point into the minified `dist/legion.js`.
 ## Development install
 
 The repository root `package.json` loads `../pi-envoy/extensions/envoy.ts` for dev sessions inside
-this checkout and not this entry: `legion.ts` is inert outside a Legion pane, and a Legion pane runs
+this checkout and not this entry: outside a Legion pane `legion.ts` gives a session only Legion's
+skills, and the vendor base prompt when `LEGION_VENDOR_BASE` names its module, and a Legion pane runs
 the installed packages. To run this entry from the checkout, link it into an Oh My Pi profile beside
 the Envoy entry:
 

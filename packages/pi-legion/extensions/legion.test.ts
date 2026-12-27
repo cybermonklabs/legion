@@ -121,6 +121,7 @@ import {
   type StallWatchRecord,
 } from "../src/stall-evidence";
 import { stallExitsFile } from "../src/stall-exits";
+import { assignArm, parseTrialConfig } from "../src/vendor-base-trial";
 import { settledInRealTime } from "../test/settled-in-real-time";
 import type legionEntryDefault from "./legion";
 import type {
@@ -223,6 +224,7 @@ const environmentKeys = [
   "LEGION_WORKSPACE",
   "LEGION_STATE_DIR",
   "LEGION_SYSTEM_PROMPT_ARMS_FILE",
+  "LEGION_VENDOR_BASE",
   "LEGION_VENDOR_BASE_TRIAL",
   "LEGION_STALL_REMINDER_MS",
   "LEGION_STALL_RESUME_MS",
@@ -231,6 +233,7 @@ const environmentKeys = [
   "LEGION_STALL_CALL_BOUND_MS",
   "LEGION_STALL_STEP_MS",
   "LEGION_SESSION_ACTIVITY_PERIOD_MS",
+  "LEGION_CLAIM_FIRST_TURN_BOUND_MS",
   "HOME",
   "BUN_RUNTIME_TRANSPILER_CACHE_PATH",
   "DISPATCH_URL",
@@ -2040,9 +2043,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       },
     });
     const navigates = () => hook(pane.handlers, "session_tree")({}, pane.context);
-    const warnings: string[] = [];
+    const warnings: unknown[] = [];
     const stopSink = logger.registerLogSink((entry) => {
-      if (entry.level === "warn") warnings.push(JSON.stringify(entry));
+      if (entry.level === "warn") warnings.push(entry.context?.error);
     });
     let outcomes: HookOutcome[];
     try {
@@ -2056,7 +2059,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     expect(pane.exits).toEqual([]);
     expect(pane.tools.find((tool) => tool.name === "legion")).toBeUndefined();
     expect(publishes).toBe(2);
-    expect(warnings.filter((warning) => warning.includes(lockError.message))).toHaveLength(1);
+    expect(warnings.filter((error) => String(error).includes(lockError.message))).toHaveLength(1);
   });
   test("a subagent the host's roster names is recognised without publishing its transcript", async () => {
     const baseDirectory = await mkdtemp(path.join(os.tmpdir(), "legion-roster-subagent-"));
@@ -9611,5 +9614,294 @@ describe("the vendor base trial", () => {
     }
     expect(reads).toBe(1);
     expect(vendorRecords(child.entries)).toHaveLength(1);
+  });
+});
+
+describe("the vendor base default", () => {
+  const vendorDirectory = temporaryDirectories("vendor-base-default", { root: bunModuleRoot() });
+  const prompt = { prompt: "Work.", systemPrompt: ["base", "context"] };
+  const vendorRecords = (entries: readonly AppendedEntry[]) =>
+    entries
+      .filter((entry) => entry.customType === "experiments")
+      .map((entry) => Reflect.get(Object(entry.data), "live"))
+      .filter((live) => Reflect.get(Object(live), "transform") === "vendor-base");
+  const defaultRecord = (issueKey: string | null, version: string) => ({
+    experiment: null,
+    arm: null,
+    issueKey,
+    status: "applied",
+    version,
+    surface: "system_prompt",
+    transform: "vendor-base",
+  });
+  const writeVendor = async (file: string, mark: string, version: string) =>
+    await writeFile(
+      file,
+      `const mark = ${JSON.stringify(`${mark} ${version}`)};\n` +
+        `export const VERSION = ${JSON.stringify(version)};\n` +
+        'export function vendorBase(blocks, _model, options) { return [options.subagent ? mark + " subagent" : mark, ...blocks.slice(1)]; }\n' +
+        'export function vendorBasePayload(payload, _model, options) { const sent = options.subagent ? mark + " subagent" : mark; return payload.system === sent ? undefined : { ...payload, system: sent }; }\n'
+    );
+  const pinnedRegistry = (...sessionIDs: string[]) => {
+    const roster = testAgentRoster();
+    const registry = { list: () => roster };
+    const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
+      registry
+    );
+    onTestFinished(() => {
+      for (const sessionID of sessionIDs) trialLineageFor(registry).forget(sessionID);
+      globalRegistry.mockRestore();
+    });
+    return roster;
+  };
+  const plainSession = async (sessionID: string) => {
+    const fixture = await createPi({ bindEnvoy: false });
+    legionExtension(fixture.pi);
+    const base = sessionContext(sessionID);
+    const context: SessionContext = {
+      ...base,
+      sessionManager: { ...base.sessionManager, getBranch: () => fixture.entries },
+      models: routerModels(fixture.models),
+    };
+    return {
+      entries: fixture.entries,
+      start: async () => await hook(fixture.handlers, "before_agent_start")(prompt, context),
+      request: async (payload: unknown) =>
+        await hook(fixture.handlers, "before_provider_request")({ payload }, context),
+    };
+  };
+  const claimedRoot = async (issue: IssueKey, assignee: string) => {
+    const sessionId = `ses_default_${issue}`;
+    pinnedRegistry(sessionId);
+    const pane = await claimPane({ role: "implementer", issue, sessionId });
+    process.env.DISPATCH_URL = "http://dispatch.default.test";
+    process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
+    const issueReads: string[] = [];
+    const paneFetch = globalThis.fetch;
+    globalThis.fetch = (async (input, init) => {
+      const url = new URL(input.toString());
+      if (url.host !== "dispatch.default.test") return paneFetch(input, init);
+      issueReads.push(url.pathname);
+      return url.pathname === `/api/v1/issues/${issue}`
+        ? Response.json({ key: issue, assignee })
+        : new Response(null, { status: 404 });
+    }) as typeof fetch;
+    const context: SessionContext = {
+      ...pane.context,
+      sessionManager: { ...pane.context.sessionManager, getBranch: () => pane.entries },
+    };
+    await pane.start();
+    return {
+      pane,
+      context,
+      issueReads,
+      start: async () => await hook(pane.handlers, "before_agent_start")(prompt, context),
+      request: async (payload: unknown) =>
+        await hook(pane.handlers, "before_provider_request")({ payload }, context),
+    };
+  };
+  const withTrial = async (directory: string): Promise<(arm: string) => IssueKey> => {
+    const trialFile = path.join(directory, "trial.json");
+    const declared = {
+      experiment: "vendor-base-default-4",
+      startsAt: "2026-01-01T00:00:00Z",
+      endsAt: "2099-01-01T00:00:00Z",
+      arms: [
+        { name: "current", weight: 1 },
+        { name: "vendor", weight: 1 },
+      ],
+      vendorArm: "vendor",
+      assignee: "person@example.com",
+      module: "trial-base.ts",
+    };
+    await writeFile(trialFile, JSON.stringify(declared));
+    await writeVendor(path.join(directory, "trial-base.ts"), "TRIAL", "v-trial");
+    await writeVendor(path.join(directory, "vendor-base.ts"), "VENDOR", "v-one");
+    process.env.LEGION_VENDOR_BASE_TRIAL = trialFile;
+    process.env.LEGION_VENDOR_BASE = path.join(directory, "vendor-base.ts");
+    const config = parseTrialConfig(JSON.stringify(declared), trialFile);
+    return (arm) => {
+      for (let n = 1; n < 200; n++) if (assignArm(config, `REPO-${n}`) === arm) return `REPO-${n}`;
+      throw new Error(`no issue key draws ${arm}`);
+    };
+  };
+
+  test("a claimed root and its Task child get the module in both hooks with the root's issue key, and no assignee is read", async () => {
+    const modulePath = path.join(vendorDirectory(), "vendor-base.ts");
+    await writeVendor(modulePath, "VENDOR", "v-one");
+    process.env.LEGION_VENDOR_BASE = modulePath;
+    const roster = testAgentRoster();
+    const root = await claimedRoot("REPO-43", "other@example.com");
+    const child = await createPi({ bindEnvoy: false });
+    legionExtension(child.pi);
+    const childBase = sessionContext("ses_default_child", path.join(root.pane.stateDir, "c.jsonl"));
+    const childContext: SessionContext = {
+      ...childBase,
+      sessionManager: { ...childBase.sessionManager, getBranch: () => child.entries },
+      agent: { kind: "sub", id: "task-child" },
+      taskDepth: 1,
+    };
+    roster.push(
+      { id: "worker", kind: "main", session: root.context, sessionFile: null },
+      {
+        id: "task-child",
+        kind: "sub" as const,
+        parentId: "worker",
+        session: childContext,
+        sessionFile: null,
+      }
+    );
+    const request = { system: "base", messages: [] };
+    const rootStart = await root.start();
+    const rootRequest = await root.request(request);
+    await hook(child.handlers, "session_start")({}, childContext);
+    const childStart = await hook(child.handlers, "before_agent_start")(prompt, childContext);
+    const childRequest = await hook(child.handlers, "before_provider_request")(
+      { payload: request },
+      childContext
+    );
+
+    expect(rootStart).toEqual({
+      systemPrompt: ["VENDOR v-one", "context"],
+      replaceSystemPromptPrefix: true,
+    });
+    expect(childStart).toEqual({
+      systemPrompt: ["VENDOR v-one subagent", "context"],
+      replaceSystemPromptPrefix: true,
+    });
+    expect(rootRequest).toEqual({ system: "VENDOR v-one", messages: [] });
+    expect(childRequest).toEqual({ system: "VENDOR v-one subagent", messages: [] });
+    expect(vendorRecords(root.pane.entries)).toEqual([defaultRecord("REPO-43", "v-one")]);
+    expect(vendorRecords(child.entries)).toEqual([defaultRecord("REPO-43", "v-one")]);
+    expect(root.issueReads).toEqual([]);
+  });
+
+  test("a session with no issue key gets the module, and a request after its VERSION changes journals the new VERSION once", async () => {
+    const modulePath = path.join(vendorDirectory(), "vendor-base.ts");
+    await writeVendor(modulePath, "VENDOR", "v-one");
+    process.env.LEGION_VENDOR_BASE = modulePath;
+    const session = await plainSession("ses_default_person");
+    expect(await session.start()).toEqual({
+      systemPrompt: ["VENDOR v-one", "context"],
+      replaceSystemPromptPrefix: true,
+    });
+    expect(await session.request({ system: "base" })).toEqual({ system: "VENDOR v-one" });
+    expect(await session.request({ system: "VENDOR v-one" })).toBeUndefined();
+    expect(
+      session.entries
+        .filter((entry) => entry.customType === "experiments")
+        .map((entry) => entry.data)
+    ).toEqual([{ v: 1, live: defaultRecord(null, "v-one") }]);
+
+    await writeVendor(modulePath, "VENDOR", "v-second");
+    expect(await session.request({ system: "base" })).toEqual({ system: "VENDOR v-second" });
+    expect(await session.request({ system: "base" })).toEqual({ system: "VENDOR v-second" });
+    const records = [defaultRecord(null, "v-one"), defaultRecord(null, "v-second")];
+    expect(vendorRecords(session.entries)).toEqual(records);
+    expect(Reflect.get(Object(await session.start()), "systemPrompt")).toEqual([
+      "VENDOR v-second",
+      "context",
+    ]);
+    expect(vendorRecords(session.entries)).toEqual(records);
+  });
+
+  test("a Task child takes its root's issue key at a later hook when its ancestry appears after its first", async () => {
+    const modulePath = path.join(vendorDirectory(), "vendor-base.ts");
+    await writeVendor(modulePath, "VENDOR", "v-one");
+    process.env.LEGION_VENDOR_BASE = modulePath;
+    const root = await claimedRoot("REPO-57", "other@example.com");
+    const child = await createPi({ bindEnvoy: false });
+    legionExtension(child.pi);
+    const base = sessionContext("ses_default_late_child");
+    const context: SessionContext = {
+      ...base,
+      sessionManager: { ...base.sessionManager, getBranch: () => child.entries },
+      agent: { kind: "sub", id: "late-child" },
+      taskDepth: 1,
+    };
+    expect(await hook(child.handlers, "before_agent_start")(prompt, context)).toEqual({
+      systemPrompt: ["VENDOR v-one subagent", "context"],
+      replaceSystemPromptPrefix: true,
+    });
+    testAgentRoster().push(
+      { id: "late-root", kind: "main", session: root.context, sessionFile: null },
+      { id: "late-child", kind: "sub", parentId: "late-root", session: context, sessionFile: null }
+    );
+    await root.start();
+    expect(
+      await hook(child.handlers, "before_provider_request")(
+        { payload: { system: "base" } },
+        context
+      )
+    ).toEqual({ system: "VENDOR v-one subagent" });
+    expect(vendorRecords(child.entries)).toEqual([
+      defaultRecord(null, "v-one"),
+      defaultRecord("REPO-57", "v-one"),
+    ]);
+  });
+
+  test("without LEGION_VENDOR_BASE a session keeps its prompt and requests, and nothing is journaled", async () => {
+    const session = await plainSession("ses_default_unset");
+    expect(await session.start()).toBeUndefined();
+    expect(await session.request({ system: "base" })).toBeUndefined();
+    expect(session.entries.filter((entry) => entry.customType === "experiments")).toEqual([]);
+  });
+
+  test("a module that throws leaves the prompt and the request as they were, and journals each failure", async () => {
+    const modulePath = path.join(vendorDirectory(), "vendor-base.ts");
+    await writeFile(
+      modulePath,
+      'export const VERSION = "v-broken";\n' +
+        'export function vendorBase() { throw new Error("no block 0"); }\n' +
+        'export function vendorBasePayload() { throw new Error("row matches twice"); }\n'
+    );
+    process.env.LEGION_VENDOR_BASE = modulePath;
+    const session = await plainSession("ses_default_broken");
+    expect(await session.start()).toBeUndefined();
+    expect(await session.request({ system: "base" })).toBeUndefined();
+    const failed = {
+      experiment: null,
+      arm: null,
+      issueKey: null,
+      status: "failed",
+      surface: "system_prompt",
+      transform: "vendor-base",
+    };
+    expect(vendorRecords(session.entries)).toEqual([
+      { ...failed, detail: "Error: no block 0" },
+      { ...failed, detail: "request: Error: row matches twice" },
+    ]);
+  });
+
+  test("a trial that puts the issue in its control arm keeps the current prompt and request", async () => {
+    const keyIn = await withTrial(vendorDirectory());
+    const issue = keyIn("current");
+    const root = await claimedRoot(issue, "person@example.com");
+    expect(await root.start()).toBeUndefined();
+    expect(await root.request({ system: "base" })).toBeUndefined();
+    expect(vendorRecords(root.pane.entries)).toEqual([
+      {
+        experiment: "vendor-base-default-4",
+        arm: "current",
+        issueKey: issue,
+        status: "control",
+        surface: "system_prompt",
+        transform: "vendor-base",
+      },
+    ]);
+    expect(root.issueReads).toEqual([`/api/v1/issues/${issue}`]);
+  });
+
+  test("a trial that leaves out another assignee's issue lets the default decide it, even where the key draws the vendor arm", async () => {
+    const keyIn = await withTrial(vendorDirectory());
+    const issue = keyIn("vendor");
+    const root = await claimedRoot(issue, "other@example.com");
+    expect(Reflect.get(Object(await root.start()), "systemPrompt")).toEqual([
+      "VENDOR v-one",
+      "context",
+    ]);
+    expect(await root.request({ system: "base" })).toEqual({ system: "VENDOR v-one" });
+    expect(vendorRecords(root.pane.entries)).toEqual([defaultRecord(issue, "v-one")]);
+    expect(root.issueReads).toEqual([`/api/v1/issues/${issue}`]);
   });
 });

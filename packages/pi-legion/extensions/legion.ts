@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { isMainThread } from "node:worker_threads";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
@@ -106,6 +107,11 @@ import { createStallExits } from "../src/stall-exits";
 import { createStallProcesses, type StallProcessesDeps } from "../src/stall-recovery";
 import { createLegionTool } from "../src/tools";
 import { createTurnOutcomeReporter } from "../src/turn-outcome";
+import {
+  createVendorBaseDefault,
+  vendorBaseForSession,
+  vendorBaseVariable,
+} from "../src/vendor-base-default";
 import {
   createVendorBaseTrial,
   type TrialExposure,
@@ -694,7 +700,15 @@ export default function legionExtension(pi: PiApi): void {
     },
     importModule: async (modulePath) => await import(modulePath),
   });
-  const vendorBaseInput = async (context: SessionContext) => {
+  const vendorBase = vendorBaseForSession(
+    vendorBaseTrial,
+    createVendorBaseDefault({
+      modulePath: process.env[vendorBaseVariable],
+      importModule: async (modulePath) => await import(modulePath),
+    })
+  );
+  let subagentIssue: { sessionID: string; issueKey: Promise<string | undefined> } | undefined;
+  const vendorBaseInput = async (context: SessionContext, run: boolean) => {
     const sessionID = context.sessionManager.getSessionId();
     const subagent = context.agent?.kind === "sub";
     const lineage = hostLineage();
@@ -702,8 +716,15 @@ export default function legionExtension(pi: PiApi): void {
     if (!subagent) {
       issueKey = claimSession.capability(sessionID)?.issue;
       if (issueKey) lineage?.registerIssue(sessionID, issueKey);
-    } else {
+    } else if (vendorBaseTrial.enabled || isMainThread) {
       issueKey = await lineage?.issueOf(sessionID);
+    } else {
+      let lookup = subagentIssue?.sessionID === sessionID ? subagentIssue.issueKey : undefined;
+      if (lookup === undefined || (run && (await lookup) === undefined)) {
+        lookup = Promise.resolve(lineage?.issueOf(sessionID)).catch(() => undefined);
+        subagentIssue = { sessionID, issueKey: lookup };
+      }
+      issueKey = await lookup;
     }
     const current = context.models?.current();
     return {
@@ -726,9 +747,9 @@ export default function legionExtension(pi: PiApi): void {
     pi.appendEntry("experiments", record);
   };
   pi.on("before_agent_start", async (event, context) => {
-    if (!vendorBaseTrial.enabled || !event.systemPrompt) return undefined;
-    const { blocks, exposure } = await vendorBaseTrial.blocks({
-      ...(await vendorBaseInput(context)),
+    if (!vendorBase.enabled || !event.systemPrompt) return undefined;
+    const { blocks, exposure } = await vendorBase.blocks({
+      ...(await vendorBaseInput(context, true)),
       blocks: event.systemPrompt,
     });
     journalVendorBase(context, exposure);
@@ -866,12 +887,12 @@ export default function legionExtension(pi: PiApi): void {
     return undefined;
   });
   pi.on("before_provider_request", async (event, context) => {
-    if (!vendorBaseTrial.enabled || event.payload === undefined) return undefined;
-    const { payload, failure } = await vendorBaseTrial.payload({
-      ...(await vendorBaseInput(context)),
+    if (!vendorBase.enabled || event.payload === undefined) return undefined;
+    const { payload, exposure } = await vendorBase.payload({
+      ...(await vendorBaseInput(context, false)),
       payload: event.payload,
     });
-    if (failure) journalVendorBase(context, failure);
+    if (exposure) journalVendorBase(context, exposure);
     return payload;
   });
   pi.on("agent_end", async (event, context) => {

@@ -117,6 +117,7 @@ describe("createVendorBaseTrial", () => {
     });
     const payload: Record<string, unknown> = { a: 1 };
     expect(await trial().payload({ payload, model, subagent: true, issueKey })).toEqual({
+      arm: "vendor",
       payload: { a: 1, replaced: true },
     });
   });
@@ -178,9 +179,9 @@ describe("createVendorBaseTrial", () => {
     const result = await trial().blocks({ blocks: ["base"], model, subagent: false, issueKey });
     expect(result.blocks).toBeUndefined();
     expect(result.exposure.status).toBe("control");
-    expect(await trial().payload({ payload: { a: 1 }, model, subagent: false, issueKey })).toEqual(
-      {}
-    );
+    expect(await trial().payload({ payload: { a: 1 }, model, subagent: false, issueKey })).toEqual({
+      arm: "current",
+    });
   });
 
   test("another person's issue, an issue-less session and a time outside the window are left out", async () => {

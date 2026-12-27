@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+    A vendor base prompt for every session, off unless `LEGION_VENDOR_BASE` names the absolute path of the vendor base module the operator mounts.
+    When it is on, the module's `vendorBase` replaces the system prompt blocks before each run, and its `vendorBasePayload` replaces each provider request's system text, for root sessions and subagents, with or without an issue key, whoever the issue's assignee is.
+    The module is imported again when its file changes, also when an update of a mounted volume swaps the file's link.
+    A session that the `LEGION_VENDOR_BASE_TRIAL` trial gives an arm, in either arm, keeps the trial's prompt; the default decides every other session.
+    Each change of a session's exposure is one `experiments` entry with no experiment and no arm: `applied` with the module's `VERSION`, `not_applicable`, or `failed`, which leaves the prompt and the request as they were.
+    A request the module changes records the `VERSION` it used, so a new `VERSION` is journaled at the first run or request it changes.
+time: 2026-12-27T21:03:00Z
+custom:
+    Issue: INFRA-9191

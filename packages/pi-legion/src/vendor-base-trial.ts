@@ -126,6 +126,23 @@ export function parseTrialConfig(text: string, configPath: string): TrialConfig 
   };
 }
 
+function fileStamp(path: string): string {
+  const info = statSync(path);
+  return `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}`;
+}
+
+export function vendorBaseModuleLoader(
+  importModule: (path: string) => Promise<VendorBaseModule>
+): (path: string) => Promise<VendorBaseModule> {
+  let loaded: { stamp: string; module: Promise<VendorBaseModule> } | undefined;
+  return (path) => {
+    const stamp = fileStamp(path);
+    if (loaded?.stamp !== stamp)
+      loaded = { stamp, module: importModule(`${path}?v=${encodeURIComponent(stamp)}`) };
+    return loaded.module;
+  };
+}
+
 export interface TrialDependencies {
   readonly configPath: string | undefined;
   readonly now: () => number;
@@ -134,25 +151,31 @@ export interface TrialDependencies {
   readonly assignees?: AssigneeCache;
 }
 
-interface TrialInput {
+export interface TrialInput {
   readonly model?: TrialModel;
   readonly subagent: boolean;
   readonly issueKey?: string;
 }
 
-export function createVendorBaseTrial(deps: TrialDependencies) {
+export interface VendorBaseTrial {
+  readonly enabled: boolean;
+  blocks(
+    input: TrialInput & { readonly blocks: readonly string[] }
+  ): Promise<{ blocks?: string[]; exposure: TrialExposure }>;
+  payload<T>(
+    input: TrialInput & { readonly payload: T }
+  ): Promise<{ arm: string | null; payload?: T; failure?: TrialExposure }>;
+}
+
+export function createVendorBaseTrial(deps: TrialDependencies): VendorBaseTrial {
   let cached: { stamp: string; config?: TrialConfig; error?: string } | undefined;
-  let loaded: { stamp: string; module: Promise<VendorBaseModule> } | undefined;
+  const module = vendorBaseModuleLoader(deps.importModule);
   const assignees = deps.assignees ?? sharedAssignees;
 
-  const stampOf = (path: string): string => {
-    const info = statSync(path);
-    return `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}`;
-  };
   const config = (): { config?: TrialConfig; error?: string } => {
     if (!deps.configPath) return { error: "no trial file" };
     try {
-      const stamp = stampOf(deps.configPath);
+      const stamp = fileStamp(deps.configPath);
       if (cached?.stamp !== stamp) {
         try {
           cached = {
@@ -167,12 +190,6 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
     } catch (error) {
       return { error: `cannot read the trial file: ${String(error)}` };
     }
-  };
-  const module = (path: string): Promise<VendorBaseModule> => {
-    const stamp = stampOf(path);
-    if (loaded?.stamp !== stamp)
-      loaded = { stamp, module: deps.importModule(`${path}?v=${encodeURIComponent(stamp)}`) };
-    return loaded.module;
   };
   const assignee = async (issueKey: string): Promise<string | undefined> => {
     const hit = assignees.get(issueKey);
@@ -251,17 +268,21 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
 
     async payload<T>(
       input: TrialInput & { readonly payload: T }
-    ): Promise<{ payload?: T; failure?: TrialExposure }> {
+    ): Promise<{ arm: string | null; payload?: T; failure?: TrialExposure }> {
       const { exposure, config: trial } = await decide(input.issueKey);
-      if (!trial || exposure.status !== "applied") return {};
+      const arm = exposure.arm;
+      if (!trial || exposure.status !== "applied") return { arm };
       try {
         const vendor = await module(trial.module);
         const payload = vendor.vendorBasePayload(input.payload, input.model, {
           subagent: input.subagent,
         });
-        return payload === undefined ? {} : { payload };
+        return payload === undefined ? { arm } : { arm, payload };
       } catch (error) {
-        return { failure: { ...exposure, status: "failed", detail: `request: ${String(error)}` } };
+        return {
+          arm,
+          failure: { ...exposure, status: "failed", detail: `request: ${String(error)}` },
+        };
       }
     },
   };

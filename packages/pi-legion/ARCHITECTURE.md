@@ -2,7 +2,7 @@
 
 `@sjawhar/pi-legion` is the Oh My Pi plugin a Legion pane loads beside `@sjawhar/pi-envoy`.
 It turns a session into a Legion role (a root architect, a phase worker or the controller): it claims the session, gives it its role's skills and task agents, and serves the `legion` tool.
-Outside a Legion pane or the operator's controller it gives the session only Legion's own skills.
+Outside a Legion pane or the operator's controller it gives the session only Legion's own skills, and the vendor base prompt when `LEGION_VENDOR_BASE` names its module.
 It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.md` describes, with the rules both plugins follow; claude-envoy runs the same Legion modules for Claude Code.
 `AGENTS.md` has the rules, and `README.md` the install and the release.
 
@@ -34,6 +34,14 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
   Its arm is the issue key's, so every role of an issue and every subagent share one arm.
   A failed Dispatch read keeps the last assignee read for the issue, also in a subagent's worker thread, so an outage does not change the prompt an issue's runs get.
   It changes a run's blocks at `before_agent_start` and each request's system text at `before_provider_request`, so a turn Oh My Pi starts without preparing a run carries the same arm.
+
+- The vendor base default is off unless `LEGION_VENDOR_BASE` names the absolute path of the same kind of module, which the operator mounts.
+  The default resolves that path's links before each read and imports the file they lead to, since an update of a mounted volume swaps its `..data` link and Bun imports the module it imported before from the unresolved path, even under a new query.
+  A resolved path that holds a `?` or a `\` fails each run by name, since Bun imports no module from such a path.
+  When it is on, every session gets the module at both hooks: a root or a subagent, with or without an issue key, whoever the issue's assignee is.
+  A session the trial gives an arm keeps the trial's decision in either arm, and the default decides every other session: one the trial leaves out, one outside its window, and every session when the trial file is missing or cannot be read.
+  Its `experiments` entries name no experiment and no arm, and a request the module changes journals the `VERSION` it used unless the session's latest vendor base entry already says so.
+  Without a trial, a subagent in a worker thread asks the host for its root's issue once per session, and again at its next run while it has no answer, since that ask waits up to a second when the host has none; a subagent in the host's thread reads it at each hook.
 
 ## Decisions
 

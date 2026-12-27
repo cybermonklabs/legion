@@ -1,4 +1,4 @@
-import { isMainThread, parentPort, Worker } from "node:worker_threads";
+import { BroadcastChannel, isMainThread, parentPort, Worker } from "node:worker_threads";
 import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import { plugin } from "bun";
 import {
@@ -23,7 +23,8 @@ const foreignChild = agent("foreign-child", "sub", "foreign-child-session", fore
 
 type WorkerRequest =
   | boolean
-  | { sessionID: string }
+  | { sessionID: string; runs?: number }
+  | { proceed: true }
   | { issueOf: readonly string[] }
   | { assigneeOf: readonly string[] };
 
@@ -42,6 +43,7 @@ if (parentPort) {
   const lookup = (sessionID: string) => lineage.resolveChild(sessionID);
 
   port.on("message", async (request: WorkerRequest) => {
+    if (typeof request === "object" && "proceed" in request) return;
     if (typeof request === "object" && "issueOf" in request) {
       port.postMessage({
         isMainThread,
@@ -99,8 +101,16 @@ if (parentPort) {
         systemPrompt: ["Ordinary Task policy."],
       };
       let prepared: unknown;
-      for (const hook of beforeStart) prepared = (await hook(preparation, context)) ?? prepared;
-      for (const hook of beforeRequest) await hook({ payload: {} }, context);
+      for (let run = 0; run < (request.runs ?? 1); run++) {
+        if (run > 0) {
+          const proceed = Promise.withResolvers<unknown>();
+          port.once("message", proceed.resolve);
+          port.postMessage({ isMainThread, prepared, entries });
+          await proceed.promise;
+        }
+        for (const hook of beforeStart) prepared = (await hook(preparation, context)) ?? prepared;
+        for (const hook of beforeRequest) await hook({ payload: {} }, context);
+      }
       port.postMessage({ isMainThread, prepared, entries });
     } else if (request) {
       const [verified, foreign, forged] = await Promise.all([
@@ -120,6 +130,7 @@ if (parentPort) {
   const { fixtureSecret } = await import("@legion/test-fixtures/fixture-secret");
   const { refusingOrigin } = await import("@legion/test-fixtures/refused-port");
   const { temporaryDirectories } = await import("@legion/test-fixtures/temporary-directories");
+  const { until } = await import("@legion/test-fixtures/wait");
   const vendorDirectory = temporaryDirectories("vendor-base-thread", { root: bunModuleRoot() });
 
   async function vendorTrialEnvironment(): Promise<NodeJS.ProcessEnv> {
@@ -401,6 +412,96 @@ if (parentPort) {
       ]);
     } finally {
       lineage.forget("trial-root-session");
+    }
+  });
+
+  test("with no trial, a Task worker thread gets the default module with its root's issue key, asked of the host once", async () => {
+    const modulePath = join(vendorDirectory(), "vendor-base.ts");
+    await Bun.write(
+      modulePath,
+      'export const VERSION = "v-default";\n' +
+        'export function vendorBase(blocks) { return ["VENDOR", ...blocks.slice(1)]; }\n' +
+        "export function vendorBasePayload() { return undefined; }\n"
+    );
+    const lineage = trialLineageFor({ list: () => [root, child] });
+    lineage.registerIssue("trial-root-session", "REPO-43");
+    const asked: unknown[] = [];
+    const lookups = new BroadcastChannel("legion:trial-prompt:lookup:v1");
+    lookups.onmessage = ({ data }: { data: unknown }) => {
+      if (Reflect.get(Object(data), "want") === "issue")
+        asked.push(Reflect.get(Object(data), "sessionID"));
+    };
+    try {
+      const answer = await requestOnWorker(
+        { sessionID: "trial-child-session" },
+        { LEGION_VENDOR_BASE: modulePath }
+      );
+      expect(vendorRecordsOf(answer)).toEqual([
+        {
+          experiment: null,
+          arm: null,
+          issueKey: "REPO-43",
+          status: "applied",
+          version: "v-default",
+          surface: "system_prompt",
+          transform: "vendor-base",
+        },
+      ]);
+      expect(Reflect.get(Object(Reflect.get(Object(answer), "prepared")), "systemPrompt")).toEqual([
+        "VENDOR",
+      ]);
+      await until("the worker's issue lookup reaches the host", () => asked.length > 0);
+      expect(asked).toEqual(["trial-child-session"]);
+    } finally {
+      lookups.close();
+      lineage.forget("trial-root-session");
+    }
+  });
+
+  test("with no trial, a Task worker asks again at its next run when the host had no issue for it, and not at each request", async () => {
+    const modulePath = join(vendorDirectory(), "vendor-base.ts");
+    await Bun.write(
+      modulePath,
+      'export const VERSION = "v-default";\n' +
+        'export function vendorBase(blocks) { return ["VENDOR", ...blocks.slice(1)]; }\n' +
+        "export function vendorBasePayload() { return undefined; }\n"
+    );
+    const lineage = trialLineageFor({ list: () => [root, child] });
+    const record = (issueKey: string | null) => ({
+      experiment: null,
+      arm: null,
+      issueKey,
+      status: "applied",
+      version: "v-default",
+      surface: "system_prompt",
+      transform: "vendor-base",
+    });
+    const asked: unknown[] = [];
+    const lookups = new BroadcastChannel("legion:trial-prompt:lookup:v1");
+    lookups.onmessage = ({ data }: { data: unknown }) => {
+      if (Reflect.get(Object(data), "want") === "issue")
+        asked.push(Reflect.get(Object(data), "sessionID"));
+    };
+    const worker = new Worker(new URL(import.meta.url), {
+      env: { LEGION_VENDOR_BASE: modulePath },
+    });
+    let answer = Promise.withResolvers<unknown>();
+    worker.on("message", (message: unknown) => answer.resolve(message));
+    worker.on("error", (error) => answer.reject(error));
+    worker.on("exit", (code) => answer.reject(new Error(`Task worker exited with code ${code}`)));
+    try {
+      worker.postMessage({ sessionID: "trial-child-session", runs: 2 });
+      expect(vendorRecordsOf(await answer.promise)).toEqual([record(null)]);
+      lineage.registerIssue("trial-root-session", "REPO-43");
+      answer = Promise.withResolvers<unknown>();
+      worker.postMessage({ proceed: true });
+      expect(vendorRecordsOf(await answer.promise)).toEqual([record(null), record("REPO-43")]);
+      await until("the worker's second issue lookup reaches the host", () => asked.length >= 2);
+      expect(asked).toEqual(["trial-child-session", "trial-child-session"]);
+    } finally {
+      lookups.close();
+      lineage.forget("trial-root-session");
+      await worker.terminate();
     }
   });
 }
