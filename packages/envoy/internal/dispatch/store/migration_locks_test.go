@@ -226,6 +226,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		"20261225194951_session_content_groups":     {},
 		"20261225194952_issue_inheritance_function": {},
+		"20261225194953_issue_search_function":      {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

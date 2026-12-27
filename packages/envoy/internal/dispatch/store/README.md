@@ -302,6 +302,13 @@ The callback resolves authoritative grants on that transaction, restores `dispat
 Ordinary reads and repeatable-read content snapshots install raw viewer projects only.
 An existing project-listed write admitted by the project check retains its temporary listed-project hold inside its read-committed write transaction, not on standalone statements or content snapshots.
 So a check that such a write makes before that transaction reads `issues` inside a transaction of its own, which `readIssueWritePreflight` (`api/issue_patch_rank.go`) opens for most of them: a pooled statement would find no row in the held project, and the admitted write would answer as for a missing issue.
+
+**A policy also changes which index a request can search.**
+Postgres tests a condition ahead of the policy only where it knows that the condition cannot disclose a hidden row, and only such a condition can search an index.
+Such a condition uses a leakproof operator, as `=` on text is, and compares the column with another column, a parameter or a value that is already computed.
+`issues.key = coalesce(a.issue_key, b.issue_key)` and `issues.key = payload->>'issue'` are not such conditions, so they search no index and can read every issue: compute the value first, in a subquery with `offset 0`, and compare the column with that.
+A text match (`search @@ query`) is not leakproof in any form, so a request finds issues by text through `dispatch_issue_search_keys()` (migration `20261225194953_issue_search_function`), which searches as the owner and returns only the keys of issues the viewer can read.
+
 Row-level security on `issues` (migration `20261225194950_issue_row_security`) is enabled without `FORCE`, with one policy admitting `dispatch_app` only to projects returned by `dispatch_viewer_projects()` and one compatibility policy (`not (select dispatch_request_role())`) preserving non-request logins.
 `dispatch_request_role()` also reads `session_user`, because a function that runs as its owner sees neither `current_user` nor the `role` setting of a connection that logged in as `dispatch_app`.
 

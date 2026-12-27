@@ -28,6 +28,7 @@ ISSUE_POLICY = [
     "TestRequestWritesResolveHiddenAncestorsAndDescendants",
     "TestTheIssuePolicyReadsTheViewersProjectsOnceAStatement",
     "TestThePrivacyConditionSeesAPrivateProjectAPolicyHides",
+    "TestIssueSearchKeysReadTheTextIndexAndAnswerReadableIssuesAlone",
     "TestTheRequestRolesApplyAsALoginThatMakesNoRole",
     "TestTheRolesHoldWhatTheMigrationGives",
     "TestTheServerRefusesARequestRoleThatRowSecurityDoesNotHold",

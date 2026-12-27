@@ -479,7 +479,7 @@ func searchAsOfAskWindowProject(cut string, scope meaningProjectScope) string {
 }
 
 func searchAsOfIssueProject(key string) string {
-	return "(select present_issue.project_key from public.issues present_issue where present_issue.key = " + key + ")"
+	return "(select present_issue.project_key from " + asof.PresentIssueOf(key) + ")"
 }
 
 var searchSeesEveryProject = `(select ` + access.EveryProjectClause(searchViewer) + `)`
@@ -516,7 +516,7 @@ func searchAsOfIssueStatus(present, cut string) string {
 
 func searchAsOfIssueStatusOf(key, cut string) string {
 	return "(select " + searchAsOfIssueStatus("present_issue", cut) +
-		" from public.issues present_issue where present_issue.key = " + key + ")"
+		" from " + asof.PresentIssueOf(key) + ")"
 }
 
 func searchAsOfPostFilters(table, cut string) string {

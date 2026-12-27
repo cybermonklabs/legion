@@ -195,6 +195,13 @@ func (world *compatibilityWorld) requireRestrictedViewer(t *testing.T, route api
 	if err != nil {
 		t.Fatalf("resolve the restricted request's actual credential: %v", err)
 	}
+	var preparing bool
+	if err := world.tour.database.Pool.QueryRow(t.Context(), `
+		select exists (select from project_privacy_preparations open where open.state = 'preparing'
+			and not exists (select from project_privacy_preparations later where later.project_key = open.project_key and later.revision > open.revision))`).Scan(&preparing); err != nil {
+		t.Fatalf("read whether a project is being made private: %v", err)
+	}
+	private = private || preparing
 	viewer, err := access.Resolve(t.Context(), world.tour.database.Pool, actor)
 	if err != nil || !viewer.Restricted || viewer.Open || viewer.Person != compatibilityRestricted ||
 		viewer.AnyPrivate != private || !slices.Equal(viewer.Sees, projects) {

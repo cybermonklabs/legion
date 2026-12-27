@@ -67,6 +67,7 @@ The three share one module, which pins their dependency versions, and one image;
   Ordinary reads and repeatable-read snapshots install raw viewer projects; an existing project-listed write admitted by the project check retains its temporary listed-project hold only inside its read-committed write transaction.
   A request that must read or write past row security uses `store.AsOwner`, `store.AsOwnerIn` or `store.QueueAsOwner` under an `OwnerRule` its route declares (`OwnerRules`), and any undeclared rule is refused at run time.
   Raw ancestor traversal is owner-only; the request-readable inheritance function returns derived values for currently readable subjects and withholds inaccessible source identities.
+  Under a policy, an index serves a request only for a leakproof comparison: a request computes a key before it compares it, and finds issues by text through `dispatch_issue_search_keys()`, which searches as the owner and returns only readable keys (the store's README, "A policy also changes which index a request can search").
   Stored issue project ownership, not an issue-key prefix, decides visibility when projecting refusals and publishing derived effects.
   Every view in schema `public` sets `security_invoker = on`, and every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
 

@@ -4090,7 +4090,7 @@
 ["TestTheIssueChildrenReadEveryIssueThroughTheParentIndex"]	300
 ["TestTheIssueCommentListAnswersEachVersionItsOwnShape"]	300
 ["TestTheIssueCommentListKeepsMentionsAndAttemptsInOrder"]	300
-["TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch"]	300
+["TestTheIssueKeywordArmFindsItsIssuesThroughTheSearchFunction"]	300
 ["TestTheIssueListAnswersWhatMainsStatementDid"]	300
 ["TestTheIssueReadAtACutAnswersWhatMainsStatementsAnswered"]	300
 ["TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates"]	300

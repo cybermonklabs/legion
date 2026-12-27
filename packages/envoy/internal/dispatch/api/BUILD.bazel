@@ -206,6 +206,7 @@ ISSUE_SURFACE_GROUPS = {
         "TestIssueProjectionPreservesTheCallersRelationshipSlices",
     ],
     "api_issue_hidden_owner_test": ["TestAnIssueMadePrivateLeavesOpenAskCountsAndReviewLists"],
+    "api_issue_index_test": ["TestRequestStatementsSearchIssuesByIndexUnderRLS"],
     "api_issue_kept_relationships_test": ["TestKeptIssueRepliesFilterRelationshipsMadePrivate"],
     "api_issue_kept_projection_test": [
         "TestKeptIssueRepliesOmitUnverifiedRelationshipArrays",

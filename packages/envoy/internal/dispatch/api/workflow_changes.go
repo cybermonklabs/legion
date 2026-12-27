@@ -23,13 +23,17 @@ type workflowChangeV2 struct {
 }
 
 var workflowChangesStatement = `
-	select distinct n.id, case n.kind when 'plan' then 'plan' else 'acceptance' end, i.key, t.at
-	from workflow_tuples t
-	join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-	join issues i on i.key = n.attributes ->> 'issue'
-	where t.at >= $1 and t.at < $2
-	  and (n.kind = 'plan' or n.kind = 'step' and n.attributes ->> 'role' = 'acceptance')
-	  and ` + access.ProjectClause("i.project_key", "$3") + `
+	select distinct changed.id, case changed.kind when 'plan' then 'plan' else 'acceptance' end, i.key, changed.at
+	from (
+		select n.id, n.kind, n.attributes ->> 'issue' as issue, t.at
+		from workflow_tuples t
+		join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+		where t.at >= $1 and t.at < $2
+		  and (n.kind = 'plan' or n.kind = 'step' and n.attributes ->> 'role' = 'acceptance')
+		offset 0
+	) changed
+	join issues i on i.key = changed.issue
+	where ` + access.ProjectClause("i.project_key", "$3") + `
 	order by 4, 2, 1`
 
 func (s *server) getWorkflowChanges(w http.ResponseWriter, r *http.Request) {
