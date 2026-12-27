@@ -94,7 +94,9 @@ func referencedByQueryFor(issue string, surface ReferencedBySurface, reader refe
 // role reserved for her in a project every reader here reads, and readable rows whose parent or
 // issue is reserved for her - among them a lens finding whose lens is, and a risk pinned to a block
 // since removed from a document reserved for her - which every other reader's pages hold with no
-// parent and no such issue, and hers with that parent (requireNamesAReaderMayNotRead). A read by
+// such issue, a comment or an ask of an issue they read with that issue as its parent and no
+// parent version, and any other row with no parent, and hers with that parent
+// (requireNamesAReaderMayNotRead). A read by
 // bob that draws fewer edge kinds lists only the edges of those kinds. Each page holds the issue's
 // node as the seed wrote it. TestReferencedByHeaderPagesOfTheOtherReadersJoinToTheWholeRead holds
 // the header surface alike for referencedByOtherReaders, and
@@ -220,10 +222,20 @@ func requireNamesAReaderMayNotRead(t *testing.T, fixture referencedByFixture, su
 				}
 				node := joined[at].Node
 				named := node.Parent != nil && node.Parent.Kind == reply.parent.Kind && node.Parent.ID == reply.parent.ID
+				var fallback *model.NodeParent
+				if !author && reply.issue == "" && (reply.kind == "comment" || reply.kind == "ask") {
+					var issue string
+					if err := fixture.database.Pool.QueryRow(ctx, `select issue_key from `+reply.kind+`s where id = $1::uuid`, reply.id).Scan(&issue); err != nil {
+						t.Fatalf("read the issue of %s: %v", reply.what, err)
+					}
+					fallback = &model.NodeParent{Kind: "issue", ID: issue}
+				}
 				switch {
 				case author && !named:
 					t.Errorf("the pages answer %s with the parent %+v; want %s %s", reply.what, node.Parent, reply.parent.Kind, reply.parent.ID)
-				case !author && (node.Parent != nil || node.ParentVersion != nil):
+				case !author && fallback != nil && (node.Parent == nil || node.Parent.Kind != fallback.Kind || node.Parent.ID != fallback.ID || node.ParentVersion != nil):
+					t.Errorf("the pages answer %s with the parent %+v (a version %t); want its own issue %s with no version", reply.what, node.Parent, node.ParentVersion != nil, fallback.ID)
+				case !author && fallback == nil && (node.Parent != nil || node.ParentVersion != nil):
 					t.Errorf("the pages answer %s with the parent %+v (a version %t); want none", reply.what, node.Parent, node.ParentVersion != nil)
 				}
 				if reply.issue != "" && (node.IssueKey != nil) != author {

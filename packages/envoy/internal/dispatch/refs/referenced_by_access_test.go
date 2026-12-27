@@ -22,9 +22,10 @@ import (
 // link is the list's last - the reader who reads PRIV gets the whole read's list, and the reader
 // who does not gets it without those rows and a count as many lower, whose last page ends a full
 // page and says no row follows; a person every reader here may read is on both readers' pages; a
-// comment of ACME-2 anchored to the document of PRIV names it only to the reader who reads PRIV. A
-// reader whose viewer reads every row gets PRIV's rows and names, held still to what the seed
-// reserves for alice. The child issue of PRIV is no issue to the reader who does not read PRIV.
+// comment of ACME-2 anchored to the document of PRIV names it as its parent only to the reader who
+// reads PRIV, and its own issue, with no parent version, to the reader who does not. A reader whose
+// viewer reads every row gets PRIV's rows and names, held still to what the seed reserves for
+// alice. The child issue of PRIV is no issue to the reader who does not read PRIV.
 func TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	fixture := newReferencedByFixture(t, true)
@@ -97,6 +98,10 @@ func TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead(t *testing
 					t.Errorf("the pages %s joins hold\n  %s\nwant the list less PRIV's rows, naming no document of PRIV\n  %s%s",
 						notReads.name, edgeNames(notReadsJoined), edgeNames(notReadsWant.edges), firstDifferingRow(notReadsJoined, notReadsWant.edges))
 				}
+				var privateReplyIssue string
+				if err := fixture.database.Pool.QueryRow(ctx, `select issue_key from comments where id = $1::uuid`, fixture.privateReply).Scan(&privateReplyIssue); err != nil {
+					t.Fatalf("read the issue of the comment anchored to a document of PRIV: %v", err)
+				}
 				for _, read := range []struct {
 					reader referencedByReader
 					joined []Edge
@@ -109,9 +114,9 @@ func TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead(t *testing
 					case read.named && !namesPrivateDocument(node):
 						t.Errorf("the pages %s joins answer the comment anchored to a document of PRIV with the parent %+v; want that document at version 1",
 							read.reader.name, node.Parent)
-					case !read.named && (node.Parent != nil || node.ParentVersion != nil):
-						t.Errorf("the pages %s joins answer the comment anchored to a document of PRIV with the parent %+v (a version %t); want none",
-							read.reader.name, node.Parent, node.ParentVersion != nil)
+					case !read.named && (node.Parent == nil || node.Parent.Kind != "issue" || node.Parent.ID != privateReplyIssue || node.ParentVersion != nil):
+						t.Errorf("the pages %s joins answer the comment anchored to a document of PRIV with the parent %+v (a version %t); want its own issue %s with no version",
+							read.reader.name, node.Parent, node.ParentVersion != nil, privateReplyIssue)
 					}
 					if found {
 						want := ""
