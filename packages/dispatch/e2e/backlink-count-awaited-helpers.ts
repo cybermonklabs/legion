@@ -14,7 +14,7 @@ import {
 } from "./api";
 import type { IssuePageKind } from "./awaited-saves";
 import type { PageClock } from "./backlink-count-awaited-clock";
-import { PRIMARY_ISSUE } from "./backlink-count-pages-helpers";
+import { AWAITED_ON_MAIN, PRIMARY_ISSUE } from "./backlink-count-pages-helpers";
 import {
   CORPUS_ARM_NAMES,
   CORPUS_PROJECTS,
@@ -37,7 +37,7 @@ import {
   toHaveCount,
 } from "./drawn-watch";
 import { gotoIssue } from "./issue-page";
-import { SELECTORS as NODE_SELECTORS } from "./issue-page-g";
+import { expectOpeningLanded, SELECTORS as NODE_SELECTORS } from "./issue-page-g";
 import { childRow } from "./issue-page-i";
 import { focusedRowFacts } from "./issue-page-m";
 import { expectHeaderDrawn, issueHeader } from "./issue-page-p";
@@ -168,6 +168,26 @@ export async function loadIssue(
   }
   await page.goto(`/issues/${key}/${todayTab}`);
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+}
+
+/** The facts of the row `id` on the new page that `loadIssue` just loaded. The page puts its opening
+ *  focus on a row once its reads settle, so a step that clears the focus before then sees it come
+ *  back. Prints how long after the load's start that focus landed. */
+export async function loadedRowFacts(page: Page, id: string): Promise<Locator> {
+  await expectOpeningLanded(page);
+  const landedMs = await page.evaluate(() => {
+    const log: { t: number; type: string }[] = Reflect.get(window, "__focusLog") ?? [];
+    return log.find(({ type }) => type === "focusin")?.t ?? null;
+  });
+  console.log(
+    JSON.stringify({
+      check: "c-page:opening-focus",
+      landed_ms: landedMs,
+      page: new URL(page.url()).pathname,
+      server: AWAITED_ON_MAIN ? "main" : "head",
+    })
+  );
+  return focusedRowFacts(page, id);
 }
 
 /** One turn of today's Conversation that holds `words`: the turn draws a citation as the issue's
@@ -390,7 +410,7 @@ export async function suggestionDecision(
           .locator(turnCss)
           .getByTestId(`margin-comment-${suggestionId}`)
           .getByRole("button", { name: names.today })
-      : (await focusedRowFacts(page, suggestionId)).getByRole("button", {
+      : (await loadedRowFacts(page, suggestionId)).getByRole("button", {
           exact: true,
           name: names.new,
         });

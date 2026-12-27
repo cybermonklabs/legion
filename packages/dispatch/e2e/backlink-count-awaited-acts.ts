@@ -25,6 +25,7 @@ import {
   decideSuggestion,
   detailsRowTarget,
   inRun,
+  loadedRowFacts,
   loadIssue,
   NEW_HEADER,
   NEW_PAGE,
@@ -65,7 +66,6 @@ import { SELECTORS as NODE_SELECTORS, nodeRow, nodeRows } from "./issue-page-g";
 import { detailsRow } from "./issue-page-h";
 import { openPreset } from "./issue-page-i";
 import { composerField, composerTarget } from "./issue-page-l";
-import { focusedRowFacts } from "./issue-page-m";
 import { expectHeaderDrawn, issueHeader } from "./issue-page-p";
 import {
   CHOOSER,
@@ -255,7 +255,7 @@ export const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
           setup: NOTHING,
         };
       }
-      const facts = await focusedRowFacts(page, comment.id);
+      const facts = await loadedRowFacts(page, comment.id);
       await facts.getByRole("button", { exact: true, name: CONTROL_LABELS.edit }).click();
       await expect(composerTarget(page), "Edit aimed the box at the foot at nothing").toBeVisible();
       await closeDetails(page);
