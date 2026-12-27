@@ -2067,7 +2067,7 @@ export class DispatchClient {
       readonly body?: string;
       readonly replace_with: string;
     }
-  ): Promise<WithWriteRecipients<Advised<Comment>>> {
+  ): Promise<WithWriteRecipients<Advised<CommentWriteResponse>>> {
     const { replace_with, ...comment } = input;
     return this.#write(
       "POST",
@@ -2102,7 +2102,7 @@ export class DispatchClient {
       readonly body?: string;
       readonly replace_with: string;
     }
-  ): Promise<WithWriteRecipients<Advised<Comment>>> {
+  ): Promise<WithWriteRecipients<Advised<CommentWriteResponse>>> {
     const { replace_with, ...comment } = input;
     return this.#write(
       "POST",

@@ -67,6 +67,7 @@ func TestPriorityMembersKeepTheirIssueFieldsAfterEveryWriteKind(t *testing.T) {
 	database := storetest.Open(t)
 	seedPriorityProject(t, database, "FLD")
 	seedPriorityProject(t, database, "FLDB")
+	execIssues(t, database, "turn the key-prefix guard off, since an issue moves project under its old key", `alter table issues disable trigger issues_key_has_project_prefix`)
 	createPriorityNode(t, database, "fld-alpha")
 	createPriorityNode(t, database, "fld-beta")
 
