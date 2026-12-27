@@ -434,7 +434,7 @@ type ReplyParent =
 
 /** The newest attempt of `post` that went to `session`: Dispatch takes an answer to an attempt from
  *  the session it went to alone, and one that failed before it reached a session names none. */
-function attemptFor(post: Comment | undefined, session: string): number {
+function attemptFor(post: Comment | undefined, session: string | undefined): number {
   const own = (post?.deliveries ?? []).filter((delivery) => delivery.session_id === session);
   return Math.max(1, ...own.map((delivery) => delivery.attempt));
 }
