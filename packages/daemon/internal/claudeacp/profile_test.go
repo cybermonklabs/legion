@@ -9,54 +9,41 @@ import (
 	"github.com/sjawhar/envoy/acpclient"
 )
 
-// The errors below are the adapter's own answers, copied from the runs of 2026-12-27
-// (/work/infra-8609/adapter-runs.md, row 7): claude-agent-acp 0.120.1 with Claude Code 2.1.327
-// and 2.1.355.
+// The errors are claude-agent-acp 0.120.1's own answers, copied from the runs of 2026-12-27 with
+// Claude Code 2.1.327 and 2.1.355. The 500 is made up, to differ from the raw status beside it.
 func TestTurnErrorReadsTheAdaptersAnswers(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name      string
-		err       error
-		raw       int
-		status    int
-		retryable bool
-		kind      string
+	serverError := json.RawMessage(`{"errorKind":"server_error"}`)
+	overloaded := "Internal error: API Error: 529 Overloaded (stub 529). "
+	for name, tc := range map[string]struct {
+		err  error
+		raw  int
+		want TurnFailure
 	}{
-		{
-			name: "529, with no raw message",
-			err: &acp.RequestError{Code: -32603, Message: "Internal error: API Error: 529 Overloaded (stub 529). ",
-				Data: json.RawMessage(`{"errorKind":"server_error"}`)},
-			status: 529, retryable: true, kind: "server_error",
+		"529 in the text": {
+			err:  &acp.RequestError{Code: -32603, Message: overloaded, Data: serverError},
+			want: TurnFailure{Message: overloaded, HTTPStatus: 529, Code: "server_error"},
 		},
-		{
-			name:   "401, with no number anywhere in the answer",
-			err:    &acp.RequestError{Code: -32000, Message: "Authentication required"},
-			status: 401, retryable: false,
+		"401 with no number": {
+			err:  &acp.RequestError{Code: -32000, Message: "Authentication required"},
+			want: TurnFailure{Message: "Authentication required", HTTPStatus: 401},
 		},
-		{
-			name: "the raw message's status wins over the text",
-			err: &acp.RequestError{Code: -32603, Message: "Internal error: API Error: 500 whatever",
-				Data: json.RawMessage(`{"errorKind":"server_error"}`)},
-			raw: 529, status: 529, retryable: true, kind: "server_error",
+		"a raw status before the text": {
+			err:  &acp.RequestError{Code: -32603, Message: "API Error: 500", Data: serverError},
+			raw:  529,
+			want: TurnFailure{Message: "API Error: 500", HTTPStatus: 529, Code: "server_error"},
+		},
+		"no answer of the agent": {
+			err:  errors.New("the pipe closed"),
+			want: TurnFailure{Message: "the pipe closed"},
 		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			got := TurnError(tc.err, tc.raw)
-			if got == nil {
-				t.Fatal("TurnError = nil for the agent's own error")
-			}
-			if got.HTTPStatus != tc.status || got.Retryable != tc.retryable || got.Code != tc.kind {
-				t.Errorf("TurnError = status %d retryable %t code %q, want %d %t %q",
-					got.HTTPStatus, got.Retryable, got.Code, tc.status, tc.retryable, tc.kind)
-			}
-		})
+		if got := TurnError(tc.err, tc.raw); got == nil || *got != tc.want {
+			t.Errorf("%s: TurnError = %+v, want %+v", name, got, tc.want)
+		}
 	}
-	if TurnError(nil, 0) != nil {
-		t.Error("TurnError of no error is not nil")
-	}
-	if got := TurnError(errors.New("the pipe closed"), 0); got == nil || got.HTTPStatus != 0 || got.Retryable {
-		t.Errorf("TurnError of a local failure = %+v, want a message with no status, not retryable", got)
+	if got := TurnError(nil, 529); got != nil {
+		t.Errorf("TurnError of no error = %+v", got)
 	}
 }
 

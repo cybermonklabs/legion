@@ -8,7 +8,6 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 // The _meta keys Claude Code's adapter reads and writes. A client sends its options under
@@ -96,55 +95,38 @@ func LegionMeta(pluginDirs ...string) SessionMeta {
 // message carries error_status, which RawStatus reads and a caller should prefer.
 var httpStatus = regexp.MustCompile(`\bAPI Error: (\d{3})\b`)
 
-// TurnError is how a turn that the agent failed is reported to the daemon, or nil where err is
-// not the agent's answer. The HTTP status is read from the raw messages where the caller saw one,
-// and from the error's text otherwise.
-func TurnError(err error, rawStatus int) *shimwire.PromptError {
+// TurnFailure is why a turn failed, as the daemon records it. codexacp has the same shape.
+type TurnFailure struct {
+	Message    string `json:"message"`
+	HTTPStatus int    `json:"httpStatus,omitempty"`
+	Code       string `json:"code,omitempty"`
+}
+
+// TurnError is how a failed turn is reported to the daemon, or nil where err is nil. rawStatus is
+// the last RawStatus of the turn, or 0. It is preferred to the error's text.
+func TurnError(err error, rawStatus int) *TurnFailure {
 	if err == nil {
 		return nil
 	}
 	var answer *acp.RequestError
 	if !errors.As(err, &answer) {
-		return &shimwire.PromptError{Message: err.Error(), Retryable: false}
+		return &TurnFailure{Message: err.Error(), HTTPStatus: rawStatus}
 	}
-
-	outcome := &shimwire.PromptError{
-		Message:    answer.Message,
-		HTTPStatus: rawStatus,
-		Code:       errorKind(answer),
-	}
-	if outcome.HTTPStatus == 0 {
+	failure := &TurnFailure{Message: answer.Message, HTTPStatus: rawStatus, Code: errorKind(answer)}
+	if failure.HTTPStatus == 0 {
 		if found := httpStatus.FindStringSubmatch(answer.Message); found != nil {
-			outcome.HTTPStatus = atoi(found[1])
+			failure.HTTPStatus = atoi(found[1])
 		}
 	}
-	if answer.Code == codeAuthRequired && outcome.HTTPStatus == 0 {
-		// The adapter answers "Authentication required" with no number for a 401, and the text
-		// chunk before it says "Invalid API key". Nothing else uses this code.
-		outcome.HTTPStatus = 401
+	if failure.HTTPStatus == 0 && answer.Code == codeAuthRequired {
+		// The adapter answers this for a 401, with no number anywhere.
+		failure.HTTPStatus = 401
 	}
-	outcome.Retryable = retryable(outcome.HTTPStatus)
-	return outcome
+	return failure
 }
 
-// codeAuthRequired is the JSON-RPC code the adapter answers for a model that refused the
-// credential. The Go SDK spells the same number in NewAuthRequired.
+// codeAuthRequired is the JSON-RPC code of ACP's "Authentication required".
 const codeAuthRequired = -32000
-
-// retryable says whether Legion should try the same turn again. A 401 is the operator's to fix; a
-// 529 and the other server errors pass.
-func retryable(status int) bool {
-	switch {
-	case status == 0:
-		return false
-	case status == 408, status == 409, status == 429:
-		return true
-	case status >= 500:
-		return true
-	default:
-		return false
-	}
-}
 
 // errorKind is the adapter's own name for a failure, from the error's data, and empty where it
 // sent none. For a 529 it is "server_error".
