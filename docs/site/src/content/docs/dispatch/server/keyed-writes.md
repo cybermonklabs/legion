@@ -102,13 +102,13 @@ Each item below names a status and code, then its meaning.
   On comment, message, ask and result writes that hide unreadable rows, Dispatch checks what the current credential may read before replaying an answer kept after the handler's read check, recovering a key or answering a committed key (`answerHeldKey`, `requireCallerReads`).
   A caller that cannot read the row receives exactly the route's answer for an id that no row holds, rather than the stored answer or `KEY_COMMITTED`.
   Where the keyed layer makes that refusal, it echoes the key and sets `Idempotency-Replayed: ?1`.
-  A kept refusal made before the read check may replay without that check because it reveals nothing of the row.
+  A refusal kept from before the read check replays without it, as it reveals nothing of the row.
   `KEY_REUSED`, in-flight, expired and abandoned keys keep their ordinary handling.
   These rules apply only to requests that reach the keyed layer: an outer sight gate or the approve-only ask gate can refuse a hidden row and a missing id before looking up, claiming or keeping a key, with neither a key echo nor a replay header.
   A first request is claimed only where the same caller's missing-id request would be claimed.
   Keys an older build kept without a read-check marker are treated as kept after the check.
   For the rest of those keys' 24-hour window, a repeat for a missing id can therefore receive the route's missing-row answer instead of a legacy stored refusal made before the row was read.
-  The read-check refusal path merges `Vary` members into the same single, deduplicated value as a stored replay.
+  A read-check refusal merges `Vary` into one deduplicated value, as a stored replay does.
   Before replaying a successful command plan review, Dispatch checks that the signed-in person still owns the run and can see every part of the saved plan, including the issue relationships it shows.
   If any part has become hidden, Dispatch answers `404 GOING_PLAN_NOT_FOUND` instead of sending the saved response.
   The first reversal receipt includes only rows whose issue and changed parent or blocker links the signed-in owner can see.
