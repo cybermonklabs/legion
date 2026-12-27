@@ -33,8 +33,6 @@ type varText struct {
 
 func (*varText) AFact() {}
 
-func (f *varText) String() string { return strconv.Quote(f.Text) }
-
 type Result struct {
 	Files []File
 	fold  *folder
@@ -42,7 +40,6 @@ type Result struct {
 
 type File struct {
 	Syntax     *ast.File
-	Name       string
 	Test       bool
 	statements func() []Statement
 }
@@ -60,10 +57,6 @@ type Statement struct {
 
 func (r *Result) Text(expression ast.Expr) (text string, ok bool) {
 	return r.fold.text(expression)
-}
-
-func (r *Result) In(node ast.Node) []Statement {
-	return r.fold.statementsIn(node, "", "")
 }
 
 var whitespace = regexp.MustCompile(`\s+`)
@@ -90,7 +83,7 @@ func run(pass *analysis.Pass) (any, error) {
 	}
 	for _, file := range pass.Files {
 		if name := pass.Fset.File(file.Pos()).Name(); strings.HasSuffix(name, ".go") {
-			result.Files = append(result.Files, File{Syntax: file, Name: name, Test: strings.HasSuffix(name, "_test.go")})
+			result.Files = append(result.Files, File{Syntax: file, Test: strings.HasSuffix(name, "_test.go")})
 		}
 	}
 	if err := fold.settle(result.Files); err != nil {

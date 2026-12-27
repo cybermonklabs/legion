@@ -38,4 +38,25 @@ Run each command from `packages/envoy`, unless it names another directory.
 
 - A transaction that appends events for more than one owner calls `events.Broker.LockOwners` on all of them before its first `Append`, or two writers can deadlock (`internal/dispatch/events/broker.go`).
 
+- No check sees these faults in the Dispatch server, and no caller gets an error, so a reviewer looks for each of them:
+
+  - An insert into `events` outside `events.Broker.QueueAppend` (`internal/dispatch/events/broker.go`): an open page can miss a comment.
+
+  - A write of CI results outside the CI intake, which applies each delivery through `cievents.ApplyBatch` (`internal/dispatch/cievents/apply.go`):
+    results can be applied in the wrong order.
+
+  - A second copy of `AskedOfPersonExpression` (`internal/dispatch/inbox/inboxsql/asks.go`), the rule for whom a question waits:
+    the question can be missing from the right person's Inbox.
+
+  - An approval saved outside `docs.QueueReview` (`internal/dispatch/docs/approval_review.go`): it can rank below older ones.
+
+  - A document's block index marked as current outside `BlockIndexing.queueStand` (`internal/dispatch/refs/block_stand.go`):
+    an old index can replace a newer one.
+
+  - An update of a comment or index row that leaves its graph record behind: links can show wrong data.
+    `CommentWrite.Queue` (`internal/dispatch/refs/comment_nodes.go`) and `BlockIndexing.Queue` (`internal/dispatch/refs/blocks.go`) write the rows and their nodes together.
+
+  - An issue's status or parent changed by SQL that does not ask `parentStatusConflictOf` first, as `writeIssueAttempt` does (`internal/dispatch/api/issue_patch.go`):
+    a child can break its parent's rule.
+
 - A Dispatch route whose answer holds a credential goes in `answerHoldsSecret` (`internal/dispatch/api/request_keys.go`), or the keyed-write layer persists the credential in its cached answer.

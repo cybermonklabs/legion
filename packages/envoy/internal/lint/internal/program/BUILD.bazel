@@ -5,17 +5,13 @@ go_library(
     srcs = [
         "bodies.go",
         "carriers.go",
-        "order.go",
         "program.go",
-        "projection.go",
         "resolve.go",
         "summarise.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/lint/internal/program",
     visibility = ["//packages/envoy/internal/lint:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/dispatch/graphcensus/censustest",
-        "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
         "//packages/envoy/internal/lint/internal/astread",
         "//packages/envoy/internal/lint/internal/report",
         "//packages/envoy/internal/lint/internal/routes",

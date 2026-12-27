@@ -348,9 +348,9 @@ func run(pass *analysis.Pass) (any, error) {
 }
 
 const cursorFillRule = "CursorFill.batch updates its fill's progress row by a table it names at run time, which no rule reads, " +
-	"so itemwriters and projectionwrites admit it for the fills itemwriters.CursorFillTables declares alone. Name the table " +
+	"so itemwriters admits it for the fills itemwriters.CursorFillTables declares alone. Name the table " +
 	"there once its progress row and the tables its recompute and last statements write are shown to be no item row " +
-	"(cursorFillException) and no projected table (projectionwrites.RuntimeTableSites)"
+	"(cursorFillException)"
 
 func reportCursorFills(pass *analysis.Pass, files []*ast.File) {
 	declared := map[string]bool{}
