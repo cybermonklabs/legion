@@ -284,8 +284,8 @@ func nameServerConnections(t *testing.T, env map[string]string) {
 
 func endServerConnectionsToReportStats(t *testing.T, db *store.Store) {
 	t.Helper()
-	ended := migrateRead[[]int32](t, db, `select coalesce(array_agg(pid), '{}') from pg_stat_activity
-		where datname = current_database() and application_name <> '' and pg_terminate_backend(pid)`)
+	ended := migrateRead[[]int32](t, db, `select coalesce(array_agg(pid) filter (where pg_terminate_backend(pid)), '{}')
+		from pg_stat_activity where datname = current_database() and application_name <> ''`)
 	if len(ended) == 0 {
 		t.Fatal("no named connection of the server to end, so nothing reports what it read and wrote")
 	}
