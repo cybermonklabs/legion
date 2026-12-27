@@ -116,19 +116,31 @@ func TestAClientRetryAndASweepPassCompleteARemovalOnce(t *testing.T) {
 					}
 					clientDone := make(chan int, 1)
 					sweepDone := make(chan struct{}, 1)
-					go func() { response := frame.remove(t, "v1", session); clientDone <- response.Code }()
-					go func() { sweep.sweep(t); sweepDone <- struct{}{} }()
+					go func() {
+						response := frame.remove(t, "v1", session)
+						points <- removalSchedulePoint{name: "client_ended"}
+						clientDone <- response.Code
+					}()
+					go func() {
+						sweep.sweep(t)
+						points <- removalSchedulePoint{name: "sweep_ended"}
+						sweepDone <- struct{}{}
+					}()
 					waiting := map[string]chan struct{}{}
-					for waiting["client_0"] == nil || waiting["sweep_0"] == nil {
-						point := testwait.Receive(t, "both attempts reading the record", points)
-						waiting[point.name] = point.release
-					}
-					answered := false
-					for _, next := range order {
-						for waiting[next] == nil {
+					await := func(step string) {
+						t.Helper()
+						lane, _, _ := strings.Cut(step, "_")
+						for waiting[step] == nil {
+							require.NotContains(t, waiting, lane+"_ended", "the attempt ended before its step %s", step)
 							point := testwait.Receive(t, "a removal schedule point", points)
 							waiting[point.name] = point.release
 						}
+					}
+					await("client_0")
+					await("sweep_0")
+					answered := false
+					for _, next := range order {
+						await(next)
 						if !answered {
 							require.Zero(t, frame.count(t, "subscription.removed"), "completion before a catch-up result")
 						}
