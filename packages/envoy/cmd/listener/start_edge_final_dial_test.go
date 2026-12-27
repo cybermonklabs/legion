@@ -31,7 +31,7 @@ func TestAnEdgeListenerEndsOnAnUnsupportedNkeyAfterAGrantRefusal(t *testing.T) {
 		client.Close()
 		t.Fatal("the edge listener connected through a server without nkey support")
 	}
-	rig := startEdgeStartServer(t, func(public, fallback string) string {
+	rig := startEdgeStartServer(t, func(t *testing.T, public, fallback string) string {
 		return nkeyAuthorization(t, fallback, nkeyUserDenied(public, streamInfoSubject))
 	})
 	_, noUsers := testnats.Start(t)
