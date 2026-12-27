@@ -22,14 +22,16 @@ type Process struct {
 // Test is one test of a process.
 //
 // Own are the declarations that ran while it held the record, and Left those that it depends on because
-// of what another test left in a variable; Left holds nothing that Own or Shared holds. Shares says, where
-// it is not empty, through which variable another test can have handed this one a value that no
-// declaration explains. Unknown names a declaration that ran and that the analysis does not hold, and
-// then nothing says what the test used.
+// of what another test left in a variable; Left holds nothing that Own or Shared holds. From names the
+// top-level tests that can have left it: what they looked at outside the process is behind it as well.
+// Shares says, where it is not empty, through which variable another test can have handed this one a value
+// that no declaration explains. Unknown names a declaration that ran and that the analysis does not hold,
+// and then nothing says what the test used.
 type Test struct {
 	Name    string
 	Own     []int32
 	Left    []int32
+	From    []string
 	Shares  string
 	Unknown string
 }
@@ -43,6 +45,10 @@ type Test struct {
 // a test's code names, and each function of the process that ran and writes that variable, the test
 // also depends on whatever that function reaches and this process ran. A function that no process ran
 // wrote nothing.
+//
+// A variable whose first value a call makes can hold a function that keeps something for its next caller,
+// as sync.OnceValue(load) does, and no code writes the variable then. So such a variable counts as a
+// function that writes it.
 //
 // A test can hand such a function a value of its own, and then no declaration says what the variable
 // holds. The same variable can lead to something outside the process that both tests change, such as a
@@ -61,6 +67,9 @@ func Of(p marks.Process, b *analysis.Binary) Process {
 		}
 		if u.Runs {
 			always = append(always, int32(i))
+			if u.Var {
+				writers[int32(i)] = append(writers[int32(i)], int32(i))
+			}
 		}
 	}
 	missing := ""
@@ -114,10 +123,29 @@ func Of(p marks.Process, b *analysis.Binary) Process {
 		reached[w] = out
 		return out
 	}
+	// leavers are the top-level tests that ran w, or, where w is a variable, that ran anything it reaches.
+	left := map[int32][]string{}
+	leavers := func(w int32) []string {
+		if out, ok := left[w]; ok {
+			return out
+		}
+		among := []int32{w}
+		if b.Uses[w].Var {
+			among = behind(w)
+		}
+		out := []string{}
+		for name, did := range byTest {
+			if slices.ContainsFunc(among, func(i int32) bool { return did[i] }) {
+				out = append(out, name)
+			}
+		}
+		left[w] = out
+		return out
+	}
 	out := Process{Shared: unique(shared)}
 	for k, t := range p.Tests {
 		top, _, below := strings.Cut(t.Name, "/")
-		held := map[int32]bool{}
+		held, from := map[int32]bool{}, map[string]bool{}
 		shares := ""
 		queue := slices.Concat(out.Shared, own[k])
 		for at := 0; at < len(queue); at++ {
@@ -132,6 +160,9 @@ func Of(p marks.Process, b *analysis.Binary) Process {
 						continue
 					}
 					queue = append(queue, behind(w)...)
+					for _, name := range leavers(w) {
+						from[name] = true
+					}
 					others := writtenIn[w]
 					if byTest[top][w] {
 						others--
@@ -145,7 +176,8 @@ func Of(p marks.Process, b *analysis.Binary) Process {
 		for _, i := range slices.Concat(out.Shared, own[k]) {
 			delete(held, i)
 		}
-		test := Test{Name: t.Name, Own: unique(own[k]), Left: slices.Sorted(maps.Keys(held)), Shares: shares, Unknown: unknown[k]}
+		delete(from, top)
+		test := Test{Name: t.Name, Own: unique(own[k]), Left: slices.Sorted(maps.Keys(held)), From: slices.Sorted(maps.Keys(from)), Shares: shares, Unknown: unknown[k]}
 		if below {
 			out.Subtests = append(out.Subtests, test)
 		} else {

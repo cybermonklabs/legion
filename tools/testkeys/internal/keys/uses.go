@@ -19,7 +19,7 @@ import (
 // variables its code writes, by their place in the table.
 //
 // Runs says that every process of the binary executes it before any test, and Takes that its caller
-// hands it a value.
+// hands it a value. Var says that it is a variable.
 type Use struct {
 	ID     string  `json:"id"`
 	Code   string  `json:"code"`
@@ -28,6 +28,7 @@ type Use struct {
 	Writes []int32 `json:"writes,omitempty"`
 	Runs   bool    `json:"runs,omitempty"`
 	Takes  bool    `json:"takes,omitempty"`
+	Var    bool    `json:"var,omitempty"`
 }
 
 const codeFormat = "go-code/v1"
@@ -59,7 +60,7 @@ func (g *Graph) Uses() []Use {
 	}, edges)
 	out := make([]Use, len(g.decls))
 	for i, d := range g.decls {
-		u := Use{ID: d.ID, Refs: g.refs[i], Writes: g.writes[i], Runs: d.Runs, Takes: d.Takes}
+		u := Use{ID: d.ID, Refs: g.refs[i], Writes: g.writes[i], Runs: d.Runs, Takes: d.Takes, Var: d.Kind == "var"}
 		parts := []string{codeFormat, d.ID, d.Local}
 		for _, j := range g.refs[i] {
 			parts = append(parts, g.decls[j].ID, shown[j])

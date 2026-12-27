@@ -1,0 +1,19 @@
+// Package once holds a value that the first caller makes and the others are given.
+package once
+
+import (
+	"os"
+	"sync"
+)
+
+var said = sync.OnceValue(func() string { return load() })
+
+func load() string {
+	data, err := os.ReadFile(os.Getenv("PROJECT_ROOT") + "/said.txt")
+	if err != nil {
+		return "nothing"
+	}
+	return "said " + string(data)
+}
+
+func Said() string { return said() }

@@ -258,7 +258,7 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, root, name stri
 			r.Asked = append(r.Asked, decl(i))
 		}
 		for _, m := range p.marks.Tests {
-			if m.Name == test {
+			if m.Name == test || slices.Contains(t.From, m.Name) {
 				for _, s := range m.Seen {
 					r.Asked = append(r.Asked, p.outside(f, root, s)...)
 				}

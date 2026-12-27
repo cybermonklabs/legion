@@ -23,7 +23,7 @@ import (
 type Use = keys.Use
 
 // Format names the encoding and the meaning of a Binary.
-const Format = "go-analysis/v1"
+const Format = "go-analysis/v2"
 
 // Options are how the test binary is built, and where the analysis of its packages is kept.
 type Options struct {

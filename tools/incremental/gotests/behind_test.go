@@ -259,3 +259,29 @@ func TestTheNamesOfARepositoryRestOnWhatGitReads(t *testing.T) {
 		t.Error("the answer changed, and no file that it rests on did")
 	}
 }
+
+// A process reads such a value once, and the marks and the looks of that are the first test's alone.
+func TestAValueThatIsMadeOnceCountsForEachTestThatIsGivenIt(t *testing.T) {
+	h := newHost(t)
+	h.env = []string{"PROJECT_ROOT=" + h.root}
+	h.write("said.txt", "one")
+	h.write("once_test.go", "package project\n\nimport (\n\t\"testing\"\n\n\t\"example.com/project/once\"\n)\n\nfunc TestOnceFirst(t *testing.T) { t.Log(once.Said()) }\n\nfunc TestOnceSecond(t *testing.T) { t.Log(once.Said()) }\n")
+	expect := func(what string, want bool) {
+		t.Helper()
+		ran := h.settle()
+		for _, test := range []string{"TestOnceFirst", "TestOnceSecond"} {
+			if got := ran[test] != ""; got != want {
+				t.Errorf("after %s: %s ran: %t, want %t", what, test, got, want)
+			}
+		}
+	}
+	h.settle()
+	h.settle()
+	expect("no edit", false)
+	h.edit("once/once.go", `return "said " + string(data)`, `return "it said " + string(data)`)
+	expect("an edit to the function that makes the value", true)
+	h.settle()
+	expect("no further edit", false)
+	h.write("said.txt", "two")
+	expect("an edit to the file that it is made from", true)
+}
