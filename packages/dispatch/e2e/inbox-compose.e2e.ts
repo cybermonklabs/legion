@@ -26,6 +26,7 @@ import {
 } from "./api";
 import { controlRow, listTrigger } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus } from "./focus";
+import { untilRoutesSeeRequests } from "./held-press";
 import { inboxList, inboxPane } from "./inbox-pane";
 import { agentRowId, seedAgentThread } from "./inbox-threads";
 import { answerTo, keptWrites, keyedWrite, pendingWrites } from "./keyed-writes";
@@ -156,20 +157,12 @@ function described(writes: readonly Request[]): string {
     .join("\n");
 }
 
-function nextMessageRead(page: Page, sent: Promise<Message>) {
-  let precedingRead = Promise.resolve(false);
-  return page.waitForResponse((response) => {
-    if (response.request().method() !== "GET") return false;
-    const path = new URL(response.url()).pathname;
-    if (!/^\/api\/v1\/messages\/[^/]+$/.test(path)) return false;
-    precedingRead = precedingRead.then(async () => {
-      const message = await sent;
-      if (path !== `/api/v1/messages/${message.id}`) return false;
-      const read = (await response.json()) as MessageRead;
-      return read.message.deliveries?.at(-1)?.state !== "pending";
-    });
-    return precedingRead;
-  });
+function nextMessageRead(page: Page) {
+  return page.waitForResponse(
+    (response) =>
+      response.request().method() === "GET" &&
+      /^\/api\/v1\/messages\/[^/]+$/.test(new URL(response.url()).pathname)
+  );
 }
 
 async function deliveredCopies(id: string): Promise<BroadcastCreated["recipients"]> {
@@ -617,14 +610,40 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     };
 
     await pickUnknownAlone();
+    const messageRead = /\/api\/v1\/messages\/[^/]+$/;
+    await page.route(messageRead, async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      const deadline = Date.now() + SEND_DEADLINE_MS;
+      let response = await route.fetch({ timeout: SEND_DEADLINE_MS });
+      try {
+        while (response.ok()) {
+          const read = (await response.json()) as MessageRead;
+          if (read.message.deliveries?.at(-1)?.state !== "pending") break;
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) break;
+          await sleep(Math.min(100, remaining));
+          const timeout = deadline - Date.now();
+          if (timeout <= 0) break;
+          const next = await route.fetch({ timeout }).catch((error: unknown) => {
+            if (Date.now() >= deadline) return response;
+            throw error;
+          });
+          if (next === response) break;
+          await response.dispose();
+          response = next;
+        }
+        await route.fulfill({ response });
+      } finally {
+        await response.dispose();
+      }
+    });
+    await untilRoutesSeeRequests(page);
     const queuedAnswer = answerTo(page, "POST", `/api/v1/agents/${unknown.session_id}/messages`);
-    const queuedMessageAnswer = queuedAnswer.then(
-      async (response) => (await response.json()) as Message
-    );
-    const queuedReadAnswer = nextMessageRead(page, queuedMessageAnswer);
+    const queuedReadAnswer = nextMessageRead(page);
     await dialog.getByRole("button", { name: "Send" }).click();
-    const queuedMessage = await queuedMessageAnswer;
+    const queuedMessage = (await (await queuedAnswer).json()) as Message;
     const queuedReadResponse = await queuedReadAnswer;
+    expect(new URL(queuedReadResponse.url()).pathname).toBe(`/api/v1/messages/${queuedMessage.id}`);
     const queuedRead = (await queuedReadResponse.json()) as MessageRead;
     expect(queuedRead.message.deliveries?.at(-1)?.state).toBe("queued");
     const envelopes = await queuedEnvelopesOf(queuedMessage.id);
@@ -640,6 +659,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     await dialog.getByRole("button", { name: "Done" }).click();
     await page.mouse.move(0, 0);
     await expect(dialog).toHaveCount(0);
+    await page.unroute(messageRead);
 
     await pickUnknownAlone();
     const failure = `no live session ${unknown.session_id}`;
