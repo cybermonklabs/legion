@@ -417,7 +417,7 @@ func (e *Executor) resume() error {
 			if err != nil && !errors.Is(err, sessionlog.ErrNoSession) {
 				e.cfg.Logf("executor: could not check session state while recovering %s: %v", sid, err)
 			}
-			if head.QuarantineReason != "" || head.State == sessionlog.StateEnded {
+			if head.QuarantineReason != "" {
 				s := e.session(sid)
 				err := e.stopScopes(sid)
 				s.unlock()
@@ -947,7 +947,7 @@ func (e *Executor) Reconcile(ctx context.Context, r Reconcile) (Reconciliation, 
 	if err != nil && !errors.Is(err, sessionlog.ErrNoSession) {
 		return out, err
 	}
-	if head.QuarantineReason != "" || head.State == sessionlog.StateEnded {
+	if head.QuarantineReason != "" {
 		if err := e.stopScopes(r.Session); err != nil {
 			return out, err
 		}

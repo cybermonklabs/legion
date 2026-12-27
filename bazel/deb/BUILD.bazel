@@ -6,6 +6,7 @@ exports_files([
     "envoy-intake.lock.json",
     "envoy-listener.lock.json",
     "envoy-merge-window.lock.json",
+    "harness-systemd.lock.json",
     "patch.lock.json",
     "postgresql.lock.json",
     "tar.lock.json",

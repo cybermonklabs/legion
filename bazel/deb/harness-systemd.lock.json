@@ -1,0 +1,502 @@
+{
+  "amd64": [
+    {
+      "name": "adduser",
+      "version": "3.137ubuntu1",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/a/adduser/adduser_3.137ubuntu1_all.deb"
+      ],
+      "sha256": "542aff2395eb912a56833e11a78076342779689d8fede7adcf08d1d6b0d0cd8b"
+    },
+    {
+      "name": "bsdutils",
+      "version": "1:2.39.3-9ubuntu6.7",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/u/util-linux/bsdutils_2.39.3-9ubuntu6.7_amd64.deb"
+      ],
+      "sha256": "eed5a443b29f2e55bba5ac9a7f8e2f0f54d32133a09d74cb27ea8de0a443c493"
+    },
+    {
+      "name": "ca-certificates",
+      "version": "20261130ubuntu0.24.04.1",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/c/ca-certificates/ca-certificates_20261130ubuntu0.24.04.1_all.deb"
+      ],
+      "sha256": "6feae1120bdccd6ed2c8895b965f83868e6d9bbe02ea95a37c1546ac86608364"
+    },
+    {
+      "name": "dbus",
+      "version": "1.14.10-4ubuntu4.2",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/d/dbus/dbus_1.14.10-4ubuntu4.2_amd64.deb"
+      ],
+      "sha256": "9355743823371bcc2ab90e5f456bd6fb95f9fb82667ee9eb74ba1d9fab838a2d"
+    },
+    {
+      "name": "dbus-bin",
+      "version": "1.14.10-4ubuntu4.2",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/d/dbus/dbus-bin_1.14.10-4ubuntu4.2_amd64.deb"
+      ],
+      "sha256": "fcbebb290c2c4fce6526f063f962a955d7ac7719d1fa7be64bf8a9e49479cf73"
+    },
+    {
+      "name": "dbus-daemon",
+      "version": "1.14.10-4ubuntu4.2",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/d/dbus/dbus-daemon_1.14.10-4ubuntu4.2_amd64.deb"
+      ],
+      "sha256": "586884fbc41a5aaadbb90ceb32ce9acce926d32c4eec25e0481bf83009a97d88"
+    },
+    {
+      "name": "dbus-session-bus-common",
+      "version": "1.14.10-4ubuntu4.2",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/d/dbus/dbus-session-bus-common_1.14.10-4ubuntu4.2_all.deb"
+      ],
+      "sha256": "1fbd715084efc91786122ad8f54f89c20c9176aa5d884a4825b83e238bdbe25e"
+    },
+    {
+      "name": "dbus-system-bus-common",
+      "version": "1.14.10-4ubuntu4.2",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/d/dbus/dbus-system-bus-common_1.14.10-4ubuntu4.2_all.deb"
+      ],
+      "sha256": "e4b4ff997176ef6658bfcdf96ce3de7cb8bb1d1565332ec7f3a75397a2a06849"
+    },
+    {
+      "name": "libapparmor1",
+      "version": "4.0.1really4.0.1-0ubuntu0.24.04.9",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/a/apparmor/libapparmor1_4.0.1really4.0.1-0ubuntu0.24.04.9_amd64.deb"
+      ],
+      "sha256": "75b570d7517e24c3693c4503b4691ac1fd82934d93faa91460309f22104c5617"
+    },
+    {
+      "name": "libargon2-1",
+      "version": "0~20190702+dfsg-4build1",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/a/argon2/libargon2-1_0%7e20190702%2bdfsg-4build1_amd64.deb"
+      ],
+      "sha256": "e2c50cb5c50ca598585397f4d4ce43e6f0b5e3ddc212c23b30bdb34ca4a61f66"
+    },
+    {
+      "name": "libblkid1",
+      "version": "2.39.3-9ubuntu6.7",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/u/util-linux/libblkid1_2.39.3-9ubuntu6.7_amd64.deb"
+      ],
+      "sha256": "fc5c1719f0ab587554d299f8362523257fb1033aed987168d50697b95cf50562"
+    },
+    {
+      "name": "libcryptsetup12",
+      "version": "2:2.7.0-1ubuntu4.2",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/c/cryptsetup/libcryptsetup12_2.7.0-1ubuntu4.2_amd64.deb"
+      ],
+      "sha256": "f6f6a7f35104da711997b52c92ab91ce1f47dd039d276d5beb797d713447c9f2"
+    },
+    {
+      "name": "libdbus-1-3",
+      "version": "1.14.10-4ubuntu4.2",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/d/dbus/libdbus-1-3_1.14.10-4ubuntu4.2_amd64.deb"
+      ],
+      "sha256": "5542bd2ade4f6442c1d35f5d8e24ca15874dc656e7b5c48b181d4c736d32e898"
+    },
+    {
+      "name": "libdevmapper1.02.1",
+      "version": "2:1.02.185-3ubuntu3.2",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/l/lvm2/libdevmapper1.02.1_1.02.185-3ubuntu3.2_amd64.deb"
+      ],
+      "sha256": "0d43a02b9030a50edbc49c9580f88f01eef2b043baad1c6200672c39643c0efe"
+    },
+    {
+      "name": "libexpat1",
+      "version": "2.6.1-2ubuntu0.9",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/e/expat/libexpat1_2.6.1-2ubuntu0.9_amd64.deb"
+      ],
+      "sha256": "a0e034d5f62655f7176c888da29ce30578513d8fdfebccad7d0bc3decae224c2"
+    },
+    {
+      "name": "libfdisk1",
+      "version": "2.39.3-9ubuntu6.7",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/u/util-linux/libfdisk1_2.39.3-9ubuntu6.7_amd64.deb"
+      ],
+      "sha256": "714f0511f9eb0205da91f368fff37466369f2ee4cdded5707befac3466a2a3c6"
+    },
+    {
+      "name": "libjson-c5",
+      "version": "0.17-1build1",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/j/json-c/libjson-c5_0.17-1build1_amd64.deb"
+      ],
+      "sha256": "3ac608d78e9e981e14ba7ceb141a46e3dd3ae8d6dbb3a7ecafd2698fe9930584"
+    },
+    {
+      "name": "libkmod2",
+      "version": "31+20240202-2ubuntu7.2",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/k/kmod/libkmod2_31%2b20240202-2ubuntu7.2_amd64.deb"
+      ],
+      "sha256": "a9cbdc424bc0a5c8af3d6445488a48de76df5ff4d76b7dab8aaf88f712358bbc"
+    },
+    {
+      "name": "libmount1",
+      "version": "2.39.3-9ubuntu6.7",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/u/util-linux/libmount1_2.39.3-9ubuntu6.7_amd64.deb"
+      ],
+      "sha256": "ba2d9375c6464167172a07578e89ab7487ce2cfa8159a2fdae664563990bf47b"
+    },
+    {
+      "name": "libsmartcols1",
+      "version": "2.39.3-9ubuntu6.7",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/u/util-linux/libsmartcols1_2.39.3-9ubuntu6.7_amd64.deb"
+      ],
+      "sha256": "d14cc8058ed0a3722294ea14019ac079b7040ab9e160bd67cb5cd04f2fd7d3ad"
+    },
+    {
+      "name": "libssl3t64",
+      "version": "3.0.13-0ubuntu3.18",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/o/openssl/libssl3t64_3.0.13-0ubuntu3.18_amd64.deb"
+      ],
+      "sha256": "c2c941886904b537c1ce781eb0f6a4ff212c57daa699a1c721863693422049b9"
+    },
+    {
+      "name": "libsystemd-shared",
+      "version": "255.4-1ubuntu8.19",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/s/systemd/libsystemd-shared_255.4-1ubuntu8.19_amd64.deb"
+      ],
+      "sha256": "f1da40ee32321000740cabe5cb4fe339350b8e83f2e98d0568695011fd4ec3eb"
+    },
+    {
+      "name": "libsystemd0",
+      "version": "255.4-1ubuntu8.19",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/s/systemd/libsystemd0_255.4-1ubuntu8.19_amd64.deb"
+      ],
+      "sha256": "341983d7034366a9c2f34c2288805404802f2011032ffcdbcadb3194edbf161e"
+    },
+    {
+      "name": "libudev1",
+      "version": "255.4-1ubuntu8.19",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/s/systemd/libudev1_255.4-1ubuntu8.19_amd64.deb"
+      ],
+      "sha256": "bab9dc308d71f6a5d7b91a50503ff3de70d49bcdad5e3aacfcbf951c88bb9260"
+    },
+    {
+      "name": "libuuid1",
+      "version": "2.39.3-9ubuntu6.7",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/u/util-linux/libuuid1_2.39.3-9ubuntu6.7_amd64.deb"
+      ],
+      "sha256": "43c6f2ea80e8042f0635ba60e1d0aae78e83a07388ac6258befc938d492379a0"
+    },
+    {
+      "name": "mount",
+      "version": "2.39.3-9ubuntu6.7",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/u/util-linux/mount_2.39.3-9ubuntu6.7_amd64.deb"
+      ],
+      "sha256": "240ce50f6385da193e7d0b622e40b3b780bf2ba1755bf88ee6cf4709a1c53cd7"
+    },
+    {
+      "name": "openssl",
+      "version": "3.0.13-0ubuntu3.18",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/o/openssl/openssl_3.0.13-0ubuntu3.18_amd64.deb"
+      ],
+      "sha256": "613feb6d98ad1d1b11738063dd075c4d1695295f4fe62e6b28ea020bedb534cd"
+    },
+    {
+      "name": "systemd",
+      "version": "255.4-1ubuntu8.19",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/s/systemd/systemd_255.4-1ubuntu8.19_amd64.deb"
+      ],
+      "sha256": "40d77b8e62d3d2524ca1c4a9dbcfcd946c11ee730d859207d290b988952bcce7"
+    },
+    {
+      "name": "systemd-dev",
+      "version": "255.4-1ubuntu8.19",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/s/systemd/systemd-dev_255.4-1ubuntu8.19_all.deb"
+      ],
+      "sha256": "f476e942684b1dc5a17ddfc5f375047bcdfe50f9ef57a43dcd74a18c93906622"
+    },
+    {
+      "name": "systemd-sysv",
+      "version": "255.4-1ubuntu8.19",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/s/systemd/systemd-sysv_255.4-1ubuntu8.19_amd64.deb"
+      ],
+      "sha256": "c6da1bf58ab2999ffd3d244204c85bdbc0f996e5a2fa4c2b03147d6641c5aac4"
+    },
+    {
+      "name": "util-linux",
+      "version": "2.39.3-9ubuntu6.7",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/u/util-linux/util-linux_2.39.3-9ubuntu6.7_amd64.deb"
+      ],
+      "sha256": "87935e6e31f3619836c2976dfd3febf4c0f9a4a5b9c63a40adc77934f2ad5086"
+    }
+  ],
+  "arm64": [
+    {
+      "name": "adduser",
+      "version": "3.137ubuntu1",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/a/adduser/adduser_3.137ubuntu1_all.deb"
+      ],
+      "sha256": "542aff2395eb912a56833e11a78076342779689d8fede7adcf08d1d6b0d0cd8b"
+    },
+    {
+      "name": "bsdutils",
+      "version": "1:2.39.3-9ubuntu6.7",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/u/util-linux/bsdutils_2.39.3-9ubuntu6.7_arm64.deb"
+      ],
+      "sha256": "1bdfac7e4b49e0f9b4242d3871cb8f338014370c00afe9607b6ddf496807a22c"
+    },
+    {
+      "name": "ca-certificates",
+      "version": "20261130ubuntu0.24.04.1",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/c/ca-certificates/ca-certificates_20261130ubuntu0.24.04.1_all.deb"
+      ],
+      "sha256": "6feae1120bdccd6ed2c8895b965f83868e6d9bbe02ea95a37c1546ac86608364"
+    },
+    {
+      "name": "dbus",
+      "version": "1.14.10-4ubuntu4.2",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/d/dbus/dbus_1.14.10-4ubuntu4.2_arm64.deb"
+      ],
+      "sha256": "00cfc80ca7323b2e75b34877fc97a897f18e27f47fe8ba5ee85f7612dffcb161"
+    },
+    {
+      "name": "dbus-bin",
+      "version": "1.14.10-4ubuntu4.2",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/d/dbus/dbus-bin_1.14.10-4ubuntu4.2_arm64.deb"
+      ],
+      "sha256": "5a3e59f6dbb60071fa4c1ff057ec274d9a181a63a8b1cf9aafd0ba574c189e77"
+    },
+    {
+      "name": "dbus-daemon",
+      "version": "1.14.10-4ubuntu4.2",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/d/dbus/dbus-daemon_1.14.10-4ubuntu4.2_arm64.deb"
+      ],
+      "sha256": "c0d652cdd7b367cfdaa857b6a19528d1148f7cc6bb499e192ec4c7bdaf15a0ef"
+    },
+    {
+      "name": "dbus-session-bus-common",
+      "version": "1.14.10-4ubuntu4.2",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/d/dbus/dbus-session-bus-common_1.14.10-4ubuntu4.2_all.deb"
+      ],
+      "sha256": "1fbd715084efc91786122ad8f54f89c20c9176aa5d884a4825b83e238bdbe25e"
+    },
+    {
+      "name": "dbus-system-bus-common",
+      "version": "1.14.10-4ubuntu4.2",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/d/dbus/dbus-system-bus-common_1.14.10-4ubuntu4.2_all.deb"
+      ],
+      "sha256": "e4b4ff997176ef6658bfcdf96ce3de7cb8bb1d1565332ec7f3a75397a2a06849"
+    },
+    {
+      "name": "libapparmor1",
+      "version": "4.0.1really4.0.1-0ubuntu0.24.04.9",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/a/apparmor/libapparmor1_4.0.1really4.0.1-0ubuntu0.24.04.9_arm64.deb"
+      ],
+      "sha256": "4af41833a547112a434bf5f9f83ca9607f8b1cd981197e5b2b14e5bf4c58b820"
+    },
+    {
+      "name": "libargon2-1",
+      "version": "0~20190702+dfsg-4build1",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/a/argon2/libargon2-1_0%7e20190702%2bdfsg-4build1_arm64.deb"
+      ],
+      "sha256": "3914bb94008149aae3874d14185f9a2e0e3a87cdb284702a85818fd6c33b8685"
+    },
+    {
+      "name": "libblkid1",
+      "version": "2.39.3-9ubuntu6.7",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/u/util-linux/libblkid1_2.39.3-9ubuntu6.7_arm64.deb"
+      ],
+      "sha256": "9ed2e840b3d76ff446f0cf5a8718752b35af61341894f243fde2a9e30c196824"
+    },
+    {
+      "name": "libcryptsetup12",
+      "version": "2:2.7.0-1ubuntu4.2",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/c/cryptsetup/libcryptsetup12_2.7.0-1ubuntu4.2_arm64.deb"
+      ],
+      "sha256": "b54d9a76910dbe14699ec2b351e676437b9632fb801e11eea52ee8089b90fac2"
+    },
+    {
+      "name": "libdbus-1-3",
+      "version": "1.14.10-4ubuntu4.2",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/d/dbus/libdbus-1-3_1.14.10-4ubuntu4.2_arm64.deb"
+      ],
+      "sha256": "a440696467ae23abaeb0454b296070261c619fe2e698509dff6062aeecc4965b"
+    },
+    {
+      "name": "libdevmapper1.02.1",
+      "version": "2:1.02.185-3ubuntu3.2",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/l/lvm2/libdevmapper1.02.1_1.02.185-3ubuntu3.2_arm64.deb"
+      ],
+      "sha256": "fb2c1c7f78fac39eb3191cfd30093d57a8ce2ae6b0942972f117706877f17d92"
+    },
+    {
+      "name": "libexpat1",
+      "version": "2.6.1-2ubuntu0.9",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/e/expat/libexpat1_2.6.1-2ubuntu0.9_arm64.deb"
+      ],
+      "sha256": "347e373112ef9d55394e8cc260a2a0c10e869d85e213373e86e652e37f3fb39d"
+    },
+    {
+      "name": "libfdisk1",
+      "version": "2.39.3-9ubuntu6.7",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/u/util-linux/libfdisk1_2.39.3-9ubuntu6.7_arm64.deb"
+      ],
+      "sha256": "1a1c6a1e9d63b7c6190e6627ec21b7f23091c68367a958033d001eaf109f32bd"
+    },
+    {
+      "name": "libjson-c5",
+      "version": "0.17-1build1",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/j/json-c/libjson-c5_0.17-1build1_arm64.deb"
+      ],
+      "sha256": "959fbcbc05817cdf9191b73d8d78ac0b8919559c4c3b4e9d0bbf157b39716652"
+    },
+    {
+      "name": "libkmod2",
+      "version": "31+20240202-2ubuntu7.2",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/k/kmod/libkmod2_31%2b20240202-2ubuntu7.2_arm64.deb"
+      ],
+      "sha256": "c7d5bb0969bb3ddbdf7a169657378d13fb6fef91f2f17bc219f36ba63cef1bbd"
+    },
+    {
+      "name": "libmount1",
+      "version": "2.39.3-9ubuntu6.7",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/u/util-linux/libmount1_2.39.3-9ubuntu6.7_arm64.deb"
+      ],
+      "sha256": "f388b5dff9b87278b947c3384106e36d39810b66a2f1c79ec1e07fed8ad83886"
+    },
+    {
+      "name": "libsmartcols1",
+      "version": "2.39.3-9ubuntu6.7",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/u/util-linux/libsmartcols1_2.39.3-9ubuntu6.7_arm64.deb"
+      ],
+      "sha256": "51a6ddc8fec6fe6896e2bd7ac1478d11be0143534d28ca7e4e9cb2023bd14b62"
+    },
+    {
+      "name": "libssl3t64",
+      "version": "3.0.13-0ubuntu3.18",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/o/openssl/libssl3t64_3.0.13-0ubuntu3.18_arm64.deb"
+      ],
+      "sha256": "c32cf1b23fd72bce119ddd73f742cbc988fab9cb72d183b6838f53e022eb0e61"
+    },
+    {
+      "name": "libsystemd-shared",
+      "version": "255.4-1ubuntu8.19",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/s/systemd/libsystemd-shared_255.4-1ubuntu8.19_arm64.deb"
+      ],
+      "sha256": "92cd24909f28d7351b43a6dc82cdb79f4aafa100f9f18a70dc6ec1a1cf242b3f"
+    },
+    {
+      "name": "libsystemd0",
+      "version": "255.4-1ubuntu8.19",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/s/systemd/libsystemd0_255.4-1ubuntu8.19_arm64.deb"
+      ],
+      "sha256": "e31335e465b7663df4f50c1b639bfff01a704ab2a030a25169be9ba2f05f4780"
+    },
+    {
+      "name": "libudev1",
+      "version": "255.4-1ubuntu8.19",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/s/systemd/libudev1_255.4-1ubuntu8.19_arm64.deb"
+      ],
+      "sha256": "538a9a233ac8b6355d9c4fa103e4dc5d00da08a96c61a5705f16e8ca4ac02410"
+    },
+    {
+      "name": "libuuid1",
+      "version": "2.39.3-9ubuntu6.7",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/u/util-linux/libuuid1_2.39.3-9ubuntu6.7_arm64.deb"
+      ],
+      "sha256": "f414f9ddfced24c07a4c3a3c1042eea3deb48a932b15787b137d027334fe8989"
+    },
+    {
+      "name": "mount",
+      "version": "2.39.3-9ubuntu6.7",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/u/util-linux/mount_2.39.3-9ubuntu6.7_arm64.deb"
+      ],
+      "sha256": "d6f060b175bac6f2f4d2127417341bfd51313070db0a24f8790747c9dbce1afc"
+    },
+    {
+      "name": "openssl",
+      "version": "3.0.13-0ubuntu3.18",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/o/openssl/openssl_3.0.13-0ubuntu3.18_arm64.deb"
+      ],
+      "sha256": "13b2fc0a23be567e53e2012707c7aa8bd8d8ef187ba22470b5e1b546c877b80f"
+    },
+    {
+      "name": "systemd",
+      "version": "255.4-1ubuntu8.19",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/s/systemd/systemd_255.4-1ubuntu8.19_arm64.deb"
+      ],
+      "sha256": "b4ef745720b1612e20d9f9a80548605bca248383f33dc5a86a8a9326f4e33fdd"
+    },
+    {
+      "name": "systemd-dev",
+      "version": "255.4-1ubuntu8.19",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/s/systemd/systemd-dev_255.4-1ubuntu8.19_all.deb"
+      ],
+      "sha256": "f476e942684b1dc5a17ddfc5f375047bcdfe50f9ef57a43dcd74a18c93906622"
+    },
+    {
+      "name": "systemd-sysv",
+      "version": "255.4-1ubuntu8.19",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/s/systemd/systemd-sysv_255.4-1ubuntu8.19_arm64.deb"
+      ],
+      "sha256": "7b0d3aa177273c482aa1f3fa7b04c46cd37e825265feb0b62df8eb130b9947b5"
+    },
+    {
+      "name": "util-linux",
+      "version": "2.39.3-9ubuntu6.7",
+      "urls": [
+        "https://snapshot.ubuntu.com/ubuntu/20261220T000000Z/pool/main/u/util-linux/util-linux_2.39.3-9ubuntu6.7_arm64.deb"
+      ],
+      "sha256": "88779eb2d821a5d27f800dcb8123a3c34032ab25ccc9a2719e8013b05b78754d"
+    }
+  ]
+}
