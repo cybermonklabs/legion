@@ -171,9 +171,13 @@ func (s *server) commitRunReport(r *http.Request, writer issueWriter, target run
 }
 
 type runReportPullRead struct {
-	pull   report.ResultPullRequest
-	id     workflowstore.ReportPullIdentity
-	launch bool
+	pull report.ResultPullRequest
+	id   workflowstore.ReportPullIdentity
+	// launch reads the repository and the pull to record a launch's identity. resolve reads both for a
+	// report whose launch recorded none, and follows GitHub's redirect from a renamed repository.
+	launch, resolve bool
+	// conflict is whether GitHub's answers for the repository and the pull named different repositories.
+	conflict bool
 }
 
 func (*runReportPullRead) Error() string { return "the workflow write needs a GitHub identity read" }
@@ -189,7 +193,7 @@ func (s *server) readRunReportPull(ctx context.Context, read *runReportPullRead)
 		return
 	}
 	defer func() { <-s.resultsReads }()
-	if read.launch {
+	if read.launch || read.resolve {
 		owner, repo, err := refs.SplitGitHubRepo(read.pull.Repository)
 		if err != nil {
 			return
@@ -199,7 +203,9 @@ func (s *server) readRunReportPull(ctx context.Context, read *runReportPullRead)
 			return
 		}
 		answer, err := client.Repository(ctx, token, owner, repo)
-		if err != nil || answer.ID <= 0 || !strings.EqualFold(answer.FullName, read.pull.Repository) {
+		// A launch records the repository its placement names now. A later report may follow GitHub's
+		// redirect, which names the same repository after a rename or a transfer.
+		if err != nil || answer.ID <= 0 || read.launch && !strings.EqualFold(answer.FullName, read.pull.Repository) {
 			return
 		}
 		read.id.RepositoryID = answer.ID
@@ -207,7 +213,7 @@ func (s *server) readRunReportPull(ctx context.Context, read *runReportPullRead)
 			repositoryID, pullID, err := s.deps.Attributor.ReadPullIdentity(ctx, client, read.pull.Repository, read.pull.Number)
 			if err == nil {
 				if repositoryID != answer.ID {
-					read.id = workflowstore.ReportPullIdentity{}
+					read.id, read.conflict = workflowstore.ReportPullIdentity{}, true
 					return
 				}
 				read.id.PullID = pullID
@@ -223,7 +229,12 @@ func (s *server) readRunReportPull(ctx context.Context, read *runReportPullRead)
 	read.id = workflowstore.ReportPullIdentity{RepositoryID: repositoryID, PullID: pullID}
 }
 
-func (write *runReportWrite) reportPullIdentity(pull *report.ResultPullRequest, placement *report.Placement, requireIdentity bool) (workflowstore.ReportPullIdentity, error) {
+// reportPullIdentity binds a task report's pull request to immutable GitHub IDs. A launch that recorded
+// IDs fixes them. A launch that recorded none, because an earlier release launched it or GitHub did not
+// answer at launch, has them confirmed now (resolveReportPull). Only an unreadable identity is refused
+// for retry; a conflicting one is refused with its reason.
+func (write *runReportWrite) reportPullIdentity(pull *report.ResultPullRequest, launch workflowstore.RunLaunch, requireIdentity bool) (workflowstore.ReportPullIdentity, error) {
+	placement := launch.Placement
 	if pull == nil && placement != nil && placement.Repository != "" && placement.PullRequest > 0 {
 		pull = &report.ResultPullRequest{Repository: placement.Repository, Number: placement.PullRequest}
 	}
@@ -236,16 +247,28 @@ func (write *runReportWrite) reportPullIdentity(pull *report.ResultPullRequest, 
 	}
 	expected := workflowstore.ReportPullIdentity{RepositoryID: pull.RepositoryID, PullID: pull.PullID}
 	suppliedIdentity := expected.Known()
-	if placement != nil && placement.RepositoryID > 0 && strings.EqualFold(placement.Repository, pull.Repository) {
+	placed := placement != nil && strings.EqualFold(placement.Repository, pull.Repository)
+	ownPull := placed && placement.PullRequest == pull.Number
+	if placed && placement.RepositoryID > 0 {
 		if expected.RepositoryID == 0 {
 			expected.RepositoryID = placement.RepositoryID
 		}
-		if placement.PullRequest == pull.Number && expected.PullID == 0 {
+		if ownPull && expected.PullID == 0 {
 			expected.PullID = placement.PullID
 		}
-		if expected.RepositoryID != placement.RepositoryID ||
-			placement.PullRequest == pull.Number && placement.PullID > 0 && expected.PullID != placement.PullID {
-			return workflowstore.ReportPullIdentity{}, pendingReportPull(pull)
+		if expected.RepositoryID != placement.RepositoryID || ownPull && placement.PullID > 0 && expected.PullID != placement.PullID {
+			return workflowstore.ReportPullIdentity{}, conflictingReportPull(pull, "the repository_id and pull_id this report sends differ from the IDs its launch recorded")
+		}
+	}
+	if expected.RepositoryID == 0 {
+		switch {
+		case !requireIdentity:
+			return observed, nil
+		case placed:
+			return write.resolveReportPull(pull, launch, ownPull, observed)
+		default:
+			return workflowstore.ReportPullIdentity{}, errorf(apicode.RunReportInput,
+				"the launch recorded no repository, so the result pull request %s#%d must carry its repository_id and pull_id", pull.Repository, pull.Number)
 		}
 	}
 	matches := func(id workflowstore.ReportPullIdentity) bool {
@@ -260,18 +283,70 @@ func (write *runReportWrite) reportPullIdentity(pull *report.ResultPullRequest, 
 		id := read.id
 		id.Attributed = observed.Attributed && observed.RepositoryID == id.RepositoryID && observed.PullID == id.PullID
 		return id, nil
-	case expected.RepositoryID == 0 && !requireIdentity:
-		return observed, nil
-	case expected.RepositoryID > 0 && read == nil:
+	case read == nil:
 		return workflowstore.ReportPullIdentity{}, &runReportPullRead{pull: *pull}
 	default:
-		return workflowstore.ReportPullIdentity{}, pendingReportPull(pull)
+		return workflowstore.ReportPullIdentity{}, pendingReportPull(pull, "GitHub did not answer with the IDs this report must match")
 	}
 }
 
-func pendingReportPull(pull *report.ResultPullRequest) error {
+// resolveReportPull confirms the IDs of a report's pull request when its launch recorded none. Two
+// sources count: Dispatch's attributed observation of the pull request the launch itself named, and
+// GitHub's answer for the launch's repository and the pull request. A name and number with neither
+// source's IDs bind nothing, and the two sources must agree where both answer. The confirmed IDs are
+// recorded on the launch, beside the repository name and pull number it already holds, so a later
+// report of the launch must match them even if a different repository later takes the name.
+func (write *runReportWrite) resolveReportPull(pull *report.ResultPullRequest, launch workflowstore.RunLaunch, ownPull bool, observed workflowstore.ReportPullIdentity) (workflowstore.ReportPullIdentity, error) {
+	read := write.pullRead
+	if read == nil {
+		return workflowstore.ReportPullIdentity{}, &runReportPullRead{pull: *pull, resolve: true}
+	}
+	if read.pull != *pull || !read.resolve {
+		return workflowstore.ReportPullIdentity{}, errReportStale
+	}
+	if read.conflict {
+		return workflowstore.ReportPullIdentity{}, pendingReportPull(pull, "GitHub's answers for the repository and the pull request name different repositories")
+	}
+	var stored workflowstore.ReportPullIdentity
+	if ownPull && observed.Known() && observed.Attributed {
+		stored = observed
+	}
+	if stored.RepositoryID > 0 && read.id.RepositoryID > 0 && stored.RepositoryID != read.id.RepositoryID ||
+		stored.PullID > 0 && read.id.PullID > 0 && stored.PullID != read.id.PullID {
+		return workflowstore.ReportPullIdentity{}, conflictingReportPull(pull, "Dispatch's attributed observation of the pull request and GitHub's answer name different pull requests")
+	}
+	id := read.id
+	if !id.Known() {
+		id = stored
+	}
+	if !id.Known() {
+		return workflowstore.ReportPullIdentity{}, pendingReportPull(pull,
+			"its launch recorded no GitHub IDs, and neither GitHub nor an attributed observation of the pull request the launch named supplies both")
+	}
+	id.Attributed = observed.Attributed && observed.RepositoryID == id.RepositoryID && observed.PullID == id.PullID
+	launchPullID := int64(0)
+	if ownPull {
+		launchPullID = id.PullID
+	}
+	// This transaction read the launch after the GitHub read, under the issue lock, and the update
+	// writes only into a placement that still holds no ID, so another writer's identity stands.
+	recorded, err := workflowstore.RecordTaskLaunchIdentity(write.request.Context(), write.tx, write.issue, write.run, launch.Number, id.RepositoryID, launchPullID)
+	if err != nil {
+		return workflowstore.ReportPullIdentity{}, err
+	}
+	if !recorded {
+		return workflowstore.ReportPullIdentity{}, errReportStale
+	}
+	return id, nil
+}
+
+func pendingReportPull(pull *report.ResultPullRequest, reason string) error {
 	return errorf(apicode.RunReportPullIdentityUnavailable,
-		"Dispatch cannot confirm the original identity of %s#%d yet. Keep this report pending and retry the same submission.", pull.Repository, pull.Number)
+		"Dispatch cannot confirm the original identity of %s#%d yet: %s. Keep this report pending and retry the same submission.", pull.Repository, pull.Number, reason)
+}
+
+func conflictingReportPull(pull *report.ResultPullRequest, reason string) error {
+	return errorf(apicode.RunReportConflict, "Dispatch refuses the identity of %s#%d: %s.", pull.Repository, pull.Number, reason)
 }
 
 func (write *runReportWrite) projectedRun() (workflowstore.ReportRun, error) {
@@ -619,7 +694,7 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 		}
 	}
 	needsPullIdentity := taskReport != nil && taskReport.attempt.Definition.ProducesWork()
-	identity, err := write.reportPullIdentity(input.PullRequest, launch.Placement, needsPullIdentity)
+	identity, err := write.reportPullIdentity(input.PullRequest, launch, needsPullIdentity)
 	if err != nil {
 		return nil, err
 	}
