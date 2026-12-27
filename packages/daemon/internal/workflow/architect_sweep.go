@@ -159,7 +159,7 @@ func (e *Engine) architectWorkStands(ctx context.Context, tx pgx.Tx, root record
 }
 
 func (e *Engine) architectStartWork(ctx context.Context, tx pgx.Tx, root record.Issue) (string, *record.KeptDecisions, error) {
-	decided, kept, err := e.ParkedDecisionTask(ctx, tx, root)
+	decided, kept, err := e.ReadmittedApprovalTask(ctx, tx, root)
 	if err != nil {
 		return "", nil, err
 	}

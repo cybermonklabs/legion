@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -167,26 +166,7 @@ func (e *Engine) dispatchAskClosed(ctx context.Context, tx pgx.Tx, fact intake.D
 	if err := e.readBasisOnCue(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.closeAsk(ctx, tx, fact); err != nil || !record.RelaysAskAnswer(fact.Kind) {
-		return intake.Result{}, err
-	}
-	row, err := e.store.RootAsk(ctx, tx, fact.Key, fact.Ask)
-	if err != nil || row != nil && row.ClosedSeq != fact.Mark.Seq {
-		return intake.Result{}, err
-	}
-	decision := record.DecisionAskResolved
-	if fact.State == "answered" {
-		decision = record.DecisionAskAnswered
-	}
-	return intake.Result{}, e.relayParkedDecision(ctx, tx, fact.Key, fact.Ask, record.ParkedDecision{Ref: itemRef(fact.Key, "ask", fact.Ask),
-		Decision: decision, Actor: fact.Actor.Name(), At: e.decidedAt(fact.Mark)})
-}
-
-func (e *Engine) decidedAt(mark record.EventMark) time.Time {
-	if mark.At.IsZero() {
-		return e.now()
-	}
-	return mark.At
+	return intake.Result{}, e.closeAsk(ctx, tx, fact)
 }
 
 func (e *Engine) closeAsk(ctx context.Context, tx pgx.Tx, fact intake.DispatchAskClosed) error {
@@ -237,15 +217,7 @@ func (e *Engine) closer(ctx context.Context, tx pgx.Tx, root record.Issue, actor
 }
 
 func (e *Engine) dispatchAskReply(ctx context.Context, tx pgx.Tx, fact intake.DispatchAskReply) (intake.Result, error) {
-	if err := e.replyToAsk(ctx, tx, fact); err != nil || fact.WaitingOn == "human" {
-		return intake.Result{}, err
-	}
-	ref := itemRef(fact.Key, "ask", fact.Ask)
-	if fact.Comment != "" {
-		ref = itemRef(fact.Key, "comment", fact.Comment)
-	}
-	return intake.Result{}, e.relayParkedDecision(ctx, tx, fact.Key, fact.Ask, record.ParkedDecision{Ref: ref, Decision: record.DecisionAskReply,
-		Actor: fact.Actor.Name(), At: e.decidedAt(fact.Mark)})
+	return intake.Result{}, e.replyToAsk(ctx, tx, fact)
 }
 
 func (e *Engine) replyToAsk(ctx context.Context, tx pgx.Tx, fact intake.DispatchAskReply) error {

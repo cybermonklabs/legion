@@ -24,6 +24,10 @@ var _ = declareRoute(routeDecl{
 		"ci_repo, repository applicability for ordinary and CI-derived checks (owner/repo), is served as written and absent where the block names none. " +
 		"Each serves reference appears as the block writes it, in the block's order. The field is absent where the block names none. " +
 		"The check carries the version its words last changed in, their digest, and every result recorded against it from any issue. " +
+		"approved_verification_version names the approved document version that contains this exact check revision. " +
+		"It includes parent-architect approval where Dispatch accepts it. It is absent for an unapproved check revision or a read at a cut. " +
+		"verification=approved reads and evaluates only checks in the standing approved Verification version, even for an ungated root. " +
+		"It answers no checks when no approval stands. With the parameter omitted, ungated roots still show their live checks. " +
 		"Each check carries repo, the repository of its own issue as the read resolves it (the issue's own repository, the nearest one above it, or its project's default), which a basis of that repository does not name, so a client reads it here in place of a read of the issue. " +
 		"A result that another issue records against the check does not change it. repo is absent where the issue resolves to no repository, where that resolve did not answer, and at a cut. " +
 		"results=standing keeps each check's newest result and the evidence its state uses, with result_count for its complete history. " +

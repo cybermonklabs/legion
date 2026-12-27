@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -122,17 +121,12 @@ func TestTheDispatchDurableReadsBothFormsAndRefusesANameInNeither(t *testing.T) 
 	requireLogLine(t, logs, oldFormLine, "subject=notifications.dispatch.issue.LEGION-8.issue.updated", "legacy_count=3")
 
 	neither := publish(t, js, "notifications.dispatch.issue.CAPTURE.issue.updated", capturedIssueUpdatedEnvelope(t))
-	testwait.Eventually(t, "the name in neither form given up at ERROR", func() bool {
-		return logLine(logs.String(), "level=ERROR", "intake: a message was given up", "subject=notifications.dispatch.issue.CAPTURE.issue.updated") != ""
-	})
-	requireLogLine(t, logs, "intake: a message was given up", "reason=undecodable", "neither_form_count=1", "stream_seq="+strconv.FormatUint(neither.Sequence, 10))
-	if given := waitGivenUp(t, pool, dispatch, neither.Sequence); given.GiveUpReason != record.GiveUpUndecodable {
-		t.Fatalf("the record of the name in neither form = %+v, want it given up as undecodable", given)
+	assertAcknowledgedThrough(t, stream, dispatch, neither)
+	if records := intakeRecords(t, pool); len(records) != 0 || strings.Contains(logs.String(), giveUpLine) {
+		t.Fatalf("the unowned malformed subject left intake records %+v or a give-up line:\n%s", records, logs)
 	}
-	if records := intakeRecords(t, pool); len(records) != 1 {
-		t.Fatalf("intake_failures holds %d rows, want the one give-up of the name in neither form", len(records))
-	}
-	assertNoAckPending(t, stream, dispatch)
+	requireLogLine(t, logs, "level=WARN", "names no Legion issue was dropped", "subject=notifications.dispatch.issue.CAPTURE.issue.updated",
+		"neither_form_count=1", "stream_seq="+strconv.FormatUint(neither.Sequence, 10))
 	if got := writeCount(t, pool); got != 2 {
 		t.Fatalf("%d facts applied in all, want 2: a name in neither form applies nothing", got)
 	}

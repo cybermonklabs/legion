@@ -24,9 +24,7 @@ import (
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -62,27 +60,16 @@ type ConsumerSpec struct {
 
 	RankWatch func(key string, blockers []string) bool
 
-	Renames ghrepo.Renames
-
-	WatchedWorkflows []config.WatchedWorkflow
-	watched          watchedRuns
-
-	Alerts *alertline.Route
-
-	WatchedRunReplaced func(ctx context.Context, run WatchedRun) (bool, error)
-	AckWait            time.Duration
-
+	Renames     ghrepo.Renames
+	AckWait     time.Duration
 	NakDelay    time.Duration
 	NakDelayCap time.Duration
 
-	GiveUpDeliveries int
-	GiveUpAfter      time.Duration
-
-	RetentionMargin time.Duration
-
-	WakeOutbox func(issue string, kind record.OutboxKind)
-
-	DispatchGivenUp func(issue string)
+	GiveUpDeliveries     int
+	GiveUpAfter          time.Duration
+	RetentionMargin      time.Duration
+	EnqueueGivenUpNotice func(context.Context, pgx.Tx, record.OutboxRow) error
+	DispatchGivenUp      func(issue string)
 
 	DispatchGap func()
 	GitHubGap   func(context.Context) error
@@ -95,8 +82,6 @@ type ConsumerSpec struct {
 	ReviewPermission func(ctx context.Context, review PullRequestReview) (bool, error)
 
 	PrepareRepository func(ctx context.Context, issue DispatchIssue) (DispatchIssue, error)
-
-	PrepareArtifact func(ctx context.Context, artifact DispatchArtifact) (DispatchArtifact, error)
 
 	ReadDispatchEvent func(ctx context.Context, key string, id int64) (json.RawMessage, bool, error)
 
@@ -317,14 +302,9 @@ func (c *Consumers) SetRankProjects(ctx context.Context, projects []string) erro
 }
 
 func githubConsumerConfig(spec ConsumerSpec, repositories []ghrepo.Repository) jetstream.ConsumerConfig {
-	watched := spec.watched.filters(repositories)
-	filters := watched
-	if len(repositories) > 0 || len(watched) == 0 {
-		filters = append(githubFilters(repositories), watched...)
-	}
 	return jetstream.ConsumerConfig{
 		Durable:        githubConsumerName(spec.Project),
-		FilterSubjects: filters,
+		FilterSubjects: githubFilters(repositories),
 		AckPolicy:      jetstream.AckExplicitPolicy,
 		AckWait:        spec.AckWait,
 	}
@@ -844,26 +824,6 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	if err != nil {
 		return run.undecodable(ctx, message, metadata, err)
 	}
-
-	completed, watched := spec.watched.completedRun(message.Subject(), message.Data())
-	if watched && completed.Conclusion == "success" {
-		spec.watched.folds.end(completed, spec.Clock.Now)
-	}
-	if watched && completed.failed() {
-		work, cancel := context.WithTimeout(ctx, spec.HandlerLimit)
-		stop := keepInProgress(work, message, spec.AckWait/3, spec.Logger)
-		var err error
-		if alert, alerts := watchedRunAlert(work, spec, completed); alerts {
-			err = spec.Alerts.Deliver(work, alert)
-		}
-		stop()
-		cancel()
-		if err != nil && !errors.Is(err, alertline.ErrNoTopic) {
-			return run.failed(ctx, message, metadata, decoded, nakOutcome("deliver the alert of a failed watched run",
-				"nak the failed watched run whose alert was not delivered", err))
-		}
-	}
-
 	if decoded.Source != "dispatch" || decoded.Fact == nil {
 		for _, field := range decoded.Unread {
 			logMessage(spec.Logger, slog.LevelWarn, unreadFieldLine, message, "event_id", decoded.EventID, "field", field)
@@ -976,10 +936,11 @@ const (
 )
 
 type messageOutcome struct {
-	kind    outcomeKind
-	what    string
-	nakWhat string
-	err     error
+	kind     outcomeKind
+	what     string
+	nakWhat  string
+	err      error
+	applying Fact
 }
 
 func ackOutcome() messageOutcome { return messageOutcome{kind: outcomeAcked} }
@@ -1023,11 +984,6 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 		return nakOutcome("prepare the issue's repository", "nak the repository preparation", err)
 	}
 	decoded.Fact = prepared
-	prepared, err = prepareArtifact(work, spec, decoded.Fact)
-	if err != nil {
-		return nakOutcome("prepare the review's issue", "nak the review's issue preparation", err)
-	}
-	decoded.Fact = prepared
 	if recorded {
 		fact, err := resolveReviewPermission(work, spec, decoded.Fact)
 		if err != nil {
@@ -1038,7 +994,9 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 
 	result, err := ApplyFact(withStreamPosition(work, position), pool, decoded.Source, decoded.EventID, decoded.Fact, handlers...)
 	if err != nil {
-		return nakOutcome("retryable intake processing failure", "nak intake processing failure", err)
+		outcome := nakOutcome("retryable intake processing failure", "nak intake processing failure", err)
+		outcome.applying = decoded.Fact
+		return outcome
 	}
 
 	if result.Duplicate {
@@ -1194,16 +1152,6 @@ func prepareRepository(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact,
 	return spec.PrepareRepository(read, issue)
 }
 
-func prepareArtifact(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, error) {
-	artifact, ok := fact.(DispatchArtifact)
-	if !ok || spec.PrepareArtifact == nil {
-		return fact, nil
-	}
-	read, cancel := context.WithTimeout(ctx, spec.AckWait)
-	defer cancel()
-	return spec.PrepareArtifact(read, artifact)
-}
-
 func resolveReviewPermission(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, error) {
 	review, ok := fact.(PullRequestReview)
 	if !ok {
@@ -1297,10 +1245,6 @@ func normalizedSpec(spec ConsumerSpec) (ConsumerSpec, error) {
 	}
 	if spec.Clock == nil {
 		spec.Clock = clock.Real()
-	}
-	spec.watched = newWatchedRuns(spec.WatchedWorkflows)
-	if spec.Alerts == nil {
-		spec.Alerts, _ = alertline.NewRoute(context.Background(), spec.Logger, spec.Project, "")
 	}
 	switch spec.Names {
 	case "":

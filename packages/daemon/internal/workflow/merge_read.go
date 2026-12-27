@@ -408,44 +408,26 @@ func (e *Engine) mergeRead(ctx context.Context, tx pgx.Tx, fact intake.MergeRead
 
 func (e *Engine) mergeUnread(ctx context.Context, tx pgx.Tx, fact intake.MergeUnread) (intake.Result, error) {
 	pending, err := e.store.PendingMergeRead(ctx, tx, fact.Issue)
-	if err != nil || pending == nil || pending.Read.Generation != fact.Generation || !pending.Read.ToldAt.IsZero() {
+	if err != nil || pending == nil || (fact.ReadID != 0 && pending.ID != fact.ReadID) || pending.Read.Generation != fact.Generation || !pending.Read.ToldAt.IsZero() {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.tellMergeUnread(ctx, tx, *pending, fact.Cause)
+	return intake.Result{}, e.tellMergeUnread(ctx, tx, *pending)
 }
 
-func (e *Engine) tellEachMergeUnread(ctx context.Context, tx pgx.Tx) error {
-	reads, err := e.store.UnreadMergeReads(ctx, tx, e.cfg.Project)
-	if err != nil {
-		return err
-	}
-	today := e.now().UTC().Format(time.DateOnly)
-	for _, pending := range reads {
-		if !pending.Read.ToldAt.IsZero() && pending.Read.ToldAt.UTC().Format(time.DateOnly) == today {
-			continue
-		}
-		cause := MergeUnreadCause(pending.Read.Progress)
-		if err := e.tellMergeUnread(ctx, tx, pending, cause); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (e *Engine) tellMergeUnread(ctx context.Context, tx pgx.Tx, pending record.PendingMergeRead, cause string) error {
+func (e *Engine) tellMergeUnread(ctx context.Context, tx pgx.Tx, pending record.PendingMergeRead) error {
 	history, err := e.store.MergeHistoryOf(ctx, tx, pending.Read.Issue)
 	if err != nil {
 		return err
 	}
-	reason := fmt.Sprintf("Legion cannot tell whether the work of %s merged, so its request starts nothing. ", pending.Read.Issue) +
+	issue := pending.Read.Issue
+	cause := MergeUnreadCause(pending.Read.Progress)
+	reason := fmt.Sprintf("Legion cannot tell whether the work of %s merged, so its request starts nothing. ", issue) +
 		fmt.Sprintf("The read waits on this: %s. ", cause) + unconfirmedSentence(history) +
 		"Ask a person to link the merged pull request on the issue. " +
 		"Or ask a person to set the issue to backlog, then todo, which confirms the work never merged."
-	if err := e.enqueue(ctx, tx, pending.Read.Issue, record.ControllerNotice{Kind: record.MergeUnreadNotice, Reason: reason}); err != nil {
+	if err := e.notice(ctx, tx, issue, record.Notice{Kind: record.MergeUnreadNotice, Reason: reason}); err != nil {
 		return err
 	}
-	e.logOnCommit(ctx, "workflow: the controller is told of a request whose merge Legion cannot tell", "issue", pending.Read.Issue,
-		"generation", pending.Read.Generation)
 	return e.store.MarkMergeUnreadTold(ctx, tx, pending.ID, e.now())
 }
 

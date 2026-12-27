@@ -395,11 +395,6 @@ func (w *workflowRuntime) applyCatchUp(ctx context.Context, eventID string, fact
 }
 
 func preparedLive(fact intake.Fact) bool {
-	switch fact := fact.(type) {
-	case intake.DispatchIssue:
-		return true
-	case intake.DispatchArtifact:
-		return fact.PersonApproval()
-	}
-	return false
+	_, issue := fact.(intake.DispatchIssue)
+	return issue
 }

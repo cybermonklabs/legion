@@ -4,7 +4,7 @@ body: |-
 
   The migration stops the upgrade, and changes nothing, where it cannot tell what to start. It stops at a held row it cannot read as a step, a retro or a merge, at a step of a held joined group (`tester+reviewer`) that runs past the group's first step without its report taken, and at a plan of two or more tasks that records no needs among them. Before you upgrade, run the read-only check `packages/daemon/internal/store/obsolete_holds_precheck.sql` on each daemon's database: it prints each reason the migration stops for, with the count and the issues it would stop at. `docs/rollbacks/20261223231252_obsolete_holds.md` says how to clear each one on the release before.
 
-  The architect's `retry_or_escalate` operation is removed. Its former route returns `410 ROUTE_REMOVED` without changing state. An architect can use `escalate` to ask the controller for help, and an operator can use `legion claims retry` to retry a claim at its current step.
+  The architect's `retry_or_escalate` operation is removed. Its former route returns `410 ROUTE_REMOVED` without changing state. An operator can use `legion claims retry` to retry a claim at its current step.
 
   A failed tester, reviewer or step with no implementation step before it runs its own step again instead of stopping its task. That return counts under the pair of its phase with itself (`testing-testing`, `reviewing-reviewing`, `implementing-implementing`, as `step-step` already did), so the `work_back` hook counts it at its usual cadence, and a hook's `moves` may name the pair.
 time: 2026-12-21T09:03:23Z

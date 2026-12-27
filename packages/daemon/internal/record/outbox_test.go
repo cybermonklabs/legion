@@ -617,7 +617,6 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "another controller notice carrying a decision", payload: ControllerNotice{Kind: AgentQuestionNotice, Question: &AgentQuestion{ID: "q-1"},
 			AgentDecision: &AgentDecision{ID: "dispatch:34"}}, reason: "carries a decision only when"},
 		{name: "an agent-decision notice naming no decision", payload: ControllerNotice{Kind: AgentDecisionNotice, AgentDecision: &AgentDecision{Issue: "LEGION-209"}}, reason: "names its decision's id"},
-		{name: "a parked-decision notice for an architect", payload: Notice{Kind: ParkedDecisionNotice}, reason: "unknown notice kind"},
 		{name: "a tree-stalled notice for an architect", payload: Notice{Kind: TreeStalledNotice}, reason: "unknown notice kind"},
 		{name: "an unslotted notice to the controller", payload: ControllerNotice{Kind: "unslotted", Reason: "LEGION-208 was in_progress"}, reason: "unknown controller notice kind"},
 		{name: "an awaiting-person notice to the controller", payload: ControllerNotice{Kind: "awaiting-person", Reason: "LEGION-208 waits on a person"}, reason: "unknown controller notice kind"},
@@ -629,7 +628,6 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "an architect-stalled notice naming no arm", payload: ControllerNotice{Kind: ArchitectStalledNotice, Role: claim.RoleArchitect}, reason: "carries the reason that names its arm"},
 		{name: "an actor on a phase-finished notice", payload: Notice{Kind: "phase-finished", Actor: "user:a"}, reason: "only a spec decision's does"},
 		{name: "a ref on a child-status notice", payload: Notice{Kind: "child-status", Ref: "dispatch://LEGION-1/spec"}, reason: "only a spec decision's does"},
-		{name: "a decision on a basis notice", payload: Notice{Kind: "basis-ended", Ref: "dispatch://LEGION-100/spec", Decision: DecisionDesignApproved}, reason: "only a parked-decision controller notice does"},
 		{name: "a pending-basis seed of no step", payload: PendingBasisSeed{ArtifactID: "artifact-208", BasisArtifactID: "artifact-100", BasisVersion: 3, Ask: "ask-100", Generation: 2, RegisteredAt: now}, reason: "a pending-basis seed names"},
 		{name: "a pending-basis seed of no request", payload: PendingBasisSeed{Step: DesignStepSpec, ArtifactID: "artifact-208", BasisArtifactID: "artifact-100", BasisVersion: 3, Generation: 2, RegisteredAt: now}, reason: "a pending-basis seed names"},
 		{name: "a pending-basis seed of no version", payload: PendingBasisSeed{Step: DesignStepSpec, ArtifactID: "artifact-208", BasisArtifactID: "artifact-100", Ask: "ask-100", Generation: 2, RegisteredAt: now}, reason: "a pending-basis seed names"},
@@ -654,8 +652,6 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 			Progress: MergeReadProgress{Bases: []MergeReadBase{{Repo: "acme/widgets", Source: MergeReadSourceResults}}}}, reason: "base names its repository"},
 		{name: "a merge read's candidate of pull request 0", payload: MergeRead{Issue: "LEGION-208", Generation: 3, Requester: RequesterPerson, Request: "todo",
 			Progress: MergeReadProgress{Candidates: []MergeReadCandidate{{Repo: "acme/widgets", Source: MergeReadSourceLink}}}}, reason: "candidate names its repository"},
-		{name: "a decision on an architect's notice", payload: Notice{Kind: "design-approved", Decision: DecisionDesignApproved}, reason: "only a parked-decision controller notice does"},
-		{name: "a root on an architect's notice", payload: Notice{Kind: "design-approved", Root: "LEGION-1"}, reason: "only a parked-decision controller notice does"},
 		{name: "a review's document on a phase-finished notice",
 			payload: Notice{Kind: "phase-finished", Artifact: "artifact-1"},
 			reason:  "only a design-approved or design-changes-requested notice does"},
@@ -665,24 +661,11 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 			reason: "only a design-approved or design-changes-requested notice does"},
 		{name: "a review's mark on a tick",
 			payload: ControllerNotice{Kind: TickNotice, Review: EventMark{Seq: 7}},
-			reason:  "relaying a design approval or changes request does"},
+			reason:  "carries an actor, a reference or review coordinates"},
 		{name: "a review's document on a held notice to the controller",
 			payload: ControllerNotice{Kind: "held", Artifact: "artifact-1"},
-			reason:  "relaying a design approval or changes request does"},
-		{name: "a review's document on a relayed answer",
-			payload: ControllerNotice{Kind: ParkedDecisionNotice, Decision: DecisionAskAnswered,
-				Root: "LEGION-1", Ref: "dispatch://LEGION-1/ask/a", Actor: "user:a",
-				Artifact: "artifact-1"},
-			reason: "relaying a design approval or changes request does"},
-		{name: "a parked decision with no root", payload: ControllerNotice{Kind: ParkedDecisionNotice, Decision: DecisionAskAnswered, Ref: "dispatch://LEGION-1/ask/a", Actor: "user:a"}, reason: "a parked-decision notice needs"},
-		{name: "a parked decision with no ref", payload: ControllerNotice{Kind: ParkedDecisionNotice, Decision: DecisionAskAnswered, Root: "LEGION-1", Actor: "user:a"}, reason: "a parked-decision notice needs"},
-		{name: "a parked decision by no person", payload: ControllerNotice{Kind: ParkedDecisionNotice, Decision: DecisionAskAnswered, Root: "LEGION-1", Ref: "dispatch://LEGION-1/ask/a", Actor: "session:s"}, reason: "a parked-decision notice needs"},
-		{name: "a parked decision by an empty user", payload: ControllerNotice{Kind: ParkedDecisionNotice, Decision: DecisionAskAnswered, Root: "LEGION-1", Ref: "dispatch://LEGION-1/ask/a", Actor: "user:"}, reason: "a parked-decision notice needs"},
-		{name: "an unknown decision", payload: ControllerNotice{Kind: ParkedDecisionNotice, Decision: "ask-ignored", Root: "LEGION-1", Ref: "dispatch://LEGION-1", Actor: "user:a"}, reason: "a parked-decision notice needs"},
-		{name: "a parked decision with no decision", payload: ControllerNotice{Kind: ParkedDecisionNotice, Root: "LEGION-1", Ref: "dispatch://LEGION-1/ask/a", Actor: "user:a"}, reason: "a parked-decision notice needs"},
-		{name: "a decision on a slot-free wake", payload: ControllerNotice{Kind: SlotFreeNotice, Decision: DecisionAskAnswered}, reason: "only a parked-decision does"},
-		{name: "an actor on a tick", payload: ControllerNotice{Kind: TickNotice, Actor: "user:a"}, reason: "only a parked-decision does"},
-		{name: "a root on a held notice to the controller", payload: ControllerNotice{Kind: "held", Root: "LEGION-1"}, reason: "only a parked-decision does"},
+			reason:  "carries an actor, a reference or review coordinates"},
+		{name: "an actor on a tick", payload: ControllerNotice{Kind: TickNotice, Actor: "user:a"}, reason: "carries an actor, a reference or review coordinates"},
 		{name: "an update-stalled notice for an architect", payload: Notice{Kind: UpdateStalledNotice}, reason: "unknown notice kind"},
 		{name: "an architect's notice carrying an update round", payload: Notice{Kind: "held", Update: &UpdateStalled{Round: "pod:9d3f0c7a"}}, reason: "only the controller's update-stalled notice does"},
 		{name: "a failure record on a phase-finished notice", payload: Notice{Kind: "phase-finished", Failure: &NoticeFailure{Cause: "died"}}, reason: "only a held or a worker-died notice does"},
@@ -725,9 +708,6 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a start naming a wake detail and no wake kind", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, WakeDetail: "head1 failed build"}, reason: "only a wake's start names one"},
 		{name: "a suspend naming a wake detail", payload: SuperviseRequest{Op: "end_session", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, WakeDetail: "head1 failed build"}, reason: "only a wake's start names one"},
 		{name: "an intake-gave-up notice counting none", payload: ControllerNotice{Kind: IntakeGaveUpNotice, GiveUps: noticeGiveUps(1)}, reason: "counts one give-up or more"},
-		{name: "an intake-gave-up notice naming none", payload: ControllerNotice{Kind: IntakeGaveUpNotice, Count: 1}, reason: "names between 1 and 1 of them, not 0"},
-		{name: "an intake-gave-up notice naming 101", payload: ControllerNotice{Kind: IntakeGaveUpNotice, Count: 150, GiveUps: noticeGiveUps(101)}, reason: "names between 1 and 100 of them, not 101"},
-		{name: "an intake-gave-up notice naming more than it counts", payload: ControllerNotice{Kind: IntakeGaveUpNotice, Count: 1, GiveUps: noticeGiveUps(2)}, reason: "names between 1 and 1 of them, not 2"},
 		{name: "an intake-gave-up notice naming a give-up with no id", payload: ControllerNotice{Kind: IntakeGaveUpNotice, Count: 1, GiveUps: []NoticeGiveUp{{Consumer: "legion-go-LEGION-dispatch"}}}, reason: "by its positive record id"},
 		{name: "an intake-gave-up notice to a role", payload: ControllerNotice{Kind: IntakeGaveUpNotice, Role: claim.RoleArchitect, Count: 1, GiveUps: noticeGiveUps(1)}, reason: "carries no role"},
 		{name: "give-ups named on a tick", payload: ControllerNotice{Kind: TickNotice, GiveUps: noticeGiveUps(1)}, reason: "only an intake-gave-up notice does"},
@@ -1319,26 +1299,6 @@ func TestATickNoticeCarriesItsOpenCapabilitiesThroughTheRow(t *testing.T) {
 	}
 }
 
-func TestAParkedDecisionKeepsItsDecisionThroughTheRow(t *testing.T) {
-	t.Parallel()
-	now := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
-	for _, payload := range []OutboxPayload{
-		ControllerNotice{Kind: ParkedDecisionNotice, Decision: DecisionDesignChangesRequested, Root: "LEGION-1", Ref: "dispatch://LEGION-1/spec",
-			Actor: "user:alice", Version: 3, Reason: "name the rollback path"},
-		ControllerNotice{Kind: ParkedDecisionNotice, Decision: DecisionAskReply, Root: "LEGION-1", Ref: "dispatch://LEGION-2/comment/c-1", Actor: "user:alice"},
-		Notice{Kind: "design-approved", Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-1/spec"},
-	} {
-		row, err := NewOutboxRow("LEGION-1", payload, now)
-		if err != nil {
-			t.Fatalf("NewOutboxRow(%#v): %v", payload, err)
-		}
-		got, err := DecodeOutboxPayload(row)
-		if err != nil || !reflect.DeepEqual(got, payload) {
-			t.Fatalf("decoded %#v, %v; want %#v", got, err, payload)
-		}
-	}
-}
-
 func TestAReviewsMarkAndDocumentTravelOnTheNoticesOfAReview(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
@@ -1351,12 +1311,6 @@ func TestAReviewsMarkAndDocumentTravelOnTheNoticesOfAReview(t *testing.T) {
 			Ref: spec, Review: review, Artifact: document},
 		Notice{Kind: "basis-changes-requested", Role: claim.RoleArchitect, Version: 3, Reason: reason,
 			Actor: "user:alice", Ref: spec, Review: review, Artifact: document},
-		ControllerNotice{Kind: ParkedDecisionNotice, Decision: DecisionDesignChangesRequested,
-			Root: "LEGION-1", Ref: spec, Actor: "user:alice", Version: 3, Reason: reason,
-			Review: review, Artifact: document},
-		ControllerNotice{Kind: ParkedDecisionNotice, Decision: DecisionDesignApproved,
-			Root: "LEGION-1", Ref: spec, Actor: "user:alice", Version: 3, Review: review,
-			Artifact: document},
 	} {
 		row, err := NewOutboxRow("LEGION-1", payload, now)
 		if err != nil {
@@ -1382,18 +1336,12 @@ func TestSpecDecisionNamesTheThreeKindsAPersonsSpecDecisionWrites(t *testing.T) 
 		"carried-gate-opened":      DecisionCarriedGateOpened,
 		"child-status":             "",
 		"worker-died":              "",
-		ParkedDecisionNotice:       "",
 		"basis-ended":              "",
 		"basis-changes-requested":  "",
 	} {
 		got, ok := SpecDecision(kind)
 		if got != want || ok != (want != "") {
 			t.Errorf("SpecDecision(%q) = %q, %t; want %q, %t", kind, got, ok, want, want != "")
-		}
-	}
-	for actor, want := range map[string]bool{"user:alice": true, "user:": false, "session:s": false, "": false, "agent:user:alice": false} {
-		if got := PersonActor(actor); got != want {
-			t.Errorf("PersonActor(%q) = %t, want %t", actor, got, want)
 		}
 	}
 }
@@ -1659,6 +1607,9 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: CoreObligationOwnerNotice, Claim: "legion-legion-legion-208-architect",
 			Reason:     "Obligation step LEGION-208/default/2/implementer/1 episode 1 remains open after its work point.",
 			Obligation: &ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 1}},
+		{Kind: CoreObligationConfigNotice, Role: claim.RoleArchitect,
+			Reason:     "The deployment no longer defines the step's role.",
+			Obligation: &ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 1}},
 		{Kind: "worker-died", Role: claim.RoleImplementer, Phase: phase.Implementing, Failure: &NoticeFailure{
 			Cause: "launch_refused", Detail: "the pod did not start",
 			LaunchFailures: FailureBudget{Count: 3, Limit: 3}, Deaths: FailureBudget{Count: 1, Limit: 3},
@@ -1710,6 +1661,11 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: AgentDecisionNotice, Role: claim.RoleTester, AgentDecision: &AgentDecision{
 			ID: "dispatch:34", Issue: "LEGION-209", Session: "ses_tester", Asker: "user:person",
 			Ref: "dispatch://LEGION-209/ask/a-1", Text: "Selected: B"}},
+		{Kind: EventGivenUpNotice, Role: "grader", Claim: "legion-legion-legion-208-grader-2",
+			Reason: "Legion could not process this event. Read record 41 with `legion intake`."},
+		{Kind: ClosedCheckFailedNotice, Role: claim.RoleArchitect, Reason: "A recorded check failed after LEGION-208 closed."},
+		{Kind: MergeUnreadNotice, Role: claim.RoleArchitect, Reason: "The merge of LEGION-208 could not be read."},
+		{Kind: ProductionCheckHeldNotice, Role: claim.RoleArchitect, Reason: "A production check could not start for LEGION-208."},
 		{Kind: ProviderErrorsNotice, Role: claim.RoleImplementer,
 			Reason: "6 turns in a row on claude-opus-4-8 ended in the provider's reasoning_extraction content filter"},
 		{Kind: ClaimWriteRefusedNotice, Role: claim.RoleImplementer,
@@ -1728,7 +1684,7 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: "next-change-workspace", Role: claim.RoleImplementer, Phase: phase.Implementing,
 			Reason: "The implementer's task of the next change of LEGION-208, written before the change's working copy was started at legion/LEGION-208, waits. Its shim did not start the working copy there. The shim answered: Bookmark legion/LEGION-208 is conflicted."},
 		{Kind: "worker-restarts-stopped", Role: claim.RoleTester, Phase: phase.Testing,
-			Reason: "the tester's session of task a of LEGION-208, the claim legion-legion-legion-208-tester at run 1 of the step at place 3, ended at least 3 times, so the workflow starts it no more. Find what ends it, then escalate (the legion tool's escalate) to ask the controller to retry the claim legion-legion-legion-208-tester (legion claims retry) once that is fixed."},
+			Reason: "the tester's session of task a of LEGION-208, the claim legion-legion-legion-208-tester at run 1 of the step at place 3, ended at least 3 times, so the workflow starts it no more. Fix the cause, then send the project's controller a message to retry the claim legion-legion-legion-208-tester, as an operator's legion claims retry --claim legion-legion-legion-208-tester does."},
 		{Kind: "close-waits", Role: claim.RoleArchitect, Reason: "ACME-1 merged and waits for its checks before it closes. Read close-wait.md for the wait."},
 		{Kind: "check-failed", Role: claim.RoleArchitect, Reason: "Check c-done of ACME-1 failed: result result-7 at commit c0de."},
 		{Kind: "check-unknown", Role: claim.RoleArchitect, Reason: "Check c-done of ACME-1 has a pass and a fail at the same commit."},
@@ -1736,6 +1692,7 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: "next-change", Role: claim.RoleArchitect, Reason: "ACME-1 starts its next change at generation 4 for check c-done."},
 		{Kind: "close-wait-no-result", Role: claim.RoleArchitect, Reason: "The production check of ACME-1 closed, and check c-done still has no result."},
 		{Kind: "close-wait-standing", Role: claim.RoleArchitect, Reason: "ACME-1 still waits for check c-done, which has no result since 2026-11-08."},
+		{Kind: PostMergeCheckOverdueNotice, Role: claim.RoleArchitect, Reason: "Check c-done of ACME-1 still has no pass 24 hours after the merge of acme/widgets#42."},
 		{Kind: "checks-unapproved", Role: claim.RoleArchitect, Reason: "The approved Verification document of ACME-1 no longer holds check c-done."},
 		{Kind: GoalCheckNotice, Role: claim.RoleArchitect, GoalCheck: &NoticeGoalCheck{Opening: "LEGION-208:3:1000000"}},
 		{Kind: WorkspaceKeptNotice, Role: claim.RoleArchitect,

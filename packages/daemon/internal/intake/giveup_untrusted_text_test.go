@@ -2,6 +2,7 @@ package intake
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,6 +41,7 @@ func TestAMessageWhoseSubjectOrEventIDIsNoStorableTextIsRecordedAndGivenUp(t *te
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
+			seedFailureRecipientIssue(t, pool)
 			registerCaptureController(t, pool)
 			clock := clocktest.New(base)
 			logs := &lockedBuffer{}
@@ -63,8 +65,8 @@ func TestAMessageWhoseSubjectOrEventIDIsNoStorableTextIsRecordedAndGivenUp(t *te
 				if got, found := intakeRecordOf(t, pool, row.consumer, seq); found {
 					t.Fatalf("the record = %+v, want none: a Dispatch envelope whose event id names no Dispatch event is recorded nowhere", got)
 				}
-				if notices, _ := giveUpNotices(t, pool); notices != 0 {
-					t.Fatalf("the outbox holds %d intake-gave-up notices, want none", notices)
+				if notices := readFailureRecipientNotices(t, pool); len(notices) != 0 {
+					t.Fatalf("the outbox holds %+v, want no notices", notices)
 				}
 				return
 			}
@@ -91,15 +93,16 @@ func TestAMessageWhoseSubjectOrEventIDIsNoStorableTextIsRecordedAndGivenUp(t *te
 				t.Fatalf("the record = %+v (found %t), want it given up for %q with the subject %q byte for byte and event id %q",
 					given, found, want, row.subject, storetext.Text(row.eventID))
 			}
-			var notices int
-			var named string
-			if err := pool.QueryRow(context.Background(), `select count(*), coalesce(max(payload->'giveUps'->0->>'subject'), '') from outbox
-				where kind = $1 and payload->>'kind' = $2`, string(record.OutboxKindControllerNotice), string(record.IntakeGaveUpNotice)).
-				Scan(&notices, &named); err != nil {
-				t.Fatalf("read the intake-gave-up notice: %v", err)
+			notices := readFailureRecipientNotices(t, pool)
+			if row.consumer == github {
+				if len(notices) != 0 {
+					t.Fatalf("the outbox holds notices %+v, want none for a GitHub event, which names no issue", notices)
+				}
+				return
 			}
-			if notices != 1 || named != storetext.Text(row.subject) {
-				t.Fatalf("the outbox holds %d intake-gave-up notices naming %q, want one naming %q", notices, named, storetext.Text(row.subject))
+			if len(notices) != 1 || notices[0].kind != failureRecipientNotice || notices[0].lane != "notice" ||
+				!strings.Contains(notices[0].reason, storetext.Text(row.subject)) {
+				t.Fatalf("the outbox holds notices %+v, want one naming %q", notices, storetext.Text(row.subject))
 			}
 		})
 	}

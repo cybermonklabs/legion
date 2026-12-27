@@ -14,12 +14,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func TestARootTaskNarrowedOfEveryDecisionNamesNoRootRestingOnIt(t *testing.T) {
+func TestARootTaskNarrowedOfItsApprovalNamesNoRootRestingOnIt(t *testing.T) {
 	t.Parallel()
-	const resting = "LEGION-320"
+	const rootKey, resting = "LEGION-310", "LEGION-320"
 	approval := record.KeptApproval{Step: record.DesignStepSpec, Approved: 2, Latest: 4}
-	root := record.Issue{Key: heldTaskRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: heldTaskProject, Tree: heldTaskRoot, Title: "Root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "A"}
+	root := record.Issue{Key: rootKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "LEGION", Tree: rootKey, Title: "Root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "A"}
 	steps := []record.DesignStep{record.DesignStepSpec}
 	firstAct := workflow.ArchitectStartTask(workflow.ArchitectStart{Root: root, Gate: record.TreeGate{Steps: steps}})
 	for _, tc := range []struct {
@@ -47,19 +47,22 @@ func TestARootTaskNarrowedOfEveryDecisionNamesNoRootRestingOnIt(t *testing.T) {
 			records := record.NewStore()
 			putOutboxIssue(t, pool, records, root)
 			putOutboxIssue(t, pool, records, record.Issue{Key: resting, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Project: heldTaskProject, Tree: resting, Title: "Resting", Phase: tc.at, Generation: 1, Status: tc.status, Rank: "B"})
+				Project: "LEGION", Tree: resting, Title: "Resting", Phase: tc.at, Generation: 1, Status: tc.status, Rank: "B"})
 			at := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
 			putOutboxGate(t, pool, records, record.OpenOnBasis(record.DesignGate{Issue: resting, ArtifactID: "artifact-320", LatestVersion: 2},
-				record.GateBasis{Issue: heldTaskRoot, ArtifactID: "artifact-310", Version: 3, Approval: record.EventMark{Seq: 40, At: at},
+				record.GateBasis{Issue: rootKey, ArtifactID: "artifact-310", Version: 3, Approval: record.EventMark{Seq: 40, At: at},
 					Approver: "user:alice", RegisteredAt: at}))
-			named, err := json.Marshal(record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: "dispatch://LEGION-310/ask/ask-1", At: at,
-				Issue: heldTaskRoot, Decision: record.DecisionAskAnswered, Actor: "user:alice"}}, KeptApproval: tc.approval})
+			pair := tc.approval
+			if !tc.kept {
+				pair = record.KeptApproval{Step: "decisions", Approved: 2, Latest: 4}
+			}
+			named, err := json.Marshal(record.KeptDecisions{KeptApproval: pair})
 			if err != nil {
 				t.Fatalf("encode what the task names: %v", err)
 			}
 			runtime := &workflowRuntime{pool: pool, records: records, gatedSteps: steps}
-			task, kept, _, err := runtime.rootTask(ctx, supervise.Claim{Token: mustClaimToken(t, heldTaskRoot, claim.RoleArchitect), Tree: heldTaskRoot},
-				supervise.Delivery{ID: "outbox-71", Task: "a person decided on the tree", Kept: named, Entry: tc.entry})
+			task, kept, _, err := runtime.rootTask(ctx, supervise.Claim{Token: mustClaimToken(t, rootKey, claim.RoleArchitect), Tree: rootKey},
+				supervise.Delivery{ID: "outbox-71", Task: "Earlier approval wording.", Kept: named, Entry: tc.entry})
 			if err != nil {
 				t.Fatalf("narrow the held task: %v", err)
 			}

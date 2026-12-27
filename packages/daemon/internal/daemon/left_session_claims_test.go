@@ -320,7 +320,7 @@ func newLeftRig(t *testing.T) *leftRig {
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	specs := &leftSpecs{claude: map[claim.Token]bool{}, rebuilt: map[claim.Token]bool{}}
 	sup.store = st
-	sup.deps.Store = keptClaimStore{Store: st}
+	sup.deps.Store = directClaimTestStore{Store: st}
 	sup.deps.Specs = specs
 	w := &workflowRuntime{pool: pool, records: records, handlers: handlers, log: quietLogger()}
 	sup.deps.StepStands = w.stepStands
@@ -361,7 +361,7 @@ func (r *leftRig) apply(id string, fact intake.Fact) {
 func (r *leftRig) admitPass() {
 	r.t.Helper()
 	r.tick++
-	r.apply(fmt.Sprintf("tick-%d", r.tick), intake.ControllerTick{})
+	r.apply(fmt.Sprintf("tick-%d", r.tick), intake.ReconcileTick{})
 }
 
 func (r *leftRig) nextSeq() int64 {

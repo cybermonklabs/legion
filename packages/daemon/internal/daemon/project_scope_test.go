@@ -514,7 +514,7 @@ func TestTheProjectsRecordsWriteNoOutboxRowOfAnotherProjectsIssue(t *testing.T) 
 			return raw.PutGate(ctx, tx, record.DesignGate{Issue: key, Step: record.DesignStepSpec, ArtifactID: "spec-1", LatestVersion: 1})
 		})
 	}
-	forgetNothing := func(context.Context, pgx.Tx, string, record.KeptDecisions, []record.QueuedChanges) error {
+	forgetNothing := func(context.Context, pgx.Tx, string, []record.QueuedChanges) error {
 		return nil
 	}
 	gateStands := func(t *testing.T, key string) bool {

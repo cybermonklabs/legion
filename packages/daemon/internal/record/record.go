@@ -46,7 +46,6 @@ type Issue struct {
 	ReleasedForWaitAt     *time.Time
 	SlotBinding           *SlotBinding `json:"-"`
 	MovedAt               time.Time
-	TreeStalledToldAt     *time.Time
 	ViewOf                string
 	ChildrenWait          *ChildrenWait
 	ChildrenWaitedAt      *time.Time
@@ -93,6 +92,8 @@ type Merge struct {
 	Base     string
 	Repo     string
 	MergedAt time.Time
+	// RepositoryID is captured with the merge observation, never inferred from Repo.
+	RepositoryID int64 `json:",omitempty"`
 }
 
 func (m Merge) Merged() bool { return m.Number > 0 }

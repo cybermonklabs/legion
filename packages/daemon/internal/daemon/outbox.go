@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,7 +20,6 @@ import (
 
 	"github.com/sjawhar/envoy/steprecord"
 
-	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -87,7 +85,6 @@ type outbox struct {
 	gatedSteps              []record.DesignStep
 	engine                  *workflow.Engine
 	log                     *slog.Logger
-	alerts                  *alertline.Route
 	owedDelivered           func(ctx context.Context, issue string, id core.EffectID, at time.Time) error
 	corePoint               func(ctx context.Context, issue string, point record.CorePoint) error
 	coreNow                 func() time.Time
@@ -599,11 +596,6 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			r.log.Warn("outbox hook prompt finished undelivered; the issue's message names it", "row", row.ID, "issue", row.Issue,
 				"hook", value.Hook, "role", value.Role, "message_posts_at", posts, "error", kept)
 		}
-	case record.ControllerNotice:
-		told = func() {
-			r.log.Error("outbox alert finished undelivered: the daemon's alert route has no topic, and the controller is told no alert",
-				"row", row.ID, "issue", row.Issue, "kind", value.Kind, "variable", alertline.TopicVariable, "error", kept)
-		}
 	case record.CoreOutage:
 		refusal, _ := dispatch.PermanentRefusal(cause)
 		told = func() {
@@ -837,8 +829,6 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 	case record.OutboxKindHookPrompt:
 		var undelivered *keptRoleMessageUndelivered
 		return errors.As(err, &undelivered)
-	case record.OutboxKindControllerNotice:
-		return errors.Is(err, alertline.ErrNoTopic)
 	default:
 		return false
 	}
@@ -876,21 +866,34 @@ func (r *outbox) coreOutage(ctx context.Context, outage record.CoreOutage) error
 }
 
 func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
+	if row.Kind == record.OutboxKindControllerNotice {
+		if stored := record.StoredNoticeOf(row); record.RetiredControllerNoticeKind(stored.Kind) {
+			if record.RetiredNoticeHasNoOtherReader(stored.Kind) {
+				r.log.Warn(retiredNoticeDropped, "row", row.ID, "issue", row.Issue, "kind", stored.Kind,
+					"role", stored.Role, "reason", stored.Reason)
+			}
+			return nil
+		}
+	}
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
 		return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 	}
 	switch value := payload.(type) {
 	case record.StatusWrite:
+		if value.Kind == record.PersonHandoverStatusRow && (value.ObservedStatus == "backlog" || value.ObservedStatus == "icebox") {
+			return nil
+		}
 		return r.status(ctx, row, value)
 	case record.MessagePost:
 		return r.message(ctx, row, value)
 	case record.ClaimRelease:
 		return r.releaseClaim(ctx, row, value)
 	case record.Notice:
+		if value.Kind == record.ProviderErrorsNotice {
+			return nil
+		}
 		return r.notice(ctx, row, value)
-	case record.ControllerNotice:
-		return r.controllerNotice(ctx, row, value)
 	case record.CoreOutage:
 		return r.coreOutage(ctx, value)
 	case record.CorePoint:
@@ -2038,11 +2041,12 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		stopped = true
 	}
 	if stopped {
-		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
-			return err
-		}
-		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, "it stopped with its finished tree"); err != nil {
-			return err
+		if keepsFaultForNextArchitect(payload.Kind) {
+			publishKey, err := r.keepNoticePublishKey(ctx, row, payload)
+			if err != nil {
+				return err
+			}
+			return r.retainFaultNotice(ctx, row, payload, publishKey, architect)
 		}
 		r.log.Info("outbox notice finished undelivered: its architect stopped with its finished tree",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", held.State, "stopping", held.Stopping)
@@ -2115,12 +2119,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		payload.Reason = workflow.GoalCheckReason(row.Issue, link)
 		notice.Reason = payload.Reason
 	}
-	publishKey := payload.PublishKey(row)
-	if first := row.FirstPublish; first != nil {
-		publishKey = first.DedupeKey
-	}
-	if err := store.KeepPublishedNoticeKey(ctx, r.pool, publishKey); err != nil {
-		return fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)
+	publishKey, err := r.keepNoticePublishKey(ctx, row, payload)
+	if err != nil {
+		return err
 	}
 	recipient, published := r.publishTo(ctx, row, notify.RoleTopicPrefix+string(architect),
 		noticeSummary(payload.Kind, row.Issue), notice, publishKey)
@@ -2439,117 +2440,7 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, key, t
 	return err == nil, err
 }
 
-func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
-	class, _ := record.ControllerNoticeClass(payload.Kind)
-	if class == record.ClassAlert {
-		key := "outbox/" + strconv.FormatInt(row.ID, 10) + "/" + strconv.FormatInt(row.CreatedAt.UnixMicro(), 10)
-		alert := alertline.Alert{Project: r.dispatchProject, Kind: string(payload.Kind), Issue: row.Issue,
-			Role: string(payload.Role), Key: key, Text: alertText(record.Notice(payload))}
-		if err := r.alerts.Deliver(ctx, alert); err != nil {
-			return fmt.Errorf("deliver the %s alert for %s: %w", payload.Kind, row.Issue, err)
-		}
-		return nil
-	}
-	if r.notices == nil {
-		return errors.New("controller notice executor has no Envoy publisher")
-	}
-	if _, asks := record.ChangesRequest(payload); asks {
-		read := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
-		err := store.TransactWith(ctx, r.pool, read, func(ctx context.Context, tx pgx.Tx) error {
-			return r.stillOwed(ctx, tx, row, payload)
-		})
-		args := []any{"row", row.ID, "issue", row.Issue, "root", payload.Root, "ref", payload.Ref,
-			"version", payload.Version}
-		var superseded changesSuperseded
-		switch {
-		case errors.Is(err, errNoticeRowGone):
-			r.log.Info("outbox relayed changes request finished without publishing: "+
-				"its row was deleted under its lease", args...)
-			return nil
-		case errors.As(err, &superseded):
-			r.log.Info("outbox relayed changes request finished without publishing: "+
-				"the person's approval followed it", append(args, "approved", superseded.approved)...)
-			return nil
-		case err != nil:
-			return fmt.Errorf("read whether the changes request relayed for %s is still the "+
-				"person's word: %w", row.Issue, err)
-		}
-	}
-	role := claim.ControllerToken(r.project)
-	if err := r.controllerHolds(ctx, row, role); err != nil {
-		return err
-	}
-	topic := notify.RoleTopicPrefix + string(role)
-	key := record.OutboxPublishKey(row.ID, row.CreatedAt)
-	marked := markedNotice{Notice: record.Notice(payload), Origin: noticeOrigin, Class: class, Key: key}
-	var encoded []byte
-	if first := row.FirstPublish; first != nil {
-		key, encoded = first.DedupeKey, []byte(first.Payload)
-	} else {
-		var err error
-		encoded, err = json.Marshal(marked)
-		if err != nil {
-			return fmt.Errorf("encode the controller notice for %s: %w", row.Issue, err)
-		}
-	}
-	if err := store.RetainControllerNotice(ctx, r.pool, r.dispatchProject, row.ID, row.Issue, encoded, r.now()); err != nil {
-		return fmt.Errorf("record the controller notice for %s before its publish: %w", row.Issue, err)
-	}
-	err := r.publish(ctx, row, topic, noticeSummary(payload.Kind, row.Issue), marked, key, claim.RoleController)
-	switch {
-	case errors.Is(err, notify.ErrNoHolder), errors.Is(err, notify.ErrHolderUnresponsive):
-		return wait.Errorf("the controller notice for %s waits for a live holder of %s: %w", row.Issue, role, err)
-	case err != nil:
-		return fmt.Errorf("publish the controller notice for %s to %s: %w", row.Issue, topic, err)
-	}
-	return r.noReaderNoticeEnded(ctx, row, record.Notice(payload), store.NoReaderController, store.NoReaderDelivered)
-}
-
-func alertText(notice record.Notice) string {
-	rest := notice
-	rest.Kind, rest.Role, rest.Reason = "", "", ""
-	if reflect.ValueOf(rest).IsZero() {
-		return notice.Reason
-	}
-	encoded, err := json.Marshal(notice)
-	if err != nil {
-		return notice.Reason
-	}
-	return notice.Reason + "\nnotice: " + string(encoded)
-}
-
-func (r *outbox) controllerHolds(ctx context.Context, row record.OutboxRow, role claim.Token) error {
-	if r.pool == nil || r.records == nil {
-		return errors.New("controller notice executor has no store to read the registered controller from")
-	}
-	var session string
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		session, err = r.records.ControllerSession(ctx, tx, r.dispatchProject)
-		return err
-	}); err != nil {
-		return fmt.Errorf("read the controller session the controller notice for %s is for: %w", row.Issue, err)
-	}
-	if session == "" {
-		return wait.Routine(wait.Errorf("the controller notice for %s waits for a controller to register", row.Issue))
-	}
-	holder, state, err := r.notices.RoleHolder(ctx, string(role))
-	if err != nil {
-		return fmt.Errorf("read the holder of %s before the controller notice for %s: %w", role, row.Issue, err)
-	}
-	if holder != session || state != notify.StateLive {
-		return wait.Errorf("the controller notice for %s waits for controller session %s to hold %s live (the listener names %s): sent before then, it reaches no live controller",
-			row.Issue, session, role, holderNamed(holder, state))
-	}
-	return nil
-}
-
-func holderNamed(holder, state string) string {
-	if holder == "" {
-		return "no holder"
-	}
-	return fmt.Sprintf("holder %s, %s", holder, state)
-}
+const retiredNoticeDropped = "outbox dropped a controller notice of a kind this release retired; the words are here because the row is not kept"
 
 const stateMessageBound = 900_000
 
@@ -4270,29 +4161,17 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 	if made == "" {
 		return false, nil
 	}
-	told := row.AwaitsPodSince != nil && strings.HasPrefix(row.LastError, startWaitToldPrefix)
-	mayHoldCheck := check != nil && !record.InWorkflow(issue)
-	if !told || mayHoldCheck {
-		notice, holdCheck, err := r.podlessWaitNotice(ctx, issue.Key, role, pod, made, mayHoldCheck)
-		if err == nil && notice.Kind != "" {
-			if holdCheck {
-				return true, r.endUnreportedCheckLook(ctx, row, *check, notice.Reason, true)
-			}
-			if !told {
-				err = r.enqueueNotice(ctx, issue.Key, notice.Kind, notice)
-				told = err == nil
-			}
+	if check != nil && !record.InWorkflow(issue) {
+		reason, err := r.podlessCheckHold(ctx, issue.Key, role, pod, made)
+		if err == nil && reason != "" {
+			return true, r.endUnreportedCheckLook(ctx, row, *check, reason, true)
 		}
 		if err != nil {
 			r.log.Warn("outbox could not handle the pod wait; the next start attempt tries again",
 				"row", row.ID, "issue", issue.Key, "role", role, "slot", slot, "pod", pod, "made", made, "error", err)
 		}
 	}
-	prefix := pods.StartWaitsForPodPrefix
-	if told {
-		prefix = startWaitToldPrefix
-	}
-	return false, wait.Errorf("%s%s of %s, in the pod %s built %s: %w", prefix, role, issue.Key, pod, made, runtime.ErrAwaitsPodUpdate)
+	return false, wait.Errorf("%s%s of %s, in the pod %s built %s: %w", pods.StartWaitsForPodPrefix, role, issue.Key, pod, made, runtime.ErrAwaitsPodUpdate)
 }
 
 func (r *outbox) missingStartPodRole(ctx context.Context, issue record.Issue, slot claim.Agent, role claim.Role) (pod, made string, err error) {
@@ -4336,16 +4215,12 @@ func (w podStartWait) holdsCheck(mayHoldCheck bool) bool {
 	return mayHoldCheck && (w.decline == workflow.IdleHoldUnownedUnpushedWork || w.decline == workflow.IdleHoldUnownedWorkspaceNoReader)
 }
 
-func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim.Role, pod, made string, mayHoldCheck bool) (
-	record.ControllerNotice, bool, error,
-) {
+func (r *outbox) podlessCheckHold(ctx context.Context, issue string, role claim.Role, pod, made string) (string, error) {
 	w, err := r.readPodStartWait(ctx, issue, role, pod)
-	if err != nil || w.decline == workflow.IdleHoldNone {
-		return record.ControllerNotice{}, false, err
+	if err != nil || !w.holdsCheck(true) {
+		return "", err
 	}
-	holdCheck := w.holdsCheck(mayHoldCheck)
-	reason := podWaitDeclinedWords(issue, pod, role, made, w.decline, holdCheck)
-	return record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: reason}, holdCheck, nil
+	return podWaitDeclinedWords(issue, pod, role, made, w.decline, true), nil
 }
 
 func (r *outbox) readPodStartWait(ctx context.Context, issue string, role claim.Role, pod string) (podStartWait, error) {
@@ -4382,8 +4257,6 @@ func (r *outbox) podlessDeclineHold(issue, pod string, claims []supervise.Claim,
 	}
 	return hold
 }
-
-const startWaitToldPrefix = pods.StartWaitsForPodPrefix + "the controller is told: "
 
 func podWaitDeclinedWords(issue, pod string, role claim.Role, made string, hold workflow.IdleHold, holdCheck bool) string {
 	if hold == workflow.IdleHoldUnownedWorkspaceNoReader {

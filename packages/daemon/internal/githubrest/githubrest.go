@@ -75,6 +75,29 @@ func (c Client) Get(ctx context.Context, path string, into any) error {
 	return err
 }
 
+// GetOnOrigin follows only redirects that stay on the API origin.
+func (c Client) GetOnOrigin(ctx context.Context, path string, into any) (bool, error) {
+	base, err := parseBase(c.API)
+	if err != nil {
+		return false, err
+	}
+	target := c.API + path
+	for redirects := range maxRedirects {
+		_, _, next, _, err := c.exchange(ctx, pagedClient(), http.MethodGet, target, nil, into, restAccept)
+		if err != nil {
+			return false, err
+		}
+		if next == "" {
+			return redirects != 0, nil
+		}
+		if !onOrigin(next, base) {
+			return false, offOrigin(path, fmt.Sprintf("GitHub's redirect to %q", next), base)
+		}
+		target = next
+	}
+	return false, fmt.Errorf("GET %s: stopped after %d redirects", path, maxRedirects)
+}
+
 func (c Client) GetHeaders(ctx context.Context, path string, into any) (http.Header, error) {
 	_, headers, err := c.call(ctx, http.MethodGet, c.API+path, nil, into)
 	return headers, err

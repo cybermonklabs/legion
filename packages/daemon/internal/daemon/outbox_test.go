@@ -319,6 +319,9 @@ func (noArtifacts) IssueResults(_ context.Context, key string) (dispatch.IssueRe
 func (noArtifacts) IssueResultsAt(_ context.Context, key, _ string) (dispatch.IssueResults, error) {
 	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
 }
+func (noArtifacts) ApprovedIssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {
+	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
+}
 func (noArtifacts) IssueChildren(context.Context, string) ([]dispatch.IssueChild, error) {
 	return nil, nil
 }
@@ -357,9 +360,6 @@ func (noArtifacts) Ask(context.Context, string) (dispatch.Ask, error) {
 	return dispatch.Ask{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "ask not found"}
 }
 func (noArtifacts) PutRoleHolders(context.Context, string, []dispatch.RoleHolder) error { return nil }
-func (noArtifacts) ParkedLabelled(context.Context, string) ([]dispatch.IssueSummary, error) {
-	return nil, nil
-}
 func (noArtifacts) EventsPage(_ context.Context, _ string, after int64) (dispatch.EventPage, error) {
 	return dispatch.EventPage{Last: after}, nil
 }
@@ -1251,29 +1251,6 @@ func TestAStatusWriteWhoseAnswerWasLostStillTellsTheArchitectItsRefusedReason(t 
 	}
 }
 
-func TestOutboxControllerNoticeGoesToTheControllersRoleTopicAlone(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
-	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
-	publisher := &outboxPublisher{}
-	publisher.holds(legionController, "ses_controller")
-
-	if err := (&outbox{project: "legion", dispatchProject: "LEGION", pool: pool, records: records, notices: publisher, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}).execute(context.Background(), row); err != nil {
-		t.Fatalf("execute controller notice: %v", err)
-	}
-	if got := publisher.topics(); fmt.Sprint(got) != "["+controllerRoleTopic+"]" {
-		t.Fatalf("controller notice topics = %v, want the controller's role topic alone", got)
-	}
-	if got, want := publisher.keys(), []string{record.OutboxPublishKey(row.ID, row.CreatedAt)}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("controller notice keys = %v, want the row's own key, %v", got, want)
-	}
-	if got, want := publisher.payloads()[0], (record.Notice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}); !reflect.DeepEqual(got, want) {
-		t.Fatalf("controller notice payload = %+v, want the notice %+v", got, want)
-	}
-}
-
 func TestOutboxNoticeReturnsPublisherFailure(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1568,8 +1545,6 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 		}, ""},
 		{"an architect's notice of a pod no path can read", record.OutboxKindNotice, queueNoReaderNotice, store.NoReaderArchitect},
 		{"a copy of an architect's notice of a pod no path can read", record.OutboxKindNotice, queueNoReaderNoticeCopy, store.NoReaderArchitect},
-		{"a controller's notice", record.OutboxKindControllerNotice, queueControllerNotice, ""},
-		{"a controller's notice of a pod no path can read", record.OutboxKindControllerNotice, queueNoReaderControllerNotice, store.NoReaderController},
 		{"the merger's message that its pull request left the merge queue", record.OutboxKindMergeQueueRemoval, queueMergeQueueRemoval, ""},
 		{"a role message", record.OutboxKindRoleMessage, queueRoleMessage, ""},
 		{"a merge-conflict notice", record.OutboxKindRoleMessage, queueConflictNotice, ""},
@@ -1877,18 +1852,6 @@ func queueNotice(t *testing.T, listener *listenerStandIn, state supervise.ClaimS
 	return runner, noticeRowID(t, pool), architectTopic(t, "LEGION-1")
 }
 
-func queueControllerNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
-	listener.holds(legionController, "ses_controller")
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: listener.publisher,
-		project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	return runner, noticeRowID(t, pool), controllerRoleTopic
-}
-
 func queueMergeQueueRemoval(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
 	runner, sup, pool, _ := pullRequestDeliveryRunnerAt(t, listener.publisher, phase.Merging, workflow.PhaseStatus(phase.Merging))
@@ -1991,14 +1954,6 @@ func queueNoReaderNoticeCopy(t *testing.T, listener *listenerStandIn) (*outbox, 
 		t.Fatalf("read the copy of the architect's row %d: %v", rig.row, err)
 	}
 	return rig.runner, id, architectTopic(t, "LEGION-1")
-}
-
-func queueNoReaderControllerNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	rig := newNoReaderReholdRig(t, false, listener.publisher)
-	registerProjectControllerAs(t, rig.pool.Config().ConnString(), "legion", "ses_controller")
-	listener.holds(legionController, "ses_controller")
-	return rig.runner, rig.observed(t).Controller.OutboxID, controllerRoleTopic
 }
 
 func noReaderObservation(t *testing.T, pool *store.Pool) store.NoReaderObservation {
@@ -3979,10 +3934,13 @@ func (s *outboxClaimStore) PutClaim(_ context.Context, c supervise.Claim) (bool,
 	if s.claims == nil {
 		s.claims = map[claim.Token]supervise.Claim{}
 	}
-	held := s.claims[c.Token].PodReplacement
+	held, exists := s.claims[c.Token]
+	if exists {
+		c.Step = held.Step
+	}
 	c.PodReplacement = supervise.PodReplacementHold{}
-	if held.Matches(c.Locator) {
-		c.PodReplacement = held
+	if held.PodReplacement.Matches(c.Locator) {
+		c.PodReplacement = held.PodReplacement
 	}
 	s.claims[c.Token] = c
 	hook := s.onPut

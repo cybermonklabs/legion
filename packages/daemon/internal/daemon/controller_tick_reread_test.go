@@ -45,7 +45,7 @@ func TestThePeriodicTurnReReadsOnlyWhatSomethingWaitsOn(t *testing.T) {
 	seedTickMirror(t, pool, "LEGION-CHILD", "todo", 1, "EXT-1", "EXT-2", "EXT-DONE")
 	seedTickMirror(t, pool, "EXT-DONE", "done", 1)
 
-	w.applyControllerTick(context.Background(), time.Now())
+	w.applyReconcileTick(context.Background(), time.Now())
 
 	if asked, want := client.asked(), []string{"EXT-1", "EXT-2"}; !slices.Equal(asked, want) {
 		t.Fatalf("the turn asked Dispatch for %v, want exactly %v", asked, want)
@@ -55,6 +55,40 @@ func TestThePeriodicTurnReReadsOnlyWhatSomethingWaitsOn(t *testing.T) {
 	}
 	if processed := tickProcessed(t, pool); processed != 1 {
 		t.Fatalf("processed ticks = %d, want the one tick applied: a read Dispatch answers not-found never costs the turn", processed)
+	}
+}
+
+func TestThePeriodicTurnExpiresOnlyItsProjectsOldControllerNotices(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	w := tickRuntimeIn(t, pool, &tickDispatch{}, "LEGION")
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	cutoff := at.Add(-store.PublishedControllerNoticeRetention)
+	if _, err := pool.Exec(ctx, `insert into published_controller_notices (id, project, issue, payload, published_at)
+		values (1, 'LEGION', 'LEGION-1', '{}'::jsonb, $1),
+		       (2, 'LEGION', 'LEGION-2', '{}'::jsonb, $2),
+		       (3, 'ACME', 'ACME-1', '{}'::jsonb, $1)`, cutoff.Add(-time.Second), cutoff); err != nil {
+		t.Fatal(err)
+	}
+	retained := func() []int64 {
+		t.Helper()
+		rows, err := pool.Query(ctx, "select id from published_controller_notices order by id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ids
+	}
+	if got := retained(); !slices.Equal(got, []int64{1, 2, 3}) {
+		t.Fatalf("controller notices before the project tick = %v, want [1 2 3]", got)
+	}
+	w.applyReconcileTick(ctx, at)
+	if got := retained(); !slices.Equal(got, []int64{2, 3}) {
+		t.Errorf("controller notices after the project tick = %v, want [2 3]: keep the cutoff row and the other project's row", got)
 	}
 }
 
@@ -68,7 +102,7 @@ func TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch(t *testing.T)
 	seedTickMirror(t, pool, "LEGION-FREE", "todo", 1)
 	seedFixtureRank(t, pool, "CAPTURE", nil, []string{"LEGION-FREE"}, []string{"LEGION-FREE"})
 
-	w.applyControllerTick(context.Background(), time.Now())
+	w.applyReconcileTick(context.Background(), time.Now())
 
 	if asked, listings := client.asked(), client.listings(); len(asked) != 0 || listings != 0 {
 		t.Fatalf("the turn asked Dispatch for %v and listed the project %d times, want neither", asked, listings)
@@ -81,6 +115,7 @@ func TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch(t *testing.T)
 func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
+	registerProjectController(t, pool, "CAPTURE")
 	client := &tickDispatch{issues: map[string]dispatch.Issue{
 		"CAPTURE-B1": {Key: "CAPTURE-B1", Project: "CAPTURE", Status: "done", LastSeq: 7},
 	}}
@@ -94,7 +129,7 @@ func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 		t.Fatalf("slots = %v before the turn, want the blocked root waiting", slotted)
 	}
 
-	w.applyControllerTick(context.Background(), time.Now())
+	w.applyReconcileTick(context.Background(), time.Now())
 
 	if row := tickMirrored(t, pool)["CAPTURE-B1"]; row.Status != "done" || row.Seq != 7 {
 		t.Fatalf("the mirror holds CAPTURE-B1 at %q seq %d, want the turn's own reading (done, 7)", row.Status, row.Seq)
@@ -104,6 +139,9 @@ func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 	}
 	if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"LEGION-BLOCKED"}) {
 		t.Fatalf("slots = %v, want the root admitted on the turn that saw its blocker is done", slotted)
+	}
+	if notices := tickNotices(t, pool); notices != 0 {
+		t.Fatalf("tick controller notices = %d, want none after promoting the root", notices)
 	}
 	drainFixtureRank(t, pool, w.admission, client, w.handlers...)
 	if accepted, decision := w.admission.RankDecision(); accepted == 0 || decision == nil ||
@@ -126,7 +164,7 @@ func tickRankUnread(t *testing.T, pool *store.Pool) string {
 	return state.Unread.Reason
 }
 
-func TestThePeriodicTurnWakesTheControllerWhenTheDispatchReadFails(t *testing.T) {
+func TestThePeriodicTurnStillReconcilesWhenTheDispatchReadFails(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	registerProjectController(t, pool, "CAPTURE")
@@ -136,10 +174,10 @@ func TestThePeriodicTurnWakesTheControllerWhenTheDispatchReadFails(t *testing.T)
 	seedWaitingRoot(t, pool, "LEGION-BLOCKED", "A")
 	seedTickMirror(t, pool, "LEGION-BLOCKED", "todo", 1, "EXT-1")
 
-	w.applyControllerTick(context.Background(), time.Now())
+	w.applyReconcileTick(context.Background(), time.Now())
 
-	if notices := tickNotices(t, pool); notices != 1 {
-		t.Fatalf("tick controller notices = %d after a failed read, want the one wake the tick always carries", notices)
+	if ticks, notices := tickProcessed(t, pool), tickNotices(t, pool); ticks != 1 || notices != 0 {
+		t.Fatalf("applied ticks = %d, controller notices = %d; want one applied and none sent", ticks, notices)
 	}
 	if slotted := tickSlotted(t, pool); len(slotted) != 0 {
 		t.Fatalf("slots = %v, want the root still waiting: a failed read tells the daemon nothing new", slotted)
@@ -154,7 +192,7 @@ func TestThePeriodicTurnListsTheProjectOnceAboveTheSingleReadBound(t *testing.T)
 		w := tickRuntime(t, pool, client)
 		seedBlockedRoots(t, pool, blockers.ReadFanout)
 
-		w.applyControllerTick(context.Background(), time.Now())
+		w.applyReconcileTick(context.Background(), time.Now())
 
 		if asked, listings := client.asked(), client.listings(); len(asked) != blockers.ReadFanout || listings != 0 {
 			t.Fatalf("the turn made %d single reads and %d listings, want %d and none", len(asked), listings, blockers.ReadFanout)
@@ -169,7 +207,7 @@ func TestThePeriodicTurnListsTheProjectOnceAboveTheSingleReadBound(t *testing.T)
 		w := tickRuntime(t, pool, client)
 		seedBlockedRoots(t, pool, blockers.ReadFanout+1)
 
-		w.applyControllerTick(context.Background(), time.Now())
+		w.applyReconcileTick(context.Background(), time.Now())
 
 		if asked, listings := client.asked(), client.listings(); len(asked) != 0 || listings != 1 {
 			t.Fatalf("the turn made %d single reads and %d listings, want none and one", len(asked), listings)
@@ -196,7 +234,7 @@ func TestThePeriodicTurnsReReadMirrorsTheClaim(t *testing.T) {
 		seedTickMirror(t, pool, "LEGION-BLOCKED", "todo", 1, "CAPTURE-B1")
 		seedTickMirror(t, pool, "CAPTURE-B1", "todo", 1)
 
-		w.applyControllerTick(context.Background(), time.Now())
+		w.applyReconcileTick(context.Background(), time.Now())
 
 		if row := tickMirrored(t, pool)["CAPTURE-B1"]; row.ClaimedBy != "user:alice" || row.ClaimSeq != 7 {
 			t.Fatalf("the mirror holds CAPTURE-B1's claim as %q at %d, want the turn's reading (user:alice, 7)", row.ClaimedBy, row.ClaimSeq)
@@ -211,7 +249,7 @@ func TestThePeriodicTurnsReReadMirrorsTheClaim(t *testing.T) {
 		w := tickRuntime(t, pool, client)
 		seedBlockedRoots(t, pool, blockers.ReadFanout+1)
 
-		w.applyControllerTick(context.Background(), time.Now())
+		w.applyReconcileTick(context.Background(), time.Now())
 
 		if row := tickMirrored(t, pool)[ownBlocker(1)]; row.ClaimedBy != "user:alice" || row.ClaimSeq != 7 {
 			t.Fatalf("the mirror holds %s's claim as %q at %d, want the listing's reading (user:alice, 7)", ownBlocker(1), row.ClaimedBy, row.ClaimSeq)
@@ -489,7 +527,7 @@ func tickProcessed(t *testing.T, pool *store.Pool) int {
 	t.Helper()
 	var processed int
 	if err := pool.QueryRow(context.Background(),
-		`select count(*) from processed_events where event_id like 'controller-tick:CAPTURE:test-boot:%'`).Scan(&processed); err != nil {
+		`select count(*) from processed_events where event_id like 'reconcile-tick:CAPTURE:test-boot:%'`).Scan(&processed); err != nil {
 		t.Fatalf("read the processed ticks: %v", err)
 	}
 	return processed

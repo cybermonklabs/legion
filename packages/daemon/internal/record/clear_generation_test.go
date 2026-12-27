@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"reflect"
 	"slices"
@@ -75,7 +76,7 @@ func TestAClearHandedNoForgetForTheKeptDecisionsIsRefusedAndClearsNothing(t *tes
 	}
 }
 
-func TestAClearHandsItsForgetTheDecisionsKeptOnTheIssuesItClears(t *testing.T) {
+func TestAClearHandsItsForgetTheChangesRequestsOfTheIssuesItClears(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
@@ -90,30 +91,16 @@ func TestAClearHandsItsForgetTheDecisionsKeptOnTheIssuesItClears(t *testing.T) {
 		{Key: other, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: other, Project: "LEGION",
 			Title: "Another tree", Phase: phase.Implementing, Generation: 2, Status: "in_progress", Rank: "W"},
 	}
-	kept := []ParkedDecision{
-		{Issue: root, Ref: "dispatch://LEGION-300/spec", Decision: DecisionDesignChangesRequested, Actor: "user:alice", At: at, Seq: 8},
-		{Issue: child, Ref: "dispatch://LEGION-301/spec", Decision: DecisionDesignChangesRequested, Actor: "user:bob", At: at.Add(time.Minute), Seq: 9},
-		{Issue: other, Ref: "dispatch://LEGION-302/spec", Decision: DecisionDesignChangesRequested, Actor: "user:carol", At: at.Add(2 * time.Minute), Seq: 10},
-	}
 	changes := func(issue Issue) Notice {
 		return Notice{Kind: "design-changes-requested", Version: 3, Reason: "name the rollback path",
 			Actor: "user:alice", Ref: "dispatch://" + issue.Key + "/spec",
 			Review: EventMark{Seq: 11, At: at.Add(time.Hour)}, Artifact: "artifact-" + issue.Key}
-	}
-	relay := func(issue Issue, decision DecisionKind) Notice {
-		notice := changes(issue)
-		if decision != DecisionDesignChangesRequested {
-			notice.Reason = ""
-		}
-		notice.Kind, notice.Decision, notice.Root = ParkedDecisionNotice, decision, issue.Tree
-		return notice
 	}
 	queuedOn := func(keys ...string) map[string]Notice {
 		want := map[string]Notice{}
 		for _, issue := range issues {
 			if slices.Contains(keys, issue.Key) {
 				want[string(OutboxKindNotice)+" "+issue.Key] = changes(issue)
-				want[string(OutboxKindControllerNotice)+" "+issue.Key] = relay(issue, DecisionDesignChangesRequested)
 			}
 		}
 		return want
@@ -121,30 +108,27 @@ func TestAClearHandsItsForgetTheDecisionsKeptOnTheIssuesItClears(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		clear  func(tx pgx.Tx, forget KeptForget) ([]string, error)
-		want   []string
 		queued map[string]Notice
 	}{
 		{name: "the clear of the child", clear: func(tx pgx.Tx, forget KeptForget) ([]string, error) {
 			return records.ClearGeneration(ctx, tx, issues[1], forget)
-		}, want: []string{kept[1].Ref}, queued: queuedOn(child)},
+		}, queued: queuedOn(child)},
 		{name: "the clear of the tree", clear: func(tx pgx.Tx, forget KeptForget) ([]string, error) {
 			return records.ClearTreeGeneration(ctx, tx, root, issues[0].Generation, forget)
-		}, want: []string{kept[0].Ref, kept[1].Ref}, queued: queuedOn(root, child)},
+		}, queued: queuedOn(root, child)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)
 			approved := 2
 			inTx(t, st, func(tx pgx.Tx) {
-				for i, issue := range issues {
+				for _, issue := range issues {
 					seedAt(t, tx, issue, issue.Phase)
 					must(t, records.PutGate(ctx, tx, DesignGate{Issue: issue.Key, ArtifactID: "artifact-" + issue.Key, LatestVersion: 3,
 						ApprovedVersion: &approved}))
-					must(t, records.AddParkedDecision(ctx, tx, kept[i]))
 					request := changes(issue)
 					approval := request
 					approval.Kind, approval.Reason = "design-approved", ""
-					for _, payload := range []OutboxPayload{request, ControllerNotice(relay(issue, DecisionDesignChangesRequested)),
-						approval, ControllerNotice(relay(issue, DecisionDesignApproved))} {
+					for _, payload := range []OutboxPayload{request, approval} {
 						row, err := NewOutboxRow(issue.Key, payload, at)
 						must(t, err)
 						must(t, records.Enqueue(ctx, tx, row))
@@ -154,16 +138,12 @@ func TestAClearHandsItsForgetTheDecisionsKeptOnTheIssuesItClears(t *testing.T) {
 			})
 			var runs int
 			var tree string
-			var handed KeptDecisions
 			var requests []QueuedChanges
 			var ungated []string
-			forget := func(ctx context.Context, tx pgx.Tx, owedTo string, owed KeptDecisions, queued []QueuedChanges) error {
+			forget := func(ctx context.Context, tx pgx.Tx, owedTo string, queued []QueuedChanges) error {
 				runs++
-				tree, handed, requests = owedTo, owed, queued
+				tree, requests = owedTo, queued
 				var asked []string
-				for _, d := range owed.Decisions {
-					asked = append(asked, d.Issue)
-				}
 				for _, request := range queued {
 					asked = append(asked, request.Issue)
 				}
@@ -185,19 +165,6 @@ func TestAClearHandsItsForgetTheDecisionsKeptOnTheIssuesItClears(t *testing.T) {
 			if runs != 1 || tree != root {
 				t.Fatalf("%s ran its forget %d times, last for tree %q, want once for %s, the tree the cleared issues stand in",
 					tc.name, runs, tree, root)
-			}
-			var refs []string
-			for _, d := range handed.Decisions {
-				refs = append(refs, d.Ref)
-			}
-			slices.Sort(refs)
-			if !slices.Equal(refs, tc.want) {
-				t.Fatalf("%s handed its forget the decisions %v, want %v: the ones kept on the issues it clears, and no other",
-					tc.name, refs, tc.want)
-			}
-			if handed.KeptApproval != (KeptApproval{}) {
-				t.Fatalf("%s handed its forget the kept approval %#v, want none: a clear hands over the decisions kept, and the kept approval is owed to the root's next start",
-					tc.name, handed.KeptApproval)
 			}
 			got := map[string]Notice{}
 			for _, request := range requests {
@@ -235,13 +202,13 @@ func TestTheClearsSelectOfChangesRequestsNamesTheRowsChangesRequestAccepts(t *te
 		}
 		payloads = append(payloads, notice, ControllerNotice{Kind: kind})
 	}
-	for _, decision := range validDecisionKinds {
-		payloads = append(payloads, ControllerNotice{Kind: ParkedDecisionNotice, Decision: decision,
-			Root: key, Ref: ref, Actor: "user:alice", Version: 3})
-	}
-	payloads = append(payloads, ControllerNotice{Kind: TickNotice}, MessagePost{Body: "a message"})
+	var retiredCopy ControllerNotice
+	must(t, json.Unmarshal([]byte(`{"kind":"parked-decision","decision":"design-changes-requested","root":"LEGION-310",
+		"ref":"dispatch://LEGION-310/spec","actor":"user:alice","version":3}`), &retiredCopy))
+	payloads = append(payloads, retiredCopy, ControllerNotice{Kind: TickNotice}, MessagePost{Body: "a message"})
 	accepted := map[int64]OutboxKind{}
 	queued := 0
+	controllerQueued := false
 	var selected []QueuedChanges
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, payload := range payloads {
@@ -252,6 +219,7 @@ func TestTheClearsSelectOfChangesRequestsNamesTheRowsChangesRequestAccepts(t *te
 			id, err := records.EnqueueID(ctx, tx, row)
 			must(t, err)
 			queued++
+			controllerQueued = controllerQueued || row.Kind == OutboxKindControllerNotice
 			if _, asks := ChangesRequest(payload); asks {
 				accepted[id] = row.Kind
 			}
@@ -260,10 +228,12 @@ func TestTheClearsSelectOfChangesRequestsNamesTheRowsChangesRequestAccepts(t *te
 		selected, err = queuedChanges(ctx, tx, clearedIssue, key)
 		must(t, err)
 	})
-	if kinds := slices.Collect(maps.Values(accepted)); !slices.Contains(kinds, OutboxKindNotice) ||
-		!slices.Contains(kinds, OutboxKindControllerNotice) || len(accepted) == queued {
-		t.Fatalf("of %d queued rows ChangesRequest accepts %v, want some notice, some controller notice and "+
-			"not every row: the comparison below would prove nothing", queued, accepted)
+	if !controllerQueued || len(accepted) == 0 || len(accepted) == queued {
+		t.Fatalf("of %d queued rows ChangesRequest accepts %v, with a controller notice queued: %t; "+
+			"want both accepted and rejected rows and a controller notice", queued, accepted, controllerQueued)
+	}
+	if slices.Contains(slices.Collect(maps.Values(accepted)), OutboxKindControllerNotice) {
+		t.Fatalf("ChangesRequest accepts %v, want no controller notice", accepted)
 	}
 	named := map[int64]OutboxKind{}
 	for _, request := range selected {

@@ -224,10 +224,6 @@ func (r *statusRecorder) ListChildren(_ context.Context, parent string) ([]dispa
 	return children, nil
 }
 
-func (r *statusRecorder) ParkedLabelled(context.Context, string) ([]dispatch.IssueSummary, error) {
-	return nil, nil
-}
-
 func (r *statusRecorder) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
 	if r.beforeRead != nil {
 		r.beforeRead(ctx, key)
@@ -611,6 +607,9 @@ func (r *statusRecorder) IssueResults(_ context.Context, key string) (dispatch.I
 	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
 }
 func (r *statusRecorder) IssueResultsAt(_ context.Context, key, _ string) (dispatch.IssueResults, error) {
+	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
+}
+func (r *statusRecorder) ApprovedIssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {
 	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
 }
 

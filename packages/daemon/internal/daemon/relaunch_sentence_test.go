@@ -592,7 +592,7 @@ func TestARelaunchSentenceDeliveryGivesWayToAPhaseWorkersResumeTask(t *testing.T
 
 	rig.observe(runtime.Gone, false)
 	rig.noCompletedPhase()
-	rig.conn.FailPrompt(keptBusy)
+	rig.conn.FailPrompt(busyPrompt)
 	rig.boot()
 	rig.conn.FailPrompt(nil)
 

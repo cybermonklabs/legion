@@ -36,10 +36,6 @@ _NATS_GRANT_SERVERS = [
     "TestEveryConnectionOfAFreshDaemonDialsAsItsOwn",
 ]
 
-_KEPT_PROPERTY = [
-    "TestKeptDecisionsReachTheCurrentArchitectOnce",
-]
-
 _STEP_MODELS_CHAIN = [
     "TestLateCompletionsThroughTheRealClaudeLegionToolLive",
     "TestStepModelsLive",
@@ -50,34 +46,10 @@ _PROJECT_MOVE = [
     "TestAProjectMovesToAnotherClusterAndBack",
 ]
 
-PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE
+PART_TESTS = _PLUGIN_PACK + _NATS_GRANT_SERVERS + _PROJECT_MOVE
 
 def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
-    go_test_part(
-        name = "daemon_kept_property_test",
-        case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_kept_property_test.tsv",
-        size = "medium",
-        of = "daemon_test",
-        args = [
-            "-test.run",
-            anchored(_KEPT_PROPERTY),
-        ],
-        deadline = 120,
-        env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],
-        services = [
-            "nats_jetstream",
-            "postgres",
-        ],
-        shared = True,
-        tags = [
-            "cpu:16",
-            "exclusive-if-local",
-            "x86_64",
-        ],
-        tools = ["jj"],
-    )
-
     go_test_part(
         name = "daemon_project_move_test",
         size = "medium",

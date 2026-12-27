@@ -121,8 +121,10 @@ type repositoryAnswer struct {
 }
 
 type defaultBranchAnswer struct {
-	branch string
-	read   delivery.RepositoryRead
+	branch       string
+	read         delivery.RepositoryRead
+	repositoryID int64
+	identityRead bool
 }
 
 type comparedBranchCommit struct {
@@ -1112,15 +1114,33 @@ func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 	if answer, memoized := c.defaults[repo]; memoized {
 		return answer.branch, answer.read
 	}
-	var branch string
-	var read delivery.RepositoryRead
-	if c.readOnly {
-		branch, read = c.server.branches.ReadDefaultBranchOf(ctx, c.server.deps.resultsGitHub(), &c.carried, repo, c.server.resultsNow())
-	} else {
-		branch, read = c.server.branches.DefaultBranchOf(ctx, c.server.deps.resultsGitHub(), repo, c.server.resultsNow())
-	}
-	c.defaults[repo] = defaultBranchAnswer{branch: branch, read: read}
+	branch, read, id, observed := c.server.branches.DefaultBranchObservation(ctx, c.server.deps.resultsGitHub(), c.branchCarry(), repo, c.server.resultsNow())
+	c.defaults[repo] = defaultBranchAnswer{branch: branch, read: read, repositoryID: id, identityRead: observed}
 	return branch, read
+}
+
+func (c *comparisonReader) addScopedRepositoryID(ctx context.Context, check *displaymodel.CheckBlock) {
+	scope := ciRepoScope(*check)
+	if scope == "" || len(check.ComparedWith) == 0 || check.ComparedWith[0].Kind != model.CheckBasisBranch {
+		return
+	}
+	name := check.Repo
+	if !strings.EqualFold(scope, name) {
+		name = c.spelledOnce(scope)
+	}
+	answer := c.defaults[name]
+	if answer.branch == "" || check.ComparedWith[0].Branch != answer.branch {
+		return
+	}
+	if !answer.identityRead {
+		answer.repositoryID = delivery.ReadRepositoryID(ctx, c.server.deps.resultsGitHub(), name, answer.branch)
+		answer.identityRead = true
+		c.defaults[name] = answer
+	}
+	if answer.repositoryID > 0 {
+		check.ComparedWith = slices.Clone(check.ComparedWith)
+		check.ComparedWith[0].RepositoryID = answer.repositoryID
+	}
 }
 
 func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {

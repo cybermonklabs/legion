@@ -6,7 +6,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func (r *busRig) refusals(issue, artifact string) []map[string]any {
@@ -25,10 +24,6 @@ func assertRefused(t *testing.T, lines []map[string]any, version int, actor, kin
 	}
 }
 
-func (r *busRig) parkedRoot(key, primary string) {
-	r.board.placeParked(key, "backlog", primary)
-}
-
 func (r *busRig) todoWrites(key string) int {
 	n := 0
 	for _, write := range r.board.writes() {
@@ -37,15 +32,6 @@ func (r *busRig) todoWrites(key string) int {
 		}
 	}
 	return n
-}
-
-func (r *busRig) waitDelivered(keys ...string) {
-	r.t.Helper()
-	for _, key := range keys {
-		testwait.Eventually(r.t, "the status writes of "+key+" to reach the board", func() bool {
-			return r.outboxCount(key, record.OutboxKindDispatchStatus) == 0
-		})
-	}
 }
 
 func TestASessionsOrAnAppsApprovalOpensNoGate(t *testing.T) {
@@ -66,8 +52,12 @@ func TestASessionsOrAnAppsApprovalOpensNoGate(t *testing.T) {
 		{name: "a session's approval", actor: busSession, version: 1, refusedKind: "person"},
 		{name: "an App's approval", actor: busApp, version: 1, refusedKind: "person"},
 		{name: "a plan review", actor: busPerson, stored: map[string]any{"kind": "plan_review"}, version: 1, refusedKind: "plan_review"},
-		{name: "a carry of a plan review", actor: busPerson, stored: map[string]any{"kind": "plan_review", "carries_version": 1, "reason": "Kept from version 1"},
-			version: 2, refusedKind: "plan_review", refusedCarry: 1},
+		{name: "a stored carry of a plan review delivered as no carry", actor: busPerson,
+			stored:    map[string]any{"kind": "plan_review", "carries_version": 1, "reason": "Kept from version 1"},
+			delivered: map[string]any{"carries_version": nil}, version: 2, refusedKind: "plan_review", refusedCarry: 1},
+		{name: "a stored plan review delivered as a carry", actor: busPerson, stored: map[string]any{"kind": "plan_review"},
+			delivered: map[string]any{"carries_version": 1}, version: 1, refusedKind: "plan_review"},
+		{name: "an approval naming nobody", actor: busNobody, version: 1, refusedKind: "person"},
 		{name: "a person's approval with a session acting", actor: busPersonSession, version: 1, opens: true},
 		{name: "a person's approval with no kind key", actor: busPerson, stored: map[string]any{"kind": nil}, version: 1, opens: true},
 		{name: "delivered as a person's and stored as a session's", actor: busSession, deliveredActor: busPerson, version: 1, refusedKind: "person"},
@@ -79,28 +69,6 @@ func TestASessionsOrAnAppsApprovalOpensNoGate(t *testing.T) {
 	for i := range rows {
 		roots[i] = r.key(i + 1)
 		r.gatedRoot(roots[i], "spec-"+roots[i], 1)
-	}
-	type parkedRow struct {
-		name      string
-		actor     map[string]any
-		stored    map[string]any
-		delivered map[string]any
-		queued    bool
-		refused   string
-	}
-	parked := []parkedRow{
-		{name: "a session's approval", actor: busSession, refused: "person"},
-		{name: "an App's approval", actor: busApp, refused: "person"},
-		{name: "a plan review", actor: busPerson, stored: map[string]any{"kind": "plan_review"}, refused: "plan_review"},
-		{name: "an approval naming nobody", actor: busNobody, refused: "person"},
-		{name: "the person's approval", actor: busPerson, queued: true},
-		{name: "stored as a carry and delivered as none", actor: busPerson, stored: map[string]any{"carries_version": 1}},
-		{name: "stored as none and delivered as a carry", actor: busPerson, delivered: map[string]any{"carries_version": 1}, queued: true},
-	}
-	parkedKeys := make([]string, len(parked))
-	for i := range parked {
-		parkedKeys[i] = r.key(100 + i)
-		r.parkedRoot(parkedKeys[i], "spec-"+parkedKeys[i])
 	}
 	r.boot()
 	r.waitSeeded(record.OutboxKindGateSeed, roots...)
@@ -132,48 +100,9 @@ func TestASessionsOrAnAppsApprovalOpensNoGate(t *testing.T) {
 			assertRefused(t, refused, row.version, actorName(row.actor), row.refusedKind, row.refusedCarry)
 		})
 	}
-
-	t.Run("seven parked labelled roots", func(t *testing.T) {
-		release := r.board.holdWrites()
-		for i, row := range parked {
-			key := parkedKeys[i]
-			stored := r.approval(key, "spec-"+key, 1, 2, row.actor).with(row.stored)
-			r.store(stored)
-			r.applied(stored.with(row.delivered))
-		}
-		for i, row := range parked {
-			t.Run(row.name, func(t *testing.T) {
-				key := parkedKeys[i]
-				if pending := r.handoverPending(key); pending != row.queued {
-					t.Fatalf("a person's handover of %s pending = %t, want %t", key, pending, row.queued)
-				}
-				refused := r.refusals(key, "spec-"+key)
-				if row.refused == "" {
-					if len(refused) != 0 {
-						t.Fatalf("lines %q of %s = %v, want none", intake.NotAPersonsApprovalLine, key, refused)
-					}
-					return
-				}
-				assertRefused(t, refused, 1, actorName(row.actor), row.refused, nil)
-			})
-		}
-		release()
-		r.waitDelivered(parkedKeys...)
-		for i, row := range parked {
-			t.Run(row.name+", once the writes are released", func(t *testing.T) {
-				want := 0
-				if row.queued {
-					want = 1
-				}
-				if got := r.todoWrites(parkedKeys[i]); got != want {
-					t.Fatalf("todo writes of %s = %d, want %d", parkedKeys[i], got, want)
-				}
-			})
-		}
-	})
 }
 
-func TestAPersonsApprovalIsToldFromACarryByDispatchsRecordNotItsReason(t *testing.T) {
+func TestAPersonsApprovalAndItsCarryOpenTheGateRegardlessOfReason(t *testing.T) {
 	t.Parallel()
 	r := newBusRig(t)
 	carried, restored := r.key(1), r.key(2)
@@ -181,27 +110,26 @@ func TestAPersonsApprovalIsToldFromACarryByDispatchsRecordNotItsReason(t *testin
 		r.gatedRoot(key, "spec-"+key, 1)
 	}
 	const carryWords = "Carried forward from the approval of version 1: the answer to the open ask was the whole change"
-	type parkedRow struct {
+	reasons := []struct {
 		name    string
 		payload map[string]any
 		version int
-		queued  bool
+	}{
+		{name: "a carry whose reason does not say carried forward", payload: map[string]any{"carries_version": 1, "reason": "Kept from version 1"}, version: 2},
+		{name: "null carries_version with the carry's old words", payload: map[string]any{"reason": carryWords}, version: 1},
+		{name: "null carries_version with reason Approved", payload: map[string]any{"reason": "Approved"}, version: 1},
+		{name: "no carries_version with the carry's old words", payload: map[string]any{"carries_version": nil, "reason": carryWords}, version: 1},
+		{name: "no carries_version with reason Approved", payload: map[string]any{"carries_version": nil, "reason": "Approved"}, version: 1},
 	}
-	parked := []parkedRow{
-		{name: "a carry, whose reason names no carry", payload: map[string]any{"carries_version": 1, "reason": "Kept from version 1"}, version: 2},
-		{name: "the person's approval, carry_version null, with the carry's old words", payload: map[string]any{"reason": carryWords}, version: 1, queued: true},
-		{name: "the person's approval, carry_version null, reason Approved", payload: map[string]any{"reason": "Approved"}, version: 1, queued: true},
-		{name: "the person's approval, no carries_version key, with the carry's old words", payload: map[string]any{"carries_version": nil, "reason": carryWords}, version: 1, queued: true},
-		{name: "the person's approval, no carries_version key, reason Approved", payload: map[string]any{"carries_version": nil, "reason": "Approved"}, version: 1, queued: true},
-	}
-	parkedKeys := make([]string, len(parked))
-	for i := range parked {
-		parkedKeys[i] = r.key(100 + i)
-		r.parkedRoot(parkedKeys[i], "spec-"+parkedKeys[i])
+	keys := []string{carried, restored}
+	for i := range reasons {
+		key := r.key(100 + i)
+		r.gatedRoot(key, "spec-"+key, 1)
+		keys = append(keys, key)
 	}
 	r.boot()
-	r.waitSeeded(record.OutboxKindGateSeed, carried, restored)
-	for _, key := range []string{carried, restored} {
+	r.waitSeeded(record.OutboxKindGateSeed, keys...)
+	for _, key := range keys {
 		r.board.holdDocument("spec-" + key)
 	}
 	stepAt := func(t *testing.T, key string, open bool, latest int) {
@@ -245,33 +173,12 @@ func TestAPersonsApprovalIsToldFromACarryByDispatchsRecordNotItsReason(t *testin
 		stepAt(t, restored, true, 3)
 	})
 
-	t.Run("parked labelled roots", func(t *testing.T) {
-		release := r.board.holdWrites()
-		for i, row := range parked {
-			key := parkedKeys[i]
-			stored := r.approval(key, "spec-"+key, row.version, 2, busPerson).with(row.payload)
-			r.store(stored)
-			r.applied(stored)
-		}
-		for i, row := range parked {
-			t.Run(row.name, func(t *testing.T) {
-				if pending := r.handoverPending(parkedKeys[i]); pending != row.queued {
-					t.Fatalf("a person's handover of %s pending = %t, want %t", parkedKeys[i], pending, row.queued)
-				}
-			})
-		}
-		release()
-		r.waitDelivered(parkedKeys...)
-		for i, row := range parked {
-			t.Run(row.name+", once the writes are released", func(t *testing.T) {
-				want := 0
-				if row.queued {
-					want = 1
-				}
-				if got := r.todoWrites(parkedKeys[i]); got != want {
-					t.Fatalf("todo writes of %s = %d, want %d", parkedKeys[i], got, want)
-				}
-			})
-		}
-	})
+	for i, row := range reasons {
+		t.Run(row.name, func(t *testing.T) {
+			key := keys[i+2]
+			stepAt(t, key, false, 1)
+			storedAndHandled(r.approval(key, "spec-"+key, row.version, 2, busPerson).with(row.payload))
+			stepAt(t, key, true, row.version)
+		})
+	}
 }

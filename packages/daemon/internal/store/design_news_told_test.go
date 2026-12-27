@@ -20,7 +20,10 @@ import (
 )
 
 type toldRig struct {
-	*keptRig
+	t        *testing.T
+	ctx      context.Context
+	store    *Store
+	at       time.Time
 	reviewer supervise.Claim
 }
 
@@ -31,7 +34,7 @@ const (
 
 func newToldRig(t *testing.T) *toldRig {
 	t.Helper()
-	r := &toldRig{keptRig: newKeptRig(t)}
+	r := &toldRig{t: t, ctx: t.Context(), store: migratedStore(t), at: time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)}
 	r.issue(toldRoot, toldRoot)
 	r.issue(toldChild, toldRoot)
 	token, err := claim.NewToken("legion", toldChild, claim.RoleReviewer)
@@ -44,6 +47,20 @@ func newToldRig(t *testing.T) *toldRig {
 		t.Fatalf("put the reviewer's claim: %v", err)
 	}
 	return r
+}
+
+func (r *toldRig) exec(sql string, args ...any) {
+	r.t.Helper()
+	if _, err := r.store.Pool().Exec(r.ctx, sql, args...); err != nil {
+		r.t.Fatalf("%s: %v", sql, err)
+	}
+}
+
+func (r *toldRig) issue(key, tree string) {
+	r.t.Helper()
+	r.exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ($1, $2, 'LEGION', $1, 'admitted', 1, 'in_progress', 'A', 1)
+		on conflict (key) do update set tree = excluded.tree`, key, tree)
 }
 
 func (r *toldRig) tell(issue string, audience record.DesignAudience, versions map[record.DesignStep]int, openingOwed bool) {

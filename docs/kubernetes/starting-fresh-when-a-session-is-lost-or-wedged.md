@@ -77,8 +77,8 @@ Both refuse a claim between states, queued or with a launch in flight, and a cla
 Where the read finds no process behind a claim stored working the two part: the fresh session reaches that claim, and the compaction refuses it `CLAIM_NOT_RUNNING`, naming `fresh_session` (`legion claims retry --fresh-session`) as what starts it again, because it has no agent to ask and no session to compact.
 The project's own controller claim is the one exception: the fresh session refuses it in every state, and the daemon's controller keeper ends a turn of a controller stored working only once that turn has stayed open longer than `controller_turn_bound_minutes` (90 by default, `0` off), so the compaction names the operator's `legion claims stop --claim <token>` instead, which waits for no bound, after which the keeper launches the queued controller.
 Each refusal says what the claim is doing when it is given, and which operation reaches each state `legion claims list` shows: it names no report, turn, hold or relaunch to come, and ends by telling the caller to ask again later and read the claim's state in that list.
-The compaction refuses three more: a claim that is queued or failed, which runs no session to ask and whose refusal names what starts it again, the fresh session for a workflow role and the daemon's controller keeper for the project's own controller claim, a claim whose agent has registered and is not ready yet, which has no session to ask either and which the fresh session reaches, and a claim whose role runs on the Claude Code harness, which has no Oh My Pi session to compact at all.
-The daemon routes a `provider-errors on <KEY>` alert outside the controller, as it routes every other alert.
+Compaction also refuses a queued or failed claim, a claim that registered but is not ready, and a role that runs on the Claude Code harness.
+The daemon records repeated provider failures without sending a notice.
 The daemon serves compaction, fresh session, stop and retry to the project's controller alone.
 The routes refuse every other grant, including an architect's, with `403 CONTROLLER_REQUIRED` before reading the claim (`agentDoor`, `packages/daemon/internal/api/agentdoor.go`).
 For all four controller actions, pass the agent token from `read_state` as `claim`.
@@ -87,7 +87,7 @@ It returns `404 NO_CLAIM` for an unknown claim, a claim outside the project, or 
 For the step's worker, compaction and fresh session check under the claim's lock that the claim still works the step.
 A fresh session that cancels a start in flight checks at the cancel, before taking the lock.
 If the step already moved, the daemon returns `409`.
-An architect asks the controller with the `legion` tool's `escalate`, which the daemon queues for the controller as an `architect-escalation` notice (`packages/pi-legion/src/tools.ts`); a phase worker asks its architect.
+An architect asks the controller in a message, with the role, the issue and the evidence; a phase worker asks its architect.
 The controller's compaction and fresh session have the operator's effect, codes and answer, and only the authentication differs.
 The controller's own agent is a case of its own: a fresh session of it is refused whatever state its claim is in, because the daemon's controller keeper is what starts the controller — it launches a queued one, retries one that failed, and ends a turn that stays open longer than `controller_turn_bound_minutes` (90 by default, `0` off) — where a compaction of it is not refused, since the session, its process and everything the controller holds stay and only the transcript gets shorter.
 The controller cannot target its own claim through these actions.

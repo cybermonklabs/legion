@@ -83,6 +83,27 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 		}
 	})
 
+	t.Run("a person's approval waits for the stored event", func(t *testing.T) {
+		t.Parallel()
+		pair := readBackPair(t, "artifact-approved-person")
+		r := newReadBack(t)
+		r.feed.store(pair.key, pair.id, pair.event)
+		r.feed.fail(errFeedUnanswered)
+		first := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
+		r.requireReads(t, pair.asked())
+		r.requireNothingHandled(t)
+		r.requireNotProcessed(t)
+		requireAsked(t, first, 0, 0, 1)
+
+		r.feed.answer()
+		second := r.deliver(first.deliveredAgain(2))
+		r.requireReads(t, pair.asked(), pair.asked())
+		r.requireNothingPrepared(t)
+		r.requireApplied(t, decodedEvent(t, pair.key, pair.event))
+		r.requireProcessedOnce(t, pair.eventID())
+		requireAsked(t, second, 1, 0, 0)
+	})
+
 	t.Run("a read that fails, then answers that Dispatch stores no event of the id", func(t *testing.T) {
 		t.Parallel()
 		pair := readBackPair(t, "issue-updated")
@@ -155,6 +176,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 		t.Parallel()
 		pair := readBackPair(t, "issue-updated")
 		r := newReadBack(t)
+		seedReadbackOwner(t, r, pair.key)
 		r.run.spec.GiveUpDeliveries, r.run.spec.GiveUpAfter = 2, 0
 		r.feed.fail(errFeedUnanswered)
 		first := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
@@ -199,6 +221,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 			t.Parallel()
 			pair := readBackPair(t, "issue-updated")
 			r := newReadBack(t)
+			seedReadbackOwner(t, r, pair.key)
 			r.run.spec.GiveUpDeliveries, r.run.spec.GiveUpAfter = 2, 0
 			r.feed.fail(errFeedUnanswered)
 			first := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
@@ -238,6 +261,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 		t.Parallel()
 		pair := readBackPair(t, "issue-updated")
 		r := newReadBack(t)
+		seedReadbackOwner(t, r, pair.key)
 		r.feed.fail(errFeedUnanswered)
 		retained := readBackNow.Add(-(notificationStreamMaxAge - 30*time.Second))
 		first := r.deliver(r.message(pair.subject, pair.envelope, 10, retained))

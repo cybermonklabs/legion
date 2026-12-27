@@ -449,6 +449,10 @@ func TestStepWorkerLostStopsAtItsLimit(t *testing.T) {
 			effects[0].Notice.To != "L-1/architect" || effects[0].Notice.Task != "a" || effects[0].Notice.Place != 3 {
 			t.Fatalf("%s emitted %v (%+v), want the architect's worker-restarts-stopped notice of task a at 3 alone", c.name, got, effects)
 		}
+		if why := effects[0].Notice.Why; !strings.Contains(why, "Fix the cause, then send the project's controller a message to retry the claim t") ||
+			!strings.Contains(why, "legion claims retry --claim t") || strings.Contains(why, "escalate") {
+			t.Errorf("restart guidance = %q; want a message to the controller to retry the claim once the cause is fixed", why)
+		}
 		if want := append(slices.Clone(twice.LostWorkers), point(3, 3, 0)); !reflect.DeepEqual(next.LostWorkers, want) {
 			t.Errorf("%s kept %+v, want %+v", c.name, next.LostWorkers, want)
 		}
@@ -493,8 +497,8 @@ func TestLossLimitKeepsNormalEscalationAndClaimRetry(t *testing.T) {
 			t.Fatalf("%s emitted %v (%+v); want the architect's worker-restarts-stopped notice alone", what, got, effects)
 		}
 		if n := effects[0].Notice; n.Kind != NoticeRestartsStopped || n.To != "L-1/architect" || n.Task != "a" || n.Place != 3 || n.Role != Tester ||
-			!strings.Contains(n.Why, "escalate") || !strings.Contains(n.Why, "legion claims retry") {
-			t.Fatalf("%s told %+v; want the architect's worker-restarts-stopped notice of the tester at step 3 naming escalate and legion claims retry", what, n)
+			strings.Contains(n.Why, "escalate") || !strings.Contains(n.Why, "send the project's controller a message to retry the claim") {
+			t.Fatalf("%s told %+v; want the architect's worker-restarts-stopped notice of the tester at step 3 sending the controller a message, not escalate", what, n)
 		}
 		if len(s.Owed) != 0 || !reflect.DeepEqual(s.Runs, start.Runs) || s.Tasks[0].At != 3 || s.Tasks[0].State != TaskRunning {
 			t.Fatalf("%s left owed %+v, runs %+v and task %+v; want the step open on entry 1 and owed nothing", what, s.Owed, s.Runs, s.Tasks[0])

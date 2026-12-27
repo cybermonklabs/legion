@@ -2334,14 +2334,12 @@ func TestDroppingCatchUpsLeavesTheRowALaneIsLeasing(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	at := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
-	ref := "dispatch://LEGION-1/ask/ask-1"
-	kept := KeptDecisions{Decisions: []DecisionMark{{Ref: ref, At: at, Issue: "LEGION-1"}}}
+	const ref = "A person approved version 2 of the primary document."
+	kept := KeptDecisions{KeptApproval: KeptApproval{Step: DesignStepSpec, Approved: 2, Latest: 3}}
 	var catchUp int64
 	inTx(t, st, func(tx pgx.Tx) {
 		putRoot(t, ctx, records, tx, "LEGION-1")
-		must(t, records.AddParkedDecision(ctx, tx, ParkedDecision{Issue: "LEGION-1", Ref: ref, Decision: DecisionAskAnswered,
-			Actor: "user:alice", At: at}))
+		must(t, records.KeepReadmittedApproval(ctx, tx, "LEGION-1", kept.KeptApproval))
 		row, err := NewOutboxRow("LEGION-1", Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "the tree of LEGION-1",
 			CatchUp: &CatchUp{Generation: 1, Launch: 1, Decided: ref, Kept: &kept}}, now)
 		must(t, err)
@@ -2386,7 +2384,7 @@ func TestDroppingCatchUpsLeavesTheRowALaneIsLeasing(t *testing.T) {
 	var claimedBy int64
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, tx.QueryRow(ctx, "select count(*) from outbox where id = $1 and lease_until > $2", catchUp, now).Scan(&left))
-		must(t, tx.QueryRow(ctx, "select coalesce(claimed_by, 0) from parked_decisions where issue = 'LEGION-1' and ref = $1", ref).Scan(&claimedBy))
+		must(t, tx.QueryRow(ctx, "select coalesce(claimed_by, 0) from readmitted_approvals where issue = 'LEGION-1'").Scan(&claimedBy))
 	})
 	if left != 1 || claimedBy != catchUp {
 		t.Fatalf("after the drop the leased catch-up %d is in the outbox %d times and %s is claimed by row %d; want the row kept under its "+
@@ -2401,14 +2399,12 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	at := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
-	ref := "dispatch://LEGION-1/ask/ask-1"
-	kept := KeptDecisions{Decisions: []DecisionMark{{Ref: ref, At: at, Issue: "LEGION-1"}}}
+	const ref = "A person approved version 2 of the primary document."
+	kept := KeptDecisions{KeptApproval: KeptApproval{Step: DesignStepSpec, Approved: 2, Latest: 3}}
 	var catchUp int64
 	inTx(t, st, func(tx pgx.Tx) {
 		putRoot(t, ctx, records, tx, "LEGION-1")
-		must(t, records.AddParkedDecision(ctx, tx, ParkedDecision{Issue: "LEGION-1", Ref: ref, Decision: DecisionAskAnswered,
-			Actor: "user:alice", At: at}))
+		must(t, records.KeepReadmittedApproval(ctx, tx, "LEGION-1", kept.KeptApproval))
 		row, err := NewOutboxRow("LEGION-1", Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "the tree of LEGION-1",
 			CatchUp: &CatchUp{Generation: 1, Launch: 1, Decided: ref, Kept: &kept}}, now)
 		must(t, err)
@@ -2428,8 +2424,8 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 	txAdopt, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	must(t, err)
 	defer func() { _ = txAdopt.Rollback(ctx) }()
-	if _, _, err := records.UnclaimedKept(ctx, txAdopt, "LEGION-1"); err != nil {
-		t.Fatalf("lock the decisions owed to LEGION-1: %v", err)
+	if _, err := records.UnclaimedKept(ctx, txAdopt, "LEGION-1"); err != nil {
+		t.Fatalf("lock the readmitted approval of LEGION-1: %v", err)
 	}
 	finished := make(chan error, 1)
 	go func() {
@@ -2461,7 +2457,7 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 	var claimedBy int64
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, tx.QueryRow(ctx, "select count(*) from outbox where id = $1", catchUp).Scan(&left))
-		must(t, tx.QueryRow(ctx, "select coalesce(claimed_by, 0) from parked_decisions where issue = 'LEGION-1' and ref = $1", ref).Scan(&claimedBy))
+		must(t, tx.QueryRow(ctx, "select coalesce(claimed_by, 0) from readmitted_approvals where issue = 'LEGION-1'").Scan(&claimedBy))
 	})
 	if left != 0 || claimedBy != 0 {
 		t.Fatalf("after both committed the catch-up %d is in the outbox %d times and %s is claimed by row %d; want the finished row gone "+
@@ -2475,14 +2471,12 @@ func TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	at := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
-	ref := "dispatch://LEGION-1/ask/ask-1"
-	kept := KeptDecisions{Decisions: []DecisionMark{{Ref: ref, At: at, Issue: "LEGION-1"}}}
+	const ref = "A person approved version 2 of the primary document."
+	kept := KeptDecisions{KeptApproval: KeptApproval{Step: DesignStepSpec, Approved: 2, Latest: 3}}
 	var catchUp int64
 	inTx(t, st, func(tx pgx.Tx) {
 		putRoot(t, ctx, records, tx, "LEGION-1")
-		must(t, records.AddParkedDecision(ctx, tx, ParkedDecision{Issue: "LEGION-1", Ref: ref, Decision: DecisionAskAnswered,
-			Actor: "user:alice", At: at}))
+		must(t, records.KeepReadmittedApproval(ctx, tx, "LEGION-1", kept.KeptApproval))
 		row, err := NewOutboxRow("LEGION-1", Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "the tree of LEGION-1",
 			CatchUp: &CatchUp{Generation: 1, Launch: 1, Decided: ref, Kept: &kept}}, now)
 		must(t, err)
@@ -2538,7 +2532,7 @@ func TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued(t *testing.T) {
 	var claimedBy int64
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, tx.QueryRow(ctx, "select count(*) from outbox where id in ($1, $2)", catchUp, copyID).Scan(&left))
-		must(t, tx.QueryRow(ctx, "select coalesce(claimed_by, 0) from parked_decisions where issue = 'LEGION-1' and ref = $1", ref).Scan(&claimedBy))
+		must(t, tx.QueryRow(ctx, "select coalesce(claimed_by, 0) from readmitted_approvals where issue = 'LEGION-1'").Scan(&claimedBy))
 	})
 	if left != 0 || claimedBy != 0 {
 		t.Fatalf("after the drop %d of the catch-up and its copy are in the outbox and %s is claimed by row %d; want both gone and the "+
@@ -2560,7 +2554,7 @@ func (r *catchUpDrop) catchUp(kept bool, copies int64) int64 {
 	ctx := context.Background()
 	catchUp := &CatchUp{Generation: 1, Launch: 1}
 	if kept {
-		catchUp.Decided, catchUp.Kept = r.kept.Decisions[0].Ref, &r.kept
+		catchUp.Decided, catchUp.Kept = "A person approved version 2 of the primary document.", &r.kept
 	}
 	notice := Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "the tree of LEGION-1", CatchUp: catchUp}
 	if copies != 0 {
@@ -2616,8 +2610,6 @@ func (r *catchUpDrop) told(id int64) {
 
 func TestDroppingCatchUpsKeepsATellingWhileARowOfItHoldsAClaim(t *testing.T) {
 	t.Parallel()
-	at := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
-	ref := "dispatch://LEGION-1/ask/ask-1"
 	for _, tc := range []struct {
 		name  string
 		queue func(r *catchUpDrop) (keeps []int64, claimedBy int64)
@@ -2656,12 +2648,11 @@ func TestDroppingCatchUpsKeepsATellingWhileARowOfItHoldsAClaim(t *testing.T) {
 			ctx := context.Background()
 			st := migratedStore(t)
 			records := NewStore()
-			r := &catchUpDrop{t: t, st: st, records: records, kept: KeptDecisions{Decisions: []DecisionMark{{Ref: ref, At: at, Issue: "LEGION-1"}}},
+			r := &catchUpDrop{t: t, st: st, records: records, kept: KeptDecisions{KeptApproval: KeptApproval{Step: DesignStepSpec, Approved: 2, Latest: 3}},
 				claimedAt: time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond), lease: time.Minute}
 			inTx(t, st, func(tx pgx.Tx) {
 				putRoot(t, ctx, records, tx, "LEGION-1")
-				must(t, records.AddParkedDecision(ctx, tx, ParkedDecision{Issue: "LEGION-1", Ref: ref, Decision: DecisionAskAnswered,
-					Actor: "user:alice", At: at}))
+				must(t, records.KeepReadmittedApproval(ctx, tx, "LEGION-1", r.kept.KeptApproval))
 			})
 			keeps, claimedBy := tc.queue(r)
 
@@ -2677,12 +2668,12 @@ func TestDroppingCatchUpsKeepsATellingWhileARowOfItHoldsAClaim(t *testing.T) {
 				must(t, err)
 				left, err = pgx.CollectRows(rows, pgx.RowTo[int64])
 				must(t, err)
-				must(t, tx.QueryRow(ctx, "select coalesce(claimed_by, 0) from parked_decisions where issue = 'LEGION-1' and ref = $1", ref).Scan(&claimed))
+				must(t, tx.QueryRow(ctx, "select coalesce(claimed_by, 0) from readmitted_approvals where issue = 'LEGION-1'").Scan(&claimed))
 			})
 			if !slices.Equal(left, keeps) || claimed != claimedBy {
-				t.Fatalf("after a drop past the lease of each claim taken at %s, the catch-ups %v are in the outbox and %s is "+
-					"claimed by row %d; want %v kept and the decision claimed by row %d",
-					r.claimedAt.Format(time.RFC3339Nano), left, ref, claimed, keeps, claimedBy)
+				t.Fatalf("after a drop past the lease taken at %s, the catch-ups in the outbox are %v and the approval is "+
+					"claimed by row %d; want catch-ups %v and claim by row %d",
+					r.claimedAt.Format(time.RFC3339Nano), left, claimed, keeps, claimedBy)
 			}
 		})
 	}
@@ -3193,75 +3184,6 @@ func TestRoleClaimsReadsTheClaimsAloneOfTheTokensItIsGiven(t *testing.T) {
 		}
 		if _, found := claims[merger]; found {
 			t.Fatalf("the answer holds %s, a role the store has no claim of", merger)
-		}
-	})
-}
-
-func TestAParkedDecisionKeepsTheNewestPerRefAndIsForgottenOnlyWhereItWasNamed(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st := migratedStore(t)
-	records := NewStore()
-	t0 := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
-	spec, ask := "dispatch://LEGION-210/spec", "dispatch://LEGION-210/ask/a"
-	inTx(t, st, func(tx pgx.Tx) {
-		seedAt(t, tx, issueFixture("LEGION-210"), phase.Implementing)
-	})
-	for _, decision := range []ParkedDecision{
-		{Issue: "LEGION-210", Ref: ask, Decision: DecisionAskAnswered, Actor: "user:alice", At: t0},
-		{Issue: "LEGION-210", Ref: spec, Decision: DecisionDesignChangesRequested, Actor: "user:alice", At: t0},
-		{Issue: "LEGION-210", Ref: spec, Decision: DecisionDesignApproved, Actor: "user:alice", At: t0.Add(2 * time.Second), Seq: 12,
-			Artifact: "artifact-210", Version: 3},
-		{Issue: "LEGION-210", Ref: ask, Decision: DecisionAskResolved, Actor: "user:bob", At: t0.Add(time.Second)},
-		{Issue: "LEGION-210", Ref: ask, Decision: DecisionAskAnswered, Actor: "user:carol", At: t0.Add(-time.Second)},
-	} {
-		inTx(t, st, func(tx pgx.Tx) {
-			must(t, records.AddParkedDecision(ctx, tx, decision))
-		})
-	}
-	var named []ParkedDecision
-	inTx(t, st, func(tx pgx.Tx) {
-		var err error
-		named, err = records.ParkedDecisions(ctx, tx, "LEGION-210")
-		must(t, err)
-	})
-	want := []ParkedDecision{
-		{Issue: "LEGION-210", Ref: spec, Decision: DecisionDesignApproved, Actor: "user:alice", At: t0.Add(2 * time.Second), Seq: 12,
-			Artifact: "artifact-210", Version: 3},
-		{Issue: "LEGION-210", Ref: ask, Decision: DecisionAskResolved, Actor: "user:bob", At: t0.Add(time.Second)},
-	}
-	if len(named) != len(want) {
-		t.Fatalf("read %#v, want %#v", named, want)
-	}
-	for i := range want {
-		got := named[i]
-		if got.Issue != want[i].Issue || got.Ref != want[i].Ref ||
-			got.Decision != want[i].Decision || got.Actor != want[i].Actor ||
-			!got.At.Equal(want[i].At) || got.Seq != want[i].Seq || got.Artifact != want[i].Artifact ||
-			got.Version != want[i].Version {
-			t.Fatalf("read[%d] = %#v, want %#v: each ref keeps its newest decision", i, got, want[i])
-		}
-	}
-	inTx(t, st, func(tx pgx.Tx) {
-		again, err := records.ParkedDecisions(ctx, tx, "LEGION-210")
-		must(t, err)
-		if len(again) != len(want) {
-			t.Fatalf("a second read = %#v, want the rows still kept: only a delivery forgets them", again)
-		}
-	})
-	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.AddParkedDecision(ctx, tx, ParkedDecision{Issue: "LEGION-210", Ref: spec,
-			Decision: DecisionDesignChangesRequested, Actor: "user:carol", At: t0.Add(time.Hour)}))
-		must(t, records.ForgetKeptDecisions(ctx, tx, "LEGION-210", KeptDecisions{Decisions: []DecisionMark{
-			{Ref: spec, At: t0.Add(2 * time.Second)}, {Ref: ask, At: t0.Add(time.Second)}}}, 0))
-	})
-	inTx(t, st, func(tx pgx.Tx) {
-		left, err := records.ParkedDecisions(ctx, tx, "LEGION-210")
-		must(t, err)
-		if len(left) != 1 || left[0].Ref != spec || left[0].Decision != DecisionDesignChangesRequested || left[0].Actor != "user:carol" ||
-			left[0].Artifact != "" || left[0].Version != 0 {
-			t.Fatalf("after the forget %#v, want only the decision kept since it was named, with no document and no version, "+
-				"as it was kept", left)
 		}
 	})
 }

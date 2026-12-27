@@ -38,7 +38,6 @@ import {
   LegionDefectWithdrawResponse,
   LegionEmptyResponse,
   LegionErrorResponse,
-  LegionEscalateRequest,
   LegionFreshSessionResponse,
   LegionGateRegisterRequest,
   LegionGrantRequest,
@@ -86,7 +85,6 @@ import {
   LegionRootCloseRequest,
   LegionSessionActivity,
   LegionSignOffRequest,
-  LegionStallStoppedRequest,
   LegionStateResponse,
   LegionTaskStopRequest,
   LegionTurnOutcomeResponse,
@@ -1613,20 +1611,6 @@ test("every request the plugin sends parses and names its required fields", () =
       LegionPhaseBackwardRequest,
       { grantId: "grant-208", to: "implementing", reason: "test failed" },
     ],
-    [
-      "escalate",
-      LegionEscalateRequest,
-      {
-        grantId: "grant-208",
-        requestId: "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e",
-        reason: "needs controller triage",
-      },
-    ],
-    [
-      "stall stopped",
-      LegionStallStoppedRequest,
-      { grantId: "grant-208", toolCallId: "toolu_01ABC", tool: "bash", stop: "exit-cap", exits: 3 },
-    ],
     ["signoff", LegionSignOffRequest, { grantId: "grant-208", issue: "LEGION-208" }],
     [
       "root close",
@@ -1801,12 +1785,17 @@ test("the pod release records are read with every field optional and each word a
     confirmations: [{ caller: { kind: "a_later_caller" }, usedAct: "a_later_act" }],
   };
   expect(LegionPodReleaseRecordsResponse.parse(later)).toEqual(later);
+  const historical = {
+    observations: [{ controllerNotice: { outboxId: 900002, outcome: "delivered" } }],
+  };
+  expect(LegionPodReleaseRecordsResponse.parse(historical)).toEqual(historical);
   for (const wrong of [
     { observations: [{ podUid: "" }] },
     { observations: [{ observedAt: "not a time" }] },
     { observations: [{ lastReadAt: "not a time" }] },
     { observations: [{ lastEvidence: "one line" }] },
     { observations: [{ architectNotice: { outboxId: 0 } }] },
+    { observations: [{ controllerNotice: { outboxId: 0 } }] },
     { confirmations: [{ id: "3" }] },
     { confirmations: [{ confirmedBy: "" }] },
     { confirmations: [{ startedRow: -1 }] },

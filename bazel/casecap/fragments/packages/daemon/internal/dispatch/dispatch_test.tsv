@@ -47,7 +47,6 @@
 ["TestListChildrenAsksForTheParentInEveryProject"]	300
 ["TestListIssuesFiltersStatusesWithoutChangingDispatchOrder"]	300
 ["TestOutageWritesGoToTheDedicatedRouteUnderTheEffectKey"]	300
-["TestParkedLabelledReadsTheListingOfParkedLabelledIssues"]	300
 ["TestPermanentRefusalTellsAConflictByItsCode"]	300
 ["TestPlanDocumentAnswersAnOlderBuildsRefusal"]	300
 ["TestPlanDocumentKeepsQualifiedWorkflowBinding"]	300

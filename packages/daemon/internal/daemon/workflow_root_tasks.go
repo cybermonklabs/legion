@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -41,30 +39,11 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 	var narrowed bool
 	var root *record.Issue
 	var start workflow.ArchitectStart
-	var left []record.DecisionMark
 	if err := store.TransactScoped(ctx, w.pool, "narrow a root", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		holds, err := w.records.HeldKeptRefs(ctx, tx, c.Token, d.ID)
-		if err != nil {
-			return err
-		}
-		stays, left, root = record.KeptDecisions{KeptApproval: named.KeptApproval}, nil, nil
+		stays = named
 		// kept for one release: design-gate-rows
 		if stays.Step != "" && !stays.Step.Valid() {
 			stays.KeptApproval = record.KeptApproval{}
-		}
-		for _, mark := range named.Decisions {
-			if !slices.Contains(holds, mark.Ref) {
-				continue
-			}
-			issue, err := w.records.Issue(ctx, tx, mark.Issue)
-			if err != nil {
-				return err
-			}
-			if issue != nil && issue.Tree != c.Tree {
-				left = append(left, mark)
-				continue
-			}
-			stays.Decisions = append(stays.Decisions, mark)
 		}
 		gates, err := workflow.ForgetSuperseded(ctx, tx, w.records, w.gatedSteps, c.Tree, stays)
 		if err != nil {
@@ -76,8 +55,7 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 				return err
 			}
 		}
-		narrowed = len(stays.Decisions) != len(named.Decisions) || stays.KeptApproval != named.KeptApproval ||
-			!strings.Contains(d.Task, decided)
+		narrowed = stays != named || !strings.Contains(d.Task, decided)
 		if narrowed {
 			if root, err = w.records.Issue(ctx, tx, c.Tree); err != nil {
 				return err
@@ -88,14 +66,7 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 				}
 			}
 		}
-		if len(left) == 0 {
-			return nil
-		}
-		trees, err := w.records.ReleaseHeldDecisions(ctx, tx, c.Token, d.ID, left)
-		if err != nil {
-			return err
-		}
-		return w.engine.CatchUpTheTreesOwed(ctx, tx, trees, time.Now().UTC())
+		return nil
 	}); err != nil {
 		return "", nil, nil, fmt.Errorf("read what the task held for %s still names of %s's tree: %w", c.Token, c.Tree, err)
 	}
@@ -110,7 +81,7 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 		return "", nil, nil, nil
 	}
 	var kept []byte
-	if len(stays.Decisions) > 0 || stays.Approved != 0 {
+	if stays.Approved != 0 {
 		var err error
 		if kept, err = keptJSON(&stays); err != nil {
 			return "", nil, nil, fmt.Errorf("encode what the task held for %s still names: %w", c.Token, err)
