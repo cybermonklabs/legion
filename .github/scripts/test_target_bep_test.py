@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from test_target_fixture import LABEL, TestTargetFixture
+from test_target_fixture import LABEL, TestTargetFixture, generated_xml
 
 
 class TestTargetProof(TestTargetFixture):
@@ -218,6 +218,121 @@ class TestTargetProof(TestTargetFixture):
                 self.save_events(variant)
                 self.collect(succeeds=False)
                 self.assert_refusal({LABEL: [report / "test.xml", report / "test.log"]})
+
+    def printed(self, result):
+        """The attempt and missing lines of a collect, each as its fields; every other line is left out."""
+        rows = {"attempt": [], "missing": []}
+        for line in result.stdout.splitlines():
+            kind, *fields = line.split(" ")
+            if kind in rows:
+                rows[kind].append({"label": fields[0], **dict(field.split("=", 1) for field in fields[1:])})
+        return rows["attempt"], rows["missing"]
+
+    def test_each_attempt_is_printed_with_its_own_strategy_and_certified_cases(self):
+        labels = (LABEL, "//example:second_test")
+        coordinates = ((1, 1, 1), (1, 2, 1), (2, 1, 1), (2, 2, 1), (2, 2, 2))
+        strategies = ("linux-sandbox", "local", "processwrapper-sandbox", "worker", "linux-sandbox") * 2
+        for mode in ("target-exit", "go-cases"):
+            with self.subTest(evidence=mode):
+                events, _ = self.request_fixture(mode, labels=labels, coordinates=coordinates)
+                results = [event for event in events if "testResult" in event]
+                for event, strategy in zip(results, strategies, strict=True):
+                    event["testResult"]["executionInfo"]["strategy"] = strategy
+                self.save_events(events)
+                attempts, missing = self.printed(self.collect())
+                self.assertEqual(missing, [])
+                self.assertEqual(
+                    [(row["label"], row["run"], row["shard"], row["attempt"], row["strategy"]) for row in attempts],
+                    [
+                        (label, f"{run}/2", f"{shard}/2", str(attempt), strategy)
+                        for (label, (run, shard, attempt)), strategy in zip(
+                            ((label, place) for label in labels for place in coordinates), strategies, strict=True,
+                        )
+                    ],
+                )
+                for row in attempts:
+                    self.assertEqual(
+                        (row["status"], row["cached_locally"], row["cached_remotely"], row["cases"], row["request"]),
+                        ("PASSED", "no", "no", "2", "accepted"),
+                    )
+
+    def test_an_accepted_result_shows_as_unknown_what_it_does_not_name(self):
+        events, _ = self.fixture()
+        for name, execution, strategy, remotely in (
+            ("no execution info", None, "UNKNOWN", "UNKNOWN"),
+            ("empty strategy", {"strategy": "", "cachedRemotely": False}, "UNKNOWN", "no"),
+            ("no strategy", {"cachedRemotely": False}, "UNKNOWN", "no"),
+            ("other words", {"strategy": "some other words"}, "UNKNOWN", "no"),
+            ("a long word", {"strategy": "x" * 100_000}, "UNKNOWN", "no"),
+            ("a second line", {"strategy": "linux-sandbox\nattempt forged"}, "UNKNOWN", "no"),
+            ("no cache flag", {"strategy": "linux-sandbox"}, "linux-sandbox", "no"),
+        ):
+            with self.subTest(name):
+                changed = json.loads(json.dumps(events))
+                del changed[1]["testResult"]["executionInfo"]
+                if execution is not None:
+                    changed[1]["testResult"]["executionInfo"] = execution
+                self.save_events(changed)
+                result = self.collect()
+                [row], missing = self.printed(result)
+                self.assertEqual((row["strategy"], row["cached_remotely"], row["request"], missing), (strategy, remotely, "accepted", []))
+                self.assertLess(len(result.stdout), 1000)
+        self.fixture(xml=generated_xml("shell proof executed\n"))
+        [row], _ = self.printed(self.collect())
+        self.assertEqual((row["strategy"], row["cases"], row["request"]), ("local", "UNKNOWN", "accepted"))
+
+    def test_a_refused_request_prints_its_results_and_certifies_no_case(self):
+        def changes(events, report):
+            result, summary = events[1]["testResult"], events[2]["testSummary"]
+            return {
+                "failed": (lambda: result.update(status="FAILED"), [{"status": "FAILED"}], None),
+                "a status outside the set": (lambda: result.update(status="SECRET words"), [{"status": "UNKNOWN"}], None),
+                "an empty result": (
+                    lambda: result.clear(),
+                    [{"status": "UNKNOWN", "strategy": "UNKNOWN", "cached_locally": "UNKNOWN", "cached_remotely": "UNKNOWN"}], None,
+                ),
+                "reused": (
+                    lambda: result.update(cachedLocally=True, executionInfo={"strategy": "remote cache hit", "cachedRemotely": True}),
+                    [{"strategy": "UNKNOWN", "cached_locally": "yes", "cached_remotely": "yes"}], None,
+                ),
+                "a report that quotes itself": (
+                    lambda: (report / "test.xml").write_text('<testsuite tests="SECRET words"><testcase name="a"/></testsuite>'), [{"status": "PASSED"}], None,
+                ),
+                "a skipped case": (
+                    lambda: (report / "test.xml").write_text('<testsuite><testcase name="SECRET words"><skipped/></testcase></testsuite>'), [{"status": "PASSED"}], None,
+                ),
+                "two results of one attempt": (
+                    lambda: events.insert(2, {"id": events[1]["id"], "testResult": {**result, "executionInfo": {"strategy": "linux-sandbox"}}}),
+                    [{"strategy": "local", "attempt": "1"}, {"strategy": "linux-sandbox", "attempt": "1"}], None,
+                ),
+                "no attempt number": (lambda: events[1]["id"]["testResult"].pop("attempt"), [{"run": "1/1", "attempt": "UNKNOWN"}], None),
+                "missing shards": (lambda: summary.update(shardCount=3), [{"shard": "1/3"}], "2/3"),
+                "no result": (lambda: events.pop(1), [], "1/1"),
+                "a result and no summary": (lambda: events.pop(2), [{"run": "1/UNKNOWN", "shard": "1/UNKNOWN", "strategy": "local"}], "UNKNOWN"),
+                "an interrupted client": (lambda: (self.output / "bazel-exit-code").write_text("-15\n"), [], "UNKNOWN"),
+            }
+
+        for name in changes(*self.fixture()):
+            with self.subTest(name):
+                events, report = self.fixture()
+                change, expected, absent = changes(events, report)[name]
+                change()
+                self.save_events(events)
+                result = self.collect(succeeds=False)
+                attempts, missing = self.printed(result)
+                self.assertEqual([{key: row[key] for key in want} for row, want in zip(attempts, expected, strict=True)], expected)
+                self.assertEqual({row["cases"] for row in attempts} | {"UNKNOWN"}, {"UNKNOWN"})
+                self.assertEqual({row["request"] for row in attempts + missing}, {"refused"})
+                self.assertEqual([row["results"] for row in missing], [absent] if absent else [])
+                self.assertNotIn("SECRET", result.stdout)
+
+    def test_a_request_without_labels_prints_that_nothing_is_known(self):
+        events, _ = self.fixture()
+        request = json.loads((self.output / "request.json").read_text())
+        (self.output / "request.json").write_text(json.dumps({**request, "labels": []}))
+        self.save_events(events)
+        attempts, missing = self.printed(self.collect(succeeds=False))
+        self.assertEqual((attempts, missing), ([], [{"label": "NONE", "results": "UNKNOWN", "request": "refused"}]))
 
 
 if __name__ == "__main__":

@@ -1120,6 +1120,15 @@ Download the `test-target-<run-id>-<attempt>` artifact from the run.
 It retains the request key, exact labels, both full actual commit SHAs, the Bazel argument array, full console log, JSON Build Event Protocol (BEP), exit code and each attempt's XML and log.
 The evidence collector runs after failures and step timeouts, and artifact upload runs even when collection fails.
 For a valid request, `proof.json` lists the commits, labels, evidence level, report provenance, reported case counts and refusal reasons.
+The collecting step's log has an `attempt` line for each result of each requested label: run, shard, attempt, status, execution strategy, whether the result came from a local or a remote cache, and the certified case count.
+A `missing` line counts the declared runs and shards that have no result.
+The events of an interrupted Bazel client are not trusted, so each label then has only `missing <label> results=UNKNOWN`.
+`request=` says whether the collector accepted the whole request; a refused request certifies no case count.
+`UNKNOWN` stands for a value that is absent or outside the known set, and proves nothing: an accepted result can have `strategy=UNKNOWN`, which does not show that its test was confined.
+`strategy=linux-sandbox` alone does not show that a test had no network.
+That takes three facts more: neither cache flag is `yes` or `UNKNOWN`, the tested commit's `.bazelrc` sets `--nosandbox_default_allow_network`, and the target has no `requires-network` tag.
+A `block-network` tag overrides both that default and a `requires-network` tag, but it closes nothing unless the line also has `strategy=linux-sandbox` and `no` for both cache flags.
+A request without labels has the one line `missing NONE results=UNKNOWN`.
 The `trust` job uploads `test-target-trust-<run-id>-<attempt>`, with the raw request in `inputs.json`, also when it refuses the request; its log says why.
 Once the job has decided, `cache.json` there holds the tested commit and whether the run uses the shared cache.
 Every requested label needs a passing summary, every declared run and shard needs its result, and every attempt needs its XML and log.
