@@ -315,7 +315,9 @@ export async function changeNativeScope(
     if (run?.end !== undefined) throw replaced();
     if (run !== undefined) {
       line.runs = line.runs.filter((each) => each !== run);
-      await run.context.close();
+      // A run that handed over to a later return stopped there, and closes by its hold alone.
+      const ending = run.context[NATIVE_CONTEXT_ENDING]();
+      await (ending === undefined ? run.context.close() : ending.suspend());
     }
     if (startedOver) throw replaced();
     throw error;

@@ -154,6 +154,9 @@ const N13 = scoped(RECOMPUTED, ALPHA, BRAVO);
 const COUNTED = "sess-merged-counted";
 const O15 = scoped(COUNTED, ALPHA);
 const N15 = scoped(COUNTED, ALPHA, BRAVO);
+const RETURNED = "sess-merged-returned";
+const O16 = scoped(RETURNED, ALPHA);
+const N16 = scoped(RETURNED, ALPHA, BRAVO);
 const EXCLUDED_GAP = "sess-merged-excluded-gap";
 const X14 = scoped(EXCLUDED_GAP, BRAVO);
 const N14 = scoped(EXCLUDED_GAP, ALPHA, BRAVO);
@@ -494,6 +497,8 @@ describe.skipIf(!takesStandInRows)("a change of scope's merged view", () => {
       N14,
       O15,
       N15,
+      O16,
+      N16,
       ...Object.values(HELD_LETTER).flatMap(({ o, n }) => [o, n]),
     ].map((each) => each.user),
   });
@@ -1595,6 +1600,30 @@ describe.skipIf(!takesStandInRows)("a change of scope's merged view", () => {
     o.host.holdCalls(false);
     await move(old, N15, run({ host: o.host }));
     expect(counts()).toMatchObject([{ key: ctx, count: 1 }]);
+  });
+
+  test("a change back to the first access that catch-up answered unavailable, so that it waits to register again, rejects once a second change back replaces it, and the second hands over the session's mail", async () => {
+    const { sid } = O16.user;
+    const on = run();
+    rowDrivesRetries(on.clock);
+    const old = await begin(O16, on);
+    await until("the first read", () => catchup.requestsOf("catchup", O16.user).length > 0);
+    catchup.refuse("register", { refused: "unavailable", retry_after_ms: 60_000 }, 2);
+    const refused = async (to: Scoped) => {
+      const change = move(old, to, on).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      await until("the refusal", () => catchup.contextRefusals(sid, to.user.ctx).length === 1);
+      return { change };
+    };
+    const away = await refused(N16);
+    const back = await refused(O16);
+    await settled("the second change back", move(old, O16, on));
+    expect(await settled("the first change back", back.change)).toBeInstanceOf(Error);
+    expect(await settled("the change away", away.change)).toBeInstanceOf(Error);
+    const copy = await storeCopy(cluster, harness, O16.user, direct(sid, ALPHA, "A1", 1n));
+    await until("its mail", () => called(on.host, sid).includes(copy.digest));
   });
 
   for (const [how, { o, n }] of Object.entries(HELD_LETTER)) {
