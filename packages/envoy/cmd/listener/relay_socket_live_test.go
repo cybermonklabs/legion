@@ -133,7 +133,9 @@ func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
 		if err != nil {
 			t.Fatalf("read the broker's URL: %v", err)
 		}
-		rig.proxy = httptest.NewServer(httputil.NewSingleHostReverseProxy(target))
+		proxy := httputil.NewSingleHostReverseProxy(target)
+		proxy.Transport = listenerFixtureHTTP(t).Transport
+		rig.proxy = httptest.NewServer(proxy)
 		t.Cleanup(rig.proxy.Close)
 		brokerURL, accountToken = rig.proxy.URL, rig.broker.ListenerToken
 	}

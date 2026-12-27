@@ -441,6 +441,7 @@ func TestAnOpenSocketClosesWhenItsTokenExpires(t *testing.T) {
 		Account:          tokens.config.account(),
 		Origins:          tokens.config.origins(),
 		Replay:           spentProofs{kv: proofs, clock: clocktest.TimeoutsAtGiveUp(t, clock.Real())},
+		HTTP:             listenerFixtureHTTP(t),
 		ServesDelegation: true,
 		Address:          listenerSourceAddress,
 		WaitArm:          testwait.BoundArm(t),

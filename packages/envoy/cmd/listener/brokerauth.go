@@ -143,6 +143,7 @@ type spentProofOption func(*spentProofOpts)
 type spentProofOpts struct {
 	requestWait time.Duration
 	givesBack   bool
+	http        *http.Client
 }
 
 func withSpentProofRequestWait(d time.Duration) spentProofOption {
@@ -151,6 +152,10 @@ func withSpentProofRequestWait(d time.Duration) spentProofOption {
 			o.requestWait = d
 		}
 	}
+}
+
+func withBrokerHTTP(client *http.Client) spentProofOption {
+	return func(o *spentProofOpts) { o.http = client }
 }
 
 func withProofsGivenBack(givesBack bool) spentProofOption {
@@ -189,6 +194,11 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 	if kv, err = spentProofHandle(kv, opts.givesBack); err != nil {
 		return fmt.Errorf("%s: the spent-proof bucket %s: %w", EnvBrokerURL, bus.DPoPProofBucket, err)
 	}
+	arm := listenerDeadlineWaitArm("brokerTokenGiveUpBuild", brokerTokenGiveUpBuild)
+	httpClient := opts.http
+	if httpClient == nil && arm != nil {
+		httpClient = &http.Client{Transport: &http.Transport{}}
+	}
 	verifier, err := ciphertoken.New(ciphertoken.Options{
 		BrokerURL:        b.config.BrokerURL,
 		Account:          b.config.account(),
@@ -196,7 +206,8 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 		Replay:           spentProofs{kv: kv},
 		ServesDelegation: true,
 		Address:          listenerSourceAddress,
-		WaitArm:          listenerDeadlineWaitArm("brokerTokenGiveUpBuild", brokerTokenGiveUpBuild),
+		HTTP:             httpClient,
+		WaitArm:          arm,
 		Now:              relayTokenNow(),
 		Logger:           b.logger,
 	})

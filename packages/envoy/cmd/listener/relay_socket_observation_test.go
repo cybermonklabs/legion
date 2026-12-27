@@ -180,6 +180,7 @@ func newObservedSocketRig(t *testing.T) *observedSocketRig {
 	broker := ciphertokentest.NewStubBroker(t)
 	tokens := listenerBrokerTokensOver(t, broker.Server.URL, &spentProofsInMemory{}, func(options *ciphertoken.Options) {
 		options.Now = relayTokenNow()
+		options.HTTP = listenerFixtureHTTP(t)
 	})
 	sockets := newRelaySockets(nil, tokens, logging.NewWithWriter("observed-socket", io.Discard))
 	checkContext := testwait.Context(t)
@@ -207,7 +208,7 @@ func (rig *observedSocketRig) open(t *testing.T, session string) (*websocket.Con
 	signed := rig.caller.Signed(t, http.MethodGet, listenerBrokerOrigin+relaySocketPath(session), token)
 	header := http.Header{"Authorization": {signed.Header.Get("Authorization")}, "DPoP": {signed.Header.Get("DPoP")}}
 	after := rig.control.Seq(t)
-	dialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: listenerWaitBound(t)}
+	dialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: untilGiveUp(t)}
 	conn, response, err := dialer.DialContext(testwait.Context(t), "ws"+strings.TrimPrefix(rig.server.URL, "http")+relaySocketPath(session), header)
 	if err != nil {
 		t.Fatalf("open observed socket: %v (%v)", err, response)
@@ -363,7 +364,7 @@ func TestObservationSocketExpirySettlesBeforeTheParkedWatchMoves(t *testing.T) {
 	if got := rig.control.NamedClock(t, "socket-check"); !got.Now.Equal(rig.at) || len(got.Armed) != 0 {
 		t.Fatalf("expiry moved or failed to clean the watch clock: %+v", got)
 	}
-	if code, reason := client.closeCode(listenerWaitBound(t)); code != relaySocketCloseExpired || reason != relaySocketReasonExpired {
+	if code, reason := client.closeCode(untilGiveUp(t)); code != relaySocketCloseExpired || reason != relaySocketReasonExpired {
 		t.Fatalf("socket close = %d %q", code, reason)
 	}
 }
@@ -403,7 +404,7 @@ func TestObservationSocketCompletionIncludesTheSubscriptionVerdict(t *testing.T)
 		t.Fatalf("subscription result = %+v", completed.Socket)
 	}
 	rig.control.Await(t, completed.Seq, "the subscription's watch to exit", socketInstanceEvent(listenertest.EventSocketWatchExited, arm.SocketID, 1))
-	if code, reason := client.closeCode(listenerWaitBound(t)); code != websocket.CloseTryAgainLater || reason != relaySocketReasonNATSUnavailable {
+	if code, reason := client.closeCode(untilGiveUp(t)); code != websocket.CloseTryAgainLater || reason != relaySocketReasonNATSUnavailable {
 		t.Fatalf("socket close = %d %q", code, reason)
 	}
 }
@@ -420,7 +421,7 @@ func TestObservationBrokerOpenExpiresCachedAnswersOnTheLifecycleClock(t *testing
 		AccountTokenFile: accountTokenFile(t, "listener-account-token"),
 		Origin:           listenerBrokerOrigin,
 	})
-	if err := tokens.open(testwait.Context(t), client.Conn, 1, withSpentProofRequestWait(untilGiveUp(t))); err != nil {
+	if err := tokens.open(testwait.Context(t), client.Conn, 1, withSpentProofRequestWait(untilGiveUp(t)), withBrokerHTTP(listenerFixtureHTTP(t))); err != nil {
 		t.Fatal(err)
 	}
 	caller := ciphertokentest.NewCaller(t)
@@ -483,8 +484,11 @@ func TestObservationUnselectedSocketsKeepTheRealWatchAndNoInstanceState(t *testi
 		t.Fatal(err)
 	}
 	broker := ciphertokentest.NewStubBroker(t)
-	tokens := listenerBrokerTokens(t, broker)
+	tokens := listenerBrokerTokensOver(t, broker.Server.URL, &spentProofsInMemory{}, func(options *ciphertoken.Options) {
+		options.HTTP = listenerFixtureHTTP(t)
+	})
 	sockets := newRelaySockets(nil, tokens, logging.NewWithWriter("unselected-socket", io.Discard))
+	sockets.upgrader.HandshakeTimeout = untilGiveUp(t)
 	sockets.relaySocketCheckEvery = time.Hour
 	mux := http.NewServeMux()
 	mux.Handle(relaySocketPattern, relaySocketRoute(sockets))
@@ -497,7 +501,7 @@ func TestObservationUnselectedSocketsKeepTheRealWatchAndNoInstanceState(t *testi
 	header := http.Header{"Authorization": {signed.Header.Get("Authorization")}, "DPoP": {signed.Header.Get("DPoP")}}
 	control := observationControlFor(t)
 	after := control.Seq(t)
-	dialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: listenerWaitBound(t)}
+	dialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: untilGiveUp(t)}
 	conn, _, err := dialer.DialContext(testwait.Context(t), "ws"+strings.TrimPrefix(server.URL, "http")+relaySocketPath(session), header)
 	if err != nil {
 		t.Fatal(err)
