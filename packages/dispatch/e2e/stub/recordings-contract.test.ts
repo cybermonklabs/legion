@@ -426,6 +426,15 @@ function holdsContent(tree: unknown): boolean {
   return Array.isArray(tree.content) && tree.content.length > 0;
 }
 
+// The Dashboard counts these results and draws none of their text, so its read asks for no trees.
+function asksForNoTrees(request: HarEntry["request"], route: string): boolean {
+  return (
+    route === "/api/v1/issues/{key}/results" &&
+    new URL(request.url).searchParams.get("comparisons") === "none" &&
+    !request.headers.some(({ name }) => name.toLowerCase() === "dispatch-trees")
+  );
+}
+
 function checkTrees(file: string, checks: TreeChecks = treeChecks): number {
   const { storedTextFields, withTrees } = checks;
   let events = 0;
@@ -436,7 +445,7 @@ function checkTrees(file: string, checks: TreeChecks = treeChecks): number {
     const contract = contractFor(path);
     if (contract === undefined) continue;
     const route = routeOf(contract, path);
-    if (route === undefined) continue;
+    if (route === undefined || asksForNoTrees(entry.request, route)) continue;
     const method = entry.request.method.toLowerCase();
     const declared = contract.document.paths[route]?.[method]?.responses ?? {};
     const code = declared["200"] === undefined ? "default" : "200";
@@ -966,6 +975,8 @@ describe("recorded v2 texts keep the display-tree boundary", () => {
 });
 
 describe("every committed recording answers the display tree of every stored text", () => {
+  const treelessDirectories = temporaryDirectories("treeless-results-recording");
+
   for (const { contract, pairs } of treeChecks.demandsByContract) {
     test(`${contract.prefix} declares which stored texts carry a tree`, () => {
       expect([...pairs].sort()).toEqual(TREE_PAIRS[contract.id]);
@@ -992,6 +1003,20 @@ describe("every committed recording answers the display tree of every stored tex
       checkTrees(file);
     });
   }
+
+  test("only the results read that draws no text is answered without trees", () => {
+    const results = "/api/v1/issues/CORE-1/results?results=standing";
+    const counted = files
+      .flatMap(
+        (file) => (JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har).log.entries
+      )
+      .find(({ request }) => request.url === `${recordedOrigin}${results}&comparisons=none`);
+    const body: unknown = JSON.parse(counted?.response.content.text ?? "null");
+    checkTreeAnswer(treelessDirectories(), `${results}&comparisons=none`, body);
+    expect(() => checkTreeAnswer(treelessDirectories(), results, body)).toThrow(
+      "a stored text is answered without a display tree"
+    );
+  });
 
   test("the rows above read the events the recordings answer", () => {
     let checkedEvents = 0;
