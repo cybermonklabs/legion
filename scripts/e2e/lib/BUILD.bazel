@@ -414,7 +414,10 @@ tool_harness_test(
     size = "small",
     src = "v36-acceptance-verdicts.test.sh",
     data = ["//scripts:e2e/v36-acceptance.sh"],
-    tools = ["jq"],
+    tools = [
+        "git",
+        "jq",
+    ],
 )
 
 tool_harness_test(

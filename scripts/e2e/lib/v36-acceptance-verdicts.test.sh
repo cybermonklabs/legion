@@ -19,11 +19,11 @@ expect() {
 }
 field() { jq -r "$1" <<<"$2"; }
 
-mkdir -p "$scratch/driver/cases" "$scratch/rig/cases" "$scratch/go" "$scratch/shared" "$scratch/fixtures"
+mkdir -p "$scratch/driver/cases" "$scratch/rig/cases" "$scratch/go" "$scratch/cited" "$scratch/fixtures"
 dleg='{"kind":"driver","target":"preserve","owner":"slice 3"}'
 rleg='{"kind":"rig","target":"clean","owner":"slice 1"}'
 gleg='{"kind":"go","target":"./internal/store TestA","package":"./internal/store","test":"TestA","owner":"slice 5"}'
-sleg='{"kind":"shared","target":"rollback-old","owner":"slice 6"}'
+cleg='{"kind":"cited","target":"v34-physical-inverse","owner":"the shared run","what":"the worker resumes once"}'
 nleg='{"kind":"none","target":"not run","owner":"slice 6","why":"no case"}'
 
 jq -n '{case: "preserve", verdict: "PASS", reason: "9 checks hold", rigFailure: null, checks: [{check: "a", holds: true, detail: "x"}]}' >"$scratch/driver/cases/preserve.json"
@@ -92,13 +92,50 @@ expect 'a package failure names its first line' "$(field .firstFailingLine "$out
 : >"$scratch/go/events.json"
 expect 'a Go run with no events is UNKNOWN' "$(field .verdict "$(go_leg "$gleg" "$scratch/go/events.json" "$scratch/go/log")")" UNKNOWN
 
-expect 'a shared case nobody cited is UNKNOWN' "$(field .verdict "$(shared_leg "$sleg" '')")" UNKNOWN
-jq -n '{verdict: "PASS", reason: "worker resumed once", evidence: ["a/b.json"]}' >"$scratch/shared/rollback-old.json"
-out=$(shared_leg "$sleg" "$scratch/shared/rollback-old.json")
-expect 'a cited PASS is a passing leg' "$(field .verdict "$out")" PASS
+out=$(cited_leg "$cleg" '')
+expect 'a cited leg nobody cited is UNKNOWN' "$(field .verdict "$out")" UNKNOWN
+expect 'an uncited leg says what it would hold' "$(field .firstFailingLine "$out")" 'not cited: the worker resumes once'
+cited=$scratch/cited/v34-physical-inverse.json
+jq -n '{verdict: "PASS", reason: "worker resumed once", commit: "abc", evidence: ["a/b.json"]}' >"$cited"
+out=$(cited_leg "$cleg" "$cited" true)
+expect 'a cited PASS on the same daemon tree is a passing leg' "$(field .verdict "$out")" PASS
 expect 'a cited leg keeps the evidence it names' "$(field '.evidence | length' "$out")" 2
-jq -n '{verdict: "pass"}' >"$scratch/shared/rollback-old.json"
-expect 'a cited verdict word that is not PASS or FAIL is UNKNOWN' "$(field .verdict "$(shared_leg "$sleg" "$scratch/shared/rollback-old.json")")" UNKNOWN
+expect 'a cited leg records the commit it ran on' "$(field .ranOn "$out")" abc
+out=$(cited_leg "$cleg" "$cited" false)
+expect 'a cited PASS on another daemon tree is UNKNOWN' "$(field .verdict "$out")" UNKNOWN
+expect 'a cited run on another tree says what it read there' "$(field '.reason | test("there it read PASS")' "$out")" true
+expect 'a cited PASS whose trees were not compared is UNKNOWN' "$(field .verdict "$(cited_leg "$cleg" "$cited" unknown)")" UNKNOWN
+jq -n '{verdict: "FAIL", reason: "two resumes", commit: "abc", evidence: ["a/b.json"], firstFailingLine: "resumed twice"}' >"$cited"
+out=$(cited_leg "$cleg" "$cited" true)
+expect 'a cited FAIL on the same daemon tree is a failing leg' "$(field .verdict "$out")" FAIL
+expect 'a cited FAIL names its first failing line' "$(field .firstFailingLine "$out")" 'resumed twice'
+jq -n '{verdict: "PASS", reason: "r", commit: "abc", evidence: []}' >"$cited"
+expect 'a cited PASS with no evidence path is UNKNOWN' "$(field .verdict "$(cited_leg "$cleg" "$cited" true)")" UNKNOWN
+jq -n '{verdict: "PASS", reason: "r", evidence: ["e"]}' >"$cited"
+expect 'a cited PASS that names no commit is UNKNOWN' "$(field .verdict "$(cited_leg "$cleg" "$cited" true)")" UNKNOWN
+jq -n '{verdict: "pass", commit: "abc", evidence: ["e"]}' >"$cited"
+expect 'a cited verdict word that is not PASS or FAIL is UNKNOWN' "$(field .verdict "$(cited_leg "$cleg" "$cited" true)")" UNKNOWN
+printf 'not json' >"$cited"
+expect 'a cited file that does not parse is UNKNOWN' "$(field .verdict "$(cited_leg "$cleg" "$cited" true)")" UNKNOWN
+
+repo=$scratch/repo
+git init -q "$repo"
+mkdir -p "$repo/packages/daemon" "$repo/scripts"
+printf 'a\n' >"$repo/packages/daemon/f"
+git -C "$repo" add -A
+git -C "$repo" -c user.name=t -c user.email=t@example.invalid commit -q -m one
+printf 'b\n' >"$repo/scripts/s"
+git -C "$repo" add -A
+git -C "$repo" -c user.name=t -c user.email=t@example.invalid commit -q -m two
+printf 'c\n' >"$repo/packages/daemon/f"
+git -C "$repo" add -A
+git -C "$repo" -c user.name=t -c user.email=t@example.invalid commit -q -m three
+saved_root=$root
+root=$repo
+expect 'a commit that changed only scripts has the same daemon tree' "$(same_daemon_tree HEAD~2 HEAD~1)" true
+expect 'a commit that changed the daemon has another daemon tree' "$(same_daemon_tree HEAD~1 HEAD)" false
+expect 'a commit that does not resolve leaves the trees uncompared' "$(same_daemon_tree '' HEAD 2>/dev/null)" unknown
+root=$saved_root
 
 out=$(none_leg "$nleg")
 expect 'a leg nobody runs is UNKNOWN' "$(field .verdict "$out")" UNKNOWN
@@ -118,7 +155,7 @@ expect 'evidence paths are written under the evidence directory' "$(field '.legs
 
 expect 'every case of the table is a case of the entry' "$(case_table | jq -r .case | paste -sd ' ')" "${case_names[*]}"
 expect 'every leg of the table has a kind the entry judges' \
-  "$(case_table | jq -r '.legs[].kind' | sort -u | grep -cvxE 'driver|rig|go|shared|none')" 0
+  "$(case_table | jq -r '.legs[].kind' | sort -u | grep -cvxE 'driver|rig|go|cited|none')" 0
 expect 'every driver leg names a case of the driver' \
   "$(case_table | jq -r '.legs[] | select(.kind == "driver") | .target' | grep -cvxE "$(IFS='|'; echo "${driver_cases[*]}")")" 0
 expect 'every leg names an owner' "$(case_table | jq -s '[.[].legs[] | select((.owner // "") == "")] | length')" 0
