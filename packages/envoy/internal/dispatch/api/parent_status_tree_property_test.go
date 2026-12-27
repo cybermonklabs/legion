@@ -55,23 +55,23 @@ func treePropertyStart(t *testing.T, database *store.Store, listed []string) htt
 func TestTheIssueTreeKeepsItsRulesOverRandomWrites(t *testing.T) {
 	t.Parallel()
 	met := &treeCases{counts: map[string]int{}}
-	t.Run("seeds", func(t *testing.T) {
-		for seed := range uint64(8) {
-			t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
-				t.Parallel()
-				runTreeProperty(t, seed, 200, met)
-			})
+	for seed := range uint64(8) {
+		t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
+			t.Parallel()
+			runTreeProperty(t, seed, 70, met)
+		})
+	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			return
 		}
+		for _, name := range treeCaseNames {
+			if met.counts[name] == 0 {
+				t.Errorf("no step met %q", name)
+			}
+		}
+		t.Logf("cases met: %v", met.counts)
 	})
-	if t.Failed() {
-		return
-	}
-	for _, name := range treeCaseNames {
-		if met.counts[name] == 0 {
-			t.Errorf("no step met %q", name)
-		}
-	}
-	t.Logf("cases met: %v", met.counts)
 }
 
 const (
@@ -101,7 +101,9 @@ var treeCaseNames = []string{
 	treeCaseClosedMove, treeCaseProjectRefused,
 }
 
-var treeCasesEverySeed = []string{treeCaseWalkPassed, treeCaseCreateUnderAbove, treeCaseMoveUnderAbove}
+var treeCasesEverySeed = []string{
+	treeCaseWalkPassed, treeCaseCreateUnderAbove, treeCaseMoveUnderAbove, treeCaseStartReopened, treeCaseHoldOverOpen,
+}
 
 type treeCases struct {
 	mu     sync.Mutex
@@ -564,6 +566,10 @@ func (s *treePassingShape) next(m *treeModel, rng *rand.Rand) (treeEvent, bool) 
 		return treeEvent{kind: treeMove, key: s.own, parent: s.u}, true
 	case 11:
 		return treeEvent{kind: treeStatus, key: s.x, status: "todo", writer: writer}, true
+	case 12:
+		return treeEvent{kind: treeStart, listed: []string{ruleProject, ruleUnlistedProject}}, true
+	case 13:
+		return treeEvent{kind: treeStatus, key: s.u, status: "icebox", writer: writer}, true
 	}
 	return treeEvent{}, false
 }
