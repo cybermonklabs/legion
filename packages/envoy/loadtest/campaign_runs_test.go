@@ -240,7 +240,7 @@ func TestCampaignRunsTheFirstRunsThenTheSecondRunsWithTheirControlsAndNamesAShap
 	}
 	for _, cp := range st.Dumps[0].Copies {
 		rc := cp.Recall
-		if rc == nil || rc.Passed == nil || !*rc.Passed || len(rc.Attempts) != 1 || rc.ServerCommit != "0123456789abcdef" || rc.Depths["issue_l"] != 3000 || len(rc.Depths) != 26 {
+		if rc == nil || rc.Passed == nil || !*rc.Passed || len(rc.Attempts) != 1 || rc.ServerCommit != testFullServerCommit || rc.Depths["issue_l"] != 3000 || len(rc.Depths) != 26 {
 			t.Errorf("the copy %s's recall check is %+v, want one that passed on the head's commit at its depth", cp.Key, rc)
 			continue
 		}
@@ -265,7 +265,7 @@ func TestCampaignRunsTheFirstRunsThenTheSecondRunsWithTheirControlsAndNamesAShap
 				t.Errorf("the copy %s's run %s was judged at %s, after its host %s was resumed at %s", cp.Key, j.Name, tc.tools.judged[j.Name], a.Host, tc.cluster.resumes[a.Host])
 			}
 		}
-		if b, err := os.ReadFile(rc.File); err != nil || !strings.Contains(string(b), `"server_commit": "0123456789abcdef"`) {
+		if b, err := os.ReadFile(rc.File); err != nil || !strings.Contains(string(b), `"server_commit": "`+testFullServerCommit+`"`) {
 			t.Errorf("the copy %s's -recall record lacks the server commit: %v %s", cp.Key, err, b)
 		}
 	}

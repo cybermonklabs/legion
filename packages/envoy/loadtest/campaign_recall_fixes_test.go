@@ -128,7 +128,7 @@ func TestCampaignEndsAHostsStepFourWhereANamedFixWouldNoLongerFit(t *testing.T) 
 	t.Parallel()
 	clock := &fakeCampaignClock{at: testCampaignSnapshot}
 	deleteAfter := testCampaignSnapshot.Add(campaignDeleteAfter)
-	threshold := deleteAfter.Add(-campaignLifeMargin - 50*time.Minute - campaignRecallStart)
+	threshold := deleteAfter.Add(-campaignLifeMargin - 55*time.Minute - campaignRecallStart)
 	cluster := &fakeCampaignCluster{t: t, clock: clock, yields: map[string]string{}, fixRooms: map[string]string{}, steps: map[string]string{}, jobs: map[string]*fakeCampaignJob{
 		"c1a2c-d1-w1-r1": {args: []string{"--prewarm", "restart:DISPATCH_MEANING_PREWARM_SESSIONS=3"}, reads: 1, outcome: "pass"}}}
 	c := &campaign{dir: t.TempDir(), kube: cluster, now: clock.now, out: io.Discard, st: &campaignState{Schema: campaignSchema,
@@ -162,7 +162,7 @@ func TestCampaignHoldsAFixWithANewInputUntilItsDryRun(t *testing.T) {
 	key := cp.Instance + "@" + stampUTC(testCampaignSnapshot)
 	reports := len(tc.tools.reports)
 	err := tc.run("-state", tc.state, "-resume", "-recall-fix", key+"="+ref, "-recall-version-command", command, "-recall-version-input", inputs[0],
-		"-recall-version-input", inputs[1], "-recall-version-commit", "7302730273027302730273027302730273027304", "-recall-value", "window_rows=500")
+		"-recall-version-input", inputs[1], "-recall-version-input", inputs[2], "-recall-version-commit", "7302730273027302730273027302730273027304", "-recall-value", "window_rows=500")
 	st := tc.stateNow()
 	rc := copyOfState(st, 1, tableCopyPrepared).Recall
 	var exit exitStatusError
@@ -185,18 +185,18 @@ func TestCampaignHoldsAFixWithANewInputUntilItsDryRun(t *testing.T) {
 	}
 	v := st.RecallVersions[1]
 	unproven := filepath.Join(t.TempDir(), campaignDryRunCheckFile)
-	b, _ := json.Marshal(campaignCheckProof{Version: v.Files, Inputs: recallVersionInputs(st.RecallVersions[0]), RecallTime: v.Time, RecallOnly: true})
+	b, _ := json.Marshal(campaignCheckProof{Version: v.Files, ContentVersion: v.ContentVersion, Inputs: recallVersionInputs(st.RecallVersions[0]), RecallTime: v.Time, RecallOnly: true})
 	if err := os.WriteFile(unproven, b, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := tc.run("-state", tc.state, "-resume", "-recall-version-dry-run", unproven); err == nil || !strings.Contains(err.Error(), "window_rows") {
+	if err := tc.run("-state", tc.state, "-resume", "-recall-version-dry-run", unproven); err == nil || !strings.Contains(err.Error(), "CB_RECALL_WINDOW_ROWS") {
 		t.Errorf("a dry run that passed no window_rows was taken for the version with %v, want it refused naming it", err)
 	}
 	dryRun := func(outcome string) (*testCampaign, string) {
 		t.Helper()
 		dry := newTestCampaign(t, map[string][]string{"recall/prepared": {outcome}})
 		dry.start = append(dropFlags(testDryRunStart(dry.start), "-recall-command", "-recall-input", "-recall-commit"),
-			"-recall-only", "-recall-command", command, "-recall-input", inputs[0], "-recall-input", inputs[1],
+			"-recall-only", "-recall-command", command, "-recall-input", inputs[0], "-recall-input", inputs[1], "-recall-input", inputs[2],
 			"-recall-commit", "7302730273027302730273027302730273027304", "-recall-value", "window_rows=500")
 		runErr := dry.run(dry.start...)
 		if (outcome == "pass" && runErr != nil) || (outcome != "pass" && runErr == nil) {
@@ -207,8 +207,8 @@ func TestCampaignHoldsAFixWithANewInputUntilItsDryRun(t *testing.T) {
 	for _, outcome := range []string{"recall-input-fault", "recall-setup-stop"} {
 		dry, path := dryRun(outcome)
 		proof, proofErr := readRecallOnlyProof(path)
-		if proofErr != nil || !maps.Equal(proof.Version, v.Files) || !slices.Contains(proof.Inputs, "window_rows") ||
-			(outcome == "recall-input-fault" && (proof.Failure == "" || !strings.Contains(proof.InputFault, "document_cap"))) ||
+		if proofErr != nil || !maps.Equal(proof.Version, v.Files) || !slices.Contains(proof.Inputs, "CB_RECALL_WINDOW_ROWS") ||
+			(outcome == "recall-input-fault" && (proof.Failure == "" || !strings.Contains(proof.InputFault, "CB_RECALL_DOCUMENT_CAP"))) ||
 			(outcome == "recall-setup-stop" && proof.SetupStop == "") {
 			t.Fatalf("the recall-only producer for %s wrote %+v (%v), want the fix's proof with its refused input or setup stop; it printed:\n%s", outcome, proof, proofErr, &dry.out)
 		}
@@ -228,7 +228,7 @@ func TestCampaignHoldsAFixWithANewInputUntilItsDryRun(t *testing.T) {
 	rc = copyOfState(tc.stateNow(), 1, tableCopyPrepared).Recall
 	again := rc.Attempts[len(rc.Attempts)-1]
 	if err != nil || len(rc.Attempts) != 2 || again.Fix != ref || again.Host != host || again.Version != v.Hash ||
-		!slices.Contains(checkArgs(tc.cluster.jobs[again.Job].args, "--check-arg"), "window_rows=500") || rc.Passed == nil || !*rc.Passed {
+		!slices.Contains(checkArgs(tc.cluster.jobs[again.Job].args, "--check-env"), "CB_RECALL_WINDOW_ROWS=500") || rc.Passed == nil || !*rc.Passed {
 		t.Errorf("after the version's dry run the check is %+v, want the fix run once on its host %s at %s given window_rows=500, and passed; the campaign ended with %v and printed:\n%s",
 			rc, host, v.Hash, err, &tc.out)
 	}

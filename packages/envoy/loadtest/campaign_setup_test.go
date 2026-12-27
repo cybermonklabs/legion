@@ -1,8 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,11 +18,32 @@ import (
 
 func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 	t.Parallel()
+	t.Run("recall requires its launcher", func(t *testing.T) {
+		cfg := campaignConfig{RecallCommand: "meaning-recall-check.sh", RecallInputs: []string{"meaning-recall-check.md"},
+			RecallSource: "dispatch://example/artifact/check@v1", RecallCommit: testRecallCommit,
+			RecallTime: campaignDuration(time.Minute), DryRun: true, DepthConstants: map[string]string{}}
+		for _, name := range campaignCheckNames() {
+			cfg.DepthConstants[name] = "api." + name
+		}
+		if err := checkRecallInputs(cfg); err == nil || !strings.Contains(err.Error(), "-recall-launcher") {
+			t.Errorf("recall without its launcher returned %v, want a refusal naming -recall-launcher", err)
+		}
+		cfg.RecallLauncher = true
+		if err := checkRecallInputs(cfg); err != nil {
+			t.Errorf("recall with its launcher was refused: %v", err)
+		}
+		if err := checkRecallInputs(campaignConfig{}); err != nil {
+			t.Errorf("a campaign without a recall check was refused: %v", err)
+		}
+	})
 	for _, tc := range []struct {
 		name   string
 		change func(*testCampaign)
 		names  string
 	}{
+		{"a recall command without its launcher", func(c *testCampaign) {
+			c.start = slices.DeleteFunc(dropFlags(c.start, "-recall-goarch", "-recall-build-lock"), func(a string) bool { return a == "-recall-launcher" })
+		}, "-recall-launcher"},
 		{"a stub with no -query-delays", func(c *testCampaign) { c.tools.help = "usage: loadgen stub-embed\n" }, "-query-delays"},
 		{"a warm-up under 30 minutes", func(c *testCampaign) { c.start[slices.Index(c.start, "-warmup")+1] = "29m" }, "-warmup"},
 		{"no session read rate", func(c *testCampaign) { c.start = append(c.start, "-prewarm-session-mibps", "0") }, "-prewarm-session-mibps"},
@@ -126,17 +151,31 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 		}, "issue_x"},
 		{"an empty neighbour prefix", func(c *testCampaign) { c.start[slices.Index(c.start, "-neighbour-prefix")+1] = "" }, "-neighbour-prefix"},
 		{"no mark", func(c *testCampaign) { c.start = dropFlags(c.start, "-mark-sql") }, "-mark-sql"},
-		{"a psql reference from no commit", func(c *testCampaign) { c.start = dropFlags(c.start, "-recall-commit") }, "-recall-commit"},
+		{"a recall check from no commit", func(c *testCampaign) { c.start = dropFlags(c.start, "-recall-commit") }, "-recall-commit"},
 		{"a check version no dry run ran", func(c *testCampaign) {
-			if err := os.WriteFile(argAfter(c.start, "-recall-command"), []byte("psql -X -f meaning-recall-check.sql \"$COPY_DSN\" # v2\n"), 0o644); err != nil {
+			if err := os.WriteFile(argAfter(c.start, "-recall-command"), []byte("synthetic launcher v2\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
+		}, "does not bind the prepared recall source's ordered content version"},
+		{"a file split no dry run ran", func(c *testCampaign) {
+			command := argAfter(c.start, "-recall-command")
+			doc := filepath.Join(filepath.Dir(command), "meaning-recall-check.md")
+			documentation, err := os.ReadFile(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			launcher, err := os.ReadFile(command)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeRecallRetention(t, doc, documentation[:len(documentation)-1], 0o600)
+			writeRecallRetention(t, command, append(slices.Clone(documentation[len(documentation)-1:]), launcher...), 0o600)
 		}, "no dry run ran this check version"},
 		{"a dry run that passed no documents' cap", func(c *testCampaign) {
 			path := argAfter(c.start, "-recall-dry-run")
 			proof, _, err := readStepFile[campaignCheckProof](path, "dry-run check", "a dry-run-check.json", false)
 			if err == nil {
-				proof.Inputs = slices.DeleteFunc(proof.Inputs, func(n string) bool { return n == "document_cap" })
+				proof.Inputs = slices.DeleteFunc(proof.Inputs, func(n string) bool { return n == "CB_RECALL_DOCUMENT_CAP" })
 				var b []byte
 				if b, err = json.Marshal(proof); err == nil {
 					err = os.WriteFile(path, b, 0o644)
@@ -145,7 +184,7 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-		}, "passed its check no document_cap"},
+		}, "passed its check no CB_RECALL_DOCUMENT_CAP"},
 		{"a matching recall-part proof whose check failed without an input refusal", func(c *testCampaign) {
 			path := argAfter(c.start, "-recall-dry-run")
 			proof, _, err := readStepFile[campaignCheckProof](path, "dry-run check", "a dry-run-check.json", false)
@@ -387,5 +426,90 @@ func TestCampaignStartsEachRunWithProductionsSettingsForItsShape(t *testing.T) {
 	}
 	if slices.Contains(args, "--production-env") || slices.Contains(args, "--database-gauge-project") || slices.Contains(args, "--dispatch-env") {
 		t.Errorf("the base's control takes settings of the head's build: %v", args)
+	}
+}
+
+func TestCampaignReadsBaseImageTags(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		images  map[string]fakeCampaignImage
+		tags    []string
+		tag     string
+		digest  string
+		failure error
+	}{
+		{name: "bare tag", images: map[string]fakeCampaignImage{testBaseCommit: {digest: "example.invalid/base" + testDigest}},
+			tags: []string{testBaseCommit}, tag: testBaseCommit, digest: "example.invalid/base" + testDigest},
+		{name: "test tag after missing bare tag", images: map[string]fakeCampaignImage{testBaseCommit: {err: os.ErrNotExist}, "test-" + testBaseCommit: {digest: "example.invalid/test-base" + testDigest}},
+			tags: []string{testBaseCommit, "test-" + testBaseCommit}, tag: "test-" + testBaseCommit, digest: "example.invalid/test-base" + testDigest},
+		{name: "other bare tag failure", images: map[string]fakeCampaignImage{testBaseCommit: {err: os.ErrPermission}},
+			tags: []string{testBaseCommit}, failure: os.ErrPermission},
+		{name: "neither tag exists", images: map[string]fakeCampaignImage{testBaseCommit: {err: os.ErrNotExist}, "test-" + testBaseCommit: {err: os.ErrNotExist}},
+			tags: []string{testBaseCommit, "test-" + testBaseCommit}, failure: os.ErrNotExist},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestCampaign(t, nil)
+			c.tools.images = tc.images
+			err := c.run(c.start...)
+			if !slices.Equal(c.tools.imageTags, tc.tags) {
+				t.Errorf("read image tags %v, want %v", c.tools.imageTags, tc.tags)
+			}
+			if tc.failure != nil {
+				if !errors.Is(err, tc.failure) {
+					t.Fatalf("campaign returned %v, want %v", err, tc.failure)
+				}
+				for _, tag := range tc.tags {
+					if !strings.Contains(err.Error(), campaignEnvoyImages+":"+tag) {
+						t.Errorf("refusal %v does not name %s:%s", err, campaignEnvoyImages, tag)
+					}
+				}
+				if len(c.cluster.creates) != 0 {
+					t.Errorf("refused image read created Jobs %v", c.cluster.creates)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("campaign returned %v", err)
+			}
+			data, err := os.ReadFile(filepath.Join(c.state, "checks.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var checks map[string]json.RawMessage
+			if err := json.Unmarshal(data, &checks); err != nil {
+				t.Fatal(err)
+			}
+			var tag, digest string
+			_ = json.Unmarshal(checks["base_image_tag"], &tag)
+			_ = json.Unmarshal(checks["base_image"], &digest)
+			if tag != tc.tag || digest != tc.digest {
+				t.Errorf("checks record tag %q, digest %q; want %q, %q", tag, digest, tc.tag, tc.digest)
+			}
+			report, err := os.ReadFile(filepath.Join(c.state, campaignResultFile))
+			if err != nil || !strings.Contains(string(report), campaignEnvoyImages+":"+tc.tag) || !strings.Contains(string(report), tc.digest) {
+				t.Errorf("result does not name the selected image tag and digest: %v\n%s", err, report)
+			}
+		})
+	}
+}
+
+func TestCampaignImageDigestClassifiesRegistryFailures(t *testing.T) {
+	for _, status := range []int{http.StatusNotFound, http.StatusInternalServerError} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			registry := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodHead || r.URL.Path != "/v2/example/envoy/manifests/base" {
+					t.Errorf("unexpected registry request %s %s", r.Method, r.URL)
+				}
+				w.WriteHeader(status)
+			}))
+			defer registry.Close()
+			transport := http.DefaultTransport
+			http.DefaultTransport = registry.Client().Transport
+			defer func() { http.DefaultTransport = transport }()
+			_, err := (podCampaignTools{}).ImageDigest(context.Background(), strings.TrimPrefix(registry.URL, "https://")+"/example/envoy", "base")
+			if err == nil || errors.Is(err, os.ErrNotExist) != (status == http.StatusNotFound) || !strings.Contains(err.Error(), strconv.Itoa(status)) {
+				t.Errorf("registry %d returned %v; not-found classification %t", status, err, errors.Is(err, os.ErrNotExist))
+			}
+		})
 	}
 }

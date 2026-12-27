@@ -291,7 +291,7 @@ func TestCampaignGivesShapesReportTheCasesTheOwnersSpecNamesNone(t *testing.T) {
 		t.Fatalf("the campaign ended with %v, want the next dump to owe the rest; it printed:\n%s", err, &tc.out)
 	}
 	snapshot := tc.clock.now().Truncate(time.Second)
-	const head = "fedcba9876543210"
+	const head = "fedcba9876543210fedcba9876543210fedcba98"
 	tc.tools.depths[head] = 4000
 	before := len(tc.tools.reports)
 	err := tc.run("-state", tc.state, "-resume", "-dump-bucket", "example-dumps", "-dump-prefix", "dumps/"+snapshot.Format(time.RFC3339)+"/",
