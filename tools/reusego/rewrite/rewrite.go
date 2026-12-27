@@ -21,7 +21,6 @@ import (
 const (
 	hookPath  = "github.com/sjawhar/legion/tools/reusego/rechook"
 	hookName  = "__legionrechook"
-	testPath  = hookPath + "/rectest"
 	testName  = "__legionrectest"
 	recPrefix = "__legionRec_"
 	genPrefix = "legion_rec_"
@@ -31,9 +30,11 @@ const (
 // Options is one run of the rewriter. Var is the suffix of the registration variable's name and of
 // the generated files' names: two runs whose outputs are compiled into one Go package, as a test's
 // are with those of the library it embeds, must be given different suffixes. External says that the
-// run also writes the registration of the external test package, <ImportPath>_test.
+// run also writes the registration of the external test package, <ImportPath>_test. Hook is the import
+// path of the package the marks go to, whose rectest directory holds what test files call.
 type Options struct {
 	ImportPath string
+	Hook       string
 	Var        string
 	Out        string
 	External   bool
@@ -87,6 +88,7 @@ func Rewrite(o Options) error {
 	if len(o.Files) == 0 {
 		return errors.New("no source to rewrite")
 	}
+	o.Hook = cmp.Or(o.Hook, hookPath)
 	fset := token.NewFileSet()
 	sources, err := parse(fset, o.Files)
 	if err != nil {
@@ -115,14 +117,14 @@ func Rewrite(o Options) error {
 		if s.cgo {
 			report.Skipped = append(report.Skipped, SkipReport{File: s.base, Reason: "cgo"})
 			s.pkg.skipped += unmarked(s)
-		} else if data, err = rewriteFile(s, recPrefix+o.Var, stub, report); err != nil {
+		} else if data, err = rewriteFile(s, o.Hook, recPrefix+o.Var, stub, report); err != nil {
 			return err
 		}
 		rewritten = append(rewritten, output{s.base, located(o.Out, s.path, data)})
 	}
 	outputs := make([]output, 0, len(pkgs)+len(rewritten)+1)
 	for _, p := range pkgs {
-		outputs = append(outputs, output{p.generated, registration(recPrefix+o.Var, p)})
+		outputs = append(outputs, output{p.generated, registration(o.Hook, recPrefix+o.Var, p)})
 		if len(p.sources) > 0 {
 			report.Packages = append(report.Packages, PackageReport{ImportPath: p.path, Name: p.name, File: p.generated, Decls: p.decls})
 		}
@@ -237,14 +239,14 @@ func usableName(name string, sources []*source) error {
 	return nil
 }
 
-func registration(variable string, p *pkg) []byte {
+func registration(hook, variable string, p *pkg) []byte {
 	var b bytes.Buffer
 	if len(p.sources) == 0 {
 		b.WriteString("package " + p.name + "\n")
 		return b.Bytes()
 	}
 	b.WriteString(generated + "package " + p.name + "\n\n")
-	b.WriteString("import " + hookName + " " + strconv.Quote(hookPath) + "\n\n")
+	b.WriteString("import " + hookName + " " + strconv.Quote(hook) + "\n\n")
 	b.WriteString("var " + variable + " = " + hookName + ".Package(" + strconv.Quote(p.path) + ", ")
 	writeStrings(&b, p.decls, func(d DeclReport) string { return d.ID })
 	b.WriteString(", ")
@@ -293,7 +295,7 @@ func apply(src []byte, splices []splice) []byte {
 	return out.Bytes()
 }
 
-func rewriteFile(s *source, variable string, stub *testingStub, report *Report) ([]byte, error) {
+func rewriteFile(s *source, hook, variable string, stub *testingStub, report *Report) ([]byte, error) {
 	var splices []splice
 	for _, d := range codedDecls(s) {
 		skip := func(reason string) {
@@ -330,7 +332,7 @@ func rewriteFile(s *source, variable string, stub *testingStub, report *Report) 
 	}
 	splices = append(splices, stub.subtests(s, variable, report)...)
 	if slices.ContainsFunc(splices, func(e splice) bool { return strings.Contains(e.text, testName+".") }) {
-		splices = append(splices, s.insert(s.file.Name.End(), "; import "+testName+" "+strconv.Quote(testPath)))
+		splices = append(splices, s.insert(s.file.Name.End(), "; import "+testName+" "+strconv.Quote(hook+"/rectest")))
 	}
 	return apply(s.src, splices), nil
 }

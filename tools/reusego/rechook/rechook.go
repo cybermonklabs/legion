@@ -12,12 +12,14 @@
 // its own there, named by its process id and ending in .jsonl, because each process numbers its
 // declarations for itself. A process that begins no test writes no file, so what a program that a
 // test starts ran is in none: a reader has to learn of such a process from outside this package.
+// Where LEGION_RECORD_WHOLE is set as well, a process writes what no test holds from its start on,
+// so also one that begins no test has a file.
 //
 // Each line of a file is one JSON object. A pkg line gives one package's declaration table, the
 // index its first declaration holds and how many of its declarations carry no mark; a test line
 // gives a test's name, one part for each test above it and its own last, the package it belongs
 // to, its result and the declarations it marked; an unattributed line gives declarations that ran
-// where no record was held. A package's line comes before the first line that names a declaration
+// where no record was held. Both can name what code looked at outside the process ([Saw]). A package's line comes before the first line that names a declaration
 // of it, and before the first test line where a declaration of it carries no mark. A package no
 // line names has neither.
 //

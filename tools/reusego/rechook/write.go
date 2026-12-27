@@ -3,12 +3,19 @@ package rechook
 import (
 	"encoding/json"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
 )
 
 var started atomic.Bool
+
+// A process given LEGION_RECORD_WHOLE writes what no test holds from its start on, and not only from
+// its first test on. So the file of a process that begins no test shows what that process ran.
+func init() {
+	started.Store(os.Getenv("LEGION_RECORD_WHOLE") != "")
+}
 
 var raw = struct {
 	dir string
@@ -18,6 +25,8 @@ var raw = struct {
 	packages []*Pkg
 	total    int
 	stopped  bool
+	// seenBefore says that what was seen before the first test is written.
+	seenBefore bool
 }{dir: os.Getenv("LEGION_RECORD_RAW")}
 
 type pkgLine struct {
@@ -39,11 +48,13 @@ type testLine struct {
 	Package string   `json:"package"`
 	Result  Result   `json:"result"`
 	IDs     string   `json:"ids"`
+	Seen    []Seen   `json:"seen,omitempty"`
 }
 
 type unattributedLine struct {
 	Kind string `json:"kind"`
 	IDs  string `json:"ids"`
+	Seen []Seen `json:"seen,omitempty"`
 }
 
 func register(p *Pkg) {
@@ -69,6 +80,7 @@ func writeTest(r *record, result Result) {
 	ids := r.ids()
 	if r.up != nil {
 		unfit(r.up.absorb(r))
+		r.up.seenBelow = slices.Concat(r.up.seenBelow, r.seenBelow, r.seen.list())
 	}
 	if err := appendTest(r, result, ids); err != nil {
 		stop(err)
@@ -113,7 +125,15 @@ func appendTest(r *record, result Result, ids []int) error {
 			return err
 		}
 	}
-	return appendLine(ids, testLine{Kind: "test", Parts: r.parts, Package: r.path, Result: result, IDs: encodeIDs(ids)})
+	if !raw.seenBefore {
+		raw.seenBefore = true
+		if seen := unheldSeen.list(); len(seen) > 0 {
+			if err := write(unattributedLine{Kind: "unattributed", Seen: seen}); err != nil {
+				return err
+			}
+		}
+	}
+	return appendLine(ids, testLine{Kind: "test", Parts: r.parts, Package: r.path, Result: result, IDs: encodeIDs(ids), Seen: r.everSeen()})
 }
 
 func appendHoles() error {

@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "label.go",
         "marks.go",
+        "reads.go",
         "rechook.go",
         "write.go",
     ],
