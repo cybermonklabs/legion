@@ -2,6 +2,7 @@
  *  server's stored post and its attempts */
 import {
   COMPOSER_MODES,
+  COMPOSER_SESSION_MODES,
   type Composer,
   type ComposerModeRow,
 } from "../web/src/__tests__/composer-modes";
@@ -29,23 +30,17 @@ import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const SESSIONS: readonly FakeSession[] = [
-  {
-    capabilities: ["aside", "btw", "steer"],
-    dir: "/workspaces/kestrel",
-    machine_id: "modes-host",
-    roles: [],
-    session_id: "ses_first",
-    title: "Kestrel",
-  },
-  {
-    capabilities: ["aside", "btw", "steer"],
-    dir: "/workspaces/osprey",
-    machine_id: "modes-host",
-    roles: [],
-    session_id: "ses_second",
-    title: "Osprey",
-  },
-];
+  { session_id: "ses_first", title: "Kestrel" },
+  { session_id: "ses_second", title: "Osprey" },
+  { session_id: "ses_aside", title: "Heron" },
+].map(({ session_id, title }) => ({
+  capabilities: [...(COMPOSER_SESSION_MODES[`session:${session_id}`] ?? [])],
+  dir: `/workspaces/${title.toLowerCase()}`,
+  machine_id: "modes-host",
+  roles: [],
+  session_id,
+  title,
+}));
 
 const DOCUMENT_QUOTE = "The release train leaves at noon.";
 
@@ -128,12 +123,17 @@ async function write(field: Locator, row: ComposerModeRow, linksMention: boolean
 async function posted(
   page: Page,
   path: string,
+  row: ComposerModeRow,
   press: () => Promise<void>
 ): Promise<readonly string[]> {
   await expect(
     listTrigger(page, "Delivery mode"),
     "a mode control beside the composer"
   ).toHaveCount(0);
+  await expect(
+    page.getByText(/^Sending as Aside: .+ does not advertise Send\.$/),
+    "the line that says why the box sends an Aside"
+  ).toHaveCount(row.noticed ? 1 : 0);
   const answered = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&
@@ -223,7 +223,7 @@ const DRIVERS: Record<Composer, Driver> = {
       const session = sessionOf(row.mentions[0]);
       const { field } = await openAgentRow(page, session);
       await field.fill(row.body);
-      return posted(page, `/api/v1/agents/${session.session_id}/comments`, () =>
+      return posted(page, `/api/v1/agents/${session.session_id}/comments`, row, () =>
         field.press("Control+Enter")
       );
     },
@@ -237,7 +237,7 @@ const DRIVERS: Record<Composer, Driver> = {
       await card.getByRole("button", { name: "Reply" }).first().click();
       await expect(card.getByRole("button", { name: "Cancel reply" })).toBeVisible();
       await field.fill(row.body);
-      return posted(page, `/api/v1/agents/${session.session_id}/comments`, () =>
+      return posted(page, `/api/v1/agents/${session.session_id}/comments`, row, () =>
         field.press("Control+Enter")
       );
     },
@@ -253,7 +253,7 @@ const DRIVERS: Record<Composer, Driver> = {
       }
       const region = page.getByRole("region", { name: "Broadcast" });
       await region.getByRole("textbox", { name: "Broadcast message" }).fill(row.body);
-      return posted(page, "/api/v1/broadcasts", () =>
+      return posted(page, "/api/v1/broadcasts", row, () =>
         region.getByRole("button", { name: `Send to ${row.mentions.length}` }).click()
       );
     },
@@ -275,7 +275,7 @@ const DRIVERS: Record<Composer, Driver> = {
       await barAction(page, "Comment");
       const form = composer(page);
       await write(form.getByRole("textbox", { exact: true, name: "Comment" }), row, true);
-      return posted(page, `/api/v1/artifacts/${document.id}/comments`, () =>
+      return posted(page, `/api/v1/artifacts/${document.id}/comments`, row, () =>
         form.getByRole("button", { exact: true, name: "Send" }).click()
       );
     },
@@ -286,7 +286,7 @@ const DRIVERS: Record<Composer, Driver> = {
       await page.goto(`/issues/${world.issue.key}/conversation`);
       const form = composer(page);
       await write(form.getByLabel("Comment"), row, true);
-      return posted(page, `/api/v1/issues/${world.issue.key}/comments`, () =>
+      return posted(page, `/api/v1/issues/${world.issue.key}/comments`, row, () =>
         form.getByRole("button", { exact: true, name: "Send" }).click()
       );
     },
@@ -300,7 +300,7 @@ const DRIVERS: Record<Composer, Driver> = {
       await selectRow(page, agentRowId(seeded(world.root, "direct post")));
       const pane = inboxPane(page);
       await pane.getByRole("textbox", { name: "Comment" }).fill(row.body);
-      return posted(page, `/api/v1/agents/${session.session_id}/comments`, () =>
+      return posted(page, `/api/v1/agents/${session.session_id}/comments`, row, () =>
         pane.getByRole("button", { exact: true, name: "Send" }).click()
       );
     },
@@ -310,7 +310,7 @@ const DRIVERS: Record<Composer, Driver> = {
       const session = sessionOf(row.mentions[0]);
       const dialog = await openCompose(page, row.mentions);
       await dialog.getByRole("textbox", { name: "Comment" }).fill(row.body);
-      return posted(page, `/api/v1/agents/${session.session_id}/comments`, () =>
+      return posted(page, `/api/v1/agents/${session.session_id}/comments`, row, () =>
         dialog.getByRole("button", { exact: true, name: "Send" }).click()
       );
     },
@@ -319,7 +319,7 @@ const DRIVERS: Record<Composer, Driver> = {
     send: async (page, world, row) => {
       const dialog = await openCompose(page, row.mentions, world.issue);
       await dialog.getByRole("textbox", { name: "Broadcast message" }).fill(row.body);
-      return posted(page, `/api/v1/issues/${world.issue.key}/comments`, () =>
+      return posted(page, `/api/v1/issues/${world.issue.key}/comments`, row, () =>
         dialog.getByRole("button", { name: `Send to ${row.mentions.length}` }).click()
       );
     },
@@ -329,7 +329,7 @@ const DRIVERS: Record<Composer, Driver> = {
     send: async (page, _world, row) => {
       const dialog = await openCompose(page, row.mentions);
       await dialog.getByRole("textbox", { name: "Broadcast message" }).fill(row.body);
-      return posted(page, "/api/v1/broadcasts", () =>
+      return posted(page, "/api/v1/broadcasts", row, () =>
         dialog.getByRole("button", { name: `Send to ${row.mentions.length}` }).click()
       );
     },
@@ -351,7 +351,7 @@ const DRIVERS: Record<Composer, Driver> = {
       await expect(openedRecord(page)).toHaveAttribute("data-thread-record", root);
       const box = recordBox(page, "foot");
       await box.getByRole("textbox", { exact: true, name: CONTROL_LABELS.reply }).fill(row.body);
-      return posted(page, `/api/v1/issues/${world.issue.key}/comments`, () =>
+      return posted(page, `/api/v1/issues/${world.issue.key}/comments`, row, () =>
         box.getByRole("button", { exact: true, name: CONTROL_LABELS.send }).click()
       );
     },
@@ -372,8 +372,12 @@ for (const rows of groups()) {
   if (first === undefined) continue;
   const driver = DRIVERS[first.composer];
   const named =
-    first.mentions.length === 0 ? `${first.composer}, mentioning nobody` : first.composer;
-  // SLOW(>=2s): three posts, each typed into the composer, sent and read back from the server.
+    first.mentions.length === 0
+      ? `${first.composer}, mentioning nobody`
+      : first.noticed
+        ? `${first.composer}, to a session that takes no Send`
+        : first.composer;
+  // SLOW(>=2s): each post is typed into the composer, sent and read back from the server.
   test(`${named}: ${rows.map((row) => JSON.stringify(row.body)).join(", ")} are stored as the slash table says`, async ({
     browser,
   }) => {

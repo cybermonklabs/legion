@@ -11,6 +11,7 @@ import { DISPATCH_WRITING_BOXES } from "@legion/contracts";
 import type { Locator, Page, Response } from "@playwright/test";
 
 import type { LiveServerFrame } from "../web/src/api/types";
+import { plainDelivery } from "../web/src/features/conversation/delivery";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   CONTROL_LABELS,
@@ -1242,7 +1243,10 @@ test("New thread sends a post that mentions an agent, and the agent's reply come
     await loadThreads(page, key);
     await expectQueriesSettled(page, reads, () => expectRowsDrawn(page, "All"));
 
-    for (const party of [live, stopped]) {
+    for (const [party, delivery] of [
+      [live, plainDelivery([live.capabilities])],
+      [stopped, "aside"],
+    ] as const) {
       const words = `A new thread to ${party.title}.`;
       if (width < SIDE_BY_SIDE_FROM && (await backToList(page).count()) > 0) {
         await backToList(page).click();
@@ -1312,7 +1316,7 @@ test("New thread sends a post that mentions an agent, and the agent's reply come
       expect(response.status(), "New thread's send was not stored").toBe(201);
       const sent: Record<string, unknown> = response.request().postDataJSON();
       expect(sent, "New thread sent another post").toMatchObject({
-        delivery: "steer",
+        delivery,
         mentions: [{ target: party.target }],
       });
       expect(String(sent.body), "New thread sent other words").toContain(words);
@@ -1330,7 +1334,7 @@ test("New thread sends a post that mentions an agent, and the agent's reply come
       expect(
         stored.deliveries?.find((attempt) => attempt.attempt === 1)?.delivery,
         "the stored post's attempt is in another mode"
-      ).toBe("steer");
+      ).toBe(delivery);
 
       const reply = await createComment(
         key,

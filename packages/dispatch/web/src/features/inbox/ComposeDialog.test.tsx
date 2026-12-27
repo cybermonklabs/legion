@@ -2590,15 +2590,23 @@ test("Compose can stop an earlier model switch that blocks its direct send", asy
   }
 });
 
+const asideOnly = {
+  ...planner,
+  capabilities: ["aside"],
+  session_id: "aside-session",
+  title: "Aside only",
+} satisfies Agent;
+
 const MODE_RECIPIENTS: Readonly<Record<string, Agent>> = {
+  "session:ses_aside": asideOnly,
   "session:ses_first": planner,
   "session:ses_second": reviewer,
 };
 
 for (const row of COMPOSER_MODES.filter((one) => one.composer.startsWith("Inbox compose"))) {
-  test(`${row.composer}: "${row.body}" is stored as "${row.storedBody}" and sent as ${row.mode}`, async () => {
+  test(`${row.composer}, ${row.mentions.join(" and ")}: "${row.body}" is stored as "${row.storedBody}" and sent as ${row.mode}`, async () => {
     const user = userEvent.setup();
-    const dialog = renderDialog();
+    const dialog = renderDialog([planner, reviewer, asideOnly]);
     const listIssues = mockIssueList();
     const out = () => new Promise<never>(() => {});
     const createDirectPost = spyOn(api, "createDirectPost").mockImplementation(out);
@@ -2620,6 +2628,9 @@ for (const row of COMPOSER_MODES.filter((one) => one.composer.startsWith("Inbox 
       const box = screen.getByRole("textbox", { name: one ? "Comment" : "Broadcast message" });
       await user.clear(box);
       await write(user, one ? "Comment" : "Broadcast message", row.body);
+      expect(screen.queryByText(/^Sending as /)?.textContent).toBe(
+        row.noticed ? "Sending as Aside: Aside only does not advertise Send." : undefined
+      );
       await user.click(
         screen.getByRole("button", { name: one ? "Send" : `Send to ${recipients.length}` })
       );

@@ -4,7 +4,7 @@ import { partyOfAddress } from "../refs/party-mention";
 import type { MentionOption } from "../refs/party-options";
 import type { DraftParties } from "../refs/party-references";
 import type { ComposerOwner, ReplyTarget } from "./composer-model";
-import { deliveryModesOf } from "./delivery";
+import { deliveryModesOf, plainDelivery } from "./delivery";
 import { type DeliveryPlan, deliveryPlan } from "./send-request";
 
 export function oneOrMany(named: readonly unknown[]): "many" | "one" {
@@ -36,7 +36,19 @@ export function resolvePlainDelivery(
     const option = options.find((candidate) => candidate.target === target);
     if (option !== undefined) targetOptions.push(option);
   }
-  return { targetOptions, plainMode: "steer" as const };
+  const plainMode = plainDelivery(targetOptions.map((option) => option.capabilities));
+  const own = replyTo?.thread?.delivery;
+  return { plainMode, targetOptions, threadMode: own === "steer" ? plainMode : own };
+}
+
+/** `replyTo` with its thread in `mode`, as the request of a reply keeps it. */
+export function replyInMode(
+  replyTo: ReplyTarget | null,
+  mode: DeliveryCapability | undefined
+): ReplyTarget | null {
+  return replyTo?.thread === undefined || mode === undefined
+    ? replyTo
+    : { ...replyTo, thread: { ...replyTo.thread, delivery: mode } };
 }
 
 interface InheritedDeliveryInput {
@@ -44,7 +56,13 @@ interface InheritedDeliveryInput {
   readonly owner: ComposerOwner;
   readonly parties: Pick<DraftParties, "named">;
   readonly plainMode: DeliveryCapability;
+  readonly threadMode: DeliveryCapability | undefined;
+}
+
+interface OutboundDeliveryInput extends InheritedDeliveryInput {
+  readonly body: string;
   readonly replyTo: DeliveryReply;
+  readonly targetOptions: readonly DeliveryOption[];
 }
 
 function inheritedDeliveryOf({
@@ -52,13 +70,11 @@ function inheritedDeliveryOf({
   owner,
   parties,
   plainMode,
-  replyTo,
+  threadMode,
 }: InheritedDeliveryInput): DeliveryCapability | undefined {
-  if (heldPicked !== undefined) return heldPicked;
-  if (owner.kind === "session" || replyTo?.thread !== undefined) {
-    return replyTo?.thread?.delivery ?? plainMode;
-  }
-  return parties.named ? plainMode : undefined;
+  return (
+    heldPicked ?? threadMode ?? (owner.kind === "session" || parties.named ? plainMode : undefined)
+  );
 }
 
 export function resolveOutbound(preparedBody: string, input: InheritedDeliveryInput): DeliveryPlan {
@@ -68,10 +84,34 @@ export function resolveOutbound(preparedBody: string, input: InheritedDeliveryIn
     : { body: preparedBody, delivery: heldPicked };
 }
 
-export function resolveOutboundDelivery(
+function plainNoticeOf(
+  sendsPlain: boolean,
+  plainMode: DeliveryCapability,
   outbound: DeliveryPlan,
+  body: string,
   targetOptions: readonly DeliveryOption[]
-) {
+): DeliveryOption[] {
+  if (
+    !sendsPlain ||
+    plainMode === "steer" ||
+    outbound.delivery !== plainMode ||
+    outbound.body !== body
+  ) {
+    return [];
+  }
+  return targetOptions.filter(
+    (option) =>
+      deliveryModesOf(option.capabilities).length > 0 && !option.capabilities.includes("steer")
+  );
+}
+
+export function resolveOutboundDelivery(outbound: DeliveryPlan, input: OutboundDeliveryInput) {
+  const { body, heldPicked, owner, parties, plainMode, replyTo, targetOptions, threadMode } = input;
+  const sendsPlain =
+    heldPicked === undefined &&
+    (threadMode === undefined
+      ? owner.kind === "session" || parties.named
+      : threadMode !== replyTo?.thread?.delivery);
   const outboundMode = outbound.delivery;
   const unsupportedOptions =
     outboundMode === undefined
@@ -81,6 +121,13 @@ export function resolveOutboundDelivery(
   const deaf =
     unsupported &&
     unsupportedOptions.every((option) => deliveryModesOf(option.capabilities).length === 0);
+  const plainNotice = plainNoticeOf(
+    sendsPlain,
+    threadMode ?? plainMode,
+    outbound,
+    body,
+    targetOptions
+  );
   const alternatives = (["btw", "aside"] as const).filter(
     (mode) =>
       unsupported &&
@@ -92,6 +139,7 @@ export function resolveOutboundDelivery(
     unsupportedOptions,
     unsupported,
     deaf,
+    plainNotice,
     alternatives,
   };
 }

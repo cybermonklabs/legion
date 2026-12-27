@@ -495,7 +495,7 @@ test("Agents lists an unresponsive session with its state, neither dropped nor d
   }
 });
 
-test("an agent card warns that a plain message is a Send the session refuses, and /aside sends it as an Aside", async () => {
+test("an agent card sends a plain message in the mode the session takes", async () => {
   const user = userEvent.setup();
   const deaf = { ...agents[1], capabilities: [], session_id: "deaf-session", title: "Deaf" };
   const page = renderAgents({ listedAgents: [...agents, deaf] });
@@ -506,11 +506,9 @@ test("an agent card warns that a plain message is a Send the session refuses, an
     await expand(user, reviewer, "Reviewer");
     const review = within(reviewer).getByRole("textbox", { name: "Comment" });
     await type(user, review, "Is the review done?");
-    expect(within(reviewer).getByText(/Reviewer does not advertise Send/).textContent).toBe(
-      "Reviewer does not advertise Send, so sending it records a failed attempt. Prefix with /aside to send it as an Aside instead."
-    );
-    await type(user, review, "/aside Is the review done?");
-    expect(within(reviewer).queryByText(/does not advertise Send/)).toBeNull();
+    expect(
+      within(reviewer).getByText("Sending as Aside: Reviewer does not advertise Send.")
+    ).toBeTruthy();
     // The composer's own form submit, which user-event has no form for.
     fireEvent.submit(within(reviewer).getByRole("form", { name: "Comment composer" }));
     await waitFor(() =>
@@ -1398,7 +1396,7 @@ test("Agents sends a selected-issue message as a comment of that issue", async (
         "CORE-1",
         {
           body: "[@Planner](dispatch://agent/planner-session) Track this under Core",
-          delivery: "steer",
+          delivery: "aside",
         },
         keyedAttempt
       )
@@ -2548,7 +2546,7 @@ test("an exchange answered within the Clear's millisecond but after it stays vis
   }
 });
 
-test("a plain reply to an Aside-only agent goes as a Send and the composer names /aside, which a reply begins with to go as an Aside", async () => {
+test("a reply to an Aside-only agent after a refused Send goes as an Aside", async () => {
   const user = userEvent.setup();
   const root = message("Can this ship?", {
     deliveries: [
@@ -2575,32 +2573,11 @@ test("a plain reply to an Aside-only agent goes as a Send and the composer names
     await within(reviewer).findByText("Can this ship?");
     await user.click(within(reviewer).getByRole("button", { name: "Reply" }));
     const comment = within(reviewer).getByRole("textbox", { name: "Comment" });
-    const form = within(reviewer).getByRole("form", { name: "Comment composer" });
     await type(user, comment, "Can this ship now?");
-    expect(form.textContent).toContain("/aside");
     // The composer's own form submit, which user-event has no form for.
-    fireEvent.submit(form);
-    await waitFor(() =>
-      expect(page.createDirectPost).toHaveBeenCalledWith(
-        "reviewer-session",
-        {
-          body: "Can this ship now?",
-          delivery: "steer",
-          reply_to: "message-1",
-        },
-        keyedAttempt,
-        undefined
-      )
-    );
-    await user.click(within(reviewer).getByRole("button", { name: "Reply" }));
-    await type(
-      user,
-      within(reviewer).getByRole("textbox", { name: "Comment" }),
-      "/aside Can this ship now?"
-    );
     fireEvent.submit(within(reviewer).getByRole("form", { name: "Comment composer" }));
     await waitFor(() =>
-      expect(page.createDirectPost).toHaveBeenLastCalledWith(
+      expect(page.createDirectPost).toHaveBeenCalledWith(
         "reviewer-session",
         {
           body: "Can this ship now?",
@@ -2658,7 +2635,7 @@ test("a document comment on an agent's row names its document, and a reply to it
         artifact.id,
         {
           body: "Looks right.",
-          delivery: "steer",
+          delivery: "aside",
           mentions: [{ target: "session:planner-session" }],
           reply_to: root.id,
         },
@@ -2734,7 +2711,7 @@ test("Agents replies to an issue-less exchange through the agent route, threaded
         "planner-session",
         {
           body: "Ship it.",
-          delivery: "steer",
+          delivery: "aside",
           reply_to: "message-2",
         },
         keyedAttempt,
@@ -2798,7 +2775,7 @@ test("Agents marks read and clears through the newest reply even within one mill
   }
 });
 
-test("a plain reply takes no mode from the exchange's newest attempt: it goes as a Send", async () => {
+test("a plain reply takes no mode from the exchange's newest attempt: it goes as its session takes a plain message", async () => {
   const user = userEvent.setup();
   const attempt = (
     delivery: MessageDeliveryMode,
@@ -2855,7 +2832,7 @@ test("a plain reply takes no mode from the exchange's newest attempt: it goes as
         "planner-session",
         {
           body: "Ship it.",
-          delivery: "steer",
+          delivery: "aside",
           reply_to: "message-2",
         },
         keyedAttempt,

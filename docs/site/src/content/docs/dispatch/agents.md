@@ -142,8 +142,8 @@ How a message reaches the agent depends on its mode:
 | **Aside** | Picks it up at its next step. |
 | **BTW** | Answers it in a side turn, without adding it to its main conversation, and the answer is posted back as its reply. |
 
-A message is a Send unless you start it with `/aside ` or `/btw `, also to a session that does not
-take Send.
+A message is a Send unless you start it with `/aside ` or `/btw `, or the session does not take
+Send.
 Each session takes only the modes it advertises, and what it advertises can change while it runs.
 A Claude Code session at a terminal advertises no mode until the plugin's mod has connected to it,
 and Send, Aside and BTW once it has.

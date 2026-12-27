@@ -15,6 +15,7 @@ import {
   keptForRole,
   keptForRoleParts,
   noDeliveryLine,
+  plainDelivery,
   queuedParts,
   resendable,
   rowAnsweredWithError,
@@ -141,6 +142,18 @@ test("the mode-change clause is offered only for a send that may have landed, an
   expect(safeRetryGuidance("mention", RECEIPT_TIMEOUT_CAUSE)).not.toContain(modeChange);
   expect(safeRetryGuidance("mention", STORE_UNCONFIRMED_CAUSE)).not.toContain(modeChange);
   expect(safeRetryGuidance("mention", KEPT_FORWARD_UNCONFIRMED_CAUSE)).not.toContain(modeChange);
+});
+
+test("a plain message is a Send unless every addressed session takes Aside and one refuses Send", () => {
+  const omp = ["aside", "btw", "steer"];
+  const claude = ["aside"];
+  expect(plainDelivery([])).toBe("steer");
+  expect(plainDelivery([omp])).toBe("steer");
+  expect(plainDelivery([claude])).toBe("aside");
+  expect(plainDelivery([omp, claude])).toBe("aside");
+  expect(plainDelivery([["btw"]])).toBe("steer");
+  expect(plainDelivery([claude, []])).toBe("aside");
+  expect(plainDelivery([[]])).toBe("steer");
 });
 
 test("a session's delivery modes are the listed capabilities that are modes, in list order, once", () => {

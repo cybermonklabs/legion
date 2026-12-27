@@ -83,6 +83,12 @@ export function deliveryOutcomeState(value: string): DeliveryOutcome["state"] {
   return DELIVERY_ATTEMPT_STATES.find((known) => known === value) ?? "sent";
 }
 
+export function plainDelivery(capabilities: readonly (readonly string[])[]): MessageDeliveryMode {
+  const taking = capabilities.filter((list) => deliveryModesOf(list).length > 0);
+  const everyone = (mode: MessageDeliveryMode) => taking.every((list) => list.includes(mode));
+  return taking.length > 0 && !everyone("steer") && everyone("aside") ? "aside" : "steer";
+}
+
 export interface DeliveryOutcome {
   readonly state: DeliveryAttemptState;
   readonly createdAt: string;

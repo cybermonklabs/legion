@@ -32,7 +32,7 @@ async function send(page: Page, body: string): Promise<void> {
   await page.keyboard.press("j");
   await page.keyboard.press("Enter");
   await expect(field).toBeFocused();
-  await field.fill(`/aside ${body}`);
+  await page.keyboard.type(body);
   await page.keyboard.press("Control+Enter");
 }
 
@@ -355,7 +355,7 @@ test("a comment the page gives up on while Dispatch still writes it is answered 
     await page.goto(`/issues/${issueKey}/conversation`);
     const form = page.getByRole("form", { name: "Comment composer" }).last();
     const field = form.getByLabel("Comment");
-    await pickReference(field, "/aside Heads up @", /^Planner\b/);
+    await pickReference(field, "Heads up @", /^Planner\b/);
     await form.getByRole("button", { exact: true, name: "Send" }).click();
 
     await expect.poll(() => posts.length, { timeout: 15_000 }).toBe(1);
@@ -414,7 +414,7 @@ test("a comment whose @-mention's send is slow is answered before the send, with
     await page.goto(`/issues/${issueKey}/conversation`);
     const form = page.getByRole("form", { name: "Comment composer" }).last();
     const field = form.getByLabel("Comment");
-    await pickReference(field, "/aside Heads up @", /^Planner\b/);
+    await pickReference(field, "Heads up @", /^Planner\b/);
     await form.getByRole("button", { exact: true, name: "Send" }).click();
 
     const answer = await answered;

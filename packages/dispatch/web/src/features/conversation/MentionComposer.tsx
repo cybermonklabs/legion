@@ -69,7 +69,13 @@ import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
 import { useInboxComposerHold, useSendFormRef } from "../inbox/own-send-landing";
 import { useComposerRegistry } from "../margin/margin-context";
 import { useAgentText, useCachedAgentText } from "../refs/AgentName";
-import { type AgentRow, addressNames, useAgentRows, useAgentStates } from "../refs/agent-registry";
+import {
+  type AgentRow,
+  addressNames,
+  readAgentStates,
+  useAgentRows,
+  useAgentStates,
+} from "../refs/agent-registry";
 import { type MentionOption, mentionOptions } from "../refs/party-options";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { postDeletion } from "../refs/post-marks";
@@ -103,6 +109,7 @@ import { ComposerOutlineUploadStatus, ComposerSendState } from "./ComposerSendSt
 import {
   effectiveTargetsOf,
   oneOrMany,
+  replyInMode,
   resolveOutbound,
   resolveOutboundDelivery,
   resolvePlainDelivery,
@@ -323,6 +330,7 @@ export interface OutlineAnswers {
       readonly unknown: OneOrMany;
       readonly unlisted: OneOrMany;
     };
+    readonly plain: ComposerWords["delivery"]["plain"];
     readonly unsupported: {
       readonly after: string;
       readonly before: OneOrMany;
@@ -955,8 +963,9 @@ export function MentionComposer({
   });
   const agents = suppliedAgents ?? parties.agents;
   const options = useMemo(() => mentionOptions(agents, labels), [agents, labels]);
-  const { targetOptions, plainMode } = resolvePlainDelivery(owner, replyTo, sendParties, options);
-  const composedRequest = (sentBody = body, sentReplacement = replacement) =>
+  const modes = resolvePlainDelivery(owner, replyTo, sendParties, options);
+  const { targetOptions, plainMode, threadMode } = modes;
+  const composedRequest = (sentBody = body, sentReplacement = replacement, sentModes = modes) =>
     composeRequest(
       {
         anchor,
@@ -965,8 +974,8 @@ export function MentionComposer({
         kind,
         multiple,
         owner,
-        plainDelivery: plainMode,
-        replyTo,
+        plainDelivery: sentModes.plainMode,
+        replyTo: replyInMode(replyTo, sentModes.threadMode),
         saveEdit,
         statement,
         urgency,
@@ -981,10 +990,10 @@ export function MentionComposer({
     held?.pickedDelivery !== undefined && unedited(held, composedRequest(preparedBody))
       ? held.pickedDelivery
       : undefined;
-  const delivery = { heldPicked, owner, parties: sendParties, plainMode, replyTo };
+  const delivery = { heldPicked, owner, parties: sendParties, plainMode, threadMode };
   const outbound = resolveOutbound(preparedBody, delivery);
-  const { outboundMode, unsupportedOptions, unsupported, deaf, alternatives } =
-    resolveOutboundDelivery(outbound, targetOptions);
+  const { outboundMode, unsupportedOptions, unsupported, deaf, plainNotice, alternatives } =
+    resolveOutboundDelivery(outbound, { ...delivery, body, replyTo, targetOptions });
   const deletedReply = resolveDeletedReply(replyTo, replyParent, answers?.deletedReply, standing);
   const elsewhereReason = elsewhereReasonOf(elsewhere, held, listingOf, answers?.elsewhere);
   const submitReason = resolveSubmitReason(outbound, {
@@ -1036,16 +1045,28 @@ export function MentionComposer({
     const prepared = visible === body ? preparedComment : prepareComment(visible);
     if (prepared !== undefined && prepared.refusal !== null) return;
     const sentBody = prepared?.body ?? visible;
+    const sentParties = prepared?.parties ?? draftParties(sentBody);
+    const sentTargets = effectiveTargetsOf(owner, replyTo, sentParties);
+    const waitsForStates =
+      readsAgents &&
+      edit === undefined &&
+      kind !== "ask" &&
+      (replyTo?.thread === undefined || replyTo.thread.delivery === "steer") &&
+      heldPicked === undefined &&
+      sentTargets.length > 0 &&
+      resolveOutbound(sentBody, { ...delivery, parties: sentParties }).body === sentBody &&
+      (sentTargets.join("\n") !== namedTargets || !parties.current);
+    const sentModes = resolvePlainDelivery(owner, replyTo, sentParties, options);
     outgoing.send(
       (refused) => {
         hostDraft?.onSend?.();
         dismissDiscardPrompt();
         closePicker();
-        forgetUnsent();
+        if (!waitsForStates) forgetUnsent();
         const request = sentRequestOf(
           hosted,
           refused,
-          composedRequest(sentBody, readReplacement())
+          composedRequest(sentBody, readReplacement(), sentModes)
         );
         if (
           isIssueComment(request.owner, request.kind, request.edit, request.replyTo) &&
@@ -1058,7 +1079,32 @@ export function MentionComposer({
         }
         return request;
       },
-      prepared === undefined ? undefined : { body: visible, replacement }
+      prepared === undefined ? undefined : { body: visible, replacement },
+      waitsForStates
+        ? async (request) => {
+            if (request === outgoing.held?.request) {
+              forgetUnsent();
+              return request;
+            }
+            const addressed = draftParties(request.draft.body);
+            const rows = await readAgentStates(
+              queryClient,
+              addressNames(effectiveTargetsOf(request.owner, request.replyTo, addressed))
+            );
+            const { plainMode, threadMode } = resolvePlainDelivery(
+              request.owner,
+              replyTo,
+              addressed,
+              mentionOptions(rows, labels)
+            );
+            forgetUnsent();
+            return {
+              ...request,
+              plainDelivery: plainMode,
+              replyTo: replyInMode(replyTo, threadMode),
+            };
+          }
+        : undefined
     );
   };
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
@@ -1085,7 +1131,7 @@ export function MentionComposer({
   const title = composerTitle(editing, kind);
   const writes = composerWrites(editing, kind, owner);
   const { pickerIssue, pickerProject } = composerPickerScope(owner);
-  const { tones, quietTone, failedTone } = composerTones(palette, outlined);
+  const { tones, mutedTone, quietTone, failedTone } = composerTones(palette, outlined);
   const discardPrompt = (
     <ComposerDiscardQuestion
       confirming={confirmingDiscard}
@@ -1123,7 +1169,10 @@ export function MentionComposer({
       deafOutlineMessage={outlineDeafMessage(deaf, unsupportedOptions, answers?.delivery.deaf)}
       failedTone={failedTone}
       hasOutlineAnswers={answers !== undefined}
+      mutedTone={mutedTone}
       outboundMode={outboundMode}
+      plainMode={threadMode ?? plainMode}
+      plainNotice={plainNotice}
       unsupported={unsupported}
       unsupportedOptions={unsupportedOptions}
       words={deliveryWords}
