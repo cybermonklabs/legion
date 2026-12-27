@@ -29,6 +29,8 @@ type soleReviewArm struct {
 	b        workflow.Task
 	ran      bool
 	reported bool
+	pulls    int
+	closed   bool
 }
 
 // released reads whether b stands at the merge its line ends with.
@@ -86,6 +88,18 @@ func TestTheSoleAttestingReviewerReachesTheMergeDecision(t *testing.T) {
 	taken := soleReviewerArm(t, soleReviewCase{name: "measurement: b's own pull request is already merged", key: "k",
 		readStands: true, pullMerged: true})
 	t.Logf("MEASUREMENT, the merged-pull path with a same-author pass: %s", taken.describe())
+	assertDeliveredAndOwed(t, taken)
+	cleared := soleReviewerArm(t, soleReviewCase{name: "the merged pull, once an independent pass stands", key: "k",
+		readStands: true, pullMerged: true, independentPass: true})
+	t.Logf("the merged pull once an independent pass stands: %s", cleared.describe())
+	if wrong := clearsMoreThanTheHold(t, cleared); len(wrong) > 0 {
+		t.Errorf("the independent pass over delivered work cleared more than the hold: %s", strings.Join(wrong, "; "))
+	}
+	overCleared := cleared
+	overCleared.b.State = workflow.TaskDone
+	if wrong := clearsMoreThanTheHold(t, overCleared); len(wrong) == 0 {
+		t.Errorf("control: an arm whose task reads done after the independent pass was read as clearing only the hold, so these assertions cannot see a hold cleared too far")
+	}
 	for _, arm := range []soleReviewArm{author, fresh, independent, refused} {
 		t.Logf("%s (reviewer key %q): %s", arm.name, arm.key, arm.describe())
 	}
@@ -114,12 +128,13 @@ func TestTheSoleAttestingReviewerReachesTheMergeDecision(t *testing.T) {
 }
 
 type soleReviewCase struct {
-	name       string
-	key        string
-	readStands bool
-	session    string
-	entry      int64
-	pullMerged bool
+	name            string
+	key             string
+	readStands      bool
+	session         string
+	entry           int64
+	pullMerged      bool
+	independentPass bool
 }
 
 func passesOver(evidence []workflow.Attestation, task string) int {
@@ -130,6 +145,50 @@ func passesOver(evidence []workflow.Attestation, task string) int {
 		}
 	}
 	return passes
+}
+
+// assertDeliveredAndOwed reads what a real merge of b must have left behind while its independent
+// pass is still owed: the delivery recorded once, the check owed and visible, and no completion.
+func assertDeliveredAndOwed(t *testing.T, arm soleReviewArm) {
+	t.Helper()
+	if !arm.heldAtGate() {
+		t.Errorf("%s: b does not wait at its merge gate, so the independent check is not owed and visible: %s", arm.name, arm.describe())
+	}
+	if arm.b.State == workflow.TaskDone || arm.b.State == workflow.TaskVerifying {
+		t.Errorf("%s: b reads %s on its author's own pass: a real merge delivers the work and completes no task", arm.name, arm.b.State)
+	}
+	if arm.b.PullState != workflow.PullRequestMerged || arm.b.PullHead != soleReviewHead {
+		t.Errorf("%s: b's pull reads %q at %q, want it still merged at %s: the hold undoes no merge", arm.name, arm.b.PullState, arm.b.PullHead, soleReviewHead)
+	}
+	if arm.pulls != 1 {
+		t.Errorf("%s: the store holds %d merged pull rows of b, want its one: no second merge and no lost delivery", arm.name, arm.pulls)
+	}
+	if arm.closed {
+		t.Errorf("%s: the issue reads done while b's independent check is owed: no verified close from the author's pass", arm.name)
+	}
+}
+
+// clearsMoreThanTheHold lists everything a genuine independent pass must not have changed about
+// delivered work. The hold clearing is the easy half; these negatives are the half that matters.
+func clearsMoreThanTheHold(t *testing.T, arm soleReviewArm) []string {
+	t.Helper()
+	var wrong []string
+	if !arm.released() {
+		wrong = append(wrong, "the hold did not clear at all: "+arm.describe())
+	}
+	if arm.b.State == workflow.TaskDone {
+		wrong = append(wrong, "b reads done: an independent pass clears the hold, it completes no task")
+	}
+	if arm.closed {
+		wrong = append(wrong, "the issue reads done: an independent pass verifies no close")
+	}
+	if arm.pulls != 1 {
+		wrong = append(wrong, fmt.Sprintf("the store holds %d merged pull rows of b, want its one: no second merge, no lost delivery", arm.pulls))
+	}
+	if arm.b.PullState != workflow.PullRequestMerged {
+		wrong = append(wrong, fmt.Sprintf("b's pull reads %q, want it still merged: the delivery stays recorded", arm.b.PullState))
+	}
+	return wrong
 }
 
 // mergeSoleReviewPull records b's own pull request as merged at the head it was opened on, which
@@ -216,10 +275,32 @@ func soleReviewerArm(t *testing.T, c soleReviewCase) soleReviewArm {
 				read.Tasks[1].PullState, read.Tasks[1].PullHead)
 		}
 	}
+	if c.independentPass {
+		seedIndependentPass(t, r)
+		r.apply(name+":settle:independent", workflow.NewSettle(500))
+	}
 	r.apply(name+":settle:2", workflow.NewSettle(300))
 	after := r.load(workflow.NewSettle(0))
 	arm.state, arm.b = after, after.Tasks[1]
+	arm.pulls = r.count(`select count(*) from pull_requests where issue = $1 and state = 'merged' and merge_sha <> ''`, issueKey)
+	arm.closed = r.count(`select count(*) from issues where key = $1 and (status = 'done' or issue_state = 'done')`, issueKey) > 0
 	return arm
+}
+
+// seedIndependentPass records a pass of a from an agent that wrote none of it, as the store holds
+// one once an independent check has run: a's own reviewer, whose key is its own.
+func seedIndependentPass(t *testing.T, r *rig) {
+	t.Helper()
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		if _, err := tx.Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+			values ($1, 7, 'a', 2, 'reviewer', 'review', 'm', 'reviewer-of-a')`, issueKey); err != nil {
+			return err
+		}
+		return records.PutAttestation(ctx, tx, record.Attestation{Issue: issueKey, Generation: 7, Task: "a", Attester: "a",
+			Position: 2, Entry: 1, Attempt: 1, SourceHead: soleReviewHead, ReadHead: soleReviewHead, Verdict: "pass",
+			Report: "rec-independent-review"})
+	})
 }
 
 func describeLine(t workflow.Task) string {
