@@ -323,7 +323,11 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	login := model.CanonicalLogin(caller.ID)
-	if _, err := goingrun.Read(r.Context(), s.deps.Store.Pool, id, login); err != nil {
+	_, err := goingrun.Read(r.Context(), s.deps.Store.Pool, id, login)
+	if err == nil {
+		err = s.checkGoingReplay(r.Context(), caller, id)
+	}
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeGoingRunNotFound(w, r)
 		} else {
@@ -356,7 +360,7 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 		woken, done := s.goingRunEvents.wait(id)
 		defer done()
 		state, frames, err := goingrun.Frames(r.Context(), s.deps.Store.Pool, id, login, after)
-		if err != nil {
+		if err != nil || (len(frames) > 0 && s.checkGoingReplay(r.Context(), caller, id) != nil) {
 			return false
 		}
 		for _, frame := range frames {
