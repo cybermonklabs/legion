@@ -103,7 +103,7 @@ const priorityListProbeBlocks = 3
 
 const viewerProjectsReads = 2
 
-var viewerProjectsPlan = regexp.MustCompile(`project_key = ANY \(\((InitPlan \d+)\)\.col1\)`)
+var viewerProjectsPlan = regexp.MustCompile(`\((InitPlan \d+)\)\.col1 OR \(ANY \((?:\w+\.)?project_key = \(hashed SubPlan \d+\)\.col1\)\)`)
 
 type relationShape struct {
 	full   int

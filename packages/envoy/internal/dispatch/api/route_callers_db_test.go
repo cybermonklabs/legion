@@ -65,7 +65,8 @@ var callerIssueChanges = []struct {
 	answered, answers callerOutcome
 }{
 	{decision: decisionHiddenIssue, callers: callersOutsideTheProject,
-		mounts:   []string{"GET /api/v1/issues/resolve", "GET /api/v1/lenses", "GET /api/v1/references"},
+		mounts: []string{"GET /api/v1/issues/resolve", "GET /api/v1/lenses", "GET /api/v2/lenses", "GET /api/v1/references",
+			"GET /api/v2/references"},
 		answered: callerOutcome{status: http.StatusOK}, answers: callerOutcome{http.StatusNotFound, apicode.NotFound}},
 	{decision: decisionHiddenIssue, callers: callersOutsideTheProject,
 		mounts:   []string{"PUT /api/v1/me/issues/{key}/state", "PATCH /api/v2/me/marks/{kind}/{id}"},

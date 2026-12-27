@@ -360,7 +360,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Helper()
 		name := m.Name
 		const positionColumnChecksum = "1cc5ca3b9cdfd7d59a57eee9ab50ecd1d69cf307fb531ea6bc84c845bb559fc2"
-		const issueRowSecurityChecksum = "ead63ff315686108566331b67f6f97de6b040ec795e96bff35649525e8ba2327"
+		const issueRowSecurityChecksum = "f1247479632189377341651d398895018b1d78d067f343ab6cdb5758a94781e3"
 		aboveRead := map[string][]string{}
 		rels := make([]string, 0, len(locks))
 		for rel := range locks {
