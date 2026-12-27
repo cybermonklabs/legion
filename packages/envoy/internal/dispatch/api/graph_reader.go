@@ -53,7 +53,9 @@ func (s *server) readsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 	if !ok {
 		return false
 	}
+	stop := authTimeOf(r.Context()).span()
 	project, _, err := resolve(r.Context(), s.deps.Store.Pool, r)
+	stop()
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the project of %s: %w", r.URL.Path, err))
 		return false
@@ -74,7 +76,9 @@ func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, 
 		s.writeAuthenticationError(w, r, err)
 		return r, false
 	}
+	stop := authTimeOf(r.Context()).span()
 	project, _, err := resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, r)
+	stop()
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the project of %s: %w", r.URL.Path, err))
 		return r, false

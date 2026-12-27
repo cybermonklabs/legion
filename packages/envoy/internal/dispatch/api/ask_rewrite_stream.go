@@ -32,6 +32,7 @@ func (s *server) streamAskRewrite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	person, _ := personLogin(actor)
+	r = observeAndClearAuthTime(r)
 	options := draftstream.Options{Poll: draftStreamPoll, Bound: askRewriteBound(), Clock: s.clock()}
 	draftstream.Serve(w, r, options, func(ctx context.Context) (json.RawMessage, bool, error) {
 		return s.askRewriteDraft(ctx, id, person)

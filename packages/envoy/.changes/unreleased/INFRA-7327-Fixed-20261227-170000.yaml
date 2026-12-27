@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch's histogram `envoy_dispatch_auth_duration_seconds{credential}` now holds the whole time a request spends on access, not its credential alone.
+  It adds the reads that decide what the caller may see: the caller's projects, a route's sight and scope gates, a document socket's read of its room's project, the agent roster's visibility and the GitHub proxy's member read.
+  Checks that run beside each other count once, for the time they took together, and a socket's upgrade is observed once its admission has finished.
+  The series' name, labels and buckets are unchanged, so its values rise where the added reads take time.
+  Reads inside an agent's run, a socket's later checks and a stream's polls stay outside it.
+time: 2026-12-27T17:00:00Z

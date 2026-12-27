@@ -222,6 +222,7 @@ func (s *server) askKind(ctx context.Context, id string) (string, error) {
 	if hidesID(ctx, id) {
 		return "", pgx.ErrNoRows
 	}
+	defer authTimeOf(ctx).span()()
 	var kind string
 	switch err := pool.QueryRow(ctx, `select kind from asks where id = $1`, id).Scan(&kind); {
 	case errors.Is(err, pgx.ErrNoRows):

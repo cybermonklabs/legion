@@ -68,6 +68,7 @@ func (s *server) checkDefinitionAccess(ctx context.Context, id, person string, c
 	if err != nil {
 		return err
 	}
+	defer authTimeOf(ctx).span()()
 	var visible bool
 	if err := s.deps.Store.Pool.QueryRow(ctx, `select exists (select 1 `+visibleDefinitionByID+`)`,
 		id, person, access.VisibilityArgument(viewer)).Scan(&visible); err != nil {
@@ -271,6 +272,7 @@ func (s *server) streamDefinition(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	r = observeAndClearAuthTime(r)
 	options := draftstream.Options{Poll: draftStreamPoll, Bound: s.defineBound(), Clock: s.clock()}
 	statement := `
 		select draft, ` + pendingDefinition + `, (` + pendingDefinition + ` and ` + stoppedRun("d", options.Bound) + `)

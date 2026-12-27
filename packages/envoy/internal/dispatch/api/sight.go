@@ -127,6 +127,7 @@ func seenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]strin
 	if !held || viewerSeesEveryRow(viewer) || len(keys) == 0 {
 		return keys, nil
 	}
+	defer authTimeOf(ctx).span()()
 	rows, err := q.Query(ctx, `select k.key from unnest($1::text[]) with ordinality k(key, ordinality)
 		where not `+issueKeyHiddenSQL("k.key", "$2")+`
 		order by k.ordinality`, keys, access.VisibilityArgument(viewer))
@@ -145,6 +146,7 @@ func askSeen(ctx context.Context, q store.Queryer, id string) (bool, error) {
 	if !held || viewerSeesEveryRow(viewer) {
 		return true, nil
 	}
+	defer authTimeOf(ctx).span()()
 	var sees bool
 	err := q.QueryRow(ctx, `select `+access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2")+` from asks a where a.id::text = $1`,
 		id, access.VisibilityArgument(viewer)).Scan(&sees)
@@ -204,6 +206,7 @@ func specFormHeldFrom(ctx context.Context, q store.Queryer, read string, root *s
 	if len(ids) == 0 {
 		return root, findings, list, nil
 	}
+	defer authTimeOf(ctx).span()()
 	viewer, _ := viewerFrom(ctx)
 	rows, err := q.Query(ctx, `select a.id::text from artifacts a where a.id::text = any($1) and `+access.DocumentClause("a", "$2"),
 		ids, access.VisibilityArgument(viewer))
@@ -240,6 +243,7 @@ func seenDescendants(ctx context.Context, q store.Queryer, root string, descenda
 	if !held || viewerSeesEveryRow(viewer) || len(descendants) == 0 {
 		return descendants, nil
 	}
+	defer authTimeOf(ctx).span()()
 	rows, err := q.Query(ctx, `
 		with recursive seen as (
 			select c.key, 1 as depth from issues c where c.parent_key = $1 and `+access.IssueProjectClause("c.key", "$3")+`
@@ -267,6 +271,7 @@ func farEndUnseen(ctx context.Context, q store.Queryer, kind, address string) (b
 	if !held || viewerSeesEveryRow(viewer) || kind != refs.BlockNodeKind {
 		return false, nil
 	}
+	defer authTimeOf(ctx).span()()
 	refKey, _, _ := strings.Cut(address, "#")
 	var sees bool
 	err := q.QueryRow(ctx, `select `+access.DocumentClause("a", "$2")+` from artifacts a where a.ref_key = $1`,
@@ -292,6 +297,7 @@ func seenReferences(ctx context.Context, q store.Queryer, read refs.References) 
 	if len(read.Members) == 0 {
 		return read, nil
 	}
+	defer authTimeOf(ctx).span()()
 	refKeys := make([]string, len(read.Members))
 	for index, member := range read.Members {
 		refKeys[index] = member.RefKey
@@ -334,6 +340,7 @@ func seenReferencedBy(ctx context.Context, referencedBy []model.ReferencedBy) []
 // RestrictedMember reports whether login is a restricted member, for the router's routes beside
 // the table, which resolve no viewer of the table's: the GitHub proxy refuses such a member.
 func RestrictedMember(ctx context.Context, database *store.Store, login string) (bool, error) {
+	defer authTimeOf(ctx).span()()
 	kind, err := access.MemberKind(ctx, database.Pool, login)
 	return kind == model.MemberRestricted, err
 }
@@ -511,9 +518,6 @@ func (s *server) documentSocketViewer(r *http.Request) (*http.Request, model.Vie
 	r = requestWithViewer(r, reader.actor)
 	viewer, err := s.requestViewer(r.Context())
 	if err != nil {
-		if ended := socketCheckEndOf(r); ended != nil && r.Context().Err() != nil {
-			return r, model.Viewer{}, false, socketCheckRefusal(ended)
-		}
 		return r, model.Viewer{}, false, err
 	}
 	return r.WithContext(context.WithValue(r.Context(), liveSocketReadKey{}, liveSocketRead{epoch, &viewer})), viewer, true, nil
@@ -569,6 +573,7 @@ func (s *server) sightOf(of projectPath) (sightResolver, bool) {
 		return nil, false
 	}
 	return func(ctx context.Context, q queryer, r *http.Request, viewer model.Viewer) (bool, bool, error) {
+		defer authTimeOf(ctx).span()()
 		var sees bool
 		if err := q.QueryRow(ctx, read.statement, r.PathValue(read.value), access.VisibilityArgument(viewer)).Scan(&sees); err != nil {
 			if unaddressed(err) {

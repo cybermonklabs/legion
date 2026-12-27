@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  On a wide touch screen, a tap at the right edge of Edit in Settings' token table no longer lands on Revoke.
+  Their touch targets overlapped, and now stand apart.
+time: 2026-12-27T17:01:00Z

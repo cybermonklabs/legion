@@ -289,15 +289,20 @@
 // restart therefore counts each process's first replacement and first repair.
 //
 // envoy_dispatch_auth_duration_seconds{credential} is a histogram of the time each request, and
-// each socket upgrade, spent deciding who it comes from: every resolution of its credential (a
-// broker-issued token's introspection and its DPoP proof's spend among them) and the limited-token
-// and scope gates, never its handler's work between them. It is observed once per request on the
-// API route table, on the /auth routes that resolve a caller (GET /auth/whoami, POST
-// /auth/logout), on the RUM forward (POST /api/v2/rum/forward) and on the GitHub proxy
-// (/api/github/rest/) as its access-log line is written, and once per socket upgrade as the
-// upgrade's resolution returns. It observes no socket's check of its caller each second, and no
-// request whose route resolves no caller and runs no access gate (/healthz, /livez, /readyz,
-// /metrics, /auth/start, /auth/callback, /auth/_dev/signin, POST /api/csp-reports, GET /api/v1)
+// each socket upgrade, spent resolving its credential (a broker-issued token's introspection and
+// its DPoP proof's spend among them) and deciding what its caller may see: the caller's grants, a
+// route's sight and scope gates, a document socket's read of its room, the agent roster's
+// visibility and the GitHub proxy's member read. Reads that run side by side count once, for the
+// time they took together. It is observed once per request on the API route table, on the /auth
+// routes that resolve a caller (GET /auth/whoami, POST /auth/logout), on the RUM forward (POST
+// /api/v2/rum/forward) and on the GitHub proxy (/api/github/rest/) as its access-log line is
+// written, and once per socket upgrade, and per definition's or Rewrite's stream, once it is
+// admitted and before it is served. It leaves out the handler's other work, reads inside an agent's
+// run, an open socket's later checks, a stream's polls, and access conditions inside a statement
+// that reads content, as when POST /api/v2/me/push-subscriptions enrolls a first device. It
+// observes no request whose route resolves no caller and runs no access gate (/healthz, /livez,
+// /readyz, /metrics, /auth/start, /auth/callback, /auth/_dev/signin, POST /api/csp-reports, GET
+// /api/v1)
 // (api/auth_series.go). credential is cookie, iap, header, personal_token, broker_token,
 // shared_token, service_token or none (a request that presented no credential its route reads),
 // and the buckets are 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5 and 1 second.

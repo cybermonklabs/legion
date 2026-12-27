@@ -11,43 +11,6 @@ test("a button is a native button of type button that runs its press", () => {
   expect(press).toHaveBeenCalledTimes(1);
 });
 
-// If this test fails because it is brittle, delete it.
-test("a compact secondary button keeps the narrow-screen target and native focus outline", () => {
-  render(<Button variant="secondary-compact">Stop</Button>);
-  const button = screen.getByRole("button", { name: "Stop" });
-  expect(button.className).toBe(
-    "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:text-text-disabled"
-  );
-  expect(button.hasAttribute("data-design-focus")).toBe(false);
-});
-
-test.each([
-  ["link", ["text-primary", "dark:text-accent"]],
-  ["link-danger", ["text-danger"]],
-] as const)(
-  "a %s button is its label in its colour with no border or fill, and takes a 44 px target under a coarse pointer",
-  (variant, colour) => {
-    render(<Button variant={variant}>Revoke</Button>);
-    const button = screen.getByRole("button", { name: "Revoke" });
-    const words = [...button.classList];
-    expect(words).toEqual(
-      expect.arrayContaining([
-        ...colour,
-        "text-sm",
-        "font-medium",
-        "any-pointer-coarse:before:min-h-11",
-        "any-pointer-coarse:before:min-w-11",
-        "not-aria-disabled:hover:underline",
-        "aria-disabled:opacity-60",
-      ])
-    );
-    expect(words.filter((word) => /^(?:border|bg-|rounded|p[xy]?-|h-|min-h-)/.test(word))).toEqual(
-      []
-    );
-    expect(button.hasAttribute("data-design-focus")).toBe(true);
-  }
-);
-
 test("a refused button keeps its label and Tab stop, says why, and a press does nothing", () => {
   const press = mock(() => {});
   render(

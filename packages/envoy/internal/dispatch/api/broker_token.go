@@ -97,6 +97,9 @@ func (s *server) callerStillResolves(r *http.Request) error {
 }
 
 func (s *server) brokerTokenStillLive(r *http.Request) error {
+	if s.deps.BrokerTokens == nil {
+		return errNoBrokerConfigured()
+	}
 	kept, _ := r.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept)
 	var from time.Time
 	if kept != nil {
@@ -104,13 +107,6 @@ func (s *server) brokerTokenStillLive(r *http.Request) error {
 	}
 	if from.IsZero() {
 		from = s.clock().Now()
-	}
-	return s.brokerTokenLiveFrom(r, kept, from)
-}
-
-func (s *server) brokerTokenLiveFrom(r *http.Request, kept *brokerSocketKept, from time.Time) error {
-	if s.deps.BrokerTokens == nil {
-		return errNoBrokerConfigured()
 	}
 	window := s.deps.CredentialCheck
 	if window <= 0 {

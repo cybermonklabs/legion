@@ -209,6 +209,9 @@ func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPo
 	if s.deps.PodView == nil || !canOwn && (!withPods || len(seen) == 0) {
 		return result, nil
 	}
+	if canOwn {
+		defer authTimeOf(ctx).span()()
+	}
 	result.bindings, result.bindingErr = s.deps.PodView.Bindings(ctx)
 	if result.bindingErr != nil {
 		if !errors.Is(result.bindingErr, podview.ErrNoLocations) {
@@ -232,6 +235,7 @@ func (s *server) projectVisibleSessions(ctx context.Context, ids []string, viewe
 		}
 		return seen, nil
 	}
+	defer authTimeOf(ctx).span()()
 	rows, err := s.deps.Store.Pool.Query(ctx, access.RosterSessionsSQL, ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("query the sessions the caller sees: %w", err)

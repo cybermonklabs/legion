@@ -264,6 +264,7 @@ func (s *server) gateDelegatedWrite(route apiRoute, decoder *v2Decoder, next htt
 }
 
 func (s *server) delegationTargets(r *http.Request, route apiRoute, data []byte) error {
+	defer authTimeOf(r.Context()).span()()
 	switch route.Delegation {
 	case delegationIssueComment, delegationDocumentComment:
 		var input commentInput

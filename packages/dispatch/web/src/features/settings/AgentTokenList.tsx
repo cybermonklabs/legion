@@ -210,7 +210,7 @@ function TokenRow({
       </TableCell>
       <TableCell align="right" wrap="nowrap">
         {}
-        <div className="flex items-center justify-end gap-2">
+        <div className="flex items-center justify-end gap-2 any-pointer-coarse:gap-4">
           <TokenButtons actions={actions} live={live} token={token} />
         </div>
       </TableCell>

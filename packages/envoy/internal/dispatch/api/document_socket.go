@@ -23,10 +23,10 @@ func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 	if named, ok := socket.(interface{ ProcessName() string }); ok {
 		process = named.ProcessName()
 	}
-	room := s.holdUntilPrivate("GET "+documentSocketPattern, s.documentSocketViewer, s.writeAuthenticationError,
+	room := s.holdUntilPrivate("GET "+documentSocketPattern, s.documentSocketViewer, s.writeSocketRefusal,
 		s.seenDocumentSocket(socket))
 	checks := s.whileCallerResolves(s.documentSocketStillResolves, s.documentSocketStillReadsRoom, room)
-	caller := s.decideDocumentSocketCaller(s.refuseUnstorableParameters(documentSocketPattern, observeUpgradeAuth(checks)))
+	caller := s.decideDocumentSocketCaller(s.refuseUnstorableParameters(documentSocketPattern, checks))
 	decide := s.decideBrokerToken(trackTransactions(s.refuseDocumentSocketCredential(caller)))
 	serve := s.trackBrokerSocketKept(s.timeAuth(decide))
 	return accesslog.HandlerOn(documentSocketPattern, nameDocumentSocketProcess(process, serve), s.clock(), s.deps.Logger, s.deps.Shares)
@@ -38,12 +38,7 @@ type documentSocketReader struct {
 	actor      model.Actor
 	credential socketProjectCredential
 	admitted   admittedCredential
-	handOff    *roomHandOff
-}
-
-type roomHandOff struct {
-	done chan struct{}
-	at   time.Time
+	handOff    chan time.Time
 }
 
 func withDocumentSocketCaller(ctx context.Context, caller docs.SocketCaller, actor model.Actor) (context.Context, error) {
@@ -53,11 +48,11 @@ func withDocumentSocketCaller(ctx context.Context, caller docs.SocketCaller, act
 	}
 	credential := socketProjectCredential(argument)
 	return context.WithValue(docs.WithDecidedSocketCaller(ctx, caller, credential.canReadRoom), documentSocketReaderKey{}, documentSocketReader{
-		actor: actor, credential: credential, admitted: admissionOf(pageCaller{caller: actor}), handOff: &roomHandOff{done: make(chan struct{})},
+		actor: actor, credential: credential, admitted: admissionOf(pageCaller{caller: actor}), handOff: make(chan time.Time, 1),
 	}), nil
 }
 
-func roomReadsFrom(r *http.Request) *roomHandOff {
+func roomReadsFrom(r *http.Request) <-chan time.Time {
 	if reader, decided := r.Context().Value(documentSocketReaderKey{}).(documentSocketReader); decided {
 		return reader.handOff
 	}
@@ -79,13 +74,6 @@ func (s *server) documentSocketStillReadsRoom(r *http.Request) error {
 		return errorf(apicode.ArtifactNotFound, "the admitted credential no longer reads the project of document %s", room)
 	}
 	return nil
-}
-
-func observeUpgradeAuth(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		authTimeOf(r.Context()).observe()
-		next(w, r.WithContext(context.WithValue(r.Context(), authTimeKey{}, (*authTime)(nil))))
-	}
 }
 
 func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.HandlerFunc {

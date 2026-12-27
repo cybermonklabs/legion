@@ -112,22 +112,14 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 		if s.refusedBySocketCheck(w, r) {
 			return
 		}
-		reader.handOff.at = s.clock().Now()
-		close(reader.handOff.done)
-		socket.ServeHTTP(w, r.WithContext(ctx))
+		r = observeAndClearAuthTime(r.WithContext(ctx))
+		reader.handOff <- s.clock().Now()
+		socket.ServeHTTP(w, r)
 	}
-}
-
-func (s *server) refusedBySocketCheck(w http.ResponseWriter, r *http.Request) bool {
-	ended := socketCheckEndOf(r)
-	if ended == nil {
-		return false
-	}
-	s.writeAuthenticationError(w, r, socketCheckRefusal(ended))
-	return true
 }
 
 func (s *server) roomReadBy(r *http.Request, reader model.Actor) bool {
+	defer authTimeOf(r.Context()).span()()
 	room := r.PathValue("room")
 	project, _, err := artifactProject(r.Context(), s.deps.Store.Pool, room)
 	if err == nil && project == "" {
@@ -157,6 +149,7 @@ func (s *server) callerReads(ctx context.Context, caller model.Actor, project st
 }
 
 func (s *server) callerReadsIssue(ctx context.Context, caller model.Actor, key string) (bool, error) {
+	defer authTimeOf(ctx).span()()
 	project, _, err := issueProject(asof.WithoutCut(ctx), s.deps.Store.Pool, key)
 	if err != nil || project == "" {
 		return err == nil, err
@@ -215,6 +208,7 @@ func (s *server) hiddenFromCaller(ctx context.Context, statement string, keys []
 	if len(keys) == 0 {
 		return nil, nil
 	}
+	defer authTimeOf(ctx).span()()
 	ctx = asof.WithoutCut(ctx)
 	rows, err := s.deps.Store.Pool.Query(ctx, statement, keys)
 	if err != nil {

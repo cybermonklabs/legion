@@ -2,26 +2,37 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -285,10 +296,14 @@ func TestASocketUpgradeIsTimedOnceAndItsChecksAreNot(t *testing.T) {
 			before := authCounts(t, registry)
 			socket.open(t, rig)
 			upgraded := authCounts(t, registry)
+			upgradedSum := authSum(t, registry, authCookie)
 			requireAuthMoved(t, socket.name+"'s upgrade", before, upgraded, map[authCredential]int64{authCookie: 1})
 
 			resolvedThrough(t, fake, opened.Add(check), 20, check, rig.logins)
 			requireAuthMoved(t, fmt.Sprintf("20 checks of %s", socket.name), upgraded, authCounts(t, registry), map[authCredential]int64{})
+			if afterSum := authSum(t, registry, authCookie); afterSum != upgradedSum {
+				t.Errorf("20 checks of %s changed observed sum from %.6fs to %.6fs, want unchanged", socket.name, upgradedSum, afterSum)
+			}
 		})
 	}
 }
@@ -522,7 +537,7 @@ func TestTheFirstResolutionNamesTheAuthCredential(t *testing.T) {
 }
 
 // Every method of a nil *authTime does nothing, which the socket checks rest on: the request a
-// check resolves carries none, or a nil one (observeUpgradeAuth), and the reads it shares with a
+// check resolves carries a nil one (whileCallerResolves), and the reads it shares with a
 // request, signInLogin among them, open, name and close their span on whatever it carries.
 //
 // Control: start without its nil guard panics.
@@ -594,4 +609,499 @@ func TestSignInLoginTimesItsReadOnceWhereverItIsCalled(t *testing.T) {
 			t.Fatalf("(c) signInLogin of a request carrying a nil *authTime = %q, %v; want %q", login, err, person)
 		}
 	})
+}
+
+// A request's one observation holds the access work it started, whole, however its handler
+// returned: timeAuth ends the request's context once the handler returns, waits for the spans still
+// open, and only then observes. The handler works for 4 s with no span open, then returns 2 s into
+// a read that ends a second after its context does, so the request is answered at 7 s with 3 s
+// spent. A span on work detached from the request (detachedFrom) stays open past the answer and is
+// in neither, and a span opened after the observation adds nothing.
+//
+// Controls: timeAuth observing before it waits (authTime.join) spends 2 s; detachedFrom keeping the
+// request's timer never answers, since the wait is then for the detached span too.
+func TestARequestsObservationWaitsForItsAccessWorkAndNoDetachedWork(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	served := directServer(Deps{})
+	served.authSeconds = registerAuthSeconds(registry)
+	testwait.Bubble(t, func(t testing.TB) {
+		var timed *authTime
+		var workers sync.WaitGroup
+		endDetached := make(chan struct{})
+		began := time.Now()
+		served.timeAuth(func(_ http.ResponseWriter, r *http.Request) {
+			timed = authTimeOf(r.Context())
+			timed.name(credentialSharedToken, nil, r)
+			passTime(t, 4*time.Second)
+			endRead, endOther := timed.span(), authTimeOf(detachedFrom(r.Context())).span()
+			workers.Go(func() {
+				<-r.Context().Done()
+				passTime(t, time.Second)
+				endRead()
+			})
+			workers.Go(func() {
+				<-endDetached
+				endOther()
+			})
+			passTime(t, 2*time.Second)
+		})(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, whoamiTarget, nil))
+		if answered := time.Since(began); answered != 7*time.Second {
+			t.Errorf("the request was answered after %s, want 7s: its handler's 6s and the second its read took to end", answered)
+		}
+		close(endDetached)
+		workers.Wait()
+		endLate := timed.span()
+		passTime(t, 8*time.Second)
+		endLate()
+		timed.observe()
+	})
+	requireAuthMoved(t, "the request", nil, authCounts(t, registry), map[authCredential]int64{authSharedToken: 1})
+	if spent := authSum(t, registry, authSharedToken); spent != 3 {
+		t.Errorf("the request was observed with %v s, want 3", spent)
+	}
+}
+
+type refusingGrants struct {
+	store.Queryer
+	t testing.TB
+}
+
+type refusedGrants struct{ t testing.TB }
+
+var errGrantsRefused = errors.New("the store refused the grants' read")
+
+func (q refusingGrants) QueryRow(context.Context, string, ...any) pgx.Row { return refusedGrants{q.t} }
+
+func (r refusedGrants) Scan(...any) error {
+	passTime(r.t, 2*time.Second)
+	return errGrantsRefused
+}
+
+// A read of a caller's grants (access.Resolve) is timed by the context it is given, and a read that
+// fails is timed as one that answers. Two reads of 2 s each run in one request whose timer is open:
+// one under a context that dropped the timer, as a socket's checks and an agent's run do
+// (withoutAuthTime), and one under the request's own. The request spends 2 s.
+//
+// Controls: a hook that holds the timer it was installed with spends 4 s; Resolve that calls no hook
+// spends none.
+func TestAReadOfACallersGrantsIsTimedByTheContextItIsGiven(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	served := directServer(Deps{})
+	served.authSeconds = registerAuthSeconds(registry)
+	testwait.Bubble(t, func(t testing.TB) {
+		served.timeAuth(func(_ http.ResponseWriter, r *http.Request) {
+			authTimeOf(r.Context()).name(credentialSharedToken, nil, r)
+			for _, ctx := range []context.Context{withoutAuthTime(r.Context()), r.Context()} {
+				if _, err := access.Resolve(ctx, refusingGrants{t: t}, model.Actor{Kind: "user", ID: "alice", Credential: personCredential}); !errors.Is(err, errGrantsRefused) {
+					t.Fatalf("the grants' read answered %v, want the store's refusal of it", err)
+				}
+			}
+		})(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, whoamiTarget, nil))
+	})
+	if spent := authSum(t, registry, authSharedToken); spent != 2 {
+		t.Errorf("the request was observed with %v s, want 2, its own read's", spent)
+	}
+}
+
+func answerAside(handler http.Handler, request *http.Request) <-chan *httptest.ResponseRecorder {
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		answered <- response
+	}()
+	return answered
+}
+
+const accessHeld = 500 * time.Millisecond
+
+const whyAccessIsHeld = "authTime reads the real clock, which no fake clock moves, so the test holds the read that long on it for the observation to show whether it holds the read"
+
+// The one observation of a request, and of each socket's upgrade, holds the reads that decide what
+// its caller may see, and none of the work behind them. Each row locks a table that one read of its
+// request waits on and nothing before that read touches: the sign-in is a cookie's, which reads
+// user_sessions and people. An access read's row is observed with at least the time the test held
+// it. Another read's row is observed with no more than the time it took less that hold, since no
+// access read runs while the read that the test holds waits.
+//
+// Controls, each a planted edit: access.Resolve without its hook fails the three viewer rows;
+// roomReadBy without its span fails the room row; the live socket observing before its viewer read
+// (liveSocketViewer), or the document socket before its gate, fails that socket's access rows;
+// timeAuth holding a span open over its handler fails the route's other row; a socket observed only
+// as it ends, with no observeAndClearAuthTime before it is served, fails its other row's count.
+func TestAnObservedAuthTimeHoldsTheAccessReadsAndNoOther(t *testing.T) {
+	t.Parallel()
+	const entry = "/assets/index-live.js"
+	comments := func(t *testing.T, rig *documentSocketTokenRig) func() string {
+		request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/comments", nil)
+		request.AddCookie(rig.cookie)
+		answered := answerAside(rig.api, request)
+		return func() string {
+			if response := testwait.Receive(t, "the route's answer", answered); response.Code != http.StatusOK {
+				return fmt.Sprintf("%d %s, want 200", response.Code, response.Body.String())
+			}
+			return ""
+		}
+	}
+	upgrade := func(t *testing.T, rig *documentSocketTokenRig, path string) func() string {
+		held := dialHeld(t, "ws"+strings.TrimPrefix(rig.server.URL, "http")+path,
+			http.Header{"Cookie": {rig.cookie.Name + "=" + rig.cookie.Value}})
+		return func() string {
+			testwait.Receive(t, "the upgrade's answer", held.answered)
+			if held.err != nil {
+				return fmt.Sprintf("%s (%v), want 101", held.answer(), held.err)
+			}
+			return ""
+		}
+	}
+	live := func(t *testing.T, rig *documentSocketTokenRig) func() string {
+		return upgrade(t, rig, liveSocketPattern+"?"+contracts.LiveSocketWebBuildParam+"="+entry)
+	}
+	document := func(t *testing.T, rig *documentSocketTokenRig) func() string {
+		return upgrade(t, rig, "/ws/doc/"+rig.artifactID+"?schema_version="+strconv.Itoa(pmdoc.SchemaVersion()))
+	}
+	for _, row := range []struct {
+		name, table string
+		access      bool
+		send        func(*testing.T, *documentSocketTokenRig) func() string
+	}{
+		{"a route's viewer read", "project_access", true, comments},
+		{"a route's read of what it answers", "comments", false, comments},
+		{"the live socket's viewer read", "project_access", true, live},
+		{"the live socket's read of its page's build", "dashboard_builds", false, live},
+		{"the document socket's viewer read", "project_access", true, document},
+		{"the document socket's room read", "artifacts", true, document},
+		{"the document service's read of the room it opens", "artifact_retirements", false, document},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			registry := metrics.New()
+			rig := newAuthSocketRig(t, time.Hour, clocktest.New(time.Now()), registry)
+			rig.createSpec(t)
+			publishBuild(t, rig.served.deps.Store, "build-live", entry)
+			registerProcess(t, rig.served.deps.Store, "build-live", 0)
+			before, spent := authCounts(t, registry), authSum(t, registry, authCookie)
+
+			release := holdLock(t, rig.served.deps.Store, "lock table "+row.table+" in access exclusive mode")
+			began := time.Now()
+			refused := row.send(t, rig)
+			awaitLockWaiters(t, rig.served.deps.Store, 1)
+			testwait.Span(t, accessHeld, whyAccessIsHeld)
+			release()
+			if answer := refused(); answer != "" {
+				t.Fatalf("it was answered %s", answer)
+			}
+			took := time.Since(began)
+
+			requireAuthMoved(t, row.name, before, authCounts(t, registry), map[authCredential]int64{authCookie: 1})
+			observed := authSum(t, registry, authCookie) - spent
+			if row.access && observed < accessHeld.Seconds() {
+				t.Errorf("observed %.3f s, want at least the %s the test held its access read", observed, accessHeld)
+			}
+			if !row.access && observed > (took-accessHeld).Seconds() {
+				t.Errorf("observed %.3f s, want no more than the %s it took without the read the test held", observed, took-accessHeld)
+			}
+		})
+	}
+}
+
+// The single reads one GET /api/v2/reference-reads answers run beside each other on that request's
+// timer, so its observation is the time they took together and never their sum. Four reads wait at
+// once on the table their sight gates read, for as long as the test holds it, and a request cannot
+// have spent longer on access than it took. A private project of another person's is there so that
+// the caller's gates read the store at all (viewerSeesEveryRow).
+//
+// Control: a stop that adds each span's own time observes four times the hold, longer than the
+// request took.
+func TestReadsBesideEachOtherAreObservedForTheTimeTheyTookTogether(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{metrics: registry})
+	createReferenceAPIProject(t, handler, "HIDE")
+	seedExec(t, database, "a project of another person's made private", `update projects set owner = 'bob', visibility = 'private' where key = 'HIDE'`)
+	createReferenceAPIProject(t, handler, "CORE")
+	query := url.Values{}
+	for _, title := range []string{"Lamp oil stock", "Harbour pilot rota", "Fog signal repair", "Chart room keys"} {
+		issue := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{"project": "CORE", "title": title, "spec": "Spec."}))
+		query.Add("read", "/api/v1/issues/"+issue.Key+"/summary")
+	}
+	reads := len(query["read"])
+	request := newDispatchRequest(t, http.MethodGet, "/api/v2/reference-reads?"+query.Encode(), nil, "alice")
+	before, spent := authCounts(t, registry), authSum(t, registry, authHeader)
+
+	release := holdLock(t, database, "lock table issues in access exclusive mode")
+	began := time.Now()
+	answered := answerAside(handler, request)
+	awaitLockWaiters(t, database, reads)
+	testwait.Span(t, accessHeld, whyAccessIsHeld)
+	release()
+	response := testwait.Receive(t, "the read of several records' answer", answered)
+	took := time.Since(began)
+	if response.Code != http.StatusOK {
+		t.Fatalf("the read of several records: %d %s, want 200", response.Code, response.Body.String())
+	}
+	requireAuthMoved(t, "the read of several records", before, authCounts(t, registry), map[authCredential]int64{authHeader: 1})
+	if observed := authSum(t, registry, authHeader) - spent; observed < accessHeld.Seconds() || observed > took.Seconds() {
+		t.Errorf("observed %.3f s, want at least the %s its %d reads waited together and at most the %s it took", observed, accessHeld, reads, took)
+	}
+}
+
+// The roster's visibility read is in the observation of the request that asks for it, and the same
+// read by an agent inside its open run is observed nowhere: the run's synthetic request
+// (AgentListener.serveRead) carries no timer, and gets none. Its caller is decided before it is
+// sent, which today names no timer either (optionalActor). Each read is held on session_projects, so
+// each is shown to have run.
+//
+// Controls: projectVisibleSessions without its span leaves the request's observation under the
+// hold; a decided caller naming its request's timer counts the agent's read once where serveRead
+// does not drop the timer, and not where it does.
+func TestARostersVisibilityReadIsObservedForItsRequestAndNotForAnAgentsRun(t *testing.T) {
+	t.Parallel()
+	envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/sessions" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`[{"session_id":"ses-first","title":"First fixture","last_seen":100}]`))
+	}))
+	testcleanup.Add(t, envoy.Close)
+	registry := metrics.New()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: envoy.URL, metrics: registry})
+	listener, err := served.listenAgentAtItsDirectory("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+	createReferenceAPIProject(t, handler, "ROST")
+	createReferenceAPIProject(t, handler, "HIDE")
+	seedExec(t, database, "a project of another person's made private", `update projects set owner = 'bob', visibility = 'private' where key = 'HIDE'`)
+	seedExec(t, database, "the sessions' projects marked filled", `insert into session_projects_filled default values on conflict do nothing`)
+	seedExec(t, database, "the session's project", `insert into session_projects (session_id, project_key) values ('ses-first', 'ROST')`)
+	run := startCommandBarRun(t, handler, "alice")
+	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
+	claim, err := client.Claim(t.Context(), agentwire.ClaimRequest{Instance: "roster"})
+	if err != nil || claim.Run == nil || claim.Run.ID != run {
+		t.Fatalf("claim the run %s: %+v %v", run, claim, err)
+	}
+	whileHeld := func(read func()) {
+		release := holdLock(t, database, "lock table session_projects in access exclusive mode")
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			read()
+		}()
+		awaitLockWaiters(t, database, 1)
+		testwait.Span(t, accessHeld, whyAccessIsHeld)
+		release()
+		testwait.Receive(t, "the roster read to answer", done)
+	}
+
+	request, response := newDispatchRequest(t, http.MethodGet, "/api/v1/agents", nil, "alice"), httptest.NewRecorder()
+	before, spent := authCounts(t, registry), authSum(t, registry, authHeader)
+	whileHeld(func() { handler.ServeHTTP(response, request) })
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "First fixture") {
+		t.Fatalf("the roster: %d %s, want 200 with the session", response.Code, response.Body.String())
+	}
+	asked := authCounts(t, registry)
+	requireAuthMoved(t, "the roster's request", before, asked, map[authCredential]int64{authHeader: 1})
+	if observed := authSum(t, registry, authHeader) - spent; observed < accessHeld.Seconds() {
+		t.Errorf("the roster's request was observed with %.3f s, want at least the %s the test held its visibility read", observed, accessHeld)
+	}
+
+	var answer agentwire.CallAnswer
+	whileHeld(func() {
+		answer, err = client.Call(t.Context(), agentwire.CallRequest{Run: run, LeaseToken: claim.Run.LeaseToken, Kind: agentwire.KindRoute, Tool: agentwire.ReadRoster})
+	})
+	if err != nil || answer.Status != http.StatusOK || !strings.Contains(string(answer.Body), "First fixture") {
+		t.Fatalf("the agent's roster read = %+v, %v; want 200 with the session", answer, err)
+	}
+	requireAuthMoved(t, "the agent's roster read", asked, authCounts(t, registry), map[authCredential]int64{})
+}
+
+// A definition's stream is observed at its admission, while it is still open, with the read that
+// decides its reader sees the definition (checkDefinitionAccess). The polls behind it read that
+// again and the definition's own run goes on beside it, and neither adds to an observation or makes
+// one. The model's reply is held, so the stream cannot end before the test has read the series.
+//
+// Controls: checkDefinitionAccess without its span is observed under the hold; streamDefinition
+// leaving its timer to timeAuth is observed only as the stream ends, once the held call has timed
+// out and failed the run, and the row finds the run over.
+func TestADefinitionsStreamIsObservedAtItsAdmissionAlone(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	hold, reply := heldReply(t)
+	admission := newHeldStatement(t, "select exists (select 1 from definitions where id")
+	rig := newRewriteRigWith(t, nil, rewriteRigOptions{metrics: registry, tracer: admission, rules: []modeltest.Rule{{Contains: defineMarker, Reply: modeltest.Reply{
+		Text: `{"definitions":[{"words":"store","meaning":"The database.","links":[]}]}`, Hold: hold,
+	}}}})
+	created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/definitions",
+		map[string]any{"ask_id": rig.ask("The store keeps the deploy record."), "words": []string{"store"}}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("Define POST = %d %s, want 201", created.Code, created.Body)
+	}
+	definition := decodeBody[definitionRead](t, created)
+	request := newDispatchRequest(t, http.MethodGet, "/api/v1/definitions/"+definition.ID+"/stream", nil, "alice")
+	waitUntil(t, "the definition's run to reach the model, past its own read of the definition", func() bool { return len(rig.stand.Requests()) == 1 })
+	before, spent := authCounts(t, registry), authSum(t, registry, authHeader)
+
+	admission.armed.Store(true)
+	streamed := answerAside(rig.handler, request)
+	testwait.Receive(t, "the stream's read of whether its reader sees the definition", admission.reached)
+	testwait.Span(t, accessHeld, whyAccessIsHeld)
+	admission.let()
+	waitUntil(t, "the stream's observation", func() bool { return authCounts(t, registry)[authHeader] > before[authHeader] })
+	var running bool
+	if err := rig.database.Pool.QueryRow(t.Context(), `select finished_at is null from definitions where id = $1`, definition.ID).Scan(&running); err != nil || !running {
+		t.Fatalf("the definition's run is going = %t (%v) once its stream was observed, want it going, and the stream open", running, err)
+	}
+	admitted := authSum(t, registry, authHeader)
+	if admitted-spent < accessHeld.Seconds() {
+		t.Errorf("the stream was observed with %.3f s, want at least the %s the test held its access read", admitted-spent, accessHeld)
+	}
+
+	reply()
+	if own := testwait.Receive(t, "the stream to end once its definition did", streamed); own.Code != http.StatusOK || !strings.Contains(own.Body.String(), "event: end") {
+		t.Fatalf("the stream = %d %s, want 200 and its end frame", own.Code, own.Body)
+	}
+	requireAuthMoved(t, "the stream, its polls and the definition's run", before, authCounts(t, registry), map[authCredential]int64{authHeader: 1})
+	if ended := authSum(t, registry, authHeader); ended != admitted {
+		t.Errorf("the series' sum went from %v to %v after the stream's admission, want it unchanged", admitted, ended)
+	}
+}
+
+// A Rewrite's stream is observed while it is open, as a definition's is, and its end adds nothing.
+//
+// Control: streamAskRewrite leaving its timer to timeAuth is observed only as the stream ends, and
+// the row finds the run over.
+func TestARewritesStreamIsObservedWhileItIsOpen(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	hold, reply := heldReply(t)
+	rig := newRewriteRigWith(t, []string{"steer"}, rewriteRigOptions{metrics: registry, rules: []modeltest.Rule{
+		{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Hold: hold}},
+	}})
+	id := rig.ask(rewriteQuestion)
+	rig.rewrite(id)
+	before := authCounts(t, registry)
+	streamed := answerAside(rig.handler, newDispatchRequest(t, http.MethodGet, "/api/v1/asks/"+id+"/rewrites/stream", nil, "alice"))
+	waitUntil(t, "the stream's observation", func() bool { return authCounts(t, registry)[authHeader] > before[authHeader] })
+	if run := rig.runRow(id); run.finishedAt != nil {
+		t.Fatalf("the rewrite's run ended at %s before its stream was observed, want it going, and the stream open", run.finishedAt)
+	}
+	admitted := authSum(t, registry, authHeader)
+	reply()
+	if own := testwait.Receive(t, "the stream to end once its rewrite did", streamed); own.Code != http.StatusOK || !strings.Contains(own.Body.String(), "event: end") {
+		t.Fatalf("the stream = %d %s, want 200 and its end frame", own.Code, own.Body)
+	}
+	requireAuthMoved(t, "the stream", before, authCounts(t, registry), map[authCredential]int64{authHeader: 1})
+	if ended := authSum(t, registry, authHeader); ended != admitted {
+		t.Errorf("the series' sum went from %v to %v after the stream's admission, want it unchanged", admitted, ended)
+	}
+}
+
+// A person's Undo writes back through the write routes' own handlers inside the person's request
+// (serveGoingWrite), so what those handlers read of the person's grants is in that request's one
+// observation, unlike the same write inside an agent's run (callApprovedRow). The row holds the
+// first such read, found by the mutation its context carries.
+//
+// Control: serveGoingWrite dropping the timer for each of its callers is observed under the hold.
+func TestAnUndosWriteReadsItsPersonsGrantsInItsObservedAuthTime(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	held := newHeldStatement(t, access.VisibleProjectsSQL)
+	held.when = func(ctx context.Context, _ *pgx.Conn) bool { return goingMutation(ctx) != nil }
+	w := newHeaderCommandWitnessWithOptions(t, testServerOptions{metrics: registry, tracer: held})
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Unpublished chart")
+	path, client := w.propose(t, "Publish the chart title", e4Rename(t, issue, "Published chart"))
+	plan := w.readPlan(t, path)
+	requireCommandStatus(t, "approve the row", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+	applyCommandRows(t, client, plan.Run, []int{0})
+	before, spent := authCounts(t, registry), authSum(t, registry, authHeader)
+
+	held.armed.Store(true)
+	answered := answerAside(w.alice, httptest.NewRequest(http.MethodPut, path+"/reversal", nil))
+	testwait.Receive(t, "the reversal's write to read its person's grants", held.reached)
+	testwait.Span(t, accessHeld, whyAccessIsHeld)
+	held.let()
+	requireCommandStatus(t, "the reversal", testwait.Receive(t, "the reversal's answer", answered), http.StatusOK)
+	requireAuthMoved(t, "the reversal", before, authCounts(t, registry), map[authCredential]int64{authHeader: 1})
+	if observed := authSum(t, registry, authHeader) - spent; observed < accessHeld.Seconds() {
+		t.Errorf("the reversal was observed with %.3f s, want at least the %s the test held its write's read", observed, accessHeld)
+	}
+	e4IssueTitle(t, w.alice, issue, "", "Unpublished chart")
+}
+
+// A document write that names a block of another document by its qualified address reads its
+// writer's grants inside the write's transaction (refs.BlockTargets), in a package that knows no
+// timer. That read is in the write's one observation, and the read of the named blocks after it,
+// which those grants bound, is not. Each row holds one of the two, as the transaction sends it: the
+// route's gates read the same grants before the transaction begins, so no table's lock holds the
+// one read alone. The other row's bound is the time the write took less that hold.
+//
+// Control: Resolve that calls no hook is observed under the hold in the first row, still once.
+//
+//nolint:paralleltest // it swaps pmdoc's schema manifest (pmdoc.SetBlockSchemaForTest), since this build's introduces no qualified need.
+func TestADocumentWritesReadOfItsWritersGrantsIsInItsObservedAuthTime(t *testing.T) {
+	for _, row := range []struct {
+		name, matches string
+		access        bool
+	}{
+		{"the writer's grants", access.VisibleProjectsSQL, true},
+		{"the blocks the write names", "membership as materialized", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			registry := metrics.New()
+			held := newHeldStatement(t, row.matches)
+			held.when = func(_ context.Context, conn *pgx.Conn) bool { return conn.PgConn().TxStatus() == 'T' }
+			handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{metrics: registry, tracer: held, settle: time.Hour})
+			createReferenceAPIProject(t, handler, "CORE")
+			parent := createSpecIssue(t, handler, "CORE", "# Scope")
+			child := createChildIssue(t, handler, "CORE", parent.Key, "# Part")
+			for _, issue := range []model.Issue{parent, child} {
+				path := "/api/v1/issues/" + issue.Key + "/artifacts"
+				if response := dispatchRequest(t, handler, http.MethodPost, path, map[string]any{
+					"name": "plan.md", "precondition": uploadBaseNamed(t, handler, path, "plan.md"),
+					"content": ":::plan_task{#build}\nBuild the part.\n:::\n",
+				}, "alice"); response.Code != http.StatusCreated {
+					t.Fatalf("seed %s's plan: %d %s", issue.Key, response.Code, response.Body.String())
+				}
+			}
+			var writer pmdoc.BlockSchema
+			if err := json.Unmarshal(manifestAsOf(t, issueTreeNeedsCreatableSince(t)), &writer); err != nil {
+				t.Fatal(err)
+			}
+			restore, err := pmdoc.SetBlockSchemaForTest(writer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer restore()
+			request := newDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+parent.Key+"/artifacts/plan-md/edits", map[string]any{
+				"summary": "Add a task", "delete_count": 0,
+				"ops": []map[string]any{{"op": "insert", "after": "end",
+					"markdown": ":::plan_task{#after-build needs=\"dispatch://" + child.Key + "/artifact/plan-md#b-build\"}\nUse the build.\n:::\n"}},
+			}, "alice")
+			before, spent := authCounts(t, registry), authSum(t, registry, authHeader)
+
+			held.armed.Store(true)
+			began := time.Now()
+			answered := answerAside(handler, request)
+			testwait.Receive(t, "the write's transaction to read "+row.name, held.reached)
+			testwait.Span(t, accessHeld, whyAccessIsHeld)
+			held.let()
+			if response := testwait.Receive(t, "the write's answer", answered); response.Code != http.StatusOK {
+				t.Fatalf("the write naming %s's block: %d %s, want 200", child.Key, response.Code, response.Body.String())
+			}
+			took := time.Since(began)
+			requireAuthMoved(t, "the write", before, authCounts(t, registry), map[authCredential]int64{authHeader: 1})
+			observed := authSum(t, registry, authHeader) - spent
+			if row.access && observed < accessHeld.Seconds() {
+				t.Errorf("observed %.3f s, want at least the %s the test held the read", observed, accessHeld)
+			}
+			if !row.access && observed > (took-accessHeld).Seconds() {
+				t.Errorf("observed %.3f s, want no more than the %s the write took without the read the test held", observed, took-accessHeld)
+			}
+		})
+	}
 }

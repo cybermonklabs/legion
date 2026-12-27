@@ -443,7 +443,7 @@ func TestADocumentSocketUpgradePresentingATokenBesideACookieIsTheTokens(t *testi
 // (decideDocumentSocketCaller), since its proof is spent: on a request whose upgrade decided no
 // caller, a token the broker still holds live is refused. The control asks the broker alone
 // (callerStillResolves), which keeps the token.
-func TestADocumentSocketHeartbeatRefusesABrokerTokenNoAdmissionRecorded(t *testing.T) {
+func TestADocumentSocketHeartbeatRefusesABrokerTokenWithNoDecidedCaller(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
@@ -652,11 +652,11 @@ func TestASocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat(t *testing
 			rig.logins.looked.Store(0)
 
 			next := opened.Add(4 * heartbeat)
-			socketChecksResolve(t, rig.served, fake, rig.verifierClock, opened.Add(heartbeat), next, heartbeat, func() bool { isOpen, _ := open(); return isOpen }, socket.name)
+			socketChecksResolve(t, rig.served, fake, rig.verifierClock, opened.Add(heartbeat), next, heartbeat, open, socket.name)
 			serves(t)
 
 			rig.broker.Says(token, ciphertoken.Introspection{Active: false})
-			socketChecksResolve(t, rig.served, fake, rig.verifierClock, next, lapsed, heartbeat, func() bool { isOpen, _ := open(); return isOpen }, socket.name)
+			socketChecksResolve(t, rig.served, fake, rig.verifierClock, next, lapsed, heartbeat, open, socket.name)
 			socketClosesAtNext(t, rig.verifierClock, lapsed, socket.name, open)
 			refused(t)
 			if introspections := rig.broker.Count() - asked; introspections != 1 {
@@ -709,9 +709,10 @@ func TestADocumentSocketClosesWhenTheBrokerRevokesItsToken(t *testing.T) {
 	lapsed := opened.Add(time.Duration(*answer.ValidFor) * time.Second)
 
 	rig.broker.Says(token, ciphertoken.Introspection{Active: false})
-	socketChecksResolve(t, rig.served, fake, rig.verifierClock, opened.Add(heartbeat), lapsed, heartbeat, func() bool { return !ended(peer.connection().Ended) }, "the document socket")
+	open := documentSocketOpen(peer)
+	socketChecksResolve(t, rig.served, fake, rig.verifierClock, opened.Add(heartbeat), lapsed, heartbeat, open, "the document socket")
 	ended := peer.connection().Ended
-	socketClosesAtNext(t, rig.verifierClock, lapsed, "the document socket", documentSocketOpen(peer))
+	socketClosesAtNext(t, rig.verifierClock, lapsed, "the document socket", open)
 	testwait.Receive(t, "the document socket whose token the broker revoked to close at the first check at or past its remembered answer's end", ended)
 	connection := peer.connection()
 	dropped, err := connection.DroppedWithoutCloseFrame()

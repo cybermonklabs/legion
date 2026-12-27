@@ -41,8 +41,8 @@ func (page pageCaller) person() model.Actor {
 }
 
 func (s *server) pageLogin(w http.ResponseWriter, r *http.Request, formerHostOrigins []string) (login string, signIn, ok bool) {
-	r = s.resolvePersonalToken(r)
-	w = nameTokenExpiry(w, r)
+	r = s.withResolvedCaller(r)
+	setTokenExpiryHeader(w, r)
 	page, err := s.pageCallerOf(r)
 	switch {
 	case err != nil && presentsAuthorization(r):
@@ -65,29 +65,25 @@ const authWhoamiRoute = http.MethodGet + " /auth/whoami"
 
 func (s *server) documentSocketStillResolves(r *http.Request) error {
 	reader, decided := r.Context().Value(documentSocketReaderKey{}).(documentSocketReader)
-	if _, presented := ciphertoken.Presented(r); presented {
+	switch _, presented := ciphertoken.Presented(r); {
+	case presented:
 		if err := s.brokerTokenCheck(r); err != nil {
 			return err
 		}
-		if !decided {
-			return errSocketNotAdmitted
-		}
-		return nil
-	} else if !presentsAuthorization(r) {
+	case !presentsAuthorization(r):
 		_, err := s.signInLogin(r)
 		return err
-	} else {
-		check := r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, nil))
-		resolved, err := s.pageCallerOf(check)
+	default:
+		resolved, err := s.pageCallerOf(r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, nil)))
 		if err != nil {
 			return err
 		}
-		if !decided {
-			return errSocketNotAdmitted
-		}
-		if admissionOf(resolved) != reader.admitted {
+		if decided && admissionOf(resolved) != reader.admitted {
 			return errSocketCredentialChanged
 		}
+	}
+	if !decided {
+		return errSocketNotAdmitted
 	}
 	return nil
 }

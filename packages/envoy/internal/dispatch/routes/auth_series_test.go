@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -18,8 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const authSeriesMetric = "envoy_dispatch_auth_duration_seconds"
@@ -49,6 +53,26 @@ func authSeriesCounts(t *testing.T, registry *metrics.Registry) map[string]int64
 		counts[label] = value
 	}
 	return counts
+}
+
+func authSeriesSum(t *testing.T, registry *metrics.Registry, label string) float64 {
+	t.Helper()
+	response := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET /metrics: status %d body=%s", response.Code, response.Body.String())
+	}
+	prefix := authSeriesMetric + `_sum{credential="` + label + `"} `
+	for line := range strings.Lines(response.Body.String()) {
+		if value, ok := strings.CutPrefix(strings.TrimSpace(line), prefix); ok {
+			sum, err := strconv.ParseFloat(value, 64)
+			if err != nil {
+				t.Fatalf("parse sum line %q: %v", line, err)
+			}
+			return sum
+		}
+	}
+	return 0
 }
 
 func requireAuthSeriesMoved(t *testing.T, registry *metrics.Registry, what string, want map[string]int64, act func()) {
@@ -262,4 +286,47 @@ func TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential(t *testing.T) 
 			}
 		})
 	})
+}
+
+// The GitHub proxy's read of what kind of member its caller is (api.RestrictedMember) is in its
+// request's one observation. That read waits on people for as long as the test holds the table. The
+// sign-in is a stub that reads nothing: production's reads people too, so its own wait there would
+// be observed whether or not the member read is.
+//
+// Control: RestrictedMember without its span is observed under the hold, and still once.
+func TestTheGitHubProxysMemberReadIsInItsObservedAuthTime(t *testing.T) {
+	t.Parallel()
+	const hold = 500 * time.Millisecond
+	registry := metrics.New()
+	database := storetest.Open(t)
+	handler := storeRouterWith(t, database, func(*peoplestore.PgPeopleStore) identity.Identity {
+		return signInStub(func(*http.Request) (string, error) { return signedInLogin, nil })
+	}, func(options *AppContextOptions) { options.Metrics = registry })
+	holder, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the holding transaction: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(t.Context(), `lock table people in access exclusive mode`); err != nil {
+		t.Fatalf("lock people: %v", err)
+	}
+	requireAuthSeriesMoved(t, registry, "the proxy's held read", map[string]int64{"none": 1}, func() {
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, gitHubProxyRead, nil))
+			answered <- response
+		}()
+		storetest.WaitForLockWaiters(t, holder, 1)
+		testwait.Span(t, hold, "the series reads the real clock, which no fake clock moves, so the test holds the member read that long on it for the observation to show the read")
+		if err := holder.Rollback(t.Context()); err != nil {
+			t.Fatalf("release people: %v", err)
+		}
+		if response := testwait.Receive(t, "the proxy's answer once people was released", answered); response.Code != http.StatusServiceUnavailable {
+			t.Fatalf("the proxy with no App: %d %s, want 503", response.Code, response.Body.String())
+		}
+	})
+	if observed := authSeriesSum(t, registry, "none"); observed < hold.Seconds() {
+		t.Errorf("the proxy's request was observed with %.3f s, want at least the %s the test held its member read", observed, hold)
+	}
 }

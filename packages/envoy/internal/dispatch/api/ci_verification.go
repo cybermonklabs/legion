@@ -58,7 +58,10 @@ func (s *server) getCIVerification(w http.ResponseWriter, r *http.Request) {
 	}
 	notFound := func() { s.writeHandlerError(w, r, errorf(apicode.NotFound, "not found")) }
 	var visible bool
-	if err := pool.QueryRow(r.Context(), ciVerificationIssueVisible, query.Issue, access.VisibilityArgument(viewer)).Scan(&visible); err != nil {
+	stop := authTimeOf(r.Context()).span()
+	err = pool.QueryRow(r.Context(), ciVerificationIssueVisible, query.Issue, access.VisibilityArgument(viewer)).Scan(&visible)
+	stop()
+	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the visibility of a CI verification issue: %w", err))
 		return
 	}

@@ -359,28 +359,43 @@ func TestABrokerEstablishedSocketReconnectsOnAPrompt503(t *testing.T) {
 	}
 }
 
+// A live upgrade's check at its kept end that the broker fails, while the upgrade waits in its
+// viewer read or its build read, refuses the upgrade 503 BROKER_UNAVAILABLE after one proof spend
+// and one new introspection. A prompt outage keeps the broker's Retry-After. An introspection that
+// timed out on its own carries none: the check's own deadline (brokerTokenStillLive's context) has
+// not passed, so the timeout is the broker's failure, not the check's.
+//
+// Control, a planted edit: brokerTokenStillLive taking a deadline in the error's chain for the
+// check's own answers 500 INTERNAL, and the timed-out row fails at its refusal.
 func TestABrokerLiveUpgradeKeepsAPrompt503WhileItsReadWaits(t *testing.T) {
 	t.Parallel()
 	const check = 4 * time.Second
-	for _, build := range []bool{false, true} {
-		name := "viewer read"
-		if build {
-			name = "build read"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, row := range []struct {
+		name       string
+		build      bool
+		timedOut   bool
+		retryAfter string
+	}{
+		{name: "a prompt outage in its viewer read", retryAfter: "90"},
+		{name: "a prompt outage in its build read", build: true, retryAfter: "90"},
+		{name: "a timed-out introspection in its viewer read", timedOut: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			fake := clocktest.New(time.Now().Truncate(time.Second))
 			opened := fake.Now()
 			var spends atomic.Int64
+			transport := &slowIntrospectTransport{}
 			rig := newDocumentSocketTokenRig(t, check, fake, brokerTokenOptions(func(o *ciphertoken.Options) {
 				o.Replay = countingProofStore{asked: &spends}
+				o.HTTP = &http.Client{Transport: transport}
 			}))
 			rig.served.socketCheckBound = time.Hour
 			caller := newBrokerCaller(t)
-			const token = "a-token-whose-live-upgrade-read-waits-during-a-prompt-broker-outage"
+			const token = "a-token-whose-live-upgrade-read-waits-during-a-broker-failure"
 			rig.broker.Says(token, liveNamedTokenAt(caller.jkt, opened))
 			var upgrade *heldUpgrade
 			var release func()
-			if build {
+			if row.build {
 				const entry = "/assets/index-live.js"
 				publishBuild(t, rig.database, "build-live", entry)
 				registerProcess(t, rig.database, "build-live", 0)
@@ -397,63 +412,30 @@ func TestABrokerLiveUpgradeKeepsAPrompt503WhileItsReadWaits(t *testing.T) {
 			fake.Set(opened.Add(check))
 			checksReturn(t, rig.served, "the waiting live upgrade's cache-hit check to finish", checked, 1, nil)
 			awaitArmedAt(t, fake, "the waiting live upgrade's check at its kept end", keptEnd)
-			asked := rig.broker.Count()
-			rig.broker.Answers(token, func(w http.ResponseWriter) {
-				w.Header().Set("Retry-After", "90")
-				http.Error(w, "broker unavailable", http.StatusServiceUnavailable)
-			})
+			asked := transport.asked.Load()
+			if row.timedOut {
+				transport.failWith(context.DeadlineExceeded)
+			} else {
+				rig.broker.Answers(token, func(w http.ResponseWriter) {
+					w.Header().Set("Retry-After", row.retryAfter)
+					http.Error(w, "broker unavailable", http.StatusServiceUnavailable)
+				})
+			}
 			fake.Set(keptEnd)
-			testwait.Receive(t, "the live upgrade's answer to a prompt broker outage while its read stays locked", upgrade.answered)
+			testwait.Receive(t, "the live upgrade's answer to "+row.name+" while that read stays locked", upgrade.answered)
 			if got := spends.Load(); got != 1 {
 				t.Fatalf("the waiting live upgrade spent its proof %d times, want only its original 1 spend", got)
 			}
-			if got := rig.broker.Count() - asked; got != 1 {
+			if got := transport.asked.Load() - asked; got != 1 {
 				t.Fatalf("the waiting live upgrade sent %d introspections at its kept end, want 1", got)
 			}
-			requireUpgradeRefused(t, rig.served, upgrade, http.StatusServiceUnavailable, "BROKER_UNAVAILABLE", "the live upgrade whose check promptly received 503 while its read waited")
-			if got := upgrade.response.Header.Get("Retry-After"); got != "90" {
-				t.Fatalf("the waiting live upgrade's Retry-After = %q, want 90", got)
+			requireUpgradeRefused(t, rig.served, upgrade, http.StatusServiceUnavailable, "BROKER_UNAVAILABLE", "the live upgrade that met "+row.name)
+			if got := upgrade.response.Header.Get("Retry-After"); got != row.retryAfter {
+				t.Fatalf("the waiting live upgrade's Retry-After = %q, want %q", got, row.retryAfter)
 			}
 			release()
 		})
 	}
-}
-
-// A live upgrade's check at its kept end that meets an introspection which timed out on its own,
-// while the upgrade waits in its viewer read, refuses the upgrade 503 BROKER_UNAVAILABLE with no
-// Retry-After: the check's own deadline (brokerTokenLiveFrom's context) has not passed, so the
-// timeout is the broker's failure, not the check's.
-//
-// Control, a planted edit: brokerTokenLiveFrom taking a deadline in the error's chain for the
-// check's own answers 500 INTERNAL, and the row fails at its refusal.
-func TestABrokerLiveUpgradeAnswersATimedOutIntrospection503WhileItsViewerReadWaits(t *testing.T) {
-	t.Parallel()
-	const check = 4 * time.Second
-	fake := clocktest.New(time.Now().Truncate(time.Second))
-	opened := fake.Now()
-	transport := &slowIntrospectTransport{}
-	rig := newDocumentSocketTokenRig(t, check, fake, brokerTokenOptions(func(o *ciphertoken.Options) {
-		o.HTTP = &http.Client{Transport: transport}
-	}))
-	rig.served.socketCheckBound = time.Hour
-	caller := newBrokerCaller(t)
-	const token = "a-token-whose-live-check-times-out-while-its-viewer-read-waits"
-	rig.broker.Says(token, liveNamedTokenAt(caller.jkt, opened))
-	upgrade, release := liveUpgradeHeld(t, rig, caller, token)
-	keptEnd := opened.Add(brokerAnswerHolds())
-	awaitArmedAt(t, fake, "the waiting live upgrade's first cache-hit check", opened.Add(check))
-	checked := rig.served.heartbeatChecks.Load()
-	fake.Set(opened.Add(check))
-	checksReturn(t, rig.served, "the waiting live upgrade's cache-hit check to finish", checked, 1, nil)
-	awaitArmedAt(t, fake, "the waiting live upgrade's check at its kept end", keptEnd)
-	transport.failWith(context.DeadlineExceeded)
-	fake.Set(keptEnd)
-	testwait.Receive(t, "the live upgrade's answer to a timed-out introspection while its viewer read waits", upgrade.answered)
-	requireUpgradeRefused(t, rig.served, upgrade, http.StatusServiceUnavailable, "BROKER_UNAVAILABLE", "the live upgrade whose check's introspection timed out while its viewer read waited")
-	if got := upgrade.response.Header.Get("Retry-After"); got != "" {
-		t.Fatalf("the timed-out check's Retry-After = %q, want none", got)
-	}
-	release()
 }
 
 func TestABrokerFreshUpgradeAnswersATimedOutIntrospection503(t *testing.T) {

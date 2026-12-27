@@ -21,7 +21,10 @@ func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var everyProject bool
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), searchCoverageReaderSQL, access.VisibilityArgument(viewer)).Scan(&everyProject); err != nil {
+	stop := authTimeOf(r.Context()).span()
+	err = s.deps.Store.Pool.QueryRow(r.Context(), searchCoverageReaderSQL, access.VisibilityArgument(viewer)).Scan(&everyProject)
+	stop()
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

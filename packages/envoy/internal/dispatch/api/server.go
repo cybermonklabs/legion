@@ -1254,7 +1254,7 @@ func (s *server) waitBackground() {
 // caller or a search on the line (accesslog.Note, accesslog.NoteSearch), so the mask takes
 // nothing else from it.
 func detachedFrom(ctx context.Context) context.Context {
-	return accesslog.Detached(context.WithoutCancel(ctx))
+	return withoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx)))
 }
 
 // goReadWorker counts a read worker for a test that joins it. Production leaves readWorkers nil
@@ -1870,9 +1870,9 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // upgrade and admits every full member (holdUntilPrivate).
 //
 // The upgrade's time on authentication is marked just inside whileCallerResolves, so no check,
-// which resolves on a copy of the request taken outside it, adds to it, and is observed when the
-// upgrade's resolution returns (liveSocketViewer), since the upgraded request runs for the
-// socket's whole life (timeAuth).
+// which resolves on a copy of the request taken outside it, adds to it, and is observed once the
+// gates have admitted the upgrade, just before the socket is served (observeAndClearAuthTime),
+// since the upgraded request runs for the socket's whole life (timeAuth).
 //
 // A broker-issued token's socket carries the end of the verifier's kept answer on its context
 // (trackBrokerSocketKept, outside whileCallerResolves so the check's copy shares it), set by the
@@ -1887,36 +1887,29 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // check that closes the socket while that read waits cancels it on purpose and refuses the upgrade
 // with its own answer.
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
+	observed := func(w http.ResponseWriter, r *http.Request) {
+		serve(w, observeAndClearAuthTime(r))
+	}
 	admitted := s.refuseLimitedToken(liveSocketRoute, apiRoute{},
-		trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.liveSocketViewer, s.writeAuthenticationError,
-			s.refuseUnstorableParameters(liveSocketPattern, serve))))
+		trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.liveSocketViewer, s.writeSocketRefusal,
+			s.refuseUnstorableParameters(liveSocketPattern, observed))))
 	return accesslog.HandlerOn(liveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
 		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.clock(), s.deps.Logger, s.deps.Shares)
 }
 
 // liveSocketViewer is the live socket's viewer read for its sight gate (holdUntilPrivate). It
-// resolves the caller first, with a store or without one, and there observes the upgrade's time on
-// authentication, since nothing behind it resolves the caller again. It then signals the
-// resolution (liveUpgradeResolved), whatever the resolution answered, so the socket's checks
-// start, and reads the viewer (liveSocketViewerOf), which reads the resolution the request carries.
-//
-// A check that closes the socket while that read waits cancels the read with the socket's context
-// (whileCallerResolves). The upgrade then answers what the check found (socketCheckRefusal), not
-// the read it cut. With no check's end held, as when the client went away, the read's own error
-// stands.
+// resolves the caller first, with a store or without one, and signals the resolution
+// (liveUpgradeResolved), whatever it answered, so the socket's checks start. It then reads the
+// viewer (liveSocketViewerOf), which reads the resolution the request carries. A check that closes
+// the socket while that read waits cancels it with the socket's context (whileCallerResolves), and
+// the gate answers what the check found, not the read it cut (writeSocketRefusal). With no check's
+// end held, as when the client went away, the read's own error stands.
 func (s *server) liveSocketViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
 	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
 		r = s.withResolvedCaller(r)
 	}
-	authTimeOf(r.Context()).observe()
 	liveUpgradeResolved(r)
-	r, viewer, resolved, err := s.liveSocketViewerOf(r)
-	if err != nil && r.Context().Err() != nil {
-		if ended := socketCheckEndOf(r); ended != nil {
-			return r, viewer, resolved, socketCheckRefusal(ended)
-		}
-	}
-	return r, viewer, resolved, err
+	return s.liveSocketViewerOf(r)
 }
 
 // socketCheckRefusal is the answer to an upgrade whose socket's check ended with ended before
@@ -1930,6 +1923,22 @@ func socketCheckRefusal(ended error) error {
 		return refusal
 	}
 	return ended
+}
+
+func (s *server) refusedBySocketCheck(w http.ResponseWriter, r *http.Request) bool {
+	ended := socketCheckEndOf(r)
+	if ended == nil {
+		return false
+	}
+	s.writeAuthenticationError(w, r, socketCheckRefusal(ended))
+	return true
+}
+
+func (s *server) writeSocketRefusal(w http.ResponseWriter, r *http.Request, err error) {
+	if s.refusedBySocketCheck(w, r) {
+		return
+	}
+	s.writeAuthenticationError(w, r, err)
 }
 
 // liveUpgradeResolvedKey carries, on a live socket's request, the channel the sight gate's viewer
@@ -2016,8 +2025,9 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // reads the process's identity cache and a broker token's kept answer, so it costs no statement
 // and no introspection while the entry it reads stands. The document socket's read of its
 // credential's project (readsRoom), which is statements, runs on a timer of its own, once each
-// roomReadInterval from the admission's hand-off (seenDocumentSocket, roomReadsFrom), after the
-// upgrade's own read of the project, on a goroutine of its own and at most one at a time. The
+// roomReadInterval from the admission's hand-off (seenDocumentSocket, roomReadsFrom), so none waits
+// beside the upgrade's own read of the project, on the same tables, and refuses a sound upgrade at
+// its bound. It runs on a goroutine of its own and at most one at a time. The
 // checks go on each second while it runs, and the wake at a broker token's kept answer's end too,
 // and a check that is held delays neither its start nor its answer, which closes the socket as a
 // check's refusal would. One check runs at a time: while a check's answer is pending the loop takes
@@ -2093,7 +2103,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 		ctx, closeConnection := context.WithCancelCause(r.Context())
 		defer closeConnection(nil)
 		end := &socketCheckEnd{}
-		check := r.WithContext(poolguard.ForConcurrentWorker(accesslog.Detached(ctx)))
+		check := r.WithContext(withoutAuthTime(poolguard.ForConcurrentWorker(accesslog.Detached(ctx))))
 		closeFor := func(err error) {
 			// Only a close the loop decides is held: a check the client's own close cut answers
 			// as one with no answer in time would, which is no answer to give that client.
@@ -2119,24 +2129,13 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 				case <-resolved:
 				}
 			}
-			// next is when the next check falls, and checkedFrom when the check last taken
-			// began, the zero time before the first.
 			var next, checkedFrom time.Time
 			if kept != nil {
 				next = s.clock().Now().Add(s.deps.CredentialCheck)
 			}
-			// The project read counts from the admission's hand-off (roomReadsFrom), so none waits
-			// beside the admission's own read on the same tables and refuses a sound upgrade at its
-			// bound; a request that carries no hand-off reads no project. readAt is when the next
-			// read is due, the zero time until the hand-off. A read due by a check's moment starts
-			// before that check where no read is in flight, whatever order their timers fired in;
-			// one due while a read runs starts once that read answers (the tick below).
-			var handOff *roomHandOff
-			var handedOn <-chan struct{}
+			var handedOn <-chan time.Time
 			if readsRoom != nil {
-				if handOff = roomReadsFrom(check); handOff != nil {
-					handedOn = handOff.done
-				}
+				handedOn = roomReadsFrom(check)
 			}
 			var readAt time.Time
 			var reads clock.Timer
@@ -2146,12 +2145,6 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 					reads.Stop()
 				}
 			}()
-			takeHandOff := func() {
-				handedOn = nil
-				readAt = handOff.at.Add(roomReadInterval)
-				reads = s.clock().NewTimerAt(readAt)
-				readDue = reads.C()
-			}
 			checks := s.clock().NewTimer(s.deps.CredentialCheck)
 			defer checks.Stop()
 			wakeAtKeptEnd := func() {
@@ -2186,12 +2179,30 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 			// only while no check is, so a timer that fires during a read starts the next read as
 			// soon as that one has answered.
 			var roomRead <-chan error
+			takeHandOff := func(at time.Time) {
+				handedOn = nil
+				readAt = at.Add(roomReadInterval)
+				reads = s.clock().NewTimerAt(readAt)
+				readDue = reads.C()
+			}
 			readIsDue := func() {
 				readAt = s.clock().Now().Add(roomReadInterval)
 				reads.ResetAt(readAt)
 				s.roomReadsStarted.Add(1)
 				// A mark of its own for the pool, since the checks go on beside it.
 				roomRead = s.startBoundedCheck(check.WithContext(poolguard.ForConcurrentWorker(check.Context())), readsRoom)
+			}
+			// A read due by a check's moment starts before that check where no read is in flight,
+			// whatever order their timers fired in.
+			startDueRoomRead := func() {
+				select {
+				case at := <-handedOn:
+					takeHandOff(at)
+				default:
+				}
+				if roomRead == nil && !readAt.IsZero() && !s.clock().Now().Before(readAt) {
+					readIsDue()
+				}
 			}
 			// checked is the answer of the check in flight, nil while none is.
 			var checked <-chan error
@@ -2207,8 +2218,8 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 				select {
 				case <-ctx.Done():
 					return
-				case <-handedOn:
-					takeHandOff()
+				case at := <-handedOn:
+					takeHandOff(at)
 				case <-due:
 					readIsDue()
 				case err := <-roomRead:
@@ -2219,16 +2230,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 						return
 					}
 				case <-tick:
-					// A read due by this check's moment starts before the check where no read
-					// is in flight; one due while a read runs starts once that read answers.
-					select {
-					case <-handedOn:
-						takeHandOff()
-					default:
-					}
-					if roomRead == nil && !readAt.IsZero() && !s.clock().Now().Before(readAt) {
-						readIsDue()
-					}
+					startDueRoomRead()
 					checkedFrom = s.clock().Now()
 					next = checkedFrom.Add(s.deps.CredentialCheck)
 					// The check resolves the admission's credential from a detached copy of
@@ -2263,12 +2265,10 @@ type socketCheckEndKey struct{}
 
 // socketCheckEnd is the error of the check that closed a socket (whileCallerResolves' closeFor),
 // held only where the socket's context was still live, so a close the client caused holds none.
-// The live socket's sight gate reads it once its viewer read has failed (liveSocketViewer), and
-// serveLiveSocket once its read of the page's build has returned (retiredBuild), before it
-// upgrades; the document socket's gate reads it once its viewer read has failed
-// (documentSocketViewer), and seenDocumentSocket once its room's reads have returned, before it
-// hands the socket on. A check that closes the socket while any of those reads waits cancels that
-// read, and the upgrade answers the check.
+// Both sockets' sight gates read it through writeSocketRefusal, serveLiveSocket through
+// refusedBySocketCheck after retiredBuild, and seenDocumentSocket through refusedBySocketCheck
+// after its room reads and before handing the socket on. A check that closes the socket while any
+// of those reads waits cancels that read, and the upgrade answers the check.
 type socketCheckEnd struct {
 	mu  sync.Mutex
 	err error

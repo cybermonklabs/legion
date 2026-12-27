@@ -642,7 +642,12 @@ func visibilityCredentialOf(actor model.Actor) (visibilityCredential, error) {
 // objects that a credential naming no project may write, but for a private project that the token
 // does not name. Each write check of internal/dispatch/api asks it with the visibility of the
 // project that the write names.
+//
+// Under a context that carries a span (WithResolveSpan), the call is inside it, refused or not.
 func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Viewer, error) {
+	if begin, carried := ctx.Value(resolveSpanKey{}).(func(context.Context) func()); carried {
+		defer begin(ctx)()
+	}
 	credential, err := visibilityCredentialOf(actor)
 	if err != nil {
 		return model.Viewer{}, err
@@ -664,6 +669,16 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 	}
 	viewer.Open = !viewer.Restricted
 	return viewer, nil
+}
+
+type resolveSpanKey struct{}
+
+// WithResolveSpan is ctx under which every Resolve calls begin as it starts and the end begin
+// answered as it returns, so a caller that measures its own grants' read reaches the reads other
+// packages make for it. begin is given the context of that Resolve, not ctx: what it measures into
+// is found there, and work that dropped it from its context is measured into nothing.
+func WithResolveSpan(ctx context.Context, begin func(context.Context) (end func())) context.Context {
+	return context.WithValue(ctx, resolveSpanKey{}, begin)
 }
 
 // ResolvesAlike is whether Resolve reads a and b as one caller: the same kind, id and names

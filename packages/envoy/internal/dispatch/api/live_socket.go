@@ -435,8 +435,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	live, retired, err := s.retiredBuild(r.Context(), build)
-	if ended := socketCheckEndOf(r); ended != nil {
-		s.writeAuthenticationError(w, r, socketCheckRefusal(ended))
+	if s.refusedBySocketCheck(w, r) {
 		return
 	}
 	if err != nil {
