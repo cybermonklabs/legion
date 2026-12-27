@@ -8,12 +8,13 @@ body: |-
   reaches each stack's hub users and broker first. Moving a VM hub with a `dispatchMachineId` user
   to this release replaces its VM once; a clustered hub reloads its users.
 
-  `gcp:Dispatch` sets `ENVOY_MACHINE_ID` to its `hostname` for `envoy-dispatch` and the migrate Job,
-  and `aws:Dispatch` sets it to the component's name: the machine id of Dispatch's NATS grant. No
-  Dispatch build reads it yet, and a later release refuses to start without it, so this version of
-  the component reaches each stack before that image. Taking this version changes the pod and task
-  templates, so it rolls Dispatch once, with a short outage on a `gcp:Dispatch` at one replica and
-  on an `aws:Dispatch` on a tailnet.
+  `gcp:Dispatch` and `aws:Dispatch` take `ownReplyInbox`, `false` by default. When true, Dispatch gets
+  `ENVOY_MACHINE_ID`, the machine id of its NATS grant: the `hostname` on `gcp:Dispatch`, for
+  `envoy-dispatch` and the migrate Job, and the component's name on `aws:Dispatch`. False sets
+  nothing and changes no pod or task template. Turn the input on only after the stack's brokers, or
+  its hub's static user, grant the reply prefix: a Dispatch release that reads the variable does not
+  become ready without that grant. Without the variable, such a release starts and sends one event
+  at a time.
 time: 2026-12-24T06:45:00Z
 custom:
     Issue: INFRA-9586
