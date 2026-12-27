@@ -2142,6 +2142,18 @@ Closing the terminal leaves the project without one, and the daemon logs
    does both in the shell it runs in, from the configuration the stopped daemon recorded. The new
    daemon probes the new image before it serves.
 
+   Before the restart, check the daemon's database with the new release's `legion`, while the old
+   daemon still serves: `legion store precheck --postgres-dsn-file <file> --project <PROJECT>`,
+   with `--through-local-proxy` in a pod that reaches the database through the Cloud SQL Auth
+   Proxy. It reads only, and prints one JSON object. Restart onto the new release only when it
+   exits 0 (`clean`); where you stop and start the daemon apart, run it again between the stop and
+   the start. Exit 2 (`refused`) means the store holds work this release's migrations would lose,
+   and each finding names the migration, the condition and its issues; end those with the old
+   daemon and check again. Exit 3 (`unknown`) means the store was not checked, and `error` says
+   why. A daemon of this release runs the same checks at its boot and migrates no store they
+   stop. The repository's `docs/kubernetes/checking-a-store-before-an-upgrade.md` ("Checking a
+   store before an upgrade") has the file the command takes, each key it prints and each code.
+
    **After the first upgrade to a release that counts the moves back by kind,** every issue starts
    at no counts: the migration fills none in from the past. An issue's counts add up to no more
    than its `pass`, which counts every move back. The counts may be lower for issues already in

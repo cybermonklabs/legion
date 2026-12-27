@@ -1,0 +1,80 @@
+# Checking a store before an upgrade
+
+`legion store precheck` reads the store a project's daemon serves and says whether the migrations of its own release may run there without losing what the store records of work in flight.
+It reads in one `REPEATABLE READ READ ONLY` transaction, in a session that cannot write, and it migrates nothing, takes no hold and opens no state directory, so it runs while the release before still serves.
+It needs no `legion.yaml`, no operator token and no daemon.
+Run the `legion` of the release you upgrade to:
+
+```sh
+legion store precheck --postgres-dsn-file <file> --project <PROJECT>
+```
+
+In a pod that reaches the database through the Cloud SQL Auth Proxy beside it, add `--through-local-proxy`:
+
+```sh
+legion store precheck --postgres-dsn-file <file> --project <PROJECT> --through-local-proxy
+```
+
+Run it while the release before still serves, and again after that daemon has stopped and before the new one starts, where you stop and start them apart: a hold or a row that the old daemon writes after the first run shows in the second.
+A daemon of this release runs the same checks at its boot, before its first pending migration, and migrates no store they stop.
+
+## The flags
+
+- `--postgres-dsn-file` names the file that holds the DSN, and the command reads the DSN from nowhere else.
+  The file holds one `postgres://` or `postgresql://` URL, or `keyword=value` pairs, that name a user, a database and at most one host, with the password inside it; surrounding blank space is ignored, and a file larger than 16 KiB is refused.
+  Keep the file readable by you alone, as any file that holds a password.
+  No `PG*` environment variable, service file or password file changes where or how the command connects: a DSN that names `service`, `servicefile`, `passfile` or `hostaddr` is refused, and the command reads no password file.
+  Where `PGSERVICE` is set, the driver still reads the service file it selects, and the command answers `dsn_invalid` when that file or its entry cannot be read; what the entry holds changes nothing.
+  The command sets its own session settings, so the file's pool keys (`pool_max_conns`) and runtime parameters (`options`, `application_name`, any other key Postgres reads as a setting) change nothing.
+
+- `--project` is the Dispatch key of the project whose daemon serves the store.
+
+- `--through-local-proxy` connects to `127.0.0.1:5432` without TLS, since the proxy encrypts the connection to the database, and keeps only the file's database, user and password: the file's host, port and TLS settings are ignored.
+  Without it the command connects to the file's host and port with the file's TLS settings (`sslmode`, `sslrootcert`, `sslcert`, `sslkey`, `sslpassword`, `sslcertmode`, `sslsni`, `sslnegotiation`), and makes one attempt: `sslmode=allow` connects without TLS, and `sslmode=prefer`, the default, with TLS, and neither tries the other way when the first fails.
+  A file without `--through-local-proxy` must name its host.
+
+The command connects within 5 seconds and ends within a minute.
+Its session ends a statement after 30 seconds, a wait for a lock after 5 seconds and an idle transaction after a minute, so a migration that holds a lock ends the read rather than the command waiting on it.
+
+## What it prints
+
+Standard output is one JSON object and a line feed, and standard error is empty, for every run that names its flags rightly, a run that could not check included.
+The command exits 0 when the status is `clean`, 2 when it is `refused` and 3 when it is `unknown`.
+A malformed invocation (a word that is no flag, an unknown flag, a value that cannot be read, a project that is no Dispatch key, a missing flag) exits 1 and writes one fixed usage text on standard error, which repeats nothing given; `--help` prints the help and exits 0.
+
+The object's keys, in this order:
+
+- `status`: `clean`, `refused` or `unknown`.
+
+- `checks`: the four checks, in the order they run, each `{name, status}`: `writer_census`, `legacy_agent_waits`, `obsolete_holds` and `suspension_preservation`.
+  A check's status is `clean`, `refused`, `already_applied` (the store records the migration the check guards), `uninitialized` (the store lacks a table or column the check reads) or `unknown`.
+
+- `findings`: one `{migration, condition, rows, issues}` for each condition that refuses, with the migration it stops or loses data in, how many rows meet the condition and their issues; a `writer_census` finding names migration 0 and lists the other `projects`.
+
+- `error`: `null`, or why the store could not be checked: `dsn_file` (the file is missing, unreadable, empty, too large or no regular file), `dsn_invalid` (the DSN does not parse, names several hosts, lacks a user, a database or, without the proxy, a host, names a service, a password file or a host address, or `PGSERVICE` selects a service that cannot be read), `connect`, `permission`, `timeout`, `schema`, `query` or `writer_unknown`.
+
+- `suspension_versions`: the four migrations that remove a claim's suspension, `20261225235258` to `20261225235301`, each with whether the store records it (`applied`) and its `history`: `not_applied`, or `unavailable_history` where it was applied and nothing kept what it rewrote.
+  The list is empty where the command could not read which migrations the store records.
+
+The first check that refuses makes the status `refused`; otherwise the first that is `unknown` or `uninitialized` makes it `unknown`, with that check's error.
+Every check runs whatever another answers, so a refusal lists every finding the command could read.
+
+The checks:
+
+- `writer_census` refuses where another project's daemon writes this database, by its live hold or writer lock, and is `unknown` with `writer_unknown` where the store names another project and nothing shows whether its daemon still runs.
+
+- `legacy_agent_waits` refuses on each running retro wait that `20261218200127_legacy_agent_waits` stops at.
+
+- `obsolete_holds` runs `packages/daemon/internal/store/obsolete_holds_precheck.sql` and refuses on each of its rows whose `rows` is not 0; [the rollback page of that migration](../rollbacks/20261223231252_obsolete_holds.md#when-the-upgrade-stops-at-this-migration) says how to end each hold.
+
+- `suspension_preservation` refuses on each row a migration of `suspension_versions` that the store does not record would rewrite or delete, and with it why a claim was stopped.
+
+## What to do with the answer
+
+- Exit 0: upgrade.
+
+- Exit 2: do not upgrade.
+  End what each finding names with the release before, and run the command again.
+
+- Exit 3: do not upgrade; the store was not checked.
+  `error` says what stopped the command: fix the file or the connection for `dsn_file`, `dsn_invalid`, `connect`, `permission` and `timeout`, and run again.

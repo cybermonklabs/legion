@@ -50,6 +50,8 @@ go_library(
         "task_workflow_prepared_basis.go",
         "tree_lifecycle.go",
         "update_asks.go",
+        "upgrade_boot.go",
+        "upgrade_precheck.go",
         "upgrade_precheck_result.go",
         "volume_notices.go",
         "wake.go",
@@ -57,6 +59,7 @@ go_library(
         "workspace_no_reader_notice.go",
         "workspace_release.go",
     ],
+    embedsrcs = ["obsolete_holds_precheck.sql"],
     importpath = "github.com/sjawhar/legion/daemon/internal/store",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
