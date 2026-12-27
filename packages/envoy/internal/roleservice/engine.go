@@ -37,6 +37,7 @@ type Engine struct {
 	groups  *groups
 	mail    *mailbox.Box
 	pass    passMemory
+	wake    wakeSecret
 }
 
 // New is an engine on these stores.

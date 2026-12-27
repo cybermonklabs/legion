@@ -253,6 +253,8 @@ func TestEveryMarkVectorRoundTrips(t *testing.T) {
 						_, err = native.DecodeMarkRecord(row.body(t))
 					case "MarkCopy":
 						_, err = native.DecodeMarkCopy(row.body(t))
+					case "LaneMessage":
+						_, err = native.DecodeLaneMessage(row.body(t))
 					default:
 						_, err = codec.roundTrip(row, row.body(t))
 					}

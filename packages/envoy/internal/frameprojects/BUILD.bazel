@@ -3,9 +3,8 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "frameprojects",
     srcs = [
-        "event.go",
-        "fields.go",
-        "projects.go",
+        "cut.go",
+        "text.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/frameprojects",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -19,12 +18,9 @@ go_test(
     name = "frameprojects_test",
     size = "small",
     srcs = [
-        "event_test.go",
-        "fields_test.go",
+        "cut_test.go",
+        "text_test.go",
     ],
     embed = [":frameprojects"],
-    deps = [
-        "//packages/envoy/internal/dispatch/model",
-        "//packages/envoy/internal/roleframe",
-    ],
+    deps = ["//packages/envoy/internal/roleframe"],
 )

@@ -9,7 +9,7 @@ func TestWhichProjectsATextNames(t *testing.T) {
 	const lane = `"topic":"notifications.role.ACME.reviewer"`
 	const session = "envoy.roles.v1.send.session.ses_a.c0"
 	event := func(fields string) string {
-		return `{"source":"dispatch",` + lane + `,"payload":"{\"id\":1,\"type\":\"comment.created\",` + fields + `\"payload\":{}}"}`
+		return `{"source":"dispatch",` + lane + `,"payload":"{\"id\":1,\"type\":\"comment.created\",` + fields + `\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"payload\":{}}"}`
 	}
 	for _, row := range []struct {
 		what, origin, text string

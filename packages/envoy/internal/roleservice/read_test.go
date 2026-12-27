@@ -12,13 +12,17 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// eventIn is a change of a send: a Dispatch event of an issue, with these fields in its payload.
-func eventIn(t *testing.T, id, issue, kind, payload string) func(*roleservice.SendRequest) {
+func eventOn(issue, kind, payload string) string {
 	project, _, _ := strings.Cut(issue, "-")
+	return `{"id":1,"type":"` + kind + `","issue_key":"` + issue + `","project":"` + project + `","actor":{"kind":"user","id":"alice"},"payload":` + payload + `}`
+}
+
+// eventIn is a change of a send: a Dispatch event of an issue.
+func eventIn(t *testing.T, id, issue, kind, payload string) func(*roleservice.SendRequest) {
 	return func(ask *roleservice.SendRequest) {
 		ask.Envelope = envelopeOf(t, func(item *contracts.Envelope) {
 			item.Source, item.DedupeKey, item.EventID = "dispatch", id, "event-of-"+id
-			item.Payload = `{"id":1,"type":"` + kind + `","issue_key":"` + issue + `","project":"` + project + `","payload":` + payload + `}`
+			item.Payload = eventOn(issue, kind, payload)
 		})
 	}
 }

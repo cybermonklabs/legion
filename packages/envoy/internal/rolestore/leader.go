@@ -15,26 +15,30 @@ import (
 )
 
 // leaderTry is how long one read waits for a stream's leader before it asks again, and how long a write
-// waits for its answer.
-const leaderTry = time.Second
+const (
+	// leaderTry is how long one read waits for a stream's leader before it asks again.
+	leaderTry = time.Second
+	// storeLimit is how long a read asks in all, and how long a write, which is sent once, waits for its
+	// answer. Deletes can make a stream stand still for two seconds, so no shorter wait is safe.
+	storeLimit = 5 * time.Second
+)
 
-// atLeader asks a stream's leader until it answers or ctx ends. A stream without a leader gives no
-// answer at all, so one lost answer would otherwise use up the whole act. It is for reads alone: a write
-// whose answer is lost may have landed.
+// atLeader asks a stream's leader until it answers, for storeLimit at most. A leader that is lost never
+// answers what it was asked, so one lost answer would otherwise use up the whole limit. It is for reads
+// alone: a write whose answer is lost may have landed.
 func atLeader[T any](ctx context.Context, ask func(context.Context) (T, error)) (T, error) {
+	ctx, cancel := context.WithTimeout(ctx, storeLimit)
+	defer cancel()
 	for {
-		try, cancel := context.WithTimeout(ctx, leaderTry)
+		try, end := context.WithTimeout(ctx, leaderTry)
 		value, err := ask(try)
 		silent := err != nil && try.Err() != nil
-		cancel()
+		end()
 		if !silent || ctx.Err() != nil {
 			return value, err
 		}
 	}
 }
-
-// onConn sends each request on this connection, also if its client has another one by now, and names a
-// right that is missing.
 type onConn struct{ conn *nats.Conn }
 
 func (c onConn) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {

@@ -315,7 +315,7 @@ func (s *scene) send(by rolelease.Caller, id string, change func(*roleservice.Se
 				item.Source = source
 			}
 			if source == "dispatch" {
-				item.Payload = `{"id":1,"type":"comment.created","issue_key":"ACME-4","project":"ACME","payload":{}}`
+				item.Payload = eventOn("ACME-4", "comment.created", `{}`)
 			}
 		}),
 	}

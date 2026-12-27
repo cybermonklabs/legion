@@ -1,9 +1,9 @@
 package rolestore_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -66,19 +66,16 @@ type rig struct {
 func start(t *testing.T) *rig {
 	seed, service := testnats.User(t)
 	_, all := testnats.User(t)
-	allow, err := json.Marshal(rights())
-	if err != nil {
-		t.Fatal(err)
-	}
 	r := &rig{seed: seed, cluster: testnats.StartClusterConfig(t, 3, fmt.Sprintf(`
 authorization { users = [
-  { nkey: %q, permissions: { publish: { allow: %s }, subscribe: { allow: ["_INBOX.>"] } } },
+  { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
   { nkey: %q }
 ] }
 no_auth_user: %q
-`, service, allow, all, all))}
+`, service, strings.Join(rights(), `", "`), all, all))}
 	r.conn = testnats.Connect(t, r.cluster.URL())
 	t.Cleanup(r.conn.Close)
+	var err error
 	if r.js, err = r.conn.JetStream(testnats.MaxWait(t)); err != nil {
 		t.Fatal(err)
 	}

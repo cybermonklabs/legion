@@ -1,12 +1,10 @@
-package frameprojects
+package roleframe
 
 import (
 	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
 func TestTheEdgeAndTheRelayReadAFramesFieldsAlike(t *testing.T) {
@@ -41,9 +39,9 @@ func TestTheEdgeAndTheRelayReadAFramesFieldsAlike(t *testing.T) {
 		{"a __proto__ key", []byte(`{"__proto__":{"topic":"` + topic + `"}}`), "", "", ErrPrototypeKey, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			frame, relayErr := roleframe.Read(tc.data)
+			frame, relayErr := Read(tc.data)
 			if (relayErr == nil) != tc.relay {
-				t.Fatalf("roleframe.Read(%s) = %v; want a read %t", tc.data, relayErr, tc.relay)
+				t.Fatalf("Read(%s) = %v; want a read %t", tc.data, relayErr, tc.relay)
 			}
 			for _, field := range []struct{ key, want string }{{"topic", tc.topic}, {"role", tc.role}} {
 				wantErr := tc.withheld
@@ -63,7 +61,7 @@ func TestTheEdgeAndTheRelayReadAFramesFieldsAlike(t *testing.T) {
 				if relayErr != nil {
 					continue
 				}
-				if got, _ := roleframe.FieldText(field.key, map[string]json.RawMessage{"topic": frame.Topic, "role": frame.Mark}[field.key]); got != field.want {
+				if got, _ := FieldText(field.key, map[string]json.RawMessage{"topic": frame.Topic, "role": frame.Mark}[field.key]); got != field.want {
 					t.Fatalf("the relay reads the %s of %s as %q, the edge %q", field.key, tc.data, got, field.want)
 				}
 			}

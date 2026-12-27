@@ -70,7 +70,7 @@ func (e *Engine) send(ctx context.Context, by rolelease.Caller, ask SendRequest)
 		}
 		if wait > 0 {
 			return SendAnswer{SendAnswer: rolelease.SendAnswer{
-				Result: rolelease.SendUnavailable, Reason: SendRateLimited, RetryAfterMs: uint64(wait.Milliseconds()),
+				Result: rolelease.SendUnavailable, Reason: SendRateLimited, RetryAfterMs: uint64(max(wait.Milliseconds(), 1)),
 			}}, nil
 		}
 	}

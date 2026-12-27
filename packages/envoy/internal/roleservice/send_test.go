@@ -61,6 +61,7 @@ func TestWhatASendIsAnswered(t *testing.T) {
 			func(ask *roleservice.SendRequest) { ask.SourceSession = sender.Session }, "stored", "", 0, 1, 0},
 		{"an operator's send that names no session has nobody to tell", operator, nil, nil, "refused", "no_source_session", 0, 0, 0},
 		{"an empty budget stores nothing", sender, func(s *scene) { s.world.Exhaust(7 * time.Second) }, nil, "unavailable", "sender_rate_limited", 7000, 0, 0},
+		{"a wait of less than a millisecond is one", sender, func(s *scene) { s.world.Exhaust(time.Microsecond) }, nil, "unavailable", "sender_rate_limited", 1, 0, 0},
 		{"a budget that cannot be read stores nothing", sender, func(s *scene) { s.losing("Budget.Take", 1) }, nil, "unavailable", "", 5000, 0, 0},
 		{"a full store refuses in the open", sender, func(s *scene) {
 			s.world.MailRoom(10)

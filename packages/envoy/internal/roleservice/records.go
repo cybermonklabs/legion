@@ -32,18 +32,16 @@ func (e *Engine) suspendedRole(ctx context.Context, role rolelease.Role) (*rolel
 	return &key, record.Revision, err
 }
 
-// writeLink is done too if another write of the same pair came first, since that one says the same.
-func (e *Engine) writeLink(ctx context.Context, link rolelease.Link) error {
+func (e *Engine) writeLink(ctx context.Context, link rolelease.Link) (bool, error) {
 	value, err := rolelease.EncodeLink(link)
 	if err != nil {
-		return err
+		return false, err
 	}
 	record, err := e.stores.Links.Read(ctx, link.Key())
 	if err != nil {
-		return err
+		return false, err
 	}
-	_, err = e.stores.Links.Write(ctx, link.Key(), value, record.Revision)
-	return err
+	return e.stores.Links.Write(ctx, link.Key(), value, record.Revision)
 }
 
 func (e *Engine) outcome(ctx context.Context, copyID string) (*rolelease.Outcome, uint64, error) {
