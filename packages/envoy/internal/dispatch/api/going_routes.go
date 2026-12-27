@@ -346,6 +346,7 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 	after := goingResumeFrom(r)
+	r = observeAndClearAuthTime(r)
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")

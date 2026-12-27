@@ -1001,6 +1001,82 @@ func TestARewritesStreamIsObservedWhileItIsOpen(t *testing.T) {
 	}
 }
 
+// A stream of an answer or of a command run is observed before its response starts, and once. Each
+// poll of an answer that cites an item reads its reader's grants again (canReplayShortCard), and the
+// row holds that read, by which time the observation is made and after which it is unchanged.
+//
+// Control: a stream that leaves its timer to timeAuth has no observation at either point.
+func TestAGoingStreamIsObservedAtItsAdmissionAlone(t *testing.T) {
+	t.Parallel()
+	open := func(handler http.Handler, path string) (*goingStreamSink, <-chan struct{}) {
+		sink := &goingStreamSink{header: http.Header{}, flushed: make(chan struct{}, 4)}
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.Header.Set("X-Dispatch-User", "alice")
+		served := make(chan struct{})
+		go func() {
+			defer close(served)
+			handler.ServeHTTP(sink, request)
+		}()
+		return sink, served
+	}
+
+	t.Run("an answer's", func(t *testing.T) {
+		t.Parallel()
+		registry := metrics.New()
+		held := newHeldStatement(t, access.VisibleProjectsSQL)
+		handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held(), metrics: registry, tracer: held})
+		issue := createInteractionIssue(t, handler, "GSO", "Where the answer reads", "The issue the comment is on.")
+		const phrase = "zarquonobservedcomment"
+		comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "The " + phrase + " drifted."}, "alice")
+		run, err := directServer(deps).recordGoingRequest(t.Context(), goingAsker, "GSO", "what drifted?")
+		if err != nil {
+			t.Fatalf("record the run: %v", err)
+		}
+		frames := quotingFrames("comment", comment.ID, phrase)
+		for _, frame := range frames[:2] {
+			if _, err := appendGoingEvent(t.Context(), database.Pool, run.ID, frame); err != nil {
+				t.Fatalf("append %s: %v", frame.Name, err)
+			}
+		}
+		if _, err := endGoingRun(t.Context(), database.Pool, run.ID, frames[2]); err != nil {
+			t.Fatalf("end the run: %v", err)
+		}
+		before := authCounts(t, registry)
+
+		held.armed.Store(true)
+		sink, served := open(handler, "/api/v2/going-requests/"+run.ID+"/stream")
+		testwait.Receive(t, "the stream's poll to read its reader's grants", held.reached)
+		requireAuthMoved(t, "the stream, while its poll reads", before, authCounts(t, registry), map[authCredential]int64{authHeader: 1})
+		admitted := authSum(t, registry, authHeader)
+		held.let()
+		testwait.Receive(t, "the end of the answer's stream", served)
+		if got, want := sink.text(), quotingStream("comment", comment.ID, phrase); got != want {
+			t.Fatalf("the stream wrote\n%q\nwant\n%q", got, want)
+		}
+		requireAuthMoved(t, "the stream and its poll", before, authCounts(t, registry), map[authCredential]int64{authHeader: 1})
+		if ended := authSum(t, registry, authHeader); ended != admitted {
+			t.Errorf("the series' sum went from %v to %v after the stream's admission, want it unchanged", admitted, ended)
+		}
+	})
+
+	t.Run("a command run's", func(t *testing.T) {
+		t.Parallel()
+		registry := metrics.New()
+		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{metrics: registry})
+		run := startCommandBarRun(t, handler, "alice")
+		before := authCounts(t, registry)
+
+		sink, served := open(handler, commandBarRuns+"/"+run+"/events")
+		testwait.Receive(t, "the start of the run's stream", sink.flushed)
+		requireAuthMoved(t, "the stream, while it is open", before, authCounts(t, registry), map[authCredential]int64{authHeader: 1})
+		if stopped := dispatchRequest(t, handler, http.MethodPut, commandBarRuns+"/"+run+"/state", map[string]string{"state": "stopped"}, "alice"); stopped.Code != http.StatusOK {
+			t.Fatalf("stop the run: %d %s", stopped.Code, stopped.Body)
+		}
+		testwait.Receive(t, "the end of the run's stream", served)
+		requireAuthMoved(t, "the stream and the stop", before, authCounts(t, registry), map[authCredential]int64{authHeader: 2})
+	})
+}
+
 // A person's Undo writes back through the write routes' own handlers inside the person's request
 // (serveGoingWrite), so what those handlers read of the person's grants is in that request's one
 // observation, unlike the same write inside an agent's run (callApprovedRow). The row holds the
