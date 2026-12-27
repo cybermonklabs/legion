@@ -23,7 +23,6 @@ body: >-
   before asking for the same unconfirmed delivery.
   Workflow review-head tests use independent expected classifications for both object formats.
   Defect-report tests reject malformed heads before any request without pinning refusal wording.
-  The sleep census records one pod-wait rig site and fifteen live role-holder sites.
   Rollback archives of removed task writes carry row and truncate fences. Their migration tests
   cover scoped refusals, exclusive writes, whole-row rollback and absent archives. Historical boot
   fixtures use their original schema and restore the fences through the complete rollback chain.
