@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
 	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
@@ -84,7 +85,7 @@ type compiler struct {
 	mu     sync.Mutex
 	ids    map[string]string
 	fmu    sync.Mutex
-	files  map[string]string
+	files  map[string]fact
 }
 
 // probe asks one compiler what it is: its include directories, which it writes to standard error
@@ -127,7 +128,7 @@ func newCompiler(bin *golist.Binary) (*compiler, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &compiler{bin: bin, system: dirs, files: map[string]string{},
+	return &compiler{bin: bin, system: dirs, files: map[string]fact{},
 		ids: map[string]string{bin.Env["CC"] + "\x00c": id}}, nil
 }
 
@@ -154,23 +155,39 @@ func (c *compiler) identity(command, language string) (string, error) {
 	return id, nil
 }
 
-// hash is the bytes of one file the compiler read, hashed once in a run.
-func (c *compiler) hash(path string) (string, error) {
+// fact is what this run knows about one file the compiler read: the hash of its bytes, whether
+// those bytes ask whether a file is there, and when it was last written.
+type fact struct {
+	hash     string
+	asks     bool
+	modified time.Time
+}
+
+// asksWhatIsThere are the operators with which a file's meaning turns on whether another file
+// exists, rather than on what any file holds. No list of what the compiler read shows the file
+// that was looked for and not found, so no answer about such a file can be checked later.
+var asksWhatIsThere = regexp.MustCompile(`__has_include|__has_include_next|__has_embed`)
+
+// read is what this run knows about one file, read once.
+func (c *compiler) read(path string) (fact, error) {
 	c.fmu.Lock()
-	h, ok := c.files[path]
+	f, ok := c.files[path]
 	c.fmu.Unlock()
 	if ok {
-		return h, nil
+		return f, nil
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return "", err
+		return fact{}, err
 	}
-	h = hashBytes(b)
+	f = fact{hash: hashBytes(b), asks: asksWhatIsThere.Match(b)}
+	if info, err := os.Stat(path); err == nil {
+		f.modified = info.ModTime()
+	}
 	c.fmu.Lock()
-	c.files[path] = h
+	c.files[path] = f
 	c.fmu.Unlock()
-	return h, nil
+	return f, nil
 }
 
 // tool names what compiles one file of a package, beside the file's own bytes: the compiler
@@ -287,15 +304,29 @@ func keyFlags(flags []string) []string {
 	return out
 }
 
-// record is the answer to store and whether it can be stored at all. A word that is no absolute
-// path is an include the compiler did not find: the answer turns on a file appearing where it
-// looked, which nothing read later would show, so it is not stored. Every file outside the
-// module joins the record with its bytes, which the next run reads again; the module's own files
-// are fixed by its checksum, which is in the key; and a file this run cannot read leaves no
-// answer to keep.
-func (c *compiler) record(pkg *golist.Package, name, sum string, found []string) (readsRecord, bool) {
+// machineFlag says whether a flag's meaning is this machine's rather than the build's, so that
+// the same key would name two answers on two machines.
+func machineFlag(flag string) bool { return strings.HasSuffix(flag, "=native") }
+
+// record is the answer to store, and whether it can be stored at all. An answer is kept only
+// where everything that can change it is in the record or in the key, so each of these leaves
+// nothing stored and the compiler asked again, which costs seconds:
+//
+//   - a word that is no absolute path, which is an include the compiler did not find: the answer
+//     turns on a file appearing where it looked, and no file named here would show it;
+//   - a file whose bytes ask whether another file is there (__has_include and its like), in the
+//     file compiled or in anything it reads: the file it asks after is in no list;
+//   - a flag whose meaning is the machine's, such as -march=native;
+//   - a file written while the compiler was reading, so that the bytes hashed here may not be the
+//     bytes it read;
+//   - a file this run cannot read at all.
+//
+// Every file outside the module joins the record with its bytes, which the next run reads again;
+// the module's own files are fixed by its checksum, which is in the key, and are read here only
+// to see whether they ask what is there.
+func (c *compiler) record(pkg *golist.Package, name, sum string, found []string, started time.Time, flags []string) (readsRecord, bool) {
 	rec := readsRecord{Format: readsFormat, File: name, Source: sum, Reads: make([]string, 0, len(found)), Read: map[string]string{}}
-	if len(includePath()) > 0 {
+	if len(includePath()) > 0 || slices.ContainsFunc(flags, machineFlag) {
 		return rec, false
 	}
 	for _, read := range found {
@@ -303,15 +334,18 @@ func (c *compiler) record(pkg *golist.Package, name, sum string, found []string)
 			return rec, false
 		}
 		clean := filepath.Clean(read)
+		f, err := c.read(clean)
+		if err != nil || !f.modified.Before(started) {
+			return rec, false
+		}
+		if f.asks {
+			return rec, false
+		}
 		if rel, ok := strings.CutPrefix(clean, pkg.Root+string(filepath.Separator)); ok {
 			rec.Reads = append(rec.Reads, moduleRoot+filepath.ToSlash(rel))
 			continue
 		}
-		h, err := c.hash(clean)
-		if err != nil {
-			return rec, false
-		}
-		rec.Read[clean] = h
+		rec.Read[clean] = f.hash
 		rec.Reads = append(rec.Reads, read)
 	}
 	return rec, true
@@ -322,7 +356,22 @@ func (c *compiler) record(pkg *golist.Package, name, sum string, found []string)
 // the answer turns on, so there the answer is the compiler's to give again.
 func (c *compiler) unchanged(read map[string]string) bool {
 	for path, sum := range read {
-		if h, err := c.hash(path); err != nil || h != sum {
+		if f, err := c.read(path); err != nil || f.hash != sum {
+			return false
+		}
+	}
+	return true
+}
+
+// stillHeld reads each file of an answer again, from the disk rather than from what this run
+// already knows, and says whether it holds the bytes the answer was made with. The run hashes a
+// header once when the compiler has read it and once more when every compiler run of the pass is
+// over, and keeps the answer only where the two agree, so a header written while the compiler
+// was reading leaves nothing stored.
+func stillHeld(read map[string]string) bool {
+	for path, sum := range read {
+		b, err := os.ReadFile(path)
+		if err != nil || hashBytes(b) != sum {
 			return false
 		}
 	}
@@ -336,20 +385,22 @@ func (c *compiler) unchanged(read map[string]string) bool {
 // its bytes, the language, the compiler with what it answers about itself, the include
 // directories this process's environment adds, and every flag of the compile. An answer the
 // compiler refused is not stored: a compiler that cannot answer leaves the binary's tests with no
-// key, and a run that could not reach it must not settle that for the next.
-func (r *run) cachedReads(ctx context.Context, c *compiler, pkg *golist.Package, file string) ([]string, error) {
+// key, and a run that could not reach it must not settle that for the next. An answer that can be
+// stored is given back with its key, for the caller to store once the pass is over and every file
+// it names has been read again.
+func (r *run) cachedReads(ctx context.Context, c *compiler, pkg *golist.Package, file string) ([]string, *readsRecord, string, error) {
 	command, language, flags := c.tool(pkg, file)
 	id, err := c.identity(command, language)
 	if err != nil {
-		return nil, err
+		return nil, nil, "", err
 	}
 	src, err := os.ReadFile(file)
 	if err != nil {
-		return nil, err
+		return nil, nil, "", err
 	}
 	rel, err := filepath.Rel(pkg.Root, file)
 	if err != nil {
-		return nil, err
+		return nil, nil, "", err
 	}
 	name, sum := pkg.Module+" "+filepath.ToSlash(rel), hashBytes(src)
 	parts := []string{fmt.Sprint("reads/v", readsFormat), r.e.Analyser, pkg.ID, name, sum, language, command, id, "search"}
@@ -369,19 +420,21 @@ func (r *run) cachedReads(ctx context.Context, c *compiler, pkg *golist.Package,
 				}
 				found = append(found, read)
 			}
-			return found, nil
+			return found, nil, "", nil
 		}
 	}
+	started := time.Now()
 	found, err := c.reads(pkg, file)
 	if err != nil {
-		return nil, err
+		return nil, nil, "", err
 	}
-	if rec, ok := c.record(pkg, name, sum, found); ok {
-		if b, err := json.Marshal(rec); err == nil {
-			r.put(ctx, key, b)
-		}
+	if asksWhatIsThere.Match(src) {
+		return found, nil, "", nil
 	}
-	return found, nil
+	if rec, ok := c.record(pkg, name, sum, found, started, slices.Concat(c.bin.GCCFlags, flags)); ok {
+		return found, &rec, key, nil
+	}
+	return found, nil, "", nil
 }
 
 func dependencyWords(list string) []string {
@@ -429,6 +482,8 @@ func (r *run) preprocess(ctx context.Context) error {
 		st    *pkgState
 		file  string
 		reads []string
+		rec   *readsRecord
+		key   string
 		err   error
 	}
 	var units []*unit
@@ -481,10 +536,20 @@ func (r *run) preprocess(ctx context.Context) error {
 		sem <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-sem }()
-			u.reads, u.err = r.cachedReads(ctx, c, u.st.pkg, u.file)
+			u.reads, u.rec, u.key, u.err = r.cachedReads(ctx, c, u.st.pkg, u.file)
 		})
 	}
 	wg.Wait()
+	// Every compiler run of the pass is over, so each file an answer named is read once more:
+	// one written while a compiler was reading it leaves nothing stored.
+	for _, u := range units {
+		if u.rec == nil || !stillHeld(u.rec.Read) {
+			continue
+		}
+		if b, err := json.Marshal(u.rec); err == nil {
+			r.put(ctx, u.key, b)
+		}
+	}
 	seen := map[*pkgState]map[string]bool{}
 	for _, u := range units {
 		if u.err != nil {

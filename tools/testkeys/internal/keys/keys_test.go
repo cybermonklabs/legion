@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
@@ -1135,13 +1136,13 @@ func TestNoAnswerIsStoredWhileTheEnvironmentAddsIncludeDirectories(t *testing.T)
 	if err := os.WriteFile(header, []byte("#define VALUE 1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	c := &compiler{files: map[string]string{}}
+	c := &compiler{files: map[string]fact{}}
 	pkg := &golist.Package{Root: root}
-	if _, ok := c.record(pkg, "example.com/third@v1.0.0 third.go", "sum", []string{header}); !ok {
+	if _, ok := c.record(pkg, "example.com/third@v1.0.0 third.go", "sum", []string{header}, time.Now().Add(time.Hour), nil); !ok {
 		t.Fatal("an answer naming a header this run can read was not stored")
 	}
 	t.Setenv("CPATH", t.TempDir())
-	if _, ok := c.record(pkg, "example.com/third@v1.0.0 third.go", "sum", []string{header}); ok {
+	if _, ok := c.record(pkg, "example.com/third@v1.0.0 third.go", "sum", []string{header}, time.Now().Add(time.Hour), nil); ok {
 		t.Error("an answer was stored while CPATH named a directory the compiler searches")
 	}
 }
