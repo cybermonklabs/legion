@@ -252,13 +252,14 @@ The three share one module, which pins their dependency versions, and one image;
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
 - Each Dispatch table has one owner module named by its record under `internal/dispatch/tables/records/`.
-  Only that module's store packages and functions write the table, except the existing writes listed under `internal/dispatch/tables/baseline/`, and the owner check in CI runs a new migration with its owner's rights alone.
+  Only that module's store packages and functions write the table, except the existing writes listed under `internal/dispatch/tables/baseline/`, and the owner check in CI runs a new migration as its owner, so PostgreSQL refuses a change of another module's object.
   A server applies the same migration with its own login.
   During the cutoff transition, an older pull request's migration below the version cutoff may omit its owner line and runs without the owner check; every table it creates still needs a record.
 
 - A schema contraction must preserve the operational SQL and installed schema dependencies of both the previous release and the comparison base.
   Historical execution summaries and their independent coverage are bound to the original sources, selected build, dependencies and driver implementation, so today's source cannot authorize a change that an older build cannot use.
-  The Go reader judges each statement of the programs that open the store, except one that makes its own test database, and a search of the whole tree judges every other source but those that only such a program holds, because a script, a manifest or a document can hold SQL that no Go program shows.
+  A Go reader judges each statement of the programs that open the store, and a search of the tree judges the scripts, manifests and documents beside them, because those can hold SQL that no Go program shows.
+  The schema's own files, history, tests and work on a database of its own are left out; `internal/dispatch/store/README.md`, "Migration owner lines and contractions", says what each part leaves out and why.
   A table's name, or a part of a statement that is no number and no quoted value, refuses the contraction where it can come from outside the tree, rather than counting as unused.
   A whole statement that a person saved or passes to a script is outside this guarantee, and the loader's input format stays as it is.
   Shipped PostgreSQL catalog adaptation is an explicit assumption, not proof of a custom client's contents or archive reconstruction.
