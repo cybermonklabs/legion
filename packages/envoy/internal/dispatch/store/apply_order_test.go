@@ -1170,7 +1170,7 @@ func seedInsert(table *seedTable, row map[string]string, ordinal int, parentRows
 			continue
 		}
 		if len(column.listed) > 0 {
-			value(column, column.listed[0])
+			value(column, column.listed[len(column.listed)-1])
 			continue
 		}
 		text, err := seedTypeValue(table.name, column, ordinal)
