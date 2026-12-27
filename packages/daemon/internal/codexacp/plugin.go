@@ -68,7 +68,7 @@ func (n *nativeServer) installEnvoy(root *os.Root, home, marketplace, cwd string
 	}
 	for _, hook := range hooks {
 		if hook.TrustStatus != "trusted" {
-			return errors.New("Codex did not load trusted hooks for the packaged Envoy plugin")
+			return errors.New("the packaged Envoy plugin has a hook that Codex does not trust")
 		}
 	}
 	return nil
@@ -85,7 +85,7 @@ func (n *nativeServer) envoyHooks(cwd string) ([]pluginHook, error) {
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(data, &listed); err != nil {
-		return nil, errors.New("Codex hooks/list returned malformed hook metadata")
+		return nil, errors.New("the answer to Codex hooks/list has malformed hook metadata")
 	}
 	var found []pluginHook
 	events := make(map[string]bool)
@@ -99,7 +99,7 @@ func (n *nativeServer) envoyHooks(cwd string) ([]pluginHook, error) {
 	}
 	for _, name := range []string{"sessionStart", "sessionEnd", "postToolUse", "stop"} {
 		if !events[name] {
-			return nil, fmt.Errorf("Codex did not load the packaged Envoy plugin's %s hook", name)
+			return nil, fmt.Errorf("the packaged Envoy plugin's %s hook is not loaded in Codex", name)
 		}
 	}
 	return found, nil

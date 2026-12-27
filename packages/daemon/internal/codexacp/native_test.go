@@ -22,8 +22,10 @@ func pinnedCodex(t *testing.T) string {
 	return binary
 }
 
+const noPluginCatalogue = "HTTPS_PROXY=http://127.0.0.1:9"
+
+//nolint:paralleltest // It starts Codex, and a process that is being started shares each launch lock that a test beside it has open.
 func TestPreparePinnedNative(t *testing.T) {
-	t.Parallel()
 	codex := pinnedCodex(t)
 	root := t.TempDir()
 	home, checkout := filepath.Join(root, "7"), filepath.Join(root, "checkout")
@@ -69,7 +71,7 @@ args = ["-c", "echo role-server >> %s; cat > /dev/null"]
 	}
 	cfg := Config{
 		Codex: codex, Dir: checkout, Marketplace: marketplace, Title: "Legion tester · WIDGETS-7",
-		Env:        []string{"PATH=" + os.Getenv("PATH"), "HOME=" + root, "CODEX_HOME=" + home, "LEGION_CODEX_FRESH_GENERATION=7"},
+		Env:        []string{noPluginCatalogue, "PATH=" + os.Getenv("PATH"), "HOME=" + root, "CODEX_HOME=" + home, "LEGION_CODEX_FRESH_GENERATION=7"},
 		ThreadFile: filepath.Join(home, "thread-7.json"),
 	}
 	prepared, err := Prepare(t.Context(), cfg)

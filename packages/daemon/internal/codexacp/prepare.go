@@ -63,7 +63,7 @@ func (p *Prepared) Close() error {
 // The thread opens before the plugin is installed, so the short run starts none of the worker's own processes or hooks.
 func Prepare(ctx context.Context, cfg Config) (prepared *Prepared, err error) {
 	if !filepath.IsAbs(cfg.Codex) || !filepath.IsAbs(cfg.Dir) {
-		return nil, errors.New("Codex needs an absolute executable and an absolute working directory")
+		return nil, errors.New("a Codex launch needs an absolute executable and an absolute working directory")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -85,7 +85,7 @@ func Prepare(ctx context.Context, cfg Config) (prepared *Prepared, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("open the private Codex home: %w", err)
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	markerPath, err := withinHome(home, cfg.ThreadFile)
 	if err != nil {
 		return nil, fmt.Errorf("the Codex thread marker: %w", err)
@@ -97,7 +97,7 @@ func Prepare(ctx context.Context, cfg Config) (prepared *Prepared, err error) {
 	if cfg.recoveredThread.ThreadID != "" {
 		kept = cfg.recoveredThread
 	}
-	if err := Distrust(home, cfg.Dir); err != nil {
+	if err := enterCheckout(home, cfg.Dir); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, prepareTimeout)
@@ -140,38 +140,6 @@ func (n *nativeServer) prepare(cfg Config, root *os.Root, home, markerPath strin
 		}
 	}
 	return marker.ThreadID, nil
-}
-
-// Distrust records in home's config.toml that Codex loads no settings from the checkout at dir. Codex and the
-// adapter both trust a directory that has no recorded decision, and a trusted checkout's own .codex settings can
-// start programs outside the worker's sandbox.
-func Distrust(home, dir string) error {
-	if !filepath.IsAbs(home) || !filepath.IsAbs(dir) {
-		return errors.New("a Codex trust decision needs an absolute home and an absolute directory")
-	}
-	root, err := os.OpenRoot(home)
-	if err != nil {
-		return fmt.Errorf("open the private Codex home: %w", err)
-	}
-	defer root.Close()
-	config, err := root.ReadFile("config.toml")
-	if err != nil {
-		return fmt.Errorf("read the Codex configuration: %w", err)
-	}
-	quoted, err := json.Marshal(dir)
-	if err != nil {
-		return err
-	}
-	table := "[projects." + string(quoted) + "]"
-	for line := range bytes.Lines(config) {
-		if string(bytes.TrimSpace(line)) == table {
-			return nil
-		}
-	}
-	if err := replacePrivateFile(root, "config.toml", append(config, "\n"+table+"\ntrust_level = \"untrusted\"\n"...)); err != nil {
-		return fmt.Errorf("record the Codex trust decision for the checkout: %w", err)
-	}
-	return nil
 }
 
 type nativeServer struct {
@@ -233,7 +201,7 @@ func (n *nativeServer) call(method string, params any) (json.RawMessage, error) 
 	for n.lines.Scan() {
 		var m nativeMessage
 		if err := json.Unmarshal(n.lines.Bytes(), &m); err != nil {
-			return nil, fmt.Errorf("Codex answered %s with a malformed frame", method)
+			return nil, fmt.Errorf("the answer to Codex %s is a malformed frame", method)
 		}
 		if m.Method != "" {
 			if len(m.ID) != 0 {
@@ -251,10 +219,10 @@ func (n *nativeServer) call(method string, params any) (json.RawMessage, error) 
 			continue
 		}
 		if m.Error != nil {
-			return nil, fmt.Errorf("Codex %s refused with error code %d", method, m.Error.Code)
+			return nil, fmt.Errorf("the Codex request %s was refused with error code %d", method, m.Error.Code)
 		}
 		if len(m.Result) == 0 || string(m.Result) == "null" {
-			return nil, fmt.Errorf("Codex %s returned no result", method)
+			return nil, fmt.Errorf("the answer to Codex %s has no result", method)
 		}
 		return bytes.Clone(m.Result), nil
 	}

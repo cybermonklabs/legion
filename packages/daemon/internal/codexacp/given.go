@@ -84,7 +84,7 @@ func (t *tail) read() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	if _, err := file.Seek(t.offset, io.SeekStart); err != nil {
 		return nil, err
 	}

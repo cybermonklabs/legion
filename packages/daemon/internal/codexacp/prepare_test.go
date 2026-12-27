@@ -50,14 +50,17 @@ func newCodexFixture(t *testing.T) *codexFixture {
 		openedID:    rootThread,
 		openedPath:  filepath.Join(home, rolloutPath),
 	}
-	if err := os.MkdirAll(filepath.Dir(f.marketplace), 0o700); err != nil {
-		t.Fatal(err)
+	dir := filepath.Join(claimHome, `check out "7"`)
+	for _, made := range []string{filepath.Dir(f.marketplace), dir} {
+		if err := os.MkdirAll(made, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	writeFixture(t, f.marketplace, `{"name":"legion","plugins":[{"name":"codex-envoy","source":{"source":"local","path":"./plugins/codex-envoy"}}]}`)
 	writeFixture(t, filepath.Join(home, "config.toml"), "model = \"gpt-5.5\"\n[features]\ngoals = false\n")
 	f.cfg = Config{
 		Codex:       "/opt/legion/codex/bin/codex",
-		Dir:         filepath.Join(claimHome, `check out "7"`),
+		Dir:         dir,
 		Env:         []string{"CODEX_HOME=" + home, "LEGION_CODEX_FRESH_GENERATION=7"},
 		ThreadFile:  filepath.Join(home, "thread-7.json"),
 		Marketplace: f.marketplace,
@@ -90,7 +93,7 @@ func (f *codexFixture) start(context.Context) (io.ReadWriteCloser, error) {
 }
 
 func (f *codexFixture) serve(conn net.Conn) {
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	lines, answers := bufio.NewScanner(conn), json.NewEncoder(conn)
 	for lines.Scan() {
 		var r request
@@ -262,29 +265,6 @@ func TestPrepareLeavesTheCheckoutsOwnSettingsOut(t *testing.T) {
 	want := "\n[projects." + string(quoted) + "]\ntrust_level = \"untrusted\"\n"
 	if !strings.HasSuffix(f.configAtStart, want) || !strings.HasPrefix(f.configAtStart, "model = \"gpt-5.5\"\n") {
 		t.Fatalf("config.toml when Codex started = %q, want its settings and then %q", f.configAtStart, want)
-	}
-}
-
-func TestDistrustRecordsADirectoryOnce(t *testing.T) {
-	t.Parallel()
-	home := t.TempDir()
-	config := filepath.Join(home, "config.toml")
-	writeFixture(t, config, "model = \"gpt-5.5\"\n")
-	for _, dir := range []string{"/work/a", "/work/a/b", "/work/a"} {
-		if err := Distrust(home, dir); err != nil {
-			t.Fatal(err)
-		}
-	}
-	data, err := os.ReadFile(config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const want = "model = \"gpt-5.5\"\n\n[projects.\"/work/a\"]\ntrust_level = \"untrusted\"\n\n[projects.\"/work/a/b\"]\ntrust_level = \"untrusted\"\n"
-	if string(data) != want {
-		t.Fatalf("config.toml = %q, want %q", data, want)
-	}
-	if err := Distrust(home, "relative"); err == nil {
-		t.Fatal("a relative directory was recorded")
 	}
 }
 

@@ -27,7 +27,7 @@ type Reopener interface {
 // session answers well and keeps the old one, so the session closes first. The close ends the session's background
 // commands and children: move only while no turn runs and Wakes.Running is empty.
 func Move(ctx context.Context, agent Reopener, session OpenSession, home, dir string) (*acpclient.Session, error) {
-	if err := Distrust(home, dir); err != nil {
+	if err := enterCheckout(home, dir); err != nil {
 		return nil, err
 	}
 	if err := session.Close(ctx); err != nil {

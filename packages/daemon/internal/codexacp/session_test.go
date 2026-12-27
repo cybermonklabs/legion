@@ -55,25 +55,25 @@ func newMovingCodex(t *testing.T) *movingCodex {
 
 func TestMoveReopensTheSameConversationInTheNewDirectory(t *testing.T) {
 	t.Parallel()
-	m := newMovingCodex(t)
-	moved, err := Move(t.Context(), m, m, m.home, "/work/widgets-7")
+	m, dir := newMovingCodex(t), t.TempDir()
+	moved, err := Move(t.Context(), m, m, m.home, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if moved != m.next {
 		t.Error("Move answered another session than the one it reopened")
 	}
-	if want := []string{"close", "resume " + rootThread + " in /work/widgets-7"}; !reflect.DeepEqual(m.calls, want) {
+	if want := []string{"close", "resume " + rootThread + " in " + dir}; !reflect.DeepEqual(m.calls, want) {
 		t.Fatalf("Codex got %q, want %q: a resume of an open session changes no directory", m.calls, want)
 	}
 }
 
 func TestMoveReportsWhichStepFailed(t *testing.T) {
 	t.Parallel()
-	refused := errors.New("refused")
+	refused, dir := errors.New("refused"), t.TempDir()
 	closing := newMovingCodex(t)
 	closing.closeErr = refused
-	if _, err := Move(t.Context(), closing, closing, closing.home, "/work/widgets-7"); !errors.Is(err, refused) {
+	if _, err := Move(t.Context(), closing, closing, closing.home, dir); !errors.Is(err, refused) {
 		t.Errorf("a refused close answered %v", err)
 	}
 	if want := []string{"close"}; !reflect.DeepEqual(closing.calls, want) {
@@ -81,7 +81,7 @@ func TestMoveReportsWhichStepFailed(t *testing.T) {
 	}
 	reopening := newMovingCodex(t)
 	reopening.next, reopening.resumeErr = nil, refused
-	if moved, err := Move(t.Context(), reopening, reopening, reopening.home, "/work/widgets-7"); !errors.Is(err, refused) || moved != nil {
+	if moved, err := Move(t.Context(), reopening, reopening, reopening.home, dir); !errors.Is(err, refused) || moved != nil {
 		t.Errorf("a refused resume answered %v, %v", moved, err)
 	}
 	relative := newMovingCodex(t)

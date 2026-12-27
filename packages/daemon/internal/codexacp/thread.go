@@ -58,7 +58,7 @@ func prepareNativeLaunch(cfg *Config) (lock *os.File, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("open the Codex claim home: %w", err)
 	}
-	defer claimHome.Close()
+	defer func() { _ = claimHome.Close() }()
 	owned, err := takeNativeLaunchLock(claimHome, shimwire.EnvValue(cfg.Env, launchLockFDEnv))
 	if err != nil {
 		return nil, err
@@ -79,7 +79,7 @@ func prepareNativeLaunch(cfg *Config) (lock *os.File, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("open the authorized Codex home: %w", err)
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	cfg.recoveredThread, err = recoverNativeThread(root, home, cfg.nativeOrigin)
 	if err != nil {
 		return nil, err
@@ -113,15 +113,15 @@ func takeNativeLaunchLock(root *os.Root, inherited string) (*os.File, error) {
 	opened, openErr := lock.Stat()
 	named, nameErr := root.Lstat(launchLockName)
 	if err := errors.Join(openErr, nameErr); err != nil {
-		lock.Close()
+		_ = lock.Close()
 		return nil, fmt.Errorf("inspect the Codex launch lock: %w", err)
 	}
 	if !named.Mode().IsRegular() || named.Mode().Perm() != 0o600 || !os.SameFile(opened, named) {
-		lock.Close()
+		_ = lock.Close()
 		return nil, errors.New("the Codex launch lock must be the claim's mode-0600 regular file")
 	}
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		lock.Close()
+		_ = lock.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
 			return nil, errors.New("another native Codex process still holds this claim")
 		}
@@ -197,7 +197,7 @@ func recoverRollout(root *os.Root, home string, marker threadMarker, opening boo
 	if err != nil {
 		return false, fmt.Errorf("open the recovered Codex rollout: %w", err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil {
 		return false, err
@@ -346,11 +346,11 @@ func (n *nativeServer) openThread(cfg Config, root *os.Root, home string) (threa
 		} `json:"thread"`
 	}
 	if err := json.Unmarshal(data, &opened); err != nil {
-		return threadMarker{}, errors.New("Codex thread/start returned malformed thread metadata")
+		return threadMarker{}, errors.New("the answer to Codex thread/start has malformed thread metadata")
 	}
 	marker := threadMarker{ThreadID: opened.Thread.ID, TranscriptPath: opened.Thread.Path}
 	if err := marker.validate(home); err != nil {
-		return threadMarker{}, fmt.Errorf("Codex thread/start returned an invalid thread binding: %w", err)
+		return threadMarker{}, fmt.Errorf("the answer to Codex thread/start has an invalid thread binding: %w", err)
 	}
 	if cfg.nativeOrigin != "" {
 		if err := writeNativeState(root, openingMarker, marker); err != nil {
@@ -399,7 +399,7 @@ func resumeThread(cfg Config, root *os.Root, currentPath, home string) (threadMa
 		return threadMarker{}, nil
 	}
 	if cfg.ResumeMarker == "" || cfg.ResumeThreadID == "" || cfg.ResumeTranscript == "" {
-		return threadMarker{}, errors.New("Codex resume requires the original marker, thread UUID, and transcript path")
+		return threadMarker{}, errors.New("a Codex resume needs the original marker, the thread UUID and the transcript path")
 	}
 	originalPath, err := withinHome(home, cfg.ResumeMarker)
 	if err != nil {
@@ -446,7 +446,7 @@ func openTranscript(root *os.Root, home, path string) error {
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil {
 		return err
@@ -497,8 +497,8 @@ func replacePrivateFile(root *os.Root, path string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	defer root.Remove(temp)
-	defer file.Close()
+	defer func() { _ = root.Remove(temp) }()
+	defer func() { _ = file.Close() }()
 	if _, err := file.Write(data); err != nil {
 		return err
 	}
@@ -519,6 +519,6 @@ func syncThreadDirectory(root *os.Root, dir string) error {
 	if err != nil {
 		return err
 	}
-	defer parent.Close()
+	defer func() { _ = parent.Close() }()
 	return parent.Sync()
 }

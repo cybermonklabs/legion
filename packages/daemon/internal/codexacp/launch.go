@@ -43,7 +43,7 @@ func Compact(ctx context.Context, session Prompter) error {
 		return err
 	}
 	if answer.StopReason != acp.StopReasonEndTurn {
-		return fmt.Errorf("Codex ended the compaction with %q", answer.StopReason)
+		return fmt.Errorf("the Codex compaction ended with %q", answer.StopReason)
 	}
 	return nil
 }

@@ -507,3 +507,27 @@ func TestTheRecordedUpdatesCarryTheFieldNamesThisProfileReads(t *testing.T) {
 		})
 	}
 }
+
+func TestTheWakeTextIsTheOneThatRealModelsAnswered(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile(filepath.Join("testdata", "wake-measured.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var measured struct {
+		Answered []string `json:"answered"`
+		Updates  []Update `json:"updates"`
+		Text     string   `json:"text"`
+	}
+	if err := json.Unmarshal(data, &measured); err != nil {
+		t.Fatal(err)
+	}
+	w, _ := newWakes(t)
+	for _, u := range measured.Updates {
+		w.Update(u)
+	}
+	if text, due := w.Due(); !due || text != measured.Text {
+		t.Fatalf("this case now wakes Codex with %q (due %v). %v found both results with the recorded text %q. "+
+			"Run the case with a real model before you record another text", text, due, measured.Answered, measured.Text)
+	}
+}

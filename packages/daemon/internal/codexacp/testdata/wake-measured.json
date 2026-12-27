@@ -1,0 +1,88 @@
+{
+  "answered": [
+    "openai/gpt-5.4-nano",
+    "openai/gpt-6.2-sol"
+  ],
+  "updates": [
+    {
+      "Kind": "tool_call",
+      "Raw": {
+        "sessionId": "01a2b6ad-30bb-7350-b440-8e21b955c1a7",
+        "update": {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "call_iOt58Xhwt0r7WJKWDMIrwL2g",
+          "kind": "other",
+          "title": "Start subagent fruit",
+          "status": "in_progress",
+          "rawInput": {
+            "agentThreadId": "01a2b6ad-52a9-7413-b09c-19b0f180611f",
+            "agentPath": "/root/fruit",
+            "activityKind": "started"
+          },
+          "_meta": {
+            "jetbrains": {
+              "air": {
+                "version": 1,
+                "subagent": true
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "Kind": "async_task_spawned",
+      "Raw": {
+        "sessionId": "01a2b6ad-30bb-7350-b440-8e21b955c1a7",
+        "update": {
+          "sessionUpdate": "async_task_spawned",
+          "asyncTaskId": "call_ccTFBd0ABth4mJdmdYFCgvrt",
+          "name": "command.sh",
+          "taskType": "shell",
+          "showInTranscript": false,
+          "canStop": true,
+          "toolCallId": "call_ccTFBd0ABth4mJdmdYFCgvrt"
+        }
+      }
+    },
+    {
+      "Kind": "async_task_state_update",
+      "Raw": {
+        "sessionId": "01a2b6ad-30bb-7350-b440-8e21b955c1a7",
+        "update": {
+          "sessionUpdate": "async_task_state_update",
+          "asyncTaskId": "call_ccTFBd0ABth4mJdmdYFCgvrt",
+          "state": "completed",
+          "toolCallId": "call_ccTFBd0ABth4mJdmdYFCgvrt"
+        }
+      }
+    },
+    {
+      "Kind": "tool_call",
+      "Raw": {
+        "sessionId": "01a2b6ad-30bb-7350-b440-8e21b955c1a7",
+        "update": {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "subagent-completed-01a2b6ad-5334-7670-8a86-418eb2122793",
+          "kind": "other",
+          "title": "Complete subagent fruit",
+          "status": "in_progress",
+          "rawInput": {
+            "agentThreadId": "01a2b6ad-52a9-7413-b09c-19b0f180611f",
+            "agentPath": "/root/fruit",
+            "activityKind": "completed"
+          },
+          "_meta": {
+            "jetbrains": {
+              "air": {
+                "version": 1,
+                "subagent": true
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "text": "Work you started has ended while you were idle:\n- the command \"command.sh\" ended: completed\n- the subagent /root/fruit ended: completed\nA subagent's answer reaches you with the result of your first tool call in this turn. If you have no other call to make, call wait_agent.\nTo read a command's output, call write_stdin with empty chars on the session that ran it."
+}

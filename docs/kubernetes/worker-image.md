@@ -51,6 +51,8 @@ It carries:
 - Codex CLI at `/opt/legion/codex/bin/codex`, installed from the npm archive named by `.codex-pin` and verified against its integrity.
   The image carries the Codex Envoy and Dispatch plugin under `/opt/legion/codex-envoy` and the separate Legion role server under `/opt/legion/claude-envoy/legion/codex-role-server.js`.
   A derived image that serves Codex workers needs these paths and Bun.
+  The image also carries Codex's ACP adapter at `/opt/legion/codex-acp`, installed from the lockfile in `packages/daemon/docker/codex-acp` without the Codex that the adapter's package brings, since Legion runs the one `.codex-pin` names.
+  No launch starts the adapter yet.
   [Native Codex worker replacement](../../scripts/e2e/docs/codex-worker-release.md) checks the packages and the retained native thread on a replacement pod.
 
 - `@bopstack/pi-codegraph`, installed at `/opt/omp-plugins` from the committed lockfile at `packages/daemon/docker/omp-plugins` (its `package.json` is the pin;

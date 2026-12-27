@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  A Codex worker compacts its conversation with Legion's own instructions. Codex goals are off, so Codex
+  starts no turn that no message asked for.
+time: 2026-12-27T08:49:49Z
+custom:
+    Issue: INFRA-8609

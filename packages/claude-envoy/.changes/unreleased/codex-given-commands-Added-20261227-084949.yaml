@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  In a Codex session that Legion started, the PostToolUse hook records each command whose final output
+  the model was given.
+time: 2026-12-27T08:49:49Z
+custom:
+    Issue: INFRA-8609

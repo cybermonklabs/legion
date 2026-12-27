@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The worker image carries Codex's published ACP adapter, `@agentclientprotocol/codex-acp` 2.18.0, at
+  `/opt/legion/codex-acp`. The present Codex launch does not start it yet.
+time: 2026-12-27T08:49:49Z
+custom:
+    Issue: INFRA-8609

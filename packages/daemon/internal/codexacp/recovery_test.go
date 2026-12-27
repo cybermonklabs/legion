@@ -169,7 +169,7 @@ func TestPrepareJudgesAnInterruptedFirstWrite(t *testing.T) {
 			}
 			lock, err := prepareNativeLaunch(&f.cfg)
 			if lock != nil {
-				defer lock.Close()
+				defer func() { _ = lock.Close() }()
 			}
 			switch {
 			case tc.retry:

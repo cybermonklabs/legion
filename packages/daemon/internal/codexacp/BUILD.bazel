@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "codexacp",
     srcs = [
+        "checkout.go",
         "codexacp.go",
         "errors.go",
         "given.go",
@@ -27,6 +28,7 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "checkout_test.go",
         "configured_test.go",
         "errors_test.go",
         "given_test.go",
