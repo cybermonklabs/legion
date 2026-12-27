@@ -16,6 +16,10 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
+// plantedAt is when a planted end, tombstone or answered key was written: an hour before the test, so
+// no keep counted from it has passed, on whatever day the test runs.
+var plantedAt = time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+
 // earlierTerm is a term of an earlier owner of the partition, which no activation of a test takes.
 var earlierTerm = native.MarkTerm{Counter: 1, StreamID: "FANOUT-EARLIER"}
 
@@ -51,7 +55,7 @@ func TestACopyNewerThanItsRecordIsWrittenBackAtAPlainStart(t *testing.T) {
 
 		prior := native.MarkTombstone{
 			Owner: nativeaccounts.RigOwner, Actor: fanouttest.OwnerActor, BindingGeneration: 1, Case: native.MarkEndCaseA, N: 1,
-			DeletedAt: time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC), Version: 2, Term: earlierTerm,
+			DeletedAt: plantedAt, Version: 2, Term: earlierTerm,
 		}
 		create := standingRecord(w.notifications, 2, 2)
 		create.Version, create.Term = 3, earlierTerm

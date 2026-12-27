@@ -4,7 +4,6 @@ package scan_test
 
 import (
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
@@ -46,7 +45,7 @@ func TestADeletedRecordDoesNotComeBackAfterARepair(t *testing.T) {
 			withPrior, without := w.sessionIn(t, "ses_deleted_prior", 0), w.sessionIn(t, "ses_deleted_bare", 0)
 			prior := native.MarkTombstone{
 				Owner: nativeaccounts.RigOwner, Actor: fanouttest.OwnerActor, BindingGeneration: 1, Case: native.MarkEndCaseA, N: 3,
-				DeletedAt: time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC), Version: 4, Term: native.MarkTerm{Counter: 1, StreamID: "FANOUT-OTHER"},
+				DeletedAt: plantedAt, Version: 4, Term: native.MarkTerm{Counter: 1, StreamID: "FANOUT-OTHER"},
 			}
 			created := standingRecord(w.notifications, 1, 1)
 			created.BindingGeneration, created.Version = 2, 5

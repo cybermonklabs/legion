@@ -31,7 +31,7 @@ func tombstoneValue(t *testing.T, n uint64) []byte {
 	t.Helper()
 	value, err := native.EncodeMarkCopy(native.MarkCopy{Tombstone: &native.MarkTombstone{
 		Owner: nativeaccounts.RigOwner, Actor: fanouttest.OwnerActor, BindingGeneration: 1, Case: native.MarkEndCaseA, N: n,
-		DeletedAt: time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC), Version: 2, Term: native.MarkTerm{Counter: 1, StreamID: "FANOUT1"},
+		DeletedAt: plantedAt, Version: 2, Term: native.MarkTerm{Counter: 1, StreamID: "FANOUT1"},
 	}})
 	if err != nil {
 		t.Fatalf("encode a tombstone: %v", err)
@@ -129,7 +129,7 @@ func TestAPlantedKeyIsNeverTakenAsAMark(t *testing.T) {
 		sid := w.sessionIn(t, "ses_ended", 0)
 		w.plantFanout(t, native.WakeKeyKey, plantedWakeKey(t, false))
 		w.plantFanout(t, native.MarkCopyKeyPrefix+sid, tombstoneValue(t, 1))
-		answered, err := native.EncodeEndAnswered(native.EndAnswered{AnsweredAt: time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC), EndSeq: 1, EndsStreamID: w.streamIdentity(t, "KV_"+native.EndsBucket)})
+		answered, err := native.EncodeEndAnswered(native.EndAnswered{AnsweredAt: plantedAt, EndSeq: 1, EndsStreamID: w.streamIdentity(t, "KV_"+native.EndsBucket)})
 		if err != nil {
 			t.Fatalf("encode an answered key: %v", err)
 		}

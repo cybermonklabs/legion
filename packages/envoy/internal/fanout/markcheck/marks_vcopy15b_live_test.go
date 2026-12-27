@@ -110,7 +110,7 @@ func crcStanding(sid string, binding, n uint64) native.MarkRecord {
 func crcTombstone(binding, n uint64, endCase string) native.MarkTombstone {
 	return native.MarkTombstone{
 		Owner: nativeaccounts.RigOwner, Actor: fanouttest.OwnerActor, BindingGeneration: binding, Case: endCase, N: n,
-		DeletedAt: time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC), Version: 2, Term: native.MarkTerm{Counter: 1, StreamID: "f"},
+		DeletedAt: time.Now().UTC().Truncate(time.Second).Add(-time.Hour), Version: 2, Term: native.MarkTerm{Counter: 1, StreamID: "f"},
 	}
 }
 

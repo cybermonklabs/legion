@@ -4,7 +4,6 @@ package scan_test
 
 import (
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
@@ -22,7 +21,7 @@ func TestARefusedCreateOverADeposedLiveCopyRestoresItsPrior(t *testing.T) {
 	w.owned(t, sid, ctxN(1), 2)
 	prior := native.MarkTombstone{
 		Owner: nativeaccounts.RigOwner, Actor: fanouttest.OwnerActor, BindingGeneration: 1, Case: native.MarkEndCaseA, N: 3,
-		DeletedAt: time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC), Version: 4, Term: earlierTerm,
+		DeletedAt: plantedAt, Version: 4, Term: earlierTerm,
 	}
 	deposed := standingRecord(w.notifications, 1, 1)
 	deposed.BindingGeneration, deposed.Version, deposed.Term = 2, prior.Version+1, earlierTerm

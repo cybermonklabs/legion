@@ -300,7 +300,7 @@ func TestARefusedCreateOverATombstoneRestoresIt(t *testing.T) {
 	w.owned(t, sid, ctxN(1), 2)
 	tombstone := native.MarkTombstone{
 		Owner: nativeaccounts.RigOwner, Actor: fanouttest.OwnerActor, BindingGeneration: 1, Case: native.MarkEndCaseA, N: 3,
-		DeletedAt: time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC), Version: 4, Term: native.MarkTerm{Counter: 1, StreamID: "FANOUT1"},
+		DeletedAt: plantedAt, Version: 4, Term: native.MarkTerm{Counter: 1, StreamID: "FANOUT1"},
 	}
 	value, err := native.EncodeMarkCopy(native.MarkCopy{Tombstone: &tombstone})
 	if err != nil {

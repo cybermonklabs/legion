@@ -54,7 +54,7 @@ func TestAnEnvoyFanoutRestoreWritesARefusedCreateBack(t *testing.T) {
 		w.owned(t, sid, ctxN(1), 2)
 		prior := native.MarkTombstone{
 			Owner: nativeaccounts.RigOwner, Actor: fanouttest.OwnerActor, BindingGeneration: 1, Case: native.MarkEndCaseA, N: 3,
-			DeletedAt: time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC), Version: 4, Term: native.MarkTerm{Counter: 1, StreamID: "FANOUT1"},
+			DeletedAt: plantedAt, Version: 4, Term: native.MarkTerm{Counter: 1, StreamID: "FANOUT1"},
 		}
 		w.putCopy(t, sid, native.MarkCopy{Tombstone: &prior})
 		w.refusedRestore(t, sid, 2, 1, func() { w.putOwnerEnd(t, sid, native.MarkEndCaseA, 2, 1) })

@@ -26,7 +26,7 @@ func TestARepairUnderAKeptConnectionShutsTheGate(t *testing.T) {
 	snap := fanouttest.SnapshotBucket(t, w.ops, native.MarksBucket)
 	tombstone := native.MarkTombstone{
 		Owner: nativeaccounts.RigOwner, Actor: fanouttest.OwnerActor, BindingGeneration: rec.BindingGeneration, Case: native.MarkEndCaseA, N: rec.N,
-		DeletedAt: time.Date(2026, 12, 24, 11, 0, 0, 0, time.UTC), Version: rec.Version + 2, Term: native.MarkTerm{Counter: 1, StreamID: "FANOUT-OTHER"},
+		DeletedAt: plantedAt, Version: rec.Version + 2, Term: native.MarkTerm{Counter: 1, StreamID: "FANOUT-OTHER"},
 	}
 	w.putCopy(t, sid, native.MarkCopy{Tombstone: &tombstone})
 	w.deleteKey(t, native.MarksBucket, native.MarkRecordKeyPrefix+sid)

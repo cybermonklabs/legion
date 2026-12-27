@@ -5,7 +5,6 @@ package scan_test
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
@@ -60,9 +59,9 @@ func TestEveryAnswerEchoesItsRequest(t *testing.T) {
 	w.putOwnerEnd(t, both, native.MarkEndCaseA, 1, 2)
 	c := w.standingOf(1)
 	c.N = 3
-	c.Ended = &native.MarkEnded{Case: native.MarkEndCaseC, N: 3, Applied: native.MarkPosition{StreamID: "RECORDS1", Seq: 1}, At: time.Date(2026, 12, 24, 11, 0, 0, 0, time.UTC), Snapshot: native.MarkPosition{StreamID: "RECORDS1", Seq: 1}}
+	c.Ended = &native.MarkEnded{Case: native.MarkEndCaseC, N: 3, Applied: native.MarkPosition{StreamID: "RECORDS1", Seq: 1}, At: plantedAt, Snapshot: native.MarkPosition{StreamID: "RECORDS1", Seq: 1}}
 	w.plantRecord(t, endedC, c)
-	w.plantTombstone(t, tombed, native.MarkTombstone{Owner: nativeaccounts.RigOwner, Actor: fanouttest.OwnerActor, BindingGeneration: 4, Case: native.MarkEndCaseA, N: 5, DeletedAt: time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC), Version: 2, Term: native.MarkTerm{Counter: 1, StreamID: "FANOUT1"}})
+	w.plantTombstone(t, tombed, native.MarkTombstone{Owner: nativeaccounts.RigOwner, Actor: fanouttest.OwnerActor, BindingGeneration: 4, Case: native.MarkEndCaseA, N: 5, DeletedAt: plantedAt, Version: 2, Term: native.MarkTerm{Counter: 1, StreamID: "FANOUT1"}})
 	s := w.standingOf(1)
 	s.N = 8
 	w.plantRecord(t, stale, s)

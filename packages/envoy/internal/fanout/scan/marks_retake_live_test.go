@@ -16,12 +16,11 @@ import (
 // into envoy_fanout, as a move back's retire leaves them.
 func (w *marksWorld) plantEnded(t *testing.T, sid string, binding uint64) native.MarkRecord {
 	t.Helper()
-	at := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
 	rec := native.MarkRecord{
 		Owner: nativeaccounts.RigOwner, Actor: fanouttest.OwnerActor, BindingGeneration: binding, N: 1, PublicationID: strings.Repeat("b", 32),
-		Lane: native.OwnerWakePrefix + nativeaccounts.RigOwner, Source: native.MarkPosition{StreamID: w.notifications, Seq: 1}, MarkedAt: at,
+		Lane: native.OwnerWakePrefix + nativeaccounts.RigOwner, Source: native.MarkPosition{StreamID: w.notifications, Seq: 1}, MarkedAt: plantedAt.Add(-time.Hour),
 		StoredVisibility: &native.Visibility{Known: true, Projects: []string{project}},
-		Ended:            &native.MarkEnded{Case: native.MarkEndCaseM, N: 1, Applied: native.MarkPosition{StreamID: w.notifications, Seq: 2}, At: at, Snapshot: native.MarkPosition{StreamID: "RECORDS1", Seq: 1}},
+		Ended:            &native.MarkEnded{Case: native.MarkEndCaseM, N: 1, Applied: native.MarkPosition{StreamID: w.notifications, Seq: 2}, At: plantedAt, Snapshot: native.MarkPosition{StreamID: "RECORDS1", Seq: 1}},
 		Version:          2, Term: native.MarkTerm{Counter: 1, StreamID: "FANOUT1"},
 	}
 	value, err := native.EncodeMarkRecord(rec)

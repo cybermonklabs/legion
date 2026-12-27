@@ -238,7 +238,7 @@ func (w *marksWorld) requireUnchanged(t *testing.T, what, sid string, revision u
 func tombstoneOf() native.MarkTombstone {
 	return native.MarkTombstone{
 		Owner: nativeaccounts.RigOwner, Actor: fanouttest.OwnerActor, BindingGeneration: 1, Case: native.MarkEndCaseA, N: 1,
-		DeletedAt: time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC), Version: 2, Term: earlierTerm,
+		DeletedAt: plantedAt, Version: 2, Term: earlierTerm,
 	}
 }
 
