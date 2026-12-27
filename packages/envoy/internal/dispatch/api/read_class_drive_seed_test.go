@@ -53,6 +53,7 @@ type driveWorld struct {
 	untiedReadOnly                                     string
 	values                                             map[string]string
 	entries                                            *clocktest.Fake
+	reportRead                                         stepReportRead
 }
 
 func (w *driveWorld) fill(t *testing.T, target string) string {
@@ -70,6 +71,7 @@ func newDriveWorld(t *testing.T) *driveWorld {
 	t.Helper()
 	world := newDriveRig(t)
 	world.seed(t)
+	world.seedReportReads(t)
 	awaitSettledDocuments(t, world.raw)
 	world.as(t, "alice", http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, http.StatusOK)
 	awaitSettledDocuments(t, world.raw)
@@ -280,6 +282,16 @@ func (w *driveWorld) stoppedGoingRun(t *testing.T) string {
 	run := idOf(t, "command-bar run", send(http.MethodPost, "/api/v2/going-runs", map[string]any{"words": "What does the drive read?"}, http.StatusCreated))
 	send(http.MethodPut, "/api/v2/going-runs/"+run+"/state", map[string]any{"state": "stopped"}, http.StatusOK)
 	return run
+}
+
+func (w *driveWorld) seedReportReads(t *testing.T) {
+	t.Helper()
+	issue := decodeBody[tourIssue](t, w.as(t, "alice", http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": driveProject, "title": "The drive reads an accepted step report", "force": true,
+	}, http.StatusCreated))
+	w.reportRead = seedStepReportForWorker(t, w.rig, issue.Key, `{"summary":"The step report belongs to the machine login."}`, driveSession,
+		tourCaller{Token: w.writer, Broker: w.caller})
+	w.values["reportIssue"], w.values["reportRun"], w.values["reportReceipt"] = issue.Key, w.reportRead.Run, w.reportRead.ID
 }
 
 const driveSpec = "# The drive\n\n" +
