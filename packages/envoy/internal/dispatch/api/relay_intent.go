@@ -158,14 +158,19 @@ type relayAttemptState struct {
 	heldUntil    time.Time
 	laterRelease bool
 	// refuseReason is non-empty when the attempt cannot be sent and must be settled failed with
-	refuseReason string
-	claim        attemptClaim
-	firstTried   *time.Time
+	refuseReason  string
+	claim         attemptClaim
+	firstTried    *time.Time
+	connectedOnly bool
 }
 
 func (s relayAttemptState) deadline(intent model.DeliveryIntent, attemptCreatedAt, now time.Time) time.Time {
 	intent.FirstTriedAt = cmp.Or(s.firstTried, intent.FirstTriedAt)
-	return intent.RetryDeadline(attemptCreatedAt, now)
+	bound := intent.RetryDeadline(attemptCreatedAt, now)
+	if day := intent.CreatedAt.Add(model.IntentMaxRetryAge); s.connectedOnly && day.Before(bound) {
+		return day
+	}
+	return bound
 }
 
 func laterReleaseThenDone(

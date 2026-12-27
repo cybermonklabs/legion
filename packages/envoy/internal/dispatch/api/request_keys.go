@@ -893,6 +893,7 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 	held.linkValues = takeSuccessorValues(held.headers)
 	held.filePickerUpload = takeFilePickerUpload(held.headers)
 	filterKeyedHeaders(held.headers)
+	delete(held.headers, tokenExpiresHeader)
 	return held, true, nil
 }
 
@@ -1272,10 +1273,9 @@ func (s *server) settleRequestKey(
 	}
 	bookkeeping, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
 	defer cancel()
-	// A copy: the answer's own headers are the live answer deliver writes next, its connection's
-	// among them.
 	headers := maps.Clone(answer.Header())
 	filterKeyedHeaders(headers)
+	delete(headers, tokenExpiresHeader)
 	headers = withSuccessorValues(r, headers)
 	if response != nil {
 		if answer.recipients != nil {
@@ -1352,7 +1352,7 @@ func outlivingTheClient(r *http.Request) context.Context {
 }
 
 type recoveryPoint interface {
-	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery
+	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery | runReportRecovery
 }
 
 const recoveryPointRead = `recovery || coalesce((

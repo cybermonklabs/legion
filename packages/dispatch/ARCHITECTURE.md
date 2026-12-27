@@ -12,6 +12,8 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
 - `e2e/` is the Playwright suite, over a real Dispatch server and the fakes `e2e/README.md` lists, apart from the stubbed layer (`e2e/stub/`), which runs in a browser against recorded answers with no server.
 
 - API types come from `@legion/contracts`, generated from the server's Go route table (`web/src/api/hand-written-shapes.md` lists the rest).
+  Browser runtime helpers and Going constants come from schema-free contracts subpaths rather than the schema barrels.
+  The browser does not load Zod or configure its schema compiler.
   The editor is `@legion/proof-editor`, whose live edits reach the server's document room over Hocuspocus.
 
 - The edits a browser saved of a document and cannot send are kept until the person discards them: no page deletes such a row.
@@ -30,7 +32,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Refreshes: `api/event-refresh.ts` alone maps an event to the reads it can change, `eventRefreshTargets` for an event this build reads and `unknownEventTargets` for one it cannot; query keys are literal arrays reused for the same data, so a key prefix reaches every read of it.
 
-- The address in Agents, Architecture, Artifacts, Delivery, Inbox, Priorities, Project and Search: `lib/page-address.ts`, so every parameter follows one rule.
+- The address in Agents, Architecture, Artifacts, Inbox, Priorities, Project and Search: `lib/page-address.ts`, so every parameter follows one rule.
 
 - Controls: a page draws search, sort and filter controls, tables, panels, chips, radio or check menus and radio groups with the shared components of `components/`.
 

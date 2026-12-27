@@ -72,7 +72,9 @@ body: |-
   failed at 24 hours. An intent first tried within its first day keeps its 24-hour bound where that
   comes before its window bound (otherwise its window bound applies, as for an intent adopted late),
   and past its bound every intent is failed with no further send, also where audience preparation
-  or the message relay's fallback for a session it cannot find crosses that bound.
+  or the message relay's fallback for a session it cannot find crosses that bound. A message meant
+  only for a session running now, by `connected_only` or as a typed `/model` or `/effort`, keeps
+  the 24 hours, tried or not.
 time: 2026-12-20T19:00:00Z
 custom:
   Issue: INFRA-9372

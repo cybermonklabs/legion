@@ -73,14 +73,14 @@ func markWhileAWriteHolds(t *testing.T, st *Store, what string, config *pgxpool.
 	return testwait.Receive(t, what+"'s answer", marked)
 }
 
-func TestAMessageMarkThatWaitsOnTheClaimsRetirementAnswersNoMark(t *testing.T) {
+func TestAMessageMarkThatWaitsOnTheEndOfTheClaimsSessionMarksTheQueuedClaim(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	st := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-implementer")
 	turn := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
 	c.LastTurnStart = turn
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	standing := turn.Add(2 * time.Minute)
@@ -88,25 +88,27 @@ func TestAMessageMarkThatWaitsOnTheClaimsRetirementAnswersNoMark(t *testing.T) {
 		t.Fatalf("the first mark answers %s, %v; want the mark it wrote, %s", got, err, standing)
 	}
 
-	c.State = supervise.StateRetired
+	c.State, c.Locator, c.LastTurnStart = supervise.StateQueued, nil, turn.Add(90*time.Second)
+	waited := turn.Add(time.Minute)
 	var mark time.Time
 	err := markWhileAWriteHolds(t, st, "the earlier mark", nil, func(ctx context.Context, tx pgx.Tx) error {
-		return st.PutClaimTx(ctx, tx, c)
+		_, err := st.putClaim(ctx, tx, c)
+		return err
 	}, func(pool *Pool) error {
 		var err error
-		mark, err = MarkClaimMessage(ctx, pool, c.Token, turn.Add(time.Minute))
+		mark, err = MarkClaimMessage(ctx, pool, c.Token, waited)
 		return err
 	})
-	if err != nil || !mark.IsZero() {
-		t.Fatalf("the mark that waited on the retirement answers %s, %v; want no mark: the claim retired, and a retired claim holds none",
-			mark, err)
+	if err != nil || !mark.Equal(waited) {
+		t.Fatalf("the mark that waited on the end of the session answers %s, %v; want the mark it wrote, %s: the end cleared the standing one",
+			mark, err, waited)
 	}
 	claims, err := everyStoredClaim(ctx, st)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := claims[0]; got.State != supervise.StateRetired || !got.MessageMarkAt.IsZero() {
-		t.Fatalf("the claim is %s holding mark %s; want it retired holding none", got.State, got.MessageMarkAt)
+	if got := claims[0]; got.State != supervise.StateQueued || !got.MessageMarkAt.Equal(waited) {
+		t.Fatalf("the claim is %s holding mark %s; want it queued holding %s", got.State, got.MessageMarkAt, waited)
 	}
 }
 
@@ -116,7 +118,7 @@ func TestASignOffMarkThatWaitsOnANewerMarkAnswersTheNewerMark(t *testing.T) {
 	st := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-merger")
 	c.Role = claim.RoleMerger
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	at := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
@@ -150,11 +152,14 @@ func TestAMarkOfAClaimRunsAtReadCommittedWhateverTheDatabasesDefault(t *testing.
 
 	aMachinesWriteOf := func(c supervise.Claim) func(context.Context, pgx.Tx) error {
 		t.Helper()
-		if err := st.PutClaim(ctx, c); err != nil {
+		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatal(err)
 		}
 		c.LastTurnStart = at.Add(-time.Hour)
-		return func(ctx context.Context, tx pgx.Tx) error { return st.PutClaimTx(ctx, tx, c) }
+		return func(ctx context.Context, tx pgx.Tx) error {
+			_, err := st.putClaim(ctx, tx, c)
+			return err
+		}
 	}
 	atRepeatableRead := func(pool *Pool) error {
 		var level string

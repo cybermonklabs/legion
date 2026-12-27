@@ -91,12 +91,14 @@ func (intent DeliveryIntent) WindowBound(attemptCreatedAt time.Time) time.Time {
 }
 
 // RetryDeadline is intent's bound, with attemptCreatedAt its attempt row's creation and now the
-// database's clock as a try reads it: IntentMaxRetryAge after its commit for an intent a relay first
-// tried inside that span, where that comes before its window bound, and its window bound
+// database's clock as a try reads it: IntentMaxRetryAge after its commit for an intent a relay
+// first tried inside that span, where that comes before its window bound, and its window bound
 // (WindowBound) for any other - a try of an intent whose FirstTriedAt is nil being its first, made
-// now. Pending at its bound, an intent settles failed without another send, tried or not. The
-// intent pass's read of a past-bound intent spells the same rule in SQL (intentPastBoundOf in
-// internal/dispatch/outbox).
+// now. The relay of a message meant only for a session running now ends it IntentMaxRetryAge after
+// its commit, tried or not (relayAttemptState.deadline in internal/dispatch/api): the longer
+// window would send it to a session it no longer concerns. Pending at its bound, an intent settles
+// failed without another send, tried or not. The intent pass's read of a past-bound intent spells
+// the same rule in SQL (intentPastBoundOf in internal/dispatch/outbox).
 func (intent DeliveryIntent) RetryDeadline(attemptCreatedAt, now time.Time) time.Time {
 	window := intent.WindowBound(attemptCreatedAt)
 	firstTried := now
@@ -117,11 +119,9 @@ const IntentMaxRetryAge = 24 * time.Hour
 // IntentSendWindow is how long after the earlier of an intent's commit and its attempt's creation
 // the relay may send it at all (WindowBound): the stream's duplicate window, inside which the
 // listener drops a repeat of the key. An intent a relay did not try within its first
-// IntentMaxRetryAge stays in the ordinary due read until then, because a later release relays a
-// message or broadcast intent of this build only once no process of this build is live or 48 hours
-// after its commit (it relays a comment mention's intent at once), so a process of this build that
-// takes the relay 24 to 48 hours after the commit still sends it, while its window lasts, rather
-// than record it failed.
+// IntentMaxRetryAge stays in the ordinary due read until then, because a send of a later release
+// can wait untried for longer than that, while a process of this build relays or after a rollback
+// to it, and that release bounds its own sends by this rule.
 const IntentSendWindow = contracts.DeliveryDuplicateWindow
 
 // The kinds of post a delivery intent delivers (DeliveryIntent.PostKind).
