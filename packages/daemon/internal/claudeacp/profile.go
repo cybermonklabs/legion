@@ -38,8 +38,6 @@ type Options struct {
 	// IdleCompaction false stops the adapter compacting a session that has been idle for about
 	// an hour. Legion decides when a conversation is compacted.
 	IdleCompaction *bool `json:"idleCompaction,omitempty"`
-	// EmitRawSDKMessages gives the client Claude Code's own messages. See MethodRawSDKMessage.
-	EmitRawSDKMessages *bool `json:"emitRawSDKMessages,omitempty"`
 	// Plugins are Legion's plugin directories, which carry its tools, skills and hooks.
 	Plugins []Plugin `json:"plugins,omitempty"`
 }
@@ -53,31 +51,42 @@ type Plugin struct {
 // LocalPlugin is a plugin Legion ships in the worker's image.
 func LocalPlugin(path string) Plugin { return Plugin{Type: "local", Path: path} }
 
-// Meta is the _meta a session/new or session/resume carries for these options.
-func (o Options) Meta() (map[string]any, error) {
-	body, err := json.Marshal(o)
+// SessionMeta is the whole _meta.claudeCode of a session/new or session/resume. RawMessages is
+// beside Options, not in it: the adapter reads it at _meta.claudeCode.emitRawSDKMessages
+// (src/v1/acp-agent.ts, `sessionMeta?.claudeCode?.emitRawSDKMessages ?? false`), and an
+// emitRawSDKMessages inside options would be passed to the agent and never read.
+type SessionMeta struct {
+	Options     Options `json:"options"`
+	RawMessages bool    `json:"emitRawSDKMessages,omitempty"`
+}
+
+// Meta is the _meta a session/new or session/resume carries.
+func (m SessionMeta) Meta() (map[string]any, error) {
+	body, err := json.Marshal(m)
 	if err != nil {
 		return nil, err
 	}
-	var options map[string]any
-	if err := json.Unmarshal(body, &options); err != nil {
+	var claudeCode map[string]any
+	if err := json.Unmarshal(body, &claudeCode); err != nil {
 		return nil, err
 	}
-	return map[string]any{KeyClaudeCode: map[string]any{"options": options}}, nil
+	return map[string]any{KeyClaudeCode: claudeCode}, nil
 }
 
-// LegionOptions are the options every Legion session uses, with the plugin directories it ships.
-func LegionOptions(pluginDirs ...string) Options {
-	off, on := false, true
-	options := Options{
-		PermissionPrompts:  "none",
-		IdleCompaction:     &off,
-		EmitRawSDKMessages: &on,
+// LegionMeta is what every Legion session sends, with the plugin directories it ships.
+func LegionMeta(pluginDirs ...string) SessionMeta {
+	off := false
+	meta := SessionMeta{
+		RawMessages: true,
+		Options: Options{
+			PermissionPrompts: "none",
+			IdleCompaction:    &off,
+		},
 	}
 	for _, dir := range pluginDirs {
-		options.Plugins = append(options.Plugins, LocalPlugin(dir))
+		meta.Options.Plugins = append(meta.Options.Plugins, LocalPlugin(dir))
 	}
-	return options
+	return meta
 }
 
 // httpStatus reads the status out of the text Claude Code puts a model error in. ACP version 1

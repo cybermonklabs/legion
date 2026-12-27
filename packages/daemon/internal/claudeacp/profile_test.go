@@ -142,10 +142,11 @@ func TestTookSteer(t *testing.T) {
 	}
 }
 
-// The options Legion sends are the ones the live runs used, under the key the adapter reads.
-func TestLegionOptionsMeta(t *testing.T) {
+// The _meta Legion sends is the shape the adapter reads: emitRawSDKMessages beside options, not
+// in it. The live client that drove the runs of 2026-12-27 sends it the same way.
+func TestLegionMeta(t *testing.T) {
 	t.Parallel()
-	meta, err := LegionOptions("/opt/legion/claude-plugin").Meta()
+	meta, err := LegionMeta("/opt/legion/claude-plugin").Meta()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +154,7 @@ func TestLegionOptionsMeta(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = `{"claudeCode":{"options":{"emitRawSDKMessages":true,"idleCompaction":false,"permissionPrompts":"none","plugins":[{"path":"/opt/legion/claude-plugin","type":"local"}]}}}`
+	const want = `{"claudeCode":{"emitRawSDKMessages":true,"options":{"idleCompaction":false,"permissionPrompts":"none","plugins":[{"path":"/opt/legion/claude-plugin","type":"local"}]}}}`
 	if string(body) != want {
 		t.Errorf("the _meta is\n%s\nwant\n%s", body, want)
 	}
