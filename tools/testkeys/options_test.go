@@ -218,11 +218,12 @@ func TestAnOptionThatCITakesIsFoundHoweverItIsWritten(t *testing.T) {
 		}
 	}
 	after := func(planted string) func(string) string { return func(text string) string { return text + planted } }
-	const flags, command = "            --jobs=64)\n", "--build_tests_only \\\n"
+	const flags, command = "            --jobs=64)\n", "--test_size_filters=small"
 	for name, c := range map[string]struct {
 		file, want string
 		plant      func(string) string
 	}{
+		"an unknown cache option":       {workflow, "--discard_analysis_cache_extra", before(command, "--discard_analysis_cache_extra ")},
 		"for every command":             {rc, "--compilation_mode=opt", after("common --compilation_mode=opt\n")},
 		"for every command, by always":  {rc, "--compilation_mode=opt", after("always --compilation_mode=opt\n")},
 		"for every build":               {rc, "--define=a=b", after("build --define=a=b\n")},

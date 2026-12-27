@@ -460,26 +460,33 @@ func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
 		code              int
 		buildOff          bool
 		hiddenRuns        int
-		buildTestsOnly    string
+		buildTestsOnly    *string // nil: split streams; empty: single stream without the option
 	}{
-		{"pass", "", "PASS: staging", 0, false, 0, ""},
-		{"combined-build-and-test", "", "PASS: staging", 0, false, 0, "0"},
-		{"combined-build-and-test-explicit-false", "", "PASS: staging", 0, false, 0, "false"},
-		{"test-only-without-build", "", "holds no build invocation", 3, false, 0, "1"},
-		{"combined-without-cache", "", "has no remote cache", 1, true, 0, "0"},
-		{"run-list-reports-a-run-it-does-not-return", "", "list 1 of their total_count 2", 3, false, 1, ""},
-		{"build-json-without-shared-cache", "", "artifact bazel-bep of run 9003 invocation invocation-9003-build has no remote cache", 1, true, 0, ""},
-		{"journal-unreadable", "/api/v2/merge-bot/staging", "Dispatch merge-bot/staging: HTTP 503", 3, false, 0, ""},
-		{"activity-unreadable", "/repos/acme/widgets/activity", "GitHub GET /repos/acme/widgets/activity", 3, false, 0, ""},
-		{"runs-unreadable", "/repos/acme/widgets/actions/runs", "HTTP 403", 3, false, 0, ""},
+		{"pass", "", "PASS: staging", 0, false, 0, nil},
+		{"combined-build-and-test", "", "PASS: staging", 0, false, 0, new("0")},
+		{"combined-build-and-test-explicit-false", "", "PASS: staging", 0, false, 0, new("false")},
+		{"test-only-without-build", "", "holds no build invocation", 3, false, 0, new("1")},
+		{"test-only-explicit-true", "", "holds no build invocation", 3, false, 0, new("true")},
+		{"missing-build-mode", "", "holds no build invocation", 3, false, 0, new("")},
+		{"invalid-build-mode", "", "holds no build invocation", 3, false, 0, new("invalid")},
+		{"combined-without-cache", "", "has no remote cache", 1, true, 0, new("0")},
+		{"run-list-reports-a-run-it-does-not-return", "", "list 1 of their total_count 2", 3, false, 1, nil},
+		{"build-json-without-shared-cache", "", "artifact bazel-bep of run 9003 invocation invocation-9003-build has no remote cache", 1, true, 0, nil},
+		{"journal-unreadable", "/api/v2/merge-bot/staging", "Dispatch merge-bot/staging: HTTP 503", 3, false, 0, nil},
+		{"activity-unreadable", "/repos/acme/widgets/activity", "GitHub GET /repos/acme/widgets/activity", 3, false, 0, nil},
+		{"runs-unreadable", "/repos/acme/widgets/actions/runs", "HTTP 403", 3, false, 0, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := readFixture[stagingWindowRecord](t, "staging", "window-pass")
-			if tc.buildTestsOnly != "" {
+			if tc.buildTestsOnly != nil {
 				for _, id := range []int64{9001, 9003} {
 					cache := windowRunOf(t, &fixture, id).BazelBEP
 					cache.Invocations = cache.Invocations[1:]
-					cache.Invocations[0].Options["build_tests_only"] = tc.buildTestsOnly
+					if *tc.buildTestsOnly == "" {
+						delete(cache.Invocations[0].Options, "build_tests_only")
+					} else {
+						cache.Invocations[0].Options["build_tests_only"] = *tc.buildTestsOnly
+					}
 					if tc.buildOff {
 						delete(cache.Invocations[0].Options, "remote_cache")
 					}

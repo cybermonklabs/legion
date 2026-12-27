@@ -19,6 +19,10 @@ The record is diagnostic evidence, not a queue verdict or a replacement for the 
 A job killed before it can upload anything has no record.
 An absent artifact or an artifact without `ci-failed-targets.json` means the result is unknown, not an empty failure list.
 
+When available, `disk-before-build.txt` records free blocks and inodes on the runner before the combined command.
+The job summary reports any captured disk pressure and marks incomplete counts.
+These readings are diagnostic only: a missing sample does not show that the runner had enough space.
+
 Version 1 records `producer`, `run_id`, `head_sha` and `base_sha` (null if the job did not find a base).
 For the producer `github-actions`, `run_id` is `<repository>/<run ID>/<attempt>/<job>`.
 Readers must match the producer, run and revision and reject versions they do not know.

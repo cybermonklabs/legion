@@ -55,8 +55,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.base.sha || github.event.after }}
+          # Fetch the worktree's files now. Only the later history fetches can omit blobs.
           fetch-depth: 1
-          filter: blob:none
           persist-credentials: false
 
       - name: Check out the pull request merge commit
@@ -65,7 +65,6 @@ jobs:
         with:
           path: source
           fetch-depth: 1
-          filter: blob:none
           persist-credentials: false
 
       - name: Find the comparison base
@@ -265,6 +264,8 @@ jobs:
           fi
           [[ -x "$target_bazel" && -x "$binary" ]]
           printf 'BAZEL=%s\nLEGION_TARGET_BAZEL=%s\n' "$binary" "$target_bazel" >> "$GITHUB_ENV"
+          # setup-go may replace GOROOT before the disk observer runs.
+          printf 'CI_SETUP_GOROOT=%s\n' "${GOROOT:-}" >> "$GITHUB_ENV" || true
           head_go=$(bash "$reader/go-version.sh" "$PWD/go.work")
           target_go=$(bash "$reader/go-version.sh")
           if [[ "$head_go" != "$target_go" ]]; then
@@ -361,10 +362,15 @@ jobs:
           else
             git worktree add --quiet --detach "$base_tree" "$LEGION_BASE_SHA"
             bazel_bin=${BAZEL:-$(command -v bazel)}
+            # Selecting a browser suite expands one changed test into every member.
+            # Match suite rules, not the runnable targets or a particular revision's suite names.
+            browser_suites='kind("^test_suite rule$", filter("^//packages/dispatch:e2e_", //packages/dispatch:all))'
             bazel-diff generate-hashes --workspacePath "$base_tree" --bazelPath "$bazel_bin" \
+              --excludeTargetsQuery "$browser_suites" \
               --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
               --bazelCommandOptions=--config=ci --partialGraph "$scratch/base.json"
             bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" \
+              --excludeTargetsQuery "$browser_suites" \
               --bazelCommandOptions=--config=ci --partialGraph --baseHashes "$scratch/base.json" \
               --partialGraphRebuildPattern go.mod,go.sum,go.work.sum "$scratch/head.json"
             bazel-diff get-impacted-targets --startingHashes "$scratch/base.json" \
@@ -426,11 +432,105 @@ jobs:
       - name: Report free space before build
         run: df -h /
 
+      - name: Capture runner disk before build
+        continue-on-error: true
+        working-directory: .
+        run: |
+          guard="$GITHUB_WORKSPACE/.github/scripts/ci-disk-guard.py"
+          if [[ -s "$guard" ]]; then
+            /usr/bin/python3 -I "$guard" reserve ||
+              printf '%s\n' '::warning::Could not reserve the in-build disk sample.'
+          fi
+          sample_df() {
+            local LC_ALL=C reading
+            if reading=$(set -o pipefail
+              /usr/bin/timeout --kill-after=1s 4s /usr/bin/df "$1" / 2>/dev/null |
+                /usr/bin/head -c 2001 && printf .
+            ) && (( ${#reading} <= 2001 )); then
+              printf '%s' "${reading%.}"
+            else
+              printf 'df %s /: unavailable' "$1"
+            fi
+          }
+          blocks=$(sample_df -h)
+          inodes=$(sample_df -i)
+          printf -v sample '%s\n\n%s\n' "$blocks" "$inodes"
+          # A full runner may never start the collector. Save this before any directory walk.
+          /usr/bin/python3 -I - "$sample" <<'PY' || printf '%s\n' '::warning::Could not retain the before-build disk sample.'
+          import os
+          import sys
+          from contextlib import ExitStack
+
+          data = os.fsencode(sys.argv[1])
+          if not 0 < len(data) <= 4096:
+              raise SystemExit(1)
+          directory = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+          try:
+              with ExitStack() as files:
+                  root = os.open(os.environ["RUNNER_TEMP"], directory)
+                  files.callback(os.close, root)
+                  try:
+                      os.mkdir("bazel-bep", 0o700, dir_fd=root)
+                  except FileExistsError:
+                      pass
+                  evidence = os.open("bazel-bep", directory, dir_fd=root)
+                  files.callback(os.close, evidence)
+                  name = "disk-before-build.txt"
+                  fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=evidence)
+                  try:
+                      with os.fdopen(fd, "wb") as output:
+                          output.write(data)
+                  except OSError:
+                      os.unlink(name, dir_fd=evidence)
+                      raise
+          except OSError:
+              raise SystemExit(1)
+          PY
+          if [[ -s "$guard" ]]; then
+            /usr/bin/python3 -I "$guard" before "$sample"
+          else
+            printf '%s' "$sample"
+          fi
+
       - name: Build and test
         timeout-minutes: 20
         run: |
           set -euo pipefail
           trap 'rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"' EXIT
+          # The observer runs in its own session. The runner still owns the foreground command.
+          guard="$GITHUB_WORKSPACE/.github/scripts/ci-disk-guard.py"
+          if [[ -s "$guard" ]]; then
+            /usr/bin/setsid -- /usr/bin/python3 -I -c '
+          import os, select, signal, subprocess, sys
+
+          try:
+              entry = os.pidfd_open(int(sys.argv[1]))
+          except ProcessLookupError:
+              sys.exit(0)
+          watch = select.poll()
+          watch.register(entry, select.POLLIN)
+          if watch.poll(0):
+              sys.exit(0)
+          keys = ("HOME", "RUNNER_TEMP", "RUNNER_TRACKING_ID", "GITHUB_RUN_ID",
+                  "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "CI_SETUP_GOROOT", "GOROOT",
+                  "GOCACHE", "GOMODCACHE")
+          observer = subprocess.Popen(
+              [sys.executable, "-I", sys.argv[2], "observe", sys.argv[1]],
+              start_new_session=True, env={key: os.environ[key] for key in keys if key in os.environ},
+          )
+          try:
+              watch.register(os.pidfd_open(observer.pid), select.POLLIN)
+              watch.poll()
+          finally:
+              # Signal the private group before reaping its leader, so the
+              # group ID cannot be reused. This also stops blocked scans.
+              try:
+                  os.killpg(observer.pid, signal.SIGKILL)
+              except ProcessLookupError:
+                  pass
+              observer.wait(timeout=1)
+          ' "$$" "$guard" >/dev/null 2>&1 &
+          fi
           if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
             source "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
             # Start the client timer inside the step. An earlier cutoff masks GitHub's timeout annotation.
@@ -480,7 +580,26 @@ jobs:
 
       - name: Stop isolated test Docker
         if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
-        run: bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" stop
+        run: |
+          # A step timeout can leave the Bazel server running with these sandbox mounts.
+          if ! timeout --kill-after=5s 30s "${BAZEL:-bazel}" shutdown; then
+            echo '::warning::Bazel did not shut down; leaving the isolated test Docker intact until runner cleanup.'
+            exit 0
+          fi
+          bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" stop
+
+      - name: Report free space after build
+        if: always()
+        continue-on-error: true
+        working-directory: .
+        run: |
+          guard="$GITHUB_WORKSPACE/.github/scripts/ci-disk-guard.py"
+          if [[ -s "$guard" ]]; then
+            /usr/bin/python3 -I "$guard" after
+          else
+            df -h /
+            df -i /
+          fi
 
       - name: Collect test reports
         if: always()
