@@ -879,25 +879,18 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		}
 	}
 	recreated := false
+	var sessions *ompsessions.Conn
 	if command.ResumeFile != "" {
-		var sessions *ompsessions.Conn
 		if recreated, sessions, err = resumable(ctx, env, command.ResumeFile, clientURL, m.cfg.resumeLookup, m.stderr); err != nil {
 			return abandon(err)
 		}
-		if !keeper.fenced() {
-			if err := keeper.open(ctx, sessions); err != nil {
-				return abandon(err)
-			}
-		} else {
-			closeSessions(sessions)
-		}
 	}
-	if command.ResumeFile == "" && !keeper.fenced() {
-		if err := keeper.open(ctx, nil); err != nil {
+	if !keeper.fenced() {
+		if err := keeper.open(ctx, sessions); err != nil {
 			return abandon(err)
 		}
-	}
-	if keeper.fenced() {
+	} else {
+		closeSessions(sessions)
 		if err := keeper.startSocket(filepath.Join(dir, claudeSaveSocketName)); err != nil {
 			return abandon(err)
 		}

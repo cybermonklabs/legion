@@ -398,15 +398,8 @@ func (k *claudeKeeper) named(binding keeperBinding, journal keeperJournal) error
 func (k *claudeKeeper) confirm(ctx context.Context, rows []keeperRow, records *keeperPrefix) error {
 	var ranges []ompsessions.KeeperRange
 	var local [][]byte
-	expect := func(f *keptFile, start, end int64, digest string) error {
-		body, err := localRange(f.path, start, end)
-		if err != nil {
-			return err
-		}
-		if digestHex(body) != digest || body[len(body)-1] != '\n' {
-			return fmt.Errorf("the bytes of %s from %d to %d are not the complete ones the reference names", f.path, start, end)
-		}
-		stored, err := f.stored(start, end)
+	expect := func(f *keptFile, start int64, body []byte) error {
+		stored, err := f.stored(start, start+int64(len(body)))
 		if err != nil {
 			return err
 		}
@@ -427,15 +420,28 @@ func (k *claudeKeeper) confirm(ctx context.Context, rows []keeperRow, records *k
 		if err := oneRow(at.FileID, at.Start, at.End); err != nil {
 			return err
 		}
-		if err := expect(k.transcript, at.Start, at.End, at.Digest); err != nil {
+		body, err := localRange(at.FileID, at.Start, at.End)
+		if err != nil {
+			return err
+		}
+		if digestHex(body) != at.Digest {
+			return incompleteRange(at.FileID, at.Start, at.End)
+		}
+		if err := expect(k.transcript, at.Start, body); err != nil {
 			return err
 		}
 	}
+	var next confirmedPrefix
+	var added []byte
 	if records != nil {
 		if err := k.named(records.Binding, records.Journal); err != nil {
 			return err
 		}
-		if err := expect(k.hostRecords, 0, records.End, records.Digest); err != nil {
+		var err error
+		if next, added, err = k.hostRecords.extendConfirmed(records); err != nil {
+			return err
+		}
+		if err := expect(k.hostRecords, records.End-int64(len(added)), added); err != nil {
 			return err
 		}
 	}
@@ -455,13 +461,44 @@ func (k *claudeKeeper) confirm(ctx context.Context, rows []keeperRow, records *k
 			return errors.New("the local transcript row changed during the saved-byte read")
 		}
 	}
-	if records != nil {
-		body, err := localRange(k.hostRecords.path, 0, records.End)
-		if err != nil || digestHex(body) != records.Digest {
+	if len(added) != 0 {
+		body, err := localRange(k.hostRecords.path, records.End-int64(len(added)), records.End)
+		if err != nil || !bytes.Equal(body, added) {
 			return errors.New("the local host-record prefix changed during the saved-byte read")
 		}
 	}
+	if records != nil {
+		k.hostRecords.confirmed = next
+	}
 	return nil
+}
+
+func incompleteRange(path string, start, end int64) error {
+	return fmt.Errorf("the bytes of %s from %d to %d are not the complete ones the reference names", path, start, end)
+}
+
+// extendConfirmed returns the prefix that records names, and those of its bytes that no earlier save confirmed.
+func (f *keptFile) extendConfirmed(records *keeperPrefix) (confirmedPrefix, []byte, error) {
+	for _, from := range []confirmedPrefix{f.confirmed, {digest: digestOf(nil)}} {
+		if from.digest == nil || records.End <= 0 || from.end > records.End {
+			continue
+		}
+		digest, err := from.digest.Clone()
+		if err != nil {
+			return confirmedPrefix{}, nil, err
+		}
+		var added []byte
+		if from.end != records.End {
+			if added, err = localRange(f.path, from.end, records.End); err != nil {
+				return confirmedPrefix{}, nil, err
+			}
+			_, _ = digest.Write(added)
+		}
+		if hex.EncodeToString(digest.Sum(nil)) == records.Digest && (len(added) == 0 || added[len(added)-1] == '\n') {
+			return confirmedPrefix{end: records.End, digest: digest}, added, nil
+		}
+	}
+	return confirmedPrefix{}, nil, incompleteRange(f.path, 0, records.End)
 }
 
 func (f *keptFile) stored(start, end int64) ([]ompsessions.KeeperRange, error) {

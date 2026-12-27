@@ -263,6 +263,7 @@ A fact passes through one pipeline:
   Source byte offsets remain distinct from the padding in storage.
 
 - A requested Claude Code save confirms exact transcript ranges and a separate host-record prefix by reading them back from the database.
+  On one connection it reads back only the records that no earlier save confirmed; a new connection starts again from the first byte, since it can reach a restored database.
   The receipt names the original session, journal incarnation, generation and opening.
   The private save socket accepts only the keeper's fixed files; it exposes neither SQL nor arbitrary paths.
   A stale opening returns no receipt and stops saving.
