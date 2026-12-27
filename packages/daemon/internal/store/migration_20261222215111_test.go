@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 const refusalKeysVersion = 20261222215111
@@ -29,6 +30,66 @@ const refusalKeysVersion = 20261222215111
 // clear no row, every row, only a count of 1 or only controller notices.
 func TestTheRefusalKeysMigrationAndItsWayBack(t *testing.T) {
 	t.Parallel()
+	t.Run("installed after the later conversation migration", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		st := emptyStore(t)
+		all, err := migrations.All()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var previous []migrations.Migration
+		for _, migration := range all {
+			if migration.Version != refusalKeysVersion {
+				previous = append(previous, migration)
+			}
+		}
+		if len(previous) != len(all)-1 {
+			t.Fatal("the migration set must contain the refusal-key migration once")
+		}
+		if _, err := st.migrate(ctx, previous); err != nil {
+			t.Fatalf("migrate the release without refusal counts: %v", err)
+		}
+		const later = 20261226063429
+		if got := timesRecorded(t, st, later); got != 1 {
+			t.Fatalf("the later conversation migration is recorded %d times, want one", got)
+		}
+		if _, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ('role_message', 'LEGION-208', '{"role":"legion-legion-legion-208-implementer","body":"the check finished"}', 0, now(), '');
+			insert into answer_questions (id, project, identity, session, token, issue, role, kind,
+				may_ask_nothing, handoff, state, received_at, last_seen_at, updated_at)
+			values ('earlier-question', 'legion', 'dispatch:earlier-question', 'ses_tester',
+				'legion-legion-legion-208-tester', 'LEGION-208', 'tester', 'message',
+				false, '{}', 'received', now(), now(), now())`); err != nil {
+			t.Fatalf("seed rows from the release without refusal counts: %v", err)
+		}
+		if applied, err := st.Migrate(ctx); err != nil || applied != 1 {
+			t.Fatalf("upgrade applied %d migrations, error %v, want only the missing refusal-key migration", applied, err)
+		}
+		var outboxCount, questionCount int
+		if err := st.Pool().QueryRow(ctx, `select
+			(select refusals from outbox where issue = 'LEGION-208'),
+			(select forward_refusals from answer_questions where id = 'earlier-question')`).
+			Scan(&outboxCount, &questionCount); err != nil || outboxCount != 0 || questionCount != 0 {
+			t.Fatalf("existing rows have refusal counts %d/%d, error %v, want both zero", outboxCount, questionCount, err)
+		}
+		if timesRecorded(t, st, refusalKeysVersion) != 1 || timesRecorded(t, st, later) != 1 {
+			t.Fatal("the upgrade must record both refusal counts and the later conversation migration once")
+		}
+		if _, err := st.Pool().Exec(ctx, `update outbox set refusals = 2 where issue = 'LEGION-208';
+			update answer_questions set forward_refusals = 3 where id = 'earlier-question'`); err != nil {
+			t.Fatal(err)
+		}
+		if applied, err := st.Migrate(ctx); err != nil || applied != 0 {
+			t.Fatalf("second upgrade applied %d migrations, error %v, want none", applied, err)
+		}
+		if err := st.Pool().QueryRow(ctx, `select
+			(select refusals from outbox where issue = 'LEGION-208'),
+			(select forward_refusals from answer_questions where id = 'earlier-question')`).
+			Scan(&outboxCount, &questionCount); err != nil || outboxCount != 2 || questionCount != 3 {
+			t.Fatalf("second upgrade changed refusal counts to %d/%d, error %v, want 2/3", outboxCount, questionCount, err)
+		}
+	})
 	const release = "the release before a refused message goes out under a new key"
 	t.Run("round trip", func(t *testing.T) {
 		t.Parallel()

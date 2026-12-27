@@ -214,6 +214,11 @@ func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topi
 	if before, sent := r.sentBefore(ctx, row); sent {
 		return before.holder, before.kept, nil
 	}
+	if row.Kind == record.OutboxKindUpdateAsk {
+		if err := store.KeepPublishedNoticeKey(ctx, r.pool, first.DedupeKey); err != nil {
+			return "", false, fmt.Errorf("keep the key of update ask %d before publishing: %w", row.ID, err)
+		}
+	}
 	var holder string
 	var kept bool
 	var err error

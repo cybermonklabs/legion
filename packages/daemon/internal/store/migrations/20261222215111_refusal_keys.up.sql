@@ -29,10 +29,10 @@
 -- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
 -- release before starts, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v
 -- ON_ERROR_STOP=1. It deletes no row: the drops take each count with them. The drops and the
--- delete of this migration's row go together: the delete is what makes the version the store
--- reports, its highest recorded row (store.SchemaVersionTx), that release's own again, and with the
--- row deleted store.apply runs this file again at the roll-forward, which adds the columns again, 0
--- on every row.
+-- delete of this migration's row go together: deleting the row lets pg.Pool.Migrate apply this
+-- file again at roll-forward, adding the columns again with 0 on every row. The version the store
+-- reports (store.SchemaVersionTx) remains the highest recorded version; deleting this migration's
+-- row need not change it while a later version remains recorded.
 --
 -- begin;
 -- update outbox set first_publish = null where refusals > 0;
