@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -291,8 +292,30 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 		comment.ID: "the mention",
 		message.ID: "the message",
 	}
+	ownKeys := map[string]string{
+		comment.ID: model.CommentMentionIdempotencyKey(comment.ID, "session:"+intentSessionOne, "steer", 1),
+		message.ID: model.CommentMentionIdempotencyKey(message.ID, "session:"+intentSessionOne, "aside", 1),
+	}
+	onIssue := []string{comment.ID, message.ID}
+	var copies []string
 	for _, recipient := range broadcast.Recipients {
-		owed[recipient.Message.ID] = "the broadcast's copy for " + recipient.SessionID
+		id := recipient.Message.ID
+		owed[id] = "the broadcast's copy for " + recipient.SessionID
+		ownKeys[id] = model.CommentMentionIdempotencyKey(id, "session:"+recipient.SessionID, "aside", 1)
+		copies = append(copies, id)
+	}
+	storedKeys := func(id string) []string {
+		var keys []string
+		for _, send := range listener.storedOf(id) {
+			keys = append(keys, send.key)
+		}
+		slices.Sort(keys)
+		return keys
+	}
+	allStored := func(posts []string) func() ([]intentSend, bool) {
+		return func() ([]intentSend, bool) {
+			return listener.sends(), !slices.ContainsFunc(posts, func(id string) bool { return !slices.Contains(storedKeys(id), ownKeys[id]) })
+		}
 	}
 
 	sameSource := builds.previousIsThisSource(t)
@@ -352,14 +375,18 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 	if after := postCountsOf(t, builds); after != before {
 		t.Errorf("the %s's keyed repeats wrote posts: %+v after, %+v before", builds.previousName(), after, before)
 	}
+	// A broadcast copy of this build is a direct post. A build that writes direct posts sends it, one
+	// with the guard leaves it to this build, and one with intents and no guard ends its attempt as a
+	// comment's whose document is gone, so nothing is held of that copy but that no build sends it twice.
+	sentByPrevious, sentInTheEnd := onIssue, slices.Concat(onIssue, copies)
+	switch {
+	case builds.previousWritesComments(t):
+		sentByPrevious = sentInTheEnd
+	case knowsIntents && !guarded:
+		sentInTheEnd = onIssue
+	}
 	if knowsIntents {
-		testwait.Until(t, "the "+builds.previousName()+", which knows delivery intents and holds the publisher hold, to relay every delivery this build committed", func() ([]intentSend, bool) {
-			stored := 0
-			for id := range owed {
-				stored += len(listener.storedOf(id))
-			}
-			return listener.sends(), stored >= len(owed)
-		})
+		testwait.Until(t, "the "+builds.previousName()+", which knows delivery intents and holds the publisher hold, to relay the deliveries of this build that it sends", allStored(sentByPrevious))
 	} else {
 		testwait.Span(t, 3*intentSweep, "No test state can show that the previous build never sends: its keyed "+
 			"repeats and its delivery sweep run in its own process, outside synctest, and a send it made would "+
@@ -390,21 +417,20 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 	}
 
 	stop(t, previous)
-	testwait.Until(t, "this build to relay every delivery it committed", func() ([]intentSend, bool) {
-		sends := listener.sends()
-		stored := 0
-		for id := range owed {
-			stored += len(listener.storedOf(id))
-		}
-		return sends, stored >= len(owed)
-	})
+	testwait.Until(t, "this build to relay every delivery it committed", allStored(sentInTheEnd))
 	testwait.Span(t, 3*intentSweep, "No test state can show that this build stores no second copy: its "+
 		"relay and its sweep run in its own process, outside synctest, and a second store would show only "+
 		"at the listener. The span is three of the maintenance loop's passes (intentSweep), which give the "+
 		"relay and the sweep a second pass each.")
 	for id, what := range owed {
-		if stored := listener.storedOf(id); len(stored) != 1 {
-			t.Errorf("%s (%s) was stored %d times, want once: %+v", what, id, len(stored), listener.sendsOf(id))
+		want := []string{ownKeys[id]}
+		stored := storedKeys(id)
+		// A Retry is a send of its own, under its own attempt's key.
+		sentOnce := slices.Equal(stored, want) ||
+			slices.Contains(onIssue, id) && slices.Equal(stored, append(want, ownKeys[id]+":2")) ||
+			!slices.Contains(sentInTheEnd, id) && len(stored) == 0
+		if !sentOnce {
+			t.Errorf("%s (%s) was stored under the keys %q, want once under %s: %+v", what, id, stored, ownKeys[id], listener.sendsOf(id))
 		}
 	}
 	if t.Failed() {
@@ -510,9 +536,11 @@ func (b *twoBuilds) previousIsThisSource(t *testing.T) bool {
 	return b.build.commit == commit
 }
 
+// previousWritesComments reports whether the previous build stores a message as a comment, as every
+// build that has release 1's tables does.
 func (b *twoBuilds) previousWritesComments(t *testing.T) bool {
 	t.Helper()
-	return hasTable(t, soloDatabase(t, b.build.executable()), "server_process_comment_posts")
+	return hasTable(t, soloDatabase(t, b.build.executable()), "comment_acceptances")
 }
 
 const owedDeliveryAge = 5 * time.Minute
