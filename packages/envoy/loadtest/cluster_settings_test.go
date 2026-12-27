@@ -30,7 +30,6 @@ var copySettingExceptions = map[string]string{
 	"DISPATCH_AZURE_TENANT_ID":            "Azure's keyless sign-in at Microsoft Entra, a host no setting points elsewhere; the copy's stub embedder takes a key (DISPATCH_AZURE_EMBED_KEY) and its model groups are anthropic, each with its key file, and the server refuses the sign-in where neither reads it",
 	"DISPATCH_AZURE_CLIENT_ID":            "Azure's keyless sign-in at Microsoft Entra, a host no setting points elsewhere; the copy's stub embedder takes a key (DISPATCH_AZURE_EMBED_KEY) and its model groups are anthropic, each with its key file, and the server refuses the sign-in where neither reads it",
 	"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": "Azure's keyless sign-in at Microsoft Entra, a host no setting points elsewhere; the copy's stub embedder takes a key (DISPATCH_AZURE_EMBED_KEY) and its model groups are anthropic, each with its key file, and the server refuses the sign-in where neither reads it",
-	"DISPATCH_AZURE_EMBED_DEPLOYMENT":     "the stub embedder serves one embeddings route, which a deployment name would only select",
 	"DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT": "a stated difference: the stub serves every deployment's model name through the same embeddings route and only logs the name " +
 		"(stubembed.go's stubEmbedder.answer and ServeHTTP). Unset, the server still sends both concurrent query calls to the primary and takes the first answer " +
 		"(internal/dispatch/api/search.go's queryEmbedders and embedQueryBounded); naming another deployment changes neither the stub's vectors nor its sampled or stated waits",
@@ -225,7 +224,8 @@ var copyRunShapes = []struct{ name, change string }{
 		merge_group_cancels: "cybermonklabs/legion/ci.yaml"}
 		| .secrets.github_app_pem_b64 = $pem | .secrets.cancel_app_pem_b64 = $pem | .secrets.github_webhook_secret = $hex
 		| .stub_merge_window = {answer_time: "fallback", latency: "1s", why: "a test"}`},
-	{"replay-mix", `.stub_embed = {answer_time: "fallback", latency: "300ms", why: "a test"} | .secrets.stub_embed_key = $hex`},
+	{"replay-mix", `.stub_embed = {answer_time: "fallback", latency: "300ms", why: "a test"} | .secrets.stub_embed_key = $hex
+		| .stub_embed_host = "models.example.test" | .stub_embed_deployment = "embed-v-4-0" | .stub_embed_ip = "10.96.0.79"`},
 	{"--legion-sample", `.stub_legion_projects = [{project: "LGA"}]`},
 	{"migrate step", `.migrate_step = true`},
 	{"final metrics log", `.final_metrics_log = true`},
@@ -343,6 +343,7 @@ var copyConditionalSettings = map[string]copyConditional{
 		"only a run given --legion-sample has Legion bearers to bind, one for each project of the sample (cluster.sh leaves the line out with no sample); replay-mix refuses a run without one"},
 	"DISPATCH_EMBEDDER":                      {[]string{"replay-mix"}, whenEmbed},
 	"DISPATCH_AZURE_EMBED_ENDPOINT":          {[]string{"replay-mix"}, whenEmbed},
+	"DISPATCH_AZURE_EMBED_DEPLOYMENT":        {[]string{"replay-mix"}, whenEmbed},
 	"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": {[]string{"replay-mix"}, whenEmbed},
 	"DISPATCH_AZURE_EMBED_KEY":               {[]string{"replay-mix"}, whenEmbed},
 	"ENVOY_WEBHOOKS":                         {[]string{"--github-fake"}, whenFake},
@@ -629,7 +630,9 @@ var copyProductionSettings = map[string]otherRendered{
 	"DISPATCH_MERGE_BOT_GROUP_SIZES": {"cybermonklabs/legion=8", agentInfra + "dispatch/Pulumi.prod.yaml:220-221; " + infraGCP + "907-909", "cybermonklabs/legion=8", whyProductions},
 	"DISPATCH_EMBEDDER":              {"azure", agentInfra + "dispatch/Pulumi.prod.yaml:437; " + infraGCP + "1068-1071", "azure", "production's form, against the stub embedder"},
 	"DISPATCH_AZURE_EMBED_ENDPOINT": {"production's Azure AI Foundry endpoint (URL at source)", agentInfra + "dispatch/Pulumi.prod.yaml:437; " + infraGCP + "1072",
-		"https://stub-embed.__NAMESPACE__.svc:8443", "loadgen stub-embed in the runner pod, whose certificate SSL_CERT_FILE names"},
+		"https://models.example.test", "the host that made the copy's vectors, which the pod alone resolves to loadgen stub-embed in the runner pod: a server of another host deletes those vectors"},
+	"DISPATCH_AZURE_EMBED_DEPLOYMENT": {"production's deployment, embed-v-4-0 where its stack names none", infraGCP + "784-786, packages/envoy/cmd/dispatch/settings_embedder.go",
+		"embed-v-4-0", "the deployment that made the copy's vectors, the other half of their identity"},
 	"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": {"1000000", agentInfra + "dispatch/Pulumi.prod.yaml:441; " + infraGCP + "1073", "1000000", "production's quota, so the pacer is no kinder than production's"},
 	"DISPATCH_PPROF_PORT":                    {"6060", agentInfra + "dispatch/Pulumi.prod.yaml:381; " + infraGCP + "1119-1122", "6060", whyProductions},
 }

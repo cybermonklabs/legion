@@ -103,7 +103,7 @@ func (f *seedFinishFlags) register(fs *flag.FlagSet) {
 	f.tokenGiven.register(fs, "token", "-token-file")
 	fs.DurationVar(&f.embedTimeout, "embed-timeout", seedEmbedTimeout, "how long the wait for meaning search may take before it fails")
 	fs.StringVar(&f.embedProgress, "embed-progress", "", "where that wait's poll record is written (default $LOADTEST_ROOT/seedfinish.embed.json)")
-	fs.Int64Var(&f.unindexed, "unindexed-documents", 0, "with -only vectors, how many documents of the seed the server can never index, since what it renders of their stored state is not their latest version's text: the wait for the block index ends at that count")
+	fs.Int64Var(&f.unindexed, "unindexed-documents", 0, "how many documents of the seed the server can never index, since what it renders of their stored state is not their latest version's text: the wait for the block index ends at that count")
 	fs.StringVar(&f.only, "only", "", "wait, bounded by -timeout, for this one boot work entry alone and do nothing else: meaning_vectors, the meaning-vector fill, partitions and graphs; or vectors, the block index, the search windows and each window's vector")
 }
 
@@ -134,8 +134,8 @@ func (f *seedFinishFlags) resolve(fs *flag.FlagSet) error {
 			f.only, strings.Join(slices.Sorted(maps.Keys(seedFinishOnly)), ", "))
 	case f.unindexed < 0:
 		return fmt.Errorf("-unindexed-documents must be 0 or more, not %d", f.unindexed)
-	case f.unindexed > 0 && f.only != seedFinishVectors:
-		return fmt.Errorf("-unindexed-documents goes with -only %s alone", seedFinishVectors)
+	case f.unindexed > 0 && f.only != "" && f.only != seedFinishVectors:
+		return fmt.Errorf("-unindexed-documents goes with no -only %s, which waits for no block index", f.only)
 	case len(besideOnly) > 0:
 		return fmt.Errorf("%s with -only: -only waits on no deployment, so it takes neither -url nor -embed-*", strings.Join(besideOnly, " and "))
 	case f.timeout <= 0:
@@ -313,18 +313,26 @@ func (f seedFinisher) waitBootWork(ctx context.Context, db pgSession) error {
 	return f.waitOwed(ctx, func(ctx context.Context) (int64, error) {
 		var err error
 		owed, err = bootwork.Owed(ctx, db)
+		owed = slices.DeleteFunc(owed, func(d bootwork.Debt) bool { return d.Count <= f.never(d.Name) })
 		return int64(len(owed)), err
 	}, func(int64) string {
 		return fmt.Sprintf("Dispatch owes its boot work again after each part of it settled: %v", owed)
 	})
 }
 
-func (f seedFinisher) waitWork(ctx context.Context, db pgSession, work bootwork.Work) error {
-	return f.waitWorkPast(ctx, db, work, 0)
+// never is how much of a work the server owes for good.
+func (f seedFinisher) never(work string) int64 {
+	if work == seedFinishDocuments {
+		return f.unindexed
+	}
+	return 0
 }
 
-// waitWorkPast waits until work owes no more than past.
-func (f seedFinisher) waitWorkPast(ctx context.Context, db pgSession, work bootwork.Work, past int64) error {
+func (f seedFinisher) waitWork(ctx context.Context, db pgSession, work bootwork.Work) error {
+	past := f.never(work.Name)
+	if past > 0 {
+		f.lg.Printf("%s: %d documents are never indexed (-unindexed-documents), so the wait ends at %d", work.Name, past, past)
+	}
 	return f.waitOwed(ctx, func(ctx context.Context) (int64, error) {
 		n, err := work.Owed(ctx, db)
 		return max(0, n-past), err
@@ -340,7 +348,9 @@ var seedFinishOnly = map[string]func(context.Context, pgSession) error{
 	seedFinishVectors: nil,
 }
 
-var seedFinishVectorWorks = []string{"block_index_documents", "comment_block_index", "message_block_index", "ask_block_index",
+const seedFinishDocuments = "block_index_documents"
+
+var seedFinishVectorWorks = []string{seedFinishDocuments, "comment_block_index", "message_block_index", "ask_block_index",
 	"document_windows", "comment_windows", "message_windows", "ask_windows"}
 
 const sqlVectorsOwed = `select count(*) from public.embeddings where embedded_hash is distinct from content_hash and not dead`
@@ -351,13 +361,8 @@ func (f seedFinisher) waitVectors(ctx context.Context, db pgSession) error {
 		if !ok {
 			return fmt.Errorf("-only %s: no Work of the boot work has the name %s", seedFinishVectors, name)
 		}
-		var past int64
-		if name == seedFinishVectorWorks[0] && f.unindexed > 0 {
-			past = f.unindexed
-			f.lg.Printf("%s: %d documents are never indexed (-unindexed-documents), so the wait ends at %d", name, past, past)
-		}
 		f.lg.Printf("waiting for Dispatch's %s: %s", work.Name, work.What)
-		if err := f.waitWorkPast(ctx, db, work, past); err != nil {
+		if err := f.waitWork(ctx, db, work); err != nil {
 			return err
 		}
 	}

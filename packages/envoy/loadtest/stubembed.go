@@ -224,6 +224,7 @@ const stubEmbedDocumentsWhy = "Dispatch logs no line per embedding call, and a m
 
 type stubEmbedOptions struct {
 	listen, certOut     string
+	pair                string
 	key                 string
 	hosts               []string
 	throttleEvery       int
@@ -251,7 +252,7 @@ func newStubEmbed(opts stubEmbedOptions) (*stubEmbed, error) {
 	if opts.key == "" {
 		return nil, errors.New("the stub needs the api-key it is to require")
 	}
-	ln, config, _, err := listenStandInTLS(opts.listen, opts.hosts, opts.certOut)
+	ln, config, _, err := listenStandInTLS(opts.listen, opts.hosts, opts.certOut, opts.pair)
 	if err != nil {
 		return nil, err
 	}
@@ -303,6 +304,7 @@ func stubEmbedArgs(args []string) (stubEmbedOptions, error) {
 	keyFile := fs.String("key-file", "", "file holding the api-key header every request must carry (required, but with -describe)")
 	keyGiven.register(fs, "key", "-key-file")
 	certOut := fs.String("cert-out", "", "where the certificate is written as PEM, for Dispatch's SSL_CERT_FILE (default $LOADTEST_ROOT/stub-embed.pem)")
+	pair := fs.String("pair", "", "the file that keeps the certificate and its key, made when it is not there, so that a stub that starts again serves the certificate its servers already trust (default: a new certificate at each start)")
 	var hosts standInHosts
 	fs.Var(&hosts, "host", "a name or IP the certificate covers; repeatable (default localhost, 127.0.0.1, ::1)")
 	throttleEvery := fs.Int("throttle-every", 0, "answer 429 to every nth batch, to exercise the queue's throttle path; 0 never does")
@@ -347,7 +349,7 @@ func stubEmbedArgs(args []string) (stubEmbedOptions, error) {
 	if *certOut == "" {
 		*certOut = filepath.Join(loadtestRoot(), "stub-embed.pem")
 	}
-	opts := stubEmbedOptions{listen: *listen, certOut: *certOut, key: key, hosts: hosts, throttleEvery: *throttleEvery, latency: *answer.latency,
+	opts := stubEmbedOptions{listen: *listen, certOut: *certOut, pair: *pair, key: key, hosts: hosts, throttleEvery: *throttleEvery, latency: *answer.latency,
 		documentsLatency: *documentsLatency, documentsAnswerTime: standInFallbackOf(*documentsLatency, stubEmbedDocumentsWhy),
 		queryDelays: delays, describe: *describe}
 	var err error

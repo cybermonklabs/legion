@@ -8684,6 +8684,18 @@ grep -qxF 'psql dispatch drop index public."meaning_vectors_p0_hnsw"' "$fake/pod
   fail "prepare did not drop each meaning graph on dispatch: $(cat "$fake/pod-calls")"
 [ "$(grep -c 'VACUUM (FREEZE, ANALYZE)\|CHECKPOINT' "$fake/pod-calls")" = 2 ] && grep -q '^psql dispatch VACUUM (FREEZE, ANALYZE)$' "$fake/pod-calls" ||
   fail "prepare did not freeze and checkpoint database dispatch once each: $(cat "$fake/pod-calls")"
+pq_options=$(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  # shellcheck disable=SC2034 # pq reads them
+  DSN_HOST=h DSN_PORT=1 DSN_USER=u DSN_PASSWORD=p DSN_SSLMODE=disable
+  # shellcheck disable=SC2317 # pq calls it
+  psql() { printf '%s' "${PGOPTIONS:-}"; }
+  eval "$RESTORE_PSQL"
+  pq
+)
+[[ $pq_options == *statement_timeout=0* ]] ||
+  fail "the SQL pod's psql leaves the server's role its 30 s statement_timeout, which ends the freeze: PGOPTIONS '$pq_options'"
 ! grep -q 'login=none' "$fake/psql-runs" || fail "a psql of prepare had its login from somewhere other than its environment"
 grep -qE "^$(basename "$run_dir") instance.json copy.json hnsw-m1.json hnsw-m10.json prepare.json neighbour-seed.json$" "$fake/job-files-runs" ||
   fail "prepare's job-files does not ship the instance, the copy, the two counts, prepare.json and neighbour-seed.json: $(cat "$fake/job-files-runs")"
@@ -9117,6 +9129,9 @@ in_order "fixture=$(kline "-- replay fixture preparation $sha")" "move=$(kline '
 started=$(grep -oE '^(stub-embed-seed|prepare-seed-vectors|prepare-m1-seed-finish|copy-multiply) ' "$fake/runner-starts" | tr -d '\n')
 [[ $started == "stub-embed-seed prepare-seed-vectors "* ]] && grep -A8 -- '^prepare-seed-vectors ' "$fake/runner-starts" | grep -qF 'loadgen seed-finish -pg-file "$f" -only vectors -unindexed-documents 4 ' ||
   fail "prepare on a seed, which holds no vector, did not start the stand-in embedder and wait for each window's vector before the graphs are dropped and built: $started"
+# shellcheck disable=SC2016 # the runner's sh variable, as the recorded script holds it
+grep -A8 -- '^copy-seed-finish ' "$fake/runner-starts" | grep -qF 'loadgen seed-finish -pg-file "$f" -unindexed-documents 4 -timeout ' ||
+  fail "the seed's copy waits for the four documents that no server indexes: $(grep -A8 -- '^copy-seed-finish ' "$fake/runner-starts")"
 awk '/^---$/ { fill = 0 } /name: dispatch-fill$/ { fill = 1 } fill && /value: https:\/\/stub-embed\.[a-z0-9-]+\.svc$/ { found = 1 } END { exit !found }' "$fake/applied.yaml" ||
   fail "dispatch-fill, which fills the seed's vectors, was applied without the stand-in embedder"
 in_order "quota=$(kline 'set env deployment/dispatch-fill DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE=1000000000')" "start=$(kline 'scale deployment dispatch-fill --replicas 1')"
@@ -10498,6 +10513,8 @@ jq -e --arg b "$built" --arg r "$ready" --arg s "$by" '.copy_build_started_at ==
   fail "shape.json does not record the copy's build start, ready time and source's kind as its copy.json gives them, --start-by and the replay's warm-up start: $(jq -c '{copy_build_started_at, copy_ready_at, copy_source_kind, start_by, run_started_at, late}' "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
 grep -qF -- " -deadline $by " "$fake/graph-runs" && grep -q '^replay-mix-shape ' "$fake/runner-starts" ||
   fail "the measured graph wait is not bound at --start-by $by, or the replay did not run: $(cat "$fake/graph-runs" 2>/dev/null)"
+! grep -qF -- '-unindexed-documents' "$fake/runner-starts" ||
+  fail "a run on a dump's copy leaves documents without their block index: $(grep -F -- '-unindexed-documents' "$fake/runner-starts")"
 pass "shape takes the copy's build start and ready time from its --reuse-copy copy.json alone (no --copy-build-start or --copy-ready-at): it refuses a malformed --start-by by name, one before the copy's ready time, and one on a copy.json that names no ready time; records both times as the copy.json gives them, --start-by and the measured replay's warm-up start in shape.json; and bounds the measured graph wait at --start-by"
 }
 
@@ -10512,6 +10529,8 @@ run_cluster_fake_clock shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${s
 ((RC == 75)) || fail "shape past its --start-by exited $RC, not 75: $(cat "$tmp/out")"
 ! grep -qE '^(replay-mix|pg|neighbour)-' "$fake/runner-starts" && [ ! -s "$fake/graph-runs" ] && ! grep -qF 'run -source mix' "$fake/kubectl.log" ||
   fail "a run past its --start-by waited for the graphs or started its replay: $(grep -E '^(replay-mix|pg|neighbour)-' "$fake/runner-starts")"
+grep -A8 -- '^reuse-seed-finish ' "$fake/runner-starts" | grep -qF -- ' -unindexed-documents 4 -timeout ' ||
+  fail "a run on a seed's copy waits for the four documents that no server indexes: $(grep -A8 -- '^reuse-seed-finish ' "$fake/runner-starts")"
 jq -e --arg b "$fbuilt" --arg r "$fready" --arg s "$fby" --argjson lo "$clock_start" --argjson hi "$(<"$fake/clock")" \
   '.late.cause == "own_steps" and .late.start_by == $s and (.late.at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
   and (.late.at | fromdateiso8601) >= $lo and (.late.at | fromdateiso8601) <= $hi
@@ -10801,6 +10820,13 @@ run_cluster calibrate "${up_args[@]}" --dispatch-commit "$commit_ok" "${cal_core
 ! grep -q '^calibrate-whole ' "$fake/runner-starts" || fail "calibrate drove the whole load with no profile made again"
 [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create delete" ] && [ ! -f "$fake/lock.json" ] ||
   fail "calibrate with no profile did not run down and delete the instance: $(scratch_verbs)"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-calibrate-dead-runner
+FAKE_RUNNER_ENDED="Failed OOMKilled" run_cluster calibrate "${up_args[@]}" --dispatch-commit "$commit_ok" "${cal_args[@]}"
+{ ((RC == 1)) && grep -qF 'ended (Failed OOMKilled) while it waited for the profile' "$tmp/out"; } ||
+  fail "calibrate whose runner died in its pause exited $RC or does not say so: $(cat "$tmp/out")"
+[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create delete" ] || fail "calibrate whose runner died in its pause did not delete the instance: $(scratch_verbs)"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-calibrate-stranger

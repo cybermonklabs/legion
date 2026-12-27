@@ -389,7 +389,7 @@ func runStubIdentity(args []string) error {
 	if err != nil {
 		return err
 	}
-	ln, config, _, err := listenStandInTLS(opts.listen, opts.hosts, opts.certOut)
+	ln, config, _, err := listenStandInTLS(opts.listen, opts.hosts, opts.certOut, "")
 	if err != nil {
 		return err
 	}

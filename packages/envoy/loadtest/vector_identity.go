@@ -102,6 +102,9 @@ func copyVectorsCommand(ctx context.Context, args []string, stdout io.Writer) er
 	}); err != nil {
 		return fmt.Errorf("count the copy's vectors: %w", err)
 	}
+	if err := os.MkdirAll(*step, 0o755); err != nil {
+		return err
+	}
 	if err := writeIndentedJSON(filepath.Join(*step, file), count); err != nil {
 		return err
 	}

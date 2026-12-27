@@ -524,11 +524,47 @@ func standInCertificate(hosts []string, now time.Time) (tls.Certificate, []byte,
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, block, nil
 }
 
-func listenStandInTLS(addr string, hosts []string, certOut string) (net.Listener, *tls.Config, []byte, error) {
+// standInPair is the certificate and key that file holds, made there when it holds none: a server
+// reads its roots once, so a stand-in that starts again under it must serve the certificate it had.
+func standInPair(file string, hosts []string, now time.Time) (tls.Certificate, []byte, error) {
+	held, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		certificate, certPEM, err := standInCertificate(hosts, now)
+		if err != nil {
+			return tls.Certificate{}, nil, err
+		}
+		key, err := x509.MarshalPKCS8PrivateKey(certificate.PrivateKey)
+		if err != nil {
+			return tls.Certificate{}, nil, err
+		}
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			return tls.Certificate{}, nil, err
+		}
+		return certificate, certPEM, os.WriteFile(file, slices.Concat(certPEM, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key})), 0o600)
+	}
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	certificate, err := tls.X509KeyPair(held, held)
+	if err != nil {
+		return tls.Certificate{}, nil, fmt.Errorf("%s: %w", file, err)
+	}
+	for _, host := range hosts {
+		if err := certificate.Leaf.VerifyHostname(host); err != nil {
+			return tls.Certificate{}, nil, fmt.Errorf("%s: %w", file, err)
+		}
+	}
+	return certificate, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate.Certificate[0]}), nil
+}
+
+func listenStandInTLS(addr string, hosts []string, certOut, pair string) (net.Listener, *tls.Config, []byte, error) {
 	if len(hosts) == 0 {
 		hosts = standInDefaultHosts
 	}
 	certificate, certPEM, err := standInCertificate(hosts, time.Now())
+	if pair != "" {
+		certificate, certPEM, err = standInPair(pair, hosts, time.Now())
+	}
 	if err != nil {
 		return nil, nil, nil, err
 	}

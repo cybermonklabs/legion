@@ -131,7 +131,18 @@ var loadgenCommands = []struct {
 	{"schedule-check", "Check a saved-mix run's schedule against its mix and flags without a copy record or a stack", func(args []string) error { return runScheduleCheck(args, os.Stdout) }},
 }
 
+// liftDefaultStatementTimeout starts each of this process's database sessions with no default
+// statement_timeout: loadgen signs in to a copy as the server's own role, whose sessions a migration
+// of the server ends at 30 s, and a count of a copy at ten times takes longer.
+func liftDefaultStatementTimeout() error {
+	return os.Setenv("PGOPTIONS", strings.TrimSpace("-c statement_timeout=0 "+os.Getenv("PGOPTIONS")))
+}
+
 func main() {
+	if err := liftDefaultStatementTimeout(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	code, _ := runLoadgen(os.Args[1:], os.Stdout, os.Stderr)
 	os.Exit(code)
 }

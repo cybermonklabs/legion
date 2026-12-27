@@ -562,7 +562,7 @@ stub_embed_serve() {
   fi
   secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
   runner_start -k "$secrets" "$job" /work/loadgen stub-embed -listen "0.0.0.0:$STUB_EMBED_PORT" -host "${P}stub-embed.$NS.svc" \
-    -host "$(state '.stub_embed_host | sub(":[0-9]+$"; "")')" -cert-out "$dir/cert.pem" "${answer[@]}" ${delays[@]+"${delays[@]}"} -documents-latency "$(state .stub_embed_documents.latency)" -key-file "$secrets/stub-embed-key"
+    -host "$(state '.stub_embed_host | sub(":[0-9]+$"; "")')" -cert-out "$dir/cert.pem" -pair /work/stub-embed/pair.pem "${answer[@]}" ${delays[@]+"${delays[@]}"} -documents-latency "$(state .stub_embed_documents.latency)" -key-file "$secrets/stub-embed-key"
   stand_in_cert "${P}stub-embed-cert" "$dir" "$STUB_EMBED_CERT_TRIES" "$job" "$who"
 }
 

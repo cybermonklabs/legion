@@ -2225,7 +2225,7 @@ REPLAY_NEIGHBOUR_PROFILE="" REPLAY_NEIGHBOUR_CONNS=""
 REPLAY_GRAPHS_WARM="" REPLAY_VOID=""
 REPLAY_LATE="" SHAPE_LATE='{"late": false}' SHAPE_DUMP_SNAPSHOT="" SHAPE_DUMP_DEADLINE_S=0 SHAPE_PREWARM_RATES='{}' PREWARM_STREAM_PIDS=()
 SHAPE_LATE_NOTE="the shape's own prewarm wait would have started the run after the dump turned 24 hours old: the run is late, and the campaign's late-run rule decides whether its shape stops or the run moves to the next dump"
-SHAPE_COPY_BUILD_START="" SHAPE_COPY_READY_AT="" SHAPE_COPY_SOURCE_KIND="" SHAPE_START_BY="" SHAPE_START_BY_S=0 SHAPE_OWN_LATE="" SHAPE_OWN_LATE_EXIT=75
+SEED_MANIFEST="" SHAPE_COPY_BUILD_START="" SHAPE_COPY_READY_AT="" SHAPE_COPY_SOURCE_KIND="" SHAPE_START_BY="" SHAPE_START_BY_S=0 SHAPE_OWN_LATE="" SHAPE_OWN_LATE_EXIT=75
 GRAPH_BOUNDS=() SHAPE_PREWARM_LOG_PATTERN=""
 SHAPE_WARMUP_S=0 SHAPE_CACHE_PLANNED="" SHAPE_CACHE_ON="" REPLAY_WARMUP_MIN="" REPLAY_WARMUP_END_FILE="" SCRATCH_SETTINGS=null SCRATCH_TRACK_IO=null
 REPLAY_BASE_BUILD=""
@@ -4476,8 +4476,9 @@ restore_pod_wait() {
   done
 }
 
+# The restoring login is the server's role, whose sessions the server's migration ends at 30 s.
 # shellcheck disable=SC2016
-RESTORE_PSQL='pq() { PGHOST=$DSN_HOST PGPORT=$DSN_PORT PGUSER=$DSN_USER PGPASSWORD=$DSN_PASSWORD PGSSLMODE=$DSN_SSLMODE psql -X -v ON_ERROR_STOP=1 -At "$@"; }'
+RESTORE_PSQL='pq() { PGOPTIONS="-c statement_timeout=0" PGHOST=$DSN_HOST PGPORT=$DSN_PORT PGUSER=$DSN_USER PGPASSWORD=$DSN_PASSWORD PGSSLMODE=$DSN_SSLMODE psql -X -v ON_ERROR_STOP=1 -At "$@"; }'
 
 restore_cloudsql_script() {
   copy_load_state
@@ -4707,9 +4708,15 @@ copy_detached() {
   [ "$rc" = 0 ] || die "copy: $desc ended with $rc; see $RUN_DIR/logs/$name.log"
 }
 
+# The immutable replay seed holds this many documents whose stored state no server since renders to
+# their latest version's text, so each stays owed a block index for good.
+SEED_UNINDEXED_DOCUMENTS=4
+
 seed_finish_script() {
+  local unindexed=""
+  [ -z "$SEED_MANIFEST" ] && [ "$SHAPE_COPY_SOURCE_KIND" != seed ] || unindexed=" -unindexed-documents $SEED_UNINDEXED_DOCUMENTS"
   # shellcheck disable=SC2016 # $f is the runner's sh variable
-  printf '# %s\n%s\n/work/loadgen seed-finish -pg-file "$f" -timeout %s\n' "$1" "$COPY_DSN_ENV_PREFIX" "$SEED_FINISH_TIMEOUT"
+  printf '# %s\n%s\n/work/loadgen seed-finish -pg-file "$f"%s -timeout %s\n' "$1" "$COPY_DSN_ENV_PREFIX" "$unindexed" "$SEED_FINISH_TIMEOUT"
 }
 
 copy_rank_clone_done() {

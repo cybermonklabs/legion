@@ -448,7 +448,7 @@ func runStubFileStore(args []string) error {
 		return json.NewEncoder(os.Stdout).Encode(opts.answerTime)
 	}
 	lg := newLogger("stub-file-store")
-	ln, config, _, err := listenStandInTLS(opts.listen, opts.hosts, opts.certOut)
+	ln, config, _, err := listenStandInTLS(opts.listen, opts.hosts, opts.certOut, "")
 	if err != nil {
 		return err
 	}

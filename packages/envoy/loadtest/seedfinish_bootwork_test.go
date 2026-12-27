@@ -272,30 +272,64 @@ func TestSeedFinishOnlyVectorsWaitsUntilEachWindowHasItsVector(t *testing.T) {
 }
 
 // The wait for the block index ends at the count of documents that the server can never index, and
-// one more than that count is still a document owed.
-func TestSeedFinishOnlyVectorsLeavesTheDocumentsNoServerIndexes(t *testing.T) {
+// one more than that count is still a document owed. The whole seed-finish holds both its waits to
+// the same count, and no other work takes it.
+func TestSeedFinishLeavesTheDocumentsNoServerIndexes(t *testing.T) {
 	t.Parallel()
-	work, _ := bootWorkNamed("block_index_documents")
 	for _, c := range []struct {
-		reads []int64
-		polls int
-		err   string
+		only, work string
+		reads      []int64
+		polls      int
+		err        string
 	}{
-		{reads: []int64{6, 5, 4}, polls: 2},
-		{reads: []int64{5}, polls: 5, err: "Dispatch still owes block_index_documents (5)"},
+		{only: seedFinishVectors, work: seedFinishDocuments, reads: []int64{6, 5, 4}, polls: 2},
+		{only: seedFinishVectors, work: seedFinishDocuments, reads: []int64{5}, polls: 5, err: "Dispatch still owes block_index_documents (5)"},
+		{work: seedFinishDocuments, reads: []int64{5, 4}, polls: 1},
+		{work: seedFinishDocuments, reads: []int64{4, 5}, polls: 5, err: "again after each part of it settled: [block_index_documents (5)]"},
+		{work: "search_items_queue", reads: []int64{4}, polls: 5, err: "Dispatch still owes search_items_queue (4)"},
 	} {
+		work, _ := bootWorkNamed(c.work)
 		db := newOneWorkDB(work)
 		db.reads = c.reads
 		f, clock := fakeFinisher(10*time.Second, &logtest.Buffer{})
-		f.only, f.unindexed = seedFinishVectors, 4
+		f.only, f.unindexed = c.only, 4
 		start := *clock
 		err := f.finish(context.Background(), db)
 		if (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) {
-			t.Errorf("%v documents owed: %v, want %q", c.reads, err, c.err)
+			t.Errorf("-only %q, %v of %s owed: %v, want %q", c.only, c.reads, c.work, err, c.err)
 		}
 		if waited := clock.Sub(start); waited != time.Duration(c.polls)*seedFinishPoll {
-			t.Errorf("%v documents owed: ended after %s, want %d polls", c.reads, waited, c.polls)
+			t.Errorf("-only %q, %v of %s owed: ended after %s, want %d polls", c.only, c.reads, c.work, waited, c.polls)
 		}
+	}
+}
+
+// A migration of the server ends each statement of its role at 30 s, and loadgen signs in to a copy
+// as that role.
+func TestLoadgensSessionsTakeNoDefaultStatementTimeout(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	settings := func() (timeout, memory string) {
+		t.Helper()
+		conn, err := pgx.Connect(ctx, database.Pool.Config().ConnString())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(ctx)
+		if err := conn.QueryRow(ctx, "select current_setting('statement_timeout'), current_setting('work_mem')").Scan(&timeout, &memory); err != nil {
+			t.Fatal(err)
+		}
+		return timeout, memory
+	}
+	t.Setenv("PGOPTIONS", "-c work_mem=8MB")
+	if timeout, _ := settings(); timeout != "30s" {
+		t.Fatalf("the server's role starts at a statement_timeout of %s, want the 30s this test lifts", timeout)
+	}
+	if err := liftDefaultStatementTimeout(); err != nil {
+		t.Fatal(err)
+	}
+	if timeout, memory := settings(); timeout != "0" || memory != "8MB" {
+		t.Errorf("loadgen's sessions start at statement_timeout %s and work_mem %s, want none and the caller's own 8MB kept", timeout, memory)
 	}
 }
 

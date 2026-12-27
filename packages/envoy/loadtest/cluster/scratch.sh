@@ -819,10 +819,6 @@ prepare_seed_embedder() {
   stub_embed_up seed prepare "$COPY_DIR"
 }
 
-# The immutable seed holds this many documents whose stored state no server since renders to their
-# latest version's text, so each stays owed a block index for good.
-SEED_UNINDEXED_DOCUMENTS=4
-
 prepare_seed_vectors() {
   local started
   started=$(utc_ms)
@@ -1528,7 +1524,7 @@ calibrate_drive() {
 }
 
 calibrate_profile_wait() {
-  local started start left=$CALIBRATE_PROFILE_WAIT_S nap got want file=$RUN_DIR/calibrate-profile.json
+  local started start left=$CALIBRATE_PROFILE_WAIT_S nap got want ended file=$RUN_DIR/calibrate-profile.json
   started=$(utc_ms) start=$(hold_at "$(now)")
   printf 'calibrate %s\n' "$start" >"$RUN_DIR/calibrate-paused" || die "calibrate: writing $RUN_DIR/calibrate-paused failed"
   runner_put "$RUN_DIR/calibrate-paused" "$CALIBRATE_DIR/paused"
@@ -1536,6 +1532,7 @@ calibrate_profile_wait() {
   until kube_read exec "$RUNNER_POD" -c runner -- test -e "$CALIBRATE_DIR/profile.json" 2>/dev/null; do
     ((left > 0)) ||
       die "calibrate: no profile made again with the writes' work reached $CALIBRATE_DIR/profile.json within ${OPT[profile-wait]}, so the whole load did not run"
+    if ended=$(runner_ended); then die "calibrate: the runner pod $RUNNER_POD ended ($ended) while it waited for the profile, so the whole load did not run"; fi
     nap=$((left < SHAPE_PAUSE_POLL_SECONDS ? left : SHAPE_PAUSE_POLL_SECONDS))
     sleep "$nap"
     left=$((left - nap))

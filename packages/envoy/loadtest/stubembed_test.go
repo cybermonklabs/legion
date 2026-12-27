@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -167,6 +168,35 @@ func TestStubEmbedCertificateCoversItsHostsAndIsItsOwnRoot(t *testing.T) {
 	}
 	if _, err := leaf.Verify(x509.VerifyOptions{DNSName: "another.host", Roots: roots}); err == nil {
 		t.Error("the certificate verified for a host it does not cover")
+	}
+}
+
+func TestAStubEmbedThatStartsAgainServesTheCertificateItsServersTrust(t *testing.T) {
+	dir := t.TempDir()
+	pair := filepath.Join(dir, "stub", "pair.pem")
+	start := func(host string) ([]byte, error) {
+		ln, config, certPEM, err := listenStandInTLS("127.0.0.1:0", []string{host}, "", pair)
+		if err != nil {
+			return nil, err
+		}
+		defer ln.Close()
+		if len(config.Certificates) != 1 || config.Certificates[0].PrivateKey == nil {
+			t.Fatalf("it serves %d certificates, want one with its key", len(config.Certificates))
+		}
+		return certPEM, nil
+	}
+	first, err := start("embed.example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := start("embed.example.test"); err != nil || !bytes.Equal(again, first) {
+		t.Errorf("the second start serves another certificate (%v), which a server that read its roots before does not trust", err)
+	}
+	if _, err := start("other.example.test"); err == nil {
+		t.Error("a start for a host the kept certificate does not cover was taken")
+	}
+	if info, err := os.Stat(pair); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("the kept key's file is %v (%v), want it readable by its owner alone", info, err)
 	}
 }
 

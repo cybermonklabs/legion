@@ -620,7 +620,7 @@ type stubChatServer struct {
 }
 
 func newStubChatServer(opts stubChatOptions) (*stubChatServer, error) {
-	ln, config, _, err := listenStandInTLS(opts.listen, opts.hosts, opts.certOut)
+	ln, config, _, err := listenStandInTLS(opts.listen, opts.hosts, opts.certOut, "")
 	if err != nil {
 		return nil, err
 	}

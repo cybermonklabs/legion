@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -44,7 +45,7 @@ func TestARunWhoseServersDropTheCopysVectorsIsVoid(t *testing.T) {
 		}
 		return m
 	}
-	none := t.TempDir()
+	none := filepath.Join(t.TempDir(), "not-made-yet")
 	if said, err := count(none, "before"); said != "" || err != nil {
 		t.Fatalf("on a copy with no vector it said %q (%v), want nothing", said, err)
 	}
