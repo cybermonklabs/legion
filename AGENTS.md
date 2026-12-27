@@ -72,10 +72,12 @@ For work in `INFRA`, get approval through a Dispatch ask to `sami@theorem.dev` f
   Comments and documentation may refer to deployment resources within the privacy rule above.
 
 - Do not add comments except the ones `tools/uncomment` keeps.
+  It reads Go, TypeScript, JavaScript, Starlark and shell files.
   In TypeScript and JavaScript, it keeps a JSDoc comment that has an `@internal`, `@deprecated`, `@overload` or `@import` tag, and it removes a JSDoc comment of prose alone, on an exported name too.
-  In JavaScript, it also keeps a JSDoc comment that has a type tag, such as `@type` or `@param`.
-  In Go, it keeps the doc comment of the package and of each exported name.
-  In every language, it keeps a license header, a tool directive such as `@ts-expect-error`, `biome-ignore` or `//go:build`, and a generated-file header.
+  In JavaScript, it also keeps a JSDoc comment that has a known tag other than `@author` and `@see`, such as `@type`, `@param` or `@returns`.
+  In Go, it keeps the doc comment of the package and of each exported function, method, type, constant and variable, and it removes the doc comment of a struct field or an interface method.
+  In each file it reads, it keeps a license header, a tool directive such as `@ts-expect-error`, `biome-ignore` or `//go:build`, a generated-file header, and the markers that other guides require, such as `// Not parallel: <reason>` in a Go test.
+  In a file it does not read, such as YAML, SQL or Python, add only documentation comments on exported names and tool directives.
   A document says what is true now, with no history and no Dispatch issue, outside `docs/plans/`, `docs/solutions/` and `docs/superpowers/`, which hold history.
   A changelog fragment says what changed.
   A commit message says what changed and why.

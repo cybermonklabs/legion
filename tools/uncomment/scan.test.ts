@@ -154,6 +154,28 @@ export function pick(value: string): string {
 `,
   },
   {
+    path: "tags.js",
+    source: `export const first = 1;
+
+/** @internal */
+export function hidden() {
+  return 0;
+}
+
+/** Prose only. */
+export const second = 2;
+`,
+    want: `export const first = 1;
+
+/** @internal */
+export function hidden() {
+  return 0;
+}
+
+export const second = 2;
+`,
+  },
+  {
     path: "generated.ts",
     source: "// @generated\n// Leave this alone.\nexport const a = 1;\n",
     want: "// @generated\n// Leave this alone.\nexport const a = 1;\n",
