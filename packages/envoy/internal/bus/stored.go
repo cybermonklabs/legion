@@ -74,8 +74,11 @@ func (c *Client) StoredMessageAt(ctx context.Context, seq uint64) (StoredMessage
 	return stored, err
 }
 
-// StoredMessageAtOn reads by sequence. If the sequence read misses and the leader lists it
-// as the newest message on subject, a second miss returns ErrUnreadableSubject.
+// StoredMessageAtOn is StoredMessageAt for a sequence the caller knows was stored on subject. When
+// the exact read misses and the leader still lists seq as subject's newest message, it reads once
+// more and answers ErrUnreadableSubject if that read misses too. A miss below subject's newest
+// message stays nats.ErrMsgNotFound: telling a deleted message from an unreadable one there would
+// take a read by subject from seq, the walk StoredMessageAt exists to avoid.
 func (c *Client) StoredMessageAtOn(ctx context.Context, subject string, seq uint64) (StoredMessage, error) {
 	return c.storedPastMiss(ctx, storedRead{subject: subject, read: "at", from: seq}, func() (StoredMessage, error) {
 		return c.StoredMessageAt(ctx, seq)
