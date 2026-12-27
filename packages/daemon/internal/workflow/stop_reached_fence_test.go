@@ -156,22 +156,39 @@ func TestAStaleStopCannotStopAChildThatRanAgainOnItsOwnMove(t *testing.T) {
 	}
 }
 
-// TestWhileTheChildIsStoppedTheFenceIsNeverAsked is a FINDING recorded as a test, so it cannot be
-// lost. stopReached returns at its `!record.InWorkflow` exit before it claims the fence, so while
-// the child stays stopped a further stop of the same source never reaches the fence — even a
-// NEWER one, which the fence would claim. The row therefore stays at the first stop's sequence.
+// TestAStopDeliveredWhileTheChildIsStoppedIsRecordedAndChangesNothing was a finding: stopReached
+// returned before the fence for an issue a stop already held, so a further stop of the same source,
+// delivered while the child stood stopped, was never recorded — and replayed after the child's own
+// todo it beat the older recorded sequence and stopped the child again, though nobody had stopped
+// it after the resume. E6's repair takes the claim for a held issue and applies nothing.
 //
-// That is harmless for correctness (the child is already stopped), but it bounds what the fence
-// protects: on the delivery path it guards only the window after a child runs again. A replay
-// test that asserted only "the child is still stopped" would pass here with no fence at all.
-func TestWhileTheChildIsStoppedTheFenceIsNeverAsked(t *testing.T) {
+// So: the newer stop delivered while held IS recorded by the fence and changes nothing; and the
+// same stop, replayed after the child runs again on its own move, is refused.
+//
+// It passes only with E6's repair (c92c9922992a, `stopReached` taking the claim for a held issue)
+// and #13713's clear of the stop mark on an authorized own todo. The integrator brings both when it
+// folds E6's whole head; this base, 275c9ba9, carries neither.
+func TestAStopDeliveredWhileTheChildIsStoppedIsRecordedAndChangesNothing(t *testing.T) {
 	t.Parallel()
 	d := newDeliveryFence(t)
 	d.deliver("first", 14)
-	first, _ := d.held()
+	stopped := d.child()
 	d.deliver("newer-while-stopped", 15)
-	if got, _ := d.held(); got != first {
-		t.Fatalf("a newer stop delivered while %s was stopped moved the fence from %+v to %+v: "+
-			"the fence IS reached in this state, and this test's finding no longer holds", fenceChild, first, got)
+	if got, _ := d.held(); got.BySeq != 15 {
+		t.Fatalf("a newer stop delivered while %s was stopped left the fence at %+v, want it recorded at 15", fenceChild, got)
+	}
+	if got := d.child(); got.Phase != stopped.Phase || got.Status != stopped.Status || got.Generation != stopped.Generation ||
+		got.StoppedBy != stopped.StoppedBy {
+		t.Fatalf("the stop recorded while %s was held changed it from %s/%s generation %d stopped by %q to %s/%s generation %d stopped by %q",
+			fenceChild, stopped.Phase, stopped.Status, stopped.Generation, stopped.StoppedBy, got.Phase, got.Status, got.Generation, got.StoppedBy)
+	}
+	recorded, _ := d.held()
+	d.resumeOnItsOwnMove()
+	d.deliver("replay-of-the-stop-recorded-while-held", 15)
+	if got, _ := d.held(); got != recorded {
+		t.Fatalf("the replay moved the fence from %+v to %+v", recorded, got)
+	}
+	if d.stopped(fenceSource) {
+		t.Fatalf("the replay of a stop recorded while %s was held stopped it again after its own resume", fenceChild)
 	}
 }
