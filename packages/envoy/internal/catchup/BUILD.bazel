@@ -462,6 +462,10 @@ go_test_part(
     ],
     deadline = 60,
     shared = True,
+    tags = [
+        "requires-docker",
+        "resources:cpu:3",
+    ],
 )
 
 # keep
