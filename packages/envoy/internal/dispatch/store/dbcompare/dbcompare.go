@@ -10,7 +10,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -66,15 +65,16 @@ func command(ctx context.Context, c Command) (*exec.Cmd, error) {
 		if bare, password, given, err = pgdsn.WithoutPassword(c.DatabaseURL); err != nil {
 			return nil, fmt.Errorf("%s %s: %w", c.Program, c.Shown, err)
 		}
-		if _, selected := os.LookupEnv("PGSERVICE"); given && selected {
-			return nil, fmt.Errorf("%s %s: refused a Postgres URL: a URL password and PGSERVICE cannot be used together (the URL is not printed)", c.Program, c.Shown)
-		}
 		args = append(slices.Clip(args), "--dbname="+bare)
 	}
 	run := exec.CommandContext(ctx, program, args...)
 	run.Stdin = c.Stdin
 	if given {
-		run.Env = append(run.Environ(), "PGPASSWORD="+password)
+		environment := run.Environ()
+		if slices.ContainsFunc(environment, func(entry string) bool { return strings.HasPrefix(entry, "PGSERVICE=") }) {
+			return nil, fmt.Errorf("%s %s: refused a Postgres URL: a URL password and PGSERVICE cannot be used together (the URL is not printed)", c.Program, c.Shown)
+		}
+		run.Env = append(environment, "PGPASSWORD="+password)
 	}
 	return run, nil
 }
