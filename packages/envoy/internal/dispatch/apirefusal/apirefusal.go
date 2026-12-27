@@ -4,9 +4,9 @@
 // declared code names and compact wire representations, with no HTTP statuses or RFC 9457 members.
 //
 // This package imports no refusal-producing package. The errorbody analyzer refuses, in the
-// packages that write refusals, an ErrorBody or Problem literal built outside newBody and a map
-// literal with code and error keys passed to a JSON write. LogFields records an error's structured
-// facts in place of its text.
+// packages that write refusals, an ErrorBody or Problem literal built outside newBody, and a
+// WriteJSON or WriteHeader call whose status is a constant of 400 or more. LogFields records an
+// error's structured facts in place of its text.
 // Only HTTP answers actually sent contribute a refusal code to their request's access-log line;
 // a refusal inside a buffered answer or a member of another response does not.
 package apirefusal

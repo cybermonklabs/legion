@@ -1,3 +1,13 @@
+// Package errorbody holds Dispatch's refusals to the one writer, apirefusal. In a non-test file of
+// a package that writes refusals (internal/dispatch's api, routes, identity, githubapi and docs) it
+// reports an apicode.Code or apicode.Condition literal, and an apirefusal.ErrorBody or
+// dispatchwire.Problem literal built outside apirefusal's newBody but for an empty one that names
+// its type to api's document. Outside apirefusal it also reports a WriteJSON or WriteHeader call
+// whose status is a constant of 400 or more, but in routes' writeSignInRefusedPage, which writes
+// an HTML page and no JSON refusal; and a map literal with code and error keys passed to a JSON
+// write.
+//
+// A status computed at run time is not followed.
 package errorbody
 
 import (
@@ -16,18 +26,20 @@ import (
 
 var Analyzer = &analysis.Analyzer{
 	Name: "errorbody",
-	Doc:  "reports, in a non-test file of a package that writes refusals (internal/dispatch's api, routes, identity, githubapi and docs) or of apirefusal, an apicode.Code or apicode.Condition literal; a refusal body literal (an apirefusal.ErrorBody or a dispatchwire.Problem) outside apirefusal's newBody, other than an empty one that names its type to api's document (a routeAnswer's Body in a declareRow, or the value openAPIEmitter.schema reflects); a map literal with both code and error keys passed to a JSON write (WriteJSON, Encode, Marshal or MarshalIndent) outside apirefusal; and an apirefusal newBody that holds another number of refusal body literals than one",
+	Doc:  "reports, in a non-test file of a package that writes refusals (internal/dispatch's api, routes, identity, githubapi and docs) or of apirefusal, an apicode.Code or apicode.Condition literal; a refusal body literal (an apirefusal.ErrorBody or a dispatchwire.Problem) outside apirefusal's newBody, other than an empty one that names its type to api's document (a routeAnswer's Body in a declareRow, or the value openAPIEmitter.schema reflects); outside apirefusal, a WriteJSON or WriteHeader call whose status is a constant of 400 or more (but in routes' writeSignInRefusedPage, an HTML page) and a map literal with both code and error keys passed to a JSON write (WriteJSON, Encode, Marshal or MarshalIndent); and an apirefusal newBody that holds another number of refusal body literals than one",
 	Run:  run,
 }
 
 const (
 	refusalPackage = "github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	writer         = "newBody"
+	routesPackage  = "github.com/sjawhar/envoy/internal/dispatch/routes"
+	htmlRefusal    = "writeSignInRefusedPage"
 )
 
 var writingPackages = []string{
 	routes.APIPackage,
-	"github.com/sjawhar/envoy/internal/dispatch/routes",
+	routesPackage,
 	"github.com/sjawhar/envoy/internal/dispatch/identity",
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi",
 	"github.com/sjawhar/envoy/internal/dispatch/docs",
@@ -49,15 +61,23 @@ func run(pass *analysis.Pass) (any, error) {
 			continue
 		}
 		for _, declaration := range file.Decls {
-			inWriter := false
-			if declared, ok := declaration.(*ast.FuncDecl); ok && declared.Name.Name == writer && pass.Pkg.Path() == refusalPackage {
-				inWriter, writerDeclaration = true, declared
+			inWriter, htmlPage := false, false
+			if declared, ok := declaration.(*ast.FuncDecl); ok {
+				if declared.Name.Name == writer && pass.Pkg.Path() == refusalPackage {
+					inWriter, writerDeclaration = true, declared
+				}
+				htmlPage = declared.Name.Name == htmlRefusal && declared.Recv == nil && pass.Pkg.Path() == routesPackage
 			}
 			ast.PreorderStack(declaration, nil, func(node ast.Node, stack []ast.Node) bool {
-				if call, ok := node.(*ast.CallExpr); ok && pass.Pkg.Path() != refusalPackage && jsonWrite(call) {
-					for _, argument := range call.Args {
-						if literal, ok := ast.Unparen(argument).(*ast.CompositeLit); ok && refusalMap(pass, literal) {
-							report.Reportf(pass, literal.Pos(), "a refusal map passed to a JSON write: write the refusal through apirefusal.Write, WriteAt or WriteBody, which answer the code by the version of the request's route")
+				if call, ok := node.(*ast.CallExpr); ok && pass.Pkg.Path() != refusalPackage {
+					if status, ok := errorStatus(pass, call); ok && !htmlPage {
+						report.Reportf(pass, call.Pos(), "a write of the error status %d outside apirefusal: write the refusal through apirefusal.Write, WriteAt or WriteBody, which answer the code by the version of the request's route", status)
+					}
+					if jsonWrite(call) {
+						for _, argument := range call.Args {
+							if literal, ok := ast.Unparen(argument).(*ast.CompositeLit); ok && refusalMap(pass, literal) {
+								report.Reportf(pass, literal.Pos(), "a refusal map passed to a JSON write: write the refusal through apirefusal.Write, WriteAt or WriteBody, which answer the code by the version of the request's route")
+							}
 						}
 					}
 				}
@@ -99,6 +119,32 @@ func refusalBody(typ types.Type) bool {
 		return false
 	}
 	return slices.Contains(bodyTypes, named.Obj().Pkg().Path()+"."+named.Obj().Name())
+}
+
+func errorStatus(pass *analysis.Pass, call *ast.CallExpr) (int64, bool) {
+	index := -1
+	switch callee := ast.Unparen(call.Fun).(type) {
+	case *ast.Ident:
+		if callee.Name == "WriteJSON" {
+			index = 1
+		}
+	case *ast.SelectorExpr:
+		switch callee.Sel.Name {
+		case "WriteJSON":
+			index = 1
+		case "WriteHeader":
+			index = 0
+		}
+	}
+	if index < 0 || index >= len(call.Args) {
+		return 0, false
+	}
+	value := pass.TypesInfo.Types[call.Args[index]].Value
+	if value == nil || value.Kind() != constant.Int {
+		return 0, false
+	}
+	status, exact := constant.Int64Val(value)
+	return status, exact && status >= 400
 }
 
 func schemaMarker(pass *analysis.Pass, literal *ast.CompositeLit, stack []ast.Node) bool {
