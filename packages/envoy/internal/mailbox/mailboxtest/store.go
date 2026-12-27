@@ -53,6 +53,12 @@ func (s *Store) StopLeader(stopped bool) {
 	s.leaderless = stopped
 }
 
+// Hold makes the store stand still: no call returns before release is called.
+func (s *Store) Hold() (release func()) {
+	s.mu.Lock()
+	return s.mu.Unlock
+}
+
 // Lose makes the store a new one: empty, with another identity, and with sequences from 1.
 func (s *Store) Lose() {
 	s.mu.Lock()

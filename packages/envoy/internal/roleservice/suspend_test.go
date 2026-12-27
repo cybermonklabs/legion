@@ -144,6 +144,34 @@ func TestTheOwnerHearsThatNoneWaitsOnlyIfNoneDoes(t *testing.T) {
 	}
 }
 
+// A listener can hold a role of the session, with mail that no store of this service shows.
+func TestNoOwnerIsAnsweredUnlessTheServiceServesBothGroups(t *testing.T) {
+	for _, sides := range [][2]roleservice.Side{
+		{roleservice.SideService, roleservice.SideService},
+		{roleservice.SideListener, roleservice.SideService}, {roleservice.SideService, roleservice.SideListener},
+		{roleservice.SideMoving, roleservice.SideService}, {roleservice.SideService, roleservice.SideMoving},
+	} {
+		s := newPassScene(t)
+		suspendedAgent(s)
+		s.marks("ses_idle", 3)
+		small := map[string]bool{"ACME.reviewer": sides[0] == roleservice.SideService}
+		s.world.Serve(roleservice.Groups{Small: roleservice.Group{Side: sides[0]}, Rest: roleservice.Group{Side: sides[1]}, InSmall: small})
+		s.pass()
+		want := 0
+		if sides[0] == sides[1] {
+			want = 1
+		}
+		for _, session := range []string{"ses_a", "ses_idle"} {
+			if told := s.stored(noneWaits, session); told != want {
+				t.Errorf("with the groups on the sides %v the owner of %s is told %d times that none waits, want %d", sides, session, told, want)
+			}
+		}
+		if key := keyOf(s); key != "ses_a" {
+			t.Errorf("with the groups on the sides %v the key names %q, want ses_a", sides, key)
+		}
+	}
+}
+
 // A message that comes before the key lands has to be seen: the key goes first, then the look.
 func TestTheKeyIsWrittenBeforeTheLookIntoTheMailbox(t *testing.T) {
 	s := newPassScene(t)

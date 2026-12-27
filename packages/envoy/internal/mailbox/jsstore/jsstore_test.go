@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -68,6 +69,7 @@ func TestStoreContract(t *testing.T) {
 				cluster.AwaitReady(t)
 			}
 		}
+		rig.StandStill = func(t *testing.T) func() { return standStill(t, cluster.Servers...) }
 		return rig
 	})
 }
@@ -93,8 +95,22 @@ func TestStoreContractOnOneServer(t *testing.T) {
 				})
 				return mend
 			},
+			StandStill: func(t *testing.T) func() { return standStill(t, server) },
 		}
 	})
+}
+
+func standStill(t *testing.T, servers ...*testnats.Server) (goOn func()) {
+	t.Helper()
+	var thaws []func()
+	for _, server := range servers {
+		thaws = append(thaws, server.Freeze(t))
+	}
+	return func() {
+		for _, thaw := range thaws {
+			thaw()
+		}
+	}
 }
 
 func streamConfig(name, prefix string, replicas int) nats.StreamConfig {
@@ -178,10 +194,10 @@ func TestALostAnswerIsNeverARefusal(t *testing.T) {
 	proxy := testnats.StartProxy(t, url)
 	through := jsstore.New(connect(t, proxy.URL()), stream)
 
-	const second, busyMachine = time.Second, 500 * time.Millisecond
+	const second, limit, busyMachine = time.Second, 5 * time.Second, 500 * time.Millisecond
 	withheld := proxy.WithholdPublishAck(stream, 1)
 	began := time.Now()
-	if stored, err := through.Put(t.Context(), subject, nil, []byte("x")); !errors.Is(err, mailbox.ErrTryAgain) || time.Since(began) > second+busyMachine {
+	if stored, err := through.Put(t.Context(), subject, nil, []byte("x")); !errors.Is(err, mailbox.ErrTryAgain) || time.Since(began) > limit+busyMachine {
 		t.Fatalf("a put whose answer was lost: %+v, %v after %s", stored, err, time.Since(began))
 	}
 	withheld.Release()
@@ -192,22 +208,47 @@ func TestALostAnswerIsNeverARefusal(t *testing.T) {
 		t.Fatalf("the stream ends at %d: the put was sent more than once", last)
 	}
 
+	read := func(s *jsstore.Store) error { _, err := s.Read(t.Context(), subject); return err }
+	list := func(s *jsstore.Store) error { _, err := s.Subjects(t.Context(), ""); return err }
+	end := func(s *jsstore.Store) error { return s.End(t.Context(), subject, 1) }
+	var group sync.WaitGroup
 	for _, row := range []struct {
-		name, api string
-		call      func(*jsstore.Store) error
-		again     int
-		want      error
+		name, api  string
+		call       func(*jsstore.Store) error
+		lost, sent int
+		within     time.Duration
+		want       error
 	}{
-		{"a read is asked again", "STREAM.MSG.GET.", func(s *jsstore.Store) error { _, err := s.Read(t.Context(), subject); return err }, 2, nil},
-		{"an end is not", "STREAM.PURGE.", func(s *jsstore.Store) error { return s.End(t.Context(), subject, 1) }, 1, mailbox.ErrTryAgain},
+		{"a read whose first answer is lost", "STREAM.MSG.GET.", read, 1, 2, second, nil},
+		{"a read without an answer", "STREAM.MSG.GET.", read, 100, 5, limit, mailbox.ErrTryAgain},
+		{"a list of the whole stream without an answer", "STREAM.INFO.", list, 100, 5, limit, mailbox.ErrTryAgain},
+		{"an end whose answer is lost", "STREAM.PURGE.", end, 1, 1, limit, mailbox.ErrTryAgain},
 	} {
 		relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API."+row.api+stream)
 		lossy := jsstore.New(connect(t, relay.URL()), stream)
-		relay.Arm(1)
-		if err := row.call(lossy); !errors.Is(err, row.want) || relay.Sent() != row.again {
-			t.Errorf("%s: %v after %d requests, want %v after %d", row.name, err, relay.Sent(), row.want, row.again)
-		}
+		relay.Arm(row.lost)
+		group.Go(func() {
+			began := time.Now()
+			err := row.call(lossy)
+			if took := time.Since(began); !errors.Is(err, row.want) || relay.Sent() != row.sent || took > row.within+busyMachine {
+				t.Errorf("%s: %v after %d requests and %s, want %v after %d and %s", row.name, err, relay.Sent(), took, row.want, row.sent, row.within)
+			}
+		})
 	}
+	withheld = proxy.WithholdPublishAck(stream, 2)
+	group.Go(func() {
+		if stored, err := through.Put(t.Context(), prefix+"a.b.2", nil, []byte("x")); err != nil || stored.Found || stored.Sequence != 2 {
+			t.Errorf("a put whose answer is three seconds late: %+v, %v", stored, err)
+		}
+	})
+	<-withheld.Held()
+	held := time.Now()
+	testwait.Until(t, "the answer to be three seconds late", func() (time.Duration, bool) {
+		late := time.Since(held)
+		return late, late >= 3*time.Second
+	})
+	withheld.Release()
+	group.Wait()
 	if got, err := store.Read(t.Context(), subject); err != nil || string(got.Body) != "x" {
 		t.Errorf("the copy after an end that never arrived: %+v, %v", got, err)
 	}

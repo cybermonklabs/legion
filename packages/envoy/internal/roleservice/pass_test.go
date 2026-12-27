@@ -234,13 +234,27 @@ func TestAPassEndsWhatIs72HoursOld(t *testing.T) {
 	if s.waiting("reviewer") != 1 || s.stored(senderNotice, "") != 1 {
 		t.Errorf("after 72 hours %d copies wait and %d senders are told, want 1 and 1", s.waiting("reviewer"), s.stored(senderNotice, ""))
 	}
-	if ended := s.signal(`envoy_role_service_messages_ended_total{how="age"}`); ended != 1 {
-		t.Errorf("%v messages are counted as ended by age, want 1", ended)
+	s.wants(`envoy_role_service_messages_ended_total{how="age"}`, 1)
+}
+
+func TestAMessageWhoseSenderCannotBeToldStaysAndStopsNoPush(t *testing.T) {
+	s := newPassScene(t)
+	s.stores("reviewer", "old")
+	s.world.Pass(72 * time.Hour)
+	s.claims("reviewer", "ses_a", native.RoleClaimModeSoft)
+	s.stores("reviewer", "young")
+	engine := s.on(storetest.Around(s.world.Stores(), refuses("Notices.Store")))
+	if err := engine.Pass(t.Context()); err == nil {
+		t.Error("a pass that cannot tell a sender is whole")
+	}
+	if s.waiting("reviewer") != 2 || len(s.world.Pushes()) != 1 {
+		t.Errorf("%d copies wait and %d pushes went out, want 2 and 1", s.waiting("reviewer"), len(s.world.Pushes()))
 	}
 }
 
-// busy is a world in which a pass has every kind of work, for several roles each.
-func busy(t *testing.T) (*passScene, []work) {
+// busy is a world in which a pass has every kind of work, for several roles each. With answered the
+// owners of suspended sessions hear that none waits, and one of their roles has only its key.
+func busy(t *testing.T, answered bool) (*passScene, []work) {
 	s := newPassScene(t)
 	var all []work
 	epochs := map[string]uint64{}
@@ -259,8 +273,11 @@ func busy(t *testing.T) (*passScene, []work) {
 		epochs[role] = s.claims(role, session, native.RoleClaimModeSoft)
 		s.marks(session, 5)
 		all = append(all, work{role, func() bool {
-			return record(t, &s.world.Links, "suspended.ACME."+role).Found && s.stored(noneWaits, session) == 1
+			return record(t, &s.world.Links, "suspended.ACME."+role).Found && (!answered || s.stored(noneWaits, session) == 1)
 		}})
+	}
+	if !answered {
+		return s, all
 	}
 	key, err := rolelease.EncodeSuspendedRole(rolelease.SuspendedRole{
 		Role: acme("suspended0"), Session: "ses_s0", Process: "p", Principal: "person-1", Epoch: epochs["suspended0"], Mark: 5,
@@ -300,7 +317,7 @@ func put(t *testing.T, bucket roleservice.Bucket, key, value string) {
 }
 
 func TestTwoReplicasGiveEachNoticeAndEachWakeOnce(t *testing.T) {
-	s, all := busy(t)
+	s, all := busy(t, true)
 	var both sync.WaitGroup
 	for _, replica := range []*roleservice.Engine{s.world.Engine(), s.world.Engine()} {
 		both.Go(func() {
@@ -319,13 +336,13 @@ func TestTwoReplicasGiveEachNoticeAndEachWakeOnce(t *testing.T) {
 }
 
 func TestAnErrorAtOneStoreCallStopsNoOtherRole(t *testing.T) {
-	clean, all := busy(t)
+	clean, all := busy(t, true)
 	count := new(oneFault)
 	if err := clean.on(storetest.Around(clean.world.Stores(), count.hook)).Pass(t.Context()); err != nil || left(all) != nil {
 		t.Fatalf("without an error Pass = %v, and it leaves %v", err, left(all))
 	}
 	for nth := 1; nth <= count.made; nth++ {
-		s, all := busy(t)
+		s, all := busy(t, true)
 		fault := &oneFault{nth: nth}
 		engine := s.on(storetest.Around(s.world.Stores(), fault.hook))
 		err := engine.Pass(t.Context())
@@ -361,7 +378,7 @@ func TestAPassActsOnlyWhereTheServiceServesAndTheClocksAgree(t *testing.T) {
 		{"the store's clock is further ahead", roleservice.Groups{Small: service, Rest: service}, -10*time.Second - 1, nil, false},
 	} {
 		t.Run(row.what, func(t *testing.T) {
-			s, all := busy(t)
+			s, all := busy(t, false)
 			over := rolelease.Link{Session: "ses_b", Replaced: "ses_a", Principal: "person-1", At: s.world.Now().Add(-30 * day)}
 			linkAt(t, s, over)
 			s.world.Serve(row.groups)
@@ -397,14 +414,18 @@ func TestMailThatCannotBeReadIsCountedAndStopsNothing(t *testing.T) {
 			t.Errorf("the copy that cannot be read stops the wake of %s", role)
 		}
 	}
-	if got := s.signal("envoy_role_service_unreadable_copies"); got != 3 {
-		t.Errorf("%v copies are counted as unreadable, want 3", got)
-	}
+	s.wants(unreadableSeries, 3)
 	for _, name := range []string{strings.TrimSuffix(noRole, ".c0"), undecodable[len(undecodable)-2:], "ACME.tester"} {
 		if !strings.Contains(s.log.String(), name) {
 			t.Errorf("no error names %s:\n%s", name, &s.log)
 		}
 	}
+	s.world.Pass(72 * time.Hour)
+	s.pass()
+	if s.waiting("reviewer") != 1 || s.waiting("tester") != 1 {
+		t.Errorf("after 72 hours %d and %d copies are left, want the one of each role that cannot be read", s.waiting("reviewer"), s.waiting("tester"))
+	}
+	s.wants(unreadableSeries, 3)
 }
 
 func TestRunPassesAtOnceAndThenEachMinute(t *testing.T) {

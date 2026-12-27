@@ -177,7 +177,7 @@ func (r *rig) agent(session string, projects ...string) *agent {
 // beat writes the presence of the agent's process.
 func (a *agent) beat() {
 	a.r.t.Helper()
-	record := native.Presence{Protocol: 1, SessionID: a.by.Session, ClientInstanceID: a.process, Plugin: "scenario", PluginVersion: "1", MachineID: "machine", Host: "host", Dir: "/", Title: "agent"}
+	record := native.Presence{SessionID: a.by.Session, ClientInstanceID: a.process, Plugin: "scenario", PluginVersion: "1", MachineID: "machine", Host: "host", Dir: "/", Title: "agent"}
 	if _, err := presence.Write(testwait.Context(a.r.t), a.r.admin, a.by.Session, record); err != nil {
 		a.r.t.Fatal(err)
 	}

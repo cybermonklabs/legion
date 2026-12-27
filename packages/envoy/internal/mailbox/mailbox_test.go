@@ -72,7 +72,7 @@ func (f *fixture) ids(t *testing.T, of mailbox.Name) string {
 type owner struct {
 	act   func(mailbox.Act) error
 	see   map[mailbox.ID]mailbox.Answer
-	fails map[string]bool
+	fails map[string]error
 	still func(mailbox.ID) bool
 	log   []string
 }
@@ -105,10 +105,7 @@ func (o *owner) note(what string, c mailbox.Copy) error {
 		what = "too late: " + what
 	}
 	o.log = append(o.log, what+" "+string(c.ID))
-	if o.fails[what+" "+string(c.ID)] {
-		return errOwner
-	}
-	return nil
+	return o.fails[what+" "+string(c.ID)]
 }
 
 func numbered(from, to int) string {
@@ -238,7 +235,7 @@ func TestEndings(t *testing.T) {
 		answer   mailbox.Answer
 		broken   bool
 		stopped  bool
-		tellFail bool
+		tellFail error
 		want     mailbox.Outcome
 		err      error
 		left     string
@@ -252,10 +249,10 @@ func TestEndings(t *testing.T) {
 		{name: "a copy that cannot be read stays", id: "a", answer: mailbox.Yes, broken: true, err: mailbox.ErrUnreadable, left: "a b"},
 		{name: "a store without an answer", id: "a", answer: mailbox.Yes, stopped: true, err: mailbox.ErrTryAgain, left: "a b"},
 		{name: "an id that names many", id: "*", answer: mailbox.Yes, err: mailbox.ErrInvalid, left: "a b"},
-		{name: "a sender that cannot be told", id: "a", answer: mailbox.Yes, tellFail: true, err: mailbox.ErrTryAgain, left: "a b", told: true},
+		{name: "a sender that cannot be told", id: "a", answer: mailbox.Yes, tellFail: errOwner, err: mailbox.ErrTryAgain, left: "a b", told: true},
 	} {
 		for _, refuse := range []bool{false, true} {
-			if row.tellFail && !refuse {
+			if row.tellFail != nil && !refuse {
 				continue
 			}
 			t.Run(fmt.Sprintf("%s/refuse=%t", row.name, refuse), func(t *testing.T) {
@@ -263,7 +260,7 @@ func TestEndings(t *testing.T) {
 				f := newFixture(t)
 				f.put(t, inbox, "a", "x")
 				f.put(t, inbox, "b", "x")
-				o := &owner{see: map[mailbox.ID]mailbox.Answer{"a": row.answer}, fails: map[string]bool{told: row.tellFail}}
+				o := &owner{see: map[mailbox.ID]mailbox.Answer{"a": row.answer}, fails: map[string]error{told: row.tellFail}}
 				o.still = func(id mailbox.ID) bool { return strings.Contains(f.ids(t, inbox), string(id)) }
 				ref := mailbox.Ref{ID: row.id, Sequence: 2 + row.later}
 				if row.broken {
@@ -340,7 +337,7 @@ func TestExpire(t *testing.T) {
 	if _, err := f.Put(t.Context(), inbox, moved); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []mailbox.ID{"broken", "gapless", "old", "untold"} {
+	for _, id := range []mailbox.ID{"broken", "gapless", "old", "unknown", "untold"} {
 		f.put(t, inbox, id, "x")
 	}
 	f.now = f.now.Add(time.Nanosecond)
@@ -348,19 +345,22 @@ func TestExpire(t *testing.T) {
 	f.breakCopy(inbox, "broken")
 	f.now = f.now.Add(maxAge - time.Nanosecond)
 
-	o := &owner{fails: map[string]bool{"told expired untold": true, "gap gapless": true}}
+	o := &owner{fails: map[string]error{
+		"told expired untold": errOwner, "gap gapless": errOwner,
+		"told expired unknown": fmt.Errorf("the owner's record: %w", mailbox.ErrUnreadable),
+	}}
 	o.still = func(id mailbox.ID) bool {
 		_, err := f.Find(t.Context(), inbox, id)
 		return err == nil
 	}
 	ended, unreadable, err := f.Expire(t.Context(), inbox, o)
-	if ended != 2 || unreadable != 1 || !errors.Is(err, mailbox.ErrTryAgain) {
+	if ended != 2 || unreadable != 2 || !errors.Is(err, mailbox.ErrTryAgain) {
 		t.Errorf("ended %d, unreadable %d, %v", ended, unreadable, err)
 	}
-	if left := f.ids(t, inbox); left != "broken gapless untold young" {
+	if left := f.ids(t, inbox); left != "broken gapless unknown untold young" {
 		t.Errorf("%q is left", left)
 	}
-	want := []string{"told expired gapless", "gap gapless", "told expired moved", "gap moved", "told expired old", "gap old", "told expired untold"}
+	want := []string{"told expired gapless", "gap gapless", "told expired moved", "gap moved", "told expired old", "gap old", "told expired unknown", "told expired untold"}
 	if !slices.Equal(o.log, want) {
 		t.Errorf("the owner heard %q\nwant %q", o.log, want)
 	}
@@ -550,6 +550,7 @@ func TestStoreContract(t *testing.T) {
 				store.StopLeader(true)
 				return func() { store.StopLeader(false) }
 			},
+			StandStill: func(*testing.T) func() { return store.Hold() },
 		}
 	})
 }

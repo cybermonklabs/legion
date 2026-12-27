@@ -32,11 +32,13 @@ const (
 	markKey = native.MarkRecordKeyPrefix + "ses_1"
 )
 
-// rights is all that the service may send, so a case fails at a request that no grant names: a direct get,
-// which a server that is behind answers too, or a consumer on another stream than the leases'.
+// rights is all that the service may send, so a case fails at a request that no grant names: a direct get
+// of anything but fan-out's word, since a server that is behind answers it too, or a consumer on another
+// stream than the leases'.
 func rights() []string {
 	allow := []string{
 		"$JS.API.INFO", // bustest.Client alone asks it
+		"$JS.API.DIRECT.GET." + fanoutStream + ".$KV." + native.FanoutBucket + "." + native.MarksReconciledKey,
 		"$JS.API.STREAM.INFO." + rolestore.MailStream,
 		"$JS.API.STREAM.INFO." + bus.Stream,
 		"$JS.API.CONSUMER.CREATE." + leasesStream + ".>",
@@ -49,6 +51,9 @@ func rights() []string {
 		storetest.PushSubject,
 	}
 	for _, bucket := range rolestoretest.Buckets() {
+		if bucket == native.FanoutBucket {
+			continue
+		}
 		allow = append(allow, "$JS.API.STREAM.INFO.KV_"+bucket, "$JS.API.STREAM.MSG.GET.KV_"+bucket)
 	}
 	return allow

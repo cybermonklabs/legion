@@ -20,7 +20,7 @@ var ErrInvalidSend = errors.New("the send cannot be taken")
 
 const (
 	daemonNotices = "notifications.envoy.kept.daemon."
-	// The keys of these messages are the listener's own.
+	// takenOverKey begins the dedupe key that a listener gives a message which it hands to a new holder.
 	takenOverKey = "agent.takeover."
 )
 

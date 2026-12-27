@@ -82,6 +82,7 @@ func TestLeasesAreReadWholeOrNotAtAll(t *testing.T) {
 	codec(t, rolelease.EncodeLease, func(raw []byte) (rolelease.Lease, error) { return rolelease.DecodeLease(architect, raw) },
 		[]rolelease.Lease{
 			heldBy(),
+			heldBy(func(l *rolelease.Lease) { l.Holder.Principal = "" }),
 			heldBy(func(l *rolelease.Lease) {
 				l.GapAt, l.GoneAt, l.Holder.HandedBackAt = gap, ago(time.Second), gap
 				l.Holder.Process, l.Holder.Context, l.Holder.Sees = "", "", seeing()
@@ -100,7 +101,6 @@ func TestLeasesAreReadWholeOrNotAtAll(t *testing.T) {
 			"a gap with a release":                       {Role: architect, GapAt: gap, ReleasedAt: gap},
 			"a release whose holder went":                {Role: architect, Epoch: 1, ReleasedAt: gap, GoneAt: gap},
 			"a holder without a session":                 heldBy(func(l *rolelease.Lease) { l.Holder.Session = "" }),
-			"a holder without a principal":               heldBy(func(l *rolelease.Lease) { l.Holder.Principal = "" }),
 			"a holder with another word for its context": heldBy(func(l *rolelease.Lease) { l.Holder.Context = "ctx" }),
 			"a holder that never claimed":                heldBy(func(l *rolelease.Lease) { l.Holder.ClaimedAt = time.Time{} }),
 			"projects out of order":                      heldBy(func(l *rolelease.Lease) { l.Holder.Sees = seeing("CORE", "ACME") }),

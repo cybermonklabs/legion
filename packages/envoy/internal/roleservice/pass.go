@@ -45,13 +45,13 @@ func (e *Engine) Run(ctx context.Context) {
 // the leases, answers their owners, and cleans up once an hour. An error at one role stops nothing at
 // another, and is returned at the end: the pass was not whole then. An engine runs one pass at a time.
 func (e *Engine) Pass(ctx context.Context) error {
-	err := e.passGroups(ctx)
-	if errors.Is(err, errClock) {
+	servesAll, err := e.passGroups(ctx)
+	if err != nil {
 		return err
 	}
-	err = errors.Join(err, e.passMail(ctx))
+	err = e.passMail(ctx)
 	held, heldErr := e.heldLeases(ctx)
-	err = errors.Join(err, e.passSuspended(ctx, held, heldErr))
+	err = errors.Join(err, e.passSuspended(ctx, held, heldErr, servesAll))
 	if now := e.now(); now.Sub(e.pass.tidied) >= tidyEvery {
 		e.pass.tidied = now
 		err = errors.Join(err, e.tidy(ctx, held))
@@ -62,20 +62,24 @@ func (e *Engine) Pass(ctx context.Context) error {
 	return err
 }
 
-func (e *Engine) passGroups(ctx context.Context) error {
-	before := e.now()
-	answer, err := e.stores.Groups.Read(ctx)
+// passGroups says whether this service serves both groups.
+func (e *Engine) passGroups(ctx context.Context) (bool, error) {
+	var before time.Time
+	answer, err := twice(func() (Groups, error) {
+		before = e.now()
+		return e.stores.Groups.Read(ctx)
+	})
 	if err != nil {
-		return fmt.Errorf("read who serves the roles: %w", err)
+		return false, fmt.Errorf("read who serves the roles: %w", err)
 	}
 	apart := max(before.Sub(answer.StoreTime), answer.StoreTime.Sub(e.now()), 0)
 	e.signals.clock.Set(apart.Seconds())
 	e.signals.sideOf("small", answer.Small.Side)
 	e.signals.sideOf("rest", answer.Rest.Side)
 	if apart > clockLimit {
-		return errClock
+		return false, errClock
 	}
-	return nil
+	return answer.Small.Side == SideService && answer.Rest.Side == SideService, nil
 }
 
 type mailSight struct {
@@ -122,13 +126,13 @@ func (e *Engine) passMail(ctx context.Context) error {
 
 func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Role, due bool) (mailSight, error) {
 	var expired error
+	var ended, untold int
 	if due {
-		var ended int
-		ended, _, expired = e.mail.Expire(ctx, mailbox.Name(role.Mailbox()), e.ender(role))
+		ended, untold, expired = e.mail.Expire(ctx, mailbox.Name(role.Mailbox()), e.ender(role))
 		e.signals.ended.Add(int64(ended), endedByAge)
 	}
 	mail, unreadable, err := e.unread(ctx, role)
-	sight := mailSight{unreadable: unreadable}
+	sight := mailSight{unreadable: max(unreadable, untold)}
 	if err != nil || len(mail) == 0 {
 		return sight, errors.Join(expired, err)
 	}

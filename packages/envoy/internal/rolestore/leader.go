@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// leaderTry is how long one read waits for a stream's leader before it asks again, and how long a write
 const (
 	// leaderTry is how long one read waits for a stream's leader before it asks again.
 	leaderTry = time.Second
@@ -39,6 +38,9 @@ func atLeader[T any](ctx context.Context, ask func(context.Context) (T, error)) 
 		}
 	}
 }
+
+// onConn sends each request on this connection, also if its client has another one by now, and names a
+// right that is missing.
 type onConn struct{ conn *nats.Conn }
 
 func (c onConn) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {

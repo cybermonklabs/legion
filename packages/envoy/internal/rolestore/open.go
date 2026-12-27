@@ -26,7 +26,7 @@ const (
 // revision could then land in a store that was made again.
 //
 // It makes no store. It is an error if one is missing, or if one would drop a message or an outcome before
-// its time.
+// its time. Fan-out's own bucket is none of them: without it the marks cannot be read.
 func Open(ctx context.Context, client *bus.Client, budget roleservice.Budget, logger *slog.Logger) (roleservice.Stores, func(), error) {
 	stores, end, err := open(ctx, client, budget, logger)
 	if err != nil {
@@ -44,7 +44,7 @@ func open(ctx context.Context, client *bus.Client, budget roleservice.Budget, lo
 	buckets := map[string]*Bucket{}
 	for _, name := range []string{
 		bus.RoleLeasesBucket, bus.RoleSuccessionBucket, OutcomesBucket, bus.RoleClaimBucket,
-		native.PresenceBucket, native.MarksBucket, native.FanoutBucket, bus.PrivateProjectsBucket,
+		native.PresenceBucket, native.MarksBucket, bus.PrivateProjectsBucket,
 	} {
 		if buckets[name], err = openBucket(ctx, conn, name); err != nil {
 			return roleservice.Stores{}, nil, err
@@ -83,7 +83,7 @@ func open(ctx context.Context, client *bus.Client, budget roleservice.Budget, lo
 		MaxAnswer: int(conn.MaxPayload()),
 		Groups:    groups{buckets[bus.RoleClaimBucket]},
 		Presence:  presences{buckets[native.PresenceBucket], js},
-		Marks:     marks{buckets[native.MarksBucket], buckets[native.FanoutBucket]},
+		Marks:     marks{buckets[native.MarksBucket]},
 		Projects:  &projects{list: buckets[bus.PrivateProjectsBucket], logger: logger, kept: map[string]judged{}},
 		Notices:   notices{js},
 		Budget:    budget,

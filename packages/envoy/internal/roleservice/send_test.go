@@ -87,8 +87,12 @@ func TestWhatASendIsAnswered(t *testing.T) {
 			if hasEvent := got.EventID != ""; hasEvent != (row.result == "stored") {
 				t.Errorf("a %s answer has the event id %q", got.Result, got.EventID)
 			}
-			if stored, charged := waiting(t, s), s.world.Taken(sender.Session); stored != row.stored || charged != row.charged {
+			if stored, charged := waiting(t, s), s.world.Taken(sender.Session)+s.world.Taken(""); stored != row.stored || charged != row.charged {
 				t.Errorf("%d copies stored and %d sends charged, want %d and %d", stored, charged, row.stored, row.charged)
+			}
+			outcomes, err := s.world.Outcomes.Keys(t.Context(), ">")
+			if recorded := len(outcomes) == 1; err != nil || recorded != (row.result != "unavailable") {
+				t.Errorf("the outcomes %q are recorded for a %s answer (%v)", outcomes, got.Result, err)
 			}
 		})
 	}
@@ -123,6 +127,12 @@ func TestASendThatCanNeverBeTakenIsAnError(t *testing.T) {
 			}
 		})
 	}
+	s, ask := plainScene(t), valid
+	ask.Envelope = envelopeOf(t, func(*contracts.Envelope) {})
+	unknown := rolelease.Caller{Kind: rolelease.CallerDaemon, Principal: "legion-daemon:ACME", Projects: []string{"ACME"}}
+	if got, err := s.engine.Send(t.Context(), unknown, ask); !errors.Is(err, roleservice.ErrInvalidSend) {
+		t.Errorf("a daemon whose identity is no project's: Send = %+v (%v), want ErrInvalidSend", got, err)
+	}
 	for what, raw := range map[string]string{"no JSON": "x", "no UTF-8": strings.Replace(string(envelopeOf(t, func(*contracts.Envelope) {})), "please", "\xff", 1)} {
 		s, ask := plainScene(t), valid
 		ask.Envelope = []byte(raw)
@@ -146,13 +156,16 @@ func TestASendThatWasStoredIsNeverRefused(t *testing.T) {
 }
 
 func TestTheSameIdOfTwoCallersIsTwoMessages(t *testing.T) {
-	s := plainScene(t)
-	first := s.send(sender, "m-1", nil)
-	delete(s.sent, "m-1")
-	other := agent("ses_other")
-	second := s.send(other, "m-1", nil)
-	if first.EventID == second.EventID || waiting(t, s) != 2 {
-		t.Errorf("events %s and %s, and %d copies, want two of each", first.EventID, second.EventID, waiting(t, s))
+	for _, principal := range []string{"person-1", ""} {
+		s := plainScene(t)
+		one, other := agent("ses_one"), agent("ses_other")
+		one.Principal, other.Principal = principal, principal
+		first := s.send(one, "m-1", nil)
+		delete(s.sent, "m-1")
+		second := s.send(other, "m-1", nil)
+		if first.EventID == second.EventID || waiting(t, s) != 2 {
+			t.Errorf("principal %q: events %s and %s, and %d copies, want two of each", principal, first.EventID, second.EventID, waiting(t, s))
+		}
 	}
 }
 

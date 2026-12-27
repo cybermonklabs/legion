@@ -29,7 +29,8 @@ const (
 	otherStream    = "source-1"
 )
 
-// Buckets are the buckets that rolestore.Open wants. The stream of each has KV_ before its name.
+// Buckets are the buckets that rolestore.Open wants, and fan-out's own, of which the service reads one
+// key. The stream of each has KV_ before its name.
 func Buckets() []string {
 	return []string{
 		bus.RoleLeasesBucket, bus.RoleSuccessionBucket, rolestore.OutcomesBucket, bus.RoleClaimBucket,

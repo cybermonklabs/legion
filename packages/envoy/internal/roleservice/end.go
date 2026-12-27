@@ -99,7 +99,7 @@ type dispatchNotice struct {
 func (e ender) notice(c mailbox.Copy, record rolelease.CopyRecord, n rolelease.Notice) ([]byte, error) {
 	var item contracts.Envelope
 	if err := json.Unmarshal(c.Body, &item); err != nil {
-		return nil, fmt.Errorf("the text of copy %s: %w", c.ID, err)
+		return nil, fmt.Errorf("%w: the text of copy %s: %w", mailbox.ErrUnreadable, c.ID, err)
 	}
 	now := e.now()
 	switch n.Reader {

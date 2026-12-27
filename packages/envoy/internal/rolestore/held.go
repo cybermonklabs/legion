@@ -33,7 +33,7 @@ func follow(ctx context.Context, leases *Bucket, logger *slog.Logger) (*heldLeas
 }
 
 func (h *heldLeases) end() {
-	ctx, cancel := context.WithTimeout(context.Background(), leaderTry)
+	ctx, cancel := context.WithTimeout(context.Background(), storeLimit)
 	defer cancel()
 	h.watcher.End(ctx)
 }

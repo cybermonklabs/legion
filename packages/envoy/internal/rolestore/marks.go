@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
+	"github.com/nats-io/nats.go"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -19,10 +19,12 @@ const (
 	marksHold = "hold.>"
 	// marksAtOnce is how many marks Standing reads side by side.
 	marksAtOnce = 16
+
+	reconciledGet = "$JS.API.DIRECT.GET.KV_" + native.FanoutBucket + ".$KV." + native.FanoutBucket + "." + native.MarksReconciledKey
 )
 
-// marks reads the suspend marks that fan-out writes, and fan-out's own records about them.
-type marks struct{ marks, fanout *Bucket }
+// marks reads the suspend marks that fan-out writes.
+type marks struct{ marks *Bucket }
 
 // history tells the store of the marks from one that was made again or restored.
 type history struct {
@@ -34,7 +36,7 @@ type history struct {
 // missing, and if the store was the same one before and after it looked.
 func (m marks) Read(ctx context.Context, session string) (rolelease.Mark, error) {
 	before, missing := m.whole(ctx, native.HeldKeyPrefix+session)
-	mark, found, err := m.mark(ctx, session)
+	mark, err := m.mark(ctx, session)
 	switch {
 	case err != nil:
 		return rolelease.Mark{}, err
@@ -42,11 +44,6 @@ func (m marks) Read(ctx context.Context, session string) (rolelease.Mark, error)
 		return mark, nil
 	case missing != nil:
 		return rolelease.Mark{}, missing
-	}
-	if !found {
-		if mark.EndedAt, err = m.tombstone(ctx, session); err != nil {
-			return rolelease.Mark{}, err
-		}
 	}
 	if err := m.same(ctx, before); err != nil {
 		return rolelease.Mark{}, err
@@ -68,7 +65,7 @@ func (m marks) Standing(ctx context.Context) (map[string]rolelease.Mark, error) 
 	group.SetLimit(marksAtOnce)
 	for i, key := range keys {
 		group.Go(func() (err error) {
-			read[i], _, err = m.mark(each, strings.TrimPrefix(key, native.MarkRecordKeyPrefix))
+			read[i], err = m.mark(each, strings.TrimPrefix(key, native.MarkRecordKeyPrefix))
 			return err
 		})
 	}
@@ -85,39 +82,38 @@ func (m marks) Standing(ctx context.Context) (map[string]rolelease.Mark, error) 
 }
 
 // mark reads the session's record. Fan-out never leaves a delete marker, so one is an error like any
-// other record that cannot be read.
-func (m marks) mark(ctx context.Context, session string) (mark rolelease.Mark, found bool, err error) {
+// other record that cannot be read. A session without a record has no end that still counts: fan-out keeps
+// an ended mark for days, and the rules ask about the last minutes.
+func (m marks) mark(ctx context.Context, session string) (rolelease.Mark, error) {
 	key := native.MarkRecordKeyPrefix + session
 	stored, err := m.marks.Read(ctx, key)
 	if err != nil {
-		return rolelease.Mark{}, false, err
+		return rolelease.Mark{}, err
 	}
 	if stored.Revision == 0 {
-		return rolelease.Mark{Stands: rolelease.No}, false, nil
+		return rolelease.Mark{Stands: rolelease.No}, nil
 	}
 	record, err := native.DecodeMarkRecord(stored.Value)
 	if err != nil {
-		return rolelease.Mark{}, false, fmt.Errorf("%s: %w", key, err)
+		return rolelease.Mark{}, fmt.Errorf("%s: %w", key, err)
 	}
 	if record.Ended != nil {
-		return rolelease.Mark{Stands: rolelease.No, EndedAt: record.Ended.At}, true, nil
+		return rolelease.Mark{Stands: rolelease.No, EndedAt: record.Ended.At}, nil
 	}
-	return rolelease.Mark{Stands: rolelease.Yes, Number: record.N, Actor: record.Actor, Lane: record.Lane, Sees: record.Visibility()}, true, nil
+	return rolelease.Mark{Stands: rolelease.Yes, Number: record.N, Actor: record.Actor, Lane: record.Lane, Sees: record.Visibility()}, nil
 }
 
-// tombstone is when the ended mark of the session was deleted, zero if no trace of one is left. That is
-// later than its end, so nothing that waits for the end comes too early.
-func (m marks) tombstone(ctx context.Context, session string) (time.Time, error) {
-	key := native.MarkCopyKeyPrefix + session
-	stored, err := m.fanout.Read(ctx, key)
-	if err != nil || !stored.Found {
-		return time.Time{}, err
+// reconciled is fan-out's word about the marks. Its bucket holds a secret beside it, so the service may
+// send this one direct get to it and nothing else. A server that is behind can answer: an old word names
+// another store or another generation, so it never makes the marks whole.
+func (m marks) reconciled(ctx context.Context) (native.MarksReconciled, error) {
+	answer, err := atLeader(ctx, func(ctx context.Context) (*nats.Msg, error) {
+		return onConn{m.marks.conn}.RequestWithContext(ctx, reconciledGet, nil)
+	})
+	if err != nil {
+		return native.MarksReconciled{}, fmt.Errorf("read %s: %w", native.MarksReconciledKey, err)
 	}
-	record, err := native.DecodeMarkCopy(stored.Value)
-	if err != nil || record.Tombstone == nil {
-		return time.Time{}, err
-	}
-	return record.Tombstone.DeletedAt, nil
+	return native.DecodeMarksReconciled(answer.Data)
 }
 
 // whole is an error if a mark can be missing: fan-out has not yet reconciled this store after a loss, or
@@ -128,15 +124,12 @@ func (m marks) whole(ctx context.Context, held string) (history, error) {
 	if err != nil {
 		return history{}, err
 	}
-	stored, err := m.fanout.Read(ctx, native.MarksReconciledKey)
+	reconciled, err := m.reconciled(ctx)
 	if err != nil {
 		return history{}, err
 	}
-	reconciled, err := native.DecodeMarksReconciled(stored.Value)
+	stored, err := m.marks.Read(ctx, native.ReconcileGenKey)
 	if err != nil {
-		return history{}, err
-	}
-	if stored, err = m.marks.Read(ctx, native.ReconcileGenKey); err != nil {
 		return history{}, err
 	}
 	last := native.ReconcileGen{Ended: true}

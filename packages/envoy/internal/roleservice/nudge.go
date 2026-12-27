@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolenotice"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -110,7 +110,7 @@ func (e *Engine) push(ctx context.Context, n rolelease.Nudge) error {
 	if err != nil {
 		return err
 	}
-	body, err := json.Marshal(rolePush{Protocol: native.RoleCallProtocol, Role: n.Role, HolderEpoch: n.Epoch})
+	body, err := json.Marshal(rolePush{Protocol: native.RoleCallProtocol, Role: n.Role.Name, HolderEpoch: n.Epoch})
 	if err != nil {
 		return err
 	}
@@ -133,34 +133,52 @@ type wakeReport struct {
 	Kept bool   `json:"kept"`
 }
 
-// wakeRole stores the report for every daemon, and for the daemon of the project that the role's name
-// says.
+// wakeSubjects are where the daemons that may know the role read. Every daemon reads the shared subject,
+// so a role of a private project goes to the lane of that project alone.
+func (e *Engine) wakeSubjects(ctx context.Context, role rolelease.Role) ([]string, error) {
+	public := rolelease.Yes
+	if role.Project != contracts.NoProject {
+		public = e.stores.Projects.Public(ctx, role.Project)
+	}
+	switch {
+	case public == rolelease.Unknown:
+		return nil, errProject
+	case public == rolelease.Yes && contracts.RoleProject(role.Name) == contracts.NoProject:
+		return []string{legionWakes}, nil
+	}
+	lane, err := listenerwire.ProjectWakeSubject(role.Project, public == rolelease.No)
+	if public == rolelease.No {
+		return []string{lane}, err
+	}
+	return []string{legionWakes, lane}, err
+}
+
 func (e *Engine) wakeRole(ctx context.Context, n rolelease.Nudge, now time.Time) error {
-	report := wakeReport{Kind: "role_message", Role: n.Role, At: now.UnixMilli(), Kept: true}
+	subjects, err := e.wakeSubjects(ctx, n.Role)
+	if err != nil {
+		return err
+	}
+	report := wakeReport{Kind: "role_message", Role: n.Role.Key(), At: now.UnixMilli(), Kept: true}
 	payload, err := json.Marshal(report)
 	if err != nil {
 		return err
 	}
 	eventID := rolenotice.KeyedEventID(n.ID)
-	item := contracts.Envelope{
-		EventID: eventID, Source: "envoy", SourceEventID: eventID, Topic: legionWakes, DedupeKey: n.ID, IssuedAt: report.At,
-		PayloadSummary: "legion wake: " + report.Kind + " " + n.Role, Payload: string(payload), TraceID: eventID,
+	for _, subject := range subjects {
+		body, err := json.Marshal(contracts.Envelope{
+			EventID: eventID, Source: "envoy", SourceEventID: eventID, Topic: subject, DedupeKey: n.ID, IssuedAt: report.At,
+			PayloadSummary: "legion wake: " + report.Kind + " " + report.Role, Payload: string(payload), TraceID: eventID,
+		})
+		if err != nil {
+			return err
+		}
+		id := n.ID
+		if subject != legionWakes {
+			id += ":" + subject
+		}
+		if err := e.stores.Notices.Store(ctx, subject, id, body); err != nil {
+			return err
+		}
 	}
-	if err := e.storeEnvelope(ctx, n.ID, item); err != nil {
-		return err
-	}
-	project := contracts.RoleProject(n.Role)
-	if project == contracts.NoProject {
-		return nil
-	}
-	item.Topic = contracts.LegionWakeSubject(strings.ToLower(project))
-	return e.storeEnvelope(ctx, n.ID+":"+item.Topic, item)
-}
-
-func (e *Engine) storeEnvelope(ctx context.Context, id string, item contracts.Envelope) error {
-	body, err := json.Marshal(item)
-	if err != nil {
-		return err
-	}
-	return e.stores.Notices.Store(ctx, item.Topic, id, body)
+	return nil
 }

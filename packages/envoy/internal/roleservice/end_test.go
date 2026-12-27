@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/mailbox"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -29,6 +30,8 @@ func notices(s *scene) []storetest.Notice {
 
 func TestWhatASenderIsToldOfTheEnd(t *testing.T) {
 	operator := rolelease.Caller{Kind: rolelease.CallerOperator, Principal: "person-2", SeesAll: true}
+	unnamed := sender
+	unnamed.Principal = ""
 	forSession := func(ask *roleservice.SendRequest) { ask.SourceSession = sender.Session }
 	at := start.UnixMilli()
 	for _, row := range []struct {
@@ -38,9 +41,10 @@ func TestWhatASenderIsToldOfTheEnd(t *testing.T) {
 		body    func(t *testing.T, raw []byte, event, id string, expired bool)
 	}{
 		{sender, nil, "notifications.envoy.notice.ACME.ses_sender", letter},
+		{unnamed, nil, "notifications.envoy.notice.ACME.ses_sender", letter},
 		{operator, forSession, "notifications.envoy.notice.ACME.ses_sender", letter},
 		{dispatch, nil, "notifications.envoy.kept.expired.ACME.reviewer", func(t *testing.T, raw []byte, event, _ string, expired bool) {
-			want := map[string]any{"event_id": event, "source_event_id": "source-1", "role": "ACME.reviewer", "attempt": 1.0, "dedupe_key": "m-1",
+			want := map[string]any{"event_id": event, "source_event_id": "source-1", "role": "ACME.reviewer", "attempt": 1.0, "dedupe_key": "publish.m-1",
 				"sequence": 1.0, "kept_at": float64(at), "dropped_at": float64(at), "final_reason": "recipient_refused"}
 			if expired {
 				want["dropped_at"], want["final_reason"] = float64(at+72*time.Hour.Milliseconds()), "expired"
@@ -53,7 +57,7 @@ func TestWhatASenderIsToldOfTheEnd(t *testing.T) {
 		{daemon, nil, "notifications.envoy.kept.daemon.ACME.ACME.reviewer", func(t *testing.T, raw []byte, event, _ string, expired bool) {
 			want := listenerwire.RoleLaneException{
 				OriginalTopic: "notifications.role.ACME.reviewer", EventID: event, Reason: "recipient_refused", PayloadSummary: "the text of m-1",
-				Payload: "{\"kind\": \"<x>\"}", DedupeKey: "m-1", Source: "legion-daemon", SourceSession: "legion-daemon:ACME",
+				Payload: "{\"kind\": \"<x>\"}", DedupeKey: "publish.m-1", Source: "legion-daemon", SourceSession: "legion-daemon:ACME",
 			}
 			if expired {
 				want.Reason = "expired"
@@ -74,11 +78,12 @@ func TestWhatASenderIsToldOfTheEnd(t *testing.T) {
 					change = func(ask *roleservice.SendRequest) {
 						ask.SourceSession = "legion-daemon:ACME"
 						ask.Envelope = envelopeOf(t, func(item *contracts.Envelope) {
-							item.Source, item.SourceSession, item.PayloadSummary, item.Payload = "legion-daemon", "legion-daemon:ACME", "the text of m-1", "{\"kind\": \"<x>\"}"
+							item.Source, item.SourceSession, item.DedupeKey = "legion-daemon", "legion-daemon:ACME", "publish.m-1"
+							item.PayloadSummary, item.Payload = "the text of m-1", "{\"kind\": \"<x>\"}"
 						})
 					}
 				}
-				sent := s.send(row.by, "m-1", change)
+				sent := s.send(row.by, "publish.m-1", change)
 				if expired {
 					s.world.Pass(72*time.Hour - time.Second)
 					if err := s.engine.Pass(t.Context()); err != nil || len(notices(s)) != 0 {
@@ -96,7 +101,7 @@ func TestWhatASenderIsToldOfTheEnd(t *testing.T) {
 					t.Fatalf("notices = %+v, want one on %s", told, row.subject)
 				}
 				row.body(t, told[0].Body, sent.EventID, told[0].ID, expired)
-				if again := s.send(row.by, "m-1", change); again.Result != rolelease.SendEnded || again.Reason != map[bool]string{true: "expired", false: "recipient_refused"}[expired] {
+				if again := s.send(row.by, "publish.m-1", change); again.Result != rolelease.SendEnded || again.Reason != map[bool]string{true: "expired", false: "recipient_refused"}[expired] {
 					t.Errorf("the sender's repeat = %+v, want ended", again)
 				}
 				gap := s.page(a, 0).GapAt
@@ -123,7 +128,7 @@ func letter(t *testing.T, raw []byte, event, id string, expired bool) {
 	if got.Topic != "notifications.agent.ses_sender" || got.SourceEventID != event || got.DedupeKey != id || got.PayloadSummary != summary || got.IssuedAt != dropped.UnixMilli() {
 		t.Errorf("the letter is %+v", got)
 	}
-	for _, part := range []string{"The first line of the message is: the text of m-1", "Envoy kept the message at 2026-12-27T12:00:00Z", "The key of the message is m-1."} {
+	for _, part := range []string{"The first line of the message is: the text of publish.m-1", "Envoy kept the message at 2026-12-27T12:00:00Z", "The key of the message is m-1."} {
 		if !strings.Contains(got.Payload, part) {
 			t.Errorf("the letter does not say %q: %s", part, got.Payload)
 		}
@@ -187,4 +192,29 @@ type claimBefore struct {
 func (b claimBefore) Write(ctx context.Context, key string, value []byte, read uint64) (bool, error) {
 	b.run()
 	return b.Bucket.Write(ctx, key, value, read)
+}
+
+// Nobody can say who sent it, so it stays, and an alarm is raised by its count. A pass that failed for it
+// would fail each minute, and hide every other failure.
+func TestACopyThatCannotBeDecodedFailsNoPass(t *testing.T) {
+	s := plainScene(t)
+	s.send(sender, "m-1", nil)
+	s.holds(agent(sessionA))
+	s.read(agent(sessionA))
+	const box = "notifications.envoy.mailbox.role.ACME.reviewer."
+	good, err := s.world.Mail.Read(t.Context(), box+s.copies[0].Copy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, bad := range map[string]mailbox.Copy{
+		"1": {Meta: map[string]string{"Envoy-Role-Copy": `{"v":2}`}, Body: good.Body}, "2": {Body: good.Body}, "3": {Meta: good.Meta, Body: []byte("no JSON")},
+	} {
+		if _, err := s.world.Mail.Put(t.Context(), box+strings.Repeat(id, 64), bad.Meta, bad.Body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.world.Pass(72 * time.Hour)
+	if err := s.engine.Pass(t.Context()); err != nil || waiting(t, s) != 3 || len(notices(s)) != 1 {
+		t.Errorf("Pass = %v with %d copies left and %d notices, want a whole pass, three and one", err, waiting(t, s), len(notices(s)))
+	}
 }

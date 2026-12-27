@@ -79,14 +79,14 @@ func (b *Bucket) Keys(ctx context.Context, filter string) ([]string, error) {
 }
 
 func (b *Bucket) Write(ctx context.Context, key string, value []byte, read uint64) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, leaderTry)
+	ctx, cancel := context.WithTimeout(ctx, storeLimit)
 	defer cancel()
 	_, err := b.kv.UpdateWithin(ctx, key, value, read)
 	return landed(err)
 }
 
 func (b *Bucket) Delete(ctx context.Context, key string, read uint64) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, leaderTry)
+	ctx, cancel := context.WithTimeout(ctx, storeLimit)
 	defer cancel()
 	return landed(b.kv.DeleteWithin(ctx, key, jetstream.LastRevision(read)))
 }

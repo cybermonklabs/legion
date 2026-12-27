@@ -1,26 +1,46 @@
 package roleservice_test
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
+// A session finds the role by its name and its epoch. So a push names no project, also to a session that
+// holds two roles of one name.
 func TestThePushNamesTheRoleAndTheEpoch(t *testing.T) {
 	s := plainScene(t)
-	s.holds(agent(sessionA))
+	by := agent(sessionA)
+	s.holds(by)
+	s.world.Pass(time.Second)
+	by.Context = strings.Repeat("c", 64)
+	if got := s.engine.Claim(t.Context(), by, native.RoleClaimRequest{Role: "reviewer", Project: "CORE", ClientInstanceID: "p", Mode: native.RoleClaimModeSoft}); got.Result != native.RoleClaimResultHeld {
+		t.Fatalf("the claim of the other project's role = %+v", got)
+	}
 	s.send(sender, "m-1", nil)
-	want := `{"protocol":1,"role":"ACME.reviewer","holder_epoch":1798372800000000}`
-	pushes := s.world.Pushes()
-	if len(pushes) != 1 || pushes[0].Subject != "envoy.live.session.ses_a."+strings.Repeat("c", 64) || string(pushes[0].Body) != want {
-		t.Errorf("pushes = %+v, want one with %s", pushes, want)
+	s.send(sender, "m-2", func(ask *roleservice.SendRequest) {
+		ask.Project = "CORE"
+		ask.Envelope = envelopeOf(t, func(item *contracts.Envelope) { item.Topic = "notifications.role.CORE.reviewer" })
+	})
+	var got []string
+	for _, push := range s.world.Pushes() {
+		if push.Subject != "envoy.live.session.ses_a."+by.Context {
+			t.Errorf("a push is on %s", push.Subject)
+		}
+		got = append(got, string(push.Body))
+	}
+	want := []string{`{"protocol":1,"role":"reviewer","holder_epoch":1798372800000000}`, `{"protocol":1,"role":"reviewer","holder_epoch":1798372801000000}`}
+	if !slices.Equal(got, want) {
+		t.Errorf("pushes = %q, want %q", got, want)
 	}
 	if stored := s.world.Notices(); len(stored) != 0 {
 		t.Errorf("%+v is stored for a holder that runs", stored)
@@ -44,23 +64,33 @@ func TestAWakeOfTheOwnerNamesTheSessionAndTheTimeAlone(t *testing.T) {
 	}
 }
 
-func TestAWakeOfTheRoleIsTheReportOfToday(t *testing.T) {
+// Every daemon reads the two public subjects, so none of them may name the role of a private project.
+func TestAWakeOfTheRoleGoesWhereItsProjectIsKnown(t *testing.T) {
+	const shared, own, private = "notifications.legion.wake", "notifications.legion.acme.wake", "private.ACME.notifications.legion.acme.wake"
+	architect, reviewer := rolelease.Role{Project: "ACME", Name: "legion-acme-acme-12-architect"}, rolelease.Role{Project: "ACME", Name: "reviewer"}
 	for _, row := range []struct {
-		role, project, key string
-		subjects           []string
+		what     string
+		role     rolelease.Role
+		public   rolelease.Answer
+		subjects []string
 	}{
-		{"legion-acme-acme-12-architect", "ACME", "legion-acme-acme-12-architect", []string{"notifications.legion.wake", "notifications.legion.acme.wake"}},
-		{"reviewer", "ACME", "ACME.reviewer", []string{"notifications.legion.wake"}},
+		{"a public project's own role", architect, rolelease.Yes, []string{shared, own}},
+		{"a public project's other role", reviewer, rolelease.Yes, []string{shared}},
+		{"a private project's own role", architect, rolelease.No, []string{private}},
+		{"a private project's other role", reviewer, rolelease.No, []string{private}},
+		{"a project that nobody can judge", architect, rolelease.Unknown, nil},
+		{"a role of no project", rolelease.Role{Project: "_", Name: "reviewer"}, rolelease.Yes, []string{shared}},
 	} {
-		t.Run(row.key, func(t *testing.T) {
+		t.Run(row.what, func(t *testing.T) {
 			s := plainScene(t)
+			s.world.Private("ACME", row.public)
+			s.world.Private("_", rolelease.Unknown)
 			s.send(sender, "m-1", func(ask *roleservice.SendRequest) {
-				ask.Role, ask.Project = row.role, row.project
-				ask.Envelope = envelopeOf(t, func(item *contracts.Envelope) { item.Topic = "notifications.role." + row.key })
+				ask.Role, ask.Project = row.role.Name, row.role.Project
+				ask.Envelope = envelopeOf(t, func(item *contracts.Envelope) { item.Topic = "notifications.role." + row.role.Key() })
 			})
-			stored := s.world.Notices()
 			var subjects []string
-			for _, n := range stored {
+			for _, n := range s.world.Notices() {
 				subjects = append(subjects, n.Subject)
 				var got contracts.Envelope
 				if err := json.Unmarshal(n.Body, &got); err != nil {
@@ -70,17 +100,27 @@ func TestAWakeOfTheRoleIsTheReportOfToday(t *testing.T) {
 					t.Error(err)
 				}
 				wantID := got.DedupeKey
-				if n.Subject != "notifications.legion.wake" {
+				if n.Subject != shared {
 					wantID += ":" + n.Subject
 				}
-				payload := `{"kind":"role_message","role":"` + row.key + `","at":1798372800000,"kept":true}`
-				if got.Topic != n.Subject || got.Source != "envoy" || got.Payload != payload || got.PayloadSummary != "legion wake: role_message "+row.key ||
+				payload := `{"kind":"role_message","role":"` + row.role.Key() + `","at":1798372800000,"kept":true}`
+				if got.Topic != n.Subject || got.Source != "envoy" || got.Payload != payload || got.PayloadSummary != "legion wake: role_message "+row.role.Key() ||
 					!strings.HasPrefix(got.DedupeKey, "legion.wake.role.") || n.ID != wantID || got.EventID != got.SourceEventID || got.IssuedAt != start.UnixMilli() {
 					t.Errorf("the report on %s is %s under %s", n.Subject, n.Body, n.ID)
 				}
 			}
 			if !slices.Equal(subjects, row.subjects) {
 				t.Errorf("the reports are on %q, want %q", subjects, row.subjects)
+			}
+			if row.public != rolelease.Unknown {
+				return
+			}
+			if err := s.engine.Pass(t.Context()); err == nil || len(s.world.Notices()) != 0 {
+				t.Errorf("a pass while nobody can judge the project = %v with %+v, want an error and no wake", err, s.world.Notices())
+			}
+			s.world.Private("ACME", rolelease.No)
+			if err := s.engine.Pass(t.Context()); err != nil || len(s.world.Notices()) != 1 || s.world.Notices()[0].Subject != private {
+				t.Errorf("a pass once the project is private = %v with %+v, want one wake on its lane", err, s.world.Notices())
 			}
 		})
 	}
@@ -98,20 +138,20 @@ func TestEveryReplicaMakesTheIdOfAWakeWithOneSecret(t *testing.T) {
 	s := plainScene(t)
 	s.send(sender, "m-1", nil)
 	s.world.Links.Lose()
-	first := wakeIDs(s)
-	var replicas sync.WaitGroup
-	for range 8 {
-		engine := s.world.Engine()
-		replicas.Go(func() {
-			if err := engine.Pass(t.Context()); err != nil {
+	other := s.world.Engine()
+	late := s.world.EngineOn(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+		if call == (storetest.Call{Name: "Links.Write", Key: "wake-key"}) {
+			if err := other.Pass(t.Context()); err != nil {
 				t.Error(err)
 			}
-		})
+		}
+		return do()
+	}))
+	if err := late.Pass(t.Context()); err != nil {
+		t.Fatal(err)
 	}
-	replicas.Wait()
-	ids := wakeIDs(s)
-	if len(first) != 1 || len(ids) != 2 {
-		t.Fatalf("the wakes have the ids %q after a new secret, want two", ids)
+	if ids := wakeIDs(s); len(ids) != 2 {
+		t.Fatalf("the wakes have the ids %q, want one of the lost secret and one of the new", ids)
 	}
 	record, err := s.world.Links.Read(t.Context(), "wake-key")
 	if err != nil || len(record.Value) != 32 {

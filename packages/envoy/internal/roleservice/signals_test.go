@@ -10,12 +10,13 @@ import (
 )
 
 const (
-	wholePassSeries = "envoy_role_service_pass_completed_timestamp_seconds"
-	marksReadSeries = "envoy_role_service_marks_read"
-	oldestSeries    = "envoy_role_service_oldest_unread_seconds"
-	suspendedSeries = "envoy_role_service_suspended_oldest_unread_seconds"
-	clockSeries     = "envoy_role_service_clock_difference_seconds"
-	sideSeries      = "envoy_role_service_group_side"
+	wholePassSeries  = "envoy_role_service_pass_completed_timestamp_seconds"
+	marksReadSeries  = "envoy_role_service_marks_read"
+	unreadableSeries = "envoy_role_service_unreadable_copies"
+	oldestSeries     = "envoy_role_service_oldest_unread_seconds"
+	suspendedSeries  = "envoy_role_service_suspended_oldest_unread_seconds"
+	clockSeries      = "envoy_role_service_clock_difference_seconds"
+	sideSeries       = "envoy_role_service_group_side"
 )
 
 func seconds(at time.Time) float64 { return float64(at.UnixMilli()) / 1000 }
@@ -44,7 +45,7 @@ func TestTheSignalOfAPassMovesOnlyWhenItWasWhole(t *testing.T) {
 
 func TestTheSignalsOfWaitingMail(t *testing.T) {
 	s := newPassScene(t)
-	s.stores("tester", "m1")
+	s.stores("author", "m1")
 	s.world.Pass(time.Hour)
 	suspendedAgent(s)
 	s.stores("reviewer", "m2")

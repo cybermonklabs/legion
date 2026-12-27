@@ -33,6 +33,8 @@ type Rig struct {
 	// StopLeader leaves the stream without a leader until start is called. It is nil for a store
 	// on one server.
 	StopLeader func(t *testing.T) (start func())
+	// StandStill keeps every request waiting until goOn is called.
+	StandStill func(t *testing.T) (goOn func())
 }
 
 // Run runs every case on a store of its own.
@@ -50,6 +52,7 @@ func Run(t *testing.T, start func(t *testing.T) Rig) {
 		{"a full store refuses and loses nothing", fullStore},
 		{"an expiry makes room in a full store", expiryMakesRoom},
 		{"a copy that cannot be read is never gone", unreadable},
+		{"a store that stands still makes a call late and no more", standsStill},
 		{"no leader", noLeader},
 	} {
 		t.Run(c.name, func(t *testing.T) { c.run(t, start(t)) })
@@ -424,6 +427,47 @@ func unreadable(t *testing.T, r Rig) {
 	}
 }
 
+func standsStill(t *testing.T, r Rig) {
+	const still = 3 * time.Second
+	kept, ends := r.subject("a.b", "kept"), r.subject("a.b", "ends")
+	want := r.put(t, kept, "x")
+	ending := r.put(t, ends, "x")
+	var stored mailbox.Stored
+	var got mailbox.Copy
+	goOn := r.StandStill(t)
+	began := time.Now()
+	var group sync.WaitGroup
+	for name, call := range map[string]func() error{
+		"put": func() (err error) {
+			stored, err = r.Store.Put(t.Context(), r.subject("a.b", "new"), nil, []byte("x"))
+			return err
+		},
+		"read": func() (err error) { got, err = r.Store.Read(t.Context(), kept); return err },
+		"end":  func() error { return r.Store.End(t.Context(), ends, ending.Sequence) },
+	} {
+		group.Go(func() {
+			if err := call(); err != nil || time.Since(began) < still {
+				t.Errorf("%s: %v after %s", name, err, time.Since(began))
+			}
+		})
+	}
+	testwait.Until(t, "the store to have stood still for three seconds", func() (time.Duration, bool) {
+		stood := time.Since(began)
+		return stood, stood >= still
+	})
+	goOn()
+	group.Wait()
+	if stored.Found || stored.Sequence != ending.Sequence+1 || got.Ref != want.Ref {
+		t.Errorf("stored %+v after %d, read %+v, want %+v", stored, ending.Sequence, got.Ref, want.Ref)
+	}
+	if left := r.all(t); !slices.Equal(left, []string{kept, r.subject("a.b", "new")}) {
+		t.Errorf("the store holds %q", left)
+	}
+	if next := r.put(t, r.subject("a.b", "next"), "x"); next.Sequence != stored.Sequence+1 {
+		t.Errorf("the next copy is %+v: the put before it stored more than one", next)
+	}
+}
+
 func noLeader(t *testing.T, r Rig) {
 	if r.StopLeader == nil {
 		t.Skip("this store runs on one server, which leads alone")
@@ -455,15 +499,19 @@ func noLeader(t *testing.T, r Rig) {
 		}},
 	}
 	start := r.StopLeader(t)
-	const second, busyMachine = time.Second, 500 * time.Millisecond
+	const limit, busyMachine = 5 * time.Second, 500 * time.Millisecond
 	for range 2 {
+		var group sync.WaitGroup
 		for _, c := range calls {
-			began := time.Now()
-			err := c.call(t.Context())
-			if took := time.Since(began); !errors.Is(err, mailbox.ErrTryAgain) || took > second+busyMachine {
-				t.Errorf("%s without a leader: %v after %s", c.name, err, took)
-			}
+			group.Go(func() {
+				began := time.Now()
+				err := c.call(t.Context())
+				if took := time.Since(began); !errors.Is(err, mailbox.ErrTryAgain) || took > limit+busyMachine {
+					t.Errorf("%s without a leader: %v after %s", c.name, err, took)
+				}
+			})
 		}
+		group.Wait()
 	}
 	start()
 	for _, c := range calls {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -90,29 +91,35 @@ func TestTheHoldersAreThoseOfTheGroupsThatTheServiceServes(t *testing.T) {
 
 func TestTheHoldersComeInOrderInPagesThatFit(t *testing.T) {
 	s := newPassScene(t)
-	var want []string
+	by := agent("ses_a")
+	by.Projects = []string{"ACME", "ACME2"}
+	s.world.Seen("ses_a", "p")
+	want := []string{"ACME/legion-acme-acme-1-architect"}
 	for _, project := range []string{"ACME", "ACME2", "_"} {
 		for i := range 20 {
-			name := fmt.Sprintf("role-%02d", i)
-			by := agent("ses_a")
-			by.Projects = []string{"ACME", "ACME2"}
-			s.world.Seen("ses_a", "p")
-			ask := native.RoleClaimRequest{Role: name, Project: project, ClientInstanceID: "p", Mode: native.RoleClaimModeSoft}
-			if got := s.engine.Claim(t.Context(), by, ask); got.Result != native.RoleClaimResultHeld {
-				t.Fatalf("Claim = %+v", got)
-			}
-			want = append(want, project+"/"+name)
+			want = append(want, fmt.Sprintf("%s/role-%02d", project, i))
 		}
 	}
-	const limit = 1000
-	stores := s.world.Stores()
-	stores.MaxAnswer = limit
-	roles, pages, _ := s.holders(s.on(stores), limit)
-	if !slices.Equal(roles, want) {
-		t.Errorf("the pages hold %v, want %v", roles, want)
+	for _, role := range want {
+		project, name, _ := strings.Cut(role, "/")
+		ask := native.RoleClaimRequest{Role: name, Project: project, ClientInstanceID: "p", Mode: native.RoleClaimModeSoft}
+		if got := s.engine.Claim(t.Context(), by, ask); got.Result != native.RoleClaimResultHeld {
+			t.Fatalf("Claim = %+v", got)
+		}
 	}
-	// One holder takes about 115 bytes, so a page that is filled holds 8.
-	if pages > 8 {
-		t.Errorf("60 holders take %d pages of %d bytes, want at most 8", pages, limit)
+	for limit := 900; limit < 1050; limit++ {
+		stores := s.world.Stores()
+		stores.MaxAnswer = limit
+		roles, pages, _ := s.holders(s.on(stores), limit)
+		if !slices.Equal(roles, want) {
+			t.Fatalf("the pages of %d bytes hold %v, want %v", limit, roles, want)
+		}
+		// One holder takes at most 140 bytes, so a page that is filled holds 5 or more.
+		if pages > 13 {
+			t.Errorf("61 holders take %d pages of %d bytes, want at most 13", pages, limit)
+		}
+	}
+	if got := s.engine.Holders(t.Context(), native.RoleHoldersRequest{After: "no role"}); got.Result != native.RoleHoldersResultUnavailable || got.RetryAfterMs != 60_000 {
+		t.Errorf("a page after something that no answer gave = %+v, want unavailable for a minute", got)
 	}
 }

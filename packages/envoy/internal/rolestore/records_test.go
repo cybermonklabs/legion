@@ -127,14 +127,9 @@ func marksThatCanBeMissing(t *testing.T, r *rig, marks roleservice.Marks) {
 			rolestoretest.Resume(t, r.conn, "ses_1", moved)
 			rolestoretest.Reconcile(t, r.conn, "marks-0", 3)
 		}},
-		"the ended mark was deleted, and its tombstone is left": {want: rolelease.Mark{Stands: rolelease.No, EndedAt: moved}, standing: true, set: func(t *testing.T) {
-			value, err := native.EncodeMarkCopy(native.MarkCopy{Tombstone: &native.MarkTombstone{
-				Owner: "host-1", Actor: "actor-1", Case: native.MarkEndCaseA, N: 1, DeletedAt: moved, Version: 2, Term: native.MarkTerm{Counter: 1, StreamID: "fanout-1"},
-			}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			r.put(t, native.FanoutBucket, native.MarkCopyKeyPrefix+"ses_1", value)
+		"fan-out has no store": {set: func(t *testing.T) {
+			rolestoretest.Delete(t, r.conn, fanoutStream)
+			t.Cleanup(func() { rolestoretest.Make(t, r.cluster, r.conn, rolestoretest.Configs()[fanoutStream]) })
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -308,6 +303,9 @@ func openRefuses(t *testing.T, r *rig, client *bus.Client) {
 		}
 	}
 	for stream, config := range rolestoretest.Configs() {
+		if stream == fanoutStream {
+			continue
+		}
 		t.Run("without "+stream, func(t *testing.T) {
 			rolestoretest.Delete(t, r.conn, stream)
 			refused(t, stream)

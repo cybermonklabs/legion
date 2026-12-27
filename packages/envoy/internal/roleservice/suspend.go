@@ -25,9 +25,9 @@ type keySight struct {
 
 // passSuspended brings the key of each suspended role in step with its lease. Then it answers the owner
 // of each session whose roles all have their key and no mail. The keys go first: from the answer on, a
-// loss of the leases must not open a role to a soft claim. While one lease or key can be of any
-// session, because it cannot be read, no owner is answered.
-func (e *Engine) passSuspended(ctx context.Context, held []rolelease.Lease, heldErr error) error {
+// loss of the leases must not open a role to a soft claim. No owner is answered while a lease or a key
+// that cannot be read may be of any session, or while a listener may hold roles and mail of the session.
+func (e *Engine) passSuspended(ctx context.Context, held []rolelease.Lease, heldErr error, servesAll bool) error {
 	standing, marksErr := twice(func() (map[string]rolelease.Mark, error) { return e.stores.Marks.Standing(ctx) })
 	marksRead := 1.0
 	if marksErr != nil {
@@ -53,21 +53,15 @@ func (e *Engine) passSuspended(ctx context.Context, held []rolelease.Lease, held
 	sights := make([]keySight, len(roles))
 	rolesErr := e.each(ctx, len(roles), func(i int) error {
 		sights[i].session = holders[roles[i]]
-		err := e.serve(ctx, roles[i], func(ctx context.Context, group Group) error {
-			sight, err := e.tidyKey(ctx, group, roles[i])
+		return e.serve(ctx, roles[i], func(ctx context.Context, group Group) error {
+			sight, err := twice(func() (keySight, error) { return e.tidyKey(ctx, group, roles[i]) })
 			if err == nil {
 				sights[i] = sight
 			}
 			return err
 		})
-		if sights[i] == (keySight{}) {
-			if key, _, err := e.suspendedRole(ctx, roles[i]); err == nil && key != nil {
-				sights[i].session = key.Session
-			}
-		}
-		return err
 	})
-	of, open := map[string][]rolelease.Role{}, map[string]bool{"": heldErr != nil || keysErr != nil || marksErr != nil}
+	of, open := map[string][]rolelease.Role{}, map[string]bool{"": !servesAll || heldErr != nil || keysErr != nil || marksErr != nil}
 	for i, sight := range sights {
 		of[sight.session] = append(of[sight.session], roles[i])
 		open[sight.session] = open[sight.session] || !sight.kept

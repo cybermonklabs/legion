@@ -28,7 +28,6 @@ var orderSeed = flag.Uint64("order-seed", 0, "run this seed of TestTwoEnginesInE
 const (
 	orderSeeds  = 10_000
 	orderShards = 16
-	ownerLane   = "notifications.envoy.ownerwake.owner"
 )
 
 // Two engines share one world, which lets one store call go at a time, in the order of the seed. Each
@@ -279,7 +278,7 @@ func newOrders(seed uint64, plant planted) *orders {
 			stores = plant(r, stores)
 		}
 		now := func() time.Time { return r.world.Now().Add(r.fast) }
-		r.engines[i] = roleservice.New(stores, roleservice.Options{Now: now, Logger: slog.New(slog.DiscardHandler), Metrics: metrics.New()})
+		r.engines[i] = roleservice.New(stores, roleservice.Options{Now: now, Logger: slog.New(slog.DiscardHandler), Signals: roleservice.NewSignals(metrics.New())})
 		r.passes[i] = &client{}
 	}
 	for i, principal := range []string{"person-1", "person-1", "person-2"} {

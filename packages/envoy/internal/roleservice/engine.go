@@ -46,7 +46,6 @@ func New(stores Stores, options Options) *Engine {
 		stores: stores, now: options.Now, logger: options.Logger, signals: options.Signals,
 		groups: newGroups(stores.Groups, options.Now),
 		mail:   newMail(stores, options),
-		pass:   passMemory{told: map[string]toldMark{}},
 	}
 }
 
