@@ -2,6 +2,8 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+# shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
+. scripts/lib/pg-url.sh
 
 : "${DISPATCH_SESSION_TITLES_SCALE_URL:?names the Postgres server the runs create their databases on}"
 : "${DISPATCH_SESSION_TITLES_SCALE_NEWEST_EVENT_ID:?is the newest event id of production, read through GET /api/v1/events/log}"
@@ -15,8 +17,8 @@ export GOTMPDIR="$scratch/go-tmp"
 mkdir -p "$GOCACHE" "$GOTMPDIR"
 log="$scratch/session-titles-scale.log"
 
-psql "$DISPATCH_SESSION_TITLES_SCALE_URL" -X -A -t -c 'select version()'
-psql "$DISPATCH_SESSION_TITLES_SCALE_URL" -X -A -t -c "select name || ' = ' || current_setting(name) from pg_settings
+pg_url_run "$DISPATCH_SESSION_TITLES_SCALE_URL" psql -X -A -t -c 'select version()'
+pg_url_run "$DISPATCH_SESSION_TITLES_SCALE_URL" psql -X -A -t -c "select name || ' = ' || current_setting(name) from pg_settings
   where name in ('shared_buffers', 'work_mem', 'maintenance_work_mem', 'effective_cache_size', 'fsync', 'synchronous_commit',
                  'full_page_writes', 'wal_level', 'max_wal_size', 'jit', 'max_parallel_workers_per_gather')
   order by name"
