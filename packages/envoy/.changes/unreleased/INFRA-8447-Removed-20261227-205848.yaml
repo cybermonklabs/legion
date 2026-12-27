@@ -1,0 +1,13 @@
+kind: Removed
+body: |-
+  The listener grant (`natsgrant.Listener`, and with it `ListenerHost`, `WebhookListener`,
+  `WebhookListenerHost` and `Edge`) no longer holds the consumer PAUSE and RESET calls on
+  `ENVOY_NOTIFICATIONS.*`, or any call on the repair claims bucket `envoy_consumer_repairs`. No
+  listener sent any of them. `natsgrant.ConsumerRepairs` is gone, and the NATS account layout no
+  longer declares the bucket or crosses those calls into `CLIENTS`. The change reaches both the
+  hub's rendered listener users and the broker's NATS auth grants: a `gcp:NatsHub` with a
+  `listener` or `listenerMachineId` user replaces its VM once, with NATS down, and a clustered hub
+  reloads its users. A listener keeps the grant it connected with until it reconnects.
+time: 2026-12-27T20:58:48Z
+custom:
+    Issue: INFRA-8447
