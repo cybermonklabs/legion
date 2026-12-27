@@ -35,6 +35,22 @@ func Reopened(t testing.TB, database *store.Store, configure func(*pgxpool.Confi
 	return withTestDeadline(t, &store.Store{Pool: reopenedPool(t, database.Pool, configure)})
 }
 
+// ReopenedWithPool opens a second pool on database's database, as Reopened does, and also returns
+// the pgx pool under it, so a test can Reset every connection of that pool, a connection another
+// goroutine holds at that moment included.
+func ReopenedWithPool(t testing.TB, database *store.Store, configure func(*pgxpool.Config)) (*store.Store, *pgxpool.Pool) {
+	t.Helper()
+	config := database.Pool.Config()
+	configure(config)
+	opened, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		t.Fatalf("open a second pool on the same database: %v", err)
+	}
+	reopened := store.NewPool(opened)
+	closeThroughTheSharedWait(t, "a second pool on the test's database", reopened)
+	return withTestDeadline(t, &store.Store{Pool: reopened}), opened
+}
+
 func SingleConnection(t testing.TB, database *store.Store) *store.Store {
 	t.Helper()
 	return Reopened(t, database, func(config *pgxpool.Config) {
