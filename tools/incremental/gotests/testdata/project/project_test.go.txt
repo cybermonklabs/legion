@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"example.com/project/hooks"
 	"example.com/project/shape"
 	"example.com/project/store"
 )
@@ -46,6 +47,10 @@ func TestGreeting(t *testing.T) { t.Log(Greeting()) }
 func TestCount(t *testing.T) { t.Log(Count()) }
 
 func TestConfig(t *testing.T) { t.Log(Config()) }
+
+func TestHookIsSet(t *testing.T) { hooks.Set("mine") }
+
+func TestHookIsRead(t *testing.T) { t.Log(hooks.Hook()) }
 
 func TestSkips(t *testing.T) { t.Skip("not today") }
 

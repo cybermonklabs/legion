@@ -203,6 +203,7 @@ func (a *analysis) funcDecl(fs *fileScan, from token.Pos, d *ast.FuncDecl, nInit
 		store.WriteParts(h, "output", example.Output, strconv.FormatBool(example.Unordered))
 	}
 	decl.Sig, decl.SigRefs = a.signature(fs, d, m)
+	decl.Takes = d.Recv != nil || d.Type.Params.NumFields() > 0
 	decl.Writes, decl.Through = writtenVars(a.p.Info, d, false)
 	decl.Mutates, decl.Calls = receiverWrites(a.p.Info, d)
 	decl.Items, decl.Escaping = a.subtests(fs, from, d, decl.ID)

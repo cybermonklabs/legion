@@ -20,12 +20,15 @@ type Process struct {
 // Test is one top-level test of a process.
 //
 // Own are the declarations that ran while it held the record, and Left those that it depends on because
-// of what another test left in a variable; Left holds nothing that Own or Shared holds. Unknown names a
-// declaration that ran and that the analysis does not hold, and then nothing says what the test used.
+// of what another test left in a variable; Left holds nothing that Own or Shared holds. Shares says, where
+// it is not empty, through which variable another test can have handed this one a value that no
+// declaration explains. Unknown names a declaration that ran and that the analysis does not hold, and
+// then nothing says what the test used.
 type Test struct {
 	Name    string
 	Own     []int32
 	Left    []int32
+	Shares  string
 	Unknown string
 }
 
@@ -39,10 +42,12 @@ type Test struct {
 // also depends on whatever that function reaches and this process ran. A function that no process ran
 // wrote nothing.
 //
-// This does not see a value that a test hands to such a function, nor a write through a second name
-// for the variable, nor what a test leaves outside the process's variables, such as a row in a server
-// that both use. Tests that change each other in those ways are not independent of their order, and
-// no record of one run can say so.
+// A test can hand such a function a value of its own, and then no declaration says what the variable
+// holds. The same variable can lead to something outside the process that both tests change, such as a
+// server. Shares names such a variable. It is empty where no other test ran a function that writes one
+// that this test's code names and that its caller hands a value.
+//
+// A write through a second name for a variable is not seen.
 func Of(p marks.Process, b *analysis.Binary) Process {
 	at := make(map[string]int32, len(b.Uses))
 	writers := map[int32][]int32{}
@@ -85,6 +90,19 @@ func Of(p marks.Process, b *analysis.Binary) Process {
 			ran[i] = true
 		}
 	}
+	// writtenIn counts the top-level tests that ran a function, and byTest says which of them did.
+	writtenIn := map[int32]int{}
+	byTest := map[string]map[int32]bool{}
+	for k, t := range p.Tests {
+		if strings.Contains(t.Name, "/") {
+			continue
+		}
+		byTest[t.Name] = map[int32]bool{}
+		for _, i := range own[k] {
+			byTest[t.Name][i] = true
+			writtenIn[i]++
+		}
+	}
 	reached := map[int32][]int32{}
 	behind := func(w int32) []int32 {
 		if out, ok := reached[w]; ok {
@@ -100,6 +118,7 @@ func Of(p marks.Process, b *analysis.Binary) Process {
 			continue
 		}
 		held := map[int32]bool{}
+		shares := ""
 		queue := slices.Concat(out.Shared, own[k])
 		for at := 0; at < len(queue); at++ {
 			i := queue[at]
@@ -109,8 +128,16 @@ func Of(p marks.Process, b *analysis.Binary) Process {
 			held[i] = true
 			for _, v := range b.Uses[i].Vars {
 				for _, w := range writers[v] {
-					if ran[w] {
-						queue = append(queue, behind(w)...)
+					if !ran[w] {
+						continue
+					}
+					queue = append(queue, behind(w)...)
+					others := writtenIn[w]
+					if byTest[t.Name][w] {
+						others--
+					}
+					if shares == "" && b.Uses[w].Takes && others > 0 {
+						shares = b.Uses[v].ID + ", which " + b.Uses[w].ID + " writes with a value that its caller hands it"
 					}
 				}
 			}
@@ -118,7 +145,7 @@ func Of(p marks.Process, b *analysis.Binary) Process {
 		for _, i := range slices.Concat(out.Shared, own[k]) {
 			delete(held, i)
 		}
-		out.Tests = append(out.Tests, Test{Name: t.Name, Own: unique(own[k]), Left: slices.Sorted(maps.Keys(held)), Unknown: unknown[k]})
+		out.Tests = append(out.Tests, Test{Name: t.Name, Own: unique(own[k]), Left: slices.Sorted(maps.Keys(held)), Shares: shares, Unknown: unknown[k]})
 	}
 	return out
 }

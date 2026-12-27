@@ -337,11 +337,14 @@ func (h *host) edit(name, from, to string) {
 }
 
 func TestAnEditRunsTheTestsThatUsedWhatItChanged(t *testing.T) {
-	const always = "TestSkips"
-	all := []string{"ExampleGreeting", "TestArea", "TestConfig", "TestCount", "TestDescribe", "TestGreeting", "TestServerFirst", "TestServerSecond", "TestSkips", "TestWritesItsOwn"}
+	always := []string{"TestSkips"}
+	all := []string{"ExampleGreeting", "TestArea", "TestConfig", "TestCount", "TestDescribe", "TestGreeting", "TestHookIsRead", "TestHookIsSet", "TestServerFirst", "TestServerSecond", "TestSkips", "TestWritesItsOwn"}
 	h := newHost(t)
 	expect := func(what string, tests ...string) {
 		t.Helper()
+		if len(tests) < len(all) {
+			tests = append(slices.Clone(always), tests...)
+		}
 		slices.Sort(tests)
 		var got []string
 		for test := range h.settle() {
@@ -353,37 +356,50 @@ func TestAnEditRunsTheTestsThatUsedWhatItChanged(t *testing.T) {
 		}
 	}
 	expect("the first run", all...)
-	expect("no edit", always)
+	// TestHookIsSet gave the variable that TestHookIsRead names a value of its own, so the record of the
+	// second is not complete. It then runs in a process where nobody did that, and that record is.
+	expect("no edit", "TestHookIsRead")
+	expect("no edit again")
 
 	h.edit("shape/shape.go", "// Package shape holds types.", "// Package shape holds other types.")
-	expect("a comment", always)
+	expect("a comment")
 	h.edit("shape/shape.go", `return "unused"`, `return "still unused"`)
-	expect("an edit to a function that no test runs", always)
+	expect("an edit to a function that no test runs")
 	h.edit("shape/shape.go", "const Sides = 4", "const Sides = 2 + 2")
-	expect("a constant with the value it had", always)
+	expect("a constant with the value it had")
 
 	h.edit("store/store.go", `return "one"`, `return "o" + "ne"`)
-	expect("an edit to what starts the server that one test starts and two use", always, "TestServerFirst", "TestServerSecond")
+	expect("an edit to what starts the server that one test starts and two use", "TestServerFirst", "TestServerSecond")
 
 	h.edit("project_test.go", "Side: 3}).Area(); got != 9", "Side: 4}).Area(); got != 16")
-	expect("an edit to one subtest", always, "TestArea")
+	expect("an edit to one subtest", "TestArea")
 
 	h.write("shape/string.go", "package shape\n\nfunc (s Square) Double() int { return 2 * s.Side }\n")
-	expect("a new file with a method of a type that two tests use", always, "TestArea", "TestDescribe")
+	expect("a new file with a method of a type that two tests use", "TestArea", "TestDescribe")
 
 	h.write("data/b", "b")
-	expect("a new file in a directory that one test lists", always, "TestCount")
+	expect("a new file in a directory that one test lists", "TestCount")
 	h.write("config.txt", "there")
-	expect("a file that one test looked for and did not find", always, "TestConfig")
+	expect("a file that one test looked for and did not find", "TestConfig")
 	h.env = []string{"PROJECT_NAME=you"}
-	expect("a variable that one function reads", always, "TestGreeting", "ExampleGreeting")
+	expect("a variable that one function reads", "TestGreeting", "ExampleGreeting")
 
 	h.write("shape/aaa.go", "package shape\n\nfunc init() {}\n")
 	expect("a new first file with an empty init", all...)
 	h.write("shape/special.go", "//go:build special\n\npackage shape\n\nvar Loaded = make([]int, len(\"x\"))\n")
-	expect("a new file that the build tags leave out", always)
+	expect("a new file that the build tags leave out")
 	h.args = append(h.args, "-tags", "special")
 	expect("the tag that brings the file in", all...)
+	expect("no edit, where a test read what another one set", "TestHookIsRead")
+}
+
+func TestTestsThatDoNotChangeEachOtherAreKeptWithWhatTheyShare(t *testing.T) {
+	h := newHost(t)
+	h.args = append(h.args, "-isolated")
+	h.settle()
+	if ran := h.settle(); len(ran) != 1 || ran["TestSkips"] == "" {
+		t.Errorf("with no edit %v ran, want TestSkips alone", ran)
+	}
 }
 
 func TestATestThatEndsTheProcessLeavesTheOthersToRunAgain(t *testing.T) {
@@ -403,7 +419,7 @@ func TestATestThatEndsTheProcessLeavesTheOthersToRunAgain(t *testing.T) {
 	}
 	h.edit("ends_test.go", `panic("no")`, `t.Log("yes")`)
 	for test, ended := range h.settle() {
-		if ended != "done" && test != "TestSkips" {
+		if ended != "done" {
 			t.Errorf("%s is %s once nothing ends the process", test, ended)
 		}
 	}

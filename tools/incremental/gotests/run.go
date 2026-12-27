@@ -127,6 +127,8 @@ func (p *process) read(raw, main string) string {
 // ends says how each asked test ended, in the engine's words. Where the process died, the test that ended
 // it is failed, and one that it kept from its end is not run. Nothing says which of several tests running
 // at once ended the process, unless one of them is reported as failed, so then each of them is failed.
+// A test that skips itself is done, as it is for go test, and its record is never complete, so it is
+// asked each time.
 func (p *process) ends() map[string]ran {
 	died := 0
 	culprit := false
@@ -147,7 +149,7 @@ func (p *process) ends() map[string]ran {
 			r.Ended, r.Word = "not_run", "the process never started it"
 		case o.word == "pass" && p.exit != 0 && died == 0 && !culprit:
 			r.Ended, r.Word = "failed", fmt.Sprintf("it passed, and the process then ended with %d", p.exit)
-		case o.word == "pass":
+		case o.word == "pass", o.word == "skip":
 			r.Ended = "done"
 		case o.word == wordPaused, o.word == wordRunning && died > 1 && culprit:
 			r.Ended = "not_run"
@@ -197,7 +199,7 @@ func (f *facts) alone(q question) int {
 }
 
 // say reports one process: its shared questions, and each of its tests.
-func (p *process) say(to speaker, f *facts, b *analysis.Binary, root, name string, unitOf func(test string) string) error {
+func (p *process) say(to speaker, f *facts, b *analysis.Binary, root, name string, isolated bool, unitOf func(test string) string) error {
 	from := len(f.lines)
 	run := uses.Of(p.marks, b)
 	shared := sharedLine{Name: name, Asked: []any{f.number(own("build", b.Path), b.Build), f.number(own("order", b.Path), b.Order)}}
@@ -220,12 +222,16 @@ func (p *process) say(to speaker, f *facts, b *analysis.Binary, root, name strin
 		t, marked := of[test]
 		alone := len(p.asked) == 1
 		switch {
+		case r.Word == "skip":
+			r.Complete = "it skipped itself"
 		case p.blind != "":
 			r.Complete = p.blind
 		case !marked && !alone:
 			r.Complete = "no mark names it"
 		case t.Unknown != "":
 			r.Complete = "the analysis does not hold " + t.Unknown + ", which it ran"
+		case t.Shares != "" && !isolated:
+			r.Complete = "another test can have changed " + t.Shares
 		default:
 			r.Complete = true
 		}

@@ -1,9 +1,13 @@
 // Command gotests is the engine's plug-in for Go tests (tools/incremental/engine). A unit is one top-level
 // test, fuzz target or example of a package, named by the package's import path and its own name.
 //
-//	gotests -rewrite <program> [-tags <list>] [-race] [-keep <dir>] [-timeout <duration>] [<package>...]
+//	gotests -rewrite <program> [-tags <list>] [-race] [-keep <dir>] [-timeout <duration>] [-isolated] [-marks <dir>] [<package>...]
 //
 // It asks nothing of the project but that go test works in it.
+//
+// -isolated says that somebody has shown that no test of these packages changes the result of another
+// one. Without it, a test that another one can have handed a value, or with which it can share a
+// server, has an incomplete record and runs each time.
 package main
 
 import (
@@ -30,6 +34,8 @@ type plugin struct {
 	patterns []string
 	flags    flags
 	limit    time.Duration
+	isolated bool
+	marks    string
 	say      speaker
 
 	// today is what is known of each test binary since the last run.
@@ -51,6 +57,8 @@ func run() error {
 	flag.BoolVar(&p.flags.race, "race", false, "build with the race detector")
 	flag.StringVar(&p.keep, "keep", "", "a directory that keeps the analysis of each package")
 	flag.DurationVar(&p.limit, "timeout", 0, "how long one process may take (default 10m)")
+	flag.BoolVar(&p.isolated, "isolated", false, "no test of these packages changes the result of another")
+	flag.StringVar(&p.marks, "marks", "", "a directory that keeps the marks of each run, for a person or a check")
 	flag.Parse()
 	if p.patterns = flag.Args(); len(p.patterns) == 0 {
 		p.patterns = []string{"./..."}
@@ -237,6 +245,11 @@ func (p *plugin) run(ctx context.Context, units []string, jobs int) error {
 		if err := p.each(ctx, b, binary, dir, work, names, jobs, f); err != nil {
 			return err
 		}
+		if p.marks != "" {
+			if err := os.CopyFS(filepath.Join(p.marks, fmt.Sprint(p.runs)), os.DirFS(work)); err != nil {
+				return err
+			}
+		}
 		if err := os.RemoveAll(work); err != nil {
 			return err
 		}
@@ -268,7 +281,7 @@ func (p *plugin) each(ctx context.Context, b *analysis.Binary, binary, dir, work
 			return e.err
 		}
 		name := fmt.Sprintf("%s process %d", b.Path, e.at)
-		if err := e.process.say(p.say, f, b, p.root, name, func(test string) string { return unitName(b.Path, test) }); err != nil {
+		if err := e.process.say(p.say, f, b, p.root, name, p.isolated, func(test string) string { return unitName(b.Path, test) }); err != nil {
 			return err
 		}
 	}

@@ -21,13 +21,15 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		check(fmt.Errorf("name a command: analyse or verdicts"))
+		check(fmt.Errorf("name a command: analyse, verdicts or writers"))
 	}
 	switch os.Args[1] {
 	case "analyse":
 		analyse(os.Args[2:])
 	case "verdicts":
 		verdicts(os.Args[2:])
+	case "writers":
+		writers(os.Args[2:])
 	default:
 		check(fmt.Errorf("unknown command %q", os.Args[1]))
 	}
@@ -58,10 +60,6 @@ func verdicts(args []string) {
 	check(err)
 	now, err := analysis.Read(*after)
 	check(err)
-	today := map[string]string{}
-	for _, u := range now.Uses {
-		today[u.ID] = u.Code
-	}
 	results := map[string]string{}
 	if *fresh != "" {
 		ps, err := marks.ReadDir(*fresh)
@@ -77,73 +75,40 @@ func verdicts(args []string) {
 	count := map[string]int{}
 	causes := map[string]int{}
 	whole := ""
-	switch {
-	case was.Unknown != "" || now.Unknown != "":
-		whole = "unknown " + cmp.Or(was.Unknown, now.Unknown)
-	case was.Build != now.Build:
-		whole = "the build"
-	case was.Order != now.Order:
-		whole = "the order of start-up"
-	}
 	for _, p := range processes {
 		if p.Why != "" {
 			fmt.Println("incomplete:", p.Why)
 		}
-		run := uses.Of(p, was)
-		stale := func(list []int32) (out []string) {
-			for _, i := range list {
-				if u := was.Uses[i]; today[u.ID] != u.Code {
-					out = append(out, u.ID)
-				}
-			}
-			return out
-		}
-		shared := stale(run.Shared)
-		for _, m := range shared[:min(3, len(shared))] {
-			fmt.Println("shared by all:", m)
-		}
-		var everything []int32
-		lefts := 0
-		for _, t := range run.Tests {
-			everything = append(everything, t.Own...)
-			lefts += len(t.Left)
-		}
-		wholeProcess := len(stale(everything)) > 0 || len(shared) > 0
-		if len(run.Tests) > 0 {
-			fmt.Printf("process: %d shared declarations, %d tests, on average %d own and %d left by others\n", len(run.Shared), len(run.Tests), len(everything)/len(run.Tests), lefts/len(run.Tests))
-		}
-		for _, t := range run.Tests {
+		verdicts, why := uses.Verdicts(p, was, now)
+		whole = why
+		for _, t := range verdicts {
 			count["tests"]++
-			own, left := stale(t.Own), stale(t.Left)
 			switch {
-			case len(own) > 0:
+			case len(t.OwnMoved) > 0:
 				count["stale by its own marks"]++
-			case len(left) > 0:
+			case len(t.LeftMoved) > 0:
 				count["stale only by what another test left"]++
-			case len(shared) > 0:
+			case len(t.SharedMoved) > 0:
 				count["stale only by the process's shared marks"]++
 			}
-			moved := slices.Concat(own, left, shared)
-			if whole == "" && len(own) == 0 && len(shared) == 0 && t.Unknown == "" {
-				count["would keep without what others left"]++
-			}
-			if whole == "" && !wholeProcess {
-				count["would keep with the whole process as one unit"]++
-			}
-			if t.Unknown != "" {
-				count["incomplete: a mark the analysis does not hold"]++
-			}
+			moved := slices.Concat(t.OwnMoved, t.LeftMoved, t.SharedMoved)
 			if t.Unknown != "" {
 				moved = append(moved, "unknown "+t.Unknown)
 			}
-			if len(moved) > 0 {
-				count["run by its declarations"]++
-				for _, m := range moved {
-					causes[m]++
-				}
+			for _, m := range moved {
+				causes[m]++
 			}
-			runs := whole != "" || len(moved) > 0
-			static := was.Keys[t.Name] == "" || was.Keys[t.Name] != now.Keys[t.Name]
+			if whole == "" && len(t.OwnMoved)+len(t.SharedMoved) == 0 && t.Unknown == "" {
+				count["would keep without what others left"]++
+			}
+			runs, static := t.Runs, t.Static
+			if !runs && t.Shares == "" {
+				count["kept today"]++
+			}
+			if !runs {
+				count["kept if the sharing is cleared"]++
+			}
+			count[fmt.Sprintf("engine %s, testkeys %s", verdict(runs), verdict(static))]++
 			_, exists := now.Keys[t.Name]
 			count[fmt.Sprintf("engine %s, testkeys %s", verdict(runs), verdict(static))]++
 			if !exists {
