@@ -38,6 +38,12 @@ test -L "$work/linked/go.work.sum"
 refuse "$work/hidden"
 test -f "$work/hidden/.existing"
 
+mkdir -p "$work/search/hidden"
+(cd -- "$work" && CDPATH="$work/search" refuse hidden)
+test -f "$work/hidden/.existing"
+alternate_entries=$(find "$work/search/hidden" -mindepth 1 -maxdepth 1 -print -quit)
+test -z "$alternate_entries"
+
 # An empty destination must pass the directory guard. Make the next check
 # fail on purpose before it can need tools or build anything.
 mkdir "$work/empty"
