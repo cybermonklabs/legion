@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless.js";
@@ -80,7 +81,12 @@ test("micromark-extension-gfm-footnote: footnote calls before and after unmatche
   );
 });
 
-type MdastNode = { type: string; value?: string; children?: MdastNode[] };
+type MdastNode = {
+  type: string;
+  value?: string;
+  children?: MdastNode[];
+  position?: { start: { offset?: number }; end: { offset?: number } };
+};
 
 function mdastText(node: MdastNode): string {
   if (node.children === undefined) return node.value ?? "";
@@ -104,6 +110,32 @@ function splicedElementsOf(run: () => unknown): number {
   return moved;
 }
 
+function expectSplicesMoveLinearly(
+  name: string,
+  build: (size: number) => string,
+  parse: (markdown: string) => unknown
+): void {
+  const moved = SIZES.map((size) => {
+    const markdown = build(size);
+    return splicedElementsOf(() => parse(markdown));
+  });
+  const [small, , large] = SIZES;
+  const smallMoved = moved[0] ?? Number.NaN;
+  const ratio = (moved[2] ?? Number.NaN) / smallMoved;
+  const counts = SIZES.map((size, index) => `n=${size} -> ${moved[index]}`).join(", ");
+  console.log(
+    `[splice-moves] ${name}: ${counts} (ratio ${large / small}x -> ${ratio.toFixed(1)}x, bound <= ${linearSlack * (large / small)}x)`
+  );
+  for (const [index, size] of [...SIZES.entries()].slice(1).reverse()) {
+    const count = moved[index] ?? Number.NaN;
+    const step = size / small;
+    expect(
+      costGrewTooFast(smallMoved, count, step),
+      `${name}'s splices moved ${(count / smallMoved).toFixed(1)} times as many elements at n=${size} as at n=${small}, for an input ${step} times longer (at most ${linearSlack * step} times)`
+    ).toBe(false);
+  }
+}
+
 test(
   "mdast-util-from-markdown: long flat list scales linearly across 3 sizes",
   () => {
@@ -116,25 +148,7 @@ test(
       (markdown) => processor.parse(markdown) as unknown as MdastNode
     );
 
-    const moved = SIZES.map((size) => {
-      const markdown = body(size);
-      return splicedElementsOf(() => processor.parse(markdown));
-    });
-    const [small, , large] = SIZES;
-    const smallMoved = moved[0] ?? Number.NaN;
-    const ratio = (moved[2] ?? Number.NaN) / smallMoved;
-    const counts = SIZES.map((size, index) => `n=${size} -> ${moved[index]}`).join(", ");
-    console.log(
-      `[splice-moves] a flat list: ${counts} (ratio ${large / small}x -> ${ratio.toFixed(1)}x, bound <= ${linearSlack * (large / small)}x)`
-    );
-    for (const [index, size] of [...SIZES.entries()].slice(1).reverse()) {
-      const count = moved[index] ?? Number.NaN;
-      const step = size / small;
-      expect(
-        costGrewTooFast(smallMoved, count, step),
-        `a flat list's splices moved ${(count / smallMoved).toFixed(1)} times as many elements at n=${size} as at n=${small}, for a list ${step} times longer (at most ${linearSlack * step} times)`
-      ).toBe(false);
-    }
+    expectSplicesMoveLinearly("a flat list", body, (markdown) => processor.parse(markdown));
 
     const n = SIZES[2];
     expect(root.children?.length).toBe(1);
@@ -155,4 +169,111 @@ test("mdast-util-from-markdown: nested lists preserve exact item exit ordering",
     'doc(bullet_list(list_item(paragraph("a"), bullet_list(list_item(paragraph("b"), ' +
       'bullet_list(list_item(paragraph("c")))), list_item(paragraph("d")))), list_item(paragraph("e"))))'
   );
+});
+
+// The line that the Markdown viewer's one-MiB timing fixture repeats (`generatedText` in
+// packages/dispatch/e2e/file-kinds.ts): the fixture is one paragraph. Under GFM each word starts a
+// new `data` token, so each line is one run of adjacent `data` events between two line endings.
+const generatedLine = "a generated line of a text file, numbered at its end: 0000000\n";
+
+test(
+  "micromark: a paragraph of many lines of several data tokens scales linearly across 3 sizes",
+  () => {
+    const processor = unified().use(remarkParse).use(remarkGfm);
+    const body = (size: number) => generatedLine.repeat(size);
+    const root = parsedWithinCostBoundsAtThreeSizes(
+      "a paragraph of generated lines",
+      SIZES,
+      body,
+      (markdown) => processor.parse(markdown) as unknown as MdastNode
+    );
+    expectSplicesMoveLinearly("a paragraph of generated lines", body, (markdown) =>
+      processor.parse(markdown)
+    );
+
+    const full = body(SIZES[2]);
+    expect(root.children?.length).toBe(1);
+    const paragraph = root.children?.[0];
+    expect(paragraph?.type).toBe("paragraph");
+    expect(paragraph?.children?.length).toBe(1);
+    const text = paragraph?.children?.[0];
+    expect(text?.type).toBe("text");
+    expect(text?.value).toBe(full.slice(0, -1));
+    expect(text?.position?.start.offset).toBe(0);
+    expect(text?.position?.end.offset).toBe(full.length - 1);
+  },
+  measuredRowCeilingMs
+);
+
+function sourcesOf(node: MdastNode, markdown: string): [string, string][] {
+  const sources: [string, string][] = [];
+  const walk = (child: MdastNode) => {
+    const position = child.position;
+    sources.push([child.type, markdown.slice(position?.start.offset, position?.end.offset)]);
+    for (const grandchild of child.children ?? []) walk(grandchild);
+  };
+  for (const child of node.children ?? []) walk(child);
+  return sources;
+}
+
+test("micromark: merged data keeps a reference label across lines, soft breaks and hard breaks exact", () => {
+  const markdown =
+    "alpha beta & gamma\n" +
+    "delta [link one\n" +
+    "two & three] epsilon  \n" +
+    "zeta\\\n" +
+    "eta\n" +
+    "\n" +
+    '[Link One Two & Three]: https://example.com/target "first & second & third"\n';
+  const processor = unified().use(remarkParse).use(remarkGfm);
+  const root = processor.parse(markdown) as unknown as MdastNode;
+
+  const withoutPositions: unknown = JSON.parse(
+    JSON.stringify(root, (key, value: unknown) => (key === "position" ? undefined : value))
+  );
+  expect(withoutPositions).toEqual({
+    type: "root",
+    children: [
+      {
+        type: "paragraph",
+        children: [
+          { type: "text", value: "alpha beta & gamma\ndelta " },
+          {
+            type: "linkReference",
+            children: [{ type: "text", value: "link one\ntwo & three" }],
+            label: "link one\ntwo & three",
+            identifier: "link one two & three",
+            referenceType: "shortcut",
+          },
+          { type: "text", value: " epsilon" },
+          { type: "break" },
+          { type: "text", value: "zeta" },
+          { type: "break" },
+          { type: "text", value: "eta" },
+        ],
+      },
+      {
+        type: "definition",
+        identifier: "link one two & three",
+        label: "Link One Two & Three",
+        title: "first & second & third",
+        url: "https://example.com/target",
+      },
+    ],
+  });
+  expect(sourcesOf(root, markdown)).toEqual([
+    ["paragraph", "alpha beta & gamma\ndelta [link one\ntwo & three] epsilon  \nzeta\\\neta"],
+    ["text", "alpha beta & gamma\ndelta "],
+    ["linkReference", "[link one\ntwo & three]"],
+    ["text", "link one\ntwo & three"],
+    ["text", " epsilon"],
+    ["break", "  \n"],
+    ["text", "zeta"],
+    ["break", "\\\n"],
+    ["text", "eta"],
+    [
+      "definition",
+      '[Link One Two & Three]: https://example.com/target "first & second & third"',
+    ],
+  ]);
 });

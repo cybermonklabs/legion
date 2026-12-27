@@ -1,0 +1,5 @@
+kind: Added
+body: The reading-surface list includes formatted uploaded Markdown files without reference resolution.
+time: 2026-12-26T20:45:01Z
+custom:
+    Issue: INFRA-3895

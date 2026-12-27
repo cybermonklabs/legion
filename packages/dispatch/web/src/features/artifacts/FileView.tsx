@@ -10,6 +10,9 @@ import { loading, otherType, pictureTooLarge, unreadablePicture } from "./file-w
 import { readFailedLine, useFileBytes } from "./useFileBytes";
 import { artifactVersionUrl } from "./version-address";
 
+const FileMarkdown = lazy(() =>
+  import("./FileMarkdown").then((module) => ({ default: module.FileMarkdown }))
+);
 const FileText = lazy(() => import("./FileText").then((module) => ({ default: module.FileText })));
 const PageFrame = lazy(() =>
   import("./PageFrame").then((module) => ({ default: module.PageFrame }))
@@ -131,6 +134,16 @@ export function FileView({
       return (
         <Suspense fallback={<FileLine words={loading(artifact.name)} />}>
           <PdfView key={`${artifact.id}:${version.number}`} artifact={artifact} version={version} />
+        </Suspense>
+      );
+    case "markdown":
+      return (
+        <Suspense fallback={<FileLine words={loading(artifact.name)} />}>
+          <FileMarkdown
+            key={`${artifact.id}:${version.number}`}
+            artifact={artifact}
+            version={version}
+          />
         </Suspense>
       );
     case "text":

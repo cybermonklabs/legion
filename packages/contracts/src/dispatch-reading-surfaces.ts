@@ -49,6 +49,7 @@ export type DispatchReadingSurface =
   | "issue-open-question"
   | "item-match-first-line"
   | "spec-version-summary"
+  | "artifact-file-markdown"
   | "artifact-version-summary"
   | "change-view-diff"
   | "credential-request-reason"
@@ -889,6 +890,19 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: false,
     rendered: false,
     surface: "artifact-version-summary",
+  },
+  {
+    cannotCarry: {
+      forms: [...DISPATCH_READING_FORMS],
+      why: "The renderer has no source and does not resolve references, so each reference in an uploaded file is drawn as written.",
+    },
+    files: ["packages/dispatch/web/src/features/artifacts/FileMarkdown.tsx"],
+    reach: "/issues/<ISSUE>/artifacts/<SLUG> of a Markdown file",
+    reason:
+      "An uploaded Markdown file's bytes are no record of the reference graph, so the renderer is given no source and reads no Dispatch target.",
+    record: false,
+    rendered: true,
+    surface: "artifact-file-markdown",
   },
   {
     files: [

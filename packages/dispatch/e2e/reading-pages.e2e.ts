@@ -5,8 +5,16 @@
  * address, `#id` and party in it reads as, which a recording would freeze at the state it was
  * recorded in
  */
-import { createComment, patchIssue, putArchitectureSource, syncArchitectureSource } from "./api";
+import {
+  createComment,
+  createIssue,
+  createProject,
+  patchIssue,
+  putArchitectureSource,
+  syncArchitectureSource,
+} from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { filePage, uploadFixture } from "./file-kinds";
 import {
   expectReadsReferences,
   firstLineForms,
@@ -94,4 +102,17 @@ test("person-node-title: a person page's node line draws every form of a stored 
     });
     await expectReadsReferences(row.locator("[data-markdown-preview]"), world, "link", forms);
   }
+});
+
+// SLOW(>=2s): uploads a synthetic Markdown file and opens its page.
+test("artifact-file-markdown: an uploaded Markdown file draws formatted", async ({ page }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Markdown reading surface" });
+  const file = await uploadFixture(issue.key, "notes.md");
+  await page.goto(filePage(issue.key, file.slug));
+  const view = page.getByRole("region", { name: "notes.md version 1" });
+  await expect(
+    view.locator(".dispatch-markdown").getByRole("heading", { name: "Notes fixture" })
+  ).toBeVisible();
+  await expect(view.locator(".dispatch-markdown").getByRole("listitem")).toHaveText(["one", "two"]);
 });
