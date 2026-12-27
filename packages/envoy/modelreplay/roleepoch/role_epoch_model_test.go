@@ -561,6 +561,7 @@ type record struct {
 	Answered   bool     `json:"answered"`
 	Owed       bool     `json:"owed"`
 	Ended      bool     `json:"ended"`
+	Bound      bool     `json:"bound"`
 }
 
 type stamp struct {
@@ -577,6 +578,7 @@ type generationKeys struct {
 }
 
 type bucket struct {
+	Purged      []int64                  `json:"purged"`
 	Records     map[int64]record         `json:"records"`
 	Generations map[int64]generationKeys `json:"generations"`
 	Stamp       stamp                    `json:"stamp"`
@@ -603,7 +605,7 @@ type notice struct {
 	Nonce     int64    `json:"nonce"`
 	Reason    string   `json:"reason"`
 	ReadState string   `json:"readState"`
-	At        position `json:"at"`
+	Original  position `json:"original"`
 }
 
 type deadLetter struct {
@@ -999,7 +1001,7 @@ func attemptsOn(s modelState, pub int64) []attempt {
 }
 
 func noticesOf(s modelState, pub int64, original position) []notice {
-	return slices.DeleteFunc(slices.Clone(s.Mailbox.Notices), func(n notice) bool { return n.Pub != pub || !n.At.notBefore(original) })
+	return slices.DeleteFunc(slices.Clone(s.Mailbox.Notices), func(n notice) bool { return n.Pub != pub || n.Original != original || original == position{} })
 }
 
 func lostMarker(kind string) bool { return kind == "loss" || kind == "bound" }

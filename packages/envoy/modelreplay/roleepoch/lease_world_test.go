@@ -391,13 +391,17 @@ func (w *lrWorld) materialize() error {
 	}
 	for _, n := range s.Mailbox.Notices {
 		slot := rolelease.PendingSlot{Notice: &rolelease.PendingNotice{
-			PublicationID: lrPub(n.Pub), Digest: lrDigest(n.Pub), Sequence: uint64(seqOf(s.modelState, n.Pub)), Reason: rolelease.NoticeReason(n.Reason),
+			PublicationID: lrPub(n.Pub), Digest: lrDigest(n.Pub), Reason: rolelease.NoticeReason(n.Reason),
 			ReadState: rolelease.ReadState(n.ReadState), Nonce: w.fixtureNonce(n.Nonce), EvidenceStreamID: w.streamID(),
 		}}
 		if n.Reason == "refused" {
 			slot = rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{PublicationID: lrPub(n.Pub), Digest: lrDigest(n.Pub), Nonce: w.fixtureNonce(n.Nonce)}}
 		}
-		if err := w.publishNotice(slot); err != nil {
+		p, err := rolelease.SenderNotice(slot, lrNoticeTopic, nil, lrNotice(slot, w.statedCopy(n)))
+		if err != nil {
+			return err
+		}
+		if _, err := w.publish(w.notes, p); err != nil {
 			return err
 		}
 	}
@@ -984,16 +988,36 @@ func (w *lrWorld) modelPub(publication string) int64 {
 	return max(int64(slices.Index(lrPubs, publication)), 0)
 }
 
-func (w *lrWorld) noticeBody(slot rolelease.PendingSlot) []byte {
-	body := map[string]string{"reason": "recipient_refused"}
+type lrNoticeBody struct {
+	Reason    string                    `json:"reason"`
+	ReadState string                    `json:"read_state,omitempty"`
+	Original  *rolelease.StreamPosition `json:"original,omitempty"`
+}
+
+func lrNotice(slot rolelease.PendingSlot, original *rolelease.StreamPosition) []byte {
+	body := lrNoticeBody{Reason: string(rolelease.NoticeRefused), Original: original}
 	if n := slot.Notice; n != nil {
-		body = map[string]string{"reason": string(n.Reason), "read_state": string(n.ReadState)}
+		body.Reason, body.ReadState = string(n.Reason), string(n.ReadState)
 	}
 	data, err := json.Marshal(body)
 	if err != nil {
 		panic(err)
 	}
 	return data
+}
+
+func (w *lrWorld) noticeBody(slot rolelease.PendingSlot) []byte {
+	publication := ""
+	if slot.Notice != nil {
+		publication = slot.Notice.PublicationID
+	} else {
+		publication = slot.Refusal.PublicationID
+	}
+	var send *rolelease.SendRecord
+	if record, err := w.findRecord(w.modelPub(publication)); err == nil {
+		send = &record
+	}
+	return lrNotice(slot, rolelease.NoticeOriginal(slot, send))
 }
 
 func (w *lrWorld) noticePublish(slot rolelease.PendingSlot) (rolelease.Publish, error) {

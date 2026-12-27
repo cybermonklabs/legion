@@ -226,7 +226,7 @@ module lease_generation {
     commit({
       ...now,
       lease: ABSENT_LEASE,
-      bucket: { ...bucket, records: Map(), generations: Map(), stamp: NO_STAMP, seq: 0 },
+      bucket: { ...bucket, purged: Set(), records: Map(), generations: Map(), stamp: NO_STAMP, seq: 0 },
       world: { ...world, outside: "loss" },
       ledger: { ...ledger, answered: Set() },
       replicas: { ...replicas, serving: false },

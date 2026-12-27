@@ -121,6 +121,44 @@ module lease_schedules {
       .then(writeIndex(1))
       .expect(outcome.result == "stored" and mailbox.history == 2 and bucket.records.get(1).original == { seq: 1, history: 1 })
 
+  // The bucket's copy holds a send that is not completed, and the stream comes back below its copy.
+  // Since the bucket was copied, the send was completed and refused, or expired, and its sender was
+  // told. Its record keeps that decision with one marker for its place, and nothing is sent again.
+  run openRecordKeepsItsRefusalTest =
+    startAt(RECEIPTS_NOW)
+      .then(publish("b"))
+      .then(storeCopy("a"))
+      .then(copyBucket)
+      .then(writeIndex(2))
+      .then(refuse(2))
+      .then(storeMarker("a"))
+      .then(refusalMove("a"))
+      .then(storeNotice("a"))
+      .then(clearSlot("a"))
+      .then(restoreBoth(1))
+      .then(reconcileRecord(2))
+      .expect(bucket.records.get(2).state == "refused" and bucket.records.get(2).bound and not(bucket.records.get(2).owed) and mailbox.entries.get(2).kind == "loss")
+      .then(recoveryDone)
+      .expect(mailbox.notices.size() == 1 and seqOf(mailbox, 2) == 0)
+
+  run openRecordKeepsItsExpiryTest =
+    startAt(RECEIPTS_NOW)
+      .then(publish("b"))
+      .then(storeCopy("a"))
+      .then(copyBucket)
+      .then(writeIndex(2))
+      .then(ageCopy(1))
+      .then(ageCopy(2))
+      .then(expire("a"))
+      .then(storeMarker("a"))
+      .then(storeNotice("a"))
+      .then(clearSlot("a"))
+      .then(restoreBoth(1))
+      .then(reconcileRecord(2))
+      .expect(bucket.records.get(2).state == "expired" and bucket.records.get(2).bound and not(bucket.records.get(2).owed) and mailbox.entries.get(2).kind == "bound")
+      .then(recoveryDone)
+      .expect(mailbox.notices.size() == 1 and seqOf(mailbox, 2) == 0)
+
   // Schedule 4: the settled expiry's replay admission is purged before the later store; the
   // protected original and its marker stay above handled progress, the host gets the gap of its
   // identity before the later mail, and no second notice follows.
@@ -192,7 +230,8 @@ module lease_schedules {
   // before the role serves, the expiry keeps its reason and notice id and gains one
   // current-history loss marker, which its slot and its record name; its notice follows serving,
   // no second sender decision is made, and a retry answers stored from the record, while a retry
-  // of a record that recovery ended lost answers lost.
+  // of a record that recovery ended lost answers lost once that loss's notice is stored, and
+  // unavailable before.
   run schedule5PendingWinnerTest =
     startAt(RECOVER_NOW)
       .then(restoreStream(1))
@@ -208,8 +247,12 @@ module lease_schedules {
       .then(retrySend(2))
       .expect(outcome.result == "stored" and outcome.seq == 2)
       .then(retrySend(3))
-      .expect(outcome.result == "lost")
-      .expect(bucket.records.get(3).answered)
+      .expect(outcome.result == "unavailable")
+      .then(installOwed(3))
+      .then(storeNotice("b"))
+      .then(clearSlot("b"))
+      .then(retrySend(3))
+      .expect(outcome.result == "lost" and bucket.records.get(3).answered)
 
   // Schedule 5: a second recovery brings back the bucket's older copy, whose pending expiry and
   // record name the lost copy at the sequence that the first recovery's marker holds. The slot and
@@ -270,10 +313,10 @@ module lease_schedules {
     startAt(SWEPT_NOW)
       .then(restoreBoth(6))
       .expect(stateA.slot.seq == 1 and stateB.slot.seq == 2)
-      .then(pendingEvidence("a"))
-      .expect(mailbox.entries.get(7) == markerEntry("a", 1, "marker", 7, 2) and stateA.slot.seq == 1 and stateA.slot.marker and stateA.floor == 1)
       .then(reconcileOrphan(5))
       .then(reconcileOrphan(6))
+      .then(pendingEvidence("a"))
+      .expect(mailbox.entries.get(7) == markerEntry("a", 1, "marker", 7, 2) and stateA.slot.seq == 1 and stateA.slot.marker and stateA.floor == 1)
       .then(recoveryDone)
 
   run schedule5SweptWhilePendingKeepsUnreadTest =
@@ -293,7 +336,7 @@ module lease_schedules {
 
   // Schedule 5: recovery stores no evidence marker above the tail for the pending refusal.
   run schedule5SweptRefusalNeedsNoEvidenceTest =
-    refuses(startAt(SWEPT_NOW).then(restoreBoth(6)).then(pendingEvidence("a")), { ...asked("pendingEvidence", "stored"), project: "b" }, q => pendingEvidence(q.project))
+    refuses(startAt(SWEPT_NOW).then(restoreBoth(6)).then(reconcileOrphan(5)).then(reconcileOrphan(6)).then(pendingEvidence("a")), { ...asked("pendingEvidence", "stored"), project: "b" }, q => pendingEvidence(q.project))
 
   // Schedule 6: several copies of one project expire one at a time, each with its own notice,
   // with a crash between the notices; the project never holds two pending slots.
@@ -849,10 +892,10 @@ module lease_schedules {
       .then(recreateLeaseBucket)
       .then(reconcileOrphan(1))
       .then(reconcileOrphan(2))
-      .then(reconcileRecord(2))
       .then(reconcileOrphan(3))
-      .then(reconcileRecord(3))
       .then(reconcileOrphan(5))
+      .then(reconcileRecord(2))
+      .then(reconcileRecord(3))
       .then(recoveryDone)
       .expect(bucket.records.get(1).state == "open" and bucket.records.get(2).state == "expired" and bucket.records.get(3).state == "refused")
 

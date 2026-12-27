@@ -15,6 +15,7 @@ import (
 )
 
 type lrRecovery struct {
+	reads  []rolelease.SequenceRead
 	basis  rolelease.RecoveryBasis
 	copy   rolelease.GenerationCopy
 	served bool
@@ -126,7 +127,7 @@ func (w *lrWorld) beginRecovery(lossy bool) error {
 	if listing, err = w.leases.List(w.ctx); err != nil {
 		return err
 	}
-	plan, err := rolelease.MoveCopy(copy, w.stampRevision(), listing, w.now())
+	plan, err := rolelease.MoveCopy(copy, w.stampRevision(), listing, basis)
 	if err != nil {
 		return err
 	}
@@ -150,17 +151,17 @@ func (w *lrWorld) decideRecovery() (rolelease.RecoveryStep, error) {
 	if err != nil {
 		return rolelease.RecoveryStep{}, err
 	}
-	in := rolelease.RecoveryInput{Basis: r.basis, Role: lrRole, Lease: w.read(), Keys: keys, Copies: w.roleCopies()}
+	in := rolelease.RecoveryInput{Basis: r.basis, Role: lrRole, Lease: w.read(), Keys: keys, Copies: w.roleCopies(), Sequences: r.reads}
 	for _, c := range w.notes.Stored() {
 		switch {
 		case strings.HasPrefix(c.Subject, native.RoleDeadLetterPrefix):
 			in.DeadLetters = append(in.DeadLetters, c)
 		case strings.HasPrefix(c.MsgID, "role-expired:"):
-			var body map[string]string
+			var body lrNoticeBody
 			if err := json.Unmarshal(c.Body, &body); err != nil {
 				return rolelease.RecoveryStep{}, err
 			}
-			in.Notices = append(in.Notices, rolelease.SentNotice{MailboxCopy: c, Reason: rolelease.NoticeReason(body["reason"])})
+			in.Notices = append(in.Notices, rolelease.SentNotice{MailboxCopy: c, Reason: rolelease.NoticeReason(body.Reason), Original: body.Original})
 		}
 	}
 	return rolelease.DecideRecovery(in)
@@ -168,6 +169,12 @@ func (w *lrWorld) decideRecovery() (rolelease.RecoveryStep, error) {
 
 func (w *lrWorld) applyRecovery(step rolelease.RecoveryStep) error {
 	switch {
+	case step.Action == rolelease.RecoverSequence:
+		w.recovery.reads = append(w.recovery.reads, rolelease.SequenceRead{
+			StreamID: w.streamID(), Sequence: step.Sequence,
+			Empty: !slices.ContainsFunc(w.mailbox.Stored(), func(c rolelease.MailboxCopy) bool { return c.Sequence == step.Sequence }),
+		})
+		return nil
 	case step.Write != nil:
 		return w.apply(step.Write)
 	case step.Publish != nil:
@@ -361,20 +368,23 @@ func lrDecisionKind(reason rolelease.NoticeReason) string {
 }
 
 // nextRecovery writes each index key that a carried record lacks, which the model keeps with the
-// copy, and returns the step after them.
+// copy, reads each sequence that the code asks for, and returns the step after them.
 func (w *lrWorld) nextRecovery() (rolelease.RecoveryStep, error) {
-	_, next, err := w.recoverWhile(func(s rolelease.RecoveryStep) bool { return s.Action == rolelease.RecoverIndex })
+	_, next, err := w.recoverWhile(func(s rolelease.RecoveryStep) bool {
+		return s.Action == rolelease.RecoverIndex || s.Action == rolelease.RecoverSequence
+	})
 	return next, err
 }
 
 func (w *lrWorld) installOwedStep(o outcome) (string, error) {
-	record, err := w.findRecord(o.Pub)
+	key := w.records[o.Pub]
+	entry, err := w.leases.Get(w.ctx, key)
 	if err != nil {
 		return "", err
 	}
 	var scan rolelease.PrefixScan
 	for range 64 {
-		d, err := rolelease.DecideOwed(w.read(), record, scan, w.streamID())
+		d, err := rolelease.DecideOwed(w.read(), key, entry, scan, w.streamID())
 		switch {
 		case err != nil:
 			return "", err
@@ -433,7 +443,7 @@ func (w *lrWorld) answerSend(key, project string, at time.Time) (string, error) 
 		case d.Answer.Outcome == rolelease.OutcomeRefused && d.Answer.Reason == string(rolelease.ReasonLost):
 			return "lost", nil
 		default:
-			return fmt.Sprintf("%s %s", d.Answer.Outcome, d.Answer.Reason), nil
+			return strings.TrimSpace(fmt.Sprintf("%s %s", d.Answer.Outcome, d.Answer.Reason)), nil
 		}
 	}
 	return "", fmt.Errorf("the retry of %s reached no answer", key)

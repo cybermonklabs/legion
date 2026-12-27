@@ -191,12 +191,12 @@ func (w *lrWorld) copyPlan() (rolelease.GenerationCopy, rolelease.CopyPlan, erro
 	if err != nil {
 		return copy, rolelease.CopyPlan{}, err
 	}
-	plan, err := rolelease.MoveCopy(copy, w.stampRevision(), listing, w.now())
-	if err != nil || !w.lossy {
-		return copy, plan, err
-	}
-	basis, err := w.captureRecovery(copy.Body.Generation, true)
+	basis, err := w.captureRecovery(copy.Body.Generation, w.lossy)
 	if err != nil {
+		return copy, rolelease.CopyPlan{}, err
+	}
+	plan, err := rolelease.MoveCopy(copy, w.stampRevision(), listing, basis)
+	if err != nil || !w.lossy {
 		return copy, plan, err
 	}
 	w.recovery = &lrRecovery{basis: basis, copy: copy}
