@@ -21,7 +21,7 @@ import (
 // action runs the tests of one recorded binary that do not hold, inside something else that decides when
 // tests run, such as a Bazel test action:
 //
-//	gotests action -engine <program> -binary <file> -analysis <file> -store <dir> [-kept <dir>] [-dir <dir>] [-root <dir>] [-isolated] [-only-list] [<test>...]
+//	gotests action -engine <program> -binary <file> -analysis <file> -store <dir> [-kept <dir>] [-dir <dir>] [-root <dir>] [-alone] [-jobs <n>] [-isolated] [-only-list] [<test>...]
 //
 // Everything comes in as a file: the binary, built with the recorder; the analysis of the sources that it
 // was built from; and the store of an earlier run, in -kept, which may be empty. The store with the new
@@ -40,6 +40,8 @@ func action(args []string) (int, error) {
 	dir := fs.String("dir", ".", "the directory in which the tests run")
 	root := fs.String("root", ".", "the directory that the paths in a record start from")
 	isolated := fs.Bool("isolated", false, "no test of the binary changes the result of another")
+	alone := fs.Bool("alone", false, "run each test in a process of its own")
+	jobs := fs.Int("jobs", 1, "how many processes may run at the same time")
 	onlyList := fs.Bool("only-list", false, "say what holds, and run nothing")
 	limit := fs.Duration("timeout", 0, "how long one process may take (default 10m)")
 	if err := fs.Parse(args); err != nil {
@@ -85,7 +87,7 @@ func action(args []string) (int, error) {
 		return 2, err
 	}
 	defer os.RemoveAll(work)
-	code, err := h.run(b, *binary, *dir, work, *root, stale, *isolated, limitOr(*limit))
+	code, err := h.run(b, *binary, *dir, work, *root, batches(stale, *alone), *jobs, *isolated, limitOr(*limit))
 	return code, errors.Join(err, h.end())
 }
 
@@ -199,21 +201,18 @@ func (h *hired) each(say func(unit string, verdict json.RawMessage)) error {
 	}
 }
 
-// run runs these tests, prints what they print, and hands the engine their records.
-func (h *hired) run(b *analysis.Binary, binary, dir, work, root string, tests []string, isolated bool, limit time.Duration) (int, error) {
+// run runs these processes, prints what they print, and hands the engine the records of their tests.
+func (h *hired) run(b *analysis.Binary, binary, dir, work, root string, all [][]string, jobs int, isolated bool, limit time.Duration) (int, error) {
 	f := &facts{at: map[fact]int{}}
 	code := 0
-	for i, batch := range batches(tests) {
-		one, err := start(context.Background(), binary, dir, work, batch, limit, os.Stdout)
-		if err != nil {
-			return 2, err
-		}
+	err := inTurn(context.Background(), binary, dir, work, all, jobs, limit, os.Stdout, func(i int, one process) error {
 		if one.exit != 0 {
 			code = 1
 		}
-		if err := one.say(h.to, f, b, root, fmt.Sprintf("process %d", i), isolated, func(test string) string { return unitName(b.Path, test) }); err != nil {
-			return 2, err
-		}
+		return one.say(h.to, f, b, root, fmt.Sprintf("process %d", i), isolated, func(test string) string { return unitName(b.Path, test) })
+	})
+	if err != nil {
+		return 2, err
 	}
 	if err := h.to.say("done"); err != nil {
 		return 2, err

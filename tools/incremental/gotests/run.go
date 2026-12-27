@@ -26,8 +26,13 @@ import (
 const longest = 100 << 10
 
 // batches says which tests share a process. An example takes no testing value, so nothing says what it
-// alone ran, and each gets a process of its own. The other tests share one, as they do in go test.
-func batches(names []string) [][]string {
+// alone ran, and each gets a process of its own. The other tests share one, as they do in go test, unless
+// each is to be alone. A test that is alone finds nothing that another one left, and all that its process
+// did is its own.
+func batches(names []string, alone bool) [][]string {
+	if alone {
+		return slices.Collect(slices.Chunk(names, 1))
+	}
 	var out [][]string
 	var together []string
 	size := 0
@@ -290,6 +295,34 @@ func (p *process) outside(f *facts, root string, s marks.Seen) []any {
 		return nil
 	}
 	return []any{f.alone(question{kind: "file", of: name})}
+}
+
+// inTurn runs these processes, at most jobs of them at the same time, and hands each to ended as it ends,
+// one after the other.
+func inTurn(ctx context.Context, binary, dir, work string, all [][]string, jobs int, limit time.Duration, to io.Writer, ended func(int, process) error) error {
+	type end struct {
+		at      int
+		process process
+		err     error
+	}
+	done := make(chan end, len(all))
+	slots := make(chan struct{}, jobs)
+	for i, batch := range all {
+		go func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			one, err := start(ctx, binary, dir, work, batch, limit, to)
+			done <- end{i, one, err}
+		}()
+	}
+	var failed error
+	for range all {
+		e := <-done
+		if failed = errors.Join(failed, e.err); failed == nil {
+			failed = ended(e.at, e.process)
+		}
+	}
+	return failed
 }
 
 func limitOr(limit time.Duration) time.Duration { return cmp.Or(limit, 10*time.Minute) }

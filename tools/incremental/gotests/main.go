@@ -1,14 +1,15 @@
 // Command gotests is the engine's plug-in for Go tests (tools/incremental/engine). A unit is one top-level
 // test, fuzz target or example of a package, named by the package's import path and its own name.
 //
-//	gotests -rewrite <program> [-tags <list>] [-race] [-keep <dir>] [-timeout <duration>] [-isolated] [-marks <dir>] [<package>...]
+//	gotests -rewrite <program> [-tags <list>] [-race] [-keep <dir>] [-timeout <duration>] [-alone] [-isolated] [-marks <dir>] [<package>...]
 //
 // It asks nothing of the project but that go test works in it. gotests action (action.go) is the other way
 // round: something else decides when tests run, and calls the engine.
 //
 // -isolated says that somebody has shown that no test of these packages changes the result of another
 // one. Without it, a test that another one can have handed a value, or with which it can share a
-// server, has an incomplete record and runs each time.
+// server, has an incomplete record and runs each time. -alone runs each test in a process of its own, where
+// no other test can do either.
 package main
 
 import (
@@ -19,7 +20,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -36,6 +36,7 @@ type plugin struct {
 	flags    flags
 	limit    time.Duration
 	isolated bool
+	alone    bool
 	marks    string
 	say      *speaker
 	facts    facts
@@ -79,6 +80,7 @@ func run() error {
 	flag.StringVar(&p.keep, "keep", "", "a directory that keeps the analysis of each package")
 	flag.DurationVar(&p.limit, "timeout", 0, "how long one process may take (default 10m)")
 	flag.BoolVar(&p.isolated, "isolated", false, "no test of these packages changes the result of another")
+	flag.BoolVar(&p.alone, "alone", false, "run each test in a process of its own")
 	flag.StringVar(&p.marks, "marks", "", "a directory that keeps the marks of each run, for a person or a check")
 	flag.Parse()
 	if p.patterns = flag.Args(); len(p.patterns) == 0 {
@@ -133,16 +135,13 @@ func run() error {
 	})
 }
 
-// version changes with the code of the plug-in, because an answer of another version may mean something
-// else.
+// version is the hash of this program, because an answer or a record of another one may mean something else.
 func version() string {
-	info, _ := debug.ReadBuildInfo()
-	for _, s := range info.Settings {
-		if s.Key == "vcs.revision" {
-			return s.Value
-		}
+	v, err := analysis.Version()
+	if err != nil {
+		return "unknown: " + err.Error()
 	}
-	return "unversioned"
+	return v[:16]
 }
 
 func (p *plugin) binary(ctx context.Context, path string) (*analysis.Binary, error) {
@@ -199,31 +198,7 @@ func (p *plugin) run(ctx context.Context, units []string) error {
 }
 
 func (p *plugin) each(ctx context.Context, b *analysis.Binary, binary, dir, work, run string, names []string) error {
-	type ended struct {
-		at      int
-		process process
-		err     error
-	}
-	all := batches(names)
-	done := make(chan ended, len(all))
-	slots := make(chan struct{}, max(1, runtime.GOMAXPROCS(0)/2))
-	for i, batch := range all {
-		go func() {
-			slots <- struct{}{}
-			defer func() { <-slots }()
-			one, err := start(ctx, binary, dir, work, batch, limitOr(p.limit), os.Stderr)
-			done <- ended{i, one, err}
-		}()
-	}
-	for range all {
-		e := <-done
-		if e.err != nil {
-			return e.err
-		}
-		name := fmt.Sprintf("%s process %d", run, e.at)
-		if err := e.process.say(p.say, &p.facts, b, p.root, name, p.isolated, func(test string) string { return unitName(b.Path, test) }); err != nil {
-			return err
-		}
-	}
-	return nil
+	return inTurn(ctx, binary, dir, work, batches(names, p.alone), max(1, runtime.GOMAXPROCS(0)/2), limitOr(p.limit), os.Stderr, func(i int, one process) error {
+		return one.say(p.say, &p.facts, b, p.root, fmt.Sprintf("%s process %d", run, i), p.isolated, func(test string) string { return unitName(b.Path, test) })
+	})
 }

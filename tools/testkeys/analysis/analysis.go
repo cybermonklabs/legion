@@ -98,6 +98,9 @@ func Load(ctx context.Context, dir, pattern string, o Options) (*Binary, error) 
 	return b, nil
 }
 
+// Version is the hash of the running program, which an analysis by another program is never mixed with.
+func Version() (string, error) { return keys.AnalyserVersion() }
+
 // RepositoryNames hashes the names of the files that the repository around dir tracks. The analysis looks
 // through them for a file that an include of C or assembly code could find.
 func RepositoryNames(ctx context.Context, dir string) (string, error) {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -103,26 +104,60 @@ func (c *talk) say(what any) {
 	}
 }
 
-// ask gives each answer as a text, and its value where it has one.
+// ask gives each answer as a text, and its value where it has one. It finds the values that the plug-in
+// says it needs first, and keeps none of them for another call.
 func (c *talk) ask(asker string, questions ...question) (texts []string, values []json.RawMessage) {
 	c.t.Helper()
-	c.say(map[string]any{"answer": map[string]any{"asker": asker, "questions": questions, "values": []any{}}})
-	var answers []json.RawMessage
-	if err := json.Unmarshal(c.next()["answers"], &answers); err != nil || len(answers) != len(questions) {
-		c.t.Fatalf("%d questions have %d answers: %v", len(questions), len(answers), err)
-	}
-	for _, a := range answers {
-		var f struct {
-			Answer json.RawMessage `json:"answer"`
-			Value  json.RawMessage `json:"value"`
+	return c.askWith(asker, map[question]json.RawMessage{}, questions...)
+}
+
+func (c *talk) askWith(asker string, held map[question]json.RawMessage, questions ...question) (texts []string, values []json.RawMessage) {
+	c.t.Helper()
+	for {
+		given := []map[string]any{}
+		for q, v := range held {
+			given = append(given, map[string]any{"question": q, "value": v})
 		}
-		_ = json.Unmarshal(a, &f)
-		if f.Value != nil {
-			a = f.Value
+		c.say(map[string]any{"answer": map[string]any{"asker": asker, "questions": questions, "values": given}})
+		var answers []json.RawMessage
+		if err := json.Unmarshal(c.next()["answers"], &answers); err != nil || len(answers) != len(questions) {
+			c.t.Fatalf("%d questions have %d answers: %v", len(questions), len(answers), err)
 		}
-		texts, values = append(texts, string(a)), append(values, f.Value)
+		var needed []question
+		waits := false
+		texts, values = nil, nil
+		for _, a := range answers {
+			var f struct {
+				Answer json.RawMessage `json:"answer"`
+				Value  json.RawMessage `json:"value"`
+				First  []question      `json:"first"`
+			}
+			_ = json.Unmarshal(a, &f)
+			for _, q := range f.First {
+				waits = true
+				if _, ok := held[q]; !ok && !slices.Contains(needed, q) {
+					needed = append(needed, q)
+				}
+			}
+			switch {
+			case f.Value != nil:
+				a = f.Value
+			case f.Answer != nil:
+				a = f.Answer
+			}
+			texts, values = append(texts, string(a)), append(values, f.Value)
+		}
+		if !waits {
+			return texts, values
+		}
+		if len(needed) == 0 {
+			c.t.Fatalf("the plug-in was handed all that it asked for, and still cannot answer %v", questions)
+		}
+		_, found := c.askWith(asker, map[question]json.RawMessage{}, needed...)
+		for i, q := range needed {
+			held[q] = found[i]
+		}
 	}
-	return texts, values
 }
 
 // outside answers a question of the engine's own.
@@ -407,6 +442,27 @@ func TestTestsThatDoNotChangeEachOtherAreKeptWithWhatTheyShare(t *testing.T) {
 	if ran := h.settle(); len(ran) != 1 || ran["TestSkips"] == "" {
 		t.Errorf("with no edit %v ran, want TestSkips alone", ran)
 	}
+}
+
+func TestATestThatIsAloneNeedsNoWordAboutTheOthers(t *testing.T) {
+	h := newHost(t)
+	h.args = append(h.args, "-alone")
+	h.write("ends_test.go", "package project\n\nimport \"testing\"\n\nfunc TestPanics(t *testing.T) { panic(\"no\") }\n")
+	for test, ended := range h.settle() {
+		if want := map[bool]string{true: "failed", false: "done"}[test == "TestPanics"]; ended != want {
+			t.Errorf("%s is %s, want %s", test, ended, want)
+		}
+	}
+	expect := func(what string, tests ...string) {
+		t.Helper()
+		got := slices.Sorted(maps.Keys(h.settle()))
+		if tests = append(tests, "TestPanics", "TestSkips"); !slices.Equal(got, slices.Sorted(slices.Values(tests))) {
+			t.Errorf("after %s these ran: %v, want %v", what, got, tests)
+		}
+	}
+	expect("no edit, where one test reads what another one sets")
+	h.edit("store/store.go", `return "one"`, `return "o" + "ne"`)
+	expect("an edit to what starts the server that two tests use", "TestServerFirst", "TestServerSecond")
 }
 
 func TestATestThatEndsTheProcessLeavesTheOthersToRunAgain(t *testing.T) {
