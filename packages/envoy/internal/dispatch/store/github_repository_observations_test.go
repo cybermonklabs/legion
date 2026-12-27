@@ -4,6 +4,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -34,12 +36,8 @@ func TestGitHubRepositoryObservationSchemaKeepsEvidenceSeparateFromGrants(t *tes
 			from pg_class c where c.oid = $1::regclass`, relation).Scan(&enabled, &granted); err != nil {
 			t.Fatal(err)
 		}
-		if !enabled || !granted {
-			t.Fatalf("%s row_security=%t request privileges=%t, want row security behind the existing default grants", relation, enabled, granted)
-		}
-		var row []byte
-		if err := database.Pool.QueryRow(ctx, `select to_jsonb(t) from `+relation+` t limit 1`).Scan(&row); err != nil {
-			t.Fatal(err)
+		if !enabled || granted {
+			t.Fatalf("%s row_security=%t request privileges=%t, want row security and no privilege", relation, enabled, granted)
 		}
 		for _, viewer := range []relationshipPolicyCase{
 			{name: "full", person: "reader", open: true},
@@ -48,17 +46,14 @@ func TestGitHubRepositoryObservationSchemaKeepsEvidenceSeparateFromGrants(t *tes
 		} {
 			tx := relationshipProbeTransaction(t, database)
 			relationshipSetViewer(t, tx, viewer)
-			var count int
-			if err := tx.QueryRow(ctx, `select count(*) from `+relation).Scan(&count); err != nil || count != 0 {
-				t.Fatalf("%s %s request read %d rows: %v", relation, viewer.name, count, err)
-			}
-			if tag, err := tx.Exec(ctx, `delete from `+relation); err != nil || tag.RowsAffected() != 0 {
-				t.Fatalf("%s %s request delete = %v, %v", relation, viewer.name, tag, err)
-			}
-			_, denied := tx.Exec(ctx, `insert into `+relation+` select * from jsonb_populate_record(null::`+relation+`, $1::jsonb)`, row)
-			var privilege *pgconn.PgError
-			if !errors.As(denied, &privilege) || privilege.Code != "42501" {
-				t.Fatalf("%s %s request insert returned %v, want insufficient privilege", relation, viewer.name, denied)
+			for _, statement := range []string{`select count(*) from ` + relation, `delete from ` + relation, `insert into ` + relation + ` default values`} {
+				err := pgx.BeginFunc(ctx, tx, func(attempt pgx.Tx) error {
+					_, err := attempt.Exec(ctx, statement)
+					return err
+				})
+				if !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+					t.Fatalf("a %s request's %q answered %v, want SQLSTATE 42501", viewer.name, statement, err)
+				}
 			}
 		}
 	}

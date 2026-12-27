@@ -128,13 +128,6 @@ func (f checkStateFixture) unlink(t *testing.T, issue, url string) {
 	f.settleClaims(t)
 }
 
-func (f checkStateFixture) settleClaims(t *testing.T) {
-	t.Helper()
-	if err := f.database.SettleItemClaimMarks(t.Context(), ""); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func (f checkStateFixture) appendCheckStates(t *testing.T) []appendedCheckState {
 	t.Helper()
 	tx, err := f.database.Pool.Begin(t.Context())

@@ -41,13 +41,13 @@ type releasePassEnv struct {
 const (
 	documentSearchReleasePass = iota
 	sessionTitlesReleasePass
+	issueLastEventReleasePass
 	versionCountsReleasePass
 	taskRunStartsReleasePass
 	issueSessionsReleasePass
 	decisionsReleasePass
 	parentStatusReleasePass
 	projectOwnersReleasePass
-	deliveryRelationshipsReleasePass
 	dashboardReleasePass
 )
 
@@ -70,6 +70,19 @@ var releasePasses = [...]releasePass{
 				slog.Info("dispatch: filled session_titles for the events stored before this release", "rows", filled)
 			}
 			return err
+		},
+	},
+	issueLastEventReleasePass: {
+		Name: readiness.PassIssueLastEventFill,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			filled, err := env.Database.FillIssueLastEventIDs(ctx)
+			if err != nil {
+				return err
+			}
+			if filled > 0 {
+				slog.Info("dispatch: filled issue_last_event for the events stored before this release", "rows", filled)
+			}
+			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassIssueLastEventFill, env.Build)
 		},
 	},
 	versionCountsReleasePass: {
@@ -136,15 +149,6 @@ var releasePasses = [...]releasePass{
 		Name: readiness.PassProjectOwners,
 		Run: func(ctx context.Context, env releasePassEnv) error {
 			return projectowners.EnsureProjectOwners(poolguard.WithTransactionTracking(ctx), env.Database.Pool, env.ProjectOwnerFallback, giveOwnerlessProject)
-		},
-	},
-	deliveryRelationshipsReleasePass: {
-		Name: readiness.PassDeliveryRelationships,
-		Run: func(ctx context.Context, env releasePassEnv) error {
-			if _, err := env.Database.FillDeliveryRelationships(ctx); err != nil {
-				return err
-			}
-			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassDeliveryRelationships, env.Build)
 		},
 	},
 	dashboardReleasePass: {

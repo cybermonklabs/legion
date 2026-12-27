@@ -1,29 +1,43 @@
 package refs
 
-func issueCommentBlockArm(target backlinkTarget, exclude string) string {
+// issueItemBlocksArm counts the links to an issue that the current blocks of the items of one kind hold. It reads each
+// table once for all of them: thousands of blocks of one comment or message can cite an issue.
+func issueItemBlocksArm(kind ItemKind, target backlinkTarget, exclude string) string {
+	tables, _ := kind.tables()
+	item := tables.item
 	return `select r.to_id from (
 		with links as materialized (
-			select r.to_id, r.comment_id, r.block_id, r.from_node from comment_block_refs r
+			select r.to_id, r.` + item + `, r.block_id, r.from_node from ` + tables.refs + ` r
 			where r.to_kind = 'issue' and r.to_id` + target.addressed() + exclude + `
 		), current_blocks as materialized (
-			select b.comment_id, b.block_id from comment_blocks b
-			where b.position is not null and b.comment_id = any(array(select comment_id from links))
+			select b.` + item + `, b.block_id from ` + tables.blocks + ` b
+			where b.position is not null and b.` + item + ` = any(array(select ` + item + ` from links))
 			and b.block_id = any(array(select distinct block_id from links))
-			and ((b.comment_id, b.block_id) in (select comment_id, block_id from links)) is true
+			and ((b.` + item + `, b.block_id) in (select ` + item + `, block_id from links)) is true
 		)
 		select r.to_id from links r join current_blocks b
-			on b.comment_id = r.comment_id and b.block_id = r.block_id
-		where ` + issueCommentBlockVisibility() + `
+			on b.` + item + ` = r.` + item + ` and b.block_id = r.block_id
+		where ` + issueItemBlocksVisibility(kind) + `
 	) r`
 }
 
-func issueCommentBlockVisibility() string {
+// issueItemBlocksVisibility is VisibleKind of each link's block, asked once for all the links. The join to current_blocks
+// reads each block under its own policy, so what is left of the source test is the block's item.
+func issueItemBlocksVisibility(kind ItemKind) string {
+	tables, _ := kind.tables()
+	blockKind := kind.BlockKind()
+	block, _ := registered(blockKind)
 	return `(case when current_user = 'dispatch_app' then
-		r.from_node in (select source.from_node from links source
-			where ` + VisibleKind("comment_block", "source.from_node", backlinkSeen) + `)
+		(` + viewerSeesEveryProject + ` or r.` + tables.item + ` in (select source.id from ` + tables.items + ` source
+			where source.id = any(array(select distinct ` + tables.item + ` from links))))
+		and (r.from_node in (select held.id from graph_nodes held
+				where held.kind = '` + blockKind + `' and held.id = any(array(select from_node from links))
+				and ` + VisibilityMarker + blockKind + ` */` + visibleHeldRow("held", block.visibility.compares.authorIs("held", backlinkSeen)) + `)
+			or r.from_node not in (select recorded.id
+				from public.dispatch_graph_nodes_recorded('` + blockKind + `', array(select from_node from links)) recorded))
 		else r.from_node not in (select hidden.id from graph_nodes hidden
-			where hidden.kind = 'comment_block' and ` + MayBeRefusedRow("comment_block", "hidden") + `
-			and not (` + VisibleKindRow("comment_block", "hidden", backlinkSeen) + `)
+			where hidden.kind = '` + blockKind + `' and ` + MayBeRefusedRow(blockKind, "hidden") + `
+			and not (` + VisibleKindRow(blockKind, "hidden", backlinkSeen) + `)
 			and hidden.id = any(array(select from_node from links)))
 		end)`
 }

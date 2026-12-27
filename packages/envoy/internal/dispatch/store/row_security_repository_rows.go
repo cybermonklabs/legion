@@ -101,10 +101,10 @@ func runHeadTargets() from {
 }
 
 // listedTargetsOf are the pull requests of the row's repository whose number is in numbers, SQL of a jsonb array over
-// row t. lookup finds the rows that list pull request p.
+// row t. lookup finds the rows that list pull request p. The numbers are an array, as in headPullRequestsOf.
 func listedTargetsOf(numbers, lookup string) from {
-	targets := pullRequestTargetsOf(secondProjectOf(rowOf("pull_request_heads", "lower(p.repo) = lower(t.repo) and p.number in (select "+
-		listedPullRequestNumber+" from jsonb_array_elements("+numbers+") listed(number))")))
+	targets := pullRequestTargetsOf(secondProjectOf(rowOf("pull_request_heads", "lower(p.repo) = lower(t.repo) and p.number = any(array(select "+
+		listedPullRequestNumber+" from jsonb_array_elements("+numbers+") listed(number)))")))
 	for index := range targets {
 		targets[index].Lookup = lookup
 	}

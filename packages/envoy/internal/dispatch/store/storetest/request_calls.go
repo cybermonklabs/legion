@@ -342,6 +342,15 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			{SQL: `select public.dispatch_graph_node_recorded($1, $2)`, Args: []any{"issue", "CAT-1"}},
 		},
 	},
+	"dispatch_graph_nodes_recorded": {
+		Rows: []string{
+			`insert into public.graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+				values ('comment_block', 'comment/cat#b1', 'paragraph', 'project', 'live', timestamptz '2026-01-01 00:00:00+00', '{"kind":"user","id":"a"}', 1) on conflict do nothing`,
+		},
+		Calls: []OwnerFunctionCall{
+			{SQL: `select * from public.dispatch_graph_nodes_recorded($1, $2)`, Args: []any{"comment_block", numberedAddresses("comment/cat#b", 3000)}},
+		},
+	},
 	"dispatch_kept_ask_counts_v1": {
 		Rows: []string{
 			// The function answers nothing while a row of this kind stands. Deleting them all would leave the table with
@@ -406,6 +415,14 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			},
 		},
 	},
+}
+
+func numberedAddresses(prefix string, count int) []string {
+	addresses := make([]string, count)
+	for index := range addresses {
+		addresses[index] = fmt.Sprint(prefix, index+1)
+	}
+	return addresses
 }
 
 func lookupOwnerProof(proofs map[string]OwnerFunctionProof, key string) (OwnerFunctionProof, bool) {

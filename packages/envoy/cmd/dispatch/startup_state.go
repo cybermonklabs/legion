@@ -24,11 +24,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/privacyanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
@@ -66,6 +68,7 @@ type startupState struct {
 	presence       *streamPresence
 	agentStream    agentstream.Source
 	agentPublisher api.AgentPublisher
+	privacyAnswer  *privacyanswer.Guard
 
 	database, requests        *store.Store
 	mergeWindow               []string
@@ -97,6 +100,8 @@ type startupState struct {
 	built                  routes.AppContextOptions
 	met                    *metrics.Registry
 	shares                 *accesslog.Shares
+
+	gitHubConditional *githubapp.ConditionalReads
 
 	leaseCallers *store.LeaseCallers
 	leases       startupLeases

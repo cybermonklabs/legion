@@ -12,6 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -127,5 +129,81 @@ func TestTheAskReadsKeepTheKeysOfTheirBlockProbes(t *testing.T) {
 				t.Errorf("%s: the check answered %s, want no fault of a block's links and a plan of each statement", read.name, fault)
 			}
 		}
+	}
+}
+
+func TestTheAskEventReadsFindTheirEventsByID(t *testing.T) {
+	t.Parallel()
+	seed := seedInboxRead(t)
+	askID := openAskAs(t, seed.handler, seed.firstIssue, "session-asking", "Which transport?")
+	browserAnswer(t, seed.handler, askID, "alice", "Yes", nil)
+	event := answerEventIDsOf(t, seed.database, askID)[0]
+
+	ctx, sent := storetest.WithOwnRequestStatements(t.Context())
+	for _, request := range []struct {
+		method, path string
+		body         any
+	}{
+		{http.MethodPut, "/api/v1/asks/" + askID + "/agreement", map[string]any{"answer_event_id": event, "agreed": true}},
+		{http.MethodGet, "/api/v1/me/agreements", nil},
+		{http.MethodGet, "/api/v1/asks/" + askID, nil},
+		{http.MethodGet, "/api/v1/issues/" + seed.firstIssue + "/asks?state=all&thread=1", nil},
+	} {
+		response := httptest.NewRecorder()
+		seed.handler.ServeHTTP(response, newDispatchRequest(t, request.method, request.path, request.body, "alice").WithContext(ctx))
+		requireGateStatus(t, response, http.StatusOK)
+	}
+	lostPayload := func(fault storetest.IndexFault) bool {
+		return fault.Function == "" && fault.Table == "events" && slices.Contains(fault.Without, "payload")
+	}
+	readers := []string{"loadAskAnswersByAsk", "loadAskEditsAndRewrite", "readMyAgreements", "writeAnswerAgreement", "sendAskDetails"}
+	for _, fault := range sent.LostIndexes(t) {
+		if lostPayload(fault) && slices.ContainsFunc(readers, func(reader string) bool { return strings.Contains(fault.Place, reader) }) {
+			t.Errorf("a read of an ask's events: %s", fault)
+		}
+	}
+
+	controlled, control := storetest.WithOwnRequestStatements(store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true}))
+	rows, err := storetest.Request(t, seed.database).Pool.Query(controlled,
+		`select e.id from events e where e.type = 'ask.edited' and e.payload->>'id' = any($1::text[])`, []string{askID})
+	if err != nil {
+		t.Fatalf("send the control: %v", err)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the control: %v", err)
+	}
+	if faults := control.LostIndexes(t); !slices.ContainsFunc(faults, lostPayload) {
+		t.Errorf("the check answered %v of the control, want events searched without payload", faults)
+	}
+}
+
+func TestTheDecisionsOfAnIssueFindEachAsksNodeByID(t *testing.T) {
+	t.Parallel()
+	request := storetest.Request(t, storetest.Open(t))
+	lostNodes := func(statement string) bool {
+		t.Helper()
+		ctx, sent := storetest.WithOwnRequestStatements(store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true}))
+		rows, err := request.Pool.Query(ctx, statement, "CORE-1", refs.VisibilityArg(model.BrowserActor("alice")), entryFactKinds, pmdoc.WaitingTypes())
+		if err != nil {
+			t.Fatalf("send the statement: %v", err)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read the statement: %v", err)
+		}
+		return slices.ContainsFunc(sent.LostIndexes(t), func(fault storetest.IndexFault) bool {
+			return fault.Function == "" && fault.Table == "graph_nodes" && slices.Contains(fault.Without, "id")
+		})
+	}
+	if lostNodes(decisionEntriesRead()) {
+		t.Error("the read of an issue's decisions searches graph_nodes without id")
+	}
+	inTheStatement := strings.Replace(decisionEntriesRead(), `g.id = (select q.id::text offset 0)`, `g.id = q.id::text`, 1)
+	if inTheStatement == decisionEntriesRead() {
+		t.Fatal("the statement holds no key that a control can put back into it")
+	}
+	if !lostNodes(inTheStatement) {
+		t.Error("the check named no search of graph_nodes without id in the control")
 	}
 }

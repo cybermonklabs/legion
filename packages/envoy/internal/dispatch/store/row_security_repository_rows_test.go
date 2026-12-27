@@ -574,7 +574,7 @@ func receiverOf(projects string) RowSecurityViewer {
 	}
 }
 
-func TestAReceiverGivenAsExpressionsKeepsTheSourceRule(t *testing.T) {
+func TestAReceiverWithoutItsRepositoryListsIsRefused(t *testing.T) {
 	t.Parallel()
 	database := openRepositories(t)
 	const outside, inside = "'{VISA}'::text[]", "'{HIDE,VISA}'::text[]"
@@ -624,16 +624,40 @@ func TestAReceiverGivenAsExpressionsKeepsTheSourceRule(t *testing.T) {
 		t.Errorf("a request's role, which sees no hidden name, judges %v as read, want none", got)
 	}
 
-	for _, table := range []string{"deploys", "merge_window_repositories"} {
+	const unfilled = `(select 'acme/free' as repo, 'deploy.written' as type, '{"repo":"acme/free"}'::jsonb as payload, 'VISA' as subject_project, null::text as owner,
+			null::text[] as parties, null::text as reader_person, '{VISA}'::text[] as target_project_keys, false as target_owner_required, '{}'::text[] as target_parties,
+			flags.source_rule_required, flags.words_unread
+		from (values (false, null::boolean), (null, false), (null, null)) flags(source_rule_required, words_unread)) t`
+	readOnlyLogin := RowSecurityViewer{Projects: outside, Open: "false", Parties: "'{}'::text[]", Anonymous: true}
+	nullPasses := strings.NewReplacer(`"source_rule_required" is false`, `"source_rule_required" is not true`, `"words_unread" is false`, `"words_unread" is not true`)
+	for _, table := range append(repositoryRowRelations(t), "events") {
 		for name, missing := range map[string]func(*RowSecurityViewer){
 			"closed":       func(viewer *RowSecurityViewer) { viewer.ClosedRepositories = "" },
 			"hidden-named": func(viewer *RowSecurityViewer) { viewer.HiddenNamedRepositories = "" },
+			"two lists of": func(viewer *RowSecurityViewer) { viewer.ClosedRepositories, viewer.HiddenNamedRepositories = "", "" },
 		} {
 			viewer := receiverOf(outside)
 			missing(&viewer)
 			if predicate, err := RowSecurityPredicate(RowSecurityClasses, table, "t", viewer); err == nil || predicate != "" {
 				t.Errorf("without the %s repositories %s has the rule %q (%v), want a refusal", name, table, predicate, err)
 			}
+		}
+		predicate, err := RowSecurityPredicate(RowSecurityClasses, table, "t", readOnlyLogin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		admitted := func(predicate string) (rows int) {
+			t.Helper()
+			if err := database.Pool.QueryRow(t.Context(), `select count(*) from `+unfilled+` where `+predicate).Scan(&rows); err != nil {
+				t.Fatalf("%s: %v", table, err)
+			}
+			return rows
+		}
+		if rows := admitted(predicate); rows != 0 {
+			t.Errorf("the read-only login's form of %s admits %d rows with an unfilled flag, want none", table, rows)
+		}
+		if rows := admitted(nullPasses.Replace(predicate)); rows != 3 && len(RowSecurityClasses[table].Targets) != 0 {
+			t.Errorf("where an unfilled flag passes, the read-only login's form of %s admits %d rows, want 3", table, rows)
 		}
 	}
 }

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -194,6 +196,23 @@ func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy
 	return roster.sessions, true
 }
 
+const sessionTitleRows = `
+		from unnest($1::text[]) listed(id)
+		left join lateral public.session_title_readable(listed.id, $2::jsonb) stored on true`
+
+var sessionTitleColumns = `
+		select listed.id, stored.present, stored.title, ` + access.SessionContentClause("listed.id", "$2")
+
+var readableSessionTitles = sessionTitleColumns + sessionTitleRows
+
+var copiedSessionTitles = sessionTitleColumns + `, title_source.project_key, title_source.owner, title_source.parties,
+			held.project_key, held.owner, held.parties, held.target_project_keys,
+			(select entry->>'title' from public.route_roster roster,
+				jsonb_array_elements(roster.sessions) entry where entry->>'session_id' = listed.id limit 1)` + sessionTitleRows + `
+			left join public.session_titles title_source on title_source.session_id = listed.id
+				and title_source.title = stored.title
+			left join public.agent_sessions held on held.id = listed.id`
+
 func (s *server) visibleSessionTitles(ctx context.Context, ids []string) (map[string]string, error) {
 	viewer, err := s.requestViewer(ctx)
 	if err != nil {
@@ -203,24 +222,13 @@ func (s *server) visibleSessionTitles(ctx context.Context, ids []string) (map[st
 	if viewerSeesEveryRow(viewer) && !copying {
 		return nil, nil
 	}
-	statement := `
-		select listed.id, stored.present, stored.title, ` + access.SessionContentClause("listed.id", "$2")
+	visibility := access.VisibilityArgument(viewer)
+	var rows pgx.Rows
 	if copying {
-		statement += `, title_source.project_key, title_source.owner, title_source.parties,
-			held.project_key, held.owner, held.parties, held.target_project_keys,
-			(select entry->>'title' from public.route_roster roster,
-				jsonb_array_elements(roster.sessions) entry where entry->>'session_id' = listed.id limit 1)`
+		rows, err = s.deps.Store.Pool.Query(ctx, copiedSessionTitles, ids, visibility)
+	} else {
+		rows, err = s.deps.Store.Pool.Query(ctx, readableSessionTitles, ids, visibility)
 	}
-	statement += `
-		from unnest($1::text[]) listed(id)
-		left join lateral public.session_title_readable(listed.id, $2::jsonb) stored on true`
-	if copying {
-		statement += `
-			left join public.session_titles title_source on title_source.session_id = listed.id
-				and title_source.title = stored.title
-			left join public.agent_sessions held on held.id = listed.id`
-	}
-	rows, err := s.deps.Store.Pool.Query(ctx, statement, ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, err
 	}

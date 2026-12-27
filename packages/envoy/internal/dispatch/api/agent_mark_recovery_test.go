@@ -31,7 +31,22 @@ type agentMarkReplayRig struct {
 	root, middle, reply string
 }
 
+// hideAProject makes a project private to alice. A keyed mark keeps evidence of what it counted only while a row can be
+// hidden from its caller.
+func hideAProject(t *testing.T, database *store.Store) {
+	t.Helper()
+	seedExec(t, database, "a project hidden from some readers", `insert into projects (key, name, default_assignee, visibility, owner)
+		values ('HIDE', 'Hidden', 'alice', 'private', 'alice')`)
+}
+
 func newAgentMarkReplayRig(t *testing.T) agentMarkReplayRig {
+	t.Helper()
+	rig := newPublicAgentMarkRig(t)
+	hideAProject(t, rig.database)
+	return rig
+}
+
+func newPublicAgentMarkRig(t *testing.T) agentMarkReplayRig {
 	t.Helper()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	seedMember(t, database, deps, agentMarkReplayReader, "full", "")
@@ -190,7 +205,16 @@ func TestAgentMarkReplayRejectsDamagedEvidenceWithoutRewritingKey(t *testing.T) 
 			requireTaken(t, "capture intact evidence", first, http.StatusOK)
 			seedExec(t, rig.database, "damage private evidence", `update request_keys set recovery=`+expression+` where login=$1 and idempotency_key=$2`, agentMarkReplayReader, "damaged-evidence")
 			before := agentMarkStoredRecord(t, rig, "damaged-evidence")
-			requireTaken(t, "withdraw damaged evidence", rig.send(t, "damaged-evidence", body), http.StatusNotFound)
+			status := http.StatusNotFound
+			if name == "omitted" {
+				// A caller who saw every row left no evidence, so its absence is no damage.
+				status = http.StatusConflict
+			}
+			again := rig.send(t, "damaged-evidence", body)
+			requireTaken(t, "withhold an answer without its evidence", again, status)
+			if code, _ := refusalOf(t, again); replayed(again) || (code == "KEY_COMMITTED") != (name == "omitted") {
+				t.Fatalf("the repeat with %s evidence answered %s", name, again.Body)
+			}
 			if after := agentMarkStoredRecord(t, rig, "damaged-evidence"); after != before {
 				t.Fatal("damaged evidence replay changed the key")
 			}
@@ -245,6 +269,7 @@ func TestAgentMarkReplayControlStatesAreNeutralAndNonexecuting(t *testing.T) {
 func TestAgentMarkReplayZeroEvidenceIsExplicit(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
+	hideAProject(t, database)
 	first := keyedRequest(t, handler, http.MethodPatch, "/api/v2/me/marks/agent/absent-zero", map[string]any{"pinned": false}, "alice", "complete-zero")
 	requireTaken(t, "capture a genuinely empty counted set", first, http.StatusOK)
 	var point map[string]any
@@ -314,6 +339,7 @@ func TestAgentMarkReplayRetainsOriginalValidationTime(t *testing.T) {
 	at := time.Date(2026, time.January, 1, 12, 0, 0, 0, time.UTC)
 	fake := clocktest.New(at)
 	handler, database, _ := newTestServer(t, testServerOptions{clock: fake})
+	hideAProject(t, database)
 	body := map[string]any{"read_through": at.Add(2 * time.Hour).Format(time.RFC3339Nano)}
 	first := keyedRequest(t, handler, http.MethodPatch, agentMarkReplayPath, body, "alice", "future-verdict")
 	requireTaken(t, "refuse the originally future timestamp", first, http.StatusBadRequest)
@@ -659,22 +685,32 @@ func TestAgentMarkReplayRetainsLegacyDispositionAndClockFreeInput(t *testing.T) 
 	seedExec(t, private.database, "remove unavailable legacy validation-time provenance", `update request_keys
 		set source_relation=null, source_id=null, recovery=null where idempotency_key='legacy-clock-dependent'`)
 	requireTaken(t, "do not invent the original legacy validation time", request("legacy-clock-dependent", future, agentMarkReplayReader), http.StatusNotFound)
+	pin := map[string]any{"pinned": true}
+	legacySuccess := func(login string) string { return "legacy-success-" + strings.ReplaceAll(login, "@", "-") }
+	marks := map[string]*httptest.ResponseRecorder{}
 	for _, login := range []string{brokerTestPerson, agentMarkReplayReader} {
-		key := "legacy-success-" + strings.ReplaceAll(login, "@", "-")
-		pin := map[string]any{"pinned": true}
-		requireTaken(t, "save an own-state success", request(key, pin, login), http.StatusOK)
+		key := legacySuccess(login)
+		marks[login] = request(key, pin, login)
+		requireTaken(t, "save an own-state success", marks[login], http.StatusOK)
 		seedExec(t, private.database, "restore the legacy scalar-only success", `update request_keys
 			set source_relation=null, source_id=null, recovery=null where login=$1 and idempotency_key=$2`, login, key)
-		again := request(key, pin, login)
-		if login == brokerTestPerson {
-			requireTaken(t, "preserve the existing full-caller legacy outcome", again, http.StatusOK)
-			if !replayed(again) {
-				t.Fatal("legacy full-caller success ran again")
-			}
-		} else {
-			requireTaken(t, "preserve the pending limited-caller legacy outcome", again, http.StatusNotFound)
+	}
+	requireCommitted := func(what, login string) {
+		t.Helper()
+		again := request(legacySuccess(login), pin, login)
+		requireTaken(t, what, again, http.StatusConflict)
+		if code, _ := refusalOf(t, again); code != "KEY_COMMITTED" || replayed(again) {
+			t.Fatalf("%s: %s, want KEY_COMMITTED", what, again.Body)
 		}
 	}
+	requireCommitted("refuse a full member a count without evidence", brokerTestPerson)
+	requireCommitted("refuse a limited member a count without evidence", agentMarkReplayReader)
+	accessWrite(t, private.database, "open the private project", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(t.Context(), tx, private.deps.Events, privateTestProject, model.ProjectPublic, model.Actor{Kind: "user", ID: brokerTestPerson})
+		return err
+	})
+	requireAgentMarkReplay(t, marks[brokerTestPerson], request(legacySuccess(brokerTestPerson), pin, brokerTestPerson))
+	requireCommitted("refuse a limited member while nothing is private", agentMarkReplayReader)
 }
 
 func TestAgentMarkInputRefusalSettlementFailureDoesNotInventCommittedWrite(t *testing.T) {

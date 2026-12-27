@@ -844,9 +844,14 @@ func TestASessionGroupEditReachesEveryView(t *testing.T) {
 	pr.Sessions = []string{"s-1"}
 	upsertPR(t, rig.database, pr)
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
-	rig.hub.Subscribe(conn, subscribeFrame("m", presetView(deliveryLiveMeasures, 7, "")))
-	rig.hub.Subscribe(conn, subscribeFrame("p", livePipelineView(nil)))
+	reader := deliveryReader(t, rig.hub.server)
+	for sub, view := range map[string]DeliveryLiveView{
+		"t": presetView(deliveryLiveTimeline, 7, ""), "m": presetView(deliveryLiveMeasures, 7, ""), "p": livePipelineView(nil),
+	} {
+		frame := subscribeFrame(sub, view)
+		frame.Caller = reader
+		rig.hub.Subscribe(conn, frame)
+	}
 	conn.firstSnapshots(t, "t", "m", "p")
 	rig.settlePastQuiet(t)
 

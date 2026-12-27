@@ -174,7 +174,8 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 }
 
 // eventPayloadFor returns the payload of event as receiver reads it, and whether that differs from the stored one. It
-// reads what the payload names as receiver, whoever ctx belongs to, and answers an error where it cannot decide.
+// reads what the payload names as receiver, whoever ctx belongs to, and answers an error where it cannot decide. It
+// does not say whether receiver may read the event at all.
 func (s *server) eventPayloadFor(ctx context.Context, receiver model.Viewer, event model.Event) (json.RawMessage, bool, error) {
 	stored, ok := event.Payload.(json.RawMessage)
 	if !ok {
@@ -315,18 +316,10 @@ func projectEventFields(event *model.Event, payload json.RawMessage, reader even
 		fields["approval_followers"], _ = json.Marshal(event.ApprovalFollowers)
 	}
 	changed := false
-	if slices.Contains(model.RecordEventTypes, event.Type) {
-		var issue string
-		if json.Unmarshal(fields["issue"], &issue) == nil {
-			if project, valid := contracts.IssueProject(issue); valid && !reader.sees(project) {
-				delete(fields, "issue")
-				if _, present := fields["artifact_id"]; present {
-					fields["artifact_id"] = json.RawMessage("null")
-				}
-				if _, present := fields["session"]; present {
-					fields["session"] = json.RawMessage(`""`)
-				}
-				changed = true
+	if !reader.viewer.Open && contracts.IsDispatchIssueEvent(event.Type) {
+		for field, none := range unreadPriorities {
+			if raw, present := fields[field]; present && string(raw) != none {
+				fields[field], changed = json.RawMessage(none), true
 			}
 		}
 	}

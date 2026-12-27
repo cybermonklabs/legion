@@ -98,6 +98,8 @@ var nodeRegistry map[string]nodeKind
 // these.
 var nodeKinds []string
 
+var registeredKinds []string
+
 // credentialComparedKinds is every node kind of nodeRegistry whose predicate compares the whole
 // credential (comparesCredential), sorted: what a predicate over a node whose kind is a column
 // reads to pick the comparison of each node's own kind (authorIsOfRow).
@@ -140,10 +142,16 @@ func init() {
 	graphstore.AdmitAuthorOnly(authorOnlyKinds()...)
 }
 
-// deriveRegistryLists sets what is read off nodeRegistry once it is built: the kinds it resolves
-// (nodeKinds), the kinds whose predicate compares the whole credential (credentialComparedKinds),
-// and the SQL rendered from them (registrySQL).
+func registeredKind(kind string) string {
+	index := slices.Index(registeredKinds, kind)
+	if index < 0 {
+		return ""
+	}
+	return registeredKinds[index]
+}
+
 func deriveRegistryLists() {
+	registeredKinds = VisibilityKinds()
 	nodeKinds = registryKinds(func(entry nodeKind) bool { return entry.load != nil })
 	credentialComparedKinds = registryKinds(func(entry nodeKind) bool { return entry.visibility.compares == comparesCredential })
 	var rewrites strings.Builder
@@ -545,8 +553,7 @@ func VisibleRow(alias, param string) string {
 // the reader may not see, gone or not, with the 404 every read answers it.
 func VisibleGoneRow(alias, param string) string {
 	return GoneOrStaleRow(alias) + ` and ` +
-		VisibilityMarker + `the row's own kind */(` + sourceVisibility(alias+`.kind`, alias+`.id`) + ` and ` +
-		visibleHeldRow(alias, authorIsOfRow(alias, param)) + `)`
+		VisibilityMarker + `the row's own kind */` + visibleHeldRow(alias, authorIsOfRow(alias, param))
 }
 
 // VisibleKindRow is one node kind's predicate over a `graph_nodes` row a read already holds:
@@ -584,6 +591,17 @@ func MayBeRefusedRow(kind, alias string) string {
 	return `(current_user = 'dispatch_app' or ` + VisibilityMarker + kind + ` */` + alias + `.visibility <> '` + graphstore.VisibilityProject + `')`
 }
 
+// MayBeRefusedRowSeeingAll is MayBeRefusedRow for a caller who sees every row, which the caller's code establishes in Go
+// before it renders the statement: for anybody else it leaves out the nodes that stored protection hides. The choice
+// cannot be a condition on the role in SQL, since Postgres reads the partial index graph_nodes_hidden only where the
+// statement states the index's own predicate.
+func MayBeRefusedRowSeeingAll(kind, alias string) string {
+	if !rowAloneRefuses(kind) {
+		return "true"
+	}
+	return VisibilityMarker + kind + ` */` + alias + `.visibility <> '` + graphstore.VisibilityProject + `'`
+}
+
 func unhiddenKind(kind, address, param string) string {
 	if !rowAloneRefuses(kind) {
 		return VisibleKind(kind, address, param)
@@ -611,10 +629,17 @@ func unhiddenNode(kindExpr, idExpr, param string) string {
 		` and `+graphstore.AddressKindSQL(kindExpr, idExpr)+` in (`+registrySQL.kinds+`) and not `+staleOfKindSQL(kindExpr, idExpr))
 }
 
+// addressKey is address as a value that Postgres makes before it searches. Under a row policy Postgres searches no index
+// by a cast in the condition itself. A join to a derived key searches one too, but it can also start from a partial index
+// that it takes for empty, and then reads that index whole for each address.
+func addressKey(address string) string {
+	return `(select (` + address + `)::text offset 0)`
+}
+
 func unhiddenWhere(kindExpr, address, visible, rowPredicate, extra string) string {
 	return `(case when current_user = 'dispatch_app' then ` + visible + `
 		else not exists (select 1 from graph_nodes hidden_node
-			where hidden_node.kind = ` + kindExpr + ` and hidden_node.id = ` + address + ` and ` +
+			where hidden_node.kind = ` + kindExpr + ` and hidden_node.id = ` + addressKey(address) + ` and ` +
 		VisibilityMarker + `the row's own kind */hidden_node.visibility <> '` + graphstore.VisibilityProject + `' and not ` +
 		rowPredicate + `)` + extra + ` end)`
 }
@@ -630,7 +655,7 @@ func visibleWhere(kindExpr, address, authorIs string) string {
 	return `(` + sourceVisibility(kindExpr, address) + ` and coalesce((select ` + visibleHeldRow("visible_node", authorIs) + `
 		from (select (` + kindExpr + `)::text as kind, (` + address + `)::text as id offset 0) visible_key
 		join graph_nodes visible_node on visible_node.kind = visible_key.kind and visible_node.id = visible_key.id),
-		(current_user <> 'dispatch_app' or (` + projectionKind(kindExpr) + `
+		(current_user <> 'dispatch_app' or ((` + viewerSeesEveryProject + ` or ` + projectionKind(kindExpr) + `)
 			and not public.dispatch_graph_node_recorded(` + kindExpr + `, ` + address + `)))))`
 }
 
@@ -646,9 +671,8 @@ func visibilityEvidence(kind, address string) string {
 }
 
 func reservedNode(kind, address string) string {
-	return VisibilityMarker + kind + ` */exists(select 1 from (select (` + address + `)::text as id offset 0) reserved_key
-		join graph_nodes visible_node on visible_node.kind = '` +
-		StoredKindOf(kind) + `' and visible_node.id = reserved_key.id and visible_node.visibility = '` + graphstore.VisibilityAuthor + `')`
+	return VisibilityMarker + kind + ` */exists(select 1 from graph_nodes visible_node where visible_node.kind = '` +
+		StoredKindOf(kind) + `' and visible_node.id = ` + addressKey(address) + ` and visible_node.visibility = '` + graphstore.VisibilityAuthor + `')`
 }
 
 func anyScopeNodeReserved() string {

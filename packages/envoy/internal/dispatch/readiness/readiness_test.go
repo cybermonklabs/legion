@@ -24,6 +24,7 @@ const (
 	noRepair      = "delete from release_pass_receipts where pass = 'parent-status-repair'"
 	noDecisions   = "delete from release_pass_receipts where pass = 'decisions-phase-1'"
 	noCounts      = "delete from release_pass_receipts where pass = 'version-counts-fill'"
+	noLastEvent   = "delete from release_pass_receipts where pass = 'issue-last-event-fill'"
 )
 
 var readinessCases = []struct {
@@ -37,6 +38,8 @@ var readinessCases = []struct {
 	{name: "document search incomplete", change: `update document_search_backfill set done = false`, missing: "pass document-search-fill"},
 	{name: "session titles row present", change: `insert into session_titles_backfill default values`, missing: "pass session-titles-fill"},
 	{name: "session titles table absent", change: `drop table session_titles_backfill`, missing: "pass session-titles-fill"},
+	{name: "issue last event receipt absent", change: noLastEvent, missing: "pass issue-last-event-fill"},
+	{name: "issue last event receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'issue-last-event-fill'`, missing: "pass issue-last-event-fill"},
 	{name: "version counts receipt absent", change: noCounts, missing: "pass version-counts-fill"},
 	{name: "version counts receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'version-counts-fill'`, missing: "pass version-counts-fill"},
 	{name: "task run starts receipt absent", change: `delete from release_pass_receipts where pass = 'task-run-starts-fill'`, missing: "pass task-run-starts-fill"},
@@ -46,8 +49,6 @@ var readinessCases = []struct {
 	{name: "issue sessions incomplete with no dashboard index", change: `insert into issue_sessions_fill default values`, missing: "pass issue-sessions-fill", configure: func(build *readiness.Build) { build.DashboardBuild = "" }},
 	{name: "decisions receipt absent", change: noDecisions, missing: "pass decisions-phase-1"},
 	{name: "decisions receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'decisions-phase-1'`, missing: "pass decisions-phase-1"},
-	{name: "delivery relationship pass absent", change: `delete from release_pass_receipts where pass = 'delivery-relationships'`, missing: "pass delivery-relationships"},
-	{name: "delivery relationship pass belongs to another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'delivery-relationships'`, missing: "pass delivery-relationships"},
 	{name: "old writer added an ask after the receipt", change: unmarkedAsk},
 	{name: "decisions step held", change: noDecisions, configure: func(build *readiness.Build) { build.HoldDecisionsStep = true }},
 	{name: "parent status repair receipt absent", change: noRepair, missing: "pass parent-status-repair"},
@@ -155,7 +156,7 @@ func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 			from unnest(array['assets/main.js', 'assets/style.css', 'assets/other.js']) as paths(path);
 		insert into dashboard_build_assets (build, path)
 			values ('dashboard', 'assets/main.js'), ('dashboard', 'assets/style.css')`)
-	for _, pass := range []string{readiness.PassVersionCountsFill, readiness.PassTaskRunStartsFill, readiness.PassDecisionsPhase1, readiness.PassParentStatusRepair, readiness.PassDeliveryRelationships} {
+	for _, pass := range []string{readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill, readiness.PassTaskRunStartsFill, readiness.PassDecisionsPhase1, readiness.PassParentStatusRepair} {
 		if err := readiness.RecordPassReceipt(t.Context(), database.Pool, pass, build.ReleaseBuild); err != nil {
 			t.Fatal(err)
 		}

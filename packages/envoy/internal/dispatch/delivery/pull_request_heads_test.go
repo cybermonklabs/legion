@@ -224,7 +224,7 @@ func TestALinkChangeLeavesThePullRequestsRowUnreadForOneRead(t *testing.T) {
 		mustEncode(t, w, payload)
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, []any{})
+		mustEncode(t, w, []any{map[string]any{"sha": head, "commit": map[string]any{"message": "feat: the work"}}})
 	})
 
 	now := time.Now()
@@ -2239,17 +2239,18 @@ func TestAMergeRecordedUnderGitHubsSpellingIsAnsweredForTheLowercasedName(t *tes
 	}
 }
 
-func withoutBranchCommits(t *testing.T, ctx context.Context, pool *store.Pool) (restore func()) {
+const branchCommitsRefusal = "branch commits refused"
+
+func refuseBranchCommits(t *testing.T, ctx context.Context, pool *store.Pool) (allow func()) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, "drop table branch_commits"); err != nil {
-		t.Fatalf("drop branch_commits: %v", err)
+	if _, err := pool.Exec(ctx, `create function refuse_branch_commits() returns trigger language plpgsql as $$
+		begin raise exception '`+branchCommitsRefusal+`'; end $$;
+		create trigger refuse_branch_commits before insert on branch_commits for each row execute function refuse_branch_commits()`); err != nil {
+		t.Fatalf("refuse the rows of branch_commits: %v", err)
 	}
 	return func() {
-		if _, err := pool.Exec(ctx, "delete from schema_migrations where version = $1::bigint", branchCommitsMigration); err != nil {
-			t.Fatalf("forget the migration of branch_commits: %v", err)
-		}
-		if err := storetest.WithTestDeadline(t, &store.Store{Pool: pool}).Migrate(ctx); err != nil {
-			t.Fatalf("put branch_commits back: %v", err)
+		if _, err := pool.Exec(ctx, `drop trigger refuse_branch_commits on branch_commits; drop function refuse_branch_commits()`); err != nil {
+			t.Fatalf("take the rows of branch_commits again: %v", err)
 		}
 	}
 }
@@ -2257,14 +2258,14 @@ func withoutBranchCommits(t *testing.T, ctx context.Context, pool *store.Pool) (
 func TestAMergeWhoseBranchSeedCannotBeWrittenStoresNoHead(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	withoutBranchCommits(t, ctx, pool)
+	refuseBranchCommits(t, ctx, pool)
 	merged := PullRequestHead{
 		Repo: "acme/widgets", Number: 95, HeadSHA: landedCommit, HeadRef: "legion/INFRA-1691",
 		BaseRef: "integration/138", State: "merged", AttributionSource: "none", Title: "A change",
 		URL: "https://github.com/acme/widgets/pull/95", MergeCommitSHA: mergeCommit,
 	}
-	if err := UpsertPullRequestHead(ctx, pool, nil, merged); err == nil {
-		t.Fatal("storing a merged head whose branch seed could not be written = nil, want that write's error")
+	if err := UpsertPullRequestHead(ctx, pool, nil, merged); err == nil || !strings.Contains(err.Error(), branchCommitsRefusal) {
+		t.Fatalf("storing a merged head whose branch seed could not be written = %v, want that write's error", err)
 	}
 	var rows int
 	if err := pool.QueryRow(ctx, `
@@ -2289,7 +2290,7 @@ func TestAnEnvelopeWhoseHeadRowNeverStoresIsAcknowledgedAtTheCap(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	seedDeliveryProject(t, ctx, pool)
-	withoutBranchCommits(t, ctx, pool)
+	refuseBranchCommits(t, ctx, pool)
 	capHeadWriteDeliveriesAt(t, 2)
 	redeliverHeadWritesSoon(t)
 	ackWaitPastTheRun(t)

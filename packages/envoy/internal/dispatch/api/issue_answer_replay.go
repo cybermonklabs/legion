@@ -180,7 +180,16 @@ func projectKeptIssueMembers(ctx context.Context, q store.Queryer, shape routeSh
 		arrays = append(arrays, entries)
 		return nil
 	}
+	withoutPriorities, emptied := hidesPriorities(ctx), false
 	issue := func(object []byte, offset int) error {
+		if withoutPriorities {
+			for field, none := range unreadPriorities {
+				if start, end, found := topLevelMember(object, field); found && string(object[start:end]) != none {
+					edits = append(edits, edit{start: offset + start, end: offset + end, replacement: []byte(none)})
+					emptied = true
+				}
+			}
+		}
 		member(object, offset, "parent")
 		member(object, offset, "priority_from")
 		if start, end, found := topLevelMember(object, "components"); found {
@@ -234,13 +243,13 @@ func projectKeptIssueMembers(ctx context.Context, q store.Queryer, shape routeSh
 		}
 		keys = append(keys, details.reasonKeys...)
 	}
-	if len(keys) == 0 {
+	if len(keys) == 0 && !emptied {
 		return body, false, nil
 	}
 	hidden, err := hiddenIssueKeys(ctx, q, keys)
 	if err != nil {
 		slog.WarnContext(ctx, "dispatch: omit unverified issue details from a kept reply", "route", routeName(ctx), "error", err)
-	} else if len(hidden) == 0 {
+	} else if len(hidden) == 0 && !emptied {
 		return body, false, nil
 	}
 	hides := func(key string) bool { return err != nil || hidden[key] }

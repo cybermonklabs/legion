@@ -110,7 +110,7 @@ func (s *server) liveSocketViewerOf(r *http.Request) (*http.Request, model.Viewe
 }
 
 func (s *server) liveSocketReader(ctx context.Context, socket *liveSocket) (model.Actor, <-chan struct{}, error) {
-	ctx, cancel := s.socketReadContext(ctx)
+	bounded, cancel := s.socketReadContext(ctx)
 	defer cancel()
 	caller := socket.caller
 	for {
@@ -122,15 +122,21 @@ func (s *server) liveSocketReader(ctx context.Context, socket *liveSocket) (mode
 			caller.Viewer = read.viewer
 			return caller, epoch, nil
 		}
-		viewer, err := s.socketViewer(ctx, caller, epoch)
-		if err != nil {
-			return model.Actor{}, nil, err
-		}
-		if epochEnded(epoch) {
-			if ctx.Err() != nil {
-				return model.Actor{}, nil, ctx.Err()
+		viewer, err := s.socketViewer(bounded, caller, epoch)
+		if err == nil && epochEnded(epoch) {
+			if err = bounded.Err(); err == nil {
+				continue
 			}
-			continue
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				return model.Actor{}, nil, err
+			}
+			kept, keeps := s.keepSocketAccess(read.viewer)
+			if !keeps {
+				return model.Actor{}, nil, err
+			}
+			viewer, epoch = *read.viewer, kept
 		}
 		read = liveSocketRead{epoch, &viewer}
 		socket.readMu.Lock()
@@ -446,8 +452,6 @@ func (socket *liveSocket) writeFrame(ctx context.Context, frame any) bool {
 
 func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	actor, signedIn, err := s.optionalActor(r)
-	authTimeOf(r.Context()).observe()
-	liveUpgradeResolved(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
@@ -458,15 +462,15 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	live, retired, err := s.retiredBuild(r.Context(), build)
+	if ended := socketCheckEndOf(r); ended != nil {
+		s.writeAuthenticationError(w, r, socketCheckRefusal(ended))
+		return
+	}
 	if err != nil {
 		s.log().Warn("dispatch: live socket: could not read whether its page's build is retired", "error", err)
 	}
 	upgrader := gws.Upgrader{EnableCompression: true, ReadBufferSize: liveSocketReadBuffer}
-	var answered http.Header
-	if expires := w.Header().Values(tokenExpiresHeader); len(expires) > 0 {
-		answered = http.Header{tokenExpiresHeader: expires}
-	}
-	conn, err := upgrader.Upgrade(w, r, answered)
+	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}

@@ -94,8 +94,6 @@ func deliveryTestPool(t *testing.T) (*store.Pool, context.Context) {
 	return storetest.Open(t).Pool, t.Context()
 }
 
-const branchCommitsMigration = 20261107234701
-
 func deliveryTestLeases(t *testing.T, pool *store.Pool) DurableLeases {
 	t.Helper()
 	return storetest.RawLeases(t, pool)
@@ -249,6 +247,11 @@ func captureIntakeLogs(t *testing.T) func() []map[string]any {
 	t.Helper()
 	var buffer lockedBuffer
 	tuningFor(t).log = slog.New(slog.NewJSONHandler(&buffer, nil))
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the intake's log:\n%s", buffer.String())
+		}
+	})
 	return func() []map[string]any { return loggedRecords(&buffer) }
 }
 

@@ -70,20 +70,6 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 	}); err != nil {
 		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
 	}
-	for _, j := range judged {
-		if j.write == writeMoveHead {
-			if err := store.CopyKeys(ctx, tx, "pull_request_heads", map[string]any{"repo": j.head.repo, "number": j.number}); err != nil {
-				return 0, fmt.Errorf("attribute stored pull requests: %w", err)
-			}
-		}
-	}
-	for _, j := range judged {
-		if j.write != writeNothing {
-			if err := store.CopyKeys(ctx, tx, "delivery_pull_requests", map[string]any{"repo": j.repo, "number": j.number}); err != nil {
-				return 0, fmt.Errorf("attribute stored pull requests: %w", err)
-			}
-		}
-	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
 	}
@@ -339,6 +325,9 @@ func lockWrittenDeliveryRows(ctx context.Context, tx pgx.Tx, judged []storedJudg
 	if len(repos) == 0 {
 		return nil
 	}
+	if err := lockRowsAheadOfDeliveries(ctx, tx, repos, numbers); err != nil {
+		return err
+	}
 	readAt := map[pullRequestKey]time.Time{}
 	rows, err := tx.Query(ctx, `
 		select pr.repo, pr.number, pr.updated_at from delivery_pull_requests pr
@@ -539,13 +528,12 @@ func goneHeadRepository(ctx context.Context, pool *store.Pool, repo string, numb
 }
 
 func lockStoredPullRequestHeads(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
-	if err := store.ExecLockWait(ctx, tx, `
+	batch := &pgx.Batch{}
+	store.QueueLockWait(batch, "", `
 		select pg_advisory_xact_lock(key)
 		from (select distinct `+refs.PullRequestHeadLockKeyOf("pr.repo")+` as key
 			from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`,
-		repos, numbers); err != nil {
-		return err
-	}
-	_, err := tx.Exec(ctx, refs.PullRequestWritersMark, repos, numbers)
-	return err
+		repos, numbers)
+	batch.Queue(refs.PullRequestWritersMark, repos, numbers)
+	return tx.SendBatch(ctx, batch).Close()
 }

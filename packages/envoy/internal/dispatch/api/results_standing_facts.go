@@ -415,28 +415,6 @@ func (f *standingFacts) ciRecord(ctx context.Context, repo, sha string) (recorde
 	return judged, true, nil
 }
 
-// mergedHeadCI reads the CI record kept of a merged head, in retained alone, and whether the caller
-// may not read all of its rows.
-func (f *standingFacts) mergedHeadCI(ctx context.Context, q store.Queryer, head delivery.NewestHead) (kept headCIRecords, hidden bool, err error) {
-	read := func(q store.Queryer) (headCIRecords, error) {
-		state, held, err := delivery.MergedHeadCI(ctx, q, head.Repo, head.HeadSHA)
-		if err != nil || !held {
-			return headCIRecords{}, err
-		}
-		return headCIRecords{retained: &state}, nil
-	}
-	own, err := read(q)
-	if err != nil {
-		return headCIRecords{}, false, err
-	}
-	covered, err := f.covers(ctx, q, head.Repo)
-	if err != nil || !covered {
-		return own, false, err
-	}
-	judged, err := judgedRead(ctx, q, read)
-	return judged, !reflect.DeepEqual(own, judged), err
-}
-
 // branchCommits reads the stored membership of shas on branch, and nothing where covers refuses repo.
 func (f *standingFacts) branchCommits(
 	ctx context.Context, q store.Queryer, repo, branch string, shas []string,

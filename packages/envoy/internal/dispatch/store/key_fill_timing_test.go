@@ -44,8 +44,13 @@ func TestOneBlockOfTheSlowestKeyFillFitsBeforeTheDeadlockCheck(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			fill.run = func(ctx context.Context, tx pgx.Tx, _, _ string) (written int64, err error) {
-				err = tx.QueryRow(ctx, statement, keyFillRows).Scan(&written)
+			// The batch takes as many rows as the measured block holds.
+			fill.run = func(ctx context.Context, tx pgx.Tx, first, past string) (written int64, err error) {
+				var held int64
+				if err := tx.QueryRow(ctx, `select count(*) from public.`+fill.over+` where ctid >= $1::tid and ctid < $2::tid`, first, past).Scan(&held); err != nil {
+					return 0, err
+				}
+				err = tx.QueryRow(ctx, statement, held).Scan(&written)
 				return written, err
 			}
 		}

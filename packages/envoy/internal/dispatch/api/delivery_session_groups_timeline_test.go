@@ -217,11 +217,6 @@ func TestDeliveryTimelineHidesGroupsWithHiddenMembers(t *testing.T) {
 	seedGroupsTimeline(t, rig.database, []string{"timeline-visible", "timeline-hidden", "timeline-visible", "timeline-visible"}, nil, map[string]string{
 		"timeline-visible": "Visible planner", "timeline-hidden": "Hidden planner",
 	})
-	seedExec(t, rig.database, "mixed session attribution preserves the first session's role", `
-		update delivery_pull_requests set sessions = case number
-			when 1 then array['timeline-visible', 'timeline-hidden']
-			when 2 then array['timeline-hidden', 'timeline-visible'] end
-		where repo = 'acme/widgets' and number in (1, 2)`)
 	group := createSessionGroup(t, rig.database, "Mixed crew", "timeline-visible", "timeline-hidden")
 	hiddenIssue := rig.issue(t, privateTestProject, "Hidden delivery attribution", map[string]any{"priority": 2})
 	visibleIssue := rig.issue(t, brokerTestProject, "Visible inherited delivery", map[string]any{"parent": hiddenIssue})
@@ -230,19 +225,20 @@ func TestDeliveryTimelineHidesGroupsWithHiddenMembers(t *testing.T) {
 		where repo = 'acme/widgets' and number = 3`, hiddenIssue)
 	seedExec(t, rig.database, "visible pull-request inherited priority", `
 		update delivery_pull_requests set issue_key = $1 where repo = 'acme/widgets' and number = 4`, visibleIssue)
-	for _, number := range []int{1, 2, 4} {
+	for _, read := range []struct {
+		number           int
+		sessions, branch []string
+	}{
+		{1, []string{"timeline-visible", "timeline-hidden"}, nil},
+		{2, []string{"timeline-hidden", "timeline-visible"}, nil},
+		{4, []string{"timeline-visible"}, []string{visibleIssue}},
+	} {
 		var updated time.Time
-		if err := rig.database.Pool.QueryRow(t.Context(), `select updated_at from delivery_pull_requests where repo = 'acme/widgets' and number = $1`, number).Scan(&updated); err != nil {
+		if err := rig.database.Pool.QueryRow(t.Context(), `select updated_at from delivery_pull_requests where repo = 'acme/widgets' and number = $1`, read.number).Scan(&updated); err != nil {
 			t.Fatal(err)
 		}
-		branch := []string{}
-		if number == 4 {
-			branch = []string{visibleIssue}
-		}
-		if err := delivery.StoreAttributionInputs(t.Context(), rig.database.Pool, "acme/widgets", number, updated, delivery.AttributionInputs{
-			TitleOnlyKeys: []string{}, TitleKeys: []string{}, CitedIssues: []string{}, BranchKeys: branch,
-			CommitKeys: []string{}, BodyTrailerKeys: []string{}, CommitTrailerKeys: []string{}, HeadRepo: new("acme/widgets"),
-		}, nil); err != nil {
+		if err := delivery.StoreAttributionInputs(t.Context(), rig.database.Pool, "acme/widgets", read.number, updated,
+			delivery.AttributionInputs{BranchKeys: read.branch, HeadRepo: new("acme/widgets")}, read.sessions); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -252,6 +248,15 @@ func TestDeliveryTimelineHidesGroupsWithHiddenMembers(t *testing.T) {
 	seedMember(t, rig.database, rig.deps, "limited-timeline@example.com", "restricted", "ACME")
 	from := time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC)
 	view := timelineRange(from, from.Add(24*time.Hour), "")
+	var closed groupsTimeline
+	if err := json.Unmarshal(readRelationshipDeliveryView(t, rig.handler, timelineRange(from, from.Add(25*time.Hour), ""), "bob"), &closed); err != nil {
+		t.Fatalf("decode the timeline of a closed repository: %v", err)
+	}
+	if got := deliveryPRIDsOf(closed); !reflect.DeepEqual(got, []string{"acme/widgets#4"}) {
+		t.Errorf("bob reads %v where a hidden project alone names the repository; want only #4, whose branch names a visible issue", got)
+	}
+	seedExec(t, rig.database, "open the repository to the visible project",
+		`update projects set default_repo = 'acme/widgets' where key = $1`, brokerTestProject)
 	filteredView := view
 	query := "parent_agent=group:" + group.ID
 	filteredView.Query = &query

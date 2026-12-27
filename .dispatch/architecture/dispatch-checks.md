@@ -1,7 +1,7 @@
 ---
 title: Dispatch checks and results
 parent: dispatch-server
-depends_on: {dispatch-issues: build, dispatch-github: build, dispatch-legion: build, dispatch-lib: build, dispatch-platform: build, envoy-listener: build, envoy-ci-evidence: build, daemon: runtime, pi-legion: runtime, dispatch-documents: build}
+depends_on: {dispatch-issues: build, dispatch-github: build, dispatch-legion: build, dispatch-lib: build, dispatch-platform: build, dispatch-store: build, envoy-listener: build, envoy-ci-evidence: build, daemon: runtime, pi-legion: runtime, dispatch-documents: build}
 paths:
   - packages/envoy/internal/dispatch/checkapply
   - packages/envoy/internal/dispatch/cireconcile
@@ -20,6 +20,3 @@ paths:
   - packages/envoy/dispatchwire/checks
   - packages/envoy/dispatchwire/events/checks.go
 ---
-
-A carried result keeps the selected source result's project and party restrictions with its copied run, surface and negative control.
-Check-obligation triggers read all affected evidence as their owner without granting requests direct access to server work.

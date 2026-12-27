@@ -427,13 +427,25 @@ func TestIssueAdvancesKeepHiddenInheritanceUnderRLS(t *testing.T) {
 	seedExec(t, rig.database, "read the walking listing before the priority members fill", `update priority_members_fill set done = false`)
 	walking, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: rig.database})
 
-	for _, filter := range []string{"advances=kept-goal", "advances=any", "priority=1"} {
-		for _, path := range []string{"/api/v1/issues?project=" + brokerTestProject + "&" + filter, "/api/v2/issues?project=" + brokerTestProject + "&" + filter} {
+	for _, filter := range []struct {
+		query  string
+		v1, v2 []string
+	}{
+		{"advances=kept-goal", []string{child, owner}, []string{owner}},
+		{"advances=any", []string{child, owner}, []string{owner}},
+		{"advances=none", nil, []string{child}},
+		{"advances=any&own=true", nil, []string{owner}},
+		{"priority=1", []string{child, owner}, []string{child, owner}},
+	} {
+		for version, want := range map[string][]string{"v1": filter.v1, "v2": filter.v2} {
+			path := "/api/" + version + "/issues?project=" + brokerTestProject + "&" + filter.query
 			response := dispatchRequest(t, walking, http.MethodGet, path, nil, "bob")
 			requireTaken(t, "filter hidden inherited values", response, http.StatusOK)
 			var rows []displaymodel.IssueSummary
-			if strings.HasPrefix(path, "/api/v1/") {
+			var inherited []model.IssueAdvance
+			if version == "v1" {
 				rows = decodeBody[[]displaymodel.IssueSummary](t, response)
+				inherited = []model.IssueAdvance{{ID: "kept-goal", Inherited: true}}
 			} else {
 				rows = decodeBody[page[displaymodel.IssueSummary]](t, response).Items
 			}
@@ -443,25 +455,19 @@ func TestIssueAdvancesKeepHiddenInheritanceUnderRLS(t *testing.T) {
 				if row.ResolvedPriority == nil || *row.ResolvedPriority != 1 || row.PriorityFrom != nil || row.Parent != nil {
 					t.Errorf("%s disclosed source or lost priority: %+v", path, row)
 				}
-				if row.Key == child && !slices.Equal(row.Advances, []model.IssueAdvance{{ID: "kept-goal", Inherited: true}}) {
-					t.Errorf("child advances = %+v", row.Advances)
+				if row.Key == child && !slices.Equal(row.Advances, inherited) {
+					t.Errorf("%s child advances = %+v, want %+v", path, row.Advances, inherited)
 				}
 			}
 			slices.Sort(keys)
-			want := []string{child, owner}
 			slices.Sort(want)
 			if !slices.Equal(keys, want) {
 				t.Errorf("%s keys = %v, want %v", path, keys, want)
 			}
 		}
 	}
-	response := dispatchRequest(t, walking, http.MethodGet, "/api/v1/issues?project="+brokerTestProject+"&advances=any&own=true", nil, "bob")
-	requireTaken(t, "exclude restatement below hidden origin", response, http.StatusOK)
-	if rows := decodeBody[[]displaymodel.IssueSummary](t, response); len(rows) != 0 {
-		t.Errorf("restated child was treated as a new priority origin: %+v", rows)
-	}
 	seedExec(t, rig.database, "read the indexed priority page from priority members", `update priority_members_fill set done = true`)
-	for _, path := range []string{"/api/v1/issues?advances=kept-goal&limit=1", "/api/v2/issues?advances=kept-goal&limit=1"} {
+	for path, wantTotal := range map[string]int{"/api/v1/issues?advances=kept-goal&limit=1": 2, "/api/v2/issues?advances=kept-goal&limit=1": 1} {
 		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: rig.database})
 		for _, offset := range []int{0, 1, 2} {
 			response := dispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("%s&offset=%d", path, offset), nil, "bob")
@@ -475,10 +481,10 @@ func TestIssueAdvancesKeepHiddenInheritanceUnderRLS(t *testing.T) {
 				total, count = page.Total, len(page.Items)
 			}
 			wantCount := 1
-			if offset == 2 {
+			if offset >= wantTotal {
 				wantCount = 0
 			}
-			if total != 2 || count != wantCount || strings.Contains(response.Body.String(), ancestor) {
+			if total != wantTotal || count != wantCount || strings.Contains(response.Body.String(), ancestor) {
 				t.Errorf("indexed priority page includes hidden rows/totals or loses visible rows: %s", response.Body)
 			}
 		}

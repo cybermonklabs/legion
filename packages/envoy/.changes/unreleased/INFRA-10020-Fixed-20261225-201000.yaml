@@ -54,6 +54,7 @@ body: |-
   the repository, whoever records it. `check.state_changed` leaves out the numbers of pull
   requests that its reader may not see. A member can close an issue whose production check
   passed on a deploy that they may not read, and the answer holds no field of that deploy.
+  Dispatch prunes the delivery page's change log also where no delivery settings are saved.
 time: 2026-12-25T20:10:00Z
 custom:
   Issue: INFRA-10020

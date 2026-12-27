@@ -103,6 +103,7 @@ func TestAnUnfilledRowTakesTheOldWritersUpdates(t *testing.T) {
 			return
 		}
 		stripRowSecurityProtection(t, database, fixture.Tables)
+		startRowSecurityFills(t, database, fixture.Tables)
 		before := rowSecurityContentRows(t, database, fixture.Tables)
 		fixture.WriteOld(t, database)
 		requireRowSecurityWrites(t, fixture, before, rowSecurityContentRows(t, database, fixture.Tables))
@@ -408,6 +409,17 @@ func stripRowSecurityProtection(t *testing.T, database *Store, tables []string) 
 		if wantIncomplete[table] == 0 {
 			t.Logf("%s remains complete without %v: its retained original project identity supplies the complete key", table, stripped[table])
 		}
+	}
+}
+
+// startRowSecurityFills records a started fill of each table. A parent's first keys pass over a table whose fill has not
+// started, and leave its rows to that fill.
+func startRowSecurityFills(t *testing.T, database *Store, tables []string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `insert into key_fills (table_name, started_at)
+		select unnest($1::text[]), now()
+		on conflict (table_name) do update set started_at = excluded.started_at, done_at = null`, tables); err != nil {
+		t.Fatalf("start the key fills of %v: %v", tables, err)
 	}
 }
 

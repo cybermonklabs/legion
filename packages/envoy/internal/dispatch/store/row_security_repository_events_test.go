@@ -102,7 +102,7 @@ func TestAnEventIsReadWithTheRowThatItCopies(t *testing.T) {
 	requireRepositoryRows(t, database, openOutsider, "with neither the source rule nor the targets of the row", unfillCopiedEvents+"; "+former,
 		copiedEvents, eachCopy("claimed", "closed", "hidden", "opened", "unread")...)
 	requireRepositoryRows(t, database, openOutsider, "while no project is private", `update projects set visibility = 'public'`, copiedEvents,
-		eachCopy("claimed", "closed", "opened", "unread")...)
+		eachCopy("claimed", "closed", "elsewhere", "hidden", "opened", "unread")...)
 }
 
 func TestTheSourceRuleIsAddedToTheRuleOfEveryEvent(t *testing.T) {
@@ -433,8 +433,9 @@ func TestAChangedRowSearchesForTheEventsThatCopyIt(t *testing.T) {
 			searched = true
 			plan := explaintest.AnalyzedPlanUnder(t, t.Context(), database.Pool, statement, []string{"set local enable_seqscan = off"}, "(0,0)", "(4294967295,0)", identity)
 			for _, node := range explaintest.Nodes(t, plan) {
-				if node.Relation == "events" && (node.Type == "Seq Scan" || node.Type == "Tid Range Scan") {
-					t.Errorf("CopyKeys of %s reads the log:\n%s", copied.table, explaintest.Outline(t, plan))
+				whole := strings.HasPrefix(node.Index, "events_") && node.IndexCond == ""
+				if whole || node.Relation == "events" && (node.Type == "Seq Scan" || node.Type == "Tid Range Scan") {
+					t.Errorf("CopyKeys of %s reads events that do not copy the row:\n%s", copied.table, explaintest.Outline(t, plan))
 				}
 			}
 			return false, nil

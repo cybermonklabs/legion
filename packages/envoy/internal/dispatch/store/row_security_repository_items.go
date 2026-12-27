@@ -15,8 +15,10 @@ var pullRequestClaimRoots = []string{"pull_request_heads", "delivery_pull_reques
 
 var claimingIssues = rowOf("issues", `p.key = any(coalesce(t.item_claim_issue_keys, '{}'::text[]))`)
 
+// The first array reads nothing of row p, so an index finds its numbers. The second keeps those of p's own repository.
 var readThroughHeadsOf = secondProjectOf(rowOf("pull_request_heads", `p.read_via is not null and lower(p.read_via) = lower(t.repo) and (p.head_sha = t.head_sha
-	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(p.repo) and former.number = p.number and former.head_sha = t.head_sha))`))
+	or p.number = any(array(select former.number from public.pull_request_former_heads former where former.head_sha = t.head_sha))
+		and p.number = any(array(select former.number from public.pull_request_former_heads former where lower(former.repo) = lower(p.repo) and former.head_sha = t.head_sha)))`))
 
 var retainedHeadsOf = secondProjectOf(rowOf("pull_request_item_heads",
 	`p.head_sha = t.head_sha and (p.repo = lower(t.repo) or p.read_via <> '' and p.read_via = lower(t.repo))`))
@@ -29,6 +31,8 @@ func init() {
 	joinedGains = joinedSourceGains(RowSecurityClasses)
 	repositoryRowRegistry = cloneRowSecurityClasses(RowSecurityClasses)
 	configureRepositoryEvents(RowSecurityClasses)
+	repositoryEventRegistry = cloneRowSecurityClasses(RowSecurityClasses)
+	configureMainTables(RowSecurityClasses)
 }
 
 func configureRepositoryItems(classes RowSecurityList) {

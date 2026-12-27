@@ -56,6 +56,8 @@ func TestAGroupNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t *testing.
 	}{
 		{"a caller who sees PRIV", model.Viewer{Person: "alice@example.com", Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true},
 			[]mergeBotMemberV2{{Number: 7, Head: "head-7", Rank: whole}, others[0]}, seen},
+		{"a caller who sees every project while one is private", model.Viewer{Person: "alice@example.com", Open: true, Sees: []string{"PRIV", "PUB"}, EveryProject: true, AnyPrivate: true},
+			append([]mergeBotMemberV2{{Number: 7, Head: "head-7", Rank: whole}}, others...), seen},
 		{"the server's own viewer", *model.ServerViewer, append([]mergeBotMemberV2{{Number: 7, Head: "head-7", Rank: whole}}, others...), seen},
 		{"a caller who does not see PRIV", model.Viewer{Person: "bob@example.com", Open: true, Sees: []string{"PUB"}, AnyPrivate: true},
 			[]mergeBotMemberV2{others[0]}, []mergeBotLeftOutV2{{Number: 11, Rank: mergeBotRankV2{Known: true}, Reason: "check_not_passed", Check: "lint"}}},

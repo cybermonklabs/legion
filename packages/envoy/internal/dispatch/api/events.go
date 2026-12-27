@@ -45,6 +45,18 @@ const eventPeopleKnown = `((select public.dispatch_viewer_open())
 		and (e.type not in ('user_state.updated', 'user_thread_state.updated')
 			or e.payload->>'login' = (select public.dispatch_viewer_person()))))`
 
+const workflowRecordTypesSQL = `('` + model.StepRecordedEventType + `', '` + model.PlanRecordedEventType + `')`
+const workflowRecordProjectSQL = `(case when e.issue_key is null then
+	(select project_key from issues where key = e.payload->>'issue')
+	else i.project_key end)`
+
+func workflowRecordVisibilitySQL(argument string) string {
+	return `with record_visibility as materialized (select ` + argument + ` as arg) `
+}
+
+var workflowRecordVisibleSQL = `(` + `e.type not in ` + workflowRecordTypesSQL + ` or ` +
+	access.ProjectClause(workflowRecordProjectSQL, `(select arg from record_visibility)`) + `)`
+
 func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -186,7 +198,7 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	through, err := s.sinceHorizon(asof.WithoutCut(r.Context()))
+	through, err := s.sinceHorizon(asof.WithoutCut(r.Context()), referencesSinceWait)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -326,13 +338,35 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 	return s.readEventPage(ctx, who, true, eventScopedSelect.at(len(arguments))+page, arguments...)
 }
 
+func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments []any) (prefix, condition string, args []any, err error) {
+	param := "$" + strconv.Itoa(len(arguments)+1)
+	if caller.Credential == nil {
+		viewer, held := viewerFrom(ctx)
+		if !held || viewer.All {
+			return "", "", arguments, nil
+		}
+		return workflowRecordVisibilitySQL(param + "::jsonb"), ` and ` + workflowRecordVisibleSQL,
+			append(arguments, access.VisibilityArgument(viewer)), nil
+	}
+	credential, err := access.CredentialArgument(caller)
+	if err != nil {
+		return "", "", nil, err
+	}
+	return workflowRecordVisibilitySQL(access.ResolveArgumentSQL(param)), ` and ` + workflowRecordVisibleSQL,
+		append(arguments, credential), nil
+}
+
 func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
 	marks, arguments, err := s.ownMarksInSight(ctx, who, []any{after, through, limit})
 	if err != nil {
 		return nil, err
 	}
-	return s.readEventRows(ctx, who, eventSelect+`
-		where e.id > $1 and e.id <= $2 and `+eventPeopleKnown+marks+`
+	prefix, visible, arguments, err := eventLogRecordVisibility(ctx, who, arguments)
+	if err != nil {
+		return nil, err
+	}
+	return s.readEventRows(ctx, who, prefix+eventSelect+`
+		where e.id > $1 and e.id <= $2 and `+eventPeopleKnown+marks+visible+`
 		order by e.id asc limit $3
 	`, arguments...)
 }

@@ -17,6 +17,10 @@ func rowSecurity(table, alias string) string {
 	return `(current_user <> 'dispatch_app' or (` + predicate + `))`
 }
 
+// viewerSeesEveryProject is true of a reader from whom no project is hidden, so a missing source row hides nothing.
+const viewerSeesEveryProject = `(select public.dispatch_viewer_sees_every_project())`
+
+// sourceVisibility admits such a reader without the source row: a mention of something that does not exist is listed.
 func sourceVisibility(kind, address string) string {
 	read := func(table, column, key string) string {
 		return `exists (select 1 from (select ` + key + ` as key offset 0) source_key
@@ -37,7 +41,7 @@ func sourceVisibility(kind, address string) string {
 			join ` + parent + ` source_parent on source_parent.id = source_row.` + column + `
 			where ` + rowSecurity(table, "source_row") + ` and ` + rowSecurity(parent, "source_parent") + ` offset 0)`
 	}
-	return `(current_user <> 'dispatch_app' or case ` + kind + `
+	return `(current_user <> 'dispatch_app' or ` + viewerSeesEveryProject + ` or case ` + kind + `
 		when 'issue' then ` + read("issues", "key", `(`+address+`)::text`) + `
 		when 'artifact' then ` + read("artifacts", "ref_key", `(`+address+`)::text`) + `
 		when 'ask' then ` + uuidRead("asks") + `

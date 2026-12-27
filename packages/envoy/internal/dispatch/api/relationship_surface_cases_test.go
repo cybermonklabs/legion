@@ -18,7 +18,7 @@ func relationshipRouteName(route apiRoute) string {
 func relationshipRouteBelongsToDomain(route apiRoute) bool {
 	pattern := strings.TrimPrefix(strings.TrimPrefix(route.Pattern, "/api/v1"), "/api/v2")
 	for _, prefix := range []string{
-		"/priorities", "/issues/{key}/steps", "/issues/{key}/step-tasks", "/issues/{key}/plans", "/projects/{key}/plans",
+		"/priorities", "/issues/{key}/steps", "/issues/{key}/step-tasks", "/issues/{key}/runs", "/issues/{key}/plans", "/projects/{key}/plans",
 		"/issues/{key}/results", "/issues/{key}/checks", "/issues/{key}/coverage", "/issues/{key}/pull-request", "/ci-verification",
 		"/settings/architecture-sources", "/projects/{key}/architecture-source", "/projects/{key}/architecture-syncs",
 		"/workflow-changes", "/issues/{key}/constraints", "/issues/{key}/lenses", "/lenses", "/issues/{key}/nodes/",

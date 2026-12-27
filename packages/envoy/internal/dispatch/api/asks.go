@@ -856,8 +856,10 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 			select a.id, a.issue_key, a.artifact_id, a.question, a.kind, a.urgency, a.state, a.created_at,
 				a.approval, a.asked_of, a.handed_back_reply_id, a.node_kind
 			from asks a
+			left join issues i on i.key = a.issue_key
+			left join artifacts ar on ar.id = a.artifact_id
 			where (($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
-				or ($3 <> '' and a.project_key = $3))
+				or ($3 <> '' and `+inboxsql.AskOwnerProject+` = $3))
 		), subjects as (
 			select distinct a.issue_key as key from mine a
 			where `+inboxsql.AskOpenOf("a")+` and a.issue_key is not null
@@ -1191,7 +1193,7 @@ func (s *server) loadAskAnswersByAsk(ctx context.Context, q queryer, askIDs []st
 		with answer_events as materialized (
 			select e.id, e.payload, e.actor
 			from events e
-			where e.type = 'ask.answered' and e.payload->>'id' = any($1::text[])
+			where e.type = 'ask.answered' and ` + inboxsql.EventsOfAsks(`$1::text[]`) + `
 		)
 		select distinct on (` + answerEventKey + `) ` + columns + `
 		from answer_events e

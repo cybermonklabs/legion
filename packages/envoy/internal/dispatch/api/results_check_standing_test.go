@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -276,6 +277,7 @@ func TestACheckOfARepositoryNoProjectNamesIsJudgedForAFullMemberAlone(t *testing
 	pass := f.pass(t, f.visible, afterMergeC1)
 	seedExec(t, f.database, "place the pass's commit in the repository",
 		`update check_results set commit_repo = $1 where id = $2::uuid`, standingVault, pass)
+	f.settleClaims(t)
 	f.makePrivate(t, "CHKHIDE")
 	for _, version := range []string{"v1", "v2"} {
 		check, body := f.read(t, version, f.visible, accessFull)
@@ -320,6 +322,10 @@ func TestACloseRefusedByACheckThatDoesNotCountIsCounted(t *testing.T) {
 	writeKnownMergeOnBase(t, f.database, standingRepo, 103, headCommit, failing, "main", afterMergeM)
 	uploadDocument(t, f.handler, "/api/v1/issues/"+f.visible, "verification.md", standingVaultLive)
 	writeKnownMergeOnBase(t, f.database, standingRepo, 104, afterMergeC2, f.visible, "main", afterMergeM)
+	// The check reads the vault, so a pass there counts only past a merge of the issue there.
+	writeKnownMergeOnBase(t, f.database, standingVault, 9, headCommit, "", "main", afterMergeM)
+	seedExec(t, f.database, "link the hidden repository's merged pull request", `insert into issue_external_links (issue_key, url, kind)
+		values ($1, $2, 'url')`, f.visible, "https://github.com/"+standingVault+"/pull/9")
 	f.deploy(t, standingVault, afterMergeC1)
 	pass := f.pass(t, f.visible, afterMergeC1)
 	seedExec(t, f.database, "place the pass's commit in the hidden repository",
@@ -396,6 +402,99 @@ func TestACheckProvedByHiddenCIStandsAndNamesNoRun(t *testing.T) {
 	}
 	read(t, accessFull, true)
 	writeHeadOnBase(t, f.database, itemConsumerRepo, 7106, fmt.Sprintf("%040d", 7101), "open", f.hidden, "main")
+	f.settleClaims(t)
 	read(t, accessFull, false)
 	read(t, accessOwner, true)
+}
+
+func newLegacyItemConsumerFixture(t *testing.T) (itemConsumerFixture, *legacyEachHeadGitHub) {
+	t.Helper()
+	requireRelationshipSnapshotDatabase(t)
+	github := newLegacyEachHeadGitHub()
+	return newItemConsumerFixtureOn(t, resultsGitHubOfHeadsOptions(t, map[string]bool{itemConsumerRepo: true}, github)), github
+}
+
+// readableSubjects gives check the subject of #7101, which every reader may read, and the whole body, from each results
+// route.
+func (f itemConsumerFixture) readableSubjects(t *testing.T, login string, check func(path string, subject model.PassStandsSubject, body string)) {
+	t.Helper()
+	for _, path := range []string{"/api/v1/issues/" + f.visible + "/results", "/api/v2/issues/" + f.visible + "/checks"} {
+		response := f.send(t, http.MethodGet, path, nil, login)
+		requireTaken(t, "read the check CI proves", response, http.StatusOK)
+		answer := decodeBody[struct {
+			Checks []displaymodel.CheckBlock `json:"checks"`
+			Items  []displaymodel.CheckBlock `json:"items"`
+		}](t, response)
+		checks := slices.Concat(answer.Checks, answer.Items)
+		if len(checks) != 1 {
+			t.Fatalf("%s as %s = %s, want one check", path, login, response.Body)
+		}
+		at := slices.IndexFunc(checks[0].PassStands.Subjects, func(subject model.PassStandsSubject) bool {
+			return subject.Basis.PullRequest != nil && *subject.Basis.PullRequest == 7101
+		})
+		if at < 0 {
+			t.Fatalf("%s as %s lost the readable pull request: %s", path, login, response.Body)
+		}
+		check(path, checks[0].PassStands.Subjects[at], response.Body.String())
+	}
+}
+
+func TestLegacyCIDecidedByAHiddenChecksMapNamesNoRun(t *testing.T) {
+	f, github := newLegacyItemConsumerFixture(t)
+	seedExec(t, f.database, "let the visible project alone name the repository", `update projects set default_repo = null where key = 'ITEMHIDE'`)
+	uploadDocument(t, f.handler, "/api/v1/issues/"+f.visible, "verification.md", ciMapCheck)
+	storeCIJobMap(t, f.database, ciMapUnit)
+	for _, number := range itemConsumerNumbers {
+		sha := fmt.Sprintf("%040d", number)
+		github.set(itemConsumerRepo, sha, completedRun(int64(number+10000), ciMapUnit, "success"))
+		github.deliver(t, itemConsumerRepo, number, sha)
+	}
+	f.makePrivate(t, "ITEMHIDE")
+	read := func(t *testing.T, login string, shown bool) {
+		t.Helper()
+		f.readableSubjects(t, login, func(path string, subject model.PassStandsSubject, body string) {
+			if subject.Answer != model.PassStandsYes {
+				t.Errorf("%s as %s answers %q for #7101, want the pass of the mapped job: %s", path, login, subject.Answer, body)
+			}
+			if named := subject.CI != nil; named != shown || strings.Contains(body, ciMapUnit) != shown || strings.Contains(body, ciResultIDPrefix) != shown {
+				t.Errorf("%s as %s names #7101's CI: %t, want the mapped job and its run named %t: %s", path, login, named, shown, body)
+			}
+		})
+	}
+	read(t, accessFull, true)
+	writeHeadOnBase(t, f.database, itemConsumerRepo, 7106, ciMapCommit, "open", f.hidden, "main")
+	f.settleClaims(t)
+	read(t, accessFull, false)
+	read(t, accessOwner, true)
+}
+
+func TestLegacyCIAtACommitOfAHiddenPullRequestNamesNoNumber(t *testing.T) {
+	f, github := newLegacyItemConsumerFixture(t)
+	uploadDocument(t, f.handler, "/api/v1/issues/"+f.visible, "verification.md", ciCheckBlock("proved", ciCheckKept))
+	for _, number := range itemConsumerNumbers {
+		github.set(itemConsumerRepo, fmt.Sprintf("%040d", number), completedRun(int64(number+10000), ciCheckRun, "success"))
+	}
+	f.makePrivate(t, "ITEMHIDE")
+	const noRecordOfTheReadable, hidden = "holds no record of " + itemConsumerRepo + " #7101", "#7105"
+	shown := func(t *testing.T, login, detail string) {
+		t.Helper()
+		f.readableSubjects(t, login, func(path string, subject model.PassStandsSubject, body string) {
+			if subject.CI == nil || subject.CI.Case != ciCaseReadFailed || !strings.Contains(subject.CI.Detail, detail) {
+				t.Errorf("%s as %s gives #7101's CI as %+v, want a failed read whose detail holds %q: %s", path, login, subject.CI, detail, body)
+			}
+		})
+	}
+	shown(t, accessFull, noRecordOfTheReadable+" at ")
+
+	// CI is read once for a commit, under the rule of its newest pull request, so the hidden one is made the older:
+	// that rule alone would show the answer.
+	seedExec(t, f.database, "move the hidden pull request to the readable one's commit", `update pull_request_heads
+		set head_sha = $3, event_at = $4, checked_at = $4 where repo = $1 and number = $2`,
+		itemConsumerRepo, 7105, fmt.Sprintf("%040d", 7101), f.at.Add(-time.Hour))
+	f.readableSubjects(t, accessFull, func(path string, subject model.PassStandsSubject, body string) {
+		if subject.CI != nil || strings.Contains(body, hidden) {
+			t.Errorf("%s as %s gives #7101's CI as %+v, want none and no %s: %s", path, accessFull, subject.CI, hidden, body)
+		}
+	})
+	shown(t, accessOwner, noRecordOfTheReadable+" and "+hidden+" at ")
 }

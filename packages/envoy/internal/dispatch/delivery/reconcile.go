@@ -174,7 +174,8 @@ const deliveryReconcileLease = "delivery-reconcile"
 // one `dispatch delivery: parent pull requests pass` line where it moved or read anything.
 // DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY replaces the hour for an end-to-end test, and a
 // deployment never sets it (ReadParentPullRequestsEvery). Then it calls the optional stale-PR
-// closer (PullRequestCloses.ClosePass) under the same lease. It also resolves at most 25 stored
+// closer (PullRequestCloses.ClosePass) under the same lease, and after the CI repairs it prunes the
+// change log (PruneChanges). Last it resolves at most 25 stored
 // repository names, within 100 REST transport attempts, retaining identity evidence without granting
 // access or selecting a current name. These steps need no delivery settings or deploy repository
 // permission check. The remaining deployment-timeline work needs both (runOnce).
@@ -199,6 +200,13 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	caller := ctx
 	ctx, attempt := githubreads.Begin(ctx, githubreads.DeliveryReconcile)
 	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
+	// An attempt keeps its first failure, so the names of repositories are read after every read that the pass is for.
+	defer func() {
+		if err := r.reconcileRepositoryIdentities(ctx); err != nil {
+			slog.Error("dispatch delivery: resolve stored repository identities", "error", err)
+			githubreads.NoteFailuref(ctx, "resolve stored repository identities: %w", err)
+		}
+	}()
 	now := r.clock.Now()
 	headErr := r.reconcilePullRequestHeads(ctx, now)
 	parentErr := r.ReadParentPullRequests(ctx, now)
@@ -214,7 +222,9 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	}
 	r.repairCIResults(ctx, now)
 	r.runCIRepair(caller)
-	identityErr := r.reconcileRepositoryIdentities(ctx)
+	if _, err := PruneChanges(ctx, r.pool); err != nil {
+		slog.Error("dispatch delivery: prune the change log", "error", err)
+	}
 	var replayErr error
 	logEarlyFailures := func() {
 		for _, step := range [...]struct {
@@ -225,7 +235,6 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 			{"reconcile parent pull requests", parentErr},
 			{"close pull requests", closeErr},
 			{"replay owed deliveries", replayErr},
-			{"resolve stored repository identities", identityErr},
 		} {
 			if step.err != nil {
 				slog.Error("dispatch delivery: "+step.name, "error", step.err)
@@ -284,7 +293,6 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	recordRead("reconcile pull request heads", headErr)
 	recordRead("reconcile parent pull requests", parentErr)
 	recordRead("close pull requests", closeErr)
-	recordRead("resolve stored repository identities", identityErr)
 	recordRead("reconcile PR-checks workflow runs", r.reconcileChecksWorkflow(ctx, owner, repo, settings, now))
 	r.backfillChecksRuns(ctx, owner, repo, settings, now)
 	recordRead("read attribution inputs of stored pull requests", r.reconcileAttributionInputs(ctx))
@@ -312,9 +320,6 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	}
 	if err := RecordReconcileSuccess(ctx, r.pool, now); err != nil {
 		slog.Error("dispatch delivery: record reconcile success", "error", err)
-	}
-	if _, err := PruneChanges(ctx, r.pool); err != nil {
-		slog.Error("dispatch: delivery prune changes failed", "error", err)
 	}
 }
 
@@ -395,6 +400,11 @@ func (r *Reconcile) reconcilePartialPullRequests(ctx context.Context) error {
 }
 
 func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time) error {
+	// A link's mark leaves its pull request unread only once it is settled, and the read of an unread pull request
+	// serves its head too. Left for a later pass, the mark costs that pass a second read of the pull request.
+	if err := (&store.Store{Pool: r.pool}).SettleItemClaimMarks(ctx, ""); err != nil {
+		r.logger().Warn("dispatch delivery: settle pull request item marks before the heads are read", "error", err)
+	}
 	if err := r.reconcileObservedItemClaims(ctx, now); err != nil {
 		return fmt.Errorf("read observed pull request words: %w", err)
 	}
@@ -633,7 +643,7 @@ func (r *Reconcile) reconcileChecksWorkflow(ctx context.Context, owner, repo str
 		return nil
 	}
 
-	if listErr := ListWorkflowRuns(ctx, r.clock, r.github, owner, repo, workflowPath, since, until, runsWindow, nil, visit); listErr != nil {
+	if listErr := ListWorkflowRuns(githubapp.Unconditional(ctx), r.clock, r.github, owner, repo, workflowPath, since, until, runsWindow, nil, visit); listErr != nil {
 		return fmt.Errorf("list PR-checks workflow runs: %w", listErr)
 	}
 	if len(failures) > 0 {

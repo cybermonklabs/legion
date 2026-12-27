@@ -452,8 +452,9 @@ func TestTheInStatementReadsTheBlocksOfEachOwnItemByItsItem(t *testing.T) {
 	}
 	sourceProbe := regexp.MustCompile(`^source_row(?:_[0-9]+)?$`)
 	nodeAddressColumn := `(?:[a-z_][a-z0-9_]*|"[^"]+")\.[a-z_][a-z0-9_]*`
-	nodeEquality := regexp.MustCompile(`^\((?:[a-z_][a-z0-9_]*\.)?node_id = (?:` + nodeAddressColumn +
-		`|CASE WHEN \([^()]+\) THEN ` + nodeAddressColumn + ` ELSE ` + nodeAddressColumn + ` END)\)$`)
+	nodeAddress := `(?:` + nodeAddressColumn + `|CASE WHEN \([^()]+\) THEN ` + nodeAddressColumn + ` ELSE ` + nodeAddressColumn + ` END)`
+	// Postgres prints a key that a derived table makes in brackets of its own.
+	nodeEquality := regexp.MustCompile(`^\((?:[a-z_][a-z0-9_]*\.)?node_id = (?:` + nodeAddress + `|\(` + nodeAddress + `\))\)$`)
 	check := func(tb testing.TB, mode string, nodes []explaintest.Node) {
 		tb.Helper()
 		read, enumerated := map[string]int{}, map[string]int{}

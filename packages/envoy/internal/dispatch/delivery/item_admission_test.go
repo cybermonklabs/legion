@@ -31,7 +31,7 @@ func TestPullRequestItemAdmissionUsesOnlyTheBoundRawViewer(t *testing.T) {
 			{TargetProjectKeys: []string{"GDGT"}},
 			{GitHubItemUse: GitHubItemUse{Hidden: true}},
 			{GitHubItemUse: GitHubItemUse{UnobservedKind: true}},
-			{},
+			{GitHubItemUse: GitHubItemUse{UnobservedKind: true}},
 			{GitHubItemUse: GitHubItemUse{Hidden: true}},
 			{GitHubItemUse: GitHubItemUse{Hidden: true}},
 			{GitHubItemUse: GitHubItemUse{Hidden: true}},

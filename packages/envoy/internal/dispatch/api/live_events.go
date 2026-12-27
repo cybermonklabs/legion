@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -178,9 +179,24 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 		if !d.refresh(ctx) {
 			return false
 		}
+		if d.missesNewProject(event.Event) {
+			d.server.socketAccess.Invalidate()
+			if !d.refresh(ctx) {
+				return false
+			}
+		}
+		record, visible, err := d.workflowRecordReader(event.Event)
+		if err != nil {
+			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read the record event", err: err})
+			return false
+		}
+		if !visible {
+			after = event.Event.ID
+			continue
+		}
 		mark, projected := event.Event.Type == agentMarkEvent, liveEventNeedsProjection(event.Event)
 		if mark || projected {
-			if !resolved || resolvedEpoch != d.epoch {
+			if record == nil && (!resolved || resolvedEpoch != d.epoch) {
 				viewer, err := d.eventViewer()
 				if err != nil {
 					endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read the event viewer", err: err})
@@ -212,7 +228,11 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 				}
 			}
 			if projected {
-				changed, err := projectEventRelationships(&event.Event, reader)
+				by := &reader
+				if record != nil {
+					by = record
+				}
+				changed, err := projectEventRelationships(&event.Event, *by)
 				if err == nil && changed {
 					event.Encoded, err = encodeLiveEvent(event.Event)
 				}
@@ -228,6 +248,14 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 		after = event.Event.ID
 	}
 	return true
+}
+
+// missesNewProject reports whether event makes a project that the socket's open viewer lacks. The build of the release
+// before gives no notice of a new project, and nothing else renews an open viewer.
+func (d *socketEventDelivery) missesNewProject(event model.Event) bool {
+	reader, socket := model.SocketReader(d.ctx)
+	return socket && event.Type == "project.created" && reader.Viewer != nil &&
+		viewerSeesEveryRow(*reader.Viewer) && !slices.Contains(reader.Viewer.Sees, event.Project)
 }
 
 func liveEventNeedsProjection(event model.Event) bool {
@@ -281,6 +309,71 @@ func (d *socketEventDelivery) readableAgentMarks(viewer model.Viewer, marks []in
 	return readable, nil
 }
 
+// workflowRecordReader says whether the caller may read a step or plan record, and answers the reader that the record
+// is projected for, which is nil for an event of any other type. Both come of one viewer: the page's reader can be
+// older than a grant that the record's own check reads.
+func (d *socketEventDelivery) workflowRecordReader(event model.Event) (*eventReader, bool, error) {
+	if !slices.Contains(model.RecordEventTypes, event.Type) {
+		return nil, true, nil
+	}
+	viewer, visible, err := d.workflowRecordViewer(event)
+	if err != nil || !visible {
+		return nil, false, err
+	}
+	reader, err := d.server.newEventReader(d.ctx, viewer, 1, func(int) model.Event { return event })
+	if err != nil {
+		return nil, false, err
+	}
+	return &reader, true, nil
+}
+
+func (d *socketEventDelivery) workflowRecordViewer(event model.Event) (model.Viewer, bool, error) {
+	caller, socket := model.SocketReader(d.ctx)
+	if !socket {
+		if viewer, held := viewerFrom(d.ctx); held && viewer.All {
+			return viewer, true, nil
+		}
+		request, ok := d.ctx.Value(requestViewerKey{}).(*lazyViewer)
+		if !ok {
+			return model.Viewer{}, false, nil
+		}
+		caller = request.caller
+	}
+	credential, err := access.CredentialArgument(caller)
+	if err != nil {
+		return model.Viewer{}, false, err
+	}
+	viewer, err := d.server.eventReaderViewer(d.ctx, caller)
+	if err != nil {
+		return model.Viewer{}, false, err
+	}
+	ctx := store.WithViewerSource(withHeldViewer(d.ctx, viewer), d.server.storeViewer)
+	if viewerSeesEveryRow(viewer) {
+		// The statement judges the credential itself. The row policy would only hide the records of a project that
+		// is newer than a kept viewer.
+		ctx = systemLogRead(d.ctx)
+	}
+	var visible bool
+	err = d.server.deps.Store.Pool.QueryRow(ctx, workflowRecordVisibilitySQL(access.ResolveArgumentSQL("$3"))+`select `+workflowRecordVisibleSQL+`
+		from events e left join issues i on i.key = e.issue_key
+		where e.id = $1 and e.created_at = $2
+	`, event.ID, event.CreatedAt, credential).Scan(&visible)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return viewer, visible, err
+	}
+	// The row policy answers this viewer no row for a record it withholds, as for one that is gone from the log.
+	var logged bool
+	if err := d.server.deps.Store.Pool.QueryRow(systemLogRead(d.ctx), `
+		select exists (select from events where id = $1 and created_at = $2)
+	`, event.ID, event.CreatedAt).Scan(&logged); err != nil {
+		return model.Viewer{}, false, err
+	}
+	if !logged {
+		return model.Viewer{}, false, errSocketEventLogChanged
+	}
+	return viewer, false, nil
+}
+
 func (d *socketEventDelivery) eventViewer() (model.Viewer, error) {
 	viewer, held := viewerFrom(d.ctx)
 	caller, socket := model.SocketReader(d.ctx)
@@ -297,7 +390,7 @@ func (d *socketEventDelivery) eventViewer() (model.Viewer, error) {
 	if viewer.All || caller.Credential == nil {
 		return viewer, nil
 	}
-	return d.server.viewerOf(d.ctx, caller)
+	return d.server.eventReaderViewer(d.ctx, caller)
 }
 
 func (d *socketEventDelivery) refresh(ctx context.Context) bool {
@@ -349,7 +442,7 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 	}
 	rows, err := d.server.readEventRows(systemLogRead(withHeldViewer(d.ctx, *model.ServerViewer)), model.Actor{}, eventSelect+`
 		where e.id > $1 and e.id <= $2
-		  and (e.type <> '`+agentMarkEvent+`' or e.id = any($4::bigint[]))
+		  and (e.type <> '`+agentMarkEvent+`' and e.type not in `+workflowRecordTypesSQL+` or e.id = any($4::bigint[]))
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
 		order by e.id asc limit cardinality($4::bigint[]) + 1
 	`, after, last.position, last.createdAt, sent)
@@ -373,12 +466,19 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 	var resolved bool
 	recovered := frames[:0]
 	for i, event := range rows {
+		record, visible, err := d.workflowRecordReader(event)
+		if err != nil {
+			return nil, err
+		}
+		if !visible {
+			continue
+		}
 		mark, projected := event.Type == agentMarkEvent, liveEventNeedsProjection(event)
 		if !mark && !projected {
 			recovered = append(recovered, frames[i])
 			continue
 		}
-		if !resolved {
+		if record == nil && !resolved {
 			viewer, err := d.eventViewer()
 			if err != nil {
 				return nil, err
@@ -400,7 +500,11 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 			}
 		}
 		if projected {
-			if _, err := projectEventRelationships(&event, reader); err != nil {
+			by := &reader
+			if record != nil {
+				by = record
+			}
+			if _, err := projectEventRelationships(&event, *by); err != nil {
 				return nil, err
 			}
 			frames[i].wire.Event, err = encodeLiveEvent(event)

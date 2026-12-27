@@ -51,7 +51,7 @@ func TestReadGitHubItemUseClassifiesUnobservedLinkedNumbers(t *testing.T) {
 	}{
 		{"linked unobserved number for partial reader", "88", partial, false, GitHubItemUse{UnobservedKind: true}},
 		{"linked unobserved number for every-project reader", "88", every, true, GitHubItemUse{}},
-		{"unlinked unobserved number for partial reader", "89", partial, false, GitHubItemUse{}},
+		{"unlinked unobserved number for partial reader", "89", partial, false, GitHubItemUse{UnobservedKind: true}},
 		{"stored unread pull request linked by visible issue for partial reader", "90", partial, false, GitHubItemUse{Hidden: true}},
 		{"unobserved number linked by hidden and visible issues for partial reader", "91", partial, false, GitHubItemUse{Hidden: true}},
 	} {

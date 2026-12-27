@@ -58,7 +58,7 @@ func TestPullRequestHeadCopiesLiveKeysBeforeCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	head.IssueKey = &right
+	head = attributedHeadRow(head.Number, &right, sourceTitleBody)
 	if _, err := upsertPullRequestHeadInTx(ctx, tx, nil, head); err != nil {
 		t.Fatal(err)
 	}

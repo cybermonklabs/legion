@@ -68,6 +68,11 @@ func graphViewTestWrapper(body string) string {
   WHERE ` + guard("from") + ` AND ` + guard("to") + `;`
 }
 
+func graphViewTestEveryProjectWrapper(body, reader string) string {
+	return strings.ReplaceAll(graphViewTestWrapper(body), "'dispatch_app'::name OR\n\t\t\tCASE ",
+		"'dispatch_app'::name OR ( SELECT "+reader+"() AS "+reader+") OR\n\t\t\tCASE ")
+}
+
 func graphViewTestKeyedWrapper(body string) string {
 	definition := graphViewTestWrapper(body)
 	for _, end := range []string{"from", "to"} {
@@ -93,6 +98,7 @@ func TestGraphViewArmsKeepEveryWrappedSource(t *testing.T) {
 	for name, definition := range map[string]string{
 		"bare":             graphViewTestSource + ";\n",
 		"wrapped":          graphViewTestWrapper(wrappedBody),
+		"every-project":    graphViewTestEveryProjectWrapper(wrappedBody, "dispatch_viewer_reads_every_project"),
 		"server-rewritten": graphViewTestWrapper(strings.NewReplacer("'issue'::text", "'issue'::text AS text", "'child_of'::text", "'child_of'::text AS text").Replace(wrappedBody)),
 		"keyed":            graphViewTestKeyedWrapper(wrappedBody),
 		"keyed-addresses": strings.NewReplacer(
@@ -145,6 +151,7 @@ func TestGraphViewArmsRejectUnknownShapes(t *testing.T) {
 		"extra wrapper source":   strings.Replace(wrapped, ") g\n", ") g, refs extra\n", 1),
 		"missing guards":         wrapped[:wrapperWhere] + ";",
 		"unknown guards":         wrapped[:wrapperWhere] + " WHERE true;",
+		"unknown reader":         graphViewTestEveryProjectWrapper(strings.Replace(graphViewTestSource, "AS dependency_kind", `AS "?column?"`, 1), "dispatch_viewer_open"),
 		"wrong guarded endpoint": strings.Replace(wrapped, "endpoint.id = g.to_id", "endpoint.id = g.from_id", 1),
 		"extra wrapper clause":   strings.TrimSuffix(wrapped, ";") + " LIMIT 1;",
 		"extra statement":        wrapped + " SELECT 1;",

@@ -121,6 +121,7 @@ func TestTheClosureVisibilityPredicatesKeepRequestProtectionAndBackgroundAnswers
 	createReferenceProject(t, tx, "HIDE")
 	createReferenceIssue(t, tx, "HIDE-1", "HIDE")
 	for _, statement := range []string{
+		`update projects set visibility = 'private', owner = 'alice' where key = 'HIDE'`,
 		`insert into issues (key, project_key, number, title, created_by, rank) values
 			('CORE-2', 'CORE', 2, 'Visible copy', '{"kind":"user","id":"alice"}', 'V'),
 			('CORE-3', 'CORE', 3, 'No copy', '{"kind":"user","id":"alice"}', 'W'),
@@ -140,7 +141,7 @@ func TestTheClosureVisibilityPredicatesKeepRequestProtectionAndBackgroundAnswers
 			subject_project, target_project_keys, target_owner_required, target_parties,
 			copied_project_keys, copied_owner_required, copied_parties) values
 			('issue', 'CORE-1', 'issue', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0,
-			 'CORE', '{}', false, '{}', '{HIDE}', false, '{}')`,
+			 'CORE', '{HIDE}', false, '{}', '{HIDE}', false, '{}')`,
 	} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			t.Fatalf("seed copied closure protection: %v", err)

@@ -87,13 +87,18 @@ func (w *actorAnswer) ReadFrom(body io.Reader) (int64, error) {
 	return io.Copy(writeOnly{w.ResponseWriter}, body)
 }
 
-func (w *actorAnswer) Flush() {
+func (w *actorAnswer) FlushError() error {
 	if !w.decided {
 		w.WriteHeader(http.StatusOK)
 	}
-	if w.held == nil {
-		_ = http.NewResponseController(w.ResponseWriter).Flush()
+	if w.held != nil {
+		return nil
 	}
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func (w *actorAnswer) Flush() {
+	_ = w.FlushError()
 }
 
 func (w *actorAnswer) Hijack() (net.Conn, *bufio.ReadWriter, error) {

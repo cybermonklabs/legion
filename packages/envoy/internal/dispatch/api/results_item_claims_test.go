@@ -196,11 +196,16 @@ func TestResultCarriesRequireAnAdmittedSharedPullRequest(t *testing.T) {
 	f.makePrivate(t, "ITEMHIDE")
 	for _, phase := range []string{"before fill", "after fill"} {
 		resultItemClaimFill(t, f, phase)
+		// Full members alone read a head whose keys are not filled.
+		limited := []int{7101}
+		if phase == "before fill" {
+			limited = nil
+		}
 		t.Run(phase, func(t *testing.T) {
 			for _, reader := range []struct {
 				login string
 				want  []int
-			}{{accessFull, []int{7101}}, {accessRestricted, []int{7101}}, {accessOwner, itemConsumerNumbers}} {
+			}{{accessFull, []int{7101}}, {accessRestricted, limited}, {accessOwner, itemConsumerNumbers}} {
 				t.Run(reader.login, func(t *testing.T) { preview(t, reader.login, reader.want) })
 			}
 		})

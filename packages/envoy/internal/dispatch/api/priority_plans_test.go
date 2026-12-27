@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -195,29 +196,42 @@ func (e *explainedStatements) take(t *testing.T) []explainedStatement {
 	return statements
 }
 
+// explainingConnection answers a store of one connection, and that connection's backend, whose statements report their
+// plans to plans. A request pool opened beside the store reports them too: it copies the hook, which runs as the login
+// and not as the role of requests, since only a superuser may load auto_explain.
 func explainingConnection(t *testing.T, database *store.Store, plans *explainedStatements, settings ...string) (*store.Store, uint32) {
 	t.Helper()
 	ctx := context.Background()
 	explaining := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 		config.ConnConfig.OnNotice = plans.notice
+		previous := config.AfterConnect
+		config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+			if previous != nil {
+				if err := previous(ctx, conn); err != nil {
+					return err
+				}
+			}
+			for _, statement := range append([]string{
+				"set role none",
+				"load 'auto_explain'",
+				"set auto_explain.log_min_duration = 0",
+				"set auto_explain.log_analyze = on",
+				"set auto_explain.log_buffers = on",
+				"set auto_explain.log_format = json",
+				"set auto_explain.log_level = notice",
+			}, settings...) {
+				if _, err := conn.Exec(ctx, statement); err != nil {
+					return fmt.Errorf("%s on a connection the plans are read on: %w", statement, err)
+				}
+			}
+			return nil
+		}
 	})
 	connection, err := explaining.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("take the connection the plans are read on: %v", err)
 	}
 	defer connection.Release()
-	for _, statement := range append([]string{
-		"load 'auto_explain'",
-		"set auto_explain.log_min_duration = 0",
-		"set auto_explain.log_analyze = on",
-		"set auto_explain.log_buffers = on",
-		"set auto_explain.log_format = json",
-		"set auto_explain.log_level = notice",
-	}, settings...) {
-		if _, err := connection.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s on the connection the plans are read on: %v", statement, err)
-		}
-	}
 	return explaining, connection.Conn().PgConn().PID()
 }

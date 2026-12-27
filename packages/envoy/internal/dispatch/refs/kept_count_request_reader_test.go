@@ -207,8 +207,13 @@ func TestKeptCountRequestReaderRejectsHiddenTargetsBeforeHits(t *testing.T) {
 			if candidates != 1 {
 				t.Fatalf("hidden target control has %d stored candidates, want one", candidates)
 			}
-			if got := f.read(tx, keptBob, []string{f.ask}); len(got) != 0 {
-				t.Fatalf("all-project reader sees hidden %s target count %v", shape, got)
+			// A question that does not exist hides nothing from a reader of every project.
+			want := 0
+			if shape == "missing" {
+				want = 91
+			}
+			if got := f.read(tx, keptBob, []string{f.ask}); got[f.ask] != want {
+				t.Fatalf("all-project reader reads the count %v of a %s target, want %d", got, shape, want)
 			}
 		})
 	}
@@ -336,6 +341,26 @@ func TestKeptCountRequestWriteCommitsItsMark(t *testing.T) {
 	}
 }
 
+func TestKeptCountRequestReaderCountsACitationFromAnUnmarkedRelationLive(t *testing.T) {
+	f := newKeptRequestFixture(t)
+	read := func(what string, want int) {
+		t.Helper()
+		tx := f.begin()
+		defer tx.Rollback(f.ctx)
+		f.poison(tx, 99)
+		f.viewer(tx, "bob", "KR", "true")
+		if got := f.read(tx, keptBob, []string{f.ask}); got[f.ask] != want {
+			t.Errorf("%s: the request counts %d, want %d", what, got[f.ask], want)
+		}
+	}
+	read("control, cited from a comment alone", 99)
+	if _, err := f.database.Pool.Exec(f.ctx, `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('issue', 'KR-1', 'ask', $1, 'mentions')`, f.ask); err != nil {
+		t.Fatal(err)
+	}
+	f.settle()
+	read("cited from an issue too", 2)
+}
+
 func TestKeptCountRequestReaderInvalidatesCopiedReaderSources(t *testing.T) {
 	for _, shape := range []string{"reader", "copied reader", "copied party", "missing source"} {
 		t.Run(shape, func(t *testing.T) {
@@ -361,7 +386,8 @@ func TestKeptCountRequestReaderInvalidatesCopiedReaderSources(t *testing.T) {
 			f.poison(tx, 99)
 			f.viewer(tx, "bob", "KR", "true")
 			want := 0
-			if shape == "copied party" {
+			// A source that does not exist hides nothing from a reader of every project.
+			if shape == "copied party" || shape == "missing source" {
 				want = 1
 			}
 			if got := f.read(tx, keptBob, []string{f.ask}); got[f.ask] != want {

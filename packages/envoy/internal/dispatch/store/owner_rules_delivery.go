@@ -14,7 +14,9 @@ const OwnerRecordsWithdrawals OwnerRule = "record every message the stopped sess
 // and records a pull request observed before its head or words have been read. A caller's hidden
 // issue must not be erased from the shared head or prevent its replacement, and hidden prior and
 // new targets need their attribution events. It also stores what GitHub answered of a commit, which
-// a reader who may not read the repository's rows would otherwise make the server ask again.
+// a reader who may not read the repository's rows would otherwise make the server ask again, and
+// asks the CI reconcile for a whole read of a head that a check is judged at, which may be hidden
+// from the check's reader.
 const OwnerStoresPullRequestHeads OwnerRule = "store pull request heads independently of the caller"
 
 // OwnerReadsGitHubFactSettings reads only whether the operator selected stored CI answers.

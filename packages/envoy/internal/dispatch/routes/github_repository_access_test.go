@@ -485,88 +485,96 @@ func TestGitHubProxyEnforcesViewerRepositories(t *testing.T) {
 	})
 
 	// HAPART is private and lists nobody, so where one of its issues names a repository beside another
-	// project's issue, that project's readers see the repository through their own issue alone.
+	// project's issue, that project's readers see the repository through their own issue alone. An unread
+	// pull request of such a repository stays hidden from them (besideHidden), so they read its checks.
 	rig.project(t, "HAPART", "private")
 	rig.exec(t, repositoryIssue("HAPART", 1, ""))
-	for _, named := range []struct{ by, project, requested, link string }{
+	for _, named := range []struct {
+		by, project, requested, link string
+		besideHidden                 bool
+	}{
 		{"the default of a project with no issue", "HDEFAULT", "Acme/By-Default",
-			`update projects set default_repo = 'acme/by-default' where key = 'HDEFAULT'`},
+			`update projects set default_repo = 'acme/by-default' where key = 'HDEFAULT'`, false},
 		{"an architecture source", "HARCH", "acme/by-architecture",
 			`insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
-				values ('HARCH', 'Acme/By-Architecture.git', 'main', 1, ` + repositoryActor + `)`},
+				values ('HARCH', 'Acme/By-Architecture.git', 'main', 1, ` + repositoryActor + `)`, false},
 		{"a disabled architecture source", "HARCHOFF", "acme/by-disabled-architecture",
 			`insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
-				values ('HARCHOFF', 'acme/by-disabled-architecture', 'main', false, 1, ` + repositoryActor + `)`},
+				values ('HARCHOFF', 'acme/by-disabled-architecture', 'main', false, 1, ` + repositoryActor + `)`, false},
 		{"a spec source", "HSPEC", "ACME/by-spec.git",
-			`insert into spec_sources (project_key, repo, branch, created_by) values ('HSPEC', 'acme/by-spec', 'main', ` + repositoryActor + `)`},
+			`insert into spec_sources (project_key, repo, branch, created_by) values ('HSPEC', 'acme/by-spec', 'main', ` + repositoryActor + `)`, false},
 		{"a disabled spec source", "HSPECOFF", "acme/by-disabled-spec",
 			`insert into spec_sources (project_key, repo, branch, enabled, created_by)
-				values ('HSPECOFF', 'acme/by-disabled-spec', 'main', false, ` + repositoryActor + `)`},
-		{"an open issue", "HOPEN", "acme/By-Issue", repositoryIssue("HOPEN", 1, "acme/by-issue")},
+				values ('HSPECOFF', 'acme/by-disabled-spec', 'main', false, ` + repositoryActor + `)`, false},
+		{"an open issue", "HOPEN", "acme/By-Issue", repositoryIssue("HOPEN", 1, "acme/by-issue"), false},
 		{"a closed issue", "HCLOSED", "acme/by-closed-issue", repositoryIssue("HCLOSED", 1, "Acme/By-Closed-Issue") +
-			`update issues set status = 'done', closed_at = now() where key = 'HCLOSED-1'`},
+			`update issues set status = 'done', closed_at = now() where key = 'HCLOSED-1'`, false},
 		{"an open pull request attributed to an issue", "HPROPEN", "acme/by-open-head",
-			repositoryIssue("HPROPEN", 1, "") + repositoryHead("Acme/By-Open-Head", 5, "open", "HPROPEN-1", "")},
+			repositoryIssue("HPROPEN", 1, "") + repositoryHead("Acme/By-Open-Head", 5, "open", "HPROPEN-1", ""), false},
 		{"a closed pull request attributed to an issue", "HPRCLOSED", "acme/by-closed-head",
-			repositoryIssue("HPRCLOSED", 1, "") + repositoryHead("Acme/By-Closed-Head", 5, "closed", "HPRCLOSED-1", "")},
+			repositoryIssue("HPRCLOSED", 1, "") + repositoryHead("Acme/By-Closed-Head", 5, "closed", "HPRCLOSED-1", ""), false},
 		{"a merged pull request attributed to an issue", "HPRMERGED", "acme/by-merged-head",
-			repositoryIssue("HPRMERGED", 1, "") + repositoryHead("Acme/By-Merged-Head", 5, "merged", "HPRMERGED-1", "")},
+			repositoryIssue("HPRMERGED", 1, "") + repositoryHead("Acme/By-Merged-Head", 5, "merged", "HPRMERGED-1", ""), false},
 		{"a parent's pull request read through a fork", "HUPSTREAM", "upstream/by-parent",
-			repositoryIssue("HUPSTREAM", 1, "") + repositoryHead("Upstream/By-Parent", 5, "open", "HUPSTREAM-1", "acme/another-fork")},
+			repositoryIssue("HUPSTREAM", 1, "") + repositoryHead("Upstream/By-Parent", 5, "open", "HUPSTREAM-1", "acme/another-fork"), false},
 		{"the fork a parent's pull request was read through", "HFORK", "acme/by-fork",
-			repositoryIssue("HFORK", 1, "") + repositoryHead("Upstream/Another-Parent", 5, "closed", "HFORK-1", "Acme/By-Fork")},
+			repositoryIssue("HFORK", 1, "") + repositoryHead("Upstream/Another-Parent", 5, "closed", "HFORK-1", "Acme/By-Fork"), false},
 		{"a delivery pull request with no stored head", "HMERGED", "acme/by-merged",
-			repositoryIssue("HMERGED", 1, "") + repositoryDelivery("Acme/By-Merged", 6, "HMERGED-1")},
+			repositoryIssue("HMERGED", 1, "") + repositoryDelivery("Acme/By-Merged", 6, "HMERGED-1"), false},
 		{"a delivery pull request whose head's attribution is incomplete and names nobody", "HBESIDE", "acme/by-delivery-beside-head",
 			repositoryIssue("HBESIDE", 1, "") + repositoryDelivery("Acme/By-Delivery-Beside-Head", 6, "HBESIDE-1") +
 				repositoryHead("Acme/By-Delivery-Beside-Head", 6, "open", "", "") +
-				`update pull_request_heads set attribution_complete = false where repo = 'Acme/By-Delivery-Beside-Head'`},
+				`update pull_request_heads set attribution_complete = false where repo = 'Acme/By-Delivery-Beside-Head'`, false},
 		{"a pull request an issue links", "HLINK", "acme/by-link",
 			repositoryIssue("HLINK", 1, "") + `insert into issue_external_links (issue_key, url, kind)
-				values ('HLINK-1', 'https://GitHub.com/Acme/By-Link/pull/8', 'url')`},
+				values ('HLINK-1', 'https://GitHub.com/Acme/By-Link/pull/8', 'url')`, false},
 		{"the GitHub issue an issue was imported from", "HIMPORT", "acme/by-import",
 			repositoryIssue("HIMPORT", 1, "") + `insert into issue_external_links (issue_key, url, kind)
-				values ('HIMPORT-1', 'https://github.com/acme/by-import/issues/8', 'github_issue')`},
+				values ('HIMPORT-1', 'https://github.com/acme/by-import/issues/8', 'github_issue')`, false},
 		// A later write of the issue's links that names no kind stores the same link as a url.
 		{"a GitHub issue linked under no kind of its own", "HISSUEURL", "acme/by-issue-url",
 			repositoryIssue("HISSUEURL", 1, "") + `insert into issue_external_links (issue_key, url, kind)
-				values ('HISSUEURL-1', 'https://GitHub.com/Acme/By-Issue-Url/issues/8', 'url')`},
+				values ('HISSUEURL-1', 'https://GitHub.com/Acme/By-Issue-Url/issues/8', 'url')`, false},
 		{"a link to its home page", "HHOME", "acme/by-home",
 			repositoryIssue("HHOME", 1, "") + `insert into issue_external_links (issue_key, url, kind)
-				values ('HHOME-1', 'https://GitHub.com/Acme/By-Home', 'url')`},
+				values ('HHOME-1', 'https://GitHub.com/Acme/By-Home', 'url')`, false},
 		{"a link to one of its commits", "HCOMMIT", "acme/by-commit",
 			repositoryIssue("HCOMMIT", 1, "") + `insert into issue_external_links (issue_key, url, kind)
-				values ('HCOMMIT-1', 'https://github.com/acme/by-commit/commit/` + repositoryCommit + `', 'url')`},
+				values ('HCOMMIT-1', 'https://github.com/acme/by-commit/commit/` + repositoryCommit + `', 'url')`, false},
 		{"a link to one of its branches", "HTREE", "acme/by-branch",
 			repositoryIssue("HTREE", 1, "") + `insert into issue_external_links (issue_key, url, kind)
-				values ('HTREE-1', 'https://github.com/acme/by-branch/tree/main', 'url')`},
+				values ('HTREE-1', 'https://github.com/acme/by-branch/tree/main', 'url')`, false},
 		{"the lower layer of a stack lending", "HLOWER", "acme/by-lower",
-			repositoryIssue("HLOWER", 1, "") + repositoryLending("Acme/By-Lower", "HLOWER-1", "HAPART-1")},
+			repositoryIssue("HLOWER", 1, "") + repositoryLending("Acme/By-Lower", "HLOWER-1", "HAPART-1"), true},
 		{"the lender of a stack lending", "HLENDER", "acme/by-lender",
-			repositoryIssue("HLENDER", 1, "") + repositoryLending("Acme/By-Lender", "HAPART-1", "HLENDER-1")},
+			repositoryIssue("HLENDER", 1, "") + repositoryLending("Acme/By-Lender", "HAPART-1", "HLENDER-1"), true},
 		{"a departure its issue was not told of", "HLEFT", "acme/by-departure",
-			repositoryIssue("HLEFT", 1, "") + repositoryDeparture("Acme/By-Departure", "HLEFT-1")},
+			repositoryIssue("HLEFT", 1, "") + repositoryDeparture("Acme/By-Departure", "HLEFT-1"), false},
 		{"an untold member of a staging with an unknown verdict", "HUNKNOWN", "acme/by-unknown",
-			repositoryIssue("HUNKNOWN", 1, "") + repositoryStaging("Acme/By-Unknown", "unknown", `{"issue_key":"HUNKNOWN-1"}`)},
+			repositoryIssue("HUNKNOWN", 1, "") + repositoryStaging("Acme/By-Unknown", "unknown", `{"issue_key":"HUNKNOWN-1"}`), false},
 		{"an untold member of a stalled staging", "HSTALLED", "acme/by-stalled",
-			repositoryIssue("HSTALLED", 1, "") + repositoryStaging("Acme/By-Stalled", "stalled", `{"issue_key":"HSTALLED-1"}`)},
+			repositoryIssue("HSTALLED", 1, "") + repositoryStaging("Acme/By-Stalled", "stalled", `{"issue_key":"HSTALLED-1"}`), false},
 		{"an unfinished close of a pull request attributed to nobody", "HCLOSE", "acme/by-close",
-			repositoryIssue("HCLOSE", 1, "") + repositoryHead("Acme/By-Close", 5, "open", "", "") + repositoryClose("Acme/By-Close", "HCLOSE-1")},
+			repositoryIssue("HCLOSE", 1, "") + repositoryHead("Acme/By-Close", 5, "open", "", "") + repositoryClose("Acme/By-Close", "HCLOSE-1"), false},
 		{"an unfinished close of a pull request since attributed to another project's issue", "HRECLOSE", "acme/by-moved-close",
-			repositoryIssue("HRECLOSE", 1, "") + repositoryHead("Acme/By-Moved-Close", 5, "open", "HAPART-1", "") + repositoryClose("Acme/By-Moved-Close", "HRECLOSE-1")},
+			repositoryIssue("HRECLOSE", 1, "") + repositoryHead("Acme/By-Moved-Close", 5, "open", "HAPART-1", "") + repositoryClose("Acme/By-Moved-Close", "HRECLOSE-1"), true},
 		{"a refused close, which is tried again", "HREFUSED", "acme/by-refused-close",
 			repositoryIssue("HREFUSED", 1, "") + repositoryHead("Acme/By-Refused-Close", 5, "open", "", "") + repositoryClose("Acme/By-Refused-Close", "HREFUSED-1") +
-				`update pull_request_closes set refused_at = now() where repo = 'Acme/By-Refused-Close'`},
+				`update pull_request_closes set refused_at = now() where repo = 'Acme/By-Refused-Close'`, false},
 		{"the commit of a check's result, recorded from another project's issue", "HRESULT", "acme/by-result",
-			repositoryIssue("HRESULT", 1, "") + repositoryResult("Acme/By-Result", "HRESULT-1", "HAPART-1")},
+			repositoryIssue("HRESULT", 1, "") + repositoryResult("Acme/By-Result", "HRESULT-1", "HAPART-1"), false},
 		{"the commit of a retracted check result", "HRETRACT", "acme/by-retracted-result",
 			repositoryIssue("HRETRACT", 1, "") + repositoryResult("Acme/By-Retracted-Result", "HRETRACT-1", "HRETRACT-1") +
 				`insert into check_result_retractions (result_id, reason, actor)
-					select id, 'The run was wrong.', actor from check_results where commit_repo = 'Acme/By-Retracted-Result'`},
+					select id, 'The run was wrong.', actor from check_results where commit_repo = 'Acme/By-Retracted-Result'`, false},
 	} {
 		t.Run("named by "+named.by, func(t *testing.T) {
 			rig.project(t, named.project, "private", repositoryMember)
 			rig.exec(t, named.link)
+			if named.besideHidden {
+				rig.wantOnlyTheMemberAnswered(t, "repos/"+named.requested+"/commits/"+repositoryCommit+"/check-runs?per_page=100")
+				return
+			}
 			rig.wantOnlyTheMemberAnswered(t, repositoryPull(named.requested))
 		})
 	}
@@ -673,7 +681,15 @@ func TestGitHubProxyEnforcesViewerRepositories(t *testing.T) {
 		rig.exec(t, `update projects set default_repo = 'acme/shared-private' where key = 'OUTSIDER'`)
 		rig.privateDefault(t, "HSHARED2", "acme/shared-private")
 		for _, repository := range []string{"acme/shared", "Acme/Shared-Private"} {
-			for _, target := range repositoryReads(repository) {
+			items := []string{"repos/" + repository + "/pulls/70", "repos/" + repository + "/issues/70"}
+			for _, target := range items {
+				got := rig.read(repositoryOutsider, target)
+				if got.Code != http.StatusNotFound || got.Header().Get(githubapi.SourceHeader) != githubapi.SourceGitHub {
+					t.Errorf("an unread pull request of a shared repository: GET %s answered %d %v, want GitHub's own 404", target, got.Code, got.Header())
+				}
+			}
+			rig.exec(t, strings.NewReplacer("Acme/Shared", repository, "acme/shared", strings.ToLower(repository)).Replace(repositoryMerged(70, "", "none", "")))
+			for _, target := range append(items, repositoryReads(repository)[2:]...) {
 				rig.wantRead(t, "a shared repository", repositoryOutsider, target)
 			}
 		}

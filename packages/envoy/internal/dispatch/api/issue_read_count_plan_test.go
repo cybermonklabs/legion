@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,10 +28,22 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	fixtureHandler, _, _ := newTestServer(t, testServerOptions{store: database, identity: headerIdentity(database), settle: time.Hour})
 	fixture := buildFullIssueRead(t, fixtureHandler)
 	plans := &explainedStatements{}
-	single, backend := explainingConnection(t, database, plans,
+	single, systemBackend := explainingConnection(t, database, plans,
 		"set plan_cache_mode = force_generic_plan", "set work_mem = '4MB'")
-	handler, _, _ := newTestServer(t, testServerOptions{store: single, identity: headerIdentity(database), settle: time.Hour})
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: single, identity: headerIdentity(database), settle: time.Hour})
 	ctx := context.Background()
+	requests := served.deps.Store.Pool
+	reader := served.requestContext(withRequestViewer(ctx, model.BrowserActor("alice")))
+	var backend uint32
+	if err := requests.QueryRow(reader, `select pg_backend_pid()`).Scan(&backend); err != nil {
+		t.Fatalf("read the backend of the requests: %v", err)
+	}
+	taken := func() []explainedStatement {
+		t.Helper()
+		return slices.DeleteFunc(plans.take(t), func(plan explainedStatement) bool {
+			return plan.backend == systemBackend || strings.Contains(plan.text, `set_config('role'`)
+		})
+	}
 	var comment string
 	if err := database.Pool.QueryRow(ctx, `insert into comments (issue_key,author,body)
 		values ($1,'{"kind":"user","id":"alice"}','Cost fixture') returning id::text`, fixture.key).Scan(&comment); err != nil {
@@ -50,7 +64,7 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze comment_blocks,comment_block_refs,graph_nodes`); err != nil {
 		t.Fatal(err)
 	}
-	plans.take(t)
+	taken()
 	noCountReq := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+fixture.key+"?referenced_by_count=none", nil)
 	noCountReq.Header.Set("Authorization", "Bearer agent-token")
 	noCountResponse := httptest.NewRecorder()
@@ -58,7 +72,7 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	if noCountResponse.Code != http.StatusOK {
 		t.Fatalf("no-count read: status %d: %s", noCountResponse.Code, noCountResponse.Body.String())
 	}
-	noCountPlans := plans.take(t)
+	noCountPlans := taken()
 	if len(noCountPlans) == 0 {
 		t.Fatal("no-count read reported no plans")
 	}
@@ -73,7 +87,7 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 		}
 		foundRow = foundRow || plan.text == rowSQL
 		var generic, custom int64
-		if err := single.Pool.QueryRow(ctx, `select generic_plans, custom_plans from pg_prepared_statements where statement = $1`, plan.text).Scan(&generic, &custom); err != nil {
+		if err := requests.QueryRow(reader, `select generic_plans, custom_plans from pg_prepared_statements where statement = $1`, plan.text).Scan(&generic, &custom); err != nil {
 			t.Fatalf("read no-count statement's prepared plans: %v\n%s", err, plan.text)
 		}
 		if generic == 0 || custom != 0 {
@@ -87,7 +101,7 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 
 	readCount := func(label string, requestContext context.Context) ([]byte, explainedStatement) {
 		t.Helper()
-		plans.take(t)
+		taken()
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+fixture.key, nil)
 		req.Header.Set("Authorization", "Bearer agent-token")
 		if requestContext != nil {
@@ -100,7 +114,7 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 		}
 		var count explainedStatement
 		found := false
-		for _, plan := range plans.take(t) {
+		for _, plan := range taken() {
 			if issueCountStatement(plan.text) {
 				if found {
 					t.Fatalf("%s reported more than one issue backlink plan", label)
@@ -142,7 +156,7 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 		t.Fatal("pre-change control used the current issue count statement")
 	}
 	var rowGeneric, rowCustom int64
-	if err := single.Pool.QueryRow(ctx, `select generic_plans, custom_plans from pg_prepared_statements where statement = $1`, rowSQL).Scan(&rowGeneric, &rowCustom); err != nil {
+	if err := requests.QueryRow(reader, `select generic_plans, custom_plans from pg_prepared_statements where statement = $1`, rowSQL).Scan(&rowGeneric, &rowCustom); err != nil {
 		t.Fatalf("read the issue row's prepared plans: %v", err)
 	}
 	if rowGeneric == 0 || rowCustom != 0 {
@@ -202,7 +216,7 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 		t.Errorf("the issue read spilled %.0f temp blocks despite its local work_mem", plan.temp)
 	}
 	var generic, custom int64
-	err := single.Pool.QueryRow(ctx, `select generic_plans, custom_plans from pg_prepared_statements where statement = $1`, countSQL).Scan(&generic, &custom)
+	err := requests.QueryRow(reader, `select generic_plans, custom_plans from pg_prepared_statements where statement = $1`, countSQL).Scan(&generic, &custom)
 	if err != nil {
 		t.Fatalf("read the issue count's prepared plans: %v", err)
 	}
@@ -211,11 +225,11 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 		t.Errorf("the issue count ran %d generic and %d custom plans, want 0 generic and at least %d custom", generic, custom, reads+1)
 	}
 	var mode string
-	if err := single.Pool.QueryRow(ctx, `show plan_cache_mode`).Scan(&mode); err != nil || mode != "force_generic_plan" {
+	if err := requests.QueryRow(reader, `show plan_cache_mode`).Scan(&mode); err != nil || mode != "force_generic_plan" {
 		t.Errorf("connection plan mode = %q, error %v; want force_generic_plan", mode, err)
 	}
 	var workMem string
-	if err := single.Pool.QueryRow(ctx, `show work_mem`).Scan(&workMem); err != nil || workMem != "4MB" {
+	if err := requests.QueryRow(reader, `show work_mem`).Scan(&workMem); err != nil || workMem != "4MB" {
 		t.Errorf("connection work_mem = %q, error %v; want 4MB", workMem, err)
 	}
 	t.Logf("restored session settings: plan_cache_mode=%s work_mem=%s", mode, workMem)

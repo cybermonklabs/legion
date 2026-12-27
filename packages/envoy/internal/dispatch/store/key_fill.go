@@ -101,7 +101,8 @@ const (
 // FillKeys gives the rows stored before their table had key columns what they belong to.
 // It commits batches of blocks, or parts of a block that does not fit, and records each batch's
 // counts and completed blocks in key_fills. A later call repeats any partly filled block.
-// A table is done after a walk over all its blocks finds no row left to fill.
+// A table is done after a walk over all its blocks finds no row left to fill. Where an index finds the
+// rows, a batch takes some of them and no block, and the table is done after a batch that finds none.
 func (s *Store) FillKeys(ctx context.Context, log *slog.Logger) error {
 	if err := s.SettleItemClaimMarks(ctx, ""); err != nil {
 		return err
@@ -381,6 +382,10 @@ type blockWalk struct {
 
 func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
 	step := blockStep{blocks: keyFillBlocks}
+	if walk.take != nil {
+		// A batch that overruns loses its connection, and nothing says how many such rows fit in one.
+		step.blocks = 1
+	}
 	for {
 		done, err := s.walkAttempt(ctx, walk, &step)
 		switch {

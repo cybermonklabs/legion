@@ -1660,7 +1660,7 @@ func heldSupertags(ctx context.Context, q store.Queryer, refKey string, ids []st
 	rows, err := q.Query(ctx, `
 		select substr(n.id, length($2) + 2), n.supertag
 		from graph_nodes n
-		where n.kind = $1 and n.id = any(select $2 || '#' || id from unnest($3::text[]) as deleted (id))
+		where n.kind = $1 and n.id = any(array(select $2 || '#' || id from unnest($3::text[]) as deleted (id)))
 	`, BlockNodeKind, refKey, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read the supertags of the blocks of %s a version deletes: %w", refKey, err)
@@ -2074,7 +2074,7 @@ func BlockTargets(
 				left join issues i on i.key = a.issue_key
 				where d.node_id = any($1) and (not (d.node_id = any($2)) or (` +
 			access.DocumentClause("a", "$3") + ` and ` +
-			VisibleKind("issue", "i.key", "$4") + ` and ` +
+			`(a.issue_key is null or ` + VisibleKind("issue", "i.key", "$4") + `) and ` +
 			VisibleKind("artifact", "a.ref_key", "$4") + ` and ` +
 			VisibleKind("block", "d.node_id", "$4") + `
 					and not exists (select from artifact_deletions where artifact_id = a.id and deleted_at is not null)

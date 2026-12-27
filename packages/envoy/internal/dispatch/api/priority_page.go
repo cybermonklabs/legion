@@ -399,8 +399,7 @@ func (p *priorityPageScanRows) Swap(i, j int) {
 }
 
 func (s *server) scanPriorityPage(ctx context.Context, text string, arguments []any, page *issuePage) ([]displaymodel.IssueSummary, int, bool, error) {
-	var err error
-	text, err = bindIssueInheritance(ctx, text)
+	text, err := listingForReader(ctx, text)
 	if err != nil {
 		return nil, 0, false, err
 	}

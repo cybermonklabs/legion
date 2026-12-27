@@ -112,9 +112,19 @@ language plpgsql security definer set search_path = pg_catalog, public, pg_temp 
 declare
     v_writes jsonb;
 begin
-    select jsonb_agg(jsonb_build_object('repo', f.repo, 'number', f.number, 'head_sha', f.head_sha, 'read_via', (
-        select h.read_via from public.pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number limit 1)))
-    into v_writes from new_rows f where f.head_sha <> '';
+    if tg_op = 'INSERT' then
+        select jsonb_agg(jsonb_build_object('repo', f.repo, 'number', f.number, 'head_sha', f.head_sha, 'read_via', (
+            select h.read_via from public.pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number limit 1)))
+        into v_writes from new_rows f where f.head_sha <> '';
+    else
+        select jsonb_agg(jsonb_build_object('repo', f.repo, 'number', f.number, 'head_sha', f.head_sha, 'read_via', (
+            select h.read_via from public.pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number limit 1)))
+        into v_writes from (
+            select repo, number, head_sha from new_rows
+            except
+            select repo, number, head_sha from old_rows
+        ) f where f.head_sha <> '';
+    end if;
     perform public.maintain_pull_request_item_claims(v_writes, true);
     return null;
 end $$;

@@ -14,6 +14,9 @@ func TestRepositoryGraphWorkflowPoliciesRejectHiddenRows(t *testing.T) {
 	database := openTestStore(t)
 	relationshipCatalog(t, database, names)
 	relationshipSeed(t, database, names)
+	if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = 'SECRET'`); err != nil {
+		t.Fatalf("make SECRET private: %v", err)
+	}
 	for _, name := range names {
 		table := RowSecurityClasses[name]
 		if table.View || table.Class == RowSecurityNone {
@@ -24,13 +27,33 @@ func TestRepositoryGraphWorkflowPoliciesRejectHiddenRows(t *testing.T) {
 			if table.Class == RowSecurityServer {
 				tx := relationshipProbeTransaction(t, database)
 				relationshipSetViewer(t, tx, relationshipPolicyCase{person: "reader", open: true})
+				var readable bool
+				if err := tx.QueryRow(t.Context(), `select has_table_privilege('dispatch_app', $1::regclass, 'SELECT')`, relation).Scan(&readable); err != nil {
+					t.Fatal(err)
+				}
 				var count int
-				if err := tx.QueryRow(t.Context(), `select count(*) from `+relation).Scan(&count); err != nil || count != 0 {
+				err := tx.QueryRow(t.Context(), `select count(*) from `+relation).Scan(&count)
+				if !readable {
+					if !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+						t.Fatalf("server-work relation without a right answered %d rows (%v), want SQLSTATE 42501", count, err)
+					}
+					return
+				}
+				if err != nil || count != 0 {
 					t.Fatalf("server-work relation exposed %d rows: %v", count, err)
 				}
 				return
 			}
-			for _, test := range relationshipPolicyCases(table, RowSecurityClasses.HoldsOwner(name)) {
+			cases := relationshipPolicyCases(table, RowSecurityClasses.HoldsOwner(name))
+			var alwaysPlaced bool
+			if err := database.Pool.QueryRow(t.Context(), `select exists (select from pg_attribute
+				where attrelid = $1::regclass and attname = $2 and attnotnull)`, relation, table.KeyColumn()).Scan(&alwaysPlaced); err != nil {
+				t.Fatal(err)
+			}
+			if alwaysPlaced {
+				cases = slices.DeleteFunc(cases, func(test relationshipPolicyCase) bool { return test.project == "" })
+			}
+			for _, test := range cases {
 				t.Run(test.name, func(t *testing.T) {
 					tx := relationshipProbeTransaction(t, database)
 					place := relationshipStageKeys(t, tx, name, test)

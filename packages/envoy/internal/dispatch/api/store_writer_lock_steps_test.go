@@ -193,7 +193,7 @@ type storeWriterRun struct {
 
 const (
 	nodeWriteStatement          = "insert into graph_nodes ("
-	armsStatement               = "with graph_nodes_written as ("
+	armsStatement               = "with graph_sources_locked as materialized ("
 	commentInsertStatement      = "insert into comments ("
 	eventAppendStatement        = "with appended as ( insert into events ("
 	tupleAppendStatement        = "with written as ("

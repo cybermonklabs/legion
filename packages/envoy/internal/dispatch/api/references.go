@@ -56,7 +56,12 @@ func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	values := r.URL.Query()
+	values, undecodable := url.ParseQuery(r.URL.RawQuery)
+	if undecodable != nil && queryNames(r.URL.RawQuery, "dependency_kind") {
+		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery,
+			"dependency_kind: the query names dependency_kind and does not decode (%v): send a query in which each pair decodes", undecodable))
+		return
+	}
 	query, ref, unknownKinds, err := parseReferencesQuery(values, s.deps.Origins)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -181,7 +186,7 @@ func (s *server) readReferences(
 	}
 	readEdges := !nodeOnly && (len(query.Kinds) > 0 || len(unknownKinds) == 0)
 	if readEdges && query.Since != nil {
-		safe, err := s.sinceHorizon(r.Context())
+		safe, err := s.sinceHorizon(r.Context(), referencesSinceWait)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return graphReferencesRead{}, false
@@ -201,10 +206,6 @@ func (s *server) readReferences(
 	}
 	if viewerHidesRows(r.Context()) {
 		sees := projectSeen(r.Context())
-		edges = slices.DeleteFunc(edges, func(edge refs.Edge) bool {
-			return !sees(edge.Node.Project) || edge.Block != nil && !sees(edge.Block.Project)
-		})
-		listed.edges = edges
 		projectStatusReference(&node, sees)
 		for i := range edges {
 			edge := &edges[i]
@@ -678,10 +679,10 @@ func questionMapTag(kind string, scope refs.ScopeMeta, mapMeta refs.QuestionMapM
 	return state
 }
 
-func (s *server) sinceHorizon(ctx context.Context) (int64, error) {
-	wait, cancel := s.clock().WithTimeout(ctx, referencesSinceWait)
+func (s *server) sinceHorizon(ctx context.Context, wait time.Duration) (int64, error) {
+	bound, cancel := s.clock().WithTimeout(ctx, wait)
 	defer cancel()
-	return s.horizon().AwaitWithin(ctx, wait)
+	return s.horizon().AwaitWithin(ctx, bound)
 }
 
 func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query refs.Query, ref text.Ref) (model.GraphNode, error) {
@@ -715,13 +716,15 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 		}
 	}
 	if ref.Pin != 0 {
-		var seen bool
-		if err := pool.QueryRow(ctx, `select `+refs.VisibleKind("block", "$1", "$2"),
-			query.ID, refs.VisibilityArg(who)).Scan(&seen); err != nil {
-			return model.GraphNode{}, err
-		}
-		if !seen {
-			return model.GraphNode{}, errorf(apicode.NotFound, "no block %q in %s at version %d", ref.Block, document.Ref, ref.Pin)
+		if viewerHidesRows(ctx) {
+			var seen bool
+			if err := pool.QueryRow(ctx, `select `+refs.VisibleKind("block", "$1", "$2"),
+				query.ID, refs.VisibilityArg(who)).Scan(&seen); err != nil {
+				return model.GraphNode{}, err
+			}
+			if !seen {
+				return model.GraphNode{}, errorf(apicode.NotFound, "no block %q in %s at version %d", ref.Block, document.Ref, ref.Pin)
+			}
 		}
 		node, current, err := refs.Node(ctx, pool, who, "block", query.ID, true)
 		if err != nil {
@@ -884,14 +887,16 @@ func (s *server) itemBlockReferenceNode(ctx context.Context, who model.Actor, qu
 		}
 		return node, nil
 	}
-	var seen bool
-	if err := pool.QueryRow(ctx, `select `+refs.VisibleKind(query.Kind, "$1", "$2"),
-		query.ID, refs.VisibilityArg(who)).Scan(&seen); err != nil {
-		return model.GraphNode{}, err
-	}
-	if !seen {
-		return model.GraphNode{}, itemBlockNotFound(ctx, pool, kind, item.ID,
-			fmt.Sprintf("no %s %q in %s %s", noun, ref.Block, ref.Item, item.ID))
+	if viewerHidesRows(ctx) {
+		var seen bool
+		if err := pool.QueryRow(ctx, `select `+refs.VisibleKind(query.Kind, "$1", "$2"),
+			query.ID, refs.VisibilityArg(who)).Scan(&seen); err != nil {
+			return model.GraphNode{}, err
+		}
+		if !seen {
+			return model.GraphNode{}, itemBlockNotFound(ctx, pool, kind, item.ID,
+				fmt.Sprintf("no %s %q in %s %s", noun, ref.Block, ref.Item, item.ID))
+		}
 	}
 	return pinnedItemBlockNode(ctx, pool, who, item, node, current, query.ID, ref)
 }

@@ -92,10 +92,28 @@ func graphViewUnionSource(selected *pg_query.SelectStmt) (*pg_query.SelectStmt, 
 
 func graphViewSourceGuard(node *pg_query.Node, end string) bool {
 	guard := node.GetBoolExpr()
-	return guard.GetBoolop() == pg_query.BoolExprType_OR_EXPR && len(guard.GetArgs()) == 2 &&
-		graphViewAppGuard(guard.GetArgs()[0]) && graphViewEndpointKind(guard.GetArgs()[1].GetCaseExpr().GetArg(), end) &&
-		len(guard.GetArgs()[1].GetCaseExpr().GetArgs()) != 0 &&
-		guard.GetArgs()[1].GetCaseExpr().GetDefresult().GetAConst().GetBoolval().GetBoolval()
+	args := guard.GetArgs()
+	if guard.GetBoolop() != pg_query.BoolExprType_OR_EXPR || len(args) < 2 || !graphViewAppGuard(args[0]) {
+		return false
+	}
+	if len(args) == 3 && graphViewEveryProjectReader(args[1]) {
+		args = args[1:]
+	}
+	source := args[1].GetCaseExpr()
+	return len(args) == 2 && graphViewEndpointKind(source.GetArg(), end) && len(source.GetArgs()) != 0 &&
+		source.GetDefresult().GetAConst().GetBoolval().GetBoolval()
+}
+
+func graphViewEveryProjectReader(node *pg_query.Node) bool {
+	selected := node.GetSubLink().GetSubselect().GetSelectStmt()
+	if node.GetSubLink().GetSubLinkType() != pg_query.SubLinkType_EXPR_SUBLINK || !plainGraphViewSelect(selected, false) ||
+		len(selected.GetFromClause()) != 0 || selected.GetWhereClause() != nil || len(selected.GetTargetList()) != 1 {
+		return false
+	}
+	call := selected.GetTargetList()[0].GetResTarget().GetVal().GetFuncCall()
+	names := call.GetFuncname()
+	return len(call.GetArgs()) == 0 && len(names) != 0 &&
+		names[len(names)-1].GetString_().GetSval() == "dispatch_viewer_reads_every_project"
 }
 
 func graphViewProjectionGuard(node *pg_query.Node, end string) bool {

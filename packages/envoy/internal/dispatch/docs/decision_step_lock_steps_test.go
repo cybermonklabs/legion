@@ -108,7 +108,10 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 			{
 				name: "the decisions document's version event", order: docsEventStep,
 				hold: holdDocsTableWrites("events"), at: docsEventStatement,
-				takes: []docsTableLock{{"events", docsRowExclusiveMode}, {"issues", docsRowExclusiveMode}},
+				takes: []docsTableLock{
+					{"events", docsRowExclusiveMode}, {"issues", docsRowExclusiveMode},
+					{"issues_never_appended", docsRowExclusiveMode},
+				},
 			},
 			fenced(caused(docsStep{
 				name: "the decisions document's block tuples", order: docsTupleStep,
@@ -159,7 +162,7 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 			}, specEvent), specFence),
 			caused(docsStep{
 				name: "the keeper's node, the move and the Keep", order: docsNodeStep,
-				hold: holdDocsNewNode, at: "with graph_nodes_written as (",
+				hold: holdDocsNewNode, at: "with graph_sources_locked as materialized (",
 				takes: []docsTableLock{{"graph_nodes", docsRowExclusiveMode}, {"graph_tuples", docsRowExclusiveMode}},
 			}, specEvent),
 			{

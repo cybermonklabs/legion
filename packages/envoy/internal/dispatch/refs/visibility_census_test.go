@@ -188,6 +188,8 @@ var readsWithoutAViewer = map[string]string{
 	"ReadRepositoryUse": noNode + " - whether any project names a repository its caller already spelled, and whether one the caller's " +
 		"reader sees does; the GitHub proxy and the forward-merge read ask it under OwnerReadsRepositoryReferences and answer neither fact",
 	"RecordExcerpts": serverWork,
+	"RepositoryNames": serverWork + " - the reconcile pass walks every repository that a project names, to learn from GitHub " +
+		"which of them were renamed or moved",
 	"RecordedBlockTextAt": nodeDetail + " - the results read and the check-states settler read the texts of one check block " +
 		"recorded at exactly its version and at a result's, to answer only whether its words moved (CheckWordsMoved)",
 	"RemovedBlockNode": nodeDetail,

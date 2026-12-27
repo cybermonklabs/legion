@@ -60,14 +60,16 @@ func configureRepositoryEvents(classes RowSecurityList) {
 		" and p.id = "+CastableUUID("t.payload ->> 'group'")))
 	group.Awaited, group.Lookup = groupRecorded, "t.payload ->> 'group' = p.id::text"
 
-	named := secondProjectOf(rowOf("pull_request_heads", eventOfType(pullRequestEventTypes...)+
-		" and p.number = case when t.payload ->> 'number' ~ '^[0-9]{1,9}$' then (t.payload ->> 'number')::integer end"+
-		" and lower(p.repo) = lower("+eventRepository+")"))
-	searches := make([]string, len(pullRequestEventTypes))
-	for index, name := range pullRequestEventTypes {
-		searches[index] = eventOfType(name) + " and t.payload ->> 'number' = p.number::text"
+	// PostgreSQL takes a condition that the branches of an OR share out of it, and under a join it then searches no index of
+	// one branch for that condition. So each type has edges of its own.
+	var named from
+	for _, kind := range pullRequestEventTypes {
+		edge := secondProjectOf(rowOf("pull_request_heads", eventOfType(kind)+
+			" and p.number = case when t.payload ->> 'number' ~ '^[0-9]{1,9}$' then (t.payload ->> 'number')::integer end"+
+			" and lower(p.repo) = lower("+eventRepository+")"))
+		edge.Lookup = "t.payload ->> 'number' = p.number::text"
+		named = append(named, pullRequestTargetsOf(edge)...)
 	}
-	named.Lookup = "(" + strings.Join(searches, " or ") + ")"
 
 	lent := listedTargetsOf(lendingPullRequests, arrayLists(lendingPullRequests))
 	for index := range lent {
@@ -75,7 +77,7 @@ func configureRepositoryEvents(classes RowSecurityList) {
 	}
 
 	events := classes["events"]
-	events.Targets = slices.Concat(events.Targets, from{written, recorded, group}, pullRequestTargetsOf(named), lent)
+	events.Targets = slices.Concat(events.Targets, from{written, recorded, group}, named, lent)
 	events.SourceRule, events.Repository = true, eventRepository
 	events.SourceRuleFor = eventOfType(slices.Concat([]string{"deploy.written", "deploy.recorded", "merge_bot.group_recorded",
 		"merge_window.stack_lending_changed"}, pullRequestEventTypes)...)
@@ -100,7 +102,7 @@ func repositoryEventIndexes() []repositoryEventIndex {
 		{"20261227143605", "events_pull_request_attribution", pullRequest, eventOfType(pullRequestEventTypes[1])},
 		{"20261227143606", "events_pull_request_closed", pullRequest, eventOfType(pullRequestEventTypes[2])},
 		{"20261227143607", "events_stack_lending", "using gin ((" + lendingPullRequests + ") jsonb_path_ops) with (fastupdate = off)", lendingChanged},
-		{"20261227143608", "events_without_source_rule", "(id)", RowSecurityClasses.lacksSourceRule("events", bareColumn)},
+		{"20261227143608", "events_without_source_rule", "(id)", repositoryEventRegistry.lacksSourceRule("events", bareColumn)},
 	}
 	for index := range indexes {
 		indexes[index].on, indexes[index].where = ofRow(indexes[index].on, bareColumn), ofRow(indexes[index].where, bareColumn)
@@ -135,7 +137,7 @@ func rowSecurityRepositoryEventMigrations(files fs.FS) ([]RowSecurityMigration, 
 	if err != nil {
 		return nil, err
 	}
-	names, texts, err := joinedObjects(RowSecurityClasses)
+	names, texts, err := joinedObjects(repositoryEventRegistry)
 	if err != nil {
 		return nil, err
 	}
@@ -148,13 +150,13 @@ func rowSecurityRepositoryEventMigrations(files fs.FS) ([]RowSecurityMigration, 
 	if err != nil {
 		return nil, err
 	}
-	after, err := policy(RowSecurityClasses)
+	after, err := policy(repositoryEventRegistry)
 	if err != nil {
 		return nil, err
 	}
 	held := rowSecurityStoredColumns(repositoryRowRegistry, "events")
 	var added, dropped, readable []string
-	for _, column := range rowSecurityStoredColumns(RowSecurityClasses, "events") {
+	for _, column := range rowSecurityStoredColumns(repositoryEventRegistry, "events") {
 		if slices.Contains(held, column) {
 			continue
 		}
