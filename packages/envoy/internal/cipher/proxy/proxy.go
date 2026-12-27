@@ -180,9 +180,10 @@ type Options struct {
 	// those calls depend on, each read once per watch interval. Nil counts nothing.
 	CarriedCalls, CarriedGrants *metrics.Gauge
 	// GitHubCalls is broker_airlock_github_calls_total (NewGitHubCalls), which counts each call the
-	// proxy forwards to GitHubAPIHost and GitHub answers, by the installation whose token it
-	// carries, the configured name it is handled for and whether it is a repeat (githubCalls). Nil
-	// counts nothing and keeps no repeat identity.
+	// proxy forwards to GitHubAPIHost and each repository owner lookup it sends there to forward
+	// one, once GitHub answers it, by the installation whose token it carries, the configured name
+	// it is handled for and whether it is a repeat (githubCalls). Nil counts nothing and keeps no
+	// repeat identity.
 	GitHubCalls *metrics.Counter
 	// Dial is how every upstream connection is made; nil is a net.Dialer. It is handed the
 	// address the proxy resolved and checked, never a host name, so a replacement of it
@@ -490,6 +491,10 @@ func New(o Options) *Server {
 		ReadHeaderTimeout: readHeaderTimeout,
 		IdleTimeout:       o.Idle,
 		ErrorLog:          s.errorLog,
+		BaseContext: func(ln net.Listener) context.Context {
+			_, only := ln.(boundOnlyListener)
+			return context.WithValue(context.Background(), boundOnlyKey{}, only)
+		},
 	}
 	s.inner = &http.Server{
 		Handler:           s.record(http.StatusSwitchingProtocols, s.serveBound),
@@ -534,6 +539,25 @@ func (s *Server) Serve(ln net.Listener) error {
 		}()
 	})
 	return s.outer.Serve(ln)
+}
+
+// ServeBoundOnly serves a second proxy port that carries only hosts a grant binds. An actor
+// reaches this port through its egress gateway, whose policy must stay the actor's only
+// allowlist, so a tunnel or a plain forward to a host no grant binds is refused here rather than
+// carried as the ordinary port carries it.
+func (s *Server) ServeBoundOnly(ln net.Listener) error {
+	return s.Serve(boundOnlyListener{ln})
+}
+
+// boundOnlyListener marks a listener for the outer server's BaseContext, which sets the port's
+// policy once for every connection it accepts.
+type boundOnlyListener struct{ net.Listener }
+
+type boundOnlyKey struct{}
+
+func onBoundOnlyPort(ctx context.Context) bool {
+	only, _ := ctx.Value(boundOnlyKey{}).(bool)
+	return only
 }
 
 // Shutdown drains the proxy inside ctx: both servers, and then every hijacked connection, which
@@ -843,6 +867,11 @@ func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *htt
 	}
 	port = strconv.FormatUint(uint64(number), 10)
 	if s.mintedHostOnly(w, r, user, grant, host, number) {
+		return
+	}
+	if onBoundOnlyPort(r.Context()) {
+		s.refuse(w, r, call{grant: grant, host: host, caller: user}, http.StatusForbidden, codeHostNotBound,
+			"this airlock port carries only TLS to hosts a grant binds: refusing plain http to "+host)
 		return
 	}
 	forwarded := *r.URL

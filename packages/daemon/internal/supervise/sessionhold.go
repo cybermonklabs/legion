@@ -145,8 +145,12 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 	}
 	if err = m.withheld(); err == nil {
 		releasing, cancel := m.bounded(ctx)
-		released.Freed, err = m.deps.Store.ReleaseHolds(releasing, c, free)
+		var over bool
+		released.Freed, over, err = m.deps.Store.ReleaseHolds(releasing, c, free)
 		cancel()
+		if err == nil {
+			m.claim.Over = over
+		}
 	}
 	for _, h := range free {
 		delete(m.heldNames, h)
@@ -158,9 +162,7 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 	m.confirmWork(c.WorkAdvance)
 	m.rowState = c.State
 	m.claim.Abandoned.Released = c.Abandoned.Released
-	if len(m.owedStops()) == 0 {
-		m.settleOwedWrite(ctx, "ReleaseHolds")
-	}
+	m.settleOwedWrite(ctx, "ReleaseHolds")
 	m.recorded(ctx, nil)
 	m.log.Info("supervise: released the names of a claim's other sessions",
 		"freed", len(released.Freed), "checked", released.Checked, "abandoned", released.Abandoned)
@@ -456,7 +458,7 @@ func (m *Machine) mayForget(ctx context.Context, request string) error {
 	var held *heldElsewhereError
 	if errors.As(err, &held) && held.holder != "" && held.hold == (Hold{Kind: HoldSessionID, Name: session}) {
 		whose = fmt.Sprintf("the claim that holds it, %s", held.holder)
-		stop = fmt.Sprintf("first stop %s's process, through the daemon, if it runs (the operator's `legion claims suspend --claim %s`, or the `suspend` of the controller's `legion` tool; a pod or pane stopped by hand is relaunched under the same id); if %s is suspended, retired or failed, no process of it runs under %s, and the process under it may be this claim's own, which the wait below ends", held.holder, held.holder, held.holder, session)
+		stop = fmt.Sprintf("first stop %s's process, through the daemon, if it runs (the operator's `legion claims stop --claim %s`, or the `stop` of the controller's `legion` tool; a pod or pane stopped by hand is relaunched under the same id); if %s is queued or failed, no process of it runs under %s, and the process under it may be this claim's own, which the wait below ends", held.holder, held.holder, held.holder, session)
 	}
 	return &RefusedError{State: m.claim.State, Request: request, Err: forgetWait{fmt.Errorf(
 		"%s records session %s, which it does not hold (%v), and the Envoy listener names %s (%s) as the holder of its role, so with the session cleared the role's messages would reach %s: %s; then ask again once GET /v1/roles/%s answers 404 with no holder (reason unclaimed) or names another session, at most %s after that process's last registration (ten minutes with the defaults, about 65 minutes where the session bucket keeps records past the gone horizon), longer across a listener restart or a reaper read that fails",
