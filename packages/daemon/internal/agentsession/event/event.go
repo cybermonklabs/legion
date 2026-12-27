@@ -84,6 +84,7 @@ const (
 	KindCgroupRetired    Kind = "cgroup_retired"
 	KindEvidenceAsked    Kind = "evidence_asked"
 	KindCallsFenced      Kind = "calls_fenced"
+	KindEvidenceSettled  Kind = "evidence_settled"
 	KindMigrated         Kind = "migrated"
 	// KindOutputChunk is a slice of a tool's exact output. The log keeps it as an output_chunks row,
 	// not as an entry of the sequence, so it has no seq.
@@ -97,7 +98,8 @@ func (k Kind) Valid() bool {
 		KindCancelRequested, KindCompactRequested, KindWorkspaceSet, KindCancelApplied,
 		KindCompactionFailed, KindTurnEnded, KindCheckpoint, KindDocRevision, KindOutputChunk,
 		KindStopRequested, KindStopChildren, KindStopComplete, KindChildStopped, KindHoldSet,
-		KindHoldReleased, KindProcessesEnded, KindProcessesLost, KindCgroupRetired, KindEvidenceAsked, KindCallsFenced, KindMigrated:
+		KindHoldReleased, KindProcessesEnded, KindProcessesLost, KindCgroupRetired, KindEvidenceAsked, KindCallsFenced,
+		KindEvidenceSettled, KindMigrated:
 		return true
 	}
 	return false

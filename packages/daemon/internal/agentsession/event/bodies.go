@@ -198,6 +198,10 @@ const ReasonNothingToCompact = "nothing_to_compact"
 
 const ReasonStopping = "stopping"
 
+// ReasonInterrupted retires a compaction a takeover ended. The new worker writes it with no
+// request, because nobody waits for its answer.
+const ReasonInterrupted = "interrupted"
+
 // HistoryRecoveryNotice accompanies a checkpoint that replaces a refused window.
 const HistoryRecoveryNotice = "The provider refused the previous context window. The harness compacted it before this request. Earlier history may be summarized or shortened; the original remains in the session log."
 
@@ -291,6 +295,30 @@ type CgroupRetired struct {
 	CgroupID   uint64 `json:"cgroup_id"`
 	RequestSeq int64  `json:"request_seq"`
 	Cutoff     int64  `json:"cutoff"`
+}
+
+// EvidenceSettled is written by the log alone, once every obligation of the session on one
+// executor incarnation through CoveredThrough is discharged. It is the one record that ends the
+// session's wait on that incarnation; a ticketed processes_ended or a no-fork close never does.
+type EvidenceSettled struct {
+	Incarnation
+	CoveredThrough int64         `json:"covered_through"`
+	Basis          EvidenceBasis `json:"basis"`
+}
+
+// EvidenceBasis is the widest scope among the evidence an EvidenceSettled rests on.
+type EvidenceBasis string
+
+const (
+	// BasisGenerations: no covered generation was lost; each ended by its own report or close.
+	BasisGenerations EvidenceBasis = "generations"
+	// BasisSessionCgroup: a lost generation is covered by the session cgroup's evidence.
+	BasisSessionCgroup EvidenceBasis = "session_cgroup"
+)
+
+// Valid reports whether b is one of the bases above.
+func (b EvidenceBasis) Valid() bool {
+	return b == BasisGenerations || b == BasisSessionCgroup
 }
 
 type EvidenceAsked struct {

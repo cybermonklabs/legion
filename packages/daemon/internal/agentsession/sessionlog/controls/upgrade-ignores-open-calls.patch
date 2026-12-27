@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/sessionlog/upgrade_stop_preflight.go
++++ b/packages/daemon/internal/agentsession/sessionlog/upgrade_stop_preflight.go
+@@ -32,7 +32,7 @@
+ 		union all
+ 		select format('open call %s in session %s (executor %s)', e.call_id, e.session_id,
+ 			coalesce(e.body ->> 'executor_id', 'none recorded'))
+-		from public.events e where e.kind = 'tool_started' and e.author = 'executor'
++		from public.events e where false and e.kind = 'tool_started' and e.author = 'executor'
+ 		and not exists (select 1 from public.events result where result.session_id = e.session_id
+ 			and result.call_id = e.call_id and result.kind = 'tool_result' and result.seq > e.seq)
+ 		order by 1`))
