@@ -366,6 +366,8 @@ _TIMEOUT_FOR_SIZE = {
 # keep
 _EXPANDED_CLICKHOUSE = ("clickhouse_volume", 2500)
 
+# clickhouse_migrated keeps its server's files in /dev/shm, which holds 64 MiB in a container by
+# default. A test whose server directory grows past 12 MB takes _EXPANDED_MIGRATED_CLICKHOUSE.
 _MIGRATED_CLICKHOUSE = ("clickhouse_migrated", 1500)
 
 _EXPANDED_MIGRATED_CLICKHOUSE = ("clickhouse_volume_migrated", 2500)
@@ -425,11 +427,11 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_timeline_unknown_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_volume_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_tree_facts_cache_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_tree_facts_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_tree_facts_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_unknown_interval_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_unknown_migration_test": ("clickhouse_before_unknown_intervals", 1500),
     "telemetry_containers_unknown_stage_visit_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_versions_blockers_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_versions_blockers_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_visibility_bootstrap_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_visibility_migration_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_window_views_test": _MIGRATED_CLICKHOUSE,

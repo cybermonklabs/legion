@@ -1,9 +1,9 @@
 kind: Fixed
 body: |-
   The listener's event-store route test no longer waits for a busy disk while its ClickHouse server
-  restores the event store: its eight targets run on a test service of their own,
-  `clickhouse_migrated_in_memory`, which keeps the server's files in `/dev/shm`, and the test
-  ClickHouse services write table metadata without a disk sync.
+  restores the event store: the `clickhouse_migrated` test service, which its eight targets use, now
+  keeps the server's files in `/dev/shm`, and the test ClickHouse services write table metadata
+  without a disk sync.
   Where `/dev/shm` has less than 24 MiB free, the server uses the disk and says so.
 time: 2026-12-26T22:51:36Z
 custom:
