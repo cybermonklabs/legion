@@ -474,7 +474,8 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 	}
 	if bep := r.BazelBEP; bep != nil && r.Run.HeadSHA != "" && bep.Identity == (cacheIdentity{RunID: id, HeadSHA: r.Run.HeadSHA}) {
 		if !slices.ContainsFunc(bep.Invocations, func(i cacheInvocation) bool {
-			return i.Command == "build" || i.Command == "test" && i.Options["build_tests_only"] == "0"
+			testOnly := i.Options["build_tests_only"]
+			return i.Command == "build" || i.Command == "test" && (testOnly == "0" || testOnly == "false")
 		}) {
 			out.unread("the %s artifact of run %d holds no build invocation or test invocation that includes builds, so its build cache settings are unread", runner.BazelBEPArtifact, id)
 		}

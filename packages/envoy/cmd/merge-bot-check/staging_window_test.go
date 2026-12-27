@@ -464,6 +464,7 @@ func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
 	}{
 		{"pass", "", "PASS: staging", 0, false, 0, ""},
 		{"combined-build-and-test", "", "PASS: staging", 0, false, 0, "0"},
+		{"combined-build-and-test-explicit-false", "", "PASS: staging", 0, false, 0, "false"},
 		{"test-only-without-build", "", "holds no build invocation", 3, false, 0, "1"},
 		{"combined-without-cache", "", "has no remote cache", 1, true, 0, "0"},
 		{"run-list-reports-a-run-it-does-not-return", "", "list 1 of their total_count 2", 3, false, 1, ""},
