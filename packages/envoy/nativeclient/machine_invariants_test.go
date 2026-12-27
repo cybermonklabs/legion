@@ -64,9 +64,11 @@ type invariants struct {
 	// machine's registrations does; moved says a context's registration was refused
 	// registration_moved and no tail check sent after that refusal has named the registration in
 	// force, which the machine takes as the registration's result.
-	calls         []invariantCall
-	writes        map[string]map[uint64]native.NativePosition
-	held          map[string]map[uint64]native.NativePosition
+	calls  []invariantCall
+	writes map[string]map[uint64]native.NativePosition
+	held   map[string]map[uint64]native.NativePosition
+	// retried is each write of this step that went before and failed.
+	retried       map[uint64]bool
 	armed         map[nativeclient.Timer]time.Time
 	unfollows     map[string]map[uint64]uint64
 	changes       map[string]map[uint64]bool
@@ -294,7 +296,7 @@ func (v *invariants) observe(in nativeclient.Input, effects []nativeclient.Effec
 
 func (v *invariants) take(in nativeclient.Input, before map[string]contextSnapshot) {
 	v.t.Helper()
-	v.took, v.found = nil, nil
+	v.took, v.found, v.retried = nil, nil, map[uint64]bool{}
 	clear(v.answered)
 	switch in := in.(type) {
 	case nativeclient.EndSession:
@@ -619,6 +621,12 @@ func (v *invariants) effect(e nativeclient.Effect) {
 	case nativeclient.Disarm:
 		delete(v.armed, e.Timer)
 	case nativeclient.WritePosition:
+		if first, again := v.held[e.Context][e.Write]; again {
+			v.retried[e.Write] = true
+			if e.Position != first {
+				v.fail("invariant: context %s sent write %d again with another record: %+v, and first %+v", e.Context, e.Write, e.Position, first)
+			}
+		}
 		delete(v.held[e.Context], e.Write)
 		if v.writes[e.Context] == nil {
 			v.writes[e.Context] = map[uint64]native.NativePosition{}
@@ -792,9 +800,13 @@ func pairIn(view nativeclient.ContextView) native.ContextRetirementPair {
 
 // wrote checks the record of position write w against the record its context's key held before it,
 // and against the point that the markers the checker has seen decide for the pair and the identity
-// the record names.
+// the record names. A write sent again carries the record it was checked with when it first went,
+// from which the context's view can have moved on.
 func (v *invariants) wrote(w nativeclient.WritePosition) {
 	v.t.Helper()
+	if v.retried[w.Write] {
+		return
+	}
 	id, rec, last := w.Context, w.Position, v.written[w.Context]
 	v.written[id] = rec
 	if rec.MailboxStreamID == last.MailboxStreamID && rec.MailboxSeq < last.MailboxSeq {
