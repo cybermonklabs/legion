@@ -193,6 +193,28 @@ describe("keepNatsCredential", () => {
     }
   });
 
+  test("a keeper stopped while its flush is unanswered forces no reconnect", async () => {
+    const broker = stubBroker(2);
+    const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_a");
+    await credential.ready();
+    credential.authenticator("nonce-1");
+    const fake = fakeConnection(() => credential.authenticator("nonce-again"));
+    const answer = Promise.withResolvers<void>();
+    let flushing = false;
+    fake.connection.flush = () => {
+      flushing = true;
+      return answer.promise;
+    };
+    const stop = keepNatsCredential(fake.connection, credential, () => {});
+    jest.advanceTimersByTime(1_000);
+    await turnsUntil("the renewal's flush asked for", () => flushing);
+    stop();
+    answer.resolve();
+    await turn();
+    expect(credential.needsReconnect()).toBe(true);
+    expect(fake.reconnects).toEqual([]);
+  });
+
   test("a renewal that lands no new token is warned about, never naming the token", async () => {
     const broker = stubBroker(2);
     const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_a");

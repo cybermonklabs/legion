@@ -495,4 +495,29 @@ describe("followNatsCredential", () => {
     expect(credential.needsReconnect()).toBe(false);
     expect(rig.stoppedReader()).toBe(true);
   });
+
+  test("a follow that ends at its bound has asked for the reconnect its last redial still needed", async () => {
+    const credential = await switched();
+    const rig = controlledConnection(credential);
+    let asked = 0;
+    let unanswered = false;
+    Object.assign(rig.connection, {
+      reconnect: async () => {
+        asked += 1;
+      },
+      flush: () => (unanswered ? new Promise<void>(() => {}) : Promise.resolve()),
+    });
+    jest.useFakeTimers();
+    const outcome = followNatsCredential(rig.connection, credential).catch(String);
+    await turnsUntil("the follow's first reconnect", () => asked === 1);
+    unanswered = true;
+    jest.advanceTimersByTime(7_000);
+    rig.push("reconnect");
+    await turnsUntil("the reader at rest after the redial with the old token", rig.drained);
+    jest.advanceTimersByTime(999);
+    await turn();
+    expect(asked).toBe(2);
+    jest.advanceTimersByTime(1);
+    expect(await outcome).toContain("did not come back as the new session within 8 s");
+  });
 });

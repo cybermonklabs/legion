@@ -528,7 +528,11 @@ export function keepNatsCredential(
       landed = Date.now();
       if (stopped) return;
       if (credential.needsReconnect()) {
-        await reconnectAfterFlush(connection, RECONNECT_FLUSH_MS, credential.needsReconnect);
+        await reconnectAfterFlush(
+          connection,
+          RECONNECT_FLUSH_MS,
+          () => !stopped && credential.needsReconnect()
+        );
       }
     } catch (error) {
       if (stopped) return;
@@ -660,11 +664,15 @@ export async function followNatsCredential(
   }
   if (!credential.needsReconnect()) return;
   const reconnectMs = Math.max(0, Math.min(FOLLOW_RECONNECT_MS, bound - (Date.now() - started)));
-  const flushMs = Math.min(RECONNECT_FLUSH_MS, reconnectMs / 4);
   const deadline = AbortSignal.timeout(reconnectMs);
+  const endsAt = Date.now() + reconnectMs;
   let following = true;
   const reconnect = () =>
-    reconnectAfterFlush(connection, flushMs, () => following && credential.needsReconnect());
+    reconnectAfterFlush(
+      connection,
+      Math.min(RECONNECT_FLUSH_MS, Math.max(0, endsAt - Date.now()) / 4),
+      () => following && credential.needsReconnect()
+    );
   const statuses: AsyncIterable<Status> & { stop?: () => void } = connection.status();
   const back = (async () => {
     for await (const status of statuses) {
