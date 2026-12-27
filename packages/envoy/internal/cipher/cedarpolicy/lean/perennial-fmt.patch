@@ -1,0 +1,1838 @@
+Prove Go 1.27.3's own fmt.Errorf and its printer, over Go 1.27.3's own strconv.
+
+Perennial translates fmt and strconv from Go 1.26.11. The program is built with 1.27.3, whose printer
+passes the argument to its functions where 1.26.11's kept it in two fields, and whose strconv has other
+tables of printable characters. translation.lock has both packages translated from 1.27.3, and this
+ports Perennial's proofs of them to that.
+
+The printer of the proofs has no `arg` and no `value`, and says what `wrapErrs` and `wrappedErrs` hold.
+`%w` is added: it prints an error as `%v` does and records the number of its argument. Perennial's
+theorems about Errorf, Printf, Fprintf, Fprint and Fprintln are about a Go model of the printer. The
+translation has no model, so the links leave those out, and the files that prove them are not built.
+
+Trusted code: `pp.printValue` and `pp.fmtComplex` stay stuck, so a proof cannot pass through them.
+The five other trusted functions of Perennial's fmt are removed, and none is added.
+
+diff --git a/Perennial/Proof/fmt/Base.lean b/Perennial/Proof/fmt/Base.lean
+index ec82dbf..54df8ca 100644
+--- a/Perennial/Proof/fmt/Base.lean
++++ b/Perennial/Proof/fmt/Base.lean
+@@ -13,7 +13,7 @@ public import Perennial.Proof.reflect.Base
+ public import Perennial.Proof.strconv.Base
+ public import Perennial.Proof.unicode.utf8.Base
+ public import Perennial.Proof.internal.stringslite.Base
+-public import Perennial.Proof.internal.gomodel.Base
++public import Perennial.Proof.slices.Base
+ public import Perennial.Code.fmt
+ public import Perennial.GeneratedProof.fmt
+ 
+diff --git a/Perennial/Proof/fmt/DoPrintfLemmas.lean b/Perennial/Proof/fmt/DoPrintfLemmas.lean
+index 8f201fb..602ed1b 100644
+--- a/Perennial/Proof/fmt/DoPrintfLemmas.lean
++++ b/Perennial/Proof/fmt/DoPrintfLemmas.lean
+@@ -214,6 +214,15 @@ theorem Fits_encode_nil {ps : List Piece} {args : List Arg} (h : Fits ps args)
+     cases zw <;> simp [encode_cons, Piece.encode] at he
+   | prec q v a ps args _ _ _ => simp [encode_cons, Piece.encode] at he
+ 
++/-- What Go's `wrappedErrs` gets from the pieces `ps`, the first of whose directives takes argument
++`n`: the number of each argument that a `%w` takes. -/
++def wrapped : List Piece → Nat → List w64
++  | [], _ => []
++  | .lit _ :: ps, n => wrapped ps n
++  | .percent :: ps, n => wrapped ps n
++  | .dir _ v :: ps, n => if v = verb_w then W64 (n : Int) :: wrapped ps (n + 1) else wrapped ps (n + 1)
++  | .prec _ _ :: ps, n => wrapped ps (n + 1)
++
+ /-- The `k`-th byte of `L` where `format.drop i = L ++ R`. -/
+ theorem getElem?_of_drop_append {format L R : GoString} {i k : Nat}
+     (h : format.drop i = L ++ R) : format[i + k]? = (L ++ R)[k]? := by
+@@ -257,7 +266,8 @@ def DirVerb (v : w8) : Prop :=
+ /-- The verbs of the verified subset (`DirVerb`, and `X` of `Piece.prec`). -/
+ def AnyVerb (v : w8) : Prop := DirVerb v ∨ v = verb_X
+ 
+-theorem DirOk_verb {zw : Option Nat} {v : w8} {a : Arg} (h : DirOk zw v a) : DirVerb v := by
++theorem DirOk_verb {zw : Option Nat} {v : w8} {a : Arg} (h : DirOk zw v a) (h7 : v ≠ verb_w) :
++    DirVerb v := by
+   unfold DirVerb
+   by_cases h1 : v = verb_d; · exact Or.inl h1
+   by_cases h2 : v = verb_s; · exact Or.inr (Or.inl h2)
+@@ -332,6 +342,43 @@ theorem verb_runes {v : w8} (h : AnyVerb v) :
+   unfold AnyVerb DirVerb at h
+   rcases h with (rfl | rfl | rfl | rfl | rfl | rfl) | rfl <;> decide
+ 
++theorem anyVerb_ne_w {v : w8} (h : AnyVerb v) : v ≠ verb_w := by
++  unfold AnyVerb DirVerb at h
++  rcases h with (rfl | rfl | rfl | rfl | rfl | rfl) | rfl <;> decide
++
++/-- `%w` takes an error, without a width. -/
++theorem DirOk_w {zw : Option Nat} {a : Arg} (h : DirOk zw verb_w a) : zw = none ∧ ∃ P, a = .err P := by
++  cases zw <;> cases a <;> simp_all [DirOk]
++
++theorem StrOut_w {s o : GoString} (h : StrOut verb_v s o) : StrOut verb_w s o ∧ o = s := by
++  rcases h with h | h
++  · exact absurd h (by decide)
++  · have ho : o = s := by simpa using h
++    exact ⟨Or.inr (by simpa using ho), ho⟩
++
++/-! ## The arguments that `%w` wraps -/
++
++theorem wrapped_leadLits (ps : List Piece) (n : Nat) : wrapped ps n = wrapped (leadLits ps).2 n := by
++  induction ps with
++  | nil => rfl
++  | cons p ps ih =>
++    cases p with
++    | lit s => rw [leadLits_lit]; exact ih
++    | percent => rfl
++    | dir zw v => rfl
++    | prec q v => rfl
++
++theorem wrapped_encode_nil {ps : List Piece} (he : encode ps = []) (n : Nat) : wrapped ps n = [] := by
++  induction ps with
++  | nil => rfl
++  | cons p ps ih =>
++    rw [encode_cons, List.append_eq_nil_iff] at he
++    cases p with
++    | lit s => exact ih he.2
++    | percent => simp [Piece.encode] at he
++    | dir zw v => cases zw <;> simp [Piece.encode] at he
++    | prec q v => simp [Piece.encode] at he
++
+ /-- The first digit of a precision (`decimalNat`, `0` for 0): a digit. -/
+ theorem decimalNat_head' (N : Nat) : ∃ d ds, decimalNat N = d :: ds ∧ IsDigit d := by
+   cases h : decimalNat N with
+diff --git a/Perennial/Proof/fmt/Link.lean b/Perennial/Proof/fmt/Link.lean
+index eb0aaf6..d62195a 100644
+--- a/Perennial/Proof/fmt/Link.lean
++++ b/Perennial/Proof/fmt/Link.lean
+@@ -1,17 +1,11 @@
+ /-
+ The results of the proofs of `fmt`: every `<F>.wp_proof` of
+ `Perennial/Proof/fmt/` applied to its callees' results, in dependency order.
+-Generated by `etc/gen-link.py`; do not edit by hand.
++Without the functions that Perennial proves of a Go model of the printer.
+ -/
+ module
+ 
+ public import Perennial.Proof.errors.Link
+-public import Perennial.Proof.fmt.Errorf
+-public import Perennial.Proof.fmt.Fprint
+-public import Perennial.Proof.fmt.Fprintf
+-public import Perennial.Proof.fmt.Fprintln
+-public import Perennial.Proof.fmt.Printf
+-public import Perennial.Proof.fmt.Sprintf
+ public import Perennial.Proof.fmt.buffer__write
+ public import Perennial.Proof.fmt.buffer__writeByte
+ public import Perennial.Proof.fmt.buffer__writeString
+@@ -44,7 +38,7 @@ public import Perennial.Proof.fmt.pp__free
+ public import Perennial.Proof.fmt.pp__handleMethods
+ public import Perennial.Proof.fmt.pp__printArg
+ public import Perennial.Proof.fmt.tooLarge
+-public import Perennial.Proof.internal.gomodel.Link
++public import Perennial.Proof.slices.Link
+ public import Perennial.Proof.internal.stringslite.Link
+ public import Perennial.Proof.io.Link
+ public import Perennial.Proof.reflect.Link
+@@ -80,21 +74,6 @@ theorem fmt.buffer.wp_writeString : fmt.buffer.writeString.spec (GF := GF) (hG :
+ theorem fmt.pp.wp_free : fmt.pp.free.spec (GF := GF) (hG := hG) :=
+   fmt.pp.free.wp_proof sync.Pool.wp_Put
+ 
+-theorem fmt.wp_Errorf : fmt.Errorf.spec (GF := GF) (hG := hG) :=
+-  fmt.Errorf.wp_proof internal.stringslite.wp_IndexByte fmt.wp_newPrinter fmt.buffer.wp_writeString fmt.pp.wp_free internal.gomodel.wp_Choose internal.gomodel.wp_ChooseUint64
+-
+-theorem fmt.wp_Fprint : fmt.Fprint.spec (GF := GF) (hG := hG) :=
+-  fmt.Fprint.wp_proof fmt.wp_newPrinter fmt.buffer.wp_writeString fmt.pp.wp_free internal.gomodel.wp_Choose internal.gomodel.wp_ChooseUint64
+-
+-theorem fmt.wp_Fprintf : fmt.Fprintf.spec (GF := GF) (hG := hG) :=
+-  fmt.Fprintf.wp_proof fmt.wp_newPrinter fmt.buffer.wp_writeString fmt.pp.wp_free internal.gomodel.wp_Choose internal.gomodel.wp_ChooseUint64
+-
+-theorem fmt.wp_Fprintln : fmt.Fprintln.spec (GF := GF) (hG := hG) :=
+-  fmt.Fprintln.wp_proof fmt.wp_newPrinter fmt.buffer.wp_writeString fmt.pp.wp_free internal.gomodel.wp_Choose internal.gomodel.wp_ChooseUint64
+-
+-theorem fmt.wp_Printf : fmt.Printf.spec (GF := GF) (hG := hG) :=
+-  fmt.Printf.wp_proof fmt.wp_newPrinter fmt.buffer.wp_writeString fmt.pp.wp_free internal.gomodel.wp_Choose internal.gomodel.wp_ChooseUint64
+-
+ theorem fmt.buffer.wp_writeByte : fmt.buffer.writeByte.spec (GF := GF) (hG := hG) :=
+   fmt.buffer.writeByte.wp_proof
+ 
+@@ -173,11 +152,8 @@ theorem fmt.pp.wp_printArg : fmt.pp.printArg.spec (GF := GF) (hG := hG) :=
+ theorem fmt.pp.wp_doPrintf : fmt.pp.doPrintf.spec (GF := GF) (hG := hG) :=
+   fmt.pp.doPrintf.wp_proof fmt.buffer.wp_writeString fmt.buffer.wp_writeByte fmt.fmt.wp_clearflags fmt.pp.wp_argNumber fmt.wp_parsenum unicode.utf8.wp_DecodeRuneInString fmt.pp.wp_printArg
+ 
+-theorem fmt.wp_Sprintf : fmt.Sprintf.spec (GF := GF) (hG := hG) :=
+-  fmt.Sprintf.wp_proof fmt.wp_newPrinter fmt.pp.wp_doPrintf fmt.pp.wp_free
+-
+ theorem fmt.wp_initialize' [HasExt reflectExt] : fmt.initialize'.spec (GF := GF) (hG := hG) :=
+-  fmt.initialize'.wp_proof sync.wp_initialize' io.wp_initialize' errors.wp_initialize' unicode.utf8.wp_initialize' reflect.wp_initialize' strconv.wp_initialize' errors.wp_New internal.gomodel.wp_initialize' internal.stringslite.wp_initialize'
++  fmt.initialize'.wp_proof sync.wp_initialize' io.wp_initialize' errors.wp_initialize' unicode.utf8.wp_initialize' reflect.wp_initialize' strconv.wp_initialize' errors.wp_New slices.wp_initialize' internal.stringslite.wp_initialize'
+ 
+ end link
+ 
+diff --git a/Perennial/Proof/fmt/OutLemmas.lean b/Perennial/Proof/fmt/OutLemmas.lean
+index f89d659..eafd1e6 100644
+--- a/Perennial/Proof/fmt/OutLemmas.lean
++++ b/Perennial/Proof/fmt/OutLemmas.lean
+@@ -27,6 +27,7 @@ def dirOutFn (zw : Option Nat) (v : w8) : Arg → GoString
+   | .str s => if v = verb_x then bytesHex false s else s
+   | .bytes bs _ => if v = verb_s then bs else if v = verb_x then bytesHex false bs else bytesDec bs
+   | .method _ => []
++  | .err _ => []
+ 
+ /-- What Go writes for the directive `%.Pverb` of an integer (`PrecOut`; nothing for the other
+ arguments, which `PrecOk` excludes). -/
+@@ -51,6 +52,7 @@ def NoQuote (ps : List Piece) : Prop := ∀ zw, Piece.dir zw verb_q ∉ ps
+ /-- The argument is not `Arg.method`. -/
+ def Arg.NoMethod : Arg → Prop
+   | .method _ => False
++  | .err _ => False
+   | _ => True
+ 
+ theorem DirOut.eq_dirOutFn {zw : Option Nat} {v : w8} {a : Arg} {o : GoString}
+diff --git a/Perennial/Proof/fmt/PrintDefs.lean b/Perennial/Proof/fmt/PrintDefs.lean
+index 11a4f31..f2d9799 100644
+--- a/Perennial/Proof/fmt/PrintDefs.lean
++++ b/Perennial/Proof/fmt/PrintDefs.lean
+@@ -36,6 +36,8 @@ abbrev verb_x : w8 := W8 120
+ abbrev verb_q : w8 := W8 113
+ abbrev verb_t : w8 := W8 116
+ abbrev verb_X : w8 := W8 88
++/-- `%w`, `Errorf`'s own verb: it prints as `v` and records the argument in `wrappedErrs`. -/
++abbrev verb_w : w8 := W8 119
+ 
+ /-- A piece of a format string in the verified subset. -/
+ inductive Piece where
+@@ -77,6 +79,8 @@ inductive Arg where
+   /-- A value whose `Error()` (or, if it is not an `error`, whose `String()`) Go calls, which
+   returns some string `s` with `P s`. -/
+   | method (P : GoString → Prop)
++  /-- An `error` for `%w`, which `Errorf` alone takes: its `Error()` returns some `s` with `P s`. -/
++  | err (P : GoString → Prop)
+ 
+ /-- The width of `%0N` is between 1 and `10^6` (Go's `parsenum` gives up on more digits). -/
+ def ZeroWidthOk : Option Nat → Prop
+@@ -95,6 +99,7 @@ def DirOk : Option Nat → w8 → Arg → Prop
+     v = verb_s ∨ v = verb_v ∨ v = verb_d ∨ (v = verb_x ∧ bs.length < 2 ^ 62)
+   | none, v, .method P =>
+     v = verb_s ∨ v = verb_v ∨ (v = verb_x ∧ ∀ s, P s → s.length < 2 ^ 62) ∨ v = verb_q
++  | none, v, .err _ => v = verb_w
+   | some _, _, _ => False
+ 
+ /-- The directive `%.Pverb` of the argument `a` is in the verified subset: an integer under `d`,
+@@ -171,6 +176,7 @@ inductive DirOut : Option Nat → w8 → Arg → GoString → Prop
+       P s → DirOut none verb_x (.method P) (bytesHex false s)
+   /-- `%q` of the method's result `s`: as `str_q`, any string. -/
+   | method_q (P : GoString → Prop) (s o : GoString) : P s → DirOut none verb_q (.method P) o
++  | err_w (P : GoString → Prop) (s : GoString) : P s → DirOut none verb_w (.err P) s
+ 
+ /-- What `pp.fmtString` writes for the verb `verb` (`s`, `v`, `x` or `q`, without flags) of the
+ string `s`: `s` itself (`s`, `v`), its hexadecimal (`x`), or, for `q`, any string (`DirOut.str_q`). -/
+@@ -285,6 +291,8 @@ def isArg (x : GoInterface) : Arg → IProp GF
+       ⌜x = interface.mkOk (go.GoType.SliceType go.byte) #sl⌝ ∗ sl ↦*{dq} bs)
+   | .method P => iprop(∃ (ii : GoInterfaceOk) (m : GoString),
+       ⌜x = interface.ok ii ∧ MethodArg ii m⌝ ∗ methodSpec ii m P)
++  | .err P => iprop(∃ ii : GoInterfaceOk,
++      ⌜x = interface.ok ii ∧ MethodArg ii go!"Error"⌝ ∗ methodSpec ii go!"Error" P)
+ 
+ /-! ## The printer -/
+ 
+@@ -361,36 +369,28 @@ def Mod.intOut : Mod → w8 → Int → GoString
+   | .width zw, v, z => widthPad (verbBase v) (decide (v = verb_X)) (zw.getD 0) z
+   | .prec p, v, z => precPad (verbBase v) (decide (v = verb_X)) p z
+ 
+-/-- The printer at `p` (a `*pp` that `newPrinter` returned), its field `arg` holding `x`, its
+-buffer holding `bs`, its `fmt` the flags `F`, width `wid` and precision `prec`: the struct's
+-fields, with `panicking`, `erroring` and `wrapErrs` false, and the backing array of
+-`wrappedErrs`. -/
+-def isPrinterA (p : Loc) (x : GoInterface) (bs : GoString) (F : fmtFlags) (wid prec : w64) :
++/-- The printer at `p` (a `*pp` that `newPrinter` returned), its buffer holding `bs`, its `fmt` the
++flags `F`, width `wid` and precision `prec`: the struct's fields, with `panicking` and `erroring`
++false, `wrapErrs` being `we`, and `wrappedErrs` holding `ws`, with its backing array's capacity. -/
++def isPrinter (p : Loc) (we : Bool) (ws : List w64) (bs : GoString) (F : fmtFlags) (wid prec : w64) :
+     IProp GF :=
+   iprop(bufferOwn (p.[pp, go!"buf"]) bs ∗
+     fmtOwn (p.[pp, go!"fmt"]) (p.[pp, go!"buf"]) F wid prec ∗
+     intbufOwn (p.[pp, go!"fmt"]) ∗
+-    p.[pp, go!"arg"] ↦ x ∗
+-    (∃ v : reflect.Value, p.[pp, go!"value"] ↦ v) ∗
+     (∃ b : Bool, p.[pp, go!"reordered"] ↦ b) ∗
+     (∃ b : Bool, p.[pp, go!"goodArgNum"] ↦ b) ∗
+     p.[pp, go!"panicking"] ↦ false ∗
+     p.[pp, go!"erroring"] ↦ false ∗
+-    p.[pp, go!"wrapErrs"] ↦ false ∗
+-    (∃ (sl : GoSlice) (ws : List w64), p.[pp, go!"wrappedErrs"] ↦ sl ∗ sl ↦* ws ∗
+-      ownSliceCap w64 sl (DFrac.own 1)))
+-
+-/-- `isPrinterA`, whatever the field `arg` holds. -/
+-def isPrinter (p : Loc) (bs : GoString) (F : fmtFlags) (wid prec : w64) : IProp GF :=
+-  iprop(∃ x : GoInterface, isPrinterA p x bs F wid prec)
++    p.[pp, go!"wrapErrs"] ↦ we ∗
++    (∃ sl : GoSlice, p.[pp, go!"wrappedErrs"] ↦ sl ∗ sl ↦* ws ∗ ownSliceCap w64 sl (DFrac.own 1)))
+ 
+ /-- `isPrinter`, whatever the flags, width and precision, of a printer at a non-`nil` address,
+ whose `fmt` is not at `nil` either (what `pp.free` needs to give the whole struct back to the
+ pool, `ppFreeElem`: a typed points-to of a struct says its address is not `nil`; the field
+-points-tos of `isPrinterA` don't). -/
+-def isPrinterAny (p : Loc) (bs : GoString) : IProp GF :=
++points-tos of `isPrinter` don't). -/
++def isPrinterAny (p : Loc) (we : Bool) (ws : List w64) (bs : GoString) : IProp GF :=
+   iprop(⌜p ≠ null ∧ p.[pp, go!"fmt"] ≠ null⌝ ∗
+-    ∃ (F : fmtFlags) (wid prec : w64), isPrinter p bs F wid prec)
++    ∃ (F : fmtFlags) (wid prec : w64), isPrinter p we ws bs F wid prec)
+ 
+ end iprops
+ 
+diff --git a/Perennial/Proof/fmt/initialize.lean b/Perennial/Proof/fmt/initialize.lean
+index ed14a07..482195a 100644
+--- a/Perennial/Proof/fmt/initialize.lean
++++ b/Perennial/Proof/fmt/initialize.lean
+@@ -11,7 +11,7 @@ public import Perennial.Spec.unicode.utf8.initialize
+ public import Perennial.Spec.reflect.initialize
+ public import Perennial.Spec.strconv.initialize
+ public import Perennial.Spec.errors.New
+-public import Perennial.Spec.internal.gomodel.initialize
++public import Perennial.Spec.slices.initialize
+ public import Perennial.Spec.internal.stringslite.initialize
+ 
+ @[expose] public section
+@@ -37,7 +37,7 @@ theorem fmt.initialize'.wp_proof
+     (wp_reflect_initialize : reflect.initialize'.spec (GF := GF) (hG := hG))
+     (wp_strconv_initialize : strconv.initialize'.spec (GF := GF) (hG := hG))
+     (wp_New : errors.New.spec (GF := GF) (hG := hG))
+-    (wp_gomodel_initialize : internal.gomodel.initialize'.spec (GF := GF) (hG := hG))
++    (wp_slices_initialize : slices.initialize'.spec (GF := GF) (hG := hG))
+     (wp_stringslite_initialize : internal.stringslite.initialize'.spec (GF := GF) (hG := hG)) :
+     fmt.initialize'.spec (GF := GF) (hG := hG) := by
+   intro get_is_pkg_init Hinit
+@@ -50,12 +50,12 @@ theorem fmt.initialize'.wp_proof
+   wp_apply wp_GlobalAlloc (V := sync.Pool) ssFree sync.Pool.ty as _
+   wp_apply wp_GlobalAlloc (V := GoSlice) space _ as _
+   wp_apply wp_GlobalAlloc (V := sync.Pool) ppFree sync.Pool.ty as Hpp
+-  wp_apply wp_gomodel_initialize _ Hinit.2.2.2.2.2.2.2.2.1 $$ Hown as ⟨Hown, #Hgomodel⟩
+-  wp_apply wp_sync_initialize _ Hinit.2.2.2.2.2.2.2.1 $$ Hown as ⟨Hown, #Hsync⟩
+-  wp_apply wp_reflect_initialize _ Hinit.2.2.2.2.2.2.1 $$ Hown as ⟨Hown, #Hreflect⟩
+-  wp_apply wp_io_initialize _ Hinit.2.2.2.2.2.1 $$ Hown as ⟨Hown, #Hio⟩
+-  wp_apply wp_utf8_initialize _ Hinit.2.2.2.2.1 $$ Hown as ⟨Hown, #Hutf8⟩
+-  wp_apply wp_strconv_initialize _ Hinit.2.2.2.1 $$ Hown as ⟨Hown, #Hstrconv⟩
++  wp_apply wp_sync_initialize _ Hinit.2.2.2.2.2.2.2.2.1 $$ Hown as ⟨Hown, #Hsync⟩
++  wp_apply wp_reflect_initialize _ Hinit.2.2.2.2.2.2.2.1 $$ Hown as ⟨Hown, #Hreflect⟩
++  wp_apply wp_io_initialize _ Hinit.2.2.2.2.2.2.1 $$ Hown as ⟨Hown, #Hio⟩
++  wp_apply wp_utf8_initialize _ Hinit.2.2.2.2.2.1 $$ Hown as ⟨Hown, #Hutf8⟩
++  wp_apply wp_strconv_initialize _ Hinit.2.2.2.2.1 $$ Hown as ⟨Hown, #Hstrconv⟩
++  wp_apply wp_slices_initialize _ Hinit.2.2.2.1 $$ Hown as ⟨Hown, #Hslices⟩
+   wp_apply wp_stringslite_initialize _ Hinit.2.2.1 $$ Hown as ⟨Hown, #Hstringslite⟩
+   wp_apply wp_errors_initialize _ Hinit.2.1 $$ Hown as ⟨Hown, #Herrors⟩
+   repeat (first
+diff --git a/Perennial/Proof/fmt/newPrinter.lean b/Perennial/Proof/fmt/newPrinter.lean
+index 44b04f6..099e268 100644
+--- a/Perennial/Proof/fmt/newPrinter.lean
++++ b/Perennial/Proof/fmt/newPrinter.lean
+@@ -44,10 +44,10 @@ theorem fmt.newPrinter.wp_proof
+   wp_auto
+   wp_apply wp_init $$ fmt as ⟨Hfmt, Hib⟩
+   iapply HΦ
+-  unfold fmt.isPrinterAny fmt.isPrinter fmt.isPrinterA fmt.bufferOwn
++  unfold fmt.isPrinterAny fmt.isPrinter fmt.bufferOwn
+   isplitr
+   · ipureintro; exact ⟨hnn, hfnn⟩
+-  iexists noFlags, W64 0, W64 0, v.arg'
++  iexists noFlags, W64 0, W64 0
+   iframe
+ 
+ end proof
+diff --git a/Perennial/Proof/fmt/pp__doPrintf.lean b/Perennial/Proof/fmt/pp__doPrintf.lean
+index 5595645..a925210 100644
+--- a/Perennial/Proof/fmt/pp__doPrintf.lean
++++ b/Perennial/Proof/fmt/pp__doPrintf.lean
+@@ -39,44 +39,47 @@ theorem fmt.pp.doPrintf.wp_proof
+     (wp_DecodeRuneInString : unicode.utf8.DecodeRuneInString.spec (GF := GF) (hG := hG))
+     (wp_printArg : fmt.pp.printArg.spec (GF := GF) (hG := hG)) :
+     fmt.pp.doPrintf.spec (GF := GF) (hG := hG) :=
+-    fun p bs format ps args_sl xs args dq hformat hfits => by
++    fun p we ws₀ bs format ps args_sl xs args dq hformat hfits hwe₀ => by
+   wp_start as ⟨Hp, Hargs, Hxs⟩
+-  unfold isPrinterAny isPrinter
+-  icases Hp with ⟨%Hpnn, %F0, %wid0, %prec0, %x0, Hp⟩
++  unfold isPrinterAny
++  icases Hp with ⟨%Hpnn, %F0, %wid0, %prec0, Hp⟩
+   iNamedSuffix Hp "0"
+-  unfold isPrinterA
+-  icases Hp with ⟨Hbuf, Hfmt, Hib, Harg, Hval, ⟨%reord, Hreord⟩, Hgood, Hpanicking, Herroring, Hwrap, Hwe⟩
++  unfold isPrinter
++  icases Hp with ⟨Hbuf, Hfmt, Hib, ⟨%reord, Hreord⟩, Hgood, Hpanicking, Herroring, Hwrap, Hwe⟩
+   ihave %Hxslen := (BigSepL2.bigSepL2_length (PROP := IProp GF)) $$ Hxs
+   ihave %Hsllen := ownSlice_len $$ Hargs
+   wp_auto
+   wp_apply github_com.mit_pdos.perennial.goose.model.strings.wp_string_len with %Hflen
+-  ihave Hp : isPrinterA p x0 bs F0 wid0 prec0 $$ [Hbuf Hfmt Hib Harg Hval Hreord Hgood Hpanicking Herroring Hwrap Hwe]
+-  · unfold isPrinterA
++  ihave Hp : isPrinter p we ws₀ bs F0 wid0 prec0 $$ [Hbuf Hfmt Hib Hreord Hgood Hpanicking Herroring Hwrap Hwe]
++  · unfold isPrinter
+     iframe
+   ihave HI : (∃ (i argNum : w64) (rest : List Piece) (ar : List Arg) (od : GoString)
+-      (F : fmtFlags) (wid prec : w64) (x : GoInterface),
++      (F : fmtFlags) (wid prec : w64) (ws : List w64),
+       "i" ∷ i_ptr ↦ i ∗ "argNum" ∷ argNum_ptr ↦ argNum ∗ "afterIndex" ∷ afterIndex_ptr ↦ false ∗
+-      "Hp" ∷ isPrinterA p x (bs ++ od) F wid prec ∗
++      "Hp" ∷ isPrinter p we ws (bs ++ od) F wid prec ∗
+       "%Hinv" ∷ ⌜0 ≤ sint.Z i ∧ sint.Z i ≤ format.length ∧ format.drop (sint.nat i) = encode rest ∧
+         Fits rest ar ∧ args.drop (sint.nat argNum) = ar ∧ 0 ≤ sint.Z argNum ∧
+-        sint.Z argNum ≤ args.length ∧ (∀ o, Out rest ar o → Out ps args (od ++ o))⌝ : IProp GF)
++        sint.Z argNum ≤ args.length ∧ (∀ o, Out rest ar o → Out ps args (od ++ o)) ∧
++        ws ++ wrapped rest (sint.nat argNum) = ws₀ ++ wrapped ps 0 ∧
++        (wrapped rest (sint.nat argNum) ≠ [] → we = true)⌝ : IProp GF)
+       $$ [i argNum afterIndex Hp]
+-  · iexists W64 0, W64 0, ps, args, [], F0, wid0, prec0, x0
++  · iexists W64 0, W64 0, ps, args, [], F0, wid0, prec0, ws₀
+     simp only [List.append_nil]
+     iframe
+     ipureintro
+-    refine ⟨by word, by word, by rw [hformat]; rfl, hfits, rfl, by word, by word, fun o h => h⟩
++    refine ⟨by word, by word, by rw [hformat]; rfl, hfits, rfl, by word, by word, fun o h => h, rfl, hwe₀⟩
+   irename «end» => Hend
+   wp_for HI
+-  obtain ⟨hi0, hilen, hdrop, hfitsr, hargs, ha0, halen, hout⟩ := Hinv
++  obtain ⟨hi0, hilen, hdrop, hfitsr, hargs, ha0, halen, hout, hwr, hwe⟩ := Hinv
+   cleanup_bool_decide
+   wp_if_destruct
+   · -- one more piece
+-    unfold isPrinterA
+-    icases Hp with ⟨Hbuf, Hfmt, Hib, Harg, Hval, Hreord, ⟨%gd, Hgood⟩, Hpanicking, Herroring, Hwrap, Hwe⟩
++    unfold isPrinter
++    icases Hp with ⟨Hbuf, Hfmt, Hib, Hreord, ⟨%gd, Hgood⟩, Hpanicking, Herroring, Hwrap, Hwe⟩
+     wp_auto
+     -- the literal text up to the next `%`
+     have hfl := fmt.Fits_leadLits hfitsr
++    rw [fmt.wrapped_leadLits rest] at hwr hwe
+     have hsplit : format.drop (sint.nat i) = (fmt.leadLits rest).1 ++ encode (fmt.leadLits rest).2 := by
+       rw [hdrop, fmt.encode_leadLits rest]
+     have hhead : ∀ c, (encode (fmt.leadLits rest).2).head? = some c → c = W8 37 := by
+@@ -144,6 +147,8 @@ theorem fmt.pp.doPrintf.wp_proof
+         simp only [List.length_drop, List.length_append] at this
+         apply List.eq_nil_of_length_eq_zero; word
+       obtain ⟨rfl, hout0⟩ := fmt.Fits_encode_nil hfl.2 hR
++      rw [fmt.wrapped_encode_nil hR, List.append_nil] at hwr
++      subst hwr
+       have hOut : Out ps args (od ++ (fmt.leadLits rest).1) := by
+         have := hout _ (fmt.Out_leadLits hout0); simpa using this
+       have han : sint.nat argNum = args.length := by
+@@ -174,7 +179,8 @@ theorem fmt.pp.doPrintf.wp_proof
+       have := congrArg List.length hdropj
+       simp [encode] at this; omega
+     · -- `%%`
+-      rw [hR] at hdropj hfl
++      rw [hR] at hdropj hfl hwr hwe
++      simp only [fmt.wrapped] at hwr hwe
+       simp only [fmt.encode_cons, Piece.encode, List.cons_append, List.nil_append] at hdropj
+       have hf0 : format[sint.nat j]? = some (W8 37) := by
+         rw [← Nat.add_zero (sint.nat j), ← List.getElem?_drop, hdropj]; rfl
+@@ -239,9 +245,9 @@ theorem fmt.pp.doPrintf.wp_proof
+       · iExactEq Hbuf; simp
+       ihave Hfmt : fmtOwn (p.[pp, go!"fmt"]) (p.[pp, go!"buf"]) _ _ _ $$ [Hfbuf Hflags Hwid Hprec]
+       · unfold fmtOwn; iframe
+-      ihave Hp : isPrinterA p x (bs ++ (od ++ (fmt.leadLits rest).1 ++ [W8 37])) _ _ _ $$
+-          [Hbuf Hfmt Hib Harg Hval Hreord Hgood Hpanicking Herroring Hwrap Hwe]
+-      · unfold isPrinterA; iframe
++      ihave Hp : isPrinter p we ws (bs ++ (od ++ (fmt.leadLits rest).1 ++ [W8 37])) _ _ _ $$
++          [Hbuf Hfmt Hib Hreord Hgood Hpanicking Herroring Hwrap Hwe]
++      · unfold isPrinter; iframe
+       iframe
+       iexists (j + W64 1 + W64 1), argNum, R', ar, od ++ (fmt.leadLits rest).1 ++ [W8 37]
+       iexists _, _, _, _
+@@ -249,15 +255,14 @@ theorem fmt.pp.doPrintf.wp_proof
+       isplitl [Hp]
+       · iExactEq Hp; rfl
+       ipureintro
+-      refine ⟨by word, by word, ?_, hfR, hargs, ha0, halen, ?_⟩
++      refine ⟨by word, by word, ?_, hfR, hargs, ha0, halen, ?_, hwr, hwe⟩
+       · rw [show sint.nat (j + W64 1 + W64 1) = sint.nat j + 1 + 1 by word, ← List.drop_drop, hd1]; rfl
+       · intro o ho
+         have := hout _ (fmt.Out_leadLits (by rw [hR]; exact Out.percent R' ar o ho))
+         simpa [List.append_assoc] using this
+     · -- a directive
+-      rw [hR] at hdropj hfl
++      rw [hR] at hdropj hfl hwr hwe
+       obtain ⟨a, ar', rfl, hdok, hfR⟩ := fmt.Fits_dir_inv hfl.2
+-      have hvb := fmt.verb_bytes (fmt.DirOk_verb hdok)
+       have hj1 : sint.nat (j + W64 1) = sint.nat j + 1 := by word
+       have hj1z : 0 ≤ sint.Z (j + W64 1) := by word
+       -- the argument
+@@ -265,6 +270,84 @@ theorem fmt.pp.doPrintf.wp_proof
+         rw [← Nat.add_zero (sint.nat argNum), ← List.getElem?_drop, hargs]; rfl
+       have hanlt : sint.nat argNum < args.length := (List.getElem?_eq_some_iff.mp hargs').1
+       list_elem xs (sint.nat argNum) as xa
++      have hn1 : sint.nat (argNum + W64 1) = sint.nat argNum + 1 := by word
++      by_cases hvw : v = verb_w
++      · -- `%w` of an error
++        subst hvw
++        obtain ⟨rfl, P, rfl⟩ := fmt.DirOk_w hdok
++        simp only [fmt.wrapped, ↓reduceIte] at hwr hwe
++        obtain rfl := hwe (by simp)
++        simp only [fmt.encode_cons, Piece.encode, List.cons_append, List.nil_append] at hdropj
++        have hf1 : format[sint.nat j + 1]? = some verb_w := by
++          rw [← List.getElem?_drop, hdropj]; rfl
++        have hanz : sint.Z argNum < sint.Z args_sl.len := by word
++        icases Hwe with ⟨%wsl, Hw, Hws, Hwcap⟩
++        wp_for
++        wp_if_destruct; rotate_left
++        · exfalso
++          have := congrArg List.length hdropj
++          simp only [List.length_drop, List.length_cons] at this; word
++        simp only [hj1z, ite_true, hj1, hf1]
++        wp_auto
++        rw [decide_eq_true hanz]
++        unfold fmtOwn
++        icases Hfmt with ⟨Hfbuf, Hflags, Hwid, Hprec⟩
++        wp_auto
++        -- `p.wrappedErrs = append(p.wrappedErrs, argNum)`
++        wp_apply wp_slice_literal (V := w64) [argNum]
++        isplitr
++        · ipureintro; rfl
++        iintro %asl ⟨Hasl, -⟩
++        wp_auto
++        wp_apply wp_slice_append (V := w64) $$ [$Hws $Hwcap $Hasl] as %wsl' ⟨Hws, Hwcap, -⟩
++        ihave Hflags : p.[pp, go!"fmt"].[fmt.fmt, go!"fmtFlags"] ↦ noFlags $$ [Hflags]
++        · iExactEq Hflags; rfl
++        simp only [show 0 ≤ sint.Z argNum ∧ sint.Z argNum < sint.Z args_sl.len from ⟨ha0, hanz⟩]
++        wp_apply (wp_load_slice_index args_sl (sint.Z argNum) xs dq xa ha0) $$ [Hargs] as Hargs
++        · iframe; ipureintro; exact Hxa_lookup
++        icases (BigSepL2.bigSepL2_lookup_acc Hxa_lookup hargs') $$ Hxs with ⟨Hxa, Hxs⟩
++        ihave Hpr : isPrinter p true (ws ++ [argNum]) (bs ++ (od ++ (fmt.leadLits rest).1)) (dirFlags none)
++            (dirWid none) (W64 0) $$
++            [Hbuf Hfbuf Hflags Hwid Hprec Hib Hreord Hgood Hpanicking Herroring Hwrap Hw Hws Hwcap]
++        · unfold isPrinter fmtOwn
++          simp only [dirFlags, dirWid, Option.getD]
++          iframe
++        have hpa := wp_printArg p true (ws ++ [argNum]) xa (.err P) (bs ++ (od ++ (fmt.leadLits rest).1))
++          (.width none) verb_w hdok (fun _ => rfl)
++        rw [show (W32 (uint.nat verb_w : Int) : w32) = W32 119 from rfl] at hpa
++        try rw [show W32 (uint.Z verb_w) = W32 119 from rfl]
++        wp_apply hpa $$ [Hpr Hxa] as ⟨%o, %ho, Hp, Hxa⟩
++        · iframe
++        ihave Hxs : ([∗list] x;a ∈ xs;args, isArg (GF := GF) x a) $$ [Hxs Hxa]
++        · iapply Hxs; iexact Hxa
++        wp_for_post
++        wp_for_post
++        ihave Hp : isPrinter p true (ws ++ [argNum]) (bs ++ (od ++ (fmt.leadLits rest).1 ++ o)) (dirFlags none)
++            (dirWid none) (W64 0) $$ [Hp]
++        · iExactEq Hp; simp [Mod.flags, Mod.wid, Mod.precW]
++        iframe
++        iexists (j + W64 1 + W64 1), (argNum + W64 1), R', ar', od ++ (fmt.leadLits rest).1 ++ o
++        iexists _, _, _, _
++        iframe
++        isplitl [Hp]
++        · iExactEq Hp; rfl
++        ipureintro
++        refine ⟨by word, by word, ?_, hfR, ?_, by word, by word, ?_, ?_, fun _ => trivial⟩
++        · rw [show sint.nat (j + W64 1 + W64 1) = sint.nat j + 2 by word, ← List.drop_drop,
++            hdropj]; rfl
++        · rw [hn1, ← List.drop_drop, hargs]; rfl
++        · intro out hout'
++          have := hout _ (fmt.Out_leadLits (by rw [hR]; exact Out.dir none verb_w (.err P) o R' ar' out ho hout'))
++          simpa [List.append_assoc] using this
++        · rw [show W64 ((sint.nat argNum : Nat) : Int) = argNum by word] at hwr
++          rw [hn1, List.append_assoc]
++          exact hwr
++      simp only [fmt.wrapped, hvw, ↓reduceIte] at hwr hwe
++      have hdv := fmt.DirOk_verb hdok hvw
++      have hvb := fmt.verb_bytes hdv
++      have wp_pa := fun x o md h => wp_printArg p we ws x a o md v h (fun h => absurd h hvw)
++      -- `word` cannot use this one, and fails when it is there
++      clear hvw
+       cases zw with
+       | none =>
+         simp only [fmt.encode_cons, Piece.encode, List.cons_append, List.nil_append] at hdropj
+@@ -297,20 +380,19 @@ theorem fmt.pp.doPrintf.wp_proof
+         · iframe; ipureintro; exact Hxa_lookup
+         rw [show W32 (uint.Z v) = W32 ((uint.nat v : Nat) : Int) by word]
+         icases (BigSepL2.bigSepL2_lookup_acc Hxa_lookup hargs') $$ Hxs with ⟨Hxa, Hxs⟩
+-        ihave Hpr : isPrinter p (bs ++ (od ++ (fmt.leadLits rest).1)) (dirFlags none) (dirWid none) (W64 0) $$
+-            [Hbuf Hfbuf Hflags Hwid Hprec Hib Harg Hval Hreord Hgood Hpanicking Herroring Hwrap Hwe]
+-        · unfold isPrinter isPrinterA fmtOwn
+-          iexists x
++        ihave Hpr : isPrinter p we ws (bs ++ (od ++ (fmt.leadLits rest).1)) (dirFlags none) (dirWid none) (W64 0) $$
++            [Hbuf Hfbuf Hflags Hwid Hprec Hib Hreord Hgood Hpanicking Herroring Hwrap Hwe]
++        · unfold isPrinter fmtOwn
+           simp only [dirFlags, dirWid, Option.getD]
+           iframe
+-        wp_apply (wp_printArg p xa a (bs ++ (od ++ (fmt.leadLits rest).1)) (.width none) v hdok) $$ [Hpr Hxa]
++        wp_apply (wp_pa xa (bs ++ (od ++ (fmt.leadLits rest).1)) (.width none) hdok) $$ [Hpr Hxa]
+           as ⟨%o, %ho, Hp, Hxa⟩
+         · iframe
+         ihave Hxs : ([∗list] x;a ∈ xs;args, isArg (GF := GF) x a) $$ [Hxs Hxa]
+         · iapply Hxs; iexact Hxa
+         wp_for_post
+         wp_for_post
+-        ihave Hp : isPrinterA p xa (bs ++ (od ++ (fmt.leadLits rest).1 ++ o)) (dirFlags none) (dirWid none)
++        ihave Hp : isPrinter p we ws (bs ++ (od ++ (fmt.leadLits rest).1 ++ o)) (dirFlags none) (dirWid none)
+             (W64 0) $$ [Hp]
+         · iExactEq Hp; simp [Mod.flags, Mod.wid, Mod.precW]
+         iframe
+@@ -320,7 +402,7 @@ theorem fmt.pp.doPrintf.wp_proof
+         isplitl [Hp]
+         · iExactEq Hp; rfl
+         ipureintro
+-        refine ⟨by word, by word, ?_, hfR, ?_, by word, by word, ?_⟩
++        refine ⟨by word, by word, ?_, hfR, ?_, by word, by word, ?_, by rw [hn1]; exact hwr, by rw [hn1]; exact hwe⟩
+         · rw [show sint.nat (j + W64 1 + W64 1) = sint.nat j + 2 by word, ← List.drop_drop,
+             hdropj]; rfl
+         · rw [show sint.nat (argNum + W64 1) = sint.nat argNum + 1 by word, ← List.drop_drop, hargs]; rfl
+@@ -446,7 +528,7 @@ theorem fmt.pp.doPrintf.wp_proof
+           wp_auto
+           wp_apply wp_DecodeRuneInString as %r %size %Hd
+           obtain ⟨rfl, rfl⟩ := Hd.2.1 _ _ rfl h128
+-          obtain ⟨hw37, hw119, hw118⟩ := fmt.verb_runes (Or.inl (fmt.DirOk_verb hdok))
++          obtain ⟨hw37, hw119, hw118⟩ := fmt.verb_runes (Or.inl hdv)
+           have hanz : sint.Z argNum < sint.Z args_sl.len := by word
+           rw [decide_eq_false (show ¬ (true = decide (W32 (uint.nat v : Int) = W32 37)) from
+             fun h => hw37 (of_decide_eq_true h.symm))]
+@@ -465,19 +547,18 @@ theorem fmt.pp.doPrintf.wp_proof
+             wp_apply (wp_load_slice_index args_sl (sint.Z argNum) xs dq xa ha0) $$ [Hargs] as Hargs
+             · iframe; ipureintro; exact Hxa_lookup
+             icases (BigSepL2.bigSepL2_lookup_acc Hxa_lookup hargs') $$ Hxs with ⟨Hxa, Hxs⟩
+-            ihave Hpr : isPrinter p (bs ++ (od ++ (fmt.leadLits rest).1)) (dirFlags (some N)) (dirWid (some N))
+-                (W64 0) $$ [Hbuf Hfbuf Hflags Hwid Hprec Hib Harg Hval Hreord Hgood Hpanicking Herroring Hwrap Hwe]
+-            · unfold isPrinter isPrinterA fmtOwn
+-              iexists x
++            ihave Hpr : isPrinter p we ws (bs ++ (od ++ (fmt.leadLits rest).1)) (dirFlags (some N)) (dirWid (some N))
++                (W64 0) $$ [Hbuf Hfbuf Hflags Hwid Hprec Hib Hreord Hgood Hpanicking Herroring Hwrap Hwe]
++            · unfold isPrinter fmtOwn
+               simp only [dirFlags, dirWid, Option.getD]
+               iframe
+-            wp_apply (wp_printArg p xa a (bs ++ (od ++ (fmt.leadLits rest).1)) (.width (some N)) v hdok) $$ [Hpr Hxa]
++            wp_apply (wp_pa xa (bs ++ (od ++ (fmt.leadLits rest).1)) (.width (some N)) hdok) $$ [Hpr Hxa]
+               as ⟨%o, %ho, Hp, Hxa⟩
+             · iframe
+             ihave Hxs : ([∗list] x;a ∈ xs;args, isArg (GF := GF) x a) $$ [Hxs Hxa]
+             · iapply Hxs; iexact Hxa
+             wp_for_post
+-            ihave Hp : isPrinterA p xa (bs ++ (od ++ (fmt.leadLits rest).1 ++ o)) (dirFlags (some N))
++            ihave Hp : isPrinter p we ws (bs ++ (od ++ (fmt.leadLits rest).1 ++ o)) (dirFlags (some N))
+                 (dirWid (some N)) (W64 0) $$ [Hp]
+             · iExactEq Hp; simp [Mod.flags, Mod.wid, Mod.precW]
+             iframe
+@@ -487,7 +568,7 @@ theorem fmt.pp.doPrintf.wp_proof
+             isplitl [Hp]
+             · iExactEq Hp; rfl
+             ipureintro
+-            refine ⟨by word, by word, ?_, hfR, ?_, by word, by word, ?_⟩
++            refine ⟨by word, by word, ?_, hfR, ?_, by word, by word, ?_, by rw [hn1]; exact hwr, by rw [hn1]; exact hwe⟩
+             · rw [show sint.nat (W64 ((sint.nat j + 2 + (decimalNat N).length : Nat) : Int) + W64 1) = sint.nat j + 2 + (decimalNat N).length + 1 by word,
+                 ← List.drop_drop, hdK]; rfl
+             · rw [show sint.nat (argNum + W64 1) = sint.nat argNum + 1 by word, ← List.drop_drop, hargs]; rfl
+@@ -501,19 +582,18 @@ theorem fmt.pp.doPrintf.wp_proof
+             wp_apply (wp_load_slice_index args_sl (sint.Z argNum) xs dq xa ha0) $$ [Hargs] as Hargs
+             · iframe; ipureintro; exact Hxa_lookup
+             icases (BigSepL2.bigSepL2_lookup_acc Hxa_lookup hargs') $$ Hxs with ⟨Hxa, Hxs⟩
+-            ihave Hpr : isPrinter p (bs ++ (od ++ (fmt.leadLits rest).1)) (dirFlags (some N)) (dirWid (some N))
+-                (W64 0) $$ [Hbuf Hfbuf Hflags Hwid Hprec Hib Harg Hval Hreord Hgood Hpanicking Herroring Hwrap Hwe]
+-            · unfold isPrinter isPrinterA fmtOwn
+-              iexists x
++            ihave Hpr : isPrinter p we ws (bs ++ (od ++ (fmt.leadLits rest).1)) (dirFlags (some N)) (dirWid (some N))
++                (W64 0) $$ [Hbuf Hfbuf Hflags Hwid Hprec Hib Hreord Hgood Hpanicking Herroring Hwrap Hwe]
++            · unfold isPrinter fmtOwn
+               simp only [dirFlags, dirWid, Option.getD]
+               iframe
+-            wp_apply (wp_printArg p xa a (bs ++ (od ++ (fmt.leadLits rest).1)) (.width (some N)) v hdok) $$ [Hpr Hxa]
++            wp_apply (wp_pa xa (bs ++ (od ++ (fmt.leadLits rest).1)) (.width (some N)) hdok) $$ [Hpr Hxa]
+               as ⟨%o, %ho, Hp, Hxa⟩
+             · iframe
+             ihave Hxs : ([∗list] x;a ∈ xs;args, isArg (GF := GF) x a) $$ [Hxs Hxa]
+             · iapply Hxs; iexact Hxa
+             wp_for_post
+-            ihave Hp : isPrinterA p xa (bs ++ (od ++ (fmt.leadLits rest).1 ++ o)) (dirFlags (some N))
++            ihave Hp : isPrinter p we ws (bs ++ (od ++ (fmt.leadLits rest).1 ++ o)) (dirFlags (some N))
+                 (dirWid (some N)) (W64 0) $$ [Hp]
+             · iExactEq Hp; simp [Mod.flags, Mod.wid, Mod.precW]
+             iframe
+@@ -523,7 +603,7 @@ theorem fmt.pp.doPrintf.wp_proof
+             isplitl [Hp]
+             · iExactEq Hp; rfl
+             ipureintro
+-            refine ⟨by word, by word, ?_, hfR, ?_, by word, by word, ?_⟩
++            refine ⟨by word, by word, ?_, hfR, ?_, by word, by word, ?_, by rw [hn1]; exact hwr, by rw [hn1]; exact hwe⟩
+             · rw [show sint.nat (W64 ((sint.nat j + 2 + (decimalNat N).length : Nat) : Int) + W64 1) = sint.nat j + 2 + (decimalNat N).length + 1 by word,
+                 ← List.drop_drop, hdK]; rfl
+             · rw [show sint.nat (argNum + W64 1) = sint.nat argNum + 1 by word, ← List.drop_drop, hargs]; rfl
+@@ -531,9 +611,11 @@ theorem fmt.pp.doPrintf.wp_proof
+               have := hout _ (fmt.Out_leadLits (by rw [hR]; exact Out.dir (some N) v a o R' ar' out ho hout'))
+               simpa [List.append_assoc] using this
+     · -- a directive with a precision
+-      rw [hR] at hdropj hfl
++      rw [hR] at hdropj hfl hwr hwe
+       obtain ⟨a, ar', rfl, hpok, hfR⟩ := fmt.Fits_prec_inv hfl.2
+       obtain ⟨hav, hq⟩ := fmt.PrecOk_verb hpok
++      have wp_pa := fun x o md h => wp_printArg p we ws x a o md v h (fun h => absurd h (fmt.anyVerb_ne_w hav))
++      simp only [fmt.wrapped] at hwr hwe
+       obtain ⟨h91, h128, hnd⟩ := fmt.anyVerb_bytes hav
+       obtain ⟨o35, o48, o43, o45, o32, o97, o91, o42, ond⟩ := fmt.dot_bytes
+       obtain ⟨d0, ds, hdec, hd0⟩ := fmt.decimalNat_head' q
+@@ -544,6 +626,7 @@ theorem fmt.pp.doPrintf.wp_proof
+         rw [← Nat.add_zero (sint.nat argNum), ← List.getElem?_drop, hargs]; rfl
+       have hanlt : sint.nat argNum < args.length := (List.getElem?_eq_some_iff.mp hargs').1
+       list_elem xs (sint.nat argNum) as xa
++      have hn1 : sint.nat (argNum + W64 1) = sint.nat argNum + 1 := by word
+       simp only [fmt.encode_cons, Piece.encode, List.cons_append, List.nil_append,
+         List.append_assoc] at hdropj
+       have hf1 : format[sint.nat j + 1]? = some (W8 46) := by
+@@ -660,18 +743,17 @@ theorem fmt.pp.doPrintf.wp_proof
+         wp_apply (wp_load_slice_index args_sl (sint.Z argNum) xs dq xa ha0) $$ [Hargs] as Hargs
+         · iframe; ipureintro; exact Hxa_lookup
+         icases (BigSepL2.bigSepL2_lookup_acc Hxa_lookup hargs') $$ Hxs with ⟨Hxa, Hxs⟩
+-        ihave Hpr : isPrinter p (bs ++ (od ++ (fmt.leadLits rest).1)) (Mod.prec q).flags (Mod.prec q).wid
+-            (Mod.prec q).precW $$ [Hbuf Hfbuf Hflags Hwid Hprec Hib Harg Hval Hreord Hgood Hpanicking Herroring Hwrap Hwe]
+-        · unfold isPrinter isPrinterA fmtOwn
+-          iexists x
++        ihave Hpr : isPrinter p we ws (bs ++ (od ++ (fmt.leadLits rest).1)) (Mod.prec q).flags (Mod.prec q).wid
++            (Mod.prec q).precW $$ [Hbuf Hfbuf Hflags Hwid Hprec Hib Hreord Hgood Hpanicking Herroring Hwrap Hwe]
++        · unfold isPrinter fmtOwn
+           iframe
+-        wp_apply (wp_printArg p xa a (bs ++ (od ++ (fmt.leadLits rest).1)) (.prec q) v hpok) $$ [Hpr Hxa]
++        wp_apply (wp_pa xa (bs ++ (od ++ (fmt.leadLits rest).1)) (.prec q) hpok) $$ [Hpr Hxa]
+           as ⟨%o, %ho, Hp, Hxa⟩
+         · iframe
+         ihave Hxs : ([∗list] x;a ∈ xs;args, isArg (GF := GF) x a) $$ [Hxs Hxa]
+         · iapply Hxs; iexact Hxa
+         wp_for_post
+-        ihave Hp : isPrinterA p xa (bs ++ (od ++ (fmt.leadLits rest).1 ++ o)) (Mod.prec q).flags
++        ihave Hp : isPrinter p we ws (bs ++ (od ++ (fmt.leadLits rest).1 ++ o)) (Mod.prec q).flags
+             (Mod.prec q).wid (Mod.prec q).precW $$ [Hp]
+         · iExactEq Hp; simp
+         iframe
+@@ -681,7 +763,7 @@ theorem fmt.pp.doPrintf.wp_proof
+         isplitl [Hp]
+         · iExactEq Hp; rfl
+         ipureintro
+-        refine ⟨by word, by word, ?_, hfR, ?_, by word, by word, ?_⟩
++        refine ⟨by word, by word, ?_, hfR, ?_, by word, by word, ?_, by rw [hn1]; exact hwr, by rw [hn1]; exact hwe⟩
+         · rw [show sint.nat (W64 ((sint.nat j + 2 + (decimalNat q).length : Nat) : Int) + W64 1) = sint.nat j + 2 + (decimalNat q).length + 1 by word,
+             ← List.drop_drop, hdK]; rfl
+         · rw [show sint.nat (argNum + W64 1) = sint.nat argNum + 1 by word, ← List.drop_drop, hargs]; rfl
+@@ -692,11 +774,13 @@ theorem fmt.pp.doPrintf.wp_proof
+     have hie : sint.nat i = format.length := by word
+     rw [hie, List.drop_length] at hdrop
+     obtain ⟨rfl, hout0⟩ := fmt.Fits_encode_nil hfitsr hdrop.symm
++    rw [fmt.wrapped_encode_nil hdrop.symm, List.append_nil] at hwr
++    subst hwr
+     have han : sint.nat argNum = args.length := by
+       have := List.drop_eq_nil_iff.mp hargs; word
+-    unfold isPrinterA
++    unfold isPrinter
+     iNamed Hp
+-    icases Hp with ⟨Hbuf, Hfmt, Hib, Harg, Hval, ⟨%reord', Hreord⟩, Hgood, Hpanicking, Herroring, Hwrap, Hwe⟩
++    icases Hp with ⟨Hbuf, Hfmt, Hib, ⟨%reord', Hreord⟩, Hgood, Hpanicking, Herroring, Hwrap, Hwe⟩
+     have hlt : ¬ sint.Z argNum < sint.Z args_sl.len := by word
+     have hOut : Out ps args od := by simpa using hout [] hout0
+     cases reord' <;> wp_auto
+diff --git a/Perennial/Proof/fmt/pp__fmtBool.lean b/Perennial/Proof/fmt/pp__fmtBool.lean
+index 50f274f..ebda0ea 100644
+--- a/Perennial/Proof/fmt/pp__fmtBool.lean
++++ b/Perennial/Proof/fmt/pp__fmtBool.lean
+@@ -22,10 +22,10 @@ variable [sem : go.Semantics]
+ variable [package_sem : fmt.Assumptions]
+ 
+ theorem fmt.pp.fmtBool.wp_proof (wp_fmtBoolean : fmt.fmt.fmtBoolean.spec (GF := GF) (hG := hG)) :
+-    fmt.pp.fmtBool.spec (GF := GF) (hG := hG) := fun p x bs wid prec v verb hverb => by
++    fmt.pp.fmtBool.spec (GF := GF) (hG := hG) := fun p we ws arg val bs wid prec v verb hverb => by
+   rcases hverb with rfl | rfl <;>
+   · wp_start as Hp
+-    unfold isPrinterA
++    unfold isPrinter
+     icases Hp with ⟨Hb, Hf, Hrest⟩
+     wp_auto
+     wp_apply wp_fmtBoolean _ _ noFlags wid prec bs v (Or.inl rfl) $$ [Hf Hb] as ⟨Hf, Hb⟩
+diff --git a/Perennial/Proof/fmt/pp__fmtBytes.lean b/Perennial/Proof/fmt/pp__fmtBytes.lean
+index a49afcf..b42faba 100644
+--- a/Perennial/Proof/fmt/pp__fmtBytes.lean
++++ b/Perennial/Proof/fmt/pp__fmtBytes.lean
+@@ -52,12 +52,12 @@ theorem fmt.pp.fmtBytes.wp_proof
+     (wp_fmtBs : fmt.fmt.fmtBs.spec (GF := GF) (hG := hG))
+     (wp_fmtBx : fmt.fmt.fmtBx.spec (GF := GF) (hG := hG))
+     (wp_writeByte : fmt.buffer.writeByte.spec (GF := GF) (hG := hG)) :
+-    fmt.pp.fmtBytes.spec (GF := GF) (hG := hG) := fun p x bs wid prec sl ys q verb typeString hverb
++    fmt.pp.fmtBytes.spec (GF := GF) (hG := hG) := fun p we ws bs wid prec sl ys q verb typeString hverb
+     hshort => by
+   rcases hverb with rfl | rfl | rfl | rfl
+   all_goals
+     wp_start as ⟨Hp, Hsl⟩
+-    unfold isPrinterA
++    unfold isPrinter
+     icases Hp with ⟨Hb, Hf, Hib, Hrest⟩
+     unfold fmtOwn
+     icases Hf with ⟨Hfb, Hff, Hfw, Hfp⟩
+diff --git a/Perennial/Proof/fmt/pp__fmtInteger.lean b/Perennial/Proof/fmt/pp__fmtInteger.lean
+index 0f95132..46da8dc 100644
+--- a/Perennial/Proof/fmt/pp__fmtInteger.lean
++++ b/Perennial/Proof/fmt/pp__fmtInteger.lean
+@@ -66,7 +66,7 @@ variable [package_sem : fmt.Assumptions]
+ theorem fmt.pp.fmtInteger.wp_proof
+     (wp_fmtInteger : fmt.fmt.fmtInteger.spec (GF := GF) (hG := hG)) :
+     fmt.pp.fmtInteger.spec (GF := GF) (hG := hG) :=
+-  fun p x bs md v isSigned verb hok => by
++  fun p we ws arg val bs md v isSigned verb hok => by
+   obtain ⟨hsh, hpl, hsp, hmi, hsV, hprecP, hwid, hout⟩ := fmt.Mod_intOk md verb hok
+   have hv : verb = fmt.verb_d ∨ verb = fmt.verb_v ∨ verb = fmt.verb_x ∨ verb = fmt.verb_X := by
+     cases md with
+@@ -75,7 +75,7 @@ theorem fmt.pp.fmtInteger.wp_proof
+   rcases hv with rfl | rfl | rfl | rfl
+   all_goals
+     wp_start as Hp
+-    unfold fmt.isPrinterA
++    unfold fmt.isPrinter
+     icases Hp with ⟨Hb, Hf, Hib, Hrest⟩
+     unfold fmt.fmtOwn
+     icases Hf with ⟨Hfb, Hff, Hfw, Hfp⟩
+diff --git a/Perennial/Proof/fmt/pp__fmtString.lean b/Perennial/Proof/fmt/pp__fmtString.lean
+index 6d8c7fa..bcdafd9 100644
+--- a/Perennial/Proof/fmt/pp__fmtString.lean
++++ b/Perennial/Proof/fmt/pp__fmtString.lean
+@@ -27,11 +27,11 @@ theorem fmt.pp.fmtString.wp_proof (wp_fmtS : fmt.fmt.fmtS.spec (GF := GF) (hG :=
+     (wp_fmtSx : fmt.fmt.fmtSx.spec (GF := GF) (hG := hG))
+     (wp_fmtQ : fmt.fmt.fmtQ.spec (GF := GF) (hG := hG)) :
+     fmt.pp.fmtString.spec (GF := GF) (hG := hG) :=
+-    fun p x bs wid prec v verb hverb hshort => by
++    fun p we ws arg val bs wid prec v verb hverb hshort => by
+   rcases hverb with rfl | rfl | rfl | rfl
+   all_goals
+     wp_start as Hp
+-    unfold isPrinterA
++    unfold isPrinter
+     icases Hp with ⟨Hb, Hf, Hib, Hrest⟩
+     unfold fmtOwn
+     icases Hf with ⟨Hfb, Hff, Hfw, Hfp⟩
+diff --git a/Perennial/Proof/fmt/pp__free.lean b/Perennial/Proof/fmt/pp__free.lean
+index a2b7846..9bc8544 100644
+--- a/Perennial/Proof/fmt/pp__free.lean
++++ b/Perennial/Proof/fmt/pp__free.lean
+@@ -24,13 +24,13 @@ variable [package_sem : fmt.Assumptions]
+ 
+ theorem fmt.pp.free.wp_proof
+     (wp_Put : sync.Pool.Put.spec (GF := GF) (hG := hG)) :
+-    fmt.pp.free.spec (GF := GF) (hG := hG) := fun p bs => by
++    fmt.pp.free.spec (GF := GF) (hG := hG) := fun p we ws bs => by
+   wp_start as Hp
+   ihave ⟨%f, %hf, #Hpool⟩ := fmt.isPkgInit_ppFree $$ Hpkg
+-  unfold fmt.isPrinterAny fmt.isPrinter fmt.isPrinterA fmt.bufferOwn
++  unfold fmt.isPrinterAny fmt.isPrinter fmt.bufferOwn
+   -- `p ≠ null` and `p.fmt ≠ null` reassemble the struct points-tos `ppFreeElem` holds
+-  icases Hp with ⟨%hpnn, %F, %wid, %prec, %x, ⟨%bsl, Hb, Hbs, Hbcap⟩, Hfmt, Hib, Harg, ⟨%val, Hval⟩,
+-    ⟨%ro, Hro⟩, ⟨%ga, Hga⟩, Hpan, Herr, Hwrap, ⟨%wsl, %ws, Hw, Hws, Hwcap⟩⟩
++  icases Hp with ⟨%hpnn, %F, %wid, %prec, ⟨%bsl, Hb, Hbs, Hbcap⟩, Hfmt, Hib,
++    ⟨%ro, Hro⟩, ⟨%ga, Hga⟩, Hpan, Herr, Hwrap, ⟨%wsl, Hw, Hws, Hwcap⟩⟩
+   obtain ⟨hnn, hfnn⟩ := hpnn
+   have h0 : sint.Z (W64 0) = 0 := rfl
+   wp_auto
+@@ -75,11 +75,11 @@ theorem fmt.pp.free.wp_proof
+       wp_apply wp_Put $$ [-HΦ]
+       · iframe #
+         unfold fmt.ppFreeElem
+-        iexists p, (fmt.pp.mk _ GoInterface.nil _
+-          (fmt.fmt.mk p.[fmt.pp, go!"buf"] F wid prec ib) ro ga false false false _)
++        iexists p, (fmt.pp.mk _
++          (fmt.fmt.mk p.[fmt.pp, go!"buf"] F wid prec ib) ro ga false false we _)
+         isplitr
+         · ipureintro; rfl
+-        isplitl [Hb Harg Hval Hfb HfF Hfw Hfp Hib Hro Hga Hpan Herr Hwrap Hw]
++        isplitl [Hb Hfb HfF Hfw Hfp Hib Hro Hga Hpan Herr Hwrap Hw]
+         · iapply typedPointsto_combine _ _ _ hnn
+           simp only [TypedPointsto.typedPointstoDef]
+           iframe
+diff --git a/Perennial/Proof/fmt/pp__handleMethods.lean b/Perennial/Proof/fmt/pp__handleMethods.lean
+index 3d88a37..0652472 100644
+--- a/Perennial/Proof/fmt/pp__handleMethods.lean
++++ b/Perennial/Proof/fmt/pp__handleMethods.lean
+@@ -6,6 +6,7 @@ module
+ public import Perennial.Spec.fmt.pp__handleMethods
+ public import Perennial.Spec.fmt.pp__fmtString
+ public import Perennial.Spec.fmt.pp__catchPanic'deferred
++public import Perennial.Proof.fmt.DoPrintfLemmas
+ 
+ @[expose] public section
+ 
+@@ -26,17 +27,60 @@ theorem fmt.pp.handleMethods.wp_proof
+     (wp_fmtString : fmt.pp.fmtString.spec (GF := GF) (hG := hG))
+     (wp_catchPanic : fmt.pp.catchPanic'deferred.spec (GF := GF) (hG := hG)) :
+     fmt.pp.handleMethods.spec (GF := GF) (hG := hG) :=
+-    fun p x ii m P bs wid prec verb hx hm hverb hlen => by
++    fun p we ws x val ii m P bs wid prec verb hx hm hverb hlen => by
+   subst hx
+   obtain ⟨hsw, hF, hm⟩ := hm
+   wp_start as ⟨Hp, #Hm⟩
+-  iunfold isPrinterA at Hp
+-  icases Hp with ⟨Hbuf, Hfmt, Hib, Harg, Hval, Hreo, Hgood, Hpan, Herr, Hwrap, Hwe⟩
++  iunfold isPrinter at Hp
++  icases Hp with ⟨Hbuf, Hfmt, Hib, Hreo, Hgood, Hpan, Herr, Hwrap, Hwe⟩
+   iunfold fmtOwn at Hfmt
+   icases Hfmt with ⟨Hfbuf, Hflags, Hwid, Hprec⟩
+-  have hfs := fun s (hs : verb = verb_x → s.length < 2 ^ 62) =>
+-    wp_fmtString p (GoInterface.ok ii) bs wid prec s verb hverb hs
+   iunfold methodSpec at Hm
++  by_cases hvw : verb = verb_w
++  · -- `%w` of an error: the verb becomes `v`
++    rcases hverb with h | h | h | h | ⟨-, rfl, rfl⟩
++    · exact absurd (h.symm.trans hvw) (by decide)
++    · exact absurd (h.symm.trans hvw) (by decide)
++    · exact absurd (h.symm.trans hvw) (by decide)
++    · exact absurd (h.symm.trans hvw) (by decide)
++    subst hvw
++    rcases hm with ⟨-, hE⟩ | ⟨h, -, -⟩
++    rotate_left
++    · exact absurd h (by decide)
++    have hfs := fun s => wp_fmtString p true ws (GoInterface.ok ii) val bs wid prec s verb_v (Or.inr (Or.inl rfl))
++      (fun h => absurd h (by decide))
++    rw [show (W32 (uint.nat verb_v : Int) : w32) = W32 118 from rfl] at hfs
++    rw [show (W32 (uint.nat verb_w : Int) : w32) = W32 119 from rfl]
++    wp_auto
++    wp_apply wp_with_defer_recover as %defer %pnc defer pnc
++    simp only [hE, ↓reduceIte]
++    wp_auto
++    simp only [hF, Bool.false_eq_true, ↓reduceIte]
++    wp_auto
++    simp only [hE, ↓reduceIte]
++    wp_auto
++    wp_bind (App (Val #(methods ii.ty _ ii.v)) (Val #()))
++    iapply Hm
++    inext
++    iintro %s %Hs
++    wp_auto
++    wp_apply (hfs s) $$ [Hbuf Hfbuf Hflags Hwid Hprec Hib Hreo Hgood Hpan Herr Hwrap Hwe] as ⟨%o, %Ho, Hp⟩
++    · iunfold isPrinter; iunfold fmtOwn; iframe
++    wp_apply wp_catchPanic $$ [$pnc] as pnc
++    iapply HΦ
++    iexists s, o
++    iframe
++    ipureintro
++    exact ⟨Hs, (StrOut_w Ho).1⟩
++  replace hverb : verb = verb_s ∨ verb = verb_v ∨ verb = verb_x ∨ verb = verb_q := by
++    rcases hverb with h | h | h | h | ⟨h, -, -⟩
++    · exact Or.inl h
++    · exact Or.inr (Or.inl h)
++    · exact Or.inr (Or.inr (Or.inl h))
++    · exact Or.inr (Or.inr (Or.inr h))
++    · exact absurd h hvw
++  have hfs := fun s (hs : verb = verb_x → s.length < 2 ^ 62) =>
++    wp_fmtString p we ws (GoInterface.ok ii) val bs wid prec s verb hverb hs
+   rcases hverb with rfl | rfl | rfl | rfl <;>
+   rcases hm with ⟨rfl, hE⟩ | ⟨rfl, hE, hS⟩ <;>
+   · first
+@@ -57,8 +101,8 @@ theorem fmt.pp.handleMethods.wp_proof
+     iintro %s %Hs
+     wp_auto
+     wp_apply (hfs s (fun hv => hlen hv s Hs)) $$
+-      [Hbuf Hfbuf Hflags Hwid Hprec Hib Harg Hval Hreo Hgood Hpan Herr Hwrap Hwe] as ⟨%o, %Ho, Hp⟩
+-    · iunfold isPrinterA; iunfold fmtOwn; iframe
++      [Hbuf Hfbuf Hflags Hwid Hprec Hib Hreo Hgood Hpan Herr Hwrap Hwe] as ⟨%o, %Ho, Hp⟩
++    · iunfold isPrinter; iunfold fmtOwn; iframe
+     wp_apply wp_catchPanic $$ [$pnc] as pnc
+     iapply HΦ
+     iexists s, o
+diff --git a/Perennial/Proof/fmt/pp__printArg.lean b/Perennial/Proof/fmt/pp__printArg.lean
+index 97295de..f8bdfe1 100644
+--- a/Perennial/Proof/fmt/pp__printArg.lean
++++ b/Perennial/Proof/fmt/pp__printArg.lean
+@@ -107,7 +107,7 @@ theorem fmt.pp.printArg.wp_proof_of_complex
+     (wp_handleMethods : fmt.pp.handleMethods.spec (GF := GF) (hG := hG))
+     (wp_padString : fmt.fmt.padString.spec (GF := GF) (hG := hG)) :
+     fmt.pp.printArg.spec (GF := GF) (hG := hG) :=
+-    fun p arg a bs md verb hok => by
++    fun p we ws arg a bs md verb hok hwe => by
+   cases a with
+   | nil =>
+     rcases md with (_ | N) | pr
+@@ -121,9 +121,7 @@ theorem fmt.pp.printArg.wp_proof_of_complex
+     icases Ha with %Ha
+     subst Ha
+     iunfold isPrinter at Hp
+-    icases Hp with ⟨%x0, Hp⟩
+-    iunfold isPrinterA at Hp
+-    icases Hp with ⟨Hbuf, Hfmt, Hib, Harg, ⟨%v0, Hval⟩, Hreo, Hgood, Hpan, Herr, Hwrap, Hwe⟩
++    icases Hp with ⟨Hbuf, Hfmt, Hib, Hreo, Hgood, Hpan, Herr, Hwrap, Hwe⟩
+     wp_auto
+     rw [show (nilAngleString : val) = #nilAngle from rfl]
+     wp_apply (wp_padString _ _ (dirFlags none) (dirWid none) (W64 0) _ nilAngle (Or.inr rfl)) $$ [$Hfmt $Hbuf] as ⟨Hfmt, Hbuf⟩
+@@ -131,7 +129,7 @@ theorem fmt.pp.printArg.wp_proof_of_complex
+     iexists nilAngle
+     isplitr
+     · ipureintro; exact DirOut.nil_v
+-    unfold isPrinterA
++    unfold isPrinter
+     iframe
+     simp only [isArg]
+     itrivial
+@@ -141,7 +139,7 @@ theorem fmt.pp.printArg.wp_proof_of_complex
+     · simp [Mod.Ok, DirOk] at hok
+     · simp [Mod.Ok, PrecOk] at hok
+     simp only [Mod.flags, Mod.wid, Mod.precW, Mod.Ok, Mod.Out, DirOk] at hok ⊢
+-    have hfb := wp_fmtBool p arg bs (dirWid none) (W64 0) b verb hok
++    have hfb := fun val => wp_fmtBool p we ws arg val bs (dirWid none) (W64 0) b verb hok
+     rcases hok with rfl | rfl
+     all_goals
+       first
+@@ -152,13 +150,11 @@ theorem fmt.pp.printArg.wp_proof_of_complex
+       icases Ha with %Ha
+       subst Ha
+       iunfold isPrinter at Hp
+-      icases Hp with ⟨%x0, Hp⟩
+-      iunfold isPrinterA at Hp
+-      icases Hp with ⟨Hbuf, Hfmt, Hib, Harg, ⟨%v0, Hval⟩, Hreo, Hgood, Hpan, Herr, Hwrap, Hwe⟩
++      icases Hp with ⟨Hbuf, Hfmt, Hib, Hreo, Hgood, Hpan, Herr, Hwrap, Hwe⟩
+       wp_auto
+-      wp_apply hfb $$
+-        [Hbuf Hfmt Hib Harg Hval Hreo Hgood Hpan Herr Hwrap Hwe] as Hp
+-      · unfold isPrinterA; iframe
++      wp_apply (hfb _) $$
++        [Hbuf Hfmt Hib Hreo Hgood Hpan Herr Hwrap Hwe] as Hp
++      · unfold isPrinter; iframe
+       iapply HΦ
+       iexists _
+       isplitr
+@@ -168,7 +164,7 @@ theorem fmt.pp.printArg.wp_proof_of_complex
+       itrivial
+   | int z =>
+     have hio : md.IntOk verb := by cases md <;> exact hok
+-    have hfi := fun v s => wp_fmtInteger p arg bs md v s verb hio
++    have hfi := fun val v s => wp_fmtInteger p we ws arg val bs md v s verb hio
+     have hv4 : verb = verb_d ∨ verb = verb_v ∨ verb = verb_x ∨ verb = verb_X := by
+       cases md with
+       | width zw => rcases hio.1 with h | h | h <;> simp [h]
+@@ -183,14 +179,12 @@ theorem fmt.pp.printArg.wp_proof_of_complex
+       iunfold isArg at Ha
+       icases Ha with %Ha
+       iunfold isPrinter at Hp
+-      icases Hp with ⟨%x0, Hp⟩
+-      iunfold isPrinterA at Hp
+-      icases Hp with ⟨Hbuf, Hfmt, Hib, Harg, ⟨%v0, Hval⟩, Hreo, Hgood, Hpan, Herr, Hwrap, Hwe⟩
++      icases Hp with ⟨Hbuf, Hfmt, Hib, Hreo, Hgood, Hpan, Herr, Hwrap, Hwe⟩
+       cases Ha <;>
+       · wp_auto
+         simp only [signed, unsigned]
+-        wp_apply (hfi _ _) $$ [Hbuf Hfmt Hib Harg Hval Hreo Hgood Hpan Herr Hwrap Hwe] as Hp
+-        · unfold isPrinterA; iframe
++        wp_apply (hfi _ _ _) $$ [Hbuf Hfmt Hib Hreo Hgood Hpan Herr Hwrap Hwe] as Hp
++        · unfold isPrinter; iframe
+         iapply HΦ
+         iexists _
+         iframe Hp
+@@ -218,7 +212,7 @@ theorem fmt.pp.printArg.wp_proof_of_complex
+       · exact absurd h (by decide)
+       · exact hl
+       · exact absurd h (by decide)
+-    have hfs := wp_fmtString p arg bs (dirWid none) (W64 0) t verb hverb hlen
++    have hfs := fun val => wp_fmtString p we ws arg val bs (dirWid none) (W64 0) t verb hverb hlen
+     have hverb' := hverb
+     rcases hverb with rfl | rfl | rfl | rfl <;>
+     · first
+@@ -232,12 +226,10 @@ theorem fmt.pp.printArg.wp_proof_of_complex
+       icases Ha with %Ha
+       subst Ha
+       iunfold isPrinter at Hp
+-      icases Hp with ⟨%x0, Hp⟩
+-      iunfold isPrinterA at Hp
+-      icases Hp with ⟨Hbuf, Hfmt, Hib, Harg, ⟨%v0, Hval⟩, Hreo, Hgood, Hpan, Herr, Hwrap, Hwe⟩
++      icases Hp with ⟨Hbuf, Hfmt, Hib, Hreo, Hgood, Hpan, Herr, Hwrap, Hwe⟩
+       wp_auto
+-      wp_apply hfs $$ [Hbuf Hfmt Hib Harg Hval Hreo Hgood Hpan Herr Hwrap Hwe] as ⟨%o, %Ho, Hp⟩
+-      · unfold isPrinterA; iframe
++      wp_apply (hfs _) $$ [Hbuf Hfmt Hib Hreo Hgood Hpan Herr Hwrap Hwe] as ⟨%o, %Ho, Hp⟩
++      · unfold isPrinter; iframe
+       iapply HΦ
+       iexists o
+       iframe Hp
+@@ -261,7 +253,7 @@ theorem fmt.pp.printArg.wp_proof_of_complex
+       · exact absurd h (by decide)
+       · exact absurd h (by decide)
+       · exact hl
+-    have hfb := fun sl => wp_fmtBytes p arg bs (dirWid none) (W64 0) sl ys dq verb go!"[]byte" hverb hlen
++    have hfb := fun sl => wp_fmtBytes p we ws bs (dirWid none) (W64 0) sl ys dq verb go!"[]byte" hverb hlen
+     rcases hverb with rfl | rfl | rfl | rfl <;>
+     · first
+         | rw [show (W32 (uint.nat verb_s : Int) : w32) = W32 115 from rfl] at hfb ⊢
+@@ -274,12 +266,10 @@ theorem fmt.pp.printArg.wp_proof_of_complex
+       icases Ha with ⟨%sl, %Ha, Hsl⟩
+       subst Ha
+       iunfold isPrinter at Hp
+-      icases Hp with ⟨%x0, Hp⟩
+-      iunfold isPrinterA at Hp
+-      icases Hp with ⟨Hbuf, Hfmt, Hib, Harg, ⟨%v0, Hval⟩, Hreo, Hgood, Hpan, Herr, Hwrap, Hwe⟩
++      icases Hp with ⟨Hbuf, Hfmt, Hib, Hreo, Hgood, Hpan, Herr, Hwrap, Hwe⟩
+       wp_auto
+-      wp_apply (hfb sl) $$ [Hbuf Hfmt Hib Harg Hval Hreo Hgood Hpan Herr Hwrap Hwe $Hsl] as ⟨Hp, Hsl⟩
+-      · unfold isPrinterA; iframe
++      wp_apply (hfb sl) $$ [Hbuf Hfmt Hib Hreo Hgood Hpan Herr Hwrap Hwe $Hsl] as ⟨Hp, Hsl⟩
++      · unfold isPrinter; iframe
+       iapply HΦ
+       iexists _
+       iframe Hp
+@@ -294,6 +284,46 @@ theorem fmt.pp.printArg.wp_proof_of_complex
+       iexists sl
+       iframe
+       itrivial
++  | err P =>
++    rcases md with (_ | N) | pr
++    rotate_left
++    · simp [Mod.Ok, DirOk] at hok
++    · simp [Mod.Ok, PrecOk] at hok
++    simp only [Mod.flags, Mod.wid, Mod.precW, Mod.Ok, Mod.Out, DirOk] at hok ⊢
++    obtain rfl := hwe hok
++    subst hok
++    have hhm := fun val ii hx hm =>
++      wp_handleMethods p true ws arg val ii go!"Error" P bs (dirWid none) (W64 0) verb_w hx hm
++        (Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl, rfl, rfl⟩)))) (fun h => absurd h (by decide))
++    rw [show (W32 (uint.nat verb_w : Int) : w32) = W32 119 from rfl] at hhm ⊢
++    rw [show dirFlags none = noFlags from rfl]
++    wp_start as ⟨Hp, Ha⟩
++    iunfold isArg at Ha
++    icases Ha with ⟨%ii, ⟨%hx, %hm⟩, #Hm⟩
++    subst hx
++    have hsw := hm.1
++    simp only [SwitchType, not_or] at hsw
++    obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19⟩ := hsw
++    iunfold isPrinter at Hp
++    icases Hp with ⟨Hbuf, Hfmt, Hib, Hreo, Hgood, Hpan, Herr, Hwrap, Hwe⟩
++    repeat' (first | wp_auto | simp only [h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14,
++      h15, h16, h17, h18, h19, ↓reduceIte, decide_false])
++    wp_apply (hhm _ ii rfl hm) $$ [Hbuf Hfmt Hib Hreo Hgood Hpan Herr Hwrap Hwe] as ⟨%s, %o, ⟨%Hs, %Ho⟩, Hp⟩
++    · unfold isPrinter; iframe; iexact Hm
++    iapply HΦ
++    iexists o
++    iframe Hp
++    isplitr
++    · ipureintro
++      rcases Ho with h | h
++      · exact absurd h (by decide)
++      · rw [show o = s by simpa using h]
++        exact DirOut.err_w P s Hs
++    simp only [isArg]
++    iexists ii
++    isplitr
++    · ipureintro; exact ⟨rfl, hm⟩
++    iexact Hm
+   | method P =>
+     rcases md with (_ | N) | pr
+     rotate_left
+@@ -309,8 +339,9 @@ theorem fmt.pp.printArg.wp_proof_of_complex
+       · exact absurd h (by decide)
+       · exact hl
+       · exact absurd h (by decide)
+-    have hhm := fun ii m hx hm =>
+-      wp_handleMethods p arg ii m P bs (dirWid none) (W64 0) verb hx hm hverb hlen
++    have hhm := fun val ii m hx hm =>
++      wp_handleMethods p we ws arg val ii m P bs (dirWid none) (W64 0) verb hx hm
++        (by rcases hverb with h | h | h | h <;> simp [h]) hlen
+     have hverb' := hverb
+     rcases hverb with rfl | rfl | rfl | rfl <;>
+     · first
+@@ -327,13 +358,11 @@ theorem fmt.pp.printArg.wp_proof_of_complex
+       simp only [SwitchType, not_or] at hsw
+       obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19⟩ := hsw
+       iunfold isPrinter at Hp
+-      icases Hp with ⟨%x0, Hp⟩
+-      iunfold isPrinterA at Hp
+-      icases Hp with ⟨Hbuf, Hfmt, Hib, Harg, ⟨%v0, Hval⟩, Hreo, Hgood, Hpan, Herr, Hwrap, Hwe⟩
++      icases Hp with ⟨Hbuf, Hfmt, Hib, Hreo, Hgood, Hpan, Herr, Hwrap, Hwe⟩
+       repeat' (first | wp_auto | simp only [h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14,
+         h15, h16, h17, h18, h19, ↓reduceIte, decide_false])
+-      wp_apply (hhm ii m rfl hm) $$ [Hbuf Hfmt Hib Harg Hval Hreo Hgood Hpan Herr Hwrap Hwe] as ⟨%s, %o, ⟨%Hs, %Ho⟩, Hp⟩
+-      · unfold isPrinterA; iframe; iexact Hm
++      wp_apply (hhm _ ii m rfl hm) $$ [Hbuf Hfmt Hib Hreo Hgood Hpan Herr Hwrap Hwe] as ⟨%s, %o, ⟨%Hs, %Ho⟩, Hp⟩
++      · unfold isPrinter; iframe; iexact Hm
+       iapply HΦ
+       iexists o
+       iframe Hp
+diff --git a/Perennial/Proof/internal/strconv/Link.lean b/Perennial/Proof/internal/strconv/Link.lean
+index 01c6930..2d0539f 100644
+--- a/Perennial/Proof/internal/strconv/Link.lean
++++ b/Perennial/Proof/internal/strconv/Link.lean
+@@ -1,24 +1,11 @@
+ /-
+ The results of the proofs of `internal/strconv`: every `<F>.wp_proof` of
+ `Perennial/Proof/internal/strconv/` applied to its callees' results, in dependency order.
+-Generated by `etc/gen-link.py`; do not edit by hand.
++Without the functions that the printer does not reach.
+ -/
+ module
+ 
+-public import Perennial.Proof.internal.strconv.Atoi
+-public import Perennial.Proof.internal.strconv.FormatBool
+-public import Perennial.Proof.internal.strconv.FormatInt
+-public import Perennial.Proof.internal.strconv.FormatUint
+-public import Perennial.Proof.internal.strconv.Itoa
+-public import Perennial.Proof.internal.strconv.ParseBool
+-public import Perennial.Proof.internal.strconv.ParseInt
+-public import Perennial.Proof.internal.strconv.ParseUint
+-public import Perennial.Proof.internal.strconv.formatBase10
+-public import Perennial.Proof.internal.strconv.formatBits
+ public import Perennial.Proof.internal.strconv.initialize
+-public import Perennial.Proof.internal.strconv.isPowerOfTwo
+-public import Perennial.Proof.internal.strconv.lower
+-public import Perennial.Proof.internal.strconv.small
+ public import Perennial.Proof.math.bits.Link
+ 
+ @[expose] public section
+@@ -34,45 +21,6 @@ variable {hlc : HasLC} {GF : BundledGFunctors} [hG : HeapGS hlc GF]
+ variable [sem : go.Semantics]
+ variable [package_sem : internal.strconv.Assumptions]
+ 
+-theorem internal.strconv.wp_lower : internal.strconv.lower.spec (GF := GF) (hG := hG) :=
+-  internal.strconv.lower.wp_proof
+-
+-theorem internal.strconv.wp_ParseUint : internal.strconv.ParseUint.spec (GF := GF) (hG := hG) :=
+-  internal.strconv.ParseUint.wp_proof internal.strconv.wp_lower
+-
+-theorem internal.strconv.wp_ParseInt : internal.strconv.ParseInt.spec (GF := GF) (hG := hG) :=
+-  internal.strconv.ParseInt.wp_proof internal.strconv.wp_ParseUint
+-
+-theorem internal.strconv.wp_Atoi : internal.strconv.Atoi.spec (GF := GF) (hG := hG) :=
+-  internal.strconv.Atoi.wp_proof internal.strconv.wp_ParseInt
+-
+-theorem internal.strconv.wp_FormatBool : internal.strconv.FormatBool.spec (GF := GF) (hG := hG) :=
+-  internal.strconv.FormatBool.wp_proof
+-
+-theorem internal.strconv.wp_isPowerOfTwo : internal.strconv.isPowerOfTwo.spec (GF := GF) (hG := hG) :=
+-  internal.strconv.isPowerOfTwo.wp_proof
+-
+-theorem internal.strconv.wp_formatBits : internal.strconv.formatBits.spec (GF := GF) (hG := hG) :=
+-  internal.strconv.formatBits.wp_proof internal.strconv.wp_isPowerOfTwo math.bits.wp_TrailingZeros
+-
+-theorem internal.strconv.wp_formatBase10 : internal.strconv.formatBase10.spec (GF := GF) (hG := hG) :=
+-  internal.strconv.formatBase10.wp_proof
+-
+-theorem internal.strconv.wp_small : internal.strconv.small.spec (GF := GF) (hG := hG) :=
+-  internal.strconv.small.wp_proof
+-
+-theorem internal.strconv.wp_FormatInt : internal.strconv.FormatInt.spec (GF := GF) (hG := hG) :=
+-  internal.strconv.FormatInt.wp_proof internal.strconv.wp_formatBits internal.strconv.wp_formatBase10 internal.strconv.wp_small
+-
+-theorem internal.strconv.wp_FormatUint : internal.strconv.FormatUint.spec (GF := GF) (hG := hG) :=
+-  internal.strconv.FormatUint.wp_proof internal.strconv.wp_formatBits internal.strconv.wp_formatBase10 internal.strconv.wp_small
+-
+-theorem internal.strconv.wp_Itoa : internal.strconv.Itoa.spec (GF := GF) (hG := hG) :=
+-  internal.strconv.Itoa.wp_proof internal.strconv.wp_FormatInt
+-
+-theorem internal.strconv.wp_ParseBool : internal.strconv.ParseBool.spec (GF := GF) (hG := hG) :=
+-  internal.strconv.ParseBool.wp_proof
+-
+ theorem internal.strconv.wp_initialize' : internal.strconv.initialize'.spec (GF := GF) (hG := hG) :=
+   internal.strconv.initialize'.wp_proof math.bits.wp_initialize'
+ 
+diff --git a/Perennial/Proof/internal/strconv/initialize.lean b/Perennial/Proof/internal/strconv/initialize.lean
+index b8a3b34..a3c1b69 100644
+--- a/Perennial/Proof/internal/strconv/initialize.lean
++++ b/Perennial/Proof/internal/strconv/initialize.lean
+@@ -37,10 +37,8 @@ theorem internal.strconv.initialize'.wp_proof
+     | wp_apply wp_GlobalAlloc (V := GoSlice) _ (go.SliceType _) as _
+     | wp_apply wp_GlobalAlloc (V := internal.strconv.floatInfo) _ internal.strconv.floatInfo.ty as _
+     | wp_apply wp_GlobalAlloc (V := GoArray w64 _) _ (go.ArrayType _ go.uint64) as _
+-    | wp_apply wp_GlobalAlloc (V := GoArray (GoArray w64 _) _) _
+-        (go.ArrayType _ (go.ArrayType _ go.uint64)) as _
+-    | wp_apply wp_GlobalAlloc (V := GoArray internal.strconv.uint128 _) _
+-        (go.ArrayType _ internal.strconv.uint128.ty) as _)
++    | wp_apply wp_GlobalAlloc (V := GoArray internal.strconv.pmHiLo _) _
++        (go.ArrayType _ internal.strconv.pmHiLo.ty) as _)
+   wp_apply wp_bits_initialize _ Hinit.2.1 $$ Hown as ⟨Hown, #Hbits⟩
+   -- the variables' initializers: `optimize`, then the constant tables
+   repeat (first
+diff --git a/Perennial/Proof/strconv/Base.lean b/Perennial/Proof/strconv/Base.lean
+index 915b754..5674ed6 100644
+--- a/Perennial/Proof/strconv/Base.lean
++++ b/Perennial/Proof/strconv/Base.lean
+@@ -95,25 +95,25 @@ theorem quoteWith_cap (n : Nat) (h : (n : Int) ≤ 2^47) :
+ 
+ set_option maxRecDepth 100000 in
+ /-- `IsPrint`'s indices `i&^1` and `i|1` stay below the length of an even table. -/
+-theorem isPrint_idx_bv (i : BitVec 64) (n : BitVec 64) (hn : n = 424#64 ∨ n = 508#64) (h : i < n) :
++theorem isPrint_idx_bv (i : BitVec 64) (n : BitVec 64) (hn : n = 412#64 ∨ n = 566#64) (h : i < n) :
+     (i &&& ~~~1#64) < n ∧ (i ||| 1#64) < n := by
+-  have htab : ∀ k < 508, k ||| 1 < 508 ∧ (k < 424 → k ||| 1 < 424) := by decide
++  have htab : ∀ k < 566, k ||| 1 < 566 ∧ (k < 412 → k ||| 1 < 412) := by decide
+   rw [BitVec.lt_def] at h ⊢
+   rw [BitVec.lt_def, BitVec.toNat_and, BitVec.toNat_or]
+   have h1 : (1#64).toNat = 1 := rfl
+   rw [h1]
+   have hle := Nat.and_le_left (n := i.toNat) (m := (~~~1#64).toNat)
+   rcases hn with rfl | rfl
+-  · have : (424#64).toNat = 424 := rfl
++  · have : (412#64).toNat = 412 := rfl
+     rw [this] at h ⊢
+     exact ⟨by omega, (htab _ (by omega)).2 h⟩
+-  · have : (508#64).toNat = 508 := rfl
++  · have : (566#64).toNat = 566 := rfl
+     rw [this] at h ⊢
+     exact ⟨by omega, (htab _ h).1⟩
+ 
+ /-- `IsPrint`'s indices `i&^1` and `i|1`, for `0 ≤ i < n`, are in `[0, n)` (`n` the even length of
+ `isPrint16` or `isPrint32`). -/
+-theorem isPrint_idx (i : w64) (n : Nat) (hn : n = 424 ∨ n = 508) (h0 : 0 ≤ sint.Z i)
++theorem isPrint_idx (i : w64) (n : Nat) (hn : n = 412 ∨ n = 566) (h0 : 0 ≤ sint.Z i)
+     (h1 : sint.Z i < n) :
+     (0 ≤ sint.Z (i &&& ~~~W64 1) ∧ sint.Z (i &&& ~~~W64 1) < n) ∧
+       (0 ≤ sint.Z (i ||| W64 1) ∧ sint.Z (i ||| W64 1) < n) := by
+@@ -169,10 +169,10 @@ and `IsPrint`'s tables have their lengths (each `isPrint` table of ranges an eve
+ abbrev isInit : IProp GF :=
+   iprop("#HErrRange" ∷ errors.newVar ErrRange go!"value out of range" ∗
+   "#HErrSyntax" ∷ errors.newVar ErrSyntax go!"invalid syntax" ∗
+-  "#HisPrint16" ∷ tableVar w16 isPrint16 424 ∗
+-  "#HisNotPrint16" ∷ tableVar w16 isNotPrint16 133 ∗
+-  "#HisPrint32" ∷ tableVar w32 isPrint32 508 ∗
+-  "#HisNotPrint32" ∷ tableVar w16 isNotPrint32 112)
++  "#HisPrint16" ∷ tableVar w16 isPrint16 412 ∗
++  "#HisNotPrint16" ∷ tableVar w16 isNotPrint16 132 ∗
++  "#HisPrint32" ∷ tableVar w32 isPrint32 566 ∗
++  "#HisNotPrint32" ∷ tableVar w16 isNotPrint32 120)
+ 
+ instance isPkgInit_inst : IsPkgInit (IProp GF) pkg_id.strconv :=
+   define_is_pkg_init isInit
+diff --git a/Perennial/Proof/strconv/IsPrint.lean b/Perennial/Proof/strconv/IsPrint.lean
+index 41fb8ca..9567477 100644
+--- a/Perennial/Proof/strconv/IsPrint.lean
++++ b/Perennial/Proof/strconv/IsPrint.lean
+@@ -38,15 +38,15 @@ theorem strconv.IsPrint.wp_proof (wp_bsearch : strconv.bsearch.spec (GF := GF) (
+     all_goals (iapply HΦ; itrivial)
+   ihave %Hp16 := ownSlice_len _ _ _ $$ Sp16
+   ihave %Hp32 := ownSlice_len _ _ _ $$ Sp32
+-  have hp16 : sint.Z p16.len = 424 := by
++  have hp16 : sint.Z p16.len = 412 := by
+     obtain ⟨h1, h2⟩ := Hp16; simp only [sint.nat, sint.Z] at h1 h2 ⊢; omega
+-  have hp32 : sint.Z p32.len = 508 := by
++  have hp32 : sint.Z p32.len = 566 := by
+     obtain ⟨h1, h2⟩ := Hp32; simp only [sint.nat, sint.Z] at h1 h2 ⊢; omega
+   repeat' (first | wp_if_destruct | wp_auto)
+   · wp_apply wp_bsearch.1 p16 xp16 _ DFrac.discard $$ [$Sp16] as %i %found ⟨-, %Hi⟩
+     wp_if_destruct
+     · iapply HΦ; itrivial
+-    have hidx := strconv.isPrint_idx i 424 (Or.inl rfl) Hi.1 (by omega)
++    have hidx := strconv.isPrint_idx i 412 (Or.inl rfl) Hi.1 (by omega)
+     rw [ite_eq_left (by omega)]
+     obtain ⟨x0, hx0⟩ : ∃ x, xp16[(sint.Z (i &&& ~~~W64 1)).toNat]? = some x :=
+       ⟨_, List.getElem?_eq_getElem (by omega)⟩
+@@ -67,7 +67,7 @@ theorem strconv.IsPrint.wp_proof (wp_bsearch : strconv.bsearch.spec (GF := GF) (
+     wp_apply wp_bsearch.2 p32 xp32 _ DFrac.discard $$ [$Sp32] as %i %found ⟨-, %Hi⟩
+     wp_if_destruct
+     · iapply HΦ; itrivial
+-    have hidx := strconv.isPrint_idx i 508 (Or.inr rfl) Hi.1 (by omega)
++    have hidx := strconv.isPrint_idx i 566 (Or.inr rfl) Hi.1 (by omega)
+     rw [ite_eq_left (by omega)]
+     obtain ⟨x0, hx0⟩ : ∃ x, xp32[(sint.Z (i &&& ~~~W64 1)).toNat]? = some x :=
+       ⟨_, List.getElem?_eq_getElem (by omega)⟩
+diff --git a/Perennial/Proof/strconv/Link.lean b/Perennial/Proof/strconv/Link.lean
+index 95104a4..8672c55 100644
+--- a/Perennial/Proof/strconv/Link.lean
++++ b/Perennial/Proof/strconv/Link.lean
+@@ -1,7 +1,7 @@
+ /-
+ The results of the proofs of `strconv`: every `<F>.wp_proof` of
+ `Perennial/Proof/strconv/` applied to its callees' results, in dependency order.
+-Generated by `etc/gen-link.py`; do not edit by hand.
++Without the functions that the printer does not reach.
+ -/
+ module
+ 
+@@ -9,26 +9,11 @@ public import Perennial.Proof.errors.Link
+ public import Perennial.Proof.internal.strconv.Link
+ public import Perennial.Proof.internal.stringslite.Link
+ public import Perennial.Proof.strconv.AppendQuote
+-public import Perennial.Proof.strconv.Atoi
+-public import Perennial.Proof.strconv.FormatBool
+-public import Perennial.Proof.strconv.FormatInt
+-public import Perennial.Proof.strconv.FormatUint
+ public import Perennial.Proof.strconv.IsPrint
+-public import Perennial.Proof.strconv.Itoa
+-public import Perennial.Proof.strconv.NumError__Error
+-public import Perennial.Proof.strconv.NumError__Unwrap
+-public import Perennial.Proof.strconv.ParseBool
+-public import Perennial.Proof.strconv.ParseInt
+-public import Perennial.Proof.strconv.ParseUint
+-public import Perennial.Proof.strconv.Quote
+ public import Perennial.Proof.strconv.appendEscapedRune
+ public import Perennial.Proof.strconv.appendQuotedWith
+ public import Perennial.Proof.strconv.bsearch
+ public import Perennial.Proof.strconv.initialize
+-public import Perennial.Proof.strconv.quoteWith
+-public import Perennial.Proof.strconv.rangeError
+-public import Perennial.Proof.strconv.syntaxError
+-public import Perennial.Proof.strconv.toError
+ public import Perennial.Proof.unicode.utf8.Link
+ 
+ @[expose] public section
+@@ -59,51 +44,6 @@ theorem strconv.wp_appendQuotedWith : strconv.appendQuotedWith.spec (GF := GF) (
+ theorem strconv.wp_AppendQuote : strconv.AppendQuote.spec (GF := GF) (hG := hG) :=
+   strconv.AppendQuote.wp_proof strconv.wp_appendQuotedWith
+ 
+-theorem strconv.wp_syntaxError : strconv.syntaxError.spec (GF := GF) (hG := hG) :=
+-  strconv.syntaxError.wp_proof internal.stringslite.wp_Clone
+-
+-theorem strconv.wp_rangeError : strconv.rangeError.spec (GF := GF) (hG := hG) :=
+-  strconv.rangeError.wp_proof internal.stringslite.wp_Clone
+-
+-theorem strconv.wp_toError : strconv.toError.spec (GF := GF) (hG := hG) :=
+-  strconv.toError.wp_proof strconv.wp_syntaxError strconv.wp_rangeError
+-
+-theorem strconv.wp_Atoi : strconv.Atoi.spec (GF := GF) (hG := hG) :=
+-  strconv.Atoi.wp_proof internal.strconv.wp_Atoi strconv.wp_toError
+-
+-theorem strconv.wp_FormatBool : strconv.FormatBool.spec (GF := GF) (hG := hG) :=
+-  strconv.FormatBool.wp_proof internal.strconv.wp_FormatBool
+-
+-theorem strconv.wp_FormatInt : strconv.FormatInt.spec (GF := GF) (hG := hG) :=
+-  strconv.FormatInt.wp_proof internal.strconv.wp_FormatInt
+-
+-theorem strconv.wp_FormatUint : strconv.FormatUint.spec (GF := GF) (hG := hG) :=
+-  strconv.FormatUint.wp_proof internal.strconv.wp_FormatUint
+-
+-theorem strconv.wp_Itoa : strconv.Itoa.spec (GF := GF) (hG := hG) :=
+-  strconv.Itoa.wp_proof internal.strconv.wp_Itoa
+-
+-theorem strconv.wp_quoteWith : strconv.quoteWith.spec (GF := GF) (hG := hG) :=
+-  strconv.quoteWith.wp_proof strconv.wp_appendQuotedWith
+-
+-theorem strconv.wp_Quote : strconv.Quote.spec (GF := GF) (hG := hG) :=
+-  strconv.Quote.wp_proof strconv.wp_quoteWith
+-
+-theorem strconv.NumError.wp_Error : strconv.NumError.Error.spec (GF := GF) (hG := hG) :=
+-  strconv.NumError.Error.wp_proof strconv.wp_Quote
+-
+-theorem strconv.NumError.wp_Unwrap : strconv.NumError.Unwrap.spec (GF := GF) (hG := hG) :=
+-  strconv.NumError.Unwrap.wp_proof
+-
+-theorem strconv.wp_ParseBool : strconv.ParseBool.spec (GF := GF) (hG := hG) :=
+-  strconv.ParseBool.wp_proof internal.strconv.wp_ParseBool strconv.wp_toError
+-
+-theorem strconv.wp_ParseInt : strconv.ParseInt.spec (GF := GF) (hG := hG) :=
+-  strconv.ParseInt.wp_proof internal.strconv.wp_ParseInt strconv.wp_toError
+-
+-theorem strconv.wp_ParseUint : strconv.ParseUint.spec (GF := GF) (hG := hG) :=
+-  strconv.ParseUint.wp_proof internal.strconv.wp_ParseUint strconv.wp_toError
+-
+ theorem strconv.wp_initialize' [HasExt reflectExt] : strconv.initialize'.spec (GF := GF) (hG := hG) :=
+   strconv.initialize'.wp_proof errors.wp_initialize' internal.strconv.wp_initialize' internal.stringslite.wp_initialize' unicode.utf8.wp_initialize'
+ 
+diff --git a/Perennial/Proof/strconv/initialize.lean b/Perennial/Proof/strconv/initialize.lean
+index 4f25f6a..0e00982 100644
+--- a/Perennial/Proof/strconv/initialize.lean
++++ b/Perennial/Proof/strconv/initialize.lean
+@@ -70,53 +70,53 @@ theorem strconv.initialize'.wp_proof
+   wp_apply wp_stringslite_initialize _ Hinit.2.2.2.1 $$ Hown as ⟨Hown, #Hsl⟩
+   wp_apply wp_strconv_initialize _ Hinit.2.2.1 $$ Hown as ⟨Hown, #Hisc⟩
+   wp_apply wp_errors_initialize _ Hinit.2.1 $$ Hown as ⟨Hown, #Herrors⟩
+-  wp_apply wp_slice_literal_size (V := w16) (t := go.uint16) 424 _ _ (by rfl)
++  wp_apply wp_slice_literal_size (V := w16) (t := go.uint16) 412 _ _ (by rfl)
+   isplitr
+   · ipureintro; rfl
+   iintro %sl ⟨Hsl, -⟩
+   wp_auto
+   ipersist Hsl
+   ipersist HP16
+-  ihave #THP16 : strconv.tableVar w16 _ 424 $$ []
++  ihave #THP16 : strconv.tableVar w16 _ 412 $$ []
+   · iunfold strconv.tableVar
+     iexists _, _
+     iframe HP16 Hsl
+     ipureintro; rfl
+   iclear Hsl HP16
+-  wp_apply wp_slice_literal_size (V := w16) (t := go.uint16) 133 _ _ (by rfl)
++  wp_apply wp_slice_literal_size (V := w16) (t := go.uint16) 132 _ _ (by rfl)
+   isplitr
+   · ipureintro; rfl
+   iintro %sl ⟨Hsl, -⟩
+   wp_auto
+   ipersist Hsl
+   ipersist HNP16
+-  ihave #THNP16 : strconv.tableVar w16 _ 133 $$ []
++  ihave #THNP16 : strconv.tableVar w16 _ 132 $$ []
+   · iunfold strconv.tableVar
+     iexists _, _
+     iframe HNP16 Hsl
+     ipureintro; rfl
+   iclear Hsl HNP16
+-  wp_apply wp_slice_literal_size (V := w32) (t := go.uint32) 508 _ _ (by rfl)
++  wp_apply wp_slice_literal_size (V := w32) (t := go.uint32) 566 _ _ (by rfl)
+   isplitr
+   · ipureintro; rfl
+   iintro %sl ⟨Hsl, -⟩
+   wp_auto
+   ipersist Hsl
+   ipersist HP32
+-  ihave #THP32 : strconv.tableVar w32 _ 508 $$ []
++  ihave #THP32 : strconv.tableVar w32 _ 566 $$ []
+   · iunfold strconv.tableVar
+     iexists _, _
+     iframe HP32 Hsl
+     ipureintro; rfl
+   iclear Hsl HP32
+-  wp_apply wp_slice_literal_size (V := w16) (t := go.uint16) 112 _ _ (by rfl)
++  wp_apply wp_slice_literal_size (V := w16) (t := go.uint16) 120 _ _ (by rfl)
+   isplitr
+   · ipureintro; rfl
+   iintro %sl ⟨Hsl, -⟩
+   wp_auto
+   ipersist Hsl
+   ipersist HNP32
+-  ihave #THNP32 : strconv.tableVar w16 _ 112 $$ []
++  ihave #THNP32 : strconv.tableVar w16 _ 120 $$ []
+   · iunfold strconv.tableVar
+     iexists _, _
+     iframe HNP32 Hsl
+diff --git a/Perennial/Spec/fmt/newPrinter.lean b/Perennial/Spec/fmt/newPrinter.lean
+index 7efb355..e29cc07 100644
+--- a/Perennial/Spec/fmt/newPrinter.lean
++++ b/Perennial/Spec/fmt/newPrinter.lean
+@@ -24,7 +24,7 @@ variable [package_sem : fmt.Assumptions]
+ abbrev fmt.newPrinter.spec : Prop :=
+   {{ isPkgInit (PROP := IProp GF) pkg_id.fmt }}
+       (App (Val (@! newPrinter)) (Val #()))
+-    {{ (p : Loc), RET #p; isPrinterAny p [] }}
++    {{ (p : Loc), RET #p; isPrinterAny p false [] [] }}
+ 
+ end spec
+ 
+diff --git a/Perennial/Spec/fmt/pp__doPrintf.lean b/Perennial/Spec/fmt/pp__doPrintf.lean
+index d5f4cdc..8a4f0cd 100644
+--- a/Perennial/Spec/fmt/pp__doPrintf.lean
++++ b/Perennial/Spec/fmt/pp__doPrintf.lean
+@@ -3,7 +3,7 @@
+ -/
+ module
+ 
+-public import Perennial.Proof.fmt.PrintDefs
++public import Perennial.Proof.fmt.DoPrintfLemmas
+ 
+ @[expose] public section
+ 
+@@ -21,15 +21,17 @@ variable [sem : go.Semantics]
+ variable [package_sem : fmt.Assumptions]
+ 
+ /-- `p.doPrintf(format, a)`, for a format made of the pieces `ps` and arguments that are the `as`
+-(`isArg`), in the verified subset (`Fits`): appends `out` with `Out ps args out`. -/
++(`isArg`), in the verified subset (`Fits`): appends `out` with `Out ps args out`, and appends to
++`wrappedErrs` the numbers of the arguments that a `%w` takes (`wrapped`), which needs a printer that
++wraps. -/
+ abbrev fmt.pp.doPrintf.spec : Prop :=
+-  ∀ (p : Loc) (bs format : GoString) (ps : List Piece) (args_sl : GoSlice)
++  ∀ (p : Loc) (we : Bool) (ws : List w64) (bs format : GoString) (ps : List Piece) (args_sl : GoSlice)
+     (xs : List GoInterface) (args : List Arg) (dq : DFrac),
+-    format = encode ps → Fits ps args →
+-    {{ isPkgInit (PROP := IProp GF) pkg_id.fmt ∗ isPrinterAny p bs ∗ args_sl ↦*{dq} xs ∗
++    format = encode ps → Fits ps args → (wrapped ps 0 ≠ [] → we = true) →
++    {{ isPkgInit (PROP := IProp GF) pkg_id.fmt ∗ isPrinterAny p we ws bs ∗ args_sl ↦*{dq} xs ∗
+         [∗list] x;a ∈ xs;args, isArg x a }}
+       (App (App (Val (p @!! go.GoType.PointerType pp.ty @!! go!"doPrintf")) (Val #format)) (Val #args_sl))
+-    {{ RET #(); ∃ out : GoString, ⌜Out ps args out⌝ ∗ isPrinterAny p (bs ++ out) ∗
++    {{ RET #(); ∃ out : GoString, ⌜Out ps args out⌝ ∗ isPrinterAny p we (ws ++ wrapped ps 0) (bs ++ out) ∗
+         args_sl ↦*{dq} xs ∗ [∗list] x;a ∈ xs;args, isArg x a }}
+ 
+ end spec
+diff --git a/Perennial/Spec/fmt/pp__fmtBool.lean b/Perennial/Spec/fmt/pp__fmtBool.lean
+index 3469b64..f83f0f0 100644
+--- a/Perennial/Spec/fmt/pp__fmtBool.lean
++++ b/Perennial/Spec/fmt/pp__fmtBool.lean
+@@ -22,11 +22,11 @@ variable [package_sem : fmt.Assumptions]
+ 
+ /-- `p.fmtBool(v, verb)`, `%v` or `%t` without flags: appends `true` or `false`. -/
+ abbrev fmt.pp.fmtBool.spec : Prop :=
+-  ∀ (p : Loc) (x : GoInterface) (bs : GoString) (wid prec : w64) (v : Bool) (verb : w8),
++  ∀ (p : Loc) (we : Bool) (ws : List w64) (arg : GoInterface) (val : reflect.Value) (bs : GoString) (wid prec : w64) (v : Bool) (verb : w8),
+     (verb = verb_v ∨ verb = verb_t) →
+-    {{ isPrinterA (GF := GF) p x bs noFlags wid prec }}
+-      (App (App (Val (p @!! go.GoType.PointerType pp.ty @!! go!"fmtBool")) (Val #v)) (Val #(W32 (uint.nat verb))))
+-    {{ RET #(); isPrinterA p x (bs ++ if v then go!"true" else go!"false") noFlags wid prec }}
++    {{ isPrinter (GF := GF) p we ws bs noFlags wid prec }}
++      (App (App (App (App (Val (p @!! go.GoType.PointerType pp.ty @!! go!"fmtBool")) (Val #arg)) (Val #val)) (Val #v)) (Val #(W32 (uint.nat verb))))
++    {{ RET #(); isPrinter p we ws (bs ++ if v then go!"true" else go!"false") noFlags wid prec }}
+ 
+ end spec
+ 
+diff --git a/Perennial/Spec/fmt/pp__fmtBytes.lean b/Perennial/Spec/fmt/pp__fmtBytes.lean
+index 9f9885c..a728999 100644
+--- a/Perennial/Spec/fmt/pp__fmtBytes.lean
++++ b/Perennial/Spec/fmt/pp__fmtBytes.lean
+@@ -23,14 +23,14 @@ variable [package_sem : fmt.Assumptions]
+ /-- `p.fmtBytes(v, verb, typeString)` without flags, `verb` one of `s v d x`: appends the bytes `ys`
+ of `v` (`s`), their decimals in brackets (`v`, `d`: `bytesDec`) or their hexadecimal (`x`). -/
+ abbrev fmt.pp.fmtBytes.spec : Prop :=
+-  ∀ (p : Loc) (x : GoInterface) (bs : GoString) (wid prec : w64) (sl : GoSlice) (ys : GoString)
++  ∀ (p : Loc) (we : Bool) (ws : List w64) (bs : GoString) (wid prec : w64) (sl : GoSlice) (ys : GoString)
+     (q : DFrac) (verb : w8) (typeString : GoString),
+     (verb = verb_s ∨ verb = verb_v ∨ verb = verb_d ∨ verb = verb_x) →
+     (verb = verb_x → ys.length < 2 ^ 62) →
+-    {{ isPkgInit (PROP := IProp GF) pkg_id.fmt ∗ isPrinterA p x bs noFlags wid prec ∗ sl ↦*{q} ys }}
++    {{ isPkgInit (PROP := IProp GF) pkg_id.fmt ∗ isPrinter p we ws bs noFlags wid prec ∗ sl ↦*{q} ys }}
+       (App (App (App (Val (p @!! go.GoType.PointerType pp.ty @!! go!"fmtBytes")) (Val #sl)) (Val #(W32 (uint.nat verb))))
+         (Val #typeString))
+-    {{ RET #(); isPrinterA p x (bs ++ if verb = verb_s then ys
++    {{ RET #(); isPrinter p we ws (bs ++ if verb = verb_s then ys
+           else if verb = verb_x then bytesHex false ys else bytesDec ys) noFlags wid prec ∗
+         sl ↦*{q} ys }}
+ 
+diff --git a/Perennial/Spec/fmt/pp__fmtInteger.lean b/Perennial/Spec/fmt/pp__fmtInteger.lean
+index 93f11cb..1696d31 100644
+--- a/Perennial/Spec/fmt/pp__fmtInteger.lean
++++ b/Perennial/Spec/fmt/pp__fmtInteger.lean
+@@ -25,13 +25,13 @@ variable [package_sem : fmt.Assumptions]
+ `Mod.precW`): appends the decimal (`d`, `v`) or the hexadecimal (`x`, `X` in uppercase) of `v` as
+ a signed or unsigned integer, zero-padded to the width or the precision (`Mod.intOut`). -/
+ abbrev fmt.pp.fmtInteger.spec : Prop :=
+-  ∀ (p : Loc) (x : GoInterface) (bs : GoString) (md : Mod) (v : w64) (isSigned : Bool)
++  ∀ (p : Loc) (we : Bool) (ws : List w64) (arg : GoInterface) (val : reflect.Value) (bs : GoString) (md : Mod) (v : w64) (isSigned : Bool)
+     (verb : w8),
+     md.IntOk verb →
+-    {{ isPkgInit (PROP := IProp GF) pkg_id.fmt ∗ isPrinterA p x bs md.flags md.wid md.precW }}
+-      (App (App (App (Val (p @!! go.GoType.PointerType pp.ty @!! go!"fmtInteger")) (Val #v)) (Val #isSigned))
++    {{ isPkgInit (PROP := IProp GF) pkg_id.fmt ∗ isPrinter p we ws bs md.flags md.wid md.precW }}
++      (App (App (App (App (App (Val (p @!! go.GoType.PointerType pp.ty @!! go!"fmtInteger")) (Val #arg)) (Val #val)) (Val #v)) (Val #isSigned))
+         (Val #(W32 (uint.nat verb))))
+-    {{ RET #(); isPrinterA p x (bs ++ md.intOut verb (if isSigned then sint.Z v else uint.Z v))
++    {{ RET #(); isPrinter p we ws (bs ++ md.intOut verb (if isSigned then sint.Z v else uint.Z v))
+         md.flags md.wid md.precW }}
+ 
+ end spec
+diff --git a/Perennial/Spec/fmt/pp__fmtString.lean b/Perennial/Spec/fmt/pp__fmtString.lean
+index b87dd6a..b7226ac 100644
+--- a/Perennial/Spec/fmt/pp__fmtString.lean
++++ b/Perennial/Spec/fmt/pp__fmtString.lean
+@@ -23,12 +23,12 @@ variable [package_sem : fmt.Assumptions]
+ /-- `p.fmtString(v, verb)` without flags, `verb` one of `s v x q`: appends `v` (`s`, `v`), its
+ hexadecimal (`x`), or `v` quoted (`q`, some string: `StrOut`). -/
+ abbrev fmt.pp.fmtString.spec : Prop :=
+-  ∀ (p : Loc) (x : GoInterface) (bs : GoString) (wid prec : w64) (v : GoString) (verb : w8),
++  ∀ (p : Loc) (we : Bool) (ws : List w64) (arg : GoInterface) (val : reflect.Value) (bs : GoString) (wid prec : w64) (v : GoString) (verb : w8),
+     (verb = verb_s ∨ verb = verb_v ∨ verb = verb_x ∨ verb = verb_q) →
+     (verb = verb_x → v.length < 2 ^ 62) →
+-    {{ isPkgInit (PROP := IProp GF) pkg_id.fmt ∗ isPrinterA (GF := GF) p x bs noFlags wid prec }}
+-      (App (App (Val (p @!! go.GoType.PointerType pp.ty @!! go!"fmtString")) (Val #v)) (Val #(W32 (uint.nat verb))))
+-    {{ RET #(); ∃ o : GoString, ⌜StrOut verb v o⌝ ∗ isPrinterA p x (bs ++ o) noFlags wid prec }}
++    {{ isPkgInit (PROP := IProp GF) pkg_id.fmt ∗ isPrinter (GF := GF) p we ws bs noFlags wid prec }}
++      (App (App (App (App (Val (p @!! go.GoType.PointerType pp.ty @!! go!"fmtString")) (Val #arg)) (Val #val)) (Val #v)) (Val #(W32 (uint.nat verb))))
++    {{ RET #(); ∃ o : GoString, ⌜StrOut verb v o⌝ ∗ isPrinter p we ws (bs ++ o) noFlags wid prec }}
+ 
+ end spec
+ 
+diff --git a/Perennial/Spec/fmt/pp__free.lean b/Perennial/Spec/fmt/pp__free.lean
+index 9b00995..b9de7bc 100644
+--- a/Perennial/Spec/fmt/pp__free.lean
++++ b/Perennial/Spec/fmt/pp__free.lean
+@@ -22,8 +22,8 @@ variable [package_sem : fmt.Assumptions]
+ 
+ /-- `p.free()`: gives the printer back to the pool `ppFree`. -/
+ abbrev fmt.pp.free.spec : Prop :=
+-  ∀ (p : Loc) (bs : GoString),
+-    {{ isPkgInit (PROP := IProp GF) pkg_id.fmt ∗ isPrinterAny p bs }}
++  ∀ (p : Loc) (we : Bool) (ws : List w64) (bs : GoString),
++    {{ isPkgInit (PROP := IProp GF) pkg_id.fmt ∗ isPrinterAny p we ws bs }}
+       (App (Val (p @!! go.GoType.PointerType pp.ty @!! go!"free")) (Val #()))
+     {{ RET #(); True }}
+ 
+diff --git a/Perennial/Spec/fmt/pp__handleMethods.lean b/Perennial/Spec/fmt/pp__handleMethods.lean
+index 66b1dc3..ff66551 100644
+--- a/Perennial/Spec/fmt/pp__handleMethods.lean
++++ b/Perennial/Spec/fmt/pp__handleMethods.lean
+@@ -20,20 +20,22 @@ variable {hlc : HasLC} {GF : BundledGFunctors} [hG : HeapGS hlc GF]
+ variable [sem : go.Semantics]
+ variable [package_sem : fmt.Assumptions]
+ 
+-/-- `p.handleMethods(verb)` of the argument `x` in `p.arg`, which Go formats by its method `m`
+-(`MethodArg`), without flags, `verb` one of `s v x q`: calls `m`, which returns some `s` with
+-`P s`, appends what `fmtString` writes for it (`StrOut`), and returns `true`. -/
++/-- `p.handleMethods(x, val, verb)` of the argument `x`, which Go formats by its method `m`
++(`MethodArg`), without flags, `verb` one of `s v x q`, or `w` of an `error` in a printer that wraps:
++calls `m`, which returns some `s` with `P s`, appends what `fmtString` writes for it (`StrOut`), and
++returns `true`. -/
+ abbrev fmt.pp.handleMethods.spec : Prop :=
+-  ∀ (p : Loc) (x : GoInterface) (ii : GoInterfaceOk) (m : GoString) (P : GoString → Prop)
++  ∀ (p : Loc) (we : Bool) (ws : List w64) (x : GoInterface) (val : reflect.Value) (ii : GoInterfaceOk) (m : GoString) (P : GoString → Prop)
+     (bs : GoString) (wid prec : w64) (verb : w8),
+     x = interface.ok ii → MethodArg ii m →
+-    (verb = verb_s ∨ verb = verb_v ∨ verb = verb_x ∨ verb = verb_q) →
++    (verb = verb_s ∨ verb = verb_v ∨ verb = verb_x ∨ verb = verb_q ∨
++      (verb = verb_w ∧ we = true ∧ m = go!"Error")) →
+     (verb = verb_x → ∀ s, P s → s.length < 2 ^ 62) →
+-    {{ isPkgInit (PROP := IProp GF) pkg_id.fmt ∗ isPrinterA (GF := GF) p x bs noFlags wid prec ∗
++    {{ isPkgInit (PROP := IProp GF) pkg_id.fmt ∗ isPrinter (GF := GF) p we ws bs noFlags wid prec ∗
+         methodSpec ii m P }}
+-      (App (Val (p @!! go.GoType.PointerType pp.ty @!! go!"handleMethods")) (Val #(W32 (uint.nat verb))))
++      (App (App (App (Val (p @!! go.GoType.PointerType pp.ty @!! go!"handleMethods")) (Val #x)) (Val #val)) (Val #(W32 (uint.nat verb))))
+     {{ RET #true; ∃ s o : GoString, ⌜P s ∧ StrOut verb s o⌝ ∗
+-        isPrinterA p x (bs ++ o) noFlags wid prec }}
++        isPrinter p we ws (bs ++ o) noFlags wid prec }}
+ 
+ end spec
+ 
+diff --git a/Perennial/Spec/fmt/pp__printArg.lean b/Perennial/Spec/fmt/pp__printArg.lean
+index a519a65..00e1376 100644
+--- a/Perennial/Spec/fmt/pp__printArg.lean
++++ b/Perennial/Spec/fmt/pp__printArg.lean
+@@ -23,15 +23,15 @@ variable [package_sem : fmt.Assumptions]
+ /-- `p.printArg(arg, verb)` for the directive `%verb`, `%0Nverb` or `%.Pverb` (`md`: the flags,
+ width and precision `doPrintf` sets for it, `Mod.flags`, `Mod.wid`, `Mod.precW`) of an argument
+ `arg` that is `a` (`isArg`), in the verified subset (`Mod.Ok`): appends what Go writes for it
+-(`Mod.Out`), leaving `arg` in `p.arg`. -/
++(`Mod.Out`). `%w` needs a printer that wraps (`Errorf`'s). -/
+ abbrev fmt.pp.printArg.spec : Prop :=
+-  ∀ (p : Loc) (arg : GoInterface) (a : Arg) (bs : GoString) (md : Mod) (verb : w8),
+-    md.Ok verb a →
+-    {{ isPkgInit (PROP := IProp GF) pkg_id.fmt ∗ isPrinter p bs md.flags md.wid md.precW ∗
++  ∀ (p : Loc) (we : Bool) (ws : List w64) (arg : GoInterface) (a : Arg) (bs : GoString) (md : Mod) (verb : w8),
++    md.Ok verb a → (verb = verb_w → we = true) →
++    {{ isPkgInit (PROP := IProp GF) pkg_id.fmt ∗ isPrinter p we ws bs md.flags md.wid md.precW ∗
+         isArg arg a }}
+       (App (App (Val (p @!! go.GoType.PointerType pp.ty @!! go!"printArg")) (Val #arg)) (Val #(W32 (uint.nat verb))))
+     {{ RET #(); ∃ o : GoString, ⌜md.Out verb a o⌝ ∗
+-        isPrinterA p arg (bs ++ o) md.flags md.wid md.precW ∗ isArg arg a }}
++        isPrinter p we ws (bs ++ o) md.flags md.wid md.precW ∗ isArg arg a }}
+ 
+ end spec
+ 
+diff --git a/Perennial/TrustedCode/fmt.lean b/Perennial/TrustedCode/fmt.lean
+index ffd702e..c630a95 100644
+--- a/Perennial/TrustedCode/fmt.lean
++++ b/Perennial/TrustedCode/fmt.lean
+@@ -1,16 +1,11 @@
+ /-
+-Trusted code for the Go `fmt` package, in namespace `fmt` (as the generated package): the two
+-primitive stubs of its Go model (`goose/model/overlay/fmt/print.go`, `Perennial/Code/fmt.toml`),
+-`Printf` (as on lean: its write to standard output is not modelled), the stuck `pp.printValue` and
+-`pp.fmtComplex`, and the opaque `Sscanf` and `Println`. Everything else of `fmt` is
+-goose's translation: the real print path, and the models of `errorf`, `Fprintf`, `pp.doPrint` and
+-`printfFormat` (`Printf`'s formatting) with their model printer.
++Trusted code for the Go `fmt` package of Go 1.27.3, in namespace `fmt` (as the generated package): the
++stuck `pp.printValue` and `pp.fmtComplex`. Everything else that `Perennial/Code/fmt.toml` keeps is
++goose's translation of Go's own declarations.
+ -/
+ module
+ 
+ public import Perennial.Golang.Defn
+-public import Perennial.Code.errors
+-public import Perennial.TrustedCode.arbitraryString
+ 
+ @[expose] public section
+ 
+@@ -22,122 +17,20 @@ namespace fmt
+ section code
+ variable [GooseExts] [GoGlobalContext]
+ 
+-/-- `underlyingAs[T](x)`: `x`'s value as a `T` and `true` if `x`'s dynamic type has `T`'s
+-underlying type, else `T`'s zero value and `false` (also for a `nil` `x`), which plain Go cannot
+-test without reflection (the Go body: `reflect.ValueOf(x)` at `T`'s kind, converted to `T`). The
+-instruction `TypeAssertUnderlying2 T` (`InterfaceSemantics.type_assert_underlying2_step`), which
+-steps for the integer types and `string`, the `T`s the model printer asks; at any other `T` it is
+-stuck, less defined than Go. -/
+-def underlyingAs.impl (T : go.GoType) : val :=
+-  (LamV "x" (App (Val (GoInstruction (TypeAssertUnderlying2 T))) (Var "x")))
+-
+-/-- `kindIs[T](x)`: whether `x`'s dynamic type has `T`'s underlying type: the second result of
+-`TypeAssertUnderlying2 T` (`underlyingAs[T]`'s second result, which the Go body returns). A stub
+-rather than a translation of that body, which binds `underlyingAs`'s first result, the value `x`
+-holds: the logic cannot step past binding an arbitrary interface's value (it may be a panic value
+-as far as the logic knows), and `isIntKind`/`isStrKind` ask `kindIs` of any argument. Stuck at a
+-`T` other than the integer types and `string`, as `underlyingAs`. -/
+-def kindIs.impl (T : go.GoType) : val :=
+-  (LamV "y" (Snd (App (Val (GoInstruction (TypeAssertUnderlying2 T))) (Var "y"))))
+-
+-/-- `Printf(format, a...)`: formats with the model's `printfFormat` (the printer, the model
+-printer's `doPrintf` and `p.free()` of Go's `Fprintf(os.Stdout, format, a...)`, without the write;
+-`goose/model/overlay/fmt/print.go`), calling what Go's formatting calls of the arguments, and returns
+-an arbitrary count and either `nil` or an arbitrary error: writing to standard output is not
+-modelled (Go returns the count of bytes written and the error of the write; translating the write
+-needs a semantics primitive for an arbitrary interface value, its error). Lean's trusted `Printf`
+-with its call `doPrintf(format, a, false)` of the former hand-written model printer replaced by
+-`printfFormat(format, a)`. Goose's translation (by the goose of this revision, with its function
+-results in cells `$resI`) of
+-
+-```go
+-func Printf(format string, a ...any) (int, error) {
+-	printfFormat(format, a)
+-	n := int(arbitrary())
+-	if arbitrary() == 0 {
+-		return n, nil
+-	}
+-	return n, errors.New(arbitraryString())
+-}
+-```
+-
+-with these edits: the call `arbitrary()` replaced by `ArbitraryInt` (as in `arbitraryString`);
+-goose's `FuncResolve f [] #()` of a helper of this file replaced by `f`; the name
+-`printfFormat`, defined in `Perennial/Code/fmt.lean` (which imports this file), written out as
+-`go!"fmt.printfFormat"`. -/
+-noncomputable def Printf.impl : val :=
+-  (LamV "format"
+-  (Lam "a"
+-  (Let "$res0" (App (Val (GoInstruction (GoAlloc go.int))) (App (Val (GoInstruction (GoZeroVal go.int))) (Val #())))
+-  (Let "$res1" (App (Val (GoInstruction (GoAlloc go.error))) (App (Val (GoInstruction (GoZeroVal go.error))) (Val #())))
+-  (Seq (App (Val exceptionDo)
+-  (Let "a" (App (Val (GoInstruction (GoAlloc (go.GoType.SliceType go.any)))) (Var "a"))
+-  (Let "format" (App (Val (GoInstruction (GoAlloc go.string))) (Var "format"))
+-  (App (App (Val exceptionSeq) (Lam BAnon
+-  (Let "$r0" (App (Val (GoInstruction (Convert go.uint64 go.int))) ArbitraryInt)
+-  (Let "n" (App (Val (GoInstruction (GoAlloc go.int))) (App (Val (GoInstruction (GoZeroVal go.int))) (Val #())))
+-  (App (App (Val exceptionSeq) (Lam BAnon
+-  (App (App (Val exceptionSeq) (Lam BAnon
+-  (Let "$r0" (App (Val (GoInstruction (GoLoad go.int))) (Var "n"))
+-  (Let "$r1" (Let "$a0" (App (Val arbitraryString) (Val #()))
+-  (App (App (Val (GoInstruction (FuncResolve _root_.Perennial.errors.New []))) (Val #())) (Var "$a0")))
+-  (App (App (Val exceptionSeq) (Lam BAnon
+-  (App (App (Val exceptionSeq) (Lam BAnon
+-  (App (Val doReturn)
+-  (Val #()))))
+-  (App (Val doExecute)
+-  (App (Val (GoInstruction (GoStore go.error))) (Pair (Var "$res1") (Var "$r1")))))))
+-  (App (Val doExecute)
+-  (App (Val (GoInstruction (GoStore go.int))) (Pair (Var "$res0") (Var "$r0")))))))))
+-  (If (App (Val (GoInstruction (Convert go.untypedBool go.bool))) (App (Val (GoInstruction (GoOp GoEquals go.uint64))) (Pair ArbitraryInt (Val #(W64 0)))))
+-  (Let "$r0" (App (Val (GoInstruction (GoLoad go.int))) (Var "n"))
+-  (Let "$r1" (App (Val (GoInstruction (Convert go.untypedNil go.error))) (Val UntypedNil))
+-  (App (App (Val exceptionSeq) (Lam BAnon
+-  (App (App (Val exceptionSeq) (Lam BAnon
+-  (App (Val doReturn)
+-  (Val #()))))
+-  (App (Val doExecute)
+-  (App (Val (GoInstruction (GoStore go.error))) (Pair (Var "$res1") (Var "$r1")))))))
+-  (App (Val doExecute)
+-  (App (Val (GoInstruction (GoStore go.int))) (Pair (Var "$res0") (Var "$r0")))))))
+-  (App (Val doExecute)
+-  (Val #()))))))
+-  (App (Val doExecute)
+-  (App (Val (GoInstruction (GoStore go.int))) (Pair (Var "n") (Var "$r0")))))))))
+-  (App (Val doExecute)
+-  (Let "$a0" (App (Val (GoInstruction (GoLoad go.string))) (Var "format"))
+-  (Let "$a1" (App (Val (GoInstruction (GoLoad (go.GoType.SliceType go.any)))) (Var "a"))
+-  (App (App (App (Val (GoInstruction (FuncResolve go!"fmt.printfFormat" []))) (Val #())) (Var "$a0")) (Var "$a1")))))))))
+-  (Pair (App (Val (GoInstruction (GoLoad go.int))) (Var "$res0")) (App (Val (GoInstruction (GoLoad go.error))) (Var "$res1"))))))))
+-
+-/-- `(*pp).printValue(value reflect.Value, verb rune, depth int)` (go1.26.11 `fmt/print.go:767`)
+-formats a `reflect.Value` by reflection: it switches on `value.Kind()` and walks maps (sorted by
+-`internal/fmtsort`), structs, pointers, arrays and slices, calling itself on their elements and
+-`handleMethods` on the extractable ones. `printArg` calls it for an operand with no simple case
+-and no formatting method, for a `reflect.Value` operand, and for a `[]byte` under a verb `fmtBytes`
+-does not take (`print.go:546`, `:754`, `:760`); `badVerb` for a `reflect.Value` (`:395`). **Stuck**
+-(`Panic`, the stuck primitive): no behaviour, so a verified program never reaches it. Less defined
+-than Go, never more. Trusted rather than a Go model (`gomodel.Stuck` in
+-`goose/model/overlay/fmt`) so that gc keeps the real body: an overlay model would block the
+-`syscall` and `os` tests of `etc/model-tests.sh`, which print named types through the real
+-`Sprintf`. -/
++/-- `(*pp).printValue(value reflect.Value, verb rune, depth int)` (go1.27.3 `fmt/print.go`) formats a
++`reflect.Value` by reflection. `printArg` calls it for an operand with no simple case and no formatting
++method, for a `reflect.Value` operand, and for a `[]byte` under a verb `fmtBytes` does not take;
++`badVerb` for a `reflect.Value`. **Stuck** (`Panic`, the stuck primitive): no behaviour, so a verified
++program never reaches it. Less defined than Go, never more. -/
+ def pp.printValue.impl : val :=
+   λ: "p" "value" "verb" "depth", Panic "fmt: printValue is not modelled"
+ 
+-/-- `(*pp).fmtComplex(v complex128, size int, verb rune)` (go1.26.11 `fmt/print.go:471`) formats
+-a complex number as two `fmtFloat` calls on `real(v)` and `imag(v)`, built-ins goose does not
+-translate. `printArg` calls it for a `complex64` or `complex128` operand (`print.go:716`, `:718`),
+-`printValue` for a value of complex kind. **Stuck** (`Panic`, the stuck primitive): no behaviour,
+-so a verified program never reaches it. Less defined than Go, never more (trusted rather than a Go
+-model, as `pp.printValue`). -/
++/-- `(*pp).fmtComplex(arg any, value reflect.Value, v complex128, size int, verb rune)` (go1.27.3
++`fmt/print.go`) formats a complex number as two `fmtFloat` calls on `real(v)` and `imag(v)`, built-ins
++goose does not translate. **Stuck** (`Panic`, the stuck primitive): no behaviour, so a verified program
++never reaches it. Less defined than Go, never more. -/
+ def pp.fmtComplex.impl : val :=
+-  λ: "p" "v" "size" "verb", Panic "fmt: fmtComplex is not modelled"
+-
+-/-- `Sscanf(str string, format string, a ...any) (n int, err error)` (go1.26.11 `fmt/scan.go`): `Fscanf` over a `stringReader`, the scanner of `scan.go`. Not translated: goose rejects the `complex` built-in (`ss.scanComplex`), and `ss.scanOne` stores into operands of other types through `reflect.Value` setters the reflect model leaves unmodelled. **An `opaque` body, not a model**: nothing here says what it does. It is an uninterpreted constant of the language, the same in every `go.Semantics` instance (it takes only `[GooseExts] [GoGlobalContext]`), to which the generated `Assumptions` pin the function table (its `_unfold` field), so that no instance can bind the function to another body (etcd-grove#94). Perennial claims nothing about it: a client that calls it states what it relies on as its own trust-boundary assumption. -/
+-opaque Sscanf.impl [GooseExts] [GoGlobalContext] : val
+-
+-/-- `Println(a ...any) (n int, err error)` (`fmt/print.go`): `Fprintln(os.Stdout, a...)`. Not translated: `os.Stdout` is trusted with no allocation (`TrustedCode/os.lean`), so a translated load of it would be stuck, and the write, `(*os.File).Write`, is names-only. **An `opaque` body, not a model**: nothing here says what it does. It is an uninterpreted constant of the language, the same in every `go.Semantics` instance (it takes only `[GooseExts] [GoGlobalContext]`), to which the generated `Assumptions` pin the function table (its `_unfold` field), so that no instance can bind the function to another body (etcd-grove#94). Perennial claims nothing about it: a client that calls it states what it relies on as its own trust-boundary assumption. -/
+-opaque Println.impl [GooseExts] [GoGlobalContext] : val
++  λ: "p" "arg" "value" "v" "size" "verb", Panic "fmt: fmtComplex is not modelled"
+ 
+ end code
+ end fmt

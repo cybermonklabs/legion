@@ -180,14 +180,15 @@ phase check-generate python3 "$P/translation-check.py" generate --module "$MOD" 
 GENERATED=$P/.lake/packages/perennial/Perennial/Code/github_com/sjawhar/envoy/internal/cipher/cedarpolicy.lean
 wrote installed-translation "$GENERATED"
 
-phase build-code bash -c 'cd "$1" && lake build Perennial.Code.github_com.sjawhar.envoy.internal.cipher.cedarpolicy Perennial.Proof.time.Link' _ "$P"
+phase build-code bash -c 'cd "$1" && lake build Perennial.Code.github_com.sjawhar.envoy.internal.cipher.cedarpolicy \
+  Perennial.Proof.time.Link Perennial.Proof.fmt.Link' _ "$P"
 # The gates build what they import. These are built first so that the check of what the build read
 # comes after everything it could have read. The three files named InCompile fail unless the loop
 # bodies that the proofs are about stand in the translated compile.
 phase build-proofs bash -c 'cd "$1" && lake build CipherProof.Proof.Subset CipherProof.Controls.Instances \
   CipherProof.Statements.Compile CipherProof.Proof.RowViews CipherProof.Proof.Contents CipherProof.Proof.Small \
-  CipherProof.Proof.Scoped CipherProof.Proof.Init CipherProof.Proof.Keys CipherProof.Proof.CredentialLoop \
-  CipherProof.Proof.CedarTypes CipherProof.Controls.SliceRange CipherProof.Controls.ViewBodyInCompile \
+  CipherProof.Proof.Scoped CipherProof.Proof.Init CipherProof.Proof.Keys CipherProof.Proof.ErrorfRows \
+  CipherProof.Proof.Initialised CipherProof.Controls.SliceRange CipherProof.Controls.ViewBodyInCompile \
   CipherProof.Controls.CredentialBodyInCompile CipherProof.Controls.ProfileBodyInCompile' _ "$P"
 wrote built-proof "$P/.lake/build/lib/lean/CipherProof/Proof/RowViews.olean"
 

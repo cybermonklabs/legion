@@ -15,8 +15,8 @@ import CipherProof.Proof.Small
 import CipherProof.Proof.Scoped
 import CipherProof.Proof.Init
 import CipherProof.Proof.Keys
-import CipherProof.Proof.CredentialLoop
-import CipherProof.Proof.CedarTypes
+import CipherProof.Proof.ErrorfRows
+import CipherProof.Proof.Initialised
 import CipherProof.Controls.SliceRange
 
 open Lean

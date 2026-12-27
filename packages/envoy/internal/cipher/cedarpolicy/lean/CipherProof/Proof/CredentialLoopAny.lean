@@ -1,7 +1,7 @@
 /-
 The loop of `compile` over a revision's credentials, for every list of rows: it keeps them all, or it
 returns an error at the first row whose name is empty or repeats an earlier one. `herr` is a premise
-about `fmt.Errorf` that nothing in this project discharges yet, so no claim list names the theorem.
+about `fmt.Errorf`, and `Proof/ErrorfRows.lean` has the theorem without it.
 -/
 module
 

@@ -56,8 +56,8 @@ Perennial.CipherBridge.wp_uid
 Perennial.CipherBridge.wp_Policy_Effect
 Perennial.CipherBridge.wp_scopedEntity
 
-# The loop over the credentials, for rows whose names are not empty and are distinct. The rows that
-# make compile return an error are not proved.
+# The loop over the credentials. The last theorem is for every list of rows and assumes nothing about
+# fmt.Errorf. The two before it are given what Errorf returns.
 Perennial.CipherBridge.wp_slice_for_range
 CipherProof.Controls.count_three
 CipherProof.Controls.return_first
@@ -71,9 +71,35 @@ Perennial.CipherBridge.credView_fresh
 Perennial.CipherBridge.credViews_step_app
 Perennial.CipherBridge.credViews_step_notApp
 Perennial.CipherBridge.wp_credential_loop_distinctNonEmptyNames
+Perennial.CipherBridge.wp_credential_body_error
+Perennial.CipherBridge.credPrefixOk_step
+Perennial.CipherBridge.wp_credential_loop_any
+Perennial.CipherBridge.wp_credential_loop
 
-# Package initialisation. `types` holds its 23 variables, and the last two leave `fmt`'s initialiser as
-# their one premise. `fmt`'s is not proved.
+# Go 1.27.3's own fmt.Errorf and the printer it runs, over its own strconv, on the formats of fmt.Fits.
+# wp_Errorf_printed is for a format with no %w and wp_Errorf_wrapping for one with one. The errorf_
+# theorems are the calls that compile and ParsePolicy make.
+Perennial.strconv.wp_AppendQuote
+Perennial.fmt.pp.wp_doPrintf
+Perennial.CipherBridge.errorString_methodArg
+Perennial.CipherBridge.wrapError_methodArg
+Perennial.CipherBridge.wp_Errorf_printed
+Perennial.CipherBridge.wp_Errorf_wrapping
+Perennial.CipherBridge.wrapError_printable
+Perennial.CipherBridge.errorf_credential_name
+Perennial.CipherBridge.errorf_profile_name
+Perennial.CipherBridge.errorf_profile_credential
+Perennial.CipherBridge.errorf_policy_id
+Perennial.CipherBridge.errorf_revision_wraps
+Perennial.CipherBridge.errorf_policy_wraps
+Perennial.CipherBridge.errorf_text_control
+
+# Package initialisation. The theorems named _initialised have no premise about another package. Those
+# before them are given the initialisers of the packages that theirs imports.
+Perennial.fmt.wp_initialize'
+Perennial.CipherBridge.cedarGoInternal_initialised
+Perennial.CipherBridge.cedarGoTypes_initialised
+Perennial.CipherBridge.ast_initialised
 Perennial.CipherBridge.wp_Errorf_plain
 Perennial.CipherBridge.cedarGoInternal_wp_initialize'
 Perennial.CipherBridge.ast_wp_initialize'

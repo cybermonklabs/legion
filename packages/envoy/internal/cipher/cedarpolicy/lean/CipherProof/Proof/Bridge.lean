@@ -15,6 +15,7 @@ public import Perennial.Golang.Theory
 public import Perennial.Proof.ProofPrelude
 public import Perennial.Proof.cmp.Base
 public import Perennial.Proof.errors.Base
+public import Perennial.Proof.fmt.Base
 public import Perennial.Proof.math.bits.Base
 public import Perennial.Proof.slices.Base
 public import Perennial.Proof.sync.Base
@@ -41,20 +42,11 @@ variable [package_sem : github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Ass
 
 `define_is_pkg_init` builds a package's fact from the facts of the packages it imports, so these come
 in dependency order. `cmp`, `errors`, `math/bits`, `slices`, `sync`, `time` and `internal/stringslite` are
-Perennial's own modules, and their facts are the ones Perennial proves.
+Perennial's own modules, and their facts are the ones Perennial proves. `fmt` and `strconv` are
+translated from the Go that builds the program, and Perennial's proofs of them are ported to that.
 
-A fact says what has to be shown. That a package's initialiser establishes it is a theorem, and only
-`internal` and `x/exp/ast` have one (`Proof/CedarInternal.lean`, `Proof/Init.lean`), each given the
-packages it imports. -/
-
-/-- A debt. `fmt` has a pool of printers, and this says nothing of it. `fmt` is translated here because
-`Errorf` reaches functions of `fmt/print.go` that differ between Go 1.26.11, which Perennial models,
-and 1.27.3. -/
-instance fmt_isPkgInit_inst : IsPkgInit (IProp GF) pkg_id.fmt :=
-  define_is_pkg_init iprop(True)
-
-instance fmt_get_isPkgInit_wf_inst : GetIsPkgInitWf (IProp GF) pkg_id.fmt :=
-  build_get_is_pkg_init_wf
+A fact says what has to be shown. That a package's initialiser establishes it is a theorem, and of the
+packages below `types` and `x/exp/ast` have one (`Proof/Initialised.lean`). -/
 
 instance types_isPkgInit_inst :
     IsPkgInit (IProp GF) pkg_id.github_com.cedar_policy.cedar_go.types :=

@@ -1,7 +1,7 @@
 /-
 One pass of the loop of `compile` over a revision's credentials, for a row that `compile` refuses: its
-name is empty, or an earlier row has it. `herr` is a premise about `fmt.Errorf`, and nothing in this
-project discharges it yet, so no claim list names this theorem.
+name is empty, or an earlier row has it. `herr` is a premise about `fmt.Errorf`, which
+`Proof/ErrorfRows.lean` proves.
 -/
 module
 

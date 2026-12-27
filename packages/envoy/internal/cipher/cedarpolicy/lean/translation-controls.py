@@ -121,8 +121,8 @@ def main() -> int:
     failed = 0
 
     # The checker reads each patch beside the lock it is given.
-    for table in ("perennial_patch", "goose_patch"):
-        shutil.copy(HERE / lock[table]["file"], args.work)
+    for table in (*lock["perennial_patch"].values(), lock["goose_patch"]):
+        shutil.copy(HERE / table["file"], args.work)
 
     def arm(name: str, code: int, lines: list[str], lock_text: str = text, module: Path | None = None,
             project: Path | None = None, gomodcache: Path | None = None, patch: bool = False) -> None:
@@ -230,20 +230,21 @@ def main() -> int:
         target.write_text(original)
         extra.unlink(missing_ok=True)
 
-    # The patch of Perennial. A patch is read beside the lock, so each arm has its own copy.
+    # The patch of Perennial's time. A patch is read beside the lock, so each arm has its own copy.
     config = "Perennial/Code/time.toml"
-    original_patch = (HERE / lock["perennial_patch"]["file"]).read_text()
+    time_patch = lock["perennial_patch"]["time"]
+    original_patch = (HERE / time_patch["file"]).read_text()
 
     def patch_arm(name: str, code: int, lines: list[str], patch: str | None = original_patch,
-                  record: bool = False, lock_text: str = text, table: str = "perennial_patch") -> None:
-        recorded, file = lock[table], f"{name}.patch"
+                  record: bool = False, lock_text: str = text, table: dict = time_patch) -> None:
+        file = f"{name}.patch"
         if patch is not None:
             (args.work / file).write_text(patch)
-        lock_text = substitute(lock_text, rf'^file = "{re.escape(recorded["file"])}"', f'file = "{file}"')
+        lock_text = substitute(lock_text, rf'^file = "{re.escape(table["file"])}"', f'file = "{file}"')
         if record:
             digest = hashlib.sha256(patch.encode()).hexdigest()
-            lock_text = substitute(lock_text, rf'^sha256 = "{recorded["sha256"]}"', f'sha256 = "{digest}"')
-        arm(name, code, lines, lock_text, patch=table == "perennial_patch")
+            lock_text = substitute(lock_text, rf'^sha256 = "{table["sha256"]}"', f'sha256 = "{digest}"')
+        arm(name, code, lines, lock_text, patch=table is not lock["goose_patch"])
 
     patch_arm("patch-unmodified", 0, ["MATCHES patch"])
     patch_arm("patch-missing", 2, ["UNKNOWN Unknown: no patch at patch-missing.patch"], patch=None)
@@ -262,14 +263,36 @@ def main() -> int:
     finally:
         config_file.write_text(patched_config)
 
+    # The patch of Perennial's fmt and strconv. The altered line is one of the two trusted stubs: it makes
+    # a function that must have no behaviour return, so a proof could pass through it.
+    fmt_patch = lock["perennial_patch"]["fmt"]
+    original_fmt = (HERE / fmt_patch["file"]).read_text()
+    stub = '+  λ: "p" "arg" "value" "v" "size" "verb", '
+    altered = original_fmt.replace(stub + 'Panic "fmt: fmtComplex is not modelled"', stub + "#()", 1)
+    trusted = "Perennial/TrustedCode/fmt.lean"
+    patch_arm("fmt-patch-missing", 2, ["UNKNOWN Unknown: no patch at fmt-patch-missing.patch"], patch=None, table=fmt_patch)
+    patch_arm("fmt-patch-altered", 1, ["DIFFERS patch: recorded"], altered, table=fmt_patch)
+    patch_arm("fmt-patch-altered-and-recorded", 1, [f"DIFFERS patched {trusted}: recorded"], altered, record=True, table=fmt_patch)
+    # A patch that changes one file more than the lock says, with everything else recorded.
+    row = re.escape(f'"{trusted}" = ') + r"\{[^\n]*\}\n"
+    arm("fmt-patch-file-not-recorded", 1, [f"DIFFERS patched {trusted}: changed and not recorded"],
+        substitute(text, "^" + row, ""), patch=True)
+    trusted_file, patched_stubs = root / trusted, (root / trusted).read_text()
+    try:
+        trusted_file.write_text((args.perennial / trusted).read_text())
+        arm("fmt-patch-not-in-the-project", 1, [f"DIFFERS consumed {trusted}: recorded"], project=args.project)
+    finally:
+        trusted_file.write_text(patched_stubs)
+
     # The patch of Goose, with the same faults.
-    original_goose = (HERE / lock["goose_patch"]["file"]).read_text()
+    goose_patch = lock["goose_patch"]
+    original_goose = (HERE / goose_patch["file"]).read_text()
     altered = original_goose.replace("types.UntypedString, types.UntypedFloat:", "types.UntypedString, types.UntypedNil:", 1)
     constants_file = "Perennial/Code/github_com/cedar_policy/cedar_go/types.lean"
-    patch_arm("goose-patch-missing", 2, ["UNKNOWN Unknown: no patch at goose-patch-missing.patch"], patch=None, table="goose_patch")
-    patch_arm("goose-patch-altered", 1, ["DIFFERS patch: recorded"], altered, table="goose_patch")
+    patch_arm("goose-patch-missing", 2, ["UNKNOWN Unknown: no patch at goose-patch-missing.patch"], patch=None, table=goose_patch)
+    patch_arm("goose-patch-altered", 1, ["DIFFERS patch: recorded"], altered, table=goose_patch)
     patch_arm("goose-patch-altered-and-recorded", 1, [f"DIFFERS generated {constants_file}: recorded"], altered,
-              record=True, table="goose_patch")
+              record=True, table=goose_patch)
     # What Goose writes without the patch is recorded too, so the patch cannot be the reason for more.
     unpatched = lock["goose_patch"]["unpatched"][constants_file]
     arm("goose-unpatched-digest-changed", 1, [f"DIFFERS unpatched {constants_file}: recorded"],

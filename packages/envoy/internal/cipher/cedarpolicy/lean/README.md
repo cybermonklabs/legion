@@ -118,18 +118,26 @@ Three things in the lock change what a generator would do by itself.
   constants. The checker applies it to a copy, builds that copy, and translates with it. It then
   translates with Goose as it is, and only the file the lock names may differ.
 
-proofgen leaves a `sorry` where it cannot state a type's instances, in the modules it writes for `fmt`
-and `regexp` among others. The lock records how many each file has. A theorem that used one would rest
-on `sorryAx`, and the gate refuses that; `verify.sh` gives the gate such a theorem and requires the
-refusal.
+The proofs of `fmt` and `strconv` are Perennial's, ported. Perennial has both packages from Go 1.26.11,
+and the program's are 1.27.3's: its printer passes the argument along where 1.26.11's kept it in two
+fields, and `strconv` has other tables of printable characters. So the lock has both translated from
+1.27.3, with no Go model, and `perennial-fmt.patch` ports the proofs and adds `%w`. It changes nothing
+that a generator reads. Of the seven functions that Perennial trusts in `fmt` it keeps two,
+`pp.printValue` and `pp.fmtComplex`. Both are stuck, so a proof cannot pass through them, and one of the
+controls gives `fmtComplex` a result and requires the check to refuse it.
+
+proofgen leaves a `sorry` where it cannot state a type's instances, in the modules it writes for
+`regexp` and for cedar-go's `types` among others. The lock records how many each file has. A theorem that
+used one would rest on `sorryAx`, and the gate refuses that; `verify.sh` gives the gate such a theorem
+and requires the refusal.
 
 `translation-controls.py` shows that the check can fail, and for each fault's own reason. The
 unmodified inputs run first and must pass, because a fault that goes red for a neighbour's reason
 shows nothing. Each arm then changes one thing — a digest, a removed row, a removed table, a
 generated file edited or added under the project, the package at a later commit, cedar-go's
 version, its checksum, a replacement of it, a byte of its resolved directory, the recorded Go
-version, the recorded generator revision, the name of the embedded file, either patch missing,
-altered, or altered with its new digest recorded — and the check must print that arm's lines and no
+version, the recorded generator revision, the name of the embedded file, any of the three patches
+missing, altered, or altered with its new digest recorded — and the check must print that arm's lines and no
 other line. The script also compares each constant that the patched Goose folds with the value Go
 computes, at each kind of type and at the ends of the integer types, and requires Goose to stop at
 one that is not an integer where Go needs an integer.
@@ -184,17 +192,24 @@ that is missing, listed twice or not a theorem answers unknown rather than passi
 - **The Go-side gate covers parts of `compile`, not `compile`.** `expected-claims-bridge.txt` lists
   what it checks: `scopeCanMatch` and the facts that tie its Boolean to Cedar's `canMatch`; the loop
   over the views, for one row; four small functions that `compile` uses; and the loop over the
-  credentials, for rows whose names are not empty and are distinct. The loop over the profiles, the
-  loop over the rows, and every path on which `compile` returns an error are outside every claim. A
-  theorem's premises are part of what it says: those
+  credentials, for every list of rows, with the error it returns for an empty or repeated name. The
+  loop over the profiles, the loop over the rows and the functions that it calls, `ParsePolicy` among
+  them, are outside every claim. A theorem's premises are part of what it says: those
   about a row's scopes ask that a scope's Go type is what it says it is, which cedar-go's parser
   gives and nothing here proves.
-- That every package `compile` reaches is initialised. The initialisers of cedar-go's `internal`,
-  `types` and `x/exp/ast` are proved, with `errors` and `time` from Perennial's proofs, on one premise:
-  that `fmt`'s initialiser establishes its fact. That premise is not discharged. The facts that
-  `CipherProof/Proof/Bridge.lean` gives for `fmt`, `record` and `policy` say nothing of those
-  packages' variables, and the one for `regexp` leaves out its pools. Perennial's proofs of `errors`
-  and `time` assume its models of reflection and of the clock, which these theorems name as instances.
+- That every package `compile` reaches is initialised. The initialisers of `fmt` and of cedar-go's
+  `internal`, `types` and `x/exp/ast` are proved with no premise about another package
+  (`CipherProof/Proof/Initialised.lean`). The facts that `CipherProof/Proof/Bridge.lean` gives for
+  `record` and `policy` say nothing of those packages' variables, and the one for `regexp` leaves out
+  its pools. Perennial's proofs of `errors`, `reflect` and `time` assume its models of reflection and of
+  the clock, which these theorems name as instances.
+- That every library package is the binary's Go. `fmt` and `strconv` are. The others are Perennial's
+  translation of Go 1.26.11. Translated from 1.27.3 with the same filters, 16 of them came out byte for
+  byte the same, `errors`, `io`, `iter`, `cmp`, `math/bits`, `sync/atomic` and `unicode/utf8` among
+  them (measured on 2026-12-27). `slices` and `io/fs` differed in comments and line numbers.
+  `internal/abi`, `internal/poll` and `internal/stringslite` differed in declarations, and `sync`,
+  `reflect`, `time`, `runtime`, `math`, `internal/reflectlite`, `internal/sync` and `internal/bytealg`,
+  which have Go models, were not compared. `verify.sh` does not run that measurement.
 - That `types` initialises one variable without a name, which is `var _ EntityGetter = EntityMap{}`,
   beyond making a map: `Entity`'s memory instances are holes, because `internal/mapset` is not
   translated. `CipherProof/Proof/CedarTypes.lean` keeps them out of its proof, and the gate's axiom
