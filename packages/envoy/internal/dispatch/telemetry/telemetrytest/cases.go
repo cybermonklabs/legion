@@ -526,6 +526,7 @@ func (s *Store) insertTimes(t testing.TB, views map[string]string, name, began s
 func (c Case) publishAgain(t testing.TB, s *Store, views map[string]string, subjects []string, send Sender, first []Message, afterFirst CaseCounts) []Message {
 	t.Helper()
 	name := filepath.Base(c.Dir)
+	var planted []Message
 	stored := s.storedOn(t, subjects)
 	var held []Message
 	for _, publish := range c.Publishes {
@@ -539,10 +540,18 @@ func (c Case) publishAgain(t testing.TB, s *Store, views map[string]string, subj
 		}
 		stored = s.storedSince(t, c.publishName(publish)+": second way", subjects, stored, anew)
 		t.Logf("%s: second way: the route stored %d of %d messages (duplicate %t)", c.publishName(publish), sent.Stored, len(sent.Messages), sent.Duplicate)
+		planted = append(planted, s.read(anew)...)
 		held = append(held, s.read(sent.Messages)...)
 	}
 	s.Settle(t)
 	s.storedSince(t, name+": second way, after the last publish", subjects, stored, nil)
+	if len(planted) > 0 {
+		last := planted[len(planted)-1]
+		newest := s.Query(t, Admin, "SELECT max(written_at) FROM events.bus WHERE "+copiesOf(last))
+		before := s.count(t, "SELECT count() FROM events.bus WHERE "+copiesOf(last))
+		s.exec(t, "ALTER TABLE events.bus DELETE WHERE "+copiesOf(last)+" AND written_at = toDateTime64('"+newest+"', 3, 'UTC') SETTINGS mutations_sync = 2")
+		t.Logf("PLANTED %s: the newest of %d copies of the message on %s is taken out of events.bus, %d are left", name, before, last.Subject, s.count(t, "SELECT count() FROM events.bus WHERE "+copiesOf(last)))
+	}
 	hashes := bodyHashes(first)
 	for _, table := range slices.Sorted(maps.Keys(afterFirst)) {
 		final := s.final(t, views, table, hashes)
