@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -287,11 +288,19 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		t.Fatalf("analyze seeded shapes: %v", err)
 	}
 
-	singleHandler, _, _ := newTestServer(t, testServerOptions{
+	singleHandler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		store:         single,
 		documentClock: clocktest.Held(),
 	})
-	_ = readArtifactVersionStats(t, single.Pool)
+	requestContext := withRequestViewer(served.requestContext(t.Context()), model.BrowserActor("alice"))
+	readStats := func() artifactVersionStats {
+		t.Helper()
+		if _, err := served.deps.Store.Pool.Exec(requestContext, `select pg_stat_force_next_flush()`); err != nil {
+			t.Fatalf("flush the request connection's statistics: %v", err)
+		}
+		return readArtifactVersionStats(t, single.Pool)
+	}
+	_ = readStats()
 
 	t.Run("control count(*) exceeds bound", func(t *testing.T) {
 		deep := byName["deep"]
@@ -559,9 +568,9 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	for _, row := range rows {
 		measuredStats[row.name] = map[string]singleMeasure{}
 		for _, issue := range resolveIssues(row.sizes) {
-			before := readArtifactVersionStats(t, single.Pool)
+			before := readStats()
 			resp := dispatchRequest(t, singleHandler, http.MethodGet, row.path(issue), nil, "alice")
-			delta := readArtifactVersionStats(t, single.Pool).sub(before)
+			delta := readStats().sub(before)
 			if resp.Code != http.StatusOK {
 				t.Fatalf("%s on %s (SingleConnection): status=%d body=%s", row.name, issue.shape.name, resp.Code, resp.Body.String())
 			}
@@ -638,9 +647,9 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	}
 	cutMeasures := make([]singleMeasure, len(cutCases))
 	for index, tc := range cutCases {
-		before := readArtifactVersionStats(t, single.Pool)
+		before := readStats()
 		resp := dispatchRequest(t, singleHandler, http.MethodGet, cutPath(tc), nil, "alice")
-		delta := readArtifactVersionStats(t, single.Pool).sub(before)
+		delta := readStats().sub(before)
 		if resp.Code != http.StatusOK {
 			t.Fatalf("%s (SingleConnection): status=%d body=%s", tc.name, resp.Code, resp.Body.String())
 		}
