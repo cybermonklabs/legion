@@ -89,6 +89,7 @@ func TestAStatementThatCanBringInAFileLeavesNoKey(t *testing.T) {
 		`register_toolchains("@pinned//:all")`:      `it registers "@pinned//:all", and no version in MODULE.bazel fixes that`,
 		`register_toolchains("@ours//:all")`:        `it registers "@ours//:all", and no version in MODULE.bazel fixes that`,
 		`register_toolchains("@zig_other//:all")`:   `it registers "@zig_other//:all", and no version in MODULE.bazel fixes that`,
+		`register_toolchains("zig_sdk//:linux")`:    `it registers "zig_sdk//:linux", and no version in MODULE.bazel fixes that`,
 		`register_execution_platforms("//tools:x")`: "testkeys does not know register_execution_platforms",
 		`use_repo(go_sdk, **{"a": "pinned"})`:       "testkeys does not know use_repo",
 		`mine = use_repo_rule("@bazel_tools//tools/build_defs/repo:local.bzl", "local_repository")`: "testkeys does not know what @bazel_tools//tools/build_defs/repo:local.bzl brings in",
@@ -100,11 +101,15 @@ func TestAStatementThatCanBringInAFileLeavesNoKey(t *testing.T) {
 		`use_extension("@rules_go//go:extensions.bzl", "go_sdk").download(version = "1.27.3")`:      unread,
 		`[go_sdk.download(version = v) for v in ["1.27.3"]]`:                                        unread,
 		`go_sdk.from_file(go_work = "//:go.work") or 1`:                                             unread,
+		`("@zig_sdk//:linux")`:                                                                      unread,
 	} {
 		want = fmt.Sprintf("testkeys cannot follow line %d of MODULE.bazel: %s", line, want)
 		if _, err := buildInputs(checkoutOf(t, someModule+text+"\n", "\n", nil)); err == nil || err.Error() != want {
 			t.Errorf("%s is refused because %v, want %q", text, err, want)
 		}
+	}
+	if _, err := buildInputs(checkoutOf(t, someModule+`include("//bazel:gone.MODULE.bazel")`+"\n", "\n", nil)); err == nil {
+		t.Error("an include of a file that is not there is read as nothing")
 	}
 	c, dir := withRule(t, "")
 	put(t, dir, "MODULE.bazel", "local_path_override(module_name = \"rules_go\", path = \"tools/rules_go\")\n")

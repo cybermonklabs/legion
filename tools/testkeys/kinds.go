@@ -109,7 +109,7 @@ func (k kind) inputs(root string, m *module, name string) (files []string, why s
 		for _, part := range starlarkOf(statement) {
 			// A string's content, in any of its forms. An escape can spell @, so a string with one counts as well.
 			label := strings.Trim(strings.TrimLeft(part, "rb"), `"'`)
-			if label == part || !strings.HasPrefix(label, "@") && !strings.Contains(label, `\`) {
+			if !strings.HasPrefix(label, "@") && !strings.Contains(label, `\`) {
 				continue
 			}
 			text, places := m.deciding(elsewhere[label].words)
