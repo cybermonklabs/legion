@@ -24,7 +24,7 @@ if ! grep -q ' TABLE DATA public issues ' "$toc_path"; then
   echo "refusing restore: the dump has no issues table (unmigrated or wrong database?)" >&2
   exit 1
 fi
-grep -vE '^[0-9]+; [0-9]+ [0-9]+ (EXTENSION - vector|COMMENT - EXTENSION vector)( |$)' "$toc_path" > "$list_path"
+grep -vE '^[0-9]+; [0-9]+ [0-9]+ (EXTENSION - (vector|pg_textsearch)|COMMENT - EXTENSION (vector|pg_textsearch))( |$)' "$toc_path" > "$list_path"
 pg_restore --no-owner --single-transaction --use-list="$list_path" --file=- "$dump_path" \
   | psql "$DATABASE_URL" --quiet --set=ON_ERROR_STOP=1 \
       --command='BEGIN' --command='DROP OWNED BY CURRENT_USER' --file=-
@@ -60,3 +60,45 @@ aws s3 cp "$dump_path" "s3://$DISPATCH_BACKUP_BUCKET/$key"
 aws cloudwatch put-metric-data --namespace "$DISPATCH_BACKUP_METRIC_NAMESPACE" --metric-name DumpBytes --unit Bytes --value "$bytes" --dimensions "Environment=$DISPATCH_ENV"
 echo "uploaded s3://$DISPATCH_BACKUP_BUCKET/$key ($bytes bytes)"
 `
+
+const brokerCallerTokenLoop = `set -u
+umask 077
+trap 'exit 0' TERM INT
+url="$EKS_CLUSTER_ENDPOINT/api/v1/namespaces/$TOKEN_NAMESPACE/serviceaccounts/$TOKEN_SERVICE_ACCOUNT/token"
+body=$(printf '{"apiVersion":"authentication.k8s.io/v1","kind":"TokenRequest","spec":{"audiences":["%s"],"expirationSeconds":%s}}' "$TOKEN_AUDIENCE" "$TOKEN_SECONDS")
+work=
+while :; do
+  pause=$RETRY_SECONDS
+  if [ ! -d "$work" ] && ! work=$(mktemp -d); then
+    echo "dispatch-broker-caller: mktemp -d failed; retrying in $pause s"
+  elif ! printf '%s' "$EKS_CLUSTER_CA_DATA" | base64 -d > "$work/ca.crt"; then
+    echo "dispatch-broker-caller: the cluster CA did not decode; retrying in $pause s"
+  elif ! chmod 0755 "$TOKEN_DIR"; then
+    echo "dispatch-broker-caller: chmod $TOKEN_DIR failed; retrying in $pause s"
+  elif ! aws eks get-token --cluster-name "$EKS_CLUSTER_NAME" --output json > "$work/eks.json"; then
+    echo "dispatch-broker-caller: aws eks get-token failed; retrying in $pause s"
+  elif ! jq -er '.status.token | select(type == "string" and length > 0) | "Authorization: Bearer " + .' \
+      "$work/eks.json" > "$work/auth"; then
+    echo "dispatch-broker-caller: aws eks get-token returned no token; retrying in $pause s"
+  elif ! status=$(curl -sS --max-time 20 --cacert "$work/ca.crt" -H @"$work/auth" \
+      -H 'Content-Type: application/json' --data "$body" -o "$work/response" -w '%{http_code}' "$url"); then
+    echo "dispatch-broker-caller: the TokenRequest did not complete; retrying in $pause s"
+  elif [ "$status" != 201 ]; then
+    echo "dispatch-broker-caller: the TokenRequest answered HTTP $status; retrying in $pause s"
+  elif ! jq -er '.status.token | select(type == "string" and length > 0)' "$work/response" \
+      > "$TOKEN_DIR/.token.tmp"; then
+    echo "dispatch-broker-caller: the TokenRequest returned no token; retrying in $pause s"
+  elif ! chmod 0644 "$TOKEN_DIR/.token.tmp" || ! mv -f "$TOKEN_DIR/.token.tmp" "$TOKEN_DIR/token"; then
+    echo "dispatch-broker-caller: could not replace $TOKEN_DIR/token; retrying in $pause s"
+  else
+    echo "dispatch-broker-caller: token written"
+    pause=$REFRESH_SECONDS
+  fi
+  if [ -d "$work" ]; then rm -f "$work/eks.json" "$work/auth" "$work/response"; fi
+  rm -f "$TOKEN_DIR/.token.tmp"
+  sleep "$pause" &
+  wait $!
+done
+`
+
+const dispatchConfigBootstrap = `set -eu; mkdir -p /home/envoy/.config/legion; printf '%s\n' "$DISPATCH_LEGION_ENVOY_CONFIG" > /home/envoy/.config/legion/envoy.json; exec /usr/local/bin/envoy-dispatch`

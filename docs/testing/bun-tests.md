@@ -3,6 +3,12 @@
 `bun test` runs every file of a package in one process, so what one file leaves behind is what the next file reads:
 a directory, an environment variable, a port, a container, a cache.
 These rules are how a file leaves nothing behind.
+
+A controller-p0 process case declares its read files in `packages/pi-legion/BUILD.bazel`.
+The scored and capture input targets run one shared guard, `controller-p0-inputs.test.ts`, against their respective data sets.
+It follows imports and literal paths, includes each explicitly declared computed read, and names missing paths as failed tests.
+Its planted-removal rows keep the import, shell-path and computed-read checks from passing when a path is absent.
+
 `@legion/test-fixtures` holds the shared pieces, and nine packages depend on it:
 cipher-client, claude-envoy, contracts, dispatch, envoy-client, pi-envoy, pi-legion, pi-shared and proof-editor.
 The one Bun package that does not is the fixture package itself, whose tests import its sources by relative path.
@@ -38,7 +44,7 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   the most one run holds at once, times the runs that may share the host, because a tmpfs is often small (a Kubernetes pod's is 64 MiB), keeps what a stopped run never removed, and fails a write past its end with ENOSPC.
   tmpfs charges a page for each file that holds data, so a suite that removes files it has read holds less.
   Both remove a tree a test left read-only:
-  the removal chmods `u+rwX` down the tree first, following no symlink out of it and leaving a file's own mode alone, because `rmSync` alone fails on the 0555 directories and 0444 files a Go module cache writes, and because a file in such a tree can be a hard link to one outside it.
+  the removal runs `/bin/rm -rf` first, and only when that fails or cannot be started (ENOENT or EACCES) chmods `u+rwX` down the tree and removes it again, following no symlink out of it and leaving a file's own mode alone, because `rm -rf` alone fails on the 0555 directories a Go module cache writes, and because a file in such a tree can be a hard link to one outside it.
 
 - When a test writes temporary files Bun loads as modules, pass `bunModuleRoot()` (`@legion/test-fixtures/bun-module-root`) as the `root` of `temporaryDirectory` or `temporaryDirectories`.
   It tries `tmpdir()`, its nearest clean non-root ancestor when `tmpdir()` holds `?` or `\`, then `/tmp`.
@@ -178,11 +184,15 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   Legion's runtime does that for every role (`/legion/scratch/cache`).
   With `XDG_CACHE_HOME` unset in a pod of such a release, that cache is no longer a tool's cache but the pod's death.
 
-- A label can take Oh My Pi's native modules, and the parse cache Oh My Pi keeps of the sources of `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, from `//packages/pi-legion:omp_test_cache`, a build action that runs outside the label's deadline:
-  it names the action's runfiles path in `LEGION_TEST_OMP_CACHE`, and again in `BUN_RUNNER_RUNFILE_ONLY_LEGION_TEST_OMP_CACHE`, which keeps the output out of the runner's copy, as `bun_test_plugin` does.
-  `nativesCache` in `packages/pi-shared/test/omp-natives.ts` then extracts nothing: it links the natives, and copies the parse cache beside the link, in `built`, a directory of its own in the cache of the rule above.
-  `seedParseCache` in `packages/pi-shared/test/omp-parse-cache.ts` makes each HOME's copy of the parse cache writable:
-  Bazel leaves an action's output read-only and the copy keeps that mode, and Oh My Pi turns its parse cache off for the whole process when it cannot write the file, so every start would parse both plugins again.
+- `//packages/pi-legion:bun_test_plugin` prepares Oh My Pi's natives and both real plugins' parse cache in its existing before hook, using the same ordinary cache root as its workers.
+  Service startup, cold preparation, each isolated module's native-cache acquisition, unchanged test rows and normal cleanup share the existing 300-second wrapper and its effective deadline, `floor(start epoch) + 295 seconds`.
+  Preparation converts the inherited `LEGION_DEADLINE_END` seconds to `LEGION_PROOF_DEADLINE_MS` and refuses an absent or noninteger value instead of starting a new budget.
+  Ordinary extraction and models commands use watched groups and finite append-mode file capture; direct-child completion and the named group-absence wait precede validation, parse-database access and success.
+  Escaped descendants, early watcher loss, adopting-reaper delay and a blocked or dead preparer remain outside those source guarantees; combined cold fit requires measurement.
+  Each isolated module's first ordinary acquisition reads, scans and hashes the binary and takes its existing native-cache lock even on a warm hit; four-way parallelism does not establish the number or cost of those acquisitions.
+  The retained private-build and built-cache APIs have test-only callers, and their private population, snapshot and metadata helpers require neither a deadline nor `flock`.
+  `seedParseCache` in `packages/pi-shared/test/omp-parse-cache.ts` makes every HOME's parse-cache copy writable, including a copy from read-only built-cache input:
+  Oh My Pi turns its parse cache off for the whole process when it cannot write that file, so every start would parse both plugins again.
 
 - The real-binary harness's stand-in server (`serveStandin` in `packages/pi-shared/test/omp-harness.ts`, and claude-envoy's copy of it) takes two pieces of `@legion/test-fixtures`.
   It listens at `loopbackHost()` (`loopback-host`):

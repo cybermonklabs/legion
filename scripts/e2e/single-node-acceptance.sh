@@ -81,7 +81,6 @@ runner_active_dir=
 port_daemon=
 port_listener=
 port_dispatch=
-port_pg=
 port_nats=
 
 
@@ -379,7 +378,7 @@ trap 'exit 143' TERM
 free_port() { python3 -c 'import socket, sys; s = socket.socket(); s.bind((sys.argv[1], 0)); print(s.getsockname()[1])' "$nats_host"; }
 
 envoy_compose() {
-  docker compose -p "$compose_project" -f "$envoy_compose_file" "$@"
+  docker compose -p "$compose_project" -f "$envoy_compose_file" -f "$work/envoy.compose.yml" "$@"
 }
 
 
@@ -414,85 +413,49 @@ build_envoy_image() {
 
 
 start_envoy() {
-  local monitor pinned hub_image
-  pinned=$source_root/packages/envoy/deploy/compose/single-node.compose.yml
-  hub_image=$(sed -n 's/^    image: \(mirror\.gcr\.io\/library\/nats:[^ ]*@sha256:[0-9a-f]\{64\}\)$/\1/p' "$pinned" 2>/dev/null | head -n1)
-  [ -n "$hub_image" ] || fail "--source's packages/envoy/deploy/compose/single-node.compose.yml pins no hub image by digest"
+  local monitor
+  envoy_compose_file=$source_root/packages/envoy/deploy/compose/single-node.compose.yml
+  [ -f "$envoy_compose_file" ] || fail "--source holds no packages/envoy/deploy/compose/single-node.compose.yml"
   build_envoy_image
   port_nats=$(free_port)
   monitor=$(free_port)
   port_listener=$(free_port)
   [ "$port_nats" != "$monitor" ] && [ "$port_nats" != "$port_listener" ] && [ "$monitor" != "$port_listener" ] ||
     fail "the kernel gave the same free port twice ($port_nats, $monitor, $port_listener); run again"
-  envoy_compose_file=$work/envoy.compose.yml
-  cat >"$envoy_compose_file" <<EOF
+  cat >"$work/envoy.compose.yml" <<EOF
 services:
   nats:
     container_name: legion-sna-nats-$run_word-$$
-    image: $hub_image
-    network_mode: host
     cpus: 1
     mem_limit: 512m
     command: [--name=envoy-nats, "--addr=$nats_host", "--port=$port_nats", "--http_port=$monitor", --jetstream, --store_dir=/data]
     healthcheck:
       test: [CMD, wget, -q, -O, /dev/null, "http://$nats_host:$monitor/healthz?js-enabled-only=true"]
-      interval: 10s
-      timeout: 3s
-      retries: 3
-      start_period: 5s
-    volumes:
-      - nats-data:/data
   buckets:
     container_name: legion-sna-buckets-$run_word-$$
-    image: $envoy_image
-    pull_policy: never
-    network_mode: host
-    restart: "no"
-    depends_on:
-      nats:
-        condition: service_healthy
-    entrypoint: [envoy-infra]
-    command: [buckets, create, "--nats=nats://$nats_host:$port_nats", --replicas=1, --bucket=envoy_interests, --bucket=envoy_roles, --bucket=envoy_sessions, --bucket=envoy_known_sessions, --bucket=envoy_ci_state]
+    command: [buckets, create, "--nats=nats://$nats_host:$port_nats", --bucket=envoy_interests, --bucket=envoy_roles, --bucket=envoy_sessions, --bucket=envoy_known_sessions, --bucket=envoy_ci_state]
   listener:
     container_name: $listener_container
     image: $envoy_image
     pull_policy: never
-    network_mode: host
     cpus: 2
     mem_limit: 1g
-    depends_on:
-      buckets:
-        condition: service_completed_successfully
-    stop_grace_period: 30s
     healthcheck:
       test: [CMD, curl, -f, "http://$nats_host:$port_listener/healthz"]
-      interval: 10s
-      timeout: 3s
-      retries: 3
-      start_period: 5s
     environment:
-      PORT: "$port_listener"
       ENVOY_LISTEN_HOST: "$nats_host"
-      ENVOY_MACHINE_ID: legion-sna-$$
       NATS_URLS: "nats://$nats_host:$port_nats"
-      ENVOY_API_TOKEN: \${ENVOY_API_TOKEN:-}
-      ENVOY_OIDC_ISSUER: \${ENVOY_OIDC_ISSUER:-}
-      ENVOY_OIDC_AUDIENCE: \${ENVOY_OIDC_AUDIENCE:-}
-      ENVOY_OIDC_ACCOUNTS: \${ENVOY_OIDC_ACCOUNTS:-}
-      ENVOY_OIDC_GOOGLE_AUDIENCE: \${ENVOY_OIDC_GOOGLE_AUDIENCE:-}
-      ENVOY_OIDC_GOOGLE_ACCOUNTS: \${ENVOY_OIDC_GOOGLE_ACCOUNTS:-}
-      ENVOY_DISPATCH_PRINCIPAL: \${ENVOY_DISPATCH_PRINCIPAL:-}
       ENVOY_WEBHOOKS: github
       ENVOY_GITHUB_WEBHOOK_SECRET: \${ENVOY_GITHUB_WEBHOOK_SECRET:-}
       ENVOY_VERDICT_APP_ID: "$review_app_id"
-volumes:
-  nats-data:
 EOF
   envoy_compose_started=1
   local up=0
-  ENVOY_API_TOKEN="$(cat "$work/envoy-token")" ENVOY_GITHUB_WEBHOOK_SECRET="$(cat "$work/webhook-secret")" \
+  ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID="legion-sna-$$" NATS_PORT="$port_nats" NATS_MONITOR_PORT="$monitor" \
+    ENVOY_LISTENER_PORT="$port_listener" ENVOY_API_TOKEN="$(cat "$work/envoy-token")" \
+    ENVOY_GITHUB_WEBHOOK_SECRET="$(cat "$work/webhook-secret")" \
     env "${dispatch_identity_listener_env[@]}" docker compose -p "$compose_project" -f "$envoy_compose_file" \
-    up -d --wait --wait-timeout "$rig_service_wait" >>"$evidence/logs/envoy-compose.log" 2>&1 ||
+    -f "$work/envoy.compose.yml" up -d --wait --wait-timeout "$rig_service_wait" >>"$evidence/logs/envoy-compose.log" 2>&1 ||
     up=$?
   envoy_compose_answered=1
   [ "$up" = 0 ] || fail "the compose project $compose_project did not come up; see logs/envoy-compose.log"
@@ -647,10 +610,10 @@ agent_turns() {
 }
 
 counter_db() { docker exec "$rig_postgres_id" psql -X -v ON_ERROR_STOP=1 -U legion -d legion -tAc "$1"; }
-counter_suspend_queued() {
+counter_park_queued() {
   local seen
   seen=$(counter_db "select 1 from single_node_outbox_audit where op = 'INSERT' and row->>'issue' = '$issue'
-    and row->>'kind' = 'supervise' and row->'payload'->>'op' = 'suspend' and at >= '$1' limit 1") || return 1
+    and row->>'kind' = 'supervise' and row->'payload'->>'op' in ('end_session', 'suspend') and at >= '$1' limit 1") || return 1
   [ "$seen" = 1 ]
 }
 counter_legacy_branch_visible() {
@@ -896,8 +859,8 @@ done &&
   printf 'X-Dispatch-User: %s\n' smoke >"$work/dispatch-human-header")
 ln -s "$kit/legion" "$work/legion"
 start_docker_postgres
-(umask 077 && printf '%s/legion?sslmode=disable\n' "$pg_url" >"$work/store-dsn")
-note "Postgres on 127.0.0.1:$port_pg (container $rig_postgres_id)"
+(umask 077 && printf '%s\n' "$(pg_dsn legion)" >"$work/store-dsn")
+note "Postgres on ${pg_url##*@} (container $rig_postgres_id)"
 dispatch_identity_start
 dispatch_broker_start
 claim_nats_host "$work" || fail "no loopback address could be claimed for NATS and the listener (above)"
@@ -1030,7 +993,7 @@ EOF
   zero_start=$(counter_window_start)
   seq=$(dispatch_get "issues/$issue" | jq -er '.last_seq | numbers')
   dispatch_human PATCH "issues/$issue" "$(jq -cn --argjson seq "$seq" '{status:"backlog",expected_sequence:$seq}')" >/dev/null
-  until_true 300 "the daemon to queue suspension of the idle issue" counter_suspend_queued "$zero_start"
+  until_true 300 "the daemon to queue the park of the idle issue" counter_park_queued "$zero_start"
   verdict=$(count_writes observed-zero --repo "$repo" --issue "$issue" --since "$zero_start")
   [ "$verdict" = "daemon writes: ZERO 0" ] || fail "a window with the daemon parking $issue reads '$verdict', not ZERO 0"
   jq -e '.observedOps > 0' "$evidence/counter/observed-zero/verdict.json" >/dev/null ||

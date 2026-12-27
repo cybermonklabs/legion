@@ -38,7 +38,7 @@ var writerRigs = map[string]func(t *testing.T) secretstoretest.WriterRig{
 }
 
 func TestEachRegisteredStoreRunsTheWriterContract(t *testing.T) {
-	stores := backends.Holding()
+	stores := backends.All()
 	if len(stores) == 0 {
 		t.Fatal("UNKNOWN: the registry holds no store, so no contract ran")
 	}

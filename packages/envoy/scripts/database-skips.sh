@@ -5,7 +5,6 @@ export LC_ALL=C
 EXPECTED_SKIPS='github.com/sjawhar/envoy/cmd/cipherd TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer needs BROKER_TEST_RELEASED_CLIENT, a release build-released-scalar-client.sh writes, which no CI target builds
 github.com/sjawhar/envoy/cmd/cipherd TestThePreviousScalarProducerResponse needs BROKER_TEST_RELEASED_CLIENT and the broker that script builds with --with-broker, as the verifier row does
 github.com/sjawhar/envoy/internal/cipher/natscallout TestHelperProcessStormService is a subprocess helper, which the restart storm starts with NATSCALLOUT_STORM_SERVICE_DIR set
-github.com/sjawhar/envoy/rolegeneration/authoritytest TestTheSuiteOnCloudStorage needs ROLEGENERATION_TEST_OBJECTS, a gs:// prefix that Application Default Credentials write, which CI does not hold: infra/scripts/authority-suite-on-cloud-storage.sh runs it in a builds Job
 github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub TestFailedTargetsReadsTheRecordedStagingDrill needs testdata/drill, a recorded staging drill the repository does not hold yet
 github.com/sjawhar/envoy/internal/cipher/proxyrules FuzzAirlock needs AIRLOCK_MODEL, a built Lean model of the airlock, which the formal-models job builds and runs it with
 github.com/sjawhar/envoy/internal/cipher/proxyrules TestModelAgreesOnHostShapes needs AIRLOCK_MODEL, as FuzzAirlock does
@@ -16,7 +15,8 @@ github.com/sjawhar/envoy/internal/dispatch/api TestAProjectScopedSearchBehindALo
 github.com/sjawhar/envoy/internal/dispatch/api TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds is a service level only the timing lane reads (benchtime.Timing, DISPATCH_BENCH_TIMING), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestCountedWorkOfOneWalkOfTheList is a subprocess helper, which the walks of the list of terms start in their counted test binary with DISPATCH_COUNTED_WALK set
 github.com/sjawhar/envoy/internal/dispatch/api TestAnAppendWaitsAtMostOneFillBatchWithThePairStored is a measurement of minutes, run only with DISPATCH_APPEND_COST=1, which CI leaves unset (api_norace_test reads this line; api_test skips the test, which its race binary does not compile)
-github.com/sjawhar/envoy/internal/dispatch/api TestRecordTheResultsCIParityURLs records the ci.url values of testdata/results_ci_parity.json, run only with DISPATCH_RECORD_GOLDENS=1 at ciParityURLBase, which CI leaves unset'
+github.com/sjawhar/envoy/internal/dispatch/api TestRecordTheResultsCIParityURLs records the ci.url values of testdata/results_ci_parity.json, run only with DISPATCH_RECORD_GOLDENS=1 at ciParityURLBase, which CI leaves unset
+github.com/sjawhar/envoy/internal/dispatch/api TestSearchReadsOnCorpus is a restored-corpus buffer-read comparison run by scripts/search-reads-compare.sh with DISPATCH_BENCH_DATABASE_URL, which CI leaves unset'
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT

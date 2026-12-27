@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
-# gazelle:build_tags natslive,aws_scenario
+# gazelle:build_tags natslive
 
 go_library(
     name = "aws",
@@ -27,10 +27,8 @@ go_library(
         "oncetask.go",
         "providerversion.go",
         "role.go",
-        "roleservice.go",
         "secretsbroker.go",
         "secretsbroker_iam.go",
-        "secretsbroker_nats.go",
         "secretsbroker_service.go",
         "secretsbroker_storage.go",
         "securitygroup.go",
@@ -45,20 +43,18 @@ go_library(
         "dispatch_bootstrap.sh.tmpl",
         "rds-global-bundle.pem",
         "secretsbroker_bootstrap.sql",
-        "secretsbroker_authority.sql",
     ],
     importpath = "github.com/sjawhar/envoy/infra/aws",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/infra/aws-provider",
         "//packages/envoy/infra/aws/rendering",
-        "//packages/envoy/infra/buckets",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/eventstore",
         "//packages/envoy/infra/internal/providers",
         "//packages/envoy/infra/nats",
         "//packages/envoy/internal/bus",
-        "@com_github_nats_io_nkeys//:nkeys",
+        "@com_github_distribution_reference//:reference",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/cloudwatch",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/cognito",
@@ -99,7 +95,6 @@ go_test(
         "dispatch_scripts_live_test.go",
         "dispatch_scripts_test.go",
         "dispatch_seeds_test.go",
-        "dispatch_settings_test.go",
         "dispatch_tls_test.go",
         "ecsexec_test.go",
         "eventstore_test.go",
@@ -109,14 +104,12 @@ go_test(
         "natsservice_callout_test.go",
         "natsservice_clickhouse_test.go",
         "natsservice_defaults_test.go",
+        "natsservice_protected_test.go",
         "natsservice_test.go",
         "oncetask_test.go",
         "providerversion_test.go",
         "rdsbundle_test.go",
-        "rendered_role_send_test.go",
-        "roleservice_test.go",
         "secretsbroker_defaults_test.go",
-        "secretsbroker_nats_test.go",
         "secretsbroker_oracle_test.go",
         "seeds_test.go",
         "taskalarm_test.go",
@@ -125,7 +118,6 @@ go_test(
         "webhooklistener_alarms_test.go",
         "webhooklistener_defaults_test.go",
         "webhooklistener_test.go",
-        "webhooklistener_token_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
@@ -136,7 +128,6 @@ go_test(
     deps = [
         "//packages/envoy/infra/aws-provider",
         "//packages/envoy/infra/aws/rendering",
-        "//packages/envoy/infra/buckets",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/eventstore",
         "//packages/envoy/infra/internal/pulumitest",
@@ -145,16 +136,11 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/testpg",
         "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/internal/topology",
         "//packages/envoy/poolguard",
         "//packages/envoy/testexec",
-        "//packages/envoy/topology",
-        "@com_github_docker_docker//api/types/container",
-        "@com_github_nats_io_nats_server_v2//conf",
-        "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/secretsmanager",
         "@com_github_pulumi_pulumi_command_sdk//go/command",
@@ -166,10 +152,6 @@ go_test(
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi/internals",
         "@com_github_stretchr_testify//require",
-        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
-        "@com_github_testcontainers_testcontainers_go//exec",
-        "@com_github_testcontainers_testcontainers_go//network",
-        "@com_github_testcontainers_testcontainers_go//wait",
     ],
 )
 
@@ -182,8 +164,8 @@ go_tagged_test(
     tag = "natslive",
     target_compatible_with = ["@platforms//os:linux"],
     tools = [
+        "dispatch_script_postgres",
         "dispatch_script_shells",
         "jq",
-        "postgresql16_server",
     ],
 )

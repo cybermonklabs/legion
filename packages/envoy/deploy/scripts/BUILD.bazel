@@ -9,7 +9,6 @@ filegroup(
             "BUILD.bazel",
             "autodeploy_test.sh",
             "compose-nats-token_test.sh",
-            "single-node-install_test.sh",
             "up-dispatch_test.sh",
         ],
     ),
@@ -70,28 +69,17 @@ tool_harness_test(
     ],
 )
 
-tool_harness_test(
-    name = "single_node_install_test",
-    size = "small",
-    src = "single-node-install_test.sh",
-    data = [
-        ":files",
-        "//packages/envoy:deploy_compose",
-    ],
-    tags = ["x86_64"],
-    target_compatible_with = ["@platforms//os:linux"],
-    tools = [
-        "docker_compose_2_12_2",
-        "docker_compose_2_40_3",
-    ],
-)
-
 exports_files(
     [
         "autodeploy.sh",
         "autodeploy_test.sh",
     ],
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
+)
+
+exports_files(
+    ["compose-refusal.sh"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
 # keep

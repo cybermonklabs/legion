@@ -19,5 +19,3 @@ var RdsGlobalBundle = rdsGlobalBundle
 var ClusterNameOf = clusterNameOf
 
 var DispatchImageShape = dispatchImageShape
-
-var DefaultNatsServerArgs = defaultNatsServerArgs

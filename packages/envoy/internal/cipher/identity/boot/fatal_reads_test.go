@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-func TestEveryKeyReadButTheClustersStaysFatalAtBoot(t *testing.T) {
+func TestGoogleAndGithubKeyReadsStayFatalAtBoot(t *testing.T) {
 	i := newIssuers(t)
 	clusterKey := i.cluster.PublishKey(t, "row-key")
 	i.cluster.FailDiscovery(http.StatusServiceUnavailable)
@@ -21,7 +21,6 @@ func TestEveryKeyReadButTheClustersStaysFatalAtBoot(t *testing.T) {
 	}{
 		{name: "Google's issuer", failing: i.google.URL()},
 		{name: "GitHub's issuer", failing: i.github.URL()},
-		{name: "the STS issuer", failing: i.sts.URL()},
 		{name: "no issuer but the cluster's, whose discovery document fails"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -32,7 +31,7 @@ func TestEveryKeyReadButTheClustersStaysFatalAtBoot(t *testing.T) {
 				}
 				return oidc.NewKeys(ctx, issuer)
 			}
-			b, err := boot.Open(t.Context(), settingsOf(t, withEnv(everyIssuer(i), stsEnv(i))), keysFor)
+			b, err := boot.Open(t.Context(), settingsOf(t, everyIssuer(i)), keysFor)
 			if row.failing != "" {
 				if !errors.Is(err, unread) {
 					t.Fatalf("Open with %s unreadable = %v, want the boot refused with keysFor's error", row.name, err)

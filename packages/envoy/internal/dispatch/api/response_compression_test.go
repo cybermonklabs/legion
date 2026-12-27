@@ -3,13 +3,18 @@ package api
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 )
 
 func answerUnder(tb testing.TB, handler http.Handler, target, encoding string) *httptest.ResponseRecorder {
@@ -368,3 +373,89 @@ func (w *countingWriter) Write(body []byte) (int, error) {
 }
 
 func (w *countingWriter) WriteHeader(int) {}
+
+type failAfterArmedWriter struct {
+	*httptest.ResponseRecorder
+	armed bool
+	err   error
+}
+
+func (w *failAfterArmedWriter) Write(p []byte) (int, error) {
+	if w.armed {
+		return 0, w.err
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+// TestAGzippedAnswerWhoseTrailerFailsIsAnEarlyEnd checks that when compressingWriter.finish fails
+// to write the gzip trailer after a handler returns on any route:
+//   - with a live request context, compressAnswers records stream_end=write and panics with
+//     http.ErrAbortHandler so the access log line marks aborted=true and stream_end=write;
+//   - with a cancelled request context (client closed), it marks the client's close (status=499)
+//     with no aborted and no stream_end.
+//
+// Base verdict: fails at the base commit (compressingWriter.finish keeps the error in w.err and
+// returns normally, so both subtests log status=200 with no aborted and no stream_end).
+//
+//nolint:paralleltest // its rows swap the default logger (captureLog, logtest.SetDefault).
+func TestAGzippedAnswerWhoseTrailerFailsIsAnEarlyEnd(t *testing.T) {
+	payload := []byte(`{"text":"` + strings.Repeat("compressible-body-", 128) + `"}` + "\n")
+	if len(payload) < compressibleMinimum {
+		t.Fatalf("test payload is %d bytes, want at least %d", len(payload), compressibleMinimum)
+	}
+	trailerErr := errors.New("broken pipe writing gzip trailer")
+
+	runCase := func(t *testing.T, cancelBeforeReturn bool) (line string, panicked any) {
+		t.Helper()
+		logged := captureLog(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		sink := &failAfterArmedWriter{ResponseRecorder: httptest.NewRecorder(), err: trailerErr}
+		handler := accesslog.Handler("/api/v1/issues/{key}/comments", compressAnswers(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			if _, err := w.Write(payload); err != nil {
+				t.Fatalf("write body: %v", err)
+			}
+			if err := http.NewResponseController(w).Flush(); err != nil {
+				t.Fatalf("flush body before trailer: %v", err)
+			}
+			sink.armed = true
+			if cancelBeforeReturn {
+				cancel()
+			}
+		}), nil)
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/issues/PA-1/comments", nil)
+		req.Header.Set("Accept-Encoding", "gzip")
+		return serveWith(t, handler, logged, sink, req)
+	}
+
+	t.Run("live context", func(t *testing.T) {
+		line, panicked := runCase(t, false)
+		if panicked != http.ErrAbortHandler {
+			t.Errorf("panic = %v, want http.ErrAbortHandler", panicked)
+		}
+		if aborted, ok := horizontest.Field(line, "aborted"); !ok || aborted != "true" {
+			t.Errorf("line %q: aborted=%q (%v), want true", line, aborted, ok)
+		}
+		if end, ok := horizontest.Field(line, "stream_end"); !ok || end != "write" {
+			t.Errorf("line %q: stream_end=%q (%v), want write", line, end, ok)
+		}
+	})
+
+	t.Run("cancelled context", func(t *testing.T) {
+		line, panicked := runCase(t, true)
+		if panicked != nil {
+			t.Errorf("panic = %v, want nil (client closed)", panicked)
+		}
+		if status, ok := horizontest.Field(line, "status"); !ok || status != "499" {
+			t.Errorf("line %q: status=%q (%v), want 499", line, status, ok)
+		}
+		if aborted, ok := horizontest.Field(line, "aborted"); ok {
+			t.Errorf("line %q: unexpected aborted=%q on client close", line, aborted)
+		}
+		if end, ok := horizontest.Field(line, "stream_end"); ok {
+			t.Errorf("line %q: unexpected stream_end=%q on client close", line, end)
+		}
+	})
+}

@@ -2,10 +2,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "render",
-    srcs = [
-        "containers.go",
-        "render.go",
-    ],
+    srcs = ["render.go"],
     importpath = "github.com/sjawhar/envoy/infra/render",
     visibility = ["//visibility:public"],
     deps = [
@@ -19,10 +16,7 @@ go_library(
 go_test(
     name = "render_test",
     size = "small",  # keep
-    srcs = [
-        "containers_test.go",
-        "render_test.go",
-    ],
+    srcs = ["render_test.go"],
     deadline = 60,  # keep
     deps = [
         ":render",

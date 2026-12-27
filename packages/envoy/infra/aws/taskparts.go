@@ -5,22 +5,17 @@ import (
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ecs"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/iam"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
-
-	"github.com/sjawhar/envoy/infra/aws/rendering"
 )
 
 type namedRole struct {
 	physical, path, service string
 	tags                    pulumi.StringMap
-	boundary, trust         pulumi.StringInput
+	boundary                pulumi.StringInput
 }
 
 func newNamedRole(ctx *pulumi.Context, logical string, r namedRole, child []pulumi.ResourceOption) (*iam.Role, error) {
 	args := &iam.RoleArgs{
 		Name: pulumi.String(r.physical), AssumeRolePolicy: pulumi.String(trustPolicy(r.service)), Tags: r.tags,
-	}
-	if r.trust != nil {
-		args.AssumeRolePolicy = r.trust
 	}
 	if r.path != "" {
 		args.Path = pulumi.String(r.path)
@@ -79,7 +74,7 @@ type tailnetNodeState struct {
 }
 
 func newTailnetNodeState(ctx *pulumi.Context, name string, tags func(string) pulumi.StringMap, place filesystemPlace,
-	taskRole pulumi.StringInput, child []pulumi.ResourceOption,
+	taskRole *iam.Role, child []pulumi.ResourceOption,
 ) (*tailnetNodeState, error) {
 	fs, err := newFileSystem(ctx, name, "tsnet-efs", tags("-tsnet"), place, child, fileSystemShape{
 		groupDescription: "EFS mount targets for " + name + " tsnet state",
@@ -93,7 +88,7 @@ func newTailnetNodeState(ctx *pulumi.Context, name string, tags func(string) pul
 	if err != nil {
 		return nil, err
 	}
-	write, err := newInlinePolicy(ctx, name+"-task-tsnet-efs-write", taskRole,
+	write, err := newInlinePolicy(ctx, name+"-task-tsnet-efs-write", taskRole.ID(),
 		fs.fileSystem.Arn.ApplyT(func(arn string) string { return efsWritePolicy([]string{arn}) }).(pulumi.StringOutput), child)
 	if err != nil {
 		return nil, err
@@ -102,7 +97,7 @@ func newTailnetNodeState(ctx *pulumi.Context, name string, tags func(string) pul
 }
 
 func (t *tailnetNodeState) volume() ecs.TaskDefinitionVolumeArgs {
-	return t.fs.volume(rendering.TailnetStateVolume)
+	return t.fs.volume(tailnetStateVolume)
 }
 
 func (t *tailnetNodeState) oneTaskAtATime(service *ecs.ServiceArgs) []pulumi.Resource {

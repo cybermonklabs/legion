@@ -13,17 +13,16 @@ import (
 )
 
 type issuers struct {
-	cluster, google, github, sts             *oidctest.Issuer
-	clusterKey, googleKey, githubKey, stsKey *oidctest.Key
+	cluster, google, github          *oidctest.Issuer
+	clusterKey, googleKey, githubKey *oidctest.Key
 }
 
 func newIssuers(t *testing.T) issuers {
 	t.Helper()
-	i := issuers{cluster: oidctest.New(t), google: oidctest.New(t), github: oidctest.New(t), sts: oidctest.New(t)}
+	i := issuers{cluster: oidctest.New(t), google: oidctest.New(t), github: oidctest.New(t)}
 	i.clusterKey = i.cluster.PublishKey(t, "cluster-key")
 	i.googleKey = i.google.PublishKey(t, "google-key")
 	i.githubKey = i.github.PublishKey(t, "github-key")
-	i.stsKey = i.sts.PublishKey(t, "sts-key")
 	return i
 }
 
