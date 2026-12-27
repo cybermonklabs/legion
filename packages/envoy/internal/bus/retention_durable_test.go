@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -183,8 +184,13 @@ func TestAClientWithoutTheRetentionDurableLeavesALowerInterestStreamAsItIs(t *te
 
 func ownerBeforeItsRetention(t *testing.T, url string, fake *clocktest.Fake) (*Client, *capturedLogs) {
 	t.Helper()
+	return ownerBeforeItsRetentionWith(t, url, answered(t, WithClock(fake))...)
+}
+
+func ownerBeforeItsRetentionWith(t *testing.T, url string, options ...ConnectOption) (*Client, *capturedLogs) {
+	t.Helper()
 	logs := captureLogs()
-	client, err := ConnectOwningStream([]string{url}, answered(t, WithReplicas(1), WithName(t.Name()), WithClock(fake), WithLogger(logs.logger))...)
+	client, err := ConnectOwningStream([]string{url}, append(options, WithReplicas(1), WithName(t.Name()), WithLogger(logs.logger))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -301,12 +307,59 @@ func answerWithoutLeader(t *testing.T, conn *nats.Conn, js nats.JetStreamContext
 	}
 }
 
+func TestAClientOnItsDefaultsSendsALostReadOfEachDurableAgain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		durable string
+		start   func(*Client) error
+	}{
+		{ClickHouseDurable, func(client *Client) error { return client.EnsureClickHouseDurable(context.Background()) }},
+		{RetentionDurable, func(client *Client) error { client.HoldRetention(); return nil }},
+	} {
+		t.Run(row.durable, func(t *testing.T) {
+			t.Parallel()
+			_, uri := testnats.Start(t)
+			reads := testnats.StartUnansweredRelayOn(t, uri, jsAPI("CONSUMER.INFO", Stream, row.durable))
+			client, logs := ownerBeforeItsRetentionWith(t, reads.URL())
+
+			reads.Arm(1)
+			began := time.Now()
+			requireRetentionHeld(t, runCall(func() (struct{}, error) { return struct{}{}, row.start(client) }), logs)
+			if took := time.Since(began); took < firstReadLimit {
+				t.Fatalf("the start went on after %s, before the lost read's limit of %s", took, firstReadLimit)
+			}
+			if sends := reads.Sent(); sends < 2 {
+				t.Fatalf("reads sent = %d, want at least 2: the lost one and one that was answered", sends)
+			}
+		})
+	}
+}
+
+var clocksOfAStart = []struct {
+	name    string
+	stands  bool
+	options func(t *testing.T) []ConnectOption
+}{
+	{"on a clock that stands", true, func(t *testing.T) []ConnectOption { return answered(t, WithClock(clocktest.New(time.Now()))) }},
+	{"on the client's defaults", false, func(*testing.T) []ConnectOption { return nil }},
+}
+
 func TestAStartWaitsForTheLeaderOfTheRetentionDurableItMade(t *testing.T) {
 	t.Parallel()
+	for _, row := range clocksOfAStart {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			requireStartWaitsForTheLeader(t, row.options(t)...)
+		})
+	}
+}
+
+func requireStartWaitsForTheLeader(t *testing.T, options ...ConnectOption) {
+	t.Helper()
 	_, uri := testnats.Start(t)
 	creates := testnats.StartUnansweredRelayOn(t, uri, jsAPI("CONSUMER.CREATE", Stream, RetentionDurable))
 	reads := testnats.StartUnansweredRelayOn(t, creates.URL(), jsAPI("CONSUMER.INFO", Stream, RetentionDurable))
-	client, logs := ownerBeforeItsRetention(t, reads.URL(), clocktest.New(time.Now()))
+	client, logs := ownerBeforeItsRetentionWith(t, reads.URL(), options...)
 	conn, js := setUpJetStream(t, uri)
 	const leaderless = "test.leaderless"
 	answerWithoutLeader(t, conn, js, leaderless)
