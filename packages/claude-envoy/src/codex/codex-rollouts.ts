@@ -4,7 +4,6 @@ import { basename, join, sep } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { threadIdShape } from "./codex-thread-id"
 
-/** Where a rollout goes on from: another rollout, up to a row that this one replaces. */
 export interface CodexHistoryBase {
   readonly rolloutId: string
   readonly endOrdinalExclusive: number
@@ -75,7 +74,6 @@ async function rolloutsNamed(
   return found.sort((left, right) => (basename(left) < basename(right) ? -1 : 1))
 }
 
-/** What a rollout's first row says of its thread and history, where that row is Codex's own. */
 export function rolloutHead(
   row: Readonly<Record<string, unknown>> | undefined,
 ): CodexRolloutHead | undefined {
@@ -107,7 +105,6 @@ export function rolloutHead(
   }
 }
 
-/** The rollout's first row, or undefined while Codex has not finished writing it. */
 export async function readRolloutHead(path: string): Promise<CodexRolloutHead | undefined> {
   const { file, stamp } = await openRollout(path)
   try {
@@ -125,7 +122,6 @@ export async function readRolloutHead(path: string): Promise<CodexRolloutHead | 
   }
 }
 
-/** Every rollout of the thread, oldest first. Going back starts a new one under the same thread. */
 export async function threadRollouts(home: string, threadId: string): Promise<readonly string[]> {
   if (!threadIdShape(threadId)) return []
   const paths = await rolloutsNamed(
@@ -141,7 +137,6 @@ export async function threadRollouts(home: string, threadId: string): Promise<re
   return own
 }
 
-/** The one rollout that `history_base` names, by the id at the end of its file's name. */
 export async function ancestorRollout(home: string, rolloutId: string): Promise<string> {
   const [path, second] = await rolloutsNamed(
     home,

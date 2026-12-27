@@ -252,7 +252,6 @@ export class Scenarios {
       { mode: 0o600 }
     );
   }
-  /** Brings a message again at a new sequence, and requires its one row. */
   async again(host: Host, delivery: Json, words: string): Promise<void> {
     const floor = this.relay.deliveries.length;
     await this.relay.replay(delivery, host.id);
@@ -500,7 +499,6 @@ export class Scenarios {
     await this.committed(target, mail);
     await this.relay.done(mail);
   }
-  /** Behind a busy reply, the bridge gives Claude Code one message for each step. A terminal writes them into the turn, so the next step holds them all. */
   async burst(host: Host, atTerminal = false): Promise<void> {
     const busy = await startBusyTurn(this, host);
     const messages = Array.from({ length: 16 }, (_, index) =>

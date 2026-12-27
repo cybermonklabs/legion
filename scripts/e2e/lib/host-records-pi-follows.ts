@@ -10,11 +10,8 @@ import type { PiScenarios } from "./host-records-pi-scenarios";
 import { type Json, Refusal, until } from "./host-records-runtime";
 
 export interface PiAccessPhase {
-  /** Where this start registers. */
   readonly listener: string;
-  /** The session's credential variables, which name token files. */
   readonly environment: Readonly<Record<string, string>>;
-  /** What the listener must record for the session afterwards. */
   readonly projects: readonly string[];
 }
 export interface PiAccessFixture {
@@ -22,7 +19,6 @@ export interface PiAccessFixture {
   readonly after: PiAccessPhase;
   readonly ownTopic: string;
   readonly roleTopic: string;
-  /** Reads the listener, not the fixture. */
   recordedProjects(session: string): Promise<readonly string[]>;
 }
 export type PiAccess = (session: string) => Promise<PiAccessFixture>;
@@ -126,7 +122,6 @@ const owedPosts = async (scenarios: PiScenarios, host: PiHost, roles: Roles): Pr
   await post(scenarios, host, roles.own, "owed-own"),
 ];
 
-/** A topic that only the listener's row names is kept beside the session's own, with the posts it was owed. */
 export async function listenerOnlyTopic(scenarios: PiScenarios, dir: string): Promise<void> {
   const host = scenarios.pi(dir);
   await host.start();
@@ -162,7 +157,6 @@ export async function listenerOnlyTopic(scenarios: PiScenarios, dir: string): Pr
   ]);
 }
 
-/** `/new` in one process follows nothing of the session before it, which gets its own follows and mail back on its resume. */
 export async function sessionSwitch(scenarios: PiScenarios, dir: string): Promise<void> {
   const host = scenarios.pi(dir);
   await host.start();

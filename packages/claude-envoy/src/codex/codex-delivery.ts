@@ -56,11 +56,9 @@ export interface CodexDeliveryOptions {
 }
 
 export interface CodexDelivery {
-  /** Calls keep their order: each looks at the turn only once the one before it is placed. */
   deliver(item: CodexInboxItem, deliveryKey?: string): Promise<void>
   turnStarted(): void
   turnEnded(): Promise<void>
-  /** The rollout that told of the turn was replaced, so only the new one can say that one runs. */
   turnForgotten(): void
   sessionEnded(): void
   sessionResumed(): Promise<void>

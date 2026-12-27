@@ -10,9 +10,7 @@ export type HistoryBase = {
 export type RolloutRow = { row: Json; start: number; end: number };
 export type Rollout = {
   path: string;
-  /** The thread that the file's own first row names. */
   thread: string;
-  /** The id by which a later file's `history_base` names this file. */
   rolloutId: string;
   order: string;
   size: number;
@@ -25,7 +23,6 @@ export type ShownRow = RolloutRow & { rollout: Rollout; route: "user" | "hook"; 
 const NAME =
   /^rollout-(\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d)-([0-9a-f-]{36})(?:_([0-9a-f-]{36}))?\.jsonl$/;
 
-/** Reads the complete rows of one rollout file with the byte range of each. */
 export function readRows(path: string, from = 0): RolloutRow[] {
   const bytes = readFileSync(path);
   const rows: RolloutRow[] = [];
@@ -40,7 +37,6 @@ export function readRows(path: string, from = 0): RolloutRow[] {
   return rows;
 }
 
-/** Every rollout of a Codex home, or of one thread of it, oldest first. */
 export function readRollouts(codexHome: string, thread?: string): Rollout[] {
   const found: Rollout[] = [];
   const visit = (directory: string): void => {
@@ -104,7 +100,6 @@ function shown(rollout: Rollout, each: RolloutRow): ShownRow | undefined {
   };
 }
 
-/** The rows by which the model was shown `words`: a user message, or a hook's own context. */
 export function shownRows(rollouts: readonly Rollout[], words: string): ShownRow[] {
   return rollouts.flatMap((rollout) =>
     rollout.rows.flatMap((each) => {
@@ -114,7 +109,6 @@ export function shownRows(rollouts: readonly Rollout[], words: string): ShownRow
   );
 }
 
-/** The companion rows that name the client id under which Codex got a user message. */
 export function companionRows(
   rollouts: readonly Rollout[],
   words: string
@@ -130,7 +124,6 @@ export function companionRows(
   );
 }
 
-/** The user messages of the conversation as it stands, read along `history_base` from the newest file. */
 export function conversation(all: readonly Rollout[], thread: string): ShownRow[] {
   const parts: ShownRow[][] = [];
   let file = all.filter((rollout) => rollout.thread === thread).at(-1);
@@ -157,7 +150,6 @@ export function conversation(all: readonly Rollout[], thread: string): ShownRow[
   return parts.flat();
 }
 
-/** True where the thread's last turn has ended. */
 export function turnEnded(rollouts: readonly Rollout[], thread: string): boolean {
   const newest = rollouts.filter((rollout) => rollout.thread === thread).at(-1);
   const last = newest?.rows.findLast(
@@ -168,7 +160,6 @@ export function turnEnded(rollouts: readonly Rollout[], thread: string): boolean
   return newest !== undefined && last?.row.payload.type !== "task_started";
 }
 
-/** The time in a version-7 id, with or without Codex's `msg_` prefix. */
 export function v7Time(id: string | undefined): number | undefined {
   const bare = id?.replace(/^msg_/, "");
   if (bare === undefined || !/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-/i.test(bare)) return undefined;

@@ -2,7 +2,6 @@ import type { Schedule } from "./host-records-options";
 
 export type CodexSchedule = Schedule & { readonly host: "codex" };
 
-/** Every Codex local relay schedule; no Stop surface, no receipt-time bound, and no pod placement. */
 export const codexSchedules: readonly CodexSchedule[] = [
   { host: "codex", case: "conformance", name: "store-unavailable", placement: ["local"] },
   { host: "codex", case: "conformance", name: "read-failure", placement: ["local"] },

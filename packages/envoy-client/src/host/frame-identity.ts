@@ -27,7 +27,6 @@ function editedAt(payload: string | undefined): string | undefined {
 
 const named = (value: string | undefined): string | undefined => (value === "" ? undefined : value);
 
-/** The identity a frame carries. Its source comes from the envelope and never from the words. */
 export function frameIdentity(
   sessionId: string,
   rendered: RenderInboundResult,

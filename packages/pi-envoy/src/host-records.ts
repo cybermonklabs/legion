@@ -102,7 +102,6 @@ export function entryLocation(row: RowReference): EntryLocation {
   return row.location;
 }
 
-/** One entry's confirmation covers each entry before it, which the journal stored first. */
 export function entryReceipt(row: RowReference): DurableReceipt {
   return {
     binding: row.binding,
@@ -123,14 +122,12 @@ function entryRow(binding: Binding, entry: object, ordinal: number): RowReferenc
 const wordsOf = (content: unknown): string | undefined =>
   readInboundCard(cardText(content))?.words?.text;
 
-/** The identity a card's `details` keep: without the words where the card's own text gives them. */
 export function cardDetails(identity: HandledIdentity, content: unknown): HandledIdentity {
   if (identity.words === undefined || wordsOf(content) !== identity.words) return identity;
   const { words: _printed, ...rest } = identity;
   return rest;
 }
 
-/** Whose message a card shows. A copy of a card counts for the session that holds the copy. */
 export function cardIdentity(sessionId: string, card: object): HandledIdentity | undefined {
   if (stringField(card, "customType") !== ENVOY_MESSAGE) return undefined;
   const { details } = storedFacts(card);
@@ -254,9 +251,7 @@ export interface JournalSurvey {
   readonly entries: readonly unknown[];
   readonly cards: readonly StoredRow[];
   readonly tagged: ReadonlyMap<string, readonly StoredRow[]>;
-  /** How many entries an older plugin wrote. */
   readonly olderEntries: number;
-  /** Whether anyone used the session before its first record. */
   readonly used: boolean;
 }
 
@@ -264,17 +259,13 @@ export interface EntryRecords {
   readonly binding: Binding;
   readonly journal: JournalBinding | undefined;
   readonly store: HostRecords;
-  /** False once the session writes another journal than the one these records are kept in. */
   isOpen(): boolean;
   survey(): Promise<HostRead<JournalSurvey>>;
   rowOf(entryId: string): Promise<HostRead<RowReference>>;
-  /** Confirms the newest entry of records, and so each entry before it. */
   confirmRecords(): Promise<HostRead<undefined>>;
-  /** The branch moved, which a journal can do without a new last entry. */
   branchMoved(): void;
 }
 
-/** One session's records, kept in the entries of its own Oh My Pi journal. */
 export function createEntryRecords(host: RecordHost, manager: SessionManager): EntryRecords {
   const confirmer = confirms(host, manager) ? manager : undefined;
   const journal = confirmer?.getJournalBinding();
@@ -657,7 +648,6 @@ function reasonOf(read: Exclude<HostRead<unknown>, { kind: "found" }>): string {
   return read.kind === "unavailable" ? read.reason : "the journal no longer lists the entry";
 }
 
-/** When each card that an entry's records name was shown, by event id. */
 export function recordedCardTimes(entry: unknown): readonly (readonly [string, number])[] {
   const times: (readonly [string, number])[] = [];
   for (const record of hostRecordsFromEntry(entry) ?? []) {

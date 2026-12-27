@@ -497,7 +497,6 @@ export class DispatchNoRouteError extends DispatchServiceError {
   }
 }
 
-/** Whether Dispatch itself refused a request in a way that no later try changes. */
 export function refusedForGood(error: unknown): boolean {
   return (
     error instanceof DispatchServiceError &&

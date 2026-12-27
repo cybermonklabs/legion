@@ -93,7 +93,6 @@ export type LegacyEvidence =
       readonly kind: "take";
       readonly source: string;
       readonly fingerprint: string;
-      /** When the earlier release showed the message, where it left that. */
       readonly takenAt?: number;
     }
   | { readonly kind: "command"; readonly source: string; readonly fingerprint: string };

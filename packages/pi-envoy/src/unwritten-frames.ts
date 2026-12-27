@@ -8,19 +8,12 @@ export type CardDelivery = "card" | "aside" | "inert";
 
 const STOP_SAVE_WAIT_MS = 1_500;
 
-/** A frame's one end: what became of its message, or its return to the stream. */
 export interface FrameClaim {
-  /** Resolves to whether the session's records hold the outcome. */
   settle(outcome: HandledOutcome): Promise<boolean>;
   release(): void;
 }
 
-/** The claim of a person's turn, which a Stop can end before the records hold what it did. */
 export interface TurnClaim extends FrameClaim {
-  /**
-   * Lets a claim that settled as withdrawn settle once more. The records then hold that outcome in
-   * the withdrawal's place, and the frame is answered only after that.
-   */
   reopen(): void;
 }
 
@@ -59,7 +52,6 @@ export interface UnwrittenFramesHost {
   sessionID(): string;
   hostIsOn(id: string): boolean;
   settled(): boolean;
-  /** Hands a card over. A host that confirms its rows answers with the saved row's outcome. */
   handCard(
     content: string | readonly ContentBlock[],
     deliverAs: CardDelivery,
@@ -71,7 +63,6 @@ export interface UnwrittenFramesHost {
   cardOf(message: unknown): HandledIdentity | undefined;
   matchTurn(message: unknown): string | undefined;
   written(identity: HandledIdentity): Promise<HandledOutcome>;
-  /** Tells Dispatch what is known of a turn that a Stop could not place, or not save as withdrawn. */
   tellStopped(turn: HandedTurn, withdrawn: boolean): Promise<HandledOutcome>;
   turnWithdrawn(sessionID: string, messageID: string): void;
   handBackFailed(identity: HandledIdentity, error: unknown): void;
@@ -190,7 +181,6 @@ export class UnwrittenFrames {
     if (turn !== undefined) turn.stopped ??= "unplaced";
   }
 
-  /** Ends a turn that gets no row: the host ran it as a command, or refused it. */
   async turnEnded(messageID: string, outcome: HandledOutcome): Promise<void> {
     await this.#takeTurn(messageID)?.claim.settle(outcome);
   }
@@ -201,7 +191,6 @@ export class UnwrittenFrames {
     return await this.withdrawUnhanded(messageID, turn, reason);
   }
 
-  /** Resolves to whether the records hold the withdrawal in time. If not, the turn ends as not known. */
   async withdrawUnhanded(messageID: string, turn: HandedTurn, reason: string): Promise<boolean> {
     this.#host.turnWithdrawn(turn.sessionID, messageID);
     const late = Promise.withResolvers<undefined>();

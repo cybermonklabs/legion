@@ -44,7 +44,6 @@ async function startedByEarlierBuild(
   return sent;
 }
 
-/** The base commit's packed plugin writes all the state here, and the candidate then takes the session over. */
 export async function legacyTakeover(scenarios: PiScenarios, dir: string): Promise<void> {
   if (!scenarios.rig.basePlugin)
     throw new Refusal(
@@ -237,7 +236,6 @@ async function forgedBefore(scenarios: PiScenarios, dir: string): Promise<void> 
   await relay.done(delivery);
 }
 
-/** The candidate image, then the exact earlier image on a new pod and disk, then the candidate again. */
 export async function newOldNew(scenarios: PiScenarios, dir: string): Promise<void> {
   const { model, relay, door } = scenarios;
   if (!scenarios.selection.baseImage)

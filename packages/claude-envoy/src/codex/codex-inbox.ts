@@ -13,7 +13,6 @@ export interface CodexInboxItem {
   readonly dispatchMessageId?: string
   readonly cardDispatchMessageId?: string
   readonly take?: TakenMessage
-  /** What the message's row is recorded under, once Codex has written it. */
   readonly identity?: HandledIdentity
 }
 
@@ -108,7 +107,6 @@ export async function discardWaiting(
   return removed
 }
 
-/** Codex cuts the middle out of a longer context, and no row then shows a message that was cut. */
 export const HOOK_CONTEXT_MAX_BYTES = 10_000
 
 export async function takeInbox(
@@ -293,7 +291,6 @@ export interface LegacyQueueRun {
   readonly take: TakenMessage
 }
 
-/** The runs whose takes an earlier release kept here. A host with records keeps none. */
 export async function legacyQueueRuns(directory: string): Promise<readonly LegacyQueueRun[]> {
   const sentDirectory = join(directory, "sent")
   const names = await readdir(sentDirectory).catch((error: unknown) => {

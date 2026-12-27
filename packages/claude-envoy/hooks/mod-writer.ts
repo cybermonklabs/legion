@@ -104,16 +104,13 @@ export interface MessageWriter {
   readonly turn: () => string | undefined
   readonly idle: () => boolean
   readonly unread: () => string[]
-  /** The append of a person's note that Claude Code has not answered yet. */
   readonly personAppend: () => Promise<void> | undefined
   readonly withdraw: (args: ModCallArguments["session.withdraw"]) => boolean
   readonly cancelWithdrawal: (token: string) => Promise<ModCallResults["session.withdraw-cancel"]>
   readonly notePending: () => Promise<void> | undefined
   readonly recordedRow: (engine: WriterHost, eventId: string) => Promise<string | undefined>
   readonly rememberPrompt: (eventId: string) => void
-  /** Forgets the write of a row that never entered, so the event's next delivery writes it. */
   readonly rowRefused: (claim: RowClaim) => void
-  /** Forgets every write: a conversation that is opened again holds only what Claude Code stored of it. */
   readonly conversationEnded: () => void
   readonly pointerPending: () => Promise<void> | undefined
 }

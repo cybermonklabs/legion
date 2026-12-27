@@ -65,6 +65,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The reader takes each rollout of the thread whole, and each rollout of another thread only up to the point that names it, so a message that the source got after the fork still reaches the fork.
   A missing or unreadable rollout behind the thread makes its records unavailable, never empty, and so does the loss of a row that the records name.
   Codex names a new session's rollout before the file exists, so a missing file at that path alone does not make the records unavailable.
+  When a fork's records open, one look at its rollouts is enough, since Codex queues the SessionStart hook only once the fork's own rollout holds its history or the reference to it (https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/core/src/session/session.rs#L2162-L2179), and only that hook opens them.
   Codex writes on in a rollout that is archived or deleted while its session runs, so the transcript follower leaves its file only for a newer one.
   The reader keeps each rollout open and knows it by its inode, so it still reads one that is archived or deleted while the session runs.
   Opening a session's records again uses the store of the first opening, since only that store still holds a rollout that was deleted meanwhile.
@@ -78,6 +79,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   It takes its queue in order, so an input without a client ID belongs to the oldest open run of its words.
   A person can paste or quote a card, so words typed at the terminal are no card, and after a person's words in a hook context only a card's own mark counts.
   A Codex delivery holds its place from the call that hands it over, so the next message does not wait for its row, and the cards of one turn share a hook.
+  A hook takes at most `HOOK_CONTEXT_MAX_BYTES` of cards, since Codex cuts the middle out of a longer context, and no row then shows a message that was cut.
 
 - File-backed records use an OS advisory lock on a stable sidecar inode.
   The lock protects short read, repair, append and sync operations, and ends with its process.

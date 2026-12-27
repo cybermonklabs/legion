@@ -97,7 +97,6 @@ export class Relay {
     await relay.connection.flush();
     return relay;
   }
-  /** Hands every frame to one observer, which keeps its own evidence: a synchronous write per frame would hold back the load that a receipt run measures. */
   observeReceipts(observer: ReceiptObserver): () => void {
     assert(this.receiptObserver === undefined, "A receipt observer is already active");
     this.receiptObserver = observer;
@@ -105,11 +104,6 @@ export class Relay {
       this.receiptObserver = undefined;
     };
   }
-  /**
-   * The turn whose request the model holds. A start can run turns of its own before it, which have ended once the
-   * model has that request, but their frames can still be on the way. A process that was killed never says that its
-   * turn ended, so only the frames since the last launch count.
-   */
   heldTurn({ id, launchedAt }: Pick<Host, "id" | "launchedAt">): Promise<Json> {
     return until("the held turn", () => {
       const latest = this.turns.findLast(
@@ -183,7 +177,6 @@ export class Relay {
       true
     );
   }
-  /** Builds a later attempt's frame. Once the stream takes a Retry, the frame keeps the key but has an event of its own. */
   laterAttempt(rawEnvelope: string, attempt: number): string {
     const envelope = JSON.parse(rawEnvelope) as Json;
     const encoded = typeof envelope.payload === "string";
@@ -197,7 +190,6 @@ export class Relay {
       payload: encoded ? JSON.stringify(payload) : payload,
     });
   }
-  /** Creates a Retry attempt on Dispatch and hands its frame directly to the host when JetStream's duplicate window drops it. */
   async retryDirectly(
     session: string,
     messageId: string,
@@ -323,15 +315,9 @@ export class Relay {
     await kv.purge(session);
     record(this.evidence, { kind: "interest-purged", at: Date.now(), session });
   }
-  /**
-   * Ends the life of the mail through `throughSeq` as production does: the listener's walk has read each message before it
-   * expires, and younger mail stays. Mail that leaves unread is told to every session placed before it, also to one that
-   * lost nothing.
-   */
   async expireStreamThrough(streamName: string, throughSeq: number): Promise<void> {
     await this.shortenedLife(streamName, throughSeq, true);
   }
-  /** Ends the life of the mail through `throughSeq` while no listener runs, so that no walk reads it. */
   async expireUnread(streamName: string, throughSeq: number): Promise<void> {
     await this.shortenedLife(streamName, throughSeq, false);
   }

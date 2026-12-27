@@ -6,23 +6,15 @@ export interface UnreadLossesOptions {
   readonly relay: Relay;
   readonly session: string;
   readonly stackCommand: (operation: "listeners-pause" | "listeners-resume") => Promise<unknown>;
-  /** Ends the host's process. */
   readonly leave: () => Promise<void>;
-  /** Starts the host again with the same conversation. */
   readonly comeBack: () => Promise<void>;
-  /** Sends one ordinary message and waits until the host has recorded it. */
   readonly handle: (label: string) => Promise<void>;
-  /** What each recorded loss told the agent. */
   readonly told: () => Promise<readonly string[]>;
 }
 
 const FURTHER_LOSSES =
   "More messages can be lost in the same way until this session takes its next one.";
 
-/**
- * Mail that expires while no listener runs. The listener cannot say whose it was, so it tells one notice for each position.
- * That notice also covers each further loss until the session handles a message. A loss after that is told anew.
- */
 export async function unreadLosses(options: UnreadLossesOptions): Promise<void> {
   const { relay, session, stackCommand, leave, comeBack, handle, told } = options;
   const lose = async (label: string): Promise<void> => {

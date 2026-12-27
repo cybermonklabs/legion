@@ -55,7 +55,6 @@ function childEnv(command: CodexCommand): Record<string, string> {
   return env
 }
 
-/** Codex's own answer that it stored nothing, so the input can never show. */
 export class CodexQueueRefusedError extends Error {
   override readonly name = "CodexQueueRefusedError"
 }

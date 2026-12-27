@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import type { PiScenarios } from "./host-records-pi-scenarios";
 import { until } from "./host-records-runtime";
 
-/** A person's `!` command runs at most once, wherever a kill cuts it, and Dispatch has its result or says it is not known. */
 export async function shellCommand(scenarios: PiScenarios, dir: string): Promise<void> {
   const { model, relay, door } = scenarios;
   const host = scenarios.pi(dir);

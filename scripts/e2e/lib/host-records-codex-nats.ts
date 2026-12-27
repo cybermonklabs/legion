@@ -9,7 +9,6 @@ const WAIT_MS = 60_000;
 
 export type StreamBackup = { stream: string; config: Json; state: Json; chunks: Uint8Array[] };
 
-/** A loopback way to NATS that can be cut, so a host loses its connection and nothing else. */
 export class NatsGate {
   private readonly sockets = new Set<Socket>();
   private isCut = false;
@@ -71,7 +70,6 @@ async function api(connection: NatsConnection, subject: string, body: Json): Pro
   return answer;
 }
 
-/** Takes the server's own backup of a stream, with each consumer's position. */
 export async function backUpStream(
   connection: NatsConnection,
   stream: string
@@ -118,7 +116,6 @@ export async function backUpStream(
   }
 }
 
-/** Puts a backup in place of the stream as it now stands. */
 export async function restoreStream(
   connection: NatsConnection,
   backup: StreamBackup

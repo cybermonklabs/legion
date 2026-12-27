@@ -428,7 +428,6 @@ export interface ModCallResults {
         readonly deny: string
         readonly as: "row" | "prompt"
         readonly uuid?: undefined
-        /** A Stop took the message back before it was written. */
         readonly withdrawn?: true
       }
   "session.recorded": { readonly uuid?: string }

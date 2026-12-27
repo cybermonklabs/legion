@@ -35,7 +35,6 @@ import { codexHostRecordsFile } from "./codex-thread-id"
 
 export { codexHostRecordsFile }
 
-/** Only Codex's own answer that it stored nothing is a refusal; a run with no such answer is not known. */
 export type CodexRunOutcome = "queued" | "refused" | "not-known"
 
 export interface CodexLegacyRow {
@@ -43,9 +42,7 @@ export interface CodexLegacyRow {
   readonly identity: HandledIdentity
 }
 
-/** One `codex queue` run of a person's message, whose words carry no mark of their own. */
 export interface CodexQueueRun {
-  /** One identity, or each that fits where an earlier release did not note the message's mode. */
   readonly identities: readonly HandledIdentity[]
   readonly runId: string
   readonly at: number
@@ -56,23 +53,18 @@ export interface CodexQueueRun {
 
 export interface CodexHostRecords extends HostFileRecords {
   prepareCard(identity: HandledIdentity, content: string): Promise<HostRead<string>>
-  /** Saves that the input is about to be queued, before Codex can write its row. */
   recordRun(
     identity: HandledIdentity,
     input: string,
     clientId?: string,
   ): Promise<HostRead<CodexQueueRun>>
   recordRunOutcome(run: CodexQueueRun, outcome: CodexRunOutcome): Promise<HostWrite>
-  /** Saves the runs of an earlier release that these records do not hold yet. */
   importRuns(runs: readonly CodexQueueRun[]): Promise<HostWrite>
-  /** The person's message this session accepted under the id, as its row will be recorded. */
   acceptedIdentity(
     messageId: string,
     eventId: string | undefined,
   ): Promise<HandledIdentity | undefined>
-  /** Every message that the rollouts show, for records that do not hold it yet. */
   listLegacyRows(): Promise<HostRead<readonly CodexLegacyRow[]>>
-  /** Closes the rollouts that the store keeps open. Every later look at them is unavailable. */
   close(): Promise<void>
 }
 

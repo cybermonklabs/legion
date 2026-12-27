@@ -87,7 +87,6 @@ export function personIdentity(
   }
 }
 
-/** The host's records, and the rows of its conversation that an earlier release wrote. */
 export type TakeoverRecords = Pick<
   HostFileRecords,
   "read" | "append" | "confirmRow" | "recoverLegacyRecords"
@@ -95,7 +94,6 @@ export type TakeoverRecords = Pick<
   listLegacyRows(): Promise<
     HostRead<readonly { readonly row: RowReference; readonly identity: HandledIdentity }[]>
   >
-  /** Only read where a keeper is given. */
   keeperCapability?(): Promise<ClaudeKeeperCapability | ClaudeKeeperFailure>
 }
 
@@ -377,7 +375,6 @@ export async function takeOverClaudeRecords(options: {
   }
 }
 
-/** The follows, their times and the relay position that a conversation's records hold. */
 export function claudeRecordReplay(view: RecordView): ReplayStateFile {
   let topics = new Set<string>()
   let unfollowed = new Set<string>()
@@ -440,7 +437,6 @@ function relayPosition({
   return { ...position, consumer: resume?.stream_id ?? UNBOUND_STREAM, sequence: resume?.seq ?? 0 }
 }
 
-/** Saves one conversation's follows and relay position in order. Positions that wait share one save. */
 export function claudeRecordStateWriter(
   runtime: Pick<ClaudeRecordRuntime, "append" | "record">,
   restored: ReplayStateFile,

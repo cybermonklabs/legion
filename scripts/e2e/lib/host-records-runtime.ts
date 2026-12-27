@@ -15,7 +15,6 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
-/** A selection or a prerequisite that does not hold, which is no failed proof. */
 export class Refusal extends Error {}
 
 export type Json = Record<string, any>;
@@ -109,7 +108,6 @@ function describe(observe: () => unknown): string {
     return `unreadable: ${String(error)}`;
   }
 }
-/** An operation that outlived its own deadline, with what was last seen of it. */
 export class DeadlineError extends Error {
   override readonly name = "DeadlineError";
   constructor(
@@ -133,7 +131,6 @@ async function expire<T>(work: Promise<T>, ms: number, failure: () => DeadlineEr
     clearTimeout(timer);
   }
 }
-/** Waits for work that cannot be cancelled. The caller ends whatever still runs after the deadline. */
 export function bounded<T>(
   operation: string,
   work: Promise<T>,
@@ -142,7 +139,6 @@ export function bounded<T>(
 ): Promise<T> {
   return expire(work, ms, () => new DeadlineError(operation, ms, describe(observe)));
 }
-/** Reads until a value comes. The deadline also ends a read that never returns. */
 export async function until<T>(
   what: string,
   read: () => T | undefined | Promise<T | undefined>,
@@ -260,7 +256,6 @@ async function settleChild<T>(
     return await bounded(operation, ended, 5_000, observe);
   }
 }
-/** Runs a command to its end, with `input` as its standard input. At the deadline it kills the command's whole process tree. */
 export async function command(
   argv: string[],
   cwd?: string,
@@ -406,7 +401,6 @@ export class Process {
       stderr: tail(present(join(this.dir, "stderr.log")), 1_000),
     };
   }
-  /** Waits for a process that was told to end, and lets go of output that something else still holds open. */
   async settle(): Promise<void> {
     await settleChild(this.child, this.exited, () => this.observed());
   }

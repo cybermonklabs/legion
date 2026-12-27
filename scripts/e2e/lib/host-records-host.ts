@@ -52,7 +52,6 @@ export type Rig = {
   agentToken: string;
 };
 export type StartupFailureReason = "child-exited" | "endpoint-timeout" | "start-failed";
-/** A host whose control endpoint never opened. `log` is the saved output of its process, where there is any. */
 export class StartupFailure extends Error {
   override readonly name = "StartupFailure";
   constructor(
@@ -74,7 +73,6 @@ async function registration(listener: string, session: string): Promise<Registra
     instance: answer.ok ? ((await answer.json()) as Json).client_instance_id : undefined,
   };
 }
-/** The plugin process that the listener lists for a session. It goes on listing one that was killed, as if it still ran. */
 export async function registeredProcess(
   listener: string,
   session: string
@@ -91,7 +89,6 @@ export async function registeredProcess(
   );
   return instance;
 }
-/** Waits until a process other than `ended` has registered. Before that a frame for the session reaches nobody. */
 export async function newRegistration(
   listener: string,
   session: string,
@@ -217,7 +214,6 @@ export class Host {
       ms
     );
   }
-  /** Saves what the cluster says of this run's pods, and gives the part that explains a failed start. */
   async podState(): Promise<string> {
     try {
       const listed = JSON.parse(
@@ -355,7 +351,6 @@ export class Host {
     if (!waitForRegistration) return;
     await this.awaitRegistered(ended);
   }
-  /** Sends a prompt, and returns the wait for the end of the turn that it starts. */
   async promptStarted(content: string): Promise<() => Promise<void>> {
     const id = await this.prompt(content);
     return async () => {
@@ -748,10 +743,6 @@ export class Host {
       `The host of ${this.where()} ended with code ${exited}. Last lines of its host-stderr.log:\n${last}`
     );
   }
-  /**
-   * Gives the harness a prompt. The Claude bridge refuses one while a turn runs, and mail can start a turn at any
-   * time, so a refused prompt goes again once that turn has ended. Returns the bridge's id of the prompt it took.
-   */
   async prompt(content: string): Promise<string | undefined> {
     for (;;) {
       const answer = await this.request("/prompt", { content });
@@ -1091,7 +1082,6 @@ export class Host {
       () => ({ openConnections: this.launcherSockets.size })
     );
   }
-  /** Ends the host. A step that fails does not keep the later steps from running, and the call then throws. */
   async kill(deleteDisk = true): Promise<void> {
     const failures: unknown[] = [];
     const step = async (work: () => Promise<unknown>): Promise<void> => {

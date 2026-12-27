@@ -37,7 +37,6 @@ function plan(latest: string): { tool: string; key: string; args: Json } | undef
   return undefined;
 }
 
-/** A scripted Responses backend. The Codex that calls it is the real pinned CLI. */
 export class CodexModel {
   readonly requests: CodexModelRequest[] = [];
   readonly held = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();

@@ -103,11 +103,6 @@ export interface ConsumerFrame extends RelayFrame {
 export interface ConsumerDeliveryHost {
   deliver(frame: ConsumerFrame): void | Promise<void>;
   gap(notice: ConsumerGapNotice): void;
-  /**
-   * Tells one keyed loss. Fulfil it only once the notice and its record are both durable: that alone
-   * confirms the loss to the listener, which otherwise repeats it. A repeat of a recorded loss
-   * fulfils without a second notice.
-   */
   durableGap?(notice: ConsumerGapNotice & { readonly key: EnvoyGapKey }): Promise<void>;
   log(message: string, error?: unknown): void;
 }
@@ -157,24 +152,10 @@ export interface ConsumerDelivery {
   registration(): DeliveryRequest;
   answered(answer: DeliveryAnswer): void;
   followedBefore(topic: string, storedAtMs: number): boolean;
-  /**
-   * Replaces the followed topics with the registered ones. It neither ends nor resumes a follow: an
-   * ended topic that is not drained stays, also when the list leaves it out.
-   */
   setFollowed(topics: Iterable<string>): void;
-  /** Follows topics whose follow time is not known, from time 0. A known follow time stays. */
   adoptFollows(topics: Iterable<string>): void;
-  /**
-   * Ends each followed topic at a time: a frame stored later no longer reaches the session through
-   * it, and an earlier one is still owed. A topic that has already ended keeps its first end.
-   */
   endFollowsAt(topics: Iterable<string>, atMs: number): void;
-  /** Cancels the end of each topic the session follows again. Its first follow time stays. */
   resumeFollows(topics: Iterable<string>): void;
-  /**
-   * The ended topics that owe nothing more. The host keeps every other ended topic registered, or
-   * the listener stops sending the frames it owes.
-   */
   endedFollowsDrained(): readonly string[];
   unfollow(topics: Iterable<string>): void;
   persist(): void;

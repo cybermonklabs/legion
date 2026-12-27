@@ -71,11 +71,9 @@ export const personMail = (
     ...(mail.attempt === undefined ? {} : { attempt: mail.attempt }),
   })
 
-/** What outlives a process: the conversation, its records and Dispatch. */
 export class Machine {
   readonly configDir = directories()
   readonly stateDirectory = directories()
-  /** Dispatch as the service is, which takes one attempt of a message in all. */
   dispatch = new RecordedDispatch()
 
   constructor() {
@@ -97,7 +95,6 @@ export class Machine {
     await appendFile(this.transcript(session), `${JSON.stringify(row)}\n`)
   }
 
-  /** How often the person's words are in the conversation, as a turn of their own or as a card. */
   async shown(words = WORDS): Promise<number> {
     return (await readFile(this.transcript(SESSION), "utf8"))
       .split("\n")
@@ -110,7 +107,6 @@ export class Machine {
     return createClaudeHostRecords({ binding: PEOPLE, configDir: this.configDir })
   }
 
-  /** What the records say became of the first attempt. */
   async outcome(): Promise<string | undefined> {
     const read = await this.#records().read(PEOPLE)
     if (read.kind === "unavailable") throw new Error(read.reason)
@@ -118,7 +114,6 @@ export class Machine {
     return completions.filter(({ identity }) => identity.person?.attempt === 1).at(-1)?.outcome.kind
   }
 
-  /** Puts on record that an earlier process began the message, and how far it came with it. */
   async begun(raw: string, ...steps: readonly ("queued" | "started" | "withdrawn")[]) {
     const runtime = createClaudeRecordRuntime({ binding: PEOPLE, records: this.#records() })
     const rendered = renderInbound(raw, SESSION, legacyAgentSubject(SESSION))
@@ -420,7 +415,6 @@ function terminal(around: Around): Claude {
   }
 }
 
-/** One Claude Code process with the plugin's channel server, in a turn that is still running. */
 export async function claudeProcess(
   host: Host,
   machine: Machine,
@@ -510,7 +504,6 @@ export async function claudeProcess(
       if (opening === undefined) throw new Error("the session has no records open")
       opening.refuses = what
     },
-    /** Relays one frame, and gives the subject of its answers. */
     relay(raw: string, seq = 1): string {
       relayed += 1
       const reply = `_INBOX.${relayed}`
@@ -524,20 +517,17 @@ export async function claudeProcess(
       return reply
     },
     settled: (reply: string): Promise<string> => nats.settled(reply),
-    /** Presses Stop in the running turn, and gives the messages that its answer names. */
     async stop(): Promise<readonly string[]> {
       const outcome = await session.turnStop?.stopTurn(turn)
       if (outcome?.outcome !== "stopped") throw new Error(JSON.stringify(outcome))
       return outcome.withdrawn
     },
-    /** Leaves the conversation for another one and opens it again. The store of the first visit stays as it is. */
     async leaveAndReturn(): Promise<void> {
       await switchTo(ELSEWHERE)
       await switchTo(SESSION)
       harness = "writes its row"
       turn = claude.startTurn()
     },
-    /** Ends the process at once: from here on nothing of it reaches the records or Dispatch. */
     async kill(): Promise<void> {
       if (!running.delete(live)) return
       for (const opening of openings) opening.refuses = "everything"

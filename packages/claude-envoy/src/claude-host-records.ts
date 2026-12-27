@@ -48,16 +48,13 @@ export interface ClaudeLegacyRow {
 }
 export interface ClaudeHostRecords extends HostFileRecords {
   prepareCard(identity: HandledIdentity, content: string): Promise<HostRead<string>>
-  /** Saves that a note of a person's words is about to be written, while its row has no UUID yet. */
   recordPersonAttempt(identity: HandledIdentity, words: string): Promise<HostWrite>
-  /** Saves that Claude Code refused that note, so that it takes no row. */
   refusePersonAttempt(identity: HandledIdentity): Promise<HostWrite>
   recordPersonAttribution(
     identity: HandledIdentity,
     uuid: string,
     words?: string,
   ): Promise<HostWrite>
-  /** The row saved for a person's message, where another hook gave it other words. */
   findChangedRow(identity: HandledIdentity): Promise<HostRead<RowReference>>
   listLegacyRows(): Promise<HostRead<readonly ClaudeLegacyRow[]>>
   keeperCapability(): Promise<ClaudeKeeperCapability | ClaudeKeeperFailure>
@@ -72,7 +69,6 @@ function holdsWords(row: ClaudeRecordRow, { contentDigest }: PersonRowAttributio
   return contentDigest === undefined || contentDigest === personContentDigest(row.text)
 }
 
-/** A note that was saved before its write holds its own run id in the place of the UUID that its row will have. */
 export function awaitsRow({ uuid, runId, queueOutcome }: PersonRowAttribution): boolean {
   return uuid === runId && queueOutcome !== "refused"
 }

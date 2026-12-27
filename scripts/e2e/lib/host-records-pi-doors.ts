@@ -4,11 +4,6 @@ import { type Json, record, text } from "./host-records-runtime";
 
 const words = /HOST-RECORDS-(?:[A-Za-z0-9]+-)+?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g;
 
-/**
- * Stands before the scripted model for Oh My Pi. It notes each message the provider is sent before the
- * session's store holds it, makes the Envoy tool calls a prompt names, and counts the runs of shell commands.
- * Such a message is a fault only under a release that `savesFirst`: an earlier one saves a line beside the request.
- */
 export class PiModelDoor {
   readonly url: string;
   readonly unsaved: Json[] = [];
@@ -31,7 +26,6 @@ export class PiModelDoor {
     server.unref();
     this.url = `http://${advertise}:${server.port}`;
   }
-  /** A person's `!` command whose every run reaches this door. */
   command(mark: string, then = ""): string {
     return `!curl -fsS ${this.url}/shell/${mark}${then}`;
   }
@@ -151,7 +145,6 @@ export class PiModelDoor {
   }
 }
 
-/** Passes one session's calls to the real listener, and can hold those under one path until it is told to go on. */
 export class PiListenerGate {
   readonly url: string;
   readonly calls: Json[] = [];

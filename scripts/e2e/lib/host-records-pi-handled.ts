@@ -12,7 +12,6 @@ const boundaries = [
   { name: "after-append", rows: 1, completed: true },
 ] as const;
 
-/** A topic's post and a person's steer and aside, each killed before its line, before its record and before its answer. */
 export async function messageKinds(scenarios: PiScenarios, dir: string): Promise<void> {
   const { relay } = scenarios;
   const host = scenarios.pi(dir);
@@ -62,7 +61,6 @@ export async function messageKinds(scenarios: PiScenarios, dir: string): Promise
     }
 }
 
-/** One answer to a side question on Dispatch, and no second run of it, whichever step a kill cut. */
 export async function sideQuestion(scenarios: PiScenarios, dir: string): Promise<void> {
   const { model, relay, door } = scenarios;
   const host = scenarios.pi(dir);
@@ -142,7 +140,6 @@ export async function sideQuestion(scenarios: PiScenarios, dir: string): Promise
   });
 }
 
-/** Sixteen messages that came during a reply are all in the agent's next step, in the order the stream stored them. */
 export async function burstNextStep(scenarios: PiScenarios, dir: string): Promise<void> {
   const { model, relay, door } = scenarios;
   const host = scenarios.pi(dir);
@@ -199,7 +196,6 @@ export async function burstNextStep(scenarios: PiScenarios, dir: string): Promis
   );
 }
 
-/** A message handled before 20,001 later records is still a repeat. The later records are load, not evidence. */
 export async function manyRecords(scenarios: PiScenarios, dir: string): Promise<void> {
   const host = scenarios.pi(dir);
   await host.start();
@@ -251,7 +247,6 @@ export async function manyRecords(scenarios: PiScenarios, dir: string): Promise<
   assert(kept > 20_000, `The session kept ${kept} completions`);
 }
 
-/** One event that comes by a topic and to the session itself shows once, in either order and while the first is still handled. */
 export async function twoRoutes(scenarios: PiScenarios, dir: string): Promise<void> {
   const { model, relay, door } = scenarios;
   const host = scenarios.pi(dir);
@@ -298,7 +293,6 @@ export async function twoRoutes(scenarios: PiScenarios, dir: string): Promise<vo
   }
 }
 
-/** PostgreSQL holds the session's appends: no line, no provider request, no give-up. Then each message shows once. */
 export async function modelWaitsForLine(scenarios: PiScenarios, dir: string): Promise<void> {
   const { relay, door } = scenarios;
   const host = scenarios.pi(dir, { storage: "sql" });
@@ -361,7 +355,6 @@ function age(host: PiHost, messageId: string, ms: number): void {
   assert(changed > 0, "The journal holds no record of the message to age");
 }
 
-/** A later attempt of a message the agent saw is a repeat 71 hours after it was shown, and shows again after 73. */
 export async function laterAttempts(scenarios: PiScenarios, dir: string): Promise<void> {
   const { relay } = scenarios;
   const host = scenarios.pi(dir);
@@ -383,7 +376,6 @@ export async function laterAttempts(scenarios: PiScenarios, dir: string): Promis
   await scenarios.shown(host, words, 2);
 }
 
-/** The stream is put back to the server's own earlier backup: handled messages stay handled, and new ones reuse their sequences. */
 export async function streamRestored(scenarios: PiScenarios, dir: string): Promise<void> {
   const { relay } = scenarios;
   const host = scenarios.pi(dir);

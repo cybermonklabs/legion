@@ -130,7 +130,6 @@ export class Model {
     });
     this.url = `http://${advertise}:${this.server.port}`;
   }
-  /** Until the returned call, keeps the time, message count and size of each request only: a receipt run sends its whole growing conversation again on every turn. */
   summarize(): () => void {
     this.summarized = true;
     return () => {

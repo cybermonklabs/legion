@@ -26,7 +26,6 @@ export async function receiptTime(scenarios: PiScenarios, dir: string): Promise<
   );
 }
 
-/** Two messages expire while the session's connection is down, one in each of two cuts, and each loss is told once. */
 export async function reconnectLosses(scenarios: PiScenarios, dir: string): Promise<void> {
   const binary = scenarios.rig.listenerBinary;
   if (!binary || !readFileSync(binary).includes("Envoy-Gap-Stream-Id"))

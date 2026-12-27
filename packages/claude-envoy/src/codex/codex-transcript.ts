@@ -1021,13 +1021,8 @@ function turnContextCwd(line: string): string | undefined {
   }
 }
 
-/** Every rollout of the thread, oldest first. */
 export const findTranscripts = threadRollouts
 
-/**
- * The rollout Codex writes now. Going back starts a newer one than the hook named, and a new
- * session's hook names one that is not written yet.
- */
 export async function findTranscript(
   home: string,
   threadId: string,

@@ -230,13 +230,10 @@ export interface UserTurnMod<Effort> {
     readonly content: readonly ModContentBlock[]
     readonly eventId?: string
     readonly failed?: (error: unknown) => void
-    /** Runs right before the mod writes the person's words. */
     readonly attempt?: () => Promise<void>
-    /** Runs with the row's UUID before the mod answers. */
     readonly attribute?: (uuid: string) => Promise<void>
     readonly recordRecovered: (uuid: string) => Promise<void>
   }) => Promise<string | undefined>
-  /** The row that an earlier release kept only in the mod's own store. */
   readonly recordedRow: (eventId: string) => Promise<string | undefined>
   readonly turnRefused: (error: unknown) => error is Error
   readonly fork: (question: string) => Promise<string>
@@ -286,10 +283,6 @@ export interface PreparedRecordedTurn {
 
 export interface UserTurnRouter {
   prepareRecorded?(input: RecordedTurnInput): Promise<PreparedRecordedTurn | undefined>
-  /**
-   * What Dispatch shows that a Stop told the person of a message that the records say was begun here.
-   * Only a host with a Stop has it. Rejects with `StopUnreadError` if Dispatch does not answer.
-   */
   stopOutcome?(identity: HandledIdentity, view: RecordView): Promise<StopOutcome | undefined>
   prepare(
     rendered: RenderInboundResult,

@@ -20,15 +20,9 @@ export const CLAUDE_STOP_NOT_KNOWN =
 export const STOP_NOT_SAVED =
   "This session could not save in time what the Stop did to this message. Its outcome is not known, and the session does not run it by itself. Send a new attempt to run it.";
 
-/** A later attempt of a command whose start is on record never runs, so a command goes as a new message. */
 export const STOP_NOT_SAVED_COMMAND =
   "This session could not save in time what the Stop did to this message. Its outcome is not known, and the session does not run it by itself. Send it as a new message to run it.";
 
-/**
- * Every text that a plugin has sent to a person at a Stop. Dispatch keeps the text with the attempt,
- * and a session can come back under a later build, which knows an earlier build's notice only by its
- * words. So a changed wording adds an entry here and replaces none.
- */
 export const STOP_NOTICES: readonly string[] = [
   OMP_STOP_NOT_KNOWN,
   CLAUDE_STOP_NOT_KNOWN,
@@ -36,12 +30,10 @@ export const STOP_NOTICES: readonly string[] = [
   STOP_NOT_SAVED_COMMAND,
 ];
 
-/** What a host saves of a message whose person was told of a Stop. It neither runs nor shows. */
 export type StopOutcome =
   | (Extract<NoDisplayOutcome, { reason: string }> & { readonly kind: "withdrawn" })
   | Extract<NoDisplayOutcome, { kind: "stop-not-known" }>;
 
-/** Dispatch did not say what its person was told, so the message neither runs nor shows until it does. */
 export class StopUnreadError extends Error {
   override readonly name = "StopUnreadError";
 
@@ -114,11 +106,6 @@ function stopOutcome(
     : undefined;
 }
 
-/**
- * What Dispatch shows that this session told the person of one attempt at a Stop, or undefined if it
- * shows nothing of a Stop. A host asks before it goes on with an attempt that its records say was
- * begun here and that has no completion. Rejects with `StopUnreadError` if Dispatch does not answer.
- */
 export async function readStopOutcome(
   dispatch: DispatchSource,
   sessionId: string,
@@ -147,10 +134,6 @@ export interface StoppedUserTurn {
   readonly stopped: StopOutcome;
 }
 
-/**
- * `acceptUserTurn` for a host that has a Stop. It asks Dispatch for nothing more unless the accept is
- * refused, and rejects with `StopUnreadError` if Dispatch then does not answer.
- */
 export async function acceptUnlessStopped(
   options: UserTurnAcceptOptions
 ): Promise<AcceptedUserTurnDelivery | StoppedUserTurn | undefined> {
@@ -173,17 +156,11 @@ export interface UntoldWithdrawalsHost {
   readonly sessionId: string;
   readonly dispatch: DispatchSource;
   readonly isCommand: (body: string) => boolean;
-  /** Resolves once Dispatch has the notice. */
   readonly tell: (delivery: DispatchDelivery, notice: string) => Promise<void>;
   readonly save: (identity: HandledIdentity, outcome: StopOutcome) => Promise<void>;
   readonly failed: (messageId: string, error: unknown) => void;
 }
 
-/**
- * The withdrawals in a session's records whose person may have heard nothing, since a process can end
- * between the save and the telling. Make it at the session's start. Each call then settles the ones
- * that are still open, and one that Dispatch or the records did not answer for waits for the next call.
- */
 export function untoldWithdrawals(
   view: RecordView,
   now: number,

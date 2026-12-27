@@ -139,10 +139,6 @@ function olderCommands(
   return commands;
 }
 
-/**
- * The records of a session as its deliveries may use them. A journal that was used before its first
- * record, or that an older plugin wrote since, is first read whole into them.
- */
 export async function takeOverRecords(
   records: EntryRecords,
   now: number
@@ -321,7 +317,6 @@ function unfollowedIn(state: LedgerState | undefined) {
   };
 }
 
-/** One record holds the position with every follow time, so that a crash cannot part them. */
 export function relayPosition({
   resume,
   ...position
@@ -342,7 +337,6 @@ export interface SavedFollows {
   readonly position: ConsumerDeliverySnapshot | undefined;
 }
 
-/** The follows, their times and the relay position that a session's records hold. */
 export function savedFollows(view: RecordView): SavedFollows {
   let state: LedgerState | undefined;
   let position: ConsumerDeliverySnapshot | undefined;

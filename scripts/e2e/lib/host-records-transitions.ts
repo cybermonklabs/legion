@@ -788,7 +788,6 @@ export function requireKeyedGaps({ listenerBinary }: Rig): void {
   }
 }
 
-/** Each recorded loss names one complete conversation row of its own, and no other row tells a loss. */
 export async function lossesTold(host: Host, expected: number): Promise<void> {
   const gaps = jsonl(await host.stored("records")).filter((row) => row.kind === "gap");
   assert.equal(
@@ -877,7 +876,6 @@ export async function expiryLosses(scenarios: Scenarios, host: Host): Promise<vo
   await quiet.capture("quiet-control-complete");
 }
 
-/** Two messages expire while the session's connection is down, one in each of two cuts. The other session loses nothing. */
 export async function reconnectLosses(scenarios: Scenarios, quiet: Host): Promise<void> {
   const { relay } = scenarios;
   const gate = await NatsGate.open(scenarios.rig.nats);
@@ -964,10 +962,6 @@ async function nextEventId(host: RestoreHost): Promise<{ at: number; next: numbe
   return { at: Number(row.at), next: Number(row.next) };
 }
 
-/**
- * Restores scratch Dispatch's database within the limits that its start repair states: the time between the
- * starts, and the rate of drawn ids. A host that holds the lost events' records must then show each new event.
- */
 export async function newEventsAfterRestore(host: RestoreHost): Promise<void> {
   const { relay } = host;
   const issue = await relay.ensureIssue(host.project, "Event ID restore proof");

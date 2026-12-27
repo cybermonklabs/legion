@@ -32,7 +32,6 @@ import {
   writeJsonlFile,
 } from "./host-records-runtime";
 
-/** `confirms` is false for a release from before the confirmed calls. Such a release also reports its version without the build's suffix. */
 export type PiRig = Rig & { omp: string; natives: string; ompPin: string; confirms: boolean };
 export type PiStart = {
   storage?: "file" | "sql";
@@ -40,10 +39,6 @@ export type PiStart = {
   listener?: string;
 };
 
-/**
- * A real pinned `omp --mode rpc` with the packed pi-envoy. Its journal is a file, or rows of the isolated
- * session database: always in a pod, and locally where a schedule asks for it.
- */
 export class PiHost extends Host {
   declare readonly rig: PiRig;
   readonly agentFile = "scripts/e2e/lib/host-records-pi-agent.ts";
@@ -113,7 +108,6 @@ export class PiHost extends Host {
     );
     return rows[0]!.path;
   }
-  /** What the store holds of a session, whether or not its process runs. */
   async journal(session = this.id): Promise<string> {
     if (this.storage === "file") {
       const file = this.journalFile(session);
@@ -194,10 +188,6 @@ export class PiHost extends Host {
   async nats(online: boolean): Promise<void> {
     assert((await this.request("/nats", { online })).ok);
   }
-  /**
-   * Makes PostgreSQL hold each append of this session until the returned call. The store waits for the row's
-   * lock without a limit, so this is a stalled database and not a refused write.
-   */
   async holdDatabase(): Promise<() => Promise<void>> {
     assert.equal(this.storage, "sql");
     const path = (await this.sqlTranscriptPath()).replaceAll("'", "''");
@@ -224,7 +214,6 @@ export class PiHost extends Host {
       assert.equal(await lock.exited, 0, "The row lock did not end cleanly");
     };
   }
-  /** Adds state that an earlier build or a long life would have left. Only a stopped host's file can take it. */
   appendStopped(additions: readonly { customType: string; data: Json }[]): void {
     const file = this.journalFile();
     assert(
@@ -265,7 +254,6 @@ export class PiHost extends Host {
         .join("\n")
     );
   }
-  /** Leaves the file as a kill right after the first matching entry would have. */
   truncateStopped(last: (entry: Json) => boolean): void {
     const file = this.journalFile();
     assert(

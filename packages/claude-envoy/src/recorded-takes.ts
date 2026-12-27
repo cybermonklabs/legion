@@ -20,7 +20,6 @@ function reachedAgent(outcome: ProjectedCompletion["outcome"]): boolean {
   return commandOutcome === "completed" || commandOutcome === "failed"
 }
 
-/** The person's messages that a Claude session's host records show the agent saw or answered. */
 export async function readRecordedTakes(
   configDir: string,
   sessionId: string,
@@ -32,7 +31,6 @@ export async function readRecordedTakes(
   )
 }
 
-/** Reads only the complete lines of a host record file, so a hook waits for no lock and no save. */
 export async function readRecordedTakesFile(
   file: string,
   sessionId: string,

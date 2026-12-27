@@ -54,21 +54,18 @@ export interface RolloutRow {
 export interface Rollout {
   readonly path: string
   append(...rows: readonly RolloutRow[]): void
-  /** The base that a rollout going on from this point names. */
   here(): HistoryBase
   close(): void
 }
 
 export interface RolloutStart {
   readonly thread: string
-  /** Orders the rollouts of one home, as the time in Codex's file names does. */
   readonly made: number
   readonly suffix?: string
   readonly base?: HistoryBase
   readonly forkedFrom?: string
 }
 
-/** Writes a rollout under the name and with the first row that Codex 0.171.0 gives one. */
 export function writeRollout(home: string, of: RolloutStart): Rollout {
   const day = join(home, "sessions", "2026", "12", "27")
   mkdirSync(day, { recursive: true })
@@ -142,12 +139,10 @@ function messageRow(
   }
 }
 
-/** The first of the two rows Codex writes for one input. It carries no client id. */
 export function userRow(words: string, at: number = Date.now()): RolloutRow {
   return messageRow("user", words, "user.text", { type: "user" }, at)
 }
 
-/** The second of the two rows, which names the client id the input was sent under. */
 export function completedRow(words: string, clientId: string, at: number = Date.now()): RolloutRow {
   return {
     at,
@@ -175,7 +170,6 @@ export function inputRows(
   return [userRow(words, at), completedRow(words, clientId, at)]
 }
 
-/** Codex gives input typed at its own terminal a version-4 client id. */
 export function typedRows(words: string): readonly RolloutRow[] {
   return inputRows(words, crypto.randomUUID())
 }
@@ -222,14 +216,12 @@ interface QueueExit {
 
 const STORED: QueueExit = { code: 0, stderr: "" }
 
-/** Codex 0.171.0's answer that its queue is full, so that it did not store the input. */
 export const REFUSED: QueueExit = {
   code: 1,
   stderr:
     "Error: failed to queue session message: thread/queue/add failed: queue cannot contain more than 100 submissions (code -32600)\n",
 }
 
-/** The run ended with no answer from Codex, which may hold the input all the same. */
 export const NO_ANSWER: QueueExit = {
   code: 1,
   stderr: "Error: the app server closed the connection before it replied\n",
@@ -237,7 +229,6 @@ export const NO_ANSWER: QueueExit = {
 
 export interface QueueRun {
   readonly message: string
-  /** The id Codex would have given this input, made while the run was still going. */
   readonly clientId: string
   readonly pid: number
   end(exit?: QueueExit): void
@@ -255,7 +246,6 @@ export interface CodexFixtureRegistration {
   readonly delivery: DeliveryRequest
 }
 
-/** Faults the host's record store through the control its proofs use. */
 export function recordFaults(directory: string) {
   mkdirSync(directory, { recursive: true })
   const control = join(directory, "control.json")
@@ -272,10 +262,6 @@ export function recordFaults(directory: string) {
   }
 }
 
-/**
- * Opens Codex conversations whose rollouts, plugin state and `codex queue` outlive the Envoy
- * server, so that a row can kill the server at a chosen step and start it again.
- */
 export function codexConversations() {
   const stops: Stop[] = []
   afterEach(async () => {

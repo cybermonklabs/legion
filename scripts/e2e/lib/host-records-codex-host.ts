@@ -77,7 +77,6 @@ if child == 0:
 sys.exit(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]))
 `;
 
-/** Installs the pinned Codex binary and packs the head plugin, and the base plugin where the stack holds its tree. */
 export async function prepareCodex(rig: Rig, baseCommit?: string): Promise<CodexInstall> {
   const root = join(rig.work, "codex-artifacts");
   const cliWork = join(root, "cli");
@@ -131,7 +130,6 @@ function cacheDirectory(): string {
   return cache;
 }
 
-/** One real pinned Codex CLI session (shared app-server, `--no-daemon`, or custom `--remote` endpoint). */
 export class CodexHost {
   readonly rig: Rig;
   readonly root: string;
@@ -139,7 +137,6 @@ export class CodexHost {
   readonly tmux: string;
   readonly run = randomUUID();
   readonly queues: QueueWatch;
-  /** Every host object whose sessions share this Codex home. */
   readonly group: Set<CodexHost>;
   id = "";
   generation = 0;
@@ -267,7 +264,6 @@ export class CodexHost {
       ...(this.remoteSocket ? { LEGION_CODEX_QUEUE_REMOTE: `unix://${this.remoteSocket}` } : {}),
     };
   }
-  /** Installs or replaces the packed plugin through `codex plugin`, then trusts its hooks through Codex's own RPC. */
   async installPlugin(pack: CodexPack, step: "first" | "upgrade"): Promise<void> {
     await command(
       ["bash", INSTALLER, "plugin", pack.work, this.root, this.install.binary, step],
@@ -452,7 +448,6 @@ export class CodexHost {
     this.group.add(this);
     await this.waitForComposer();
   }
-  /** Types a line at the real terminal composer and submits it. */
   async type(words: string): Promise<void> {
     await this.sendKeys("-l", "--", words);
     await Bun.sleep(700);
@@ -469,7 +464,6 @@ export class CodexHost {
     await this.launchTerminal(["fork", from]);
     await this.begin(known, waitForRegistration);
   }
-  /** Codex reads its own history before the first prompt, and the plugin reads it after, so `between` can change it for the plugin alone. */
   async resume(waitForRegistration = true, between?: () => void): Promise<void> {
     assert(this.id !== "", "Cannot resume before a thread id exists");
     const ended = waitForRegistration
@@ -597,7 +591,6 @@ export class CodexHost {
         60_000
       );
   }
-  /** Starts a fresh conversation id in the same terminal through `/new`. */
   async newSession(): Promise<string> {
     const previous = this.id;
     const known = new Set(readRollouts(this.codexHome).map((rollout) => rollout.thread));
@@ -607,7 +600,6 @@ export class CodexHost {
     assert.notEqual(this.id, previous, "/new did not start a distinct Codex thread");
     return this.id;
   }
-  /** Runs real terminal `/compact` and waits for the `compacted` row in the newest rollout. */
   async compact(): Promise<void> {
     const count = () =>
       this.rollouts().reduce(
@@ -623,7 +615,6 @@ export class CodexHost {
     );
     await this.idle();
   }
-  /** Goes back in the terminal to the user message that holds `anchor`, and sends `words` in its place. */
   async goBack(anchor: string, words: string): Promise<Rollout> {
     const history = conversation(this.allRollouts(), this.id);
     const at = history.findLastIndex((row) => row.text.includes(anchor));
@@ -718,14 +709,12 @@ export class CodexHost {
     assert(answer.ok, `The listener answered ${answer.status} for the interests of ${this.id}`);
     return ((await answer.json()) as Json).topics ?? [];
   }
-  /** Has the agent follow or leave a topic with the plugin's own tool. */
   async follow(topic: string, leave = false): Promise<void> {
     await this.prompt(`HOST-RECORDS-${leave ? "UNFOLLOW" : "FOLLOW"}:${topic}`);
     await until(`the listener to ${leave ? "drop" : "take"} the follow of ${topic}`, async () =>
       (await this.interests()).includes(topic) !== leave ? true : undefined
     );
   }
-  /** Takes the id and the mark out of a card's rows, byte for byte, so a control can show what they decide. */
   hideCard(eventId: string, rollouts: readonly Rollout[] = this.rollouts()): void {
     const digest = (line: string) =>
       new Bun.CryptoHasher("sha256").update(`${line}\n`).digest("hex");
@@ -783,7 +772,6 @@ export class CodexHost {
   clearControl(): void {
     rmSync(join(this.proofDir, "control.json"), { force: true });
   }
-  /** Runs `codex queue` as a person does, apart from the plugin. */
   async queue(message: string): Promise<QueueExit> {
     const remote = this.remoteSocket ? ["--remote", `unix://${this.remoteSocket}`] : [];
     const child = Bun.spawn(
@@ -817,7 +805,6 @@ export class CodexHost {
       ({ argv }) => argv[1]?.endsWith("envoy-channel.js") && argv.includes("--host")
     );
   }
-  /** Stops the process that writes the rollout: the terminal itself, or its app server. */
   async freezeEngine(): Promise<number> {
     const plugin = this.pluginProcesses()[0];
     assert(plugin, "No plugin process names its Codex process");
@@ -851,7 +838,6 @@ export class CodexHost {
       })),
     });
   }
-  /** Stops and SIGKILLs every actual Codex, app-server, standby, and plugin process belonging to this host. */
   async kill(): Promise<void> {
     await killOwned(
       (environment) => this.matches(environment),

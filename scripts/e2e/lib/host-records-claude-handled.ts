@@ -49,7 +49,6 @@ async function settled(scenarios: Scenarios, host: Host, delivery: Json): Promis
   return completion;
 }
 
-/** Sends a session's message, and waits for its one row, its record and its answer. */
 export async function handled(scenarios: Scenarios, host: Host, name: string): Promise<Handled> {
   const words = tag(name);
   const delivery = await scenarios.send(host, words);
@@ -99,7 +98,6 @@ function control(host: Host, name: string, evidence: Json): void {
   record(join(host.dir, "negative-controls.jsonl"), { at: Date.now(), name, ...evidence });
 }
 
-/** Each kind of message, killed before its row, before its record and before its answer. */
 export async function messageKinds(scenarios: Scenarios, host: Host): Promise<void> {
   const topic = `notifications.team.host-records-kinds-${randomUUID()}`;
   await follow(scenarios, host, topic);
@@ -115,10 +113,6 @@ export async function messageKinds(scenarios: Scenarios, host: Host): Promise<vo
   }
 }
 
-/**
- * A side question, killed at each step. The record or Dispatch alone holds its end, because Claude Code shows
- * nothing of it: a question that a kill made late is passed over, with no second run and no card.
- */
 export async function sideQuestion(scenarios: Scenarios, host: Host): Promise<void> {
   const { model, relay } = scenarios;
   const asked = (words: string): number =>
@@ -247,7 +241,6 @@ export async function sideQuestion(scenarios: Scenarios, host: Host): Promise<vo
   control(host, "same-words-new-question", { asked: asked(again) });
 }
 
-/** One event that comes by a topic and to the session shows once, in either order and while the first copy waits. */
 export async function twoRoutes(scenarios: Scenarios, host: Host): Promise<void> {
   const { model, relay } = scenarios;
   const topic = `notifications.team.host-records-routes-${randomUUID()}`;
@@ -329,7 +322,6 @@ async function hideCard(host: Host, words: string, eventId: string): Promise<voi
   await host.replaceStored("transcript", lines.join("\n"));
 }
 
-/** A message handled before 20,001 later records is still a repeat. The later records are load, not evidence. */
 export async function manyRecords(scenarios: Scenarios, host: Host): Promise<void> {
   const first = await handled(scenarios, host, "before-20000-records");
   const { completion, delivery, words } = first;
@@ -381,10 +373,6 @@ export async function manyRecords(scenarios: Scenarios, host: Host): Promise<voi
   control(host, "oldest-record-dropped", { rows: 2 });
 }
 
-/**
- * A person's Retry is a repeat 71 hours after the message showed, and shows after 73. Dispatch accepts one attempt of
- * a message as the person's own turn, so the later one shows as a card.
- */
 export async function laterAttempts(scenarios: Scenarios, host: Host): Promise<void> {
   const { relay } = scenarios;
   const sent: { hours: number; expected: number; id: string; words: string; delivery: Json }[] = [];
@@ -444,7 +432,6 @@ export async function laterAttempts(scenarios: Scenarios, host: Host): Promise<v
   await host.capture("later-attempts");
 }
 
-/** The stream goes back to its own earlier backup: handled messages stay handled, and new ones reuse their sequences. */
 export async function streamRestored(scenarios: Scenarios, host: Host): Promise<void> {
   const { relay } = scenarios;
   const words = tag("unanswered-in-the-backup");

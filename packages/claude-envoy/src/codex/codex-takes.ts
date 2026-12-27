@@ -32,7 +32,6 @@ export interface CodexTakes {
   observe(event: CodexTranscriptEvent): void
 }
 
-/** The records of the conversations open here, which hold their takes in place of marker files. */
 export interface CodexTakeRecords {
   readonly of: (sessionId: string) => CodexHostRecords | undefined
   readonly signal: AbortSignal

@@ -12,7 +12,6 @@ export type Selection = {
   baseImage?: string;
   evidence: string;
 };
-/** A schedule with `base` starts its session on the base release. */
 export type Schedule = { case: string; name: string; placement: readonly Placement[]; base?: true };
 
 export const schedules: readonly Schedule[] = [

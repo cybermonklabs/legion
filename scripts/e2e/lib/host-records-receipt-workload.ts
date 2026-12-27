@@ -264,7 +264,6 @@ const said = (value: unknown): value is string => typeof value === "string" && v
 const dated = (value: unknown): value is string =>
   said(value) && Number.isFinite(Date.parse(value));
 
-/** Reads the measured window, and refuses one that does not say how it was read. */
 export function readReceiptWorkload(): ReceiptWorkload {
   const file = process.env.HOST_RECORDS_WORKLOAD_FILE;
   if (!file)
@@ -354,7 +353,6 @@ export function readReceiptWorkload(): ReceiptWorkload {
   return { source, copies };
 }
 
-/** Makes the messages of a replay. Both copies of one issue event carry one event id, and no other two messages do. */
 export class ReceiptReplay {
   readonly events = new Map<string, ReplayEvent>();
   readonly target: Target;
@@ -373,7 +371,6 @@ export class ReceiptReplay {
       `notifications.github.${REPOSITORY.replace("/", ".")}.pr.${number}.>`,
     ];
   }
-  /** Yields one part of the window in time order. `epoch` is the time its first millisecond plays. */
   *messages(part: ReceiptPart, epoch: number): Generator<ReplayMessage, void> {
     const starts = new Map<number, number>();
     const copies = this.workload.copies.filter(({ event, offsetMs }) => {
@@ -509,10 +506,6 @@ class Arrivals implements ReceiptObserver {
   }
 }
 
-/**
- * Judges rows in stream order. A message counts when the agent was free and no earlier message waited as the stream
- * stored it. `currentAt` is the first time from `after` on at which every message stored so far had its receipt.
- */
 export function classifyReceipts(
   rows: readonly ReceiptRow[],
   turns: readonly ReceiptTurn[],
@@ -558,7 +551,6 @@ function spread(values: readonly number[]): Spread | undefined {
     longestMs: sorted.at(-1)!,
   };
 }
-/** The time in which a crash can bring a message a second time: from its hand-over, and from its line, until the line is saved. */
 export function repeatTimes(
   saved: {
     readonly handed: ReadonlyMap<string, number>;
@@ -581,7 +573,6 @@ export function repeatTimes(
   return { handOverToSaved: { free: spread(free), busy: spread(busy) }, lineToSaved: spread(line) };
 }
 
-/** The event ids that the header lines of a shown card name. */
 export function cardEvents(content: string): Set<string> {
   return new Set(
     [...content.matchAll(/^[ \t]*id: "?([\w-]+)"?[ \t]*$/gm)].map((match) => match[1]!)
@@ -654,10 +645,6 @@ async function readSaved(host: Host, events: ReadonlyMap<string, ReplayEvent>) {
   return { completions, cards, receipts, handed, lines, confirmed };
 }
 
-/**
- * Replays the measured window against a started host, and gives the p99 from storage to durable receipt. It throws when
- * the host lost, repeated or never caught up with the load. The caller compares the p99 with the limit.
- */
 export async function measureReceipts(
   scenarios: { readonly model: Model; readonly relay: Relay },
   host: Host,

@@ -84,7 +84,6 @@ export const hostRecords = (all: readonly Entry[]): HostRecord[] =>
       ? (entry.data?.records ?? [])
       : []
   );
-/** The Dispatch messages the session finished handling; an older plugin recorded only the attempt. */
 export const handledAttempts = (all: readonly Entry[]): string[] => [
   ...all.flatMap((entry) =>
     entry.type === "custom" && entry.customType === "envoy-dispatch-handled-attempt"

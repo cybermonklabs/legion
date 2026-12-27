@@ -16,18 +16,12 @@ interface Reply extends Record<string, unknown> {
   readonly error?: string;
 }
 
-/** Dispatch's side of a person's message. It takes one accept of an attempt, as the service does. */
 export class RecordedDispatch {
   readonly replies: { readonly path: string; readonly body: Reply }[] = [];
-  /** The attempts it was asked to accept, as `<message>#<attempt>`. */
   readonly accepts: string[] = [];
-  /** The messages it was asked to read. */
   readonly reads: string[] = [];
-  /** Whether it answers each read of a message with an outage. */
   silent = false;
-  /** What each read of a message waits for before it is answered. */
   readsWaitFor: Promise<void> | undefined;
-  /** Whether it takes one attempt of a message in all, and only the latest, as the service does. */
   oncePerMessage: boolean;
   readonly #attempts: Map<string, StoredAttempt>;
 
@@ -70,19 +64,16 @@ export class RecordedDispatch {
     return stored;
   }
 
-  /** Stores a message that an earlier process of the session had accepted. */
   storesAccepted(raw: string): void {
     const stored = this.stores(raw);
     if (stored !== undefined) stored.acceptKey = "an earlier process";
   }
 
-  /** Stores a message whose attempt failed before any session accepted it. */
   storesFailed(raw: string, error: string): void {
     const stored = this.stores(raw);
     if (stored !== undefined) Object.assign(stored, { state: "failed", error });
   }
 
-  /** Takes a Stop's answer, which marks each message it names. */
   takesStop(withdrawn: readonly string[]): void {
     for (const id of withdrawn) {
       const latest = this.#of(id).at(-1);

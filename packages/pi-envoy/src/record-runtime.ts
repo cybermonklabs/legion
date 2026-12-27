@@ -57,42 +57,31 @@ export class RecordsClosedError extends Error {
   }
 }
 
-/** One session's records, and the waits that its deliveries share. */
 export interface RecordRuntime {
   readonly binding: Binding;
   readonly confirmed: boolean;
-  /** Reads what the journal holds, and takes an older plugin's state over, in one try. */
   open(): Promise<HostRead<RecordView>>;
-  /** Saves once that this build ran first here, before a later start finds the journal in use. */
   begin(): Promise<void>;
   view(): Promise<RecordView>;
   save<Kind extends HostRecordKind>(kind: Kind, payload: HostRecordPayloads[Kind]): Promise<void>;
   complete(identity: HandledIdentity, outcome: HandledOutcome): Promise<void>;
   deliver(request: RuntimeDelivery): DeliveryWork<HandledOutcome | ImportedOutcome>;
-  /** Waits while a functional proof holds or refuses this step. Without a proof it does not wait. */
   reach(step: "before-hand" | "before-spawn", identity: HandledIdentity): Promise<void>;
-  /** Hands a confirming host one card, and resolves once its journal holds the row. */
   showCard(
     identity: HandledIdentity,
     message: CardMessage,
     options: CardOptions
   ): Promise<HandledOutcome>;
-  /** What the journal shows of a message, once its row is saved. */
   shown(identity: HandledIdentity): Promise<HandledOutcome | undefined>;
-  /** The row of a message that the host reported as written. */
   written(identity: HandledIdentity): Promise<HandledOutcome>;
   answered(delivery: DispatchDelivery): DispatchAnswer;
   gap(notice: ConsumerGapNotice, gapId: string): Promise<void>;
   saveFollows(state: LedgerState): Promise<void>;
   savePosition(position: ConsumerDeliverySnapshot): void;
-  /** Notes a row that came after its message was told as not known. The outcome stays. */
   confirmLateRows(): Promise<void>;
   branchMoved(): void;
-  /** Whether Oh My Pi took the card of this message and has not said what became of it. */
   cardOut(identity: HandledIdentity): boolean;
-  /** Ends every wait but those for the cards that are out, which end by themselves or by their limit. */
   leave(): void;
-  /** Ends every wait at once. */
   close(): void;
 }
 

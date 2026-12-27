@@ -51,7 +51,6 @@ export type Sent = { words: string; delivery: Json; id: string };
 
 const HOUR_MS = 60 * 60 * 1000;
 
-/** Whether a record names the message of a delivery, by its event or by the person's message id. */
 export function names(identity: Json | undefined, delivery: Json): boolean {
   if (identity === undefined) return false;
   const envelope = JSON.parse(delivery.data);
@@ -98,7 +97,6 @@ export class CodexScenarios {
     await host.start();
     return host;
   }
-  /** Waits for exactly `expected` rows, and fails at once on one more. */
   async shown(host: CodexHost, words: string, expected = 1, ms = 120_000): Promise<ShownRow[]> {
     return until(
       `${expected} rows for ${words}`,
@@ -129,7 +127,6 @@ export class CodexScenarios {
       120_000
     );
   }
-  /** Waits until some copy of the message is answered done. A refused run sends its first copy back. */
   async settled(host: CodexHost, words: string, since = 0, ms = 120_000): Promise<Json> {
     return until(
       `a done answer for ${words}`,
@@ -162,7 +159,6 @@ export class CodexScenarios {
         : (await this.relay.publish(host.id, body, additions)).envelope.event_id;
     return { words, id, delivery: await this.relay.delivery(host.id, words, since) };
   }
-  /** Sends a message and waits for its one row, its record and its answer. */
   async handled(
     host: CodexHost,
     words: string,
@@ -177,7 +173,6 @@ export class CodexScenarios {
     await host.idle();
     return sent;
   }
-  /** Brings a handled message again at a new sequence, as an ordinary repeat. */
   async repeated(
     host: CodexHost,
     sent: Pick<Sent, "words" | "delivery">,
@@ -193,7 +188,6 @@ export class CodexScenarios {
       `A repeat at a new sequence changed the rows of ${sent.words}`
     );
   }
-  /** Hands a frame to the host itself, where the stream or the listener would drop it as a repeat. */
   async handed(host: CodexHost, data: string, words: string, expected: number): Promise<void> {
     const since = this.relay.deliveries.length;
     await this.relay.deliverDirectly(host.id, data);
@@ -212,7 +206,6 @@ export class CodexScenarios {
       120_000
     );
   }
-  /** Runs a tool call in the agent's turn, so mail that comes meanwhile waits for the tool's hook. */
   async busyWithTool(host: CodexHost, seconds: number): Promise<string> {
     const id = randomUUID();
     await host.type(`HOST-RECORDS-TOOL:${id}:${seconds}`);
@@ -230,7 +223,6 @@ export class CodexScenarios {
     );
     return id;
   }
-  /** Kills the host at one boundary, starts it again, and brings the message again. */
   async crash(
     host: CodexHost,
     operation: "findRow" | "after-confirmRow" | "after-append",
@@ -769,7 +761,6 @@ export class CodexScenarios {
       for (const host of this.hosts.slice(from)) if (host.active) await host.capture("final");
     }
   }
-  /** Ends every host of the last schedule. The parent of a shared home goes last. */
   async close(): Promise<void> {
     for (const host of this.hosts.splice(0).reverse()) await host.dispose();
   }

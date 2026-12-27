@@ -27,11 +27,8 @@ export interface ParsedClaudeRecordRow {
   readonly inputUuid: string
   readonly text: string
   readonly card?: { readonly identity: HandledIdentity }
-  /** The mark of any Envoy card, also of one that prints no identity, such as a gap notice. */
   readonly mark?: string
-  /** When Claude Code made the row. A fork's copy keeps the time of its source. */
   readonly at?: number
-  /** The same time, only where this plugin appended the row as a note. */
   readonly noteAt?: number
 }
 

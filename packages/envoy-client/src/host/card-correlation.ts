@@ -19,7 +19,6 @@ export function addCardMark(content: string, value: string): string {
   return [head, `  mark: ${value}`, ...rest].join("\n");
 }
 
-/** The card as a person reads it: the mark only tells the host which card this is. */
 export function withoutCardMark(content: string): string {
   const lines = content.split("\n");
   if (lines[0] !== "envoy:") return content;

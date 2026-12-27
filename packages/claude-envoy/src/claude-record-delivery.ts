@@ -81,7 +81,6 @@ const WITHDRAWAL_SAVE_MS = 1_500
 const INBOX_LIMIT = 50
 const ROW_TAGS_MAX = 1_000
 
-/** The recipient's conversation closed, or another took its place, before the delivery finished. */
 export class DeliveryVisitEndedError extends Error {
   override readonly name = "DeliveryVisitEndedError"
 
@@ -94,11 +93,8 @@ class UnpreparedDeliveryError extends Error {}
 
 export type RecordedOutcome = ConfirmedOutcome | ImportedOutcome
 
-/** What the delivery needs of a host's records. */
 export interface DeliveryRecords extends ConfirmedHostRecords {
-  /** The card with the mark that finds its row again. */
   prepareCard(identity: HandledIdentity, content: string): Promise<HostRead<string>>
-  /** Only a host whose rows of a person's words have a UUID that it can learn has these three. */
   recordPersonAttempt?(identity: HandledIdentity, words: string): Promise<HostWrite>
   refusePersonAttempt?(identity: HandledIdentity): Promise<HostWrite>
   recordPersonAttribution?(
@@ -106,7 +102,6 @@ export interface DeliveryRecords extends ConfirmedHostRecords {
     uuid: string,
     words?: string,
   ): Promise<HostWrite>
-  /** The row saved for a person's message, where another hook gave it other words. */
   findChangedRow?(identity: HandledIdentity): Promise<HostRead<RowReference>>
 }
 
@@ -120,7 +115,6 @@ export interface ClaudeRecordRuntimeOptions {
   readonly log?: (line: string) => void
 }
 
-/** One conversation's records, and the waits every delivery into that conversation shares. */
 export interface ClaudeRecordRuntime {
   readonly binding: Binding
   readonly now: () => number
@@ -132,11 +126,8 @@ export interface ClaudeRecordRuntime {
   ): HostRecord<Kind>
   complete(identity: HandledIdentity, outcome: ConfirmedOutcome): Promise<void>
   card(identity: HandledIdentity, content: string): Promise<string>
-  /** Saves that a note of the person's words is about to be written, before its row has a UUID. */
   attempt(identity: HandledIdentity, words: string): Promise<void>
-  /** Saves that Claude Code refused that note. */
   attemptRefused(identity: HandledIdentity): Promise<void>
-  /** Saves which row carries the message, and the words that this row has to hold. */
   attribute(identity: HandledIdentity, uuid: string, words?: string): Promise<void>
   find(identity: HandledIdentity): Promise<DurableEffect | undefined>
   row(identity: HandledIdentity, check: () => void, signal?: AbortSignal): Promise<DurableEffect>
@@ -154,13 +145,10 @@ export interface ClaudeRecordRuntime {
   observe(event: ModEvent): void
   messageOf(row: string): string | undefined
   displaysConfirmed(): Promise<void>
-  /** Resolves once no delivery or completion write of this conversation is unfinished. */
   idle(): Promise<void>
-  /** Ends every wait of this conversation at once, and resolves once no store call still runs. */
   close(): Promise<void>
 }
 
-/** Another hook gave the person's row other words, so the row is not the person's message. */
 export class ChangedWordsError extends Error {
   constructor() {
     super(
@@ -169,7 +157,6 @@ export class ChangedWordsError extends Error {
   }
 }
 
-/** Ends the caller's wait at the abort, also where the store itself never answers. */
 export function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   const { promise, resolve, reject } = Promise.withResolvers<T>()
   const stop = (): void => reject(signal.reason)
@@ -512,10 +499,6 @@ export interface ClaudeRecordDeliveryOptions {
 }
 
 export interface ClaudeRecordDelivery extends ChannelDeliveryPath {
-  /**
-   * The ids of `withdrawn` whose withdrawal the records hold, so that no restart runs them. A message whose withdrawal
-   * is not saved in the time that a Stop has is left out, and its person is told that its outcome is not known.
-   */
   savedWithdrawals(withdrawn: readonly string[]): Promise<readonly string[]>
 }
 
@@ -1044,12 +1027,10 @@ function preparedTurnKind(
   return prepared?.kind === "turn" ? prepared.turn.kind : undefined
 }
 
-/** Work that the next delivery need not wait for: its place in the conversation is not a row. */
 export function settledWork<Outcome>(effect: Promise<Outcome>): DeliveryWork<Outcome> {
   return { admitted: Promise.resolve(), effect }
 }
 
-/** Shows a keyed gap once: the row and its gap record are durable before this resolves. */
 export async function recordClaudeGap(
   runtime: ClaudeRecordRuntime,
   notifier: ChannelNotifier,

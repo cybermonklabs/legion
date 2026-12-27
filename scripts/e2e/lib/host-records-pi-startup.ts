@@ -5,7 +5,6 @@ import { until } from "./host-records-runtime";
 
 const LONGER_MS = 10_000;
 
-/** A session that comes back to waiting mail starts as fast as one with none, and each message shows once. */
 export async function waitingMail(scenarios: PiScenarios, dir: string): Promise<void> {
   const { relay } = scenarios;
   const host = scenarios.pi(dir);

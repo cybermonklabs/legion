@@ -50,10 +50,6 @@ function provenIdentity(identity: HandledIdentity): Record<string, unknown> {
   };
 }
 
-/**
- * Lets a functional proof hold or refuse one step of a real session. Without
- * `LEGION_HOST_RECORDS_PROOF_DIR` it touches no file.
- */
 export async function hostRecordsProof(
   operation: HostRecordsProofOperation,
   point: HostRecordsProofPoint

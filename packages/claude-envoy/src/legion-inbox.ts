@@ -113,7 +113,6 @@ export type InboxNotificationOutcome =
   | InboxNotKnown
   | InboxRepeatPending
 
-/** The bridge never got the message: it does not offer the capability the message needs. */
 export class InboxCapabilityMissingError extends Error {
   override readonly name = "InboxCapabilityMissingError"
 

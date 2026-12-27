@@ -57,7 +57,6 @@ interface HeldRollout {
   content: ReadRollout | undefined
 }
 
-/** Names a row by what a move or a copy of its rollout keeps: the file's name and the row's bytes. */
 export function rolloutRowKey({ location }: RowReference): string {
   return location.kind === "bytes"
     ? `${basename(location.fileId)}:${location.startByte}:${location.endByteExclusive}:${location.digest}`
@@ -108,7 +107,6 @@ function shownInputs(row: Readonly<Record<string, unknown>>): readonly Shown[] {
   })
 }
 
-/** Reads what a thread's rollouts show, and what those behind them showed before the thread left them. */
 export function createCodexRecordRows(options: {
   readonly binding: Binding
   readonly codexHome: string

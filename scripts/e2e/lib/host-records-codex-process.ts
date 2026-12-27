@@ -22,7 +22,6 @@ function read<T>(operation: () => T): T | undefined {
   }
 }
 
-/** A running process. One that has ended, or waits to be reaped, is undefined. */
 export function inspect(pid: number): ProcessInfo | undefined {
   const raw = read(() => readFileSync(`/proc/${pid}/stat`, "utf8"));
   if (!raw) return undefined;
@@ -38,7 +37,6 @@ export function inspect(pid: number): ProcessInfo | undefined {
   };
 }
 
-/** The processes whose environment matches, with every descendant of theirs. */
 export function owned(matches: (environment: readonly string[]) => boolean): ProcessInfo[] {
   const all = readdirSync("/proc")
     .filter((name) => /^\d+$/.test(name))
@@ -79,7 +77,6 @@ export async function freeze(pid: number): Promise<void> {
   );
 }
 
-/** Stops every matching process before it kills one, so none can act on the end of another. */
 export async function killOwned(
   matches: (environment: readonly string[]) => boolean,
   evidence: string
@@ -107,10 +104,8 @@ export type QueueRun = {
   frozen: boolean;
 };
 
-/** Observes each `codex queue` process that the plugin starts, apart from any record of the plugin's. */
 export class QueueWatch {
   readonly runs: QueueRun[] = [];
-  /** How many of the next runs to stop at their start, before Codex can store their message. */
   freezeNext = 0;
   private plugins: number[] = [];
   private scanAt = 0;

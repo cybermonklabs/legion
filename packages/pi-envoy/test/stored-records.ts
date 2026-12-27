@@ -24,11 +24,9 @@ function payloadsIn<Payload>(entries: readonly unknown[], kind: string): readonl
     .map(({ payload }) => payload as Payload);
 }
 
-/** What the session's records say became of each message, oldest first. */
 export const completionsIn = (entries: readonly unknown[]): readonly StoredCompletion[] =>
   payloadsIn(entries, "completion");
 
-/** The Dispatch messages that the session's records say a Stop withdrew, oldest first. */
 export const withdrawnIn = (entries: readonly unknown[]): readonly (string | undefined)[] =>
   completionsIn(entries)
     .filter(({ outcome }) => outcome.kind === "withdrawn")
@@ -50,7 +48,6 @@ interface StoredFollows {
 export const followChangesIn = (entries: readonly unknown[]): readonly StoredFollows[] =>
   payloadsIn(entries, "follow-change");
 
-/** The follows the session saved last, without the lists that hold nothing. */
 export function followsIn(entries: readonly unknown[]): LedgerState | undefined {
   const newest = followChangesIn(entries).at(-1);
   if (newest === undefined) return undefined;
@@ -62,7 +59,6 @@ export function followsIn(entries: readonly unknown[]): LedgerState | undefined 
   };
 }
 
-/** One entry of host records, as a session whose host names no journal writes it. */
 export function recordEntry<Kind extends HostRecordKind>(
   session: string,
   kind: Kind,

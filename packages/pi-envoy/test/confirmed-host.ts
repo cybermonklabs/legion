@@ -48,11 +48,6 @@ interface HostMessage {
   readonly details?: Readonly<Record<string, unknown>>;
 }
 
-/**
- * One journal of the pinned Oh My Pi fork: the rows its session holds, and which of them its store
- * holds. Bindings and references are the journal's own objects, as the fork's are, so a caller can
- * confirm only a row this journal named to it.
- */
 export class ConfirmedJournal {
   readonly rows: JournalRow[];
   readonly #stored = new Set<string>();
@@ -76,7 +71,6 @@ export class ConfirmedJournal {
     for (const row of rows) this.#stored.add(row.id);
   }
 
-  /** Adds a row to the session. A journal its host left or that a kill ended takes none. */
   append(type: string, fields: Readonly<Record<string, unknown>>): JournalRow {
     const row: JournalRow = {
       ...fields,
@@ -136,7 +130,6 @@ export class ConfirmedJournal {
     }
   }
 
-  /** Keeps a stored message out of the conversation until its row is first confirmed. */
   withhold(row: JournalRow, hand: () => void): void {
     this.#withheld.set(row.id, hand);
   }
@@ -155,7 +148,6 @@ export class ConfirmedJournal {
     );
   }
 
-  /** Withholds the confirmation of each row `holds` picks, until it is released. */
   hold(holds: (row: JournalRow) => boolean): void {
     this.#holds = holds;
     this.#released.clear();
@@ -182,7 +174,6 @@ export class ConfirmedJournal {
     this.#wake();
   }
 
-  /** The same journal as a later process reads it: its confirmed rows, or `all` that it was given. */
   reopened(rows: "confirmed" | "all" = "confirmed"): ConfirmedJournal {
     const kept = this.rows.filter((row) => rows === "all" || this.#stored.has(row.id));
     return new ConfirmedJournal(
@@ -203,7 +194,6 @@ export class ConfirmedJournal {
   }
 }
 
-/** A row an earlier process of the session wrote at `at`. */
 export function earlierRow(
   type: string,
   fields: Readonly<Record<string, unknown>>,
@@ -283,22 +273,17 @@ export function personMail(mail: PersonMail = {}): string {
   });
 }
 
-/** One card that the host took. Its row and its receipt come only when the test says so. */
 export interface HeldReceipt {
-  /** Writes the card into the conversation, by default the one that it was sent to. */
   record(into?: ConfirmedJournal): Promise<void>;
-  /** Says that the row is stored. */
   resolve(): void;
   reject(): void;
 }
 
 export interface RecordedHostOptions {
-  /** False for a host whose Oh My Pi has neither confirmation call. */
   readonly confirms?: boolean;
   readonly cwd?: string;
   readonly dispatch?: RecordedDispatch;
   readonly followedAtListener?: readonly string[];
-  /** What the listener waits for before it answers that the session ended. */
   readonly leaving?: Promise<void>;
   readonly roleHolder?: string;
   readonly runEphemeralTurn?: SessionContext["runEphemeralTurn"];
@@ -309,7 +294,6 @@ interface QueuedInput {
   readonly write: () => Promise<void>;
 }
 
-/** The calls by which a confirming host saves and confirms the entries of the journal it writes. */
 export const confirmCalls = (journal: () => ConfirmedJournal) => ({
   confirmEntry: (reference: EntryReference) => journal().confirm(reference),
   getEntryReference: (binding: JournalBinding, id: string) => journal().reference(binding, id),
@@ -326,7 +310,6 @@ export const confirmCalls = (journal: () => ConfirmedJournal) => ({
   },
 });
 
-/** Starts the extension on a host that keeps `first` as its session's journal. */
 export async function bootRecordedHost(
   label: string,
   first: ConfirmedJournal,

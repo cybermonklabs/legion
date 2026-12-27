@@ -27,10 +27,8 @@ export class ComposerSendRefused extends Error {}
 
 export class PromptDropped extends Error {}
 
-/** Claude Code answered that it did not write the note, so no row of it can come. */
 export class NoteRefused extends Error {}
 
-/** A Stop took the message back before Claude Code got it. */
 export class MessageWithdrawn extends Error {}
 
 export type ModStopEvent =
@@ -45,7 +43,6 @@ export interface ModStopSession {
   watchStopEvents(report: (event: ModStopEvent) => void): () => void
 }
 
-/** How long a message waits for the mod, which connects only some time after its session starts. */
 export const SHOW_TIMEOUT_MS = 30_000
 
 const COMMAND_TIMEOUT_MS = 24 * 60 * 60 * 1_000
@@ -68,9 +65,7 @@ export interface ModSession extends ModStopSession {
   runsCommandRow(row: string): boolean
   runsUnreadPrompt(row: string): boolean
   appendedRow(row: string): boolean
-  /** Saves what the mod asks for, and answers with the message, or with nothing where the token names none. */
   attributeRow(row: ModRowAttribution): Promise<string | undefined>
-  /** The message that a token of the mod's row names. */
   attributedMessage(token: string): string | undefined
   recordedRow(eventId: string): Promise<string | undefined>
   show(card: {
@@ -86,7 +81,6 @@ export interface ModSession extends ModStopSession {
     readonly eventId?: string
     readonly failed?: (error: unknown) => void
     readonly recordRecovered?: (uuid: string) => Promise<void>
-    /** Saves the message as a note that is about to be written, before a row has a UUID. */
     readonly attempt?: () => Promise<void>
     readonly attribute?: (uuid: string) => Promise<void>
   }): Promise<string | undefined>

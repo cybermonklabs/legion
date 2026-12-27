@@ -5,7 +5,6 @@ import { piTag } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
 import { type Json, until } from "./host-records-runtime";
 
-/** A Stop names as withdrawn only what never runs, and leaves all mail it did not reach. */
 export async function stopTellsTheTruth(scenarios: PiScenarios, dir: string): Promise<void> {
   const { relay } = scenarios;
   const host = scenarios.pi(dir);

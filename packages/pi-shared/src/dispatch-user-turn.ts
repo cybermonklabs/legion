@@ -24,7 +24,6 @@ export const MOVED_BTW_REFUSAL = `The message was not sent: ${MOVED_SESSION_REAS
 export const MOVED_COMMAND_REFUSAL =
   "The message was not sent: this session closed before the command ran.";
 
-/** Written by plugins from before host records, and still in the history of older sessions. */
 export const HANDLED_ATTEMPT_ENTRY = "envoy-dispatch-handled-attempt";
 
 export const HOST_RECORD_ENTRY = "envoy-host-record";
@@ -41,7 +40,6 @@ const storedRecords = readOnce((entry): readonly unknown[] | undefined => {
   return Array.isArray(records) ? records : undefined;
 });
 
-/** The host records one entry holds, read from the entry once for all of a session's readers. */
 export function hostRecordsFromEntry(entry: unknown): readonly unknown[] | undefined {
   return typeof entry === "object" && entry !== null ? storedRecords(entry) : undefined;
 }
@@ -120,11 +118,6 @@ const handled = grownFold<HandledWalk>(
   }
 );
 
-/**
- * The Dispatch messages of people that the conversation shows: those a completion says were shown,
- * and those whose own row follows their acceptance, since a crash can come before the completion.
- * A message that was only accepted is not one of them.
- */
 export function handledMessages(entries: readonly unknown[]): ReadonlySet<string> {
   return handled(entries).messages;
 }
