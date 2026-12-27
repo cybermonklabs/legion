@@ -20,8 +20,11 @@ A daemon of this release runs the same checks at its boot, before its first pend
 A check that cannot read the store because a migration still pending builds what it reads does not stop the boot there, and the guarded migrations' own transactions check instead.
 Each guarded migration then checks again inside its own transaction: it runs the writer census and the suspension classes again, and `20261218200127` and `20261223231252` themselves stop on the rows the other two checks count, so a row written after the boot's check still stops the upgrade.
 That refusal comes after the earlier migrations of the run were applied, and the daemon's log line names the migration that refused (`migration`), the migrations the run applied, in the order it applied them (`applied_versions`), how many (`applied`) and the last of them (`last_applied`).
+It also lists every version the store's `schema_version` recorded when the boot refused, in ascending order (`recorded_versions`), and names each migration of `applied_versions` as `{version, migration, way_back}` (`ways_back`).
 Start no release on a store that does not hold every version its `schema_version` records: an older release does not refuse such a store, and runs its code against a schema it was not written for.
 To start the older release on a store that such a refusal left partly upgraded, roll the store back first, as [The ways back a rollback runs](the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs) says: with every daemon stopped, the way back of each version the store records and that release lacks, newest first, or a restore of the database where a migration's header requires one.
+Where `way_back` is true, the migration's way back is the last paragraph of its header; where it is false, the migration carries no way back, and going back past it restores the database from a point-in-time clone taken before its `schema_version.applied_at`.
+Read `docs/rollbacks/<migration>.md` too where the repository holds one, and the guide's sections "Which ways back", "In what order" and "How to run them", which the line's message points to.
 
 ## The flags
 

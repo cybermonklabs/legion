@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -25,7 +27,7 @@ const seedTheStoppedClaimAtBoot = `insert into claims (token, project, tree, iss
 		'ses_one', 'ses_one.jsonl', jsonb_build_object('runtime', 'tmux', 'claim', 'legion-legion-legion-1-implementer',
 		'incarnation', '1:2'), 0, 0, 0, 0)`
 
-func storeBeforeTheLossySuspensionMigrations(t *testing.T, database string) (*store.Store, string) {
+func storeBeforeTheLossySuspensionMigrations(t *testing.T, database string, pending int) (*store.Store, string) {
 	t.Helper()
 	all, err := migrations.All()
 	if err != nil {
@@ -34,8 +36,13 @@ func storeBeforeTheLossySuspensionMigrations(t *testing.T, database string) (*st
 	cut := slices.IndexFunc(all, func(migration migrations.Migration) bool {
 		return migration.Version == idleReleaseRemovedBootMigration
 	})
-	if cut < 1 {
-		t.Fatalf("no embedded migration has version %d", idleReleaseRemovedBootMigration)
+	if cut < 1+pending {
+		t.Fatalf("no embedded migration has version %d after %d others", idleReleaseRemovedBootMigration, pending)
+	}
+	for _, migration := range all[cut-pending : cut] {
+		if slices.Contains(store.UpgradeGuardedVersions(), int64(migration.Version)) {
+			t.Fatalf("%s is guarded, so a boot would check it in its own transaction before it applied any migration", migration.Name)
+		}
 	}
 	dsn := testdb.Database(t, database)
 	st, err := testpg.OpenStore(context.Background(), dsn)
@@ -43,7 +50,7 @@ func storeBeforeTheLossySuspensionMigrations(t *testing.T, database string) (*st
 		t.Fatalf("open the store of the release before the lossy migrations: %v", err)
 	}
 	t.Cleanup(st.Close)
-	applyMigrationsByHand(t, st, all[:cut])
+	applyMigrationsByHand(t, st, all[:cut-pending])
 	execAllOnStore(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, tree_generation)
 		values ('LEGION-1', 'LEGION-1', 'LEGION', 'LEGION-1', 'implementing', 1, 'in_progress', 'A', 1, 1)`)
 	return st, dsn
@@ -87,23 +94,110 @@ func newestEmbeddedMigration(t *testing.T) int {
 	return all[len(all)-1].Version
 }
 
+func listedVersions(value any) ([]string, bool) {
+	entries, listed := value.([]any)
+	if !listed {
+		return nil, false
+	}
+	versions := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		version, isNumber := entry.(float64)
+		if !isNumber {
+			return nil, false
+		}
+		versions = append(versions, strconv.FormatFloat(version, 'f', -1, 64))
+	}
+	return versions, true
+}
+
+func listedWaysBack(value any) ([]store.UpgradeWayBack, bool) {
+	entries, listed := value.([]any)
+	if !listed {
+		return nil, false
+	}
+	ways := make([]store.UpgradeWayBack, 0, len(entries))
+	for _, entry := range entries {
+		fields, _ := entry.(map[string]any)
+		version, isNumber := fields["version"].(float64)
+		migration, isText := fields["migration"].(string)
+		wayBack, isFlag := fields["way_back"].(bool)
+		if !isNumber || !isText || !isFlag {
+			return nil, false
+		}
+		ways = append(ways, store.UpgradeWayBack{Version: int64(version), Migration: migration, WayBack: wayBack})
+	}
+	return ways, true
+}
+
+func migrationHeaderOf(t *testing.T, version int64) store.UpgradeWayBack {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return int64(migration.Version) == version })
+	if at < 0 {
+		t.Fatalf("no embedded migration has version %d", version)
+	}
+	name := strings.TrimSuffix(all[at].Name, ".up.sql")
+	var paragraph []string
+	for line := range strings.SplitSeq(all[at].SQL, "\n") {
+		comment, isComment := strings.CutPrefix(line, "--")
+		if !isComment {
+			break
+		}
+		if strings.TrimSpace(comment) == "" {
+			paragraph = nil
+			continue
+		}
+		paragraph = append(paragraph, strings.TrimSpace(comment))
+	}
+	switch {
+	case len(paragraph) > 0 && strings.HasSuffix(paragraph[len(paragraph)-1], ";"):
+		return store.UpgradeWayBack{Version: version, Migration: name, WayBack: true}
+	case strings.Contains(strings.Join(strings.Fields(strings.Join(paragraph, " ")), " "), "carries no way back"):
+		return store.UpgradeWayBack{Version: version, Migration: name}
+	}
+	t.Fatalf("the last paragraph of the header of %s neither ends with ';' nor says it carries no way back: %q", name, paragraph)
+	return store.UpgradeWayBack{}
+}
+
+func claimsShareLockAwaited(t *testing.T, st *store.Store) bool {
+	t.Helper()
+	var waiting bool
+	if err := st.Pool().QueryRow(context.Background(), `select exists (select 1 from pg_locks
+		where relation = 'claims'::regclass and mode = 'ShareLock' and not granted)`).Scan(&waiting); err != nil {
+		t.Fatalf("read whether a session waits for a share lock on claims: %v", err)
+	}
+	return waiting
+}
+
 // A daemon whose store holds a claim an operator stopped refuses before its first migration,
 // with one error line whose message is the refusal's own text and which names the finding, where
-// it stopped and that it applied nothing, and leaves the recorded versions as they were. Its
-// control is the same store without that row, which boots and migrates.
+// it stopped, that it applied nothing and the versions the store records, and leaves the recorded
+// versions as they were. Where the operator's stop lands while the boot waits in the first lossy
+// version's transaction, after it applied the migration before that one, the line names that
+// migration with whether its header carries a way back, and the versions the store then records.
+// Its control is the same store without that row, which boots and migrates.
 func TestTheBootStopsWhereTheUpgradePrecheckRefusesAndMigratesWhereItDoesNot(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name    string
 		stopped bool
+		late    bool
 	}{
 		{name: "a claim whose stop reason the upgrade would lose", stopped: true},
+		{name: "a claim stopped after the boot applied the migration before the lossy ones", stopped: true, late: true},
 		{name: "no row the upgrade would rewrite"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			st, dsn := storeBeforeTheLossySuspensionMigrations(t, "legion_boot_precheck")
-			if row.stopped {
+			pending := 0
+			if row.late {
+				pending = 1
+			}
+			st, dsn := storeBeforeTheLossySuspensionMigrations(t, "legion_boot_precheck", pending)
+			if row.stopped && !row.late {
 				execAllOnStore(t, st, seedTheStoppedClaimAtBoot)
 			}
 			recorded := recordedVersionsOfStore(t, st)
@@ -130,7 +224,31 @@ func TestTheBootStopsWhereTheUpgradePrecheckRefusesAndMigratesWhereItDoesNot(t *
 				return
 			}
 
-			err := run(context.Background(), cfg, slog.New(slog.NewJSONHandler(&logged, nil)), bootEnviron(cfg, o))
+			var err error
+			if row.late {
+				ctx := testwait.Context(t)
+				writer, begun := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+				if begun != nil {
+					t.Fatalf("begin the late writer's transaction: %v", begun)
+				}
+				t.Cleanup(func() { _ = writer.Rollback(context.Background()) })
+				if _, err := writer.Exec(ctx, seedTheStoppedClaimAtBoot); err != nil {
+					t.Fatalf("write the stopped claim: %v", err)
+				}
+				booted := make(chan error, 1)
+				go func() {
+					booted <- run(context.Background(), cfg, slog.New(slog.NewJSONHandler(&logged, nil)), bootEnviron(cfg, o))
+				}()
+				testwait.Eventually(t, "the boot's lossy version to wait for the late writer's lock on claims", func() bool {
+					return len(booted) > 0 || claimsShareLockAwaited(t, st)
+				})
+				if err := writer.Commit(ctx); err != nil {
+					t.Fatalf("commit the late writer's claim: %v", err)
+				}
+				err = testwait.Receive(t, "the daemon's run to return", booted)
+			} else {
+				err = run(context.Background(), cfg, slog.New(slog.NewJSONHandler(&logged, nil)), bootEnviron(cfg, o))
+			}
 
 			var refused *store.UpgradeRefusedError
 			if !errors.As(err, &refused) {
@@ -143,11 +261,33 @@ func TestTheBootStopsWhereTheUpgradePrecheckRefusesAndMigratesWhereItDoesNot(t *
 				t.Fatalf("the boot logged %d error lines with last_applied, want one; the log reads:\n%s", len(lines), logged.String())
 			}
 			line := lines[0]
-			if line["status"] != "refused" || line["migration"] != float64(0) || line["applied"] != float64(0) || line["last_applied"] != float64(0) {
+			after := recordedVersionsOfStore(t, st)
+			added := slices.DeleteFunc(slices.Clone(after), func(version string) bool { return slices.Contains(recorded, version) })
+			applied, listed := listedVersions(line["applied_versions"])
+			if !listed || !slices.Equal(applied, added) {
+				t.Errorf("the boot's refusal line names applied_versions %#v; schema_version gained %v", line["applied_versions"], added)
+			}
+			if row.late {
+				if line["status"] != "refused" || line["migration"] == float64(0) || len(added) == 0 {
+					t.Errorf("the boot's refusal line is %v after the boot added %v; want status refused inside a version's transaction after it applied a version",
+						line, added)
+				}
+			} else if line["status"] != "refused" || line["migration"] != float64(0) || line["applied"] != float64(0) || line["last_applied"] != float64(0) {
 				t.Errorf("the boot's refusal line is %v; want status refused, migration 0, applied 0 and last_applied 0", line)
 			}
-			if versions, listed := line["applied_versions"].([]any); !listed || len(versions) != 0 {
-				t.Errorf("the boot's refusal line names applied_versions %#v; want an empty list", line["applied_versions"])
+			if named, listed := listedVersions(line["recorded_versions"]); !listed || !slices.Equal(named, after) {
+				t.Errorf("the boot's refusal line names recorded_versions %#v; schema_version records %d versions, %v", line["recorded_versions"], len(after), after)
+			}
+			want := make([]store.UpgradeWayBack, 0, len(added))
+			for _, version := range added {
+				number, err := strconv.ParseInt(version, 10, 64)
+				if err != nil {
+					t.Fatalf("read the recorded version %q: %v", version, err)
+				}
+				want = append(want, migrationHeaderOf(t, number))
+			}
+			if ways, listed := listedWaysBack(line["ways_back"]); !listed || !slices.Equal(ways, want) {
+				t.Errorf("the boot's refusal line names ways_back %#v; the headers of the versions the boot applied give %+v", line["ways_back"], want)
 			}
 			if message, _ := line["msg"].(string); !strings.HasSuffix(message, refused.Stopped()) {
 				t.Errorf("the boot's refusal line says %q; want it to end with the refusal's own text %q", message, refused.Stopped())
@@ -163,8 +303,8 @@ func TestTheBootStopsWhereTheUpgradePrecheckRefusesAndMigratesWhereItDoesNot(t *
 					t.Errorf("the boot's refusal line names the finding %q; want it to name %s", text, named)
 				}
 			}
-			if got := recordedVersionsOfStore(t, st); !slices.Equal(got, recorded) {
-				t.Fatalf("schema_version records %v after the refusal, want the %v it held: the boot changed nothing", got, recorded)
+			if !row.late && !slices.Equal(after, recorded) {
+				t.Fatalf("schema_version records %v after the refusal, want the %v it held: the boot changed nothing", after, recorded)
 			}
 		})
 	}

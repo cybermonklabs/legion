@@ -6,7 +6,9 @@ body: |-
   The daemon's boot runs the same checks before its first pending migration and again inside the transaction of each migration a check guards, and exits non-zero when they refuse or cannot read the store.
   Each migration commits in its own transaction, so its error line names the migration that refused (0 before the first), the migrations the boot applied first in the order it applied them (`applied_versions`), how many (`applied`) and the last of them (`last_applied`, 0 where it applied none).
   Those migrations stay applied.
-  No release may start on the store that does not hold every version its `schema_version` records, until a rollback takes back the versions that release lacks, as `docs/kubernetes/the-ways-back-a-rollback-runs.md` says: with every daemon stopped, each one's way back, newest first, or the restore a migration's header requires.
+  The line also lists every version the store's `schema_version` recorded when the boot refused (`recorded_versions`).
+  No release may start on the store that does not hold every one of them, until a rollback takes back the versions that release lacks, as `docs/kubernetes/the-ways-back-a-rollback-runs.md` says: with every daemon stopped, each one's way back, newest first, or the restore a migration's header requires.
+  For each migration the boot applied, `ways_back` gives `{version, migration, way_back}`, and the line's message says whether its way back is the last paragraph of its header or, where it carries none, that going back past it restores the database from a point-in-time clone taken before its `schema_version.applied_at`.
 time: 2026-12-27T05:44:56Z
 custom:
   Issue: INFRA-3570

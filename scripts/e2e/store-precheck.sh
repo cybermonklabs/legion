@@ -1273,8 +1273,33 @@ migration_lock_awaited() {
   done
   return 1
 }
+header_way_back() {
+  awk '
+    !/^--/ { exit }
+    { line = substr($0, 3) }
+    line ~ /^[ \t]*$/ { n = 0; next }
+    { sub(/^ /, "", line); block[++n] = line }
+    END {
+      if (n && block[n] ~ /;[ \t]*$/) { print "true"; exit }
+      for (i = 1; i <= n; i++) text = text " " block[i]
+      gsub(/[ \t]+/, " ", text)
+      if (text ~ /carries no way back/) { print "false"; exit }
+      exit 1
+    }' "$1"
+}
+candidate_ways_back() {
+  local line=$1 version file way ways='[]'
+  for version in $(jq -r '(.applied_versions // [])[]' <<<"$line"); do
+    file=$(find "$cand_root/packages/daemon/internal/store/migrations" -maxdepth 1 -name "${version}_*.up.sql" -print)
+    [ -n "$file" ] && [ "$(printf '%s\n' "$file" | wc -l)" = 1 ] || return 1
+    way=$(header_way_back "$file") || return 1
+    ways=$(jq -c --argjson version "$version" --arg migration "$(basename "$file" .up.sql)" --argjson way "$way" \
+      '. + [{version: $version, migration: $migration, way_back: $way}]' <<<"$ways")
+  done
+  printf '%s\n' "$ways"
+}
 case_boot_late_writer() {
-  local cdb db candidate before after line
+  local cdb db candidate before after line ways
   candidate=$(find "$cand_root/packages/daemon/internal/store/migrations" -maxdepth 1 -name '*.up.sql' -printf '%f\n' |
     cut -d_ -f1 | sort -un | jq -Rsc 'split("\n") | map(select(. != "") | tonumber)')
   new_database cdb control
@@ -1324,6 +1349,12 @@ case_boot_late_writer() {
     '$line != null and $line.applied == (($after | length) - ($before | length))'
   check "cand: the line's last_applied is the last version the boot applied, or 0 where it applied none" \
     jq -ne --argjson line "$line" '$line != null and $line.last_applied == ($line.applied_versions | last // 0)'
+  check "cand: the line's recorded_versions are the versions the store records after the boot" \
+    jq -ne --argjson line "$line" --argjson after "$after" '$line != null and $line.recorded_versions == $after'
+  ways=$(candidate_ways_back "$line") || ways=null
+  case_note "cand: the candidate tree's headers of the $(jq -n --argjson line "$line" '$line.applied_versions // [] | length') versions the boot applied give the ways back $ways"
+  check "cand: the line's ways_back names each of applied_versions in that order, with whether its header in the candidate tree carries a way back" \
+    jq -ne --argjson line "$line" --argjson ways "$ways" '$line != null and $ways != null and $line.ways_back == $ways'
   precheck after-boot "$db" PROOF
   expect_read after-boot refused "$db"
   expect_step after-boot "the writer census finding names OTHER alone" '[.result.findings[] | select(.migration == 0) | .projects] == [["OTHER"]]'

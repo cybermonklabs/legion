@@ -3,7 +3,7 @@
 - `store-precheck.sh`
 
   the candidate `legion store precheck` and the candidate daemon's boot backstop, on PostgreSQL stores that real daemons of an older commit produced:
-  the command refuses or answers not known where an upgrade would lose provenance, it reads only through the local proxy when told to, it opens one read-only transaction and writes nothing, an old daemon keeps serving while it refuses, and the candidate's boot refuses the same stores, before any schema change when its own pre-check refuses, and inside a guarded version's transaction, after the earlier versions were applied, when a writer lands after that pre-check
+  the command refuses or answers not known where an upgrade would lose provenance, it reads only through the local proxy when told to, it opens one read-only transaction and writes nothing, an old daemon keeps serving while it refuses, and the candidate's boot refuses the same stores, before any schema change when its own pre-check refuses, and inside a guarded version's transaction when a writer lands after that pre-check; on a store of the predecessor the first version the candidate lacks is guarded, so that refusal too comes before the boot applied any version
 
 ```sh
 TMPDIR=<short scratch directory> bash scripts/e2e/store-precheck.sh \
@@ -194,6 +194,8 @@ Each item below names a case, then what it runs and what must hold.
   Control: on a clean old store of `PROOF`, the run releases the lock with no late write, and the candidate serves and records every candidate version the store lacked.
   Then, on a second clean old store, while the candidate waits, a real old daemon of `OTHER` starts and serves, and the run releases the lock.
   The candidate must refuse and exit non-zero without serving, and its ERROR line must carry `status` `refused`, a `migration` that is a candidate version the store did not record (not 0, so the refusal came from that version's own transaction), `applied_versions` equal to the versions the boot recorded, in the order it applied them, `applied` equal to their count, and `last_applied` equal to the last of them (0 where there are none); the store must record exactly its old versions and the pending candidate versions below `migration`.
+  The line must also carry `recorded_versions` equal to the versions the store records after the boot, and `ways_back` naming each entry of `applied_versions` in that order as `{version, migration, way_back}`, where `migration` is the candidate tree's file name of that version without `.up.sql` and `way_back` is what the run reads from that file's header with `awk`, as the rollback guide's command reads it: true where the last paragraph of the header ends with `;`, false where it says the migration carries no way back; a header that says neither, or a version with no single file, fails the check.
+  The run notes how many headers it read; where the boot applied none, `ways_back` must be an empty list and the comparison reads no header.
   A command run afterwards exits 2 with a writer census finding of `["OTHER"]`, which the boot's line names too, and `OTHER` still answers health
 
 - `unknown-before-refusal` — an earlier check that cannot be read before a later refusal, on `suspended-claims.dump` restored
