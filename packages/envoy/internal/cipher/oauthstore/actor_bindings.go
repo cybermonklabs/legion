@@ -64,6 +64,27 @@ func (s *Store) ActorBindingForSession(ctx context.Context, session string) (Act
 		from oauth_actor_bindings where session = $1 and ended_at is null`, session))
 }
 
+// CountLiveActorBindings counts bindings that still match the pilot or hold an active access token.
+// A zero pilot counts only issued tokens. The configured person and project do not replace a binding's grant.
+func (s *Store) CountLiveActorBindings(ctx context.Context, person string, pilot ActorBinding) (int, error) {
+	var count int
+	err := s.db(ctx).QueryRow(ctx, `
+		select count(*)
+		from oauth_actor_bindings b
+		where b.person = $1 and b.ended_at is null and b.thumbprint <> ''
+			and (($2 <> '' and b.session = $2 and b.actor_uid = $3 and b.registrar = $4 and b.owner = $5)
+				or exists (
+					select 1 from oauth_actor_access_tokens issued
+					join oauth_access_tokens token on token.signature = issued.signature
+					where issued.binding_id = b.id and token.active and token.expires_at > clock_timestamp()
+				))`,
+		person, pilot.Session, pilot.ActorUID, pilot.Registrar, pilot.Owner).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("count live actor bindings: %w", err)
+	}
+	return count, nil
+}
+
 // LiveActorBinding reads the live binding id names and takes no lock.
 func (s *Store) LiveActorBinding(ctx context.Context, id string) (ActorBinding, error) {
 	return s.liveActorBinding(ctx, id, "")

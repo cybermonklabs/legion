@@ -32,10 +32,9 @@ const bob = "bob@example.com"
 const holdUpstreamBody = "the service behind the airlock answered"
 
 const (
-	answeredServed      = "served"
-	answeredHeld        = "held"
-	answeredUncheckable = "uncheckable"
-	answeredNeither     = "neither"
+	answeredServed  = "served"
+	answeredHeld    = "held"
+	answeredNeither = "neither"
 )
 
 type holdAnswer struct {
@@ -44,23 +43,20 @@ type holdAnswer struct {
 }
 
 type holdPlace struct {
-	name     string
-	wiring   string
-	gated    bool
-	deadline bool
-	probe    func(r *holdRig, t *testing.T, p *holdPerson) holdAnswer
+	name   string
+	wiring string
+	probe  func(r *holdRig, t *testing.T, p *holdPerson) holdAnswer
 }
 
 func holdPlaces() []holdPlace {
 	return []holdPlace{
-		{name: "a session route (POST /v1/grants/{id}/values)", wiring: "api.Deps's Hold: holdGate", gated: true, probe: (*holdRig).readGrantValues},
-		{name: "a launcher route (POST /v1/enrollments)", wiring: "api.Deps's Hold: holdGate", gated: true, probe: (*holdRig).enrolUnderTheLogin},
-		{name: "a token exchange (the machine login's token traded for a session's)", wiring: "exchangeConfig.Hold = holdGate", gated: true, probe: (*holdRig).tradeTheMachineToken},
-		{name: "a device-code redemption", wiring: "exchangeConfig.Hold = holdGate", gated: true, probe: (*holdRig).redeemADeviceCode},
-		{name: "introspection (POST /v1/oauth/introspect as Dispatch)", wiring: "exchangeConfig.Hold = holdGate", gated: true, probe: (*holdRig).introspectTheSessionToken},
-		{name: "an approval-page decision", wiring: "approval.Config's Hold: holdGate", gated: true, probe: (*holdRig).decideOnThePage},
-		{name: "an airlock request", wiring: "proxy.Options's Hold: holdGate", gated: true, probe: (*holdRig).askThroughTheAirlock},
-		{name: "a device-code redemption of a person Dispatch answers with no deadline", wiring: "hold.Config's RequireDeadline: cfg.HoldRequiresDeadline", deadline: true, probe: (*holdRig).redeemWithNoDeadline},
+		{name: "a session route (POST /v1/grants/{id}/values)", wiring: "api.Deps's Hold: holdGate", probe: (*holdRig).readGrantValues},
+		{name: "a launcher route (POST /v1/enrollments)", wiring: "api.Deps's Hold: holdGate", probe: (*holdRig).enrolUnderTheLogin},
+		{name: "a token exchange (the machine login's token traded for a session's)", wiring: "exchangeConfig.Hold = holdGate", probe: (*holdRig).tradeTheMachineToken},
+		{name: "a device-code redemption", wiring: "exchangeConfig.Hold = holdGate", probe: (*holdRig).redeemADeviceCode},
+		{name: "introspection (POST /v1/oauth/introspect as Dispatch)", wiring: "exchangeConfig.Hold = holdGate", probe: (*holdRig).introspectTheSessionToken},
+		{name: "an approval-page decision", wiring: "approval.Config's Hold: holdGate", probe: (*holdRig).decideOnThePage},
+		{name: "an airlock request", wiring: "proxy.Options's Hold: holdGate", probe: (*holdRig).askThroughTheAirlock},
 	}
 }
 
@@ -73,15 +69,16 @@ type holdPerson struct {
 	login                       string
 	deploySecret, airlockSecret string
 
-	machineKey    *ecdsa.PrivateKey
-	credential    string
-	machineToken  string
-	enrollment    string
-	sessionKey    *ecdsa.PrivateKey
-	grant         string
-	proxyPassword string
-	sessionToken  string
-	browser       *ciphertest.Browser
+	machineKey      *ecdsa.PrivateKey
+	credential      string
+	machineToken    string
+	enrollment      string
+	sessionKey      *ecdsa.PrivateKey
+	grant           string
+	proxyPassword   string
+	sessionToken    string
+	browser         *ciphertest.Browser
+	spareDeviceCode approvedHoldDeviceCode
 }
 
 func (p *holdPerson) local() string { return strings.Split(p.login, "@")[0] }
@@ -94,24 +91,23 @@ type holdUpstream struct {
 }
 
 type holdRig struct {
-	f               approvalFixture
-	databaseURL     string
-	public          *front
-	frontAddr       string
-	dispatch        *projectaccesstest.Server
-	accessFile      string
-	airlock         []string
-	profiles        string
-	generation      int64
-	booted          []string
-	upstream        *holdUpstream
-	client          *ciphertest.Client
-	pods            podclient.Pods
-	launcher        podclient.Launcher
-	broker          *brokerProcess
-	proxyAddr       string
-	made            int
-	requireDeadline bool
+	f           approvalFixture
+	databaseURL string
+	public      *front
+	frontAddr   string
+	dispatch    *projectaccesstest.Server
+	accessFile  string
+	airlock     []string
+	profiles    string
+	generation  int64
+	booted      []string
+	upstream    *holdUpstream
+	client      *ciphertest.Client
+	pods        podclient.Pods
+	launcher    podclient.Launcher
+	broker      *brokerProcess
+	proxyAddr   string
+	made        int
 }
 
 func newHoldRig(t *testing.T) *holdRig {
@@ -166,9 +162,6 @@ func (r *holdRig) env(holdOn bool) []string {
 	)
 	if holdOn {
 		env = append(env, "BROKER_PROJECT_ACCESS_URL="+r.dispatch.URL, "BROKER_PROJECT_ACCESS_TOKEN_FILE="+r.accessFile)
-	}
-	if holdOn && r.requireDeadline {
-		env = append(env, "BROKER_HOLD_REQUIRES_DEADLINE=true")
 	}
 	return env
 }
@@ -248,9 +241,6 @@ func (r *holdRig) pendingRecord(t *testing.T, p *holdPerson) string {
 }
 
 func (r *holdRig) heldText(person string) string {
-	if r.requireDeadline {
-		return "Google's Workspace Directory no longer confirms " + person + "; their credentials work again once it does"
-	}
 	return person + "'s credentials are held by Dispatch; they work again when " + person +
 		" signs in to Dispatch, or when Dispatch can confirm " + person + " with Google again"
 }
@@ -299,12 +289,27 @@ func (r *holdRig) tradeTheMachineToken(t *testing.T, p *holdPerson) holdAnswer {
 	return holdAnswer{answeredNeither, said}
 }
 
-func (r *holdRig) redeemADeviceCode(t *testing.T, p *holdPerson) holdAnswer {
+type approvedHoldDeviceCode struct {
+	key           *ecdsa.PrivateKey
+	authorization *oauth2.DeviceAuthResponse
+}
+
+func (r *holdRig) approveDeviceCode(t *testing.T, p *holdPerson) approvedHoldDeviceCode {
 	t.Helper()
 	key := ciphertest.NewSigningKey(t)
 	authorization := r.client.DeviceLogin(t, key, p.login, r.name(p, "box"))
 	r.client.ApproveMachineLogin(t, p.login, authorization.UserCode)
-	token, err := r.client.DeviceToken(t, key, authorization)
+	return approvedHoldDeviceCode{key: key, authorization: authorization}
+}
+
+func (r *holdRig) redeemADeviceCode(t *testing.T, p *holdPerson) holdAnswer {
+	t.Helper()
+	code := p.spareDeviceCode
+	if code.authorization == nil {
+		code = r.approveDeviceCode(t, p)
+	}
+	p.spareDeviceCode = approvedHoldDeviceCode{}
+	token, err := r.client.DeviceToken(t, code.key, code.authorization)
 	if err == nil && token.AccessToken != "" {
 		return holdAnswer{answeredServed, "the redemption answered a token pair"}
 	}
@@ -315,28 +320,6 @@ func (r *holdRig) redeemADeviceCode(t *testing.T, p *holdPerson) holdAnswer {
 	said := fmt.Sprintf("the redemption answered %d %s %q", refused.Response.StatusCode, refused.ErrorCode, refused.ErrorDescription)
 	if refused.Response.StatusCode == http.StatusBadRequest && refused.ErrorCode == oauthwire.MembershipHeld && refused.ErrorDescription == r.heldText(p.login) {
 		return holdAnswer{answeredHeld, said}
-	}
-	return holdAnswer{answeredNeither, said}
-}
-
-func (r *holdRig) redeemWithNoDeadline(t *testing.T, p *holdPerson) holdAnswer {
-	t.Helper()
-	colleague := p.local() + "-unconfirmed@example.com"
-	key := ciphertest.NewSigningKey(t)
-	authorization := r.client.DeviceLogin(t, key, colleague, r.name(p, "box"))
-	r.client.ApproveMachineLogin(t, colleague, authorization.UserCode)
-	token, err := r.client.DeviceToken(t, key, authorization)
-	if err == nil && token.AccessToken != "" {
-		return holdAnswer{answeredServed, "the redemption of " + colleague + "'s machine login answered a token pair"}
-	}
-	var refused *oauth2.RetrieveError
-	if !errors.As(err, &refused) {
-		return holdAnswer{answeredNeither, fmt.Sprintf("the redemption of %s's machine login answered %v", colleague, err)}
-	}
-	said := fmt.Sprintf("the redemption of %s's machine login answered %d %s %q", colleague, refused.Response.StatusCode, refused.ErrorCode, refused.ErrorDescription)
-	if refused.Response.StatusCode == http.StatusInternalServerError && refused.ErrorCode == "server_error" &&
-		strings.Contains(refused.ErrorDescription, "whether Dispatch holds "+colleague+" cannot be read: Dispatch's answer that they are not held names no deadline, which this broker requires") {
-		return holdAnswer{answeredUncheckable, said}
 	}
 	return holdAnswer{answeredNeither, said}
 }
@@ -403,10 +386,7 @@ func (r *holdRig) expectAtEachPlace(t *testing.T, while string, p *holdPerson, h
 	t.Helper()
 	for _, place := range holdPlaces() {
 		want := answeredServed
-		switch {
-		case place.deadline && r.requireDeadline:
-			want = answeredUncheckable
-		case holdsThem && place.gated:
+		if holdsThem {
 			want = answeredHeld
 		}
 		got := place.probe(r, t, p)
@@ -424,8 +404,6 @@ func verbOf(outcome string) string {
 		return "served"
 	case answeredHeld:
 		return "held"
-	case answeredUncheckable:
-		return "refused as uncheckable"
 	}
 	return "neither served nor held"
 }
@@ -447,6 +425,7 @@ func TestTheCompiledBrokerHoldsAHeldPerson(t *testing.T) {
 		t.Fatal("a place did not serve a person Dispatch does not hold, so what the next boot refuses would not be the hold's refusal")
 	}
 
+	heldAda.spareDeviceCode = r.approveDeviceCode(t, heldAda)
 	r.dispatch.SetHeld(ada, true)
 	r.boot(t, true)
 	r.expectAtEachPlace(t, "with Dispatch holding ada", heldAda, true)
@@ -458,11 +437,4 @@ func TestTheCompiledBrokerHoldsAHeldPerson(t *testing.T) {
 	if calls := r.dispatch.Calls() - asked; calls != 0 {
 		t.Errorf("the broker with BROKER_PROJECT_ACCESS_URL unset asked the Dispatch stand-in %d times, want none", calls)
 	}
-
-	r.requireDeadline = true
-	r.dispatch.SetNotHeldUntil(bob, time.Now().Add(24*time.Hour))
-	r.boot(t, true)
-	const deadlineBoot = "with BROKER_HOLD_REQUIRES_DEADLINE=true and Dispatch holding ada"
-	r.expectAtEachPlace(t, deadlineBoot, heldAda, true)
-	r.expectAtEachPlace(t, deadlineBoot, servedBob, false)
 }

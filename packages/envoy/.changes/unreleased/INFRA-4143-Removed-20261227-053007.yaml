@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+    `gcp:Dispatch` no longer accepts `iapAudience`. It refuses the input at preview, naming it, whatever its value and before the value resolves, and registers nothing. The component rendered it as `DISPATCH_IDENTITY=iap` and `DISPATCH_IAP_AUDIENCE`, and Dispatch now refuses both at boot, so the next deployment to set the input would have rendered app pods that never start. No current deployment sets it. Remove it from your Pulumi program, and sign people in with Google through `signInClientId`, `signInClientSecret` and `signInDomain` instead.
+time: 2026-12-27T05:30:07Z
+custom:
+    Issue: INFRA-4143

@@ -19,6 +19,10 @@
       ],
       "type": "string"
     },
+    "member_kind_as_of": {
+      "format": "date-time",
+      "type": "string"
+    },
     "not_held_until": {
       "format": "date-time",
       "type": "string"
@@ -30,7 +34,7 @@
   "required": [
     "person",
     "member_kind",
-    "as_of"
+    "member_kind_as_of"
   ],
   "type": "object"
 }

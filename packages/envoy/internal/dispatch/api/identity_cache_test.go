@@ -42,7 +42,7 @@ var identityStatements = []struct {
 	pattern *regexp.Regexp
 }{
 	{"CurrentSessionGeneration", regexp.MustCompile(`(?is)^\s*select\s+generation\s+from\s+user_sessions\s+where\s+login\b`)},
-	{"PgPeopleStore.Membership", regexp.MustCompile(`(?is)^\s*select\s+refresh_token\s*,\s*now\(\)\s*-\s*confirmed_at\b.*\bfrom\s+people\b`)},
+	{"PgPeopleStore.Membership", regexp.MustCompile(`(?is)^\s*select\s+refresh_token\s*,\s*now\(\)\s*-\s*confirmed_at\b.*\bfrom\s+\(select\)\s+as\s+asked\s+left\s+join\s+people\s+on\s+people\.email\s*=\s*\$1\s*$`)},
 	{"PgPeopleStore.Record", regexp.MustCompile(`(?is)^\s*with\s+stale\s+as\s*\(\s*update\s+people\s+set\s+last_request_at\s*=\s*now\(\)\s+where\s+email\s*=\s*\$1\s+and\s+.*?\s+returning\s+1\s*\)\s*` +
 		`insert\s+into\s+people\s*\(\s*email\s*,\s*last_request_at\s*\)\s+select\s+\$1\s*,\s*now\(\)\s+where\s+not\s+exists\s*\(\s*select\s+1\s+from\s+stale\s*\)\s+on\s+conflict\s*\(\s*email\s*\)\s+do\s+nothing\s*$`)},
 	{"the personal token's lookup", regexp.MustCompile(`(?is)\bfrom\s+agent_(read_)?tokens\s+where\s+token_hash\b`)},
@@ -128,6 +128,44 @@ func TestIdentityStatementCounterDistinguishesRecordFromOtherPeopleWrites(t *tes
 	}
 	if got := process.counter.take(t); got.total() != 1 || got.statements["PgPeopleStore.Record"] != 1 {
 		t.Fatalf("Record ran %s, want PgPeopleStore.Record ×1", got)
+	}
+}
+
+func TestMembershipStatementCounterIgnoresOtherReads(t *testing.T) {
+	t.Parallel()
+	process, traced := newCacheStores(t, false, storetest.Open(t))
+	const login = "cookie-counter@d.example"
+	const membership = "PgPeopleStore.Membership"
+	ctx := t.Context()
+	if err := process.people.SignIn(ctx, login, "refresh-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := process.sessions.EnsureSession(ctx, login); err != nil {
+		t.Fatal(err)
+	}
+	process.counter.take(t)
+	if _, found, err := process.sessions.CurrentSessionGeneration(ctx, login); err != nil || !found {
+		t.Fatalf("read the session generation: found=%t, err=%v", found, err)
+	}
+	if got := process.counter.take(t); got.statements["CurrentSessionGeneration"] != 1 || got.statements[membership] != 0 {
+		t.Errorf("counted %v for the session-generation read; want only CurrentSessionGeneration ×1", got)
+	}
+	tx, err := traced.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := process.people.LockForShare(ctx, tx, login); err != nil {
+		t.Fatal(err)
+	}
+	if got := process.counter.take(t); got.statements[membership] != 0 {
+		t.Errorf("counted %v for LockForShare; want no Membership read", got)
+	}
+	if _, found, err := process.people.Membership(ctx, login); err != nil || !found {
+		t.Fatalf("read the membership: found=%t, err=%v", found, err)
+	}
+	if got := process.counter.take(t); got.statements[membership] != 1 {
+		t.Errorf("counted %v for Membership; want PgPeopleStore.Membership ×1", got)
 	}
 }
 
@@ -315,35 +353,6 @@ func cacheRows() []cacheRow {
 				})
 				return process, func() *http.Request {
 					return asHeaderPerson(httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v1/whoami", nil))
-				}
-			},
-			reads: []string{"PgPeopleStore.Record"},
-		},
-		{
-			name: "Identity-Aware Proxy's identity",
-			build: func(t *testing.T, off bool) (*cacheProcess, func() *http.Request) {
-				const audience = "/projects/123456789012/global/backendServices/9876543210"
-				keys := oidctest.New(t)
-				signing := oidctest.NewES256Key(t, "iap-key")
-				keys.Publish(signing)
-				judged := clocktest.New(time.Now())
-				process := newAPIProcess(t, off, storetest.Open(t), func(p *cacheProcess) identity.Identity {
-					return identity.IAPIdentity{
-						Verifier: oidc.NewIAPVerifierOn(audience, oidc.NewKeysAt(keys.URL()+"/keys"), judged),
-						Rule:     identity.DomainRule{Domain: "example.com"},
-						People:   p.people,
-						Cache:    p.cache,
-					}
-				})
-				assertion := keys.Mint(t, signing, map[string]any{
-					"iss": oidc.IAPIssuer, "aud": audience, "sub": "accounts.google.com:118000000000000000001",
-					"email": "a.person@example.com", "hd": "example.com",
-					"iat": judged.Now().Add(-time.Minute).Unix(), "exp": judged.Now().Add(10 * time.Minute).Unix(),
-				})
-				return process, func() *http.Request {
-					request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v1/whoami", nil)
-					request.Header.Set(identity.IAPAssertionHeader, assertion)
-					return request
 				}
 			},
 			reads: []string{"PgPeopleStore.Record"},

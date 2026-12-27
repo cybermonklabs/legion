@@ -32,19 +32,4 @@ func (i CookieIdentity) Principal(r *http.Request, email string) (auth.Principal
 	return principal, found, nil
 }
 
-func (i IAPIdentity) Principal(r *http.Request, email string) (auth.Principal, bool, error) {
-	person, claims, err := i.verify(r)
-	if err != nil {
-		return auth.Principal{}, false, err
-	}
-	if person != email {
-		return auth.Principal{}, false, nil
-	}
-	principal, ok := VerifiedPrincipal(claims)
-	return principal, ok, nil
-}
-
-var (
-	_ PrincipalIdentity = CookieIdentity{}
-	_ PrincipalIdentity = IAPIdentity{}
-)
+var _ PrincipalIdentity = CookieIdentity{}

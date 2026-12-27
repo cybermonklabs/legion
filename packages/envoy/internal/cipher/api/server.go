@@ -172,6 +172,10 @@ type Deps struct {
 	// the Dispatch client the token exchange asks. Nil is a broker with no Dispatch to ask, which
 	// holds nobody.
 	Hold *hold.Gate
+	// Admitted is what a test process runs when a request passes its last credential check: before
+	// a route with a hold step serves it, and when introspection answers a live token not held. nil,
+	// which every deployment leaves it, runs nothing.
+	Admitted func(*http.Request)
 	// Draining reports whether this process has begun stopping, which GET /healthz answers 503
 	// SHUTTING_DOWN for while every other route goes on being served; nil means it never does.
 	//
@@ -412,8 +416,13 @@ func (s *server) handle(route apiRoute) http.HandlerFunc {
 			return
 		}
 		recorder.NoteCaller(who.answerCaller(route.Handler))
-		if route.Handler.hold != nil && route.Handler.hold(s, w, r, who) {
-			return
+		if route.Handler.hold != nil {
+			if route.Handler.hold(s, w, r, who) {
+				return
+			}
+			if s.deps.Admitted != nil {
+				s.deps.Admitted(r)
+			}
 		}
 		route.Handler.serve(s, w, r, who)
 	}

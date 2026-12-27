@@ -110,6 +110,7 @@ const pool = "the pool itself: its statement methods are what the rule looks for
 // of the request's.
 var Stops = []Exception{
 	{Function: Function{"internal/dispatch/api/server.go", "server.optionalActor"}, Reason: "the caller is resolved before the key is claimed"},
+	{Function: Function{"internal/dispatch/api/person_credential_write.go", "server.preparePersonCredential"}, Reason: "any guarded sign-in refresh belongs to the person, not to the keyed credential write"},
 	{Function: Function{"internal/dispatch/api/results.go", "server.readThroughPullRequests"}, Reason: "stores what GitHub says about a commit's pull requests, after the result marked its key"},
 	{Function: Function{"internal/dispatch/api/document_as_of.go", "server.versionAtTheCut"}, Reason: "reads at a cut, which no keyed write's context carries"},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Exec"}, Reason: pool},
