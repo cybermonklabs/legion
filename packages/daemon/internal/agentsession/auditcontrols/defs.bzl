@@ -43,6 +43,15 @@ _TESTS = {
     "e2e_steps": struct(label = _HARNESS + "e2e:e2e_steps_test", attrs = {"services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
     "e2e_tooluser": struct(label = _HARNESS + "e2e:e2e_tooluser_test", attrs = _TOOLUSER_ATTRS, images = CREDENTIAL_IMAGES),
     "e2e_tooluser_files": struct(label = _HARNESS + "e2e:e2e_tooluser_files_test", attrs = _TOOLUSER_ATTRS, images = CREDENTIAL_IMAGES),
+    "executor_identity": struct(
+        label = _HARNESS + "executor:executor_test",
+        attrs = {
+            "env": _TOOLWRAP_ENV | CREDENTIAL_ENV | {"LEGION_TEST_CREDENTIAL_GUEST": "$(rlocationpath :executor_credential_guest)"},
+            "services": ["postgres"],
+            "tags": ["requires-docker"],
+        },
+        images = CREDENTIAL_IMAGES,
+    ),
     "executor_recovery": struct(label = _HARNESS + "executor:executor_recovery_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
     "filetool": struct(label = _HARNESS + "filetool:filetool_test", attrs = {}),
     "gateway": struct(label = _HARNESS + "gateway:gateway_test", attrs = {"services": ["postgres"]}),

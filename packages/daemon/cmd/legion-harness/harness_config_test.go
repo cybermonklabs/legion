@@ -224,6 +224,54 @@ func TestHarnessToolUserRefusesRoot(t *testing.T) {
 	}
 }
 
+// An account whose primary group or a supplementary group is root's would give its tools every
+// root-owned file that is group-readable, so each command that takes --tool-user refuses it before
+// checking capabilities. Control: a non-root account with no root group (the third alias) passes
+// the identity check and reaches the next one, so the refusal is not of every alias.
+func TestHarnessToolUserRefusesRootGroup(t *testing.T) {
+	// Not parallel: the test temporarily replaces the account and group lookups for the process.
+	accounts := map[string]struct {
+		gid    string
+		groups []string
+		want   string
+	}{
+		"legion-test-root-gid":   {"0", []string{"0"}, "gid 0 is not allowed"},
+		"legion-test-root-group": {"21003", []string{"21003", "0"}, "group 0 is not allowed"},
+		"legion-test-no-root":    {"21003", []string{"21003", "21004"}, ""},
+	}
+	lookup, groups := lookupHarnessToolUser, lookupHarnessToolGroups
+	lookupHarnessToolUser = func(name string) (*user.User, error) {
+		if a, ok := accounts[name]; ok {
+			return &user.User{Username: name, Uid: "21003", Gid: a.gid}, nil
+		}
+		return lookup(name)
+	}
+	lookupHarnessToolGroups = func(u *user.User) ([]string, error) {
+		if a, ok := accounts[u.Username]; ok {
+			return a.groups, nil
+		}
+		return groups(u)
+	}
+	t.Cleanup(func() { lookupHarnessToolUser, lookupHarnessToolGroups = lookup, groups })
+	for _, command := range []string{"run", "driver", "executor"} {
+		t.Run(command, func(t *testing.T) {
+			for name, a := range accounts {
+				t.Run(name, func(t *testing.T) {
+					code, _, stderr := harnessRun(t, command, "--tool-user", name)
+					refused := strings.Contains(stderr, "--tool-user") && strings.Contains(stderr, `"`+name+`"`) &&
+						strings.Contains(stderr, "is not allowed")
+					switch {
+					case a.want == "" && refused:
+						t.Fatalf("a tool user with no root group was refused: %s --tool-user %s exited %d: %s", command, name, code, stderr)
+					case a.want != "" && (code != 1 || !refused || !strings.Contains(stderr, a.want)):
+						t.Fatalf("a root-group tool user was accepted: %s --tool-user %s exited %d: %s", command, name, code, stderr)
+					}
+				})
+			}
+		})
+	}
+}
+
 // The commands read the DSN file from --config unless a flag names another one.
 // Control: if loading the configuration overwrites explicit flags, the second run names the
 // file's DSN path instead of the flag's.

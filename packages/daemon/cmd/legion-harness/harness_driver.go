@@ -250,24 +250,31 @@ func (f executorFlags) open(log *sessionlog.PG, id string, identity *toolwrap.Id
 	})
 }
 
-var lookupHarnessToolUser = user.Lookup
+var (
+	lookupHarnessToolUser   = user.Lookup
+	lookupHarnessToolGroups = (*user.User).GroupIds
+)
 
-func harnessToolAccount(name string) (*user.User, uint32, error) {
+// harnessToolAccount is the identity the named tool account gives its tools: its UID, primary GID
+// and groups. It refuses an account whose tools would keep root's user or root's group, for each
+// command that takes --tool-user, before any check of this process's capabilities.
+func harnessToolAccount(name string) (*toolwrap.Identity, error) {
 	if name == "" {
-		return nil, 0, nil
+		return nil, nil
 	}
 	account, err := lookupHarnessToolUser(name)
 	if err != nil {
-		return nil, 0, toolUserError(name, err)
+		return nil, toolUserError(name, err)
 	}
-	uid, err := strconv.ParseUint(account.Uid, 10, 32)
+	groups, err := lookupHarnessToolGroups(account)
 	if err != nil {
-		return nil, 0, toolUserError(name, fmt.Errorf("read UID: %w", err))
+		return nil, toolUserError(name, err)
 	}
-	if uid == 0 {
-		return nil, 0, toolUserError(name, errors.New("uid 0 is not allowed"))
+	identity, err := toolwrap.NewIdentity(account.Uid, account.Gid, groups)
+	if err != nil {
+		return nil, toolUserError(name, err)
 	}
-	return account, uint32(uid), nil
+	return identity, nil
 }
 
 func toolUserError(name string, err error) error {
@@ -275,23 +282,12 @@ func toolUserError(name string, err error) error {
 }
 
 func (f executorFlags) toolIdentity() (*toolwrap.Identity, error) {
-	account, _, err := harnessToolAccount(f.toolUser)
-	if account == nil {
+	identity, err := harnessToolAccount(f.toolUser)
+	if identity == nil {
 		return nil, err
 	}
-	fail := func(err error) (*toolwrap.Identity, error) {
-		return nil, toolUserError(f.toolUser, err)
-	}
 	if err := requireToolUserCapabilities(); err != nil {
-		return fail(err)
-	}
-	groupIDs, err := account.GroupIds()
-	if err != nil {
-		return fail(err)
-	}
-	identity, err := toolwrap.NewIdentity(account.Uid, account.Gid, groupIDs)
-	if err != nil {
-		return fail(err)
+		return nil, toolUserError(f.toolUser, err)
 	}
 	return identity, nil
 }
@@ -569,7 +565,7 @@ func newHarnessDriverCommand(_, stderr io.Writer) *cobra.Command {
 }
 
 func runHarnessDriver(ctx context.Context, dsnFile string, df driverFlags, toolUser string, logger *slog.Logger) error {
-	if _, _, err := harnessToolAccount(toolUser); err != nil {
+	if _, err := harnessToolAccount(toolUser); err != nil {
 		return err
 	}
 	if dsnFile == "" {

@@ -247,7 +247,14 @@ _CORE = "//packages/daemon/internal/core/agentsession"
             "TestHungExecutorDoesNotBlockTheLoop",
             "a hung executor blocked the session loop",
         ),
-        ("allow-uid0-tool-user", _LEGION, "legion_harness_config", "TestHarnessToolUserRefusesRoot", "a uid-0 tool user was accepted"),
+        ("allow-uid0-tool-user", _HARNESS + "toolwrap", "legion_harness_config", "TestHarnessToolUserRefusesRoot", "a uid-0 tool user was accepted"),
+        (
+            "allow-root-group-tool-user",
+            _HARNESS + "toolwrap",
+            "legion_harness_config",
+            "TestHarnessToolUserRefusesRootGroup",
+            "a root-group tool user was accepted",
+        ),
         (
             "cancel-fallback-skip-on-arrival",
             _HARNESS + "driver",
@@ -388,6 +395,15 @@ audit_control(
     message = "the tool did not run as the tool user",
     run_line = "=== RUN   TestToolUserCannotReadRunCredentials/run\n=== RUN   TestToolUserCannotReadRunCredentials/split",
     test = "e2e_tooluser",
+)
+
+audit_control(
+    name = "control_audit_tool_keeps_executor_groups",
+    filter = "TestToolIdentity",
+    library = _HARNESS + "toolwrap",
+    message = "the tool's supplementary groups are",
+    run_line = "=== RUN   TestToolIdentity/the_tool_user",
+    test = "executor_identity",
 )
 
 audit_control(
