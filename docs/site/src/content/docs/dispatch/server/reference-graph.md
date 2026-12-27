@@ -141,6 +141,7 @@ The headers of [`comments_written_version`](https://github.com/cybermonklabs/leg
 
 A `#id` in the text of a comment, an ask or a message names a question block of one document, which `refs.ScopeOf` decides for each reader: the document the text names itself, else up its reply chain, else its issue's spec, as far as that reader may see each step.
 A text whose chosen document no row holds resolves against no document; the read never falls to a later source.
+A comment's ask reserved for its author that holds no block and is anchored to a document the caller may see adds nothing for a caller it is reserved from: the comment resolves against its own remaining inputs.
 Every HTTP read that gives a page such a text names that document beside it, for the caller, as `question_document`: the document's id, or `null` where the text resolves against no document for the caller.
 Each nested text carries its own: a reply, the block a reply answers (`reply_block.question_document`, the scope of the item that holds the block), a graph node's `parent`, a search hit, a person's node, and each candidate of an `ID_AMBIGUOUS` refusal.
 The batched names read, `GET /api/v1/reference-targets` and `GET /api/v2/reference-targets`, names no document: a page draws each member's name with no text source.
