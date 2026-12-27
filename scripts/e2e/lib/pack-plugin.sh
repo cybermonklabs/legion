@@ -42,6 +42,7 @@ while [[ $base == *[?\\]* ]]; do base=$(dirname -- "$base"); done
 work=$(mktemp -d "$base/$me.XXXXXXXX")
 cleanup() {
   local st=$?
+  find -P "$work" -type d ! -perm -u=w -exec chmod u+w -- {} + || true
   rm -rf "$work" || true
   exit "$st"
 }
@@ -69,8 +70,7 @@ for path in "$root"/packages/*; do
 done
 for path in "$src"/*; do
   case "${path##*/}" in
-  dist) ;;
-  node_modules) ln -s "$path" "$staged/node_modules" ;;
+  dist | node_modules | package.json) ;;
   *) cp -a "$path" "$staged/" ;;
   esac
 done
@@ -89,6 +89,9 @@ if [ "$package" = pi-legion ]; then
   filter="$filter | .legion.daemonApiVersion = \$contract"
 fi
 jq --arg bundle "dist/$entry.js" --argjson contract "$contract" "$filter" "$manifest" >"$staged/package.json"
+trap list_stage ERR
+bun "$root/scripts/bundled-dependencies.ts" --stage "$src" "$staged"
+trap - ERR
 
 packed=$work/packed
 mkdir "$packed"
