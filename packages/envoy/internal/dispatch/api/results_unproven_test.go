@@ -1091,8 +1091,8 @@ func TestAStoredHistoryFailureStaysUnprovenUntilAWriterRecoversIt(t *testing.T) 
 // TestARefusedHistoryAfterAnAnsweredPullRequestRefusesNoWrite: a result write's settle reads an
 // unproven pull request that GitHub answers and whose history read GitHub then refuses (403). The
 // read answered the merge state, so the write is recorded and leaves no fact unread. The refusal
-// stays on the stored head, which a results read names as the writer's failed history read, read
-// failed and not not recorded.
+// stays on the stored head under the write's log id, and a results read names it from there as
+// GitHub's refusal of the pull request's read: read failed, not not recorded.
 func TestARefusedHistoryAfterAnAnsweredPullRequestRefusesNoWrite(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
@@ -1133,8 +1133,8 @@ func TestARefusedHistoryAfterAnAnsweredPullRequestRefusesNoWrite(t *testing.T) {
 		rig.clock.advance(time.Minute)
 		read, id, lines := readLoggedWithoutGitHub(t, rig, caller, "the read after the refused history")
 		rig.wantStands(t, read, "k1", passAtUnheaded, notKnownResult)
-		wantEarlier(t, lines, id, causeWant{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(62)}, errStillUnproven.Error()},
-			earlierWant{id: *by, from: at, to: wrote, errorPart: "403"})
+		wantEarlier(t, lines, id, causeWant{dependencyPull, map[string]any{"repo": parityRepo, "number": float64(62)}, errRefused.Error()},
+			earlierWant{id: *by, from: at, to: wrote, errorPart: "status 403"})
 	})
 }
 
