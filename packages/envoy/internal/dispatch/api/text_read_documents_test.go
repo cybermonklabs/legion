@@ -31,17 +31,39 @@ type scopedReader struct {
 
 var scopedReaders = []scopedReader{{login: "alice", actor: privateNodeAuthor()}, {login: "bob", actor: privateNodeReader()}}
 
-func TestEachTextReadNamesItsDocument(t *testing.T) {
+// TestEachTextReadNamesItsDocumentInboxPersonalSearchAndReferences and
+// TestEachTextReadNamesItsDocumentAsksMessagesCommentsAndEvents: together they check every read of
+// the inventory (text_read_inventory_test.go), with and without `Dispatch-Trees: 1`, answering each
+// comment, ask and message it holds, and each document a short document id's 409 lists, with
+// `question_document`, the document refs.ScopeOf answers for the request's reader, under the field
+// placement contract written at the top of that file: a text on the second document names it, a
+// text on a document reserved for its author names it to the author and null to bob, a direct
+// message names null, and a document names itself. Each subtest first proves the answer holds the
+// texts the read is for, by kind and id, and only then judges the member, which must be present
+// (null where there is no document, never left out). A read at the seed's cut is judged against
+// ScopeOf at that cut.
+func TestEachTextReadNamesItsDocumentInboxPersonalSearchAndReferences(t *testing.T) {
 	t.Parallel()
-	reads := scopedReadInventory()
-	requireScopedReadCoverage(t, reads)
-	t.Run("each display tree of a read's answer schema has a case, a holder or a reason", func(t *testing.T) {
-		requireScopedTreeCoverage(t, reads)
-	})
+	runScopedReadDocumentsInventory(t, scopedDocumentInventoryParts[0]...)
+}
+
+func TestEachTextReadNamesItsDocumentAsksMessagesCommentsAndEvents(t *testing.T) {
+	t.Parallel()
+	runScopedReadDocumentsInventory(t, scopedDocumentInventoryParts[1]...)
+}
+
+func setupScopedReadDocuments(t *testing.T, reads []scopedRead) (*liveSocketRig, *scopedReadFixture, *scopedExpectations) {
+	t.Helper()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
 	f := seedScopedReads(t, rig.handler, rig.database)
 	requireScopedReadKinds(t, f, reads)
-	scopes := &scopedExpectations{database: rig.database, f: f, cache: map[string]string{}}
+	return rig, f, &scopedExpectations{database: rig.database, f: f, cache: map[string]string{}}
+}
+
+func runScopedReadDocumentsInventory(t *testing.T, groups ...scopedReadGroup) {
+	t.Helper()
+	reads := scopedReadsInGroups(t, scopedReadInventory(), groups...)
+	rig, f, scopes := setupScopedReadDocuments(t, reads)
 	for _, read := range reads {
 		for _, trees := range []bool{false, true} {
 			t.Run(scopedReadVariant(read, trees), func(t *testing.T) {
@@ -69,6 +91,16 @@ func TestEachTextReadNamesItsDocument(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestEachTextReadNamesItsDocumentKeptAnswersAndValidators checks that the answers a server keeps
+// and the validators it gives (the comment lists, the event feeds, the issue references and the
+// reference names) are each reader's own when read by both readers in both orders, plain and
+// gzipped, and with the other reader's validator.
+func TestEachTextReadNamesItsDocumentKeptAnswersAndValidators(t *testing.T) {
+	t.Parallel()
+	reads := scopedReadInventory()
+	rig, _, scopes := setupScopedReadDocuments(t, reads)
 	t.Run("kept answers and validators are each reader's own", func(t *testing.T) {
 		for _, read := range reads {
 			if !read.conditional() {
@@ -85,6 +117,17 @@ func TestEachTextReadNamesItsDocument(t *testing.T) {
 			})
 		}
 	})
+}
+
+// TestEachTextReadNamesItsDocumentVisibilityLiveFrameAndReservedSpec checks that changing the
+// visibility of reserved documents and changing it back, both between two reads and inside a kept
+// read, leaves no answer or 304 naming a document its reader may no longer see; that the live
+// feed's frame of a new comment names no document at all; and that on an issue whose spec is
+// reserved for its author, the decisions reads name that spec to its author and null to bob.
+func TestEachTextReadNamesItsDocumentVisibilityLiveFrameAndReservedSpec(t *testing.T) {
+	t.Parallel()
+	reads := scopedReadInventory()
+	rig, f, scopes := setupScopedReadDocuments(t, reads)
 	t.Run("visibility that changes and changes back", func(t *testing.T) {
 		for _, read := range reads {
 			if !read.conditional() || !scopedReadHoldsReserved(read) {
@@ -117,6 +160,12 @@ func TestEachTextReadNamesItsDocument(t *testing.T) {
 	t.Run("the decisions reads name a spec reserved for its author to its author alone", func(t *testing.T) {
 		requireReservedSpecDecisions(t, rig, f, reads)
 	})
+}
+
+func TestEachTextReadNamesItsDocumentReservedAndListedPlaces(t *testing.T) {
+	t.Parallel()
+	reads := scopedReadInventory()
+	rig, f, _ := setupScopedReadDocuments(t, reads)
 	t.Run("short id candidates retain documents for their author alone", func(t *testing.T) {
 		requireReservedShortIDCandidates(t, rig, f, reads)
 	})
