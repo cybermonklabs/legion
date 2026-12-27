@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -93,7 +94,7 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 	return r.deliverHeld(ctx, row, heldMessage{token: token, role: claim.RoleMerger,
 		what: "the merge-queue removal of " + row.Issue, message: payload.Message(row.Issue, pr.Repo), attributes: attributes,
 		claimEnded: "outbox merge-queue removal finished undelivered: the merger's claim has failed",
-		delivered:  "outbox merge-queue removal delivered to the merger"})
+		delivered:  "outbox merge-queue removal delivered to the merger", mergeRules: true})
 }
 
 type heldMessage struct {
@@ -105,6 +106,7 @@ type heldMessage struct {
 	claimEnded string
 	delivered  string
 	end        func(ctx context.Context, delivered bool, told uint64) error
+	mergeRules bool
 	reviews    bool
 }
 
@@ -155,12 +157,19 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		return wait.Errorf("%s waits for its %s's launch %d, which is %s, to register its session: a publish now would reach an earlier launch's session or none",
 			m.what, m.role, launch.Generation, launch.State)
 	}
+	message := m.message
 	if m.reviews {
 		if err := r.reviewerAtRecordedHead(ctx, m); err != nil {
 			return err
 		}
 	}
-	holder, published := r.publishTo(ctx, row, notify.RoleTopicPrefix+string(m.token), m.message, m.message, record.OutboxPublishKey(row.ID, row.CreatedAt), m.role)
+	if r.supervisedClaim(m.token).Role == claim.RoleReviewer {
+		message += reviewround.Contract("", r.commentReviews())
+	}
+	if m.mergeRules {
+		message = supervise.MergingTask(message, row.Issue, r.commentReviews())
+	}
+	holder, published := r.publishTo(ctx, row, notify.RoleTopicPrefix+string(m.token), message, message, record.OutboxPublishKey(row.ID, row.CreatedAt), m.role)
 	switch {
 	case published == nil && holder != "" && launch.Session != "" && !launch.HoldsSession(holder):
 		return wait.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d: it waits for that session to hold the role",
