@@ -17,7 +17,7 @@ So the runtime compares a role's addresses with what it hands now on every evalu
 - **The secrets broker's enrollment**, for a role that enrolls, is read from the pod spec at the same point:
   the `agent-secrets-token` volume's projection of the broker's token (its audience, expiry and path) and the role's own key directory, which a generation of the role started now runs against.
   Like the stream, both are fixed for the pod's life, so turning `runtime.kubernetes.agent_secrets` on, or changing its `audience` or `token_expiry_seconds`, leaves every running workflow role holding a pod that lacks them.
-  Where the block names an `exchange_audience`, the `agent-secrets-exchange` volume's projection of the exchange token (its audience, expiry and path) is read the same way, and a pod that lacks it, or projects another audience, has drifted for its update round as an enrollment that lacks its token has.
+  Where the block names an `exchange_audience`, the `agent-secrets-exchange` volume's projection of the exchange token (its audience, expiry and path) is read the same way.
 
 - **The other five** are read from a record on the issue Sandbox (`addresses.go`).
   Before it sends a generation's start command, the daemon merge-patches the role's own annotation, `legion.dev/addresses-<role>`, with the generation and, for each of the five, its variable, its name and the sha256 of its whole value.
@@ -45,15 +45,10 @@ such a launcher never redials, so it never reaches this daemon to be tasked, and
 Every role of such a pod is reported at once, from the boot that re-adopts them:
 the first of them relaunched replaces the pod, under the pod's launch turn, and the others, whose relaunches wait on that turn, resume into the new pod, whose launcher dials the current stream for every role.
 None of them is charged, and none is found gone when the pod is replaced under it.
-What an issue pod lacks that its workers can be asked about first — the broker enrollment its roles are started against now, the exchange identity, the operator mount holding a file `role_config_files` names for any of its roles, the session store it was created under, and the gh projection a pod made now would carry — is drift rather than a moved address (`driftedInPod`):
-The relaunch keeps that pod.
-If the session store changed, the role waits for its update round instead of starting in it.
-The enrollment, the session store, a gh layout from before contract 152, and the exchange identity where a launch into the pod is refused until a round replaces it open an update round.
-A slot also opens a round if its current GitHub App reaches an owner that the slot did not mount under narrowed credentials or under another App.
-A new installation of the same App drains instead, as does an owner missing from a slot with no recorded built App outside the narrowed-credentials window.
-The overlays' mount and other changes to the exchange identity also drain: the pod keeps working until it is next made ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
-An update round replaces the pod after all requested roles answer, no turn runs and the latest reports name no running background work, or when the round reaches its bound.
-The controller's pod holds every one of those facets as a moved address, since no round covers it (`roundCovers`):
+What an issue pod lacks beside its stream address — the broker enrollment its roles are started against now, the exchange identity, the operator mount holding a file `role_config_files` names for any of its roles, the session store it was created under, and the gh projection a pod made now would carry — is no moved address (`driftedInPod`), and no running role is started again for it.
+A start that finds the pod under another session store, or without an exchange identity that its role needs, replaces the pod ("A start that its pod cannot run", [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+Every other difference leaves the pod as it is until the issue's next pod: a role started there runs without the enrollment, the GitHub owner or the overlay that the pod lacks.
+The controller's pod holds every one of those facets as a moved address, since the launch of its one role can replace it (`roundCovers`):
 it is replaced at its relaunch when its one launcher dials a stale stream, when it lacks the broker enrollment under `runtime.kubernetes.agent_secrets`, and when it lacks the mount of one of its own `role_config_files`.
 A role whose environment alone moved, the broker's URL and the other addresses its agent is told among them, starts its next generation in the same pod, handed the current values, and the pod and its other roles are left as they are.
 The stale observation is never charged, since the process did nothing wrong; a relaunch the runtime refuses is charged as any launch failure is.

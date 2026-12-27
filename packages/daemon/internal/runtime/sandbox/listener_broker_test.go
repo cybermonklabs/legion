@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -59,33 +58,17 @@ func TestListenerBrokerNeedsTheExchangeIdentityAndNoBearer(t *testing.T) {
 	}
 }
 
-func TestAKeptPodWithNoEnvoyCredentialWaitsForItsRound(t *testing.T) {
+func TestAStartReplacesAKeptPodThatWouldHoldNoEnvoyCredential(t *testing.T) {
 	t.Parallel()
 	t.Run("no Envoy bearer", func(t *testing.T) {
 		g := newRig(t, nil, withOptions(builtBeforeTheBroker))
 		loc := g.spawn(workerSpec(t))
-		r2 := restartedOver(t, g, loc, listenerBroker)
-		before := len(startsSent(g, workerToken, 0))
-		g.clearActions()
-		_, err := r2.Resume(g.ctx, &loc, noEnvoyBearerSpec(t))
-		if !errors.Is(err, runtime.ErrAwaitingPodRound) {
-			t.Fatalf("Resume = %v, want runtime.ErrAwaitingPodRound", err)
-		}
-		for _, want := range []string{"pod " + loc.Sandbox.Name + " carries no exchange identity", "envoy_token_file is not set", "its update round replaces it"} {
-			if !strings.Contains(err.Error(), want) {
-				t.Errorf("the refusal %q does not say %q", err, want)
-			}
-		}
-		var refusal *runtime.AwaitingPodRound
-		if !errors.As(err, &refusal) || refusal.Pod.Sandbox == nil || refusal.Pod.Sandbox.PodUID != loc.Sandbox.PodUID {
-			t.Fatalf("the refusal %v names no locator of the kept pod %s, want a runtime.AwaitingPodRound naming it", err, loc.Sandbox.PodUID)
-		}
-		if after := len(startsSent(g, workerToken, 0)); after != before {
-			t.Errorf("the pod's launcher was sent %d start commands by the refused launch, want none", after-before)
-		}
-		if writes := g.writes(); len(writes) > 0 {
-			t.Errorf("the refused launch wrote %+v, want nothing of the pod touched", writes)
-		}
+		holder := &podHolder{}
+		r2 := restartedOver(t, g, loc, func(o *Options) {
+			listenerBroker(o)
+			holder.hold(o)
+		})
+		holder.wantReplacedOnceFree(t, g, r2, loc, noEnvoyBearerSpec(t), "it carries no exchange identity", "envoy_token_file is not set")
 	})
 
 	t.Run("control: the daemon holds the bearer", func(t *testing.T) {

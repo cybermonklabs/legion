@@ -190,6 +190,7 @@ func (r *fleetRig) tick() {
 			claims[i].Locator = nil
 		}
 	}
+	openDriftedRounds(r.ctx, r.t, r.s, claims)
 	r.s.reconcilePodUpdates(r.ctx, claims)
 }
 

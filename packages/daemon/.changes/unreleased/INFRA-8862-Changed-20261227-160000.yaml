@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Under Kubernetes the daemon no longer updates running issue pods.
+  No update round opens by itself: a pod that differs from the configuration, or that an earlier release made, is kept, and its roles are asked nothing.
+  Only the controller's `replace_pod` opens a round.
+  A round that an earlier release opened ends with no replacement at the first sweep, launch or request that reads it, and each role that it held back gets its task.
+  A `replace_pod` that had joined such a round is lost with it, and the controller asks again.
+
+  Before you take this release, move each issue whose pod is below the contract floor to `backlog` and then `todo`.
+  Do the same after a correction of an issue's repository.
+  A changed ServiceAccount, credential audience, GitHub App or secrets broker setting reaches an issue at its next pod.
+time: 2026-12-27T16:00:00Z
+custom:
+  Issue: INFRA-8862

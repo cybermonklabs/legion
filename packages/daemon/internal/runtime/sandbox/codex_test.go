@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -192,7 +191,7 @@ func TestCodexSandboxRefusesANewLaunchWithoutTheBroker(t *testing.T) {
 	}
 }
 
-func TestCodexPhaseGrantWaitsForAKeptPodWithTheConfiguredIdentity(t *testing.T) {
+func TestACodexStartReplacesAKeptPodWithoutTheConfiguredIdentity(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, want string
@@ -233,37 +232,18 @@ func TestCodexPhaseGrantWaitsForAKeptPodWithTheConfiguredIdentity(t *testing.T) 
 					}
 				})
 			}
-			r := secondRuntime(t, g, codexSandboxOptions)()
+			holder := &podHolder{}
+			r := secondRuntime(t, g, func(o *Options) {
+				codexSandboxOptions(o)
+				holder.hold(o)
+			})()
 			token, err := claim.NewToken(testProject, testTree, claim.RoleImplementer)
 			if err != nil {
 				t.Fatal(err)
 			}
 			spec := testSpec(t, token, claim.RoleImplementer, testTree)
 			spec.Backend = runtime.BackendCodex
-			g.launcher(token)
-			g.clearActions()
-
-			_, err = r.Spawn(g.ctx, spec)
-			var waiting *runtime.AwaitingPodRound
-			if !errors.As(err, &waiting) || waiting.Pod.Sandbox == nil || waiting.Pod.Sandbox.PodUID != loc.Sandbox.PodUID ||
-				waiting.Reason != "pod "+loc.Sandbox.Name+" "+tc.want+"; replace the pod before starting Codex" {
-				t.Fatalf("Spawn = %v, want a PodRound refusal for %s naming %q", err, loc.Sandbox.PodUID, tc.want)
-			}
-			if writes := g.writes(); len(writes) != 0 {
-				t.Fatalf("Codex's refused phase grant wrote %+v", writes)
-			}
-			if sent := g.sent(token); len(sent) != 0 {
-				t.Fatalf("Codex's refused phase grant sent frames to its launcher: %+v", sent)
-			}
-
-			if tc.name == "old enrollment without the exchange" {
-				if next := g.spawn(claudeWorkerSpec(t)); next.Sandbox.PodUID != loc.Sandbox.PodUID {
-					t.Fatal("the Claude role lost access to the kept pod")
-				}
-				if start := lastStart(t, g, workerToken); start.Files[dispatchTokenKey] != testTransitionToken {
-					t.Fatal("the Claude role lost access to its Dispatch transition credential")
-				}
-			}
+			holder.wantReplacedOnceFree(t, g, r, loc, spec, tc.want)
 		})
 	}
 }

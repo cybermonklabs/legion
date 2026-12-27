@@ -7,9 +7,8 @@ Without `exchange_audience` the file is required, because no pod would have any 
 A daemon that names the file presents the bearer on its own calls and hands each pod a copy.
 
 A pod's volumes are fixed when the pod is created, so a pod built before `exchange_audience` was set carries no exchange identity.
-A role relaunched into such a pod by a daemon that holds no bearer would have no credential for the listener at all, so that launch is refused before anything of the pod is touched: `pod <name> carries no exchange identity and envoy_token_file is not set, so its role would hold no credential for the Envoy listener; its update round replaces it` (`runtime.ErrAwaitingPodRound`; `listenerCredential`, `packages/daemon/internal/runtime/sandbox/relaunch.go`).
-The supervisor waits for the round, charging the claim nothing, as it waits for a Dispatch launch under `dispatch_token_broker` with no transition file.
-There is no transition token for the listener: a project at work that cannot wait for its rounds keeps `envoy_token_file` until every pod carries the identity, and removes it then.
+A role that starts in such a pod under a daemon that holds no bearer would have no credential for the listener at all, so its start replaces the pod and runs the role in the new one ("A start that its pod cannot run", [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod); `credentialGap`, `packages/daemon/internal/runtime/sandbox/podfault.go`).
+There is no transition token for the listener: a project that wants no running pod replaced keeps `envoy_token_file` until every pod carries the identity, and removes it then.
 
 The daemon's own calls to the listener present its own broker token: the outbox's publishes, the role lookups and clean stops of its supervisor, and the controller sweep's probe (`Config.ListenerPresentsBrokerToken`; `listenerCredentialOf`, `packages/daemon/internal/daemon/daemon_credentials.go`).
 The token is traded with the same pod identity, the same broker client and the same renewal as [the daemon's own Dispatch credential](the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker), for the session `legion-daemon:<PROJECT>` (`settleCredentials`).

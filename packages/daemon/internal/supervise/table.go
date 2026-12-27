@@ -164,7 +164,6 @@ type PodUpdateOpen struct {
 	Round      string
 	Reasons    string
 	Repository ghrepo.Repository
-	Restate    bool
 }
 
 func UpdateTask(round, reasons string, endsAt time.Time) string {
@@ -175,12 +174,7 @@ func UpdateTask(round, reasons string, endsAt time.Time) string {
 		"This is also true when the pod's disk is a volume that the next pod of this issue mounts. " +
 		"If the read finds no such work, the daemon replaces the pod. It deletes the pod and the disk, unless the disk is a volume that the next pod of this issue mounts."
 	held := "The daemon holds your next task until your process runs again, or until the round ends with no replacement."
-	if runtime.Breaks(reasons) {
-		read = "This round is over a change that stops each role from working in this pod. So when the round ends, the daemon replaces the pod whatever the workspace holds. " +
-			"Before it replaces the pod, the daemon reads the workspace on the pod's disk. If the read finds work that no branch or tag on origin holds, or the read fails, the daemon tells the issue's architect what the read found. " +
-			"The daemon deletes the pod and the disk, unless the disk is a volume that the next pod of this issue mounts."
-		held = "The daemon holds your next task until your process runs again."
-	}
+
 	return "The daemon must replace the pod that runs this issue's roles. " +
 		fmt.Sprintf("The reasons are: %s.", reasons) +
 		fmt.Sprintf(`
@@ -217,6 +211,9 @@ The daemon starts your process again on the new pod, in this same session. %[4]s
 type PodUpdateEnded struct {
 	Claim claim.Token
 	Round string
+	// Reasons, where it is set, limits the end to the round as it was opened for them: a pod's
+	// later round has the same id.
+	Reasons *string
 }
 
 type RoundHoldReleased struct {
@@ -2225,15 +2222,6 @@ func exit(m *Machine, ctx context.Context, ev Event) error {
 
 func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	open := ev.(PodUpdateOpen)
-	if open.Restate {
-		if m.claim.UpdateRound != open.Round || m.claim.UpdateReasons == open.Reasons {
-			return nil
-		}
-		m.log.Info("supervise: this claim's open update round goes on at the daemon's boot over drift that breaks its pod; its reasons are written again",
-			"round", open.Round, "was", m.claim.UpdateReasons, "reasons", open.Reasons)
-		m.claim.UpdateReasons = open.Reasons
-		return m.persist(ctx)
-	}
 	if m.claim.UpdateRound == open.Round {
 		return nil
 	}
@@ -2299,6 +2287,11 @@ func endPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	if ended.Round != m.claim.UpdateRound {
 		m.log.Info("supervise: the end posted for this claim names a round it is not in; it decides nothing",
 			"ended", ended.Round, "round", m.claim.UpdateRound)
+		return nil
+	}
+	if ended.Reasons != nil && *ended.Reasons != m.claim.UpdateReasons {
+		m.log.Info("supervise: the end posted for this claim is of an earlier round over the same pod; it decides nothing",
+			"ended", ended.Round, "endedReasons", *ended.Reasons, "reasons", m.claim.UpdateReasons)
 		return nil
 	}
 	m.log.Info("supervise: the update round is over for this claim", "round", m.claim.UpdateRound)

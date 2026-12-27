@@ -192,26 +192,27 @@ func forgetPodContainers(t *testing.T, g *rig, r *Runtime, name string) {
 	})
 }
 
-func TestARoleWaitsForItsRoundWhenTheKeptPodsSessionStoreChanged(t *testing.T) {
+func TestAStartReplacesAKeptPodWhoseSessionStoreChanged(t *testing.T) {
 	t.Parallel()
+	providers := func(uint64) string { return providersDSNFile }
 	for name, tc := range map[string]struct {
 		built   func(*Options)
 		now     func(*Options)
 		forget  bool
-		dsnFile string
+		dsnFile func(generation uint64) string
 	}{
-		"a pod created before the store was configured": {forget: true, dsnFile: providersDSNFile},
+		"a pod created before the store was configured": {forget: true, dsnFile: providers},
 		"an IAM pod after a rollback to postgres": {
 			built: func(o *Options) {
 				o.SessionStore = cloudSQLWriterStore
 				o.ProviderKeys = nil
 				o.ProvidersSecrets = nil
 			},
-			dsnFile: providersDSNFile,
+			dsnFile: providers,
 		},
 		"a postgres pod after a move to IAM": {
 			now:     func(o *Options) { o.SessionStore = cloudSQLStore },
-			dsnFile: generationDir(3) + "/" + ompsessions.DSNFileName,
+			dsnFile: func(generation uint64) string { return generationDir(generation) + "/" + ompsessions.DSNFileName },
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -221,10 +222,12 @@ func TestARoleWaitsForItsRoundWhenTheKeptPodsSessionStoreChanged(t *testing.T) {
 			}
 			g := newRig(t, nil, options...)
 			loc := g.spawn(workerSpec(t))
+			holder := &podHolder{}
 			r2 := restartedOver(t, g, loc, func(o *Options) {
 				if tc.now != nil {
 					tc.now(o)
 				}
+				holder.hold(o)
 			})
 			if tc.forget {
 				forgetSessionStore(t, g, r2, loc.Sandbox.Name)
@@ -233,42 +236,18 @@ func TestARoleWaitsForItsRoundWhenTheKeptPodsSessionStoreChanged(t *testing.T) {
 			if !slices.ContainsFunc(drifted, func(reason string) bool { return strings.Contains(reason, "the session store") }) {
 				t.Fatalf("the pod has drifted in %v, want its session store among it: this case proves nothing otherwise", drifted)
 			}
-			g.clearActions()
 			spec := workerSpec(t)
 			spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
-			_, err := r2.Resume(g.ctx, &loc, spec)
-			var wait *runtime.AwaitingPodRound
-			if !errors.As(err, &wait) {
-				t.Fatalf("Resume = %v, want a wait for the old pod's session-store round", err)
-			}
-			if wait.Pod.Sandbox == nil || wait.Pod.Sandbox.PodUID != loc.Sandbox.PodUID ||
-				wait.Pod.Sandbox.Generation != spec.Generation || wait.Pod.Claim != spec.Claim {
-				t.Fatalf("wait names %+v, want the kept pod for claim %s at generation %d", wait.Pod, spec.Claim, spec.Generation)
-			}
-			if next := lastStart(t, g, spec.Claim); next.Generation != loc.Sandbox.Generation {
-				t.Fatalf("the drifted pod received a start for generation %d", next.Generation)
-			}
-			if writes := g.writes(); len(writes) != 0 {
-				t.Fatalf("Resume wrote to the drifted pod before the round: %+v", writes)
-			}
-
-			if err := r2.ReplacePod(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &wait.Pod}, stillDue); err != nil {
-				t.Fatalf("the round could not replace the pod named by the wait: %v", err)
-			}
-			spec.Generation, spec.BootToken = 3, "boot-tester-g3"
-			next, err := r2.Resume(g.ctx, &loc, spec)
-			if err != nil || next.Sandbox == nil || next.Sandbox.PodUID == loc.Sandbox.PodUID {
-				t.Fatalf("Resume after replacement = (%+v, %v), want a launch in a new pod", next, err)
-			}
+			next := holder.wantReplacedOnceFree(t, g, r2, loc, spec, "it uses a different session store")
 			if _, drifted := r2.movedSessionStore(g.pod(next.Sandbox.Name)); drifted {
 				t.Fatal("the replacement pod does not have the configured session store")
 			}
-			env := startEnv(startSent(t, g, 3))
+			env := startEnv(lastStart(t, g, spec.Claim))
 			if got := env[ompsessions.StorageVariable]; got != ompsessions.SQLStorage {
 				t.Errorf("replacement start sets %s=%q, want SQL storage", ompsessions.StorageVariable, got)
 			}
-			if got := env[ompsessions.DSNFileVariable]; got != tc.dsnFile {
-				t.Errorf("replacement start sets %s=%q, want %q", ompsessions.DSNFileVariable, got, tc.dsnFile)
+			if got, want := env[ompsessions.DSNFileVariable], tc.dsnFile(next.Sandbox.Generation); got != want {
+				t.Errorf("replacement start sets %s=%q, want %q", ompsessions.DSNFileVariable, got, want)
 			}
 		})
 	}
@@ -389,11 +368,12 @@ func TestARelaunchReplacesACoveredPodWhoseRoundEndsAndKeepsItOtherwise(t *testin
 		spec.Repository = ghrepo.MustParse("sjawhar/other-repo")
 		spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
 		g.clearActions()
-		kept, err := g.r.Resume(g.ctx, &old, spec)
-		if err != nil || kept.Sandbox == nil || kept.Sandbox.PodUID != old.Sandbox.PodUID {
-			t.Fatalf("Resume with only the old cache ready = %+v, %v; want old pod %s", kept, err, old.Sandbox.PodUID)
+		if _, err := g.r.Resume(g.ctx, &old, spec); !errors.Is(err, runtime.ErrAwaitingPodRound) {
+			t.Fatalf("Resume with only the old cache ready = %v, want a wait for the cache", err)
 		}
-		expectSteps(t, steps(t, g.writes(), old.Sandbox.Name), "record addresses")
+		if p := g.pod(old.Sandbox.Name); p == nil || string(p.UID) != old.Sandbox.PodUID {
+			t.Fatalf("Resume with only the old cache ready left the pod %v, want %s kept", p, old.Sandbox.PodUID)
+		}
 
 		if err := g.r.EnsureRepositoryCache(g.ctx, spec.Repository); err != nil {
 			t.Fatal(err)
@@ -402,7 +382,7 @@ func TestARelaunchReplacesACoveredPodWhoseRoundEndsAndKeepsItOtherwise(t *testin
 		g.editPod(CacheSandboxName(testProject, spec.Repository), "the prepared repository's cache reports ready", readyCacheSince(*g.now.Load()))
 		spec.Generation, spec.BootToken = 3, "boot-tester-g3"
 		g.clearActions()
-		fresh, err := g.r.Resume(g.ctx, &kept, spec)
+		fresh, err := g.r.Resume(g.ctx, &old, spec)
 		if err != nil || fresh.Sandbox == nil || fresh.Sandbox.PodUID == old.Sandbox.PodUID {
 			t.Fatalf("Resume with the prepared cache ready = %+v, %v; want a replacement for %s", fresh, err, old.Sandbox.PodUID)
 		}

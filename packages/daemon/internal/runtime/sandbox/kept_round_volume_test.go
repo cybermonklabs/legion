@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 func TestIssueKeepsVolumeIsFalseWhereTheNextLaunchReplacesTheVolume(t *testing.T) {
@@ -109,9 +111,19 @@ func TestARoundWaitsForACacheOnlyWhenTheKeptVolumeNeedsANewClone(t *testing.T) {
 			g.r.roundPodEnds = func(ctx context.Context, _ claim.Token, _ string, repo ghrepo.Repository) (bool, error) {
 				return g.r.CheckIssueRepositoryCache(ctx, spec.Issue, repo) == nil, nil
 			}
-			got := g.resumeNext(old, &spec)
-			if replaced := got.Sandbox.PodUID != old.Sandbox.PodUID; replaced == corrected {
-				t.Fatalf("the launch replaced the old pod = %t, repository corrected = %t; want replacement only when it can reuse the checkout", replaced, corrected)
+			if corrected {
+				next := nextGeneration(spec, spec.Generation+1)
+				next.ResumeSessionFile = resumeSession
+				if _, err := g.r.Resume(g.ctx, &old, next); !errors.Is(err, runtime.ErrAwaitingPodRound) {
+					t.Fatalf("the launch for the corrected repository = %v, want a wait for its cache", err)
+				}
+				if pod := g.pod(old.Sandbox.Name); pod == nil || string(pod.UID) != old.Sandbox.PodUID {
+					t.Fatalf("the waiting launch left the pod %v, want %s kept", pod, old.Sandbox.PodUID)
+				}
+				return
+			}
+			if got := g.resumeNext(old, &spec); got.Sandbox.PodUID == old.Sandbox.PodUID {
+				t.Fatalf("the launch kept the old pod %s, want it replaced: the new pod reuses the checkout", old.Sandbox.PodUID)
 			}
 		})
 	}

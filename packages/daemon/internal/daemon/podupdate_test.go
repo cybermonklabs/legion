@@ -95,7 +95,6 @@ type podUpdateRig struct {
 	second    map[string]bool
 	keptSince time.Time
 	wakePace  func(supervise.Clock) supervise.WakePace
-	pod       podFacts
 }
 
 type askedRow struct {
@@ -112,7 +111,6 @@ type podUpdateRigOptions struct {
 	beforeDecision func(claim.Token, supervise.Event)
 	wakePace       func(supervise.Clock) supervise.WakePace
 	paused         func() (int64, bool)
-	pod            podFacts
 	claimStore     func(supervise.Store) supervise.Store
 }
 
@@ -143,7 +141,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		}
 		if role.round != "" {
 			opened := podUpdateStart
-			c.UpdateRound, c.UpdateReasons, c.UpdateOpenedAt = role.round, role.reasons, &opened
+			c.UpdateRound, c.UpdateReasons, c.UpdateOpenedAt = role.round, cmp.Or(role.reasons, requestedPodUpdateReasons), &opened
 			if role.repository != "" {
 				c.UpdateRepository = ghrepo.MustParse(role.repository)
 			}
@@ -179,24 +177,23 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 	logs := &syncBuffer{}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
 	w := podUpdateWorkflow(pool, records, clock, log)
-	swept := opts.pod.over(rt)
 	s := &supervision{
 		cfg: config.Config{Project: "LEGION", Runtime: config.Runtime{Name: "kubernetes"},
 			PodUpdateGrace: podUpdateGrace, WorkerSilence: podUpdateSilence},
 		log: log,
 		plan: plan{clock: clock, project: podUpdateProject, pluginRelaunchable: true, orphanSweep: orphanSweepInterval,
 			enqueue: w.enqueueOutbox, recordedRepository: recordedRepositoryOf(w.recordedIssue), stepStands: w.stepStands},
-		runtime: swept, supervisor: sup,
+		runtime: rt, supervisor: sup,
 		refreshGate: supervise.NewRefreshGate(0),
 		planRole:    planRoleOf(st),
 	}
-	rt.RoundPodEnds = s.roundPodEndsAtLaunch
+	rt.RoundPodEnds, rt.StartTakesPod = s.roundPodEndsAtLaunch, s.startTakesPod
 	var pace supervise.WakePace
 	if opts.wakePace != nil {
 		pace = opts.wakePace(clock)
 	}
 	sup.deps = supervise.Deps{
-		Runtime: swept, Conns: conns, Store: st, Specs: recordSpecs{read: w.recordedIssue}, Clock: clock, Log: quietLogger(),
+		Runtime: rt, Conns: conns, Store: st, Specs: recordSpecs{read: w.recordedIssue}, Clock: clock, Log: quietLogger(),
 		StepStands:         w.stepStands,
 		ClaimActivity:      st.ClaimActivity,
 		Limits:             supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
@@ -223,7 +220,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 	rig := &podUpdateRig{t: t, ctx: pg.Worker(ctx, pg.ClassSupervise), s: s, sup: sup, rt: rt, pool: pool, records: records, clock: clock, conns: conns,
 		workers: map[claim.Role]*fake.Conn{}, tokens: tokens, st: st, logs: logs, log: log, engine: w.engine,
 		listener: &holderPublisher{}, asked: map[int64]askedRow{},
-		second: map[string]bool{}, wakePace: opts.wakePace, pod: opts.pod}
+		second: map[string]bool{}, wakePace: opts.wakePace}
 	rig.lane = &outbox{pool: pool, records: records, project: podUpdateProject, notices: rig.listener, supervisor: sup, log: log, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	for _, role := range roles {
 		if !role.session {
@@ -240,14 +237,6 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		if role.round != "" && role.signalled {
 			rig.reportsNothingRunning(role.role)
 		}
-	}
-	for _, role := range roles {
-		if role.round == "" || controllerAskedRound(role.reasons) {
-			continue
-		}
-		seeded := breaking(cmp.Or(role.reasons, podUpdateDrift))
-		rt.ScriptPodDrift(tokens[role.role], seeded...)
-		rt.ScriptIssuePodDrift(podUpdateIssue, seeded...)
 	}
 	return rig
 }
@@ -305,7 +294,45 @@ func (r *podUpdateRig) tick() {
 	if err != nil {
 		r.t.Fatalf("read the claims for the sweep: %v", err)
 	}
+	openDriftedRounds(r.ctx, r.t, r.s, claims)
 	r.s.reconcilePodUpdates(r.ctx, claims)
+}
+
+// openDriftedRounds opens the round a request of the controller opens, over the pod of each issue
+// whose fake pod has a scripted drift. The daemon itself opens none for a drift.
+func openDriftedRounds(ctx context.Context, t *testing.T, s *supervision, claims []supervise.Claim) {
+	t.Helper()
+	issues, byIssue := s.supervisor.podUpdateGroups(claims)
+	now := s.plan.clock.Now()
+	sweep := s.readPodUpdateSweep(now, byIssue)
+	for _, issue := range issues {
+		group := byIssue[issue]
+		ownership, pod := walkOwnsPod(group)
+		if ownership != walkOwnsRecordedPod || openPodRound(group) != "" || !scriptedDrift(ctx, s, group) {
+			continue
+		}
+		built, err := s.podBuiltFrom(ctx, issue, group)
+		if err != nil {
+			continue
+		}
+		s.openPodUpdateUnderLimits(ctx, &sweep, issue, s.noticeGroup(group), pod, requestedPodUpdateReasons, built, s.roundClockAt(now))
+	}
+}
+
+func scriptedDrift(ctx context.Context, s *supervision, group []supervise.Claim) bool {
+	drifted := false
+	for _, c := range group {
+		loc := podLocator(c)
+		if loc == nil {
+			continue
+		}
+		drift, err := s.runtime.PodDrift(ctx, runtime.Known{Claim: c.Token, Locator: loc})
+		if err != nil {
+			return false
+		}
+		drifted = drifted || drift.OpensRound()
+	}
+	return drifted
 }
 
 func (r *podUpdateRig) claimOf(role claim.Role) supervise.Claim {
@@ -1311,22 +1338,21 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	r.t.Cleanup(st.Close)
 	rt := fake.NewRuntime()
 	rt.Now = r.clock.Now
-	swept := r.pod.over(rt)
 	conns := fake.NewConns()
 	sup := newSupervisor(r.ctx, st, podUpdateProject, "LEGION", r.t.TempDir(), quietLogger())
 	sup.beforeDecision = r.sup.beforeDecision
 	sup.deps = r.sup.deps
-	sup.deps.Runtime, sup.deps.Conns, sup.deps.Store = swept, conns, st
+	sup.deps.Runtime, sup.deps.Conns, sup.deps.Store = rt, conns, st
 	if r.wakePace != nil {
 		sup.deps.WakePace = r.wakePace(r.clock)
 	}
 	r.t.Cleanup(sup.stop)
 	s := &supervision{
-		cfg: r.s.cfg, log: quietLogger(), plan: r.s.plan, runtime: swept, supervisor: sup,
+		cfg: r.s.cfg, log: quietLogger(), plan: r.s.plan, runtime: rt, supervisor: sup,
 		refreshGate: supervise.NewRefreshGate(0),
 		planRole:    planRoleOf(st),
 	}
-	rt.RoundPodEnds = s.roundPodEndsAtLaunch
+	rt.RoundPodEnds, rt.StartTakesPod = s.roundPodEndsAtLaunch, s.startTakesPod
 	stored, err := sup.EveryClaimOfProject(r.ctx)
 	if err != nil {
 		r.t.Fatalf("read the stored claims: %v", err)
@@ -1353,7 +1379,7 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	}
 	next := &podUpdateRig{t: r.t, ctx: r.ctx, sup: sup, rt: rt, pool: r.pool, records: r.records, clock: r.clock,
 		conns: conns, workers: workers, tokens: r.tokens, st: st, logs: r.logs, log: r.log,
-		listener: r.listener, asked: r.asked, second: r.second, keptSince: r.keptSince, wakePace: r.wakePace, pod: r.pod}
+		listener: r.listener, asked: r.asked, second: r.second, keptSince: r.keptSince, wakePace: r.wakePace}
 	next.lane = &outbox{pool: r.pool, records: r.records, project: podUpdateProject, notices: next.listener, supervisor: sup, log: r.log, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	next.s = s
 	return next

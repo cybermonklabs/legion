@@ -49,7 +49,8 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 		return api.PodUpdateResponse{}, nil, fmt.Errorf("read the claims of %s: %w", issue, err)
 	}
 	_, byIssue := s.supervisor.podUpdateGroups(claims)
-	group := byIssue[issue]
+	group := s.endUnrequestedRounds(issue, byIssue[issue])
+	byIssue[issue] = group
 	if len(group) == 0 {
 		return refusePodUpdate(api.PodUpdateNoClaim,
 			"this daemon supervises no claim of %s that is not over, so it runs no pod of that issue", issue)
@@ -66,7 +67,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	pod, split := groupPod(group)
 	open := openPodRound(group)
 	if open != "" && (split || pod == "" || open == supervise.PodRound(pod)) {
-		return api.PodUpdateResponse{Round: open, Reasons: s.roundTerms(group, open)}, nil, nil
+		return api.PodUpdateResponse{Round: open, Reasons: roundReasons(group, open)}, nil, nil
 	}
 	switch {
 	case split:

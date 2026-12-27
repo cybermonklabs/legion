@@ -273,7 +273,7 @@ func TestPodUpdateKeepReasonsNameTheSiblingClaim(t *testing.T) {
 			if replaced, err := rig.s.roundPodEndsAtLaunch(rig.ctx, callerToken, podUpdatePod, roundTestRepository); err != nil || replaced {
 				t.Fatalf("the caller's launch replaced the pod = %t, err = %v; want it kept", replaced, err)
 			}
-			lines := slices.DeleteFunc(loggedLines(t, rig.logs.String(), launchKeptLine), func(line map[string]any) bool {
+			lines := slices.DeleteFunc(loggedLines(t, rig.logs.String(), "supervise: a launch goes into the pod of an update round that keeps its pod"), func(line map[string]any) bool {
 				return line["claim"] != string(callerToken)
 			})
 			if want := fmt.Sprintf(tc.reason, label); len(lines) != 1 || lines[0]["reason"] != want {
