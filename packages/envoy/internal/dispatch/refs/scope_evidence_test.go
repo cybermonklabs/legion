@@ -91,6 +91,7 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 		other     = "ACME-4"
 		unrelated = "ACME-5"
 		fallback  = "ACME-6"
+		asking    = "ACME-7"
 		missing   = "00000000-0000-4000-8000-0000000000ff"
 	)
 	createReferenceProject(t, tx, "ACME")
@@ -99,6 +100,7 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 	insertResolverIssue(t, tx, other, 4)
 	insertResolverIssue(t, tx, unrelated, 5)
 	insertResolverIssue(t, tx, fallback, 6)
+	insertResolverIssue(t, tx, asking, 7)
 	createPrivateReferenceProject(t, tx, "PRIV")
 	createReferenceIssue(t, tx, "PRIV-1", "PRIV")
 	execFixture(t, tx, "the full readers of the public project", `
@@ -118,6 +120,10 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 	fallbackRoot := insertScopeComment(t, tx, scopeComment{issueKey: fallback})
 	privateAsk := insertScopeAsk(t, tx, "PRIV-1", "anchor", privateDocument)
 	fallbackAskReply := insertScopeComment(t, tx, scopeComment{issueKey: fallback, askID: privateAsk, replyTo: fallbackRoot})
+	askingSpec := insertScopeDocument(t, tx, asking, "asking-spec", true)
+	askedDocument := insertScopeDocument(t, tx, asking, "asked", false)
+	anchoredAsk := insertScopeAsk(t, tx, asking, "anchor", askedDocument)
+	anchoredAskReply := insertScopeComment(t, tx, scopeComment{issueKey: asking, askID: anchoredAsk})
 
 	root := createReferenceComment(t, tx, issue)
 	reply := replyToOf(t, tx, root)
@@ -144,11 +150,13 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 	elsewhereAddress := documentAddress(t, tx, elsewhere)
 	unrelatedAddress := documentAddress(t, tx, unrelatedDocument)
 	fallbackSpecAddress := documentAddress(t, tx, fallbackSpec)
+	askingSpecAddress := documentAddress(t, tx, askingSpec)
 	for _, node := range []struct{ kind, id string }{
 		{"comment", root}, {"comment", reply}, {"ask", issueAsk}, {"message", message},
 		{"artifact", specAddress}, {"artifact", notesAddress}, {"artifact", elsewhereAddress},
 		{"comment", unrelatedComment}, {"artifact", unrelatedAddress},
 		{"artifact", fallbackSpecAddress}, {"comment", fallbackRoot},
+		{"ask", anchoredAsk}, {"artifact", askingSpecAddress},
 	} {
 		writeNodeVisibility(t, tx, node.kind, node.id, graphstore.VisibilityProject)
 	}
@@ -178,6 +186,7 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 		{"a reply through its own project's comment", Target{"comment", sameProjectReply}},
 		{"the root past another project's ask", Target{"comment", fallbackRoot}},
 		{"a reply through another project's ask", Target{"comment", fallbackAskReply}},
+		{"a reply to an ask anchored to a document", Target{"comment", anchoredAskReply}},
 	}
 	names := map[Target]string{}
 	kinds, ids := make([]string, len(sources)), make([]string, len(sources))
@@ -411,6 +420,14 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 				{Target{"comment", fallbackRoot}, scopes(fallbackSpec, ""), scopes(fallbackSpec, fallbackSpec)},
 				{Target{"comment", fallbackAskReply}, scopes(privateDocument, ""), scopes(privateDocument, fallbackSpec)},
 			}, false, 25},
+		{"reserve the anchored ask a comment replies to", visibility("ask", anchoredAsk, graphstore.VisibilityAuthor),
+			[]change{{Target{"comment", anchoredAskReply}, scopes(askedDocument, askedDocument), scopes(askedDocument, askingSpec)}}, false, -1},
+		{"reserve the spec past that reserved ask", visibility("artifact", askingSpecAddress, graphstore.VisibilityAuthor),
+			[]change{{Target{"comment", anchoredAskReply}, scopes(askedDocument, askingSpec), scopes(askedDocument, "")}}, false, -1},
+		{"give that spec back to its project", visibility("artifact", askingSpecAddress, graphstore.VisibilityProject),
+			[]change{{Target{"comment", anchoredAskReply}, scopes(askedDocument, ""), scopes(askedDocument, askingSpec)}}, false, 28},
+		{"give that ask back to its project", visibility("ask", anchoredAsk, graphstore.VisibilityProject),
+			[]change{{Target{"comment", anchoredAskReply}, scopes(askedDocument, askingSpec), scopes(askedDocument, askedDocument)}}, false, 27},
 	}
 
 	history := make([]state, 0, len(steps)+1)
