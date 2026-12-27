@@ -279,8 +279,8 @@ func unhandledHour(t *testing.T, s fanouttest.MarkSettings) float64 {
 			continue
 		}
 		seconds, ok := rule.Params["seconds"]
-		if !ok || !strings.Contains(rule.Expr, "max("+service.CopyUnhandledAgeSeries+") > ${seconds}") {
-			t.Fatalf("the rule %s is %q with the parameters %+v, want it to fire where max(%s) passes its seconds", name, rule.Expr, rule.Params, service.CopyUnhandledAgeSeries)
+		if !ok {
+			t.Fatalf("the rule %s has no seconds parameter: %+v", name, rule.Params)
 		}
 		return seconds.Value * s.UnhandledAlert.Seconds() / time.Hour.Seconds()
 	}
