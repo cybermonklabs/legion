@@ -480,9 +480,15 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, op r
 		return 0, fmt.Errorf("replace %s's pod: take its pod's launch turn: %w", of, err)
 	}
 	defer release()
-	s, err := r.storedSandbox(name)
+	// The marks are read from the API server, not the store: a round whose mark the store has not
+	// shown yet, past awaitMarkStored's bound or the caller's deadline, still stands, and a call that
+	// missed it would not refuse another operation and would mark again instead of replaying.
+	s, err := r.readSandbox(ctx, name)
 	if err != nil {
-		return 0, fmt.Errorf("replace %s's pod: %w", of, err)
+		return 0, fmt.Errorf("replace %s's pod: %w", of, &runtime.AwaitingPodRound{
+			Pod:    r.roundLocator(name, podUID),
+			Reason: fmt.Sprintf("its Sandbox could not be read from the API server (%v); nothing is written, and the next try reads it", err),
+		})
 	}
 	v := r.viewOf(name, s)
 	if podTaken(s, v.pod, podUID) {
@@ -590,15 +596,14 @@ func (r *Runtime) markLanded(ctx context.Context, s *sandbox, marks map[string]*
 }
 
 // awaitMarkStored keeps the pod's turn until the runtime's Sandbox store holds the round's mark as
-// written; a call that wrote none (a replay, or a pod already marked) waits for nothing. The next
-// round over the pod decides from that store, so one that took the turn first would read no mark: it
-// would not refuse another operation as foreign, and it would write its own operation's mark again
-// instead of replaying it. A resourceVersion cannot be ordered, so the store is read for the written
-// UID and marks; under the pod's turn nothing else in this runtime writes them. A Sandbox the store
-// holds no more, or holds under another UID, is gone or replaced, and the next round reads that.
-// A store that does not hold the mark within the bound or the caller's deadline is a wait, so the
-// call fails closed and its retry reads the mark; past that bound the next round can still read the
-// store without it, which only a read from the API server would close.
+// written; a call that wrote none (a replay, or a pod already marked) waits for nothing. The sweep
+// reads that store (PodDrift): until it holds the mark, it reads the pod as one no round
+// has decided and would open a second round over it. A resourceVersion cannot be ordered, so the
+// store is read for the written UID and marks; under the pod's turn nothing else in this runtime
+// writes them. A Sandbox the store holds no more, or holds under another UID, is gone or replaced,
+// and the sweep reads that. A store that does not hold the mark within the bound or the caller's
+// deadline is a wait, so the call fails closed; the next round still finds the mark, since it reads
+// the Sandbox from the API server.
 func (r *Runtime) awaitMarkStored(ctx context.Context, written *sandbox, podUID, of string) error {
 	if written == nil {
 		return nil
@@ -622,11 +627,13 @@ func (r *Runtime) awaitMarkStored(ctx context.Context, written *sandbox, podUID,
 		return nil
 	}
 	return fmt.Errorf("replace %s's pod: %w", of, errors.Join(&runtime.AwaitingPodRound{
-		Pod: runtime.Locator{Runtime: runtime.RuntimeSandbox, Sandbox: &runtime.SandboxLocator{
-			Namespace: r.namespace, Name: written.Name, PodUID: podUID,
-		}},
+		Pod:    r.roundLocator(written.Name, podUID),
 		Reason: fmt.Sprintf("the round marked pod %s, and the Sandbox store does not hold that mark yet (%v); the next try reads it", podUID, err),
 	}, ctx.Err()))
+}
+
+func (r *Runtime) roundLocator(name, podUID string) runtime.Locator {
+	return runtime.Locator{Runtime: runtime.RuntimeSandbox, Sandbox: &runtime.SandboxLocator{Namespace: r.namespace, Name: name, PodUID: podUID}}
 }
 
 func (r *Runtime) stopPodRoles(ctx context.Context, s *sandbox, pod *corev1.Pod) error {
