@@ -1377,6 +1377,8 @@ bun_script_test(
     size = "small",
     command = _SELECTED_QUESTION_BUILT + ["e2e/cross-build-run.sh"],
     data = _MULTIPROCESS_DATA + _SELECTED_QUESTION_DATA + [
+        "e2e/browser-run89-feedback-population.json",
+        "e2e/browser-run89-preflight.ts",
         "e2e/cross-build.multiprocess.e2e.ts",
         "e2e/cross-build-run.sh",
         _MULTIPROCESS_RELEASE,
