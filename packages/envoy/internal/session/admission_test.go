@@ -211,7 +211,7 @@ func TestTheSharedRecordWriteBoundaryStampsOnlyAChangedUpdatedAt(t *testing.T) {
 				if writer == "rewrite" {
 					err = reg.rewriteStoredEntry(t.Context(), key, "exercise the shared write boundary", nil, change, nil)
 				} else {
-					_, _, err = reg.write(t.Context(), key, func(entry SessionEntry, _ bool, _ int64) SessionEntry {
+					_, err = reg.write(t.Context(), key, func(entry SessionEntry, _ bool, _ int64) SessionEntry {
 						change(&entry)
 						return entry
 					}, nil)
