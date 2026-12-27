@@ -253,21 +253,38 @@ type IssuePodReplacer interface {
 	ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) (RoundMark, error)
 }
 
-// RoundMark is which branch an update round's replacement took. Only Marked ran the caller's due
-// callback; AlreadyMarked and PodGone ran it not and wrote nothing. A replacement that fails before
-// its mark answers no RoundMark (the zero value) with its error, and one whose roles' stop fails
-// after its mark answers Marked with that error.
+// CheckedIssuePodReplacer records an update round's decision over the issue's pod podUID names,
+// under that pod's launch turn, as IssuePodReplacer does, but lets apply decide inside the turn
+// whether and when the decision is written: apply calls mark at most once, and the mark lands
+// before apply returns, so a transaction apply holds stays open around it.
+type CheckedIssuePodReplacer interface {
+	ReplaceCheckedIssuePod(ctx context.Context, issue, podUID string, apply func(ctx context.Context, mark func() error) error) (RoundMark, error)
+}
+
+// ErrMarkSpent is the answer of a round's mark called a second time, or after its apply returned;
+// such a call writes nothing.
+var ErrMarkSpent = errors.New("the round's mark was already written, or its apply returned")
+
+// RoundMark is which branch an update round's replacement took. Only Marked wrote the round's
+// decision. AlreadyMarked and PodGone ran no caller's callback and wrote nothing; Declined ran it,
+// and it wrote nothing. A replacement that fails before its mark answers no RoundMark (the zero
+// value) with its error, and one that fails after its mark (its roles' stop, or the caller's apply)
+// answers Marked with that error.
 type RoundMark int
 
 const (
-	// Marked: due ran, and the Sandbox records the round's decision over the recorded pod.
+	// Marked: the caller's callback ran, and the Sandbox records the round's decision over the
+	// recorded pod.
 	Marked RoundMark = iota + 1
-	// AlreadyMarked: the Sandbox already recorded a round's decision over the recorded pod, so due
-	// was not run and nothing was written; the roles still running in the pod were asked to stop.
+	// AlreadyMarked: the Sandbox already recorded a round's decision over the recorded pod, so no
+	// callback ran and nothing was written; the roles still running in the pod were asked to stop.
 	AlreadyMarked
 	// PodGone: the recorded pod is not the Sandbox's (no Sandbox, a Suspended one, or another
-	// instance stands), so due was not run and nothing was written.
+	// instance stands), so no callback ran and nothing was written.
 	PodGone
+	// Declined: the caller's apply returned without calling its mark, so nothing was written and no
+	// role was stopped.
+	Declined
 )
 
 func (m RoundMark) String() string {
@@ -278,6 +295,8 @@ func (m RoundMark) String() string {
 		return "already_marked"
 	case PodGone:
 		return "pod_gone"
+	case Declined:
+		return "declined"
 	}
 	return "none"
 }
