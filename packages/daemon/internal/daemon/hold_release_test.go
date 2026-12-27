@@ -691,9 +691,12 @@ func TestReconcileOnThePilotsShapeAdmitsOnlyTheLabeledTodoRootQuickly(t *testing
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 	w := &workflowRuntime{
 		pool: pool, records: record.NewStore(), admission: admission, engine: engine, handlers: []intake.Handler{engine, admission}, repositories: newRepositories("CAPTURE", ghrepo.Renames{}),
+		// A listing Dispatch serves carries each issue's sequence and its eligibility. The boot writes the
+		// committed order into the copy of Dispatch with the listing, so a row of the order whose eligibility
+		// nothing reported would wait (R48), and the backlog root would stay out for that reason, not its status.
 		dispatch: &pilotDispatch{summaries: []dispatch.IssueSummary{
-			{Key: "CAPTURE-1", ResolvedRepo: "sjawhar/legion", Title: "todo root", Status: "todo", Rank: "A", HandedOver: true},
-			{Key: "CAPTURE-2", ResolvedRepo: "sjawhar/legion", Title: "backlog root", Status: "backlog", Rank: "B", HandedOver: true},
+			{Key: "CAPTURE-1", ResolvedRepo: "sjawhar/legion", Title: "todo root", Status: "todo", Rank: "A", HandedOver: true, Eligible: new(true), LastSeq: 1},
+			{Key: "CAPTURE-2", ResolvedRepo: "sjawhar/legion", Title: "backlog root", Status: "backlog", Rank: "B", HandedOver: true, Eligible: new(true), LastSeq: 1},
 		}},
 		dispatchProject: "CAPTURE", consumers: consumers, bootID: "pilot-boot", log: log,
 		holdPollInterval: 10 * time.Millisecond,
