@@ -423,7 +423,8 @@ func referenceRowsV2(ctx context.Context, q queryer, relation string, links []mo
 
 type issueChecksV2Query struct {
 	pageQuery
-	At string `query:"at"`
+	At     string  `query:"at"`
+	AtRepo *string `query:"at_repo"`
 }
 
 type checkV2 struct {
@@ -975,8 +976,15 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "at must be a commit of "+commitid.Words)
 		return
 	}
+	var repo string
+	if query.AtRepo != nil {
+		var ok bool
+		if repo, ok = resultsAtRepository(w, r, query.At, *query.AtRepo); !ok {
+			return
+		}
+	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	read, reader, err := s.readIssueChecks(r.Context(), key, query.At, nil, trees)
+	read, reader, err := s.readIssueChecksView(r.Context(), key, query.At, nil, trees, resultsView{atRepo: repo})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

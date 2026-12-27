@@ -434,6 +434,10 @@ func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dis
 	subject, atHead := f.subjectAtHead(check, merge)
 	primary, listed := f.mergeHeadBasis(check, merge)
 	placement := primary.Applicability
+	if atHead && (placement == dispatch.CheckBasisExcluded ||
+		primary.PullRequest != nil && !f.Renames.Same(f.headRepository(primary), f.headRepository(subject.Basis))) {
+		return CheckWait{}, false
+	}
 	scope := strings.TrimSpace(check.CIRepo)
 	if !atHead && len(check.Branches) == 0 && scope == "" && listed && placement != dispatch.CheckBasisApplicable && placement != dispatch.CheckBasisExcluded {
 		return CheckWait{}, false
@@ -471,8 +475,22 @@ func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dis
 			}
 			return CloseCheckOf(check), true
 		}
+		if len(subjects) != 1 {
+			return CheckWait{}, false
+		}
+		if len(check.Branches) == 0 && !listed && subjects[0].Basis.Applicability == dispatch.CheckBasisApplicable {
+			// A current reader includes excluded heads in the inventory of an unnamed check.
+			// An absent head is not evidence that the check excluded the recorded merge.
+			return CheckWait{}, false
+		}
 		subject = subjects[0]
-		if strings.TrimSpace(check.CIRepo) != "" && !f.Renames.Same(f.basisRepository(subject.Basis), merge.Repo) {
+		basis := subject.Basis
+		sameRepo := f.Renames.Same(f.checkBasisRepository(check, basis), merge.Repo)
+		explicit := basis.Applicability == dispatch.CheckBasisApplicable
+		if basis.Kind != dispatch.CheckBasisPullRequest || basis.PullRequest == nil || *basis.PullRequest <= 0 ||
+			basis.Applicability == dispatch.CheckBasisExcluded || basis.Commit == "" ||
+			!explicit && sameCommit(basis.Commit, merge.Head) || !sameRepo && (scope != "" || !explicit) ||
+			sameRepo && *basis.PullRequest == merge.Number {
 			return CheckWait{}, false
 		}
 	}
@@ -482,8 +500,11 @@ func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dis
 }
 
 func (f CloseFacts) ReadAtMergeHead(check dispatch.CheckBlock) string {
-	if f.Merge.Head == "" || check.When != dispatch.CheckBeforeMerge || strings.TrimSpace(check.CIRepo) != "" ||
+	if f.Merge.Head == "" || check.When != dispatch.CheckBeforeMerge ||
 		len(check.Branches) > 0 || len(check.PassStands.Subjects) == 0 {
+		return ""
+	}
+	if scope := strings.TrimSpace(check.CIRepo); scope != "" && !f.Renames.Same(ghconfig.RepositoryName(scope), f.Merge.Repo) {
 		return ""
 	}
 	_, atHead := f.subjectAtHead(check, f.Merge)
@@ -495,17 +516,29 @@ func (f CloseFacts) ReadAtMergeHead(check dispatch.CheckBlock) string {
 }
 
 func (f CloseFacts) mergeHeadBasis(check dispatch.CheckBlock, merge Merge) (dispatch.CheckBasis, bool) {
+	var exact dispatch.CheckBasis
+	listed := false
 	for _, basis := range check.ComparedWith {
-		if basis.Merged && basis.Kind == dispatch.CheckBasisPullRequest &&
-			sameCommit(basis.Commit, merge.Head) && f.Renames.Same(f.basisRepository(basis), merge.Repo) &&
-			(basis.PullRequest == nil || *basis.PullRequest == merge.Number) {
-			if basis.PullRequest == nil && basis.Applicability == dispatch.CheckBasisApplicable {
-				return dispatch.CheckBasis{}, true
-			}
-			return basis, true
+		if !basis.Merged || basis.Kind != dispatch.CheckBasisPullRequest ||
+			!sameCommit(basis.Commit, merge.Head) || !f.Renames.Same(f.checkBasisRepository(check, basis), merge.Repo) {
+			continue
 		}
+		if basis.PullRequest == nil {
+			listed = true
+			continue
+		}
+		if *basis.PullRequest != merge.Number {
+			continue
+		}
+		if exact.PullRequest != nil {
+			return dispatch.CheckBasis{}, true
+		}
+		if basis.Repo == "" {
+			basis.Repo = f.checkBasisRepository(check, basis)
+		}
+		exact, listed = basis, true
 	}
-	return dispatch.CheckBasis{}, false
+	return exact, listed
 }
 
 func (f CloseFacts) headRepository(basis dispatch.CheckBasis) string {
@@ -516,13 +549,34 @@ func (f CloseFacts) headRepository(basis dispatch.CheckBasis) string {
 }
 
 func (f CloseFacts) subjectAtHead(check dispatch.CheckBlock, merge Merge) (dispatch.PassStandsSubject, bool) {
+	var exact dispatch.PassStandsSubject
+	found := false
 	for _, subject := range check.PassStands.Subjects {
-		if sameCommit(subject.Basis.Commit, merge.Head) && f.Renames.Same(f.basisRepository(subject.Basis), merge.Repo) &&
-			(subject.Basis.PullRequest == nil || *subject.Basis.PullRequest == merge.Number) {
-			return subject, true
+		basis := subject.Basis
+		if basis.Kind != dispatch.CheckBasisPullRequest || !basis.Merged ||
+			basis.Applicability == dispatch.CheckBasisExcluded || basis.PullRequest == nil || *basis.PullRequest != merge.Number ||
+			!sameCommit(basis.Commit, merge.Head) || !f.Renames.Same(f.checkBasisRepository(check, basis), merge.Repo) {
+			continue
 		}
+		if found {
+			return dispatch.PassStandsSubject{}, false
+		}
+		exact, found = subject, true
 	}
-	return dispatch.PassStandsSubject{}, false
+	if found && exact.Basis.Repo == "" {
+		exact.Basis.Repo = f.checkBasisRepository(check, exact.Basis)
+	}
+	return exact, found
+}
+
+func (f CloseFacts) checkBasisRepository(check dispatch.CheckBlock, basis dispatch.CheckBasis) string {
+	if basis.Repo != "" {
+		return basis.Repo
+	}
+	if check.Repo != "" {
+		return check.Repo
+	}
+	return f.Repo
 }
 
 func productionTerm(f CloseFacts) string {

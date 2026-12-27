@@ -19,7 +19,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"its words last changed in and their digest, and results, the results recorded against it from any issue, " +
 			"newest first by when the recording transaction began. Each check carries compared_with, the commits and " +
 			"branches listed for the check: for a before_merge check, the pull request heads Dispatch holds " +
-			"for the issue. Applicability says applicable or excluded for each pull request head, independent of whether it decides standing. A head has merged true " +
+			"for the issue. applicability is applicable or excluded; only an applicable head can decide standing, and the inventory can show heads that do not decide it. " +
+			"An older server can omit applicability. Absence does not say whether an inventory entry applies; use the separately reported subject and its pull request identity. The field is absent on branch and named commit bases. A head has merged true " +
 			"on a merged pull request's final head: the open and merged " +
 			"pull requests attributed to the issue, and those its external links name " +
 			"(https://github.com/<owner>/<repo>/pull/<n>) in a repository it does not resolve to, a linked one's head " +
@@ -31,7 +32,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"including the merge required on a branch and the current deploy of a production or graph check. " +
 			"Names ignore case and strip one trailing .git. " +
 			"With ci_repo, a result of another repository does not count, even at the same commit. Missing applicable heads " +
-			"or invalid nonempty scope do not fall back to the issue's repository. A blank ci_repo retains " +
+			"or invalid nonempty scope do not fall back to the issue's repository. Without at, an invalid nonempty ci_repo has no comparison bases. It produces no pass, and the check gate still requires it rather than dropping it. A blank ci_repo retains " +
 			"all unscoped required-head obligations. Ordinary checks derive no CI result. " +
 			"Where that list is empty the check carries compared_nothing: no_pull_request (the check's issue holds no pull request), no_repository (the issue " +
 			"resolves to no repository), repository_unreadable (Dispatch's GitHub App cannot read the repository), " +
@@ -72,9 +73,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"repository is decided by that repository: a before_merge one by the pull request heads compared with, and " +
 			"an after_merge or default_branch one by that repository's default branch and required merge. " +
 			"A linked basis, or an other_commit or unknown answer decided there, names that repository as repo, so a reader can " +
-			"tell it from the issue's own repository, which carries none. The basis of a pull request of a fork's " +
-			"parent that Dispatch read through the fork names the parent as repo, while its commit is the fork's, so a " +
-			"result recorded at that commit stands at it. Each result also carries check_words_moved, " +
+			"tell it from the issue's own repository, which carries none. When Dispatch represents a fork's pull request through its parent, repo names that parent and head_repo names the fork that owns commit. " +
+			"No head_repo is supplied when Dispatch does not record a separate head repository. Each result also carries check_words_moved, " +
 			"and retracted where a " +
 			"retraction stands against it, which makes it no evidence. A check CI proves reads its job from GitHub in legacy mode " +
 			"and from Dispatch's CI record in event mode. Its subjects are the applicable open heads, or the final head " +
@@ -152,7 +152,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"the issue, or none in the check's ci_repo where it carries one (the case no_head), ci names no " +
 			"commit, and names the check's ci_repo as repo where the check carries one. at=<commit> compares the " +
 			"checks with that one commit, " + commitid.Words + " (400 INVALID_QUERY " +
-			"otherwise), and a check CI proves is then read at that commit too, in each repository where it heads " +
+			"otherwise). Give at_repo=owner/repo with at to limit stored and CI evidence to that repository; the named basis includes it. Malformed query encoding, a repeated or invalid at_repo, or at_repo without at returns 400 INVALID_QUERY. " +
+			"A check CI proves is then read at that commit too, in each repository where it heads " +
 			"an open or a merged pull request of the issue (in the check's ci_repo alone where it carries one), and " +
 			"carries as ci the read at the first head that commit is " +
 			"(pass_stands, not ci, is the verdict at that commit), " +

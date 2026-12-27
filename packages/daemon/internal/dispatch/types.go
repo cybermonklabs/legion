@@ -277,6 +277,7 @@ type CheckBlock struct {
 	CICheck         string       `json:"ci_check,omitempty"`
 	CIRepo          string       `json:"ci_repo,omitempty"`
 	Subject         string       `json:"subject,omitempty"`
+	Repo            string       `json:"repo,omitempty"`
 	Program         string       `json:"program,omitempty"`
 	ComparedWith    []CheckBasis `json:"compared_with"`
 	ComparedNothing string       `json:"compared_nothing,omitempty"`

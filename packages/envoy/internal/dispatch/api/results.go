@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -593,7 +594,10 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	if refuseResultsCommitAtCut(w, r) {
 		return
 	}
-	query := r.URL.Query()
+	query, ok := resultsQuery(w, r)
+	if !ok {
+		return
+	}
 	at := query.Get("at")
 	standing, check := query["results"], query["check"]
 	if len(standing) > 1 || (len(standing) == 1 && standing[0] != "standing") ||
@@ -617,13 +621,14 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 			"at must be a commit of "+commitid.Words)
 		return
 	}
-	if values, held := query["at_repo"]; held {
-		repo, valid := checkapply.RepoScope(query.Get("at_repo"))
-		if at == noCommitNamed || len(values) != 1 || !valid || repo == "" {
-			writeError(w, r, apicode.InvalidQuery, "at_repo requires at and one repository of the form owner/repo")
+	if repos, present := query["at_repo"]; present {
+		if len(repos) != 1 {
+			writeError(w, r, apicode.InvalidQuery, "at_repo takes one repository")
 			return
 		}
-		view.atRepo = repo
+		if view.atRepo, ok = resultsAtRepository(w, r, at, repos[0]); !ok {
+			return
+		}
 	}
 	issueKey := r.PathValue("key")
 	if err := s.requireIssueExists(r.Context(), issueKey); err != nil {
@@ -641,6 +646,24 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	}
 	trees.resolve()
 	WriteJSON(w, http.StatusOK, body)
+}
+
+func resultsQuery(w http.ResponseWriter, r *http.Request) (url.Values, bool) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeError(w, r, apicode.InvalidQuery, "malformed query encoding")
+		return nil, false
+	}
+	return query, true
+}
+
+func resultsAtRepository(w http.ResponseWriter, r *http.Request, at, value string) (string, bool) {
+	repo, valid := checkapply.RepoScope(value)
+	if at == noCommitNamed || !valid || repo == "" {
+		writeError(w, r, apicode.InvalidQuery, "at_repo requires at and one repository of the form owner/repo")
+		return "", false
+	}
+	return repo, true
 }
 
 func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader) (issueCheckResults, *comparisonReader, error) {

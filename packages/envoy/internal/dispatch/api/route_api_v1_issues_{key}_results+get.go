@@ -35,12 +35,13 @@ var _ = declareRoute(routeDecl{
 		"Results recorded in overlapping transactions can appear in either order. " +
 		"Each check carries compared_with, the commits and branches it compares with, in the order Dispatch asks about them. " +
 		"For before_merge, the available bases are stored open and merged pull request heads attributed to the issue or named in its external links (https://github.com/<owner>/<repo>/pull/<n>). " +
-		"Each pull request basis carries commit, pull_request, merged and learned_at. Applicability is applicable or excluded. An applicable head may be visible even when it does not currently decide standing. " +
+		"Each pull request basis carries commit, pull_request, merged and learned_at. applicability is applicable or excluded; only an applicable head can decide standing, and the inventory can show heads that do not decide it. " +
+		"An older server can omit applicability. Absence does not say whether an inventory entry applies; use the separately reported subject and its pull request identity. The field is absent on branch and named commit bases. " +
 		"A merged basis contains the final head. learned_at uses the later of checked_at (read_at) and the update time from the latest pull request webhook (updated_at). " +
 		"A pull request linked in another repository also names that repository as repo (owner/name), to distinguish pull requests with the same number. " +
 		"Without ?at=, a before_merge check with branches compares only with matching heads. A branch name matches in every repository of the issue; `<owner>/<repo>:<branch>` matches only in that repository. Repository names ignore case. Branch names match exactly. " +
 		"If branch filtering leaves no applicable heads, pass_stands.reason is no_pull_request_on_branches. compared_nothing gives the reason only if the list is empty. Repository scope is applied first: an empty ci_repo scope keeps no_pull_request_or_branch, repository_unreadable or read_failed instead. " +
-		"Without ?at=, a before_merge check without branches lists all attributed pull request heads in its repository scope in compared_with. Only heads on branches no check names can determine its standing. A check that names ci_repo lists heads only from that repository. A check whose ci_repo is not a repository compares with nothing. " +
+		"Without ?at=, a before_merge check without branches lists all attributed pull request heads in its repository scope in compared_with. Only heads on branches no check names can determine its standing. A check that names ci_repo lists heads only from that repository. An invalid nonempty ci_repo has no comparison bases and produces no pass; the check gate still requires it rather than dropping it. " +
 		"An after_merge check uses only merges that bring the issue's work to the repository's default branch. " +
 		"A default_branch check compares with the default branch alone. " +
 		"Other compared_nothing reasons are no_pull_request_or_branch (no repository or no pull request), repository_unreadable (the App cannot read the repository), read_failed and not_merged. " +
@@ -88,7 +89,7 @@ var _ = declareRoute(routeDecl{
 		"commit_sha of the head, created_at of the run's completion, the check's check_sha256, and no event_seq. Its observed text gives the conclusion, output title and summary (limited to " + ciObservedOutputRunesText + " runes), and URL, one per line. " +
 		"Dispatch compares it like a recorded result. It stands at the head where Dispatch read the run. " +
 		"?at=<commit> replaces compared_with for every check with {kind: named, commit}. It ignores branches. " +
-		"Give at_repo=owner/repo with at to limit stored and CI evidence to that repository. The named basis includes that repository. A pull request basis with head_repo names the fork where its head lives. " +
+		"Give at_repo=owner/repo with at to limit stored and CI evidence to that repository. The named basis includes that repository. Malformed query encoding, a repeated or invalid at_repo, or at_repo without at returns 400 INVALID_QUERY. " +
 		"A before_merge check has no subjects on that read. It answers as a subject at the named commit would: no for fail or no_result, or unknown for pass_and_fail or read_failed. " +
 		"Where no pull request in scope is open, this read can ask GitHub for missing merge times to order merged heads. In event mode, each check CI proves is read from Dispatch's CI record at every open head of the issue, or the final head of the last pull request to merge if none is open, of the check's ci_repo alone where it carries one. Legacy mode can list check runs from GitHub. " +
 		"It also reads the named commit in each repository where it heads an open or merged pull request of the issue, in the check's ci_repo alone where it carries one. An agent result counts there only when the read confirms the job is absent from its repository and commit. " +
@@ -103,10 +104,8 @@ var _ = declareRoute(routeDecl{
 		"standing fail at that commit.\n\n" +
 		"Each check names its comparison bases in compared_with, in the order Dispatch reads them. If there " +
 		"are none, compared_nothing explains why. Each basis is named, pull_request or branch and can include " +
-		"repo, commit, branch, merge_commit, pull_request and learned_at. A linked basis carries repo, and so does " +
-		"the basis of a pull request of a fork's parent that Dispatch read through the fork, which names the " +
-		"parent while its commit is the fork's. A " +
-		"branch's merge_commit is the merge a result must hold on that branch.\n\n" +
+		"repo, head_repo, commit, branch, merge_commit, pull_request and learned_at. A linked basis carries repo. When Dispatch represents a fork's pull request through its parent, repo names that parent and head_repo names the fork that owns commit. No head_repo is supplied when Dispatch does not record a separate head repository. " +
+		"A branch's merge_commit is the merge a result must hold on that branch.\n\n" +
 		"An ordinary or CI-derived check carrying ci_repo applies only to that repository's actual heads " +
 		"and branches, including the merge required on each branch. Invalid nonempty scope or missing " +
 		"applicable heads never falls back to the issue's repository. A result of another repository never " +

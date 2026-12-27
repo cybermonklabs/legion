@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"testing"
 	"time"
@@ -384,17 +385,47 @@ func TestAnOrdinaryCheckIntersectsItsRepositoryAndBranches(t *testing.T) {
 	standsAt(t, read, "whole", foreignFail, "the visible foreign result", model.CommitOtherCommit, false)
 	standsAt(t, read, "whole", localPass.ID, "the applicable repository result", model.CommitAtBasis, false)
 
-	for _, tc := range []struct{ repo, verdict, id string }{
-		{one, "yes", localPass.ID},
-		{two, "no", foreignFail},
+	for _, route := range []struct{ prefix, suffix string }{
+		{"/api/v1/issues/", "/results"},
+		{"/api/v2/issues/", "/checks"},
 	} {
-		path := "/api/v1/issues/" + issue.Key + "/results?at=" + eachHeadH1 + "&at_repo=" + tc.repo
-		response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-		requireTaken(t, "read the named result from one repository", response, http.StatusOK)
-		got := checkOf(t, decodeBody[issueResults](t, response), "whole")
-		if len(got.ComparedWith) != 1 || got.ComparedWith[0].Repo != tc.repo ||
-			got.PassStands.Answer != tc.verdict || !slices.Equal(got.PassStands.Results, []string{tc.id}) {
-			t.Fatalf("the named result at %s in %s used a different repository: %+v", eachHeadH1, tc.repo, got)
+		endpoint := route.prefix + issue.Key + route.suffix
+		path := endpoint + "?at=" + eachHeadH1
+		for _, invalid := range []string{
+			path + "&at_repo=acme%ZZwidgets",
+			path + "&at_repo=" + url.QueryEscape(one) + "&at_repo=acme%ZZwidgets",
+			path + "&at_repo=" + url.QueryEscape(one) + "&at_repo=" + url.QueryEscape(two),
+			path + "&at_repo=",
+			path + "&at_repo=not-a-repository",
+			endpoint + "?at_repo=" + url.QueryEscape(one),
+		} {
+			refused := dispatchRequest(t, handler, http.MethodGet, invalid, nil, "alice")
+			requireTaken(t, "refuse an invalid repository selector", refused, http.StatusBadRequest)
+			if code, _ := refusalOf(t, refused); code != "INVALID_QUERY" {
+				t.Fatalf("the malformed repository selector returned %s, want INVALID_QUERY", code)
+			}
+		}
+		for _, tc := range []struct{ repo, verdict, id string }{
+			{one, "yes", localPass.ID},
+			{two, "no", foreignFail},
+		} {
+			response := dispatchRequest(t, handler, http.MethodGet, path+"&at_repo="+url.QueryEscape(tc.repo), nil, "alice")
+			requireTaken(t, "read the named result from one repository", response, http.StatusOK)
+			var got displaymodel.CheckBlock
+			if route.suffix == "/results" {
+				got = checkOf(t, decodeBody[issueResults](t, response), "whole")
+			} else {
+				rows := decodeBody[issueChecksV2](t, response).Items
+				i := slices.IndexFunc(rows, func(row checkV2) bool { return row.BlockID == "whole" })
+				if i < 0 {
+					t.Fatalf("the v2 scoped answer omitted the whole check: %+v", rows)
+				}
+				got = rows[i].CheckBlock
+			}
+			if len(got.ComparedWith) != 1 || got.ComparedWith[0].Repo != tc.repo ||
+				got.PassStands.Answer != tc.verdict || !slices.Equal(got.PassStands.Results, []string{tc.id}) {
+				t.Fatalf("the named result at %s in %s used a different repository: %+v", eachHeadH1, tc.repo, got)
+			}
 		}
 	}
 }

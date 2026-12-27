@@ -152,6 +152,176 @@ func TestAMergeHeadSupplementMustNameThePullRequestsHeadRepository(t *testing.T)
 	}
 }
 
+func TestACloseReadIdentifiesItsMergeSubjectWithoutGuessingFromASharedSHA(t *testing.T) {
+	t.Parallel()
+	facts := CloseFacts{Repo: cwRepo, Merge: cwMerge(),
+		Renames: ghrepo.MustRenames(ghrepo.MustRename("acme/old-widgets", cwRepo))}
+	exact := cwSubject(cwMergeHead, 7, true, dispatch.PassStandsYes, "", "exact")
+	legacyAlias := exact
+	legacyAlias.Basis.Repo = "acme/old-widgets"
+	weak := cwSubject(cwMergeHead, 7, true, dispatch.PassStandsNo, dispatch.PassStandsReasonFail, "weak")
+	weak.Basis.PullRequest = nil
+	otherPull := cwSubject(cwMergeHead, 17, true, dispatch.PassStandsYes, "", "other-pull")
+	otherRepo := exact
+	otherRepo.Basis.Repo = cwLinkedRepo
+	unmerged := exact
+	unmerged.Basis.Merged = false
+	for _, row := range []struct {
+		name     string
+		subjects []dispatch.PassStandsSubject
+		fresh    bool
+	}{
+		{"an exact legacy subject in a renamed repository", []dispatch.PassStandsSubject{legacyAlias}, true},
+		{"unnumbered entry before the exact subject", []dispatch.PassStandsSubject{weak, exact}, true},
+		{"unnumbered entry after the exact subject", []dispatch.PassStandsSubject{exact, weak}, true},
+		{"unnumbered subject alone", []dispatch.PassStandsSubject{weak}, false},
+		{"another pull at the same commit", []dispatch.PassStandsSubject{otherPull}, false},
+		{"same pull number and SHA in another repository", []dispatch.PassStandsSubject{otherRepo}, false},
+		{"open view of the recorded merge", []dispatch.PassStandsSubject{unmerged}, false},
+		{"duplicate numbered subjects", []dispatch.PassStandsSubject{exact, exact}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			check := cwBeforeMerge("c-whole", row.subjects...)
+			got, fresh := facts.checkAtMergeHead(check, nil)
+			if fresh != row.fresh || row.fresh && got.State != CheckStatePass {
+				t.Fatalf("close result = %+v, fresh = %t, want pass and fresh = %t", got, fresh, row.fresh)
+			}
+		})
+	}
+}
+
+func TestAMergeHeadSupplementUsesTheNumberedForkBasisInEitherOrder(t *testing.T) {
+	t.Parallel()
+	const fork = "contributor/widgets"
+	facts := CloseFacts{Repo: cwRepo, Merge: cwMerge(),
+		Renames: ghrepo.MustRenames(ghrepo.MustRename("acme/old-widgets", cwRepo))}
+	exact := dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, PullRequest: new(7),
+		Repo: "acme/old-widgets", HeadRepo: fork, Commit: cwMergeHead, Merged: true, Applicability: dispatch.CheckBasisApplicable}
+	unnumbered := exact
+	unnumbered.PullRequest, unnumbered.HeadRepo = nil, ""
+	other := exact
+	other.PullRequest, other.HeadRepo = new(17), cwLinkedRepo
+	for _, entries := range [][]dispatch.CheckBasis{{unnumbered, other, exact}, {exact, other, unnumbered}} {
+		check := cwBeforeMerge("c-whole", cwSubject(cwOtherHead, 8, false, dispatch.PassStandsYes, "", "r-open"))
+		check.ComparedWith = append(check.ComparedWith, entries...)
+		if got := facts.ReadAtMergeHead(check); got != fork {
+			t.Errorf("the numbered merge head must read from the fork, got %q", got)
+		}
+		for _, repo := range []string{"", cwRepo, cwLinkedRepo, fork} {
+			supplement := cwAtHead("c-whole", cwPass)
+			supplement.Checks[0].ComparedWith[0].Repo = repo
+			got, fresh := facts.checkAtMergeHead(check, supplement)
+			if want := repo == fork; fresh != want || want && got.State != CheckStatePass {
+				t.Errorf("supplement from %q = %+v, fresh = %t, want fresh = %t", repo, got, fresh, want)
+			}
+		}
+	}
+}
+
+func TestAWholeCheckUsesOnlyTheUniqueApplicableSubjectWhenTheMergeIsExcluded(t *testing.T) {
+	t.Parallel()
+	facts := CloseFacts{Repo: cwRepo, Merge: cwMerge()}
+	for _, repo := range []string{cwRepo, cwLinkedRepo} {
+		own := cwSubject(cwPartHead, 8, true, dispatch.PassStandsYes, "", "r-applicable")
+		if repo != cwRepo {
+			own.Basis.Repo = repo
+		}
+		own.Basis.Applicability = dispatch.CheckBasisApplicable
+		excluded := dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, PullRequest: new(7),
+			Commit: cwMergeHead, Merged: true, Applicability: dispatch.CheckBasisExcluded}
+		check := cwBeforeMerge("whole", own)
+		check.ComparedWith = append(check.ComparedWith, excluded)
+		got, fresh := facts.checkAtMergeHead(check, nil)
+		if !fresh || got.State != CheckStatePass {
+			t.Errorf("unique explicit applicable subject in %s was not used: %+v, %t", repo, got, fresh)
+		}
+		check.PassStands.Subjects = append(check.PassStands.Subjects, own)
+		if got, fresh := facts.checkAtMergeHead(check, nil); fresh {
+			t.Errorf("ambiguous subject list inferred a last merge in %s: %+v", repo, got)
+		}
+	}
+}
+
+func TestAWholeCheckDoesNotInferAnExcludedMergeFromAnOmission(t *testing.T) {
+	t.Parallel()
+	facts := CloseFacts{Repo: cwRepo, Merge: cwMerge()}
+	older := cwSubject(cwPartHead, 5, true, dispatch.PassStandsYes, "", "older-pass")
+	older.Basis.Applicability = dispatch.CheckBasisApplicable
+	check := cwBeforeMerge("whole", older)
+	check.ComparedWith = append(check.ComparedWith, dispatch.CheckBasis{
+		Kind: dispatch.CheckBasisPullRequest, PullRequest: new(8), Commit: cwOtherHead,
+		Merged: true, Applicability: dispatch.CheckBasisExcluded,
+	})
+	if got, fresh := facts.checkAtMergeHead(check, nil); fresh {
+		t.Fatalf("the read did not identify the recorded merge, but supplied close standing %+v", got)
+	}
+}
+
+func TestAScopedCheckRequestsTheSupplementForItsRecordedMerge(t *testing.T) {
+	t.Parallel()
+	const fork = "contributor/widgets"
+	facts := CloseFacts{Repo: cwRepo, Merge: cwMerge()}
+	check := cwBeforeMerge("scoped", cwSubject(cwOtherHead, 8, false, dispatch.PassStandsYes, "", "open-pass"))
+	check.CIRepo = cwRepo
+	check.ComparedWith = append(check.ComparedWith, dispatch.CheckBasis{
+		Kind: dispatch.CheckBasisPullRequest, PullRequest: new(7), HeadRepo: fork, Commit: cwMergeHead,
+		Merged: true, Applicability: dispatch.CheckBasisApplicable,
+	})
+	if got := facts.ReadAtMergeHead(check); got != fork {
+		t.Fatalf("scoped check asked for merge-head results in %q, want %q", got, fork)
+	}
+	supplement := cwAtHead("scoped", cwFail)
+	supplement.Checks[0].ComparedWith[0].Repo = fork
+	got, fresh := facts.checkAtMergeHead(check, supplement)
+	if !fresh || got.State != CheckStateFail {
+		t.Fatalf("fork supplement at the recorded merge gave %+v, fresh %t; want a fresh failure", got, fresh)
+	}
+	check.CIRepo = cwLinkedRepo
+	if got := facts.ReadAtMergeHead(check); got != "" {
+		t.Fatalf("a check of a different repository requested the current merge's results in %q", got)
+	}
+}
+
+func TestAQualifiedCheckUsesItsLastApplicableMergeEvenAcrossRepositories(t *testing.T) {
+	t.Parallel()
+	facts := CloseFacts{Repo: cwRepo, Merge: cwMerge()}
+	for _, row := range []struct {
+		name, sha string
+		excluded  bool
+	}{
+		{"the branch check omits the unrelated recorded merge", cwPartHead, false},
+		{"the whole check lists the recorded merge as excluded beside the applicable shared SHA", cwMergeHead, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			subject := cwSubject(row.sha, 9, true, dispatch.PassStandsYes, "", "linked-pass")
+			subject.Basis.Repo, subject.Basis.Applicability = cwLinkedRepo, dispatch.CheckBasisApplicable
+			check := cwBeforeMerge("check", subject)
+			if row.excluded {
+				check.ComparedWith = append(check.ComparedWith, dispatch.CheckBasis{
+					Kind: dispatch.CheckBasisPullRequest, Commit: cwMergeHead, PullRequest: new(7),
+					Merged: true, Applicability: dispatch.CheckBasisExcluded,
+				})
+			} else {
+				check.Branches = []string{cwLinkedRepo + ":part"}
+			}
+			got, fresh := facts.checkAtMergeHead(check, nil)
+			if !fresh || got.State != CheckStatePass {
+				t.Fatalf("the explicit last applicable subject should decide standing: %+v, %t", got, fresh)
+			}
+			standing := &check.PassStands.Subjects[0]
+			standing.Answer, standing.Reason, standing.Results = dispatch.PassStandsNo, dispatch.PassStandsReasonFail, []string{"linked-fail"}
+			got, fresh = facts.checkAtMergeHead(check, nil)
+			if !fresh || got.State != CheckStateFail || got.Result != "linked-fail" || got.Commit != row.sha {
+				t.Fatalf("the failure must retain the linked subject's result and commit: %+v, %t", got, fresh)
+			}
+			standing.Basis.Applicability = ""
+			if got, fresh := facts.checkAtMergeHead(check, nil); fresh {
+				t.Fatalf("the link without applicability must not infer standing: %+v", got)
+			}
+		})
+	}
+}
+
 func TestAnUnknownReasonAtTheMergeHeadKeepsTheCloseWaiting(t *testing.T) {
 	t.Parallel()
 	facts := CloseFacts{Repo: cwRepo, Merge: cwMerge()}
