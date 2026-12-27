@@ -15,6 +15,7 @@ import (
 )
 
 func TestCodexTmuxBootRefusesMissingExecutableAndBundle(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cfg := config.Config{
 		StateDir:       dir,
@@ -78,6 +79,7 @@ func (paneDataScopeProbe) PaneDataDirs(token claim.Token, backend runtime.Backen
 }
 
 func TestCodexBackendConfigDoesNotChangeTheLivePaneTranscriptScope(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{WorkerBackends: map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendCodex}}
 	claimToken := claim.Token("legion-fixture-fixture-1-implementer")
 	dirs := paneDataDirs(paneDataScopeProbe{}, cfg)
