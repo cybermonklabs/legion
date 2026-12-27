@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -137,9 +138,11 @@ func TestRunReportSurvivesRestartAndLatePushReplay(t *testing.T) {
 	if !reflect.DeepEqual(runStandings(pr.Report), want) {
 		t.Fatalf("a settlement that leaves out h2's runs reports %v, want %v", runStandings(pr.Report), want)
 	}
-	pr, applied = ApplyCheckSettlement(restartedReport(t, Reopen(pr, "h2")), sparse)
-	if !applied || pr.CurrentReport() == nil || !reflect.DeepEqual(runStandings(pr.Report), want) {
-		t.Fatalf("after a reopen the same settlement applied %t reports %v, want h2's runs still unresolved: %v", applied, runStandings(pr.Report), want)
+	later := reportedCandidate("h2", 4, "success")
+	later.CheckRuns, later.Report.Details = sparse.CheckRuns, slices.Clone(sparse.Report.Details)
+	pr, applied = ApplyCheckSettlement(restartedReport(t, Reopen(pr, "h2")), later)
+	if !applied || pr.Report.Generation != 4 || !reflect.DeepEqual(runStandings(pr.Report), want) {
+		t.Fatalf("a newer settlement after a reopen applied %t reports %v, want h2's runs still unresolved: %v", applied, runStandings(pr.Report), want)
 	}
 }
 
@@ -418,16 +421,38 @@ func TestRunReportDetailOnlyChangeIsNews(t *testing.T) {
 
 func TestARunKeepsItsLatestKnownOutcome(t *testing.T) {
 	t.Parallel()
-	pr, _ := ApplyCheckSettlement(record.PullRequest{HeadSHA: "head"}, reportedCandidate("head", 1, "success"))
-	changed := reportedCandidate("head", 2, "success")
-	changed.Report.Details, changed.Report.Unknown = nil, true
-	changed.CheckRuns, changed.Failing = []record.AttemptRun{{Name: "test", ID: 102, GitHubConclusion: "failure"}}, []string{"test"}
-	pr, _ = ApplyCheckSettlement(restartedReport(t, pr), changed)
-	later := reportedCandidate("head", 3, "success")
-	later.Report.Details[1].ID, later.CheckRuns = 103, []record.AttemptRun{{Name: "test", ID: 103, GitHubConclusion: "success"}}
-	pr, _ = ApplyCheckSettlement(restartedReport(t, pr), later)
-	if got, want := runStandings(pr.Report), map[int64]string{101: "current passed", 102: "unresolved failed", 103: "current passed"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("run 102 passed, then failed in a settlement without details, and is left out of the next: %v, want %v", got, want)
+	for _, tc := range []struct{ name, listed, first, then, want string }{
+		{"a later failure by name", "success", "success", "failure", "failure"},
+		{"a later success by name", "failure", "failure", "success", "success"},
+		{"an unchanged success by name after a listed failure", "failure", "success", "success", "failure"},
+		{"no result by name after a listed failure", "failure", "success", "", "failure"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			byName := func(in *SettlementCandidate, id int64, conclusion string) {
+				in.CheckRuns = []record.AttemptRun{{Name: "test", ID: id, GitHubConclusion: conclusion}}
+				if conclusion == "failure" {
+					in.Failing = []string{"test"}
+				}
+			}
+			first := reportedCandidate("head", 1, tc.listed)
+			first.Report.Details = first.Report.Details[:1]
+			byName(&first, 101, tc.first)
+			pr, _ := ApplyCheckSettlement(record.PullRequest{HeadSHA: "head"}, first)
+			unknown := reportedCandidate("head", 2, "success")
+			unknown.Report.Details, unknown.Report.Unknown = nil, true
+			byName(&unknown, 101, tc.then)
+			pr, _ = ApplyCheckSettlement(restartedReport(t, pr), unknown)
+			later := reportedCandidate("head", 3, "success")
+			later.Report.Details = later.Report.Details[1:]
+			byName(&later, 102, "success")
+			pr, _ = ApplyCheckSettlement(restartedReport(t, pr), later)
+			i := slices.IndexFunc(pr.Report.Details, func(run record.CheckRunDetail) bool { return run.ID == 101 })
+			group := map[string]record.CheckRunGroup{"success": record.GroupPassed, "failure": record.GroupFailed}[tc.want]
+			if i < 0 || pr.Report.Details[i].Conclusion != tc.want || pr.Report.Details[i].Group != group || pr.Report.Details[i].Disposition != record.DispositionUnresolved {
+				t.Fatalf("run 101 left out of a later settlement is reported in %+v, want it unresolved with %s", pr.Report.Details, tc.want)
+			}
+		})
 	}
 }
 

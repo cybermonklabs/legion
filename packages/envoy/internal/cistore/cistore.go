@@ -268,6 +268,7 @@ type State struct {
 	SettledRunsHash  string                       `json:"settled_runs_hash,omitempty"`
 	Others           *OtherRecords                `json:"others,omitempty"`
 	SettledDigest    string                       `json:"settled_digest,omitempty"`
+	SettledUnheld    []checkRunID                 `json:"settled_unheld,omitempty"`
 	ExpiresAt        time.Time                    `json:"-"`
 	LastExpiresAt    time.Time                    `json:"-"`
 	MultiKey         bool                         `json:"-"`
@@ -2847,9 +2848,10 @@ func (s *Store) ReleaseClaim(key string, generation uint64, claimID string, clai
 // Every other publication clears it. A merge-window run that arrived after the authorization
 // read moved no generation, so the mark re-arms the record to include that run in another
 // settlement. Only an already-verified snapshot can settle again without a verify request.
-// published's Others and SettledDigest are what the head's other records held in the settlement and
-// a digest of what it reported (headReport), so a later change to one settles this record again
-// (reviewHead).
+// published's Others, SettledDigest and SettledUnheld are what the head's other records held in the
+// settlement, a digest of what it reported, and the runs it reported that no record held any more
+// (headReport), so a later change to one, or the return of such a run, settles this record again
+// (reviewHead). The loss of a record is neither.
 func (s *Store) MarkSettled(key string, published State) (bool, error) {
 	generation := published.Generation
 	if published.Claim == nil || published.Claim.Generation != generation {
@@ -2861,7 +2863,8 @@ func (s *Store) MarkSettled(key string, published State) (bool, error) {
 		}
 		state.EmittedCount++
 		if state.Generation == generation && state.Claim.Hash == state.Hash() {
-			state.SettledEmitted, state.Others, state.SettledDigest = true, published.Others, published.SettledDigest
+			state.SettledEmitted, state.Others, state.RunsWhole = true, published.Others, state.RunsWhole && published.RunsWhole
+			state.SettledDigest, state.SettledUnheld = published.SettledDigest, published.SettledUnheld
 			if state.Claim.Verify || state.resettles(state.Claim.Hash) {
 				state.verifiedAt(state.Claim.Hash)
 			} else {

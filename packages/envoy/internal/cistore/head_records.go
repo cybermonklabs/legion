@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -51,6 +52,9 @@ func (s *Store) noteUnreadLocked(key string, stored time.Time) {
 	if s.unread[head] == nil {
 		s.unread[head] = map[string]int64{}
 	}
+	if _, known := s.unread[head][key]; !known {
+		s.markSpellingsChangedLocked(key)
+	}
 	s.unread[head][key] = 0
 	if !stored.IsZero() {
 		s.unread[head][key] = stored.UnixMilli()
@@ -70,9 +74,13 @@ func (s *Store) forgetUnreadLocked(key string) {
 		return
 	}
 	s.clearUnreadLocked(key)
-	for sibling := range s.cache.All() {
-		if strings.EqualFold(sibling, key) {
-			s.markChangedLocked(sibling)
+	s.markSpellingsChangedLocked(key)
+}
+
+func (s *Store) markSpellingsChangedLocked(key string) {
+	for spelling := range s.cache.All() {
+		if spelling != key && strings.EqualFold(spelling, key) {
+			s.markChangedLocked(spelling)
 		}
 	}
 }
@@ -94,14 +102,14 @@ func namesHead(key string, st State, head contracts.CIHead) error {
 }
 
 // OtherRecords is what the head's other records were seen to hold beyond the head's own record, those that still took
-// observations (Live) apart from those that had overflowed (Stopped), and the keys of those whose runs were not all known
-// (Partial). A record expires on its own, and its loss shows neither that a run ended nor that it was replaced, so what it
+// observations (Live) apart from those that had overflowed (Stopped), and those whose runs were not all known, by key with
+// the generation they were seen at, the highest one for a record that could not be read (Partial). A record expires on its own, and its loss shows neither that a run ended nor that it was replaced, so what it
 // held keeps its part in every later report of the head (headReport). Only that report reads it: in State.Runs and
 // State.Suites it would move the name-level fields, the readiness rule and the hash that earlier builds read.
 type OtherRecords struct {
-	Partial []string    `json:"partial,omitempty"`
-	Live    RunEvidence `json:"live,omitzero"`
-	Stopped RunEvidence `json:"stopped,omitzero"`
+	Partial map[string]uint64 `json:"partial,omitempty"`
+	Live    RunEvidence       `json:"live,omitzero"`
+	Stopped RunEvidence       `json:"stopped,omitzero"`
 }
 
 // RunEvidence is a set of check runs with the recorded facts that place them: what the projection of current runs reads.
@@ -113,7 +121,9 @@ type RunEvidence struct {
 	DroppedRuns map[string][]checkRunID `json:"dropped_runs,omitempty"`
 }
 
-func (e RunEvidence) empty() bool {
+// IsZero makes an evidence of nothing the same value stored and in memory (omitzero), so a review that learns nothing
+// writes nothing.
+func (e RunEvidence) IsZero() bool {
 	return len(e.Runs) == 0 && len(e.Suites) == 0 && len(e.SuiteFacts) == 0 && len(e.JobAttempts) == 0 && len(e.DroppedRuns) == 0
 }
 
@@ -130,10 +140,10 @@ func (o *OtherRecords) states(own State) (live, stopped []State) {
 	if o == nil {
 		return nil, nil
 	}
-	if !o.Live.empty() {
+	if !o.Live.IsZero() {
 		live = append(live, o.Live.of(own))
 	}
-	if !o.Stopped.empty() {
+	if !o.Stopped.IsZero() {
 		stopped = append(stopped, o.Stopped.of(own))
 	}
 	return live, stopped
@@ -195,6 +205,7 @@ type headReport struct {
 	view      runView
 	digest    string
 	others    *OtherRecords
+	unheld    []checkRunID
 	runsWhole bool
 	waits     bool
 	owesCount bool
@@ -235,8 +246,10 @@ func unmerged(st State, ids []checkRunID) []checkRunID {
 
 func (s *Store) headReport(key string, own State) (report headReport, shared bool, err error) {
 	siblings := s.siblings(key, own.head())
+	var told map[string]uint64
 	if own.Others != nil {
-		siblings = append(siblings, own.Others.Partial...)
+		told = own.Others.Partial
+		siblings = slices.AppendSeq(siblings, maps.Keys(told))
 	}
 	slices.Sort(siblings)
 	siblings = slices.Compact(siblings)
@@ -247,13 +260,14 @@ func (s *Store) headReport(key string, own State) (report headReport, shared boo
 	defer cancel()
 	self := withLooseRuns(own)
 	present := heldIDs(self)
-	live, stopped := own.Others.states(own)
-	var partial []string
+	remembered, stopped := own.Others.states(own)
+	var live, overflowed []State
+	partial := map[string]uint64{}
 	for _, sibling := range siblings {
 		st, held, err := s.headRecord(ctx, sibling, own.head())
 		switch {
 		case errors.Is(err, errUnreadRecord):
-			partial = append(partial, sibling)
+			partial[sibling] = math.MaxUint64
 			continue
 		case err != nil:
 			return headReport{}, false, err
@@ -261,28 +275,34 @@ func (s *Store) headReport(key string, own State) (report headReport, shared boo
 			s.mu.Lock()
 			s.clearUnreadLocked(sibling)
 			s.mu.Unlock()
-			if own.Others != nil && slices.Contains(own.Others.Partial, sibling) {
+			if _, unknown := told[sibling]; unknown {
 				self.RunsWhole = false
 			}
 			continue
 		}
 		if !st.RunsWhole || st.Overflowed {
-			partial = append(partial, sibling)
+			partial[sibling] = st.Generation
+		} else if at, unknown := told[sibling]; unknown && st.Generation <= at {
+			self.RunsWhole = false
 		}
 		theirs, theirStopped := st.Others.states(own)
-		live, stopped = append(live, theirs...), append(stopped, theirStopped...)
+		remembered, stopped = append(remembered, theirs...), append(stopped, theirStopped...)
 		st = withLooseRuns(st)
 		maps.Copy(present, heldIDs(st))
 		if st.Overflowed {
 			st.Overflowed = false
-			stopped = append(stopped, st)
+			overflowed = append(overflowed, st)
 		} else {
 			live = append(live, st)
 		}
 	}
+	if len(overflowed) > 0 {
+		remembered = []State{beyond(MergeStates(overflowed...), remembered).of(own)}
+	}
+	live, stopped = append(live, remembered...), append(stopped, overflowed...)
 	report.runsWhole = self.RunsWhole
 	running := MergeStates(append([]State{self}, live...)...)
-	if rest := (OtherRecords{Partial: partial, Live: beyond(self, live), Stopped: beyond(running, stopped)}); len(partial) > 0 || !rest.Live.empty() || !rest.Stopped.empty() {
+	if rest := (OtherRecords{Partial: partial, Live: beyond(self, live), Stopped: beyond(running, stopped)}); len(partial) > 0 || !rest.Live.IsZero() || !rest.Stopped.IsZero() {
 		report.others = &rest
 	}
 	gaps := membershipGaps(running, s.verdictApp)
@@ -294,6 +314,7 @@ func (s *Store) headReport(key string, own State) (report headReport, shared boo
 	for i, run := range report.view.runs {
 		if !present[run.CheckRunID] {
 			report.view.runs[i].unresolved = true
+			report.unheld = append(report.unheld, run.CheckRunID)
 		}
 	}
 	return report, true, nil
@@ -350,7 +371,8 @@ func (s *Store) reviewHead(key string, row cachedRecord) error {
 	if !shared {
 		report = alone
 	}
-	news := own.SettledEmitted && report.digest != cmp.Or(own.SettledDigest, alone.digest)
+	news := own.SettledEmitted && (report.digest != cmp.Or(own.SettledDigest, alone.digest) ||
+		slices.ContainsFunc(own.SettledUnheld, func(id checkRunID) bool { return !slices.Contains(report.unheld, id) }))
 	if !news && report.runsWhole == own.RunsWhole && report.others.equal(own.Others) {
 		return nil
 	}

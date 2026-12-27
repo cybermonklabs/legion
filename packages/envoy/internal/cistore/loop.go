@@ -663,12 +663,13 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 		return publishUnread
 	}
 	sum := SummaryOf(state)
-	state.Others, state.SettledDigest = report.others, ""
+	state.Others, state.SettledDigest, state.SettledUnheld = report.others, "", report.unheld
 	if shared {
 		if report.waits {
 			return publishUnread
 		}
 		sum.reportRuns(report.state, report.view)
+		state.RunsWhole = report.runsWhole
 		if report.digest != reportAlone(state).digest {
 			state.SettledDigest = report.digest
 		}
