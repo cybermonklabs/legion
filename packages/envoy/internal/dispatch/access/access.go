@@ -29,6 +29,8 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
@@ -647,6 +649,29 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 	if err != nil {
 		return model.Viewer{}, err
 	}
+	return credential.viewer(q.QueryRow(ctx, VisibleProjectsSQL, credential.visibleProjectsArguments()...))
+}
+
+// QueueResolve queues the read of Resolve on b, for a caller that has another statement to send in
+// the same round trip. Closing the batch's results fills viewer.
+func QueueResolve(b *pgx.Batch, actor model.Actor, viewer *model.Viewer) error {
+	credential, err := visibilityCredentialOf(actor)
+	if err != nil {
+		return err
+	}
+	b.Queue(VisibleProjectsSQL, credential.visibleProjectsArguments()...).QueryRow(func(row pgx.Row) error {
+		var err error
+		*viewer, err = credential.viewer(row)
+		return err
+	})
+	return nil
+}
+
+func (credential visibilityCredential) visibleProjectsArguments() []any {
+	return []any{credential.Person, credential.Broker, credential.Agent, credential.Listed}
+}
+
+func (credential visibilityCredential) viewer(row pgx.Row) (model.Viewer, error) {
 	var viewer model.Viewer
 	if credential.Person != nil {
 		viewer.Person = *credential.Person
@@ -655,8 +680,7 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 		viewer.Session = *credential.Session
 	}
 	var held bool
-	if err := q.QueryRow(ctx, VisibleProjectsSQL, credential.Person, credential.Broker, credential.Agent, credential.Listed).
-		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held); err != nil {
+	if err := row.Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held); err != nil {
 		return model.Viewer{}, fmt.Errorf("resolve what the caller sees: %w", err)
 	}
 	if held {

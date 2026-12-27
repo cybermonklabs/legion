@@ -2,13 +2,17 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -371,6 +375,26 @@ func TestTheRepliesPageBatchesGateAndStoredSessionTitlesTogether(t *testing.T) {
 		trips, batched := counter.takeBatched()
 		return decodeBody[displaymodel.MyRepliesResponse](t, response), trips, batched
 	}
+	details := func(trips, batched, want []string) []string {
+		t.Helper()
+		if len(batched) < len(want)+1 || !slices.Equal(batched[len(batched)-len(want)-1:len(batched)-1], want) ||
+			!strings.Contains(batched[len(batched)-1], titleQuery) {
+			t.Fatalf("want the page's details batch to end with %q and the title statement; got %q", want, batched)
+		}
+		var batches []string
+		for _, trip := range trips {
+			if strings.Contains(trip, titleQuery) {
+				t.Fatalf("the title lookup ran on its own: %q", trips)
+			}
+			if strings.HasPrefix(trip, "batch of ") {
+				batches = append(batches, trip)
+			}
+		}
+		if len(batches) != 2 || batches[1] != "batch of "+strconv.Itoa(len(want)+1)+" statements" {
+			t.Fatalf("want the page's batch and one details batch of %d statements, got %q", len(want)+1, trips)
+		}
+		return slices.DeleteFunc(trips, func(sql string) bool { return strings.HasPrefix(sql, "batch of ") })
+	}
 	mixed := func(name string) []string {
 		t.Helper()
 		page, trips, batched := read(target)
@@ -380,26 +404,7 @@ func TestTheRepliesPageBatchesGateAndStoredSessionTitlesTogether(t *testing.T) {
 			issue < 0 || len(page.Rows[issue].ApprovalGate) == 0 {
 			t.Fatalf("want the titled Agent row %q and an issue row with its gate: %+v", name, page.Rows)
 		}
-		if len(batched) != 4 || !slices.Equal(batched[:3], []string{inboxsql.GateReviews, inboxsql.GateOpenAsks, inboxsql.GateVersions}) ||
-			!strings.Contains(batched[3], titleQuery) {
-			t.Fatalf("want one batch with the three gate statements followed by the title statement; got %q", batched)
-		}
-		batches := 0
-		for _, trip := range trips {
-			if strings.Contains(trip, titleQuery) {
-				t.Fatalf("the title lookup ran on its own: %q", trips)
-			}
-			if strings.HasPrefix(trip, "batch of ") {
-				batches++
-				if trip != "batch of 4 statements" {
-					t.Fatalf("want one batch of four statements: %q", trips)
-				}
-			}
-		}
-		if batches != 1 {
-			t.Fatalf("want one enrichment round trip, got %d: %q", batches, trips)
-		}
-		return slices.DeleteFunc(trips, func(sql string) bool { return strings.HasPrefix(sql, "batch of ") })
+		return details(trips, batched, []string{inboxsql.MyReplyAnswers, inboxsql.GateReviews, inboxsql.GateOpenAsks, inboxsql.GateVersions})
 	}
 	mixed("s1")
 	const title = "The canary checker"
@@ -408,9 +413,12 @@ func TestTheRepliesPageBatchesGateAndStoredSessionTitlesTogether(t *testing.T) {
 	withoutBatch := mixed(title)
 
 	empty, trips, batched := read(target + "&offset=10")
-	if len(empty.Rows) != 0 || empty.Total == 0 || len(batched) != 0 || !slices.Equal(trips, withoutBatch) {
-		t.Fatalf("the empty cut of a mixed list must skip all four enrichment statements: rows=%d total=%d trips=%q batched=%q; want trips=%q",
-			len(empty.Rows), empty.Total, trips, batched, withoutBatch)
+	if len(empty.Rows) != 0 || empty.Total == 0 {
+		t.Fatalf("want an empty cut of a mixed list: rows=%d total=%d", len(empty.Rows), empty.Total)
+	}
+	if unbatched := details(trips, batched, []string{inboxsql.MyReplyAnswers}); !slices.Equal(unbatched, withoutBatch) {
+		t.Fatalf("the empty cut of a mixed list must read no gate and send what the full page sends besides: trips=%q, want %q",
+			unbatched, withoutBatch)
 	}
 }
 
@@ -509,7 +517,7 @@ func TestMyRepliesApprovalGatesUseThePageSnapshot(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	commits := storetest.NewCommitBetweenReads("from user_threads u")
-	handler, _, _ := newTestServer(t, testServerOptions{store: storetest.TracedStore(t, database, commits)})
+	handler, _, _ := newTestServer(t, testServerOptions{store: storetest.TracedStore(t, database, batchedCommitBetweenReads{commits})})
 	const project = "SNAP"
 	createReferenceAPIProject(t, handler, project)
 	seeded := seedGateIssue(t, handler, gateSeed{project: project, spec: "draft"}, "A gate that moves between reads")
@@ -537,6 +545,19 @@ func TestMyRepliesApprovalGatesUseThePageSnapshot(t *testing.T) {
 	seeded.lines = []gateSeededLine{{step: model.GatedStepCriteria}}
 	requireSeededGate(t, "next read", seeded, read())
 }
+
+type batchedCommitBetweenReads struct{ *storetest.CommitBetweenReads }
+
+func (batchedCommitBetweenReads) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (c batchedCommitBetweenReads) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	ctx = c.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: data.SQL, Args: data.Args})
+	c.TraceQueryEnd(ctx, conn, pgx.TraceQueryEndData{CommandTag: data.CommandTag, Err: data.Err})
+}
+
+func (batchedCommitBetweenReads) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // A stored list that holds the retired `decisions` step reads without it in the gate, as every
 // read of a stored list does (gatedStepsWithout): the issue read and the Inbox draw no line of
