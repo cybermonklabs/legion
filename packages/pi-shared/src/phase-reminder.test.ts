@@ -2182,7 +2182,9 @@ test("only the adopted owed reply records wait authority", async () => {
       reading.resolve();
       return owedReply;
     },
-    observeOwedWait: (waitId) => { observations.push(waitId); },
+    observeOwedWait: (waitId) => {
+      observations.push(waitId);
+    },
     now: () => DECLARED_NOW,
   });
   const settling = reminder.settle(said("Waiting for CI."));
