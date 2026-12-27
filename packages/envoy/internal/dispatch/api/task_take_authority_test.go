@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -424,8 +425,14 @@ func TestOutsideTaskOpenRequiresRecordedEndAfterOrdinaryRetirement(t *testing.T)
 			if got := source.snapshot(t).Revision; got != afterEnd.Revision {
 				t.Fatalf("execution observation replay changed the source revision: %d to %d", afterEnd.Revision, got)
 			}
-			replayed = decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "replay Close with only the old execution timestamp",
-				source.call(t, http.MethodPost, taskPath+"/release/close", taker.daemon, closeBody), http.StatusOK))
+			response := wantStatus(t, "replay Close with only the old execution timestamp",
+				source.call(t, http.MethodPost, taskPath+"/release/close", taker.daemon, closeBody), http.StatusOK)
+			wire := decodeBody[map[string]json.RawMessage](t, response)
+			// The daemon decodes this wire key independently of the producer type.
+			if string(wire["scope_end_census"]) != "true" {
+				t.Fatalf("Close did not certify its scope-end census on the wire: %s", wire["scope_end_census"])
+			}
+			replayed = decodeBody[workflowstore.TaskRelease](t, response)
 			if len(replayed.Launches) != 0 || len(replayed.RetiredWithoutEnd) != 1 ||
 				replayed.RetiredWithoutEnd[0] != (workflowstore.LaunchEnd{Attempt: grant.Attempt, Number: 1}) {
 				t.Fatalf("Close omitted the retired launch with a date but no scope proof: %+v", replayed)
