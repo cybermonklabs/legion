@@ -46,7 +46,7 @@ func TestCancelledDoneKeepsLegacyDeliveryBlockerThroughIntake(t *testing.T) {
 				t.Fatalf("read the exact blocker row: %v", err)
 			}
 			if status != "done" || mirroredSequence != closeObservationSequence || cancelledSequence != wantSequence {
-				t.Fatalf("mirror read status=%s sequence=%d cancelled-sequence=%d, want done at %d with cancellation sequence %d",
+				t.Fatalf("CAPACITY_NOTICE_PRODUCT_FAIL mirror-cancellation-sequence mirror read status=%s sequence=%d cancelled-sequence=%d, want done at %d with cancellation sequence %d",
 					status, mirroredSequence, cancelledSequence, closeObservationSequence, wantSequence)
 			}
 			current, line := slots(t, rig.pool), waitingLine(t, rig.pool, testProject, nil)
@@ -57,7 +57,7 @@ func TestCancelledDoneKeepsLegacyDeliveryBlockerThroughIntake(t *testing.T) {
 			slotted := slices.ContainsFunc(current, func(slot record.Slot) bool { return slot.Issue == dependent })
 			waiting := slices.Contains(line, dependent)
 			if slotted == tc.cancelled || waiting != tc.cancelled {
-				t.Errorf("%s after close of %s: slotted=%t waiting=%t, want slotted=%t waiting=%t", dependent, ownerChild, slotted, waiting, !tc.cancelled, tc.cancelled)
+				t.Errorf("CAPACITY_NOTICE_PRODUCT_FAIL legacy-blocker-delivery %s after close of %s: slotted=%t waiting=%t, want slotted=%t waiting=%t", dependent, ownerChild, slotted, waiting, !tc.cancelled, tc.cancelled)
 			}
 		})
 	}
@@ -104,7 +104,7 @@ func TestCancellingAnUnrecordedLastChildWakesItsVerifyingParentThroughIntakeAndL
 					LastSeq: closeObservationSequence, CancelledCloseSeq: closeSeq,
 				}}, 10, 10, true)
 				if len(refused) != 0 {
-					t.Fatalf("listing refused the child control: %v", refused)
+					t.Fatalf("CAPACITY_NOTICE_INCOMPLETE listing refused the child control: %v", refused)
 				}
 			} else {
 				applyMirrored(t, pool, admission, "last-child-close", decodeCancellationObservation(t, ownerChild, ownerRoot, tc.wakes), admission.engine)
@@ -116,7 +116,7 @@ func TestCancellingAnUnrecordedLastChildWakesItsVerifyingParentThroughIntakeAndL
 				t.Fatalf("read the parent's close-read queue: %v", err)
 			}
 			if tc.wakes && (count != 1 || due == nil || !due.Equal(fixedNow)) || !tc.wakes && count != 0 {
-				t.Errorf("parent close reads after the observed child event: count=%d due=%v, want one immediate read=%t", count, due, tc.wakes)
+				t.Errorf("CAPACITY_NOTICE_PRODUCT_FAIL parent-wake parent close reads after the observed child event: count=%d due=%v, want one immediate read=%t", count, due, tc.wakes)
 			}
 		})
 	}
@@ -141,7 +141,7 @@ func decodeCancellationObservation(t *testing.T, key, parent string, cancelled b
 	fact, _, err := intake.DecodeDispatchEvent(testProject, key, wire)
 	closed, ok := fact.(intake.DispatchIssue)
 	if err != nil || !ok || closed.Key != key || closed.Status != "done" || closed.Seq != closeObservationSequence || (closed.CancelledCloseSeq > 0) != cancelled {
-		t.Fatalf("the live decoder did not observe the intended %s close: fact=%+v err=%v", key, fact, err)
+		t.Fatalf("CAPACITY_NOTICE_PRODUCT_FAIL decoder-cancellation-sequence the live decoder did not observe the intended %s close: fact=%+v err=%v", key, fact, err)
 	}
 	return closed
 }

@@ -21,13 +21,16 @@ func TestManagingParentsCancellationReceiptSurvivesRoleRotation(t *testing.T) {
 	path := "/api/v2/issues/" + child + "/close"
 	requestID := uuid.NewString()
 	request := map[string]any{"request_id": requestID, "expected_revision": issueLastSeq(t, rig.database, child), "reason": cancellationReason}
+	// From here every check reads the production close route's answer and stored rows, except the
+	// role rotation precondition, which names itself incomplete if it does not hold.
+	t.Log("CAPACITY_NOTICE_PRODUCT_PHASE receipt-after-role-rotation")
 	first := original.send(t, http.MethodPost, path, request)
 	wantClosed(t, first, closeOutcomeClosed)
 	const next = "ses-next-managing-parent"
 	rig.publishRoles(t, parent, architectOf(next))
 	rotation := readRoleHolderSessionSet(t, rig.handler, parent)
 	if len(rotation.Holders) != 1 || rotation.Holders[0].Session != next || rotation.Holders[0].Role != "architect" {
-		t.Fatalf("the managing parent did not rotate to %q: %+v", next, rotation.Holders)
+		t.Fatalf("CAPACITY_NOTICE_INCOMPLETE the managing parent did not rotate to %q: %+v", next, rotation.Holders)
 	}
 	before := childStatusSnapshotOf(t, rig, parent, child)
 

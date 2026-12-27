@@ -36,6 +36,8 @@ func TestManagingParentCloseKeepsVerifiedCompletionSeparateFromCancellation(t *t
 			if tc.reason != "" {
 				request["reason"] = tc.reason
 			}
+			// From here every check reads the production close route's answer and stored rows.
+			t.Log("CAPACITY_NOTICE_PRODUCT_PHASE close-basis-" + tc.name)
 			response := caller.send(t, http.MethodPost, "/api/v2/issues/"+rig.issue+"/close", request)
 			if !tc.completed {
 				wantCloseRefused(t, response, apicode.CloseCheckPending, "d1")

@@ -52,8 +52,9 @@ func TestCancelledDoneKeepsLegacyDeliveryBlockerThroughListing(t *testing.T) {
 			before := readBlockers()
 			if before[blocker].Status != "in_progress" || before[blocker].Seq != 1 || !slices.Equal(blockers.Unfinished(before, dependent.Key), []string{blocker}) ||
 				slices.Contains(tickSlotted(t, rig.direct), dependent.Key) {
-				t.Fatalf("precondition failed: %s must wait on the in-progress blocker %s without a slot, mirror=%+v", dependent.Key, blocker, before)
+				t.Fatalf("CAPACITY_NOTICE_INCOMPLETE precondition failed: %s must wait on the in-progress blocker %s without a slot, mirror=%+v", dependent.Key, blocker, before)
 			}
+			t.Log("CAPACITY_NOTICE_ASSERT listing-" + tc.name)
 
 			source.Status = "done"
 			source.LastSeq = closeSeq
@@ -66,7 +67,7 @@ func TestCancelledDoneKeepsLegacyDeliveryBlockerThroughListing(t *testing.T) {
 				t.Fatalf("read the blocker's exact committed status and cancellation sequences: %v", err)
 			}
 			if status != "done" || seq != closeSeq || cancelledSeq != tc.cancelledAt {
-				t.Fatalf("mirror status=%s status sequence=%d cancellation sequence=%d, want done at %d with cancellation sequence %d",
+				t.Fatalf("CAPACITY_NOTICE_PRODUCT_FAIL mirror-cancellation-sequence mirror status=%s status sequence=%d cancellation sequence=%d, want done at %d with cancellation sequence %d",
 					status, seq, cancelledSeq, closeSeq, tc.cancelledAt)
 			}
 
@@ -81,7 +82,7 @@ func TestCancelledDoneKeepsLegacyDeliveryBlockerThroughListing(t *testing.T) {
 				expected = []string{blocker}
 			}
 			if !slices.Equal(unfinished, expected) || slotted != (len(expected) == 0) {
-				t.Errorf("%s after listed close of %s: slotted=%t unfinished=%v, want slotted=%t unfinished=%v",
+				t.Errorf("CAPACITY_NOTICE_PRODUCT_FAIL legacy-blocker-delivery %s after listed close of %s: slotted=%t unfinished=%v, want slotted=%t unfinished=%v",
 					dependent.Key, blocker, slotted, unfinished, len(expected) == 0, expected)
 			}
 			t.Logf("listing blocker=%s status=%s sequence=%d cancelled_sequence=%d dependent=%s slotted=%t unfinished=%v",

@@ -61,23 +61,25 @@ func TestManagingParentCloseRechecksRevokedPass(t *testing.T) {
 				wantStatus(t, "retract the exact pass while close is paused",
 					retractAsPerson(t, rig.handler, result.ID, "This result used the wrong build."), http.StatusCreated)
 				if retraction, present := storedRetraction(t, rig.database, result.ID); !present || retraction.ResultID != result.ID {
-					t.Fatalf("the check's retraction did not commit: %+v", retraction)
+					t.Fatalf("CAPACITY_NOTICE_INCOMPLETE the check's retraction did not commit: %+v", retraction)
 				}
 			} else {
 				wantStatus(t, "retitle the child while close is paused", statuses.asPerson(t, http.MethodPatch,
 					"/api/v1/issues/"+rig.issue, map[string]any{"title": "Child retitled during verified close"}), http.StatusOK)
 				if _, present := storedRetraction(t, rig.database, result.ID); present {
-					t.Fatalf("the unrelated-write control unexpectedly revoked pass %s", result.ID)
+					t.Fatalf("CAPACITY_NOTICE_INCOMPLETE the unrelated-write control unexpectedly revoked pass %s", result.ID)
 				}
 			}
 			currentRevision := rig.revision(t)
 			if currentRevision <= state.lastSeq {
-				t.Fatalf("the competing write left revision %d, want newer than %d", currentRevision, state.lastSeq)
+				t.Fatalf("CAPACITY_NOTICE_INCOMPLETE the competing write left revision %d, want newer than %d", currentRevision, state.lastSeq)
 			}
 			afterCompetingWrite := childStatusSnapshotOf(t, statuses, rig.issue)
 			resume()
 			response := testwait.Receive(t, "verified close to answer after the competing write", reply)
 			rig.served.resultsPrefetched = nil
+			// From here every check reads the production close route's answer and stored rows.
+			t.Log("CAPACITY_NOTICE_PRODUCT_PHASE revoked-pass-" + tc.name)
 			requireChildStatusUnchanged(t, statuses, initial, parent)
 
 			wantCloseRefused(t, response, apicode.CloseRevisionStale)

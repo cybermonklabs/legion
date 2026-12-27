@@ -35,10 +35,11 @@ func TestCapacityNoticeDriverControlProductFailure(t *testing.T) {
 	t.Fatal("CAPACITY_NOTICE_PRODUCT_FAIL driver-control planted product failure")
 }
 
-// Expected verdict: SETUP. It stops before any assertion is reached, as a fixture or service stop
-// does, and names no product failure.
+// Expected verdict: SETUP. It marks its phases, then stops in its fixture before any assertion
+// is reached, as a fixture or service stop does, and names no product failure.
 func TestCapacityNoticeDriverControlSetupStop(t *testing.T) {
 	capacityNoticeDriverControl(t)
+	t.Log("CAPACITY_NOTICE_FIXTURE driver-control-setup")
 	t.Log("CAPACITY_NOTICE_DRIVER_CONTROL verdict=SETUP")
 	t.Fatal("planted fixture stop before any assertion ran")
 }

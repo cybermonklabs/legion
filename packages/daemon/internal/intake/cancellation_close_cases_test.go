@@ -164,6 +164,8 @@ func TestStandaloneAndFoldCancellationSequencesOnLiveAndRecoveredEvents(t *testi
 			if tc.standalone || tc.fold {
 				want = cancellationSequence
 			}
+			// From here every check reads the production decoders' answer for this exact event.
+			t.Log("CAPACITY_NOTICE_PRODUCT_PHASE decoder-" + tc.name)
 			fact, _, liveErr := DecodeDispatchEvent(cancellationProject, cancellationChild, event)
 			recovered, recoveryErr := NewestStatusChange([]json.RawMessage{event}, cancellationSequence)
 			if tc.invalid {
