@@ -78,20 +78,14 @@ func withTextInForce(ctx context.Context, pool *store.Pool, records record.Store
 			return err
 		}
 		if plan == nil && target != nil && target.legacyMerge && stored.Phase == phase.Merging {
-			phases, err := records.Phases(ctx, tx, stored.Key)
-			if err != nil {
-				return err
+			held, found, err := records.RunOfEntry(ctx, tx, stored.Key, generation, target.claim, target.role, target.entry)
+			if err == nil && found && held.Mark == record.RunOpen && held.Ref.Place().Kind == record.PlaceMerge {
+				rewritten = workflow.RefreshLegacyMergerBrief(*stored, task)
 			}
-			for _, row := range phases {
-				if row.Role == target.role && row.Claim == target.claim && row.Entry == target.entry && !row.Completed() {
-					rewritten = workflow.RefreshLegacyMergerBrief(*stored, task)
-					break
-				}
-			}
-			return nil
+			return err
 		}
 		if plan == nil {
-			return err
+			return nil
 		}
 		if hasOwnerText {
 			rewritten = workflow.SentTask(task, planTask, plan)

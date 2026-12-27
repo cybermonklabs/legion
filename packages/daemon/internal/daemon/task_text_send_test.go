@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -30,10 +31,15 @@ func TestQueuedIssueWideMergerReceivesItsScope(t *testing.T) {
 	token := mustClaimToken(t, issue.Key, claim.RoleMerger)
 	const entry int64 = 13
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, issue); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
 			return err
 		}
-		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleMerger, Claim: token, Entry: entry})
+		// A pre-upgrade merger's queued entry lives in step_starts, not phases.
+		_, err := tx.Exec(ctx, `insert into step_starts
+			(issue, generation, task, kind, place, starts, claim, role, run, entry, record)
+			values ($1, $2, 'default', 'merge', 0, 1, $3, 'merger', 'open', $4, '{}')`,
+			issue.Key, issue.Generation, token, entry)
+		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
