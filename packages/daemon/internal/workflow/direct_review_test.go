@@ -189,7 +189,7 @@ func TestADismissalBeforeTheGatesReadDecidesInItsSubmissionsPlace(t *testing.T) 
 	for _, order := range []string{"DGA", "DAG", "ADG", "G"} {
 		t.Run(order, func(t *testing.T) {
 			t.Parallel()
-			f, apply, pr, approval := gateWait(t)
+			f, apply, pr, approval := gateWaitOn(t, testedInputA(), seedTestedInputAPass)
 			reportAtTheGate(t, f, apply, pr)
 			key := f.issue.Key
 			if m := tasksOf(t, f.pool, f.engine, key)["m"]; m.StepWait != record.StepWaitAttestation || m.Place != stepPlace(2) {
@@ -206,7 +206,7 @@ func TestADismissalBeforeTheGatesReadDecidesInItsSubmissionsPlace(t *testing.T) 
 				case 'A':
 					mustTake(t, "submission 5", apply("A", newer))
 				case 'G':
-					answerTheGate(t, f, pr)
+					answerTheGateWith(t, f, pr, map[string]string{testedInputARead: "head-a"})
 					want := stepPlace(2)
 					if order == "G" {
 						want = record.TaskPlace{Kind: record.PlaceMerge}

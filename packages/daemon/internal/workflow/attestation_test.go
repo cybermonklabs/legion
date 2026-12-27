@@ -997,6 +997,24 @@ func TestTheArchitectCanReturnAnAcceptanceWaitingForAttestation(t *testing.T) {
 	}
 }
 
+// testedInputA is input A, done once its own tester, test-a, an agent that wrote none of it, passed
+// its head. A done implementation holds such a pass, so a fixture whose A is done holds one too.
+func testedInputA() planTask {
+	return planTask{id: "a", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"impl-a", "test-a"}, state: record.TaskDone, place: stepPlace(2)}
+}
+
+// seedTestedInputAPass records the pass test-a gave A's head, at the step testedInputA names it on.
+func seedTestedInputAPass(f *attestationFixture) {
+	f.t.Helper()
+	seedRecord(f.t, f.pool, func(tx pgx.Tx) error {
+		return f.engine.store.PutAttestation(f.t.Context(), tx, record.Attestation{Issue: f.issue.Key, Generation: 1, Task: "a", Attester: "a",
+			Position: 2, Entry: 1, SourceHead: "head-a", ReadHead: "head-a", Verdict: "pass", Report: "a-tested"})
+	})
+}
+
+// testedInputARead is the source a read of a task that joined A compares for test-a's pass.
+const testedInputARead = "attestation:a:a:2"
+
 func TestAPassedHeadCountsOnlyTheInputsItsOwnReadFound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1009,9 +1027,14 @@ func TestAPassedHeadCountsOnlyTheInputsItsOwnReadFound(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newAttestationFixture(t,
-				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
-				planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
+				testedInputA(),
+				planTask{id: "c", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"impl-c", "test-c"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(2)},
 				planTask{id: "e", steps: []string{"implementer"}, agents: []claim.Agent{"impl-e"}, needs: []string{"c"}, state: record.TaskWaiting})
+			seedTestedInputAPass(f)
+			seedRecord(t, f.pool, func(tx pgx.Tx) error {
+				return f.engine.store.PutAttestation(t.Context(), tx, record.Attestation{Issue: f.issue.Key, Generation: 1, Task: "c", Attester: "c",
+					Position: 2, Entry: 1, SourceHead: "head-c", ReadHead: "head-c", Verdict: "pass", Report: "original-c-tester"})
+			})
 			pr := f.pulls["c"]
 			pr.State = record.PullRequestMerged
 			seedPR(t, f.pool, pr)
@@ -1026,18 +1049,19 @@ func TestAPassedHeadCountsOnlyTheInputsItsOwnReadFound(t *testing.T) {
 			if !queued {
 				t.Fatal("no ancestry read of C's merged head was queued")
 			}
+			sources := map[string]string{"a": "head-a", testedInputARead: "head-a"}
 			found := map[string]string{"head:c": "head-c"}
 			if tc.contains {
-				found["a"] = "head-a"
+				found["a"], found[testedInputARead] = "head-a", "head-a"
 			}
-			f.answerRead(read, "head-c", map[string]string{"a": "head-a"}, found)
+			f.answerRead(read, "head-c", sources, found)
 			want := record.TaskPassed
 			if tc.contains {
 				want = record.TaskDone
 			}
 			kept := maps.Clone(found)
-			kept[record.ReadInputsKey("c")] = record.ReadInputsDigest(map[string]string{"a": "head-a"})
-			kept[record.ReadComparedKey("c")] = record.ReadComparedValue(map[string]string{"a": "head-a"})
+			kept[record.ReadInputsKey("c")] = record.ReadInputsDigest(sources)
+			kept[record.ReadComparedKey("c")] = record.ReadComparedValue(sources)
 			if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.State != want || !maps.Equal(c.JoinedInputs, kept) {
 				t.Fatalf("C after its read = %+v, want state %s and the read's coverage %v", c, want, kept)
 			}
@@ -1048,20 +1072,24 @@ func TestAPassedHeadCountsOnlyTheInputsItsOwnReadFound(t *testing.T) {
 func TestAPassFinishesNoTaskBeforeTheReadOfItsHead(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
+		testedInputA(),
+		planTask{id: "c", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"impl-c", "test-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "e", steps: []string{"implementer"}, agents: []claim.Agent{"impl-e"}, needs: []string{"c"}, state: record.TaskWaiting})
+	seedTestedInputAPass(f)
 	deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleImplementer)
 	mustTake(t, "C's implementation", f.complete("c", claim.RoleImplementer, "impl-c", "", "c-implemented"))
+	deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleTester)
+	mustTake(t, "C's tester's pass", f.complete("c", claim.RoleTester, "test-c", "pass", "c-tested"))
 	c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
 	if c.State != record.TaskPassed || c.PassedHead != "head-c" || c.JoinedHead != "head-c" {
-		t.Fatalf("C after its implementer's pass = %+v, want it passed at head-c and not done", c)
+		t.Fatalf("C after its tester's pass = %+v, want it passed at head-c and not done", c)
 	}
 	read, queued := f.queuedRead("c")
 	if !queued {
 		t.Fatal("C's pass queued no ancestry read of its head")
 	}
-	f.answerRead(read, "head-c", map[string]string{"a": "head-a"}, map[string]string{"a": "head-a", "head:c": "head-c"})
+	f.answerRead(read, "head-c", map[string]string{"a": "head-a", testedInputARead: "head-a"},
+		map[string]string{"a": "head-a", testedInputARead: "head-a", "head:c": "head-c"})
 	if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.State != record.TaskDone {
 		t.Fatalf("C after its read found its input at head-c = %+v, want done", c)
 	}
