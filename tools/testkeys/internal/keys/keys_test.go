@@ -1095,6 +1095,78 @@ exec gcc "$@"
 	}
 }
 
+// Which header of its module a C file reads can turn on a file that is only looked for. That file
+// is in no dependency list and both headers are under one checksum, so the key names the header.
+// The second module has another file that reads both headers all along: what moves is which file
+// reads which.
+func TestAFileWhosePresenceSelectsAnotherHeaderOfTheModuleMovesTheKeyOfTheNextRun(t *testing.T) {
+	t.Parallel()
+	for name, more := range map[string]map[string]string{
+		"one file":                             {},
+		"another file that reads both of them": {"both.c": "#include \"one.h\"\n#undef VALUE\n#include \"two.h\"\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			flag := filepath.Join(t.TempDir(), "flag.h")
+			files := map[string]string{
+				"third.go": "package third\n\n/*\n#if __has_include(\"" + flag + "\")\n#include \"two.h\"\n#else\n#include \"one.h\"\n#endif\nstatic int value(void) { return VALUE; }\n*/\nimport \"C\"\n\nfunc N() int { return int(C.value()) }\n",
+				"one.h":    "#define VALUE 1\n",
+				"two.h":    "#define VALUE 2\n"}
+			maps.Copy(files, more)
+			proxy := t.TempDir()
+			module(t, proxy, "v1.0.0", files)
+			c := newUser(t, proxy, nil)
+			c.set("CGO_ENABLED", "1")
+			e := engine()
+			e.NeedGraph = false
+			first := byName(c.run(e))
+			if len(first["TestN"]) != 64 {
+				t.Fatalf("after the first run TestN has no key: %s", first["TestN"])
+			}
+			c.set("GOMODCACHE", t.TempDir())
+			if moved := byName(c.run(e)); !maps.Equal(moved, first) {
+				t.Errorf("a module cache at another path gave other keys")
+			}
+			if err := os.WriteFile(flag, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if after := byName(c.run(e)); after["TestN"] == first["TestN"] {
+				t.Errorf("the compiler reads two.h in place of one.h, and TestN keeps its key")
+			}
+			fresh := *e
+			fresh.Fresh = true
+			if after := byName(c.run(&fresh)); after["TestN"] == first["TestN"] {
+				t.Errorf("a run that reads no store gives TestN the same key too")
+			}
+		})
+	}
+}
+
+// CPATH is in no setting the go command reports. Where it moves the compiler to a header of the
+// module that names a variable of the repository, the stored run has to refuse the key as a run
+// that reads no store does. This test sets a variable of the process, so it runs alone.
+func TestAnIncludePathThatSelectsAnotherHeaderOfTheModuleIsSeenByAStoredRun(t *testing.T) {
+	proxy, modcache := t.TempDir(), t.TempDir()
+	module(t, proxy, "v1.0.0", map[string]string{
+		"third.go":      "package third\n\n/*\n#include <value.h>\nstatic int value(void) { return VALUE; }\n*/\nimport \"C\"\n\nfunc N() int { return int(C.value()) }\n",
+		"safe/value.h":  "#define VALUE 1\n",
+		"other/value.h": "#define VALUE 1\nextern long hidden __asm__(\"example.com/fixture/use.Hidden\");\n"})
+	c := newUser(t, proxy, nil)
+	c.set("CGO_ENABLED", "1")
+	c.set("GOMODCACHE", modcache)
+	root := filepath.Join(modcache, "example.com", "third@v1.0.0")
+	e := engine()
+	e.NeedGraph = false
+	t.Setenv("CPATH", filepath.Join(root, "safe"))
+	if first := byName(c.run(e)); len(first["TestN"]) != 64 {
+		t.Fatalf("after the first run TestN has no key: %s", first["TestN"])
+	}
+	t.Setenv("CPATH", filepath.Join(root, "other"))
+	if after := byName(c.run(e)); !strings.Contains(after["TestN"], "links to example.com/fixture/use.Hidden") {
+		t.Errorf("with the other header TestN has %q, want no key because it links to our variable", after["TestN"])
+	}
+}
+
 func TestTheAuditedTypeListerCountsOnlyWhereItsListingIsNamed(t *testing.T) {
 	t.Parallel()
 	const reason = "m/own can list the binary's types, and so reach code that nothing mentions"

@@ -31,6 +31,7 @@ go_test(
         "ci_test.go",
         "cquery_test.go",
         "options_test.go",
+        "programs_test.go",
     ],
     data = [
         "//:.bazelrc",

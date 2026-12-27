@@ -133,6 +133,7 @@ type run struct {
 	states     []*pkgState
 	own        map[string]bool
 	headers    map[string]string
+	compiled   []string
 	unfollowed string
 	audited    []link
 	repo       []string
@@ -178,6 +179,10 @@ func (e *Engine) Run(ctx context.Context, bin *golist.Binary) (*Result, error) {
 	if e.BazelRoot != "" {
 		settings = append(settings, "builder bazel")
 	}
+	// Which headers of its module a dependency's C file reads joins every key: the module's
+	// checksum fixes what each header holds and not which of them the compiler takes, and a file
+	// outside the build can decide that. A header outside every module joins by its bytes.
+	settings = append(settings, slices.Sorted(slices.Values(r.compiled))...)
 	for _, path := range slices.Sorted(maps.Keys(r.headers)) {
 		settings = append(settings, "header "+path+" "+r.headers[path])
 	}
